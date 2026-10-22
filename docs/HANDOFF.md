@@ -8,6 +8,11 @@
 
 Read this first when continuing in a new session. Then read `design/whisper-ui/decisions.md`. Owner decisions there override everything, including the spec and mockups.
 
+> **Second codebase, one goal (2026-10-22):** read `docs/CONSOLIDATION.md` before P7 or any worker work.
+> It records the homelab worker container already running on the Linux laptop (built, healthy, measured),
+> the approved-but-unbuilt D4 monitoring design, the Linux deltas tested on that laptop, the port 9000
+> collision, and the six merge decisions waiting on the owner. **Nothing is merged yet.**
+
 ## What this is
 A local transcription console and API. The owner's LM Studio MLX model `~/.lmstudio/models/mlx-community/whisper-large-v3-turbo`
 runs on the Mac GPU. A web UI, a REST API, OpenAI/Groq-compatible `/v1` + `/openai/v1`, an MCP server (HTTP + stdio), audio retention, and document
@@ -219,7 +224,9 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 
 ## Who works on what
 - **This Mac (main session):** P3.5 QA, P3.7, then P4 Speakers, P5 Meet + Teams, P6 Groq + OpenAI.
-- **Home laptop (Linux, RTX 4070), separate Claude session:** **P7 only** (owner chose the recommendation, 2026-10-22): the CUDA worker in Docker, Linux + NVIDIA detection in `make up`, the `whisper-models` volume, the laptop as a worker for the Mac, and the "Start GPU worker" action of the host helper on Linux.
+- **Home laptop (Linux, RTX 4070), separate Claude session:** **P7 only** (owner chose the recommendation, 2026-10-22): Linux + NVIDIA detection in `make up`, the `whisper-models` volume, the laptop as a worker for the Mac, and the "Start GPU worker" action of the host helper on Linux.
+  - **The CUDA worker is already built and running** (2026-10-22): container `whisper-asr-api`, image `whisper-asr-api:local`, `0.0.0.0:9000`, model `large-v3-turbo` cuda/fp16, keyless, `restart: unless-stopped`, healthy. Measured 14.5–27× realtime on Arabic; Hermes Agent already uses it as its STT. Source: `homelab/docker/whisper-asr-api`, scheduled to move to `worker/cuda/` here (CONSOLIDATION §5). **Do not write a second worker image.**
+  - **P7 is therefore Linux app support, not worker work:** portable `sed` (`sed -i ''` exits 2 on Linux), a Dockerfile that builds without BuildKit (that laptop's Docker ships no buildx), `make up` refusing to start a worker off Apple Silicon, the helper requests dir needing uid 1000, and the port 9000 collision (CONSOLIDATION §4).
 - Sync through the private GitHub repo: pull before starting, and don't edit an area the other session owns.
 
 ## Public GitHub repo (2026-10-22)
@@ -329,10 +336,11 @@ Node.js security release of 2026-10-21 (CVE-2026-111497 Brotli RCE, -106069, -10
 ## Next steps
 1. Read the QA report, confirm the fixes, then do your own browser check: 2560 + 390, light and dark, every page, and the Auto-language result.
 2. Build change 11 (approved): backend `workers` table + routing + OpenAI-compatible worker client + model detection/download API, and the UI per the mockup. Then QA it.
-   - The owner's **Linux RTX 4070 laptop already runs Docker with a Whisper container.** It's probably the "local-whisper-api" seen in
-     `design/whisper-ui/reference/direction.png`: OpenAI-compatible, at `http://192.168.1.50:9000/v1`, `GET /health`, `POST /v1/audio/transcriptions`.
-   - Plan: support worker kind **OpenAI-compatible** so that container is used as-is. A CUDA worker of our own is only needed if it falls short.
-     The owner will test on the laptop later.
+   - The owner's **Linux RTX 4070 laptop already runs Docker with a Whisper container.** **Confirmed 2026-10-22, not a guess:**
+     container `whisper-asr-api` at `http://192.168.1.50:9000/v1` (the same box as the old `192.168.1.50`), OpenAI-compatible,
+     `GET /v1/models`, `GET /health`, `POST /v1/audio/transcriptions`, `POST /v1/audio/translations`, `large-v3-turbo` fp16, keyless.
+   - Plan: worker kind **OpenAI-compatible** uses it as-is — verified against `OpenAICompatWorker` in this repo, whose probes and
+     `verbose_json`-then-`json` path all exist there. **No CUDA worker of our own is needed.** Details: `docs/CONSOLIDATION.md` §3.
 3. Hand off to the owner: results, screenshots of the real app, `make up`, client setup (below).
 4. Later: model detection and the Download button (MLX → LM Studio folder), and suggestions by hardware (ARCHITECTURE §13).
 

@@ -250,5 +250,8 @@ Scheduled **after the Mac version passes QA**. The worker HTTP contract is kept 
   - **Detect first (decision 2a):** for `auto`, native `POST /detect` runs mlx_whisper's own `detect_language` (no prompt) on ~30 s from the first
     speech. Then every chunk runs with the language fixed, so the Arabic lead-in applies. If the probability is < 0.5 or detection fails, it falls
     back to auto per chunk. OpenAI-compatible workers detect through a `verbose_json` transcription of the window.
-  - **Not built yet:** the `cuda`/`cpu` Docker worker images. The owner's RTX laptop container is used as-is through `openai_compatible`.
+  - **`cuda` worker: exists, outside this repo** (2026-10-22). The owner's RTX 4070 laptop runs it as container `whisper-asr-api` on `:9000` —
+    `large-v3-turbo` fp16, keyless, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/models` and `/health`, measured 14.5–27× on Arabic
+    audio. It is used as-is through `openai_compatible`, so no `cuda` image is needed here. The `cpu` image is still not built.
+    Merge and ownership plan: `docs/CONSOLIDATION.md`.
 - **Groq/OpenAI STT compatibility** (owner, now, in phase 1): `/v1` and `/openai/v1` serve `audio/transcriptions` for Hermes Agent (`GROQ_BASE_URL=http://localhost:9000/openai/v1`, any `GROQ_API_KEY`).

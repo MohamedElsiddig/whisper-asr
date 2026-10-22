@@ -17,11 +17,13 @@ Sources: the owner's requests in the build session of 21 Oct 2026, in order, and
 | P4 | Speakers | Speaker diarization: count speakers and label Speaker 1/2/3, rename them, combine with You/Others on calls; voice fingerprints remember people across meetings | ⬜ Planned (after P3.5) |
 | P5 | Meet and Teams | Import recorded or transcribed Google Meet and Microsoft Teams meetings with real participant names, attendance, title and calendar; keep local Whisper for the text and use the official transcript for who-spoke-when ; first a calendar link (ICS, no admin setup) for meeting title and attendees; offer "Record this call?" when a call starts | ⬜ Planned (after P4) |
 | P6 | Cloud transcription | Optional cloud transcription engines as workers: **Groq and OpenAI** (others later if wanted), chosen per job or as default, with keys in the UI; local stays the default | ⬜ Planned (after P5) |
-| P7 | Laptop test | Add the RTX 4070 laptop's existing Docker Whisper as a worker and test it on site | ⬜ Planned (you test later) |
+| P7 | Laptop and merge | Use the RTX 4070 laptop's existing Docker Whisper as a worker, run the app itself on Linux, and fold that project into this one (one frontend, one model cache) | 🟡 Worker endpoint already live on the laptop and verified (large-v3-turbo, 14.5–27× on Arabic, keyless, healthy); Linux app fixes and the merge are pending your decisions |
 | P8 | Dictation anywhere | Use OpenWhispr (free, open source) as the hotkey front end, pointed at this app's local Whisper (`/v1`); add `/v1/audio/translations` so you can speak Arabic and paste English; a "Use with OpenWhispr" card. Building our own dictation app (with Polish mode and snippets) stays as the fallback | ⬜ Planned (after P7) |
 | P3 | Real documents | Your own provider key generates both documents for real | ✅ Done (you tested it with OpenCode Go, 21 Oct) |
 
 Order (owner, 22 Oct): P3.5 Live transcription → P3.7 Large-v3 model → P3.8 Vocabulary + quiet speech → P4 Speakers → P5 Meet and Teams → P6 Groq + OpenAI → P7 Laptop → P8 Dictation. Next phase starts when you say continue.
+
+**P7 is partly done already (22 Oct):** the laptop worker exists and is measured — see `docs/CONSOLIDATION.md`. What remains on that side is Linux app support (portable `sed`, a Dockerfile that builds without BuildKit, `make up` off Apple Silicon, helper dir ownership), the port 9000 plan, and merging the two trees. Six decisions are listed in §6 of that file.
 
 ## Original request: 21 Oct 2026
 
