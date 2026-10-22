@@ -34,6 +34,7 @@ describe("format", () => {
   it("derives machine strings from health", () => {
     expect(engineOf("metal · mlx")).toBe("mlx");
     expect(shortDevice("Apple M5 Max")).toBe("M5 Max");
+    expect(shortDevice(undefined)).toBe("this machine");
   });
   it("copies with [MM:SS] timestamps", () => {
     expect(transcriptWithTimestamps([{ start: 4, text: " hi " }])).toBe("[00:04] hi");

@@ -1,5 +1,6 @@
 """Wires the components together and holds the shared ingestion path (console, /v1, MCP)."""
 import asyncio
+import json
 import logging
 import os
 import shutil
@@ -16,7 +17,7 @@ from .host import HostHelper
 from .ids import ulid
 from .jobs import JobStore, MarksInvalid, parse_marks, remove_file
 from .live import LiveManager
-from .models import DEFAULT_MODEL, DISPLAY, MODELS, ModelInvalid, check_model
+from .models import DEFAULT_MODEL, DISPLAY, ModelInvalid, check_model, models_capable, worker_id_for
 from .variants import VariantService
 from .providers import ProviderClients, ProviderStore
 from .runner import JobRunner
@@ -50,7 +51,16 @@ class Services:
         self.store = JobStore(self.db, settings.default_speed_x)
         self.broker = Broker()
         self.workers = WorkerStore(self.db)
-        self.workers.seed_builtin(settings.worker_url, settings.worker_token)
+        # P7: the builtin "This Mac" is a native MLX worker, so it exists on macOS only. The host
+        # helper's detection (host.json) is the app's only view of the platform; unknown keeps the
+        # old behaviour (a Mac with the helper not started yet).
+        platform = None
+        try:
+            with open(os.path.join(settings.helper_dir, "host.json"), encoding="utf-8") as f:
+                platform = (json.load(f) or {}).get("platform")
+        except (OSError, ValueError):
+            pass
+        self.workers.seed_builtin(settings.worker_url, settings.worker_token, platform=platform)
         # `worker` (tests) replaces the client of the built-in "This Mac" worker
         self.pool = WorkerPool(self.workers, tmp_dir=self.tmp, probe_ttl=settings.worker_probe_ttl,
                                builtin_client=worker, transport=worker_transport)
@@ -182,9 +192,14 @@ class Services:
             raise IngestError(422, str(e)) from e
 
     async def check_installed(self, model: str, worker_id: str | None) -> None:
-        """409 when the target native worker says this model isn't downloaded (unknown = let it queue)."""
+        """409 when the target worker says this model isn't downloaded (unknown = let it queue). Covers native
+        workers and model-managing openai_compatible workers (our CUDA worker)."""
         row = self.pool.target(worker_id)
-        if await self.pool.model_installed(row, MODELS[model]) is False:
+        if row is None:
+            return
+        await self.pool.probe(row)                    # discovers whether this worker manages models
+        row = self.workers.row(row["id"]) or row
+        if await self.pool.model_installed(row, worker_id_for(row, model)) is False:
             raise IngestError(409, f"{DISPLAY[model]} isn't downloaded on {row['name']}; download it in System → Models")
 
     def check_worker(self, worker_id: str | None) -> str | None:
@@ -383,7 +398,11 @@ class Services:
         if r is None:
             raise IngestError(404, "worker not found")
         if r["kind"] != "native":
-            raise IngestError(409, "model download is only available for native workers")
+            await self.pool.probe(r)                  # capability comes from the worker's /health `models`
+            r = self.workers.row(worker_id) or r
+            if not models_capable(r):
+                raise IngestError(409, "model download is only available for native workers and workers that "
+                                       "manage models (our GPU worker)")
         try:
             client = self.pool.client(r)
             res = await (client.cancel_download() if cancel else client.download(model_id))

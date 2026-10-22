@@ -285,3 +285,210 @@ async def test_sse_host_event_on_action_change(h, helper):
     published.clear()
     await h.svc.host.tick()
     assert published == []                                                         # nothing changed
+
+
+# ------------------------------------------------------------------ P7: start_gpu registers the CUDA worker
+def _fake_gpu(request):
+    """The vendored CUDA worker's OpenAI-compatible API (no network)."""
+    import httpx
+    path = request.url.path
+    if path.endswith("/models"):
+        return httpx.Response(200, json={"data": [{"id": "large-v3-turbo"}]})
+    if path.endswith("/health"):
+        return httpx.Response(200, json={"status": "ok", "device": "NVIDIA GeForce RTX 4070 Laptop GPU"})
+    return httpx.Response(404, json={"detail": "not found"})
+
+
+@pytest.fixture
+async def hg(make_harness):
+    """A harness whose openai_compatible clients answer from _fake_gpu instead of the network."""
+    import httpx
+    return await make_harness(worker_transport=httpx.MockTransport(_fake_gpu))
+
+
+async def test_start_gpu_done_registers_the_gpu_worker_as_default(hg, helper):
+    from whisper_app.host import GPU_NAME, GPU_URL
+
+    st = hg.svc.workers
+    assert st.default()["builtin"] and st.default()["enabled"]                 # the Mac-era starting point
+    helper.alive()
+    helper.status("01gggggggggggggggggggggggg", "start_gpu", "done")
+    assert await hg.svc.host.apply_outcomes() is True
+    (gpu,) = [r for r in st.rows() if not r["builtin"]]
+    assert (gpu["name"], gpu["kind"], gpu["url"]) == (GPU_NAME, "openai_compatible", GPU_URL)
+    assert gpu["model"] == "large-v3-turbo" and gpu["enabled"] and gpu["is_default"]
+    assert st.default()["id"] == gpu["id"]
+    assert await hg.svc.host.apply_outcomes() is False                        # applied once
+    assert len([r for r in st.rows() if r["url"] == GPU_URL]) == 1            # no duplicate on a second tick
+    listing = (await hg.client.get("/api/workers")).json()["workers"]
+    assert [w["name"] for w in listing if w["is_default"]] == [GPU_NAME]
+
+
+async def test_start_gpu_done_enables_a_disabled_gpu_worker(hg, helper):
+    from whisper_app.host import GPU_URL
+
+    st = hg.svc.workers
+    old = st.create(name="GPU worker (old save)", kind="openai_compatible", url=GPU_URL, enabled=False)
+    helper.alive()
+    helper.status("01hhhhhhhhhhhhhhhhhhhhhhhh", "start_gpu", "done")
+    await hg.svc.host.apply_outcomes()
+    gpu = st.row(old["id"])
+    assert gpu["enabled"] and gpu["is_default"] and gpu["name"] == "GPU worker (old save)"
+    assert len([r for r in st.rows() if r["url"] == GPU_URL]) == 1            # the row is reused, not duplicated
+    assert st.default()["id"] == old["id"]
+    assert gpu["name"] == "GPU worker (old save)"                            # the name is not rewritten
+    assert len(st.rows()) == 2                                               # builtin + this one
+
+
+async def test_start_gpu_done_keeps_a_ready_default(hg, helper, monkeypatch):
+    from whisper_app.host import GPU_URL
+
+    st = hg.svc.workers
+    mac = st.default()
+    laptop = st.create(name="QA-laptop", kind="openai_compatible", url="http://192.168.1.50:9000/v1", token="t" * 20)
+    st.set_default(laptop["id"])
+    calls = []
+
+    async def probe(row, force=False):
+        calls.append((row["id"], force))
+        return {"status": "ready"}
+
+    monkeypatch.setattr(hg.svc.pool, "probe", probe)
+    helper.alive()
+    helper.status("01iiiiiiiiiiiiiiiiiiiiiiii", "start_gpu", "done")
+    await hg.svc.host.apply_outcomes()
+    (gpu,) = [r for r in st.rows() if r["url"] == GPU_URL]
+    assert gpu["enabled"] and not gpu["is_default"]
+    assert st.default()["id"] == laptop["id"] and not st.row(mac["id"])["is_default"]
+    assert calls == [(laptop["id"], True)]                                   # asked whether the current default is ready
+
+
+async def test_start_gpu_done_takes_over_from_a_default_that_is_not_ready(hg, helper, monkeypatch):
+    from whisper_app.host import GPU_URL
+
+    st = hg.svc.workers
+    laptop = st.create(name="QA-laptop", kind="openai_compatible", url="http://192.168.1.50:9000/v1", token="t" * 20)
+    st.set_default(laptop["id"])
+
+    async def probe(row, force=False):
+        return {"status": "offline"}
+
+    monkeypatch.setattr(hg.svc.pool, "probe", probe)
+    helper.alive()
+    helper.status("01jjjjjjjjjjjjjjjjjjjjjjjj", "start_gpu", "done")
+    await hg.svc.host.apply_outcomes()
+    (gpu,) = [r for r in st.rows() if r["url"] == GPU_URL]
+    assert gpu["is_default"] and st.default()["id"] == gpu["id"]
+    assert st.row(laptop["id"])["enabled"]                                   # the old default stays enabled
+    assert not st.row(laptop["id"])["is_default"]
+
+
+async def test_start_gpu_failed_registers_nothing(hg, helper):
+    from whisper_app.host import GPU_URL
+
+    st = hg.svc.workers
+    helper.alive()
+    helper.status("01kkkkkkkkkkkkkkkkkkkkkkkk", "start_gpu", "failed", {"start_gpu": "failed"},
+                  error="Starting GPU worker failed: docker is not installed")
+    assert await hg.svc.host.apply_outcomes() is False
+    assert [r for r in st.rows() if r["url"] == GPU_URL] == []
+    assert st.default()["builtin"]
+
+
+async def test_start_gpu_is_not_applied_twice(hg, helper):
+    from whisper_app.host import GPU_URL
+
+    helper.alive()
+    helper.status("01llllllllllllllllllllllll", "start_gpu", "done")
+    await hg.svc.host.apply_outcomes()
+    gpu = [r for r in hg.svc.workers.rows() if r["url"] == GPU_URL][0]
+    hg.svc.workers.db.execute("UPDATE workers SET enabled=0 WHERE id=?", (gpu["id"],))
+    assert await hg.svc.host.apply_outcomes() is False                       # a done action is only applied once
+    assert hg.svc.workers.row(gpu["id"])["enabled"] == 0
+
+
+# ------------------------------------------------------------------ P7: the app reads the platform from host.json
+async def test_services_disables_the_builtin_on_linux_from_host_json(make_harness, settings, helper):
+    from whisper_app.db import Database
+    from whisper_app.workers import WorkerStore
+
+    db = Database(settings.db_path)
+    WorkerStore(db).seed_builtin("http://127.0.0.1:9001", "x" * 20)          # a Mac DB, builtin enabled + default
+    db.close()
+    helper.host(platform="linux", os="Ubuntu 24.04.1 LTS", chip="AMD Ryzen 9", lmstudio={"found": False, "path": None},
+                gpu={"vendor": "nvidia", "name": "NVIDIA GeForce RTX 4070 Laptop GPU", "docker_gpu": True},
+                existing_env=None, worker_running=False, apple_silicon=False, mode="app-only")
+    h2 = await make_harness()
+    b = h2.svc.workers.db.one("SELECT * FROM workers WHERE builtin=1")
+    assert b is not None and not b["enabled"] and not b["is_default"]
+    assert h2.svc.workers.db.one("SELECT COUNT(*) AS n FROM workers WHERE is_default=1")["n"] == 0
+    (mac,) = (await h2.client.get("/api/workers")).json()["workers"]
+    assert mac["builtin"] and mac["enabled"] is False and mac["is_default"] is False
+
+
+async def test_services_keeps_the_builtin_on_darwin(make_harness, helper):
+    helper.host()                                                             # platform: darwin
+    h2 = await make_harness()
+    (mac,) = h2.svc.workers.rows()
+    assert mac["builtin"] and mac["enabled"] and mac["is_default"]
+
+
+LINUX_HOST = {"platform": "linux", "os": "Ubuntu 24.04.1 LTS", "chip": "AMD Ryzen 9",
+              "lmstudio": {"found": False, "path": None},
+              "gpu": {"vendor": "nvidia", "name": "NVIDIA GeForce RTX 4070 Laptop GPU", "docker_gpu": True},
+              "existing_env": None, "worker_running": False, "apple_silicon": False, "mode": "app-only"}
+
+
+async def test_a_late_linux_host_json_disables_the_builtin(make_harness, helper):
+    """Recovery: at boot there is no host.json yet, so the builtin is seeded as on macOS. When the helper's first
+    detect lands with platform=linux, the next tick disables it and leaves no default."""
+    h2 = await make_harness()
+    b = h2.svc.workers.db.one("SELECT * FROM workers WHERE builtin=1")
+    assert b is not None and b["enabled"] and b["is_default"]              # seeded before the platform was known
+
+    helper.host(**LINUX_HOST)
+    assert await h2.svc.host.apply_outcomes() is True
+    b = h2.svc.workers.db.one("SELECT * FROM workers WHERE builtin=1")
+    assert not b["enabled"] and not b["is_default"]
+    assert h2.svc.workers.db.one("SELECT COUNT(*) AS n FROM workers WHERE is_default=1")["n"] == 0
+    assert await h2.svc.host.apply_outcomes() is False                    # corrected once, then quiet
+
+
+async def test_a_late_linux_host_json_moves_the_default_to_a_real_worker(make_harness, helper):
+    h2 = await make_harness()
+    gpu = h2.svc.workers.create(name="GPU worker (this machine)", kind="openai_compatible",
+                                url="http://host.docker.internal:9000/v1", model="large-v3-turbo")
+    assert h2.svc.workers.default()["builtin"]                            # the Mac-era default
+
+    helper.host(**LINUX_HOST)
+    await h2.svc.host.tick()
+    b = h2.svc.workers.db.one("SELECT * FROM workers WHERE builtin=1")
+    assert not b["enabled"] and not b["is_default"]
+    assert h2.svc.workers.default()["id"] == gpu["id"]
+    await h2.svc.host.tick()                                                # idempotent
+    assert h2.svc.workers.default()["id"] == gpu["id"]
+
+
+async def test_fresh_linux_db_starts_with_no_worker(make_harness, settings):
+    """A brand-new install on Linux (empty DB + host.json platform=linux): the app must start.
+
+    seed_builtin(platform="linux") returns without creating the builtin (correct: it is a Mac-only worker),
+    so the DB has no row at all. Services.start() -> health.refresh() -> pool.default_client() must not
+    dereference None (WorkerPool.client(None) returns the offline stub), so the lifespan survives and
+    GET /api/health answers 200 with status worker_offline.
+    """
+    helper = FakeHelper(settings)
+    helper.host(platform="linux", os="Ubuntu 24.04.1 LTS", chip="AMD Ryzen 9", lmstudio={"found": False, "path": None},
+                gpu={"vendor": "nvidia", "name": "NVIDIA GeForce RTX 4070 Laptop GPU", "docker_gpu": True},
+                existing_env=None, worker_running=False, apple_silicon=False, mode="app-only")
+    h2 = await make_harness()
+    assert h2.svc.workers.rows() == []
+    r = await h2.client.get("/api/health")
+    assert r.status_code == 200 and r.json()["status"] == "worker_offline"
+    workers = (await h2.client.get("/api/workers")).json()
+    assert workers["workers"] == []
+    assert workers["routing"]["fallback"] == "next_ready"
+    # the default worker is simply offline: no probe crashes, and no job can be picked up
+    assert not await h2.svc.health.refresh()
+    assert await h2.svc.pool.ready_count() == 0
+    assert await h2.svc.pool.pick(None, set()) is None

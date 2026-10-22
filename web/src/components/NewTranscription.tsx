@@ -12,6 +12,7 @@ import { MicPicker } from "./MicPicker";
 import { defaultWorker, WorkerSelect } from "./Workers";
 import { LiveModelSeg, liveModelHint, ModelSelect } from "./Models";
 import { isInstalled, setupMissing, useWorkerModels } from "../lib/models";
+import { isLinux, useHostPlatform } from "../lib/platform";
 import { LatencySeg, LivePanel, LiveReason, LiveSwitch, MarksStrip } from "./Live";
 
 const LANGS: { v: Lang; label: string }[] = [
@@ -40,9 +41,11 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
   const workers = useStore((s) => s.workers);
   const noSetup = useStore((s) => setupMissing(s.health));
   const models = useWorkerModels();
+  const linux = isLinux(useHostPlatform());
   // The Model select applies to this Mac's local models (native workers); remote workers pick their own model.
+  // On Linux the CUDA worker container owns the model, so there is no local model choice at all.
   const target = workerId ? workers?.find((w) => w.id === workerId) : defaultWorker(workers);
-  const showModel = !target || target.kind === "native";
+  const showModel = !linux && (!target || target.kind === "native");
   const modelOut = showModel && model && isInstalled(models, model as ModelKey) ? model : null;
   const [over, setOver] = useState(false);
   const upload = useUpload();

@@ -7,3 +7,8 @@ run
 design
 .env
 qa
+# the CUDA worker's cache/transcripts live in the tree on a Linux host: never send 1.6 GB to the daemon
+worker/cuda/models
+worker/cuda/data
+worker/cuda/audio
+worker/cuda/shots

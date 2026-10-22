@@ -157,10 +157,15 @@ describe("This machine card (27a)", () => {
     unmount();
     const run = vi.spyOn(api, "hostAction").mockResolvedValue({ id: "g1" });
     vi.spyOn(api, "hostActionStatus").mockResolvedValue(action({ id: "g1", action: "start_gpu", steps: [] }));
-    mount(host({ platform: "linux", os: "Linux", gpu: { vendor: "nvidia", name: "NVIDIA RTX 4070", docker_gpu: true }, models: [] }, { state: "stopped", worker_id: null }));
+    const linux = mount(host({ platform: "linux", os: "Linux", gpu: { vendor: "nvidia", name: "NVIDIA RTX 4070", docker_gpu: true }, models: [] }, { state: "stopped", worker_id: null }));
     expect(screen.getByText(/Linux · NVIDIA RTX 4070/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Start GPU worker (Docker, CUDA)" }));
+    expect(screen.getByText("builds and starts worker/cuda on the NVIDIA GPU")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Start the GPU worker" }));
     expect(run).toHaveBeenCalledWith("start_gpu", undefined);
+    linux.unmount();
+    mount(host({ platform: "linux", os: "Linux", gpu: { vendor: "nvidia", name: "NVIDIA RTX 4070", docker_gpu: true }, models: [] }, { state: "not_set_up", worker_id: null }));
+    expect(screen.getByRole("button", { name: "Set up this machine as a GPU worker" })).toBeInTheDocument();
+    expect(screen.queryByText(/this Mac/)).toBeNull();
   });
 
   it("error state shows the detail and offers Start", () => {

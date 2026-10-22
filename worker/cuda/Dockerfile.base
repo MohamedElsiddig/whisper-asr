@@ -1,0 +1,19 @@
+# The owner's base image for the CUDA worker, reproduced so `worker/cuda/` can be rebuilt after a
+# `docker system prune -a` or on a fresh machine. Before this file existed the tag `whisper-asr:cuda`
+# only existed as a local image (built on the laptop 2026-10-20), which made the only working STT
+# path unreproducible.
+#
+# Build (once, or after changing the pins):
+#   docker build -t whisper-asr:cuda -f worker/cuda/Dockerfile.base worker/cuda
+#
+# Pinned by digest so a moving `latest` cannot change the base under us. The two NVIDIA wheels are
+# pinned to the versions that were verified working on the RTX 4070 (driver 615); `Dockerfile.api`
+# adds their lib dirs to LD_LIBRARY_PATH.
+#
+# Note: this reproduces the base image, not the upstream project. If you want a smaller or newer
+# base later, change it here and re-verify `worker/cuda/Dockerfile.api` on the laptop.
+FROM rhasspy/wyoming-whisper@sha256:ba6fcb6056ebe237d15a325381763a80af2fc8fcedaa04f6a714a7375eb20d80
+
+RUN /usr/src/.venv/bin/pip3 install --no-cache-dir \
+      nvidia-cublas-cu12==12.9.2.10 \
+      "nvidia-cudnn-cu12==9.27.0.42"

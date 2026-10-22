@@ -1,11 +1,14 @@
-"""Local Whisper models the app can choose between (decisions 24/26). The app speaks short keys (`turbo`,
-`large-v3`, as the UI does); native workers get the repo id in X-Options `model`. openai_compatible workers keep
-their own configured model."""
+"""Local Whisper models the app can choose between (decisions 24/26, P7 dual-model). The app speaks short keys
+(`turbo`, `large-v3`, as the UI does). Native workers get the MLX repo id in X-Options `model`; model-managing
+openai_compatible workers (our CUDA worker, which reports a `models` list) get their own short model id.
+Plain OpenAI-compatible servers keep their configured model."""
 
 MODELS = {
     "turbo": "mlx-community/whisper-large-v3-turbo",
     "large-v3": "mlx-community/whisper-large-v3-mlx",
 }
+# What a model-managing openai_compatible worker (worker/cuda: per-request `model`) understands.
+WORKER_IDS = {"turbo": "large-v3-turbo", "large-v3": "large-v3"}
 DISPLAY = {"turbo": "large-v3-turbo", "large-v3": "large-v3"}     # the model's own name (labels, /v1 ids)
 SIZES = {"turbo": 1_613_977_880, "large-v3": 3_083_522_487}         # download sizes (worker/worker.py KNOWN_MODELS)
 DEFAULT_MODEL = "turbo"
@@ -43,10 +46,39 @@ def lenient(value, default: str) -> str:
 
 
 def repo_for(row, key: str) -> str | None:
-    """The `model` to send to a worker: the repo id for native workers, None (their own model) otherwise."""
-    return MODELS[key] if row["kind"] == "native" else None
+    """The MLX repo id for native workers, None (their own model) otherwise. Kept for older callers/tests;
+    new code uses `worker_id_for`, which also covers model-managing openai_compatible workers."""
+    return MODELS[key] if row is not None and row["kind"] == "native" else None
+
+
+def _field(row, name, default=None):
+    """A row may be a dict (store rows carry `models_capable`) or a bare sqlite3.Row / test dict."""
+    try:
+        return row[name]
+    except (KeyError, IndexError, TypeError):
+        return default
+
+
+def models_capable(row) -> bool:
+    """True for a worker that manages models per request: native workers and openai_compatible workers whose
+    probe reported our CUDA worker's marker (`models` plus `models_root`/`max_loaded`). Plain servers: False."""
+    return bool(row is not None and _field(row, "models_capable", False))
+
+
+def worker_id_for(row, key: str) -> str | None:
+    """The `model` to send to a worker: the MLX repo id for native workers, the worker's short id for a
+    model-managing openai_compatible worker (`large-v3-turbo` / `large-v3`), None = its own configured model."""
+    if row is None:
+        return None
+    if row["kind"] == "native":
+        return MODELS[key]
+    if models_capable(row):
+        return WORKER_IDS[key]
+    return None
 
 
 def used_name(row, key: str) -> str:
-    """What a job records as its model: the key on native workers, the configured model elsewhere."""
-    return key if row["kind"] == "native" else (row["model"] or "whisper")
+    """What a job records as its model: the key on workers that take a per-request model (native and
+    model-managing), the configured model elsewhere."""
+    return key if row is not None and (row["kind"] == "native" or models_capable(row)) else (
+        (row["model"] if row is not None else None) or "whisper")

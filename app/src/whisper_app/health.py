@@ -10,7 +10,7 @@ from . import __version__
 from .db import Database
 from .events import Broker
 from .ids import now_iso
-from .models import DISPLAY, MODELS, SIZES
+from .models import DISPLAY, MODELS, SIZES, WORKER_IDS
 from .worker_client import TranscriptionWorker, WorkerAuthError, WorkerError
 
 log = logging.getLogger(__name__)
@@ -86,7 +86,10 @@ class HealthMonitor:
         floor = self.idle_floor_fn() if self.idle_floor_fn else 0
         if floor and want < floor:
             want = floor                # a live session is open: keep the model loaded between windows
-        if self.online and self.last.get("backend") == "mlx" and self.last.get("idle_unload_min") != want:
+        # Only push to a worker that reported idle-unload support: our MLX worker, or a model-managing CUDA worker
+        # (whose /health carries `idle_unload_min`). A plain OpenAI-compatible server is never POSTed /config.
+        manages = self.last.get("backend") == "mlx" or self.last.get("idle_unload_min") is not None
+        if self.online and manages and self.last.get("idle_unload_min") != want:
             try:
                 self.last = await self.worker.set_config(want)
             except WorkerError as e:
@@ -126,16 +129,36 @@ class HealthMonitor:
         dl = w.get("download") or {}
         out = []
         for key, repo in MODELS.items():
-            m = listed.get(repo)
-            if m is None and w.get("model_id") == repo:
-                m = {"present": w.get("model_present"), "size_bytes": None, "loaded": w.get("model_loaded")}
+            worker_id = WORKER_IDS[key]
+            # a native worker lists the MLX repo id; a model-managing worker (our CUDA worker) its short id
+            m = listed.get(repo) or listed.get(worker_id)
+            if m is None and w.get("model_id") in (repo, worker_id):
+                m = {"id": w.get("model_id"), "present": w.get("model_present"), "size_bytes": None,
+                     "loaded": w.get("model_loaded")}
             installed = bool(m and m.get("present"))
-            out.append({"key": key, "model_id": repo, "name": DISPLAY[key],
+            model_id = (m or {}).get("id") or repo
+            out.append({"key": key, "model_id": model_id, "name": DISPLAY[key],
                         "size_bytes": (m or {}).get("size_bytes") or SIZES[key], "installed": installed,
                         "loaded": bool((m or {}).get("loaded")),
-                        "download": dl if dl.get("model_id") == repo and dl.get("status") not in (None, "idle") else None,
+                        "download": dl if dl.get("model_id") in (repo, worker_id)
+                        and dl.get("status") not in (None, "idle") else None,
                         "live_delay_sec": self.live_delay_fn(key) if self.live_delay_fn and installed else None})
         return out
+
+    @staticmethod
+    def _loaded_model(w: dict) -> str | None:
+        """The model actually resident (display only). Clients report `loaded_model`; a worker that predates the
+        field loads its one `model` while `model_loaded` says so. Never affects routing or jobs."""
+        if "loaded_model" in w:
+            return w["loaded_model"] or None
+        return w.get("model") if w.get("model_loaded") else None
+
+    def _mem_kind(self, w: dict) -> str | None:
+        """`vram` for GPU memory, `unified` for the Mac's shared RAM (native MLX), None when unknown."""
+        if w.get("mem_kind"):
+            return w["mem_kind"]
+        backend = w.get("backend", "mlx")
+        return "vram" if backend == "cuda" else ("unified" if backend == "mlx" else None)
 
     def snapshot(self) -> dict:
         w = self.last
@@ -163,6 +186,8 @@ class HealthMonitor:
                 "model_present": bool(w.get("model_present", False)) if self.online else None,
                 "model_id": w.get("model_id"),
                 "model_loaded": bool(w.get("model_loaded")) if self.online else False,
+                # the resident model (e.g. "large-v3" while `model`/`model_id` stay the configured "large-v3-turbo")
+                "loaded_model": self._loaded_model(w) if self.online else None,
                 "busy": bool(w.get("busy")) if self.online else False,
                 "device": w.get("device", ""), "runtime": w.get("runtime", "metal · mlx"),
                 "model": w.get("model", "large-v3-turbo"), "model_path": w.get("model_path", ""),
@@ -170,6 +195,9 @@ class HealthMonitor:
                 "active_mem_bytes": w.get("active_mem_bytes", 0) if self.online else 0,
                 "peak_mem_bytes": w.get("peak_mem_bytes", 0) if self.online else 0,
                 "total_mem_bytes": w.get("total_mem_bytes", 0),
+                # "unified" on the Mac (MLX RAM), "vram" for a worker that reports GPU memory (CUDA /api/system)
+                "mem_kind": self._mem_kind(w),
+                "gpu_name": w.get("gpu_name"),
                 "idle_unload_min": w.get("idle_unload_min", self.settings_fn()["model_idle_unload_min"]),
                 "last_used_at": w.get("last_used_at"), "uptime_sec": w.get("uptime_sec", 0) if self.online else 0,
                 "error": "model_not_found" if self.model_missing else self.error,

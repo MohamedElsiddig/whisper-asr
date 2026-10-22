@@ -45,22 +45,69 @@ def _check_url(url: str) -> str:
 class WorkerStore:
     def __init__(self, db: Database):
         self.db = db
+        # Model-management capability is discovered by probes (our worker/cuda reports `models` plus the
+        # `models_root`/`max_loaded` marker), not stored in the DB: `models_capable` on the row dicts below is
+        # filled from this process's last probe.
+        self._models_capable: dict[str, bool] = {}
         db.execute("""CREATE TABLE IF NOT EXISTS workers (
             id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, url TEXT NOT NULL, token TEXT,
             model TEXT, is_default INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1,
             builtin INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)""")
 
+    def _view(self, r):
+        if r is None:
+            return None
+        row = dict(r)
+        row["models_capable"] = bool(self._models_capable.get(row["id"], False))
+        return row
+
+    def set_models_capable(self, wid: str, capable: bool) -> None:
+        self._models_capable[wid] = bool(capable)
+
+    def forget_capability(self, wid: str) -> None:
+        self._models_capable.pop(wid, None)
+
     def rows(self):
-        return self.db.all("SELECT * FROM workers ORDER BY builtin DESC, created_at, rowid")
+        return [self._view(r) for r in
+                self.db.all("SELECT * FROM workers ORDER BY builtin DESC, created_at, rowid")]
 
     def row(self, wid: str | None):
-        return self.db.one("SELECT * FROM workers WHERE id=?", (wid,)) if wid else None
+        return self._view(self.db.one("SELECT * FROM workers WHERE id=?", (wid,))) if wid else None
 
     def default(self):
-        return self.db.one("SELECT * FROM workers WHERE is_default=1") or (self.rows() or [None])[0]
+        r = self.db.one("SELECT * FROM workers WHERE is_default=1")
+        if r is not None:
+            return self._view(r)
+        rows = self.rows()
+        return rows[0] if rows else None
 
-    def seed_builtin(self, url: str, token: str) -> None:
-        """"This Mac" mirrors WORKER_URL / WORKER_TOKEN from .env on every boot (the worker reads the same .env)."""
+    def disable_builtin(self) -> bool:
+        """Disable the builtin worker and never leave it as the default (P7: it is a Mac-only MLX worker).
+
+        The default moves to the first enabled non-builtin worker, else there is no default. Returns True when
+        something changed, so callers can re-probe / notify once.
+        """
+        b = self.db.one("SELECT * FROM workers WHERE builtin=1")
+        if b is None or (not b["enabled"] and not b["is_default"]):
+            return False
+        was_default = bool(b["is_default"])
+        self.db.execute("UPDATE workers SET enabled=0 WHERE id=?", (b["id"],))
+        if was_default:
+            nxt = self.db.one("SELECT id FROM workers WHERE builtin=0 AND enabled=1 ORDER BY created_at LIMIT 1")
+            self.db.execute("UPDATE workers SET is_default=0 WHERE is_default=1")
+            if nxt is not None:
+                self.db.execute("UPDATE workers SET is_default=1 WHERE id=?", (nxt["id"],))
+        return True
+
+    def seed_builtin(self, url: str, token: str, platform: str | None = None) -> None:
+        """"This Mac" mirrors WORKER_URL / WORKER_TOKEN from .env on every boot (the worker reads the same .env).
+
+        P7: it is a native MLX worker, so on Linux it must not be enabled. Disable it there (the row stays for
+        the Mac case if the same database is ever opened on macOS) and never leave it as the default.
+        """
+        if platform == "linux":
+            self.disable_builtin()
+            return
         b = self.db.one("SELECT * FROM workers WHERE builtin=1")
         if b is None:
             first = self.db.one("SELECT COUNT(*) AS n FROM workers")["n"] == 0
@@ -69,7 +116,8 @@ class WorkerStore:
                             (ulid(), BUILTIN_NAME, "native", url.rstrip("/"), token or None, None, int(first), 1, 1,
                              now_iso()))
         else:
-            self.db.execute("UPDATE workers SET url=?, token=?, kind='native' WHERE id=?",
+            # enabled=1: a Linux boot may have disabled this row in the same database.
+            self.db.execute("UPDATE workers SET url=?, token=?, kind='native', enabled=1 WHERE id=?",
                             (url.rstrip("/"), token or None, b["id"]))
         if self.db.one("SELECT COUNT(*) AS n FROM workers WHERE is_default=1")["n"] == 0:
             self.set_default(self.rows()[0]["id"])
@@ -114,6 +162,8 @@ class WorkerStore:
             upd["enabled"] = int(bool(fields["enabled"]))
         cols = ", ".join(f"{k}=?" for k in upd)
         self.db.execute(f"UPDATE workers SET {cols} WHERE id=?", (*upd.values(), wid))
+        if ("kind" in upd and upd["kind"] != r["kind"]) or ("url" in upd and upd["url"] != r["url"]):
+            self.forget_capability(wid)           # a different server: re-discover its model list on the next probe
         if fields.get("is_default"):
             self.set_default(wid)
         return self.row(wid)
@@ -131,6 +181,7 @@ class WorkerStore:
         if r["is_default"]:
             raise WorkerConflict("the default worker can't be removed; make another worker the default first")
         self.db.execute("DELETE FROM workers WHERE id=?", (wid,))
+        self.forget_capability(wid)
         return True
 
     def routing(self) -> dict:
@@ -151,15 +202,54 @@ def _status_from_native(h: dict) -> str:
 
 def machine_label(row, probe: dict | None, model: str | None = None) -> str:
     """For documents: "Whisper large-v3-turbo · Apple M5 Max (MLX)" / "... · RTX 4070 (OpenAI-compatible)".
-    `model` = the model this job used on a native worker (P3.7)."""
+    `model` = the model this job used (native repo or model-managing worker id; P3.7/P7)."""
     p = probe or {}
     if row["kind"] == "native":
         device, backend = p.get("device"), (p.get("backend") or "mlx").upper()
         model = model or p.get("model") or "large-v3-turbo"
         return f"Whisper {model} · {device} ({backend})" if device else f"Whisper {model}"
-    model = row["model"] or p.get("model") or "whisper"
+    model = model or row["model"] or p.get("model") or "whisper"
     model = model if "whisper" in model.lower() else f"Whisper {model}"
     return f"{model} · {p.get('device') or row['name']} (OpenAI-compatible)"
+
+
+class NoWorker:
+    """Client of a pool with no worker row at all (a fresh Linux install: the builtin is a Mac-only worker).
+
+    Every call raises WorkerOffline, which HealthMonitor, `ready_count` and JobRunner already treat as
+    "not reachable": the app boots, /api/health says worker_offline and jobs stay queued until a worker is added.
+    """
+    reason = "no worker is configured (add one in System → Workers)"
+
+    async def health(self) -> dict:
+        raise WorkerOffline(self.reason)
+
+    async def set_config(self, idle_unload_min: float) -> dict:
+        raise WorkerOffline(self.reason)
+
+    async def unload(self) -> dict:
+        raise WorkerOffline(self.reason)
+
+    async def transcribe(self, *a, **kw) -> dict:
+        raise WorkerOffline(self.reason)
+
+    async def detect(self, *a, **kw) -> dict:
+        raise WorkerOffline(self.reason)
+
+    async def probe(self) -> dict:
+        raise WorkerOffline(self.reason)
+
+    async def models(self) -> list:
+        raise WorkerOffline(self.reason)
+
+    async def download(self, *a, **kw) -> dict:
+        raise WorkerOffline(self.reason)
+
+    async def cancel_download(self, *a, **kw) -> dict:
+        raise WorkerOffline(self.reason)
+
+    async def aclose(self) -> None:
+        pass
 
 
 class WorkerPool:
@@ -170,6 +260,7 @@ class WorkerPool:
         self.ttl = probe_ttl
         self.builtin_client = builtin_client   # injected in tests; otherwise built from the row
         self.transport = transport             # httpx transport for openai_compatible (tests)
+        self.no_worker = NoWorker()            # returned when the DB has no worker row (fresh Linux install)
         self._clients: dict[str, tuple[tuple, TranscriptionWorker]] = {}
         self.restarts = RestartLog(store.db)
         self.setup_state_fn = lambda: "ready"   # Services: setup state (missing / app-only: builtin row not_set_up)
@@ -187,6 +278,8 @@ class WorkerPool:
 
     # --- clients ---
     def client(self, row) -> TranscriptionWorker:
+        if row is None:                     # no worker row at all: everything reports offline, nothing crashes
+            return self.no_worker
         if row["builtin"] and self.builtin_client is not None:
             return self.builtin_client
         key = (row["kind"], row["url"], row["token"], row["model"])
@@ -223,7 +316,7 @@ class WorkerPool:
 
     async def _probe(self, row) -> dict:
         base = {"status": "offline", "device": None, "model_line": None, "latency_ms": None, "error": None,
-                "backend": None, "model": None, "models": None, "last_seen_at": None}
+                "backend": None, "model": None, "models": None, "models_capable": False, "last_seen_at": None}
         prev = self._probes.get(row["id"], (0, {}))[1]
         base["last_seen_at"] = prev.get("last_seen_at")
         t0 = time.monotonic()
@@ -232,19 +325,25 @@ class WorkerPool:
             if row["kind"] == "native":
                 h = await client.health()
                 self.restarts.note_process(row["id"], h)
+                listed = h.get("models")
                 info = {"status": _status_from_native(h), "device": h.get("device"),
                         "backend": h.get("backend", "mlx"), "model": h.get("model"),
+                        "models": listed, "models_capable": bool(listed),
                         "model_line": " · ".join(x for x in (h.get("device"), h.get("model"),
                                                              f"{(h.get('backend') or 'mlx').upper()} "
                                                              f"{h.get('dtype', '')}".strip()) if x),
                         "health": h}
             else:
                 p = await client.probe()
+                listed = p.get("model_info")
                 info = {"status": "ready", "device": p.get("device"), "backend": "openai_compatible",
-                        "model": row["model"], "models": p.get("models"),
-                        "model_line": " · ".join(x for x in (p.get("device"), row["model"], "OpenAI-compatible") if x)}
+                        "model": p.get("default_model") or row["model"], "models": listed,
+                        "models_capable": bool(p.get("models_capable")),
+                        "model_line": " · ".join(x for x in (p.get("device"), row["model"] or p.get("default_model"),
+                                                             "OpenAI-compatible") if x)}
             info["latency_ms"] = round((time.monotonic() - t0) * 1000)
             info["last_seen_at"] = now_iso()
+            self.store.set_models_capable(row["id"], info["models_capable"])
             return {**base, **info}
         except WorkerAuthError as e:
             return {**base, "status": "auth_failed", "error": str(e)}
@@ -255,22 +354,24 @@ class WorkerPool:
         except WorkerError as e:
             return {**base, "status": "offline", "error": str(e)}
 
-    async def model_installed(self, row, repo: str | None) -> bool | None:
-        """True/False if the native worker's /health lists `repo` (P3.7); None when unknown (offline, older worker,
-        openai_compatible)."""
-        if row is None or row["kind"] != "native" or not repo:
+    async def model_installed(self, row, model_id: str | None) -> bool | None:
+        """True/False when the worker lists that model (native repo id or model-managing worker id); None when
+        unknown (offline, plain OpenAI-compatible server, older native worker)."""
+        if row is None or not model_id:
             return None
-        h = (await self.probe(row)).get("health") or {}
-        if not h:
-            return None                                   # offline: unknown, the job waits in the queue
-        for m in h.get("models") or []:
-            if m.get("id") == repo:
+        probe = await self.probe(row)
+        h = probe.get("health") or {}
+        listed = probe.get("models") or h.get("models") or []
+        for m in listed:
+            if m.get("id") == model_id:
                 return bool(m.get("present"))
-        if h.get("model_id") == repo:
-            return bool(h.get("model_present", True))
-        # A worker from before P3.7 (no `models` in /health) ignores X-Options `model` and would silently use its
-        # own model, so any other model counts as not available until the worker is restarted on the new code.
-        return False if "models" not in h else None
+        if row["kind"] == "native":
+            if h.get("model_id") == model_id:
+                return bool(h.get("model_present", True))
+            # A worker from before P3.7 (no `models` in /health) ignores X-Options `model` and would silently use
+            # its own model, so any other model counts as not available until the worker is restarted.
+            return False if "models" not in h else None
+        return None       # a plain server uses its configured model; nothing to check
 
     def mark(self, wid: str, status: str, error: str | None = None) -> None:
         """Remember a failure seen during a job (so routing skips the worker until the next probe)."""
@@ -282,6 +383,7 @@ class WorkerPool:
 
     def forget(self, wid: str) -> None:
         self._probes.pop(wid, None)
+        self.store.forget_capability(wid)
         c = self._clients.pop(wid, None)
         if c:
             asyncio.ensure_future(c[1].aclose())
@@ -298,6 +400,9 @@ class WorkerPool:
                 "latency_ms": probe.get("latency_ms"), "last_seen_at": probe.get("last_seen_at"),
                 # app-only (decision 27): "not set up (app-only mode)" without the connection error
                 "error": None if setup == "app-only" and not_set_up else probe.get("error"),
+                # P7 dual-model: a worker that manages models per request (native, or our CUDA worker)
+                "models_capable": bool(probe.get("models_capable")),
+                "models": probe.get("models") or None,
                 "status_note": "app-only mode" if setup == "app-only" and not_set_up else None}
 
     async def public(self, row, force: bool = False) -> dict:

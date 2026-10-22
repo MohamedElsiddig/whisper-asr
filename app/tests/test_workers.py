@@ -7,15 +7,39 @@ import httpx
 import pytest
 
 from whisper_app.rules import ARABIC_LEAD_IN
-from whisper_app.worker_client import OpenAICompatWorker, WorkerAuthError, WorkerOffline
+from whisper_app.worker_client import OpenAICompatWorker, WorkerAuthError, WorkerClient, WorkerOffline
 
 
 class FakeSTT:
-    """An OpenAI-compatible STT server. mode: verbose | json | 401 | offline."""
+    """An OpenAI-compatible STT server. mode: verbose | json | 401 | offline | not_installed | vram.
+    system: what /api/system answers — a dict (a CUDA worker), "text" (not JSON), "timeout", or None (404).
+    `models`: when set, the server speaks our CUDA worker's dual-model dialect (/health and /api/system carry a
+    `models` list, and /download, /download/cancel and /config exist). `markers=False` drops `models_root` and
+    `max_loaded`, i.e. a foreign server that happens to list models but is not our worker."""
 
-    def __init__(self, mode="verbose", language="arabic", device="NVIDIA GeForce RTX 4070 Laptop GPU"):
-        self.mode, self.language, self.device = mode, language, device
+    def __init__(self, mode="verbose", language="arabic", device="NVIDIA GeForce RTX 4070 Laptop GPU", system=None,
+                 models=None, loaded_models=None, markers=True):
+        self.mode, self.language, self.device, self.system = mode, language, device, system
+        self.models = models          # [{"id", "present", ...}] -> a model-managing (CUDA) worker
+        self.markers = markers
+        self.loaded_models = list(loaded_models or [])   # ids resident right now (WHISPER_MAX_LOADED=1)
+        self.idle = 5
+        self.download_state = {"status": "idle", "model_id": None, "bytes": 0, "total": 0, "error": None}
+        self.downloads: list[str | None] = []
+        self.cancels = 0
+        self.configs: list[float] = []
         self.requests: list[dict] = []
+
+    def _cuda_health(self) -> dict:
+        health = {"status": "ok", "model": "large-v3-turbo", "device": self.device, "compute_type": "float16",
+                  "loaded": bool(self.loaded_models), "models": self.models,
+                  "loaded_models": list(self.loaded_models), "max_loaded": 1, "idle_unload_min": self.idle,
+                  "models_root": "/models",
+                  "download": self.download_state, "vram_free_mb": 6000}
+        if not self.markers:                      # not our worker: no models_root / max_loaded marker
+            health.pop("models_root")
+            health.pop("max_loaded")
+        return health
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if self.mode == "offline":
@@ -26,7 +50,41 @@ class FakeSTT:
         if path.endswith("/models"):
             return httpx.Response(200, json={"data": [{"id": "Systran/faster-whisper-large-v3"}]})
         if path == "/health":
+            if self.models is not None:
+                return httpx.Response(200, json=self._cuda_health())
             return httpx.Response(200, json={"status": "ok", "device": self.device})
+        if path == "/api/system":
+            if self.system == "timeout":
+                raise httpx.ReadTimeout("slow", request=request)
+            if self.system == "text":
+                return httpx.Response(200, text="<html>not json</html>")
+            if isinstance(self.system, dict):
+                return httpx.Response(200, json=self.system)
+            if self.models is not None:
+                return httpx.Response(200, json={**self._cuda_health(), "vram_used_mb": 2275,
+                                                 "vram_total_mb": 8188, "uptime_s": 897.9, "queue": 0})
+            return httpx.Response(404, json={"detail": "not found"})
+        if path == "/download":
+            body = json.loads(request.content or b"{}")
+            model_id = body.get("model_id") or "large-v3-turbo"
+            if model_id not in {m["id"] for m in self.models or []}:
+                return httpx.Response(403, json={"error": f"{model_id} is not downloadable"})
+            self.downloads.append(model_id)
+            self.download_state = {"status": "running", "model_id": model_id, "bytes": 0, "total": 1000,
+                                   "error": None}
+            return httpx.Response(202, json={"download": self.download_state})
+        if path == "/download/cancel":
+            if self.download_state.get("status") != "running":
+                return httpx.Response(409, json={"error": "no download is running"})
+            self.cancels += 1
+            self.download_state = {"status": "cancelled", "model_id": self.download_state.get("model_id"),
+                                   "bytes": 0, "total": 1000, "error": None}
+            return httpx.Response(200, json={"download": self.download_state})
+        if path == "/config":
+            value = json.loads(request.content or b"{}").get("idle_unload_min")
+            self.configs.append(value)
+            self.idle = value
+            return httpx.Response(200, json={"ok": True, "idle_unload_min": value})
         if path.endswith("/audio/transcriptions"):
             body = request.content
             fields = {}
@@ -37,6 +95,12 @@ class FakeSTT:
             fields["auth"] = request.headers.get("authorization")
             fields["wav"] = b"RIFF" in body and b"WAVE" in body
             self.requests.append(fields)
+            if self.mode == "not_installed":
+                return httpx.Response(404, json={"error": {"message": "model_not_installed: large-v3",
+                                                           "type": "invalid_request_error",
+                                                           "code": "model_not_installed"}})
+            if self.mode == "vram":
+                return httpx.Response(507, json={"error": "vram_insufficient", "need_mb": 5000, "free_mb": 1000})
             if self.mode == "json" and fields.get("response_format") == "verbose_json":
                 return httpx.Response(400, json={"error": {"message": "response_format verbose_json not supported"}})
             if fields.get("response_format") == "verbose_json":
@@ -142,6 +206,105 @@ async def test_client_auth_and_offline(tmp_path):
         with pytest.raises(exc):
             await c.probe()
         await c.aclose()
+
+
+# ------------------------------------------------------------------ VRAM from the CUDA worker's /api/system
+SYSTEM = {"status": "ok", "model": "large-v3-turbo", "device": "cuda", "compute_type": "float16", "loaded": True,
+          "uptime_s": 897.9, "queue": 0, "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
+          "vram_used_mb": 2275, "vram_total_mb": 8188, "util_pct": 0, "temp_c": 45}
+MB = 1024 ** 2
+
+
+async def test_client_probe_reads_vram_from_api_system():
+    stt = FakeSTT(device="cuda")
+    stt.system = SYSTEM
+    c = OpenAICompatWorker("http://srv/v1", None, None, transport=httpx.MockTransport(stt))
+    p = await c.probe()                                  # the origin, not /v1, holds /api/system
+    assert (p["mem_used_mb"], p["mem_total_mb"]) == (2275, 8188)
+    assert p["gpu_name"] == "NVIDIA GeForce RTX 4070 Laptop GPU" and p["uptime_s"] == 897.9 and p["loaded"] is True
+    h = await c.health()
+    assert h["mem_kind"] == "vram" and h["device"] == "cuda"          # the GPU name stays separate
+    assert h["active_mem_bytes"] == 2275 * MB and h["total_mem_bytes"] == 8188 * MB
+    assert h["gpu_name"] == "NVIDIA GeForce RTX 4070 Laptop GPU" and h["uptime_sec"] == 897.9
+    assert h["model_loaded"] is True and h["queue"] == 0
+    await c.aclose()
+
+
+async def test_client_without_api_system_still_probes():
+    """A plain OpenAI-compatible server 404s on /api/system: no memory fields, no error, probe still works."""
+    stt = FakeSTT()
+    c = OpenAICompatWorker("http://srv/v1", "tok", None, transport=httpx.MockTransport(stt))
+    h = await c.health()
+    assert h["online"] is True and h["active_mem_bytes"] == 0 and h["total_mem_bytes"] == 0
+    assert "mem_kind" not in h and "gpu_name" not in h and h["model_loaded"] is None and h["uptime_sec"] == 0
+    await c.aclose()
+
+
+async def test_client_system_route_errors_are_ignored():
+    """Non-JSON and a timed-out /api/system must never raise nor invent memory."""
+    for system in ("text", "timeout"):
+        stt = FakeSTT()
+        stt.system = system
+        c = OpenAICompatWorker("http://srv/v1", None, None, transport=httpx.MockTransport(stt))
+        h = await c.health()
+        assert h["online"] is True and h["active_mem_bytes"] == 0 and h["total_mem_bytes"] == 0
+        assert "mem_kind" not in h and "gpu_name" not in h
+        await c.aclose()
+
+
+async def test_api_health_reports_vram_of_openai_compatible_worker(hw, stt):
+    stt.device, stt.system = "cuda", SYSTEM
+    w = await add_remote(hw)
+    await hw.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
+    h = (await hw.client.get("/api/health")).json()
+    assert h["status"] == "healthy" and h["worker"]["backend"] == "cuda"      # the GPU box, not a generic server
+    wk = h["worker"]
+    assert wk["mem_kind"] == "vram" and wk["device"] == "cuda"
+    assert wk["gpu_name"] == "NVIDIA GeForce RTX 4070 Laptop GPU"
+    assert wk["active_mem_bytes"] == 2275 * MB and wk["total_mem_bytes"] == 8188 * MB
+    assert wk["uptime_sec"] == 897.9 and wk["model_loaded"] is True
+
+
+async def test_api_health_without_api_system_reports_no_memory(hw):
+    w = await add_remote(hw)
+    await hw.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
+    h = (await hw.client.get("/api/health")).json()
+    wk = h["worker"]
+    assert h["status"] == "healthy" and h["error"] is None
+    assert (wk["active_mem_bytes"], wk["total_mem_bytes"], wk["uptime_sec"]) == (0, 0, 0)
+    assert wk["mem_kind"] is None and wk["gpu_name"] is None       # unknown, not "unified"
+    assert wk["model_loaded"] is False
+
+
+async def test_api_health_native_worker_stays_unified(hw):
+    """The native MLX worker is unchanged: unified RAM, no GPU name."""
+    wk = (await hw.client.get("/api/health")).json()["worker"]
+    assert wk["backend"] == "mlx" and wk["mem_kind"] == "unified" and wk["gpu_name"] is None
+    assert wk["total_mem_bytes"] == 36 << 30
+
+
+# ------------------------------------------------------------------ loaded_model (what is actually resident)
+@pytest.mark.parametrize("model_loaded,expected", [(True, "large-v3-turbo"), (False, None)])
+async def test_native_client_loaded_model_follows_model_loaded(model_loaded, expected):
+    def handler(request):
+        return httpx.Response(200, json={"online": True, "model": "large-v3-turbo", "model_loaded": model_loaded,
+                                         "model_id": "mlx-community/whisper-large-v3-turbo",
+                                         "device": "Apple M5 Max"})
+    c = WorkerClient("http://mac:9001", "t" * 20, transport=httpx.MockTransport(handler))
+    h = await c.health()
+    assert h["loaded_model"] == expected and h["model"] == "large-v3-turbo"    # `model` is never rewritten
+    await c.aclose()
+
+
+async def test_api_health_native_loaded_model(hw, wav):
+    """The native worker reports loaded_model = its model while the model is loaded, else null."""
+    wk = (await hw.client.get("/api/health")).json()["worker"]
+    assert wk["loaded_model"] is None and wk["model_loaded"] is False
+    await hw.wait_status((await hw.upload(wav))["id"])
+    await hw.svc.health.refresh()
+    wk = (await hw.client.get("/api/health")).json()["worker"]
+    assert wk["model_loaded"] is True and wk["loaded_model"] == "large-v3-turbo"
+    assert wk["model"] == "large-v3-turbo"
 
 
 # ------------------------------------------------------------------ routing
@@ -327,3 +490,311 @@ async def test_cancel_with_nothing_running_is_409(hw):
     mac = (await hw.client.get("/api/workers")).json()["workers"][0]
     r = await hw.client.post(f"/api/workers/{mac['id']}/download/cancel")
     assert r.status_code == 409 and r.json()["error"] == "no download is running"
+
+
+# ------------------------------------------------------------------ S1: CUDA dual-model (model-managing worker)
+CUDA_MODELS = [{"id": "large-v3-turbo", "name": "large-v3-turbo", "present": True, "loaded": False,
+                "size_bytes": 1_621_668_947, "default": True, "downloadable": True},
+               {"id": "large-v3", "name": "large-v3", "present": False, "loaded": False,
+                "size_bytes": 3_090_839_273, "default": False, "downloadable": True}]
+
+
+@pytest.fixture
+def cuda_stt():
+    return FakeSTT(device="cuda", models=[dict(m) for m in CUDA_MODELS])
+
+
+@pytest.fixture
+async def cw(make_harness, cuda_stt):
+    """A harness whose openai_compatible transport is a CUDA worker that manages models per request."""
+    return await make_harness(worker_transport=httpx.MockTransport(cuda_stt))
+
+
+def _worker_row(listing: dict, wid: str) -> dict:
+    return next(w for w in listing["workers"] if w["id"] == wid)
+
+
+def test_worker_id_and_used_name_by_kind():
+    from whisper_app.models import used_name, worker_id_for
+
+    native = {"kind": "native", "model": None}
+    plain = {"kind": "openai_compatible", "model": "Systran/faster-whisper-large-v3"}
+    cuda = {"kind": "openai_compatible", "model": None, "models_capable": True}
+    assert worker_id_for(native, "large-v3") == "mlx-community/whisper-large-v3-mlx"
+    assert worker_id_for(plain, "large-v3") is None and worker_id_for(None, "turbo") is None
+    assert worker_id_for(cuda, "large-v3") == "large-v3" and worker_id_for(cuda, "turbo") == "large-v3-turbo"
+    assert used_name(native, "large-v3") == "large-v3" and used_name(cuda, "large-v3") == "large-v3"
+    assert used_name(plain, "large-v3") == "Systran/faster-whisper-large-v3"
+
+
+async def test_models_capability_detected_from_probe(cw):
+    cuda = await add_remote(cw)
+    row = _worker_row((await cw.client.get("/api/workers")).json(), cuda["id"])
+    assert row["models_capable"] is True
+    assert [(m["id"], m["present"]) for m in row["models"]] == [("large-v3-turbo", True), ("large-v3", False)]
+
+
+async def test_plain_server_is_not_models_capable(hw):
+    plain = await add_remote(hw)
+    row = _worker_row((await hw.client.get("/api/workers")).json(), plain["id"])
+    assert row["models_capable"] is False and row["models"] is None
+
+
+async def test_models_list_without_the_cuda_marker_is_not_capable(make_harness, wav):
+    """A foreign server that lists models in /health is a plain server: its configured model is used, no per-job
+    `large-v3-turbo`/`large-v3`, no /download and no /config."""
+    stt = FakeSTT(device="cuda", models=[dict(m) for m in CUDA_MODELS], markers=False)
+    h = await make_harness(worker_transport=httpx.MockTransport(stt))
+    w = await add_remote(h)
+    row = _worker_row((await h.client.get("/api/workers")).json(), w["id"])
+    assert row["models_capable"] is False and row["models"] is None
+
+    job = await h.wait_status((await h.upload(wav, worker_id=w["id"], model="large-v3", language="en"))["id"])
+    assert job["status"] == "done" and job["model"] == "Systran/faster-whisper-large-v3"
+    assert stt.requests[-1]["model"] == "Systran/faster-whisper-large-v3"
+
+    await h.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
+    await h.svc.health.refresh()
+    await h.svc.health.sync_idle_setting()
+    assert stt.downloads == [] and stt.configs == []
+
+
+async def test_cuda_final_job_sends_large_v3_and_records_the_key(cw, cuda_stt, wav):
+    cuda_stt.models[1]["present"] = True
+    w = await add_remote(cw)
+    job = await cw.wait_status((await cw.upload(wav, worker_id=w["id"], model="large-v3", language="en"))["id"])
+    assert job["status"] == "done" and job["model"] == "large-v3"
+    assert cuda_stt.requests[-1]["model"] == "large-v3"
+    assert job["transcribed_by"].startswith("Whisper large-v3 · ")
+    turbo = await cw.wait_status((await cw.upload(wav, worker_id=w["id"], language="en"))["id"])
+    assert turbo["model"] == "turbo" and cuda_stt.requests[-1]["model"] == "large-v3-turbo"
+
+
+async def test_cuda_live_always_uses_turbo(cw, cuda_stt):
+    import numpy as np
+    cuda_stt.models[1]["present"] = True
+    w = await add_remote(cw)
+    r = await cw.client.post("/api/live/sessions", json={"channels": 1, "language": "en", "worker_id": w["id"],
+                                                          "model": "large-v3"})
+    assert r.status_code == 201, r.text
+    assert r.json()["model"] == "turbo"                              # Large-v3 is never used for Live
+    audio = np.full(4 * 16000, 0.1, dtype="<f4").tobytes()
+    r = await cw.client.post(f"/api/live/sessions/{r.json()['session_id']}/audio?t0=0", content=audio)
+    assert r.status_code == 200, r.text
+    assert cuda_stt.requests[-1]["model"] == "large-v3-turbo"
+
+
+async def test_cuda_model_not_installed_is_409_before_queueing(cw, cuda_stt, wav):
+    w = await add_remote(cw)
+    with open(wav, "rb") as f:
+        r = await cw.client.post("/api/jobs", files={"file": ("a.wav", f, "audio/wav")},
+                                 data={"worker_id": w["id"], "model": "large-v3"})
+    assert r.status_code == 409 and "isn't downloaded" in r.json()["error"]
+    assert (await cw.client.post("/api/live/sessions", json={"worker_id": w["id"], "model": "large-v3"})).json()[
+        "model"] == "turbo"                                            # Live is turbo, so it is fine
+
+
+async def test_cuda_download_and_cancel_are_proxied(cw, cuda_stt):
+    w = await add_remote(cw)
+    r = await cw.client.post(f"/api/workers/{w['id']}/download", json={"model_id": "large-v3"})
+    assert r.status_code == 202 and r.json()["download"]["model_id"] == "large-v3"
+    assert cuda_stt.downloads == ["large-v3"]
+    r = await cw.client.post(f"/api/workers/{w['id']}/download/cancel")
+    assert r.status_code == 200 and r.json()["download"]["status"] == "cancelled"
+    assert cuda_stt.cancels == 1
+
+
+async def test_cuda_404_model_not_installed_fails_the_job_only(cw, cuda_stt, wav):
+    cuda_stt.models[1]["present"] = True
+    w = await add_remote(cw)
+    cuda_stt.mode = "not_installed"          # the worker lost the files after the probe said present
+    failed = await cw.wait_status((await cw.upload(wav, worker_id=w["id"], model="large-v3",
+                                                   language="en"))["id"])
+    assert failed["status"] == "failed"
+    assert "large-v3" in failed["error"] and "isn't downloaded" in failed["error"]
+    cuda_stt.mode = "verbose"
+    assert _worker_row((await cw.client.get("/api/workers")).json(), w["id"])["status"] == "ready"
+    assert (await cw.wait_status((await cw.upload(wav, worker_id=w["id"], language="en"))["id"]))["status"] == "done"
+
+
+async def test_cuda_507_vram_insufficient_is_a_clear_job_error(cw, cuda_stt, wav):
+    cuda_stt.models[1]["present"] = True
+    w = await add_remote(cw)
+    cuda_stt.mode = "vram"
+    failed = await cw.wait_status((await cw.upload(wav, worker_id=w["id"], model="large-v3", language="en"))["id"])
+    assert failed["status"] == "failed" and "not enough GPU memory" in failed["error"]
+    assert "5000 MB" in failed["error"] and "1000 MB" in failed["error"]
+    cuda_stt.mode = "verbose"
+    assert _worker_row((await cw.client.get("/api/workers")).json(), w["id"])["status"] == "ready"
+
+
+async def test_cuda_compare_actually_sends_large_v3(cw, cuda_stt, wav):
+    cuda_stt.models[1]["present"] = True
+    w = await add_remote(cw)
+    main = await cw.wait_status((await cw.upload(wav, worker_id=w["id"], language="en"))["id"])
+    assert main["model"] == "turbo"
+    cuda_stt.requests.clear()
+    r = await cw.client.post(f"/api/jobs/{main['id']}/variants", json={"model": "large-v3"})
+    assert r.status_code == 202, r.text
+    deadline = asyncio.get_running_loop().time() + 10
+    while True:
+        v = (await cw.client.get(f"/api/jobs/{main['id']}/variants")).json()
+        done = [x for x in v["variants"] if x["model"] == "large-v3" and x["status"] == "done"]
+        if done and not v["runs"]:
+            break
+        assert asyncio.get_running_loop().time() < deadline, v
+        await asyncio.sleep(0.02)
+    assert cuda_stt.requests and {x["model"] for x in cuda_stt.requests} == {"large-v3"}
+
+
+async def test_cuda_idle_unload_setting_is_pushed(cw, cuda_stt):
+    w = await add_remote(cw)
+    await cw.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
+    cuda_stt.idle = 9                        # the worker reports a different value: the app pushes its own
+    await cw.svc.health.refresh()
+    await cw.svc.health.sync_idle_setting()
+    assert cuda_stt.configs[-1] == 5 and cuda_stt.idle == 5
+    r = await cw.client.put("/api/settings", json={"model_idle_unload_min": 7})
+    assert r.status_code == 200 and cuda_stt.configs[-1] == 7
+
+
+async def test_cuda_health_models_card_uses_worker_ids(cw, cuda_stt):
+    w = await add_remote(cw)
+    await cw.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
+    await cw.svc.health.refresh()
+    h = (await cw.client.get("/api/health")).json()["worker"]
+    assert h["backend"] == "cuda" and h["mem_kind"] == "vram"
+    assert h["models_dir"] == "/models" and h["idle_unload_min"] == 5
+    models = {x["key"]: x for x in h["models"]}
+    assert models["turbo"]["model_id"] == "large-v3-turbo" and models["turbo"]["installed"] is True
+    assert models["large-v3"]["model_id"] == "large-v3" and models["large-v3"]["installed"] is False
+
+
+async def test_cuda_health_reports_the_loaded_model_not_the_configured_one(cw, cuda_stt):
+    """The live bug: Turbo evicted, Large-v3 resident, while the worker's default model is still Turbo."""
+    cuda_stt.loaded_models = ["large-v3"]
+    w = await add_remote(cw)
+    await cw.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
+    await cw.svc.health.refresh()
+    h = (await cw.client.get("/api/health")).json()["worker"]
+    assert h["loaded_model"] == "large-v3"
+    assert h["model"] == "large-v3-turbo" and h["model_id"] == "large-v3-turbo"   # configured: unchanged
+    assert h["model_loaded"] is True
+
+
+async def test_cuda_health_with_nothing_loaded_reports_null(cw):
+    w = await add_remote(cw)
+    await cw.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
+    await cw.svc.health.refresh()
+    h = (await cw.client.get("/api/health")).json()["worker"]
+    assert h["loaded_model"] is None and h["model_loaded"] is False
+    assert h["model"] == "large-v3-turbo"
+
+
+# ------------------------------------------------------------------ P7: no native MLX worker on Linux
+# seed_builtin: the builtin "This Mac" is a native MLX worker, so on Linux it must be disabled and never
+# left as the default. On macOS (or an unknown platform) nothing changes.
+def _seed_store(tmp_path):
+    from whisper_app.db import Database
+    from whisper_app.workers import WorkerStore
+
+    db = Database(str(tmp_path / "seed.db"))
+    return db, WorkerStore(db)
+
+
+def test_seed_builtin_linux_disables_the_builtin_and_moves_the_default(tmp_path):
+    db, st = _seed_store(tmp_path)
+    st.seed_builtin("http://127.0.0.1:9001", "x" * 20)                  # a Mac DB: builtin enabled + default
+    mac = st.default()
+    assert mac["builtin"] and mac["enabled"] and mac["is_default"]
+    other = st.create(name="4070 CUDA", kind="openai_compatible", url="http://host.docker.internal:9000/v1")
+    st.seed_builtin("http://127.0.0.1:9001", "x" * 20, platform="linux")
+    mac2 = st.row(mac["id"])
+    assert not mac2["enabled"] and not mac2["is_default"]
+    assert st.row(other["id"])["is_default"] and st.default()["id"] == other["id"]
+    assert db.one("SELECT COUNT(*) AS n FROM workers WHERE is_default=1")["n"] == 1
+    db.close()
+
+
+def test_seed_builtin_linux_without_another_worker_leaves_no_default(tmp_path):
+    db, st = _seed_store(tmp_path)
+    st.seed_builtin("http://127.0.0.1:9001", "x" * 20)
+    st.seed_builtin("http://127.0.0.1:9001", "x" * 20, platform="linux")
+    (mac,) = st.rows()
+    assert mac["builtin"] and not mac["enabled"] and not mac["is_default"]
+    assert db.one("SELECT COUNT(*) AS n FROM workers WHERE is_default=1")["n"] == 0
+    db.close()
+
+
+def test_seed_builtin_linux_never_creates_the_builtin_and_keeps_url_and_token(tmp_path):
+    db, st = _seed_store(tmp_path)
+    st.seed_builtin("http://127.0.0.1:9001", "x" * 20, platform="linux")   # empty DB: nothing to disable
+    assert st.rows() == []
+    st.seed_builtin("http://127.0.0.1:9001", "x" * 20)                     # now a Mac had created it
+    st.seed_builtin("http://127.0.0.1:9100", "y" * 20, platform="linux")   # the Linux boot must not overwrite
+    (mac,) = st.rows()
+    assert mac["url"] == "http://127.0.0.1:9001" and mac["token"] == "x" * 20
+    assert not mac["enabled"] and st.row(mac["id"])["kind"] == "native"
+    db.close()
+
+
+def test_seed_builtin_linux_is_idempotent_and_keeps_a_disabled_builtin_disabled(tmp_path):
+    db, st = _seed_store(tmp_path)
+    st.seed_builtin("http://127.0.0.1:9001", "x" * 20)
+    st.seed_builtin("http://127.0.0.1:9001", "x" * 20, platform="linux")
+    first = st.row(st.rows()[0]["id"])
+    st.seed_builtin("http://127.0.0.1:9001", "x" * 20, platform="linux")
+    second = st.row(first["id"])
+    assert (first["enabled"], first["is_default"]) == (0, 0) == (second["enabled"], second["is_default"])
+    db.close()
+
+
+def test_seed_builtin_darwin_creates_the_builtin_enabled_and_default(tmp_path):
+    db, st = _seed_store(tmp_path)
+    st.seed_builtin("http://127.0.0.1:9001/", "x" * 20, platform="darwin")
+    (mac,) = st.rows()
+    assert mac["builtin"] and mac["enabled"] and mac["is_default"] and mac["kind"] == "native"
+    assert mac["url"] == "http://127.0.0.1:9001" and mac["token"] == "x" * 20
+    st.seed_builtin("http://127.0.0.1:9100", "y" * 20, platform="darwin")   # still mirrors .env on every boot
+    mac2 = st.rows()[0]
+    assert (mac2["id"], mac2["url"], mac2["token"]) == (mac["id"], "http://127.0.0.1:9100", "y" * 20)
+    assert mac2["enabled"] and mac2["is_default"]
+    db.close()
+
+
+def test_seed_builtin_unknown_platform_behaves_like_darwin(tmp_path):
+    """The app opens the DB before the helper has written host.json: keep the old (Mac) behaviour."""
+    db, st = _seed_store(tmp_path)
+    st.seed_builtin("http://127.0.0.1:9001", "x" * 20, platform=None)
+    (mac,) = st.rows()
+    assert mac["builtin"] and mac["enabled"] and mac["is_default"]
+    db.close()
+
+
+def test_seed_builtin_darwin_does_not_steal_a_default_from_another_worker(tmp_path):
+    db, st = _seed_store(tmp_path)
+    other = st.create(name="RTX laptop", kind="openai_compatible", url="http://192.168.1.50:9000/v1",
+                      token="t" * 20, is_default=True)
+    st.seed_builtin("http://127.0.0.1:9001", "x" * 20, platform="darwin")
+    mac = st.db.one("SELECT * FROM workers WHERE builtin=1")
+    assert mac["enabled"] and not mac["is_default"] and mac["kind"] == "native"
+    assert st.default()["id"] == other["id"]
+    db.close()
+
+
+async def test_pool_with_no_worker_row_returns_an_offline_client(tmp_path):
+    """A fresh Linux DB has no worker row (the builtin is Mac-only): the pool must not dereference None and
+    everything must read as offline (P7: the app has to boot and report worker_offline)."""
+    from whisper_app.workers import NoWorker, WorkerPool
+
+    db, st = _seed_store(tmp_path)
+    pool = WorkerPool(st, tmp_dir=str(tmp_path))
+    assert st.rows() == [] and st.default() is None
+    assert isinstance(pool.default_client(), NoWorker)
+    with pytest.raises(WorkerOffline):
+        await pool.default_client().health()
+    assert await pool.ready_count() == 0
+    assert await pool.pick(None, set()) is None
+    assert await pool.list_public() == []
+    await pool.aclose()
+    db.close()

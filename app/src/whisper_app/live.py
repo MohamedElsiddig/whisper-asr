@@ -37,7 +37,7 @@ from .channels import GATE_RMS, mic_threshold, span_silent, voiced_islands
 from .config import LANGS
 from .fillers import apply_filters, normalise
 from .ids import ulid
-from .models import DISPLAY, ModelInvalid, check_model, repo_for
+from .models import DEFAULT_MODEL, DISPLAY, ModelInvalid, check_model, models_capable, used_name, worker_id_for
 from .jobs import remove_file
 from .rules import clean_segments, prepare_prompt
 from .worker_client import (WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing, WorkerModelNotInstalled,
@@ -264,7 +264,13 @@ class LiveManager:
         status = (await self.pool.probe(row))["status"]
         if status in ("offline", "auth_failed", "model_missing"):
             raise LiveError(503, "offline", f"worker {row['name']} is {status.replace('_', ' ')}")
-        if await self.pool.model_installed(row, repo_for(row, model)) is False:
+        row = self.pool.store.row(row["id"]) or row      # capability from that probe
+        if row["kind"] != "native" and models_capable(row) and model != DEFAULT_MODEL:
+            # P7 dual-model: a GPU worker that manages models can't hold two at once (WHISPER_MAX_LOADED=1), so
+            # Live always runs on Turbo there. A native worker keeps the live_model choice (both models fit).
+            log.info("live: %s can't use %s for live; using %s", row["name"], model, DEFAULT_MODEL)
+            model = DEFAULT_MODEL
+        if await self.pool.model_installed(row, worker_id_for(row, model)) is False:
             raise LiveError(409, "model_missing", f"{DISPLAY[model]} isn't downloaded on {row['name']}")
         sid = ulid()
         s = LiveSession(id=sid, channels=int(channels), language_req=language, prompt=prompt, worker_id=row["id"],
@@ -278,7 +284,7 @@ class LiveManager:
         log.info("live session %s on %s: %d channel(s), language %s, model %s", sid, row["name"], s.channels,
                  language, model)
         return {"session_id": sid, "language": s.current_language, "worker_id": row["id"],
-                "model": model if row["kind"] == "native" else (row["model"] or "whisper")}
+                "model": used_name(row, model)}
 
     async def delete(self, sid: str) -> bool:
         s = self.sessions.pop(sid, None)
@@ -325,9 +331,9 @@ class LiveManager:
                 remove_file(self._pcm(s, ch))
 
     async def _warm(self, worker_id: str) -> None:
-        """Push the effective idle-unload minutes (setting, or the live floor) to a native worker."""
+        """Push the effective idle-unload minutes (setting, or the live floor) to a worker that supports it."""
         row = self.pool.store.row(worker_id)
-        if row is None or row["kind"] != "native":
+        if row is None or (row["kind"] != "native" and not models_capable(row)):
             return
         if row["is_default"]:
             await self.health.sync_idle_setting()
@@ -456,7 +462,7 @@ class LiveManager:
         if row is None or not row["enabled"]:
             raise LiveError(503, "offline", "the session's worker was removed or disabled")
         client, gate = self.pool.client(row), self.pool.gate(row["id"])
-        model = repo_for(row, s.model)
+        model = worker_id_for(row, s.model)
         path = self._pcm(s, channel)
         await asyncio.to_thread(self._write, path, pcm)
         try:

@@ -1,0 +1,241 @@
+"""Loaded faster-whisper models for the CUDA worker: LRU, idle unload and a VRAM pre-flight.
+
+One GPU, so `ModelCache.gpu` is the process-wide lock: every load and every inference holds it, which
+keeps two models from being loaded or run at the same time. `_meta` only guards the dict, so `/health`
+stays answerable while a model loads.
+
+Capacity: `max_loaded` models stay resident and a load always evicts the LRU *before* it starts, so the
+owner's rule "never two CUDA models at once" (`WHISPER_MAX_LOADED=1`) also holds during the load itself.
+
+Sizing: faster-whisper's weights plus a CUDA context / ctranslate2 workspace. Before a load we ask
+`nvidia-smi` for the free VRAM, evict the least recently used model when it is short, and only then
+raise `VRAMInsufficient` (HTTP 507) instead of letting CUDA abort the process.
+"""
+import gc
+import logging
+import shutil
+import subprocess
+import threading
+import time
+from collections import OrderedDict
+from datetime import datetime, timezone
+
+from faster_whisper import WhisperModel
+
+import models
+
+log = logging.getLogger("asr-api.models")
+
+VRAM_OVERHEAD_MB = 900          # CUDA context + ctranslate2 workspace on top of the weights
+MB = 1024 * 1024
+# Load failures that mean "the GPU could not take this model" rather than "the model files are wrong".
+_CUDA_MARKERS = ("cuda", "cublas", "cudnn", "cufft", "curand", "nccl", "out of memory", "out-of-memory",
+                 "device-side", "no kernel image", "invalid device")
+
+
+class VRAMInsufficient(RuntimeError):
+    """Not enough free VRAM for this model, even after evicting the others (HTTP 507)."""
+
+    def __init__(self, need_mb, free_mb, holders, detail=None):
+        super().__init__(f"vram_insufficient: need {need_mb} MB, {free_mb} MB free")
+        self.need_mb = need_mb
+        self.free_mb = free_mb
+        self.holders = holders
+        self.detail = detail
+
+    def payload(self) -> dict:
+        out = {"error": "vram_insufficient", "need_mb": self.need_mb, "free_mb": self.free_mb,
+               "holders": self.holders}
+        if self.detail:
+            out["detail"] = self.detail
+        return out
+
+
+def free_vram_mb() -> int | None:
+    """Free GPU memory in MB (device 0), or None when nvidia-smi cannot answer."""
+    exe = shutil.which("nvidia-smi") or "/usr/bin/nvidia-smi"
+    try:
+        out = subprocess.run(
+            [exe, "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=4, check=True,
+        ).stdout.strip().splitlines()[0]
+        return int(float(out))
+    except Exception:  # noqa: BLE001 - no driver, no GPU, odd output: the caller decides
+        return None
+
+
+def _is_cuda_error(exc: Exception) -> bool:
+    text = f"{type(exc).__name__}: {exc}".lower()
+    return any(marker in text for marker in _CUDA_MARKERS)
+
+
+class ModelCache:
+    """Up to `max_loaded` models stay loaded (LRU), each unloaded after `idle_unload_min` idle minutes."""
+
+    def __init__(self, gpu_lock: threading.Lock, device: str, compute_type: str,
+                 max_loaded: int = 1, idle_unload_min: float = 5.0,
+                 loader=None, free_mb=None):
+        self.gpu = gpu_lock
+        self.device = device
+        self.compute_type = compute_type
+        self.max_loaded = max(1, int(max_loaded))
+        self.idle_unload_min = float(idle_unload_min)
+        self._meta = threading.Lock()
+        self._cache: "OrderedDict[str, WhisperModel]" = OrderedDict()   # least recently used first
+        self._used: dict[str, float] = {}
+        self._loader = loader or self._load
+        self._free_mb = free_mb or free_vram_mb
+        self.started = time.time()
+
+    # ---------------------------------------------------------------- loading
+    def _load(self, path: str) -> WhisperModel:
+        return WhisperModel(path, device=self.device, compute_type=self.compute_type)
+
+    def need_mb(self, model_id: str) -> int:
+        """Weights plus the CUDA context: what a load needs free before it starts."""
+        weights = models.weights_bytes(model_id) or 0
+        return int(weights / MB) + VRAM_OVERHEAD_MB
+
+    def holders(self) -> list[dict]:
+        """The models currently holding VRAM, largest first (for the 507 body)."""
+        with self._meta:
+            ids = list(self._cache)
+        out = [{"name": mid, "mb": self.need_mb(mid)} for mid in ids]
+        return sorted(out, key=lambda h: -h["mb"])
+
+    def _lru_victim(self, keep: str) -> str | None:
+        with self._meta:
+            for mid in self._cache:
+                if mid != keep:
+                    return mid
+        return None
+
+    def _evict_for_capacity(self, incoming: str) -> None:
+        """Free a slot *before* loading: drop LRU models while the cache is full. Caller holds `gpu`.
+
+        This is what keeps two CUDA models off the GPU at once: with `max_loaded=1` the resident model is
+        gone before `incoming` starts allocating, not after it is already resident.
+        """
+        while True:
+            with self._meta:
+                if len(self._cache) < self.max_loaded:
+                    return
+                victim = next((mid for mid in self._cache if mid != incoming), None)
+            if victim is None:
+                return
+            log.info("max_loaded=%d reached; unloading %s before loading %s", self.max_loaded, victim, incoming)
+            self.unload(victim, f"LRU (max {self.max_loaded} loaded, making room for {incoming})")
+
+    def _make_room(self, model_id: str) -> None:
+        """Free-VRAM pre-flight: evict LRU models until `model_id` fits, or raise 507. Caller holds `gpu`."""
+        need = self.need_mb(model_id)
+        while True:
+            free = self._free_mb()
+            if free is None:                      # no nvidia-smi (CPU/dev): let the load decide
+                return
+            if free >= need:
+                return
+            victim = self._lru_victim(model_id)
+            if victim is None:
+                raise VRAMInsufficient(need, free, self.holders())
+            log.info("vram: %d MB free, %d MB needed for %s; unloading %s", free, need, model_id, victim)
+            self.unload(victim, "vram pre-flight")
+
+    def acquire(self, model_id: str) -> WhisperModel:
+        """The loaded model, loading it first if needed. Caller must hold `self.gpu`."""
+        with self._meta:
+            wm = self._cache.get(model_id)
+            if wm is not None:
+                self._cache.move_to_end(model_id)
+                self._used[model_id] = time.time()
+                return wm
+
+        path = models.snapshot(model_id)
+        if path is None:
+            raise models.NotInstalled(model_id)
+
+        need = self.need_mb(model_id)
+        self._evict_for_capacity(model_id)      # a slot first: never load next to a model we must drop anyway
+        self._make_room(model_id)
+        t0 = time.time()
+        try:
+            wm = self._loader(str(path))
+        except Exception as exc:  # noqa: BLE001 - a CUDA failure must become a 507, not a dead worker
+            gc.collect()
+            if not _is_cuda_error(exc):
+                raise
+            free = self._free_mb()
+            log.error("loading %s failed on the GPU (%s MB free): %s", model_id, free, exc)
+            raise VRAMInsufficient(need, free, self.holders(), detail=f"{type(exc).__name__}: {exc}"[:300]) \
+                from exc
+        log.info("loaded %s from %s in %.1fs", model_id, path, time.time() - t0)
+
+        with self._meta:
+            self._cache[model_id] = wm
+            self._cache.move_to_end(model_id)
+            self._used[model_id] = time.time()
+        return wm
+
+    # ---------------------------------------------------------------- unloading
+    def unload(self, model_id: str | None = None, reason: str = "requested") -> bool:
+        """Drop one model, or all of them. Caller must hold `gpu` (or hold nothing, when idle)."""
+        with self._meta:
+            ids = [mid for mid in self._cache if model_id in (None, mid)]
+            for mid in ids:
+                self._cache.pop(mid, None)
+                self._used.pop(mid, None)
+        if not ids:
+            return False
+        gc.collect()                               # ctranslate2 releases the CUDA buffers on destruction
+        log.info("unloaded %s (%s)", ", ".join(ids), reason)
+        return True
+
+    def maybe_idle_unload(self) -> list[str]:
+        """Unload models idle for `idle_unload_min`; skipped while a request holds the GPU."""
+        idle_s = self.idle_unload_min * 60
+        now = time.time()
+        with self._meta:
+            due = [mid for mid in self._cache if now - self._used.get(mid, now) >= idle_s]
+        if not due:
+            return []
+        if not self.gpu.acquire(blocking=False):
+            return []
+        done = []
+        try:
+            now = time.time()
+            with self._meta:                       # a request may have run while we waited for the lock
+                due = [mid for mid in due if now - self._used.get(mid, now) >= idle_s]
+            for mid in due:
+                if self.unload(mid, f"idle {(now - self._used.get(mid, now)) / 60:.1f} min"):
+                    done.append(mid)
+        finally:
+            self.gpu.release()
+        return done
+
+    # ---------------------------------------------------------------- info
+    def set_idle_unload_min(self, value) -> float:
+        if isinstance(value, bool):
+            raise ValueError("idle_unload_min must be a number")
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            raise ValueError("idle_unload_min must be a number")
+        if not 0 <= v <= 24 * 60:
+            raise ValueError("idle_unload_min must be between 0 and 1440")
+        self.idle_unload_min = v
+        log.info("idle_unload_min set to %s", v)
+        return v
+
+    def stats(self) -> dict:
+        with self._meta:
+            loaded = list(self._cache)
+            last = max(self._used.values()) if self._used else None
+        loaded_bytes = sum(models.weights_bytes(mid) or 0 for mid in loaded)
+        return {
+            "loaded_models": loaded,
+            "max_loaded": self.max_loaded,
+            "idle_unload_min": self.idle_unload_min,
+            "loaded_bytes": loaded_bytes,
+            "last_used_at": datetime.fromtimestamp(last, timezone.utc).isoformat(timespec="seconds")
+            if last else None,
+        }

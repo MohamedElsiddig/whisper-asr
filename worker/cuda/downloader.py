@@ -1,0 +1,194 @@
+"""Model downloads for the CUDA worker: one at a time, cancellable, into the Hugging Face cache.
+
+The actual fetch is `huggingface_hub.snapshot_download(repo, cache_dir=MODELS_ROOT)` run in a **child
+process**, so `POST /download/cancel` can terminate a slow download without touching the API process.
+`HF_HUB_DISABLE_XET=1` keeps the child on the plain HTTP protocol, whose `.incomplete` blobs make
+"bytes on disk / total from the Hub" an honest progress bar.
+
+State (same shape as the native worker's):
+    {status: idle|running|done|cancelled|failed, model_id, bytes, total, error, started_at, finished_at}
+"""
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from datetime import datetime, timezone
+
+import models
+
+log = logging.getLogger("asr-api.download")
+
+# The child's whole body: the repo and the cache root arrive as argv, so nothing of ours is imported there.
+CHILD = (
+    "import sys\n"
+    "from huggingface_hub import snapshot_download\n"
+    "snapshot_download(repo_id=sys.argv[1], cache_dir=sys.argv[2])\n"
+)
+
+
+class DownloadNotAllowed(PermissionError):
+    """The repo is not in `WHISPER_DOWNLOAD_ALLOWLIST` (HTTP 403)."""
+
+
+class DownloadBusy(RuntimeError):
+    """Another download is already running (HTTP 409)."""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def hub_total(repo: str) -> int | None:
+    """Download size from the Hub's file metadata; None when the Hub cannot be asked."""
+    try:
+        from huggingface_hub import HfApi
+        info = HfApi().model_info(repo, files_metadata=True)
+        return sum((s.size or 0) for s in (info.siblings or [])) or None
+    except Exception as exc:  # noqa: BLE001 - offline: the download still runs, just without a total
+        log.warning("could not read the size of %s from the Hub: %s", repo, exc)
+        return None
+
+
+class Downloader:
+    """Owns the download state. `runner(repo, cache_root) -> (returncode, stderr)` performs one download;
+    it is a child process here and a stub in tests."""
+
+    def __init__(self, runner=None):
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+        self._cancel_requested = False      # set until the download thread stops; blocks a new start
+        self._runner = runner or self._download_child
+        self._state = {
+            "status": "idle", "model_id": None, "bytes": 0, "total": None, "error": None,
+            "started_at": None, "finished_at": None,
+        }
+
+    # ---------------------------------------------------------------- state
+    def snapshot(self) -> dict:
+        with self._lock:
+            st = dict(self._state)
+        if st["status"] == "running" and st["model_id"]:
+            st["bytes"] = models.bytes_on_disk(models.repo_dir(st["model_id"]))
+        return st
+
+    # ---------------------------------------------------------------- control
+    def start(self, model_id: str) -> dict:
+        known = models.resolve(model_id)
+        if known is None:
+            raise models.UnknownModel(f"unknown model: {model_id!r}; known: {', '.join(models.KNOWN)}")
+        if not models.downloadable(known):
+            raise DownloadNotAllowed(
+                f"model_id not allowed; allowed: {', '.join(models.download_allowlist())}")
+
+        dest = models.repo_dir(known)
+        with self._lock:
+            if self._state["status"] == "running":
+                raise DownloadBusy(f"a download is already running ({self._state['model_id']})")
+            if self._cancel_requested:
+                # A cancelled download's child may still be starting/writing into the same repo dir.
+                raise DownloadBusy("the previous download is still cancelling")
+            # Never re-download or touch a model that is already usable.
+            if models.present(known):
+                size = models.bytes_on_disk(dest)
+                self._state.update(status="done", model_id=known, bytes=size, total=size, error=None,
+                                   started_at=_now(), finished_at=_now())
+                return dict(self._state)
+            self._state.update(status="running", model_id=known, bytes=0, total=None, error=None,
+                               started_at=_now(), finished_at=None)
+        threading.Thread(target=self._run, args=(known,), daemon=True, name="download").start()
+        return self.snapshot()
+
+    def cancel(self) -> dict:
+        with self._lock:
+            if self._state["status"] != "running":
+                raise DownloadBusy("no download is running")
+            self._state["status"] = "cancelled"
+            # `_download_child` may not have registered its process yet; the flag makes it terminate as soon as
+            # it does, and keeps a new `start()` out until the download thread has really stopped.
+            self._cancel_requested = True
+            model_id = self._state["model_id"]
+            proc = self._proc
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        with self._lock:
+            cleaned_by_thread = not self._cancel_requested   # `_run` already removed the partial files
+        if not cleaned_by_thread:            # still cancelling, so `start()` is refused: safe to remove here
+            self._remove_partial(model_id)
+        with self._lock:
+            self._state.update(bytes=0, finished_at=_now())
+        log.info("download of %s cancelled, partial files removed", model_id)
+        return self.snapshot()
+
+    # ---------------------------------------------------------------- internals
+    @staticmethod
+    def _remove_partial(model_id: str) -> None:
+        """Delete a half-downloaded repo folder. A model that is present is never touched."""
+        if model_id is None or models.present(model_id):
+            return
+        dest = models.repo_dir(model_id)
+        root = os.path.realpath(models.MODELS_ROOT) + os.sep
+        if os.path.realpath(dest).startswith(root):
+            shutil.rmtree(dest, ignore_errors=True)
+
+    def _download_child(self, repo: str, cache_root: str) -> tuple[int, str]:
+        """Run one download in a child process (terminable from `cancel`)."""
+        env = {**os.environ, "HF_HUB_DISABLE_XET": "1"}
+        proc = subprocess.Popen(
+            [sys.executable, "-c", CHILD, repo, cache_root],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=env,
+        )
+        with self._lock:
+            self._proc = proc
+            cancelled = self._cancel_requested    # `cancel()` ran before the process was registered
+        if cancelled:
+            log.info("download %s was cancelled before its process registered; terminating it", repo)
+            proc.terminate()
+        try:
+            _, err = proc.communicate()
+        finally:
+            with self._lock:
+                self._proc = None
+        return proc.returncode, err or ""
+
+    def _run(self, model_id: str) -> None:
+        repo = models.repo(model_id)
+        try:
+            total = hub_total(repo)
+            with self._lock:
+                if self._state["status"] != "running":
+                    return
+                self._state["total"] = total
+            log.info("download %s (%s) -> %s", model_id, repo, models.repo_dir(model_id))
+            code, err = self._runner(repo, models.MODELS_ROOT)
+            with self._lock:
+                if self._state["status"] == "cancelled":
+                    return
+                if code == 0 and models.present(model_id):
+                    self._state.update(status="done", bytes=models.bytes_on_disk(models.repo_dir(model_id)),
+                                       finished_at=_now())
+                else:
+                    self._state.update(status="failed", finished_at=_now(),
+                                       error=(err or f"exit {code}").strip()[-500:])
+                log.info("download %s finished: %s", model_id, self._state["status"])
+        except Exception as exc:  # network, auth, disk: report it, never take the worker down
+            log.exception("download %s failed", model_id)
+            with self._lock:
+                if self._state["status"] == "running":
+                    self._state.update(status="failed", error=f"{type(exc).__name__}: {exc}"[:500],
+                                       finished_at=_now())
+        finally:
+            with self._lock:
+                self._proc = None
+                cancelling = self._cancel_requested
+            if cancelling:
+                # The child may have been terminated by `_download_child` and have written after `cancel()`'s
+                # own cleanup, so check again before the next download can use the repo dir.
+                self._remove_partial(model_id)
+            with self._lock:
+                self._cancel_requested = False      # only now may `start()` begin a new download

@@ -4,6 +4,7 @@
 #   sh worker/test_host_helper.sh
 set -u
 SRC=$(cd "$(dirname "$0")" && pwd)/host-helper.sh
+SETUP_SRC=$(cd "$(dirname "$SRC")" && pwd)/setup.sh
 T=$(mktemp -d "${TMPDIR:-/tmp}/helper-test.XXXXXX")
 PASS=0; FAIL=0
 cleanup_all() {
@@ -42,10 +43,11 @@ case "$1" in
         echo "mode=full"; echo "worker_running=0"; echo "apple_silicon=1" ;;
   create-env) mkdir -p "$APP_ENV/bin" ;;
   uninstall) rm -rf "$APP_ENV"; echo "removed $APP_ENV" ;;
+  gpu-start) exec sh "$REAL_SETUP" gpu-start ;;
 esac
 exit 0
 EOF
-  export STUB_CALLS="$T/calls" STUB_ROOT="$T/repo" HOME="$T/home" HELPER_SETUP_SH="$T/repo/worker/stub-setup.sh"
+  export STUB_CALLS="$T/calls" STUB_ROOT="$T/repo" REAL_SETUP="$SETUP_SRC" HOME="$T/home" HELPER_SETUP_SH="$T/repo/worker/stub-setup.sh"
   export HELPER_POLL_SEC=0.2
   unset RUN_DIR
   H="$T/repo/run/helper"
@@ -112,10 +114,34 @@ check "symlinked requests are ignored" '[ ! -e "$H/requests/link-00001.json" ] &
 check "oversized requests are rejected" 'has "$H/status/big-00001.json" "too large"'
 check "no setup step ran for rejected requests" '! grep -qv info "$T/calls"'
 
-# --- start_gpu (P7) ---
+# --- start_gpu (P7): setup.sh gpu-start runs the vendored CUDA compose file ---
+cat > "$T/bin/docker" <<'EOF'
+#!/bin/sh
+echo "$*" >> "$FAKE_DOCKER_CALLS"
+case "$*" in
+  "compose version") echo "Docker Compose version v2.29.0" ;;
+  "compose -f "*" up -d") echo " Container whisper-asr-api  Started" ;;
+  "compose -f "*" ps") echo "whisper-asr-api  whisper-asr-api:local  Up 2 seconds  0.0.0.0:9000->9000/tcp" ;;
+esac
+exit 0
+EOF
+chmod +x "$T/bin/docker"
+: > "$T/docker.calls"
+export FAKE_DOCKER_CALLS="$T/docker.calls"
+helper stop >/dev/null
+PATH="$T/bin:$PATH" helper start >/dev/null
 request gpu-00001 '{"id":"gpu-00001","action":"start_gpu"}'
-wait_for 5 done_any gpu-00001
-check "start_gpu fails: not built yet (P7)" 'status_is gpu-00001 failed && has "$H/status/gpu-00001.json" "\"error\": \"not built yet (P7)\""'
+wait_for 10 done_any gpu-00001
+check "start_gpu succeeds" 'status_is gpu-00001 done' "$(cat "$H/status/gpu-00001.json" 2>/dev/null)"
+check "start_gpu calls setup.sh gpu-start" 'grep -q "^gpu-start$" "$T/calls"' "$(cat "$T/calls")"
+check "start_gpu runs docker compose up -d" 'grep -q "compose -f .*worker/cuda/docker-compose.yaml up -d" "$T/docker.calls"' "$(cat "$T/docker.calls")"
+check "start_gpu prints docker compose ps" 'grep -q "compose -f .*worker/cuda/docker-compose.yaml ps" "$T/docker.calls"' "$(cat "$T/docker.calls")"
+check "start_gpu logs where the cache is expected" 'has "$H/logs/gpu-00001.log" "MODELS_DIR=./models DATA_DIR=./data"'
+echo gpu-start > "$T/repo/stub.fail"
+request gpu-00002 '{"id":"gpu-00002","action":"start_gpu"}'
+wait_for 10 done_any gpu-00002
+check "start_gpu failure uses the generic error path" 'status_is gpu-00002 failed && has "$H/status/gpu-00002.json" "Starting GPU worker failed: stub gpu-start broke"' "$(cat "$H/status/gpu-00002.json" 2>/dev/null)"
+rm -f "$T/repo/stub.fail"
 
 # --- a failing step ---
 echo install > "$T/repo/stub.fail"

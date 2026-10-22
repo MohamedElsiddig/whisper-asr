@@ -36,7 +36,7 @@ services:
     # Stable name for the Claude Desktop stdio config: docker exec -i whisper-asr-app-1 ...
     container_name: whisper-asr-app-1
     ports:
-      - 127.0.0.1:9000:9000
+      - ${APP_BIND:-127.0.0.1}:${APP_HOST_PORT:-9000}:9000
     restart: unless-stopped
 
   # `make dev`: API with --reload (src bind-mounted) + Vite dev server. Stop `app` first (make dev does).
@@ -46,7 +46,7 @@ services:
     command: ["uvicorn", "whisper_app.main:app_factory", "--factory", "--host", "0.0.0.0", "--port", "9000",
               "--reload", "--reload-dir", "/app/src"]
     ports:
-      - 127.0.0.1:9000:9000
+      - ${APP_BIND:-127.0.0.1}:${APP_HOST_PORT:-9000}:9000
     volumes:
       - whisper-data:/data
       - ${HOME}/Downloads:${HOME}/Downloads:ro

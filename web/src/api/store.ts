@@ -269,6 +269,7 @@ export function start() {
   loadSettings();
   loadProviders();
   loadWorkers(true);
+  loadHost(); // platform (macOS/Linux) is needed by the models + setup UI on every page
   connect();
   // Fallback poll while the event stream is down.
   pollTimer = setInterval(() => {

@@ -18,6 +18,7 @@ RUN /usr/src/.venv/bin/pip install --no-cache-dir \
 ENV LD_LIBRARY_PATH=/usr/src/.venv/lib/python3.11/site-packages/nvidia/cublas/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/cudnn/lib:$LD_LIBRARY_PATH
 
 WORKDIR /work
+COPY models.py modelcache.py downloader.py /work/
 COPY server.py /work/server.py
 COPY static /work/static
 

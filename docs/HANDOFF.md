@@ -111,6 +111,18 @@ only. **S2** Linux app run isolated: C3 + C4 + C9 + C10 (owner: 2, 2b). **S3** m
 H3 cache move + C6 `start_gpu` (owner: 5, 7). **S4** homelab decommission + publish from the Mac
 (owner: 1, 3, 4, 6).
 
+## P7 built (23 Oct): dual-model CUDA, VRAM, platform-aware console
+
+Shipped and verified on the laptop, uncommitted until this stage's commit:
+- **Worker** (`worker/cuda/`): per-request `model` (Turbo/Large-v3), one resident model at a time (`WHISPER_MAX_LOADED=1`, evict before load), idle unload (5 min), `POST /download|/download/cancel|/config`, `404 model_not_installed`, `507 vram_insufficient`, `/health` + `/api/system` list both models with `present/loaded`, `loaded_models`, `download`. New modules are bind-mounted read-only so the tree and the running worker cannot drift.
+- **App**: jobs send the right worker model id (`worker_id_for`), Live always Turbo, finals Large-v3, capability detection requires the CUDA marker (`models_root`/`max_loaded`), downloads proxied to the worker, `/health` carries `mem_kind`, `gpu_name`, `loaded_model`, real VRAM, and the builtin native worker is disabled on Linux (including when `host.json` arrives late).
+- **Setup**: the CUDA worker is built and started from this repo (`gpu-start` builds the base + API images on first use), auto-registered as `GPU worker (this machine)` and made default. App on `0.0.0.0:8010`; `worker/cuda/models` is the only cache.
+- **Console**: platform-aware copy and pills, VRAM KPI/System row, loaded-model pill (shows `large-v3` while the configured model stays Turbo), 162 web tests.
+
+Verified: backend **346 passed / 1 skipped / 2 known-unrelated failures** (`test_filters_call`, `test_mcp`); worker **27** tests; web **162**. Live: a Large-v3 final job → 11 segments, `loaded_models: ['large-v3']`, GPU **3939 MiB**, pill `large-v3`; Turbo job earlier. Owner decisions in force: max one model, idle unload on, Large-v3 default final, LAN exposed.
+
+Still open: the Models/download card and the Live/final/per-job model pickers on Linux (design mockups in progress), the optional access password (designed, not built), hardware QA (A/B, OOM with LM Studio, Hermes regression), and the worker's management routes are on the LAN without auth (accepted for now; the app password will not cover them).
+
 ## What this is
 A local transcription console and API. The owner's LM Studio MLX model `~/.lmstudio/models/mlx-community/whisper-large-v3-turbo`
 runs on the Mac GPU. A web UI, a REST API, OpenAI/Groq-compatible `/v1` + `/openai/v1`, an MCP server (HTTP + stdio), audio retention, and document

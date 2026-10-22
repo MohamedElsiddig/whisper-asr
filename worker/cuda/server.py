@@ -7,6 +7,11 @@ OpenAI surface (unchanged, Hermes STT depends on this):
   POST /v1/audio/transcriptions
   POST /v1/audio/translations
 
+Model management (this worker's own, at the origin):
+  POST /download                    -> {"model_id": id} start a Hugging Face snapshot download
+  POST /download/cancel             -> stop it and remove the partial files
+  POST /config                      -> {"idle_unload_min": n}
+
 Dashboard surface:
   GET    /                          -> dashboard (static/index.html)
   POST   /api/jobs                  -> upload a recording, queue a transcription
@@ -16,6 +21,12 @@ Dashboard surface:
   DELETE /api/jobs/{id}             -> forget a record (audio is never retained)
   GET    /api/stats                 -> KPI strip + chart series
   GET    /api/system                -> GPU / model / queue / uptime
+
+Two models (decision 24 semantics): `large-v3-turbo` serves live transcription, `large-v3` final
+transcripts, picked per request by the `model` form field. Unknown names such as `whisper-1` are served
+by the default (Hermes never sees an error); a known model whose files are missing is 404
+`model_not_installed`. Up to WHISPER_MAX_LOADED models stay in VRAM (LRU), each unloaded after
+WHISPER_IDLE_UNLOAD_MIN idle minutes.
 
 One GPU: every transcription serialises behind a single lock, and `queue` reports
 what is genuinely waiting rather than pretending concurrency.
@@ -29,23 +40,28 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Optional
 
 import uvicorn
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from faster_whisper import WhisperModel
+
+import modelcache
+import models
+from downloader import DownloadBusy, DownloadNotAllowed, Downloader
+from modelcache import ModelCache, VRAMInsufficient
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("asr-api")
 
-MODEL_NAME = os.environ.get("WHISPER_MODEL", "large-v3-turbo")
-MODEL_DIR = os.environ.get("WHISPER_MODEL_DIR", "")
+DEFAULT_MODEL = models.default_id()                  # `WHISPER_MODEL`, as a known id (`large-v3-turbo`)
 DEVICE = os.environ.get("WHISPER_DEVICE", "cuda")
 COMPUTE = os.environ.get("WHISPER_COMPUTE", "float16")
 BEAM = int(os.environ.get("WHISPER_BEAM", "5"))
 PRELOAD = os.environ.get("WHISPER_PRELOAD", "1") != "0"
+MAX_LOADED = int(os.environ.get("WHISPER_MAX_LOADED", "1"))   # 1 = never two CUDA models resident; >=2 is
+                                                             # opt-in and needs the free VRAM for both
+IDLE_UNLOAD_MIN = float(os.environ.get("WHISPER_IDLE_UNLOAD_MIN", "5"))
 PORT = int(os.environ.get("PORT", "9000"))
 VAD = os.environ.get("WHISPER_VAD", "1") != "0"
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "200"))
@@ -56,10 +72,10 @@ STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 STARTED_AT = time.time()
 
-app = FastAPI(title="local-whisper-api", version="1.1")
-_model: Optional[WhisperModel] = None
-_model_lock = threading.Lock()      # one GPU, so transcriptions serialise
-_load_lock = threading.Lock()
+app = FastAPI(title="local-whisper-api", version="1.2")
+_model_lock = threading.Lock()      # one GPU, so loads and transcriptions serialise
+CACHE = ModelCache(_model_lock, DEVICE, COMPUTE, max_loaded=MAX_LOADED, idle_unload_min=IDLE_UNLOAD_MIN)
+DOWNLOAD = Downloader()
 
 # ---------------------------------------------------------------- job store
 
@@ -137,20 +153,55 @@ def _public(rec: dict, with_segments: bool = False) -> dict:
 # ---------------------------------------------------------------- model
 
 
-def get_model() -> WhisperModel:
-    global _model
-    if _model is not None:
-        return _model
-    with _load_lock:
-        if _model is None:
-            t0 = time.time()
-            kwargs = {"device": DEVICE, "compute_type": COMPUTE}
-            if MODEL_DIR:
-                kwargs["download_root"] = MODEL_DIR
-            log.info("loading %s on %s (%s)", MODEL_NAME, DEVICE, COMPUTE)
-            _model = WhisperModel(MODEL_NAME, **kwargs)
-            log.info("model ready in %.1fs", time.time() - t0)
-    return _model
+def resolve_requested(requested: str) -> tuple[str, str | None]:
+    """Request `model` -> (id to serve, note).
+
+    Unknown names (Hermes and other OpenAI clients send `whisper-1`) fall back to the default and get a
+    note so the job record shows what happened. A known model that is not on disk raises
+    `models.NotInstalled` (404 `model_not_installed`), which only fails that request.
+    """
+    value = (requested or "").strip()
+    model_id = models.resolve(value)
+    note = None
+    if model_id is None:
+        if value:
+            note = f"served by {DEFAULT_MODEL} (requested {value})"
+        model_id = DEFAULT_MODEL
+    if models.resolve(model_id) is not None and not models.present(model_id):
+        raise models.NotInstalled(model_id)
+    return model_id, note
+
+
+def _models_info(stats: dict | None = None) -> list[dict]:
+    """One row per known model for /health and /api/system (same shape as the native worker)."""
+    stats = stats or CACHE.stats()
+    loaded = set(stats["loaded_models"])
+    out = []
+    for model_id in models.ids():
+        present = models.present(model_id)
+        expected = models.size_bytes(model_id)
+        out.append({
+            "id": model_id,
+            "name": models.name(model_id),
+            "present": present,
+            "loaded": model_id in loaded,
+            "size_bytes": (models.installed_bytes(model_id) if present else expected) or expected,
+            "default": model_id == DEFAULT_MODEL,
+            "downloadable": models.downloadable(model_id),
+        })
+    return out
+
+
+def _model_not_installed(exc: models.NotInstalled) -> JSONResponse:
+    """OpenAI-shaped 404; the app looks for the `model_not_installed: <id>` string."""
+    return JSONResponse(
+        {"error": {"message": str(exc), "type": "invalid_request_error", "code": "model_not_installed"}},
+        status_code=404,
+    )
+
+
+def _vram_insufficient(exc: VRAMInsufficient) -> JSONResponse:
+    return JSONResponse(exc.payload(), status_code=507)
 
 
 # ---------------------------------------------------------------- formatting
@@ -182,6 +233,7 @@ def _run(job_id: str, path: str, language: str, task: str, prompt: str, temperat
     """Transcribe one file. Runs on a worker thread; the GPU lock serialises callers."""
     global _waiting
     _waiting += 1
+    queued = True
     try:
         _update_job(job_id, status="queued")
         temp_val = None
@@ -193,9 +245,10 @@ def _run(job_id: str, path: str, language: str, task: str, prompt: str, temperat
 
         with _model_lock:
             _waiting -= 1
+            queued = False
             _update_job(job_id, status="running", started_at=_now())
             t0 = time.time()
-            wm = get_model()
+            wm = CACHE.acquire(DEFAULT_MODEL)
             temp_kwargs = {"temperature": temp_val} if temp_val is not None else {}
             segments_iter, info = wm.transcribe(
                 path,
@@ -216,6 +269,8 @@ def _run(job_id: str, path: str, language: str, task: str, prompt: str, temperat
                 for i, s in enumerate(segments_iter)
             ]
             elapsed = time.time() - t0
+            if CACHE.idle_unload_min == 0:
+                CACHE.unload(DEFAULT_MODEL, "idle_unload_min=0")
 
         text = " ".join(s["text"] for s in segments).strip()
         _update_job(
@@ -232,9 +287,9 @@ def _run(job_id: str, path: str, language: str, task: str, prompt: str, temperat
             segment_count=len(segments),
         )
         log.info(
-            "job %s ok dur=%.1fs lang=%s segs=%d in %.1fs (%.1fx)",
+            "job %s ok dur=%.1fs lang=%s segs=%d in %.1fs (%.1fx) model=%s",
             job_id, info.duration, info.language, len(segments), elapsed,
-            (info.duration / elapsed) if elapsed else 0,
+            (info.duration / elapsed) if elapsed else 0, DEFAULT_MODEL,
         )
     except Exception as exc:  # noqa: BLE001
         log.exception("job %s failed", job_id)
@@ -243,6 +298,8 @@ def _run(job_id: str, path: str, language: str, task: str, prompt: str, temperat
         except KeyError:
             pass
     finally:
+        if queued:
+            _waiting -= 1
         try:
             os.unlink(path)
         except OSError:
@@ -258,43 +315,56 @@ def _gpu() -> dict:
     exe = shutil.which("nvidia-smi") or "/usr/bin/nvidia-smi"
     try:
         out = subprocess.run(
-            [exe, "--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu",
+            [exe, "--query-gpu=name,memory.used,memory.total,memory.free,utilization.gpu,temperature.gpu",
              "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=4, check=True,
         ).stdout.strip().splitlines()[0]
-        name, used, total, util, temp = [p.strip() for p in out.split(",")]
+        name, used, total, free, util, temp = [p.strip() for p in out.split(",")]
         return {
             "gpu": name,
             "vram_used_mb": int(float(used)),
             "vram_total_mb": int(float(total)),
+            "vram_free_mb": int(float(free)),
             "util_pct": int(float(util)),
             "temp_c": int(float(temp)),
         }
     except Exception:  # noqa: BLE001
-        return {"gpu": None, "vram_used_mb": None, "vram_total_mb": None,
+        return {"gpu": None, "vram_used_mb": None, "vram_total_mb": None, "vram_free_mb": None,
                 "util_pct": None, "temp_c": None}
+
+
+def _sys() -> dict:
+    """The GPU block, cached for 3 s: nvidia-smi is not free and /health is polled."""
+    if time.time() - _sys_cache["at"] > 3:
+        _sys_cache["data"] = _gpu()
+        _sys_cache["at"] = time.time()
+    return _sys_cache["data"] or _gpu()
 
 
 @app.get("/api/system")
 def api_system():
-    if time.time() - _sys_cache["at"] > 3:                 # nvidia-smi is not free
-        _sys_cache["data"] = _gpu()
-        _sys_cache["at"] = time.time()
+    stats = CACHE.stats()
     with _store_lock:
         waiting = _waiting
     return {
         "status": "ok",
-        "model": MODEL_NAME,
+        "model": DEFAULT_MODEL,
         "device": DEVICE,
         "compute_type": COMPUTE,
         "beam": BEAM,
         "vad": VAD,
-        "loaded": _model is not None,
+        "loaded": bool(stats["loaded_models"]),
         "uptime_s": round(time.time() - STARTED_AT, 1),
         "queue": max(waiting, 0),
         "max_upload_mb": MAX_UPLOAD_MB,
         "jobs_retained": len(_order),
-        **(_sys_cache["data"] or _gpu()),
+        "models": _models_info(stats),
+        "loaded_models": stats["loaded_models"],
+        "max_loaded": stats["max_loaded"],
+        "idle_unload_min": stats["idle_unload_min"],
+        "models_root": models.MODELS_ROOT,
+        "download": DOWNLOAD.snapshot(),
+        **_sys(),
     }
 
 
@@ -366,6 +436,7 @@ async def api_create_job(
         "language": None,
         "language_probability": None,
         "task": "translate" if task == "translate" else "transcribe",
+        "model": DEFAULT_MODEL,
         "segment_count": None,
         "text": None,
         "error": None,
@@ -434,18 +505,72 @@ def api_delete_job(job_id: str):
 
 @app.get("/health")
 def health():
+    stats = CACHE.stats()
     return {
         "status": "ok",
-        "model": MODEL_NAME,
+        "model": DEFAULT_MODEL,
         "device": DEVICE,
         "compute_type": COMPUTE,
-        "loaded": _model is not None,
+        "loaded": bool(stats["loaded_models"]),
+        "models": _models_info(stats),
+        "loaded_models": stats["loaded_models"],
+        "max_loaded": stats["max_loaded"],
+        "idle_unload_min": stats["idle_unload_min"],
+        "models_root": models.MODELS_ROOT,
+        "download": DOWNLOAD.snapshot(),
+        "vram_free_mb": _sys().get("vram_free_mb"),
     }
 
 
 @app.get("/v1/models")
-def models():
-    return {"object": "list", "data": [{"id": MODEL_NAME, "object": "model", "owned_by": "local"}]}
+def models_list():
+    """Installed models plus the default, so an OpenAI client sees what it may ask for."""
+    data = []
+    for model_id in models.ids():
+        installed = models.present(model_id)
+        if not installed and model_id != DEFAULT_MODEL:
+            continue
+        data.append({"id": model_id, "object": "model", "owned_by": "local", "installed": installed})
+    return {"object": "list", "data": data}
+
+
+# ---------------------------------------------------------------- models: download + config
+
+
+@app.post("/download")
+def download_model(body: dict | None = Body(default=None)):
+    model_id = (body or {}).get("model_id") or DEFAULT_MODEL
+    if not isinstance(model_id, str) or not model_id.strip():
+        return JSONResponse({"error": "model_id must be a non-empty string"}, status_code=400)
+    try:
+        state = DOWNLOAD.start(model_id)
+    except models.UnknownModel as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except DownloadNotAllowed as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    except DownloadBusy as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return JSONResponse({"download": state}, status_code=202)
+
+
+@app.post("/download/cancel")
+def download_cancel():
+    try:
+        return {"download": DOWNLOAD.cancel()}
+    except DownloadBusy as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+
+
+@app.post("/config")
+def set_config(body: dict | None = Body(default=None)):
+    value = (body or {}).get("idle_unload_min")
+    if value is None:
+        return JSONResponse({"error": 'expected {"idle_unload_min": number}'}, status_code=400)
+    try:
+        idle = CACHE.set_idle_unload_min(value)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ok": True, "idle_unload_min": idle, **CACHE.stats()}
 
 
 @app.post("/v1/audio/transcriptions")
@@ -459,7 +584,14 @@ async def transcribe(
     temperature: str = Form(default=""),
     task: str = Form(default="transcribe"),
 ):
-    """Unchanged OpenAI-compatible path. Records one row per request for the dashboard."""
+    """OpenAI-compatible path. `model` picks the model per request (turbo for live, large-v3 for finals);
+    an unknown name is served by the default with a note (Hermes sends `whisper-1`)."""
+    try:
+        served, note = resolve_requested(model)
+    except models.NotInstalled as exc:
+        log.info("request for a model that is not installed: %s", exc)
+        return _model_not_installed(exc)
+
     raw = await file.read()
     if not raw:
         return JSONResponse({"error": {"message": "empty file", "type": "invalid_request_error"}}, 400)
@@ -473,11 +605,6 @@ async def transcribe(
     tmp = f"/tmp/asr-{job_id}{suffix}"
     with open(tmp, "wb") as fh:
         fh.write(raw)
-
-    requested = (model or "").strip()
-    note = None
-    if requested and requested != MODEL_NAME:
-        note = f"served by {MODEL_NAME} (requested {requested})"
 
     temp_val = None
     try:
@@ -497,6 +624,7 @@ async def transcribe(
         "duration_s": None, "processing_s": None, "speed": None,
         "language": None, "language_probability": None,
         "task": "translate" if task == "translate" else "transcribe",
+        "model": served,
         "segment_count": None, "text": None, "error": None,
         "source": "api",
     }
@@ -505,11 +633,13 @@ async def transcribe(
 
     global _waiting
     _waiting += 1
+    queued = True
     t0 = time.time()
     try:
         with _model_lock:
             _waiting -= 1
-            wm = get_model()
+            queued = False
+            wm = CACHE.acquire(served)
             temp_kwargs = {"temperature": temp_val} if temp_val is not None else {}
             segments_iter, info = wm.transcribe(
                 tmp,
@@ -526,8 +656,16 @@ async def transcribe(
                 no_speech_threshold=0.6,
             )
             segments = list(segments_iter)
+            if CACHE.idle_unload_min == 0:
+                CACHE.unload(served, "idle_unload_min=0")
+    except VRAMInsufficient as exc:
+        log.error("transcription failed: %s", exc)
+        try:
+            _update_job(job_id, status="failed", finished_at=_now(), error=str(exc))
+        except KeyError:
+            pass
+        return _vram_insufficient(exc)
     except Exception as exc:  # noqa: BLE001
-        _waiting -= 1
         log.exception("transcription failed")
         try:
             _update_job(job_id, status="failed", finished_at=_now(), error=str(exc))
@@ -535,6 +673,8 @@ async def transcribe(
             pass
         return JSONResponse({"error": {"message": str(exc), "type": "server_error"}}, 500)
     finally:
+        if queued:
+            _waiting -= 1
         try:
             os.unlink(tmp)
         except OSError:
@@ -558,9 +698,9 @@ async def transcribe(
         pass
 
     log.info(
-        "ok dur=%.1fs lang=%s p=%.2f segs=%d in %.1fs (%.1fx)",
+        "ok dur=%.1fs lang=%s p=%.2f segs=%d in %.1fs (%.1fx) model=%s",
         info.duration, info.language, info.language_probability, len(segments), elapsed,
-        (info.duration / elapsed) if elapsed else 0,
+        (info.duration / elapsed) if elapsed else 0, served,
     )
 
     fmt = (response_format or "json").lower()
@@ -577,6 +717,7 @@ async def transcribe(
         "language": info.language,
         "duration": round(info.duration, 3),
         "processing_seconds": round(elapsed, 2),
+        "model": served,
     }
     if note:
         body["served_by_note"] = note
@@ -602,8 +743,39 @@ if os.path.isdir(STATIC_DIR):
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-if PRELOAD:
-    threading.Thread(target=get_model, daemon=True).start()
+
+def _preload() -> None:
+    """Warm the default model so the first live request does not pay the load. Safe to fail."""
+    with _model_lock:
+        try:
+            CACHE.acquire(DEFAULT_MODEL)
+        except Exception as exc:  # noqa: BLE001 - missing files / no VRAM: the request path reports it
+            log.warning("preload of %s failed (%s); the first request will retry", DEFAULT_MODEL, exc)
+
+
+def _idle_loop() -> None:
+    while True:
+        time.sleep(10)
+        try:
+            dropped = CACHE.maybe_idle_unload()
+            if dropped:
+                log.info("idle unload: %s", ", ".join(dropped))
+        except Exception:  # noqa: BLE001 - never let the loop die
+            log.exception("idle check failed")
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    threading.Thread(target=_idle_loop, daemon=True, name="idle-unload").start()
+    if PRELOAD:
+        threading.Thread(target=_preload, daemon=True, name="preload").start()
+    if models.resolve(DEFAULT_MODEL) is None:
+        log.warning("WHISPER_MODEL=%s is not a known model; known: %s", DEFAULT_MODEL,
+                    ", ".join(models.KNOWN))
+    log.info("models_root=%s default=%s max_loaded=%d idle_unload_min=%s models=%s",
+             models.MODELS_ROOT, DEFAULT_MODEL, MAX_LOADED, IDLE_UNLOAD_MIN,
+             [m["id"] for m in _models_info()])
+
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=PORT, log_level="info")

@@ -1,0 +1,5 @@
+# The model cache is 1.6 GB and `data/` holds real transcripts: never commit either.
+models/
+data/
+audio/
+shots/

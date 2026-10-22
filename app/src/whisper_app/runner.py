@@ -23,7 +23,7 @@ from .audio import SAMPLE_RATE, DecodeError, decode_to_pcm
 from .channels import mic_threshold, rms_per_second, span_silent, speech_energy, split_stereo, voiced_islands
 from .chunking import plan_chunks, speech_window
 from .fillers import apply_filters
-from .models import DEFAULT_MODEL, DISPLAY, MODELS, repo_for, used_name
+from .models import DEFAULT_MODEL, DISPLAY, MODELS, used_name, worker_id_for
 from .workers import machine_label
 from .events import Broker
 from .health import HealthMonitor
@@ -234,8 +234,9 @@ class JobRunner:
         lanes = self.lanes(job_id, row["channels"] or 1)
         keep_pcm = False
         probe = await self.pool.probe(wrow)
+        wrow = self.pool.store.row(wrow["id"]) or wrow      # picks up the model-management capability from the probe
         name = row["model_req"] if row["model_req"] in MODELS else DEFAULT_MODEL
-        model = repo_for(wrow, name)              # repo id for native workers; None = the worker's own model
+        model = worker_id_for(wrow, name)         # MLX repo id / CUDA model id; None = the worker's own model
         self.store.update(job_id, status="running", started_at=row["started_at"] or now_iso(), error=None,
                           worker_id=wrow["id"], worker_label=wrow["name"], model=used_name(wrow, name),
                           transcribed_by=machine_label(wrow, probe, DISPLAY[name] if model else None))

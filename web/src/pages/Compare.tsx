@@ -257,7 +257,7 @@ function CompareTable({ job, a, b, v, only, setOnly }: { job: JobDetail; a: Mode
           </div>
         ))}
       </div>
-      <div className="foot">The comparison ran on this Mac; nothing left it. Using {B.label} replaces the transcript; documents can be regenerated after.</div>
+      <div className="foot">The comparison ran on this machine; nothing left it. Using {B.label} replaces the transcript; documents can be regenerated after.</div>
     </>
   );
 }

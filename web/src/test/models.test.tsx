@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import { setStateForTests } from "../api/store";
-import type { Health, JobDetail, Settings, Variant, WorkerInfo, WorkerModel } from "../api/types";
+import type { Health, HostInfo, JobDetail, Settings, Variant, WorkerInfo, WorkerModel } from "../api/types";
 import { LiveModelSeg, ModelSelect, ModelsSection, SetupBanner } from "../components/Models";
 import { ModelBanner, WorkersCard } from "../components/Workers";
 import { healthView } from "../lib/health";
@@ -12,10 +12,12 @@ import { alignRows, summarize, wordDiff } from "../lib/compare";
 import { ComparePage } from "../pages/Compare";
 import { RecorderProvider } from "../lib/RecorderContext";
 import { LiveSession } from "../lib/liveSession";
+import { NewTranscription } from "../components/NewTranscription";
 
 afterEach(() => {
   vi.restoreAllMocks();
   localStorage.clear();
+  act(() => setStateForTests({ host: null, hostStatus: "absent" }));
 });
 
 const LV3 = "mlx-community/whisper-large-v3-mlx";
@@ -29,9 +31,15 @@ const models = (lv3: Partial<WorkerModel> = {}): WorkerModel[] => [
   { key: "large-v3", model_id: LV3, size_bytes: 3.1e9, installed: false, download: null, live_delay_sec: null, ...lv3 },
 ];
 const health = (w: Partial<Health["worker"]> = {}, extra: Partial<Health> = {}): Health =>
-  ({ status: "healthy", error: null, worker: { online: true, model_present: true, model_loaded: true, model_path: "/m", model_id: "mlx-community/whisper-large-v3-turbo", models: models(), lmstudio: true, models_dir: "~/.lmstudio/models/mlx-community/", ...w }, ...extra }) as unknown as Health;
+  ({ status: "healthy", error: null, limits: { max_upload_mb: 2048 }, decoding: "greedy", worker: { online: true, model_present: true, model_loaded: true, model_path: "/m", model_id: "mlx-community/whisper-large-v3-turbo", models: models(), lmstudio: true, models_dir: "~/.lmstudio/models/mlx-community/", ...w }, ...extra }) as unknown as Health;
 const settings = (o: Partial<Settings> = {}): Settings =>
   ({ audio_retention_days: 7, transcript_retention_days: null, document_retention_days: null, model_idle_unload_min: 5, default_language: "auto", final_model: "turbo", live_model: "turbo", ...o }) as Settings;
+const hostInfo = (o: Partial<HostInfo> = {}): HostInfo => ({
+  helper: { online: true, last_seen: null }, os: "Linux", chip: "AMD Ryzen 9", memory_bytes: 32e9, platform: "linux",
+  lmstudio: { found: false, path: null }, models: [], existing_env: null,
+  gpu: { vendor: "nvidia", name: "NVIDIA GeForce RTX 4070", docker_gpu: true },
+  mode: "app-only", worker: { state: "not_set_up", detail: "app-only mode", worker_id: null }, action: null, ...o,
+});
 
 describe("models state", () => {
   it("derives both models, also from a pre-P3.7 health", () => {
@@ -48,7 +56,7 @@ describe("models state", () => {
 
 describe("System → Models", () => {
   it("shows rows, folder, defaults disabled until installed, and downloads Large-v3 into the This Mac worker", async () => {
-    act(() => setStateForTests({ workers: [wk()], health: health(), settings: settings() }));
+    act(() => setStateForTests({ host: hostInfo({ platform: "darwin", os: "macOS", gpu: null }), workers: [wk()], health: health(), settings: settings() }));
     const dl = vi.spyOn(api, "downloadModel").mockResolvedValue({});
     vi.spyOn(api, "health").mockResolvedValue(health());
     render(<ModelsSection />);
@@ -81,6 +89,20 @@ describe("System → Models", () => {
     await waitFor(() => expect(save).toHaveBeenCalledWith({ final_model: "large-v3" }));
     expect(screen.getByText(/live ~9 s behind/)).toBeInTheDocument();
   });
+  it("Linux: models come from the CUDA worker — no MLX rows, downloads or progress, just a note", () => {
+    act(() => setStateForTests({
+      host: hostInfo(), workers: [wk()], settings: settings(),
+      health: health({ lmstudio: false, models_dir: null, models: models({ download: { status: "running", bytes: 1.271e9, total: 3.1e9, error: null } }) }),
+    }));
+    render(<ModelsSection />);
+    expect(screen.getByText("Models")).toBeInTheDocument();
+    expect(screen.getByText(/provided by the CUDA worker/)).toBeInTheDocument();
+    expect(screen.getByText("worker/cuda/models")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Download/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Final transcripts:" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/App models folder:|Saved to/)).not.toBeInTheDocument();
+  });
 });
 
 describe("Transcribe: Model select and Live model", () => {
@@ -93,6 +115,16 @@ describe("Transcribe: Model select and Live model", () => {
     act(() => setStateForTests({ health: health({ models: models({ installed: true }) }) }));
     rerender(<ModelSelect value="" onChange={() => {}} />);
     expect(within(sel).getByRole("option", { name: "Large-v3 (more accurate)" })).not.toBeDisabled();
+  });
+  it("Linux: no Model select — the CUDA worker owns the model, the Worker select picks the machine", () => {
+    act(() => setStateForTests({
+      host: hostInfo(),
+      workers: [wk(), wk({ id: "wk_cuda", name: "4070 CUDA", kind: "openai_compatible", builtin: false, is_default: true, has_token: false })],
+      health: health(), settings: settings(),
+    }));
+    render(<RecorderProvider confirmFn={() => true}><NewTranscription /></RecorderProvider>);
+    expect(screen.queryByRole("combobox", { name: "Model" })).not.toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Worker" })).toHaveDisplayValue("Default · 4070 CUDA");
   });
   it("Live model row: Turbo / Large-v3, remembered", () => {
     localStorage.setItem("liveOn", "on");
@@ -124,6 +156,19 @@ describe("setup missing and model missing", () => {
     expect(screen.getByRole("button", { name: /Copy command/ })).toBeInTheDocument();
     expect(screen.getByText("not set up")).toBeInTheDocument();
     expect(screen.getByText("run make setup-worker")).toBeInTheDocument();
+  });
+  it("Linux: the Mac setup banner stays away", () => {
+    const h = health({ setup: "missing", online: false }, { status: "worker_offline", error: "worker_not_setup" });
+    act(() => setStateForTests({ host: hostInfo(), health: h, workers: [wk()] }));
+    const { container } = render(<SetupBanner />);
+    expect(container).toBeEmptyDOMElement();
+  });
+  it("macOS: the Mac setup banner still shows", () => {
+    const h = health({ setup: "missing", online: false }, { status: "worker_offline", error: "worker_not_setup" });
+    act(() => setStateForTests({ host: hostInfo({ platform: "darwin", os: "macOS", gpu: null }), health: h, workers: [wk()] }));
+    render(<SetupBanner />);
+    expect(screen.getByText("Worker not set up on this Mac")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Copy command/ })).toBeInTheDocument();
   });
   it("model-missing banner lists both models with Turbo recommended", async () => {
     act(() => setStateForTests({ workers: [wk({ status: "model_missing" })], health: health({ model_present: false, models: models().map((m) => ({ ...m, installed: false })) }) }));

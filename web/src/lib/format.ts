@@ -97,7 +97,7 @@ export function engineOf(runtime: string | undefined): string {
 
 /** "Apple M5 Max" → "M5 Max" */
 export function shortDevice(device: string | undefined): string {
-  return (device || "").replace(/^Apple\s+/i, "") || "this Mac";
+  return (device || "").replace(/^Apple\s+/i, "") || "this machine";
 }
 
 type Spk = "you" | "others" | null | undefined;

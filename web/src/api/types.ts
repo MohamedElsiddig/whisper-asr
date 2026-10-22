@@ -134,12 +134,22 @@ export interface Health {
     model_loaded: boolean;
     device: string;
     runtime: string;
+    /** The configured model (what the worker would load on the next job). */
     model: string;
+    /**
+     * The model actually on the GPU right now, or null when nothing is loaded. Optional: older
+     * backends omit it, so the UI falls back to `model`.
+     */
+    loaded_model?: string | null;
     model_path: string;
     dtype: string;
     active_mem_bytes: number;
     peak_mem_bytes: number;
     total_mem_bytes: number;
+    /** What those bytes are: "vram" (CUDA worker) or "unified" (MLX, Mac RAM). Optional: older backends omit it. */
+    mem_kind?: "vram" | "unified" | null;
+    /** GPU model, e.g. "NVIDIA GeForce RTX 4070 Laptop GPU" (CUDA worker only). */
+    gpu_name?: string | null;
     idle_unload_min: number;
     last_used_at: string | null;
     uptime_sec: number;

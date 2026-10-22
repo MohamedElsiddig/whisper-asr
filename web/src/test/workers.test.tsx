@@ -2,12 +2,24 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import { setStateForTests } from "../api/store";
-import type { Health, WorkerInfo } from "../api/types";
+import type { Health, HostInfo, WorkerInfo } from "../api/types";
 import { ModelBanner, validateWorker, WorkersCard, WorkerSelect } from "../components/Workers";
-import { healthView } from "../lib/health";
+import { TopBar } from "../components/Shell";
+import { Kpis } from "../components/Kpis";
+import { SystemPage } from "../pages/System";
+import { healthView, memoryView } from "../lib/health";
 import { modelState } from "../lib/modelState";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  act(() => setStateForTests({ host: null, hostStatus: "absent" }));
+});
+
+/** A Linux laptop: the builtin MLX worker does not exist there. */
+const linuxHost = { platform: "linux", os: "Linux", chip: "AMD Ryzen 9", memory_bytes: 32e9,
+  helper: { online: true, last_seen: null }, lmstudio: { found: false, path: null }, models: [], existing_env: null,
+  gpu: { vendor: "nvidia", name: "NVIDIA GeForce RTX 4070", docker_gpu: true }, mode: "app-only",
+  worker: { state: "not_set_up", detail: "app-only mode", worker_id: null }, action: null } as unknown as HostInfo;
 
 const wk = (o: Partial<WorkerInfo>): WorkerInfo => ({
   id: "wk_mac", name: "This Mac", kind: "native", url: "http://127.0.0.1:9001", has_token: true, token_hint: "••••3e9a", model: null,
@@ -77,6 +89,21 @@ describe("workers", () => {
     fireEvent.click(screen.getByRole("radio", { name: "wait" }));
     await waitFor(() => expect(route).toHaveBeenCalledWith({ fallback: "wait" }));
   });
+  it("hides the builtin This Mac row on Linux (no native MLX worker there)", () => {
+    act(() => setStateForTests({ workers: list, routing: { fallback: "next_ready" }, health: health({ model_present: true }), host: linuxHost, hostStatus: "ok" }));
+    render(<WorkersCard />);
+    expect(screen.queryByText("This Mac")).not.toBeInTheDocument();
+    expect(screen.getByText(/from this machine only/)).toBeInTheDocument();
+    expect(screen.getByText("4070 laptop")).toBeInTheDocument();
+  });
+  it("WorkerSelect on Linux drops This Mac and defaults to the CUDA worker", () => {
+    const linuxList = [wk({}), wk({ id: "wk_4070", name: "4070 laptop", kind: "openai_compatible", builtin: false, is_default: true, has_token: false })];
+    act(() => setStateForTests({ workers: linuxList, host: linuxHost, hostStatus: "ok" }));
+    render(<WorkerSelect value="" onChange={() => {}} />);
+    const sel = screen.getByRole("combobox", { name: "Worker" });
+    expect(sel).toHaveDisplayValue("Default · 4070 laptop");
+    expect(screen.queryByRole("option", { name: /This Mac/ })).toBeNull();
+  });
   it("tests an unsaved worker and fills the model from the result", async () => {
     act(() => setStateForTests({ workers: list, routing: { fallback: "next_ready" } }));
     const t = vi.spyOn(api, "testWorkerDraft").mockResolvedValue({ ok: true, latency_ms: 38, models: ["large-v3-turbo", "large-v3"] });
@@ -98,6 +125,227 @@ describe("workers", () => {
     expect(validateWorker({ name: "a", kind: "native", url: "ftp://x", token: "", model: "" })).toMatch(/http/);
     expect(validateWorker({ name: "a", kind: "openai_compatible", url: "http://x:9000/v1", token: "", model: "" })).toMatch(/model/);
     expect(validateWorker({ name: "a", kind: "native", url: "http://127.0.0.1:9001", token: "", model: "" })).toBeNull();
+  });
+});
+
+describe("KPI memory tile", () => {
+  it("shows real VRAM from the CUDA worker, with a used/total bar", () => {
+    act(() =>
+      setStateForTests({
+        host: linuxHost,
+        hostStatus: "ok",
+        health: health({
+          model_loaded: true,
+          mem_kind: "vram",
+          gpu_name: "NVIDIA GeForce RTX 4070 Laptop GPU",
+          active_mem_bytes: 2 * 1024 ** 3,
+          total_mem_bytes: 8 * 1024 ** 3,
+        }),
+      }),
+    );
+    render(<Kpis />);
+    const tile = screen.getByText("GPU memory").closest(".kpi") as HTMLElement;
+    expect(within(tile).getByText("2.0")).toBeInTheDocument();
+    expect(within(tile).getByText("/ 8 GB VRAM")).toBeInTheDocument();
+    const bar = within(tile).getByRole("img");
+    expect(bar).toHaveClass("bar");
+    expect(bar).toHaveAttribute("title", "NVIDIA GeForce RTX 4070 Laptop GPU");
+    expect(bar).toHaveAttribute("aria-label", "2.0 of 8 GB VRAM on NVIDIA GeForce RTX 4070 Laptop GPU");
+    expect(bar.querySelector("i")).toHaveStyle({ width: "25%" });
+    expect(within(tile).queryByText(/unified/)).toBeNull();
+    expect(within(tile).queryByText(/model unloaded/)).toBeNull();
+  });
+
+  it("keeps the unified label, bar and idle line on a Mac", () => {
+    act(() =>
+      setStateForTests({
+        host: null,
+        hostStatus: "absent",
+        health: health({ mem_kind: "unified", model_loaded: true, active_mem_bytes: 2 * 1024 ** 3, total_mem_bytes: 36 * 1024 ** 3 }),
+      }),
+    );
+    const { unmount } = render(<Kpis />);
+    const tile = screen.getByText("Model memory").closest(".kpi") as HTMLElement;
+    expect(within(tile).getByText("2.0")).toBeInTheDocument();
+    expect(within(tile).getByText("/ 36 GB unified")).toBeInTheDocument();
+    expect(within(tile).getByRole("img")).toHaveAttribute("aria-label", "2.0 of 36 GB");
+    expect(within(tile).queryByText("GPU memory")).toBeNull();
+    unmount();
+    // Same Mac, model unloaded: today's idle wording, no bar.
+    act(() =>
+      setStateForTests({ health: health({ mem_kind: "unified", model_loaded: false, active_mem_bytes: 0, total_mem_bytes: 36 * 1024 ** 3 }) }),
+    );
+    render(<Kpis />);
+    expect(screen.getByText("model unloaded · idle")).toBeInTheDocument();
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+
+  it("shows — when the worker reports no memory at all", () => {
+    act(() =>
+      setStateForTests({
+        host: linuxHost,
+        hostStatus: "ok",
+        health: health({ model_loaded: false, mem_kind: null, active_mem_bytes: 0, total_mem_bytes: 0 }),
+      }),
+    );
+    render(<Kpis />);
+    const tile = screen.getByText("Model memory").closest(".kpi") as HTMLElement;
+    expect(within(tile).getByText("—")).toBeInTheDocument();
+    expect(within(tile).getByText("/ — GB")).toBeInTheDocument();
+    expect(within(tile).getByText("not reported")).toBeInTheDocument();
+    expect(within(tile).queryByText(/unified/)).toBeNull();
+  });
+
+  it("treats an older Mac backend without mem_kind as unified, but never invents numbers", () => {
+    expect(memoryView(health({ active_mem_bytes: 1, total_mem_bytes: 2 }).worker, "darwin")).toMatchObject({ kind: "unified", pct: 50 });
+    expect(memoryView(health({ active_mem_bytes: 0, total_mem_bytes: 0 }).worker, "linux").kind).toBeNull();
+    expect(memoryView(undefined, "linux")).toMatchObject({ kind: null, used: null, total: null, pct: 0 });
+  });
+});
+
+describe("System worker card memory", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("shows VRAM, the bar and the gpu name on the CUDA worker", () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } })));
+    act(() =>
+      setStateForTests({
+        host: linuxHost,
+        hostStatus: "ok",
+        providers: [],
+        workers: [],
+        routing: { fallback: "next_ready" },
+        settings: { audio_retention_days: 7, transcript_retention_days: null, document_retention_days: null, model_idle_unload_min: 5, default_language: "ar", filler_filter: true },
+        health: health(
+          {
+            model_loaded: true,
+            mem_kind: "vram",
+            gpu_name: "NVIDIA GeForce RTX 4070 Laptop GPU",
+            active_mem_bytes: 2 * 1024 ** 3,
+            peak_mem_bytes: 3 * 1024 ** 3,
+            total_mem_bytes: 8 * 1024 ** 3,
+          },
+          { app: { uptime_sec: 600, version: "0.1.0" }, queue: { waiting: 0, running: 0 }, limits: { max_upload_mb: 2048 } },
+        ),
+      }),
+    );
+    render(<SystemPage />);
+    const row = screen.getByText("GPU memory (VRAM)").nextElementSibling as HTMLElement;
+    expect(row).toHaveTextContent("2.0 / 8 GB VRAM · peak 3.0 GB");
+    expect(row).toHaveTextContent("reported by the worker container · NVIDIA GeForce RTX 4070 Laptop GPU");
+    expect(within(row).getByRole("img")).toHaveAttribute("aria-label", "2.0 of 8 GB VRAM");
+    expect(screen.queryByText("Model memory")).toBeNull();
+  });
+});
+
+describe("loaded model in the header pill and the worker card", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  /** A health payload with the app/queue/limits the System page reads. */
+  const healthFull = (w: Partial<Health["worker"]>) =>
+    health(w, { app: { uptime_sec: 600, version: "0.1.0" }, queue: { waiting: 0, running: 0 }, limits: { max_upload_mb: 2048 } });
+  const stubApi = () =>
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } })));
+  const renderSystem = () => {
+    stubApi();
+    act(() =>
+      setStateForTests({
+        providers: [],
+        workers: [],
+        routing: { fallback: "next_ready" },
+        settings: { audio_retention_days: 7, transcript_retention_days: null, document_retention_days: null, model_idle_unload_min: 5, default_language: "ar", filler_filter: true },
+      }),
+    );
+    render(<SystemPage />);
+  };
+  /** The Worker card's "Model" row. */
+  const modelRow = () => screen.getByText("Model").nextElementSibling as HTMLElement;
+
+  it("Linux: the pill shows what is on the GPU, not the configured model", () => {
+    act(() =>
+      setStateForTests({
+        host: linuxHost,
+        hostStatus: "ok",
+        health: healthFull({ loaded_model: "large-v3", model: "large-v3-turbo", model_loaded: true, online: true, device: "cuda", runtime: "cuda", dtype: "float16" }),
+      }),
+    );
+    render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
+    expect(screen.getByText("large-v3 · cuda")).toBeInTheDocument();
+    expect(screen.queryByText(/large-v3-turbo/)).toBeNull();
+  });
+
+  it("Linux: the Worker card's Model row shows the loaded model", () => {
+    act(() =>
+      setStateForTests({
+        host: linuxHost,
+        hostStatus: "ok",
+        health: healthFull({ loaded_model: "large-v3", model: "large-v3-turbo", model_loaded: true, online: true, device: "cuda", runtime: "cuda", dtype: "float16" }),
+      }),
+    );
+    renderSystem();
+    const row = modelRow();
+    expect(row).toHaveTextContent("large-v3 · cuda · float16");
+    expect(row).not.toHaveTextContent("large-v3-turbo");
+    expect(within(row).queryByText("idle")).toBeNull();
+  });
+
+  it("falls back to the configured model when an older backend omits loaded_model (macOS line unchanged)", () => {
+    act(() =>
+      setStateForTests({
+        health: healthFull({ model: "large-v3-turbo", model_loaded: true, device: "Apple M5 Max", runtime: "metal · mlx", dtype: "fp16" }),
+      }),
+    );
+    render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
+    expect(screen.getByText("large-v3-turbo · mlx · fp16")).toBeInTheDocument();
+  });
+
+  it("falls back to the configured model in the Worker card when loaded_model is absent", () => {
+    act(() =>
+      setStateForTests({
+        host: null,
+        hostStatus: "absent",
+        health: healthFull({ model: "large-v3-turbo", model_loaded: false, device: "Apple M5 Max", runtime: "metal · mlx", dtype: "fp16" }),
+      }),
+    );
+    renderSystem();
+    const row = modelRow();
+    expect(row).toHaveTextContent("large-v3-turbo · mlx · fp16");
+    expect(within(row).queryByText("idle")).toBeNull();
+  });
+
+  it("Linux: says model idle in the pill and adds an idle note when nothing is loaded", () => {
+    act(() =>
+      setStateForTests({
+        host: linuxHost,
+        hostStatus: "ok",
+        health: healthFull({ loaded_model: null, model: "large-v3-turbo", model_loaded: false, online: true, device: "cuda", runtime: "cuda", dtype: "float16" }),
+      }),
+    );
+    render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
+    expect(screen.getByText("model idle · cuda")).toBeInTheDocument();
+  });
+
+  it("Linux: the Worker card keeps the configured model and marks it idle", () => {
+    act(() =>
+      setStateForTests({
+        host: linuxHost,
+        hostStatus: "ok",
+        health: healthFull({ loaded_model: null, model: "large-v3-turbo", model_loaded: false, online: true, device: "cuda", runtime: "cuda", dtype: "float16" }),
+      }),
+    );
+    renderSystem();
+    const row = modelRow();
+    expect(row).toHaveTextContent("large-v3-turbo · cuda · float16");
+    expect(within(row).getByText("idle")).toBeInTheDocument();
+  });
+
+  it("Mac idle keeps today's configured model · engine · dtype line", () => {
+    act(() =>
+      setStateForTests({
+        health: healthFull({ loaded_model: null, model: "large-v3-turbo", model_loaded: false, device: "Apple M5 Max", runtime: "metal · mlx", dtype: "fp16" }),
+      }),
+    );
+    render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
+    expect(screen.getByText("large-v3-turbo · mlx · fp16")).toBeInTheDocument();
+    expect(screen.queryByText(/model idle/)).toBeNull();
   });
 });
 

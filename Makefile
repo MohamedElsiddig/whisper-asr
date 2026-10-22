@@ -4,7 +4,12 @@ SHELL := /bin/bash
 PY    := $(shell sh worker/setup.sh python)
 PID   := run/worker.pid
 LOG   := run/worker.log
-URL   := http://127.0.0.1:9000
+# Host port for the app. The CUDA worker keeps 9000, so the laptop sets APP_HOST_PORT=8010 in .env.
+APP_HOST_PORT := $(shell sed -n 's/^APP_HOST_PORT=//p' .env 2>/dev/null)
+ifeq ($(APP_HOST_PORT),)
+APP_HOST_PORT := 9000
+endif
+URL   := http://127.0.0.1:$(APP_HOST_PORT)
 MODE  ?=
 UP_APP ?= docker compose up -d --build app
 TRIES ?= 1 2 3 4 5 6 7 8 9 10
@@ -16,10 +21,16 @@ init:  ## create .env (with a random WORKER_TOKEN), run/ and ~/Downloads/whisper
 	@[ -f .env ] || { cp .env.example .env; chmod 600 .env; echo "created .env"; }
 	@if ! grep -qE '^WORKER_TOKEN=.{16,}' .env; then \
 	  tok=$$(openssl rand -hex 24); \
-	  if grep -q '^WORKER_TOKEN=' .env; then sed -i '' "s/^WORKER_TOKEN=.*/WORKER_TOKEN=$$tok/" .env; \
-	  else echo "WORKER_TOKEN=$$tok" >> .env; fi; echo "generated WORKER_TOKEN"; fi
-	@tz=$$(readlink /etc/localtime | sed 's#.*/zoneinfo/##'); \
-	  if [ -n "$$tz" ] && grep -q '^TZ=UTC$$' .env; then sed -i '' "s#^TZ=UTC#TZ=$$tz#" .env; echo "TZ=$$tz"; fi
+	  if grep -q '^WORKER_TOKEN=' .env; then \
+	    sed -i.bak "s/^WORKER_TOKEN=.*/WORKER_TOKEN=$$tok/" .env && rm -f .env.bak; \
+	  else echo "WORKER_TOKEN=$$tok" >> .env; fi; \
+	  grep -qE "^WORKER_TOKEN=$$tok$$" .env || { echo "ERROR could not write WORKER_TOKEN to .env (is sed GNU/BSD compatible?)" >&2; exit 1; }; \
+	  echo "generated WORKER_TOKEN"; fi
+	@tz=$$(readlink /etc/localtime 2>/dev/null | sed 's#.*/zoneinfo/##'); \
+	  if [ -n "$$tz" ] && grep -q '^TZ=UTC$$' .env; then \
+	    sed -i.bak "s#^TZ=UTC#TZ=$$tz#" .env && rm -f .env.bak; \
+	    grep -qx "TZ=$$tz" .env || { echo "ERROR could not set TZ in .env" >&2; exit 1; }; \
+	    echo "TZ=$$tz"; fi
 
 up: init  ## build + start the app and the native worker; MODE=app-only = no local worker (decision 27)
 	@d=$$(MODE="$(MODE)" sh worker/setup.sh up) || exit $$?; \

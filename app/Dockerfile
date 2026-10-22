@@ -1,5 +1,7 @@
-# syntax=docker/dockerfile:1.7
 # Build context: repository root (docker-compose.yml sets it).
+# No BuildKit-only features: the Linux laptop's Docker has no buildx, so `RUN --mount=type=cache`
+# and the `# syntax=` directive were removed (P7, 2026-10-22). Builds are a little slower; nothing
+# else changes. Do not reintroduce them without checking `docker compose build` on the laptop.
 
 # ---- web UI (tolerates a missing web/package.json: serves a placeholder) ----
 # Pinned: Node.js security release 2026-10-21 (CVE-2026-111497, -106069, -105483, -105482). Bump deliberately.
@@ -9,8 +11,7 @@ WORKDIR /web
 COPY app/.keep web* /web/
 # SKIP_WEB=1 (e.g. `SKIP_WEB=1 make up`) builds the API image with the placeholder page instead.
 ARG SKIP_WEB=0
-RUN --mount=type=cache,target=/root/.npm \
-    if [ -f package.json ] && [ "$SKIP_WEB" != 1 ]; then \
+RUN if [ -f package.json ] && [ "$SKIP_WEB" != 1 ]; then \
       if [ -f package-lock.json ]; then npm ci; else npm install; fi && npm run build; \
     else mkdir -p dist; fi
 

@@ -73,9 +73,11 @@ async function saveModelSetting(p: Pick<Settings, "final_model"> | Pick<Settings
   setSettings(await api.saveSettings(p));
 }
 
-/** System → Worker (this Mac) → Models. */
+/** System → Worker (this Mac) → Models. On Linux the CUDA worker owns the models. */
 export function ModelsSection() {
   const h = useStore((s) => s.health);
+  const host = useStore((s) => s.host);
+  const linux = host?.platform === "linux";
   const settings = useStore((s) => s.settings);
   const models = useWorkerModels();
   const dl = useModelDownload();
@@ -103,50 +105,61 @@ export function ModelsSection() {
     <div className="models" aria-labelledby={`${uid}-h`}>
       <div className="mh2">
         <span className="micro" id={`${uid}-h`}>Models</span>
-        <span className="fold">
-          {folder.lmstudio ? "Saved to " : "App models folder: "}
-          <code>{folder.path}</code>
-        </span>
+        {!linux && (
+          <span className="fold">
+            {folder.lmstudio ? "Saved to " : "App models folder: "}
+            <code>{folder.path}</code>
+          </span>
+        )}
       </div>
-      <ul className="mlist">
-        {models.map((m) => {
-          const e = dl.err?.key === m.key ? dl.err.text : m.download?.status === "failed" ? m.download.error || "download failed" : null;
-          const uses = [finalM === m.key && "Final transcripts", liveM === m.key && "Live"].filter(Boolean) as string[];
-          const delay = m.installed ? delayText(m) : null;
-          return (
-            <li className="mrow" key={m.key}>
-              <div className="mid"><code>{m.meta.name}</code><span className="mnm">{m.meta.label}</span></div>
-              <span className="msz">{gb(m.size_bytes)}</span>
-              <span className="mspd">
-                {m.meta.speed}
-                {delay && <span className="mdelay"> · {delay}</span>}
-              </span>
-              <span className="mst">
-                {noSetup ? (
-                  <span className="wsdot warn"><span className="dot" />not set up</span>
-                ) : m.downloading ? (
-                  <DownloadProgress m={m} busy={dl.busy === m.key} onCancel={() => dl.cancel(m)} />
-                ) : m.installed ? (
-                  <>
-                    <span className="wsdot ok"><span className="dot" />installed</span>
-                    {uses.map((u) => <span className="tag" key={u}>{u}</span>)}
-                  </>
-                ) : (
-                  <button type="button" className="btn sm" disabled={!dl.canStart || dl.busy === m.key || anyDownloading} title={anyDownloading ? "One download at a time" : undefined} onClick={() => dl.start(m)}>
-                    {dl.busy === m.key ? <span className="spin" aria-hidden="true" /> : <Icon name="dl" />}
-                    {e ? "Retry download" : m.download?.status === "cancelled" ? "Download again" : "Download"}
-                  </button>
-                )}
-              </span>
-              {e && <span className="merr" role="alert">{`Download failed: ${e}`}</span>}
-            </li>
-          );
-        })}
-      </ul>
-      <DefaultRadios legend="Final transcripts:" name={`${uid}-final`} value={finalM} models={models} disabled={saving || noSetup} onChange={(v) => save({ final_model: v })} />
-      <DefaultRadios legend="Live:" name={`${uid}-live`} value={liveM} models={models} disabled={saving || noSetup} onChange={(v) => save({ live_model: v })} />
-      <p className="mnote">Turbo gives Live the shortest delay; Large-v3 gives better text and runs slower. You can change the Live model next to Live speed when you record.</p>
-      {err && <p className="merr" role="alert">{err}</p>}
+      {linux ? (
+        <p className="mnote">
+          Models are provided by the CUDA worker. Its 1.6 GB cache lives in <code>worker/cuda/models</code>{" "}
+          (mounted into the container), so there is nothing to download here.
+        </p>
+      ) : (
+        <>
+          <ul className="mlist">
+            {models.map((m) => {
+              const e = dl.err?.key === m.key ? dl.err.text : m.download?.status === "failed" ? m.download.error || "download failed" : null;
+              const uses = [finalM === m.key && "Final transcripts", liveM === m.key && "Live"].filter(Boolean) as string[];
+              const delay = m.installed ? delayText(m) : null;
+              return (
+                <li className="mrow" key={m.key}>
+                  <div className="mid"><code>{m.meta.name}</code><span className="mnm">{m.meta.label}</span></div>
+                  <span className="msz">{gb(m.size_bytes)}</span>
+                  <span className="mspd">
+                    {m.meta.speed}
+                    {delay && <span className="mdelay"> · {delay}</span>}
+                  </span>
+                  <span className="mst">
+                    {noSetup ? (
+                      <span className="wsdot warn"><span className="dot" />not set up</span>
+                    ) : m.downloading ? (
+                      <DownloadProgress m={m} busy={dl.busy === m.key} onCancel={() => dl.cancel(m)} />
+                    ) : m.installed ? (
+                      <>
+                        <span className="wsdot ok"><span className="dot" />installed</span>
+                        {uses.map((u) => <span className="tag" key={u}>{u}</span>)}
+                      </>
+                    ) : (
+                      <button type="button" className="btn sm" disabled={!dl.canStart || dl.busy === m.key || anyDownloading} title={anyDownloading ? "One download at a time" : undefined} onClick={() => dl.start(m)}>
+                        {dl.busy === m.key ? <span className="spin" aria-hidden="true" /> : <Icon name="dl" />}
+                        {e ? "Retry download" : m.download?.status === "cancelled" ? "Download again" : "Download"}
+                      </button>
+                    )}
+                  </span>
+                  {e && <span className="merr" role="alert">{`Download failed: ${e}`}</span>}
+                </li>
+              );
+            })}
+          </ul>
+          <DefaultRadios legend="Final transcripts:" name={`${uid}-final`} value={finalM} models={models} disabled={saving || noSetup} onChange={(v) => save({ final_model: v })} />
+          <DefaultRadios legend="Live:" name={`${uid}-live`} value={liveM} models={models} disabled={saving || noSetup} onChange={(v) => save({ live_model: v })} />
+          <p className="mnote">Turbo gives Live the shortest delay; Large-v3 gives better text and runs slower. You can change the Live model next to Live speed when you record.</p>
+          {err && <p className="merr" role="alert">{err}</p>}
+        </>
+      )}
     </div>
   );
 }
@@ -219,9 +232,11 @@ export function liveModelHint(models: ModelView[]): string {
 
 const SETUP_CMD = "make setup-worker && make up";
 
-/** Fresh Mac: the worker environment isn't installed (Transcribe + System). */
+/** Fresh Mac: the worker environment isn't installed (Transcribe + System). The CUDA worker needs no Mac setup. */
 export function SetupBanner() {
   const h = useStore((s) => s.health);
+  const host = useStore((s) => s.host);
+  if (host?.platform === "linux") return null;
   if (!setupMissing(h)) return null;
   return (
     <div className="mbanner setup" role="status">

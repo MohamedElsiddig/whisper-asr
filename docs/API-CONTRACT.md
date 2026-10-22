@@ -54,11 +54,17 @@ interface Health {
             backend: "mlx" | "cuda" | "cpu";   // phase 2 adds cuda/cpu Docker workers (ARCHITECTURE §13)
             model_present: boolean | null;     // null while offline
             model_id: string | null;           // "mlx-community/whisper-large-v3-turbo"
+            loaded_model: string | null;       // optional: the model actually resident now ("large-v3"), from the
+                                               // worker's loaded_models (CUDA) / model when loaded (native); null when
+                                               // nothing is loaded. `model`/`model_id` stay the configured model.
             busy: boolean; error: string | null;
             runtime: string;      // "metal · mlx"
             model: string;        // "large-v3-turbo"
             model_path: string; dtype: string;   // "fp16"
             active_mem_bytes: number; peak_mem_bytes: number; total_mem_bytes: number;
+            mem_kind: "unified" | "vram" | null;   // optional: "unified" = Mac RAM (MLX), "vram" = GPU memory
+            gpu_name: string | null;               // optional: "NVIDIA GeForce RTX 4070 Laptop GPU"; `device` stays "cuda"
+            // Both are absent/null on a plain OpenAI-compatible server (no /api/system route); bytes are 0 then.
             idle_unload_min: number; last_used_at: string | null; uptime_sec: number;
             restarts_today: number; last_restart_at: string | null;      // watchdog (native default worker)
             restart_note: string | null;        // "worker restarted HH:MM" (today only) for the runtime line
@@ -305,7 +311,7 @@ interface Routing { fallback: "wait" | "next_ready" }   // default next_ready
 | POST | `/api/workers/{id}/test` or `/api/workers/test` (unsaved form body) | | `{ok, latency_ms, models?: string[], device?, error?}` |
 | GET | `/api/workers/{id}/models` | | `{models: string[]}` (openai_compatible: `GET {url}/models`) |
 | PUT | `/api/workers/routing` | `Routing` | `Routing` |
-| POST | `/api/workers/{id}/download` | `{model_id?}` (default: the worker's suggested model) | 202 `{download}`; 403 not in the allowlist, 409 already running / not native |
+| POST | `/api/workers/{id}/download` | `{model_id?}` (default: the worker's suggested model) | 202 `{download}`; 403 not in the allowlist, 409 already running / the worker does not manage models |
 | POST | `/api/workers/{id}/download/cancel` | | `{download}` with `status: "cancelled"` (partial files removed); 409 if nothing is running |
 
 Notes (as built): the builtin "This Mac" mirrors `WORKER_URL`/`WORKER_TOKEN` from `.env` on every boot, so its kind, url and token can't be
@@ -313,10 +319,20 @@ edited (422); the default worker can't be disabled or removed (409). PATCH/POST 
 Each worker runs **one job at a time and workers run in parallel**. A job waits for its worker while that worker is `busy`; it falls back only when
 the worker is offline, model_missing or auth_failed (`next_ready`). With `wait` it stays queued.
 
+- **Model-managing workers (P7 dual-model):** a native worker, or an `openai_compatible` worker whose `/health` or `/api/system`
+  reports a `models` list (our CUDA worker), receives the model per request. `WorkerInfo` gains `models_capable: boolean` and
+  `models: {id, name, present, loaded, size_bytes, default, downloadable}[] | null` (false/null for plain OpenAI-compatible
+  servers, which keep their configured model). Live uses Turbo on a CUDA worker (one model in VRAM at a time); a native worker
+  keeps `live_model`. See "Model-managing workers" below for the request field, `/download`, `/config` and the 404/507 semantics.
+
 - `POST /api/jobs` (multipart field `worker_id`) and MCP `transcribe(worker_id?)` accept an optional `worker_id` (422 if unknown or disabled). If omitted, the default worker is used.
   `Job` gains `worker_id`, `worker_label` (the worker actually used) and `worker_requested` (what was asked for, or null). The MCP result includes `worker`.
 - `openai_compatible` workers receive each chunk as a 16 kHz mono WAV through `POST {url}/audio/transcriptions` (`model`, `language` unless auto,
   `prompt`, `response_format=verbose_json`; fall back to `json` when segments are unsupported, then segments = whole chunk). Timestamps are offset per chunk as now.
+  Its health is filled from `GET {url-origin}/api/system` when that route exists (our CUDA worker): `vram_used_mb`/`vram_total_mb`
+  → `active_mem_bytes`/`total_mem_bytes`, plus `mem_kind:"vram"`, `gpu_name`, `uptime_s` → `uptime_sec`, `loaded` → `model_loaded`,
+  `loaded_models[0]` → `loaded_model` (which model is resident; a model-managing worker's `model_loaded` follows that list), `queue`.
+  A 404, a timeout or a non-JSON answer is ignored (plain OpenAI-compatible servers have no such route).
 - Fallback: when the chosen worker is offline and routing is `next_ready`, use the next ready worker in list order, and record the worker actually used.
 - Health gains `workers_ready: number`. The top pill uses the default worker's status. `Health.worker` also carries `suggested` and `download` (below).
 - The documents' machine label is the worker's: "Whisper large-v3-turbo · Apple M5 Max (MLX)", or "<model> · <device or name> (OpenAI-compatible)".
@@ -330,6 +346,63 @@ the worker is offline, model_missing or auth_failed (`next_ready`). With `wait` 
 - Native worker `POST /download/cancel` stops the child, removes the partial folder and sets `download.status: "cancelled"`.
 - App: `POST /api/workers/{id}/download` and `…/download/cancel` proxy them. While a download runs, SSE `health` is published every second (otherwise every 10 s).
 - `download.status`: `"idle" | "running" | "done" | "failed" | "cancelled"`.
+
+## Model-managing workers (P7 dual-model, built 2026-10-23)
+
+A worker **manages models** when the app chooses the model per request instead of the worker's configured one:
+
+- **native** (`worker/worker.py`, MLX): the repo id in X-Options `model` — `mlx-community/whisper-large-v3-turbo` /
+  `mlx-community/whisper-large-v3-mlx` (unchanged since P3.7; both fit in unified RAM).
+- **`openai_compatible` with a `models` list** on `GET /health` or `GET {origin}/api/system` **plus** our marker
+  (`models_root` or `max_loaded` — both are in our `/health`/`/api/system`; our CUDA worker, `worker/cuda/`):
+  the short id in the OpenAI `model` field — `large-v3-turbo` / `large-v3`.
+- a plain OpenAI-compatible server has neither: `models_capable: false`, `models: null`, and keeps its configured `model`.
+  A foreign server that happens to list models in `/health` without the marker is treated as plain (no per-job id, no `/download`).
+
+Capability is discovered by the 5-s probe (native: `/health`; openai_compatible: `GET {url}/models`, `{origin}/health`,
+`{origin}/api/system`) and never stored in the DB; editing a worker's kind or url drops it. `GET /api/workers` (`WorkerInfo`)
+exposes:
+
+```ts
+models_capable: boolean;
+models: { id: string; name: string; present: boolean; loaded: boolean;
+          size_bytes: number | null; default: boolean; downloadable: boolean }[] | null;
+```
+
+`GET /api/health` → `worker.models[]` (`{key, model_id, name, size_bytes, installed, loaded, download, live_delay_sec}`) matches
+the worker's list by repo id for native, by short id for a model-managing server; `live_delay_sec` stays per model key and is
+`null` until a live window ran with that model since app start.
+
+- **Request `model`:** `POST /api/jobs` field `model`, `POST /api/jobs/{id}/variants {model}`, `POST /api/live/sessions {model}`,
+  `/v1` `model`, MCP `transcribe(model:)` all take the app key (`turbo` / `large-v3`, or the model name / repo id). The app maps it
+  to the worker's id above. `Job.model`, `Variant.model`, the live `model` and the UI pill record the key (`turbo`/`large-v3`) on
+  both platforms; a plain server still records its configured model.
+- **Live:** on a CUDA worker Live always uses `large-v3-turbo`, whatever `live_model` or `{model}` says (owner decision: never two
+  CUDA models loaded, so Large-v3 must never be resident while Live is open); the session echoes `model: "turbo"`. A native worker
+  keeps `live_model` / the per-session `model`, as before.
+- **Worker routes (origin, not `/v1`):**
+  - `GET /health` and `GET /api/system` carry `models` (rows above), `loaded_models`, `max_loaded`, `idle_unload_min`, `models_root`,
+    `download: {status, model_id, bytes, total, error}` and, on `/api/system`, the GPU block (`gpu`, `vram_used_mb`, `vram_total_mb`,
+    `vram_free_mb`, `util_pct`, `temp_c`, `uptime_s`, `queue`). The app maps these onto `Health.worker` (`mem_kind: "vram"`, `gpu_name`).
+  - `POST /download {model_id?}` (default: the worker's default model) → 202 `{download}`; 400 unknown id; 403 not in
+    `WHISPER_DOWNLOAD_ALLOWLIST`; 409 a download is already running (or a cancelled one is still finishing and its child may
+    still write). Proxied unchanged by `POST /api/workers/{id}/download`; progress
+    arrives over SSE `health` once a second. An already-present model answers `202 {download: {status: "done", …}}`.
+  - `POST /download/cancel` → 200 `{download}` (partial files removed), 409 when nothing is running. Proxied by
+    `POST /api/workers/{id}/download/cancel`; a plain server that does not manage models answers `409`.
+  - `POST /config {idle_unload_min}` (0–1440 minutes, applied to every loaded model) → `{ok, idle_unload_min, …stats}`. The app
+    pushes `model_idle_unload_min` on start and on change, and holds it at ≥ 3 min while a live session is open (native and CUDA).
+- **Errors:** a known model whose files are missing → `404 model_not_installed: <id>` on `/v1/audio/transcriptions` and `/detect`
+  (only that job fails — "large-v3 isn't downloaded on <worker>; download it in System → Models" — the worker stays ready). Not
+  enough free VRAM for the load → `507 {error, need_mb, free_mb}` (job error "not enough GPU memory …"). Unknown names (Hermes
+  sends `whisper-1`) are served by the default model without an error. Before queueing, the app answers `409` itself when the
+  probe's `models` list says the model is missing; `busy` stays `409`.
+- **Owner decisions in force:** never two CUDA models loaded (`WHISPER_MAX_LOADED=1` in `worker/cuda/docker-compose.yaml`,
+  and the code default in `worker/cuda/server.py`; a load evicts the resident model *before* it allocates), idle
+  unload on (`WHISPER_IDLE_UNLOAD_MIN`, default 5 min), `final_model` set to `large-v3` on the GPU box, Live always Turbo.
+- **Accepted risk (2026-10-23):** the management routes are unauthenticated at the worker origin, and
+  `worker/cuda/docker-compose.yaml` publishes the port on all interfaces. The app-level LAN password is being designed
+  separately (design change 31); until it lands, run the CUDA worker on a trusted network only.
 
 ## Language detection (decision 2a)
 - With `language=auto` (also when omitted on `/v1`, `/openai/v1` and MCP), the app detects **once per job** before chunking. It uses ~30 s starting

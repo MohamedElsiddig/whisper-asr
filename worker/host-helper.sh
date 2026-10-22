@@ -190,7 +190,7 @@ step_cmd() {  # step reuse
     stop_worker) sh "$SETUP" worker-stop ;;
     remove_env) sh "$SETUP" uninstall && sh "$SETUP" mode-set app-only ;;
     detect) detect && echo "detected" ;;
-    start_gpu) echo "ERROR not built yet (P7)"; return 1 ;;
+    start_gpu) sh "$SETUP" gpu-start ;;
     *) return 1 ;;
   esac
 }
@@ -230,8 +230,7 @@ run_action() {  # id action reuse
     fi
     err=$(grep 'ERROR' "$LOG" | tail -n 1 | sed 's/^.*ERROR:* *//')
     cleanup "$created"
-    if [ "$k" = start_gpu ]; then finish failed "not built yet (P7)"
-    else finish failed "$(label "$k") failed${err:+: $err}"; fi
+    finish failed "$(label "$k") failed${err:+: $err}"
     return
   done
   finish done

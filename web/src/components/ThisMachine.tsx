@@ -83,7 +83,7 @@ function Chips({ h, worker }: { h: HostInfo; worker: React.ReactNode }) {
       ) : (
         <li><span className="dk">Docker GPU</span>{h.gpu?.docker_gpu ? <Ok /> : <span className="muted">not available</span>}</li>
       )}
-      {h.platform !== "unknown" && <li>
+      {h.platform === "darwin" && <li>
         <span className="dk">Models</span>
         {models.length === 0 ? (
           <span className="muted">none downloaded</span>
@@ -231,6 +231,7 @@ export function ThisMachineCard() {
   const isDefault = !!w?.is_default;
   const def = workers?.find((x) => x.is_default) ?? null;
   const mac = host.platform === "darwin";
+  const m = machineNoun(host);
 
   const wstate = (() => {
     switch (view) {
@@ -239,9 +240,13 @@ export function ThisMachineCard() {
       case "ready":
         return <span className="wsdot ok"><span className="dot" />{name} · ready{isDefault ? " · default" : ""}</span>;
       case "linux":
-        return host.worker.state === "ready"
-          ? <span className="wsdot ok"><span className="dot" />{name} · ready{isDefault ? " · default" : ""}</span>
-          : <span className="wsdot off"><span className="dot" />not running</span>;
+        // This machine's GPU is reached through the CUDA container, not the native MLX worker.
+        {
+          const gpu = def && def.kind === "openai_compatible" ? def : null;
+          return gpu?.status === "ready"
+            ? <span className="wsdot ok"><span className="dot" />{gpu.name} · ready{gpu.is_default ? " · default" : ""}</span>
+            : <span className="wsdot off"><span className="dot" />GPU worker not running</span>;
+        }
       case "stopped":
         return <span className="wsdot off"><span className="dot" />Stopped</span>;
       case "error":
@@ -264,7 +269,7 @@ export function ThisMachineCard() {
       </button>
       {confirm && (
         <div className="confirm rmc" id="hm-rm" role="alertdialog" aria-labelledby="hm-rm-t">
-          <p id="hm-rm-t"><b>Remove the worker from this Mac?</b> Deletes the Python environment in the app folder (~1.2 GB). Models, recordings and jobs stay.</p>
+          <p id="hm-rm-t"><b>Remove the worker from {m}?</b> Deletes the Python environment in the app folder (~1.2 GB). Models, recordings and jobs stay.</p>
           <div className="cbtns">
             <button type="button" className="btn sm danger" disabled={busy} onClick={() => void run("uninstall")}>Remove</button>
             <button type="button" className="btn sm" autoFocus onClick={() => setConfirm(false)}>Cancel</button>
@@ -295,7 +300,7 @@ export function ThisMachineCard() {
             <div className="hma">
               <span className="wsdot off"><span className="dot" />Host helper offline</span>
               <span className="muted">
-                Run <code>make up</code> to enable setting up and starting the worker from here
+                Run <code>make up</code> to enable {mac ? "setting up and starting the worker" : "starting the GPU worker"} from here
                 {host.helper.last_seen ? ` · last seen ${relTime(host.helper.last_seen)}` : ""}
               </span>
             </div>
@@ -365,7 +370,7 @@ export function ThisMachineCard() {
                     <button type="button" className="btn" disabled={busy} onClick={() => void run("setup")}>Set up again</button>
                   </>
                 ) : (
-                  <button type="button" className="btn primary" disabled={busy || (host.gpu ? !host.gpu.docker_gpu : false)} onClick={() => void run("start_gpu")}>Start GPU worker (Docker, CUDA)</button>
+                  <button type="button" className="btn primary" disabled={busy || (host.gpu ? !host.gpu.docker_gpu : false)} onClick={() => void run("start_gpu")}>Start the GPU worker</button>
                 )}
               </div>
               {remove}
@@ -375,7 +380,7 @@ export function ThisMachineCard() {
           {view === "missing" && (
             <>
               <div className="hma">
-                <button type="button" className="btn primary" disabled={busy} onClick={() => void run("setup")}>Set up this Mac as a worker</button>
+                <button type="button" className="btn primary" disabled={busy} onClick={() => void run("setup")}>Set up {m} as a worker</button>
                 <span className="muted">~2 min · installs a small Python environment in the app folder only</span>
               </div>
               {host.existing_env?.ok && (
@@ -389,19 +394,21 @@ export function ThisMachineCard() {
 
           {view === "apponly" && (
             <div className="hma">
-              <button type="button" className="btn primary" disabled={busy} onClick={() => void run("setup", host.existing_env?.ok || undefined)}>Use this Mac as a worker too</button>
+              <button type="button" className="btn primary" disabled={busy} onClick={() => void run("setup", host.existing_env?.ok || undefined)}>Use {m} as a worker too</button>
               <span className="muted">
                 {def && def.id !== host.worker.worker_id && (def.status === "ready" || def.status === "busy")
                   ? `jobs go to ${def.name} until then`
-                  : "add a remote worker under Workers, or use this Mac"}
+                  : `add a remote worker under Workers, or use ${m}`}
               </span>
             </div>
           )}
 
           {view === "linux" && host.worker.state !== "ready" && (
             <div className="hma">
-              <button type="button" className="btn primary" disabled={busy || (host.gpu ? !host.gpu.docker_gpu : false)} onClick={() => void run("start_gpu")}>Start GPU worker (Docker, CUDA)</button>
-              <span className="muted">{host.gpu && !host.gpu.docker_gpu ? "Docker can't see the GPU · install the NVIDIA Container Toolkit" : "compose profile cuda · gpus: all"}</span>
+              <button type="button" className="btn primary" disabled={busy || (host.gpu ? !host.gpu.docker_gpu : false)} onClick={() => void run("start_gpu")}>
+                {host.worker.state === "not_set_up" ? "Set up this machine as a GPU worker" : "Start the GPU worker"}
+              </button>
+              <span className="muted">{host.gpu && !host.gpu.docker_gpu ? "Docker can't see the GPU · install the NVIDIA Container Toolkit" : "builds and starts worker/cuda on the NVIDIA GPU"}</span>
             </div>
           )}
 

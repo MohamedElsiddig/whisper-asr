@@ -17,6 +17,12 @@ Local transcription app: a Docker app (FastAPI + React) plus a native MLX worker
 - Node images are pinned to `22.23.4` (security release 2026-10-21). Don't use `node:22-slim` or the official Playwright image (its Node is unpatched as of 2026-10-22 — v1.64.1 ships Node 24.21.0; fix is 24.22.1).
 - Keep `README.md` current: update it whenever a phase changes features, requirements or setup.
 
+## Working style (owner, 2026-10-22)
+- **Always use the installed agents — this is a standing rule, not a suggestion.** Default to delegating: `architect` before non-trivial work, `backend-dev` / `frontend-dev` for implementation, `qa-engineer` for tests and verification, `code-reviewer` before every commit, `ui-ux-designer` before UI work, `tech-lead` for multi-role tasks. The primary agent coordinates and only makes trivial edits itself; it must name which agent is doing what. All run `opencode-go/deepseek-v4.1-flash`; `architect`, `code-reviewer` and `tech-lead` are read-only (edit denied) — do not ask them to write code.
+- **Design work**: every mockup follows the `design-review` skill **and** the existing `design/` pattern — `design/whisper-ui/` for the console, `design/dashboard/` for the worker. That means: a short spec, `decisions.md` entries, self-contained HTML mockups, CURRENT vs NEW captures at 2560×1440 and 390×844 (2×, light and dark), one change at a time, owner yes/no recorded before building. No mockup is "done" until it has been reviewed that way.
+- **Status cadence**: after every work batch (and whenever the owner asks), post a *short* update in exactly three parts — **Running** (what is executing now), **Pending** (next up + blockers), **Needs you** (decisions, approvals or actions only the owner can take). No long reports unless asked.
+- **Commit after every verified stage** (owner, 23 Oct): once QA passes and the app is rebuilt/deployed, `code-reviewer` inspects the diff and the work is committed immediately, one commit per stage, docs/checklist included. Never push or publish without approval.
+
 ## Working from another machine (e.g. the owner's home laptop)
 - This repo is a **sanitized copy**: the laptop address shows as `192.168.1.50` / `gpu-laptop`, paths as `/Users/you`. Enter real values in the app on that machine (Workers, provider keys); **never commit real IPs, host names, keys, tokens or meeting content.**
 - Read `docs/HANDOFF.md` ("Who works on what") before starting, so two Claude sessions don't change the same area at once. Pull before you start, and push small commits.

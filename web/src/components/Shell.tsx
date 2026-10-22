@@ -3,6 +3,7 @@ import { useStore } from "../api/store";
 import { API_BASE, FALLBACK } from "../lib/constants";
 import { engineOf, shortDevice } from "../lib/format";
 import { healthView } from "../lib/health";
+import { machineNoun, platformDevice, useHostPlatform } from "../lib/platform";
 import { hrefFor, type Page } from "../lib/router";
 import type { Theme } from "../lib/theme";
 import { Icon, type IconName } from "./Icons";
@@ -25,6 +26,7 @@ export const TITLES: Record<Page, [string, string]> = {
 
 export function Sidebar({ page }: { page: Page }) {
   const device = useStore((s) => s.health?.worker.device);
+  const platform = useHostPlatform();
   return (
     <aside className="side" aria-label="Main">
       <div className="brand">
@@ -33,7 +35,7 @@ export function Sidebar({ page }: { page: Page }) {
         </div>
         <div>
           <b>Whisper ASR</b>
-          <small>this Mac · {device ? shortDevice(device) : FALLBACK.device}</small>
+          <small>{machineNoun(platform)} · {shortDevice(platformDevice(platform, device))}</small>
         </div>
       </div>
       <nav className="nav" aria-label="Pages">
@@ -56,7 +58,8 @@ export function Sidebar({ page }: { page: Page }) {
 export function HealthPill() {
   const h = useStore((s) => s.health);
   const err = useStore((s) => s.healthError);
-  const v = healthView(h, err);
+  const platform = useHostPlatform();
+  const v = healthView(h, err, platform);
   return (
     <span className={`pill ${v.tone}`} role="status" aria-live="polite">
       <span className="dot" aria-hidden="true" />
@@ -68,15 +71,25 @@ export function HealthPill() {
 
 export function TopBar({ page, theme, onToggleTheme }: { page: Page; theme: Theme; onToggleTheme: () => void }) {
   const w = useStore((s) => s.health?.worker);
+  const platform = useHostPlatform();
   const [title, crumb] = TITLES[page];
   const dark = theme === "dark";
+  // The pill shows what is on the GPU now (`loaded_model`), not the configured model. `null` means
+  // the worker reports nothing loaded; an older backend omits the field and keeps `model`.
+  const loaded = w?.loaded_model ?? null;
+  // Linux: the transcribed model lives in the worker container; there is no local MLX/unload state.
+  const workerLine = platform === "linux"
+    ? (w?.online
+        ? (loaded ? `${loaded} · ${w.device ?? "cuda"}` : `model idle · ${w.device ?? "cuda"}`)
+        : "no worker")
+    : `${loaded ?? w?.model ?? FALLBACK.model} · ${engineOf(w?.runtime ?? FALLBACK.runtime)} · ${w?.dtype ?? FALLBACK.dtype}`;
   return (
     <header className="top">
       <h1>{title}</h1>
       <span className="crumb">{crumb}</span>
       <span className="sp" />
       <span className="pill model" title={w?.model_path}>
-        {w?.model ?? FALLBACK.model} · {engineOf(w?.runtime ?? FALLBACK.runtime)} · {w?.dtype ?? FALLBACK.dtype}
+        {workerLine}
       </span>
       <HealthPill />
       <button className="iconbtn" type="button" onClick={onToggleTheme} aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}>

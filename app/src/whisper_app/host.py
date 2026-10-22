@@ -22,6 +22,9 @@ from .models import DISPLAY, MODELS, SIZES
 log = logging.getLogger(__name__)
 
 ACTIONS = ("detect", "setup", "start", "stop", "uninstall", "start_gpu")     # POST /api/host/actions
+# P7: the CUDA worker is reached from the app container over the Docker host gateway.
+GPU_NAME = "GPU worker (this machine)"
+GPU_URL = os.environ.get("GPU_WORKER_URL", "http://host.docker.internal:9000/v1").rstrip("/")
 ID_RE = re.compile(r"^[a-z0-9-]{8,40}$")
 ONLINE_SEC = 5.0
 LOG_TAIL_LINES = 20
@@ -274,17 +277,35 @@ class HostHelper:
         }
 
     # --- outcomes: register / unregister This Mac ---
+    def _enforce_platform(self) -> bool:
+        """P7: host.json can appear after boot (the helper's first detect), so re-check the platform here.
+
+        On Linux the builtin "This Mac" is a Mac-only MLX worker: it must not stay enabled or be the default.
+        Returns True when it corrected the row.
+        """
+        if (self.host_file().get("platform") or "").strip().lower() != "linux":
+            return False
+        b = self.workers.db.one("SELECT id FROM workers WHERE builtin=1")
+        if not self.workers.disable_builtin():
+            return False
+        if b is not None:
+            self.pool.forget_probe(b["id"])
+        log.info("this machine: linux detected, This Mac disabled")
+        return True
+
     async def apply_outcomes(self) -> bool:
         applied = list(self.db.get_setting(APPLIED_KEY, []) or [])
-        changed = False
+        changed = self._enforce_platform()
         for a in self._all():
-            if a.get("status") != "done" or a.get("action") not in ("setup", "uninstall") or a["id"] in applied:
+            if a.get("status") != "done" or a.get("action") not in ("setup", "uninstall", "start_gpu") or a["id"] in applied:
                 continue
             try:
                 if a["action"] == "setup":
                     await self._register()
-                else:
+                elif a["action"] == "uninstall":
                     await self._unregister()
+                else:
+                    await self._register_gpu()
             except Exception:
                 log.exception("host action %s: could not apply %s", a["id"], a["action"])
                 continue
@@ -310,6 +331,30 @@ class HostHelper:
                 log.info("this machine: This Mac is the default worker (%s isn't ready)", default["name"])
         self.pool.forget_probe(b["id"])
         log.info("this machine: This Mac registered")
+
+    async def _register_gpu(self) -> None:
+        """P7: after the CUDA worker starts, register it as an OpenAI-compatible worker and prefer it.
+
+        This is what makes the Linux setup self-contained: the app talks to its own `worker/cuda`
+        container, not to an external checkout.
+        """
+        row = self.workers.db.one("SELECT * FROM workers WHERE kind='openai_compatible' AND url=?", (GPU_URL,))
+        if row is None:
+            row = self.workers.create(name=GPU_NAME, kind="openai_compatible", url=GPU_URL,
+                                      model="large-v3-turbo", is_default=False)
+            log.info("this machine: CUDA worker registered (%s)", GPU_URL)
+        elif not row["enabled"]:
+            self.workers.update(row["id"], {"enabled": True})
+            row = self.workers.row(row["id"])
+        default = self.workers.default()
+        if default is None or default["id"] != row["id"]:
+            if default is None or default["builtin"] or not default["enabled"]:
+                self.workers.set_default(row["id"])
+                log.info("this machine: CUDA worker is the default worker")
+            elif (await self.pool.probe(default, force=True))["status"] != "ready":
+                self.workers.set_default(row["id"])
+                log.info("this machine: CUDA worker is the default (%s isn't ready)", default["name"])
+        self.pool.forget_probe(row["id"])
 
     async def _unregister(self) -> None:
         b = self.workers.db.one("SELECT * FROM workers WHERE builtin=1")

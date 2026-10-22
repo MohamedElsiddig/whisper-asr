@@ -131,7 +131,7 @@ export function UploadCard({ u }: { u: UploadState }) {
         <span className="fic"><Icon name="up" size={12} /></span>
         <div className="fname">
           <h2 className="fn" title={u.name}>{u.name}</h2>
-          <small>{u.error ? "upload failed" : pct >= 100 ? "upload done · waiting for the server…" : "uploading to this Mac"}</small>
+          <small>{u.error ? "upload failed" : pct >= 100 ? "upload done · waiting for the server…" : "uploading to the server"}</small>
         </div>
         <div className="right">
           {u.error ? (

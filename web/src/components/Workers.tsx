@@ -5,6 +5,7 @@ import type { Routing, WorkerInfo, WorkerInput, WorkerKind, WorkerTest } from ".
 import { fmtLeft, fmtProgressBytes, relTime } from "../lib/format";
 import { modelState, shortModelId, useDownloadLeft } from "../lib/modelState";
 import { MODELS, setupMissing } from "../lib/models";
+import { isLinux, useHostPlatform } from "../lib/platform";
 import { Icon } from "./Icons";
 import { idsToModels, ModelCombo } from "./ModelPicker";
 import { AddButton, SaveButton } from "./Buttons";
@@ -108,9 +109,13 @@ export function ModelBanner({ inline = false }: { inline?: boolean }) {
 // ---------------------------------------------------------------- Transcribe: worker select
 export function WorkerSelect({ value, onChange, disabled }: { value: string; onChange: (id: string) => void; disabled?: boolean }) {
   const workers = useStore((s) => s.workers);
+  const linux = isLinux(useHostPlatform());
   const uid = useId();
-  if (!workers || workers.length === 0) return null;
-  const def = defaultWorker(workers);
+  // On Linux there is no native MLX worker: the builtin "This Mac" row is Mac-only, so neither the
+  // default label nor the option list may offer it (the CUDA worker is the machine).
+  const shown = (workers ?? []).filter((w) => !(linux && w.builtin && w.kind === "native"));
+  if (shown.length === 0) return null;
+  const def = defaultWorker(shown);
   const note = (w: WorkerInfo) =>
     w.status === "offline" ? " (offline)" : w.status === "model_missing" ? " (model missing)" : w.status === "auth_failed" ? " (auth failed)" : w.status === "busy" ? " (busy)" : "";
   return (
@@ -118,7 +123,7 @@ export function WorkerSelect({ value, onChange, disabled }: { value: string; onC
       <span className="lab">Worker</span>
       <select id={`${uid}-w`} className="sel" aria-label="Worker" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
         <option value="" title={def ? `${def.name}${note(def)}` : undefined}>Default · {def?.name ?? "—"}</option>
-        {workers
+        {shown
           .filter((w) => w.enabled)
           .map((w) => (
             <option key={w.id} value={w.id} disabled={!usableWorker(w)}>
@@ -411,8 +416,12 @@ function WorkerRow({ w }: { w: WorkerInfo }) {
 
 export function WorkersCard() {
   const workers = useStore((s) => s.workers);
+  const host = useStore((s) => s.host);
   const routing = useStore((s) => s.routing);
   const error = useStore((s) => s.workersError);
+  const linux = host?.platform === "linux";
+  // On Linux there is no native MLX worker: the builtin "This Mac" row is Mac-only noise.
+  const shown = (workers ?? []).filter((w) => !(linux && w.builtin && w.kind === "native"));
   const [adding, setAdding] = useState(false);
   const [rErr, setRErr] = useState<string | null>(null);
   const setRoute = async (fallback: Routing["fallback"]) => {
@@ -438,7 +447,7 @@ export function WorkersCard() {
         </div>
       ) : (
         <ul className="prov wlist">
-          {workers.map((w) => <WorkerRow key={w.id} w={w} />)}
+          {shown.map((w) => <WorkerRow key={w.id} w={w} />)}
           <li className="padd">
             <AddButton aria-expanded={adding} onClick={() => setAdding((a) => !a)}>Add worker</AddButton>
             {adding && <WorkerForm onDone={() => setAdding(false)} />}
@@ -453,7 +462,7 @@ export function WorkersCard() {
           </li>
         </ul>
       )}
-      <div className="foot">The app stays on localhost. Remote workers are reached from this Mac only; use a token on the LAN.</div>
+      <div className="foot">The app stays on localhost. Remote workers are reached from {linux ? "this machine" : "this Mac"} only; use a token on the LAN.</div>
     </section>
   );
 }

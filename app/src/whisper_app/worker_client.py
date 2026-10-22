@@ -91,7 +91,12 @@ class WorkerClient:
         return body
 
     async def health(self) -> dict:
-        return await self._request("GET", "/health", timeout=3.0)
+        h = await self._request("GET", "/health", timeout=3.0)
+        if isinstance(h, dict) and not isinstance(h.get("loaded_model"), str):
+            # Native (MLX) worker: it loads its one configured model, so `model` is the resident one while
+            # `model_loaded` says so. Display only — `model`/`model_id` and routing stay untouched.
+            h["loaded_model"] = h.get("model") if h.get("model_loaded") else None
+        return h
 
     async def set_config(self, idle_unload_min: float) -> dict:
         return await self._request("POST", "/config", json={"idle_unload_min": idle_unload_min})
@@ -189,14 +194,14 @@ class OpenAICompatWorker:
         u = urlparse(self.base_url)
         return f"{u.scheme}://{u.netloc}"
 
-    async def _send(self, method: str, url: str, **kw) -> httpx.Response:
+    async def _send(self, method: str, url: str, *, auth: bool = True, **kw) -> httpx.Response:
         try:
             r = await self._client.request(method, url, **kw)
         except (httpx.ConnectError, httpx.ConnectTimeout) as e:
             raise WorkerOffline(f"unreachable at {self.base_url}: {type(e).__name__}") from e
         except httpx.TransportError as e:
             raise WorkerOffline(f"connection to {self.base_url} lost: {type(e).__name__}") from e
-        if r.status_code in (401, 403):
+        if r.status_code == 401 or (r.status_code == 403 and auth):
             raise WorkerAuthError(f"{self.base_url} rejected the token ({r.status_code})")
         return r
 
@@ -218,8 +223,72 @@ class OpenAICompatWorker:
         items = data.get("data", data.get("models", [])) if isinstance(data, dict) else data
         return [m["id"] if isinstance(m, dict) else str(m) for m in items]
 
+    @staticmethod
+    def _model_fields(info: dict) -> dict:
+        """Model-management fields of our CUDA worker's /health and /api/system. A plain OpenAI-compatible
+        server may have a `models` list of its own; `probe()` only trusts these fields when `models_root` or
+        `max_loaded` shows the server is ours."""
+        out: dict = {}
+        models = info.get("models")
+        if isinstance(models, list):
+            rows = []
+            for m in models:
+                if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not m["id"]:
+                    continue
+                rows.append({"id": m["id"], "name": m.get("name") or m["id"],
+                             "present": bool(m.get("present")), "loaded": bool(m.get("loaded")),
+                             "size_bytes": m.get("size_bytes"), "default": bool(m.get("default")),
+                             "downloadable": bool(m.get("downloadable"))})
+            if rows:
+                out["model_info"] = rows
+        for key in ("download", "loaded_models", "models_root", "idle_unload_min", "max_loaded", "vram_free_mb"):
+            if key in info and info[key] is not None:
+                out[key] = info[key]
+        for key, dst in (("model", "default_model"), ("compute_type", "compute_type")):
+            v = info.get(key)
+            if isinstance(v, str) and v.strip():
+                out[dst] = v.strip()
+        return out
+
+    async def _system_info(self) -> dict:
+        """`GET {origin}/api/system` for servers that expose it (our CUDA worker: VRAM, GPU, uptime, queue,
+        models). Plain OpenAI-compatible servers 404 here, some time out: that is normal, never raise — {}."""
+        try:
+            r = await self._send("GET", self._origin() + "/api/system", timeout=2.0)
+            if r.status_code >= 400:
+                return {}
+            info = r.json()
+        except (WorkerError, ValueError):
+            return {}
+        if not isinstance(info, dict):
+            return {}
+
+        def num(*names):
+            """The first present, non-negative number among `names` (the worker's own field names)."""
+            for n in names:
+                v = info.get(n)
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+                    return v
+            return None
+
+        out: dict = self._model_fields(info)
+        for dst, names in (("mem_used_mb", ("vram_used_mb", "mem_used_mb")),
+                           ("mem_total_mb", ("vram_total_mb", "mem_total_mb")),
+                           ("uptime_s", ("uptime_s",)), ("queue", ("queue",)),
+                           ("util_pct", ("util_pct",)), ("temp_c", ("temp_c",))):
+            v = num(*names)
+            if v is not None:
+                out[dst] = v
+        if isinstance(info.get("loaded"), bool):
+            out["loaded"] = info["loaded"]
+        gpu = info.get("gpu") or info.get("gpu_name")
+        if isinstance(gpu, str) and gpu.strip():
+            out["gpu_name"] = gpu.strip()
+        return out
+
     async def probe(self) -> dict:
-        """Reachability: GET {url}/models, else the server root; plus /health if it exists (device info)."""
+        """Reachability: GET {url}/models, else the server root; plus /health if it exists (device and, on our
+        CUDA worker, the model list) and /api/system if the server is one of ours (VRAM/GPU/uptime, optional)."""
         out: dict = {"models": None, "device": None}
         r = await self._send("GET", f"{self.base_url}/models", timeout=5.0)
         if r.status_code < 400:
@@ -242,37 +311,104 @@ class OpenAICompatWorker:
                                      or info.get("cuda_device"))
                     if isinstance(out["device"], dict):
                         out["device"] = out["device"].get("name")
+                    out.update(self._model_fields(info))
         except (WorkerOffline, ValueError):
             pass
+        out.update(await self._system_info())
+        # Model management is our own dialect, not "any server with a `models` array": only our CUDA worker also
+        # reports `models_root` (or `max_loaded`). Without that marker a plain server keeps its configured model,
+        # is never sent `large-v3-turbo`/`large-v3` per job, and is never posted to /download.
+        if not out.get("models_root") and out.get("max_loaded") is None:
+            for key in ("model_info", "loaded_models", "download", "idle_unload_min", "max_loaded"):
+                out.pop(key, None)
+        out["models_capable"] = bool(out.get("model_info"))
         return out
 
     async def health(self) -> dict:
-        """Native-shaped health, so the Health pill works when this worker is the default."""
+        """Native-shaped health, so the Health pill works when this worker is the default. Memory stays 0 when the
+        server has no /api/system: KPIs/System/MCP then show "unknown" as for any OpenAI-compatible server."""
         p = await self.probe()
-        return {"online": True, "backend": "openai_compatible", "model_present": True, "model_loaded": None,
-                "busy": False, "device": p.get("device") or urlparse(self.base_url).netloc,
-                "runtime": "openai-compatible", "model": self.model, "model_id": self.model,
-                "model_path": self.base_url, "dtype": "", "active_mem_bytes": 0, "peak_mem_bytes": 0,
-                "total_mem_bytes": 0, "idle_unload_min": None, "last_used_at": None, "uptime_sec": 0}
+        used_mb, total_mb = p.get("mem_used_mb"), p.get("mem_total_mb")
+        model_info = p.get("model_info") or []
+        default_id = p.get("default_model") or next((m["id"] for m in model_info if m.get("default")), None)
+        default_row = next((m for m in model_info if m["id"] == default_id), None)
+        device = p.get("device") or urlparse(self.base_url).netloc
+        backend = "cuda" if str(device).strip().lower() == "cuda" else "openai_compatible"
+        # The resident model: the worker's `loaded_models` first, else any listed model flagged loaded. A plain
+        # server has neither, so there `model_loaded` stays its own `loaded` flag (None when it has no /health).
+        loaded = [m for m in (p.get("loaded_models") or []) if isinstance(m, str) and m]
+        loaded_model = loaded[0] if loaded else next((m["id"] for m in model_info if m.get("loaded")), None)
+        # A model-managing worker (our CUDA worker) unloads models: keep `model_loaded` in step with that list.
+        manages_models = bool(model_info) or "loaded_models" in p
+        h = {"online": True, "backend": backend,
+             # a plain server has no model list: keep the old "present" answer for it
+             "model_present": bool(default_row["present"]) if default_row else True,
+             "model_loaded": (loaded_model is not None) if manages_models else p.get("loaded"),
+             "busy": False, "device": device,
+             "runtime": "cuda · faster-whisper" if backend == "cuda" else "openai-compatible",
+             "model": (default_row or {}).get("name") or default_id or self.model,
+             "model_id": default_id or self.model, "loaded_model": loaded_model, "model_path": self.base_url,
+             "dtype": p.get("compute_type") or "",
+             "active_mem_bytes": int(used_mb * 1024**2) if used_mb else 0, "peak_mem_bytes": 0,
+             "total_mem_bytes": int(total_mb * 1024**2) if total_mb else 0,
+             "idle_unload_min": p.get("idle_unload_min"), "last_used_at": None,
+             "uptime_sec": p.get("uptime_s") or 0,
+             "models": model_info or None, "loaded_models": p.get("loaded_models") or [],
+             "models_root": p.get("models_root"), "download": p.get("download")}
+        if used_mb or total_mb:
+            h["mem_kind"] = "vram"          # GPU memory, not the Mac's unified RAM
+        if p.get("gpu_name"):
+            h["gpu_name"] = p["gpu_name"]   # `device` stays the backend ("cuda")
+        if "queue" in p:
+            h["queue"] = p["queue"]
+        for key in ("max_loaded", "vram_free_mb"):
+            if p.get(key) is not None:
+                h[key] = p[key]
+        return h
 
     async def set_config(self, idle_unload_min: float) -> dict:
-        return await self.health()        # nothing to configure remotely
+        """POST {origin}/config (our CUDA worker); plain servers have no such route but are never asked."""
+        r = await self._send("POST", self._origin() + "/config", json={"idle_unload_min": idle_unload_min},
+                             timeout=httpx.Timeout(10.0))
+        if r.status_code >= 400:
+            raise WorkerError(f"worker {r.status_code}: {self._error(r)}")
+        return await self.health()
 
     async def unload(self) -> dict:
         return {}
 
+    def _download_result(self, r: httpx.Response) -> dict:
+        if r.status_code == 401:
+            raise WorkerAuthError(f"{self.base_url} rejected the token (401)")
+        if r.status_code == 403:
+            raise WorkerError(f"worker 403: {self._error(r)}")
+        if r.status_code == 409:
+            raise WorkerBusy(self._error(r) or "worker busy")
+        if r.status_code >= 400:
+            raise WorkerError(f"worker {r.status_code}: {self._error(r)}")
+        try:
+            body = r.json()
+        except ValueError as e:
+            raise WorkerError(f"{self.base_url} answered {r.status_code} with non-JSON") from e
+        return body if isinstance(body, dict) else {"download": body}
+
     async def download(self, model_id: str | None = None) -> dict:
-        raise WorkerError("model download is only available for native workers")
+        r = await self._send("POST", self._origin() + "/download",
+                             json={"model_id": model_id} if model_id else {},
+                             auth=False, timeout=httpx.Timeout(15.0))
+        return self._download_result(r)
 
     async def cancel_download(self) -> dict:
-        raise WorkerError("model download is only available for native workers")
+        r = await self._send("POST", self._origin() + "/download/cancel", content=b"", auth=False,
+                             timeout=httpx.Timeout(15.0))
+        return self._download_result(r)
 
     async def detect(self, pcm_path: str, start_byte: int, length: int, model: str | None = None) -> dict:
-        """Transcribe the window with verbose_json and no prompt, and read `language` (no probability).
-        `model` is ignored: the server uses its configured model."""
+        """Transcribe the window with verbose_json and no prompt, and read `language` (no probability)."""
         if not self.verbose_ok:
             return {"language": None, "probability": None}
-        res = await self.transcribe(pcm_path, None, "", length / 4 / 16000, start_byte=start_byte, length=length)
+        res = await self.transcribe(pcm_path, None, "", length / 4 / 16000, start_byte=start_byte, length=length,
+                                    model=model)
         lang = res.get("language")
         return {"language": lang, "probability": 1.0 if lang else None}
 
@@ -284,7 +420,7 @@ class OpenAICompatWorker:
         timeout = httpx.Timeout(connect=5.0, read=max(600.0, audio_sec * 3 + 120), write=120.0, pool=5.0)
         t0 = _time.monotonic()
         for fmt in (("verbose_json", "json") if self.verbose_ok else ("json",)):
-            data = {"model": self.model, "response_format": fmt}
+            data = {"model": model or self.model, "response_format": fmt}
             if language:
                 data["language"] = language
             if prompt:
@@ -293,13 +429,30 @@ class OpenAICompatWorker:
                                  files={"file": ("chunk.wav", wav, "audio/wav")}, timeout=timeout)
             if r.status_code in (409, 429, 503):
                 raise WorkerBusy(f"{self.base_url} is busy ({r.status_code}): {self._error(r)}")
-            if r.status_code == 400 and fmt == "verbose_json" and "format" in self._error(r).lower():
+            err = self._error(r)
+            if r.status_code == 404 and "model_not_installed" in err.lower():
+                raise WorkerModelNotInstalled(err)
+            if r.status_code == 507:
+                raise WorkerError(f"not enough GPU memory on {self.base_url} for {data['model']}: "
+                                  f"{self._vram_detail(r, err)}")
+            if r.status_code == 400 and fmt == "verbose_json" and "format" in err.lower():
                 self.verbose_ok = False   # server doesn't do verbose_json: retry this chunk as json
                 continue
             if r.status_code >= 400:
-                raise WorkerError(f"{self.base_url} returned {r.status_code}: {self._error(r)}")
+                raise WorkerError(f"{self.base_url} returned {r.status_code}: {err}")
             return self._parse(r, audio_sec, _time.monotonic() - t0)
         raise WorkerError(f"{self.base_url} rejected both verbose_json and json")
+
+    @staticmethod
+    def _vram_detail(r: httpx.Response, fallback: str) -> str:
+        try:
+            body = r.json()
+        except ValueError:
+            return fallback
+        if not isinstance(body, dict):
+            return fallback
+        need, free = body.get("need_mb"), body.get("free_mb")
+        return f"need {need} MB, {free} MB free" if need is not None or free is not None else fallback
 
     def _parse(self, r: httpx.Response, audio_sec: float, wall: float) -> dict:
         try:

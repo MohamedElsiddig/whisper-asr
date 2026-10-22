@@ -11,25 +11,29 @@ import { ThisMachineCard } from "../components/ThisMachine";
 import { setupMissing } from "../lib/models";
 import { API_BASE, FALLBACK } from "../lib/constants";
 import { deletionSummary, engineOf, fmtGB, fmtLimit, fmtUptime, relTime } from "../lib/format";
+import { memoryView } from "../lib/health";
 import type { Settings } from "../api/types";
 
 function WorkerCard() {
   const h = useStore((s) => s.health);
+  const host = useStore((s) => s.host);
+  const platform = host?.platform ?? "unknown";
+  const linux = platform === "linux";
   const w = h?.worker;
   const online = !!w?.online && h?.status !== "worker_offline";
-  const pct = w && w.total_mem_bytes ? Math.min(100, (w.active_mem_bytes / w.total_mem_bytes) * 100) : 0;
+  const mem = memoryView(w, platform);
   return (
     <section className="card" aria-labelledby="h-worker" style={{ gridRow: "span 2" }}>
       <div className="ch">
         <h2 id="h-worker">Worker</h2>
-        <span className="note left">native MLX on this Mac</span>
+        <span className="note left">{linux ? "CUDA worker on this machine" : "native MLX on this Mac"}</span>
         <span className="end">
           {!h ? (
             <span className="pill neutral"><span className="dot" />checking…</span>
           ) : setupMissing(h) ? (
             <span className="pill warn"><span className="dot" />not set up</span>
           ) : !online ? (
-            <span className="pill bad"><span className="dot" />Offline<span className="hint">· run: make up</span></span>
+            <span className="pill bad"><span className="dot" />Offline<span className="hint">· {linux ? "start the GPU worker" : "run: make up"}</span></span>
           ) : w?.model_loaded ? (
             <span className="pill ok"><span className="dot" />Running · model loaded</span>
           ) : (
@@ -39,24 +43,34 @@ function WorkerCard() {
       </div>
       <dl className="kv">
         <dt>Host</dt>
-        <dd>this Mac · {w?.device ?? `Apple ${FALLBACK.device}`}{w ? ` · ${fmtGB(w.total_mem_bytes, 0)} GB unified` : ""}</dd>
+        <dd>{linux ? `this machine · ${w?.device ?? "cuda"}` : <>this Mac · {w?.device ?? `Apple ${FALLBACK.device}`}{w ? ` · ${fmtGB(w.total_mem_bytes, 0)} GB unified` : ""}</>}</dd>
         <dt>Runtime</dt>
         <dd>{w?.runtime ?? FALLBACK.runtime}</dd>
         <dt>Model</dt>
-        <dd><span className="pill model">{w?.model ?? FALLBACK.model} · {engineOf(w?.runtime)} · {w?.dtype ?? FALLBACK.dtype}</span></dd>
+        <dd>
+          {/* What is on the GPU now; `loaded_model` is optional, so older backends fall back to `model`. */}
+          <span className="pill model">{w?.loaded_model ?? w?.model ?? FALLBACK.model} · {engineOf(w?.runtime)} · {w?.dtype ?? FALLBACK.dtype}</span>
+          {w?.loaded_model === null && !w.model_loaded && <span className="sub">idle</span>}
+        </dd>
         <dt>Model path</dt>
         <dd style={{ flexWrap: "nowrap" }}>
           <span className="path">{w?.model_path || "—"}</span>
           {w?.model_path && <CopyButton text={w.model_path} label="" ariaLabel="Copy model path" className="iconbtn" />}
         </dd>
-        <dt>Model memory</dt>
+        <dt>{mem.kind === "vram" ? "GPU memory (VRAM)" : "Model memory"}</dt>
         <dd className="block">
-          {!w ? (
+          {!w || mem.kind === null ? (
             "—"
+          ) : mem.kind === "vram" ? (
+            <>
+              <span>{fmtGB(mem.used)} / {fmtGB(mem.total, 0)} GB VRAM{w.peak_mem_bytes ? ` · peak ${fmtGB(w.peak_mem_bytes)} GB` : ""}</span>
+              <div className="bar" style={{ maxWidth: 320, marginTop: 6 }} role="img" aria-label={`${fmtGB(mem.used)} of ${fmtGB(mem.total, 0)} GB VRAM`}><i style={{ width: `${mem.pct}%` }} /></div>
+              <div className="sub">reported by the worker container{w.gpu_name ? ` · ${w.gpu_name}` : ""}</div>
+            </>
           ) : w.model_loaded ? (
             <>
               <span>{fmtGB(w.active_mem_bytes)} / {fmtGB(w.total_mem_bytes, 0)} GB unified · peak {fmtGB(w.peak_mem_bytes)} GB</span>
-              <div className="bar" style={{ maxWidth: 320, marginTop: 6 }} role="img" aria-label={`${fmtGB(w.active_mem_bytes)} of ${fmtGB(w.total_mem_bytes, 0)} GB`}><i style={{ width: `${pct}%` }} /></div>
+              <div className="bar" style={{ maxWidth: 320, marginTop: 6 }} role="img" aria-label={`${fmtGB(w.active_mem_bytes)} of ${fmtGB(w.total_mem_bytes, 0)} GB`}><i style={{ width: `${mem.pct}%` }} /></div>
             </>
           ) : (
             <span>
@@ -71,7 +85,7 @@ function WorkerCard() {
         <dt>Queue</dt>
         <dd>{h ? `${h.queue.waiting} waiting${h.queue.running ? ` · ${h.queue.running} running` : ""}` : "—"}</dd>
         <dt>Idle unload</dt>
-        <dd>{w ? `after ${w.idle_unload_min} min idle` : "—"}{w?.last_used_at ? <span className="sub">· last used {relTime(w.last_used_at)}</span> : null}</dd>
+        <dd>{w?.idle_unload_min != null ? `after ${w.idle_unload_min} min idle` : "—"}{w?.last_used_at ? <span className="sub">· last used {relTime(w.last_used_at)}</span> : null}</dd>
         <dt>Uptime</dt>
         <dd>{w ? fmtUptime(w.uptime_sec) : "—"}</dd>
       </dl>
@@ -82,6 +96,7 @@ function WorkerCard() {
 
 function ContainersCard() {
   const h = useStore((s) => s.health);
+  const linux = useStore((s) => s.host)?.platform === "linux";
   const err = useStore((s) => s.healthError);
   const port = (() => {
     try {
@@ -109,7 +124,9 @@ function ContainersCard() {
           </tbody>
         </table>
       </div>
-      <div className="hint top">The worker runs outside Docker so it can use the Metal GPU. Job history is SQLite in the <code>whisper-data</code> volume.</div>
+      <div className="hint top">{linux
+        ? <>The worker runs in its own container (<code>worker/cuda</code>) and uses the NVIDIA GPU. Job history is SQLite in the <code>whisper-data</code> volume.</>
+        : <>The worker runs outside Docker so it can use the Metal GPU. Job history is SQLite in the <code>whisper-data</code> volume.</>}</div>
     </section>
   );
 }

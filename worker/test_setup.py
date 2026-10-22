@@ -19,7 +19,8 @@ class SetupScriptTests(unittest.TestCase):
 
     def sh(self, cmd, **env):
         e = {"PATH": os.environ["PATH"], "HOME": self.home, "RUN_DIR": self.run_dir,
-             "WORKER_ENV_DIR": os.path.join(self.run_dir, "worker-env"), **env}
+             "WORKER_ENV_DIR": os.path.join(self.run_dir, "worker-env"),
+             "SETUP_UNAME_S": "Darwin", "SETUP_UNAME_M": "arm64", **env}
         p = subprocess.run(["sh", SCRIPT, cmd], env=e, capture_output=True, text=True, timeout=60)
         return p.returncode, p.stdout + p.stderr
 
@@ -101,6 +102,7 @@ class SetupModeTests(unittest.TestCase):
     def up(self, answers=None, **env):
         e = {"PATH": os.environ["PATH"], "HOME": self.home, "RUN_DIR": self.run_dir, "ENV_FILE": self.envf,
              "WORKER_ENV_DIR": os.path.join(self.run_dir, "worker-env"),
+             "SETUP_UNAME_S": "Darwin", "SETUP_UNAME_M": "arm64",
              "SETUP_INTERACTIVE": "1" if answers is not None else "0", **env}
         p = subprocess.run(["sh", SCRIPT, "up"], env=e, input=answers or "", capture_output=True, text=True,
                            timeout=60)
@@ -135,6 +137,17 @@ class SetupModeTests(unittest.TestCase):
         self.assertEqual(self.up(MODE="app-only")[1], "app-only")
         self.assertEqual(self.mode(), ["SETUP_MODE=app-only"])
         self.assertEqual(self.up(MODE="cpu")[0], 2)
+
+    def test_linux_is_app_only_without_prompt(self):
+        """Linux cannot run the MLX worker: up never prompts, remembers app-only and prints app-only."""
+        code, out, err = self.up("", SETUP_INTERACTIVE="1", SETUP_UNAME_S="Linux", SETUP_UNAME_M="x86_64")
+        self.assertEqual((code, out), (0, "app-only"))
+        self.assertEqual(self.mode(), ["SETUP_MODE=app-only"])
+        self.assertEqual(self.status()["status"], "app-only")
+        self.assertNotIn("Choose 1 or 2", err)
+        self.assertNotIn("[1] App + local GPU worker", err)
+        self.assertIn("CUDA worker", err)
+        self.assertIn("docker compose -f worker/cuda/docker-compose.yaml up -d", err)
 
     def test_choice_1_offers_setup_worker(self):
         code, out, err = self.up("1\nn\n")                      # declines the install: steps, mode full
@@ -276,3 +289,111 @@ class HelperStepTests(unittest.TestCase):
             time.sleep(0.25)
         else:
             self.fail("supervisor still running")
+
+
+class GpuStartTests(unittest.TestCase):
+    """P7: `setup.sh gpu-start` is a one-click setup. A fake `docker` on PATH records every call, so the decision
+    logic (build the base image / build the app image / start) runs without a real Docker or container."""
+    sh = SetupScriptTests.sh
+
+    DOCKER = """#!/bin/sh
+echo "$*" >> "$FAKE_DOCKER_CALLS"
+if [ -n "${FAKE_DOCKER_FAIL:-}" ] && echo "$*" | grep -q "$FAKE_DOCKER_FAIL"; then
+  echo "fake docker: $* failed"; exit 1
+fi
+tag=$(echo "$FAKE_DOCKER_IMAGES/$3" | tr ':' '_')
+case "$*" in
+  "compose version") echo "Docker Compose version v2.40.3" ;;
+  "image inspect "*) [ -f "$tag" ] || exit 1 ;;
+  "compose -f "*" up -d") echo " Container whisper-asr-api  Started" ;;
+  "compose -f "*" ps") echo "whisper-asr-api  whisper-asr-api:local  Up 2 seconds  0.0.0.0:9000->9000/tcp" ;;
+esac
+exit 0
+"""
+
+    def setUp(self):
+        SetupScriptTests.setUp(self)
+        self.bin = os.path.join(self.tmp, "bin")
+        self.images = os.path.join(self.tmp, "images")
+        self.calls = os.path.join(self.tmp, "docker.calls")
+        os.makedirs(self.bin)
+        os.makedirs(self.images)
+        docker = os.path.join(self.bin, "docker")
+        with open(docker, "w") as f:
+            f.write(self.DOCKER)
+        os.chmod(docker, 0o755)
+        ctx = os.path.join(os.path.dirname(os.path.dirname(SCRIPT)), "worker", "cuda")
+        self.ctx, self.compose = ctx, os.path.join(ctx, "docker-compose.yaml")
+
+    def gpu_start(self, *present, **env):
+        for tag in present:
+            open(os.path.join(self.images, tag.replace(":", "_")), "w").close()
+        e = {"HOME": self.home, "RUN_DIR": self.run_dir, "SETUP_UNAME_S": "Linux", "SETUP_UNAME_M": "x86_64",
+             "PATH": self.bin + ":" + os.environ["PATH"], "FAKE_DOCKER_CALLS": self.calls,
+             "FAKE_DOCKER_IMAGES": self.images, **env}
+        p = subprocess.run(["sh", SCRIPT, "gpu-start"], env=e, capture_output=True, text=True, timeout=120)
+        return p.returncode, p.stdout + p.stderr
+
+    def docker_calls(self):
+        if not os.path.exists(self.calls):
+            return []
+        with open(self.calls) as f:
+            return [ln.strip() for ln in f if ln.strip()]
+
+    def test_no_images_builds_base_then_app_then_starts(self):
+        code, out = self.gpu_start()
+        self.assertEqual(code, 0, out)
+        self.assertIn("building the CUDA base image (one time)", out)
+        self.assertIn("building the CUDA worker app image", out)
+        self.assertEqual(self.docker_calls(), [
+            "compose version",
+            "image inspect whisper-asr:cuda",
+            f"build -t whisper-asr:cuda -f {self.ctx}/Dockerfile.base {self.ctx}",
+            "image inspect whisper-asr-api:local",
+            f"compose -f {self.compose} build whisper-asr-api",
+            f"compose -f {self.compose} up -d",
+            f"compose -f {self.compose} ps",
+        ])
+
+    def test_existing_images_start_without_any_build(self):
+        code, out = self.gpu_start("whisper-asr:cuda", "whisper-asr-api:local")
+        self.assertEqual(code, 0, out)
+        self.assertIn("CUDA base image present", out)
+        self.assertIn("skipping the build", out)
+        self.assertEqual(self.docker_calls(), [
+            "compose version",
+            "image inspect whisper-asr:cuda",
+            "image inspect whisper-asr-api:local",
+            f"compose -f {self.compose} up -d",
+            f"compose -f {self.compose} ps",
+        ])
+
+    def test_base_present_but_app_missing_builds_only_the_app(self):
+        code, out = self.gpu_start("whisper-asr:cuda")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.docker_calls(), [
+            "compose version",
+            "image inspect whisper-asr:cuda",
+            "image inspect whisper-asr-api:local",
+            f"compose -f {self.compose} build whisper-asr-api",
+            f"compose -f {self.compose} up -d",
+            f"compose -f {self.compose} ps",
+        ])
+
+    def test_failed_base_build_ends_with_one_error_line_and_starts_nothing(self):
+        code, out = self.gpu_start(FAKE_DOCKER_FAIL="build -t whisper-asr:cuda")
+        self.assertEqual(code, 1, out)
+        self.assertEqual([ln for ln in out.splitlines() if "ERROR" in ln],
+                         [f"ERROR could not build the CUDA base image whisper-asr:cuda (see the build output above)"])
+        self.assertEqual(self.docker_calls(),
+                         ["compose version", "image inspect whisper-asr:cuda",
+                          f"build -t whisper-asr:cuda -f {self.ctx}/Dockerfile.base {self.ctx}"])   # never `up`
+
+    def test_dry_run_prints_the_commands_and_runs_nothing(self):
+        code, out = self.gpu_start(DRY_RUN="1")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.docker_calls(), [])                                            # docker never called
+        for want in ("docker image inspect whisper-asr:cuda", "docker build -t whisper-asr:cuda",
+                     "build whisper-asr-api", f"docker compose -f {self.compose} up -d",
+                     f"docker compose -f {self.compose} ps"):
+            self.assertIn(want, out)

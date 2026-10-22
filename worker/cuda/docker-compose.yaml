@@ -1,34 +1,58 @@
+# CUDA worker (P7). Runs the OpenAI-compatible STT API + its dashboard at `/`.
+# Build only:  docker compose build
+# Start:       docker compose up -d          (see below before starting next to another worker)
+#
+# All paths/ports are overridable so this can run from any checkout and next to other services:
+#   WORKER_PORT   host port (default 9000)
+#   MODELS_DIR    faster-whisper cache, 1.6 GB (default ./models — git-ignored)
+#   DATA_DIR      jobs.jsonl + uploads (default ./data — git-ignored, holds real transcripts)
+#   WORKER_NAME   container name (default whisper-asr-api)
+#
+# Accepted risk (2026-10-23): WORKER_PORT is published on all interfaces, so the management routes
+# (POST /download, /download/cancel, /config) are reachable from the LAN without authentication. The
+# app-level LAN password is being designed separately (design change 31); until then run this on a trusted
+# network only.
+name: ${WORKER_PROJECT:-whisper-asr-api}
+
 services:
   whisper-asr-api:
     build:
       context: .
       dockerfile: Dockerfile.api
     image: whisper-asr-api:local
-    container_name: whisper-asr-api
+    container_name: ${WORKER_NAME:-whisper-asr-api}
     restart: unless-stopped
 
     gpus: all
 
     ports:
-      - "9000:9000"
+      - "${WORKER_PORT:-9000}:9000"
 
     environment:
-      TZ: Asia/Dubai
-      WHISPER_MODEL: large-v3-turbo
+      TZ: ${TZ:-Asia/Dubai}
+      WHISPER_MODEL: ${WHISPER_MODEL:-large-v3-turbo}
       WHISPER_DEVICE: cuda
-      WHISPER_COMPUTE: float16
+      WHISPER_COMPUTE: ${WHISPER_COMPUTE:-float16}
+      WHISPER_MAX_LOADED: ${WHISPER_MAX_LOADED:-1}
+      WHISPER_IDLE_UNLOAD_MIN: ${WHISPER_IDLE_UNLOAD_MIN:-5}
+      WHISPER_DOWNLOAD_ALLOWLIST: ${WHISPER_DOWNLOAD_ALLOWLIST:-mobiuslabsgmbh/faster-whisper-large-v3-turbo,Systran/faster-whisper-large-v3}
       WHISPER_MODEL_DIR: /models
       HF_HOME: /models
       DATA_DIR: /data
-      JOBS_MAX: "500"
+      JOBS_MAX: ${JOBS_MAX:-500}
       PORT: "9000"
-      MAX_UPLOAD_MB: "200"
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-200}
 
     volumes:
+      # Every module is mounted, so the running worker always matches the tree (the image also COPYs them for
+      # non-bind deployments: a stale module inside the image would be an ImportError at start).
       - ./server.py:/work/server.py:ro
+      - ./models.py:/work/models.py:ro
+      - ./modelcache.py:/work/modelcache.py:ro
+      - ./downloader.py:/work/downloader.py:ro
       - ./static:/work/static:ro
-      - ./models:/models
-      - ./data:/data
+      - ${MODELS_DIR:-./models}:/models
+      - ${DATA_DIR:-./data}:/data
 
     healthcheck:
       test: ["CMD-SHELL", "/usr/src/.venv/bin/python3 -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:9000/health',timeout=3).status==200 else 1)\""]

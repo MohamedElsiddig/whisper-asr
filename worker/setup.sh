@@ -8,6 +8,10 @@
 #                                    on stdout: start | app-only | none (prompts and messages go to stderr)
 #   sh worker/setup.sh worker-start  make worker-start: start worker/worker.py under worker/supervisor.sh
 #   sh worker/setup.sh worker-stop   make worker-stop
+#   sh worker/setup.sh gpu-start     set up + start the CUDA worker (worker/cuda/docker-compose.yaml) on Linux.
+#                                    Builds what is missing first: the whisper-asr:cuda base image (Dockerfile.base,
+#                                    one time, ~10 min) and then the app image (whisper-asr-api:local, only when it
+#                                    does not exist yet), then `compose up -d` + `compose ps`. Never runs `down`/`rm`.
 # The host helper runs `setup` as separate steps (same functions):
 #   check-python | create-env | install | use-existing | mode-set full|app-only | info (key=value lines)
 # Setup mode (decision 27), remembered in .env as SETUP_MODE=full|app-only. MODE=full|app-only overrides it
@@ -61,6 +65,10 @@ apple_silicon() {
   [ "${SETUP_UNAME_S:-$(uname -s)}" = Darwin ] && [ "${SETUP_UNAME_M:-$(uname -m)}" = arm64 ]
 }
 
+linux() {
+  [ "${SETUP_UNAME_S:-$(uname -s)}" = Linux ]
+}
+
 find_python() {  # the newest python3.x >= 3.10 on PATH (macOS's own /usr/bin/python3 is 3.9: too old for mlx)
   for c in python3.15 python3.14 python3.13 python3.12 python3.11 python3.10 python3; do
     p=$(command -v "$c" 2>/dev/null || true)
@@ -87,12 +95,25 @@ interactive() {
 
 app_only() {  # env
   write_status app-only "$1" "app-only mode"
-  echo "App-only mode: no local worker is started. Add a remote worker (e.g. the laptop) in System → Workers." >&2
-  echo "  (switch later with: make setup-worker && make up)" >&2
+  if linux; then
+    echo "App-only mode: the native MLX worker is macOS-only; on Linux start the CUDA worker with:" >&2
+    echo "  docker compose -f worker/cuda/docker-compose.yaml up -d" >&2
+    echo "  then register it in System → Workers if needed." >&2
+  else
+    echo "App-only mode: no local worker is started. Add a remote worker (e.g. the laptop) in System → Workers." >&2
+    echo "  (switch later with: make setup-worker && make up)" >&2
+  fi
   echo app-only
 }
 
 steps() {
+  if linux; then
+    echo "The native MLX worker is macOS-only; on Linux the worker runs in Docker (CUDA)."
+    echo "  1. Start the CUDA worker: docker compose -f worker/cuda/docker-compose.yaml up -d"
+    echo "  2. Register it in System → Workers (or keep running the app only)."
+    echo "  Or run the app without a local worker: make up MODE=app-only"
+    return
+  fi
   echo "The transcription worker is not set up on this Mac."
   echo "  1. Install Python 3.10+ if needed (python.org installer or brew install python; macOS's python3 is 3.9)."
   echo "  2. Run: make setup-worker   (one-time, ~2 min; installs mlx-whisper into $APP_ENV only)"
@@ -104,6 +125,11 @@ steps() {
 check_python() {  # env: OK if the env exists already or a Python 3.10+ can create it (prints what it found)
   env=$1
   if ! apple_silicon; then
+    if linux; then
+      echo "ERROR the MLX worker is macOS-only; on Linux use the CUDA worker instead."
+      echo "      Start it with: docker compose -f worker/cuda/docker-compose.yaml up -d"
+      write_status missing "$env" "MLX worker is macOS-only (Linux needs the CUDA worker)"; return 1
+    fi
     echo "ERROR the MLX worker needs an Apple Silicon Mac (macOS, arm64)."
     write_status missing "$env" "not Apple Silicon"; return 1
   fi
@@ -186,6 +212,53 @@ worker_stop() {
   rm -f "$PIDF"
 }
 
+gpu_start() {  # start the CUDA worker, building whatever is missing first (one click); never touches other projects
+  compose="$ROOT/worker/cuda/docker-compose.yaml"
+  ctx="$ROOT/worker/cuda"
+  base="whisper-asr:cuda"
+  app="whisper-asr-api:local"
+  if [ ! -f "$compose" ]; then
+    echo "ERROR $compose not found"; return 1
+  fi
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "ERROR docker is not installed (needed for the CUDA worker)"; return 1
+  fi
+  echo "CUDA worker cache: MODELS_DIR=${MODELS_DIR:-./models} DATA_DIR=${DATA_DIR:-./data} (relative to worker/cuda)"
+  if [ "$DRY" = 1 ]; then
+    echo "+ docker image inspect $base || docker build -t $base -f $ctx/Dockerfile.base $ctx  (base built once)"
+    echo "+ docker image inspect $app || docker compose -f $compose build whisper-asr-api  (app built when missing)"
+    echo "+ docker compose -f $compose up -d"
+    echo "+ docker compose -f $compose ps"
+    return 0
+  fi
+  if ! docker compose version >/dev/null 2>&1; then
+    echo "ERROR docker compose is not available (needed for the CUDA worker)"; return 1
+  fi
+  # 1. Dockerfile.api does `FROM whisper-asr:cuda`, so that image must exist before compose can build anything.
+  if docker image inspect "$base" >/dev/null 2>&1; then
+    echo "CUDA base image present: $base"
+  else
+    echo "building the CUDA base image (one time): $base"
+    if ! docker build -t "$base" -f "$ctx/Dockerfile.base" "$ctx"; then
+      echo "ERROR could not build the CUDA base image $base (see the build output above)"; return 1
+    fi
+  fi
+  # 2. The app image is incremental: only build it when it is missing, so a second click stays fast.
+  if docker image inspect "$app" >/dev/null 2>&1; then
+    echo "CUDA worker app image present: $app (skipping the build)"
+  else
+    echo "building the CUDA worker app image: $app"
+    if ! docker compose -f "$compose" build whisper-asr-api; then
+      echo "ERROR could not build the CUDA worker app image $app (see the build output above)"; return 1
+    fi
+  fi
+  # 3. Start (or leave running) only this project's container.
+  if ! docker compose -f "$compose" up -d; then
+    echo "ERROR docker compose up -d failed for $compose"; return 1
+  fi
+  docker compose -f "$compose" ps || true
+}
+
 info() {  # key=value lines for the host helper's detect
   env=$(pick_env)
   echo "env=$env"
@@ -212,6 +285,11 @@ case "$cmd" in
     want="${MODE:-}"
     case "$want" in ""|full|app-only) ;; *) echo "ERROR MODE must be full or app-only" >&2; exit 2 ;; esac
     saved=$(mode_get); mode="${want:-$saved}"; env=$(pick_env)
+    if ! apple_silicon && linux; then
+      mode_set app-only
+      app_only "$env"
+      exit 0
+    fi
     if [ "$mode" = app-only ]; then mode_set app-only; app_only "$env"; exit 0; fi
     if usable "$env"; then
       mode_set full; write_status ready "$env" "ok"; echo "worker env ready: $env" >&2; echo start; exit 0
@@ -259,6 +337,8 @@ case "$cmd" in
     worker_start ;;
   worker-stop)
     worker_stop ;;
+  gpu-start)
+    gpu_start ;;
   uninstall)
     if [ -d "$APP_ENV" ]; then run rm -rf "$APP_ENV"; echo "removed $APP_ENV"
     else echo "nothing to remove ($APP_ENV does not exist)"; fi
@@ -268,6 +348,6 @@ case "$cmd" in
       write_status missing "$APP_ENV" "uninstalled"
     fi ;;
   *)
-    echo "usage: $0 setup|uninstall|check|python|up|worker-start|worker-stop|check-python|create-env|install|use-existing|mode-set|info"
+    echo "usage: $0 setup|uninstall|check|python|up|worker-start|worker-stop|gpu-start|check-python|create-env|install|use-existing|mode-set|info"
     exit 2 ;;
 esac

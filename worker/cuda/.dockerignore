@@ -1,0 +1,5 @@
+# Keep the 1.6 GB model cache and real transcripts out of the build context.
+models
+data
+audio
+shots

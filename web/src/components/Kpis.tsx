@@ -3,17 +3,19 @@ import { useStore } from "../api/store";
 import { FALLBACK } from "../lib/constants";
 import { fmtGB, fmtLeft, fmtLimit, fmtTimeHM, fmtUptime, plural } from "../lib/format";
 import { useDownloadLeft } from "../lib/modelState";
-import { healthView } from "../lib/health";
+import { healthView, memoryView } from "../lib/health";
+import { useHostPlatform } from "../lib/platform";
 import { useNow } from "../lib/useNow";
 
 export function Kpis() {
   const h = useStore((s) => s.health);
   const err = useStore((s) => s.healthError);
   const st = useStore((s) => s.stats);
-  const v = healthView(h, err);
+  const platform = useHostPlatform();
+  const v = healthView(h, err, platform);
   const dlLeft = useDownloadLeft();
   const w = h?.worker;
-  const memPct = w && w.total_mem_bytes ? Math.min(100, (w.active_mem_bytes / w.total_mem_bytes) * 100) : 0;
+  const mem = memoryView(w, platform);
   const med = st?.throughput.median_speed_x;
   const loaded = !!w?.model_loaded;
   return (
@@ -34,17 +36,35 @@ export function Kpis() {
         </div>
       </div>
       <div className="card kpi">
-        <div className="micro">Model memory</div>
+        <div className="micro">{mem.kind === "vram" ? "GPU memory" : "Model memory"}</div>
         <div className="v">
-          <b className={w && !loaded ? "idle" : undefined}>{w ? fmtGB(w.active_mem_bytes) : "—"}</b>
-          <span>/ {w ? fmtGB(w.total_mem_bytes, 0) : "—"} GB unified</span>
+          <b className={mem.kind === "unified" && w && !loaded ? "idle" : undefined}>{mem.kind ? fmtGB(mem.used) : "—"}</b>
+          <span>
+            {mem.kind === "vram"
+              ? `/ ${fmtGB(mem.total, 0)} GB VRAM`
+              : mem.kind === "unified"
+                ? `/ ${fmtGB(mem.total, 0)} GB unified`
+                : "/ — GB"}
+          </span>
         </div>
-        {w && !loaded ? (
-          <div className="s">model unloaded · idle</div>
-        ) : (
-          <div className="bar" role="img" aria-label={w ? `${fmtGB(w.active_mem_bytes)} of ${fmtGB(w.total_mem_bytes, 0)} GB` : "memory unknown"}>
-            <i style={{ width: `${memPct}%` }} />
+        {mem.kind === "vram" ? (
+          // Real VRAM from the CUDA worker's /api/system: used / total, gpu name on the tooltip.
+          <div
+            className="bar"
+            role="img"
+            title={w?.gpu_name ?? undefined}
+            aria-label={`${fmtGB(mem.used)} of ${fmtGB(mem.total, 0)} GB VRAM${w?.gpu_name ? ` on ${w.gpu_name}` : " reported by the worker"}`}
+          >
+            <i style={{ width: `${mem.pct}%` }} />
           </div>
+        ) : mem.kind === "unified" && w && !loaded ? (
+          <div className="s">model unloaded · idle</div>
+        ) : mem.kind === "unified" ? (
+          <div className="bar" role="img" aria-label={w ? `${fmtGB(mem.used)} of ${fmtGB(mem.total, 0)} GB` : "memory unknown"}>
+            <i style={{ width: `${mem.pct}%` }} />
+          </div>
+        ) : (
+          <div className="s">not reported</div>
         )}
       </div>
       <div className="card kpi">

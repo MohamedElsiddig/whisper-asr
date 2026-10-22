@@ -21,7 +21,7 @@ from difflib import SequenceMatcher
 from .db import Database
 from .fillers import normalise
 from .ids import now_iso, ulid
-from .models import DEFAULT_MODEL, DISPLAY, ModelInvalid, check_model, repo_for
+from .models import DEFAULT_MODEL, DISPLAY, ModelInvalid, check_model, worker_id_for
 
 log = logging.getLogger(__name__)
 MAX_CHANGES = 500
@@ -139,9 +139,12 @@ class VariantService:
             raise VariantError(409, f"the main transcript already uses {model}")
         if pool is not None:
             wrow = pool.target(r["worker_id"] or r["worker_req"])
-            if await pool.model_installed(wrow, repo_for(wrow, model)) is False:
-                raise VariantError(409, f"{DISPLAY[model]} isn't downloaded on {wrow['name']}; download it in "
-                                        "System → Models")
+            if wrow is not None:
+                await pool.probe(wrow)                 # discovers whether this worker manages models
+                wrow = pool.store.row(wrow["id"]) or wrow
+                if await pool.model_installed(wrow, worker_id_for(wrow, model)) is False:
+                    raise VariantError(409, f"{DISPLAY[model]} isn't downloaded on {wrow['name']}; download it in "
+                                            "System → Models")
         old = self._variant(job_id, model)
         if old is not None and old["is_original"]:
             raise VariantError(409, f"the original {model} transcript is kept as a variant; use it instead")
