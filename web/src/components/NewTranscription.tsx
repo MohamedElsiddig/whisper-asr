@@ -1,0 +1,211 @@
+import { forwardRef, useImperativeHandle, useRef, useState } from "react";
+import { useStore } from "../api/store";
+import type { Lang } from "../api/types";
+import { ACCEPT_AUDIO, ACCEPT_RE, FALLBACK, FORMATS_LABEL } from "../lib/constants";
+import { fmtBytes, fmtLimit } from "../lib/format";
+import { startUpload, useUpload } from "../lib/upload";
+import { readRecMode, saveRecMode, supportsCallAudio, type RecMode } from "../lib/recorder";
+import { useRecorderCtx } from "../lib/RecorderContext";
+import { Icon } from "./Icons";
+import { RecorderPanel } from "./Recorder";
+import { WorkerSelect } from "./Workers";
+import { LatencySeg, LivePanel, LiveReason, LiveSwitch, MarksStrip } from "./Live";
+
+const LANGS: { v: Lang; label: string }[] = [
+  { v: "auto", label: "Auto" },
+  { v: "ar", label: "Arabic" },
+  { v: "en", label: "English" },
+];
+
+export interface NewTranscriptionHandle {
+  focus: () => void;
+  /** Change 16: "Upload another" opens the picker directly (must run inside the click). */
+  pickFile: () => void;
+  /** Change 16 menu: Record (mic only) / Record call (mic + call audio), with the current settings. */
+  record: (mode: RecMode) => void;
+}
+
+const CALL_OK = supportsCallAudio();
+
+
+export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewTranscription(_, ref) {
+  const maxMb = useStore((s) => s.health?.limits.max_upload_mb ?? FALLBACK.maxUploadMb);
+  const [lang, setLang] = useState<Lang>("auto");
+  const [prompt, setPrompt] = useState("");
+  const [workerId, setWorkerId] = useState("");
+  const [over, setOver] = useState(false);
+  const upload = useUpload();
+  const uploading = !!upload && !upload.error;
+  const [error, setError] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const chooseRef = useRef<HTMLButtonElement>(null);
+  const cardRef = useRef<HTMLElement>(null);
+  // P3.4: the recorder is app-level (RecorderProvider); this card only renders its controls.
+  const recCtx = useRecorderCtx();
+  const rec = recCtx.rec;
+  const [mode, setModeState] = useState<RecMode>(() => (CALL_OK ? readRecMode() : "mic"));
+  const setMode = (m: RecMode) => {
+    setModeState(m);
+    saveRecMode(m);
+  };
+  const startRec = (m: RecMode) => {
+    setError(null);
+    recCtx.start(m === "call" && CALL_OK ? "call" : "mic", { language: lang, prompt: prompt.trim(), workerId: workerId || null });
+  };
+
+  useImperativeHandle(ref, () => ({
+    focus: () => {
+      cardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      chooseRef.current?.focus({ preventScroll: true });
+    },
+    pickFile: () => fileRef.current?.click(),
+    record: (m: RecMode) => {
+      cardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      startRec(m);
+    },
+  }));
+
+  // Owner decision (row 11): the language switch always starts on Auto; settings.default_language does not override it.
+
+  function send(blob: Blob, name: string, source: "upload" | "record", channels: 1 | 2 = 1) {
+    setError(null);
+    if (blob.size > maxMb * 1024 * 1024) {
+      setError(`${name} is ${fmtBytes(blob.size)}; the limit is ${fmtLimit(maxMb)}. Trim it or split it into parts.`);
+      return;
+    }
+    if (blob.size === 0) {
+      setError(source === "record" ? "The recording is empty. Check the microphone and try again." : `${name} is empty.`);
+      return;
+    }
+    if (source === "upload" && !ACCEPT_RE.test(name) && !/^(audio|video)\//.test(blob.type)) {
+      setError(`${name} isn't a supported format. Use ${FORMATS_LABEL}.`);
+      return;
+    }
+    startUpload(blob, name, { language: lang, prompt: prompt.trim(), source, workerId: workerId || null, channels });
+  }
+
+  function onFiles(files: FileList | null) {
+    const f = files?.[0];
+    if (f) send(f, f.name, "upload");
+  }
+
+  async function stopAndSend() {
+    await recCtx.stopAndUpload();
+  }
+
+  // The panel also shows Step 2 (share dialog open) in call mode.
+  const recording = recCtx.active;
+
+  return (
+    <section className="card newcard" aria-labelledby="h-new" ref={cardRef}>
+      <div className="ch">
+        <h2 id="h-new">New transcription</h2>
+        <div className="ctl2">
+          <span className="lab" id="lang-lab">Language</span>
+          <div className="seg" role="group" aria-labelledby="lang-lab">
+            {LANGS.map((l) => (
+              <button
+                key={l.v}
+                type="button"
+                aria-pressed={lang === l.v}
+                onClick={() => {
+                  setLang(l.v);
+                }}
+              >
+                {l.label}
+              </button>
+            ))}
+          </div>
+          <WorkerSelect value={workerId} onChange={setWorkerId} />
+          <label className="field">
+            <Icon name="tag" />
+            <span className="sr">Names and terms</span>
+            <input type="text" placeholder="Names & terms (helps spelling)" value={prompt} onChange={(e) => setPrompt(e.target.value)} maxLength={500} />
+          </label>
+        </div>
+      </div>
+      <div className="body">
+        {recording ? (
+          <>
+            <RecorderPanel rec={{ ...rec, discard: () => void recCtx.discard() }} onStop={stopAndSend} busy={uploading} />
+            <LivePanel />
+            <MarksStrip />
+          </>
+        ) : (
+          <div
+            className={`dz${over ? " over" : ""}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setOver(true);
+            }}
+            onDragLeave={() => setOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setOver(false);
+              if (!uploading) onFiles(e.dataTransfer.files);
+            }}
+          >
+            <div className="ic"><Icon name="up" /></div>
+            <h3>Drop a recording here</h3>
+            <p>{FORMATS_LABEL} &nbsp;—&nbsp; {fmtLimit(maxMb)} max</p>
+            {/* Change 25: actions first; the Record button names the selected mode */}
+            <div className="row acts-r">
+              <button ref={chooseRef} type="button" className="btn primary" disabled={uploading} onClick={() => fileRef.current?.click()}>Choose file</button>
+              <button type="button" className="btn recbtn" disabled={uploading} onClick={() => startRec(mode)}>
+                <span className="rdot" aria-hidden="true" />
+                {mode === "call" && CALL_OK ? "Record call" : "Record"}
+              </button>
+            </div>
+            {/* …then the recording options as labelled rows with hints */}
+            <div className="ropts" role="group" aria-label="Recording options">
+              <div className="orow">
+                <span className="olab" id="opt-src">Source</span>
+                <span className="octl">
+                  <div className="seg sm" role="group" aria-labelledby="opt-src">
+                    <button type="button" aria-pressed={mode === "mic"} onClick={() => setMode("mic")}>Mic only</button>
+                    <button type="button" aria-pressed={mode === "call"} onClick={() => setMode("call")} disabled={!CALL_OK} title={CALL_OK ? undefined : "Call audio needs Chrome or Brave"}>
+                      Mic + call audio
+                    </button>
+                  </div>
+                </span>
+                <span className="ohint">{mode === "call" && CALL_OK ? "Your mic + everyone on the call (Slack, Meet, Teams…)" : "Only your microphone"}</span>
+              </div>
+              <div className="orow">
+                <span className="olab" id="opt-live">Live transcript</span>
+                <span className="octl"><LiveSwitch stateText labelledBy="opt-live" /></span>
+                <span className="ohint">{recCtx.liveOn ? "Text appears a few seconds behind; the final transcript replaces it when you stop" : "The transcript appears after you stop"}</span>
+              </div>
+              {recCtx.liveOn && (
+                <div className="orow sub">
+                  <span className="olab" id="opt-lat">Live speed</span>
+                  <span className="octl"><LatencySeg labelledBy="opt-lat" /></span>
+                  <span className="ohint">Faster ~3 s · Balanced ~5 s · Accurate ~8 s, best live text</span>
+                </div>
+              )}
+            </div>
+            <LiveReason />
+            {!CALL_OK ? (
+              <div className="unsup"><Icon name="alert" /><span>Call audio needs Chrome or Brave. Mic only still works here.</span></div>
+            ) : mode === "call" ? (
+              <div className="callhint"><Icon name="alert" /><span>Chrome will ask to share your screen. Pick <b>Entire screen</b> and turn on <b>Share system audio</b>. Only audio is recorded. Use headphones to avoid echo.</span></div>
+            ) : null}
+            {rec.st.notice && <p className="note-msg" role="status">{rec.st.notice}</p>}
+            {(error || rec.error || recCtx.uploadError) && (
+              <p className="err" role="alert">{error || rec.error || recCtx.uploadError}</p>
+            )}
+            <input
+              ref={fileRef}
+              type="file"
+              accept={ACCEPT_AUDIO}
+              hidden
+              onChange={(e) => {
+                onFiles(e.target.files);
+                e.target.value = "";
+              }}
+            />
+          </div>
+        )}
+      </div>
+    </section>
+  );
+});

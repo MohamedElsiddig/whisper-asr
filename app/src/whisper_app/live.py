@@ -1,0 +1,474 @@
+"""Live transcription sessions (P3.5, change 23; docs/API-CONTRACT.md "Live transcription").
+
+The browser sends overlapping windows (step + ~2 s overlap) of 16 kHz mono float32 PCM per channel with their
+absolute start time `t0`. Each window is transcribed on the session's worker through its WorkerGate as *live*
+(never waits for a batch chunk in flight -> LiveBusy -> 409), and the result is folded into per-channel state:
+
+  * segments fully inside already-final time are dropped;
+  * a segment straddling the final boundary has its repeated words removed (word match by time + similarity);
+  * the trailing segment of the newest window is tentative (`final: false`). When the next window arrives it is
+    dropped if that window re-covers it (re-transcribed with more context), else promoted to final.
+
+The response carries only what changed: newly final segments plus the current tentative one (the client merges).
+
+Language (decision 2a for live): with `auto`, the language is detected without the prompt on the first ~10 s of
+speech, then fixed for the session (the Arabic lead-in applies to a Latin-only prompt). Until then each window is
+transcribed with a provisional detection.
+
+Filters: the filler rules (fillers.apply_filters) and, on calls, the mic voiced-island gate on L and the silence
+gate on R; a silent mono window is not sent either.
+
+Sessions idle for IDLE_EXPIRE_SEC expire. While a session is open on a native worker its idle unload is held at
+>= WARM_MIN minutes, so the model stays loaded; it goes back to the setting when the last session ends.
+"""
+import asyncio
+import logging
+import os
+import re
+import time
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+
+import numpy as np
+
+from .audio import SAMPLE_RATE
+from .channels import GATE_RMS, mic_threshold, span_silent, voiced_islands
+from .config import LANGS
+from .fillers import apply_filters, normalise
+from .ids import ulid
+from .jobs import remove_file
+from .rules import clean_segments, prepare_prompt
+from .worker_client import WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing, WorkerOffline
+from .workers import LiveBusy
+
+log = logging.getLogger(__name__)
+
+IDLE_EXPIRE_SEC = 120
+SWEEP_EVERY_SEC = 15
+MAX_SESSIONS = 8
+MAX_WINDOW_SEC = 30
+MIN_WINDOW_SEC = 0.3
+MAX_PROMPT = 2000
+WARM_MIN = 3                 # idle-unload floor (minutes) while a session is open: > IDLE_EXPIRE_SEC
+DETECT_SPEECH_SEC = 10       # detect once on this much speech, then fix the language
+DETECT_MIN_SPEECH_SEC = 2    # provisional detection needs at least this much
+DETECT_MIN_PROB = 0.5
+SPEECH_RMS = 0.01            # a 1-s stretch at or above this counts as speech for detection (chunking.SPEECH_RMS_MIN)
+TOL = 0.3                    # seconds of timestamp slack when comparing to the final boundary
+BOUNDARY_TRIM_SEC = 1.0      # a line starting this close after the boundary may still repeat its last words
+PROMOTE_SLACK = 0.05         # a tentative line starting this much before the next window's t0 is kept
+KEEP_COMMITTED = 20
+MIC_HISTORY_SEC = 600        # L channel: 1-s RMS history used for the adaptive mic threshold
+SPEAKER = {"L": "you", "R": "others"}
+
+
+class LiveError(Exception):
+    """A user-facing error with an HTTP status and a short machine reason."""
+
+    def __init__(self, status: int, reason: str, message: str):
+        super().__init__(message)
+        self.status, self.reason = status, reason
+
+
+def _rms_seconds(a: np.ndarray) -> np.ndarray:
+    """1-s RMS windows of a window's samples (the last partial second included)."""
+    n = -(-len(a) // SAMPLE_RATE)
+    out = np.zeros(n, dtype=np.float32)
+    for i in range(n):
+        blk = a[i * SAMPLE_RATE:(i + 1) * SAMPLE_RATE]
+        out[i] = float(np.sqrt(np.mean(blk.astype(np.float64) ** 2))) if blk.size else 0.0
+    return out
+
+
+_TOKEN = re.compile(r"\S+")
+
+
+def _words(text: str) -> list[str]:
+    return _TOKEN.findall(text or "")
+
+
+def _norm_words(words: list[str]) -> list[str]:
+    return [normalise(w) for w in words]
+
+
+def trim_repeated_prefix(prev_text: str, text: str, min_size: int = 2) -> tuple[str, bool]:
+    """Remove the words at the start of `text` that repeat the end of `prev_text` (the overlap re-heard).
+    Returns (remaining text, matched). A match is a run of >= `min_size` equal words (1 if `text` is a single
+    word) that ends within 2 words of the end of `prev_text` and starts within 3 words of the start of `text`."""
+    prev_w, new_w = _words(prev_text), _words(text)
+    if not prev_w or not new_w:
+        return text, False
+    a, b = _norm_words(prev_w[-40:]), _norm_words(new_w)
+    sm = SequenceMatcher(None, a, b, autojunk=False)
+    best = None
+    for blk in sm.get_matching_blocks():
+        if blk.size == 0:
+            continue
+        ends_prev = len(a) - (blk.a + blk.size) <= 2
+        starts_new = blk.b <= 3
+        big = blk.size >= min_size or len(b) == 1
+        if ends_prev and starts_new and big and (best is None or blk.size > best.size):
+            best = blk
+    if best is None:
+        return text, False
+    return " ".join(new_w[best.b + best.size:]), True
+
+
+def _similar(a: str, b: str) -> float:
+    return SequenceMatcher(None, normalise(a), normalise(b), autojunk=False).ratio()
+
+
+@dataclass
+class ChannelState:
+    speaker: str | None
+    final_until: float = 0.0
+    committed: list[dict] = field(default_factory=list)     # most recent final segments (for de-dup)
+    tentative: dict | None = None
+    rms_hist: list[float] = field(default_factory=list)      # L on calls: 1-s RMS of audio seen so far
+    seen_until: float = 0.0                                  # audio time already added to rms_hist / detection
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def _commit(self, s: dict) -> dict:
+        prev_start = self.committed[-1]["start"] if self.committed else 0.0
+        s = {**s, "start": round(max(s["start"], prev_start), 3)}
+        s["end"] = round(max(s["end"], s["start"]), 3)
+        self.committed.append(s)
+        del self.committed[:-KEEP_COMMITTED]
+        self.final_until = max(self.final_until, s["end"])
+        return {**s, "final": True}
+
+    def _dedup(self, s: dict) -> dict | None:
+        """A segment that starts before the final boundary: drop it or keep only its new words."""
+        if s["end"] <= self.final_until + TOL:
+            return None                                      # fully inside final time
+        if s["start"] >= self.final_until - TOL:
+            # Starts at (or just after) the boundary, but Whisper's timestamps are coarse: the window can still
+            # re-hear the final line's last words. Trim a repeated run of >= 2 words (QA round 6, NR1 27.4 s).
+            if self.committed and s["start"] < self.final_until + BOUNDARY_TRIM_SEC:
+                rest, matched = trim_repeated_prefix(self.committed[-1]["text"], s["text"], 2)
+                if matched:
+                    return {**s, "text": rest.strip()} if rest.strip() else None
+            return s
+        overlapping = [c for c in self.committed if c["end"] > s["start"] - TOL]
+        prev_text = " ".join(c["text"] for c in overlapping[-3:]) or (self.committed[-1]["text"]
+                                                                       if self.committed else "")
+        # how many of its words fall in final time, by time: ~1 word -> a 1-word match is enough
+        span = max(1e-6, s["end"] - s["start"])
+        overlap_words = len(_words(s["text"])) * (self.final_until - s["start"]) / span
+        rest, matched = trim_repeated_prefix(prev_text, s["text"], 1 if overlap_words >= 0.5 else 2)
+        if matched:
+            if not rest.strip():
+                return None
+            return {**s, "start": max(s["start"], self.final_until), "text": rest.strip()}
+        if any(_similar(c["text"], s["text"]) >= 0.75 for c in overlapping):
+            return None                                      # the same line rendered again
+        if (self.final_until - s["start"]) / span >= 0.8:
+            return None                                      # mostly old time and no new words recognisable
+        return {**s, "start": max(s["start"], self.final_until)}
+
+    def merge(self, t0: float, segs: list[dict]) -> list[dict]:
+        """Fold one window's segments (absolute times, in order) into the state; return what changed."""
+        out = []
+        prev, self.tentative = self.tentative, None
+        # The new window can't re-hear the start of the previous tentative line: keep it (a repeat of its tail is
+        # trimmed below). Otherwise it is dropped and re-transcribed with more context.
+        if prev is not None and prev["start"] < t0 - PROMOTE_SLACK:
+            out.append(self._commit(prev))
+        fresh = [d for d in (self._dedup(s) for s in segs) if d is not None]
+        for s in fresh[:-1]:
+            out.append(self._commit(s))
+        if fresh:
+            last = fresh[-1]
+            self.tentative = {**last, "start": round(last["start"], 3), "end": round(last["end"], 3)}
+            out.append({**self.tentative, "final": False})
+        return out
+
+
+@dataclass
+class LiveSession:
+    id: str
+    channels: int
+    language_req: str
+    prompt: str
+    worker_id: str
+    language: str | None = None          # fixed language (after detection, or chosen)
+    provisional: str | None = None       # detected on < DETECT_SPEECH_SEC of speech
+    speech: list[np.ndarray] = field(default_factory=list)
+    speech_sec: float = 0.0
+    last_used: float = 0.0
+    lanes: dict[str, ChannelState] = field(default_factory=dict)
+
+    @property
+    def current_language(self) -> str | None:
+        return self.language or self.provisional
+
+
+class LiveManager:
+    def __init__(self, pool, tmp_dir: str, settings_fn, health, clock=time.monotonic):
+        self.pool = pool                 # workers.WorkerPool
+        self.tmp_dir = tmp_dir
+        self.settings_fn = settings_fn   # -> runtime settings (filler rules, model_idle_unload_min)
+        self.health = health             # HealthMonitor (idle setting of the default worker)
+        self.clock = clock
+        self.sessions: dict[str, LiveSession] = {}
+
+    # --- sessions ---
+    def active_on(self, worker_id: str | None) -> bool:
+        return any(s.worker_id == worker_id for s in self.sessions.values())
+
+    def idle_floor(self, worker_id: str | None) -> float:
+        """Minimum idle-unload minutes for a worker right now (0 = no live session holds it warm)."""
+        return WARM_MIN if worker_id and self.active_on(worker_id) else 0
+
+    async def create(self, *, channels, language, prompt, worker_id) -> dict:
+        if str(channels) not in ("1", "2"):
+            raise LiveError(422, "invalid", "channels must be 1 or 2")
+        language = (language or "auto").strip().lower()
+        if language not in LANGS:
+            raise LiveError(422, "invalid", "language must be one of ar, en, auto")
+        prompt = (prompt or "").strip()
+        if len(prompt) > MAX_PROMPT:
+            raise LiveError(422, "invalid", f"prompt must be at most {MAX_PROMPT} characters")
+        if worker_id:
+            r = self.pool.store.row(worker_id)
+            if r is None or not r["enabled"]:
+                raise LiveError(422, "invalid", f"unknown or disabled worker: {worker_id}")
+        self.sweep()
+        if len(self.sessions) >= MAX_SESSIONS:
+            raise LiveError(429, "too_many", f"at most {MAX_SESSIONS} live sessions at a time")
+        row = self.pool.target(worker_id)
+        if row is None:
+            raise LiveError(503, "offline", "no transcription worker is configured")
+        status = (await self.pool.probe(row))["status"]
+        if status in ("offline", "auth_failed", "model_missing"):
+            raise LiveError(503, "offline", f"worker {row['name']} is {status.replace('_', ' ')}")
+        sid = ulid()
+        s = LiveSession(id=sid, channels=int(channels), language_req=language, prompt=prompt, worker_id=row["id"],
+                        language=None if language == "auto" else language, last_used=self.clock())
+        s.lanes = {ch: ChannelState(SPEAKER[ch] if s.channels == 2 else None)
+                   for ch in (("L", "R") if s.channels == 2 else ("L",))}
+        first_here = not self.active_on(row["id"])
+        self.sessions[sid] = s
+        if first_here:
+            await self._warm(row["id"])
+        log.info("live session %s on %s: %d channel(s), language %s", sid, row["name"], s.channels, language)
+        return {"session_id": sid, "language": s.current_language, "worker_id": row["id"]}
+
+    async def delete(self, sid: str) -> bool:
+        s = self.sessions.pop(sid, None)
+        if s is None:
+            return False
+        await self._end(s, "closed")
+        return True
+
+    def get(self, sid: str) -> LiveSession:
+        s = self.sessions.get(sid)
+        if s is None or self.clock() - s.last_used > IDLE_EXPIRE_SEC:
+            raise LiveError(404, "not_found", "live session not found or expired")
+        return s
+
+    def sweep(self) -> list[str]:
+        """Expire sessions idle for IDLE_EXPIRE_SEC (their temp files are removed; warm hold released)."""
+        now = self.clock()
+        gone = [sid for sid, s in self.sessions.items() if now - s.last_used > IDLE_EXPIRE_SEC]
+        for sid in gone:
+            s = self.sessions.pop(sid)
+            asyncio.ensure_future(self._end(s, "expired"))
+        return gone
+
+    async def _end(self, s: LiveSession, why: str) -> None:
+        for ch in s.lanes:
+            remove_file(self._pcm(s, ch))
+        remove_file(self._pcm(s, "detect"))
+        log.info("live session %s %s", s.id, why)
+        if not self.active_on(s.worker_id):
+            await self._warm(s.worker_id)
+
+    async def run_forever(self) -> None:
+        while True:
+            await asyncio.sleep(SWEEP_EVERY_SEC)
+            try:
+                self.sweep()
+            except Exception:
+                log.exception("live sweep failed")
+
+    async def close_all(self) -> None:
+        for sid in list(self.sessions):
+            s = self.sessions.pop(sid)
+            for ch in (*s.lanes, "detect"):
+                remove_file(self._pcm(s, ch))
+
+    async def _warm(self, worker_id: str) -> None:
+        """Push the effective idle-unload minutes (setting, or the live floor) to a native worker."""
+        row = self.pool.store.row(worker_id)
+        if row is None or row["kind"] != "native":
+            return
+        if row["is_default"]:
+            await self.health.sync_idle_setting()
+            return
+        want = max(float(self.settings_fn()["model_idle_unload_min"]), self.idle_floor(worker_id))
+        try:
+            await self.pool.client(row).set_config(want)
+        except WorkerError as e:
+            log.warning("live: could not set idle unload on %s: %s", row["name"], e)
+
+    # --- audio ---
+    def _pcm(self, s: LiveSession, name: str) -> str:
+        return os.path.join(self.tmp_dir, f"live-{s.id}.{name}.f32")
+
+    @staticmethod
+    def parse_pcm(body: bytes) -> np.ndarray:
+        if not body or len(body) % 4:
+            raise LiveError(422, "invalid", "body must be raw float32 little-endian PCM (a multiple of 4 bytes)")
+        if len(body) > MAX_WINDOW_SEC * SAMPLE_RATE * 4:
+            raise LiveError(413, "too_large", f"a window is at most {MAX_WINDOW_SEC} s")
+        a = np.frombuffer(body, dtype="<f4")
+        if not np.isfinite(a).all():
+            raise LiveError(422, "invalid", "PCM contains NaN or infinite samples")
+        return a
+
+    async def audio(self, sid: str, channel: str, t0: float, body: bytes) -> dict:
+        s = self.get(sid)
+        if channel not in s.lanes:
+            raise LiveError(422, "invalid", "channel must be L" + (" or R" if s.channels == 2 else " (mono session)"))
+        if not (t0 >= 0 and t0 < 24 * 3600):
+            raise LiveError(422, "invalid", "t0 must be seconds >= 0")
+        pcm = self.parse_pcm(body)
+        s.last_used = self.clock()
+        lane = s.lanes[channel]
+        async with lane.lock:
+            segs = await self._transcribe_window(s, lane, channel, t0, pcm)
+            if sid not in self.sessions:
+                raise LiveError(404, "not_found", "live session was closed")
+            out = lane.merge(t0, segs)
+        s.last_used = self.clock()
+        return {"segments": [{"start": x["start"], "end": x["end"], "text": x["text"], "speaker": lane.speaker,
+                              "final": x["final"]} for x in out],
+                "language": s.current_language}
+
+    def _spans(self, s: LiveSession, lane: ChannelState, channel: str, t0: float, pcm: np.ndarray,
+               rms: np.ndarray) -> list[tuple[float, float]]:
+        """Window-relative spans to send: everything, or nothing for a silent window; L on a call: voiced islands
+        (decision 21) with the threshold adapted to the mic's history."""
+        dur = len(pcm) / SAMPLE_RATE
+        if span_silent(rms, 0.0, dur):
+            return []
+        if s.channels == 2 and channel == "L":
+            hist = np.asarray(lane.rms_hist[-MIC_HISTORY_SEC:] or rms.tolist(), dtype=np.float32)
+            return voiced_islands(rms, 0.0, dur, mic_threshold(hist))
+        return [(0.0, dur)]
+
+    def _note_audio(self, s: LiveSession, lane: ChannelState, t0: float, pcm: np.ndarray) -> None:
+        """Add the part of the window not seen before to the L mic history and the detection buffer."""
+        dur = len(pcm) / SAMPLE_RATE
+        new_from = max(0.0, lane.seen_until - t0)
+        if new_from >= dur:
+            return
+        fresh = pcm[int(new_from * SAMPLE_RATE):]
+        lane.seen_until = max(lane.seen_until, t0 + dur)
+        r = _rms_seconds(fresh)
+        if s.channels == 2 and lane.speaker == "you":
+            lane.rms_hist.extend(float(x) for x in r)
+            del lane.rms_hist[:-MIC_HISTORY_SEC]
+        if s.language is None and s.speech_sec < DETECT_SPEECH_SEC:
+            for i, v in enumerate(r):
+                if v >= SPEECH_RMS:
+                    blk = fresh[i * SAMPLE_RATE:(i + 1) * SAMPLE_RATE]
+                    s.speech.append(blk)
+                    s.speech_sec += len(blk) / SAMPLE_RATE
+
+    async def _language(self, s: LiveSession, client) -> str | None:
+        """Fixed language, else a (provisional) detection on the speech collected so far (no prompt)."""
+        if s.language is not None:
+            return s.language
+        if s.speech_sec < DETECT_MIN_SPEECH_SEC:
+            return s.provisional
+        path = self._pcm(s, "detect")
+        speech = np.concatenate(s.speech)[: DETECT_SPEECH_SEC * SAMPLE_RATE]
+        await asyncio.to_thread(self._write, path, speech)
+        try:
+            det = await client.detect(path, 0, len(speech) * 4)
+        except (WorkerOffline, WorkerBusy, WorkerAuthError, WorkerModelMissing):
+            raise
+        except WorkerError as e:
+            log.warning("live %s: language detection failed (%s)", s.id, e)
+            det = {}
+        lang, prob = det.get("language"), det.get("probability")
+        ok = bool(lang) and prob is not None and prob >= DETECT_MIN_PROB
+        if s.speech_sec >= DETECT_SPEECH_SEC:
+            s.language = lang if ok else None
+            s.speech = []
+            if s.language:
+                log.info("live %s: language fixed to %s (p=%.2f) on %.0f s of speech", s.id, lang, prob,
+                         len(speech) / SAMPLE_RATE)
+            else:
+                # unsure after 10 s: stop detecting; Whisper auto-detects per window (as batch per chunk)
+                s.language = ""
+                log.warning("live %s: detection unsure (%s, p=%s); auto per window", s.id, lang, prob)
+        else:
+            s.provisional = lang if ok else s.provisional
+        return s.language or s.provisional
+
+    @staticmethod
+    def _write(path: str, a: np.ndarray) -> None:
+        a.astype("<f4").tofile(path)
+
+    async def _transcribe_window(self, s: LiveSession, lane: ChannelState, channel: str, t0: float,
+                                 pcm: np.ndarray) -> list[dict]:
+        dur = len(pcm) / SAMPLE_RATE
+        if dur < MIN_WINDOW_SEC:
+            return []
+        rms = _rms_seconds(pcm)
+        self._note_audio(s, lane, t0, pcm)
+        spans = self._spans(s, lane, channel, t0, pcm, rms)
+        if not spans:
+            return []
+        row = self.pool.store.row(s.worker_id)
+        if row is None or not row["enabled"]:
+            raise LiveError(503, "offline", "the session's worker was removed or disabled")
+        client, gate = self.pool.client(row), self.pool.gate(row["id"])
+        path = self._pcm(s, channel)
+        await asyncio.to_thread(self._write, path, pcm)
+        try:
+            await gate.acquire_live()
+        except LiveBusy as e:
+            raise LiveError(409, "busy", str(e)) from e
+        try:
+            language = await self._language(s, client)
+            # Before any detection the prompt is held back: Auto + a Latin-only prompt makes Whisper translate
+            # (decision 2a). Unsure after 10 s of speech (language ""): the prompt is used as given, as in batch.
+            prompt = prepare_prompt(language, s.prompt) if language or s.language == "" else ""
+            raw = []
+            for a, b in spans:
+                sa, sb = int(a * SAMPLE_RATE), int(b * SAMPLE_RATE)
+                part = await client.transcribe(path, language or None, prompt, (sb - sa) / SAMPLE_RATE,
+                                               start_byte=sa * 4, length=(sb - sa) * 4)
+                span = b - a
+                raw += [{**sg, "start": min(float(sg["start"]), span) + a, "end": min(float(sg["end"]), span) + a}
+                        for sg in part.get("segments") or []]
+        except (WorkerOffline, WorkerAuthError, WorkerModelMissing) as e:
+            self.pool.mark(row["id"], "auth_failed" if isinstance(e, WorkerAuthError) else
+                           "model_missing" if isinstance(e, WorkerModelMissing) else "offline", str(e))
+            raise LiveError(503, "offline", str(e)) from e
+        except WorkerBusy as e:
+            raise LiveError(409, "busy", str(e)) from e
+        except WorkerError as e:
+            raise LiveError(502, "error", str(e)) from e
+        finally:
+            gate.release()
+        segs = clean_segments(sorted(raw, key=lambda x: x["start"]), max_end=dur)
+        st = self.settings_fn()
+        stereo = s.channels == 2
+        if stereo:
+            segs = [dict(x, speaker=lane.speaker) for x in segs]
+        # chunk_end=None: every window "ends", and the chunk-end rule would drop real "Thanks everyone" lines
+        flagged = apply_filters(segs, chunk_end=None, rms=rms, stereo=stereo, filler_on=bool(st["filler_filter"]),
+                                call_rule_on=bool(st["filler_call_rule"]))
+        kept = [x for x in flagged if not x["filtered"]]
+        if len(kept) != len(flagged):
+            log.info("live %s %s: filtered %d segment(s)", s.id, channel, len(flagged) - len(kept))
+        return [{"start": round(t0 + x["start"], 3), "end": round(t0 + x["end"], 3), "text": x["text"]}
+                for x in kept]
+
+
+__all__ = ["LiveManager", "LiveError", "ChannelState", "trim_repeated_prefix", "GATE_RMS"]

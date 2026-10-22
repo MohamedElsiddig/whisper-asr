@@ -1,0 +1,393 @@
+"""Workers (design change 11): storage, one client per worker, live status probes and per-job routing.
+
+Kinds:
+  native             our MLX worker contract (worker/worker.py; later cuda/cpu Docker workers)
+  openai_compatible  any OpenAI-style STT server (e.g. the owner's RTX laptop container), used as-is
+
+Tokens are stored in the DB (same protection as provider keys) and never returned in full.
+"""
+import asyncio
+import logging
+import time
+from urllib.parse import urlparse
+
+from .db import Database
+from .watchdog import RestartLog
+from .ids import now_iso, ulid
+from .worker_client import (OpenAICompatWorker, TranscriptionWorker, WorkerAuthError, WorkerBusy, WorkerClient,
+                            WorkerError, WorkerModelMissing, WorkerOffline)
+
+log = logging.getLogger(__name__)
+KINDS = ("native", "openai_compatible")
+FALLBACKS = ("wait", "next_ready")
+BUILTIN_NAME = "This Mac"
+
+
+class WorkerInvalid(ValueError):
+    """Bad input (422)."""
+
+
+class WorkerConflict(Exception):
+    """Not allowed in the current state (409)."""
+
+
+def token_hint(token: str | None) -> str | None:
+    return ("••••" + token[-4:]) if token else None
+
+
+def _check_url(url: str) -> str:
+    u = urlparse((url or "").strip())
+    if u.scheme not in ("http", "https") or not u.netloc:
+        raise WorkerInvalid("url must be an http(s) URL")
+    return url.strip().rstrip("/")
+
+
+class WorkerStore:
+    def __init__(self, db: Database):
+        self.db = db
+        db.execute("""CREATE TABLE IF NOT EXISTS workers (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, url TEXT NOT NULL, token TEXT,
+            model TEXT, is_default INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1,
+            builtin INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)""")
+
+    def rows(self):
+        return self.db.all("SELECT * FROM workers ORDER BY builtin DESC, created_at, rowid")
+
+    def row(self, wid: str | None):
+        return self.db.one("SELECT * FROM workers WHERE id=?", (wid,)) if wid else None
+
+    def default(self):
+        return self.db.one("SELECT * FROM workers WHERE is_default=1") or (self.rows() or [None])[0]
+
+    def seed_builtin(self, url: str, token: str) -> None:
+        """"This Mac" mirrors WORKER_URL / WORKER_TOKEN from .env on every boot (the worker reads the same .env)."""
+        b = self.db.one("SELECT * FROM workers WHERE builtin=1")
+        if b is None:
+            first = self.db.one("SELECT COUNT(*) AS n FROM workers")["n"] == 0
+            self.db.execute("INSERT INTO workers(id, name, kind, url, token, model, is_default, enabled, builtin,"
+                            " created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                            (ulid(), BUILTIN_NAME, "native", url.rstrip("/"), token or None, None, int(first), 1, 1,
+                             now_iso()))
+        else:
+            self.db.execute("UPDATE workers SET url=?, token=?, kind='native' WHERE id=?",
+                            (url.rstrip("/"), token or None, b["id"]))
+        if self.db.one("SELECT COUNT(*) AS n FROM workers WHERE is_default=1")["n"] == 0:
+            self.set_default(self.rows()[0]["id"])
+
+    def validate(self, *, name, kind, url, model=None) -> dict:
+        if kind not in KINDS:
+            raise WorkerInvalid(f"kind must be one of {', '.join(KINDS)}")
+        name = (name or "").strip()
+        if not name or len(name) > 80:
+            raise WorkerInvalid("name must be 1-80 characters")
+        model = (model or "").strip() or None
+        if model and len(model) > 200:
+            raise WorkerInvalid("model is too long")
+        return {"name": name, "kind": kind, "url": _check_url(url), "model": model}
+
+    def create(self, *, name, kind, url, token=None, model=None, is_default=False, enabled=True):
+        v = self.validate(name=name, kind=kind, url=url, model=model)
+        wid = ulid()
+        self.db.execute("INSERT INTO workers(id, name, kind, url, token, model, is_default, enabled, builtin,"
+                        " created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (wid, v["name"], v["kind"], v["url"], (token or "").strip() or None, v["model"], 0,
+                         int(enabled), 0, now_iso()))
+        if is_default:
+            self.set_default(wid)
+        return self.row(wid)
+
+    def update(self, wid: str, fields: dict):
+        r = self.row(wid)
+        if r is None:
+            return None
+        if r["builtin"] and any(k in fields and fields[k] is not None for k in ("kind", "url", "token")):
+            raise WorkerInvalid("This Mac is managed by .env (WORKER_URL / WORKER_TOKEN)")
+        v = self.validate(name=fields.get("name") or r["name"], kind=fields.get("kind") or r["kind"],
+                          url=fields.get("url") or r["url"],
+                          model=fields["model"] if "model" in fields else r["model"])
+        upd = dict(v)
+        if fields.get("token") is not None:
+            upd["token"] = fields["token"].strip() or None        # "" clears the token
+        if fields.get("enabled") is not None:
+            if not fields["enabled"] and r["is_default"]:
+                raise WorkerConflict("the default worker can't be disabled; make another worker the default first")
+            upd["enabled"] = int(bool(fields["enabled"]))
+        cols = ", ".join(f"{k}=?" for k in upd)
+        self.db.execute(f"UPDATE workers SET {cols} WHERE id=?", (*upd.values(), wid))
+        if fields.get("is_default"):
+            self.set_default(wid)
+        return self.row(wid)
+
+    def set_default(self, wid: str) -> None:
+        self.db.transaction([("UPDATE workers SET is_default=0", ()),
+                             ("UPDATE workers SET is_default=1, enabled=1 WHERE id=?", (wid,))])
+
+    def delete(self, wid: str) -> bool:
+        r = self.row(wid)
+        if r is None:
+            return False
+        if r["builtin"]:
+            raise WorkerConflict("This Mac is built in and can't be removed (disable it instead)")
+        if r["is_default"]:
+            raise WorkerConflict("the default worker can't be removed; make another worker the default first")
+        self.db.execute("DELETE FROM workers WHERE id=?", (wid,))
+        return True
+
+    def routing(self) -> dict:
+        return {"fallback": self.db.get_setting("worker_fallback", "next_ready")}
+
+    def set_routing(self, fallback: str) -> dict:
+        if fallback not in FALLBACKS:
+            raise WorkerInvalid("fallback must be wait or next_ready")
+        self.db.set_setting("worker_fallback", fallback)
+        return self.routing()
+
+
+def _status_from_native(h: dict) -> str:
+    if h.get("model_present") is False:
+        return "model_missing"
+    return "busy" if h.get("busy") else "ready"
+
+
+def machine_label(row, probe: dict | None) -> str:
+    """For documents: "Whisper large-v3-turbo · Apple M5 Max (MLX)" / "... · RTX 4070 (OpenAI-compatible)"."""
+    p = probe or {}
+    if row["kind"] == "native":
+        device, backend = p.get("device"), (p.get("backend") or "mlx").upper()
+        model = p.get("model") or "large-v3-turbo"
+        return f"Whisper {model} · {device} ({backend})" if device else f"Whisper {model}"
+    model = row["model"] or p.get("model") or "whisper"
+    model = model if "whisper" in model.lower() else f"Whisper {model}"
+    return f"{model} · {p.get('device') or row['name']} (OpenAI-compatible)"
+
+
+class WorkerPool:
+    def __init__(self, store: WorkerStore, *, tmp_dir: str, probe_ttl: float = 5.0,
+                 builtin_client: TranscriptionWorker | None = None, transport=None):
+        self.store = store
+        self.tmp_dir = tmp_dir
+        self.ttl = probe_ttl
+        self.builtin_client = builtin_client   # injected in tests; otherwise built from the row
+        self.transport = transport             # httpx transport for openai_compatible (tests)
+        self._clients: dict[str, tuple[tuple, TranscriptionWorker]] = {}
+        self.restarts = RestartLog(store.db)
+        self._gates: dict[str, "WorkerGate"] = {}
+        self._probes: dict[str, tuple[float, dict]] = {}
+
+    def gate(self, wid: str) -> "WorkerGate":
+        if wid not in self._gates:
+            self._gates[wid] = WorkerGate()
+        return self._gates[wid]
+
+    def batch_client(self, row):
+        """The client the batch runner uses: calls go through the worker's live/batch arbiter."""
+        return GatedWorker(self.client(row), self.gate(row["id"]))
+
+    # --- clients ---
+    def client(self, row) -> TranscriptionWorker:
+        if row["builtin"] and self.builtin_client is not None:
+            return self.builtin_client
+        key = (row["kind"], row["url"], row["token"], row["model"])
+        cached = self._clients.get(row["id"])
+        if cached and cached[0] == key:
+            return cached[1]
+        if cached:
+            asyncio.ensure_future(cached[1].aclose())
+        if row["kind"] == "native":
+            c = WorkerClient(row["url"], row["token"] or "")
+        else:
+            c = OpenAICompatWorker(row["url"], row["token"], row["model"], tmp_dir=self.tmp_dir,
+                                   transport=self.transport)
+        self._clients[row["id"]] = (key, c)
+        return c
+
+    def default_client(self) -> TranscriptionWorker:
+        return self.client(self.store.default())
+
+    async def aclose(self) -> None:
+        for _, c in self._clients.values():
+            await c.aclose()
+        if self.builtin_client is not None:
+            await self.builtin_client.aclose()
+
+    # --- probes (cached) ---
+    async def probe(self, row, force: bool = False) -> dict:
+        hit = self._probes.get(row["id"])
+        if hit and not force and time.monotonic() - hit[0] < self.ttl:
+            return hit[1]
+        info = await self._probe(row)
+        self._probes[row["id"]] = (time.monotonic(), info)
+        return info
+
+    async def _probe(self, row) -> dict:
+        base = {"status": "offline", "device": None, "model_line": None, "latency_ms": None, "error": None,
+                "backend": None, "model": None, "models": None, "last_seen_at": None}
+        prev = self._probes.get(row["id"], (0, {}))[1]
+        base["last_seen_at"] = prev.get("last_seen_at")
+        t0 = time.monotonic()
+        try:
+            client = self.client(row)
+            if row["kind"] == "native":
+                h = await client.health()
+                self.restarts.note_process(row["id"], h)
+                info = {"status": _status_from_native(h), "device": h.get("device"),
+                        "backend": h.get("backend", "mlx"), "model": h.get("model"),
+                        "model_line": " · ".join(x for x in (h.get("device"), h.get("model"),
+                                                             f"{(h.get('backend') or 'mlx').upper()} "
+                                                             f"{h.get('dtype', '')}".strip()) if x),
+                        "health": h}
+            else:
+                p = await client.probe()
+                info = {"status": "ready", "device": p.get("device"), "backend": "openai_compatible",
+                        "model": row["model"], "models": p.get("models"),
+                        "model_line": " · ".join(x for x in (p.get("device"), row["model"], "OpenAI-compatible") if x)}
+            info["latency_ms"] = round((time.monotonic() - t0) * 1000)
+            info["last_seen_at"] = now_iso()
+            return {**base, **info}
+        except WorkerAuthError as e:
+            return {**base, "status": "auth_failed", "error": str(e)}
+        except WorkerModelMissing as e:
+            return {**base, "status": "model_missing", "error": str(e)}
+        except WorkerBusy as e:
+            return {**base, "status": "busy", "error": str(e)}
+        except WorkerError as e:
+            return {**base, "status": "offline", "error": str(e)}
+
+    def mark(self, wid: str, status: str, error: str | None = None) -> None:
+        """Remember a failure seen during a job (so routing skips the worker until the next probe)."""
+        prev = self._probes.get(wid, (0, {}))[1]
+        self._probes[wid] = (time.monotonic(), {**prev, "status": status, "error": error})
+
+    def forget_probe(self, wid: str) -> None:
+        self._probes.pop(wid, None)
+
+    def forget(self, wid: str) -> None:
+        self._probes.pop(wid, None)
+        c = self._clients.pop(wid, None)
+        if c:
+            asyncio.ensure_future(c[1].aclose())
+
+    # --- public shape ---
+    def to_public(self, row, probe: dict) -> dict:
+        return {"id": row["id"], "name": row["name"], "kind": row["kind"], "url": row["url"],
+                "has_token": bool(row["token"]), "token_hint": token_hint(row["token"]), "model": row["model"],
+                "is_default": bool(row["is_default"]), "enabled": bool(row["enabled"]), "builtin": bool(row["builtin"]),
+                "status": probe["status"] if row["enabled"] else "offline", "device": probe.get("device"),
+                "model_line": probe.get("model_line"), "latency_ms": probe.get("latency_ms"),
+                "last_seen_at": probe.get("last_seen_at"), "error": probe.get("error")}
+
+    async def public(self, row, force: bool = False) -> dict:
+        return self.to_public(row, await self.probe(row, force))
+
+    async def list_public(self) -> list[dict]:
+        rows = self.store.rows()
+        probes = await asyncio.gather(*(self.probe(r) for r in rows))
+        return [self.to_public(r, p) for r, p in zip(rows, probes)]
+
+    async def ready_count(self, force: bool = False) -> int:
+        rows = [r for r in self.store.rows() if r["enabled"]]
+        probes = await asyncio.gather(*(self.probe(r, force) for r in rows))
+        return sum(p["status"] == "ready" for p in probes)
+
+    # --- routing ---
+    def target(self, requested_id: str | None):
+        r = self.store.row(requested_id)
+        if r is not None and r["enabled"]:
+            return r
+        return self.store.default()
+
+    async def pick(self, requested_id: str | None, busy: set[str]):
+        """(row, client) to run a job on now, or None to keep it queued.
+        The requested (else default) worker is used when it is ready. If it is busy, the job waits for it.
+        If it is offline / model missing / auth failed and routing is next_ready, the next ready worker in list
+        order is used instead."""
+        target = self.target(requested_id)
+        if target is None:
+            return None
+        st = "busy" if target["id"] in busy else (await self.probe(target))["status"]
+        if st == "ready":
+            return target, self.batch_client(target)
+        if st == "busy" or self.store.routing()["fallback"] != "next_ready":
+            return None
+        for r in self.store.rows():
+            if r["id"] == target["id"] or not r["enabled"] or r["id"] in busy:
+                continue
+            if (await self.probe(r))["status"] == "ready":
+                log.info("routing: %s is %s, falling back to %s", target["name"], st, r["name"])
+                return r, self.batch_client(r)
+        return None
+
+
+class WorkerGate:
+    """App-side arbiter for one worker (the native worker serves one request at a time).
+
+    batch: waits its turn; yields to live slices that are already waiting (live has priority over the *next*
+           batch call), but a batch call in flight is never interrupted.
+    live:  never waits for batch: if a batch call is in flight -> LiveBusy (the API answers 409 busy)."""
+
+    def __init__(self):
+        self._lock = asyncio.Lock()
+        self.holder: str | None = None          # "batch" | "live"
+        self.live_waiting = 0
+        self._live_done = asyncio.Event()
+        self._live_done.set()
+
+    @property
+    def busy_with_batch(self) -> bool:
+        return self._lock.locked() and self.holder == "batch"
+
+    async def acquire_batch(self) -> None:
+        while True:
+            await self._live_done.wait()            # live slices first
+            await self._lock.acquire()
+            if self.live_waiting:                    # a live slice arrived meanwhile: let it go first
+                self._lock.release()
+                await asyncio.sleep(0)
+                continue
+            self.holder = "batch"
+            return
+
+    async def acquire_live(self) -> None:
+        if self.busy_with_batch:
+            raise LiveBusy("the worker is transcribing a batch chunk")
+        self.live_waiting += 1
+        self._live_done.clear()
+        try:
+            await self._lock.acquire()               # only ever waits for another live slice
+        finally:
+            self.live_waiting -= 1
+            if not self.live_waiting:
+                self._live_done.set()
+        self.holder = "live"
+
+    def release(self) -> None:
+        self.holder = None
+        self._lock.release()
+
+
+class LiveBusy(Exception):
+    pass
+
+
+class GatedWorker:
+    """Wraps a worker client: every batch transcribe/detect goes through the worker's gate."""
+
+    def __init__(self, client, gate: WorkerGate):
+        self._c, self.gate = client, gate
+
+    def __getattr__(self, name):
+        return getattr(self._c, name)
+
+    async def transcribe(self, *a, **kw):
+        await self.gate.acquire_batch()
+        try:
+            return await self._c.transcribe(*a, **kw)
+        finally:
+            self.gate.release()
+
+    async def detect(self, *a, **kw):
+        await self.gate.acquire_batch()
+        try:
+            return await self._c.detect(*a, **kw)
+        finally:
+            self.gate.release()

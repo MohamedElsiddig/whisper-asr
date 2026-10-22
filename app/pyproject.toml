@@ -1,0 +1,13 @@
+[project]
+name = "whisper-app"
+version = "0.1.0"
+description = "Local Whisper transcription console: API, queue, MCP and document generation"
+requires-python = ">=3.13"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"
+pythonpath = ["src"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = ["ignore::DeprecationWarning"]

@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{SYSTEM_NAME}} — System Requirements</title>
+<style>
+:root{--bg:#fff;--text:#1e2733;--muted:#6b7480;--navy:#1f3a5f;--accent:#2f6aa8;--rule:#cfd8e3;--th:#eef3f8;--cell:#dfe6ee;
+--warn-bg:#fdf3e8;--warn-bar:#e2a463;--info-bg:#eef3f9;--info-bar:#8fb0d6;--mark:#b5651d;--edit:#a33a2b;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#15191f;--text:#e2e7ee;--muted:#9aa4b1;--navy:#9cc0ee;--accent:#7fb0e6;--rule:#36404d;--th:#1f2732;--cell:#2c3542;
+--warn-bg:#2a2218;--warn-bar:#9a6a35;--info-bg:#1b2431;--info-bar:#4d6e96;--mark:#e0a060;--edit:#e98a7c;color-scheme:dark}}
+*{box-sizing:border-box}
+html{background:var(--bg)}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","DejaVu Sans",Roboto,Helvetica,Arial,sans-serif}
+.doc{max-width:820px;margin:0 auto;padding:44px 24px 64px}
+.runhead{text-align:right;color:var(--muted);font-size:.78rem;margin-bottom:28px}
+h1{color:var(--navy);font-size:1.95rem;line-height:1.2;margin:0 0 6px}
+.subtitle{color:var(--muted);font-size:1rem;margin:0 0 14px}
+.metabar{border-top:2px solid var(--navy);padding-top:8px;font-size:.82rem;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 26px;margin-bottom:22px}
+.metabar b{color:var(--text);font-weight:600}
+.callout{border-left:4px solid var(--warn-bar);background:var(--warn-bg);padding:12px 16px;font-size:.88rem;margin:0 0 26px;border-radius:2px}
+.callout.info{border-left-color:var(--info-bar);background:var(--info-bg)}
+.callout b:first-child{font-weight:700}
+h2{color:var(--navy);font-size:1.22rem;margin:30px 0 12px;padding-bottom:5px;border-bottom:1px solid var(--rule)}
+h2 .range{color:var(--muted);font-weight:400;font-size:.78rem;margin-left:10px;letter-spacing:.02em}
+h3{color:var(--accent);font-size:.98rem;margin:20px 0 8px}
+p{margin:0 0 12px}
+ul,ol{margin:0 0 12px;padding-left:22px}
+li{margin:3px 0}
+.table-wrap{overflow-x:auto;margin:6px 0 16px}
+table{width:100%;border-collapse:collapse;font-size:.86rem}
+th{background:var(--th);color:var(--navy);text-align:left;font-weight:700;padding:7px 9px;border:1px solid var(--cell)}
+td{padding:7px 9px;border:1px solid var(--cell);vertical-align:top}
+td.id{font-weight:700;color:var(--navy);white-space:nowrap}
+td.pri{text-align:center;font-weight:700;width:44px}
+td:first-child b{color:var(--text)}
+.unclear,.sic{color:var(--mark)}
+.editorial{color:var(--edit);font-style:italic}
+.closing{border-top:1px solid var(--rule);padding-top:12px;margin-top:22px;font-size:.92rem}
+.foot{margin-top:40px;text-align:center;color:var(--muted);font-size:.78rem}
+/* transcript body is serif, like a reading copy */
+.transcript p{font-family:Georgia,"Times New Roman",serif;font-size:1.02rem;line-height:1.62;text-align:justify;hyphens:auto}
+@media print{
+:root{--bg:#fff;--text:#1e2733;--muted:#6b7480;--navy:#1f3a5f;--accent:#2f6aa8;--rule:#cfd8e3;--th:#eef3f8;--cell:#dfe6ee;--warn-bg:#fdf3e8;--warn-bar:#e2a463;--info-bg:#eef3f9;--info-bar:#8fb0d6;--mark:#b5651d;--edit:#a33a2b;color-scheme:light}
+body{font-size:10pt;-webkit-print-color-adjust:exact;print-color-adjust:exact}h1{font-size:20pt}.doc{max-width:none;padding:0}.runhead,.foot{display:none}
+h2,h3{break-after:avoid}tr,.callout{break-inside:avoid}p{orphans:3;widows:3}
+}
+
+@page{size:A4;margin:18mm 16mm 18mm 16mm;@top-right{content:"System Requirements — v{{VERSION}} DRAFT";font:8pt sans-serif;color:#8a929c}@bottom-center{content:"Page " counter(page) " of " counter(pages);font:8pt sans-serif;color:#8a929c}}
+</style>
+</head>
+<body>
+<div class="doc">
+<div class="runhead">System Requirements — v{{VERSION}} DRAFT</div>
+<h1>{{SYSTEM_NAME}}</h1>
+<p class="subtitle">System requirements specification — derived from the {{DATE_LONG}} {{MEETING_KIND e.g. scoping session}}</p>
+<div class="metabar">
+<span><b>Version:</b> {{VERSION}} — DRAFT</span>
+<span><b>Status:</b> {{STATUS e.g. For review with [stakeholder]}}</span>
+<span><b>Source:</b> {{DURATION}} recorded session ({{LANGUAGE}}), translated transcript</span>
+<span><b>Date:</b> {{DATE_LONG}}</span>
+</div>
+
+<div class="callout"><b>Basis and confidence.</b> These requirements are reconstructed from a verbal {{MEETING_KIND}}, not from a signed-off brief. Several points were still being decided during the conversation; where the discussion remained open, the item is recorded under Open Questions rather than presented as settled. Names and identifiers that came through the speech recognition imperfectly are marked <span class="unclear">[unclear]</span>. Requirement IDs are stable and intended for tracking through design and build.</div>
+
+<h2>1. Purpose</h2>
+<p>{{One paragraph: what the system is for, with the 1-2 key phrases in <b>bold</b>, and what it explicitly is <b>not</b>.}}</p>
+
+<h2>2. Scope</h2>
+<h3>In scope</h3>
+<ul><li>{{ITEM}}</li></ul>
+<h3>Out of scope for the first release</h3>
+<ul><li><b>{{Short title.}}</b> {{reason as discussed}}</li></ul>
+
+<h2>3. Actors and roles</h2>
+<div class="table-wrap"><table>
+<tr><th>Actor</th><th>Responsibility</th><th>Notes</th></tr>
+<tr><td><b>{{ACTOR}}</b></td><td>{{RESPONSIBILITY}}</td><td>{{NOTES}}</td></tr>
+</table></div>
+
+<h2>4. Data model</h2>
+<p>{{One or two sentences on the backbone structure.}}</p>
+<div class="table-wrap"><table>
+<tr><th>Entity</th><th>Description</th><th>Cardinality</th></tr>
+<tr><td><b>{{ENTITY}}</b></td><td>{{DESCRIPTION}}</td><td>{{CARDINALITY}}</td></tr>
+</table></div>
+
+<h2>5. Functional requirements</h2>
+<h3>5.1 {{Group name, e.g. Request capture}}</h3>
+<div class="table-wrap"><table>
+<tr><th>ID</th><th>Requirement</th><th>Pri</th></tr>
+<tr><td class="id">FR-01</td><td>The {{system/actor}} shall {{...}}</td><td class="pri">M</td></tr>
+</table></div>
+
+<h2>6. Non-functional requirements</h2>
+<div class="table-wrap"><table>
+<tr><th>ID</th><th>Requirement</th><th>Pri</th></tr>
+<tr><td class="id">NFR-01</td><td><b>{{Short name.}}</b> {{statement}}</td><td class="pri">M</td></tr>
+</table></div>
+
+<h2>7. Decisions taken in the session</h2>
+<div class="table-wrap"><table>
+<tr><th>#</th><th>Decision</th><th>Rationale recorded</th></tr>
+<tr><td class="id">D-1</td><td>{{DECISION}}</td><td>{{RATIONALE}}</td></tr>
+</table></div>
+
+<h2>8. Open questions</h2>
+<ol><li><b>{{Short title.}}</b> {{question}}</li></ol>
+
+<h2>9. Phasing and next steps</h2>
+<div class="table-wrap"><table>
+<tr><th>Phase</th><th>Content</th><th>Gate</th></tr>
+<tr><td class="id">P1</td><td>{{CONTENT}}</td><td>{{GATE}}</td></tr>
+</table></div>
+<p class="closing"><b>Immediate actions (from the session):</b> {{actions with owners and timing}}</p>
+<p><b>Alignment check.</b> {{How complete the session said this is, and where the remaining uncertainty most likely sits.}}</p>
+<div class="foot">System Requirements — v{{VERSION}} DRAFT</div>
+</div>
+
+</body>
+</html>

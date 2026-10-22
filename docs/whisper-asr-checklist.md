@@ -1,0 +1,89 @@
+# Whisper ASR: owner's requests checklist
+
+Sources: the owner's requests in the build session of 21 Oct 2026, in order, and the design decisions in `design/whisper-ui/decisions.md`. Where a later request changed an earlier one, the later one wins: the default language moved from Arabic to Auto, and document generation moved from "Claude API" to any provider.
+✅ done (live and verified) · 🟡 partly (built, verification or your keys still pending) · ⬜ not yet (phase in brackets)
+
+## The plan: phases (P1, P2 …)
+
+| Phase | Name | What it delivers | Status |
+|---|---|---|---|
+| P1 | Mac console | Transcription on the Mac GPU with your LM Studio model, web console, history, exports, retention, OpenAI/Groq-compatible API, MCP for Claude and LM Studio, document generation setup | ✅ Done (QA passed, you tested it 21 Oct) |
+| P1.5 | Workers and model detection | Choose which machine transcribes, use the laptop's existing Whisper as-is, model-missing banner with download, Auto detect-first, key-based model lists | ✅ Done (QA passed 21 Oct) |
+| P1.6 | Calls and polish | Record mic + call audio with You / Others labels, documents panel, actions on top, Upload another, visible buttons, regrouped toolbar, button contrast, watchdog, filler filter, git repo | ✅ Done (final QA passed 22 Oct); your test next |
+| P3.4 | Safe recording (bug) + call filler fix | Recording keeps going when you switch pages; a recording bar on every page; partial audio is saved, never discarded; crash recovery; confirm before closing the tab; remove fake "Thank you" lines on calls | ✅ Done (QA passed 22 Oct) |
+| P3.5 | Live transcription | Optional live transcript while recording (on/off switch); text appears a few seconds behind the speakers, labelled You/Others on calls, Mark moments; the full-quality pass replaces it on Stop | 🟡 Fully deployed 22 Oct (Live, Mark, latency switch, recorder layout, marks in documents); QA running |
+| P3.7 | More accurate local model | Download Whisper large-v3 (full, 3.1 GB) into LM Studio; choose Turbo or Large-v3 per worker and per job; Live always uses Turbo; A/B test on your recordings to pick the default | 🟡 Design approved (Live model selectable too); being built; downloading Large-v3 |
+| P4 | Speakers | Speaker diarization: count speakers and label Speaker 1/2/3, rename them, combine with You/Others on calls | ⬜ Planned (after P3.5) |
+| P5 | Meet and Teams | Import recorded or transcribed Google Meet and Microsoft Teams meetings with real participant names, attendance, title and calendar; keep local Whisper for the text and use the official transcript for who-spoke-when | ⬜ Planned (after P4) |
+| P6 | Cloud transcription | Optional cloud transcription engines as workers: **Groq and OpenAI** (others later if wanted), chosen per job or as default, with keys in the UI; local stays the default | ⬜ Planned (after P5) |
+| P7 | Laptop test | Add the RTX 4070 laptop's existing Docker Whisper as a worker and test it on site | ⬜ Planned (you test later) |
+| P3 | Real documents | Your own provider key generates both documents for real | ✅ Done (you tested it with OpenCode Go, 21 Oct) |
+
+Order (owner, 22 Oct): P3.5 Live transcription → P3.7 Large-v3 model → P4 Speakers → P5 Meet and Teams → P6 Groq + OpenAI → P7 Laptop. Next phase starts when you say continue.
+
+## Original request: 21 Oct 2026
+
+| # | Owner asked for | Status | Where we are |
+|---|---|---|---|
+| 1 | An app using the local Whisper model I downloaded (the record-transcripting one) | ✅ | Uses the large-v3-turbo model from LM Studio on the Mac GPU, at about 35–45× realtime. A 26-minute meeting takes about 40 seconds. |
+| 2 | Architect it, then show design mockups (design-review) before building | ✅ | The architecture is written. Every screen change was shown current vs new, and you said yes or no to each one before anything was built. |
+| 3 | Build and develop everything in Docker; keep the OS as clean as possible | ✅ | The app, building and testing all run in Docker. The only piece outside is the small GPU worker, which reuses your existing Python setup. QA confirmed nothing new was installed on the Mac. |
+| 4 | HD images | ✅ | Every review image is rendered at double resolution for your 2560×1440 screen. |
+
+## Added during the build
+
+| Item | Status |
+|---|---|
+| Localhost only | ✅ |
+| Audio retention, configurable from the UI, default 1 week | ✅ |
+| Retention for transcripts and documents too, each with a "Never" option and a confirm before deleting | ✅ |
+| No GPU or memory used when nothing is being transcribed (model unloads when idle) | ✅ |
+| Max upload 5 GB, so whole meetings and video recordings work | ✅ |
+| Generate the requirements document and English translation from a transcript | ✅ |
+| Document provider can be Claude, OpenAI, OpenCode Zen, OpenCode Go or custom, with keys added in the UI | ✅ |
+| Searchable model picker that lists the models my key can use, automatically | ✅ |
+| Document A detects whether a meeting is about software or is a general meeting, and lists the points | ✅ |
+| Transcripts in any language, documents always in English | ✅ |
+| Generic dialect wording, machine name per document, long translations in parts, prompt editable from the UI | ✅ |
+| MCP server so Claude and LM Studio can call it | ✅ |
+| Use Claude Desktop through MCP to write the documents with no API key | ✅ |
+| Groq-compatible, so Hermes Agent can use it for speech-to-text | ✅ |
+| Timestamps / Full text switch on the transcript | ✅ |
+| More noticeable switches and tabs everywhere | ✅ |
+| Default language Auto | ✅ |
+| Auto detects the language first, so English names don't make Whisper translate the opening | ✅ |
+| Pick which machine (host) the model runs on | ✅ |
+| Detect a missing model and suggest a download for the machine | ✅ |
+| Record both my mic and the other people in a call (e.g. a Slack huddle) | ✅ |
+| Show who spoke: You vs Others, using two channels | ✅ |
+| Clearer documents panel: one card per document, Open and PDF | ✅ |
+| Transcript actions at the top and always reachable | ✅ |
+| "New" becomes "Upload another" | ✅ |
+| Buttons clearly visible everywhere, including Test, Edit and Save | ✅ |
+| Clearer header and toolbar (View · Transcript · Documents) | ✅ |
+| Restart the worker automatically if a job stalls (watchdog) | ✅ |
+| Remove Whisper's fake filler lines | ✅ |
+| Put the project in a git repository | ✅ |
+| Patch Node.js for the 21 Oct security release (this project) | ✅ |
+| Don't use my provider credit in tests | ✅ |
+| Button outlines at accessibility contrast (3:1) | ✅ |
+| Separate file name for the timestamped .txt download | ✅ |
+| A muted call track shows a flat meter | ✅ |
+| The System page doesn't call OpenCode with my key until I open a model picker | ✅ |
+| Use the same app on my RTX 4070 laptop | ⬜ P7 |
+| Recording must not stop or be lost when I switch to another page (bug found 22 Oct) | ✅ |
+| Remove fake "Thank you." lines on my side of call recordings | ✅ |
+| Show the hidden (filtered) lines in the app when I want to see them | ⬜ Later (needs a small design) |
+| See the transcript live while recording, with an option to switch live transcription on or off | 🟡 Being built (P3.5) |
+| Mark important moments during a meeting (Mark button or M key) and see them in the transcript and documents | 🟡 Being built (P3.5) |
+| Option to transcribe with Groq or OpenAI instead of the Mac | ⬜ P6 |
+| Use the more accurate Whisper large-v3 model (download it, choose per job; Live stays on Turbo) | ⬜ P3.7 |
+| Detect how many people spoke and tell them apart (speaker diarization) | ⬜ P4 |
+| Connect Google Meet: import recorded meetings with participant names and attendance | ⬜ P5 |
+| Connect Microsoft Teams: import recorded meetings with participant names and attendance | ⬜ P5 |
+| Name the real speakers on transcripts using the meeting's own transcript, while keeping local Whisper quality | ⬜ P5 |
+| Documents list the actual attendees, meeting title and date, with action items owned by named people | ⬜ P5 |
+| A handoff note so another session can continue | ✅ |
+| OpenCode Go works from this app (it needs a session header and its own app name) | ✅ |
+
+**Score:** 44 done · 2 partly · 9 not yet (55 items)

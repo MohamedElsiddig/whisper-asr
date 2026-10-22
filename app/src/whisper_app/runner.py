@@ -1,0 +1,439 @@
+"""Job queue with one slot per worker: each worker runs one job at a time, workers run in parallel.
+
+Dispatch: each queued job goes to its requested worker (else the default) when that worker is ready; if it is
+busy the job waits for it; if it is offline / model missing / auth failed and routing is `next_ready`, the next
+ready worker is used (workers.WorkerPool.pick). The worker actually used is recorded on the job.
+
+State machine: queued -> running -> done | failed | cancelled
+  * audio is decoded once to a PCM file on /data and sent in ~15-minute chunks (chunking.plan_chunks);
+    each finished chunk is persisted (segments + chunks_done), so progress is exact per chunk
+  * worker offline/busy/model missing while running -> back to queued (PCM kept), retried every WORKER_RETRY_SEC
+  * cancel while queued -> cancelled at once; while running -> cancelled before the next chunk (the chunk in
+    flight is discarded, earlier chunks are kept)
+  * app restart: running -> queued (JobStore.recover_running), resumed from the last completed chunk
+"""
+import asyncio
+import json
+import logging
+import os
+import shutil
+import time
+
+from .audio import SAMPLE_RATE, DecodeError, decode_to_pcm
+from .channels import mic_threshold, rms_per_second, span_silent, speech_energy, split_stereo, voiced_islands
+from .chunking import plan_chunks, speech_window
+from .fillers import apply_filters
+from .workers import machine_label
+from .events import Broker
+from .health import HealthMonitor
+from .ids import now_iso
+from .jobs import TERMINAL, JobStore, remove_file
+from .rules import clean_segments, prepare_prompt
+from .worker_client import (TranscriptionWorker, WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing,
+                            WorkerOffline, WorkerStalled, WorkerTimeout)
+
+log = logging.getLogger(__name__)
+PROGRESS_CAP = 0.95
+HEALTH_EVERY_SEC = 10          # watchdog: /health poll interval while a native worker is transcribing
+HEALTH_MAX_FAILS = 3
+DETECT_MIN_PROB = 0.5
+
+
+class JobRunner:
+    def __init__(self, store: JobStore, pool, broker: Broker, health: HealthMonitor,
+                 tmp_dir: str, retry_sec: float, retention_days, filler_on=lambda: True, call_rule_on=lambda: True):
+        self.filler_on = filler_on            # callable -> bool (setting filler_filter)
+        self.call_rule_on = call_rule_on      # callable -> bool (setting filler_call_rule, two-channel jobs)
+        self.store = store
+        self.pool = pool                  # workers.WorkerPool
+        self.broker = broker
+        self.health = health
+        self.tmp_dir = tmp_dir
+        self.retry_sec = retry_sec
+        self.retention_days = retention_days  # callable -> int | None (None = keep forever)
+        self.active: dict[str, str] = {}   # worker_id -> job_id currently running there
+        self._tasks: set[asyncio.Task] = set()
+        self._cancel: set[str] = set()
+        self._wake = asyncio.Event()
+        self._waiters: dict[str, list[asyncio.Future]] = {}
+
+    # --- public API ---
+    def notify(self) -> None:
+        self._wake.set()
+
+    def publish(self, job_id: str) -> dict | None:
+        job = self.store.public(job_id)
+        if job:
+            self.broker.publish("job", job)
+        return job
+
+    def cancel(self, job_id: str) -> dict | None:
+        r = self.store.row(job_id)
+        if not r:
+            return None
+        if r["status"] == "queued":
+            self.store.update(job_id, status="cancelled", finished_at=now_iso(), progress=0, eta_sec=None)
+            self._resolve(job_id)
+        elif r["status"] == "running":
+            self._cancel.add(job_id)
+        return self.publish(job_id)
+
+    def forget(self, job_id: str) -> None:
+        """Called on DELETE: if it is running, the result is discarded when the worker returns."""
+        if job_id in self.active.values():
+            self._cancel.add(job_id)
+        self._resolve(job_id)
+
+    async def wait_terminal(self, job_id: str, timeout: float | None) -> dict | None:
+        r = self.store.row(job_id)
+        if r is None or r["status"] in TERMINAL:
+            return self.store.public(job_id) if r else None
+        fut = asyncio.get_running_loop().create_future()
+        self._waiters.setdefault(job_id, []).append(fut)
+        try:
+            await asyncio.wait_for(asyncio.shield(fut), timeout)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            lst = self._waiters.get(job_id, [])
+            if fut in lst:
+                lst.remove(fut)
+            if not lst:
+                self._waiters.pop(job_id, None)
+        return self.store.public(job_id)
+
+    # --- loop ---
+    async def run_forever(self) -> None:
+        while True:
+            try:
+                await self._tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("queue loop error")
+                await asyncio.sleep(self.retry_sec)
+
+    @property
+    def current(self) -> str | None:
+        """A running job id (any worker); kept for callers that think in one-job-at-a-time terms."""
+        return next(iter(self.active.values()), None)
+
+    async def _tick(self) -> None:
+        self._wake.clear()
+        running = set(self.active.values())
+        busy = set(self.active)
+        for row in self.store.queued():
+            if row["id"] in running:
+                continue
+            picked = await self.pool.pick(row["worker_req"], busy)
+            if picked is None:
+                continue
+            wrow, client = picked
+            busy.add(wrow["id"])
+            running.add(row["id"])
+            self.active[wrow["id"]] = row["id"]
+            task = asyncio.create_task(self._slot(row, wrow, client), name=f"job-{row['id']}")
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        try:
+            await asyncio.wait_for(self._wake.wait(), self.retry_sec)
+        except asyncio.TimeoutError:
+            pass
+
+    async def _slot(self, row, wrow, client) -> None:
+        try:
+            await self.run_job(row, wrow, client)
+        finally:
+            self.active.pop(wrow["id"], None)
+            self.notify()
+
+    async def stop(self) -> None:
+        for t in list(self._tasks):
+            t.cancel()
+        for t in list(self._tasks):
+            try:
+                await t
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    def _resolve(self, job_id: str) -> None:
+        for fut in self._waiters.pop(job_id, []):
+            if not fut.done():
+                fut.set_result(None)
+
+    def _requeue(self, job_id: str, reason: str) -> None:
+        log.warning("job %s back to queue: %s", job_id, reason)
+        r = self.store.row(job_id)
+        done = (r["chunks_done"] or 0) / r["chunks_total"] if r and r["chunks_total"] else 0
+        self.store.update(job_id, status="queued", progress=round(done, 4), eta_sec=None)
+        self.publish(job_id)
+
+    def _fail(self, job_id: str, error: str) -> None:
+        log.warning("job %s failed: %s", job_id, error)
+        self.store.update(job_id, status="failed", error=error[:1000], finished_at=now_iso(), eta_sec=None)
+        self.publish(job_id)
+        self._resolve(job_id)
+
+    def pcm_path(self, job_id: str) -> str:
+        return os.path.join(self.tmp_dir, f"{job_id}.f32")
+
+    def lanes(self, job_id: str, channels: int) -> list[tuple[str | None, str]]:
+        """(speaker, pcm path) per channel: mono = one lane; a call recording = L "you" + R "others"."""
+        if channels == 2:
+            return [("you", os.path.join(self.tmp_dir, f"{job_id}.L.f32")),
+                    ("others", os.path.join(self.tmp_dir, f"{job_id}.R.f32"))]
+        return [(None, self.pcm_path(job_id))]
+
+    @staticmethod
+    def _stored_bounds(row, lanes) -> list[list[int]] | None:
+        raw = json.loads(row["chunk_bounds"]) if row["chunk_bounds"] else None
+        if raw is None:
+            return None
+        if isinstance(raw, dict):
+            return [raw.get(sp or "mono") for sp, _ in lanes] if all(raw.get(sp or "mono") for sp, _ in lanes) else None
+        return [raw] if len(lanes) == 1 else None
+
+    async def _prepare_pcm(self, row, lanes) -> tuple[list[list[int]], int]:
+        """Return (chunk bounds per lane, work items already done). Resumes if the PCM files and plan are intact."""
+        bounds = self._stored_bounds(row, lanes)
+        if bounds and all(os.path.exists(p) and os.path.getsize(p) == b[-1] * 4 for (_, p), b in zip(lanes, bounds)):
+            return bounds, row["chunks_done"] or 0
+        if not row["audio_available"] or not row["audio_path"] or not os.path.exists(row["audio_path"]):
+            raise DecodeError("audio is no longer available (deleted by retention)")
+        need = int((row["audio_sec"] or 0) * SAMPLE_RATE * 4 * 1.1 * len(lanes))
+        free = shutil.disk_usage(self.tmp_dir).free
+        if need and free < need:
+            raise DecodeError(f"not enough free space on /data to decode: {free / 2**30:.1f} GB free, "
+                              f"{need / 2**30:.1f} GB needed")
+        if len(lanes) == 2:
+            await split_stereo(row["audio_path"], lanes[0][1], lanes[1][1])
+        else:
+            await decode_to_pcm(row["audio_path"], lanes[0][1])
+        new = [await asyncio.to_thread(plan_chunks, pth) for _, pth in lanes]
+        if bounds == new:            # deterministic re-decode: keep finished chunks
+            return bounds, row["chunks_done"] or 0
+        stored = new[0] if len(lanes) == 1 else {sp: b for (sp, _), b in zip(lanes, new)}
+        self.store.reset_chunks(row["id"], stored, chunks_total=sum(len(b) - 1 for b in new))
+        return new, 0
+
+    @staticmethod
+    def work_items(bounds: list[list[int]]) -> list[tuple[int, int]]:
+        """(lane, chunk) in processing order: chunks interleaved across lanes (L0, R0, L1, R1, ...)."""
+        out = []
+        for i in range(max(len(b) - 1 for b in bounds)):
+            for lane, b in enumerate(bounds):
+                if i < len(b) - 1:
+                    out.append((lane, i))
+        return out
+
+    async def run_job(self, row, wrow, client) -> None:
+        job_id = row["id"]
+        lanes = self.lanes(job_id, row["channels"] or 1)
+        keep_pcm = False
+        probe = await self.pool.probe(wrow)
+        self.store.update(job_id, status="running", started_at=row["started_at"] or now_iso(), error=None,
+                          worker_id=wrow["id"], worker_label=wrow["name"],
+                          transcribed_by=machine_label(wrow, probe))
+        self.publish(job_id)
+        try:
+            bounds, done = await self._prepare_pcm(row, lanes)
+            total_sec = max(b[-1] for b in bounds) / SAMPLE_RATE
+            work = self.work_items(bounds)
+            self.store.update(job_id, audio_sec=round(total_sec, 3), chunks_total=len(work))
+            stereo = len(lanes) == 2
+            fillers = bool(self.filler_on())
+            call_rule = bool(self.call_rule_on())
+            rms = ([await asyncio.to_thread(rms_per_second, pth) for _, pth in lanes] if stereo or fillers else None)
+            r = self.store.row(job_id)
+            lang_req = r["language_req"]
+            if lang_req != "auto":
+                language = lang_req
+                self.store.update(job_id, language_source="chosen", language_detected=lang_req)
+            elif r["language_detected"] and (done or r["language_source"] == "detected"):
+                language = r["language_detected"]            # resumed job: keep what was detected
+            else:
+                # Decision 2a: detect once on ~30 s of speech, without the prompt, then fix the language for
+                # every chunk (so the Arabic lead-in applies and chunks can't re-detect differently). For a call
+                # recording, detect on the channel with more speech and use it for both.
+                lane = max(range(len(lanes)), key=lambda k: speech_energy(rms[k])) if stereo else 0
+                language = await self._detect(job_id, client, lanes[lane][1])
+            prompt = prepare_prompt(language or lang_req, r["prompt"])
+            language_fixed = language is not None
+            total_work = sum(b[-1] for b in bounds) / SAMPLE_RATE
+            done_sec = sum((bounds[ln][i + 1] - bounds[ln][i]) for ln, i in work[:done]) / SAMPLE_RATE
+            for n in range(done, len(work)):
+                if job_id in self._cancel:
+                    return self._finish_cancel(job_id)
+                lane, i = work[n]
+                speaker, pcm = lanes[lane]
+                start, end = bounds[lane][i], bounds[lane][i + 1]
+                chunk_sec = (end - start) / SAMPLE_RATE
+                t0 = time.monotonic()
+                if stereo and span_silent(rms[lane], start / SAMPLE_RATE, end / SAMPLE_RATE):
+                    result, wall = {"segments": []}, 0.0      # RMS gate: nothing said on this side, skip Whisper
+                    log.info("job %s: %s chunk %d is silent, skipped", job_id, speaker, i + 1)
+                else:
+                    # Mic channel of a call: send only its voiced islands (decision 21), else the whole chunk.
+                    c0, c1 = start / SAMPLE_RATE, end / SAMPLE_RATE
+                    spans = (voiced_islands(rms[lane], c0, c1, mic_threshold(rms[lane]))
+                             if stereo and speaker == "you" else [(c0, c1)])
+                    result = {"segments": [], "language": None}
+                    for a, b in spans:
+                        if job_id in self._cancel:
+                            break                               # cancel also works between islands
+                        sa, sb = int(a * SAMPLE_RATE), int(b * SAMPLE_RATE)
+                        task = asyncio.create_task(client.transcribe(
+                            pcm, language, prompt, (sb - sa) / SAMPLE_RATE, start_byte=sa * 4, length=(sb - sa) * 4))
+                        await self._track_progress(job_id, task, time.monotonic(), done_sec + (a - c0), b - a,
+                                                   total_work, client if wrow["kind"] == "native" else None)
+                        part = task.result()
+                        result["language"] = result["language"] or part.get("language")
+                        # Clamp to the island: Whisper pads a short input to 30 s and can report an end inside the
+                        # padding, which made short real phrases look >= 20 s long (call rule) (QA round 5).
+                        span = b - a
+                        result["segments"] += [{**sg, "start": min(float(sg["start"]), span) + a - c0,
+                                                "end": min(float(sg["end"]), span) + a - c0}
+                                               for sg in part.get("segments") or []]
+                    if len(spans) != 1 or spans[0] != (c0, c1):
+                        log.info("job %s: %s chunk %d: sent %d voiced island(s), %.0f of %.0f s", job_id, speaker,
+                                 i + 1, len(spans), sum(b - a for a, b in spans), c1 - c0)
+                    wall = time.monotonic() - t0
+                if job_id in self._cancel or self.store.row(job_id) is None:
+                    return self._finish_cancel(job_id)
+                language = language or result.get("language")
+                count = self.store.next_idx(job_id)
+                segs = clean_segments(result.get("segments") or [], offset=start / SAMPLE_RATE, start_idx=count,
+                                      max_end=end / SAMPLE_RATE)
+                if stereo:
+                    segs = [dict(sg, speaker=speaker) for sg in segs]
+                # Non-destructive: everything is stored; filtered segments are flagged (see fillers.apply_filters).
+                segs = apply_filters(segs, chunk_end=end / SAMPLE_RATE, rms=rms[lane] if rms else None,
+                                     stereo=stereo, filler_on=fillers, call_rule_on=call_rule)
+                dropped = [d for d in segs if d["filtered"]]
+                if dropped:
+                    log.info("job %s: filtered %d segment(s): %s", job_id, len(dropped),
+                             "; ".join(f"{d['start']:.1f}s [{d['filter_reason']}] {d['text'][:30]}" for d in dropped))
+                first_lang = result.get("language") if n == 0 and lang_req == "auto" and not language_fixed else None
+                done_sec += chunk_sec
+                progress = min(0.99, done_sec / total_work)
+                if stereo:
+                    self.store.merge_chunk(job_id, segs, n + 1, wall, first_lang, progress)
+                else:
+                    self.store.append_chunk(job_id, segs, n + 1, wall, first_lang, progress)
+                log.info("job %s chunk %d/%d%s: %.0fs audio in %.1fs (%.1fx), %d segments", job_id, n + 1, len(work),
+                         f" ({speaker})" if speaker else "", chunk_sec, wall, chunk_sec / wall if wall else 0, len(segs))
+                self.publish(job_id)
+                self.broker.publish("segments", {"job_id": job_id, "segments": self.store.segments(job_id),
+                                                 "chunks_done": n + 1, "chunks_total": len(work)})
+        except (WorkerOffline, WorkerBusy, WorkerAuthError, WorkerModelMissing) as e:
+            if isinstance(e, (WorkerTimeout, WorkerStalled)) and wrow["kind"] == "native":
+                await self._watchdog_restart(wrow, client, job_id, str(e))
+            status = {WorkerOffline: "offline", WorkerAuthError: "auth_failed", WorkerModelMissing: "model_missing",
+                      WorkerBusy: "busy"}[type(e)] if type(e) in (WorkerOffline, WorkerAuthError, WorkerModelMissing,
+                                                                   WorkerBusy) else "offline"
+            self.pool.mark(wrow["id"], status, str(e))
+            if wrow["is_default"] and status != "busy":
+                self.health.mark_offline(str(e), auth=status == "auth_failed")
+                if status == "model_missing":
+                    self.health.online, self.health.last["model_present"] = True, False
+            keep_pcm = True
+            self._requeue(job_id, str(e))
+            if job_id in self._cancel:
+                self.cancel(job_id)
+                keep_pcm = False
+            await asyncio.sleep(self.retry_sec)
+            return
+        except (WorkerError, DecodeError) as e:
+            return self._fail(job_id, str(e))
+        except asyncio.CancelledError:
+            keep_pcm = True
+            self._requeue(job_id, "app shutting down")
+            raise
+        except Exception as e:
+            log.exception("job %s crashed", job_id)
+            return self._fail(job_id, f"internal error: {type(e).__name__}: {e}")
+        finally:
+            if not keep_pcm:
+                for _, pth in lanes:
+                    remove_file(pth)
+        self._complete(job_id)
+
+    async def _detect(self, job_id: str, client, pcm: str) -> str | None:
+        """Detected language code, or None to fall back to auto-detection per chunk (logged)."""
+        start, n = await asyncio.to_thread(speech_window, pcm)
+        try:
+            det = await client.detect(pcm, start * 4, n * 4)
+        except (WorkerOffline, WorkerAuthError, WorkerBusy, WorkerModelMissing):
+            raise                                            # requeue as for a chunk
+        except WorkerError as e:
+            log.warning("job %s: language detection failed (%s); auto-detecting per chunk", job_id, e)
+            self.store.update(job_id, language_source="detected")
+            return None
+        lang, prob = det.get("language"), det.get("probability")
+        if not lang or prob is None or prob < DETECT_MIN_PROB:
+            log.warning("job %s: language detection unsure (%s, p=%s); auto-detecting per chunk", job_id, lang, prob)
+            self.store.update(job_id, language_source="detected")
+            return None
+        log.info("job %s: detected %s (p=%.2f) on %.0f s from %.1f s", job_id, lang, prob, n / SAMPLE_RATE,
+                 start / SAMPLE_RATE)
+        self.store.update(job_id, language_detected=lang, language_source="detected")
+        self.publish(job_id)
+        return lang
+
+    async def _watchdog_restart(self, wrow, client, job_id: str, reason: str) -> None:
+        """Ask the native worker to exit (POST /shutdown); worker/supervisor.sh starts a fresh one. If it can't even
+        answer, the supervisor kills it after 3 failed /health checks. The job is requeued by the caller and resumes
+        from its last finished chunk."""
+        log.error("watchdog: job %s on %s: %s -> restarting the worker", job_id, wrow["name"], reason)
+        self.pool.restarts.requested(wrow["id"], f"watchdog: {reason} (job {job_id})")
+        try:
+            await client.shutdown()
+        except WorkerError as e:
+            log.warning("watchdog: /shutdown failed (%s); the supervisor restarts a wedged worker", e)
+
+    async def _track_progress(self, job_id: str, task: asyncio.Task, t0: float, done_sec: float, chunk_sec: float,
+                              total_sec: float, health_client=None) -> None:
+        """Progress = finished-chunk audio / total, plus an estimate (capped at 95 %) inside the current chunk.
+        With `health_client` (native workers) /health is polled every 10 s; 3 failures in a row = stall."""
+        speed = self.store.speed()
+        expected = chunk_sec / speed if speed > 0 else None
+        fails, last_check = 0, time.monotonic()
+        while not task.done():
+            await asyncio.wait({task}, timeout=1.0)
+            if task.done():
+                break
+            if health_client is not None and time.monotonic() - last_check >= HEALTH_EVERY_SEC:
+                last_check = time.monotonic()
+                try:
+                    await health_client.health()
+                    fails = 0
+                except WorkerError:
+                    fails += 1
+                    if fails >= HEALTH_MAX_FAILS:
+                        task.cancel()
+                        raise WorkerStalled(f"/health failed {fails}x in a row during the job")
+            if not expected or total_sec <= 0:
+                continue
+            est = min(PROGRESS_CAP, (time.monotonic() - t0) / expected) * chunk_sec
+            remaining = total_sec - done_sec - est
+            self.store.update(job_id, progress=round(min(0.99, (done_sec + est) / total_sec), 4),
+                              eta_sec=round(max(0.0, remaining / speed), 1))
+            self.publish(job_id)
+
+    def _finish_cancel(self, job_id: str) -> None:
+        self._cancel.discard(job_id)
+        if self.store.row(job_id):
+            self.store.update(job_id, status="cancelled", finished_at=now_iso(), eta_sec=None)
+            self.publish(job_id)
+        self._resolve(job_id)
+
+    def _complete(self, job_id: str) -> None:
+        self.store.finish(job_id)
+        r = self.store.row(job_id)
+        log.info("job %s done: %.1fs audio in %.1fs (%sx), %d segments, %d chunk(s)", job_id, r["audio_sec"],
+                 r["processing_sec"] or 0, r["speed_x"], r["segment_count"], r["chunks_total"] or 0)
+        if self.retention_days() == 0:
+            remove_file(r["audio_path"])
+            self.store.update(job_id, audio_available=0)
+        self.publish(job_id)
+        self._resolve(job_id)

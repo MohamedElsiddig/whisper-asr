@@ -1,0 +1,71 @@
+# Whisper ASR. Everything except the native MLX worker (worker/worker.py, run by `make up`) runs here.
+name: whisper-asr
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: app/Dockerfile
+    args:
+      SKIP_WEB: ${SKIP_WEB:-0}
+  image: whisper-asr-app:latest
+  env_file: .env
+  environment:
+    HOST_HOME: ${HOME}
+    ALLOWED_DIRS: ${HOME}/Downloads,${HOME}/Desktop,${HOME}/Documents
+    HOST_OUTPUT_DIR: ${HOME}/Downloads/whisper-asr
+    DATA_DIR: /data
+    OUTPUT_DIR: /output
+  volumes:
+    - whisper-data:/data
+    # Read-only at the same absolute paths, so Mac paths work unchanged for MCP transcribe(path).
+    - ${HOME}/Downloads:${HOME}/Downloads:ro
+    - ${HOME}/Desktop:${HOME}/Desktop:ro
+    - ${HOME}/Documents:${HOME}/Documents:ro
+    # The only writable host folder: generated documents.
+    - ${HOME}/Downloads/whisper-asr:/output
+  extra_hosts:
+    - host.docker.internal:host-gateway
+
+services:
+  app:
+    <<: *app
+    # Stable name for the Claude Desktop stdio config: docker exec -i whisper-asr-app-1 ...
+    container_name: whisper-asr-app-1
+    ports:
+      - 127.0.0.1:9000:9000
+    restart: unless-stopped
+
+  # `make dev`: API with --reload (src bind-mounted) + Vite dev server. Stop `app` first (make dev does).
+  app-dev:
+    <<: *app
+    profiles: [dev]
+    command: ["uvicorn", "whisper_app.main:app_factory", "--factory", "--host", "0.0.0.0", "--port", "9000",
+              "--reload", "--reload-dir", "/app/src"]
+    ports:
+      - 127.0.0.1:9000:9000
+    volumes:
+      - whisper-data:/data
+      - ${HOME}/Downloads:${HOME}/Downloads:ro
+      - ${HOME}/Desktop:${HOME}/Desktop:ro
+      - ${HOME}/Documents:${HOME}/Documents:ro
+      - ${HOME}/Downloads/whisper-asr:/output
+      - ./app/src:/app/src
+      - ./app/tests:/app/tests
+    networks:
+      default:
+        aliases: [app]
+
+  web-dev:
+    image: node:22.23.4-slim  # pinned: Node security release 2026-10-21
+    profiles: [dev]
+    working_dir: /web
+    command: ["sh", "-c", "npm ci && npm run dev -- --host 0.0.0.0"]
+    environment:
+      API_TARGET: http://app:9000
+    volumes:
+      - ./web:/web
+    ports:
+      - 127.0.0.1:5173:5173
+
+volumes:
+  whisper-data:

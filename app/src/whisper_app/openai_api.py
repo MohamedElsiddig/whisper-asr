@@ -1,0 +1,118 @@
+"""OpenAI- and Groq-compatible speech-to-text.
+
+Served at /v1 (OpenAI layout, `base_url=http://localhost:9000/v1`) and /openai/v1 (Groq layout,
+`GROQ_BASE_URL=http://localhost:9000/openai/v1`, e.g. for Hermes Agent). Any model name maps to the local
+whisper-large-v3-turbo; any bearer token is accepted unless API_KEY is set. Uploads stream to disk.
+"""
+import hmac
+import logging
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse, PlainTextResponse
+
+from .exports import to_flat_text, to_srt, to_vtt
+from .jobs import remove_file
+from .services import IngestError, Services
+
+log = logging.getLogger(__name__)
+MODEL_ID = "large-v3-turbo"
+FORMATS = ("json", "text", "srt", "vtt", "verbose_json")
+SYNC_TIMEOUT_SEC = 12 * 3600
+PREFIXES = ("/v1", "/openai/v1")
+UPLOAD_OPENAPI = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
+    "type": "object", "required": ["file"], "properties": {
+        "file": {"type": "string", "format": "binary"}, "model": {"type": "string"},
+        "language": {"type": "string"}, "prompt": {"type": "string"},
+        "response_format": {"type": "string", "enum": list(FORMATS)}, "temperature": {"type": "number"},
+        "timestamp_granularities[]": {"type": "array", "items": {"type": "string"}}}}}}}}
+
+
+def oai_error(status: int, message: str, param: str | None = None, code: str | None = None) -> JSONResponse:
+    kind = {401: "authentication_error", 413: "invalid_request_error", 507: "server_error"}.get(
+        status, "invalid_request_error" if status < 500 else "server_error")
+    return JSONResponse({"error": {"message": message, "type": kind, "param": param, "code": code}},
+                        status_code=status)
+
+
+def is_openai_path(path: str) -> bool:
+    return any(path == p or path.startswith(p + "/") for p in PREFIXES)
+
+
+def _authorized(request: Request, api_key: str) -> bool:
+    if not api_key:
+        return True  # localhost-only: any (or no) bearer token is accepted
+    auth = request.headers.get("authorization", "")
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    return hmac.compare_digest(token.encode(), api_key.encode())
+
+
+def _language(value: str | None) -> str | None:
+    """ar/en/auto pass through; omitted or any other ISO code is transcribed with auto-detection (never a 400).
+    Omitted means auto (OpenAI/Groq semantics), independent of the console's default_language setting."""
+    if not value or not value.strip():
+        return "auto"
+    v = value.strip().lower()
+    return v if v in ("ar", "en", "auto") else "auto"
+
+
+def _verbose(job: dict, segs: list[dict], text: str) -> dict:
+    return {"task": "transcribe", "language": job["language"], "duration": job["audio_sec"], "text": text,
+            "segments": [{"id": s["idx"], "seek": 0, "start": s["start"], "end": s["end"], "text": s["text"],
+                          "tokens": [], "temperature": 0.0, "avg_logprob": 0.0, "compression_ratio": 0.0,
+                          "no_speech_prob": 0.0} for s in segs]}
+
+
+def build_router(prefix: str) -> APIRouter:
+    r = APIRouter(prefix=prefix)
+
+    @r.get("/models")
+    async def models():
+        return {"object": "list", "data": [{"id": MODEL_ID, "object": "model", "owned_by": "local"}]}
+
+    @r.post("/audio/transcriptions", openapi_extra=UPLOAD_OPENAPI)
+    async def transcriptions(request: Request):
+        svc: Services = request.app.state.services
+        if not _authorized(request, svc.settings.api_key):
+            return oai_error(401, "invalid API key", code="invalid_api_key")
+        if not await svc.worker_online():
+            return oai_error(503, "transcription worker is offline (run `make up` on the Mac)", code="worker_offline")
+        try:
+            up = await svc.receive(request)
+        except IngestError as e:
+            return oai_error(e.status, str(e), "file", "file_too_large" if e.status == 413 else None)
+        f = up.fields
+        fmt = (f.get("response_format") or "json").strip()
+        if fmt not in FORMATS:
+            remove_file(up.path)
+            return oai_error(400, f"response_format must be one of {', '.join(FORMATS)}", "response_format")
+        # model / temperature / timestamp_granularities[] are accepted and ignored (one local model).
+        try:
+            job = await svc.ingest_upload(up, language=_language(f.get("language")), prompt=f.get("prompt"),
+                                          source="api")
+        except IngestError as e:
+            return oai_error(e.status, str(e), "file")
+        job = await svc.runner.wait_terminal(job["id"], SYNC_TIMEOUT_SEC)
+        if job is None:
+            return oai_error(500, "job was deleted while waiting")
+        if job["status"] != "done":
+            if job["status"] in ("queued", "running"):
+                return oai_error(504, f"transcription still {job['status']} after {SYNC_TIMEOUT_SEC} s",
+                                 code="timeout")
+            return oai_error(500, job["error"] or f"job {job['status']}", code=job["status"])
+        segs = svc.store.segments(job["id"])
+        text = to_flat_text(segs)
+        if fmt == "text":
+            return PlainTextResponse(text)
+        if fmt == "srt":
+            return PlainTextResponse(to_srt(segs), media_type="application/x-subrip")
+        if fmt == "vtt":
+            return PlainTextResponse(to_vtt(segs), media_type="text/vtt")
+        if fmt == "verbose_json":
+            return _verbose(job, segs, text)
+        return {"text": text}
+
+    return r
+
+
+def build_routers() -> list[APIRouter]:
+    return [build_router(p) for p in PREFIXES]

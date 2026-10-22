@@ -1,0 +1,15 @@
+# Whisper ASR console
+
+Local transcription app: a Docker app (FastAPI + React) plus a native MLX worker using the LM Studio model on the Mac GPU.
+
+**Start every session by reading `docs/HANDOFF.md`** (current state, next steps), then `design/whisper-ui/decisions.md`. Owner decisions are final and override the spec and mockups.
+
+- Host stays clean: build, dev and test only in Docker. Only `worker/worker.py` runs natively, with the existing `~/whisper-env`. Never install on the host.
+- UI changes: follow the `design-review` skill (mockup → CURRENT vs NEW at 2560×1440 and 390×844, 2× HD, one change at a time, `open` the images) before building.
+- QA with the real recordings in `~/Downloads` before asking the owner to test. No paid LLM calls without approval.
+- Run: `make up` · `make test` · `make status`. App on http://localhost:9000, worker on 127.0.0.1:9001, UI preview with sample data on http://localhost:5174.
+- Keep `docs/HANDOFF.md` updated when state changes.
+- Progress checklist (`progress-checklist` skill): source `docs/whisper-asr-checklist.md`. Build with `python3 -I scripts/docs/build_checklist.py --md docs/whisper-asr-checklist.md --html docs/whisper-asr-checklist.html --artifact <scratchpad>/whisper-asr-checklist.html`, then republish to the **same** artifact (private progress page) (pass it as `url`). Update it after every phase or feature lands, and after the owner tests.
+- No paid LLM calls without approval; never use the owner's provider keys (e.g. OpenCode Go) in tests — use fake providers/mocks.
+- Review/screenshot scripts run in Docker, never on host Node: `docker build -t whisper-asr-tools design/whisper-ui/tools` once, then `design/whisper-ui/tools/run.sh <script.cjs> …` (patched node:22.23.4 + Playwright). All scripts stub `/api/providers/*/models` and `/test` so the owner's keys are never used.
+- Node images are pinned to `22.23.4` (security release 2026-10-21). Don't use `node:22-slim` or the official Playwright image (its Node is unpatched as of 2026-10-22 — v1.64.1 ships Node 24.21.0; fix is 24.22.1).

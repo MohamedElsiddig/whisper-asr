@@ -1,0 +1,426 @@
+"""Console API (/api), per docs/API-CONTRACT.md."""
+import asyncio
+import json
+import os
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+from .docs_gen.prompt_store import PromptInvalid, PromptStore
+from .docs_gen.prompts import KINDS
+from .docs_gen.service import DocsConflict, DocsNotFound
+from .exports import content_disposition, to_json, to_srt, to_text, to_timestamped, to_vtt
+from .jobs import MarksInvalid, decode_cursor, parse_marks
+from .live import MAX_WINDOW_SEC, LiveError
+from .providers import DEFAULT_BASE_URL, KINDS as PROVIDER_KINDS, ProviderError, ProviderInvalid, ProviderNeedsKey
+from .services import IngestError, Services
+
+STATUSES = ("queued", "running", "done", "failed", "cancelled")
+SSE_KEEPALIVE_SEC = 15
+UPLOAD_OPENAPI = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
+    "type": "object", "required": ["file"], "properties": {
+        "file": {"type": "string", "format": "binary"}, "language": {"type": "string", "enum": ["ar", "en", "auto"]},
+        "prompt": {"type": "string"}, "source": {"type": "string", "enum": ["upload", "record"]},
+        "worker_id": {"type": "string"}, "channels": {"type": "integer", "enum": [1, 2]},
+        "marks": {"type": "string", "description": "JSON [{t: seconds, note: string}]"}}}}}}}
+LIVE_AUDIO_OPENAPI = {"requestBody": {"required": True, "content": {"application/octet-stream": {"schema": {
+    "type": "string", "format": "binary", "description": "float32 little-endian mono 16 kHz PCM"}}}}}
+
+
+def _svc(request: Request) -> Services:
+    return request.app.state.services
+
+
+def _err(status: int, message: str) -> JSONResponse:
+    return JSONResponse({"error": message, "detail": message}, status_code=status)
+
+
+def _job_or_404(svc: Services, job_id: str):
+    r = svc.store.row(job_id)
+    if r is None:
+        raise HTTPException(404, "job not found")
+    return r
+
+
+class SettingsPatch(BaseModel):
+    """Partial update. Retention windows accept null (= keep forever); the others must not be null."""
+    audio_retention_days: int | None = Field(None, ge=0, le=36500)
+    transcript_retention_days: int | None = Field(None, ge=0, le=36500)
+    document_retention_days: int | None = Field(None, ge=0, le=36500)
+    model_idle_unload_min: float | None = Field(None, ge=0, le=1440)
+    default_language: Literal["ar", "en", "auto"] | None = None
+    filler_filter: bool | None = None
+    filler_call_rule: bool | None = None
+    live_default: bool | None = None
+    live_latency: Literal["faster", "balanced", "accurate"] | None = None
+
+
+class JobPatch(BaseModel):
+    """PATCH /api/jobs/{id}: only `marks` is editable (P3.5)."""
+    marks: list[dict] | None = None
+
+
+class LiveCreate(BaseModel):
+    channels: int = 1
+    language: str = "auto"
+    prompt: str = ""
+    worker_id: str | None = None
+
+
+class PromptPut(BaseModel):
+    text: str
+
+
+class DocumentsRequest(BaseModel):
+    provider_id: str | None = None
+
+
+class ProviderCreate(BaseModel):
+    kind: Literal["anthropic", "openai", "opencode_zen", "opencode_go", "openai_compatible"]
+    label: str | None = Field(None, max_length=80)
+    base_url: str | None = Field(None, max_length=500)
+    model: str | None = Field(None, max_length=200)
+    api_key: str | None = Field(None, max_length=1000)
+    is_default: bool = False
+    enabled: bool = True
+
+
+class ProviderPatch(BaseModel):
+    kind: Literal["anthropic", "openai", "opencode_zen", "opencode_go", "openai_compatible"] | None = None
+    label: str | None = Field(None, max_length=80)
+    base_url: str | None = Field(None, max_length=500)
+    model: str | None = Field(None, max_length=200)
+    api_key: str | None = Field(None, max_length=1000)
+    is_default: bool | None = None
+    enabled: bool | None = None
+
+
+def build_router() -> APIRouter:
+    r = APIRouter(prefix="/api")
+
+    # ---------------- jobs
+    @r.post("/jobs", status_code=201, openapi_extra=UPLOAD_OPENAPI)
+    async def create_job(request: Request):
+        """multipart: file, language (ar|en|auto), prompt, source (upload|record). Streamed to disk."""
+        svc = _svc(request)
+        try:
+            up = await svc.receive(request)
+            source = up.fields.get("source") or "upload"
+            if source not in ("upload", "record"):
+                os.remove(up.path)
+                return _err(422, "source must be upload or record")
+            job = await svc.ingest_upload(up, language=up.fields.get("language"), prompt=up.fields.get("prompt"),
+                                          source=source, worker_id=up.fields.get("worker_id") or None,
+                                          channels=up.fields.get("channels") or 1,
+                                          marks=up.fields.get("marks") or None)
+        except IngestError as e:
+            return _err(e.status, str(e))
+        return JSONResponse(job, status_code=201)
+
+    @r.get("/jobs")
+    async def list_jobs(request: Request, q: str = Query("", max_length=200), status: str | None = None,
+                        language: str | None = None, since: str | None = None,
+                        limit: int = Query(50, ge=1, le=200), cursor: str | None = None):
+        if status and status not in STATUSES:
+            return _err(422, f"status must be one of {', '.join(STATUSES)}")
+        if cursor:
+            try:
+                decode_cursor(cursor)
+            except ValueError:
+                return _err(422, "invalid cursor")
+        items, nxt = _svc(request).store.list(q=q, status=status, language=language, since=since, limit=limit,
+                                              cursor=cursor)
+        return {"items": items, "next_cursor": nxt}
+
+    @r.get("/jobs/{job_id}")
+    async def get_job(request: Request, job_id: str, include_filtered: int = 0):
+        d = _svc(request).store.detail(job_id, include_filtered=bool(include_filtered))
+        if d is None:
+            raise HTTPException(404, "job not found")
+        return d
+
+    @r.patch("/jobs/{job_id}")
+    async def patch_job(request: Request, job_id: str, body: JobPatch):
+        svc = _svc(request)
+        _job_or_404(svc, job_id)
+        fields = body.model_dump(exclude_unset=True)
+        if "marks" in fields:
+            try:
+                svc.store.set_marks(job_id, parse_marks(fields["marks"] or []))
+            except MarksInvalid as e:
+                return _err(422, str(e))
+        return svc.runner.publish(job_id)
+
+    @r.post("/jobs/{job_id}/refilter")
+    async def refilter(request: Request, job_id: str):
+        """Re-apply the current filter rules to the stored segments (no re-transcription)."""
+        try:
+            return await _svc(request).refilter(job_id)
+        except IngestError as e:
+            return _err(e.status, str(e))
+
+    @r.post("/jobs/{job_id}/cancel")
+    async def cancel_job(request: Request, job_id: str):
+        job = _svc(request).runner.cancel(job_id)
+        if job is None:
+            raise HTTPException(404, "job not found")
+        return job
+
+    @r.post("/jobs/{job_id}/retry", status_code=201)
+    async def retry_job(request: Request, job_id: str):
+        try:
+            return JSONResponse(_svc(request).retry(job_id), status_code=201)
+        except IngestError as e:
+            return _err(e.status, str(e))
+
+    @r.delete("/jobs/{job_id}", status_code=204)
+    async def delete_job(request: Request, job_id: str):
+        if not _svc(request).delete(job_id):
+            raise HTTPException(404, "job not found")
+        return Response(status_code=204)
+
+    @r.get("/jobs/{job_id}/audio")
+    async def get_audio(request: Request, job_id: str):
+        row = _job_or_404(_svc(request), job_id)
+        if not row["audio_available"] or not row["audio_path"] or not os.path.exists(row["audio_path"]):
+            return _err(410, "audio was deleted by the retention policy")
+        return FileResponse(row["audio_path"], media_type=row["audio_mime"],
+                            headers={"Cache-Control": "private, max-age=3600"})
+
+    @r.get("/jobs/{job_id}/export.{fmt}")
+    async def export(request: Request, job_id: str, fmt: str, timestamps: int = 0):
+        svc = _svc(request)
+        row = _job_or_404(svc, job_id)
+        if fmt not in ("txt", "srt", "vtt", "json"):
+            raise HTTPException(404, "format must be txt, srt, vtt or json")
+        segs = svc.store.segments(job_id)
+        marks = svc.store.marks(job_id)
+        lang = row["language_detected"] or row["language_req"]
+        stem = row["filename"].rsplit(".", 1)[0].replace(" ", "_")
+        if fmt == "txt":
+            body = to_timestamped(segs, row["filename"], lang, marks=marks) if timestamps else to_text(segs)
+            media = "text/plain; charset=utf-8"
+            name = f"{stem}_transcript_timestamps.txt" if timestamps else f"{stem}_transcript.txt"
+        elif fmt == "srt":
+            body, media, name = to_srt(segs, marks), "application/x-subrip; charset=utf-8", f"{stem}.srt"
+        elif fmt == "vtt":
+            body, media, name = to_vtt(segs, marks), "text/vtt; charset=utf-8", f"{stem}.vtt"
+        else:
+            body, media, name = to_json(svc.store.detail(job_id)), "application/json", f"{stem}.json"
+        return Response(body, media_type=media, headers={"Content-Disposition": content_disposition(name)})
+
+    # ---------------- live transcription (P3.5)
+    def _live_err(e: LiveError) -> JSONResponse:
+        return JSONResponse({"reason": e.reason, "error": str(e), "detail": str(e)}, status_code=e.status)
+
+    @r.post("/live/sessions", status_code=201)
+    async def live_create(request: Request, body: LiveCreate):
+        try:
+            out = await _svc(request).live.create(channels=body.channels, language=body.language,
+                                                  prompt=body.prompt, worker_id=body.worker_id)
+        except LiveError as e:
+            return _live_err(e)
+        return JSONResponse(out, status_code=201)
+
+    @r.post("/live/sessions/{sid}/audio", openapi_extra=LIVE_AUDIO_OPENAPI)
+    async def live_audio(request: Request, sid: str, channel: str = Query("L", pattern="^[LR]$"),
+                         t0: float = Query(..., ge=0)):
+        live = _svc(request).live
+        limit = MAX_WINDOW_SEC * 16000 * 4
+        try:
+            live.get(sid)
+            if int(request.headers.get("content-length") or 0) > limit:
+                raise LiveError(413, "too_large", f"a window is at most {MAX_WINDOW_SEC} s")
+            buf = bytearray()
+            async for chunk in request.stream():
+                buf += chunk
+                if len(buf) > limit:
+                    raise LiveError(413, "too_large", f"a window is at most {MAX_WINDOW_SEC} s")
+            return await live.audio(sid, channel, t0, bytes(buf))
+        except LiveError as e:
+            return _live_err(e)
+
+    @r.delete("/live/sessions/{sid}", status_code=204)
+    async def live_delete(request: Request, sid: str):
+        if not await _svc(request).live.delete(sid):
+            raise HTTPException(404, "live session not found or expired")
+        return Response(status_code=204)
+
+    # ---------------- documents
+    @r.post("/jobs/{job_id}/documents")
+    async def documents(request: Request, job_id: str, body: DocumentsRequest | None = None):
+        svc = _svc(request)
+        try:
+            job = svc.docs.start(job_id, body.provider_id if body else None)
+        except DocsNotFound:
+            raise HTTPException(404, "job not found")
+        except DocsConflict as e:
+            return _err(409, str(e))
+        return job
+
+    @r.get("/jobs/{job_id}/documents/{name}")
+    async def document_file(request: Request, job_id: str, name: str):
+        path = _svc(request).docs.file_path(job_id, name)
+        if path is None:
+            raise HTTPException(404, "document not found")
+        media = "application/pdf" if name.endswith(".pdf") else "text/html; charset=utf-8"
+        disp = "inline" if request.query_params.get("download") != "1" else "attachment"
+        return FileResponse(path, media_type=media, headers={
+            "Content-Disposition": content_disposition(name).replace("attachment", disp, 1),
+            # Generated HTML is sanitised; CSP blocks scripts and external loads as a second line.
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:"})
+
+    # ---------------- health / stats / settings / events
+    @r.get("/health")
+    async def health(request: Request):
+        svc = _svc(request)
+        await svc.health.refresh()
+        return svc.health.snapshot()
+
+    @r.get("/stats")
+    async def stats(request: Request):
+        return _svc(request).store.stats()
+
+    @r.get("/settings")
+    async def get_settings(request: Request):
+        return _svc(request).runtime_settings()
+
+    @r.put("/settings")
+    async def put_settings(request: Request, body: SettingsPatch, dry_run: int = 0):
+        changes = body.model_dump(exclude_unset=True)
+        for k in ("model_idle_unload_min", "default_language", "filler_filter", "filler_call_rule", "live_default",
+                  "live_latency"):
+            if k in changes and changes[k] is None:
+                return _err(422, f"{k} cannot be null")
+        if dry_run:
+            return _svc(request).retention_preview(changes)
+        return await _svc(request).update_settings(changes)
+
+    @r.get("/events")
+    async def events(request: Request):
+        svc = _svc(request)
+        q = svc.broker.subscribe()
+
+        async def stream():
+            try:
+                yield "retry: 3000\n\n"
+                yield f"event: health\ndata: {json.dumps(svc.health.snapshot(), ensure_ascii=False)}\n\n"
+                while True:
+                    try:
+                        msg = await asyncio.wait_for(q.get(), SSE_KEEPALIVE_SEC)
+                        yield msg
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+            finally:
+                svc.broker.unsubscribe(q)
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    # ---------------- providers
+    @r.get("/providers")
+    async def list_providers(request: Request):
+        return _svc(request).providers.list()
+
+    @r.post("/providers", status_code=201)
+    async def create_provider(request: Request, body: ProviderCreate):
+        try:
+            p = _svc(request).providers.create(**body.model_dump())
+            _svc(request).docs.clients.invalidate_models(p["id"])
+            return JSONResponse(p, status_code=201)
+        except ProviderInvalid as e:
+            return _err(422, str(e))
+
+    @r.patch("/providers/{pid}")
+    async def patch_provider(request: Request, pid: str, body: ProviderPatch):
+        try:
+            fields = body.model_dump(exclude_unset=True)
+            p = _svc(request).providers.update(pid, fields)
+            if p is not None and any(k in fields for k in ("api_key", "base_url", "kind")):
+                _svc(request).docs.clients.invalidate_models(pid)
+        except ProviderInvalid as e:
+            return _err(422, str(e))
+        if p is None:
+            raise HTTPException(404, "provider not found")
+        return p
+
+    @r.delete("/providers/{pid}", status_code=204)
+    async def delete_provider(request: Request, pid: str):
+        if not _svc(request).providers.delete(pid):
+            raise HTTPException(404, "provider not found")
+        return Response(status_code=204)
+
+    @r.post("/providers/{pid}/test")
+    async def test_provider(request: Request, pid: str):
+        svc = _svc(request)
+        row = svc.providers.row(pid)
+        if row is None:
+            raise HTTPException(404, "provider not found")
+        try:
+            await svc.docs.clients.test(dict(row))
+        except ProviderError as e:
+            return svc.providers.record_test(pid, False, str(e))
+        return svc.providers.record_test(pid, True, None)
+
+    @r.get("/providers/{pid}/models")
+    async def provider_models(request: Request, pid: str, refresh: int = 0):
+        """`pid` may also be `new:<kind>` (a built-in row not saved yet): the OpenCode lists are public, so the
+        picker works before any key is added (decision 10a); other kinds answer 409 (key needed)."""
+        svc = _svc(request)
+        row = svc.providers.row(pid)
+        if row is None and pid.startswith("new:") and pid[4:] in PROVIDER_KINDS:
+            kind = pid[4:]
+            row = {"id": pid, "kind": kind, "base_url": DEFAULT_BASE_URL.get(kind), "api_key": None, "model": ""}
+        if row is None:
+            raise HTTPException(404, "provider not found")
+        if not row["base_url"] and row["kind"] == "openai_compatible":
+            return _err(409, "set a base URL first")
+        try:
+            return await svc.docs.clients.list_models(dict(row), refresh=bool(refresh))
+        except ProviderNeedsKey as e:
+            return _err(409, str(e))
+        except ProviderError as e:
+            return _err(502, str(e))
+
+    # ---------------- document prompts (task instructions; the locked suffix is read-only)
+    def _prompts(request: Request) -> PromptStore:
+        return _svc(request).docs.prompts
+
+    def _kind(kind: str) -> None:
+        if kind not in KINDS:
+            raise HTTPException(404, "kind must be srs or translation")
+
+    @r.get("/prompts")
+    async def list_prompts(request: Request):
+        return _prompts(request).list()
+
+    @r.put("/prompts/{kind}")
+    async def put_prompt(request: Request, kind: str, body: PromptPut):
+        _kind(kind)
+        try:
+            return _prompts(request).put(kind, body.text)
+        except PromptInvalid as e:
+            return _err(422, str(e))
+
+    @r.post("/prompts/{kind}/reset")
+    async def reset_prompt(request: Request, kind: str):
+        _kind(kind)
+        return _prompts(request).reset(kind)
+
+    @r.get("/prompts/{kind}/versions")
+    async def prompt_versions(request: Request, kind: str):
+        _kind(kind)
+        return _prompts(request).versions(kind)
+
+    @r.post("/prompts/{kind}/versions/{n}/restore")
+    async def restore_prompt(request: Request, kind: str, n: int):
+        _kind(kind)
+        p = _prompts(request).restore(kind, n)
+        if p is None:
+            raise HTTPException(404, "version not found")
+        return p
+
+    return r
+

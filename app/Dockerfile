@@ -1,0 +1,38 @@
+# syntax=docker/dockerfile:1.7
+# Build context: repository root (docker-compose.yml sets it).
+
+# ---- web UI (tolerates a missing web/package.json: serves a placeholder) ----
+# Pinned: Node.js security release 2026-10-21 (CVE-2026-111497, -106069, -105483, -105482). Bump deliberately.
+FROM node:22.23.4-slim AS web
+WORKDIR /web
+# `web*` matches nothing until the frontend exists; app/.keep keeps the COPY valid either way.
+COPY app/.keep web* /web/
+# SKIP_WEB=1 (e.g. `SKIP_WEB=1 make up`) builds the API image with the placeholder page instead.
+ARG SKIP_WEB=0
+RUN --mount=type=cache,target=/root/.npm \
+    if [ -f package.json ] && [ "$SKIP_WEB" != 1 ]; then \
+      if [ -f package-lock.json ]; then npm ci; else npm install; fi && npm run build; \
+    else mkdir -p dist; fi
+
+# ---- runtime ----
+FROM python:3.13-slim AS runtime
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONPATH=/app/src
+# ffmpeg: decode any input to PCM. chromium: HTML -> PDF. Noto: Arabic + Latin coverage in PDFs.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg chromium fonts-noto-core fonts-noto-ui-core tzdata ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+RUN useradd --uid 1000 --create-home --shell /usr/sbin/nologin app
+WORKDIR /app
+COPY app/requirements.txt app/requirements-test.txt ./
+RUN pip install -r requirements.txt -r requirements-test.txt
+COPY app/pyproject.toml ./
+COPY app/src ./src
+COPY app/tests ./tests
+COPY --from=web /web/dist ./static
+RUN mkdir -p /data /output && chown app:app /data /output
+USER app
+EXPOSE 9000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/v1/models', timeout=3)"
+CMD ["uvicorn", "whisper_app.main:app_factory", "--factory", "--host", "0.0.0.0", "--port", "9000", "--timeout-graceful-shutdown", "10"]

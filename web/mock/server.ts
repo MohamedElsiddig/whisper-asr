@@ -1,0 +1,973 @@
+/**
+ * Dev-only mock of docs/API-CONTRACT.md, mounted into the Vite dev/preview server when VITE_MOCK=1.
+ * It runs in Node (vite.config.ts), so nothing here ever reaches the production bundle.
+ *
+ * Review hooks:
+ *   GET /__mock/reset?scenario=running|done|empty&providers=all|none&loaded=1|0&freeze=1
+ */
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Plugin } from "vite";
+
+type Status = "queued" | "running" | "done" | "failed" | "cancelled";
+interface Seg { idx: number; start: number; end: number; text: string; speaker?: "you" | "others" | null }
+interface DocFile { kind: "srs" | "translation"; format: "html" | "pdf"; name: string; url: string; host_path: string; title?: string }
+interface Job {
+  id: string; filename: string; source: "upload" | "record" | "api" | "mcp"; size_bytes: number; audio_sec: number | null;
+  language_req: "ar" | "en" | "auto"; language: string | null; language_source: "detected" | "chosen" | null; prompt: string; status: Status; progress: number; eta_sec: number | null; chunks_done: number; chunks_total: number | null;
+  queue_position: number | null; error: string | null; created_at: string; started_at: string | null; finished_at: string | null;
+  processing_sec: number | null; speed_x: number | null; segment_count: number; audio_available: boolean;
+  documents: { status: "none" | "running" | "done" | "failed"; error: string | null; files: DocFile[]; provider_label: string | null; model: string | null; doc_type?: "srs" | "notes" | "mixed" | null; generated_at?: string | null };
+  segments: Seg[];
+  _speed: number; // simulated speed
+  worker_id: string | null; worker_label: string | null;
+  channels: 1 | 2;
+  marks?: { t: number; note: string }[];
+}
+interface Worker {
+  id: string; name: string; kind: "native" | "openai_compatible"; url: string; has_token: boolean; token_hint: string | null; model: string | null;
+  is_default: boolean; enabled: boolean; builtin: boolean; status: "ready" | "busy" | "offline" | "model_missing" | "auth_failed";
+  device: string | null; model_line: string | null; latency_ms: number | null; last_seen_at: string | null;
+}
+interface Provider {
+  id: string; kind: "anthropic" | "openai" | "opencode_zen" | "opencode_go" | "openai_compatible"; label: string; base_url: string | null; model: string;
+  has_key: boolean; key_hint: string | null; is_default: boolean; enabled: boolean; last_test: { ok: boolean; at: string; error: string | null } | null;
+  _key?: string;
+}
+
+const GB = 1024 ** 3;
+const AR = [
+  "لا أقلص بسنة، بسانة، بس إذا وضحت البكتر وبدأنا",
+  "الآن مئة بالمئة نشتغل على هاي التاسك بالشكل الواضح،",
+  "ويأني لا أعتقد أن تأخذ وقت كثير منك،",
+  "يعني ما بدي أقول إنه ما بدي أحطك",
+  "بمأزق بس قصدي...",
+];
+const AR_STARTS = [0, 4, 9, 13, 17];
+const AR_LONG = [
+  "خلينا نبدأ بالمتطلبات الأساسية للنظام قبل ما ندخل بالتفاصيل،",
+  "أول شي لازم يكون في لوحة تحكم بسيطة للمستخدم،",
+  "والـ API لازم يكون متوافق مع OpenAI عشان نقدر نستخدمه من أي مكان،",
+  "بالنسبة للتخزين، الملفات الصوتية تنحذف بعد سبع أيام،",
+  "بس النصوص تضل محفوظة بقاعدة البيانات.",
+  "طيب، وبالنسبة للترجمة الإنجليزية، هل نحتاجها لكل اجتماع؟",
+  "أيوه، خاصة لما يكون في عملاء من برا.",
+  "تمام، رح أكتب الـ SRS وأرسله لك بكرة.",
+];
+const EN = [
+  "Okay, let's get started with the weekly sync.",
+  "First item is the deployment timeline for the new console.",
+  "We agreed the API stays OpenAI-compatible so existing scripts keep working.",
+  "Retention is seven days for audio, transcripts are kept.",
+  "Any blockers before we move on?",
+  "Nothing from my side, the worker is stable on the GPU.",
+];
+
+const iso = (ms: number) => new Date(ms).toISOString();
+let seq = 0;
+const ulid = () => `01JMOCK${(Date.now() + seq++).toString(36).toUpperCase().padStart(10, "0")}${String(seq).padStart(4, "0")}`;
+
+function makeSegments(lang: string, dur: number): Seg[] {
+  if (lang === "ar" && Math.abs(dur - 20) < 0.01) return AR.map((t, i) => ({ idx: i, start: AR_STARTS[i], end: i < 4 ? AR_STARTS[i + 1] : 20, text: t }));
+  const src = lang === "en" ? EN : AR_LONG;
+  const out: Seg[] = [];
+  let t = 0, i = 0;
+  while (t < dur - 0.5 && out.length < 6000) {
+    const len = 3.5 + ((i * 7) % 5);
+    out.push({ idx: i, start: +t.toFixed(2), end: +Math.min(dur, t + len).toFixed(2), text: src[i % src.length] });
+    t += len;
+    i++;
+  }
+  return out;
+}
+
+/** Two-channel call: alternate turns between You (L) and Others (R), Others talking more. */
+function withSpeakers(segs: Seg[]): Seg[] {
+  const pattern: ("you" | "others")[] = ["others", "others", "you", "others", "you", "you", "others"];
+  return segs.map((x, i) => ({ ...x, speaker: pattern[i % pattern.length] }));
+}
+
+function job(p: Partial<Job> & { filename: string; created: number; dur: number | null; lang?: string; status?: Status; speed?: number }): Job {
+  const status = p.status ?? "done";
+  const lang = p.lang ?? "ar";
+  const speed = p.speed ?? 22;
+  const proc = p.dur != null ? +(p.dur / speed).toFixed(2) : null;
+  const segs = status === "done" && p.dur ? makeSegments(lang, p.dur) : [];
+  return {
+    id: p.id ?? ulid(),
+    filename: p.filename,
+    source: p.source ?? "upload",
+    size_bytes: p.size_bytes ?? Math.round((p.dur ?? 30) * 16000),
+    audio_sec: p.dur,
+    language_req: (p.language_req ?? (lang === "en" ? "en" : "ar")) as Job["language_req"],
+    language: status === "done" || status === "running" ? lang : null,
+    language_source: status === "done" || status === "running" ? ((p.language_req ?? (lang === "en" ? "en" : "ar")) === "auto" ? "detected" : "chosen") : null,
+    prompt: p.prompt ?? "",
+    status,
+    progress: status === "done" ? 1 : 0,
+    eta_sec: null,
+    chunks_done: status === "done" ? Math.max(1, Math.ceil((p.dur ?? 0) / 900)) : 0,
+    chunks_total: p.dur != null ? Math.max(1, Math.ceil(p.dur / 900)) : null,
+    queue_position: null,
+    error: p.error ?? null,
+    created_at: iso(p.created),
+    started_at: status === "queued" ? null : iso(p.created + 500),
+    finished_at: status === "done" || status === "failed" ? iso(p.created + 500 + (proc ?? 1) * 1000) : null,
+    processing_sec: status === "done" ? proc : null,
+    speed_x: status === "done" ? +(speed).toFixed(1) : null,
+    segment_count: segs.length,
+    audio_available: p.audio_available ?? true,
+    documents: { status: "none", error: null, files: [], provider_label: null, model: null },
+    segments: segs,
+    _speed: speed,
+    worker_id: p.worker_id ?? "wk_mac",
+    worker_label: p.worker_label ?? "This Mac",
+    channels: p.channels ?? 1,
+  };
+}
+
+// ------------------------------------------------------------------ state
+function defaultSettings() {
+  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate" };
+}
+type RetKey = "audio_retention_days" | "transcript_retention_days" | "document_retention_days";
+
+/** What a retention change would delete right now (and optionally do it). */
+function sweep(next: Record<RetKey, number | null>, apply: boolean) {
+  const age = (j: Job) => (Date.now() - Date.parse(j.finished_at ?? j.created_at)) / 86400_000;
+  const done = (j: Job) => j.status === "done" || j.status === "failed" || j.status === "cancelled";
+  const tr = next.transcript_retention_days, au = next.audio_retention_days, dc = next.document_retention_days;
+  const goneJobs = tr == null ? [] : S.jobs.filter((j) => done(j) && age(j) > tr);
+  const audio = au == null ? [] : S.jobs.filter((j) => done(j) && j.audio_available && !goneJobs.includes(j) && age(j) > au);
+  const docs = dc == null ? [] : S.jobs.filter((j) => j.documents.files.length && !goneJobs.includes(j) && age(j) > dc);
+  if (apply) {
+    audio.forEach((j) => (j.audio_available = false));
+    docs.forEach((j) => (j.documents = { status: "none", error: null, files: [], provider_label: null, model: null }));
+    S.jobs = S.jobs.filter((j) => !goneJobs.includes(j));
+    goneJobs.forEach((j) => emit("job_deleted", { id: j.id }));
+  }
+  return { audio: audio.length, transcripts: goneJobs.length, documents: docs.length };
+}
+const S = {
+  jobs: [] as Job[],
+  providers: [] as Provider[],
+  settings: defaultSettings(),
+  loaded: true,
+  freeze: false,
+  models: "ok" as "ok" | "error" | "slow",
+  healthError: null as null | "worker_offline" | "worker_auth" | "model_not_found",
+  lowDisk: false,
+  workers: [] as Worker[],
+  routing: { fallback: "next_ready" as "wait" | "next_ready" },
+  modelMode: "ok" as "ok" | "missing" | "downloading",
+  dlCancelled: false,
+  liveU: "ok" as "ok" | "busy" | "offline",
+  live: new Map<string, { channels: 1 | 2; language: string | null }>(),
+  dl: { bytes: 0, total: 1_717_986_918 },
+  prompts: {} as Record<string, { text: string; updated_at: string | null; versions: { n: number; text: string; created_at: string }[] }>,
+  bootAt: Date.now() - 3840_000,
+  lastUsed: Date.now() - 60_000,
+};
+const clients = new Set<ServerResponse>();
+
+function seedProviders(mode: string) {
+  const at = iso(Date.now() - 2 * 3600_000);
+  S.providers =
+    mode === "none"
+      ? []
+      : [
+          { id: "prv_claude", kind: "anthropic", label: "Claude", base_url: null, model: "claude-opus-5-5", has_key: true, key_hint: "••••a1b2", is_default: true, enabled: true, last_test: { ok: true, at, error: null }, _key: "sk-ant-a1b2" },
+          { id: "prv_openai", kind: "openai", label: "OpenAI", base_url: null, model: "", has_key: false, key_hint: null, is_default: false, enabled: true, last_test: null },
+          { id: "prv_zen", kind: "opencode_zen", label: "OpenCode Zen", base_url: "https://opencode.ai/zen/v1", model: "", has_key: true, key_hint: "••••7c0d", is_default: false, enabled: true, last_test: { ok: false, at, error: "invalid key" }, _key: "bad-7c0d" },
+          { id: "prv_go", kind: "opencode_go", label: "OpenCode Go", base_url: "https://opencode.ai/zen/go/v1", model: "glm-5.1", has_key: false, key_hint: null, is_default: false, enabled: true, last_test: null },
+        ];
+}
+
+let url_detecting = false;
+function seed(scenario: string) {
+  const now = Date.now();
+  const H = 3600_000, D = 24 * H;
+  S.jobs = [];
+  if (scenario === "empty") return;
+  const add = (j: Job) => S.jobs.push(j);
+  const clip = job({ id: "01JMOCKCLIP20", filename: "clip20.ogg", created: now - 45_000, dur: 20.0, lang: "ar", speed: 14.5 });
+  clip.marks = [{ t: 7, note: "pricing decision" }, { t: 12, note: "" }, { t: 18, note: "follow up with Sara" }];
+  add(clip);
+  const conv = job({ id: "01JMOCKCONV", filename: "conversation.m4a", created: now - 4 * 60_000, dur: 1574.7, lang: "ar", speed: 23.6 });
+  conv.documents = {
+    status: "done", error: null, provider_label: "Claude", model: "claude-opus-5-5", doc_type: "notes", generated_at: iso(now - 3 * 60_000),
+    files: (["srs", "translation"] as const).flatMap((kind) => (["html", "pdf"] as const).map((format) => {
+      const name = kind === "srs" ? `Meeting-Notes-2026-10-21-Weekly-Sync.${format}` : `Conversation-2026-10-21-EN.${format}`;
+      const title = kind === "srs" ? "Weekly sync · priorities, owners and due dates" : undefined;
+      return { kind, format, name, title, url: `/api/jobs/${conv.id}/documents/${encodeURIComponent(name)}`, host_path: `/Users/you/Downloads/whisper-asr/conversation_A1B2C3/${name}` };
+    })),
+  };
+  add(conv);
+  add(job({ filename: "voice-note-1432.ogg", created: now - 1.3 * H, dur: 11.4, lang: "ar", speed: 12.7, source: "record", language_req: "auto" }));
+  add(job({ filename: "standup.m4a", created: now - 3 * H, dur: 1084.2, lang: "en", speed: 25.7, source: "api", worker_id: "wk_4070", worker_label: "4070 laptop (gpu-laptop)" }));
+  add(job({ filename: "board-call-recording-final-v2.m4a", created: now - 1 * D - 2 * H, dur: null, status: "failed", error: "unsupported codec" }));
+  add(job({ filename: "lecture-week-3.mp3", created: now - 2 * D, dur: 3130.4, lang: "en", speed: 22.9, source: "mcp" }));
+  add(job({ filename: "meeting-notes.ogg", created: now - 3 * D, dur: 571.0, lang: "ar", speed: 24.2 }));
+  const call = job({ id: "01JMOCKCALL", filename: "call-2026-10-21-153012.webm", created: now - 25 * 60_000, dur: 20.0, lang: "ar", speed: 13.9, source: "record", channels: 2 });
+  call.segments = withSpeakers(call.segments);
+  add(call);
+  add(job({ id: "01JMOCKLONG3H", filename: "board-offsite-full-day.mov", created: now - 5 * H, dur: 3 * 3600 + 12 * 60, lang: "ar", speed: 24.8 }));
+  add(job({ filename: "weekly-sync-oct-10.m4a", created: now - 11 * D, dur: 1422.3, lang: "en", speed: 23.1, audio_available: false }));
+  if (scenario === "running") {
+    const D2 = 2842.8;
+    const r = job({ filename: "interview.wav", created: now - 52_000, dur: D2, lang: "ar", status: "running", speed: 23 });
+    r.started_at = iso(now - 51_000);
+    r.progress = 0.41;
+    r.chunks_total = Math.ceil(D2 / 900);
+    r.chunks_done = Math.floor(0.41 * r.chunks_total);
+    r.segments = makeSegments("ar", D2).filter((s) => s.end <= 0.41 * D2);
+    r.segment_count = r.segments.length;
+    r.eta_sec = (D2 / 23) * 0.59;
+    if (url_detecting) { r.language_req = "auto"; r.language = null; r.language_source = null; r.progress = 0.03; r.chunks_done = 0; r.segments = []; r.segment_count = 0; r.eta_sec = D2 / 23; }
+    add(r);
+    add(job({ filename: "voice-note-1433.ogg", created: now - 6_000, dur: 31.2, status: "queued", source: "record" }));
+    add(job({ filename: "all-hands-recording-2026-10-21-full-session.mkv", created: now - 4_000, dur: 5422.8, status: "queued", lang: "en" }));
+  }
+  renumberQueue();
+}
+
+function seedWorkers() {
+  const ago = (ms: number) => iso(Date.now() - ms);
+  S.workers = [
+    { id: "wk_mac", name: "This Mac", kind: "native", url: "http://127.0.0.1:9001", has_token: true, token_hint: "••••3e9a", model: null, is_default: true, enabled: true, builtin: true, status: "ready", device: "Apple M5 Max", model_line: "Apple M5 Max · large-v3-turbo · MLX fp16", latency_ms: 12, last_seen_at: ago(0) },
+    { id: "wk_4070", name: "4070 laptop (gpu-laptop)", kind: "openai_compatible", url: "http://192.168.1.50:9000/v1", has_token: false, token_hint: null, model: "large-v3-turbo", is_default: false, enabled: true, builtin: false, status: "ready", device: "RTX 4070", model_line: "RTX 4070 · large-v3-turbo · cuda float16", latency_ms: 41, last_seen_at: ago(0) },
+    { id: "wk_imac", name: "Office iMac", kind: "native", url: "http://192.168.1.31:9001", has_token: true, token_hint: "••••77c1", model: null, is_default: false, enabled: true, builtin: false, status: "offline", device: "Apple M1", model_line: "Apple M1 · large-v3-turbo · MLX fp16", latency_ms: null, last_seen_at: ago(3 * 86400_000) },
+  ];
+  S.routing = { fallback: "next_ready" };
+  workerStatus();
+}
+function workerStatus() {
+  const mac = S.workers.find((w) => w.id === "wk_mac");
+  if (!mac) return;
+  const running = S.jobs.some((j) => j.status === "running" && j.worker_id === "wk_mac");
+  mac.status = S.modelMode !== "ok" ? "model_missing" : running ? "busy" : "ready";
+}
+
+function renumberQueue() {
+  S.jobs
+    .filter((j) => j.status === "queued")
+    .sort((a, b) => a.created_at.localeCompare(b.created_at))
+    .forEach((j, i) => (j.queue_position = i + 1));
+  S.jobs.forEach((j) => j.status !== "queued" && (j.queue_position = null));
+}
+
+const pub = (j: Job) => {
+  const { segments: _s, _speed: _p, ...rest } = j;
+  return rest;
+};
+const detail = (j: Job) => {
+  const { _speed: _p, ...rest } = j;
+  return rest;
+};
+const pubProv = (p: Provider) => {
+  const { _key: _k, ...rest } = p;
+  return rest;
+};
+
+function health() {
+  const running = S.jobs.some((j) => j.status === "running");
+  const loaded = (S.loaded || running) && S.modelMode === "ok";
+  const err = S.healthError;
+  return {
+    status: err === "worker_offline" || err === "worker_auth" ? "worker_offline" : err ? "degraded" : "healthy",
+    error: err,
+    worker: {
+      online: err !== "worker_offline" && err !== "worker_auth", model_loaded: loaded && !err, backend: "mlx", busy: running,
+      model_present: err === "worker_offline" ? null : err !== "model_not_found" && S.modelMode === "ok", model_id: "mlx-community/whisper-large-v3-turbo", error: err,
+      suggested: { model_id: "mlx-community/whisper-large-v3-turbo", size_bytes: S.dl.total, reason: "Apple M5 Max, 36 GB unified" },
+      download: S.modelMode === "downloading" ? { status: "running", bytes: S.dl.bytes, total: S.dl.total, error: null } : S.dlCancelled ? { status: "cancelled", bytes: S.dl.bytes, total: S.dl.total, error: null } : { status: "idle", bytes: 0, total: 0, error: null }, device: "Apple M5 Max", runtime: "metal · mlx", model: "large-v3-turbo",
+      model_path: "~/.lmstudio/models/mlx-community/whisper-large-v3-turbo", dtype: "fp16",
+      active_mem_bytes: loaded ? Math.round(1.6 * GB) : 0, peak_mem_bytes: Math.round(1.6 * GB), total_mem_bytes: 36 * GB,
+      idle_unload_min: S.settings.model_idle_unload_min, last_used_at: iso(S.lastUsed), last_restart_at: iso(S.bootAt + 3 * 60_000), uptime_sec: Math.round((Date.now() - S.bootAt) / 1000) - 12,
+    },
+    app: { uptime_sec: Math.round((Date.now() - S.bootAt) / 1000), version: "0.1.0-mock" },
+    queue: { waiting: S.jobs.filter((j) => j.status === "queued").length, running: running ? 1 : 0 },
+    limits: { max_upload_mb: 5120 },
+    decoding: "greedy decode · anti-loop on",
+    workers_ready: S.workers.filter((w) => w.status === "ready" || w.status === "busy").length,
+  };
+}
+
+function stats() {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const t0 = today.getTime();
+  const tj = S.jobs.filter((j) => Date.parse(j.created_at) >= t0);
+  const done = S.jobs.filter((j) => j.status === "done").sort((a, b) => (a.finished_at ?? "").localeCompare(b.finished_at ?? ""));
+  const win = done.slice(-20).map((j) => j.speed_x!).sort((a, b) => a - b);
+  const med = win.length ? (win.length % 2 ? win[(win.length - 1) / 2] : (win[win.length / 2 - 1] + win[win.length / 2]) / 2) : null;
+  return {
+    today: { audio_sec: tj.filter((j) => j.status === "done").reduce((s, j) => s + (j.audio_sec ?? 0), 0), jobs: tj.length, failed: tj.filter((j) => j.status === "failed").length },
+    throughput: { median_speed_x: med, window_jobs: win.length },
+    speed_series: done.slice(-30).map((j) => ({ t: j.finished_at!, speed_x: j.speed_x! })),
+  };
+}
+
+// ------------------------------------------------------------------ events + simulation
+function emit(event: string, data: unknown) {
+  const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  clients.forEach((c) => c.write(msg));
+}
+
+function tick() {
+  if (S.modelMode === "downloading" && !S.freeze) {
+    S.dl.bytes = Math.min(S.dl.total, S.dl.bytes + 42_000_000);
+    if (S.dl.bytes >= S.dl.total) S.modelMode = "ok";
+    workerStatus();
+    emit("health", health());
+  }
+  if (S.freeze) return;
+  let run = S.jobs.find((j) => j.status === "running");
+  if (!run) {
+    const next = S.jobs.filter((j) => j.status === "queued").sort((a, b) => a.created_at.localeCompare(b.created_at))[0];
+    if (!next) return;
+    next.status = "running";
+    next.started_at = iso(Date.now());
+    next.language = next.language_req === "auto" ? null : next.language_req; // auto: "detecting language…" until the first chunk
+    next.language_source = next.language_req === "auto" ? null : "chosen";
+    if (next.audio_sec == null) next.audio_sec = 24 + Math.round(Math.random() * 30);
+    renumberQueue();
+    S.jobs.filter((j) => j.status === "queued").forEach((j) => emit("job", pub(j)));
+    run = next;
+  }
+  const dur = run.audio_sec ?? 30;
+  const total = Math.max(3, dur / run._speed);
+  run.progress = Math.min(1, run.progress + 1 / total);
+  if (!run.language && run.progress > 0.08) {
+    run.language = "ar";
+    run.language_source = "detected";
+  }
+  run.chunks_total = Math.max(1, Math.ceil(dur / 900));
+  run.chunks_done = Math.min(run.chunks_total, Math.floor(run.progress * run.chunks_total));
+  run.eta_sec = Math.max(0, (1 - run.progress) * total);
+  const all = makeSegments(run.language ?? (run.language_req === "en" ? "en" : "ar"), dur);
+  const have = all.filter((s) => s.end <= run.progress * dur);
+  if (have.length > run.segments.length) {
+    run.segments = have;
+    run.segment_count = have.length;
+    emit("segments", { job_id: run.id, segments: have, chunks_done: run.chunks_done, chunks_total: run.chunks_total });
+  }
+  if (run.progress >= 1) {
+    run.status = "done";
+    run.segments = run.channels === 2 ? withSpeakers(all) : all;
+    run.segment_count = all.length;
+    run.finished_at = iso(Date.now());
+    run.processing_sec = +(Date.now() - Date.parse(run.started_at!)) / 1000;
+    run.speed_x = +(dur / run.processing_sec).toFixed(1);
+    run.eta_sec = null;
+    S.lastUsed = Date.now();
+    if (S.settings.audio_retention_days === 0) run.audio_available = false;
+    emit("segments", { job_id: run.id, segments: run.segments, chunks_done: run.chunks_total, chunks_total: run.chunks_total });
+    emit("health", health());
+  }
+  emit("job", pub(run));
+}
+
+let timers: ReturnType<typeof setInterval>[] = [];
+function startLoops() {
+  timers.forEach(clearInterval);
+  timers = [
+    setInterval(tick, 1000),
+    setInterval(() => emit("health", health()), 10_000),
+    setInterval(() => clients.forEach((c) => c.write(": ping\n\n")), 15_000),
+  ];
+}
+
+// ------------------------------------------------------------------ files
+const wavCache = new Map<string, Buffer>();
+function wav(id: string, sec: number): Buffer {
+  const hit = wavCache.get(id);
+  if (hit) return hit;
+  const rate = 8000, n = Math.round(Math.min(sec, 3600) * rate);
+  const b = Buffer.alloc(44 + n * 2);
+  b.write("RIFF", 0); b.writeUInt32LE(36 + n * 2, 4); b.write("WAVE", 8); b.write("fmt ", 12);
+  b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24);
+  b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write("data", 36); b.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) {
+    const t = i / rate;
+    const env = Math.max(0, Math.sin(Math.PI * 2 * 0.6 * t)) ** 2; // soft "syllables"
+    b.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 220 * t) * env * 2500), 44 + i * 2);
+  }
+  wavCache.set(id, b);
+  return b;
+}
+
+const chip = (s: number) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const ts = (s: number, sep: string) => {
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${x.toFixed(3).padStart(6, "0").replace(".", sep)}`;
+};
+function exportFile(j: Job, fmt: string, timestamps: boolean): [string, string] {
+  const who = (x: Seg) => (x.speaker === "you" ? "You: " : x.speaker === "others" ? "Others: " : "");
+  if (j.channels === 2 && fmt !== "json") j = { ...j, segments: j.segments.map((x) => ({ ...x, text: who(x) + x.text })) };
+  if (fmt === "txt") return ["text/plain", j.segments.map((s) => (timestamps ? `[${chip(s.start)}] ` : "") + s.text).join("\n")];
+  if (fmt === "srt") return ["application/x-subrip", j.segments.map((s, i) => `${i + 1}\n${ts(s.start, ",")} --> ${ts(s.end, ",")}\n${s.text}\n`).join("\n")];
+  if (fmt === "vtt") return ["text/vtt", "WEBVTT\n\n" + j.segments.map((s) => `${ts(s.start, ".")} --> ${ts(s.end, ".")}\n${s.text}\n`).join("\n")];
+  return ["application/json", JSON.stringify({ id: j.id, filename: j.filename, language: j.language, duration: j.audio_sec, segments: j.segments }, null, 2)];
+}
+
+// ------------------------------------------------------------------ http helpers
+function send(res: ServerResponse, code: number, body?: unknown, type = "application/json") {
+  res.statusCode = code;
+  if (body === undefined) return res.end();
+  res.setHeader("Content-Type", `${type}; charset=utf-8`);
+  res.end(typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body));
+}
+function readBody(req: IncomingMessage): Promise<Buffer> {
+  return new Promise((ok, bad) => {
+    const parts: Buffer[] = [];
+    req.on("data", (c) => parts.push(c));
+    req.on("end", () => ok(Buffer.concat(parts)));
+    req.on("error", bad);
+  });
+}
+async function readJson(req: IncomingMessage): Promise<any> {
+  const b = await readBody(req);
+  try {
+    return b.length ? JSON.parse(b.toString("utf8")) : {};
+  } catch {
+    return {};
+  }
+}
+function multipart(buf: Buffer, ctype: string) {
+  const m = ctype.match(/boundary=(?:"([^"]+)"|([^;]+))/);
+  const out: Record<string, { value: string; filename?: string; size: number }> = {};
+  if (!m) return out;
+  const boundary = Buffer.from(`--${m[1] ?? m[2]}`);
+  let pos = buf.indexOf(boundary);
+  while (pos >= 0) {
+    const next = buf.indexOf(boundary, pos + boundary.length);
+    if (next < 0) break;
+    const part = buf.subarray(pos + boundary.length + 2, next - 2);
+    const sep = part.indexOf("\r\n\r\n");
+    const head = part.subarray(0, sep).toString("utf8");
+    const body = part.subarray(sep + 4);
+    const name = head.match(/name="([^"]*)"/)?.[1];
+    const filename = head.match(/filename="([^"]*)"/)?.[1];
+    if (name) out[name] = { value: filename ? "" : body.toString("utf8"), filename, size: body.length };
+    pos = next;
+  }
+  return out;
+}
+
+const docName = (j: Job, kind: string, fmt: string) => `${j.filename.replace(/\.[^.]+$/, "")}-${kind}.${fmt}`;
+const usable = (p: Provider) => p.enabled && p.has_key;
+
+// ------------------------------------------------------------------ router
+async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  const url = new URL(req.url ?? "/", "http://mock");
+  const path = url.pathname;
+  const M = req.method ?? "GET";
+
+  if (path === "/__mock/reset") {
+    url_detecting = url.searchParams.get("detecting") === "1";
+    seed(url.searchParams.get("scenario") ?? "running");
+    seedProviders(url.searchParams.get("providers") ?? "all");
+    S.loaded = url.searchParams.get("loaded") !== "0";
+    S.freeze = url.searchParams.get("freeze") === "1";
+    S.models = (url.searchParams.get("models") as typeof S.models) || "ok";
+    S.healthError = (url.searchParams.get("health") as typeof S.healthError) || null;
+    S.lowDisk = url.searchParams.get("disk") === "low";
+    seedPrompts(url.searchParams.get("prompts") === "modified");
+    S.modelMode = (url.searchParams.get("model") as typeof S.modelMode) || "ok";
+    S.dl.bytes = S.modelMode === "downloading" ? Math.round(S.dl.total * 0.41) : 0;
+    S.dlCancelled = url.searchParams.get("model") === "cancelled";
+    S.liveU = (url.searchParams.get("liveu") as typeof S.liveU) || "ok";
+    if (S.dlCancelled) S.modelMode = "missing";
+    seedWorkers();
+    S.settings = defaultSettings();
+    emit("health", health());
+    send(res, 200, { ok: true, jobs: S.jobs.length, providers: S.providers.length });
+    return true;
+  }
+  if (!path.startsWith("/api/") && !path.startsWith("/v1/")) return false;
+  // Small latency so loading states are real.
+  await new Promise((r) => setTimeout(r, 60));
+
+  if (path === "/api/events") {
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+    res.write(`retry: 2000\n\n`);
+    res.write(`event: health\ndata: ${JSON.stringify(health())}\n\n`);
+    clients.add(res);
+    req.on("close", () => clients.delete(res));
+    return true;
+  }
+  if (path === "/api/health") return send(res, 200, health()), true;
+  if (path === "/api/stats") return send(res, 200, stats()), true;
+  if (path === "/api/settings") {
+    if (M === "PUT") {
+      const b = await readJson(req);
+      const next = { ...S.settings };
+      for (const k of ["audio_retention_days", "transcript_retention_days", "document_retention_days"] as const)
+        if (k in b) {
+          if (b[k] !== null && (!Number.isInteger(b[k]) || b[k] < 0)) return send(res, 422, { error: `${k} must be a whole number of days or null` }), true;
+          next[k] = b[k];
+        }
+      if (b.model_idle_unload_min != null) {
+        if (!Number.isInteger(b.model_idle_unload_min) || b.model_idle_unload_min < 1) return send(res, 422, { error: "model_idle_unload_min must be ≥ 1" }), true;
+        next.model_idle_unload_min = b.model_idle_unload_min;
+      }
+      if (b.default_language) next.default_language = b.default_language;
+      if (typeof b.filler_filter === "boolean") next.filler_filter = b.filler_filter;
+      if (typeof b.live_default === "boolean") next.live_default = b.live_default;
+      if (["faster", "balanced", "accurate"].includes(b.live_latency)) next.live_latency = b.live_latency;
+      if (url.searchParams.get("dry_run") === "1") return send(res, 200, { would_delete: sweep(next, false) }), true;
+      sweep(next, true);
+      S.settings = next;
+      emit("health", health());
+    }
+    return send(res, 200, S.settings), true;
+  }
+
+  // live transcription (P3.5)
+  if (path === "/api/live/sessions" && M === "POST") {
+    if (S.liveU === "busy") return send(res, 409, { reason: "busy", error: "worker busy with a batch job" }), true;
+    if (S.liveU === "offline") return send(res, 503, { error: "worker offline" }), true;
+    const b = await readJson(req);
+    const id = `live_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+    S.live.set(id, { channels: b.channels === 2 ? 2 : 1, language: b.language && b.language !== "auto" ? b.language : null });
+    return send(res, 201, { session_id: id }), true;
+  }
+  const lm = path.match(/^\/api\/live\/sessions\/([^/]+)(\/audio)?$/);
+  if (lm) {
+    const ses = S.live.get(lm[1]);
+    if (!ses) return send(res, 404, { error: "live session not found" }), true;
+    if (M === "DELETE") {
+      S.live.delete(lm[1]);
+      return send(res, 204), true;
+    }
+    if (lm[2] && M === "POST") {
+      if (S.liveU === "busy") return send(res, 409, { reason: "busy" }), true;
+      if (S.liveU === "offline") return send(res, 503, { error: "worker offline" }), true;
+      const buf = await readBody(req);
+      const ch = url.searchParams.get("channel") === "R" ? "R" : "L";
+      const t0 = Number(url.searchParams.get("t0") || 0);
+      const end = t0 + buf.length / 4 / 16000;
+      const speaker = ses.channels === 2 ? (ch === "L" ? "you" : "others") : null;
+      const pool = ch === "R" ? LIVE_OTHERS : LIVE_YOU;
+      if (t0 >= 8) ses.language = ses.language ?? "ar"; // detected on the first ~10 s
+      // one line every 3 s of audio (offset per channel); the newest one is still in progress
+      const segs = [];
+      // a line every 2 s per channel; lines overlapping the window are (re)sent and de-duplicated by start time
+      for (let t = Math.floor(t0 / 2) * 2 + (ch === "R" ? 1 : 0); t < end; t += 2) {
+        if (t + 1.8 < t0) continue;
+        const k = Math.floor(t / 2);
+        const fin = t + 2 <= end - 0.3;
+        segs.push({ start: +t.toFixed(2), end: +Math.min(t + 1.8, end).toFixed(2), text: pool[k % pool.length], speaker, final: fin });
+      }
+      return send(res, 200, { segments: segs, language: ses.language }), true;
+    }
+  }
+
+  // workers (change 11)
+  if (path === "/api/workers" && M === "GET") {
+    workerStatus();
+    return send(res, 200, { workers: S.workers, routing: S.routing }), true;
+  }
+  if (path === "/api/workers/routing" && M === "PUT") {
+    const b = await readJson(req);
+    if (b.fallback !== "wait" && b.fallback !== "next_ready") return send(res, 422, { error: "fallback must be wait or next_ready" }), true;
+    S.routing = { fallback: b.fallback };
+    return send(res, 200, S.routing), true;
+  }
+  const fakeTest = (url: string, kind: string) => {
+    const off = /10\.244\.0\.31|offline|unreachable/.test(url);
+    return off
+      ? { ok: false, latency_ms: null, error: `connect timeout (${new URL(url).host})` }
+      : { ok: true, latency_ms: 38, device: kind === "native" ? "Apple M2 Pro" : "RTX 4090", models: kind === "native" ? undefined : ["large-v3-turbo", "large-v3", "distil-large-v3"] };
+  };
+  if (path === "/api/workers/test" && M === "POST") {
+    const b = await readJson(req);
+    await new Promise((r) => setTimeout(r, 500));
+    try {
+      return send(res, 200, fakeTest(String(b.url), b.kind)), true;
+    } catch {
+      return send(res, 422, { error: "invalid URL" }), true;
+    }
+  }
+  if (path === "/api/workers" && M === "POST") {
+    const b = await readJson(req);
+    if (!b.name || !b.url || !b.kind) return send(res, 422, { error: "name, kind and url are required" }), true;
+    const t = fakeTest(b.url, b.kind);
+    const w: Worker = {
+      id: `wk_${Date.now().toString(36)}`, name: b.name, kind: b.kind, url: b.url, has_token: !!b.token, token_hint: b.token ? `••••${String(b.token).slice(-4)}` : null,
+      model: b.model ?? null, is_default: !!b.is_default, enabled: true, builtin: false, status: t.ok ? "ready" : "offline", device: t.ok ? t.device ?? null : null,
+      model_line: t.ok ? `${t.device} · ${b.model ?? "large-v3-turbo"}` : null, latency_ms: t.latency_ms, last_seen_at: t.ok ? iso(Date.now()) : null,
+    };
+    if (w.is_default) S.workers.forEach((x) => (x.is_default = false));
+    S.workers.push(w);
+    return send(res, 201, w), true;
+  }
+  const wm = path.match(/^\/api\/workers\/([^/]+)(?:\/(test|models|download|download\/cancel))?$/);
+  if (wm) {
+    const w = S.workers.find((x) => x.id === wm[1]);
+    if (!w) return send(res, 404, { error: "worker not found" }), true;
+    if (wm[2] === "test") {
+      await new Promise((r) => setTimeout(r, 400));
+      const t = w.status === "offline" ? { ok: false, latency_ms: null, error: "connect timeout (192.168.1.31:9001)" } : { ok: true, latency_ms: w.latency_ms ?? 20, device: w.device, models: w.kind === "openai_compatible" ? ["large-v3-turbo", "large-v3", "distil-large-v3"] : undefined };
+      if (t.ok) w.last_seen_at = iso(Date.now());
+      return send(res, 200, t), true;
+    }
+    if (wm[2] === "models") return send(res, 200, { models: w.kind === "openai_compatible" ? ["large-v3-turbo", "large-v3", "distil-large-v3"] : [] }), true;
+    if (wm[2] === "download/cancel") {
+      if (S.modelMode !== "downloading") return send(res, 409, { error: "no download running" }), true;
+      S.modelMode = "missing";
+      S.dlCancelled = true;
+      workerStatus();
+      emit("health", health());
+      return send(res, 200, { status: "cancelled" }), true;
+    }
+    if (wm[2] === "download") {
+      if (S.modelMode === "ok") return send(res, 409, { error: "model already present" }), true;
+      S.dlCancelled = false;
+      S.modelMode = "downloading";
+      S.dl.bytes = 0;
+      workerStatus();
+      emit("health", health());
+      return send(res, 202, { status: "running" }), true;
+    }
+    if (M === "DELETE") {
+      if (w.builtin || w.is_default) return send(res, 409, { error: w.builtin ? "This Mac can't be removed" : "Make another worker the default first" }), true;
+      S.workers = S.workers.filter((x) => x !== w);
+      return send(res, 204), true;
+    }
+    if (M === "PATCH") {
+      const b = await readJson(req);
+      for (const k of ["name", "url", "model", "enabled"] as const) if (k in b) (w as any)[k] = b[k];
+      if ("kind" in b && !w.builtin) w.kind = b.kind;
+      if ("token" in b) {
+        w.has_token = !!b.token;
+        w.token_hint = b.token ? `••••${String(b.token).slice(-4)}` : null;
+      }
+      if (b.is_default) S.workers.forEach((x) => (x.is_default = x === w));
+      return send(res, 200, w), true;
+    }
+    return send(res, 200, w), true;
+  }
+
+  // document prompts (10b)
+  if (path === "/api/prompts") return send(res, 200, (["srs", "translation"] as const).map(promptOut)), true;
+  const pm = path.match(/^\/api\/prompts\/(srs|translation)(?:\/(reset|versions)(?:\/(\d+)\/restore)?)?$/);
+  if (pm) {
+    const [, kind, sub, n] = pm;
+    const st = S.prompts[kind];
+    const save = (text: string) => {
+      const top = st.versions[0]?.n ?? 0;
+      st.text = text;
+      st.updated_at = iso(Date.now());
+      st.versions.unshift({ n: top + 1, text, created_at: st.updated_at });
+      st.versions = st.versions.slice(0, 5);
+    };
+    if (!sub && M === "PUT") {
+      const b = await readJson(req);
+      if (typeof b.text !== "string" || !b.text.trim()) return send(res, 422, { error: "text must be non-empty" }), true;
+      save(b.text);
+      return send(res, 200, promptOut(kind)), true;
+    }
+    if (sub === "reset") {
+      st.text = DEFAULT_PROMPT[kind];
+      st.updated_at = null;
+      return send(res, 200, promptOut(kind)), true;
+    }
+    if (sub === "versions" && n) {
+      const v = st.versions.find((x) => x.n === Number(n));
+      if (!v) return send(res, 404, { error: "version not found" }), true;
+      save(v.text);
+      return send(res, 200, promptOut(kind)), true;
+    }
+    if (sub === "versions") return send(res, 200, st.versions.map((v) => ({ ...v, is_current: v.text === st.text }))), true;
+    return send(res, 200, promptOut(kind)), true;
+  }
+
+  // providers
+  if (path === "/api/providers") {
+    if (M === "POST") {
+      const b = await readJson(req);
+      if (!b.kind) return send(res, 422, { error: "kind is required" }), true;
+      const labels: Record<string, string> = { anthropic: "Claude", openai: "OpenAI", opencode_zen: "OpenCode Zen", opencode_go: "OpenCode Go" };
+      const key: string = b.api_key ?? "";
+      const bases: Record<string, string> = { opencode_zen: "https://opencode.ai/zen/v1", opencode_go: "https://opencode.ai/zen/go/v1" };
+      const p: Provider = {
+        id: `prv_${Date.now().toString(36)}`, kind: b.kind, label: b.label || labels[b.kind] || "Custom", base_url: b.base_url ?? bases[b.kind] ?? null, model: b.model ?? (b.kind === "anthropic" ? "claude-opus-5-5" : ""),
+        has_key: !!key, key_hint: key ? `••••${key.slice(-4)}` : null, is_default: !!b.is_default || !S.providers.some(usable), enabled: true, last_test: null, _key: key,
+      };
+      if (p.is_default) S.providers.forEach((x) => (x.is_default = false));
+      S.providers.push(p);
+      return send(res, 201, pubProv(p)), true;
+    }
+    return send(res, 200, S.providers.map(pubProv)), true;
+  }
+  let m = path.match(/^\/api\/providers\/([^/]+)(?:\/(test|models))?$/);
+  if (m) {
+    const pid = decodeURIComponent(m[1]);
+    let p = S.providers.find((x) => x.id === pid);
+    // Unsaved built-in rows ask for their list as "new:<kind>" (as the backend allows).
+    if (!p && pid.startsWith("new:") && m[2] === "models") {
+      const kind = pid.slice(4) as Provider["kind"];
+      p = { id: pid, kind, label: kind, base_url: null, model: "", has_key: false, key_hint: null, is_default: false, enabled: true, last_test: null };
+    }
+    if (!p) return send(res, 404, { error: "provider not found" }), true;
+    if (m[2] === "models") {
+      const open = p.kind === "opencode_zen" || p.kind === "opencode_go";
+      // Contract: anthropic without a key → built-in list; OpenAI/custom without a key → 409; a rejected key → 409.
+      if (!p.has_key && !open && p.kind !== "anthropic") return send(res, 409, { error: "add a key to load models" }), true;
+      if (p.has_key && p._key?.startsWith("bad")) return send(res, 409, { error: "key rejected by the provider (401)" }), true;
+      if (S.models === "error") return send(res, 502, { error: "401 from provider, check key" }), true;
+      await new Promise((r) => setTimeout(r, S.models === "slow" ? 4000 : 250));
+      const M = (id: string, display_name: string, context_tokens: number | null, recommended = false) => ({ id, display_name, context_tokens, recommended });
+      const list: Record<string, ReturnType<typeof M>[]> = {
+        anthropic: [M("claude-opus-5-5", "Claude Opus 5.5", 1_000_000, true), M("claude-fable-5-1", "Claude Fable 5.1", 1_000_000), M("claude-sonnet-5-5", "Claude Sonnet 5.5", 1_000_000), M("claude-haiku-4-5", "Claude Haiku 4.5", 200_000), M("claude-opus-5", "Claude Opus 5", 1_000_000), M("claude-opus-4-8", "Claude Opus 4.8", 200_000)],
+        openai: [M("gpt-5", "GPT-5", 400_000, true), M("gpt-5-mini", "GPT-5 mini", 400_000), M("gpt-oss-120b", "gpt-oss 120B", 128_000)],
+        opencode_zen: [M("claude-opus-5-5", "Claude Opus 5.5", 1_000_000), M("gpt-5", "GPT-5", 400_000), M("glm-5.1", "GLM 5.1", 200_000), M("kimi-k2.6", "Kimi K2.6", 256_000), M("qwen3.6-coder", "Qwen 3.6 Coder", 256_000)],
+        opencode_go: [M("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", 128_000), M("deepseek-v4-pro", "DeepSeek V4 Pro", 128_000), M("glm-5.1", "GLM 5.1", 200_000, true), M("glm-5.2", "GLM 5.2", 200_000), M("qwen3.6-plus", "Qwen 3.6 Plus", 256_000), M("kimi-k2.6", "Kimi K2.6", 256_000), ...Array.from({ length: 32 }, (_, i) => M(`community-model-${i + 1}`, `Community model ${i + 1}`, null))],
+        openai_compatible: [M("local-model", "local-model", null)],
+      };
+      const refresh = url.searchParams.get("refresh") === "1";
+      const source = p.kind === "anthropic" && !p.has_key ? "builtin" : refresh || p.has_key ? "live" : "cache";
+      // A key may see fewer models than the public list (e.g. Go keys without glm-5.1): exercises "not available to this key".
+      let models = list[p.kind] ?? [];
+      if (p.has_key && p.kind === "opencode_go" && p._key?.includes("lite")) models = models.filter((m) => m.id !== "glm-5.1");
+      return send(res, 200, { models, fetched_at: iso(refresh ? Date.now() : Date.now() - 120_000), source }), true;
+    }
+    if (m[2] === "test") {
+      await new Promise((r) => setTimeout(r, 700));
+      const bad = !p._key || p._key.startsWith("bad");
+      p.last_test = { ok: !bad, at: iso(Date.now()), error: bad ? "invalid key" : null };
+      return send(res, 200, pubProv(p)), true;
+    }
+    if (M === "DELETE") {
+      S.providers = S.providers.filter((x) => x !== p);
+      if (p.is_default) {
+        const n = S.providers.find(usable);
+        if (n) n.is_default = true;
+      }
+      return send(res, 204), true;
+    }
+    if (M === "PATCH") {
+      const b = await readJson(req);
+      if ("api_key" in b) {
+        p._key = b.api_key;
+        p.has_key = !!b.api_key;
+        p.key_hint = b.api_key ? `••••${String(b.api_key).slice(-4)}` : null;
+        p.last_test = null;
+      }
+      for (const k of ["label", "base_url", "model", "enabled"] as const) if (k in b) (p as any)[k] = b[k];
+      if (b.is_default) S.providers.forEach((x) => (x.is_default = x === p));
+      return send(res, 200, pubProv(p)), true;
+    }
+    return send(res, 200, pubProv(p)), true;
+  }
+
+  // jobs
+  if (path === "/api/jobs" && M === "POST") {
+    const buf = await readBody(req);
+    if (buf.length > 5120 * 1024 * 1024) return send(res, 413, { error: "File is larger than 5 GB." }), true;
+    if (S.lowDisk) return send(res, 507, { error: "insufficient_storage", detail: "need 1.5 × file size free on /data" }), true;
+    const f = multipart(buf, String(req.headers["content-type"] ?? ""));
+    if (!f.file?.filename) return send(res, 422, { error: "file is required" }), true;
+    if (!/\.(ogg|oga|opus|aac|wav|m4a|mp3|flac|webm|mp4|m4v|mov|mkv)$/i.test(f.file.filename)) return send(res, 415, { error: `Unsupported file type: ${f.file.filename}` }), true;
+    const lang = (f.language?.value || "ar") as Job["language_req"];
+    const j = job({ filename: f.file.filename, created: Date.now(), dur: null, status: "queued", lang: lang === "en" ? "en" : "ar", speed: 20 + Math.random() * 5 });
+    j.language_req = lang;
+    j.language = null;
+    j.prompt = f.prompt?.value ?? "";
+    j.source = (f.source?.value as Job["source"]) || "upload";
+    const want = S.workers.find((w) => w.id === f.worker_id?.value) ?? S.workers.find((w) => w.is_default);
+    const ok = (w?: Worker) => !!w && (w.status === "ready" || w.status === "busy");
+    const used = ok(want) ? want : S.routing.fallback === "next_ready" ? S.workers.find(ok) : want;
+    j.worker_id = used?.id ?? null;
+    j.worker_label = used?.name ?? null;
+    j.size_bytes = f.file.size;
+    j.channels = f.channels?.value === "2" ? 2 : 1;
+    try {
+      if (f.marks?.value) j.marks = JSON.parse(f.marks.value);
+    } catch {
+      /* ignore bad marks */
+    }
+    j.audio_sec = j.source === "record" ? Math.max(2, Math.round(f.file.size / 4000)) : 30 + Math.round(Math.random() * 60);
+    S.jobs.push(j);
+    renumberQueue();
+    emit("job", pub(j));
+    return send(res, 201, pub(j)), true;
+  }
+  if (path === "/api/jobs") {
+    const q = (url.searchParams.get("q") ?? "").toLowerCase();
+    const st = url.searchParams.get("status");
+    const lang = url.searchParams.get("language");
+    const since = url.searchParams.get("since");
+    const limit = Math.min(200, Number(url.searchParams.get("limit") ?? 50) || 50);
+    const off = Number(url.searchParams.get("cursor") ?? 0) || 0;
+    const all = S.jobs
+      .filter((j) => (!q || j.filename.toLowerCase().includes(q)) && (!st || j.status === st) && (!lang || j.language === lang) && (!since || j.created_at >= since))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const items = all.slice(off, off + limit).map(pub);
+    return send(res, 200, { items, next_cursor: off + limit < all.length ? String(off + limit) : null }), true;
+  }
+  m = path.match(/^\/api\/jobs\/([^/]+)(?:\/(.+))?$/);
+  if (m) {
+    const j = S.jobs.find((x) => x.id === m![1]);
+    if (!j) return send(res, 404, { error: "job not found" }), true;
+    const sub = m[2];
+    if (!sub) {
+      if (M === "DELETE") {
+        S.jobs = S.jobs.filter((x) => x !== j);
+        renumberQueue();
+        emit("job_deleted", { id: j.id });
+        return send(res, 204), true;
+      }
+      return send(res, 200, detail(j)), true;
+    }
+    if (sub === "cancel") {
+      if (j.status === "queued" || j.status === "running") {
+        j.status = "cancelled";
+        j.finished_at = iso(Date.now());
+        renumberQueue();
+        emit("job", pub(j));
+        S.jobs.filter((x) => x.status === "queued").forEach((x) => emit("job", pub(x)));
+      }
+      return send(res, 200, pub(j)), true;
+    }
+    if (sub === "retry") {
+      if (!j.audio_available) return send(res, 409, { error: "audio was deleted by the retention sweep" }), true;
+      const n = job({ filename: j.filename, created: Date.now(), dur: j.audio_sec ?? 40, status: "queued", lang: j.language ?? "ar" });
+      S.jobs.push(n);
+      renumberQueue();
+      emit("job", pub(n));
+      return send(res, 201, pub(n)), true;
+    }
+    if (sub === "audio") {
+      if (!j.audio_available) return send(res, 410, { error: "audio deleted" }), true;
+      const b = wav(j.id, j.audio_sec ?? 20);
+      const range = req.headers.range?.match(/bytes=(\d*)-(\d*)/);
+      res.setHeader("Accept-Ranges", "bytes");
+      res.setHeader("Content-Type", "audio/wav");
+      if (range) {
+        const start = range[1] ? Number(range[1]) : 0;
+        const end = range[2] ? Math.min(Number(range[2]), b.length - 1) : b.length - 1;
+        res.statusCode = 206;
+        res.setHeader("Content-Range", `bytes ${start}-${end}/${b.length}`);
+        res.setHeader("Content-Length", end - start + 1);
+        res.end(b.subarray(start, end + 1));
+      } else {
+        res.setHeader("Content-Length", b.length);
+        res.end(b);
+      }
+      return true;
+    }
+    const ex = sub.match(/^export\.(txt|srt|vtt|json)$/);
+    if (ex) {
+      if (j.status !== "done") return send(res, 409, { error: "job is not done" }), true;
+      const [type, body] = exportFile(j, ex[1], url.searchParams.get("timestamps") === "1");
+      const stem = encodeURIComponent(j.filename.replace(/\.[^.]+$/, ""));
+      const ts = ex[1] === "txt" && url.searchParams.get("timestamps") === "1";
+      res.setHeader("Content-Disposition", `attachment; filename="${stem}_transcript${ts ? "_timestamps" : ""}.${ex[1]}"`);
+      return send(res, 200, body, type), true;
+    }
+    if (sub === "documents" && M === "POST") {
+      const b = await readJson(req);
+      const p = b.provider_id ? S.providers.find((x) => x.id === b.provider_id) : S.providers.find((x) => x.is_default && usable(x)) ?? S.providers.find(usable);
+      if (!p || !usable(p)) return send(res, 409, { error: "No document provider is configured. Add an API key on the System page." }), true;
+      if (j.status !== "done") return send(res, 409, { error: "The transcript isn't finished yet." }), true;
+      j.documents = { status: "running", error: null, files: [], provider_label: p.label, model: p.model || null };
+      emit("job", pub(j));
+      setTimeout(() => {
+        if (p.last_test && !p.last_test.ok) {
+          j.documents = { ...j.documents, status: "failed", error: `${p.label}: 401 invalid API key` };
+        } else {
+          const files: DocFile[] = (["srs", "translation"] as const).flatMap((kind) =>
+            (["html", "pdf"] as const).map((format) => {
+              const name = kind === "srs" ? `Meeting-Recording-and-Action-Point-Extraction-Tool-System-Requirements.${format}` : `Conversation-2026-10-21-EN.${format}`;
+              return { kind, format, name, url: `/api/jobs/${j.id}/documents/${encodeURIComponent(name)}`, host_path: `/Users/you/Downloads/whisper-asr/${name}` };
+            }),
+          );
+          j.documents = { ...j.documents, status: "done", files, doc_type: "srs", generated_at: iso(Date.now()) };
+        }
+        emit("job", pub(j));
+      }, 3500);
+      return send(res, 200, pub(j)), true;
+    }
+    const dn = sub.match(/^documents\/(.+)$/);
+    if (dn) {
+      const name = decodeURIComponent(dn[1]);
+      return send(res, 200, `<!doctype html><meta charset=utf-8><title>${name}</title><body style="font:16px system-ui;max-width:720px;margin:40px auto"><h1>${name}</h1><p>Mock document for <b>${j.filename}</b>.</p></body>`, "text/html"), true;
+    }
+  }
+
+  // OpenAI-compatible bits used by the API page
+  if (path === "/v1/models") return send(res, 200, { object: "list", data: [{ id: "large-v3-turbo", object: "model", owned_by: "local" }] }), true;
+
+  send(res, 404, { error: `mock: no route for ${M} ${path}` });
+  return true;
+}
+
+const DEFAULT_PROMPT: Record<string, string> = {
+  srs: `You are writing Document A for a recorded meeting. The transcript is Arabic (any dialect) mixed with English.
+
+1. Classify the meeting first:
+   - software (features, systems, requirements) → System Requirements Specification
+   - general (status, planning, business) → Meeting Notes
+   - mixed → Meeting Notes with a "Software requirements" section
+2. Emit <!-- type: srs|notes|mixed --> as the first line.
+3. Keep names, numbers and English technical terms exactly as spoken.
+4. For action items, include the owner and due date when they were said.`,
+  translation: `Translate the transcript into clear, natural English.
+
+- Keep the speaker's meaning; don't summarise.
+- Keep English terms that were spoken in English.
+- Long transcripts are translated in parts of about 60 minutes and joined.`,
+};
+const LOCKED: Record<string, string> = {
+  srs: `OUTPUT FORMAT (locked)
+Return one HTML fragment for the body of the template below. No <script>, no external resources.
+
+<article class="doc"> … </article>   ← inserted into the A4 template with the title, date and machine label.`,
+  translation: `OUTPUT FORMAT (locked)
+Return one HTML fragment: <article class="doc"><h1>…</h1><p>…</p></article>. No <script>, no external resources.`,
+};
+function seedPrompts(modified: boolean) {
+  S.prompts = {};
+  for (const k of ["srs", "translation"]) {
+    const t0 = Date.now() - 3 * 86400_000;
+    const versions = modified && k === "srs"
+      ? [3, 2, 1].map((n) => ({ n, text: DEFAULT_PROMPT[k] + "\n" + "5. Write the summary first.".repeat(n > 1 ? 1 : 0), created_at: iso(t0 + n * 3600_000) }))
+      : [];
+    S.prompts[k] = { text: versions[0]?.text ?? DEFAULT_PROMPT[k], updated_at: versions[0]?.created_at ?? null, versions };
+  }
+}
+function promptOut(kind: string) {
+  const st = S.prompts[kind];
+  const isDefault = st.text === DEFAULT_PROMPT[kind];
+  // Mock: an edited SRS prompt reports that the shipped default changed since it was saved.
+  const changed = !isDefault && kind === "srs";
+  const newDefault = DEFAULT_PROMPT[kind].replace("Return one HTML fragment", "Return exactly one HTML fragment") + "\n6. Keep every decision with its owner.";
+  return { kind, text: st.text, is_default: isDefault, updated_at: st.updated_at, locked_suffix: LOCKED[kind], default_changed: changed, ...(changed ? { default_text: newDefault } : {}) };
+}
+
+const LIVE_YOU = ["طيب، خلينا نبدأ بالـ agenda.", "So the first item is the onboarding flow.", "تمام، بس لازم يكون عندنا checklist واضحة.", "I'll send a proposal by Thursday.", "خلينا نحط موعد مراجعة يوم الأحد.", "تمام، أنا راح أرسل الدعوة."];
+const LIVE_OTHERS = ["أيوه واضح، تمام.", "I think Sara can own it, she did the last one.", "Agreed. Let's write it down.", "Launch end of next month if QA goes well.", "Sunday works for me.", "Great. Anything else?"];
+
+export function mockApi(): Plugin {
+  seedPrompts(true);
+  seedWorkers();
+  seed("running");
+  seedProviders("all");
+  startLoops();
+  const mw = (req: IncomingMessage, res: ServerResponse, next: () => void) => {
+    handle(req, res)
+      .then((done) => !done && next())
+      .catch((e) => send(res, 500, { error: String(e) }));
+  };
+  return {
+    name: "whisper-mock-api",
+    configureServer(server) {
+      server.middlewares.use(mw);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(mw);
+    },
+  };
+}

@@ -1,0 +1,184 @@
+"""/api/workers (design change 11): list with live status, CRUD, test, models, routing, model download."""
+import time
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from .services import IngestError, Services
+from .worker_client import OpenAICompatWorker, WorkerClient, WorkerError
+from .workers import WorkerConflict, WorkerInvalid
+
+Kind = Literal["native", "openai_compatible"]
+
+
+class WorkerCreate(BaseModel):
+    name: str = Field(..., max_length=80)
+    kind: Kind
+    url: str = Field(..., max_length=500)
+    token: str | None = Field(None, max_length=1000)
+    model: str | None = Field(None, max_length=200)
+    is_default: bool = False
+    enabled: bool = True
+
+
+class WorkerPatch(BaseModel):
+    name: str | None = Field(None, max_length=80)
+    kind: Kind | None = None
+    url: str | None = Field(None, max_length=500)
+    token: str | None = Field(None, max_length=1000)
+    model: str | None = Field(None, max_length=200)
+    is_default: bool | None = None
+    enabled: bool | None = None
+
+
+class WorkerTest(BaseModel):
+    kind: Kind
+    url: str = Field(..., max_length=500)
+    token: str | None = Field(None, max_length=1000)
+    model: str | None = Field(None, max_length=200)
+
+
+class RoutingBody(BaseModel):
+    fallback: Literal["wait", "next_ready"]
+
+
+class DownloadBody(BaseModel):
+    model_id: str | None = Field(None, max_length=200)
+
+
+def _err(status: int, message: str) -> JSONResponse:
+    return JSONResponse({"error": message, "detail": message}, status_code=status)
+
+
+def _svc(request: Request) -> Services:
+    return request.app.state.services
+
+
+async def _test_client(client, kind: str) -> dict:
+    """{ok, latency_ms, models?, device?, error?} for a saved or unsaved worker."""
+    t0 = time.monotonic()
+    try:
+        if kind == "native":
+            h = await client.health()
+            out = {"ok": h.get("model_present", True) is not False, "device": h.get("device"),
+                   "models": [h["model_id"]] if h.get("model_id") else None}
+            if not out["ok"]:
+                out["error"] = "model_not_found"
+        else:
+            p = await client.probe()
+            out = {"ok": True, "device": p.get("device"), "models": p.get("models")}
+    except WorkerError as e:
+        out = {"ok": False, "error": str(e)}
+    out["latency_ms"] = round((time.monotonic() - t0) * 1000)
+    return out
+
+
+def build_router() -> APIRouter:
+    r = APIRouter(prefix="/api/workers")
+
+    @r.get("")
+    async def list_workers(request: Request):
+        svc = _svc(request)
+        return {"workers": await svc.pool.list_public(), "routing": svc.workers.routing()}
+
+    @r.post("", status_code=201)
+    async def create_worker(request: Request, body: WorkerCreate):
+        svc = _svc(request)
+        try:
+            row = svc.workers.create(**body.model_dump())
+        except WorkerInvalid as e:
+            return _err(422, str(e))
+        svc.runner.notify()
+        return JSONResponse(await svc.pool.public(row, force=True), status_code=201)
+
+    @r.put("/routing")
+    async def put_routing(request: Request, body: RoutingBody):
+        svc = _svc(request)
+        out = svc.workers.set_routing(body.fallback)
+        svc.runner.notify()
+        return out
+
+    @r.post("/test")
+    async def test_unsaved(request: Request, body: WorkerTest):
+        svc = _svc(request)
+        url = body.url.strip().rstrip("/")
+        if not url.startswith(("http://", "https://")):
+            return _err(422, "url must be an http(s) URL")
+        client = (WorkerClient(url, body.token or "") if body.kind == "native" else
+                  OpenAICompatWorker(url, body.token, body.model, tmp_dir=svc.tmp, transport=svc.pool.transport))
+        try:
+            return await _test_client(client, body.kind)
+        finally:
+            await client.aclose()
+
+    @r.patch("/{wid}")
+    async def patch_worker(request: Request, wid: str, body: WorkerPatch):
+        svc = _svc(request)
+        try:
+            row = svc.workers.update(wid, body.model_dump(exclude_unset=True))
+        except WorkerInvalid as e:
+            return _err(422, str(e))
+        except WorkerConflict as e:
+            return _err(409, str(e))
+        if row is None:
+            raise HTTPException(404, "worker not found")
+        svc.pool.forget_probe(wid)
+        svc.runner.notify()
+        return await svc.pool.public(row, force=True)
+
+    @r.delete("/{wid}", status_code=204)
+    async def delete_worker(request: Request, wid: str):
+        svc = _svc(request)
+        try:
+            if not svc.workers.delete(wid):
+                raise HTTPException(404, "worker not found")
+        except WorkerConflict as e:
+            return _err(409, str(e))
+        svc.pool.forget(wid)
+        return Response(status_code=204)
+
+    @r.post("/{wid}/test")
+    async def test_worker(request: Request, wid: str):
+        svc = _svc(request)
+        row = svc.workers.row(wid)
+        if row is None:
+            raise HTTPException(404, "worker not found")
+        out = await _test_client(svc.pool.client(row), row["kind"])
+        svc.pool.forget_probe(wid)
+        return out
+
+    @r.get("/{wid}/models")
+    async def worker_models(request: Request, wid: str):
+        svc = _svc(request)
+        row = svc.workers.row(wid)
+        if row is None:
+            raise HTTPException(404, "worker not found")
+        client = svc.pool.client(row)
+        try:
+            if row["kind"] == "native":
+                h = await client.health()
+                return {"models": [h["model_id"]] if h.get("model_id") else []}
+            return {"models": await client.models()}
+        except WorkerError as e:
+            return _err(502, str(e))
+
+    @r.post("/{wid}/download", status_code=202)
+    async def download(request: Request, wid: str, body: DownloadBody | None = None):
+        svc = _svc(request)
+        try:
+            res = await svc.start_download(wid, body.model_id if body else None)
+        except IngestError as e:
+            return _err(e.status, str(e))
+        return JSONResponse(res, status_code=202)
+
+    @r.post("/{wid}/download/cancel")
+    async def cancel_download(request: Request, wid: str):
+        svc = _svc(request)
+        try:
+            return await svc.cancel_download(wid)
+        except IngestError as e:
+            return _err(e.status, str(e))
+
+    return r

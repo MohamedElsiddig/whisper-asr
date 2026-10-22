@@ -1,0 +1,26 @@
+/* Change 12: noticeable switches (owner reference: Gatekeeper tabs). Grey track, solid primary active pill. */
+.seg, .tabs {
+  display: inline-flex; align-items: center; flex-wrap: wrap;
+  background: #e9ecf1; border: 1px solid var(--border); border-radius: 10px; padding: 4px; gap: 4px;
+}
+.seg button, .tabs [role=tab] {
+  height: 30px; padding: 0 14px; border-radius: 7px; border: 0; background: none;
+  font-size: 13px; font-weight: 600; color: #3b4556; cursor: pointer; transition: background .12s, color .12s;
+}
+.tabs [role=tab] { height: 34px; padding: 0 16px; font-size: 14px; }
+.seg button:hover:not([aria-pressed=true]), .tabs [role=tab]:hover:not([aria-selected=true]) { background: rgba(16,24,40,.06); color: var(--text); }
+.seg button[aria-pressed=true], .tabs [role=tab][aria-selected=true] {
+  background: var(--primary); color: var(--on-primary); box-shadow: 0 1px 2px rgba(37,99,235,.35);
+}
+.seg button:focus-visible, .tabs [role=tab]:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.tabs .sp { display: none; }
+.vt button { height: 30px; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) .seg, :root:not([data-theme=light]) .tabs { background: #1b2230; } :root:not([data-theme=light]) .seg button, :root:not([data-theme=light]) .tabs [role=tab] { color: #c3cbd8; } }
+:root[data-theme=dark] .seg, :root[data-theme=dark] .tabs { background: #1b2230; }
+:root[data-theme=dark] .seg button, :root[data-theme=dark] .tabs [role=tab] { color: #c3cbd8; }
+/* active state must win over the dark-theme inactive colour */
+:root .seg button[aria-pressed=true], :root .tabs [role=tab][aria-selected=true],
+:root[data-theme=dark] .seg button[aria-pressed=true], :root[data-theme=dark] .tabs [role=tab][aria-selected=true] { color: var(--on-primary); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) .seg button[aria-pressed=true], :root:not([data-theme=light]) .tabs [role=tab][aria-selected=true] { color: var(--on-primary); } }
+/* editor: no programming ligatures, so `<!--` and `->` show as typed */
+.prompts textarea, textarea.mono, .mono, code, pre { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }

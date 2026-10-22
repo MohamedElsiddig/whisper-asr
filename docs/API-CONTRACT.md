@@ -1,0 +1,374 @@
+# API contract (frontend ⇄ backend)
+
+Both build agents implement exactly this. All JSON, UTF-8. Times are ISO-8601 UTC strings; durations are seconds (float).
+
+## Types
+
+```ts
+type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+type Lang = "ar" | "en" | "auto";
+
+interface Job {
+  id: string;                 // ulid
+  filename: string;
+  source: "upload" | "record" | "api" | "mcp";
+  size_bytes: number;
+  audio_sec: number | null;   // known after decode
+  language_req: Lang;
+  language: string | null;    // detected/used, e.g. "ar"
+  language_source: "detected" | "chosen" | null;   // decision 2a; UI shows "Arabic (auto-detected)"
+  worker_id: string | null; worker_label: string | null; worker_requested: string | null;   // change 11
+  prompt: string;
+  status: JobStatus;
+  progress: number;           // 0..1, estimated while running
+  eta_sec: number | null;
+  chunks_done: number; chunks_total: number | null;   // long audio is processed in ~15-min chunks
+  upload_bytes?: number;      // client-side only during upload
+  filtered_count: number;     // segments removed by the filler filter
+  queue_position: number | null; // 1-based when queued
+  error: string | null;
+  created_at: string; started_at: string | null; finished_at: string | null;
+  processing_sec: number | null;
+  speed_x: number | null;     // audio_sec / processing_sec
+  segment_count: number;
+  audio_available: boolean;   // false after retention sweep
+  documents: { status: "none" | "running" | "done" | "failed"; error: string | null;
+               provider_label: string | null;   // "Claude", "OpenCode Zen", "MCP client", ...
+               model: string | null;
+               doc_type: "srs" | "notes" | "mixed" | null;   // Document A type, parsed from <!-- type: --> (fallback srs)
+               generated_at: string | null;   // ISO time the files were last written (change 13)
+               files: { kind: "srs" | "translation"; format: "html" | "pdf"; name: string; url: string; host_path: string;
+                        title: string }[] };   // the document's own title, from its <!-- title: --> comment;
+                                               // translation fallback "Conversation · <date>"; older jobs parsed from the saved HTML
+}
+interface Segment { idx: number; start: number; end: number; text: string; }
+// Only with GET /api/jobs/{id}?include_filtered=1 (decision 21): every stored segment, plus
+//   filtered: boolean; filter_reason: "silent" | "filler" | "call_long_span" | null
+// Default responses, SSE `segments`, exports and documents contain kept segments only.
+interface JobDetail extends Job { segments: Segment[]; }
+
+interface Health {
+  status: "healthy" | "degraded" | "worker_offline";
+  error: "worker_offline" | "worker_auth" | "model_not_found" | null;   // degraded+model_not_found keeps jobs queued
+  worker: { online: boolean; model_loaded: boolean; device: string;      // "Apple M5 Max"
+            backend: "mlx" | "cuda" | "cpu";   // phase 2 adds cuda/cpu Docker workers (ARCHITECTURE §13)
+            model_present: boolean | null;     // null while offline
+            model_id: string | null;           // "mlx-community/whisper-large-v3-turbo"
+            busy: boolean; error: string | null;
+            runtime: string;      // "metal · mlx"
+            model: string;        // "large-v3-turbo"
+            model_path: string; dtype: string;   // "fp16"
+            active_mem_bytes: number; peak_mem_bytes: number; total_mem_bytes: number;
+            idle_unload_min: number; last_used_at: string | null; uptime_sec: number;
+            restarts_today: number; last_restart_at: string | null;      // watchdog (native default worker)
+            restart_note: string | null;        // "worker restarted HH:MM" (today only) for the runtime line
+            last_restart_reason: string | null };
+  app: { uptime_sec: number; version: string };
+  queue: { waiting: number; running: number };
+  limits: { max_upload_mb: number };
+  decoding: string;           // "greedy decode · anti-loop on"
+}
+
+interface Stats {
+  today: { audio_sec: number; jobs: number; failed: number };
+  throughput: { median_speed_x: number | null; window_jobs: number };  // last N done jobs (N=window_jobs, max 20)
+  speed_series: { t: string; speed_x: number }[];                      // last 30 done jobs, oldest first
+}
+
+interface Settings {
+  audio_retention_days: number | null;       // null = never delete; 0 = delete right after transcription; default 7
+  transcript_retention_days: number | null;  // null = never (default). Deletes the whole job: segments, exports, audio, app copies of documents
+  document_retention_days: number | null;    // null = never (default). Deletes generated docs in /data/docs only
+  model_idle_unload_min: number; default_language: Lang;   // default "auto" (owner, 2026-10-21; was "ar")
+  filler_filter: boolean;      // default true: drop known Whisper credit/subtitle hallucinations (see "Filler filter")
+  filler_call_rule: boolean;   // default true: two-channel jobs drop any <= 6-word segment spanning >= 20 s (decision 21)
+}
+// PUT /api/settings?dry_run=1 → { would_delete: { audio: n, transcripts: n, documents: n } } so the UI can confirm before shrinking a window.
+// Retention never touches files in the owner's folders (~/Downloads/whisper-asr copies are the owner's).
+```
+
+## Endpoints (`/api`)
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| POST | `/api/jobs` | multipart: `file`, `language` (default: the `default_language` setting, `auto` out of the box), `prompt`, `source` (`upload`/`record`). Streamed to disk; audio ogg/wav/m4a/mp3/flac/webm/aac/opus, video mp4/mov/mkv/m4v (audio track only) | `Job` (201). 413 if > max_upload_mb (default 5120 = 5 GB; early on Content-Length), 415 bad type or not decodable, 507 if `/data` free space < size × 1.5 |
+| GET | `/api/jobs` | `q`, `status`, `language`, `since` (ISO), `limit` (≤200, default 50), `cursor` | `{ items: Job[], next_cursor: string \| null }` newest first |
+| GET | `/api/jobs/{id}` | | `JobDetail` |
+| POST | `/api/jobs/{id}/cancel` | | `Job` (queued → cancelled; running → cancelled before the next chunk; the chunk in flight is discarded, finished chunks' segments are kept) |
+| POST | `/api/jobs/{id}/retry` | | new `Job` (requires audio_available) |
+| DELETE | `/api/jobs/{id}` | | 204 (deletes audio, transcript and documents) |
+| GET | `/api/jobs/{id}/audio` | Range supported | audio bytes, original content-type |
+| GET | `/api/jobs/{id}/export.{txt\|srt\|vtt\|json}` | `timestamps=1` for txt → `[MM:SS] text` lines | file download (`Content-Disposition`): `<stem>_transcript.txt` (plain), `<stem>_transcript_timestamps.txt` (timestamps=1), `<stem>.srt/.vtt/.json` |
+| POST | `/api/jobs/{id}/documents` | optional `{provider_id}` | `Job` (200, documents.status=running); 409 with `error` if no enabled provider has a key/model, or the job isn't done |
+| GET | `/api/jobs/{id}/documents/{name}` | `download=1` → attachment | the generated html/pdf (served with a strict CSP) |
+| GET | `/api/health` | | `Health` |
+| GET | `/api/stats` | | `Stats` |
+| GET | `/api/settings` / PUT `/api/settings` | `Settings` (partial on PUT; retention windows accept `null`); `?dry_run=1` | `Settings`, or `{would_delete}` for a dry run. Changing a window sweeps immediately |
+| GET | `/api/events` | SSE | events below |
+
+Errors on `/api/*`: `{ "error": string, "detail": ... }` with the HTTP status.
+
+### SSE events (`/api/events`)
+- `event: job` → `data: Job` on every state/progress change (progress ticks at most once per second; includes `chunks_done`/`chunks_total`).
+- `event: segments` → `data: { job_id, segments: Segment[], chunks_done, chunks_total }` after **each finished chunk**; `segments` is the full list so far (replace, don't append).
+- `event: job_deleted` → `data: { id }` when a job is deleted (DELETE or transcript retention).
+- `event: health` → `data: Health` every 10 s (and once on connect).
+
+## OpenAI- and Groq-compatible (`/v1` and `/openai/v1`)
+Same routes under both prefixes: `/v1` (OpenAI layout) and `/openai/v1` (Groq layout).
+- `POST …/audio/transcriptions` multipart `file` (streamed to disk, same limits as `/api/jobs`), `model` (optional; **any** name, e.g. `whisper-large-v3-turbo`, `whisper-large-v3`, `distil-whisper-large-v3-en`, `whisper-1`, maps to the local model), `language` (`ar`/`en`/`auto`; omitted = `auto`; any other code is transcribed with auto-detect, never a 400), `prompt`, `temperature` and `timestamp_granularities[]` (accepted, ignored), `response_format`:
+  - `json` (default) → `{text}`
+  - `text` → `text/plain`, the text only
+  - `srt` | `vtt`
+  - `verbose_json` → `{task:"transcribe", language, duration, text, segments:[{id, seek, start, end, text, tokens:[], temperature, avg_logprob, compression_ratio, no_speech_prob}]}` (unknown numbers are 0)
+- Synchronous: waits in the same queue. 503 `worker_offline` if the worker is down at submit time.
+- Auth: any `Authorization: Bearer <x>` is accepted (localhost only). If `API_KEY` is set in `.env`, the bearer must match (401 otherwise).
+- Errors use the OpenAI shape `{"error": {"message", "type", "param", "code"}}` (413 `file_too_large`, 415, 422, 503, 507, 500).
+- `GET …/models` → `{object:"list", data:[{id:"large-v3-turbo", object:"model", owned_by:"local"}]}`.
+
+### Use with Hermes Agent / Groq clients (API page snippet)
+```bash
+# Hermes Agent (NousResearch) speech-to-text via its Groq path
+GROQ_BASE_URL=http://localhost:9000/openai/v1
+GROQ_API_KEY=local            # any non-empty value
+# or its OpenAI path
+STT_OPENAI_BASE_URL=http://localhost:9000/v1
+```
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://localhost:9000/openai/v1", api_key="local")   # or /v1
+text = client.audio.transcriptions.create(model="whisper-large-v3-turbo",
+                                          file=open("meeting.m4a", "rb"), response_format="text")
+```
+
+## MCP (`/mcp` Streamable HTTP, and stdio via `docker exec`)
+Tools: `transcribe(path, language="auto", prompt="")`, `get_transcript(job_id, format="timestamps")`, `list_jobs(limit=20, query="")`, `generate_documents(job_id, provider?)`, `health()`, `get_document_instructions(kind)`, `save_document(job_id, kind, html, title?)`. `path` must resolve inside an allowed read-only mount (`~/Downloads`, `~/Desktop`, `~/Documents`, expanded to `/Users/you/...`); `~` is expanded to the host home; symlinks are resolved and must stay inside. `transcribe` waits up to the recording's duration; if it isn't done by then it returns the job id and status (call `get_transcript` later).
+
+The stdio server (`python -m whisper_app.mcp_stdio`) exposes the same tools and forwards every call to `/mcp`, so the app stays the only queue owner. Logs go to stderr.
+
+### Connection snippets (API page)
+- **Claude Desktop** (`claude_desktop_config.json`), nothing installed on the Mac:
+  ```json
+  {"mcpServers": {"whisper-asr": {"command": "/usr/local/bin/docker",
+    "args": ["exec", "-i", "whisper-asr-app-1", "python", "-m", "whisper_app.mcp_stdio"]}}}
+  ```
+- **Claude Code:** `claude mcp add --transport http whisper-asr http://localhost:9000/mcp`
+- **LM Studio** (`mcp.json`): `{"mcpServers": {"whisper-asr": {"url": "http://localhost:9000/mcp"}}}`
+
+## Worker (native, `127.0.0.1:9001`, header `X-Worker-Token` on every route)
+Backend-neutral: the planned `cuda`/`cpu` Docker workers implement the same contract.
+- `GET /health` → `{online:true, backend:"mlx", model_loaded, busy, device, runtime, model, model_id, model_path, model_present, dtype, active_mem_bytes, peak_mem_bytes, total_mem_bytes, idle_unload_min, last_used_at, uptime_sec}`. `model_present` = the model dir has `config.json` and weights.
+- `POST /transcribe` body = raw little-endian float32 mono 16 kHz PCM (one chunk, ≤ ~16 min from the app; the worker accepts up to 6 h); header `X-Options: {"language": "ar"|"en"|<whisper code>|null, "prompt": str}` (JSON; the app already applied the Arabic lead-in) → `{language, segments:[{start,end,text}], processing_sec, audio_sec}` (chunk-relative times). One request at a time (409 if busy). 503 `model_not_found: <path>` if the model is missing; 400 on bad body/options; 401 bad token.
+- `POST /unload` → frees the model now (409 if busy).
+- `POST /detect`, `POST /download`, `POST /download/cancel`: see "Language detection" and "Model detection and download".
+- `POST /shutdown` → 202, then the process exits at once (watchdog restart; `worker/supervisor.sh` starts a new one). `/health` also returns `pid` and `started_at`.
+
+## Watchdog (native workers, 2026-10-22)
+- `make up` runs the worker under `worker/supervisor.sh` (`sh` + `curl` only; no launchd). It restarts the worker whenever it exits, and kills it after 3 failed
+  `/health` checks in a row (10 s apart, only once it has answered once).
+- The app restarts a native worker when a call runs past its timeout (**1.5× chunk audio + 2 min**; `/detect` 120 s), or when `/health` fails 3 times in a row during a job.
+  It sends `POST /shutdown`, requeues the job (it resumes from its last finished chunk; `next_ready` may move it to another ready worker) and logs the reason.
+- Each new worker process (a `pid`/`started_at` change) is recorded; `Health.worker.restarts_today` / `last_restart_at` / `restart_note` cover the default worker.
+
+## Filler filter (2026-10-22)
+- A blocklist of Whisper credit/subtitle hallucinations, kept in one file (`app/src/whisper_app/fillers.py`), e.g. "ترجمة نانسي قنقر", "اشتركوا في القناة", "Subtitles by …",
+  "Amara.org", "Thanks for watching".
+- A segment is dropped only if it matches **and** is ≤ 6 words **and** ends within the last 3 s of its chunk, or lies over a low-RMS stretch.
+  Low RMS means the median 1-s RMS is below max(0.01, 0.35 × the channel median).
+- Counted in `Job.filtered_count`; switched by `Settings.filler_filter` (default on).
+- Also dropped wherever they sit: blocklisted segments of 6 words or fewer that span **≥ 20 s** (decision 20, `LONG_SPAN_SEC`).
+- English exact fillers (normalised, case- and punctuation-insensitive):
+  - **Generic call phrases**: "Thank you.", "Thank you guys", "Thanks", "Bye.", "you", "." and the like. Dropped only when they span ≥ 20 s or sit at a chunk end,
+    never just for being quiet.
+  - **Credit-like outros**: "Thanks for watching", "Please subscribe" and the like. The full rule applies.
+  - "Okay.", "Yes." and "No." are never on the list.
+
+### Call recordings (decision 21)
+- **Call rule** (`Settings.filler_call_rule`, default on, `CALL_SPAN_SEC = 20`): on `channels=2` jobs, any segment of ≤ 6 words spanning ≥ 20 s is dropped,
+  blocklist or not, per channel.
+- **Mic gate:** on the You (L) channel only its voiced islands are sent to the worker. Quiet runs of ≥ 3 s below an adaptive noise floor are skipped:
+  max(0.001, 5 × the channel's 10th-percentile 1-s RMS), capped at 0.006. Islands are padded by 0.5 s.
+- **Non-destructive:** removed segments stay in the DB with `filtered: true` and `filter_reason`. `Job.filtered_count` counts them; `segment_count` counts kept ones.
+- `POST /api/jobs/{id}/refilter` → `{job_id, before:{kept, filtered}, after:{kept, filtered, by_reason}, removed:[{idx, start, end, speaker, text, filter_reason}],
+  restored:[…], rms_used}`. It re-applies the current rules and settings to the stored segments: no re-transcription, and text and times never change.
+  It uses the stored audio for RMS when that is still available. 404 unknown job; 409 if not done.
+- `POST /config {idle_unload_min}` → sets the idle-unload window (0..1440; 0 = unload after every job); returns `/health`. The app pushes the DB setting on start, on change and whenever the worker reports a different value.
+
+## Document-generation providers (added 2026-10-21, owner request; UI = design change 10, pending approval)
+
+Keys are added at runtime from the UI. There's no restart, and `.env` is optional (a key in `.env` seeds the provider on first boot).
+Keys are stored in the DB inside the `whisper-data` volume and are **never returned in full**: only `key_hint` (last 4 chars).
+
+```ts
+type ProviderKind = "anthropic" | "openai" | "opencode_zen" | "opencode_go" | "openai_compatible";
+interface Provider {
+  id: string; kind: ProviderKind; label: string;   // "Claude", "OpenAI", "OpenCode Zen", "OpenCode Go", custom name
+  base_url: string | null;   // null for anthropic/openai; opencode_zen default "https://opencode.ai/zen/v1"; opencode_go default "https://opencode.ai/zen/go/v1"; custom required
+  model: string;             // anthropic default "claude-opus-5-5"; openai/opencode: owner picks (GET models helps)
+  has_key: boolean; key_hint: string | null;  // "••••a1b2"
+  is_default: boolean; enabled: boolean;
+  last_test: { ok: boolean; at: string; error: string | null } | null;
+}
+```
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/api/providers` | | `Provider[]` |
+| POST | `/api/providers` | `{kind, label?, base_url?, model, api_key, is_default?}` | `Provider` |
+| PATCH | `/api/providers/{id}` | any field; `api_key` replaces the key; `api_key: ""` clears it | `Provider` |
+| DELETE | `/api/providers/{id}` | | 204 |
+| POST | `/api/providers/{id}/test` | | `Provider` (does a tiny 1-token request and records `last_test`) |
+| GET | `/api/providers/{id}/models` | `refresh=1` bypasses the 10-min cache; `id` may be `new:<kind>` for an unsaved row | `{ models: {id, display_name, context_tokens: number\\|null, recommended: boolean}[], fetched_at, source: "live"\\|"cache"\\|"builtin" }` |
+
+Model list rules (owner, 2026-10-21):
+- **With a key:** exactly the models that key can use. This is the live list from the provider, called with that key (anthropic, openai, opencode_zen, opencode_go,
+  openai_compatible; OpenCode is called with the Bearer key). `source: "live"` (or `"cache"` within 10 min). Saving or replacing a key invalidates the cache.
+  A 401/403 → **409 `{"error": "key rejected — check the key"}`**, never a builtin or public list.
+- **Without a key:** anthropic → the built-in list, `source: "builtin"` (opus-5-5 recommended, fable-5-1, sonnet-5-5, haiku-4-5, opus-5, fable-5, opus-4-8, sonnet-5).
+  opencode_zen/go → the public list. openai/openai_compatible → **409 `{"error": "add a key to load models"}`**.
+- Anthropic with a key but a non-auth failure (network, 5xx) → the built-in list, `source: "builtin"`.
+
+`POST /api/jobs/{id}/documents` takes an optional body `{provider_id?: string}`; the default provider is used when it's omitted. It returns 409 when
+no enabled provider has a key (or the chosen one has no key/model). `GET …/models` returns 409 when a key is required but missing, 502 if the provider call fails.
+`POST /api/providers` needs only `kind`: `model` defaults to `claude-opus-5-5` for anthropic and may be empty for the others until picked; `api_key` is optional. `Job.documents` gains `provider_label` and `model`. MCP `generate_documents(job_id, provider?)` takes a provider
+label or id.
+
+Implementation: `anthropic` → official `anthropic` SDK (as specified earlier: claude-opus-5-5, streaming, adaptive thinking,
+`fallbacks:"default"`, cached system prompt). `openai` / `opencode_zen` / `opencode_go` / `openai_compatible` → official `openai` Python SDK, Chat Completions,
+`base_url` set for opencode_zen/opencode_go/custom (both OpenCode kinds read `OPENCODE_API_KEY` from .env as seed; separate keys allowed), streaming. All providers share the same frozen instructions and templates and the same HTML sanitising.
+
+## Document prompts (added 2026-10-21, decisions 10b/10c)
+
+System prompt per document = **task instructions** (editable, stored in the DB, last 5 versions kept) + **locked suffix**
+(output format incl. the type line, the parting protocol for translations, and the template; always appended, read-only).
+Every provider and MCP `get_document_instructions` use the current text. Kind keys stay `srs` (UI label "Requirements / Meeting notes")
+and `translation`.
+
+```ts
+interface DocPrompt { kind: "srs" | "translation"; text: string; is_default: boolean; updated_at: string | null; locked_suffix: string; }
+interface DocPromptVersion { n: number; text: string; created_at: string; is_current: boolean; }   // newest first, max 5
+```
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/api/prompts` | | `DocPrompt[]` |
+| PUT | `/api/prompts/{kind}` | `{text}` (non-empty, ≤ 50 000 chars; 422 otherwise) | `DocPrompt` (also stored as a new version) |
+| POST | `/api/prompts/{kind}/reset` | | `DocPrompt` (default text; versions kept) |
+| GET | `/api/prompts/{kind}/versions` | | `DocPromptVersion[]` |
+| POST | `/api/prompts/{kind}/versions/{n}/restore` | | `DocPrompt` (404 if n is not kept) |
+
+Behaviour of the default prompts:
+- Any source language; **documents are always English**. The user message carries `Language detected: <name> (<code>)` and
+  `Transcribed by: <worker label>` (e.g. "Whisper large-v3-turbo · Apple M5 Max (MLX)", stored per job at transcription time).
+- **Document A** classifies first and writes `<!-- type: srs|notes|mixed -->` after the title comment: `srs` → SRS (sections 1–9),
+  `notes` → Meeting Notes, `mixed` → Meeting Notes + Software requirements. Files: `<System-Name>-System-Requirements.{html,pdf}` or
+  `Meeting-Notes-<YYYY-MM-DD>-<short-subject>.{html,pdf}`; runhead/@page header "System Requirements — v0.1 DRAFT" / "Meeting Notes — v0.1 DRAFT".
+  Missing or invalid type means `srs`.
+- **Document B** is "Meeting Transcript — English Translation" (translated) or "Meeting Transcript — English" (English source,
+  cleaned record, callout "Original language: English, no translation needed").
+- **Long translations:** if audio > ~65 min, Document B is written in parts of ~60 min, each cut at the largest gap between segments within ±5 min
+  of the hour mark (a tail < 15 min is merged). The parts are sequential calls with the same system prompt; the user message says
+  "part k of n, covering MM:SS–MM:SS; continue section numbering from N; …" plus the previous part's last section. They are
+  joined and rendered once. Document A is always one call with the whole transcript.
+
+## MCP: documents written by the MCP client (added 2026-10-21, owner approved)
+
+This lets Claude Desktop or Claude Code write the SRS and translation on the owner's own subscription, with no API key in the app.
+- `get_document_instructions(kind: "srs" | "translation")` → `{ instructions: str, template_html: str, rules: str, type_step?: str, parts?: {threshold_min, part_min, rule} }`. `instructions` is the current (possibly edited) task text plus the locked suffix, exactly what the in-app providers use; `rules` is the skill's writing rules. `type_step` (srs) explains the classification comment; `parts` (translation) explains writing long recordings in parts and saving the joined HTML once.
+- `save_document(job_id, kind: "srs" | "translation", html: str, title?: str)` → `{ files: [{format:"html"|"pdf", name, host_path}] }`. Sanitise the input (strip scripts, event handlers and external loads), insert it into the template when the client sent only a body, render the PDF with chromium, and write both to `/data/docs/<job>/` and `OUTPUT_DIR` (`~/Downloads/whisper-asr/`). Attach the files to `Job.documents` with `provider_label: "MCP client"`. For `srs` the `<!-- type: -->` comment is parsed the same way (sets `doc_type` and the file names); saving again replaces that kind's files.
+- `transcribe` and `get_transcript` descriptions should mention that the client can follow up with `get_document_instructions` → write → `save_document`.
+
+## Workers (design change 11, approved 2026-10-21)
+
+```ts
+type WorkerKind = "native" | "openai_compatible";
+interface WorkerInfo {
+  id: string; name: string; kind: WorkerKind;
+  url: string;                       // native: http://127.0.0.1:9001 ; openai_compatible: base URL incl. /v1
+  has_token: boolean; token_hint: string | null;   // native X-Worker-Token or OpenAI Bearer key; never returned in full
+  model: string | null;              // openai_compatible: model name sent in the request (picker from GET {url}/models)
+  is_default: boolean; enabled: boolean; builtin: boolean;   // builtin = "This Mac" seeded from .env (cannot be removed)
+  status: "ready" | "busy" | "offline" | "model_missing" | "auth_failed";
+  device: string | null; model_line: string | null;  // e.g. "Apple M5 Max · large-v3-turbo · MLX fp16"
+  latency_ms: number | null; last_seen_at: string | null;
+  error: string | null;              // last probe/job error, e.g. "unreachable at http://…: ConnectTimeout"
+}
+interface Routing { fallback: "wait" | "next_ready" }   // default next_ready
+```
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/api/workers` | | `{ workers: WorkerInfo[], routing: Routing }`. Status is probed live, cached for 5 s. |
+| POST | `/api/workers` | `{name, kind, url, token?, model?, is_default?}` | `WorkerInfo` |
+| PATCH | `/api/workers/{id}` | any field; `token: ""` clears it | `WorkerInfo` |
+| DELETE | `/api/workers/{id}` | | 204 (409 for builtin or default) |
+| POST | `/api/workers/{id}/test` or `/api/workers/test` (unsaved form body) | | `{ok, latency_ms, models?: string[], device?, error?}` |
+| GET | `/api/workers/{id}/models` | | `{models: string[]}` (openai_compatible: `GET {url}/models`) |
+| PUT | `/api/workers/routing` | `Routing` | `Routing` |
+| POST | `/api/workers/{id}/download` | `{model_id?}` (default: the worker's suggested model) | 202 `{download}`; 403 not in the allowlist, 409 already running / not native |
+| POST | `/api/workers/{id}/download/cancel` | | `{download}` with `status: "cancelled"` (partial files removed); 409 if nothing is running |
+
+Notes (as built): the builtin "This Mac" mirrors `WORKER_URL`/`WORKER_TOKEN` from `.env` on every boot, so its kind, url and token can't be
+edited (422); the default worker can't be disabled or removed (409). PATCH/POST validate `kind`, `url` (http/https) and `name` (1–80).
+Each worker runs **one job at a time and workers run in parallel**. A job waits for its worker while that worker is `busy`; it falls back only when
+the worker is offline, model_missing or auth_failed (`next_ready`). With `wait` it stays queued.
+
+- `POST /api/jobs` (multipart field `worker_id`) and MCP `transcribe(worker_id?)` accept an optional `worker_id` (422 if unknown or disabled). If omitted, the default worker is used.
+  `Job` gains `worker_id`, `worker_label` (the worker actually used) and `worker_requested` (what was asked for, or null). The MCP result includes `worker`.
+- `openai_compatible` workers receive each chunk as a 16 kHz mono WAV through `POST {url}/audio/transcriptions` (`model`, `language` unless auto,
+  `prompt`, `response_format=verbose_json`; fall back to `json` when segments are unsupported, then segments = whole chunk). Timestamps are offset per chunk as now.
+- Fallback: when the chosen worker is offline and routing is `next_ready`, use the next ready worker in list order, and record the worker actually used.
+- Health gains `workers_ready: number`. The top pill uses the default worker's status. `Health.worker` also carries `suggested` and `download` (below).
+- The documents' machine label is the worker's: "Whisper large-v3-turbo · Apple M5 Max (MLX)", or "<model> · <device or name> (OpenAI-compatible)".
+
+## Model detection and download (change 11)
+- The native worker `/health` already has `model_present`, `model_id`, `model_path`. It adds `suggested: {model_id, size_bytes, reason}`
+  (Mac: `mlx-community/whisper-large-v3-turbo`, "Apple M5 Max, 36 GB unified") and `download: {status: "idle"|"running"|"done"|"failed", bytes, total, error}`.
+- Native worker `POST /download {model_id}` downloads into `~/.lmstudio/models/<model_id>`, with `huggingface_hub` from the existing `~/whisper-env`, so nothing is installed.
+  It's restricted to an allowlist (`WORKER_DOWNLOAD_ALLOWLIST`, default `mlx-community/whisper-large-v3-turbo`; 403 otherwise). If the model is already present it answers
+  `done` without downloading. The download runs in a child process: `download.bytes` = bytes on disk, `total` = Hub file sizes.
+- Native worker `POST /download/cancel` stops the child, removes the partial folder and sets `download.status: "cancelled"`.
+- App: `POST /api/workers/{id}/download` and `…/download/cancel` proxy them. While a download runs, SSE `health` is published every second (otherwise every 10 s).
+- `download.status`: `"idle" | "running" | "done" | "failed" | "cancelled"`.
+
+## Language detection (decision 2a)
+- With `language=auto` (also when omitted on `/v1`, `/openai/v1` and MCP), the app detects **once per job** before chunking. It uses ~30 s starting
+  just before the first speech (leading silence is skipped by RMS), **without the prompt**. Every chunk then runs with that language fixed, and the
+  Arabic lead-in rule applies when the result is `ar` and the prompt is Latin-only.
+- Native worker `POST /detect` (float32 16 kHz PCM, ≤ 30 s used) → `{language, probability, top:[{language, probability}]}`, the same call
+  mlx_whisper's transcribe uses. OpenAI-compatible workers: the window is transcribed with `verbose_json` and no prompt, and `language` is read from it.
+- If detection fails or `probability < 0.5`, the app falls back to auto-detection per chunk (logged).
+- `Job.language` = the detected code; `Job.language_source: "detected" | "chosen"` (UI: "Arabic (auto-detected)").
+
+## Call recording, two channels (change 14 + 14a, approved 2026-10-21)
+- The browser records a **stereo** webm/opus: **L = mic ("You")**, **R = system audio ("Others")**. Upload with `POST /api/jobs` and the field `channels=2`
+  (plus `source=record`). A normal upload has `channels=1` (the default).
+- The backend splits L and R with ffmpeg in the container, then runs the same pipeline on each channel: detect-first language (2a), chunking, the chosen worker.
+  It merges the segments by `start` and drops near-silent channel stretches (RMS gate) so silence on one side doesn't produce hallucinations.
+  Progress covers both channels.
+- `Segment` gains `speaker: "you" | "others" | null`. `Job` gains `channels: 1 | 2`.
+- Exports: txt with timestamps → `[MM:SS] You: text`; plain txt → `You: text` at each speaker change; srt/vtt → cue text prefixed with `You: ` / `Others: `; json → `speaker`.
+- Documents: the transcript in the user message uses `[MM:SS] You: …` lines when `channels=2`. The default prompt's "No speaker labels" rule becomes:
+  "If lines carry `You:` / `Others:`, `You` is the recording's owner and `Others` the other participants (possibly several people): attribute statements, decisions
+  and action-item owners accordingly; otherwise use no speaker labels." This applies to both documents.
+
+## Live transcription (P3.5, change 23, approved 2026-10-22)
+- Settings gain `live_default: false` (default) and `live_latency: "faster" | "balanced" | "accurate"` (default `balanced`; target ~3 / ~5 / ~8 s).
+- The browser keeps recording exactly as now (MediaRecorder → final upload). **In addition**, when Live is on, an AudioWorklet taps the mixed graph, resamples each channel to 16 kHz mono float32, and every step (faster 2.5 s, balanced 4 s, accurate 6 s) sends the last window (step + 2 s overlap, cut back to the nearest pause where possible) to:
+  - `POST /api/live/sessions` `{channels: 1|2, language: "auto"|code, prompt, worker_id?}` → `{session_id}`
+  - `POST /api/live/sessions/{id}/audio?channel=L|R&t0=<sec>` body = raw f32le PCM → `{segments:[{start,end,text,speaker,final:boolean}], language}`. Absolute times; overlap de-duplication is done server-side, and `final:false` marks the trailing in-progress line.
+  - `DELETE /api/live/sessions/{id}` at Stop or Discard.
+- The server detects the language on the first ~10 s of speech when auto (no prompt; same rule as 2a, including the Arabic lead-in), then fixes it for the session. Live sends to the chosen worker with **priority over queued batch jobs** for that slice, but never preempts a running batch chunk: if the worker is busy with a batch job, it returns `409 {"reason":"busy"}` and the UI shows "Live is paused while another job transcribes; recording continues". Offline → `503`.
+- Filler and silence filters apply to live segments too (mic-island gate on L).
+- Marks: the client keeps `[{t: sec, note: string}]` and sends them with the final upload: `POST /api/jobs` field `marks` (JSON). `Job.marks: {t, note}[]`. `PATCH /api/jobs/{id}` `{marks}` edits them later. Exports: txt-with-timestamps adds `[mm:ss] ⚑ note` lines, srt/vtt add a cue `⚑ note`, json includes `marks`. Documents: the user message interleaves `[MARK mm:ss] note` lines in time order; the default prompts treat them as owner-flagged important moments (highlight; action item or decision when it reads like one). The owner approves the wording diff.
+- **Backend details (built 2026-10-22):**
+  - `POST /api/live/sessions` → `201 {session_id, language, worker_id}` (`language` = null until detected when auto). `worker_id` must be an enabled worker (else 422); none = the default. `503 {"reason":"offline"}` if the worker is offline / model missing / auth failed; `429 {"reason":"too_many"}` above 8 open sessions.
+  - Audio: body ≤ 30 s (`413 too_large`), a multiple of 4 bytes with finite samples (`422 invalid`); `t0` required, ≥ 0; `channel=R` only on a 2-channel session (422). Errors are `{"reason", "error"}` with reason `busy` (409: a batch chunk is on the worker, or the worker itself said busy), `offline` (503), `not_found` (404: unknown, closed or expired; create a new session), `invalid`, `too_large`, `error` (502).
+  - **The response is a delta:** the segments that became final with this window plus the current trailing segment (`final:false`, at most one per channel). The previous `final:false` line is either re-sent as final (when this window starts after it, so it can't be re-heard) or replaced by this window's rendering. Times are absolute seconds; starts are monotonic per channel; `speaker` is `you`/`others` on 2-channel sessions, else null.
+  - De-dup: a segment ending inside final time (±0.3 s) is dropped; one that starts inside it loses the words repeating the end of the final text (match by words ending the old text and starting the new one; a 1-word match when the time overlap is ~1 word), or is dropped when it re-renders a final line (similarity ≥ 0.75) or is ≥ 80 % old time with no recognisable new words.
+  - Language (auto): detection runs on the speech collected so far (1-s stretches with RMS ≥ 0.01, without the prompt), provisionally from 2 s, and is fixed once 10 s of speech are in (p ≥ 0.5). Before the first detection the prompt is not sent (Auto + a Latin-only prompt translates); with a detected or chosen `ar`, the Arabic lead-in applies. If still unsure at 10 s: no more detection, Whisper auto-detects per window and the prompt is used as given (as batch per chunk).
+  - Filters: a silent window (every 1-s RMS below the gate) is not sent; L on calls sends only voiced islands (threshold from the mic's last 10 min); filler rules apply with no chunk-end rule (every window "ends", so that rule would drop real "Thanks everyone" lines); the call rule applies on 2-channel sessions.
+  - Expiry: no audio for 2 min → the session is gone (404) and its temp files are removed (swept every 15 s).
+  - Warm model: while a session is open on a native worker, its idle unload is held at ≥ 3 min (above the expiry), so the model stays loaded between windows even with `model_idle_unload_min: 0`; the setting is pushed back when the worker's last session ends.
+- **Marks, backend details:** at most 500, `t` seconds ≥ 0, `note` ≤ 500 characters (whitespace collapsed to one line; empty allowed). Stored sorted by `t`; invalid → 422. `PATCH /api/jobs/{id}` `{"marks": [...]}` replaces them and returns the Job. Retry copies them. A mark goes after the segments that start at or before it. Plain txt has no marks; srt/vtt mark cues last 2 s (`⚑` alone when there is no note); MCP `get_transcript` timestamps/srt/vtt include them. Documents: `[MARK MM:SS] note` lines (just `[MARK MM:SS]` without a note); a long translation's part gets the marks from its first segment up to the next part's first segment.
+- **Prompts:** `GET /api/prompts` items gain `default_changed: bool` and `default_text` (the new default, only when `default_changed`). `default_changed` = the owner's edited text is in use and the shipped default changed since that edit was saved (hash stored with each save; edits saved before tracking count as made against the default current at first boot). `POST /api/prompts/{kind}/reset` = "Use new default".

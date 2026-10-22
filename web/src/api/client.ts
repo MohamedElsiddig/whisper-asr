@@ -1,0 +1,149 @@
+import type { Health, Job, JobDetail, JobList, JobQuery, Lang, Provider, ProviderInput, ProviderModels, RetentionDryRun, Settings, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest } from "./types";
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+async function errorMessage(res: Response): Promise<string> {
+  try {
+    const body = await res.json();
+    const m = body?.error ?? body?.detail ?? body?.message;
+    if (typeof m === "string") return m;
+    if (m && typeof m === "object" && typeof m.error === "string") return m.error;
+    if (Array.isArray(m) && m[0]?.msg) return String(m[0].msg);
+  } catch {
+    /* not json */
+  }
+  return `${res.status} ${res.statusText || "request failed"}`;
+}
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, { headers: { Accept: "application/json" }, ...init });
+  if (!res.ok) throw new ApiError(res.status, await errorMessage(res));
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+const json = (method: string, body?: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json", Accept: "application/json" },
+  body: body === undefined ? undefined : JSON.stringify(body),
+});
+
+export function jobsQueryString(q: JobQuery): string {
+  const p = new URLSearchParams();
+  if (q.q?.trim()) p.set("q", q.q.trim());
+  if (q.status) p.set("status", q.status);
+  if (q.language) p.set("language", q.language);
+  if (q.since) p.set("since", q.since);
+  if (q.limit) p.set("limit", String(q.limit));
+  if (q.cursor) p.set("cursor", q.cursor);
+  const s = p.toString();
+  return s ? `?${s}` : "";
+}
+
+export const api = {
+  health: () => req<Health>("/api/health"),
+  stats: () => req<Stats>("/api/stats"),
+  settings: () => req<Settings>("/api/settings"),
+  saveSettings: (s: Partial<Settings>) => req<Settings>("/api/settings", json("PUT", s)),
+  dryRunSettings: (s: Partial<Settings>) => req<RetentionDryRun>("/api/settings?dry_run=1", json("PUT", s)),
+  jobs: (q: JobQuery = {}) => req<JobList>(`/api/jobs${jobsQueryString(q)}`),
+  job: (id: string) => req<JobDetail>(`/api/jobs/${encodeURIComponent(id)}`),
+  cancel: (id: string) => req<Job>(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+  retry: (id: string) => req<Job>(`/api/jobs/${encodeURIComponent(id)}/retry`, { method: "POST" }),
+  remove: (id: string) => req<void>(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  // Without provider_id the backend uses the default document provider.
+  documents: (id: string, providerId?: string) =>
+    req<Job>(`/api/jobs/${encodeURIComponent(id)}/documents`, providerId ? json("POST", { provider_id: providerId }) : { method: "POST" }),
+  providers: () => req<Provider[]>("/api/providers"),
+  workers: () => req<{ workers: WorkerInfo[]; routing: Routing }>("/api/workers"),
+  addWorker: (w: WorkerInput) => req<WorkerInfo>("/api/workers", json("POST", w)),
+  updateWorker: (id: string, w: Partial<WorkerInput> & { enabled?: boolean }) => req<WorkerInfo>(`/api/workers/${encodeURIComponent(id)}`, json("PATCH", w)),
+  removeWorker: (id: string) => req<void>(`/api/workers/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  testWorker: (id: string) => req<WorkerTest>(`/api/workers/${encodeURIComponent(id)}/test`, { method: "POST" }),
+  testWorkerDraft: (w: WorkerInput) => req<WorkerTest>("/api/workers/test", json("POST", w)),
+  workerModels: (id: string) => req<{ models: string[] }>(`/api/workers/${encodeURIComponent(id)}/models`),
+  setRouting: (r: Routing) => req<Routing>("/api/workers/routing", json("PUT", r)),
+  cancelDownload: (id: string) => req<unknown>(`/api/workers/${encodeURIComponent(id)}/download/cancel`, { method: "POST" }),
+  downloadModel: (id: string, modelId: string) => req<unknown>(`/api/workers/${encodeURIComponent(id)}/download`, json("POST", { model_id: modelId })),
+  prompts: () => req<DocPrompt[]>("/api/prompts"),
+  savePrompt: (k: PromptKind, text: string) => req<DocPrompt>(`/api/prompts/${k}`, json("PUT", { text })),
+  resetPrompt: (k: PromptKind) => req<DocPrompt>(`/api/prompts/${k}/reset`, { method: "POST" }),
+  promptVersions: (k: PromptKind) => req<PromptVersion[]>(`/api/prompts/${k}/versions`),
+  restorePrompt: (k: PromptKind, n: number) => req<DocPrompt>(`/api/prompts/${k}/versions/${n}/restore`, { method: "POST" }),
+  addProvider: (p: ProviderInput) => req<Provider>("/api/providers", json("POST", p)),
+  updateProvider: (id: string, p: Partial<ProviderInput> & { enabled?: boolean }) =>
+    req<Provider>(`/api/providers/${encodeURIComponent(id)}`, json("PATCH", p)),
+  removeProvider: (id: string) => req<void>(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  testProvider: (id: string) => req<Provider>(`/api/providers/${encodeURIComponent(id)}/test`, { method: "POST" }),
+  providerModels: (id: string, refresh = false) =>
+    req<ProviderModels>(`/api/providers/${encodeURIComponent(id)}/models${refresh ? "?refresh=1" : ""}`),
+};
+
+export const urls = {
+  audio: (id: string) => `/api/jobs/${encodeURIComponent(id)}/audio`,
+  exportFile: (id: string, fmt: "txt" | "srt" | "vtt" | "json", timestamps = false) =>
+    `/api/jobs/${encodeURIComponent(id)}/export.${fmt}${timestamps ? "?timestamps=1" : ""}`,
+  events: "/api/events",
+};
+
+export interface UploadOpts {
+  language: Lang;
+  prompt: string;
+  source: "upload" | "record";
+  workerId?: string | null;
+  /** Change 14: stereo call recording (L = You, R = Others). */
+  channels?: 1 | 2;
+  /** P3.5: marks taken while recording, [{t, note}] (sent as JSON). */
+  marks?: { t: number; note: string }[];
+  onProgress?: (loaded: number, total: number) => void;
+  signal?: AbortSignal;
+}
+
+/** Multipart upload via XHR so we get upload progress. */
+export function uploadJob(file: Blob, filename: string, o: UploadOpts): Promise<Job> {
+  return new Promise((resolve, reject) => {
+    const fd = new FormData();
+    fd.append("file", file, filename);
+    fd.append("language", o.language);
+    fd.append("prompt", o.prompt);
+    fd.append("source", o.source);
+    if (o.workerId) fd.append("worker_id", o.workerId);
+    if (o.channels === 2) fd.append("channels", "2");
+    if (o.marks?.length) fd.append("marks", JSON.stringify(o.marks));
+    const x = new XMLHttpRequest();
+    x.open("POST", "/api/jobs");
+    x.setRequestHeader("Accept", "application/json");
+    x.upload.onprogress = (e) => e.lengthComputable && o.onProgress?.(e.loaded, e.total);
+    x.onload = () => {
+      let body: any = null;
+      try {
+        body = JSON.parse(x.responseText);
+      } catch {
+        /* ignore */
+      }
+      if (x.status >= 200 && x.status < 300) return resolve(body as Job);
+      reject(new ApiError(x.status, uploadErrorMessage(x.status, body)));
+    };
+    x.onerror = () => reject(new ApiError(0, "Network error: the app is not reachable."));
+    x.onabort = () => reject(new ApiError(0, "Upload cancelled."));
+    o.signal?.addEventListener("abort", () => x.abort());
+    x.send(fd);
+  });
+}
+
+/** Human message for POST /api/jobs failures (413 / 415 / 507 / other). */
+export function uploadErrorMessage(status: number, body: any): string {
+  const raw = body?.error;
+  const server = typeof raw === "string" ? raw : typeof raw?.message === "string" ? raw.message : typeof body?.detail === "string" ? body.detail : "";
+  const base: Record<number, string> = {
+    413: "This file is larger than the upload limit.",
+    415: "This file can't be decoded. Use an audio file or a video with an audio track.",
+    507: "Not enough free disk space for this upload. Free some space or delete old jobs, then try again.",
+  };
+  if (base[status]) return server && !/^(file_too_large|unsupported|insufficient)/i.test(server) ? `${base[status]} (${server})` : base[status];
+  return server || `Upload failed (${status || "network"}).`;
+}

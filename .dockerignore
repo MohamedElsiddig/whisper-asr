@@ -1,0 +1,9 @@
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+**/.DS_Store
+web/dist
+run
+design
+.env
+qa

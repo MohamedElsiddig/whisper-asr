@@ -1,0 +1,94 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Whisper ASR: owner&#x27;s requests checklist</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@600&family=IBM+Plex+Sans:wght@400;600&display=swap"><style>:root{--bg:#f5f6f8;--card:#ffffff;--fg:#1b1f27;--muted:#596273;--line:#e1e5eb;--done:#1d6f3b;--doneb:#e2f3e7;--part:#835600;--partb:#fcefd2;--todo:#46505e;--todob:#eaedf1;--font-body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;--font-display:"IBM Plex Sans Condensed","IBM Plex Sans",system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#13161b;--card:#1b1f26;--fg:#e7e9ee;--muted:#9aa3b2;--line:#2b313b;--done:#86d9a0;--doneb:#173322;--part:#f1c46a;--partb:#372b11;--todo:#c5cbd4;--todob:#272c34;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#13161b;--card:#1b1f26;--fg:#e7e9ee;--muted:#9aa3b2;--line:#2b313b;--done:#86d9a0;--doneb:#173322;--part:#f1c46a;--partb:#372b11;--todo:#c5cbd4;--todob:#272c34;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 var(--font-body);margin:0}
+main{max-width:1040px;margin:0 auto;padding-block:32px 56px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+h1{font:600 30px/1.2 var(--font-display);margin:0 0 6px;text-wrap:balance}h2{font:600 19px/1.3 var(--font-display);margin:36px 0 10px;text-wrap:balance}
+p{color:var(--muted);margin:6px 0;max-width:75ch}strong{color:var(--fg)}
+.tw{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:var(--card)}table{width:100%;border-collapse:collapse;min-width:560px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:600}
+tr:last-child td{border-bottom:0}td:first-child{font-variant-numeric:tabular-nums}
+.pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
+.done{color:var(--done);background:var(--doneb)}.part{color:var(--part);background:var(--partb)}.todo{color:var(--todo);background:var(--todob)}
+.orig{margin-top:6px;padding:6px 10px;border-left:3px solid var(--line);color:var(--muted);font-size:13px}.orig span{display:block;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.05em}</style></head><body><main>
+<h1>Whisper ASR: owner&#x27;s requests checklist</h1>
+<p>Sources: the owner&#x27;s requests in the build session of 21 Oct 2026, in order, and the design decisions in <code>design/whisper-ui/decisions.md</code>. Where a later request changed an earlier one, the later one wins: the default language moved from Arabic to Auto, and document generation moved from &quot;Claude API&quot; to any provider.</p>
+<p><span class="pill done">Done</span> done (live and verified) · <span class="pill part">Partly</span> partly (built, verification or your keys still pending) · <span class="pill todo">Not yet</span> not yet (phase in brackets)</p>
+<h2>The plan: phases (P1, P2 …)</h2>
+<div class="tw"><table><thead><tr><th>Phase</th><th>Name</th><th>What it delivers</th><th>Status</th></tr></thead><tbody>
+<tr><td>P1</td><td>Mac console</td><td>Transcription on the Mac GPU with your LM Studio model, web console, history, exports, retention, OpenAI/Groq-compatible API, MCP for Claude and LM Studio, document generation setup</td><td><span class="pill done">Done</span> Done (QA passed, you tested it 21 Oct)</td></tr>
+<tr><td>P1.5</td><td>Workers and model detection</td><td>Choose which machine transcribes, use the laptop&#x27;s existing Whisper as-is, model-missing banner with download, Auto detect-first, key-based model lists</td><td><span class="pill done">Done</span> Done (QA passed 21 Oct)</td></tr>
+<tr><td>P1.6</td><td>Calls and polish</td><td>Record mic + call audio with You / Others labels, documents panel, actions on top, Upload another, visible buttons, regrouped toolbar, button contrast, watchdog, filler filter, git repo</td><td><span class="pill done">Done</span> Done (final QA passed 22 Oct); your test next</td></tr>
+<tr><td>P3.4</td><td>Safe recording (bug) + call filler fix</td><td>Recording keeps going when you switch pages; a recording bar on every page; partial audio is saved, never discarded; crash recovery; confirm before closing the tab; remove fake &quot;Thank you&quot; lines on calls</td><td><span class="pill done">Done</span> Done (QA passed 22 Oct)</td></tr>
+<tr><td>P3.5</td><td>Live transcription</td><td>Optional live transcript while recording (on/off switch); text appears a few seconds behind the speakers, labelled You/Others on calls, Mark moments; the full-quality pass replaces it on Stop</td><td><span class="pill part">Partly</span> Fully deployed 22 Oct (Live, Mark, latency switch, recorder layout, marks in documents); QA running</td></tr>
+<tr><td>P3.7</td><td>More accurate local model</td><td>Download Whisper large-v3 (full, 3.1 GB) into LM Studio; choose Turbo or Large-v3 per worker and per job; Live always uses Turbo; A/B test on your recordings to pick the default</td><td><span class="pill part">Partly</span> Design approved (Live model selectable too); being built; downloading Large-v3</td></tr>
+<tr><td>P4</td><td>Speakers</td><td>Speaker diarization: count speakers and label Speaker 1/2/3, rename them, combine with You/Others on calls</td><td><span class="pill todo">Not yet</span> Planned (after P3.5)</td></tr>
+<tr><td>P5</td><td>Meet and Teams</td><td>Import recorded or transcribed Google Meet and Microsoft Teams meetings with real participant names, attendance, title and calendar; keep local Whisper for the text and use the official transcript for who-spoke-when</td><td><span class="pill todo">Not yet</span> Planned (after P4)</td></tr>
+<tr><td>P6</td><td>Cloud transcription</td><td>Optional cloud transcription engines as workers: <strong>Groq and OpenAI</strong> (others later if wanted), chosen per job or as default, with keys in the UI; local stays the default</td><td><span class="pill todo">Not yet</span> Planned (after P5)</td></tr>
+<tr><td>P7</td><td>Laptop test</td><td>Add the RTX 4070 laptop&#x27;s existing Docker Whisper as a worker and test it on site</td><td><span class="pill todo">Not yet</span> Planned (you test later)</td></tr>
+<tr><td>P3</td><td>Real documents</td><td>Your own provider key generates both documents for real</td><td><span class="pill done">Done</span> Done (you tested it with OpenCode Go, 21 Oct)</td></tr>
+</tbody></table></div>
+<p>Order (owner, 22 Oct): P3.5 Live transcription → P3.7 Large-v3 model → P4 Speakers → P5 Meet and Teams → P6 Groq + OpenAI → P7 Laptop. Next phase starts when you say continue.</p>
+<h2>Original request: 21 Oct 2026</h2>
+<div class="tw"><table><thead><tr><th>#</th><th>Owner asked for</th><th>Status</th><th>Where we are</th></tr></thead><tbody>
+<tr><td>1</td><td>An app using the local Whisper model I downloaded (the record-transcripting one)</td><td><span class="pill done">Done</span></td><td>Uses the large-v3-turbo model from LM Studio on the Mac GPU, at about 35–45× realtime. A 26-minute meeting takes about 40 seconds.</td></tr>
+<tr><td>2</td><td>Architect it, then show design mockups (design-review) before building</td><td><span class="pill done">Done</span></td><td>The architecture is written. Every screen change was shown current vs new, and you said yes or no to each one before anything was built.</td></tr>
+<tr><td>3</td><td>Build and develop everything in Docker; keep the OS as clean as possible</td><td><span class="pill done">Done</span></td><td>The app, building and testing all run in Docker. The only piece outside is the small GPU worker, which reuses your existing Python setup. QA confirmed nothing new was installed on the Mac.</td></tr>
+<tr><td>4</td><td>HD images</td><td><span class="pill done">Done</span></td><td>Every review image is rendered at double resolution for your 2560×1440 screen.</td></tr>
+</tbody></table></div>
+<h2>Added during the build</h2>
+<div class="tw"><table><thead><tr><th>Item</th><th>Status</th></tr></thead><tbody>
+<tr><td>Localhost only</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Audio retention, configurable from the UI, default 1 week</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Retention for transcripts and documents too, each with a &quot;Never&quot; option and a confirm before deleting</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>No GPU or memory used when nothing is being transcribed (model unloads when idle)</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Max upload 5 GB, so whole meetings and video recordings work</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Generate the requirements document and English translation from a transcript</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Document provider can be Claude, OpenAI, OpenCode Zen, OpenCode Go or custom, with keys added in the UI</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Searchable model picker that lists the models my key can use, automatically</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Document A detects whether a meeting is about software or is a general meeting, and lists the points</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Transcripts in any language, documents always in English</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Generic dialect wording, machine name per document, long translations in parts, prompt editable from the UI</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>MCP server so Claude and LM Studio can call it</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Use Claude Desktop through MCP to write the documents with no API key</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Groq-compatible, so Hermes Agent can use it for speech-to-text</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Timestamps / Full text switch on the transcript</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>More noticeable switches and tabs everywhere</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Default language Auto</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Auto detects the language first, so English names don&#x27;t make Whisper translate the opening</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Pick which machine (host) the model runs on</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Detect a missing model and suggest a download for the machine</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Record both my mic and the other people in a call (e.g. a Slack huddle)</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Show who spoke: You vs Others, using two channels</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Clearer documents panel: one card per document, Open and PDF</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Transcript actions at the top and always reachable</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>&quot;New&quot; becomes &quot;Upload another&quot;</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Buttons clearly visible everywhere, including Test, Edit and Save</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Clearer header and toolbar (View · Transcript · Documents)</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Restart the worker automatically if a job stalls (watchdog)</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Remove Whisper&#x27;s fake filler lines</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Put the project in a git repository</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Patch Node.js for the 21 Oct security release (this project)</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Don&#x27;t use my provider credit in tests</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Button outlines at accessibility contrast (3:1)</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Separate file name for the timestamped .txt download</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>A muted call track shows a flat meter</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>The System page doesn&#x27;t call OpenCode with my key until I open a model picker</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Use the same app on my RTX 4070 laptop</td><td><span class="pill todo">Not yet</span> P7</td></tr>
+<tr><td>Recording must not stop or be lost when I switch to another page (bug found 22 Oct)</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Remove fake &quot;Thank you.&quot; lines on my side of call recordings</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Show the hidden (filtered) lines in the app when I want to see them</td><td><span class="pill todo">Not yet</span> Later (needs a small design)</td></tr>
+<tr><td>See the transcript live while recording, with an option to switch live transcription on or off</td><td><span class="pill part">Partly</span> Being built (P3.5)</td></tr>
+<tr><td>Mark important moments during a meeting (Mark button or M key) and see them in the transcript and documents</td><td><span class="pill part">Partly</span> Being built (P3.5)</td></tr>
+<tr><td>Option to transcribe with Groq or OpenAI instead of the Mac</td><td><span class="pill todo">Not yet</span> P6</td></tr>
+<tr><td>Use the more accurate Whisper large-v3 model (download it, choose per job; Live stays on Turbo)</td><td><span class="pill todo">Not yet</span> P3.7</td></tr>
+<tr><td>Detect how many people spoke and tell them apart (speaker diarization)</td><td><span class="pill todo">Not yet</span> P4</td></tr>
+<tr><td>Connect Google Meet: import recorded meetings with participant names and attendance</td><td><span class="pill todo">Not yet</span> P5</td></tr>
+<tr><td>Connect Microsoft Teams: import recorded meetings with participant names and attendance</td><td><span class="pill todo">Not yet</span> P5</td></tr>
+<tr><td>Name the real speakers on transcripts using the meeting&#x27;s own transcript, while keeping local Whisper quality</td><td><span class="pill todo">Not yet</span> P5</td></tr>
+<tr><td>Documents list the actual attendees, meeting title and date, with action items owned by named people</td><td><span class="pill todo">Not yet</span> P5</td></tr>
+<tr><td>A handoff note so another session can continue</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>OpenCode Go works from this app (it needs a session header and its own app name)</td><td><span class="pill done">Done</span></td></tr>
+</tbody></table></div>
+<p><strong>Score:</strong> 44 done · 2 partly · 9 not yet (55 items)</p>
+</main></body></html>

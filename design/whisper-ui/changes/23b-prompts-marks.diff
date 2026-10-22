@@ -1,0 +1,46 @@
+--- a/app/src/whisper_app/docs_gen/prompts.py	2026-10-22 15:53:28
++++ b/app/src/whisper_app/docs_gen/prompts.py	2026-10-22 15:53:35
+@@ -58,9 +58,14 @@
+ participants (possibly several people): attribute statements, decisions and action-item owners \
+ accordingly; otherwise use no speaker labels.
+ 
++Marks: a line `[MARK MM:SS] note` is a moment the owner flagged as important while recording, with an \
++optional note in their own words. A mark is not speech: never quote or translate it as something a \
++participant said.
++
+ The user message gives the recording metadata (file, duration, language, date, which machine \
+ transcribed it) and the timestamped transcript (`[MM:SS] text`, or `[MM:SS] You: text` / \
+-`[MM:SS] Others: text` for a two-channel call recording).
++`[MM:SS] Others: text` for a two-channel call recording), with any `[MARK MM:SS] note` lines in time \
++order.
+ """
+ 
+ SRS_TASK = _COMMON + """
+@@ -120,6 +125,17 @@
+ End with `<div class="foot">Meeting Notes — v0.1 DRAFT</div>`. The title comment holds a short meeting \
+ subject (e.g. `<!-- title: Q4 sales planning -->`).
+ 
++**Marks (every type).** Treat each `[MARK MM:SS] note` as an owner-flagged important moment and make \
++sure what was said at that moment is covered:
++- Meeting Notes: highlight it. Mention it in the Summary, and start the discussion point it falls in with \
++`<b>⚑ MM:SS</b>` followed by the note (if any).
++- SRS: make sure it is reflected in the requirements, decisions or open questions, with its time.
++- When the mark (its note, or what was said at that moment) reads like an action item or a decision, add \
++it to Action items or Decisions (time ref = the mark's time), unless it is already there. Don't invent an \
++owner or a due date the conversation doesn't give.
++- A mark without a note flags the moment only. Write each note in English, whatever language it was \
++typed in.
++
+ For every type: only what was said; derived wording must be traceable to the conversation. Mark uncertain \
+ names `<span class="unclear">[unclear]</span>`.
+ """
+@@ -157,6 +173,9 @@
+ - Mark uncertain proper nouns `<span class="sic">[sic]</span>` on first use and list them in the \
+ callout; mark unclear words `<span class="unclear">[unclear]</span>`; editorial insertions for \
+ readability go in `<i>[...]</i>`.
++- **Marks:** show each `[MARK MM:SS] note` as its own marker line at that point of the conversation, \
++between paragraphs: `<p class="editorial">⚑ MM:SS — marked by the owner: note</p>` (just "⚑ MM:SS — \
++marked by the owner" without a note; the note in English). Never merge a mark into the speech.
+ - Cover the whole recording (or the whole part, see Writing in parts). Every timestamp range must belong \
+ to a section or an editorial line.
+ - End with `<div class="foot">Transcript — <date short, e.g. 19 Oct 2026></div>`.

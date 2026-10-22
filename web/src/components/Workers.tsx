@@ -1,0 +1,454 @@
+import { useEffect, useId, useState } from "react";
+import { api } from "../api/client";
+import { loadHealth, loadWorkers, setRouting, setWorkers, useStore } from "../api/store";
+import type { Routing, WorkerInfo, WorkerInput, WorkerKind, WorkerTest } from "../api/types";
+import { fmtBytes, fmtLeft, fmtProgressBytes, relTime } from "../lib/format";
+import { modelState, shortModelId, useDownloadLeft } from "../lib/modelState";
+import { Icon } from "./Icons";
+import { idsToModels, ModelCombo } from "./ModelPicker";
+import { AddButton, SaveButton } from "./Buttons";
+
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+export const KIND_TAG: Record<WorkerKind, string> = { native: "native MLX", openai_compatible: "OpenAI-compatible" };
+const usableWorker = (w: WorkerInfo) => w.enabled && (w.status === "ready" || w.status === "busy");
+
+export function defaultWorker(list: WorkerInfo[] | null | undefined): WorkerInfo | null {
+  return list?.find((w) => w.is_default) ?? list?.[0] ?? null;
+}
+
+// ---------------------------------------------------------------- model missing / download
+function useStartDownload() {
+  const workers = useStore((s) => s.workers);
+  const h = useStore((s) => s.health);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  // Health (model_present / suggested / download) describes the DEFAULT worker, so the download goes there too.
+  // (QA 2026-10-21: it used to target the builtin "This Mac" even when another native worker was the default.)
+  const def = defaultWorker(workers);
+  const target = def && def.kind === "native" ? def : null;
+  const modelId = h?.worker.suggested?.model_id ?? h?.worker.model_id ?? null;
+  const start = async () => {
+    if (!target || !modelId) return setErr("No worker or suggested model to download.");
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.downloadModel(target.id, modelId);
+      loadHealth();
+    } catch (e) {
+      setErr(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const cancel = async () => {
+    if (!target) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.cancelDownload(target.id);
+      loadHealth();
+    } catch (e) {
+      setErr(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { start, cancel, busy, err, canStart: !!target && !!modelId };
+}
+
+function suggestionText(s: { model_id: string; size_bytes: number; reason: string } | null) {
+  if (!s) return null;
+  return (
+    <>
+      suggested: <code>{shortModelId(s.model_id)}</code> (MLX, {fmtBytes(s.size_bytes).replace(".00 ", " ")}) · why: {s.reason}
+    </>
+  );
+}
+
+/** Transcribe page banner (and the System worker row uses the same states). */
+export function ModelBanner({ inline = false }: { inline?: boolean }) {
+  const ms = modelState(useStore((s) => s.health));
+  const left = useDownloadLeft();
+  const dl = useStartDownload();
+  const modelId = useStore((s) => s.health?.worker.suggested?.model_id ?? s.health?.worker.model_id ?? "");
+  if (ms.kind === "ok") return null;
+  if (ms.kind === "downloading") {
+    const name = shortModelId(modelId);
+    return (
+      <div className={inline ? "wsub dl" : "mbanner dl"} role="status" aria-live="polite">
+        {!inline && <span className="mic2"><Icon name="dl" /></span>}
+        <div className="mt">
+          <b>Downloading {name || "model"}</b>
+          <span className="mono">{ms.pct}% · {fmtProgressBytes(ms.bytes, ms.total)}{left != null ? ` · ${fmtLeft(left)}` : ""}</span>
+          <div className="pbar" role="progressbar" aria-label="Model download" aria-valuenow={ms.pct} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${ms.pct}%` }} /></div>
+          {dl.err && <span className="merr" role="alert">{dl.err}</span>}
+        </div>
+        <button type="button" className="btn sm" disabled={dl.busy} onClick={dl.cancel}>{dl.busy ? "Cancelling…" : "Cancel"}</button>
+      </div>
+    );
+  }
+  return (
+    <div className={inline ? "wsub" : "mbanner"} role="status">
+      {!inline && <span className="mic2" aria-hidden="true">!</span>}
+      <div className="mt">
+        <b>{ms.cancelled ? "Download cancelled" : "Model not downloaded"}</b>
+        <span>{suggestionText(ms.suggested) ?? "the worker has no Whisper model in its folder"}</span>
+        {(ms.error || dl.err) && <span className="merr" role="alert">{dl.err ?? `last download failed: ${ms.error}`}</span>}
+      </div>
+      <button type="button" className="btn sm primary" disabled={dl.busy || !dl.canStart} onClick={dl.start}>
+        {dl.busy ? <span className="spin" aria-hidden="true" /> : <Icon name="dl" />}
+        {ms.error ? "Retry download" : ms.cancelled ? "Download again" : "Download to LM Studio folder"}
+      </button>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- Transcribe: worker select
+export function WorkerSelect({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+  const workers = useStore((s) => s.workers);
+  const uid = useId();
+  if (!workers || workers.length === 0) return null;
+  const def = defaultWorker(workers);
+  const note = (w: WorkerInfo) =>
+    w.status === "offline" ? " (offline)" : w.status === "model_missing" ? " (model missing)" : w.status === "auth_failed" ? " (auth failed)" : w.status === "busy" ? " (busy)" : "";
+  return (
+    <label className="wsel" htmlFor={`${uid}-w`}>
+      <span className="lab">Worker</span>
+      <select id={`${uid}-w`} className="sel" aria-label="Worker" value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="" title={def ? `${def.name}${note(def)}` : undefined}>Default · {def?.name ?? "—"}</option>
+        {workers
+          .filter((w) => w.enabled)
+          .map((w) => (
+            <option key={w.id} value={w.id} disabled={!usableWorker(w)}>
+              {w.name}{note(w)}
+            </option>
+          ))}
+      </select>
+    </label>
+  );
+}
+
+// ---------------------------------------------------------------- System: Workers card
+function StatusDot({ w }: { w: WorkerInfo }) {
+  const ms = modelState(useStore((s) => s.health));
+  const jobs = useStore((s) => s.jobs);
+  if (w.is_default && w.kind === "native" && ms.kind === "downloading") return <span className="wsdot busy"><span className="dot" />downloading {ms.pct}%</span>;
+  switch (w.status) {
+    case "ready":
+      return <span className="wsdot ok"><span className="dot" />ready</span>;
+    case "busy": {
+      const run = jobs.find((j) => j.status === "running" && (!j.worker_id || j.worker_id === w.id));
+      return <span className="wsdot busy"><span className="dot" />busy{run ? ` · ${run.filename}` : ""}</span>;
+    }
+    case "model_missing":
+      return <span className="wsdot warn"><span className="dot" />model missing</span>;
+    case "auth_failed":
+      return <span className="wsdot bad"><span className="dot" />auth failed</span>;
+    default:
+      return <span className="wsdot off"><span className="dot" />offline</span>;
+  }
+}
+
+function testText(t: WorkerTest): string {
+  if (!t.ok) return `✗ ${t.error || "unreachable"}`;
+  const parts = ["✓ reachable"];
+  if (t.models?.length) parts.push(`${t.models.length} ${t.models.length === 1 ? "model" : "models"}`);
+  if (t.latency_ms != null) parts.push(`${Math.round(t.latency_ms)} ms`);
+  return parts.join(" · ");
+}
+
+interface FormState {
+  name: string;
+  kind: WorkerKind;
+  url: string;
+  token: string;
+  model: string;
+}
+
+const URL_HINT: Record<WorkerKind, string> = { native: "http://192.168.1.20:9001", openai_compatible: "http://192.168.1.20:9000/v1" };
+
+export function validateWorker(f: FormState): string | null {
+  if (!f.name.trim()) return "Give the worker a name.";
+  if (!/^https?:\/\/[^\s/]+/.test(f.url.trim())) return "URL must start with http:// or https://";
+  if (f.kind === "openai_compatible" && !f.model.trim()) return "Pick or type the model to send.";
+  return null;
+}
+
+function WorkerForm({ initial, existing, onDone }: { initial?: WorkerInfo; existing?: boolean; onDone: () => void }) {
+  const uid = useId();
+  const [f, setF] = useState<FormState>({
+    name: initial?.name ?? "",
+    kind: initial?.kind ?? "openai_compatible",
+    url: initial?.url ?? "",
+    token: "",
+    model: initial?.model ?? "",
+  });
+  const [show, setShow] = useState(false);
+  const [test, setTest] = useState<WorkerTest | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [models, setModels] = useState<string[] | null>(null);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const upd = (k: keyof FormState, v: string) => {
+    setF((x) => ({ ...x, [k]: v }));
+    setErr(null);
+    if (k === "url" || k === "token" || k === "kind") setTest(null);
+  };
+  const oai = f.kind === "openai_compatible";
+
+  // Saved OpenAI-compatible worker: model list comes from the server.
+  useEffect(() => {
+    if (!existing || !initial || initial.kind !== "openai_compatible") return;
+    setModelsLoading(true);
+    api
+      .workerModels(initial.id)
+      .then((r) => setModels(r.models), () => setModels(null))
+      .finally(() => setModelsLoading(false));
+  }, [existing, initial]);
+
+  const body = (): WorkerInput => ({
+    name: f.name.trim(),
+    kind: f.kind,
+    url: f.url.trim(),
+    ...(f.token ? { token: f.token } : {}),
+    ...(oai ? { model: f.model.trim() || null } : { model: null }),
+  });
+
+  async function runTest() {
+    if (!/^https?:\/\//.test(f.url.trim())) return setErr("URL must start with http:// or https://");
+    setTesting(true);
+    setErr(null);
+    try {
+      // Unsaved changes are tested from the form body; an untouched saved worker uses its stored token.
+      const t = existing && initial && !f.token && f.url.trim() === initial.url ? await api.testWorker(initial.id) : await api.testWorkerDraft(body());
+      setTest(t);
+      if (t.models?.length) setModels(t.models);
+      if (oai && !f.model && t.models?.length) setF((x) => ({ ...x, model: t.models![0] }));
+    } catch (e) {
+      setTest({ ok: false, latency_ms: null, error: errText(e) });
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    const v = validateWorker(f);
+    if (v) return setErr(v);
+    setSaving(true);
+    try {
+      const w = existing && initial ? await api.updateWorker(initial.id, body()) : await api.addWorker(body());
+      setWorkers((list) => (list.some((x) => x.id === w.id) ? list.map((x) => (x.id === w.id ? w : x)) : [...list, w]));
+      loadWorkers(true);
+      onDone();
+    } catch (e2) {
+      setErr(errText(e2));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="wform" onSubmit={save} aria-label={existing ? `Edit ${initial?.name}` : "Add worker"} noValidate>
+      <label className="fl" htmlFor={`${uid}-n`}>
+        <span>Name</span>
+        <span className="field"><input id={`${uid}-n`} type="text" value={f.name} onChange={(e) => upd("name", e.target.value)} placeholder="Studio PC" autoFocus /></span>
+      </label>
+      <div className="fl">
+        <span id={`${uid}-k`}>Kind</span>
+        <div className="seg" role="group" aria-labelledby={`${uid}-k`}>
+          <button type="button" aria-pressed={f.kind === "native"} onClick={() => upd("kind", "native")} disabled={initial?.builtin}>Native worker</button>
+          <button type="button" aria-pressed={oai} onClick={() => upd("kind", "openai_compatible")} disabled={initial?.builtin}>OpenAI-compatible</button>
+        </div>
+      </div>
+      <label className="fl wide" htmlFor={`${uid}-u`}>
+        <span>URL</span>
+        <span className="field"><input id={`${uid}-u`} type="url" className="mono" value={f.url} onChange={(e) => upd("url", e.target.value)} placeholder={URL_HINT[f.kind]} spellCheck={false} /></span>
+      </label>
+      <label className="fl" htmlFor={`${uid}-t`}>
+        <span>{oai ? "API key" : "Worker token"} {existing && initial?.has_token && <small>saved {initial.token_hint} · leave empty to keep</small>}</span>
+        <span className="field">
+          <input id={`${uid}-t`} type={show ? "text" : "password"} className="mono" value={f.token} onChange={(e) => upd("token", e.target.value)} autoComplete="off" spellCheck={false} placeholder={oai ? "optional" : "X-Worker-Token"} />
+          <button type="button" className="show" aria-controls={`${uid}-t`} aria-pressed={show} onClick={() => setShow((s) => !s)}>{show ? "Hide" : "Show"}</button>
+        </span>
+      </label>
+      {oai && (
+        <div className="fl">
+          <span>Model <small>from /v1/models</small></span>
+          <ModelCombo
+            label={f.name || "Worker"}
+            value={f.model}
+            data={models ? { models: idsToModels(models) } : null}
+            loading={modelsLoading}
+            error={null}
+            onCommit={(m) => upd("model", m)}
+            lockedText={!models && !modelsLoading && !f.model ? "Test connection to load models" : undefined}
+          />
+        </div>
+      )}
+      <div className="facts">
+        <button type="button" className="btn sm" onClick={runTest} disabled={testing}>
+          {testing && <span className="spin" aria-hidden="true" />}Test connection
+        </button>
+        <span aria-live="polite">{test && <span className={`tres ${test.ok ? "ok" : "bad"}`}>{testText(test)}{test.ok && test.device ? ` · ${test.device}` : ""}</span>}</span>
+        {err && <span className="tres bad" role="alert">{err}</span>}
+        <span className="sp" />
+        <button type="button" className="btn sm" onClick={onDone}>Cancel</button>
+        <SaveButton
+          type="submit"
+          dirty={
+            existing && initial
+              ? f.name !== initial.name || f.url !== initial.url || f.kind !== initial.kind || !!f.token || (f.model || "") !== (initial.model || "")
+              : !!(f.name.trim() || f.url.trim())
+          }
+          busy={saving}
+          cleanLabel={existing ? "✓ Saved" : "Save"}
+        />
+      </div>
+    </form>
+  );
+}
+
+function WorkerRow({ w }: { w: WorkerInfo }) {
+  const [editing, setEditing] = useState(false);
+  const [test, setTest] = useState<WorkerTest | null>(null);
+  const [busy, setBusy] = useState<"" | "test" | "default" | "remove">("");
+  const [err, setErr] = useState<string | null>(null);
+  const ms = modelState(useStore((s) => s.health));
+  const showModel = w.is_default && w.kind === "native" && ms.kind !== "ok";   // health = the default worker
+
+  async function run(what: typeof busy, fn: () => Promise<void>) {
+    setBusy(what);
+    setErr(null);
+    try {
+      await fn();
+    } catch (e) {
+      setErr(errText(e));
+    } finally {
+      setBusy("");
+    }
+  }
+  const latency = test?.ok && test.latency_ms != null ? test.latency_ms : w.latency_ms;
+  const sub = w.status === "offline" || w.status === "auth_failed" ? (w.last_seen_at ? `last seen ${relTime(w.last_seen_at)}` : "never seen") : latency != null ? `${Math.round(latency)} ms` : "";
+  const dev = showModel ? `${w.device ?? "this Mac"} · ${ms.kind === "downloading" ? "downloading model" : "model not downloaded"}` : w.model_line ?? ([w.device, w.model].filter(Boolean).join(" · ") || "—");
+
+  return (
+    <li className={editing ? "editing" : undefined}>
+      <div className="wrow">
+        <div className="wname">
+          <b>{w.name}</b>
+          <span className="ktag">{KIND_TAG[w.kind]}</span>
+          <small title={w.url}>{w.url}</small>
+        </div>
+        {w.has_token ? (
+          <span className="kst on"><span className="dot" />{w.kind === "native" ? "token" : "key"} saved <code>{w.token_hint ?? "••••"}</code></span>
+        ) : (
+          <span className="kst off"><span className="dot" />no auth</span>
+        )}
+        <div className="wst" aria-live="polite">
+          <StatusDot w={w} />
+          {sub && <small>{sub}</small>}
+        </div>
+        <div className="wdev">{dev}</div>
+        <label className="radio">
+          <input
+            type="radio"
+            name="defwk"
+            checked={w.is_default}
+            disabled={busy === "default" || !w.enabled}
+            onChange={() =>
+              run("default", async () => {
+                await api.updateWorker(w.id, { is_default: true });
+                setWorkers((l) => l.map((x) => ({ ...x, is_default: x.id === w.id })));
+                loadWorkers(true);
+              })
+            }
+          />
+          <span>Default</span>
+        </label>
+        <div className="pacts">
+          <button type="button" className="btn sm" disabled={busy === "test"} onClick={() => run("test", async () => setTest(await api.testWorker(w.id)))}>
+            {busy === "test" && <span className="spin" aria-hidden="true" />}Test
+          </button>
+          <button type="button" className="btn sm ghost" aria-expanded={editing} onClick={() => setEditing((e) => !e)} style={editing ? { color: "var(--primary)" } : undefined}>Edit</button>
+          {!w.builtin && (
+            <button
+              type="button"
+              className="btn sm ghost danger"
+              disabled={busy === "remove" || w.is_default}
+              title={w.is_default ? "Make another worker the default first" : undefined}
+              onClick={() => {
+                if (!confirm(`Remove ${w.name}?`)) return;
+                run("remove", async () => {
+                  await api.removeWorker(w.id);
+                  setWorkers((l) => l.filter((x) => x.id !== w.id));
+                });
+              }}
+            >
+              Remove
+            </button>
+          )}
+        </div>
+      </div>
+      {test && !test.ok && <div className="perr" role="alert">✗ {test.error || "unreachable"}</div>}
+      {test?.ok && <div className="wtest" role="status">{testText(test)}{test.device ? ` · ${test.device}` : ""}</div>}
+      {err && <div className="perr" role="alert">{err}</div>}
+      {showModel && <ModelBanner inline />}
+      {editing && (
+        <div className="padd" style={{ paddingTop: 0 }}>
+          <WorkerForm initial={w} existing onDone={() => setEditing(false)} />
+        </div>
+      )}
+    </li>
+  );
+}
+
+export function WorkersCard() {
+  const workers = useStore((s) => s.workers);
+  const routing = useStore((s) => s.routing);
+  const error = useStore((s) => s.workersError);
+  const [adding, setAdding] = useState(false);
+  const [rErr, setRErr] = useState<string | null>(null);
+  const setRoute = async (fallback: Routing["fallback"]) => {
+    setRErr(null);
+    const prev = routing;
+    setRouting({ fallback });
+    try {
+      setRouting(await api.setRouting({ fallback }));
+    } catch (e) {
+      if (prev) setRouting(prev);
+      setRErr(errText(e));
+    }
+  };
+  return (
+    <section className="card" aria-labelledby="h-wk" id="workers" style={{ gridColumn: "1 / -1" }}>
+      <div className="ch">
+        <h2 id="h-wk">Workers</h2>
+        <span className="note left">which machine transcribes</span>
+      </div>
+      {!workers ? (
+        <div className="hint" role={error ? "alert" : undefined} aria-busy={!error}>
+          {error ? <>Couldn't load workers: {error} <button type="button" className="btn sm" onClick={() => loadWorkers(true)}>Retry</button></> : "Loading workers…"}
+        </div>
+      ) : (
+        <ul className="prov wlist">
+          {workers.map((w) => <WorkerRow key={w.id} w={w} />)}
+          <li className="padd">
+            <AddButton aria-expanded={adding} onClick={() => setAdding((a) => !a)}>Add worker</AddButton>
+            {adding && <WorkerForm onDone={() => setAdding(false)} />}
+          </li>
+          <li className="padd" style={{ borderBottom: 0 }}>
+            <fieldset className="route">
+              <legend>If the default is offline:</legend>
+              <label className="radio"><input type="radio" name="route" checked={routing?.fallback === "wait"} onChange={() => setRoute("wait")} /><span>wait</span></label>
+              <label className="radio"><input type="radio" name="route" checked={(routing?.fallback ?? "next_ready") === "next_ready"} onChange={() => setRoute("next_ready")} /><span>use the next ready worker</span></label>
+              {rErr && <span className="tres bad" role="alert">{rErr}</span>}
+            </fieldset>
+          </li>
+        </ul>
+      )}
+      <div className="foot">The app stays on localhost. Remote workers are reached from this Mac only; use a token on the LAN.</div>
+    </section>
+  );
+}

@@ -1,0 +1,373 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, urls } from "../api/client";
+import { upsertJob, useStore } from "../api/store";
+import type { Job, JobDetail } from "../api/types";
+import { audioDeletedNote, jobLanguage, fmtAudio, fmtClock, fmtLeft, fmtProgressBytes, fmtSec, plural, relTime } from "../lib/format";
+import { healthView } from "../lib/health";
+import { hrefFor, navigate } from "../lib/router";
+import { cancelUpload, dismissUpload, type UploadState } from "../lib/upload";
+import { useNow } from "../lib/useNow";
+import { ExportBar, UploadAnother, type NewAction } from "./ExportBar";
+import { Icon } from "./Icons";
+import { AudioPlayerBar, useAudio } from "./Player";
+import { activeIndex, markedOnly, TranscriptBody, useTranscriptView, ViewToggle } from "./Transcript";
+import { LiveList } from "./Live";
+import { useRecorderCtxOptional } from "../lib/RecorderContext";
+
+function JobHeader({ job, children }: { job: Job; children?: React.ReactNode }) {
+  const now = useNow(5000);
+  const parts: string[] = [];
+  if (job.audio_sec != null) parts.push(job.audio_sec < 60 ? `${fmtSec(job.audio_sec)} s` : fmtAudio(job.audio_sec));
+  const langText = jobLanguage(job);
+  if (langText !== "—") parts.push(langText);
+  if (job.status === "done") {
+    parts.push(plural(job.segment_count, "segment"));
+    parts.push(relTime(job.finished_at ?? job.created_at, now));
+  } else if (job.status === "running") parts.push(`started ${relTime(job.started_at ?? job.created_at, now)}`);
+  else parts.push(relTime(job.created_at, now));
+  if (job.worker_label && job.status !== "queued") parts.push(`on ${job.worker_label}`);
+  // Change 18: the status leads the meta line instead of a separate badge (text + colour, never colour alone).
+  const status =
+    job.status === "done" ? <span className="jst ok">✓ Done</span>
+    : job.status === "running" ? <span className="jst run">● Running</span>
+    : job.status === "queued" ? <span className="jst wait">Queued · #{job.queue_position ?? "?"}</span>
+    : job.status === "failed" ? <span className="jst bad">✗ Failed</span>
+    : <span className="jst wait">Cancelled</span>;
+  return (
+    <div className="ch jh">
+      <span className="fic"><Icon name="note" size={12} /></span>
+      <div className="fname">
+        <h2 id={`h-job-${job.id}`} className="fn" title={job.filename}>{job.filename}</h2>
+        <small>{status} · {parts.join(" · ")}</small>
+      </div>
+      <div className="right">{children}</div>
+    </div>
+  );
+}
+
+/** Seconds under a minute ("1.38 s"), clock format above ("3:12:00.0"). */
+function dur(sec: number | null, digits: number) {
+  if (sec == null) return "—";
+  return sec < 60 ? <>{fmtSec(sec, digits)}<small>s</small></> : fmtAudio(sec);
+}
+
+function Stats({ job }: { job: Job }) {
+  const dash = job.status !== "done";
+  return (
+    <div className="stats">
+      <div><div className="micro">Audio</div><b>{dur(job.audio_sec, 1)}</b></div>
+      <div><div className="micro">Processed</div><b>{dash ? "—" : dur(job.processing_sec, 2)}</b></div>
+      <div><div className="micro">Speed</div><b>{!dash && job.speed_x != null ? <>{job.speed_x.toFixed(1)}<small>×</small></> : "—"}</b></div>
+      <div><div className="micro">Language</div><b>{job.language ?? "—"}</b></div>
+      <div><div className="micro">Segments</div><b>{dash && !job.segment_count ? "—" : job.segment_count}</b></div>
+    </div>
+  );
+}
+
+export function QueueList({ exclude }: { exclude?: string }) {
+  const jobs = useStore((s) => s.jobs);
+  const queued = useMemo(
+    () => jobs.filter((j) => j.status === "queued" && j.id !== exclude).sort((a, b) => (a.queue_position ?? 1e9) - (b.queue_position ?? 1e9) || a.created_at.localeCompare(b.created_at)),
+    [jobs, exclude],
+  );
+  if (!queued.length) return null;
+  return (
+    <div className="queue" aria-label="Queue">
+      <div className="qh"><span className="micro">Queued · {queued.length}</span><span className="micro plain">one job at a time on the GPU</span></div>
+      {queued.map((j, i) => (
+        <div className="qr" key={j.id}>
+          <span className="badge wait">{j.queue_position ?? i + 1}</span>
+          <div className="n"><a href={hrefFor.job(j.id)} title={j.filename}>{j.filename}</a></div>
+          <span className="d">{fmtAudio(j.audio_sec)}</span>
+          <button
+            type="button"
+            className="iconbtn"
+            aria-label={`Remove ${j.filename} from queue`}
+            onClick={async () => {
+              try {
+                upsertJob(await api.cancel(j.id));
+              } catch {
+                /* the job event will correct it */
+              }
+            }}
+          >
+            <Icon name="x" />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function fmtEta(s: number | null): string {
+  return s == null || !isFinite(s) ? "" : `~${fmtLeft(s)}`;
+}
+
+/** Chunk N of M for long audio (~15-min chunks). Uses chunks_* when sent, else derives from progress. */
+export function chunkLabel(job: Pick<Job, "progress" | "chunks_done" | "chunks_total">): string | null {
+  const total = job.chunks_total;
+  if (!total || total < 2) return null;
+  const done = job.chunks_done ?? Math.floor(job.progress * total);
+  return `chunk ${Math.min(total, done + 1)} of ${total}`;
+}
+
+export function UploadCard({ u }: { u: UploadState }) {
+  const now = useNow(1000);
+  const pct = u.total ? Math.min(100, Math.round((u.loaded / u.total) * 100)) : 0;
+  const elapsed = (performance.now() - u.startedAt) / 1000;
+  const rate = elapsed > 0.5 ? u.loaded / elapsed : 0;
+  const left = rate > 0 && u.loaded < u.total ? (u.total - u.loaded) / rate : null;
+  void now;
+  return (
+    <section className="card job" aria-label={`Uploading ${u.name}`}>
+      <div className="ch jh">
+        <span className="fic"><Icon name="up" size={12} /></span>
+        <div className="fname">
+          <h2 className="fn" title={u.name}>{u.name}</h2>
+          <small>{u.error ? "upload failed" : pct >= 100 ? "upload done · waiting for the server…" : "uploading to this Mac"}</small>
+        </div>
+        <div className="right">
+          {u.error ? (
+            <>
+              <span className="badge fail">failed</span>
+              <button type="button" className="btn sm" onClick={dismissUpload}>Dismiss</button>
+            </>
+          ) : (
+            <>
+              <span className="badge run"><span className="dot" />uploading</span>
+              <button type="button" className="btn sm" onClick={cancelUpload}>Cancel</button>
+            </>
+          )}
+        </div>
+      </div>
+      {u.error ? (
+        <div className="tbox err" role="alert">{u.error}</div>
+      ) : (
+        <div className="prog" aria-live="polite" style={{ paddingBottom: 14 }}>
+          <div className="line">
+            <b>Uploading… {pct}%</b>
+            <span className="mono" style={{ fontSize: 11.5 }}>· {fmtProgressBytes(u.loaded, u.total)}{left != null ? ` · ${fmtLeft(left)}` : ""}</span>
+          </div>
+          <div className="pbar" role="progressbar" aria-label="Upload progress" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+            <i style={{ width: `${pct}%` }} />
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function CancelButton({ job }: { job: Job }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      type="button"
+      className="btn sm"
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        try {
+          upsertJob(await api.cancel(job.id));
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      Cancel
+    </button>
+  );
+}
+
+function RetryButton({ job }: { job: Job }) {
+  const [err, setErr] = useState<string | null>(null);
+  if (!job.audio_available) return <span className="note">audio deleted · can't retry</span>;
+  return (
+    <>
+      {err && <span className="note" role="alert" style={{ color: "var(--red)" }}>{err}</span>}
+      <button
+        type="button"
+        className="btn sm"
+        onClick={async () => {
+          try {
+            const n = await api.retry(job.id);
+            upsertJob(n);
+            navigate(hrefFor.job(n.id));
+          } catch (e) {
+            setErr(e instanceof Error ? e.message : String(e));
+          }
+        }}
+      >
+        <Icon name="restart" />Retry
+      </button>
+    </>
+  );
+}
+
+function RunningCard({ job }: { job: JobDetail }) {
+  const [view, setView] = useTranscriptView();
+  const chunk = chunkLabel(job);
+  const pct = Math.round(Math.min(1, Math.max(0, job.progress)) * 100);
+  const pos = job.audio_sec != null ? job.progress * job.audio_sec : null;
+  const segs = job.segments ?? [];
+  const last = segs[segs.length - 1];
+  // P3.5: a recording made with Live shows its live draft (dimmed) while the full-quality pass runs.
+  const draft = useRecorderCtxOptional()?.draftFor(job.id) ?? null;
+  return (
+    <section className="card job" aria-labelledby={`h-job-${job.id}`}>
+      <JobHeader job={job}>
+        {!draft && <ViewToggle view={view} onChange={setView} />}
+        <CancelButton job={job} />
+      </JobHeader>
+      <div className="prog" aria-live="polite">
+        <div className="line">
+          <b>{draft ? `Finalizing full-quality transcript… ${pct}%` : `transcribing… ${pct}%`}</b>
+          {draft && draft.marks.length > 0 && <span className="chunk">· marks are kept</span>}
+          {chunk && <span className="chunk">· {chunk}</span>}
+          {pos != null && job.audio_sec != null && (
+            <span className="mono" style={{ fontSize: 11.5 }}>
+              · {fmtClock(pos)} of {fmtClock(job.audio_sec)}{job.eta_sec != null ? ` · ${fmtEta(job.eta_sec)}` : ""}
+            </span>
+          )}
+        </div>
+        <div className="pbar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Transcription progress (estimated)">
+          <i style={{ width: `${pct}%` }} />
+        </div>
+      </div>
+      {draft ? (
+        <div className="ldraft">
+          <div className="micro">Live draft · will be replaced</div>
+          <LiveList lines={draft.lines} marks={draft.marks} two={job.channels === 2} language={job.language ?? null} dim editable={false} />
+        </div>
+      ) : (
+        segs.length > 0 && (
+          <div style={{ marginTop: 6 }}>
+            <TranscriptBody view={view} segments={segs} active={-1} language={job.language ?? job.language_req} partial={last ? last.end : null} canSeek={false} live />
+          </div>
+        )
+      )}
+      <QueueList exclude={job.id} />
+    </section>
+  );
+}
+
+function QueuedCard({ job }: { job: JobDetail }) {
+  const ahead = (job.queue_position ?? 1) - 1;
+  const draft = useRecorderCtxOptional()?.draftFor(job.id) ?? null;
+  // While the worker can't take jobs, say so instead of "starts after the current job" (QA 2026-10-21).
+  const health = useStore((s) => s.health);
+  const blocked = health?.error ? healthView(health, null) : null;
+  return (
+    <section className="card job" aria-labelledby={`h-job-${job.id}`}>
+      <JobHeader job={job}>
+        <CancelButton job={job} />
+      </JobHeader>
+      <div className="tbox">
+        {blocked ? (
+          <>{blocked.label}{blocked.hint ? ` (${blocked.hint})` : ""} · this job waits in the queue and starts when the worker is back{ahead > 0 ? ` · ${plural(ahead, "job")} ahead` : ""}.</>
+        ) : (
+          <>Waiting for the GPU{ahead > 0 ? ` · ${plural(ahead, "job")} ahead` : " · starts after the current job"}.</>
+        )}
+      </div>
+      {draft && (
+        <div className="ldraft">
+          <div className="micro">Live draft · will be replaced{draft.marks.length ? " · marks are kept" : ""}</div>
+          <LiveList lines={draft.lines} marks={draft.marks} two={job.channels === 2} language={job.language ?? null} dim editable={false} />
+        </div>
+      )}
+      <QueueList exclude={job.id} />
+    </section>
+  );
+}
+
+function EndedCard({ job, onNew }: { job: JobDetail; onNew: (a: NewAction) => void }) {
+  const failed = job.status === "failed";
+  return (
+    <section className="card job" aria-labelledby={`h-job-${job.id}`}>
+      <JobHeader job={job} />
+      <div className={`tbox${failed ? " err" : ""}`} role={failed ? "alert" : undefined}>
+        {failed ? <>Transcription failed: {job.error ?? "unknown error"}</> : "This job was cancelled before it finished."}
+      </div>
+      <Stats job={job} />
+      <div className="acts">
+        <RetryButton job={job} />
+        <button type="button" className="btn sm primary push" onClick={() => onNew("file")}><Icon name="up" />Upload another</button>
+      </div>
+    </section>
+  );
+}
+
+function DoneCard({ job, onNew }: { job: JobDetail; onNew: (a: NewAction) => void }) {
+  const [view, setView] = useTranscriptView();
+  const retention = useStore((s) => s.settings?.audio_retention_days);
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const segs = job.segments ?? [];
+  const dur = job.audio_sec ?? (segs.length ? segs[segs.length - 1].end : 0);
+  const a = useAudio(audioRef, dur);
+  // P3.5 marks: flag rows, jump list and "Show only marked moments"
+  const marks = job.marks ?? [];
+  const [marksOnly, setMarksOnly] = useState(false);
+  const [jumping, setJumping] = useState(false);
+  useEffect(() => {
+    if (!jumping) return;
+    const t = setTimeout(() => setJumping(false), 300);
+    return () => clearTimeout(t);
+  }, [jumping]);
+  const jumpTo = (t: number) => {
+    a.seek(t, false);
+    setJumping(true); // scroll the list to the moment once
+  };
+  const active = job.audio_available ? activeIndex(segs, a.time) : -1;
+  // Reset the player when switching jobs.
+  useEffect(() => {
+    audioRef.current?.pause();
+  }, [job.id]);
+  return (
+    <section className="card job done" aria-labelledby={`h-job-${job.id}`}>
+      <JobHeader job={job}>
+        <UploadAnother onNew={onNew} />
+      </JobHeader>
+      {/* Change 15/18: sticky grouped toolbar (View · Transcript · Documents) + documents, then player, transcript, stats */}
+      <ExportBar job={job} view={segs.length > 0 ? view : null} onView={setView} marksOnly={marksOnly} onMarksOnly={setMarksOnly} onMark={jumpTo} />
+      {job.audio_available ? (
+        <>
+          <audio ref={audioRef} src={urls.audio(job.id)} preload="metadata" />
+          <AudioPlayerBar audioRef={audioRef} time={a.time} playing={a.playing} duration={a.duration} segments={segs} seek={a.seek} />
+        </>
+      ) : (
+        <div className="noaudio">
+          <Icon name="note" />
+          {audioDeletedNote(retention)} · the transcript is kept
+        </div>
+      )}
+      {segs.length ? (
+        <TranscriptBody
+          view={view}
+          segments={marksOnly && marks.length ? markedOnly(segs, marks) : segs}
+          active={marksOnly && marks.length ? -1 : active}
+          onSeek={(t) => a.seek(t)}
+          language={job.language}
+          canSeek={job.audio_available}
+          follow={a.playing || jumping}
+          marks={marks}
+          onMark={jumpTo}
+        />
+      ) : (
+        <div className="tbox segs-empty">{job.segment_count ? "Loading transcript…" : "No speech was detected in this recording."}</div>
+      )}
+      <Stats job={job} />
+    </section>
+  );
+}
+
+export function JobCard({ job, onNew }: { job: JobDetail; onNew: (a: NewAction) => void }) {
+  switch (job.status) {
+    case "running":
+      return <RunningCard job={job} />;
+    case "queued":
+      return <QueuedCard job={job} />;
+    case "done":
+      return <DoneCard job={job} onNew={onNew} />;
+    default:
+      return <EndedCard job={job} onNew={onNew} />;
+  }
+}

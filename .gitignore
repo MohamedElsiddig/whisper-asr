@@ -1,0 +1,10 @@
+.env
+run/
+**/__pycache__/
+**/.pytest_cache/
+web/node_modules/
+web/dist/
+.DS_Store
+qa/
+design/whisper-ui/review-out/
+*.log

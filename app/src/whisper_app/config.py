@@ -1,0 +1,79 @@
+"""Settings from env (pydantic-settings). Runtime-editable values live in the DB (see db.settings)."""
+import os
+from functools import cached_property
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+LANGS = ("ar", "en", "auto")
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=None, extra="ignore")
+
+    worker_url: str = "http://host.docker.internal:9001"
+    worker_token: str = ""
+    worker_retry_sec: float = 10.0
+    worker_probe_ttl: float = 5.0   # worker status probes are cached this long
+
+    # Seeds for runtime settings (stored in the DB on first boot, then edited via PUT /api/settings).
+    # Retention seeds; "" or "null" = keep forever.
+    audio_retention_days: str = "7"
+    transcript_retention_days: str = ""
+    document_retention_days: str = ""
+    model_idle_unload_min: float = Field(5, ge=0, le=1440)
+    default_language: str = "auto"
+    max_upload_mb: int = Field(5120, ge=1, le=51200)
+
+    # Seeds for document providers (first boot only).
+    anthropic_api_key: str = ""
+    openai_api_key: str = ""
+    opencode_api_key: str = ""
+    openai_model: str = ""
+    opencode_model: str = ""
+
+    data_dir: str = "/data"
+    output_dir: str = "/output"
+    host_home: str = "/Users/you"
+    host_output_dir: str = ""          # Mac path of OUTPUT_DIR; default <HOST_HOME>/Downloads/whisper-asr
+    allowed_dirs: str = ""             # comma-separated; default Downloads,Desktop,Documents under HOST_HOME
+    static_dir: str = "/app/static"
+    chromium_path: str = "/usr/bin/chromium"
+    default_speed_x: float = 25.0
+    app_internal_url: str = "http://127.0.0.1:9000"  # used by the stdio MCP proxy
+    api_key: str = ""  # optional: if set, /v1 and /openai/v1 require "Authorization: Bearer <API_KEY>"
+
+    def retention_seed(self, name: str) -> int | None:
+        raw = str(getattr(self, name)).strip().lower()
+        if raw in ("", "null", "none", "never"):
+            return None
+        days = int(raw)
+        if not 0 <= days <= 36500:
+            raise ValueError(f"{name.upper()} must be 0..36500 or empty")
+        return days
+
+    @cached_property
+    def allowed_dir_list(self) -> list[str]:
+        if self.allowed_dirs.strip():
+            raw = [d.strip() for d in self.allowed_dirs.split(",") if d.strip()]
+        else:
+            raw = ["~/Downloads", "~/Desktop", "~/Documents"]
+        return [self.expand_home(d) for d in raw]
+
+    @cached_property
+    def host_output_path(self) -> str:
+        return self.host_output_dir or os.path.join(self.host_home, "Downloads", "whisper-asr")
+
+    def expand_home(self, path: str) -> str:
+        if path == "~" or path.startswith("~/"):
+            return self.host_home + path[1:]
+        return path
+
+    @property
+    def db_path(self) -> str:
+        return os.path.join(self.data_dir, "app.db")
+
+    def sub(self, name: str) -> str:
+        p = os.path.join(self.data_dir, name)
+        os.makedirs(p, exist_ok=True)
+        return p

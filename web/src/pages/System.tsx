@@ -1,0 +1,310 @@
+import { Fragment, useEffect, useState } from "react";
+import { api } from "../api/client";
+import { setSettings, useStore } from "../api/store";
+import { CopyButton } from "../components/ExportBar";
+import { ProvidersCard } from "../components/ProvidersCard";
+import { SaveButton } from "../components/Buttons";
+import { PromptsCard } from "../components/PromptsCard";
+import { WorkersCard } from "../components/Workers";
+import { API_BASE, FALLBACK } from "../lib/constants";
+import { deletionSummary, engineOf, fmtGB, fmtLimit, fmtUptime, relTime } from "../lib/format";
+import type { Settings } from "../api/types";
+
+function WorkerCard() {
+  const h = useStore((s) => s.health);
+  const w = h?.worker;
+  const online = !!w?.online && h?.status !== "worker_offline";
+  const pct = w && w.total_mem_bytes ? Math.min(100, (w.active_mem_bytes / w.total_mem_bytes) * 100) : 0;
+  return (
+    <section className="card" aria-labelledby="h-worker" style={{ gridRow: "span 2" }}>
+      <div className="ch">
+        <h2 id="h-worker">Worker</h2>
+        <span className="note left">native MLX on this Mac</span>
+        <span className="end">
+          {!h ? (
+            <span className="pill neutral"><span className="dot" />checking…</span>
+          ) : !online ? (
+            <span className="pill bad"><span className="dot" />Offline<span className="hint">· run: make up</span></span>
+          ) : w?.model_loaded ? (
+            <span className="pill ok"><span className="dot" />Running · model loaded</span>
+          ) : (
+            <span className="pill idle"><span className="dot" />model unloaded · idle</span>
+          )}
+        </span>
+      </div>
+      <dl className="kv">
+        <dt>Host</dt>
+        <dd>this Mac · {w?.device ?? `Apple ${FALLBACK.device}`}{w ? ` · ${fmtGB(w.total_mem_bytes, 0)} GB unified` : ""}</dd>
+        <dt>Runtime</dt>
+        <dd>{w?.runtime ?? FALLBACK.runtime}</dd>
+        <dt>Model</dt>
+        <dd><span className="pill model">{w?.model ?? FALLBACK.model} · {engineOf(w?.runtime)} · {w?.dtype ?? FALLBACK.dtype}</span></dd>
+        <dt>Model path</dt>
+        <dd style={{ flexWrap: "nowrap" }}>
+          <span className="path">{w?.model_path || "—"}</span>
+          {w?.model_path && <CopyButton text={w.model_path} label="" ariaLabel="Copy model path" className="iconbtn" />}
+        </dd>
+        <dt>Model memory</dt>
+        <dd className="block">
+          {!w ? (
+            "—"
+          ) : w.model_loaded ? (
+            <>
+              <span>{fmtGB(w.active_mem_bytes)} / {fmtGB(w.total_mem_bytes, 0)} GB unified · peak {fmtGB(w.peak_mem_bytes)} GB</span>
+              <div className="bar" style={{ maxWidth: 320, marginTop: 6 }} role="img" aria-label={`${fmtGB(w.active_mem_bytes)} of ${fmtGB(w.total_mem_bytes, 0)} GB`}><i style={{ width: `${pct}%` }} /></div>
+            </>
+          ) : (
+            <span>
+              {fmtGB(w.active_mem_bytes, 0)} / {fmtGB(w.total_mem_bytes, 0)} GB · loads again on the next job{w.peak_mem_bytes ? ` (${fmtGB(w.peak_mem_bytes)} GB)` : ""}
+            </span>
+          )}
+        </dd>
+        <dt>Decoding</dt>
+        <dd>{h?.decoding ?? FALLBACK.decoding}</dd>
+        <dt>Limits</dt>
+        <dd>{fmtLimit(h?.limits.max_upload_mb ?? FALLBACK.maxUploadMb)} max per upload · one job at a time on the GPU</dd>
+        <dt>Queue</dt>
+        <dd>{h ? `${h.queue.waiting} waiting${h.queue.running ? ` · ${h.queue.running} running` : ""}` : "—"}</dd>
+        <dt>Idle unload</dt>
+        <dd>{w ? `after ${w.idle_unload_min} min idle` : "—"}{w?.last_used_at ? <span className="sub">· last used {relTime(w.last_used_at)}</span> : null}</dd>
+        <dt>Uptime</dt>
+        <dd>{w ? fmtUptime(w.uptime_sec) : "—"}</dd>
+      </dl>
+    </section>
+  );
+}
+
+function ContainersCard() {
+  const h = useStore((s) => s.health);
+  const err = useStore((s) => s.healthError);
+  const port = (() => {
+    try {
+      return new URL(API_BASE).port || "80";
+    } catch {
+      return "9000";
+    }
+  })();
+  return (
+    <section className="card" aria-labelledby="h-cont">
+      <div className="ch"><h2 id="h-cont">Containers</h2><span className="note left">docker compose</span></div>
+      <div className="tw">
+        <table className="dt" style={{ minWidth: 480 }}>
+          <thead><tr><th>Name</th><th>Role</th><th>Status</th><th>Version</th><th className="num">Uptime</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><b>app</b></td>
+              <td>web UI + API on :{port}</td>
+              <td>
+                {h ? <span className="status ok"><span className="dot" />running</span> : err ? <span className="status fail"><span className="dot" />unreachable</span> : <span className="status wait"><span className="dot" />checking</span>}
+              </td>
+              <td className="mono">{h?.app.version ?? "—"}</td>
+              <td className="num mono">{h ? fmtUptime(h.app.uptime_sec) : "—"}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div className="hint top">The worker runs outside Docker so it can use the Metal GPU. Job history is SQLite in the <code>whisper-data</code> volume.</div>
+    </section>
+  );
+}
+
+type RetKey = "audio_retention_days" | "transcript_retention_days" | "document_retention_days";
+const RET_ROWS: { key: RetKey; label: string; note?: string }[] = [
+  { key: "audio_retention_days", label: "Audio", note: "0 = delete right after transcription" },
+  { key: "transcript_retention_days", label: "Transcripts", note: "deletes the whole job" },
+  { key: "document_retention_days", label: "Documents", note: "app copies only" },
+];
+interface Draft { days: string; never: boolean }
+const toDraft = (v: number | null): Draft => ({ days: v == null ? "" : String(v), never: v == null });
+const fromDraft = (d: Draft): number | null => (d.never ? null : Number(d.days));
+const badDays = (d: Draft) => !d.never && (d.days === "" || !Number.isInteger(Number(d.days)) || Number(d.days) < 0 || Number(d.days) > 36500);
+/** A window shrinks when Never becomes a number, or the number goes down. */
+export const lowers = (oldV: number | null, newV: number | null) => newV != null && (oldV == null || newV < oldV);
+
+export function SettingsCard() {
+  const s = useStore((x) => x.settings);
+  const [ret, setRet] = useState<Record<RetKey, Draft>>({ audio_retention_days: toDraft(7), transcript_retention_days: toDraft(null), document_retention_days: toDraft(null) });
+  const [idle, setIdle] = useState("");
+  const [filler, setFiller] = useState(true);
+  const [liveDef, setLiveDef] = useState(false);
+  const [liveLat, setLiveLat] = useState<"faster" | "balanced" | "accurate">("balanced");
+  const [msg, setMsg] = useState<{ tone: "ok" | "err" | ""; text: string }>({ tone: "", text: "" });
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState<{ text: string; patch: Partial<Settings> } | null>(null);
+  useEffect(() => {
+    if (!s) return;
+    setRet({
+      audio_retention_days: toDraft(s.audio_retention_days),
+      transcript_retention_days: toDraft(s.transcript_retention_days ?? null),
+      document_retention_days: toDraft(s.document_retention_days ?? null),
+    });
+    setIdle(String(s.model_idle_unload_min));
+    setFiller(s.filler_filter ?? true);
+    setLiveDef(s.live_default ?? false);
+    setLiveLat(s.live_latency ?? "balanced");
+  }, [s]);
+  const idleN = Number(idle);
+  const idleBad = idle === "" || !Number.isInteger(idleN) || idleN < 1 || idleN > 1440;
+  const anyBad = idleBad || RET_ROWS.some((r) => badDays(ret[r.key]));
+
+  const patch: Partial<Settings> = {};
+  if (s) {
+    for (const r of RET_ROWS) {
+      const v = fromDraft(ret[r.key]);
+      if (v !== (s[r.key] ?? null)) patch[r.key] = v;
+    }
+    if (idleN !== s.model_idle_unload_min) patch.model_idle_unload_min = idleN;
+    if (filler !== (s.filler_filter ?? true)) patch.filler_filter = filler;
+    if (liveDef !== (s.live_default ?? false)) patch.live_default = liveDef;
+    if (liveLat !== (s.live_latency ?? "balanced")) patch.live_latency = liveLat;
+  }
+  const dirty = Object.keys(patch).length > 0;
+  const clearMsg = () => setMsg({ tone: "", text: "" });
+
+  async function commit(p: Partial<Settings>) {
+    setBusy(true);
+    try {
+      setSettings(await api.saveSettings(p));
+      setMsg({ tone: "ok", text: "Saved" });
+      setConfirm(null);
+    } catch (err) {
+      setMsg({ tone: "err", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (!s || anyBad || !dirty) return;
+    clearMsg();
+    const shrinking = RET_ROWS.some((r) => r.key in patch && lowers(s[r.key] ?? null, patch[r.key] ?? null));
+    if (shrinking) {
+      setBusy(true);
+      try {
+        const { would_delete: w } = await api.dryRunSettings(patch);
+        if (w.audio + w.transcripts + w.documents > 0) {
+          setConfirm({ text: `This will delete ${deletionSummary(w)} now. Files in ~/Downloads/whisper-asr are never touched.`, patch });
+          return;
+        }
+      } catch (err) {
+        setMsg({ tone: "err", text: `Couldn't check what would be deleted: ${err instanceof Error ? err.message : String(err)}` });
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    commit(patch);
+  }
+
+  const setRow = (k: RetKey, d: Partial<Draft>) => {
+    setRet((x) => ({ ...x, [k]: { ...x[k], ...d } }));
+    clearMsg();
+    setConfirm(null);
+  };
+
+  return (
+    <section className="card" aria-labelledby="h-set">
+      <form onSubmit={save} noValidate>
+        <div className="ch">
+          <h2 id="h-set">Settings</h2>
+          <span className="end">
+            {msg.text && <span className={`smsg ${msg.tone}`} role={msg.tone === "err" ? "alert" : "status"}>{msg.text}</span>}
+            <SaveButton type="submit" dirty={!!s && dirty} busy={busy} invalid={anyBad || !!confirm} />
+          </span>
+        </div>
+        {!s ? (
+          <div className="hint" aria-busy="true">Loading settings…</div>
+        ) : (
+          <>
+            <div className="subh kvh">Retention</div>
+            <dl className="kv">
+              {RET_ROWS.map((r) => {
+                const d = ret[r.key];
+                const id = `set-${r.key}`;
+                return (
+                  <Fragment key={r.key}>
+                    <dt><label htmlFor={id}>{r.label}</label></dt>
+                    <dd>
+                      <input id={id} className="setin" type="number" inputMode="numeric" min={0} step={1} value={d.never ? "" : d.days} placeholder={d.never ? "—" : ""} disabled={d.never}
+                        aria-invalid={badDays(d)} aria-describedby={`${id}-h`} onChange={(e) => setRow(r.key, { days: e.target.value })} />
+                      <span>days</span>
+                      <label className="chk">
+                        <input type="checkbox" checked={d.never} onChange={(e) => setRow(r.key, { never: e.target.checked, days: e.target.checked ? d.days : d.days || (r.key === "audio_retention_days" ? "7" : "30") })} />
+                        Never
+                      </label>
+                      {r.note && <span id={`${id}-h`} className="sub">({r.note})</span>}
+                    </dd>
+                  </Fragment>
+                );
+              })}
+              <dt><label htmlFor="set-idle">Model idle unload</label></dt>
+              <dd>
+                <input id="set-idle" className="setin" type="number" inputMode="numeric" min={1} max={1440} step={1} value={idle} aria-invalid={idleBad} aria-describedby="set-idle-h" onChange={(e) => { setIdle(e.target.value); clearMsg(); }} />
+                <span>min</span>
+                <span id="set-idle-h" className="sub">frees GPU memory when nothing is transcribing</span>
+              </dd>
+              <dt><label htmlFor="set-filler">Filter Whisper filler lines</label></dt>
+              <dd>
+                <span className="chk">
+                  <input id="set-filler" type="checkbox" checked={filler} aria-describedby="set-filler-h" onChange={(e) => { setFiller(e.target.checked); clearMsg(); }} />
+                  <span aria-hidden="true">{filler ? "On" : "Off"}</span>
+                </span>
+                <span id="set-filler-h" className="sub">drops the made-up lines Whisper adds on silence (“Thanks for watching”, “اشتركوا في القناة”…)</span>
+              </dd>
+              {/* P3.5 Live transcription defaults (the recorder remembers per-browser overrides) */}
+              <dt id="set-live-l">Live transcript by default</dt>
+              <dd>
+                <div className="seg sm" role="group" aria-labelledby="set-live-l">
+                  <button type="button" aria-pressed={liveDef} onClick={() => { setLiveDef(true); clearMsg(); }}>On</button>
+                  <button type="button" aria-pressed={!liveDef} onClick={() => { setLiveDef(false); clearMsg(); }}>Off</button>
+                </div>
+              </dd>
+              <dt id="set-lat-l">Live latency</dt>
+              <dd>
+                <div className="seg sm" role="group" aria-labelledby="set-lat-l">
+                  {(["faster", "balanced", "accurate"] as const).map((l) => (
+                    <button key={l} type="button" aria-pressed={liveLat === l} onClick={() => { setLiveLat(l); clearMsg(); }}>
+                      {{ faster: "Faster (~3 s)", balanced: "Balanced (~5 s)", accurate: "Accurate (~8 s)" }[l]}
+                    </button>
+                  ))}
+                </div>
+                <span className="sub">the model stays loaded while recording</span>
+              </dd>
+            </dl>
+            {confirm && (
+              <div className="confirm" role="alertdialog" aria-labelledby="ret-confirm-t">
+                <p id="ret-confirm-t">{confirm.text}</p>
+                <div className="cbtns">
+                  <button type="button" className="btn sm" onClick={() => setConfirm(null)} autoFocus>Cancel</button>
+                  <button type="button" className="btn sm dangerfill" disabled={busy} onClick={() => commit(confirm.patch)}>{busy ? "Deleting…" : "Delete & save"}</button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </form>
+    </section>
+  );
+}
+
+export function SystemPage({ focusProviders }: { focusProviders?: boolean }) {
+  useEffect(() => {
+    if (focusProviders) document.getElementById("providers")?.scrollIntoView({ block: "start" });
+  }, [focusProviders]);
+  return (
+    <main className="page" id="p-system">
+      <div className="pgrid sysgrid">
+        {/* Design change 11 (approved): which machine transcribes */}
+        <WorkersCard />
+        <WorkerCard />
+        <ContainersCard />
+        <SettingsCard />
+        {/* Design change 10 (approved): Document generation providers */}
+        <ProvidersCard />
+        {/* Design change 10b (approved): editable document prompts */}
+        <PromptsCard />
+      </div>
+    </main>
+  );
+}

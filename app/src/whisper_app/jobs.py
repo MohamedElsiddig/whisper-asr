@@ -1,0 +1,305 @@
+"""Job persistence and the public Job/JobDetail shapes (docs/API-CONTRACT.md)."""
+import base64
+import json
+import os
+import statistics
+from datetime import datetime, timezone
+
+from .db import Database
+from .ids import now_iso, ulid
+
+TERMINAL = ("done", "failed", "cancelled")
+SPEED_WINDOW = 20
+MAX_MARKS = 500
+MAX_MARK_NOTE = 500
+
+
+class MarksInvalid(ValueError):
+    """Bad `marks` input (422)."""
+
+
+def parse_marks(raw) -> list[dict]:
+    """Validate owner marks (P3.5): a JSON string or a list of {t: seconds >= 0, note: string}; sorted by t."""
+    if isinstance(raw, (str, bytes)):
+        try:
+            raw = json.loads(raw)
+        except ValueError as e:
+            raise MarksInvalid("marks must be JSON: [{\"t\": seconds, \"note\": text}]") from e
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise MarksInvalid("marks must be a list of {t, note}")
+    if len(raw) > MAX_MARKS:
+        raise MarksInvalid(f"at most {MAX_MARKS} marks")
+    out = []
+    for m in raw:
+        if not isinstance(m, dict):
+            raise MarksInvalid("each mark must be an object {t, note}")
+        t, note = m.get("t"), m.get("note", "")
+        if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 <= t < 7 * 24 * 3600:
+            raise MarksInvalid("mark t must be seconds >= 0")
+        if note is None:
+            note = ""
+        if not isinstance(note, str):
+            raise MarksInvalid("mark note must be a string")
+        note = " ".join(note.split())                    # one line: exports and the documents message are line-based
+        if len(note) > MAX_MARK_NOTE:
+            raise MarksInvalid(f"a mark note is at most {MAX_MARK_NOTE} characters")
+        out.append({"t": round(float(t), 3), "note": note})
+    return sorted(out, key=lambda m: m["t"])
+
+
+class JobStore:
+    def __init__(self, db: Database, default_speed_x: float):
+        self.db = db
+        self.default_speed_x = default_speed_x
+        self.titles_fn = None   # set by Services: fills DocFile.title for documents saved before titles existed
+
+    # --- create / mutate ---
+    def create(self, *, filename: str, source: str, size_bytes: int, audio_sec: float | None, language_req: str,
+               prompt: str, audio_path: str, audio_mime: str, recorded_at: str | None = None,
+               job_id: str | None = None, worker_req: str | None = None, channels: int = 1,
+               marks: list[dict] | None = None) -> str:
+        job_id = job_id or ulid()
+        self.db.execute(
+            "INSERT INTO jobs(id, filename, source, size_bytes, audio_sec, language_req, prompt, status, created_at,"
+            " recorded_at, audio_path, audio_mime, worker_req, channels, marks) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (job_id, filename, source, size_bytes, audio_sec, language_req, prompt, "queued", now_iso(),
+             recorded_at, audio_path, audio_mime, worker_req, channels, json.dumps(marks or [], ensure_ascii=False)))
+        return job_id
+
+    def set_marks(self, job_id: str, marks: list[dict]) -> None:
+        self.update(job_id, marks=json.dumps(marks, ensure_ascii=False))
+
+    def marks(self, job_id: str) -> list[dict]:
+        r = self.db.one("SELECT marks FROM jobs WHERE id=?", (job_id,))
+        return json.loads(r["marks"] or "[]") if r else []
+
+    def update(self, job_id: str, **fields) -> None:
+        if not fields:
+            return
+        cols = ", ".join(f"{k}=?" for k in fields)
+        self.db.execute(f"UPDATE jobs SET {cols} WHERE id=?", (*fields.values(), job_id))
+
+    def reset_chunks(self, job_id: str, bounds, chunks_total: int | None = None) -> None:
+        """Fresh decode/plan: drop partial results and store the chunk plan (samples; a dict of lanes for 2 channels)."""
+        total = chunks_total if chunks_total is not None else len(bounds) - 1
+        self.db.transaction([
+            ("DELETE FROM segments WHERE job_id=?", (job_id,)),
+            ("UPDATE jobs SET chunk_bounds=?, chunks_total=?, chunks_done=0, segment_count=0, processing_sec=NULL,"
+             " filtered_count=0"
+             " WHERE id=?", (json.dumps(bounds), total, job_id))])
+
+    _INSERT_SEG = ("INSERT INTO segments(job_id, idx, start, \"end\", text, speaker, filtered, filter_reason, chunk_end)"
+                   " VALUES(?,?,?,?,?,?,?,?,?)")
+    _COUNTS = ("UPDATE jobs SET segment_count=(SELECT COUNT(*) FROM segments WHERE job_id=jobs.id AND filtered=0),"
+               " filtered_count=(SELECT COUNT(*) FROM segments WHERE job_id=jobs.id AND filtered=1) WHERE id=?")
+
+    def _seg_row(self, job_id: str, idx: int, s: dict) -> tuple:
+        return (job_id, idx, s["start"], s["end"], s["text"], s.get("speaker"), int(bool(s.get("filtered"))),
+                s.get("filter_reason"), s.get("chunk_end"))
+
+    def append_chunk(self, job_id: str, segments: list[dict], chunks_done: int, wall_sec: float,
+                     language: str | None, progress: float) -> None:
+        """Persist one finished chunk (resume point after a restart). Filtered segments are kept, flagged."""
+        stmts = [(self._INSERT_SEG, self._seg_row(job_id, s["idx"], s)) for s in segments]
+        stmts.append(("UPDATE jobs SET chunks_done=?,"
+                      " processing_sec=ROUND(COALESCE(processing_sec, 0)+?, 3), language_detected=COALESCE(?, language_detected),"
+                      " progress=? WHERE id=?",
+                      (chunks_done, round(wall_sec, 3), language, progress, job_id)))
+        stmts.append((self._COUNTS, (job_id,)))
+        self.db.transaction(stmts)
+
+    def set_filter_flags(self, job_id: str, flags: list[tuple[int, bool, str | None]]) -> None:
+        """Refilter: (idx, filtered, reason) per segment, then recount. Text and times are never changed."""
+        stmts = [("UPDATE segments SET filtered=?, filter_reason=? WHERE job_id=? AND idx=?",
+                  (int(f), r, job_id, idx)) for idx, f, r in flags]
+        stmts.append((self._COUNTS, (job_id,)))
+        self.db.transaction(stmts)
+
+    def merge_chunk(self, job_id: str, segments: list[dict], chunks_done: int, wall_sec: float,
+                    language: str | None, progress: float) -> None:
+        """Two channels: add a chunk's segments and re-merge everything by start time (then You before Others),
+        renumbering idx so starts stay monotonic for the UI."""
+        order = {"you": 0, "others": 1}
+        merged = sorted(self.segments(job_id, include_filtered=True) + [dict(s) for s in segments],
+                        key=lambda s: (s["start"], order.get(s.get("speaker"), 2), s["end"]))
+        stmts = [("DELETE FROM segments WHERE job_id=?", (job_id,))]
+        stmts += [(self._INSERT_SEG, self._seg_row(job_id, i, s)) for i, s in enumerate(merged)]
+        stmts.append(("UPDATE jobs SET chunks_done=?, processing_sec=ROUND(COALESCE(processing_sec, 0)+?, 3),"
+                      " language_detected=COALESCE(?, language_detected), progress=? WHERE id=?",
+                      (chunks_done, round(wall_sec, 3), language, progress, job_id)))
+        stmts.append((self._COUNTS, (job_id,)))
+        self.db.transaction(stmts)
+
+    def finish(self, job_id: str) -> None:
+        self.db.execute("UPDATE jobs SET status='done', progress=1, eta_sec=0, error=NULL, finished_at=?,"
+                        " speed_x=CASE WHEN processing_sec>0 THEN ROUND(audio_sec/processing_sec, 2) END"
+                        " WHERE id=?", (now_iso(), job_id))
+
+    def delete(self, job_id: str) -> None:
+        self.db.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+
+    def recover_running(self) -> int:
+        """Restart recovery: a job that was running when the app stopped goes back to the queue."""
+        # finished chunks are kept (resume point), so progress stays at their share instead of jumping to 0
+        cur = self.db.execute("UPDATE jobs SET status='queued', eta_sec=NULL, started_at=NULL,"
+                              " progress=CASE WHEN chunks_total>0 THEN ROUND(1.0*COALESCE(chunks_done, 0)/chunks_total, 4)"
+                              " ELSE 0 END WHERE status='running'")
+        self.db.execute("UPDATE jobs SET docs_status='failed', docs_error='interrupted by restart'"
+                        " WHERE docs_status='running'")
+        return cur.rowcount
+
+    # --- read ---
+    def row(self, job_id: str):
+        return self.db.one("SELECT * FROM jobs WHERE id=?", (job_id,))
+
+    def queued(self) -> list:
+        """Queued jobs, oldest first (bounded: the dispatcher only needs the head of the queue)."""
+        return self.db.all("SELECT * FROM jobs WHERE status='queued' ORDER BY created_at, id LIMIT 200")
+
+    def next_queued(self):
+        return self.db.one("SELECT * FROM jobs WHERE status='queued' ORDER BY created_at, id LIMIT 1")
+
+    def next_idx(self, job_id: str) -> int:
+        return self.db.one("SELECT COALESCE(MAX(idx) + 1, 0) AS n FROM segments WHERE job_id=?", (job_id,))["n"]
+
+    def segments(self, job_id: str, include_filtered: bool = False) -> list[dict]:
+        """Kept segments (what the UI, exports and documents use). include_filtered=True returns every stored
+        segment with `filtered` / `filter_reason` (and chunk_end, used by refilter)."""
+        if include_filtered:
+            rows = self.db.all('SELECT idx, start, "end", text, speaker, filtered, filter_reason, chunk_end FROM segments'
+                               ' WHERE job_id=? ORDER BY idx', (job_id,))
+            return [{**dict(r), "filtered": bool(r["filtered"])} for r in rows]
+        rows = self.db.all('SELECT idx, start, "end", text, speaker FROM segments WHERE job_id=? AND filtered=0'
+                           ' ORDER BY idx', (job_id,))
+        return [dict(r) for r in rows]
+
+    def median_speed(self) -> float | None:
+        rows = self.db.all("SELECT speed_x FROM jobs WHERE status='done' AND speed_x IS NOT NULL"
+                           " ORDER BY finished_at DESC LIMIT ?", (SPEED_WINDOW,))
+        return statistics.median(r["speed_x"] for r in rows) if rows else None
+
+    def speed(self) -> float:
+        return self.median_speed() or self.default_speed_x
+
+    def _queue_info(self) -> dict[str, tuple[int, float | None]]:
+        """queue_position (1-based) and eta for each queued job, from one query."""
+        speed = self.speed()
+        running = self.db.one("SELECT eta_sec FROM jobs WHERE status='running' LIMIT 1")
+        ahead = (running["eta_sec"] or 0.0) if running else 0.0
+        info = {}
+        rows = self.db.all("SELECT id, audio_sec FROM jobs WHERE status='queued' ORDER BY created_at, id")
+        for pos, r in enumerate(rows, 1):
+            own = (r["audio_sec"] or 0) / speed
+            ahead += own
+            info[r["id"]] = (pos, round(ahead, 1) if r["audio_sec"] else None)
+        return info
+
+    def to_public(self, r, queue_info: dict | None = None) -> dict:
+        if queue_info is None and r["status"] == "queued":
+            queue_info = self._queue_info()
+        pos, q_eta = (queue_info or {}).get(r["id"], (None, None))
+        files = json.loads(r["docs_files"] or "[]")
+        return {
+            "id": r["id"], "filename": r["filename"], "source": r["source"], "size_bytes": r["size_bytes"],
+            "audio_sec": r["audio_sec"], "language_req": r["language_req"], "language": r["language_detected"],
+            "language_source": r["language_source"] or ("chosen" if r["language_req"] != "auto" else None),
+            "prompt": r["prompt"], "status": r["status"], "progress": round(r["progress"] or 0, 4),
+            "eta_sec": q_eta if r["status"] == "queued" else (r["eta_sec"] if r["status"] == "running" else None),
+            "queue_position": pos if r["status"] == "queued" else None,
+            "error": r["error"], "created_at": r["created_at"], "started_at": r["started_at"],
+            "finished_at": r["finished_at"], "processing_sec": r["processing_sec"], "speed_x": r["speed_x"],
+            "segment_count": r["segment_count"], "audio_available": bool(r["audio_available"]),
+            "chunks_done": r["chunks_done"] or 0, "chunks_total": r["chunks_total"], "channels": r["channels"] or 1,
+            "filtered_count": r["filtered_count"] or 0, "marks": json.loads(r["marks"] or "[]"),
+            "worker_id": r["worker_id"], "worker_label": r["worker_label"], "worker_requested": r["worker_req"],
+            "documents": {"status": r["docs_status"], "error": r["docs_error"],
+                          "files": self.titles_fn(r["id"], files) if files and self.titles_fn else files,
+                          "provider_label": r["docs_provider_label"], "model": r["docs_model"],
+                          "doc_type": r["docs_type"], "generated_at": r["docs_at"] if files else None},
+        }
+
+    def public(self, job_id: str) -> dict | None:
+        r = self.row(job_id)
+        return self.to_public(r) if r else None
+
+    def detail(self, job_id: str, include_filtered: bool = False) -> dict | None:
+        r = self.row(job_id)
+        if not r:
+            return None
+        segs = self.segments(job_id, include_filtered)
+        if include_filtered:
+            segs = [{k: v for k, v in s.items() if k != "chunk_end"} for s in segs]
+        return {**self.to_public(r), "segments": segs}
+
+    def list(self, *, q: str = "", status: str | None = None, language: str | None = None, since: str | None = None,
+             limit: int = 50, cursor: str | None = None) -> tuple[list[dict], str | None]:
+        where, params = [], []
+        if q:
+            like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            where.append("(filename LIKE ? ESCAPE '\\' OR prompt LIKE ? ESCAPE '\\' OR EXISTS ("
+                         "SELECT 1 FROM segments s WHERE s.job_id=jobs.id AND s.text LIKE ? ESCAPE '\\'))")
+            params += [like, like, like]
+        if status:
+            where.append("status=?")
+            params.append(status)
+        if language:
+            where.append("(language_detected=? OR language_req=?)")
+            params += [language, language]
+        if since:
+            where.append("created_at>=?")
+            params.append(since)
+        if cursor:
+            c_at, c_id = decode_cursor(cursor)
+            where.append("(created_at<? OR (created_at=? AND id<?))")
+            params += [c_at, c_at, c_id]
+        sql = "SELECT * FROM jobs" + (" WHERE " + " AND ".join(where) if where else "")
+        sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
+        rows = self.db.all(sql, (*params, limit + 1))
+        qi = self._queue_info()
+        items = [self.to_public(r, qi) for r in rows[:limit]]
+        nxt = encode_cursor(rows[limit - 1]["created_at"], rows[limit - 1]["id"]) if len(rows) > limit else None
+        return items, nxt
+
+    def counts(self) -> dict:
+        r = self.db.one("SELECT SUM(status='queued') AS waiting, SUM(status='running') AS running FROM jobs")
+        return {"waiting": r["waiting"] or 0, "running": r["running"] or 0}
+
+    def stats(self) -> dict:
+        # "today" is local to the container TZ (set from the Mac's zone by `make init`).
+        midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        start = midnight.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        t = self.db.one("SELECT COUNT(*) AS jobs, COALESCE(SUM(CASE WHEN status='done' THEN audio_sec END), 0) AS sec,"
+                        " SUM(status='failed') AS failed FROM jobs WHERE created_at>=?", (start,))
+        window = self.db.all("SELECT speed_x FROM jobs WHERE status='done' AND speed_x IS NOT NULL"
+                             " ORDER BY finished_at DESC LIMIT ?", (SPEED_WINDOW,))
+        series = self.db.all("SELECT finished_at, speed_x FROM jobs WHERE status='done' AND speed_x IS NOT NULL"
+                             " ORDER BY finished_at DESC LIMIT 30")
+        return {
+            "today": {"audio_sec": round(t["sec"] or 0, 1), "jobs": t["jobs"] or 0, "failed": t["failed"] or 0},
+            "throughput": {"median_speed_x": round(statistics.median(r["speed_x"] for r in window), 1)
+                           if window else None, "window_jobs": len(window)},
+            "speed_series": [{"t": r["finished_at"], "speed_x": r["speed_x"]} for r in reversed(series)],
+        }
+
+
+def encode_cursor(created_at: str, job_id: str) -> str:
+    return base64.urlsafe_b64encode(f"{created_at}|{job_id}".encode()).decode().rstrip("=")
+
+
+def decode_cursor(cursor: str) -> tuple[str, str]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+        created_at, job_id = raw.split("|", 1)
+        return created_at, job_id
+    except (ValueError, UnicodeDecodeError) as e:
+        raise ValueError("invalid cursor") from e
+
+
+def remove_file(path: str | None) -> None:
+    if path:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass

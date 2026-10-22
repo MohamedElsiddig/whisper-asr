@@ -1,0 +1,267 @@
+import { useSyncExternalStore } from "react";
+import { api, urls } from "./client";
+import type { Health, Job, JobDetail, Provider, Routing, Segment, Settings, Stats, WorkerInfo } from "./types";
+
+export interface State {
+  health: Health | null;
+  healthError: string | null;
+  stats: Stats | null;
+  settings: Settings | null;
+  jobs: Job[]; // recent jobs, newest first (request log, queue)
+  jobsLoaded: boolean;
+  jobsError: string | null;
+  details: Record<string, JobDetail>;
+  live: "connecting" | "open" | "down";
+  providers: Provider[] | null;
+  providersError: string | null;
+  workers: WorkerInfo[] | null; // null until loaded (or the backend has no /api/workers)
+  routing: Routing | null;
+  workersError: string | null;
+}
+
+const RECENT = 50;
+
+let state: State = {
+  health: null,
+  healthError: null,
+  stats: null,
+  settings: null,
+  jobs: [],
+  jobsLoaded: false,
+  jobsError: null,
+  details: {},
+  live: "connecting",
+  providers: null,
+  providersError: null,
+  workers: null,
+  routing: null,
+  workersError: null,
+};
+
+const subs = new Set<() => void>();
+function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
+  state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) };
+  subs.forEach((f) => f());
+}
+export const getState = () => state;
+const subscribe = (f: () => void) => {
+  subs.add(f);
+  return () => subs.delete(f);
+};
+
+export function useStore<T>(sel: (s: State) => T): T {
+  return useSyncExternalStore(subscribe, () => sel(state), () => sel(state));
+}
+
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+// ---------- loaders ----------
+export async function loadHealth() {
+  try {
+    set({ health: await api.health(), healthError: null });
+  } catch (e) {
+    set({ healthError: msg(e) });
+  }
+}
+let statsTimer: ReturnType<typeof setTimeout> | undefined;
+export async function loadStats() {
+  try {
+    set({ stats: await api.stats() });
+  } catch {
+    /* keep last */
+  }
+}
+function loadStatsSoon() {
+  clearTimeout(statsTimer);
+  statsTimer = setTimeout(loadStats, 400);
+}
+export async function loadSettings() {
+  try {
+    set({ settings: await api.settings() });
+  } catch {
+    /* optional */
+  }
+}
+export async function loadProviders() {
+  try {
+    set({ providers: await api.providers(), providersError: null });
+  } catch (e) {
+    set({ providersError: msg(e) });
+  }
+}
+let workersAt = 0;
+export async function loadWorkers(force = false) {
+  if (!force && Date.now() - workersAt < 8000) return;
+  workersAt = Date.now();
+  try {
+    const r = await api.workers();
+    set({ workers: r.workers, routing: r.routing, workersError: null });
+  } catch (e) {
+    set({ workersError: msg(e) });
+  }
+}
+export function setWorkers(fn: (w: WorkerInfo[]) => WorkerInfo[]) {
+  set((s) => ({ workers: fn(s.workers ?? []) }));
+}
+export function setRouting(r: Routing) {
+  set({ routing: r });
+}
+
+export function setProviders(fn: (p: Provider[]) => Provider[]) {
+  set((s) => ({ providers: fn(s.providers ?? []) }));
+}
+export async function loadJobs() {
+  try {
+    const r = await api.jobs({ limit: RECENT });
+    set({ jobs: r.items, jobsLoaded: true, jobsError: null });
+  } catch (e) {
+    set({ jobsLoaded: true, jobsError: msg(e) });
+  }
+}
+export async function loadDetail(id: string): Promise<JobDetail | null> {
+  try {
+    const d = await api.job(id);
+    set((s) => ({ details: { ...s.details, [id]: d } }));
+    upsertJob(d, false);
+    return d;
+  } catch {
+    return null;
+  }
+}
+
+// ---------- mutations from events / actions ----------
+export function upsertJob(j: Job, mergeDetail = true) {
+  set((s) => {
+    const jobs = s.jobs.slice();
+    const i = jobs.findIndex((x) => x.id === j.id);
+    const { segments: _drop, ...plain } = j as JobDetail;
+    if (i >= 0) jobs[i] = { ...jobs[i], ...plain };
+    else {
+      jobs.unshift(plain);
+      jobs.sort((a, b) => b.created_at.localeCompare(a.created_at));
+      if (jobs.length > RECENT) jobs.length = RECENT;
+    }
+    const details = s.details;
+    const d = details[j.id];
+    if (mergeDetail && d) return { jobs, details: { ...details, [j.id]: { ...d, ...plain } } };
+    return { jobs };
+  });
+}
+
+export function removeJob(id: string) {
+  set((s) => {
+    const details = { ...s.details };
+    delete details[id];
+    return { jobs: s.jobs.filter((j) => j.id !== id), details };
+  });
+}
+
+function onJobEvent(j: Job) {
+  const prev = state.jobs.find((x) => x.id === j.id) ?? state.details[j.id];
+  upsertJob(j);
+  if (prev?.status !== j.status) {
+    if (j.status === "done" || j.status === "failed") loadStatsSoon();
+    // Final segments arrive with the detail once the job is done.
+    if (j.status === "done" && state.details[j.id]) loadDetail(j.id);
+  }
+  if (prev && prev.documents?.status !== j.documents?.status && state.details[j.id]) loadDetail(j.id);
+}
+
+/** SSE `segments` carries the full list so far: replace, don't append. */
+export function replaceSegments(jobId: string, segs: Segment[], chunks?: { chunks_done?: number; chunks_total?: number | null }) {
+  set((s) => {
+    const d = s.details[jobId];
+    if (!d) return {};
+    const segments = [...segs].sort((a, b) => a.idx - b.idx);
+    return { details: { ...s.details, [jobId]: { ...d, ...chunks, segments, segment_count: Math.max(d.segment_count, segments.length) } } };
+  });
+}
+
+/** Listeners for job_deleted (History keeps its own rows). */
+export const deletedListeners = new Set<(id: string) => void>();
+
+// ---------- live connection ----------
+let es: EventSource | null = null;
+let retry = 0;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+let pollTimer: ReturnType<typeof setInterval> | undefined;
+
+function connect() {
+  if (typeof EventSource === "undefined") return;
+  es?.close();
+  set({ live: "connecting" });
+  const src = new EventSource(urls.events);
+  es = src;
+  src.onopen = () => {
+    const wasDown = state.live === "down" || retry > 0;
+    retry = 0;
+    set({ live: "open" });
+    if (wasDown) resync();
+  };
+  src.addEventListener("job", (e) => onJobEvent(JSON.parse((e as MessageEvent).data)));
+  src.addEventListener("segments", (e) => {
+    const d = JSON.parse((e as MessageEvent).data) as { job_id: string; segments: Segment[]; chunks_done?: number; chunks_total?: number | null };
+    const chunks = d.chunks_done != null ? { chunks_done: d.chunks_done, chunks_total: d.chunks_total ?? null } : undefined;
+    replaceSegments(d.job_id, d.segments, chunks);
+  });
+  src.addEventListener("job_deleted", (e) => {
+    const { id } = JSON.parse((e as MessageEvent).data) as { id: string };
+    removeJob(id);
+    deletedListeners.forEach((f) => f(id));
+  });
+  src.addEventListener("health", (e) => {
+    set({ health: JSON.parse((e as MessageEvent).data), healthError: null });
+    loadWorkers(); // live worker status rides on the health tick (throttled)
+  });
+  src.onerror = () => {
+    if (src.readyState === EventSource.CLOSED || src.readyState === EventSource.CONNECTING) {
+      // Close and reconnect ourselves with backoff so a dead server doesn't spin.
+      src.close();
+      if (es === src) es = null;
+      set({ live: "down" });
+      clearTimeout(retryTimer);
+      const delay = Math.min(15000, 1000 * 2 ** retry++);
+      retryTimer = setTimeout(connect, delay);
+    }
+  };
+}
+
+function resync() {
+  loadHealth();
+  loadStats();
+  loadJobs();
+  Object.keys(state.details).forEach((id) => loadDetail(id));
+}
+
+let started = false;
+export function start() {
+  if (started) return;
+  started = true;
+  resync();
+  loadSettings();
+  loadProviders();
+  loadWorkers(true);
+  connect();
+  // Fallback poll while the event stream is down.
+  pollTimer = setInterval(() => {
+    if (state.live !== "open") {
+      loadHealth();
+      loadJobs();
+    }
+  }, 10000);
+}
+
+export function stopForTests() {
+  es?.close();
+  clearInterval(pollTimer);
+  clearTimeout(retryTimer);
+  started = false;
+}
+
+export function setStateForTests(p: Partial<State>) {
+  set(p);
+}
+
+export function setSettings(s: Settings) {
+  set({ settings: s });
+}

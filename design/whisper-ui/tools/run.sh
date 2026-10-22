@@ -1,0 +1,8 @@
+#!/bin/sh
+# Run a review script in Docker (no host Node): design/whisper-ui/tools/run.sh <script.cjs> [args…]
+# The app is reached at host.docker.internal; outputs land in design/whisper-ui/review-out.
+here="$(cd "$(dirname "$0")" && pwd)"
+exec docker run --rm --add-host=host.docker.internal:host-gateway \
+  -v "$here/..:/work" -w /work/tools -e PLAYWRIGHT=/tools/node_modules/playwright -e NODE_PATH=/tools/node_modules \
+  ${DARK:+-e DARK=$DARK} ${APP_PORT:+-e APP_PORT=$APP_PORT} ${PRE:+-e PRE=$PRE} ${CLIPH:+-e CLIPH=$CLIPH} ${ZPAD:+-e ZPAD=$ZPAD} \
+  whisper-asr-tools node "$@"

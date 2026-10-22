@@ -1,0 +1,99 @@
+"""FastAPI app: /api (console), /v1 (OpenAI-compatible), /mcp (Streamable HTTP MCP), static web UI."""
+import contextlib
+import logging
+import os
+
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from . import __version__, api, openai_api, workers_api
+from .config import Settings
+from .mcp_tools import LocalBackend, build_mcp
+from .providers import ProviderClients
+from .services import Services
+from .worker_client import TranscriptionWorker
+
+log = logging.getLogger(__name__)
+
+PLACEHOLDER = """<!doctype html><html lang="en"><meta charset="utf-8"><title>Whisper ASR</title>
+<body style="font:15px/1.6 system-ui;max-width:640px;margin:60px auto;padding:0 20px">
+<h1>Whisper ASR</h1><p>The API is running, but the web UI has not been built into this image yet
+(<code>web/package.json</code> was missing at build time). Rebuild with <code>make up</code> once
+<code>web/</code> exists, or use <code>make dev</code>.</p>
+<ul><li><a href="/api/health">/api/health</a></li><li><a href="/docs">/docs</a> (OpenAPI)</li>
+<li><code>/v1/audio/transcriptions</code> (OpenAI-compatible)</li><li><code>/mcp</code> (MCP, Streamable HTTP)</li></ul>
+</body></html>"""
+
+MCP_HOSTS = ["127.0.0.1:*", "localhost:*", "[::1]:*", "app:*", "host.docker.internal:*", "whisper-asr-app-1:*"]
+MCP_ORIGINS = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
+
+
+def create_app(settings: Settings | None = None, worker: TranscriptionWorker | None = None,
+               provider_clients: ProviderClients | None = None, start_background: bool = True,
+               worker_transport=None) -> FastAPI:
+    settings = settings or Settings()
+    services = Services(settings, worker=worker, provider_clients=provider_clients, worker_transport=worker_transport)
+    mcp = build_mcp(LocalBackend(services))
+    mcp_app = mcp.streamable_http_app(
+        streamable_http_path="/mcp",
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=MCP_HOSTS,
+                                                     allowed_origins=MCP_ORIGINS))
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if start_background:
+            await services.start()
+        async with mcp.session_manager.run():
+            yield
+        await services.stop()
+
+    app = FastAPI(title="Whisper ASR", version=__version__, lifespan=lifespan)
+    app.state.services = services
+    app.state.mcp = mcp
+    app.include_router(workers_api.build_router())   # before /api/* catch-alls
+    app.include_router(api.build_router())
+    for router in openai_api.build_routers():   # /v1 and /openai/v1 (Groq layout)
+        app.include_router(router)
+    app.router.routes.extend(mcp_app.routes)  # POST/GET/DELETE /mcp
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException):
+        msg = exc.detail if isinstance(exc.detail, str) else "error"
+        if openai_api.is_openai_path(request.url.path):
+            return openai_api.oai_error(exc.status_code, msg)
+        return JSONResponse({"error": msg, "detail": msg}, status_code=exc.status_code, headers=exc.headers)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        errs = exc.errors()
+        first = errs[0] if errs else {}
+        msg = f"{'.'.join(str(x) for x in first.get('loc', [])[1:])}: {first.get('msg', 'invalid request')}"
+        if openai_api.is_openai_path(request.url.path):
+            return openai_api.oai_error(422, msg, ".".join(str(x) for x in first.get("loc", [])[1:]) or None)
+        return JSONResponse({"error": msg, "detail": jsonable_encoder(errs)}, status_code=422)
+
+    static_root = os.path.realpath(settings.static_dir)
+    index = os.path.join(static_root, "index.html")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def spa(full_path: str):
+        if full_path.split("/", 1)[0] in ("api", "v1", "mcp", "openai"):
+            return JSONResponse({"error": "not found", "detail": "not found"}, status_code=404)
+        candidate = os.path.realpath(os.path.join(static_root, full_path))
+        if full_path and candidate.startswith(static_root + os.sep) and os.path.isfile(candidate):
+            cache = "public, max-age=31536000, immutable" if "/assets/" in candidate else "no-cache"
+            return FileResponse(candidate, headers={"Cache-Control": cache})
+        if os.path.isfile(index):
+            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+        return HTMLResponse(PLACEHOLDER)
+
+    return app
+
+
+def app_factory() -> FastAPI:
+    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    return create_app()

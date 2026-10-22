@@ -1,0 +1,360 @@
+"""Wires the components together and holds the shared ingestion path (console, /v1, MCP)."""
+import asyncio
+import logging
+import os
+import shutil
+from datetime import datetime, timezone
+
+from .audio import EXT_MIME, DecodeError, pick_extension, probe_channels, probe_duration
+from .config import LANGS, Settings
+from .db import Database
+from .docs_gen.prompt_store import PromptStore
+from .docs_gen.service import DocumentService
+from .events import Broker
+from .health import HealthMonitor
+from .ids import ulid
+from .jobs import JobStore, MarksInvalid, parse_marks, remove_file
+from .live import LiveManager
+from .providers import ProviderClients, ProviderStore
+from .runner import JobRunner
+from .uploads import ParsedUpload, UploadError, check_free_space, receive_upload
+from .worker_client import TranscriptionWorker, WorkerBusy, WorkerError
+from .workers import WorkerPool, WorkerStore
+from . import retention
+
+log = logging.getLogger(__name__)
+MAX_PROMPT = 2000
+UNSUPPORTED = ("unsupported file type (audio: ogg, opus, wav, m4a, mp3, flac, webm, aac; "
+               "video: mp4, mov, mkv, m4v, webm)")
+
+
+class IngestError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+class Services:
+    def __init__(self, settings: Settings, worker: TranscriptionWorker | None = None,
+                 provider_clients: ProviderClients | None = None, worker_transport=None):
+        self.settings = settings
+        os.makedirs(settings.data_dir, exist_ok=True)
+        self.db = Database(settings.db_path)
+        self.uploads = settings.sub("uploads")
+        self.tmp = settings.sub("tmp")
+        settings.sub("docs")
+        self._seed_settings()
+        self.store = JobStore(self.db, settings.default_speed_x)
+        self.broker = Broker()
+        self.workers = WorkerStore(self.db)
+        self.workers.seed_builtin(settings.worker_url, settings.worker_token)
+        # `worker` (tests) replaces the client of the built-in "This Mac" worker
+        self.pool = WorkerPool(self.workers, tmp_dir=self.tmp, probe_ttl=settings.worker_probe_ttl,
+                               builtin_client=worker, transport=worker_transport)
+        self.health = HealthMonitor(self.pool.default_client, self.db, self.broker, self.runtime_settings,
+                                    self.store.counts, settings.max_upload_mb, ready_fn=self.pool.ready_count,
+                                    restarts_fn=lambda: self.pool.restarts.summary((self.workers.default() or {"id": None})["id"]))
+        self.health.process_fn = lambda h: self.pool.restarts.note_process(self.workers.default()["id"], h) \
+            if h.get("backend") == "mlx" else None
+        self.runner = JobRunner(self.store, self.pool, self.broker, self.health, self.tmp,
+                                settings.worker_retry_sec, lambda: self.runtime_settings()["audio_retention_days"],
+                                filler_on=lambda: self.runtime_settings()["filler_filter"],
+                                call_rule_on=lambda: self.runtime_settings()["filler_call_rule"])
+        self.providers = ProviderStore(self.db)
+        self.providers.seed_from_env(settings)
+        self.docs = DocumentService(self.store, self.providers, provider_clients or ProviderClients(),
+                                    data_dir=settings.data_dir, output_dir=settings.output_dir,
+                                    host_output_dir=settings.host_output_path, chromium=settings.chromium_path,
+                                    publish=self.runner.publish, prompts=PromptStore(self.db),
+                                    machine_label=self.health.machine_label)
+        self.live = LiveManager(self.pool, self.tmp, self.runtime_settings, self.health)
+        # Live sessions hold the default worker's model warm (idle unload floor) while they are open.
+        self.health.idle_floor_fn = lambda: self.live.idle_floor((self.workers.default() or {"id": None})["id"])
+        self.download_task: asyncio.Task | None = None
+        self.store.titles_fn = self.docs.backfill_titles
+        self._tasks: list[asyncio.Task] = []
+
+    # --- lifecycle ---
+    async def start(self) -> None:
+        n = self.store.recover_running()
+        if n:
+            log.info("restart recovery: %d running job(s) re-queued", n)
+        # Keep decoded PCM of queued jobs (resume from the last finished chunk); drop everything else.
+        live = {r["id"] for r in self.db.all("SELECT id FROM jobs WHERE status IN ('queued','running')")}
+        for name in os.listdir(self.tmp):
+            if name.split(".", 1)[0] not in live or not name.endswith(".f32"):
+                remove_file(os.path.join(self.tmp, name))
+        await self.health.refresh()
+        await self.health.sync_idle_setting()
+        self.health.workers_ready = await self.pool.ready_count()
+        self._tasks = [
+            asyncio.create_task(self.runner.run_forever(), name="queue"),
+            asyncio.create_task(self.health.run_forever(), name="health"),
+            asyncio.create_task(retention.run_forever(self.sweep_now), name="retention"),
+            asyncio.create_task(self.live.run_forever(), name="live-expiry"),
+        ]
+
+    async def stop(self) -> None:
+        for t in self._tasks:
+            t.cancel()
+        for t in self._tasks:
+            try:
+                await t
+            except (asyncio.CancelledError, Exception):
+                pass
+        await self.runner.stop()
+        await self.live.close_all()
+        await self.pool.aclose()
+        self.db.close()
+
+    # --- runtime settings (DB) ---
+    def _seed_settings(self) -> None:
+        s = self.settings
+        lang = s.default_language if s.default_language in LANGS else "auto"
+        seeds = {k: s.retention_seed(k) for k in retention.WINDOWS}
+        seeds.update(model_idle_unload_min=s.model_idle_unload_min, default_language=lang, filler_filter=True,
+                     filler_call_rule=True, live_default=False, live_latency="balanced")
+        for key, val in seeds.items():
+            if not self.db.has_setting(key):   # stored null (= keep forever) is a real value
+                self.db.set_setting(key, val)
+
+    def runtime_settings(self) -> dict:
+        out = {k: self.db.get_setting(k) for k in retention.WINDOWS}
+        out.update(model_idle_unload_min=self.db.get_setting("model_idle_unload_min", 5),
+                   default_language=self.db.get_setting("default_language", "auto"),
+                   filler_filter=bool(self.db.get_setting("filler_filter", True)),
+                   filler_call_rule=bool(self.db.get_setting("filler_call_rule", True)),
+                   live_default=bool(self.db.get_setting("live_default", False)),
+                   live_latency=self.db.get_setting("live_latency", "balanced"))
+        return out
+
+    def sweep_now(self) -> dict[str, list[str]]:
+        return retention.sweep(self.store, self.runtime_settings(), data_dir=self.settings.data_dir,
+                               delete_job=self.delete, publish=self.runner.publish)
+
+    def retention_preview(self, changes: dict) -> dict:
+        windows = {**self.runtime_settings(), **changes}
+        p = retention.plan(self.store, windows)
+        return {"would_delete": {k: len(v) for k, v in p.items()}}
+
+    async def update_settings(self, changes: dict) -> dict:
+        for k, v in changes.items():
+            self.db.set_setting(k, v)
+        if "model_idle_unload_min" in changes:
+            await self.health.sync_idle_setting()
+        if any(k in changes for k in retention.WINDOWS):
+            self.sweep_now()   # immediate sweep after a settings change
+        return self.runtime_settings()
+
+    # --- ingestion ---
+    def _validate(self, language: str | None, prompt: str | None) -> tuple[str, str]:
+        language = (language or self.runtime_settings()["default_language"]).strip().lower()
+        if language not in LANGS:
+            raise IngestError(422, "language must be one of ar, en, auto")
+        prompt = (prompt or "").strip()
+        if len(prompt) > MAX_PROMPT:
+            raise IngestError(422, f"prompt must be at most {MAX_PROMPT} characters")
+        return language, prompt
+
+    def check_worker(self, worker_id: str | None) -> str | None:
+        """Validate an optional per-job worker choice (422 if unknown or disabled)."""
+        if not worker_id:
+            return None
+        r = self.workers.row(worker_id)
+        if r is None or not r["enabled"]:
+            raise IngestError(422, f"unknown or disabled worker: {worker_id}")
+        return worker_id
+
+    async def _register(self, *, job_id: str, dest: str, ext: str, filename: str, source: str, size: int,
+                        language: str, prompt: str, recorded_at: str | None, worker_id: str | None = None,
+                        channels: int = 1, marks: list[dict] | None = None) -> dict:
+        try:
+            duration = await probe_duration(dest)
+        except DecodeError as e:
+            remove_file(dest)
+            # ffprobe names the internal /data path; show the user's file name instead
+            raise IngestError(415, f"not a decodable audio/video file: {str(e).replace(dest, filename)}")
+        if channels == 2 and await probe_channels(dest) < 2:
+            remove_file(dest)
+            raise IngestError(422, "channels=2 needs a stereo recording (L = you, R = others)")
+        self.store.create(job_id=job_id, filename=filename, source=source, size_bytes=size, channels=channels,
+                          audio_sec=round(duration, 3) or None, language_req=language, prompt=prompt,
+                          audio_path=dest, audio_mime=EXT_MIME.get(ext, "application/octet-stream"),
+                          recorded_at=recorded_at, worker_req=worker_id, marks=marks)
+        self.runner.notify()
+        return self.runner.publish(job_id)
+
+    async def receive(self, request) -> ParsedUpload:
+        """Stream a multipart upload to disk (limits and free-space checks while streaming)."""
+        try:
+            return await receive_upload(request, self.uploads, self.settings.max_upload_mb * 1024 * 1024)
+        except UploadError as e:
+            raise IngestError(e.status, str(e)) from e
+
+    async def ingest_upload(self, up: ParsedUpload, *, language: str | None, prompt: str | None,
+                            source: str, worker_id: str | None = None, channels=1, marks=None) -> dict:
+        try:
+            language, prompt = self._validate(language, prompt)
+            try:
+                marks = parse_marks(marks)
+            except MarksInvalid as e:
+                raise IngestError(422, str(e)) from e
+            if str(channels) not in ("1", "2"):
+                raise IngestError(422, "channels must be 1 or 2")
+            channels = int(channels)
+            worker_id = self.check_worker(worker_id)
+            filename = up.filename or "recording"
+            ext = pick_extension(filename, up.content_type)
+            if ext is None:
+                raise IngestError(415, UNSUPPORTED)
+        except IngestError:
+            remove_file(up.path)
+            raise
+        job_id = ulid()
+        dest = os.path.join(self.uploads, f"{job_id}.{ext}")
+        os.replace(up.path, dest)
+        return await self._register(job_id=job_id, dest=dest, ext=ext, filename=filename, source=source,
+                                    size=up.size, language=language, prompt=prompt, recorded_at=None,
+                                    worker_id=worker_id, channels=channels, marks=marks)
+
+    async def ingest_path(self, real_path: str, *, language: str | None, prompt: str | None,
+                          source: str = "mcp", worker_id: str | None = None) -> dict:
+        """`real_path` must already be validated by paths.resolve_allowed. The file is copied so retention
+        and re-play behave the same as for uploads."""
+        language, prompt = self._validate(language, prompt)
+        worker_id = self.check_worker(worker_id)
+        filename = os.path.basename(real_path)
+        ext = pick_extension(filename, None)
+        if ext is None:
+            raise IngestError(415, UNSUPPORTED)
+        st = os.stat(real_path)
+        if st.st_size > self.settings.max_upload_mb * 1024 * 1024:
+            raise IngestError(413, f"file is larger than {self.settings.max_upload_mb} MB")
+        try:
+            check_free_space(self.uploads, st.st_size)
+        except UploadError as e:
+            raise IngestError(e.status, str(e)) from e
+        job_id = ulid()
+        dest = os.path.join(self.uploads, f"{job_id}.{ext}")
+        await asyncio.to_thread(shutil.copyfile, real_path, dest)
+        recorded = datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat(timespec="seconds").replace(
+            "+00:00", "Z")
+        return await self._register(job_id=job_id, dest=dest, ext=ext, filename=filename, source=source,
+                                    size=st.st_size, language=language, prompt=prompt, recorded_at=recorded,
+                                    worker_id=worker_id)
+
+    def retry(self, job_id: str) -> dict:
+        r = self.store.row(job_id)
+        if r is None:
+            raise IngestError(404, "job not found")
+        if r["status"] not in ("done", "failed", "cancelled"):
+            raise IngestError(409, "job is still queued or running")
+        if not r["audio_available"] or not r["audio_path"] or not os.path.exists(r["audio_path"]):
+            raise IngestError(409, "audio is no longer available (deleted by retention)")
+        new_id = ulid()
+        ext = os.path.splitext(r["audio_path"])[1]
+        dest = os.path.join(self.uploads, new_id + ext)
+        try:
+            os.link(r["audio_path"], dest)
+        except OSError:
+            shutil.copyfile(r["audio_path"], dest)
+        self.store.create(job_id=new_id, filename=r["filename"], source=r["source"], size_bytes=r["size_bytes"],
+                          audio_sec=r["audio_sec"], language_req=r["language_req"], prompt=r["prompt"],
+                          audio_path=dest, audio_mime=r["audio_mime"], recorded_at=r["recorded_at"],
+                          worker_req=r["worker_req"] if self.workers.row(r["worker_req"]) else None,
+                          channels=r["channels"] or 1, marks=self.store.marks(job_id))
+        self.runner.notify()
+        return self.runner.publish(new_id)
+
+    def delete(self, job_id: str) -> bool:
+        r = self.store.row(job_id)
+        if r is None:
+            return False
+        self.runner.forget(job_id)
+        self.docs.remove(job_id)
+        retention.safe_remove(r["audio_path"], self.settings.data_dir)   # never MCP source paths
+        self.store.delete(job_id)
+        self.broker.publish("job_deleted", {"id": job_id})
+        return True
+
+    async def refilter(self, job_id: str) -> dict:
+        """Re-apply the current filter rules to the stored segments (no re-transcription). Only the
+        filtered/filter_reason flags change; text and timestamps are untouched."""
+        from collections import Counter
+
+        from .audio import SAMPLE_RATE, decode_to_pcm
+        from .channels import rms_per_second, split_stereo
+        from .fillers import apply_filters
+        r = self.store.row(job_id)
+        if r is None:
+            raise IngestError(404, "job not found")
+        if r["status"] != "done":
+            raise IngestError(409, "only finished jobs can be refiltered")
+        segs = self.store.segments(job_id, include_filtered=True)
+        channels = r["channels"] or 1
+        lanes = self.runner.lanes(f"refilter-{job_id}", channels)
+        rms: dict = {}
+        if r["audio_available"] and r["audio_path"] and os.path.exists(r["audio_path"]):
+            try:
+                if channels == 2:
+                    await split_stereo(r["audio_path"], lanes[0][1], lanes[1][1])
+                else:
+                    await decode_to_pcm(r["audio_path"], lanes[0][1])
+                for sp, pth in lanes:
+                    rms[sp] = await asyncio.to_thread(rms_per_second, pth)
+            finally:
+                for _, pth in lanes:
+                    remove_file(pth)
+        bounds = self.runner._stored_bounds(r, self.runner.lanes(job_id, channels)) or []
+        ends = {sp: [b / SAMPLE_RATE for b in bl[1:]] for (sp, _), bl in zip(lanes, bounds)}
+        settings = self.runtime_settings()
+        flags, removed, restored = [], [], []
+        for s in segs:
+            sp = s.get("speaker") if channels == 2 else None
+            chunk_end = s.get("chunk_end") or next((e for e in ends.get(sp, []) if e > s["start"]), None)
+            new = apply_filters([s], chunk_end=chunk_end, rms=rms.get(sp), stereo=channels == 2,
+                                filler_on=settings["filler_filter"], call_rule_on=settings["filler_call_rule"])[0]
+            flags.append((s["idx"], new["filtered"], new["filter_reason"]))
+            if new["filtered"] and not s["filtered"]:
+                removed.append({k: new[k] for k in ("idx", "start", "end", "speaker", "text", "filter_reason")})
+            elif s["filtered"] and not new["filtered"]:
+                restored.append({k: s[k] for k in ("idx", "start", "end", "speaker", "text")})
+        before = {"kept": sum(not s["filtered"] for s in segs), "filtered": sum(s["filtered"] for s in segs)}
+        self.store.set_filter_flags(job_id, flags)
+        after_segs = self.store.segments(job_id, include_filtered=True)
+        after = {"kept": sum(not s["filtered"] for s in after_segs), "filtered": sum(s["filtered"] for s in after_segs),
+                 "by_reason": dict(Counter(s["filter_reason"] for s in after_segs if s["filtered"]))}
+        log.info("refilter %s: kept %d -> %d, %d newly filtered, %d restored", job_id, before["kept"], after["kept"],
+                 len(removed), len(restored))
+        self.runner.publish(job_id)
+        self.broker.publish("segments", {"job_id": job_id, "segments": self.store.segments(job_id)})
+        return {"job_id": job_id, "before": before, "after": after, "removed": removed, "restored": restored,
+                "rms_used": bool(rms)}
+
+    async def worker_online(self) -> bool:
+        """At least one enabled worker is ready (the OpenAI endpoints use the default + fallback)."""
+        return await self.pool.ready_count(force=True) > 0
+
+    async def cancel_download(self, worker_id: str) -> dict:
+        return await self.start_download(worker_id, None, cancel=True)
+
+    async def start_download(self, worker_id: str, model_id: str | None, cancel: bool = False) -> dict:
+        r = self.workers.row(worker_id)
+        if r is None:
+            raise IngestError(404, "worker not found")
+        if r["kind"] != "native":
+            raise IngestError(409, "model download is only available for native workers")
+        try:
+            client = self.pool.client(r)
+            res = await (client.cancel_download() if cancel else client.download(model_id))
+        except WorkerBusy as e:                 # worker 409: already running / nothing to cancel
+            raise IngestError(409, str(e)) from e
+        except WorkerError as e:
+            msg = str(e)
+            status = 403 if "worker 403" in msg else 409 if "worker 409" in msg else 502
+            raise IngestError(status, msg) from e
+        self.pool.forget_probe(worker_id)
+        if r["is_default"]:
+            await self.health.refresh()
+            self.health.publish()
+        return res

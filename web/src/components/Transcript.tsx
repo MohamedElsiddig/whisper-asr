@@ -1,0 +1,400 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { Segment } from "../api/types";
+import { fmtChip, speakerName } from "../lib/format";
+
+// ---------------------------------------------------------------- view toggle (change 1a)
+export type TranscriptView = "timestamps" | "full";
+const VIEW_KEY = "transcriptView";
+
+function readView(): TranscriptView {
+  try {
+    return localStorage.getItem(VIEW_KEY) === "full" ? "full" : "timestamps";
+  } catch {
+    return "timestamps";
+  }
+}
+
+export function useTranscriptView(): [TranscriptView, (v: TranscriptView) => void] {
+  const [v, setV] = useState<TranscriptView>(readView);
+  const set = useCallback((n: TranscriptView) => {
+    setV(n);
+    try {
+      localStorage.setItem(VIEW_KEY, n);
+    } catch {
+      /* private mode */
+    }
+  }, []);
+  return [v, set];
+}
+
+export function ViewToggle({ view, onChange }: { view: TranscriptView; onChange: (v: TranscriptView) => void }) {
+  return (
+    <div className="seg vt" role="group" aria-label="Transcript view">
+      <button type="button" aria-pressed={view === "timestamps"} onClick={() => onChange("timestamps")}>Timestamps</button>
+      <button type="button" aria-pressed={view === "full"} onClick={() => onChange("full")}>Full text</button>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- windowing
+/** Below this many items everything is rendered (exact layout, card fits content). */
+export const WINDOW_THRESHOLD = 250;
+const OVERSCAN = 600; // px
+
+type MeasureRef = (el: HTMLElement | null) => void;
+
+interface WindowedProps {
+  as: "ol" | "div";
+  count: number;
+  estimate: number;
+  itemKey: (i: number) => string | number;
+  /** Must render one element and attach `mref` to it. */
+  renderItem: (i: number, mref: MeasureRef) => ReactNode;
+  spacer: (h: number, key: string) => ReactNode;
+  className: string;
+  /** Index to keep in view (active segment while playing). */
+  follow: number | null;
+  attrs?: Record<string, string | undefined>;
+}
+
+/**
+ * Variable-height windowing: rows are measured after render (ResizeObserver) and cached by key,
+ * unmeasured rows use `estimate`. Only rows inside the viewport ± OVERSCAN are in the DOM.
+ */
+function Windowed({ as: Tag, count, estimate, itemKey, renderItem, spacer, className, follow, attrs }: WindowedProps) {
+  const box = useRef<HTMLElement | null>(null);
+  const heights = useRef(new Map<string, number>());
+  const els = useRef(new Map<string, HTMLElement>());
+  const [, bump] = useState(0);
+  const [view, setView] = useState({ top: 0, h: 620 });
+  const ro = useRef<ResizeObserver | null>(null);
+
+  useLayoutEffect(() => {
+    const el = box.current!;
+    const upd = () => setView({ top: el.scrollTop, h: el.clientHeight || 620 });
+    upd();
+    const r = new ResizeObserver(upd);
+    r.observe(el);
+    return () => r.disconnect();
+  }, []);
+
+  if (!ro.current && typeof ResizeObserver !== "undefined")
+    ro.current = new ResizeObserver((entries) => {
+      let changed = false;
+      for (const e of entries) {
+        const el = e.target as HTMLElement;
+        const h = el.offsetHeight;
+        const k = el.dataset.vk;
+        if (k && h && heights.current.get(k) !== h) {
+          heights.current.set(k, h);
+          changed = true;
+        }
+      }
+      if (changed) bump((x) => x + 1);
+    });
+  useEffect(() => () => ro.current?.disconnect(), []);
+
+  const offsets = new Float64Array(count + 1);
+  for (let i = 0; i < count; i++) offsets[i + 1] = offsets[i] + (heights.current.get(String(itemKey(i))) ?? estimate);
+  const find = (y: number) => {
+    let lo = 0, hi = count;
+    while (lo < hi) {
+      const m = (lo + hi) >> 1;
+      if (offsets[m + 1] <= y) lo = m + 1;
+      else hi = m;
+    }
+    return Math.min(lo, Math.max(0, count - 1));
+  };
+  const start = count ? find(Math.max(0, view.top - OVERSCAN)) : 0;
+  const end = count ? find(view.top + view.h + OVERSCAN) : -1;
+
+  // Keep the followed row visible (without moving the page).
+  useEffect(() => {
+    if (follow == null || follow < 0 || follow >= count) return;
+    const el = box.current!;
+    const top = offsets[follow], bot = offsets[follow + 1];
+    if (top < el.scrollTop || bot > el.scrollTop + el.clientHeight) el.scrollTop = Math.max(0, top - el.clientHeight / 3);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [follow]);
+
+  const mrefFor = (k: string): MeasureRef => (el) => {
+    const old = els.current.get(k);
+    if (old && old !== el) ro.current?.unobserve(old);
+    if (el) {
+      el.dataset.vk = k;
+      els.current.set(k, el);
+      ro.current?.observe(el);
+    } else els.current.delete(k);
+  };
+
+  const items: ReactNode[] = [];
+  for (let i = start; i <= end; i++) items.push(renderItem(i, mrefFor(String(itemKey(i)))));
+
+  return (
+    <Tag
+      ref={box as never}
+      className={`${className} virt`}
+      onScroll={(e: React.UIEvent<HTMLElement>) => setView({ top: e.currentTarget.scrollTop, h: e.currentTarget.clientHeight })}
+      {...attrs}
+    >
+      {spacer(offsets[start], "sp-top")}
+      {items}
+      {spacer(Math.max(0, offsets[count] - offsets[end + 1]), "sp-bot")}
+    </Tag>
+  );
+}
+
+// ---------------------------------------------------------------- shared helpers
+const ARABIC = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+/**
+ * dir="auto" picks the first strong character, so an Arabic line that opens with an English term
+ * ("requestor يمشي ليه") would flip to LTR. Lines containing Arabic are RTL; everything else stays auto.
+ */
+export function textDir(text: string): "rtl" | "auto" {
+  return ARABIC.test(text) ? "rtl" : "auto";
+}
+
+export function activeIndex(segments: Segment[], t: number): number {
+  let lo = 0, hi = segments.length - 1, ans = -1;
+  while (lo <= hi) {
+    const m = (lo + hi) >> 1;
+    if (segments[m].start <= t + 0.05) {
+      ans = m;
+      lo = m + 1;
+    } else hi = m - 1;
+  }
+  return ans;
+}
+
+export interface FlagMark {
+  t: number;
+  note: string;
+}
+/** Segments within ±15 s of a mark ("Show only marked moments"). */
+export function markedOnly(segments: Segment[], marks: FlagMark[]): Segment[] {
+  return segments.filter((s) => marks.some((m) => s.end >= m.t - 15 && s.start <= m.t + 15));
+}
+
+interface ViewProps {
+  marks?: FlagMark[];
+  onMark?: (t: number) => void;
+  segments: Segment[];
+  active: number;
+  onSeek?: (t: number) => void;
+  language: string | null;
+  partial?: number | null; // start time of the next, not-yet-transcribed segment (running)
+  canSeek: boolean;
+  follow?: boolean;
+  /** Running job: cap the height and stick to the newest text unless the reader scrolled up. */
+  live?: boolean;
+}
+
+function useStickToBottom(ref: React.RefObject<HTMLElement | null>, live: boolean | undefined, dep: number) {
+  const pinned = useRef(true);
+  useEffect(() => {
+    const el = ref.current;
+    if (!live || !el) return;
+    const onScroll = () => (pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60);
+    el.addEventListener("scroll", onScroll);
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [ref, live]);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (live && el && pinned.current) el.scrollTop = el.scrollHeight;
+  }, [ref, live, dep]);
+}
+
+// ---------------------------------------------------------------- Timestamps view
+export function SpeakerChip({ who }: { who: "you" | "others" }) {
+  return <span className={`spk ${who === "you" ? "you" : "oth"}`}>{speakerName(who)}</span>;
+}
+
+function SegRow({ s, on, canSeek, onSeek, mref, two }: { s: Segment; on: boolean; canSeek: boolean; onSeek?: (t: number) => void; mref?: MeasureRef; two?: boolean }) {
+  return (
+    <li ref={mref} className={[on ? "on" : "", two ? "two" : ""].filter(Boolean).join(" ") || undefined} aria-current={on ? "true" : undefined}>
+      <button
+        type="button"
+        className="ts"
+        dir="ltr"
+        disabled={!canSeek}
+        aria-label={canSeek ? `Play from ${fmtChip(s.start)}` : `Starts at ${fmtChip(s.start)}`}
+        onClick={() => onSeek?.(s.start)}
+      >
+        {fmtChip(s.start)}
+      </button>
+      {two && (s.speaker ? <SpeakerChip who={s.speaker} /> : <span aria-hidden="true" />)}
+      <p dir={textDir(s.text)}>{s.text.trim()}</p>
+    </li>
+  );
+}
+
+function MarkFlagRow({ m, onMark, mref }: { m: FlagMark; onMark?: (t: number) => void; mref?: MeasureRef }) {
+  return (
+    <li ref={mref} className="smark">
+      <button type="button" className="smt" onClick={() => onMark?.(m.t)} aria-label={`Marked moment ${fmtChip(m.t)}${m.note ? `: ${m.note}` : ""}`}>⚑ {fmtChip(m.t)}</button>
+      <span className={m.note ? "smn" : "smn none"} dir="auto">{m.note || "no note"}</span>
+    </li>
+  );
+}
+
+type Row = { k: "s"; s: Segment; i: number } | { k: "m"; m: FlagMark; n: number };
+/** Segments with mark rows placed at their time (a mark sits after the segment it falls in). */
+function withMarks(segments: Segment[], marks: FlagMark[] | undefined): Row[] {
+  const rows: Row[] = segments.map((s, i) => ({ k: "s", s, i }));
+  if (!marks?.length) return rows;
+  const sorted = [...marks].map((m, n) => ({ m, n })).sort((a, b) => a.m.t - b.m.t);
+  const out: Row[] = [];
+  let mi = 0;
+  for (let r = 0; r < rows.length; r++) {
+    const seg = (rows[r] as { s: Segment }).s;
+    const next = segments[r + 1]?.start ?? Infinity;
+    out.push(rows[r]);
+    while (mi < sorted.length && sorted[mi].m.t < next && (sorted[mi].m.t >= seg.start || r === 0)) out.push({ k: "m", ...sorted[mi++] });
+  }
+  while (mi < sorted.length) out.push({ k: "m", ...sorted[mi++] });
+  return out;
+}
+
+export function SegmentList({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark }: ViewProps) {
+  const list = useRef<HTMLOListElement>(null);
+  useStickToBottom(list, live, segments.length);
+  // Language not known yet (auto, still detecting): follow the text itself.
+  const rtl = language === "ar" || (!language && !!segments[0] && textDir(segments[0].text) === "rtl");
+  const attrs = { dir: rtl ? "rtl" : "ltr", lang: language ?? undefined, "aria-label": "Transcript segments" };
+  const rows = useMemo(() => withMarks(segments, marks), [segments, marks]);
+  const activeRow = active < 0 ? -1 : rows.findIndex((r) => r.k === "s" && r.i === active);
+  const partialRow = (mref?: MeasureRef) =>
+    partial != null ? (
+      <li ref={mref} className="partial" aria-label="Transcribing" key="partial">
+        <button type="button" className="ts" dir="ltr" disabled tabIndex={-1}>{fmtChip(partial)}</button>
+        <p dir={rtl ? "rtl" : "ltr"}>…</p>
+      </li>
+    ) : null;
+
+  // Small transcripts: plain list, the card fits its content.
+  useEffect(() => {
+    if (!follow || activeRow < 0 || rows.length > WINDOW_THRESHOLD) return;
+    const ol = list.current, li = ol?.children[activeRow] as HTMLElement | undefined;
+    if (!ol || !li || ol.scrollHeight <= ol.clientHeight) return;
+    const top = li.offsetTop - ol.offsetTop;
+    if (top < ol.scrollTop || top + li.offsetHeight > ol.scrollTop + ol.clientHeight) ol.scrollTop = top - ol.clientHeight / 3;
+  }, [activeRow, follow, rows.length]);
+
+  const two = segments.some((x) => x.speaker);
+  const renderRow = (r: Row, mref?: MeasureRef) =>
+    r.k === "s" ? <SegRow key={r.s.idx} mref={mref} s={r.s} on={r.i === active} canSeek={canSeek} onSeek={onSeek} two={two} /> : <MarkFlagRow key={`m${r.n}`} m={r.m} onMark={onMark} mref={mref} />;
+  const itemKey = useCallback((i: number) => (i < rows.length ? (rows[i].k === "s" ? (rows[i] as { s: Segment }).s.idx : `m${(rows[i] as { n: number }).n}`) : "partial"), [rows]);
+  if (rows.length <= WINDOW_THRESHOLD)
+    return (
+      <ol className={`segs${live ? " live" : ""}`} ref={list} {...attrs}>
+        {rows.map((r) => renderRow(r))}
+        {partialRow()}
+      </ol>
+    );
+  const count = rows.length + (partial != null ? 1 : 0);
+  return (
+    <Windowed
+      as="ol"
+      className={`segs${live ? " live" : ""}`}
+      count={count}
+      estimate={44}
+      itemKey={itemKey}
+      follow={live ? count - 1 : follow ? activeRow : null}
+      attrs={attrs}
+      spacer={(h, key) => <li key={key} className="vsp" aria-hidden="true" style={{ height: h }} />}
+      renderItem={(i, mref) => (i < rows.length ? renderRow(rows[i], mref) : partialRow(mref))}
+    />
+  );
+}
+
+// ---------------------------------------------------------------- Full text view
+const PARA_GAP = 2; // seconds of silence that start a new paragraph
+const PARA_MAX = 60; // segments per paragraph cap (keeps windowed items bounded)
+
+export function paragraphs(segments: Segment[]): number[][] {
+  const out: number[][] = [];
+  let cur: number[] = [];
+  segments.forEach((s, i) => {
+    const prev = segments[i - 1];
+    if (cur.length && (s.start - prev.end > PARA_GAP || cur.length >= PARA_MAX || (s.speaker ?? null) !== (prev.speaker ?? null))) {
+      out.push(cur);
+      cur = [];
+    }
+    cur.push(i);
+  });
+  if (cur.length) out.push(cur);
+  return out;
+}
+
+function Para({ idx, segments, active, canSeek, onSeek, tail, mref, marks, onMark }: { idx: number[]; segments: Segment[]; active: number; canSeek: boolean; onSeek?: (t: number) => void; tail?: boolean; mref?: MeasureRef; marks?: FlagMark[]; onMark?: (t: number) => void }) {
+  return (
+    <p dir={textDir(idx.map((i) => segments[i].text).join(" "))} ref={mref}>
+      {/* each paragraph starts at a speaker change (or a pause), so the label leads it */}
+      {segments[idx[0]]?.speaker && (idx[0] === 0 || segments[idx[0] - 1].speaker !== segments[idx[0]].speaker) && <SpeakerChip who={segments[idx[0]].speaker!} />}
+      {idx.map((i) => {
+        const s = segments[i];
+        return (
+          <span
+            key={s.idx}
+            className={`fs${i === active ? " on" : ""}${canSeek ? " seek" : ""}`}
+            title={canSeek ? `Play from ${fmtChip(s.start)}` : fmtChip(s.start)}
+            onClick={canSeek ? () => onSeek?.(s.start) : undefined}
+          >
+            {s.text.trim()}{" "}
+            {marks
+              ?.filter((m) => m.t >= (i === 0 ? -Infinity : s.start) && m.t < (segments[i + 1]?.start ?? Infinity))
+              .map((m) => (
+                <button key={`m${m.t}`} type="button" className="fmark" onClick={(e) => { e.stopPropagation(); onMark?.(m.t); }} title={m.note || "marked moment"}>
+                  ⚑ {fmtChip(m.t)}
+                </button>
+              ))}
+          </span>
+        );
+      })}
+      {tail && <span className="fs partial">…</span>}
+    </p>
+  );
+}
+
+export function FullText({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark }: ViewProps) {
+  const paras = useMemo(() => paragraphs(segments), [segments]);
+  const activePara = useMemo(() => (active < 0 ? -1 : paras.findIndex((p) => p[0] <= active && active <= p[p.length - 1])), [paras, active]);
+  const box = useRef<HTMLDivElement>(null);
+  const attrs = { lang: language ?? undefined, dir: "auto", "aria-label": "Full transcript" };
+  const tail = partial != null;
+  useStickToBottom(box, live, segments.length);
+
+  useEffect(() => {
+    if (!follow || active < 0 || segments.length > WINDOW_THRESHOLD) return;
+    const el = box.current, sp = el?.querySelector<HTMLElement>(".fs.on");
+    if (!el || !sp || el.scrollHeight <= el.clientHeight) return;
+    const top = sp.offsetTop - el.offsetTop;
+    if (top < el.scrollTop || top + sp.offsetHeight > el.scrollTop + el.clientHeight) el.scrollTop = top - el.clientHeight / 3;
+  }, [active, follow, segments.length]);
+
+  const itemKey = useCallback((i: number) => `p${paras[i]?.[0] ?? i}`, [paras]);
+  if (segments.length <= WINDOW_THRESHOLD)
+    return (
+      <div className={`ftext${live ? " live" : ""}`} ref={box} {...attrs}>
+        {paras.map((p, i) => <Para key={p[0]} idx={p} segments={segments} active={active} canSeek={canSeek} onSeek={onSeek} tail={tail && i === paras.length - 1} marks={marks} onMark={onMark} />)}
+        {tail && !paras.length && <p className="fs partial">…</p>}
+      </div>
+    );
+  return (
+    <Windowed
+      as="div"
+      className={`ftext${live ? " live" : ""}`}
+      count={paras.length}
+      estimate={180}
+      itemKey={itemKey}
+      follow={live ? paras.length - 1 : follow ? activePara : null}
+      attrs={attrs}
+      spacer={(h, key) => <div key={key} aria-hidden="true" style={{ height: h }} />}
+      renderItem={(i, mref) => <Para key={paras[i][0]} mref={mref} idx={paras[i]} segments={segments} active={active} canSeek={canSeek} onSeek={onSeek} tail={tail && i === paras.length - 1} marks={marks} onMark={onMark} />}
+    />
+  );
+}
+
+export function TranscriptBody(props: ViewProps & { view: TranscriptView }) {
+  return props.view === "full" ? <FullText {...props} /> : <SegmentList {...props} />;
+}
