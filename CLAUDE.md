@@ -2,7 +2,7 @@
 
 Local transcription app: a Docker app (FastAPI + React) plus a native MLX worker using the LM Studio model on the Mac GPU.
 
-**Start every session by reading `docs/HANDOFF.md`** (current state, next steps), then `design/whisper-ui/decisions.md`. Owner decisions are final and override the spec and mockups.
+**Start every session by reading `docs/HANDOFF.md`** (original session id and resume command: `docs/SESSION.md`) (current state, next steps), then `design/whisper-ui/decisions.md`. Owner decisions are final and override the spec and mockups.
 
 - Host stays clean: build, dev and test only in Docker. Only `worker/worker.py` runs natively, with the existing `~/whisper-env`. Never install on the host.
 - UI changes: follow the `design-review` skill (mockup → CURRENT vs NEW at 2560×1440 and 390×844, 2× HD, one change at a time, `open` the images) before building.
@@ -13,3 +13,9 @@ Local transcription app: a Docker app (FastAPI + React) plus a native MLX worker
 - No paid LLM calls without approval; never use the owner's provider keys (e.g. OpenCode Go) in tests — use fake providers/mocks.
 - Review/screenshot scripts run in Docker, never on host Node: `docker build -t whisper-asr-tools design/whisper-ui/tools` once, then `design/whisper-ui/tools/run.sh <script.cjs> …` (patched node:22.23.4 + Playwright). All scripts stub `/api/providers/*/models` and `/test` so the owner's keys are never used.
 - Node images are pinned to `22.23.4` (security release 2026-10-21). Don't use `node:22-slim` or the official Playwright image (its Node is unpatched as of 2026-10-22 — v1.64.1 ships Node 24.21.0; fix is 24.22.1).
+- Keep `README.md` current: update it whenever a phase changes features, requirements or setup.
+
+## Working from another machine (e.g. the owner's home laptop)
+- This repo is a **sanitized copy**: the laptop address shows as `192.168.1.50` / `gpu-laptop`, paths as `/Users/you`. Enter real values in the app on that machine (Workers, provider keys); **never commit real IPs, host names, keys, tokens or meeting content.**
+- Read `docs/HANDOFF.md` ("Who works on what") before starting, so two Claude sessions don't change the same area at once. Pull before you start, and push small commits.
+- Same rules as here: Docker only (plus the native worker where a GPU needs it), design-review before UI changes, QA before asking the owner to test, no paid LLM calls without approval, and never use the owner's provider keys in tests.

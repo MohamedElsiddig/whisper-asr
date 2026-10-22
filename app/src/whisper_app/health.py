@@ -1,6 +1,7 @@
 """Health of the default worker (the top pill), the public Health shape, metrics sampling, idle-setting sync
 and fast polling while a model download runs."""
 import asyncio
+import json
 import logging
 import time
 from datetime import datetime, timedelta, timezone
@@ -9,6 +10,7 @@ from . import __version__
 from .db import Database
 from .events import Broker
 from .ids import now_iso
+from .models import DISPLAY, MODELS, SIZES
 from .worker_client import TranscriptionWorker, WorkerAuthError, WorkerError
 
 log = logging.getLogger(__name__)
@@ -26,6 +28,10 @@ class HealthMonitor:
         self.workers_ready = 0
         self.process_fn = None          # notes the default worker's pid/started_at (watchdog restart log)
         self.idle_floor_fn = None       # -> minutes the idle unload must not go below now (live sessions)
+        self.setup_file: str | None = None   # run/worker-setup.json via the bind mount (P3.7)
+        self.setup_mode: str = ""            # SETUP_MODE (decision 27); the status file can also say app-only
+        self.mode_fn = None                  # -> SETUP_MODE as the host helper last read it from .env (decision 29)
+        self.live_delay_fn = None            # model key -> measured live delay seconds (LiveManager)
         self.db = db
         self.broker = broker
         self.settings_fn = settings_fn  # -> dict with model_idle_unload_min
@@ -49,6 +55,8 @@ class HealthMonitor:
         try:
             self.last = await self.worker.health()
             self.online, self.auth_error, self.error = True, False, None
+            if not self.db.get_setting("worker_ever_seen", False):
+                self.db.set_setting("worker_ever_seen", True)
             if self.process_fn is not None:
                 self.process_fn(self.last)
         except WorkerAuthError as e:
@@ -84,12 +92,62 @@ class HealthMonitor:
             except WorkerError as e:
                 log.warning("could not push idle_unload_min to worker: %s", e)
 
+    def setup(self) -> dict:
+        """Fresh-Mac setup state (P3.7): `missing` when the status file says so or no worker ever answered."""
+        info: dict = {}
+        if self.setup_file:
+            try:
+                with open(self.setup_file, encoding="utf-8") as f:
+                    info = json.load(f)
+            except FileNotFoundError:
+                info = {}
+            except (OSError, ValueError) as e:
+                log.warning("unreadable worker setup status %s: %s", self.setup_file, e)
+        ever = bool(self.db.get_setting("worker_ever_seen", False)) or self.online
+        file_status = info.get("status") if info.get("status") in ("ready", "missing", "app-only") else None
+        setup_mode = (self.mode_fn() if self.mode_fn else None) or self.setup_mode
+        mode = "app-only" if setup_mode == "app-only" or file_status == "app-only" else (
+            "full" if setup_mode == "full" else None)
+        base = {"mode": mode, "file_status": file_status, "reason": info.get("reason"), "env": info.get("env"),
+                "checked_at": info.get("checked_at"), "ever_answered": ever}
+        if mode == "app-only" and not self.online:
+            # decision 27: no local worker by choice; not an error (remote workers do the work)
+            return {"status": "app-only", **base, "steps": []}
+        missing = file_status == "missing" or (not ever and not self.online)
+        return {"status": "missing" if missing else ("ready" if self.online or file_status == "ready" else "unknown"),
+                **base, "steps": ["make setup-worker", "make up"] if missing else []}
+
+    def models(self, health: dict | None = None) -> list[dict]:
+        """The local models in the UI's shape: {key, model_id, name, size_bytes, installed, loaded, download,
+        live_delay_sec}. From the worker's /health `models` (P3.7); an older worker only reports its default.
+        `health`: another native worker's /health (the This machine card uses the builtin worker's)."""
+        w = health if health is not None else (self.last if self.online else {})
+        listed = {m.get("id"): m for m in w.get("models") or []}
+        dl = w.get("download") or {}
+        out = []
+        for key, repo in MODELS.items():
+            m = listed.get(repo)
+            if m is None and w.get("model_id") == repo:
+                m = {"present": w.get("model_present"), "size_bytes": None, "loaded": w.get("model_loaded")}
+            installed = bool(m and m.get("present"))
+            out.append({"key": key, "model_id": repo, "name": DISPLAY[key],
+                        "size_bytes": (m or {}).get("size_bytes") or SIZES[key], "installed": installed,
+                        "loaded": bool((m or {}).get("loaded")),
+                        "download": dl if dl.get("model_id") == repo and dl.get("status") not in (None, "idle") else None,
+                        "live_delay_sec": self.live_delay_fn(key) if self.live_delay_fn and installed else None})
+        return out
+
     def snapshot(self) -> dict:
         w = self.last
+        setup = self.setup()
         error = None
-        if not self.online:
+        if not self.online and setup["status"] == "app-only":
+            # app-only (decision 27): healthy when another worker is ready, else no worker can take jobs
+            status, error = ("healthy", None) if self.workers_ready else ("worker_offline", "worker_offline")
+        elif not self.online:
             status = "degraded" if self.auth_error else "worker_offline"
-            error = "worker_auth" if self.auth_error else "worker_offline"
+            error = "worker_auth" if self.auth_error else (
+                "worker_not_setup" if setup["status"] == "missing" else "worker_offline")
         elif self.model_missing:
             status, error = "degraded", "model_not_found"
         else:
@@ -98,6 +156,7 @@ class HealthMonitor:
             "status": status,
             "error": error,
             "workers_ready": self.workers_ready,
+            "setup_detail": setup,
             "worker": {
                 "online": self.online,
                 "backend": w.get("backend", "mlx"),
@@ -115,6 +174,9 @@ class HealthMonitor:
                 "last_used_at": w.get("last_used_at"), "uptime_sec": w.get("uptime_sec", 0) if self.online else 0,
                 "error": "model_not_found" if self.model_missing else self.error,
                 "suggested": w.get("suggested"), "download": w.get("download"),
+                "models": self.models(), "loaded_models": w.get("loaded_models") or [],
+                "models_dir": w.get("models_root"), "lmstudio": w.get("models_root_kind") == "lmstudio"
+                if w.get("models_root_kind") else None, "setup": setup["status"] if setup["status"] in ("missing", "app-only") else "ready",
                 **(self.restarts_fn() if self.restarts_fn else
                    {"restarts_today": 0, "last_restart_at": None, "restart_note": None, "last_restart_reason": None}),
             },

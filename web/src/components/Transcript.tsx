@@ -175,7 +175,14 @@ export function markedOnly(segments: Segment[], marks: FlagMark[]): Segment[] {
   return segments.filter((s) => marks.some((m) => s.end >= m.t - 15 && s.start <= m.t + 15));
 }
 
+/** Change 27b: the tag on a hidden (filtered) line that "show" reveals. */
+export function hiddenTag(reason: Segment["filter_reason"]): string {
+  return reason === "filler" ? "hidden · filler" : "hidden · not speech";
+}
+
 interface ViewProps {
+  /** Change 27b: a notice shown before the first line (e.g. "No speech detected on your mic"). */
+  notice?: ReactNode;
   marks?: FlagMark[];
   onMark?: (t: number) => void;
   segments: Segment[];
@@ -211,7 +218,7 @@ export function SpeakerChip({ who }: { who: "you" | "others" }) {
 
 function SegRow({ s, on, canSeek, onSeek, mref, two }: { s: Segment; on: boolean; canSeek: boolean; onSeek?: (t: number) => void; mref?: MeasureRef; two?: boolean }) {
   return (
-    <li ref={mref} className={[on ? "on" : "", two ? "two" : ""].filter(Boolean).join(" ") || undefined} aria-current={on ? "true" : undefined}>
+    <li ref={mref} className={[on ? "on" : "", two ? "two" : "", s.filtered ? "hid" : ""].filter(Boolean).join(" ") || undefined} aria-current={on ? "true" : undefined}>
       <button
         type="button"
         className="ts"
@@ -223,7 +230,7 @@ function SegRow({ s, on, canSeek, onSeek, mref, two }: { s: Segment; on: boolean
         {fmtChip(s.start)}
       </button>
       {two && (s.speaker ? <SpeakerChip who={s.speaker} /> : <span aria-hidden="true" />)}
-      <p dir={textDir(s.text)}>{s.text.trim()}</p>
+      <p dir={textDir(s.text)}>{s.text.trim()}{s.filtered && <span className="htag">{hiddenTag(s.filter_reason)}</span>}</p>
     </li>
   );
 }
@@ -255,7 +262,7 @@ function withMarks(segments: Segment[], marks: FlagMark[] | undefined): Row[] {
   return out;
 }
 
-export function SegmentList({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark }: ViewProps) {
+export function SegmentList({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark, notice }: ViewProps) {
   const list = useRef<HTMLOListElement>(null);
   useStickToBottom(list, live, segments.length);
   // Language not known yet (auto, still detecting): follow the text itself.
@@ -287,12 +294,15 @@ export function SegmentList({ segments, active, onSeek, language, partial, canSe
   if (rows.length <= WINDOW_THRESHOLD)
     return (
       <ol className={`segs${live ? " live" : ""}`} ref={list} {...attrs}>
+        {notice && <li className="nomic">{notice}</li>}
         {rows.map((r) => renderRow(r))}
         {partialRow()}
       </ol>
     );
   const count = rows.length + (partial != null ? 1 : 0);
   return (
+    <>
+    {notice && <div className="nomicw"><div className="nomic">{notice}</div></div>}
     <Windowed
       as="ol"
       className={`segs${live ? " live" : ""}`}
@@ -304,6 +314,7 @@ export function SegmentList({ segments, active, onSeek, language, partial, canSe
       spacer={(h, key) => <li key={key} className="vsp" aria-hidden="true" style={{ height: h }} />}
       renderItem={(i, mref) => (i < rows.length ? renderRow(rows[i], mref) : partialRow(mref))}
     />
+    </>
   );
 }
 
@@ -336,11 +347,11 @@ function Para({ idx, segments, active, canSeek, onSeek, tail, mref, marks, onMar
         return (
           <span
             key={s.idx}
-            className={`fs${i === active ? " on" : ""}${canSeek ? " seek" : ""}`}
+            className={`fs${i === active ? " on" : ""}${canSeek ? " seek" : ""}${s.filtered ? " hid" : ""}`}
             title={canSeek ? `Play from ${fmtChip(s.start)}` : fmtChip(s.start)}
             onClick={canSeek ? () => onSeek?.(s.start) : undefined}
           >
-            {s.text.trim()}{" "}
+            {s.text.trim()}{s.filtered && <span className="htag">{hiddenTag(s.filter_reason)}</span>}{" "}
             {marks
               ?.filter((m) => m.t >= (i === 0 ? -Infinity : s.start) && m.t < (segments[i + 1]?.start ?? Infinity))
               .map((m) => (
@@ -356,7 +367,7 @@ function Para({ idx, segments, active, canSeek, onSeek, tail, mref, marks, onMar
   );
 }
 
-export function FullText({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark }: ViewProps) {
+export function FullText({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark, notice }: ViewProps) {
   const paras = useMemo(() => paragraphs(segments), [segments]);
   const activePara = useMemo(() => (active < 0 ? -1 : paras.findIndex((p) => p[0] <= active && active <= p[p.length - 1])), [paras, active]);
   const box = useRef<HTMLDivElement>(null);
@@ -376,11 +387,14 @@ export function FullText({ segments, active, onSeek, language, partial, canSeek,
   if (segments.length <= WINDOW_THRESHOLD)
     return (
       <div className={`ftext${live ? " live" : ""}`} ref={box} {...attrs}>
+        {notice && <p className="nomicp">{notice}</p>}
         {paras.map((p, i) => <Para key={p[0]} idx={p} segments={segments} active={active} canSeek={canSeek} onSeek={onSeek} tail={tail && i === paras.length - 1} marks={marks} onMark={onMark} />)}
         {tail && !paras.length && <p className="fs partial">…</p>}
       </div>
     );
   return (
+    <>
+    {notice && <div className="nomicw"><div className="ftext"><p className="nomicp">{notice}</p></div></div>}
     <Windowed
       as="div"
       className={`ftext${live ? " live" : ""}`}
@@ -392,6 +406,7 @@ export function FullText({ segments, active, onSeek, language, partial, canSeek,
       spacer={(h, key) => <div key={key} aria-hidden="true" style={{ height: h }} />}
       renderItem={(i, mref) => <Para key={paras[i][0]} mref={mref} idx={paras[i]} segments={segments} active={active} canSeek={canSeek} onSeek={onSeek} tail={tail && i === paras.length - 1} marks={marks} onMark={onMark} />}
     />
+    </>
   );
 }
 

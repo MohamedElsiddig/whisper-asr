@@ -8,7 +8,7 @@ import type { Theme } from "../lib/theme";
 import { Icon, type IconName } from "./Icons";
 import { EndedEarlyNotice, GlobalRecordingBar, RecoveryCard } from "./RecordingBar";
 
-const NAV: { page: Page; label: string; icon: IconName }[] = [
+const NAV: { page: Exclude<Page, "compare">; label: string; icon: IconName }[] = [
   { page: "transcribe", label: "Transcribe", icon: "mic" },
   { page: "history", label: "History", icon: "hist" },
   { page: "system", label: "System", icon: "srv" },
@@ -20,6 +20,7 @@ export const TITLES: Record<Page, [string, string]> = {
   history: ["History", "/ all jobs"],
   system: ["System", "/ worker & containers"],
   api: ["API", "/ OpenAI-compatible"],
+  compare: ["Compare models", "/ Turbo vs Large-v3"],
 };
 
 export function Sidebar({ page }: { page: Page }) {

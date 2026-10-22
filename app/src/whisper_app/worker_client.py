@@ -40,13 +40,18 @@ class WorkerModelMissing(WorkerError):
     """The worker is up but its model files are missing (503 model_not_found); jobs stay queued."""
 
 
+class WorkerModelNotInstalled(WorkerError):
+    """The worker is fine but the requested non-default model isn't downloaded (404 model_not_installed): that job
+    fails with a clear message; the worker and other jobs are unaffected."""
+
+
 class TranscriptionWorker(Protocol):
     async def health(self) -> dict: ...
     async def set_config(self, idle_unload_min: float) -> dict: ...
     async def unload(self) -> dict: ...
     async def transcribe(self, pcm_path: str, language: str | None, prompt: str, audio_sec: float,
-                         start_byte: int = 0, length: int | None = None) -> dict: ...
-    async def detect(self, pcm_path: str, start_byte: int, length: int) -> dict: ...
+                         start_byte: int = 0, length: int | None = None, model: str | None = None) -> dict: ...
+    async def detect(self, pcm_path: str, start_byte: int, length: int, model: str | None = None) -> dict: ...
     async def aclose(self) -> None: ...
 
 
@@ -79,6 +84,8 @@ class WorkerClient:
             raise WorkerModelMissing(body["error"])
         if r.status_code == 409:
             raise WorkerBusy(body.get("error", "worker busy"))
+        if r.status_code == 404 and "model_not_installed" in str(body.get("error", "")):
+            raise WorkerModelNotInstalled(body["error"])
         if r.status_code >= 400:
             raise WorkerError(f"worker {r.status_code}: {body.get('error', r.text[:300])}")
         return body
@@ -93,8 +100,8 @@ class WorkerClient:
         return await self._request("POST", "/unload", content=b"")
 
     async def transcribe(self, pcm_path: str, language: str | None, prompt: str, audio_sec: float,
-                         start_byte: int = 0, length: int | None = None) -> dict:
-        """Send one chunk (byte range of the PCM file), streamed from disk."""
+                         start_byte: int = 0, length: int | None = None, model: str | None = None) -> dict:
+        """Send one chunk (byte range of the PCM file), streamed from disk. `model` = repo id (None = default)."""
         size = os.path.getsize(pcm_path) - start_byte if length is None else length
 
         async def body() -> AsyncIterator[bytes]:
@@ -106,7 +113,8 @@ class WorkerClient:
                     yield chunk
 
         headers = {"Content-Length": str(size), "Content-Type": "application/octet-stream",
-                   "X-Options": json.dumps({"language": language, "prompt": prompt}, ensure_ascii=True)}
+                   "X-Options": json.dumps({"language": language, "prompt": prompt,
+                                            **({"model": model} if model else {})}, ensure_ascii=True)}
         # Generous read timeout: even at 1x realtime the job finishes within audio_sec + model load.
         # Watchdog timeout: ~1.5x the chunk's audio + 2 min (model load included); past it the call is a stall.
         timeout = httpx.Timeout(connect=5.0, read=audio_sec * 1.5 + 120, write=120.0, pool=5.0)
@@ -122,13 +130,16 @@ class WorkerClient:
         """Watchdog: the worker exits at once; worker/supervisor.sh starts a fresh one."""
         return await self._request("POST", "/shutdown", content=b"", timeout=5.0)
 
-    async def detect(self, pcm_path: str, start_byte: int, length: int) -> dict:
+    async def detect(self, pcm_path: str, start_byte: int, length: int, model: str | None = None) -> dict:
         """{language, probability} on a ~30 s window (no prompt)."""
         with open(pcm_path, "rb") as f:
             f.seek(start_byte)
             body = f.read(length)
+        headers = {"Content-Type": "application/octet-stream"}
+        if model:
+            headers["X-Options"] = json.dumps({"model": model})
         return await self._request("POST", "/detect", content=body, timeout=httpx.Timeout(120.0, connect=5.0),
-                                   headers={"Content-Type": "application/octet-stream"})
+                                   headers=headers)
 
 
 # ---------------------------------------------------------------- OpenAI-compatible STT servers
@@ -256,8 +267,9 @@ class OpenAICompatWorker:
     async def cancel_download(self) -> dict:
         raise WorkerError("model download is only available for native workers")
 
-    async def detect(self, pcm_path: str, start_byte: int, length: int) -> dict:
-        """Transcribe the window with verbose_json and no prompt, and read `language` (no probability)."""
+    async def detect(self, pcm_path: str, start_byte: int, length: int, model: str | None = None) -> dict:
+        """Transcribe the window with verbose_json and no prompt, and read `language` (no probability).
+        `model` is ignored: the server uses its configured model."""
         if not self.verbose_ok:
             return {"language": None, "probability": None}
         res = await self.transcribe(pcm_path, None, "", length / 4 / 16000, start_byte=start_byte, length=length)
@@ -265,7 +277,7 @@ class OpenAICompatWorker:
         return {"language": lang, "probability": 1.0 if lang else None}
 
     async def transcribe(self, pcm_path: str, language: str | None, prompt: str, audio_sec: float,
-                         start_byte: int = 0, length: int | None = None) -> dict:
+                         start_byte: int = 0, length: int | None = None, model: str | None = None) -> dict:
         import time as _time
         length = (os.path.getsize(pcm_path) - start_byte) if length is None else length
         wav = await pcm_to_wav(pcm_path, start_byte, length)

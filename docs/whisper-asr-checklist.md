@@ -11,15 +11,17 @@ Sources: the owner's requests in the build session of 21 Oct 2026, in order, and
 | P1.5 | Workers and model detection | Choose which machine transcribes, use the laptop's existing Whisper as-is, model-missing banner with download, Auto detect-first, key-based model lists | ✅ Done (QA passed 21 Oct) |
 | P1.6 | Calls and polish | Record mic + call audio with You / Others labels, documents panel, actions on top, Upload another, visible buttons, regrouped toolbar, button contrast, watchdog, filler filter, git repo | ✅ Done (final QA passed 22 Oct); your test next |
 | P3.4 | Safe recording (bug) + call filler fix | Recording keeps going when you switch pages; a recording bar on every page; partial audio is saved, never discarded; crash recovery; confirm before closing the tab; remove fake "Thank you" lines on calls | ✅ Done (QA passed 22 Oct) |
-| P3.5 | Live transcription | Optional live transcript while recording (on/off switch); text appears a few seconds behind the speakers, labelled You/Others on calls, Mark moments; the full-quality pass replaces it on Stop | 🟡 Fully deployed 22 Oct (Live, Mark, latency switch, recorder layout, marks in documents); QA running |
-| P3.7 | More accurate local model | Download Whisper large-v3 (full, 3.1 GB) into LM Studio; choose Turbo or Large-v3 per worker and per job; Live always uses Turbo; A/B test on your recordings to pick the default | 🟡 Design approved (Live model selectable too); being built; downloading Large-v3 |
-| P4 | Speakers | Speaker diarization: count speakers and label Speaker 1/2/3, rename them, combine with You/Others on calls | ⬜ Planned (after P3.5) |
-| P5 | Meet and Teams | Import recorded or transcribed Google Meet and Microsoft Teams meetings with real participant names, attendance, title and calendar; keep local Whisper for the text and use the official transcript for who-spoke-when | ⬜ Planned (after P4) |
+| P3.5 | Live transcription | Optional live transcript while recording (on/off switch); text appears a few seconds behind the speakers, labelled You/Others on calls, Mark moments; the full-quality pass replaces it on Stop | ✅ Done (QA passed 22 Oct; a live-language accuracy fix ships with the next deploy) |
+| P3.7 | More accurate local model | Download Whisper large-v3 (full, 3.1 GB) into LM Studio; choose Turbo or Large-v3 per worker and per job; Live always uses Turbo; A/B test on your recordings to pick the default | ✅ Done (QA passed 22 Oct): Large-v3 default for final transcripts, Turbo for live; This machine card; mic picker and quiet-mic warning; no speech on your mic |
+| P3.8 | Vocabulary, quiet speech, search, import | A saved list of names and terms used on every job and live session (learns from your fixes); quiet or whispered speech boosted before transcribing; search across all transcripts; transcribe from a YouTube or audio link | ⬜ Planned (after P3.7) |
+| P4 | Speakers | Speaker diarization: count speakers and label Speaker 1/2/3, rename them, combine with You/Others on calls; voice fingerprints remember people across meetings | ⬜ Planned (after P3.5) |
+| P5 | Meet and Teams | Import recorded or transcribed Google Meet and Microsoft Teams meetings with real participant names, attendance, title and calendar; keep local Whisper for the text and use the official transcript for who-spoke-when ; first a calendar link (ICS, no admin setup) for meeting title and attendees; offer "Record this call?" when a call starts | ⬜ Planned (after P4) |
 | P6 | Cloud transcription | Optional cloud transcription engines as workers: **Groq and OpenAI** (others later if wanted), chosen per job or as default, with keys in the UI; local stays the default | ⬜ Planned (after P5) |
 | P7 | Laptop test | Add the RTX 4070 laptop's existing Docker Whisper as a worker and test it on site | ⬜ Planned (you test later) |
+| P8 | Dictation anywhere | Use OpenWhispr (free, open source) as the hotkey front end, pointed at this app's local Whisper (`/v1`); add `/v1/audio/translations` so you can speak Arabic and paste English; a "Use with OpenWhispr" card. Building our own dictation app (with Polish mode and snippets) stays as the fallback | ⬜ Planned (after P7) |
 | P3 | Real documents | Your own provider key generates both documents for real | ✅ Done (you tested it with OpenCode Go, 21 Oct) |
 
-Order (owner, 22 Oct): P3.5 Live transcription → P3.7 Large-v3 model → P4 Speakers → P5 Meet and Teams → P6 Groq + OpenAI → P7 Laptop. Next phase starts when you say continue.
+Order (owner, 22 Oct): P3.5 Live transcription → P3.7 Large-v3 model → P3.8 Vocabulary + quiet speech → P4 Speakers → P5 Meet and Teams → P6 Groq + OpenAI → P7 Laptop → P8 Dictation. Next phase starts when you say continue.
 
 ## Original request: 21 Oct 2026
 
@@ -74,16 +76,28 @@ Order (owner, 22 Oct): P3.5 Live transcription → P3.7 Large-v3 model → P4 Sp
 | Recording must not stop or be lost when I switch to another page (bug found 22 Oct) | ✅ |
 | Remove fake "Thank you." lines on my side of call recordings | ✅ |
 | Show the hidden (filtered) lines in the app when I want to see them | ⬜ Later (needs a small design) |
-| See the transcript live while recording, with an option to switch live transcription on or off | 🟡 Being built (P3.5) |
-| Mark important moments during a meeting (Mark button or M key) and see them in the transcript and documents | 🟡 Being built (P3.5) |
+| See the transcript live while recording, with an option to switch live transcription on or off | ✅ |
+| Mark important moments during a meeting (Mark button or M key) and see them in the transcript and documents | ✅ |
 | Option to transcribe with Groq or OpenAI instead of the Mac | ⬜ P6 |
-| Use the more accurate Whisper large-v3 model (download it, choose per job; Live stays on Turbo) | ⬜ P3.7 |
+| Warn me when my mic is too quiet, and let me pick the microphone (quiet-mic issue, 22 Oct call) | ✅ |
+| Detect this machine and set it up as a worker from the app (host helper) | ✅ |
+| Use the more accurate Whisper large-v3 model (download it, choose per job; Live stays on Turbo) | ✅ |
 | Detect how many people spoke and tell them apart (speaker diarization) | ⬜ P4 |
 | Connect Google Meet: import recorded meetings with participant names and attendance | ⬜ P5 |
 | Connect Microsoft Teams: import recorded meetings with participant names and attendance | ⬜ P5 |
 | Name the real speakers on transcripts using the meeting's own transcript, while keeping local Whisper quality | ⬜ P5 |
 | Documents list the actual attendees, meeting title and date, with action items owned by named people | ⬜ P5 |
 | A handoff note so another session can continue | ✅ |
+| Personal vocabulary: names and terms remembered for every job, learning from my corrections (from Wispr Flow) | ⬜ P3.8 |
+| Boost quiet or whispered speech before transcribing (from Wispr Flow) | ⬜ P3.8 |
+| Dictate into any app with a hotkey, using the local model (OpenWhispr pointed at this app) | ⬜ P8 |
+| Speak Arabic, paste English (translation dictation) | ⬜ P8 |
+| Polish mode and snippets (OpenWhispr has them; own build only if needed) | ⬜ P8 |
+| Search across all my transcripts, by words or meaning (from OpenWhispr) | ⬜ P3.8 |
+| Transcribe from a YouTube or audio link (from OpenWhispr) | ⬜ P3.8 |
+| Remember people's voices across meetings; a speaker rename sticks (from OpenWhispr) | ⬜ P4 |
+| Calendar link (ICS) for meeting title and attendees, no admin setup (from OpenWhispr) | ⬜ P5 |
+| Offer "Record this call?" when a Teams, Meet or Slack call starts (from OpenWhispr) | ⬜ P5 |
 | OpenCode Go works from this app (it needs a session header and its own app name) | ✅ |
 
-**Score:** 44 done · 2 partly · 9 not yet (55 items)
+**Score:** 49 done · 0 partly · 18 not yet (67 items)

@@ -1,3 +1,4 @@
+import { modelKeyOf, MODELS } from "../lib/models";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fmtChip, langName } from "../lib/format";
 import { useLiveState, type LiveState } from "../lib/liveSession";
@@ -61,11 +62,12 @@ export function LatencySeg({ labelledBy }: { labelledBy?: string }) {
 export function LiveSpeedLabelled() {
   const { liveOn } = useRecorderCtx();
   if (!liveOn) return null;
+  // One group, so the label never ends up alone at the end of a line with its control on the next (QA r6, 1440 px).
   return (
-    <>
+    <span className="lspeed">
       <span className="olab" id="rec-opt-lat">Live speed</span>
       <LatencySeg labelledBy="rec-opt-lat" />
-    </>
+    </span>
   );
 }
 
@@ -208,6 +210,7 @@ export function LivePanel() {
         <b>Live</b>
         <span className="muted">
           {paused ? "· paused" : ls.lagSec != null ? `· ~${Math.max(1, Math.round(ls.lagSec))} s behind (measured)` : "· starting…"}
+          {modelKeyOf(live.opts.model) ? ` · ${MODELS[modelKeyOf(live.opts.model)!].label}` : ""}
           {ls.language ? ` · ${langName(ls.language).replace(/ \(\w+\)$/, "")}${ls.auto ? " (auto-detected)" : ""}` : ""}
         </span>
         <span className="sp" />

@@ -54,6 +54,12 @@ export interface Job {
   channels?: 1 | 2;
   /** P3.5: owner-flagged moments. */
   marks?: { t: number; note: string }[];
+  /** P3.7: the local model that produced the transcript ("turbo" | "large-v3"). */
+  model?: string | null;
+  /** Change 27b: a 2-channel job whose mic (You) side had no real speech. */
+  mic_note?: "no_speech" | null;
+  /** Change 27b: kept-out (filtered) lines per speaker; shown as "Hidden lines: N". */
+  hidden_count?: { you: number; others: number } | null;
 }
 
 export interface Segment {
@@ -63,15 +69,50 @@ export interface Segment {
   text: string;
   /** Change 14: two-channel call recordings. */
   speaker?: "you" | "others" | null;
+  /** Only with GET /api/jobs/{id}?include_filtered=1 (decision 21). */
+  filtered?: boolean;
+  filter_reason?: "silent" | "filler" | "call_long_span" | null;
 }
 
 export interface JobDetail extends Job {
   segments: Segment[];
 }
 
+// ---- P3.7 (change 26): local model choice, A/B compare, fresh-Mac setup.
+// The backend is still landing; these mirror the planned shapes (see the mock) and degrade when absent.
+export type ModelKey = "turbo" | "large-v3";
+export interface DownloadState {
+  status: "idle" | "running" | "done" | "failed" | "cancelled";
+  bytes: number;
+  total: number;
+  error: string | null;
+  /** Which model the download is for (P3.7: more than one model can be downloaded). */
+  model_id?: string | null;
+}
+export interface WorkerModel {
+  key: ModelKey;
+  model_id: string; // "mlx-community/whisper-large-v3-mlx"
+  size_bytes: number;
+  installed: boolean;
+  download?: DownloadState | null;
+  /** Measured live delay with this model (seconds), when known. */
+  live_delay_sec?: number | null;
+}
+export type VariantStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+export interface Variant {
+  model: ModelKey;
+  status: VariantStatus;
+  progress: number;
+  eta_sec: number | null;
+  processing_sec: number | null;
+  speed_x: number | null;
+  error: string | null;
+  segments?: Segment[];
+}
+
 export interface Health {
   status: "healthy" | "degraded" | "worker_offline";
-  error?: "worker_offline" | "worker_auth" | "model_not_found" | null;
+  error?: "worker_offline" | "worker_auth" | "model_not_found" | "worker_not_setup" | null;
   worker: {
     online: boolean;
     backend?: "mlx" | "cuda" | "cpu";
@@ -82,7 +123,14 @@ export interface Health {
     suggested?: { model_id: string; size_bytes: number; reason: string } | null;
     last_restart_at?: string | null;
     restart_note?: string | null;
-    download?: { status: "idle" | "running" | "done" | "failed" | "cancelled"; bytes: number; total: number; error: string | null } | null;
+    download?: DownloadState | null;
+    /** P3.7: the local models this worker knows (installed or downloadable). */
+    models?: WorkerModel[] | null;
+    /** P3.7: where models are saved, and whether that is LM Studio's folder. */
+    models_dir?: string | null;
+    lmstudio?: boolean | null;
+    /** P3.7: "missing" when the native worker's Python environment isn't installed (fresh Mac). */
+    setup?: "ready" | "missing" | null;
     model_loaded: boolean;
     device: string;
     runtime: string;
@@ -120,6 +168,9 @@ export interface Settings {
   /** P3.5 Live transcription defaults. */
   live_default?: boolean;
   live_latency?: "faster" | "balanced" | "accurate";
+  /** P3.7: default model for final transcripts and for Live. */
+  final_model?: ModelKey;
+  live_model?: ModelKey;
 }
 export interface RetentionDryRun {
   would_delete: { audio: number; transcripts: number; documents: number };
@@ -195,7 +246,7 @@ export interface PromptVersion {
 }
 
 export type WorkerKind = "native" | "openai_compatible";
-export type WorkerStatus = "ready" | "busy" | "offline" | "model_missing" | "auth_failed";
+export type WorkerStatus = "ready" | "busy" | "offline" | "model_missing" | "auth_failed" | "not_set_up";
 export interface WorkerInfo {
   id: string;
   name: string;
@@ -230,4 +281,41 @@ export interface WorkerTest {
   models?: string[];
   device?: string | null;
   error?: string | null;
+}
+
+// ---- Change 27a (decision 29): host helper + "This machine" card. GET /api/host, POST /api/host/actions.
+export type HostWorkerState = "ready" | "not_set_up" | "setting_up" | "stopped" | "error";
+export type HostActionKind = "detect" | "setup" | "start" | "stop" | "uninstall" | "start_gpu";
+export type HostActionStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+export interface HostActionRef {
+  id: string;
+  action: HostActionKind;
+  status: HostActionStatus;
+}
+export interface HostInfo {
+  helper: { online: boolean; last_seen: string | null };
+  os: string | null;
+  chip: string | null;
+  memory_bytes: number | null;
+  /** "unknown" until the helper has run once. */
+  platform: "darwin" | "linux" | "unknown";
+  lmstudio: { found: boolean; path: string | null };
+  models: WorkerModel[];
+  existing_env: { path: string; ok: boolean } | null;
+  gpu: { vendor: string; name: string; docker_gpu: boolean } | null;
+  mode: "full" | "app-only";
+  worker: { state: HostWorkerState; detail: string | null; worker_id: string | null };
+  action: HostActionRef | null;
+}
+export interface HostActionStep {
+  key: string;
+  label: string;
+  /** "pending" | "running" | "done" | "failed" | "skipped" (unknown values show as pending). */
+  status: string;
+}
+export interface HostAction extends HostActionRef {
+  steps: HostActionStep[];
+  error: string | null;
+  /** Last 20 lines of the action log ("" when none). */
+  log_tail: string | null;
 }

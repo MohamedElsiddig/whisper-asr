@@ -23,12 +23,14 @@ from conftest import Lifespan
 from test_live import ClientView, windows
 from whisper_app.fillers import normalise
 from whisper_app.main import create_app
+from whisper_app.models import MODELS
 from whisper_app.worker_client import WorkerClient
 
 pytestmark = pytest.mark.skipif(os.environ.get("RUN_WORKER_BENCH") != "1", reason="opt-in: RUN_WORKER_BENCH=1")
 SR = 16000
 BENCH_SEC = float(os.environ.get("BENCH_SEC", "90"))
 REPEATS = int(os.environ.get("BENCH_REPEATS", "10"))
+MODEL = os.environ.get("BENCH_MODEL", "turbo")            # P3.7: turbo | large-v3
 
 
 def decode(path: str, seconds: float) -> np.ndarray:
@@ -74,9 +76,10 @@ async def test_bench_latency_and_nr1_dedup(bench):
     app, client, url, token = bench
     audio = decode(os.environ["BENCH_AUDIO"], BENCH_SEC)
     assert len(audio) > 30 * SR, "need at least 30 s of audio"
-    r = await client.post("/api/live/sessions", json={"channels": 1, "language": "auto", "prompt": ""})
+    r = await client.post("/api/live/sessions", json={"channels": 1, "language": "auto", "prompt": "", "model": MODEL})
     assert r.status_code == 201, r.text
     sid = r.json()["session_id"]
+    print(f"\nmodel {MODEL}")
 
     # warm-up: model load + language detection (fixed after ~10 s of speech)
     for t0 in (0, 4, 8):
@@ -99,7 +102,7 @@ async def test_bench_latency_and_nr1_dedup(bench):
     await client.delete(f"/api/live/sessions/{sid}")
 
     # de-dup on real speech: live windows vs one single pass of the same span
-    r = await client.post("/api/live/sessions", json={"channels": 1, "language": "auto", "prompt": ""})
+    r = await client.post("/api/live/sessions", json={"channels": 1, "language": "auto", "prompt": "", "model": MODEL})
     sid = r.json()["session_id"]
     view, wins = ClientView(), windows(BENCH_SEC)
     for t0, length in wins:
@@ -113,7 +116,7 @@ async def test_bench_latency_and_nr1_dedup(bench):
     audio[:int(span_end * SR)].tofile(path)
     wc = WorkerClient(url, token)
     try:
-        single = await wc.transcribe(path, lang or None, "", span_end)
+        single = await wc.transcribe(path, lang or None, "", span_end, model=MODELS[MODEL])
     finally:
         await wc.aclose()
         os.remove(path)

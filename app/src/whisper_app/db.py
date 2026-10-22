@@ -50,7 +50,13 @@ CREATE TABLE IF NOT EXISTS jobs (
   language_source TEXT,
   channels INTEGER NOT NULL DEFAULT 1,
   filtered_count INTEGER NOT NULL DEFAULT 0,
-  marks TEXT NOT NULL DEFAULT '[]'
+  marks TEXT NOT NULL DEFAULT '[]',
+  model_req TEXT,
+  model TEXT,
+  parent_id TEXT,
+  mic_note TEXT,
+  hidden_you INTEGER NOT NULL DEFAULT 0,
+  hidden_others INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, created_at);
@@ -114,7 +120,38 @@ COLUMNS = [
     ("segments", "filter_reason", "TEXT"),
     ("segments", "chunk_end", "REAL"),
     ("jobs", "marks", "TEXT NOT NULL DEFAULT '[]'"),
+    ("jobs", "model_req", "TEXT"),
+    ("jobs", "model", "TEXT"),
+    ("jobs", "parent_id", "TEXT"),
+    ("jobs", "mic_note", "TEXT"),
+    ("jobs", "hidden_you", "INTEGER NOT NULL DEFAULT 0"),
+    ("jobs", "hidden_others", "INTEGER NOT NULL DEFAULT 0"),
 ]
+
+# Decision 30: under this much kept speech on the You channel (with some You segments filtered) = "no speech on
+# your mic". Kept / filtered counts are recomputed with every chunk, refilter and variant swap (JobStore._COUNTS).
+MIC_MIN_SPEECH_SEC = 2.0
+# Second rule (decision 30, the owner's call <job-id>): most You segments hidden and only a few kept words left
+# (Whisper's "thank you"-style lines over a near-silent mic).
+MIC_HIDDEN_SHARE_PCT = 80
+MIC_MAX_KEPT_WORDS = 12
+_YOU = "FROM segments WHERE job_id=jobs.id AND speaker='you'"
+_ONE_SPACE = "replace(replace(replace(trim(text), char(9), ' '), '  ', ' '), '  ', ' ')"
+_WORDS = (f"(SELECT COALESCE(SUM(CASE WHEN trim(text)='' THEN 0 ELSE length({_ONE_SPACE})"
+          f" - length(replace({_ONE_SPACE}, ' ', '')) + 1 END), 0) {_YOU} AND filtered=0)")
+JOB_COUNTS_SQL = f"""UPDATE jobs SET
+  segment_count=(SELECT COUNT(*) FROM segments WHERE job_id=jobs.id AND filtered=0),
+  filtered_count=(SELECT COUNT(*) FROM segments WHERE job_id=jobs.id AND filtered=1),
+  hidden_you=(SELECT COUNT(*) FROM segments WHERE job_id=jobs.id AND filtered=1 AND speaker='you'),
+  hidden_others=(SELECT COUNT(*) FROM segments WHERE job_id=jobs.id AND filtered=1 AND speaker='others'),
+  mic_note=CASE WHEN channels=2 AND (
+      (SELECT COUNT(*) FROM segments WHERE job_id=jobs.id AND filtered=0 AND speaker='you')=0
+      OR ((SELECT COALESCE(SUM("end"-start), 0) FROM segments WHERE job_id=jobs.id AND filtered=0 AND speaker='you')
+            < {MIC_MIN_SPEECH_SEC}
+          AND (SELECT COUNT(*) FROM segments WHERE job_id=jobs.id AND filtered=1 AND speaker='you')>0)
+      OR ((SELECT COUNT(*) {_YOU} AND filtered=1) * 100 >= {MIC_HIDDEN_SHARE_PCT} * (SELECT COUNT(*) {_YOU})
+          AND {_WORDS} <= {MIC_MAX_KEPT_WORDS}))
+    THEN 'no_speech' END"""
 
 
 class Database:
@@ -135,10 +172,15 @@ class Database:
                 os.chmod(p, 0o600)
 
     def _migrate(self) -> None:
+        added = set()
         for table, col, ddl in COLUMNS:
             have = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
             if col not in have:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+                added.add(col)
+        if "mic_note" in added:
+            # decision 30: fill mic_note / hidden counts for existing 2-channel jobs once (reads segments only)
+            self.conn.execute(JOB_COUNTS_SQL + " WHERE channels=2")
 
     def close(self):
         with self._lock:

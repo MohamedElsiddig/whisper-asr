@@ -1,0 +1,278 @@
+"""worker/setup.sh (make setup-worker / uninstall-worker / up check) in a scratch HOME and run dir.
+Nothing is installed: setup runs with DRY_RUN=1, and `check` uses a fake env whose python is a shell script."""
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+
+SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "setup.sh")
+
+
+class SetupScriptTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="setup-test-")
+        self.home, self.run_dir = os.path.join(self.tmp, "home"), os.path.join(self.tmp, "run")
+        os.makedirs(self.home)
+        os.makedirs(self.run_dir)
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+
+    def sh(self, cmd, **env):
+        e = {"PATH": os.environ["PATH"], "HOME": self.home, "RUN_DIR": self.run_dir,
+             "WORKER_ENV_DIR": os.path.join(self.run_dir, "worker-env"), **env}
+        p = subprocess.run(["sh", SCRIPT, cmd], env=e, capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout + p.stderr
+
+    def status(self):
+        with open(os.path.join(self.run_dir, "worker-setup.json")) as f:
+            return json.load(f)
+
+    def fake_env(self, root, ok=True):
+        os.makedirs(os.path.join(root, "bin"))
+        py = os.path.join(root, "bin", "python")
+        with open(py, "w") as f:
+            f.write("#!/bin/sh\nexit %d\n" % (0 if ok else 1))
+        os.chmod(py, 0o755)
+
+    def test_fresh_mac_dry_run_creates_app_venv_and_installs_there_only(self):
+        code, out = self.sh("setup", DRY_RUN="1")
+        app_env = os.path.join(self.run_dir, "worker-env")
+        if "Python 3.10+ is needed" in out:                  # no new-enough Python on this machine
+            self.assertEqual(code, 1)
+            return
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"-m venv {app_env}", out)
+        self.assertIn(f"+ {app_env}/bin/python -m pip install --disable-pip-version-check mlx-whisper huggingface_hub",
+                      out)
+        self.assertFalse(os.path.exists(app_env))            # dry run: nothing created
+        self.assertFalse(os.path.exists(os.path.join(self.run_dir, "worker-setup.json")))
+
+    def test_not_apple_silicon(self):
+        code, out = self.sh("setup", DRY_RUN="1", SETUP_UNAME_M="x86_64")
+        self.assertEqual(code, 1)
+        self.assertIn("Apple Silicon", out)
+
+    def test_check_missing_then_ready_and_status_file(self):
+        code, out = self.sh("check")
+        self.assertEqual(code, 1)
+        self.assertIn("make setup-worker", out)
+        self.assertEqual(self.status()["status"], "missing")
+        self.fake_env(os.path.join(self.home, "whisper-env"))   # an existing ~/whisper-env is reused
+        code, out = self.sh("check")
+        self.assertEqual(code, 0, out)
+        st = self.status()
+        self.assertEqual((st["status"], st["env"]), ("ready", os.path.join(self.home, "whisper-env")))
+        self.assertEqual(self.sh("python")[1].strip(), os.path.join(self.home, "whisper-env", "bin", "python"))
+
+    def test_broken_env_is_missing(self):
+        self.fake_env(os.path.join(self.run_dir, "worker-env"), ok=False)
+        self.assertEqual(self.sh("check")[0], 1)
+        self.assertEqual(self.status()["status"], "missing")
+
+    def test_uninstall_removes_app_env_but_never_whisper_env(self):
+        app_env = os.path.join(self.run_dir, "worker-env")
+        self.fake_env(app_env)
+        code, out = self.sh("uninstall")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(app_env))
+        self.assertEqual(self.status()["status"], "missing")
+        mine = os.path.join(self.home, "whisper-env")
+        self.fake_env(mine)
+        code, out = self.sh("uninstall")
+        self.assertIn("kept", out)
+        self.assertTrue(os.path.exists(mine))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class SetupModeTests(unittest.TestCase):
+    """Decision 27: `make up` asks App + local GPU worker / App only, remembered in .env as SETUP_MODE."""
+    sh, status, fake_env = SetupScriptTests.sh, SetupScriptTests.status, SetupScriptTests.fake_env
+
+    def setUp(self):
+        SetupScriptTests.setUp(self)
+        self.envf = os.path.join(self.tmp, ".env")
+        with open(self.envf, "w") as f:
+            f.write("WORKER_TOKEN=abc\n")
+        os.chmod(self.envf, 0o600)
+
+    def up(self, answers=None, **env):
+        e = {"PATH": os.environ["PATH"], "HOME": self.home, "RUN_DIR": self.run_dir, "ENV_FILE": self.envf,
+             "WORKER_ENV_DIR": os.path.join(self.run_dir, "worker-env"),
+             "SETUP_INTERACTIVE": "1" if answers is not None else "0", **env}
+        p = subprocess.run(["sh", SCRIPT, "up"], env=e, input=answers or "", capture_output=True, text=True,
+                           timeout=60)
+        return p.returncode, p.stdout.strip(), p.stderr
+
+    def mode(self):
+        with open(self.envf) as f:
+            return [ln.strip() for ln in f if ln.startswith("SETUP_MODE=")]
+
+    def test_non_interactive_missing_env_prints_steps_and_remembers_nothing(self):
+        code, out, err = self.up()
+        self.assertEqual((code, out), (0, "none"))
+        self.assertIn("make setup-worker", err)
+        self.assertIn("make up MODE=app-only", err)
+        self.assertEqual(self.mode(), [])
+        self.assertEqual(self.status()["status"], "missing")
+
+    def test_choice_2_is_app_only_and_remembered(self):
+        code, out, err = self.up("2\n")
+        self.assertEqual((code, out), (0, "app-only"))
+        self.assertIn("[2] App only", err)
+        self.assertEqual(self.mode(), ["SETUP_MODE=app-only"])
+        self.assertEqual(self.status()["status"], "app-only")
+        self.assertEqual(oct(os.stat(self.envf).st_mode & 0o777), "0o600")       # .env keeps its permissions
+        with open(self.envf) as f:
+            self.assertIn("WORKER_TOKEN=abc", f.read())
+        code, out, err = self.up()                                               # remembered: no question
+        self.assertEqual(out, "app-only")
+        self.assertNotIn("Choose 1 or 2", err)
+
+    def test_mode_flag_non_interactive_and_bad_value(self):
+        self.assertEqual(self.up(MODE="app-only")[1], "app-only")
+        self.assertEqual(self.mode(), ["SETUP_MODE=app-only"])
+        self.assertEqual(self.up(MODE="cpu")[0], 2)
+
+    def test_choice_1_offers_setup_worker(self):
+        code, out, err = self.up("1\nn\n")                      # declines the install: steps, mode full
+        self.assertEqual((code, out), (0, "none"))
+        self.assertIn("Run make setup-worker now", err)
+        self.assertEqual(self.mode(), ["SETUP_MODE=full"])
+        code, out, err = self.up("\n", DRY_RUN="1")                # remembered full: only the Y/n, then setup
+        self.assertNotIn("Choose 1 or 2", err)
+        if "Python 3.10+ is needed" not in err:
+            self.assertEqual(out, "start")
+            self.assertIn("pip install", err)
+
+    def test_usable_env_starts_and_setup_switches_to_full(self):
+        self.up(MODE="app-only")
+        self.fake_env(os.path.join(self.home, "whisper-env"))
+        self.assertEqual(self.up()[1], "app-only")                # app-only stays until switched
+        code, out = self.sh("setup", ENV_FILE=self.envf)          # make setup-worker: env usable -> full
+        self.assertEqual(code, 0)
+        self.assertEqual(self.mode(), ["SETUP_MODE=full"])
+        self.assertEqual(self.up()[1], "start")
+
+    def test_makefile_up_app_only_starts_no_worker(self):
+        """`make up MODE=app-only` in a copy of the repo (scratch HOME; the app start is stubbed)."""
+        import shutil
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        repo = os.path.join(self.tmp, "repo")
+        os.makedirs(os.path.join(repo, "worker"))
+        for f in ("Makefile", ".env.example", "docker-compose.yml", "worker/setup.sh", "worker/supervisor.sh",
+                  "worker/host-helper.sh"):
+            shutil.copy(os.path.join(root, f), os.path.join(repo, f))
+        e = {"PATH": os.environ["PATH"], "HOME": self.home}
+        p = subprocess.run(["make", "--no-print-directory", "up", "MODE=app-only", "UP_APP=true", "TRIES=",
+                            "URL=http://127.0.0.1:9"], cwd=repo, env=e, capture_output=True, text=True,
+                           timeout=60, stdin=subprocess.DEVNULL)
+        out = p.stdout + p.stderr
+        # make up starts the host helper in both modes (decision 29); stop it (never `make down`: that would run
+        # docker compose down on the real project)
+        self.addCleanup(subprocess.run, ["sh", os.path.join(repo, "worker", "host-helper.sh"), "stop"], env=e,
+                        capture_output=True, timeout=30)
+        self.assertIn("host helper started", out)
+        self.assertTrue(os.path.isfile(os.path.join(repo, "run", "helper.pid")))
+        self.assertIn("helper: running", out)
+        self.assertIn("App-only mode", out)
+        self.assertIn("worker: stopped", out)
+        self.assertFalse(os.path.exists(os.path.join(repo, "run", "worker.pid")))
+        with open(os.path.join(repo, ".env")) as f:
+            self.assertIn("SETUP_MODE=app-only", f.read())
+        with open(os.path.join(repo, "run", "worker-setup.json")) as f:
+            self.assertEqual(json.load(f)["status"], "app-only")
+
+
+class HelperStepTests(unittest.TestCase):
+    """The setup.sh subcommands the host helper runs (decision 29), in a scratch HOME / run dir / .env."""
+    sh, status, fake_env = SetupScriptTests.sh, SetupScriptTests.status, SetupScriptTests.fake_env
+
+    def setUp(self):
+        SetupScriptTests.setUp(self)
+        self.envf = os.path.join(self.tmp, ".env")
+        with open(self.envf, "w") as f:
+            f.write("WORKER_TOKEN=abc\nSETUP_MODE=app-only\n")
+        self.app_env = os.path.join(self.run_dir, "worker-env")
+
+    def run_sh(self, *args, **env):
+        e = {"PATH": os.environ["PATH"], "HOME": self.home, "RUN_DIR": self.run_dir, "ENV_FILE": self.envf,
+             "WORKER_ENV_DIR": self.app_env, "SETUP_UNAME_S": "Darwin", "SETUP_UNAME_M": "arm64", **env}
+        p = subprocess.run(["sh", SCRIPT, *args], env=e, capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout + p.stderr
+
+    def info(self, **env):
+        return dict(ln.split("=", 1) for ln in self.run_sh("info", **env)[1].splitlines() if "=" in ln)
+
+    def test_info_reports_envs_and_mode(self):
+        i = self.info()
+        self.assertEqual((i["app_env_exists"], i["existing_found"], i["mode"]), ("0", "0", "app-only"))
+        self.fake_env(os.path.join(self.home, "whisper-env"))
+        i = self.info()
+        self.assertEqual((i["existing_found"], i["existing_ok"], i["env"]),
+                         ("1", "1", os.path.join(self.home, "whisper-env")))
+        self.fake_env(self.app_env)                       # .worker-env made by setup wins over ~/whisper-env
+        self.assertEqual(self.info()["env"], self.app_env)
+
+    def test_reuse_existing_env(self):
+        self.assertEqual(self.run_sh("check-python", REUSE_ENV="1")[0], 1)   # no ~/whisper-env yet
+        self.fake_env(os.path.join(self.home, "whisper-env"))
+        code, out = self.run_sh("check-python", REUSE_ENV="1")
+        self.assertEqual(code, 0, out)
+        code, out = self.run_sh("use-existing")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.status()["status"], "ready")
+        with open(self.envf) as f:
+            self.assertIn("SETUP_MODE=full", f.read())
+
+    def test_create_env_and_install_dry_run_use_the_app_env_only(self):
+        self.fake_env(os.path.join(self.home, "whisper-env"))
+        code, out = self.run_sh("install", REUSE_ENV="0", DRY_RUN="1")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"+ {self.app_env}/bin/python -m pip install", out)
+        self.assertNotIn("whisper-env/bin/python -m pip", out)
+
+    def test_mode_set_and_bad_value(self):
+        self.assertEqual(self.run_sh("mode-set", "full")[0], 0)
+        with open(self.envf) as f:
+            self.assertEqual([ln for ln in f if ln.startswith("SETUP_MODE")], ["SETUP_MODE=full\n"])
+        self.assertEqual(self.run_sh("mode-set", "cpu")[0], 2)
+
+    def test_worker_start_and_stop_in_a_scratch_run_dir(self):
+        """worker-start runs supervisor.sh with the env's python (a fake that sleeps) and waits for /health
+        (a fake curl); worker-stop stops it. Only the scratch pidfile is used."""
+        envdir = os.path.join(self.tmp, "env")
+        os.makedirs(os.path.join(envdir, "bin"))
+        with open(os.path.join(envdir, "bin", "python"), "w") as f:
+            f.write("#!/bin/sh\nexec sleep 30\n")
+        os.chmod(os.path.join(envdir, "bin", "python"), 0o755)
+        fake_bin = os.path.join(self.tmp, "bin")
+        os.makedirs(fake_bin)
+        with open(os.path.join(fake_bin, "curl"), "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(os.path.join(fake_bin, "curl"), 0o755)
+        env = {"WORKER_ENV_DIR": envdir, "PATH": fake_bin + ":" + os.environ["PATH"], "WORKER_PORT": "19999",
+               "WORKER_START_TRIES": "5"}
+        code, out = self.run_sh("worker-start", **env)
+        pidfile = os.path.join(self.run_dir, "worker.pid")
+        self.addCleanup(self.run_sh, "worker-stop", **env)
+        self.assertEqual(code, 0, out)
+        self.assertIn("worker started", out)
+        with open(pidfile) as f:
+            pid = int(f.read())
+        os.kill(pid, 0)
+        self.assertIn("already running", self.run_sh("worker-start", **env)[1])
+        code, out = self.run_sh("worker-stop", **env)
+        self.assertIn("worker stopped", out)
+        self.assertFalse(os.path.exists(pidfile))
+        import time
+        for _ in range(20):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.25)
+        else:
+            self.fail("supervisor still running")

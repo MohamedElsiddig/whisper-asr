@@ -50,6 +50,10 @@ class FakeHub(types.ModuleType):
                 return types.SimpleNamespace(siblings=[types.SimpleNamespace(size=300), types.SimpleNamespace(size=700)])
         self.HfApi = HfApi
 
+        def snapshot_download(**kw):          # imported by mlx_whisper.load_models; never called in tests
+            raise RuntimeError("no network in tests")
+        self.snapshot_download = snapshot_download
+
 
 class WorkerTests(unittest.TestCase):
     @classmethod
@@ -171,6 +175,124 @@ class WorkerTests(unittest.TestCase):
         d = self.wait_status("failed")
         self.assertIn("network down", d["error"])
         self.assertEqual(self.req("GET", "/health")[0], 200)
+
+
+
+def _fake_model_dir(root, repo, weights="weights.safetensors"):
+    d = os.path.join(root, repo)
+    os.makedirs(d, exist_ok=True)
+    for name in ("config.json", weights):
+        with open(os.path.join(d, name), "wb") as f:
+            f.write(b"\0" * 10)
+    return d
+
+
+class ModelChoiceTests(unittest.TestCase):
+    """Per-request model, LRU of 2, per-model idle unload, /health model list (decisions 24/26). The loader and
+    mlx_whisper.transcribe are fakes: no weights are read and nothing runs on the GPU."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.modules.setdefault("huggingface_hub", FakeHub())
+        cls.w = importlib.import_module("worker")
+        import mlx_whisper
+        from mlx_whisper.transcribe import ModelHolder
+        cls.holder, cls.mlx_whisper = ModelHolder, mlx_whisper
+        cls.real_transcribe = mlx_whisper.transcribe
+
+    def setUp(self):
+        import shutil
+        self.addCleanup(shutil.rmtree, os.path.join(TMP, "mlx-community"), True)
+        self.addCleanup(shutil.rmtree, os.path.join(TMP, "other"), True)
+        self.turbo = _fake_model_dir(TMP, "mlx-community/whisper-large-v3-turbo")
+        self.large = _fake_model_dir(TMP, "mlx-community/whisper-large-v3-mlx", "weights.npz")   # .npz weights
+        self.loads = []
+        st = self.w.ModelState(5)
+        st._load_model = lambda path: self.loads.append(path) or types.SimpleNamespace(path=path)
+        self.w.STATE = self.st = st
+        seen = self.seen = []
+
+        def fake_transcribe(pcm, *, path_or_hf_repo, **kw):
+            seen.append((path_or_hf_repo, self.holder.model.path, self.holder.model_path))
+            return {"language": "en", "segments": [{"start": 0, "end": 1, "text": "hi"}]}
+        self.mlx_whisper.transcribe = fake_transcribe
+        self.addCleanup(setattr, self.mlx_whisper, "transcribe", self.real_transcribe)
+
+    def test_npz_weights_count_as_present_and_health_lists_models(self):
+        self.assertTrue(self.w.model_present(self.large))
+        h = self.st.health()
+        by = {m["name"]: m for m in h["models"]}
+        self.assertEqual(set(by) >= {"large-v3-turbo", "large-v3"}, True)
+        self.assertTrue(by["large-v3"]["present"] and by["large-v3"]["downloadable"] is False)  # env allowlist
+        self.assertEqual(by["large-v3"]["id"], "mlx-community/whisper-large-v3-mlx")
+        self.assertTrue(by["large-v3-turbo"]["default"])
+        self.assertEqual(h["models_root"], TMP)
+        self.assertEqual(h["models_root_kind"], "custom")
+        self.assertEqual(h["loaded_models"], [])
+
+    def test_model_per_request_and_lru_of_two(self):
+        pcm = __import__("numpy").zeros(1600, dtype="float32")
+        out = self.st.transcribe(pcm, "en", "", self.w.resolve_model("large-v3"))
+        self.assertEqual(out["model"], "mlx-community/whisper-large-v3-mlx")
+        self.assertEqual(self.seen[-1], (self.large, self.large, self.large))     # ModelHolder holds our model
+        self.st.transcribe(pcm, "en", "", self.w.resolve_model(None))             # default = turbo
+        self.assertEqual(self.seen[-1][0], self.turbo)
+        self.st.transcribe(pcm, "en", "", "mlx-community/whisper-large-v3-mlx")   # cached: no reload
+        self.assertEqual(self.loads, [self.large, self.turbo])
+        self.assertEqual(list(self.st.cache), ["mlx-community/whisper-large-v3-turbo",
+                                               "mlx-community/whisper-large-v3-mlx"])
+        other = _fake_model_dir(TMP, "other/model")
+        self.w.KNOWN_MODELS["other/model"] = ("other", 1)
+        self.addCleanup(self.w.KNOWN_MODELS.pop, "other/model")
+        self.st.transcribe(pcm, "en", "", "other/model")                          # third: LRU (turbo) dropped
+        self.assertEqual(list(self.st.cache), ["mlx-community/whisper-large-v3-mlx", "other/model"])
+        self.assertEqual(self.seen[-1][0], other)
+
+    def test_idle_unload_is_per_model(self):
+        pcm = __import__("numpy").zeros(1600, dtype="float32")
+        self.st.transcribe(pcm, None, "", "mlx-community/whisper-large-v3-turbo")
+        self.st.transcribe(pcm, None, "", "mlx-community/whisper-large-v3-mlx")
+        self.st.used["mlx-community/whisper-large-v3-turbo"] -= 6 * 60            # turbo idle 6 min, large fresh
+        self.st.maybe_idle_unload()
+        self.assertEqual(list(self.st.cache), ["mlx-community/whisper-large-v3-mlx"])
+        self.assertTrue(self.st.unload("test"))
+        self.assertFalse(self.st.loaded)
+        self.assertIsNone(self.holder.model)
+
+    def test_resolve_model(self):
+        self.assertEqual(self.w.resolve_model("large-v3-turbo"), "mlx-community/whisper-large-v3-turbo")
+        self.assertEqual(self.w.resolve_model("mlx-community/whisper-large-v3-mlx"),
+                         "mlx-community/whisper-large-v3-mlx")
+        for bad in ("evil/repo", "../x", 5):
+            with self.assertRaises(self.w.HttpError) as e:
+                self.w.resolve_model(bad)
+            self.assertEqual(e.exception.status, 400)
+
+
+class ModelRouteTests(unittest.TestCase):
+    """HTTP: X-Options model -> 400 unknown, 503 model_not_found when its files are missing."""
+    setUpClass = classmethod(WorkerTests.setUpClass.__func__)
+    tearDownClass = classmethod(WorkerTests.tearDownClass.__func__)
+
+    def post_pcm(self, path, opts):
+        r = urllib.request.Request(self.base + path, data=b"\0" * 64, method="POST", headers={
+            "X-Worker-Token": "t" * 20, "X-Options": json.dumps(opts), "Content-Type": "application/octet-stream"})
+        try:
+            with urllib.request.urlopen(r, timeout=10) as resp:
+                return resp.status, json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_unknown_and_missing_model(self):
+        self.assertEqual(self.post_pcm("/transcribe", {"model": "evil/repo"})[0], 400)
+        code, body = self.post_pcm("/transcribe", {"model": "large-v3"})
+        self.assertEqual(code, 404)                         # another model missing: not "the worker is broken"
+        self.assertIn("model_not_installed", body["error"])
+        self.assertIn("whisper-large-v3-mlx", body["error"])
+        self.assertEqual(self.post_pcm("/detect", {"model": "large-v3"})[0], 404)
+        code, body = self.post_pcm("/transcribe", {})        # the default model missing: 503 as before
+        self.assertEqual(code, 503)
+        self.assertIn("model_not_found", body["error"])
 
 
 if __name__ == "__main__":

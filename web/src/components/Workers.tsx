@@ -2,8 +2,9 @@ import { useEffect, useId, useState } from "react";
 import { api } from "../api/client";
 import { loadHealth, loadWorkers, setRouting, setWorkers, useStore } from "../api/store";
 import type { Routing, WorkerInfo, WorkerInput, WorkerKind, WorkerTest } from "../api/types";
-import { fmtBytes, fmtLeft, fmtProgressBytes, relTime } from "../lib/format";
+import { fmtLeft, fmtProgressBytes, relTime } from "../lib/format";
 import { modelState, shortModelId, useDownloadLeft } from "../lib/modelState";
+import { MODELS, setupMissing } from "../lib/models";
 import { Icon } from "./Icons";
 import { idsToModels, ModelCombo } from "./ModelPicker";
 import { AddButton, SaveButton } from "./Buttons";
@@ -27,12 +28,12 @@ function useStartDownload() {
   const def = defaultWorker(workers);
   const target = def && def.kind === "native" ? def : null;
   const modelId = h?.worker.suggested?.model_id ?? h?.worker.model_id ?? null;
-  const start = async () => {
-    if (!target || !modelId) return setErr("No worker or suggested model to download.");
+  const start = async (id: string | null = modelId) => {
+    if (!target || !id) return setErr("No worker or suggested model to download.");
     setBusy(true);
     setErr(null);
     try {
-      await api.downloadModel(target.id, modelId);
+      await api.downloadModel(target.id, id);
       loadHealth();
     } catch (e) {
       setErr(errText(e));
@@ -54,15 +55,6 @@ function useStartDownload() {
     }
   };
   return { start, cancel, busy, err, canStart: !!target && !!modelId };
-}
-
-function suggestionText(s: { model_id: string; size_bytes: number; reason: string } | null) {
-  if (!s) return null;
-  return (
-    <>
-      suggested: <code>{shortModelId(s.model_id)}</code> (MLX, {fmtBytes(s.size_bytes).replace(".00 ", " ")}) · why: {s.reason}
-    </>
-  );
 }
 
 /** Transcribe page banner (and the System worker row uses the same states). */
@@ -92,19 +84,29 @@ export function ModelBanner({ inline = false }: { inline?: boolean }) {
       {!inline && <span className="mic2" aria-hidden="true">!</span>}
       <div className="mt">
         <b>{ms.cancelled ? "Download cancelled" : "Model not downloaded"}</b>
-        <span>{suggestionText(ms.suggested) ?? "the worker has no Whisper model in its folder"}</span>
+        {/* P3.7: both models, Turbo recommended (also used for Live by default), Large-v3 optional. */}
+        <span className="mopts">
+          <span className="mo"><code>{MODELS.turbo.name}</code> <span className="tag">recommended</span> {((ms.suggested?.size_bytes ?? MODELS.turbo.size) / 1e9).toFixed(1)} GB · fast · used for Live</span>
+          <span className="mo"><code>{MODELS["large-v3"].name}</code> {(MODELS["large-v3"].size / 1e9).toFixed(1)} GB · more accurate, slower <span className="muted">· optional</span></span>
+          {ms.suggested?.reason && <span className="muted">why: {ms.suggested.reason}</span>}
+        </span>
         {(ms.error || dl.err) && <span className="merr" role="alert">{dl.err ?? `last download failed: ${ms.error}`}</span>}
       </div>
-      <button type="button" className="btn sm primary" disabled={dl.busy || !dl.canStart} onClick={dl.start}>
-        {dl.busy ? <span className="spin" aria-hidden="true" /> : <Icon name="dl" />}
-        {ms.error ? "Retry download" : ms.cancelled ? "Download again" : "Download to LM Studio folder"}
-      </button>
+      <span className="mbtns">
+        <button type="button" className="btn sm primary" disabled={dl.busy || !dl.canStart} onClick={() => dl.start()}>
+          {dl.busy ? <span className="spin" aria-hidden="true" /> : <Icon name="dl" />}
+          {ms.error ? "Retry Turbo" : ms.cancelled ? "Download Turbo again" : "Download Turbo"}
+        </button>
+        {!inline && (
+          <button type="button" className="btn sm" disabled={dl.busy || !dl.canStart} onClick={() => dl.start(MODELS["large-v3"].repo)}>Download Large-v3</button>
+        )}
+      </span>
     </div>
   );
 }
 
 // ---------------------------------------------------------------- Transcribe: worker select
-export function WorkerSelect({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+export function WorkerSelect({ value, onChange, disabled }: { value: string; onChange: (id: string) => void; disabled?: boolean }) {
   const workers = useStore((s) => s.workers);
   const uid = useId();
   if (!workers || workers.length === 0) return null;
@@ -114,7 +116,7 @@ export function WorkerSelect({ value, onChange }: { value: string; onChange: (id
   return (
     <label className="wsel" htmlFor={`${uid}-w`}>
       <span className="lab">Worker</span>
-      <select id={`${uid}-w`} className="sel" aria-label="Worker" value={value} onChange={(e) => onChange(e.target.value)}>
+      <select id={`${uid}-w`} className="sel" aria-label="Worker" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
         <option value="" title={def ? `${def.name}${note(def)}` : undefined}>Default · {def?.name ?? "—"}</option>
         {workers
           .filter((w) => w.enabled)
@@ -132,6 +134,8 @@ export function WorkerSelect({ value, onChange }: { value: string; onChange: (id
 function StatusDot({ w }: { w: WorkerInfo }) {
   const ms = modelState(useStore((s) => s.health));
   const jobs = useStore((s) => s.jobs);
+  const noSetup = useStore((s) => w.builtin && w.kind === "native" && setupMissing(s.health));
+  if (noSetup || w.status === "not_set_up") return <span className="wsdot warn"><span className="dot" />not set up</span>;
   if (w.is_default && w.kind === "native" && ms.kind === "downloading") return <span className="wsdot busy"><span className="dot" />downloading {ms.pct}%</span>;
   switch (w.status) {
     case "ready":
@@ -330,8 +334,9 @@ function WorkerRow({ w }: { w: WorkerInfo }) {
     }
   }
   const latency = test?.ok && test.latency_ms != null ? test.latency_ms : w.latency_ms;
-  const sub = w.status === "offline" || w.status === "auth_failed" ? (w.last_seen_at ? `last seen ${relTime(w.last_seen_at)}` : "never seen") : latency != null ? `${Math.round(latency)} ms` : "";
-  const dev = showModel ? `${w.device ?? "this Mac"} · ${ms.kind === "downloading" ? "downloading model" : "model not downloaded"}` : w.model_line ?? ([w.device, w.model].filter(Boolean).join(" · ") || "—");
+  const noSetup = useStore((s) => w.builtin && w.kind === "native" && setupMissing(s.health)) || w.status === "not_set_up";
+  const sub = noSetup ? "run make setup-worker" : w.status === "offline" || w.status === "auth_failed" ? (w.last_seen_at ? `last seen ${relTime(w.last_seen_at)}` : "never seen") : latency != null ? `${Math.round(latency)} ms` : "";
+  const dev = noSetup ? `${w.device ?? "this Mac"} · worker env not installed` : showModel ? `${w.device ?? "this Mac"} · ${ms.kind === "downloading" ? "downloading model" : "model not downloaded"}` : w.model_line ?? ([w.device, w.model].filter(Boolean).join(" · ") || "—");
 
   return (
     <li className={editing ? "editing" : undefined}>

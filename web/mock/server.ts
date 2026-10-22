@@ -9,7 +9,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 
 type Status = "queued" | "running" | "done" | "failed" | "cancelled";
-interface Seg { idx: number; start: number; end: number; text: string; speaker?: "you" | "others" | null }
+interface Seg { idx: number; start: number; end: number; text: string; speaker?: "you" | "others" | null; filtered?: boolean; filter_reason?: "silent" | "filler" | "call_long_span" | null }
 interface DocFile { kind: "srs" | "translation"; format: "html" | "pdf"; name: string; url: string; host_path: string; title?: string }
 interface Job {
   id: string; filename: string; source: "upload" | "record" | "api" | "mcp"; size_bytes: number; audio_sec: number | null;
@@ -22,12 +22,23 @@ interface Job {
   worker_id: string | null; worker_label: string | null;
   channels: 1 | 2;
   marks?: { t: number; note: string }[];
+  model: "turbo" | "large-v3";
+  mic_note?: "no_speech" | null;
+  hidden_count?: { you: number; others: number } | null;
+  _hidden?: Seg[];
 }
 interface Worker {
   id: string; name: string; kind: "native" | "openai_compatible"; url: string; has_token: boolean; token_hint: string | null; model: string | null;
   is_default: boolean; enabled: boolean; builtin: boolean; status: "ready" | "busy" | "offline" | "model_missing" | "auth_failed";
   device: string | null; model_line: string | null; latency_ms: number | null; last_seen_at: string | null;
 }
+type ModelKey = "turbo" | "large-v3";
+interface Variant {
+  model: ModelKey; status: "queued" | "running" | "done" | "failed" | "cancelled"; progress: number; eta_sec: number | null;
+  processing_sec: number | null; speed_x: number | null; error: string | null; segments?: Seg[];
+}
+const LV3_ID = "mlx-community/whisper-large-v3-mlx";
+const LV3_TOTAL = 3_317_000_000;
 interface Provider {
   id: string; kind: "anthropic" | "openai" | "opencode_zen" | "opencode_go" | "openai_compatible"; label: string; base_url: string | null; model: string;
   has_key: boolean; key_hint: string | null; is_default: boolean; enabled: boolean; last_test: { ok: boolean; at: string; error: string | null } | null;
@@ -122,12 +133,13 @@ function job(p: Partial<Job> & { filename: string; created: number; dur: number 
     worker_id: p.worker_id ?? "wk_mac",
     worker_label: p.worker_label ?? "This Mac",
     channels: p.channels ?? 1,
+    model: "turbo",
   };
 }
 
 // ------------------------------------------------------------------ state
 function defaultSettings() {
-  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate" };
+  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate", final_model: "turbo" as ModelKey, live_model: "turbo" as ModelKey };
 }
 type RetKey = "audio_retention_days" | "transcript_retention_days" | "document_retention_days";
 
@@ -154,7 +166,7 @@ const S = {
   loaded: true,
   freeze: false,
   models: "ok" as "ok" | "error" | "slow",
-  healthError: null as null | "worker_offline" | "worker_auth" | "model_not_found",
+  healthError: null as null | "worker_offline" | "worker_auth" | "model_not_found" | "worker_not_setup",
   lowDisk: false,
   workers: [] as Worker[],
   routing: { fallback: "next_ready" as "wait" | "next_ready" },
@@ -163,11 +175,129 @@ const S = {
   liveU: "ok" as "ok" | "busy" | "offline",
   live: new Map<string, { channels: 1 | 2; language: string | null }>(),
   dl: { bytes: 0, total: 1_717_986_918 },
+  // P3.7
+  lv3: "missing" as "missing" | "installed" | "downloading",
+  lv3Bytes: 0,
+  lv3Cancelled: false,
+  noLms: false,
+  setupMissing: false,
+  variants: new Map<string, Variant[]>(),
   prompts: {} as Record<string, { text: string; updated_at: string | null; versions: { n: number; text: string; created_at: string }[] }>,
   bootAt: Date.now() - 3840_000,
   lastUsed: Date.now() - 60_000,
 };
 const clients = new Set<ServerResponse>();
+
+// ------------------------------------------------------------------ change 27a: host helper (GET /api/host, actions)
+type HostState = "ready" | "not_set_up" | "setting_up" | "stopped" | "error";
+interface HostAct { id: string; action: "setup" | "start" | "stop" | "uninstall" | "start_gpu"; status: "queued" | "running" | "done" | "failed" | "cancelled"; steps: { key: string; label: string; status: string }[]; error: string | null; log_tail: string | null; _t: number; _fail: boolean }
+const H = {
+  online: true,
+  platform: "darwin" as "darwin" | "linux",
+  mode: "full" as "full" | "app-only",
+  state: "ready" as HostState,
+  detail: null as string | null,
+  env: false,
+  fail: false,
+  freeze: false,
+  acts: new Map<string, HostAct>(),
+  cur: null as string | null,
+};
+const STEPS: Record<HostAct["action"], [string, string][]> = {
+  setup: [["python", "Checking Python"], ["env", "Creating environment"], ["install", "Installing mlx-whisper"], ["start", "Starting worker"]],
+  start: [["start", "Starting worker"], ["health", "Waiting for the worker"]],
+  stop: [["stop", "Stopping worker"]],
+  uninstall: [["stop", "Stopping worker"], ["remove", "Removing the environment"], ["unregister", "Removing This Mac from Workers"]],
+  start_gpu: [["pull", "Pulling the CUDA image"], ["model", "Preparing the model"], ["start", "Starting GPU worker"]],
+};
+function seedHost(p: URLSearchParams) {
+  const hm = p.get("hm") ?? "ready";
+  H.online = hm !== "offline";
+  H.platform = hm === "linux" ? "linux" : "darwin";
+  H.mode = hm === "apponly" ? "app-only" : "full";
+  H.state = hm === "missing" || hm === "apponly" ? "not_set_up" : hm === "linux" ? "stopped" : hm === "error" ? "error" : "ready";
+  if (hm === "missing" || hm === "apponly") {
+    S.setupMissing = true;
+    workerStatus();
+  }
+  H.detail = hm === "error" ? "The worker exited right after start (see run/worker.log): ModuleNotFoundError: No module named 'mlx_whisper'" : null;
+  H.env = p.get("env") === "1";
+  H.fail = p.get("hmfail") === "1";
+  H.freeze = false;
+  H.acts = new Map();
+  H.cur = null;
+  if (hm === "setting") {
+    H.state = "setting_up";
+    const a = newAct("setup");
+    a.steps[0].status = "done";
+    a.steps[1].status = "running";
+    a.status = "running";
+    H.freeze = true; // stays on step 2 for review screenshots
+  }
+}
+function newAct(action: HostAct["action"]): HostAct {
+  const a: HostAct = { id: `act_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, action, status: "queued", steps: STEPS[action].map(([key, label]) => ({ key, label, status: "pending" })), error: null, log_tail: null, _t: 0, _fail: H.fail && action === "setup" };
+  H.acts.set(a.id, a);
+  H.cur = a.id;
+  return a;
+}
+function hostInfo() {
+  const a = H.cur ? H.acts.get(H.cur) : null;
+  const mac = S.workers.find((w) => w.id === "wk_mac");
+  return {
+    helper: { online: H.online, last_seen: iso(Date.now() - (H.online ? 2_000 : 3 * 3600_000)) },
+    os: H.platform === "darwin" ? "macOS" : "Linux",
+    chip: H.platform === "darwin" ? "Apple M5 Max" : "AMD Ryzen 9 7900",
+    memory_bytes: H.platform === "darwin" ? 36 * GB : 64 * GB,
+    platform: H.platform,
+    lmstudio: { found: H.platform === "darwin" && !S.noLms, path: H.platform === "darwin" ? "/Users/you/.lmstudio/models" : null },
+    models: H.platform === "darwin" ? health().worker.models : [],
+    existing_env: H.env ? { path: "/Users/you/whisper-env", ok: true } : null,
+    gpu: H.platform === "linux" ? { vendor: "nvidia", name: "NVIDIA RTX 4070", docker_gpu: true } : null,
+    mode: H.mode,
+    worker: { state: H.state, detail: H.detail, worker_id: H.state === "ready" || H.state === "stopped" || H.state === "error" ? (mac ? "wk_mac" : null) : null },
+    action: a ? { id: a.id, action: a.action, status: a.status } : null,
+  };
+}
+const pubAct = (a: HostAct) => {
+  const { _t: _a, _fail: _b, ...rest } = a;
+  return rest;
+};
+function tickHost() {
+  if (H.freeze) return;
+  for (const a of H.acts.values()) {
+    if (a.status !== "queued" && a.status !== "running") continue;
+    a.status = "running";
+    a._t++;
+    const i = a.steps.findIndex((x) => x.status !== "done");
+    if (i < 0) continue;
+    if (a.steps[i].status === "pending") { a.steps[i].status = "running"; continue; }
+    if (a._fail && i === 2) {
+      a.steps[i].status = "failed";
+      a.status = "failed";
+      a.error = "pip install mlx-whisper failed (no network?)";
+      a.log_tail = "Collecting mlx-whisper==0.4.3\n  ERROR: Could not find a version that satisfies the requirement mlx-whisper==0.4.3\nERROR: No matching distribution found for mlx-whisper==0.4.3";
+      H.state = "not_set_up";
+      continue;
+    }
+    a.steps[i].status = "done";
+    if (i + 1 < a.steps.length) { a.steps[i + 1].status = "running"; continue; }
+    a.status = "done";
+    if (a.action === "uninstall") {
+      H.state = "not_set_up";
+      S.setupMissing = true;
+    } else if (a.action === "stop") H.state = "stopped";
+    else {
+      H.state = "ready";
+      H.detail = null;
+      H.mode = "full";
+      S.setupMissing = false;
+    }
+    workerStatus();
+    emit("health", health());
+    emit("host", hostInfo());
+  }
+}
 
 function seedProviders(mode: string) {
   const at = iso(Date.now() - 2 * 3600_000);
@@ -244,7 +374,7 @@ function workerStatus() {
   const mac = S.workers.find((w) => w.id === "wk_mac");
   if (!mac) return;
   const running = S.jobs.some((j) => j.status === "running" && j.worker_id === "wk_mac");
-  mac.status = S.modelMode !== "ok" ? "model_missing" : running ? "busy" : "ready";
+  mac.status = S.setupMissing ? ("not_set_up" as Worker["status"]) : S.modelMode !== "ok" ? "model_missing" : running ? "busy" : "ready";
 }
 
 function renumberQueue() {
@@ -256,12 +386,14 @@ function renumberQueue() {
 }
 
 const pub = (j: Job) => {
-  const { segments: _s, _speed: _p, ...rest } = j;
+  const { segments: _s, _speed: _p, _hidden: _h, ...rest } = j;
   return rest;
 };
-const detail = (j: Job) => {
-  const { _speed: _p, ...rest } = j;
-  return rest;
+const detail = (j: Job, includeFiltered = false) => {
+  const { _speed: _p, _hidden: _h, ...rest } = j;
+  if (!includeFiltered) return rest;
+  const all = [...j.segments.map((x) => ({ ...x, filtered: false, filter_reason: null })), ...(j._hidden ?? [])].sort((a, b) => a.start - b.start);
+  return { ...rest, segments: all };
 };
 const pubProv = (p: Provider) => {
   const { _key: _k, ...rest } = p;
@@ -270,18 +402,29 @@ const pubProv = (p: Provider) => {
 
 function health() {
   const running = S.jobs.some((j) => j.status === "running");
-  const loaded = (S.loaded || running) && S.modelMode === "ok";
-  const err = S.healthError;
+  const loaded = (S.loaded || running) && S.modelMode === "ok" && !S.setupMissing;
+  const err = S.setupMissing ? ("worker_not_setup" as const) : S.healthError;
   return {
-    status: err === "worker_offline" || err === "worker_auth" ? "worker_offline" : err ? "degraded" : "healthy",
+    status: err === "worker_offline" || err === "worker_auth" || err === "worker_not_setup" ? "worker_offline" : err ? "degraded" : "healthy",
     error: err,
     worker: {
-      online: err !== "worker_offline" && err !== "worker_auth", model_loaded: loaded && !err, backend: "mlx", busy: running,
+      online: err !== "worker_offline" && err !== "worker_auth" && err !== "worker_not_setup", model_loaded: loaded && !err, backend: "mlx", busy: running,
       model_present: err === "worker_offline" ? null : err !== "model_not_found" && S.modelMode === "ok", model_id: "mlx-community/whisper-large-v3-turbo", error: err,
       suggested: { model_id: "mlx-community/whisper-large-v3-turbo", size_bytes: S.dl.total, reason: "Apple M5 Max, 36 GB unified" },
       download: S.modelMode === "downloading" ? { status: "running", bytes: S.dl.bytes, total: S.dl.total, error: null } : S.dlCancelled ? { status: "cancelled", bytes: S.dl.bytes, total: S.dl.total, error: null } : { status: "idle", bytes: 0, total: 0, error: null }, device: "Apple M5 Max", runtime: "metal · mlx", model: "large-v3-turbo",
       model_path: "~/.lmstudio/models/mlx-community/whisper-large-v3-turbo", dtype: "fp16",
       active_mem_bytes: loaded ? Math.round(1.6 * GB) : 0, peak_mem_bytes: Math.round(1.6 * GB), total_mem_bytes: 36 * GB,
+      models: [
+        { key: "turbo", model_id: "mlx-community/whisper-large-v3-turbo", size_bytes: S.dl.total, installed: S.modelMode === "ok",
+          download: S.modelMode === "downloading" ? { status: "running", bytes: S.dl.bytes, total: S.dl.total, error: null, model_id: "mlx-community/whisper-large-v3-turbo" } : null,
+          live_delay_sec: S.modelMode === "ok" ? 4.2 : null },
+        { key: "large-v3", model_id: LV3_ID, size_bytes: LV3_TOTAL, installed: S.lv3 === "installed",
+          download: S.lv3 === "downloading" ? { status: "running", bytes: S.lv3Bytes, total: LV3_TOTAL, error: null, model_id: LV3_ID } : S.lv3Cancelled ? { status: "cancelled", bytes: 0, total: LV3_TOTAL, error: null, model_id: LV3_ID } : null,
+          live_delay_sec: S.lv3 === "installed" ? 8.6 : null },
+      ],
+      models_dir: S.noLms ? "~/Library/Application Support/Whisper ASR/models" : "~/.lmstudio/models/mlx-community/",
+      lmstudio: !S.noLms,
+      setup: S.setupMissing ? "missing" : "ready",
       idle_unload_min: S.settings.model_idle_unload_min, last_used_at: iso(S.lastUsed), last_restart_at: iso(S.bootAt + 3 * 60_000), uptime_sec: Math.round((Date.now() - S.bootAt) / 1000) - 12,
     },
     app: { uptime_sec: Math.round((Date.now() - S.bootAt) / 1000), version: "0.1.0-mock" },
@@ -313,7 +456,44 @@ function emit(event: string, data: unknown) {
   clients.forEach((c) => c.write(msg));
 }
 
+function variantSegments(j: Job): Seg[] {
+  // A plausible "more accurate" rendering: name spellings and a few words differ.
+  const swap: [RegExp, string][] = [[/Rhanya/g, "Rania"], [/Omer/g, "Omar"], [/Sarah/g, "Sara"], [/الأون بوردنج/g, "الـ onboarding"], [/يوم الأحد\./g, "يوم الأحد الجاي."]];
+  return j.segments.map((sg, i) => {
+    let t = sg.text;
+    for (const [re, to] of swap) t = t.replace(re, to);
+    if (t === sg.text && i % 3 === 1) t = /[\u0600-\u06FF]/.test(t) ? t.replace(/\s*$/, " يعني") : t.replace(/[.,]?\s*$/, ".");
+    return { ...sg, text: t };
+  });
+}
+function tickVariants() {
+  S.variants.forEach((list, jid) => {
+    const j = S.jobs.find((x) => x.id === jid);
+    for (const v of list) {
+      if (v.status !== "running" && v.status !== "queued") continue;
+      v.status = "running";
+      const total = Math.max(4, Math.min(12, (j?.audio_sec ?? 30) / 12));
+      v.progress = Math.min(1, v.progress + 1 / total);
+      v.eta_sec = Math.max(0, (1 - v.progress) * total);
+      if (v.progress >= 1 && j) {
+        v.status = "done";
+        v.segments = variantSegments(j);
+        v.processing_sec = +((j.audio_sec ?? 30) / 12.1).toFixed(1);
+        v.speed_x = 12.1;
+        v.eta_sec = null;
+      }
+    }
+  });
+}
+
 function tick() {
+  tickHost();
+  if (!S.freeze) tickVariants();
+  if (S.lv3 === "downloading" && !S.freeze) {
+    S.lv3Bytes = Math.min(LV3_TOTAL, S.lv3Bytes + 60_000_000);
+    if (S.lv3Bytes >= LV3_TOTAL) S.lv3 = "installed";
+    emit("health", health());
+  }
   if (S.modelMode === "downloading" && !S.freeze) {
     S.dl.bytes = Math.min(S.dl.total, S.dl.bytes + 42_000_000);
     if (S.dl.bytes >= S.dl.total) S.modelMode = "ok";
@@ -477,10 +657,37 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     S.dl.bytes = S.modelMode === "downloading" ? Math.round(S.dl.total * 0.41) : 0;
     S.dlCancelled = url.searchParams.get("model") === "cancelled";
     S.liveU = (url.searchParams.get("liveu") as typeof S.liveU) || "ok";
+    // P3.7: lv3=installed | dl=running (Large-v3 downloading) | nolms=1 | setup=missing | cmp=done|running
+    S.lv3 = url.searchParams.get("lv3") === "installed" ? "installed" : url.searchParams.get("dl") === "running" ? "downloading" : "missing";
+    S.lv3Bytes = S.lv3 === "downloading" ? Math.round(LV3_TOTAL * 0.41) : 0;
+    S.lv3Cancelled = false;
+    S.noLms = url.searchParams.get("nolms") === "1";
+    S.setupMissing = url.searchParams.get("setup") === "missing";
+    S.variants = new Map();
+    const cmp = url.searchParams.get("cmp");
+    const clip = S.jobs.find((x) => x.id === "01JMOCKCLIP20");
+    if (clip && (cmp === "done" || cmp === "running")) {
+      S.lv3 = "installed";
+      S.variants.set(clip.id, [cmp === "done"
+        ? { model: "large-v3", status: "done", progress: 1, eta_sec: null, processing_sec: 4.4, speed_x: 4.5, error: null, segments: variantSegments(clip) }
+        : { model: "large-v3", status: "running", progress: 0.41, eta_sec: 3, processing_sec: null, speed_x: null, error: null }]);
+    }
     if (S.dlCancelled) S.modelMode = "missing";
     seedWorkers();
+    seedHost(url.searchParams);
+    // change 27b: nomic=1 → the call job's mic side had no real speech (You lines hidden as filler / not speech)
+    const callJ = S.jobs.find((x) => x.id === "01JMOCKCALL");
+    if (callJ && url.searchParams.get("nomic") === "1") {
+      const you = callJ.segments.filter((x) => x.speaker === "you");
+      callJ._hidden = you.map((x, i) => ({ ...x, filtered: true, filter_reason: i % 2 ? "filler" : "silent" }));
+      callJ.segments = callJ.segments.filter((x) => x.speaker !== "you");
+      callJ.segment_count = callJ.segments.length;
+      callJ.mic_note = "no_speech";
+      callJ.hidden_count = { you: you.length, others: 0 };
+    }
     S.settings = defaultSettings();
     emit("health", health());
+    emit("host", hostInfo());
     send(res, 200, { ok: true, jobs: S.jobs.length, providers: S.providers.length });
     return true;
   }
@@ -497,6 +704,32 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     return true;
   }
   if (path === "/api/health") return send(res, 200, health()), true;
+  if (path === "/api/host" && M === "GET") return send(res, 200, hostInfo()), true;
+  if (path === "/api/host/actions" && M === "POST") {
+    if (!H.online) return send(res, 503, { error: "host helper offline" }), true;
+    const b = await readJson(req);
+    if (!Object.keys(STEPS).includes(b.action)) return send(res, 422, { error: "unknown action" }), true;
+    const cur = H.cur ? H.acts.get(H.cur) : null;
+    if (cur && (cur.status === "queued" || cur.status === "running")) return send(res, 409, { error: "an action is already running" }), true;
+    const a = newAct(b.action);
+    if (b.action === "setup") H.state = "setting_up";
+    return send(res, 202, { id: a.id }), true;
+  }
+  const ha = path.match(/^\/api\/host\/actions\/([^/]+)(\/cancel)?$/);
+  if (ha) {
+    const a = H.acts.get(ha[1]);
+    if (!a) return send(res, 404, { error: "no such action" }), true;
+    if (ha[2] && M === "POST") {
+      if (a.status === "queued" || a.status === "running") {
+        a.status = "cancelled";
+        a.steps.forEach((x) => x.status === "running" && (x.status = "pending"));
+        if (a.action === "setup") H.state = "not_set_up";
+        H.freeze = false;
+      }
+      return send(res, 200, pubAct(a)), true;
+    }
+    return send(res, 200, pubAct(a)), true;
+  }
   if (path === "/api/stats") return send(res, 200, stats()), true;
   if (path === "/api/settings") {
     if (M === "PUT") {
@@ -515,6 +748,12 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
       if (typeof b.filler_filter === "boolean") next.filler_filter = b.filler_filter;
       if (typeof b.live_default === "boolean") next.live_default = b.live_default;
       if (["faster", "balanced", "accurate"].includes(b.live_latency)) next.live_latency = b.live_latency;
+      for (const k of ["final_model", "live_model"] as const)
+        if (k in b) {
+          if (b[k] !== "turbo" && b[k] !== "large-v3") return send(res, 422, { error: `${k} must be turbo or large-v3` }), true;
+          if (b[k] === "large-v3" && S.lv3 !== "installed") return send(res, 409, { error: "Download Large-v3 first." }), true;
+          next[k] = b[k];
+        }
       if (url.searchParams.get("dry_run") === "1") return send(res, 200, { would_delete: sweep(next, false) }), true;
       sweep(next, true);
       S.settings = next;
@@ -528,6 +767,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     if (S.liveU === "busy") return send(res, 409, { reason: "busy", error: "worker busy with a batch job" }), true;
     if (S.liveU === "offline") return send(res, 503, { error: "worker offline" }), true;
     const b = await readJson(req);
+    if (b.model === "large-v3" && S.lv3 !== "installed") return send(res, 422, { reason: "invalid", error: "Large-v3 isn't downloaded" }), true;
     const id = `live_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
     S.live.set(id, { channels: b.channels === 2 ? 2 : 1, language: b.language && b.language !== "auto" ? b.language : null });
     return send(res, 201, { session_id: id }), true;
@@ -613,6 +853,25 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
       return send(res, 200, t), true;
     }
     if (wm[2] === "models") return send(res, 200, { models: w.kind === "openai_compatible" ? ["large-v3-turbo", "large-v3", "distil-large-v3"] : [] }), true;
+    if (wm[2] === "download/cancel" && S.lv3 === "downloading") {
+      S.lv3 = "missing";
+      S.lv3Bytes = 0;
+      S.lv3Cancelled = true;
+      emit("health", health());
+      return send(res, 200, { download: { status: "cancelled" } }), true;
+    }
+    if (wm[2] === "download" && M === "POST") {
+      const b = await readJson(req);
+      if (b.model_id === LV3_ID) {
+        if (S.lv3 === "installed") return send(res, 200, { download: { status: "done" } }), true;
+        if (S.lv3 === "downloading" || S.modelMode === "downloading") return send(res, 409, { error: "a download is already running" }), true;
+        S.lv3 = "downloading";
+        S.lv3Bytes = 0;
+        S.lv3Cancelled = false;
+        emit("health", health());
+        return send(res, 202, { download: { status: "running" } }), true;
+      }
+    }
     if (wm[2] === "download/cancel") {
       if (S.modelMode !== "downloading") return send(res, 409, { error: "no download running" }), true;
       S.modelMode = "missing";
@@ -762,6 +1021,43 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     return send(res, 200, pubProv(p)), true;
   }
 
+  // P3.7 variants: the same audio with the other model
+  const vm = path.match(/^\/api\/jobs\/([^/]+)\/variants(?:\/(turbo|large-v3)(\/use)?)?$/);
+  if (vm) {
+    const j = S.jobs.find((x) => x.id === vm[1]);
+    if (!j) return send(res, 404, { error: "job not found" }), true;
+    const list = S.variants.get(j.id) ?? [];
+    if (!vm[2] && M === "GET") return send(res, 200, { variants: list }), true;
+    if (!vm[2] && M === "POST") {
+      const b = await readJson(req);
+      if (b.model !== "turbo" && b.model !== "large-v3") return send(res, 422, { error: "model must be turbo or large-v3" }), true;
+      if (b.model === j.model) return send(res, 409, { error: "the transcript already uses this model" }), true;
+      if (b.model === "large-v3" && S.lv3 !== "installed") return send(res, 409, { error: "Large-v3 isn't downloaded yet." }), true;
+      if (!j.audio_available) return send(res, 409, { error: "the audio was deleted" }), true;
+      const v: Variant = { model: b.model, status: "queued", progress: 0, eta_sec: null, processing_sec: null, speed_x: null, error: null };
+      S.variants.set(j.id, [...list.filter((x) => x.model !== b.model), v]);
+      return send(res, 202, v), true;
+    }
+    const v = list.find((x) => x.model === vm[2]);
+    if (!v) return send(res, 404, { error: "no variant for this model" }), true;
+    if (vm[3] && M === "POST") {
+      if (v.status !== "done" || !v.segments) return send(res, 409, { error: "the variant isn't finished" }), true;
+      j.segments = v.segments;
+      j.segment_count = v.segments.length;
+      j.model = v.model;
+      j.speed_x = v.speed_x;
+      j.processing_sec = v.processing_sec;
+      S.variants.set(j.id, list.filter((x) => x !== v));
+      emit("segments", { job_id: j.id, segments: j.segments });
+      emit("job", pub(j));
+      return send(res, 200, pub(j)), true;
+    }
+    if (M === "DELETE") {
+      S.variants.set(j.id, list.filter((x) => x !== v));
+      return send(res, 204), true;
+    }
+  }
+
   // jobs
   if (path === "/api/jobs" && M === "POST") {
     const buf = await readBody(req);
@@ -783,6 +1079,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     j.worker_label = used?.name ?? null;
     j.size_bytes = f.file.size;
     j.channels = f.channels?.value === "2" ? 2 : 1;
+    const wantModel = f.model?.value || S.settings.final_model;
+    if (wantModel !== "turbo" && wantModel !== "large-v3") return send(res, 422, { error: "model must be turbo or large-v3" }), true;
+    if (wantModel === "large-v3" && S.lv3 !== "installed") return send(res, 409, { error: "Large-v3 isn't downloaded yet." }), true;
+    j.model = wantModel;
     try {
       if (f.marks?.value) j.marks = JSON.parse(f.marks.value);
     } catch {
@@ -819,7 +1119,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
         emit("job_deleted", { id: j.id });
         return send(res, 204), true;
       }
-      return send(res, 200, detail(j)), true;
+      return send(res, 200, detail(j, url.searchParams.get("include_filtered") === "1")), true;
     }
     if (sub === "cancel") {
       if (j.status === "queued" || j.status === "running") {

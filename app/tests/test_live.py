@@ -112,8 +112,8 @@ class LiveFake(FakeWorker):
         self.words, self.group = words or timeline(), group
         self.reply = None                                      # fixed segments instead of the timeline
 
-    async def transcribe(self, pcm_path, language, prompt, audio_sec, start_byte=0, length=None):
-        await super().transcribe(pcm_path, language, prompt, audio_sec, start_byte, length)
+    async def transcribe(self, pcm_path, language, prompt, audio_sec, start_byte=0, length=None, model=None):
+        await super().transcribe(pcm_path, language, prompt, audio_sec, start_byte, length, model)
         if self.reply is not None:
             return {"language": language or self.detected, "segments": self.reply}
         first = np.fromfile(pcm_path, dtype="<f4", count=1)[0]
@@ -190,11 +190,11 @@ async def test_language_unsure_falls_back_to_auto_per_window(lh):
     w.detect_prob = 0.3
     w.reply = []
     sid = await new_session(lh, language="auto", prompt="GoDaddy")
-    for t0, length in windows(16):
+    for t0, length in windows(34):
         await send(lh, sid, t0, pcm(t0, length))
     n = len(w.detect_calls)
-    await send(lh, sid, 16, pcm(16, 6))
-    assert len(w.detect_calls) == n                              # stopped asking after 10 s of speech
+    await send(lh, sid, 34, pcm(34, 6))
+    assert len(w.detect_calls) == n                              # stopped asking after 30 s of speech (QA round 6)
     assert w.calls[-1]["language"] is None and w.calls[-1]["prompt"] == "GoDaddy"
 
 
@@ -372,3 +372,22 @@ def test_boundary_trim_keeps_a_single_repeated_word():
     st.merge(0, [{"start": 0.0, "end": 2.0, "text": "did you send it yes"}])
     out = st.merge(1.0, [{"start": 2.0, "end": 3.0, "text": "yes I did"}, {"start": 3.0, "end": 3.5, "text": "ok"}])
     assert any(s["text"] == "yes I did" for s in out)
+
+
+
+async def test_unsure_early_detection_is_not_fixed_or_forced(lh):
+    """QA round 6: NR2 (Arabic with English terms) + an English names prompt was fixed to "en" at p=0.68 on 10 s
+    of speech, so every later window was decoded as English (a translation). Now: below p=0.8 nothing is fixed or
+    forced (Whisper auto per window, prompt held back) until more speech settles it."""
+    w = lh.worker
+    w.reply = [{"start": 0.0, "end": 1.0, "text": "مرحبا"}]
+    w.detected, w.detect_prob = "en", 0.68
+    sid = await new_session(lh, language="auto", prompt="Omar, Hassan, approver")
+    for t0, length in windows(12):
+        r = (await send(lh, sid, t0, pcm(t0, length))).json()
+    assert r["language"] is None                                 # not fixed at 10 s
+    assert w.calls[-1]["language"] is None and w.calls[-1]["prompt"] == ""   # not forced; prompt held back
+    w.detected, w.detect_prob = "ar", 0.9                         # more speech: confident Arabic
+    r = (await send(lh, sid, 12, pcm(12, 6))).json()
+    assert r["language"] == "ar"
+    assert w.calls[-1]["language"] == "ar" and w.calls[-1]["prompt"].startswith(ARABIC_LEAD_IN)

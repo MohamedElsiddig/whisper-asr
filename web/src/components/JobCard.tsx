@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, urls } from "../api/client";
 import { upsertJob, useStore } from "../api/store";
-import type { Job, JobDetail } from "../api/types";
+import type { Job, JobDetail, Segment } from "../api/types";
 import { audioDeletedNote, jobLanguage, fmtAudio, fmtClock, fmtLeft, fmtProgressBytes, fmtSec, plural, relTime } from "../lib/format";
 import { healthView } from "../lib/health";
 import { hrefFor, navigate } from "../lib/router";
@@ -10,9 +10,10 @@ import { useNow } from "../lib/useNow";
 import { ExportBar, UploadAnother, type NewAction } from "./ExportBar";
 import { Icon } from "./Icons";
 import { AudioPlayerBar, useAudio } from "./Player";
-import { activeIndex, markedOnly, TranscriptBody, useTranscriptView, ViewToggle } from "./Transcript";
+import { activeIndex, markedOnly, SpeakerChip, TranscriptBody, useTranscriptView, ViewToggle } from "./Transcript";
 import { LiveList } from "./Live";
 import { useRecorderCtxOptional } from "../lib/RecorderContext";
+import { modelKeyOf, MODELS } from "../lib/models";
 
 function JobHeader({ job, children }: { job: Job; children?: React.ReactNode }) {
   const now = useNow(5000);
@@ -26,6 +27,9 @@ function JobHeader({ job, children }: { job: Job; children?: React.ReactNode }) 
   } else if (job.status === "running") parts.push(`started ${relTime(job.started_at ?? job.created_at, now)}`);
   else parts.push(relTime(job.created_at, now));
   if (job.worker_label && job.status !== "queued") parts.push(`on ${job.worker_label}`);
+  // P3.7: which local model produced it ("· turbo" / "· large-v3").
+  const mk = modelKeyOf(job.model);
+  if (mk) parts.push(MODELS[mk].short);
   // Change 18: the status leads the meta line instead of a separate badge (text + colour, never colour alone).
   const status =
     job.status === "done" ? <span className="jst ok">✓ Done</span>
@@ -38,7 +42,10 @@ function JobHeader({ job, children }: { job: Job; children?: React.ReactNode }) 
       <span className="fic"><Icon name="note" size={12} /></span>
       <div className="fname">
         <h2 id={`h-job-${job.id}`} className="fn" title={job.filename}>{job.filename}</h2>
-        <small>{status} · {parts.join(" · ")}</small>
+        <small>
+          {status} · {parts.join(" · ")}
+          {job.status === "done" && job.mic_note === "no_speech" && <span className="nomicm"> · No speech detected on your mic</span>}
+        </small>
       </div>
       <div className="right">{children}</div>
     </div>
@@ -296,11 +303,65 @@ function EndedCard({ job, onNew }: { job: JobDetail; onNew: (a: NewAction) => vo
   );
 }
 
+/**
+ * Change 27b: a job whose mic had no real speech says so, with "Hidden lines: N (show)".
+ * Show fetches the job once with include_filtered=1 and mixes the hidden You lines back in (dimmed, tagged).
+ */
+function useHiddenLines(job: JobDetail) {
+  const [show, setShow] = useState(false);
+  const [all, setAll] = useState<Segment[] | null>(null);
+  const [state, setState] = useState<"idle" | "loading" | "error">("idle");
+  useEffect(() => {
+    setShow(false);
+    setAll(null);
+    setState("idle");
+  }, [job.id, job.finished_at]);
+  const toggle = async () => {
+    if (show) return setShow(false);
+    if (!all) {
+      setState("loading");
+      try {
+        const d = await api.job(job.id, true);
+        setAll(d.segments ?? []);
+        setState("idle");
+      } catch {
+        setState("error");
+        return;
+      }
+    }
+    setShow(true);
+  };
+  const merged = useMemo(() => {
+    if (!show || !all) return null;
+    const hidden = all.filter((x) => x.filtered && x.speaker === "you");
+    return [...(job.segments ?? []), ...hidden].sort((a, b) => a.start - b.start || a.idx - b.idx);
+  }, [show, all, job.segments]);
+  return { show, toggle, state, merged };
+}
+
+function NoMicNotice({ job, h }: { job: Job; h: ReturnType<typeof useHiddenLines> }) {
+  const n = job.hidden_count?.you ?? null;
+  return (
+    <>
+      <SpeakerChip who="you" />{" "}
+      <b>No speech detected on your mic</b>{" "}
+      {n != null && <span className="hl">· Hidden lines: {n}</span>}{" "}
+      {(n == null || n > 0) && (
+        <button type="button" className="lnk" aria-expanded={h.show} disabled={h.state === "loading"} onClick={() => void h.toggle()}>
+          {h.state === "loading" ? "(loading…)" : h.state === "error" ? "(couldn't load · try again)" : h.show ? "(hide)" : n == null ? "(show hidden lines)" : "(show)"}
+        </button>
+      )}
+    </>
+  );
+}
+
 function DoneCard({ job, onNew }: { job: JobDetail; onNew: (a: NewAction) => void }) {
   const [view, setView] = useTranscriptView();
   const retention = useStore((s) => s.settings?.audio_retention_days);
   const audioRef = useRef<HTMLAudioElement>(null);
-  const segs = job.segments ?? [];
+  const hidden = useHiddenLines(job);
+  const nomic = job.mic_note === "no_speech";
+  const segs = (nomic && hidden.merged) || job.segments || [];
   const dur = job.audio_sec ?? (segs.length ? segs[segs.length - 1].end : 0);
   const a = useAudio(audioRef, dur);
   // P3.5 marks: flag rows, jump list and "Show only marked moments"
@@ -341,6 +402,7 @@ function DoneCard({ job, onNew }: { job: JobDetail; onNew: (a: NewAction) => voi
       )}
       {segs.length ? (
         <TranscriptBody
+          notice={nomic ? <NoMicNotice job={job} h={hidden} /> : undefined}
           view={view}
           segments={marksOnly && marks.length ? markedOnly(segs, marks) : segs}
           active={marksOnly && marks.length ? -1 : active}
@@ -352,7 +414,7 @@ function DoneCard({ job, onNew }: { job: JobDetail; onNew: (a: NewAction) => voi
           onMark={jumpTo}
         />
       ) : (
-        <div className="tbox segs-empty">{job.segment_count ? "Loading transcript…" : "No speech was detected in this recording."}</div>
+        <div className="tbox segs-empty">{job.segment_count ? "Loading transcript…" : nomic ? <span className="nomic"><NoMicNotice job={job} h={hidden} /></span> : "No speech was detected in this recording."}</div>
       )}
       <Stats job={job} />
     </section>

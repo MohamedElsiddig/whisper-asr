@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-export type Page = "transcribe" | "history" | "system" | "api";
+export type Page = "transcribe" | "history" | "system" | "api" | "compare";
 export interface Route {
   page: Page;
   jobId: string | null;
@@ -11,6 +11,8 @@ export function parseHash(hash: string): Route {
   const path = hash.replace(/^#/, "").split("?")[0] || "/";
   const m = path.match(/^\/job\/([^/]+)/);
   if (m) return { page: "transcribe", jobId: decodeURIComponent(m[1]) };
+  const c = path.match(/^\/compare\/([^/]+)/);
+  if (c) return { page: "compare", jobId: decodeURIComponent(c[1]) };
   if (path.startsWith("/history")) return { page: "history", jobId: null };
   if (path.startsWith("/system")) return { page: "system", jobId: null };
   if (path.startsWith("/api-docs")) return { page: "api", jobId: null };
@@ -23,6 +25,7 @@ export const hrefFor = {
   system: "#/system",
   api: "#/api-docs",
   job: (id: string) => `#/job/${encodeURIComponent(id)}`,
+  compare: (id: string) => `#/compare/${encodeURIComponent(id)}`,
 };
 
 export function navigate(href: string) {

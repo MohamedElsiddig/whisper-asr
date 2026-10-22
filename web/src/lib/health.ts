@@ -19,6 +19,8 @@ export function healthView(h: Health | null, error: string | null): HealthView {
   // Distinct messages for each worker error (contract: Health.error).
   if (h.error === "worker_auth")
     return { tone: "bad", label: "Worker auth failed", hint: "check WORKER_TOKEN in .env", detail: "the worker rejected the app's token · jobs wait" };
+  if (h.worker.setup === "missing" || h.error === "worker_not_setup")
+    return { tone: "warn", label: "Setup needed", hint: null, detail: "worker not set up on this Mac" };
   const ms = modelState(h);
   if (ms.kind === "downloading")
     return { tone: "warn", label: `Downloading model · ${ms.pct}%`, tile: "Downloading", hint: null, detail: `${ms.pct}% · model download` };

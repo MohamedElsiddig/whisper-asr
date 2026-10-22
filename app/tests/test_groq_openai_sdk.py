@@ -63,7 +63,7 @@ async def test_models_listed_on_both_paths(live):
     for base in ("/v1", "/openai/v1"):
         client = openai.AsyncOpenAI(base_url=url + base, api_key="x")
         ids = [m.id async for m in client.models.list()]
-        assert ids == ["large-v3-turbo"]
+        assert ids == ["large-v3-turbo", "large-v3"]
         await client.close()
 
 

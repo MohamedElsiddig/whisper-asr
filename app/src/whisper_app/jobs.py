@@ -5,7 +5,7 @@ import os
 import statistics
 from datetime import datetime, timezone
 
-from .db import Database
+from .db import JOB_COUNTS_SQL, Database
 from .ids import now_iso, ulid
 
 TERMINAL = ("done", "failed", "cancelled")
@@ -59,13 +59,16 @@ class JobStore:
     def create(self, *, filename: str, source: str, size_bytes: int, audio_sec: float | None, language_req: str,
                prompt: str, audio_path: str, audio_mime: str, recorded_at: str | None = None,
                job_id: str | None = None, worker_req: str | None = None, channels: int = 1,
-               marks: list[dict] | None = None) -> str:
+               marks: list[dict] | None = None, model_req: str | None = None, parent_id: str | None = None) -> str:
+        """`parent_id`: an A/B compare run (hidden from lists; its result becomes a variant of the parent)."""
         job_id = job_id or ulid()
         self.db.execute(
             "INSERT INTO jobs(id, filename, source, size_bytes, audio_sec, language_req, prompt, status, created_at,"
-            " recorded_at, audio_path, audio_mime, worker_req, channels, marks) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " recorded_at, audio_path, audio_mime, worker_req, channels, marks, model_req, parent_id)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job_id, filename, source, size_bytes, audio_sec, language_req, prompt, "queued", now_iso(),
-             recorded_at, audio_path, audio_mime, worker_req, channels, json.dumps(marks or [], ensure_ascii=False)))
+             recorded_at, audio_path, audio_mime, worker_req, channels, json.dumps(marks or [], ensure_ascii=False),
+             model_req, parent_id))
         return job_id
 
     def set_marks(self, job_id: str, marks: list[dict]) -> None:
@@ -87,13 +90,13 @@ class JobStore:
         self.db.transaction([
             ("DELETE FROM segments WHERE job_id=?", (job_id,)),
             ("UPDATE jobs SET chunk_bounds=?, chunks_total=?, chunks_done=0, segment_count=0, processing_sec=NULL,"
-             " filtered_count=0"
+             " filtered_count=0, hidden_you=0, hidden_others=0, mic_note=NULL"
              " WHERE id=?", (json.dumps(bounds), total, job_id))])
 
     _INSERT_SEG = ("INSERT INTO segments(job_id, idx, start, \"end\", text, speaker, filtered, filter_reason, chunk_end)"
                    " VALUES(?,?,?,?,?,?,?,?,?)")
-    _COUNTS = ("UPDATE jobs SET segment_count=(SELECT COUNT(*) FROM segments WHERE job_id=jobs.id AND filtered=0),"
-               " filtered_count=(SELECT COUNT(*) FROM segments WHERE job_id=jobs.id AND filtered=1) WHERE id=?")
+    # kept/filtered counts, hidden per channel and mic_note (decision 30), after every change to a job's segments
+    _COUNTS = JOB_COUNTS_SQL + " WHERE id=?"
 
     def _seg_row(self, job_id: str, idx: int, s: dict) -> tuple:
         return (job_id, idx, s["start"], s["end"], s["text"], s.get("speaker"), int(bool(s.get("filtered"))),
@@ -176,7 +179,7 @@ class JobStore:
         return [dict(r) for r in rows]
 
     def median_speed(self) -> float | None:
-        rows = self.db.all("SELECT speed_x FROM jobs WHERE status='done' AND speed_x IS NOT NULL"
+        rows = self.db.all("SELECT speed_x FROM jobs WHERE status='done' AND speed_x IS NOT NULL AND parent_id IS NULL"
                            " ORDER BY finished_at DESC LIMIT ?", (SPEED_WINDOW,))
         return statistics.median(r["speed_x"] for r in rows) if rows else None
 
@@ -213,6 +216,12 @@ class JobStore:
             "segment_count": r["segment_count"], "audio_available": bool(r["audio_available"]),
             "chunks_done": r["chunks_done"] or 0, "chunks_total": r["chunks_total"], "channels": r["channels"] or 1,
             "filtered_count": r["filtered_count"] or 0, "marks": json.loads(r["marks"] or "[]"),
+            # decision 30 (2-channel jobs): no real speech on the mic; hidden = filtered segments per channel
+            "mic_note": r["mic_note"] if r["status"] == "done" and (r["channels"] or 1) == 2 else None,
+            "hidden_count": {"you": r["hidden_you"] or 0, "others": r["hidden_others"] or 0}
+            if (r["channels"] or 1) == 2 else None,
+            "model": r["model"], "model_requested": r["model_req"], "transcribed_by": r["transcribed_by"],
+            "parent_id": r["parent_id"],
             "worker_id": r["worker_id"], "worker_label": r["worker_label"], "worker_requested": r["worker_req"],
             "documents": {"status": r["docs_status"], "error": r["docs_error"],
                           "files": self.titles_fn(r["id"], files) if files and self.titles_fn else files,
@@ -254,6 +263,7 @@ class JobStore:
             c_at, c_id = decode_cursor(cursor)
             where.append("(created_at<? OR (created_at=? AND id<?))")
             params += [c_at, c_at, c_id]
+        where.append("parent_id IS NULL")                      # A/B compare runs are shown as variants
         sql = "SELECT * FROM jobs" + (" WHERE " + " AND ".join(where) if where else "")
         sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
         rows = self.db.all(sql, (*params, limit + 1))
@@ -271,11 +281,11 @@ class JobStore:
         midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
         start = midnight.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         t = self.db.one("SELECT COUNT(*) AS jobs, COALESCE(SUM(CASE WHEN status='done' THEN audio_sec END), 0) AS sec,"
-                        " SUM(status='failed') AS failed FROM jobs WHERE created_at>=?", (start,))
-        window = self.db.all("SELECT speed_x FROM jobs WHERE status='done' AND speed_x IS NOT NULL"
+                        " SUM(status='failed') AS failed FROM jobs WHERE created_at>=? AND parent_id IS NULL", (start,))
+        window = self.db.all("SELECT speed_x FROM jobs WHERE status='done' AND speed_x IS NOT NULL AND parent_id IS NULL"
                              " ORDER BY finished_at DESC LIMIT ?", (SPEED_WINDOW,))
         series = self.db.all("SELECT finished_at, speed_x FROM jobs WHERE status='done' AND speed_x IS NOT NULL"
-                             " ORDER BY finished_at DESC LIMIT 30")
+                             " AND parent_id IS NULL ORDER BY finished_at DESC LIMIT 30")
         return {
             "today": {"audio_sec": round(t["sec"] or 0, 1), "jobs": t["jobs"] or 0, "failed": t["failed"] or 0},
             "throughput": {"median_speed_x": round(statistics.median(r["speed_x"] for r in window), 1)

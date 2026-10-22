@@ -23,6 +23,10 @@ x-app: &app
     - ${HOME}/Documents:${HOME}/Documents:ro
     # The only writable host folder: generated documents.
     - ${HOME}/Downloads/whisper-asr:/output
+    # Worker setup status (run/worker-setup.json) and the host helper's output (run/helper/), read-only.
+    - ./run:/host-run:ro
+    # The only writable part of run/: requests to the host helper (decision 29).
+    - ./run/helper/requests:/host-helper/requests
   extra_hosts:
     - host.docker.internal:host-gateway
 
@@ -49,6 +53,8 @@ services:
       - ${HOME}/Desktop:${HOME}/Desktop:ro
       - ${HOME}/Documents:${HOME}/Documents:ro
       - ${HOME}/Downloads/whisper-asr:/output
+      - ./run:/host-run:ro
+      - ./run/helper/requests:/host-helper/requests
       - ./app/src:/app/src
       - ./app/tests:/app/tests
     networks:

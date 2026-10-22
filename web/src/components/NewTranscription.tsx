@@ -1,6 +1,6 @@
 import { forwardRef, useImperativeHandle, useRef, useState } from "react";
 import { useStore } from "../api/store";
-import type { Lang } from "../api/types";
+import type { Lang, ModelKey } from "../api/types";
 import { ACCEPT_AUDIO, ACCEPT_RE, FALLBACK, FORMATS_LABEL } from "../lib/constants";
 import { fmtBytes, fmtLimit } from "../lib/format";
 import { startUpload, useUpload } from "../lib/upload";
@@ -8,7 +8,10 @@ import { readRecMode, saveRecMode, supportsCallAudio, type RecMode } from "../li
 import { useRecorderCtx } from "../lib/RecorderContext";
 import { Icon } from "./Icons";
 import { RecorderPanel } from "./Recorder";
-import { WorkerSelect } from "./Workers";
+import { MicPicker } from "./MicPicker";
+import { defaultWorker, WorkerSelect } from "./Workers";
+import { LiveModelSeg, liveModelHint, ModelSelect } from "./Models";
+import { isInstalled, setupMissing, useWorkerModels } from "../lib/models";
 import { LatencySeg, LivePanel, LiveReason, LiveSwitch, MarksStrip } from "./Live";
 
 const LANGS: { v: Lang; label: string }[] = [
@@ -33,6 +36,14 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
   const [lang, setLang] = useState<Lang>("auto");
   const [prompt, setPrompt] = useState("");
   const [workerId, setWorkerId] = useState("");
+  const [model, setModel] = useState(""); // P3.7: "" = the default for final transcripts
+  const workers = useStore((s) => s.workers);
+  const noSetup = useStore((s) => setupMissing(s.health));
+  const models = useWorkerModels();
+  // The Model select applies to this Mac's local models (native workers); remote workers pick their own model.
+  const target = workerId ? workers?.find((w) => w.id === workerId) : defaultWorker(workers);
+  const showModel = !target || target.kind === "native";
+  const modelOut = showModel && model && isInstalled(models, model as ModelKey) ? model : null;
   const [over, setOver] = useState(false);
   const upload = useUpload();
   const uploading = !!upload && !upload.error;
@@ -50,7 +61,7 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
   };
   const startRec = (m: RecMode) => {
     setError(null);
-    recCtx.start(m === "call" && CALL_OK ? "call" : "mic", { language: lang, prompt: prompt.trim(), workerId: workerId || null });
+    recCtx.start(m === "call" && CALL_OK ? "call" : "mic", { language: lang, prompt: prompt.trim(), workerId: workerId || null, model: modelOut });
   };
 
   useImperativeHandle(ref, () => ({
@@ -81,7 +92,7 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
       setError(`${name} isn't a supported format. Use ${FORMATS_LABEL}.`);
       return;
     }
-    startUpload(blob, name, { language: lang, prompt: prompt.trim(), source, workerId: workerId || null, channels });
+    startUpload(blob, name, { language: lang, prompt: prompt.trim(), source, workerId: workerId || null, model: modelOut, channels });
   }
 
   function onFiles(files: FileList | null) {
@@ -116,7 +127,8 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
               </button>
             ))}
           </div>
-          <WorkerSelect value={workerId} onChange={setWorkerId} />
+          <WorkerSelect value={workerId} onChange={setWorkerId} disabled={noSetup} />
+          {showModel && <ModelSelect value={model} onChange={setModel} disabled={noSetup} />}
           <label className="field">
             <Icon name="tag" />
             <span className="sr">Names and terms</span>
@@ -158,6 +170,12 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
             </div>
             {/* …then the recording options as labelled rows with hints */}
             <div className="ropts" role="group" aria-label="Recording options">
+              {/* Change 27b: which microphone is You (remembered) */}
+              <div className="orow">
+                <span className="olab" id="opt-mic">Microphone</span>
+                <span className="octl"><MicPicker variant="select" labelledBy="opt-mic" /></span>
+                <span className="ohint">Pick the mic you speak into; also used for the You track</span>
+              </div>
               <div className="orow">
                 <span className="olab" id="opt-src">Source</span>
                 <span className="octl">
@@ -180,6 +198,13 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
                   <span className="olab" id="opt-lat">Live speed</span>
                   <span className="octl"><LatencySeg labelledBy="opt-lat" /></span>
                   <span className="ohint">Faster ~3 s · Balanced ~5 s · Accurate ~8 s, best live text</span>
+                </div>
+              )}
+              {recCtx.liveOn && (
+                <div className="orow sub">
+                  <span className="olab" id="opt-lmodel">Live model</span>
+                  <span className="octl"><LiveModelSeg labelledBy="opt-lmodel" /></span>
+                  <span className="ohint">{liveModelHint(models)}</span>
                 </div>
               )}
             </div>

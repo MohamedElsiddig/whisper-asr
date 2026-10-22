@@ -372,3 +372,86 @@ the worker is offline, model_missing or auth_failed (`next_ready`). With `wait` 
   - Warm model: while a session is open on a native worker, its idle unload is held at ≥ 3 min (above the expiry), so the model stays loaded between windows even with `model_idle_unload_min: 0`; the setting is pushed back when the worker's last session ends.
 - **Marks, backend details:** at most 500, `t` seconds ≥ 0, `note` ≤ 500 characters (whitespace collapsed to one line; empty allowed). Stored sorted by `t`; invalid → 422. `PATCH /api/jobs/{id}` `{"marks": [...]}` replaces them and returns the Job. Retry copies them. A mark goes after the segments that start at or before it. Plain txt has no marks; srt/vtt mark cues last 2 s (`⚑` alone when there is no note); MCP `get_transcript` timestamps/srt/vtt include them. Documents: `[MARK MM:SS] note` lines (just `[MARK MM:SS]` without a note); a long translation's part gets the marks from its first segment up to the next part's first segment.
 - **Prompts:** `GET /api/prompts` items gain `default_changed: bool` and `default_text` (the new default, only when `default_changed`). `default_changed` = the owner's edited text is in use and the shipped default changed since that edit was saved (hash stored with each save; edits saved before tracking count as made against the default current at first boot). `POST /api/prompts/{kind}/reset` = "Use new default".
+
+## Local model choice, A/B compare, fresh-Mac setup (P3.7, decisions 24/26, built 2026-10-22)
+- **Model keys:** `turbo` (`mlx-community/whisper-large-v3-turbo`) and `large-v3` (`mlx-community/whisper-large-v3-mlx`, `weights.npz`, 3.08 GB; mlx_whisper's `load_model` reads `weights.safetensors`, else `weights.npz`). Inputs also accept the model's name (`large-v3-turbo`) or the repo id.
+- **Settings:** `final_model` and `live_model`, `turbo` | `large-v3` (default `turbo`).
+- **Jobs:** `POST /api/jobs` field `model` (none = `final_model`; unknown = 422; `409` when the target native worker reports it isn't downloaded). `Job.model` (used; for openai_compatible workers, that worker's configured model), `Job.model_requested`, and `Job.transcribed_by` = "Whisper large-v3 · Apple M5 Max (MLX)" (the documents' machine label). Retry keeps the model. `/v1`: `model` large-v3-turbo / large-v3 / turbo picks it, anything else (`whisper-1`) = `final_model`; `/v1/models` lists `large-v3-turbo`, `large-v3`. MCP `transcribe(model=turbo|large-v3)`.
+- **Live:** `POST /api/live/sessions` `{model?}` (none = `live_model`), echoed as `model`; `409 {"reason":"model_missing"}` when not downloaded.
+- **Worker:** X-Options `model` (repo id or short name) on `/transcribe` and `/detect`; up to 2 models loaded (LRU), idle unload per model; `POST /unload {model?}`. Unknown model → 400; the default model missing → `503 model_not_found` (worker can't work); another model missing → `404 model_not_installed` (that job fails with "large-v3 isn't downloaded on This Mac; download it in System → Models, then retry"; the worker stays ready). `/health` adds `models: [{id, name, path, present, loaded, size_bytes, default, downloadable}]`, `loaded_models`, `models_root`, `models_root_kind` (`lmstudio` | `app` | `custom`). Models live in `~/.lmstudio/models/<repo>` when `~/.lmstudio` exists, else `~/Library/Application Support/Whisper ASR/models/<repo>`. The download allowlist is both repos; download = `POST /api/workers/{id}/download {model_id}`.
+- **App health:** `worker.models: [{key, model_id, name, size_bytes, installed, loaded, download, live_delay_sec}]` (`download` = the worker's download state when it is for that model; `live_delay_sec` = the current Live speed step + the measured window round trip for that model since app start, null until measured), `worker.models_dir`, `worker.lmstudio`, `worker.setup: "ready" | "missing"`, top-level `error: "worker_not_setup"` (when offline and setup missing) and `setup_detail {status, file_status, reason, env, checked_at, ever_answered, steps}`. The builtin worker row shows `status: "not_set_up"` then. `GET /api/workers/{id}/models` (native) = installed repo ids + `detail`.
+- **Variants (A/B):**
+  - `POST /api/jobs/{id}/variants {model}` (alias `/compare`) → `202` Variant. Needs a done job with its audio (409), not the main transcript's model (409), downloaded (409), not already running (409). Runs as a hidden job (same queue, gate, chunking, filters) with the parent's language fixed, prompt, channels and worker; hidden from `/api/jobs`, stats and the speed median.
+  - `GET /api/jobs/{id}/variants` → `{job_id, main: {model, transcribed_by, speed_x, processing_sec, audio_sec, language, segment_count, is_original}, variants: [Variant], runs: [...]}`. **Variant** = `{model, status: queued|running|done|failed|cancelled, progress, eta_sec, processing_sec, speed_x, error}`; done ones add `segments` (kept), `source` (`compare` | `previous`), `is_original`, `language`, `audio_sec`, `transcribed_by`, `segment_count`, `diff: {words_main, words_variant, diff_pct, changed_words, names_changed, names: [{t, main, variant}] (≤ 20), changes: [{t, main, variant}] (≤ 500)}` ("names" = changed spans with a capitalised or rare token).
+  - `POST /api/jobs/{id}/variants/{model}/use` → the Job (+ `previous_model`, `refilter`): the variant becomes the main transcript, the previous main one is kept as a variant (`source: previous`), the current filters are re-applied. 409 while that variant is still running.
+  - `DELETE /api/jobs/{id}/variants/{model}` → 204 (cancels a run, or removes a variant). The original transcript is never deleted (409); a compare never overwrites it either (409).
+- **Fresh-Mac setup:** `make setup-worker` (`worker/setup.sh setup`, `DRY_RUN=1` to preview): checks Apple Silicon, reuses `~/whisper-env` if present, else creates `.worker-env/` (was `run/worker-env`) with the newest Python ≥ 3.10 on PATH (mlx 0.32 needs 3.10+; macOS's python3 is 3.9) and pip-installs `mlx-whisper huggingface_hub` into it only. `make uninstall-worker` removes `.worker-env/` (never `~/whisper-env`). `make up` checks the env, starts the worker only if usable, else prints the steps. Status file `run/worker-setup.json {status, env, reason, checked_at}`, read by the app at `/host-run/worker-setup.json` (compose mounts `./run` read-only). The app reports setup `missing` when the file says so or no worker has ever answered.
+- **Setup mode (decision 27):** `SETUP_MODE=full|app-only` in `.env` (passed to the app via `env_file`), set by `make up`. With no usable env and no mode, an interactive `make up` asks [1] App + local GPU worker (offers `make setup-worker`, Y/n) or [2] App only. A non-interactive run prints the steps and remembers nothing. `make up MODE=app-only|full` skips the question, and `make setup-worker` sets `full`. In app-only mode `make up` starts no supervisor and writes `run/worker-setup.json {"status": "app-only"}`. The app (env or file) then reports `setup_detail.status: "app-only"` (plus `setup_detail.mode`) and `worker.setup: "app-only"`, never `worker_not_setup`. The builtin row is `status: "not_set_up"`, `error: null`, `status_note: "app-only mode"`. Health is `healthy` with `error: null` when another worker is ready (`workers_ready > 0`), else `worker_offline`. There is no CPU worker (decision 28). **Frontend difference:** `types.ts` has `setup: "ready" | "missing"` and no `status_note`. The UI currently treats `"app-only"` as not missing, and shows "not set up" without "(app-only mode)" until it reads `status_note`.
+- **Worker from before P3.7** (its `/health` has no `models`): it ignores X-Options `model`, so the app treats every model except that worker's own as not downloaded (409 on `POST /api/jobs`, `/variants`, live sessions) instead of silently transcribing with Turbo. Restart the worker (`make restart`) after deploying P3.7.
+- **Differences from the frontend shapes (`web/src/api/types.ts`, `web/mock/server.ts`), all additive except the last two:**
+  - `GET /variants` also returns `main` and `runs`; done variants add `diff`, `source`, `is_original`, `language`, `transcribed_by`, `segment_count`. `POST /variants` returns the Variant plus `run_id` and `job_id`.
+  - `health.worker.models[]` adds `name` and `loaded`. `size_bytes` is the size on disk when installed (folder incl. `.cache`), else the download size (never null, also while offline).
+  - `POST /api/workers/{id}/download` for a model that is already present answers `202 {download: {status: "done", …}}` without downloading.
+  - `Job.model` is `null` for jobs transcribed before P3.7 (all of them used Turbo); variants treat them as `turbo`.
+  - **Use keeps the old transcript:** the mock drops the previous main transcript on `…/use`; the backend keeps it as a variant (`source: "previous"`), so it shows up again in `GET /variants` with a diff.
+  - **The original can't be discarded:** after a swap, the Compare page's "Keep A" (= `DELETE /variants/{B}`) returns `409` when B is the original transcript. Use it again instead.
+- **Measured (2026-10-22, M5 Max, test worker; QA copies, deleted):**
+
+  | File | Turbo | Large-v3 | Words differing |
+  |---|---|---|---|
+  | NR1 (14:21, ar) | 19.9× / 46 s wall | 13.0× / 69 s wall | 56.2% |
+  | NR2 (26:15, ar) | 29.3× / 56 s wall | 12.3× / 139 s wall | 56.6% |
+  | Call (17:34, 2 ch, en) | 49.1× / 34 s wall | 24.1× / 48 s wall | 13.6% |
+
+  Much of the Arabic difference is spelling (e.g. Turbo "الريكوستر / الابروفر" vs Large-v3 "الـ Requestor / الـ Approver"). On NR2, Turbo's first ~30 s came out as an English translation, while Large-v3 kept Arabic ("بده access على godata"). Live window round trip (median / p90): Turbo 0.20 / 0.49 s at a 4 s step (6 s window) and 0.22 / 0.71 s at a 6 s step (8 s window). Large-v3: 0.50 / 0.62 s and 0.58 / 0.77 s.
+
+## This machine: host helper + no speech on mic (P3.7, change 27a/27b, decisions 29/30)
+- **Host helper (decision 29):** `worker/host-helper.sh`, a POSIX `sh` script (no Python, no installs). `make up` starts it in the background in both setup modes (pidfile `run/helper.pid`, log `run/helper/helper.log`; idempotent) and `make down` stops it. It polls `run/helper/requests/*.json` about once a second and writes:
+  - `run/helper/alive`: heartbeat, epoch seconds (every poll); `run/helper/worker.state`: `running` | `stopped` (is `run/worker.pid` alive, every poll).
+  - `run/helper/host.json`: the `detect` result, refreshed at helper start and after every action.
+  - `run/helper/status/<id>.json` and `run/helper/logs/<id>.log` per action (the newest 30 are kept).
+  - The app writes requests through a separate rw bind mount (`./run/helper/requests:/host-helper/requests`); `./run` stays read-only at `/host-run`.
+  - Allowlist: `detect`, `setup`, `start`, `stop`, `uninstall`, `cancel`, `start_gpu`. Anything else is rejected (status `failed`, "rejected: …"). Ids match `^[a-z0-9-]{8,40}$` and must equal the file name. Request content is never evaluated; requests over 4 KB and symlinks are ignored. One action runs at a time; a second one fails with "another action is running".
+  - The helper reuses `worker/setup.sh` (`check-python`, `create-env`, `install`, `use-existing`, `worker-start`, `worker-stop`, `uninstall`, `info`); the Makefile's `worker-start` / `worker-stop` / `setup-worker` call the same functions.
+- **Paths:** `.worker-env/` replaces `run/worker-env` from the earlier P3.7 build (nothing was ever created there on the owner's Mac). The worker runs with `.worker-env/` when it exists, else `~/whisper-env` (`sh worker/setup.sh python`).
+- **Setup (`setup`):** steps `check_python` "Checking Python", `create_env` "Creating environment", `install` "Installing mlx-whisper", `start_worker` "Starting worker". It creates `.worker-env/` in the app folder (git-ignored) and installs `mlx-whisper huggingface_hub` there. With `{"reuse_env": true}` and a working `~/whisper-env`, it uses that env instead (`create_env` / `install` are marked done without work). When done: `SETUP_MODE=full` in `.env`, worker status file `ready`, worker started; the app then enables the builtin "This Mac" worker and makes it the default if the current default worker isn't ready. Cancel kills the running step (and stops a worker it was starting); cancel or a failed step removes a `.worker-env/` that this action created. An action still `running` when the helper restarts is marked `failed` ("interrupted (the host helper restarted)").
+- **Uninstall (`uninstall`):** steps `stop_worker`, `remove_env`. Removes only `.worker-env/` (never `~/whisper-env`, never LM Studio models) and the registration: the app disables "This Mac" (moving the default to another enabled worker first; if there is none, This Mac stays the default and shows `not_set_up`).
+- **`start` / `stop`:** one step each (`start_worker`, `stop_worker`), the same logic as `make worker-start` / `worker-stop`. **`detect`:** one step `detect`. **`start_gpu`** (Linux + NVIDIA): `failed`, error `"not built yet (P7)"`.
+
+```ts
+interface HostInfo {               // GET /api/host
+  helper: { online: boolean; last_seen: string | null };   // online = heartbeat < 5 s old; last_seen ISO
+  os: string | null;               // "macOS 27.0" | "Ubuntu 24.04.1 LTS"
+  chip: string | null;             // "Apple M5 Max"
+  memory_bytes: number | null;
+  platform: "darwin" | "linux" | "unknown";   // "unknown" until the helper has run once
+  lmstudio: { found: boolean; path: string | null };
+  models: HealthModel[];           // same objects as health.worker.models; from the worker when it is online,
+                                   // else from the helper's scan of the models folder (installed = folder present)
+  existing_env: { path: string; ok: boolean } | null;    // ~/whisper-env (ok = mlx_whisper imports)
+  gpu: { vendor: "nvidia"; name: string; docker_gpu: boolean } | null;   // Linux + nvidia-smi only
+  mode: "full" | "app-only";
+  worker: { state: "ready" | "not_set_up" | "setting_up" | "stopped" | "error"; detail: string | null;
+            worker_id: string | null };              // the builtin "This Mac" row id while it is registered
+  action: { id: string; action: HostActionName; status: HostActionStatus } | null;  // latest action except detect
+}
+type HostActionName = "detect" | "setup" | "start" | "stop" | "uninstall" | "start_gpu";
+type HostActionStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+interface HostAction {             // GET /api/host/actions/{id}
+  id: string; action: HostActionName; status: HostActionStatus;
+  steps: { key: string; label: string; status: "pending" | "running" | "done" | "failed" }[];
+  error: string | null;
+  log_tail: string;                // last 20 lines of the action's log ("" when none)
+}
+```
+- **Worker state:** `setting_up` while a `setup` is queued/running; `ready` when the builtin worker answers; `error` when the latest setup/start failed (detail = its error) or the helper says the worker runs but it doesn't answer; `not_set_up` with no usable env or in app-only mode (detail `"app-only mode"`); `stopped` when an env is usable but no worker runs.
+- `POST /api/host/actions {action, reuse_env?: boolean}` → `202 {id}`; `422` unknown action (incl. `cancel`) or bad body; `409` while another action is queued/running; `503` when the helper is offline.
+- `GET /api/host/actions/{id}` → HostAction; `404` unknown id. A request the helper hasn't picked up yet reads `queued` with all steps `pending`.
+- `POST /api/host/actions/{id}/cancel` → `202` HostAction; `404` unknown; `409` when it already finished; `503` helper offline.
+- **CSRF:** both POSTs need no `Origin` header, or an `Origin` whose host:port equals `Host`, or the `make dev` Vite origin (`http://localhost:5173` / `http://127.0.0.1:5173`); otherwise `403`.
+- **SSE:** `event: host` with the HostInfo shape when the helper's online state or an action's status changes.
+- **No speech on mic (decision 30), 2-channel jobs only:**
+  - `Job.mic_note: "no_speech" | null`: `"no_speech"` when the job is done and the You channel has no kept segments, or under 2 s of kept speech while some You segments were filtered, or ≥ 80% of its segments are hidden and the kept You lines total ≤ 12 words (`db.MIC_HIDDEN_SHARE_PCT`, `MIC_MAX_KEPT_WORDS`).
+  - `Job.hidden_count: {you: number, others: number} | null`: filtered (hidden) segments per channel; `null` for mono jobs.
+  - In the jobs list and job detail; recomputed on every chunk, on refilter and on Use (variants); existing jobs are backfilled once by a DB migration.
+  - MCP `get_transcript`: `text` and `timestamps` start with the line `[You] No speech detected on your mic (n hidden lines)`, `vtt` gets the same as a `NOTE` block, `srt` is unchanged (no comment syntax); `json` carries `mic_note` and `hidden_count`. MCP `list_jobs` items add `mic_note`.

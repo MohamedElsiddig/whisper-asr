@@ -12,9 +12,12 @@ from .docs_gen.prompt_store import PromptStore
 from .docs_gen.service import DocumentService
 from .events import Broker
 from .health import HealthMonitor
+from .host import HostHelper
 from .ids import ulid
 from .jobs import JobStore, MarksInvalid, parse_marks, remove_file
 from .live import LiveManager
+from .models import DEFAULT_MODEL, DISPLAY, MODELS, ModelInvalid, check_model
+from .variants import VariantService
 from .providers import ProviderClients, ProviderStore
 from .runner import JobRunner
 from .uploads import ParsedUpload, UploadError, check_free_space, receive_upload
@@ -54,12 +57,16 @@ class Services:
         self.health = HealthMonitor(self.pool.default_client, self.db, self.broker, self.runtime_settings,
                                     self.store.counts, settings.max_upload_mb, ready_fn=self.pool.ready_count,
                                     restarts_fn=lambda: self.pool.restarts.summary((self.workers.default() or {"id": None})["id"]))
+        self.health.setup_file = settings.worker_setup_file
+        self.health.setup_mode = (settings.setup_mode or "").strip().lower()
+        self.pool.setup_state_fn = lambda: self.health.setup()["status"]
         self.health.process_fn = lambda h: self.pool.restarts.note_process(self.workers.default()["id"], h) \
             if h.get("backend") == "mlx" else None
         self.runner = JobRunner(self.store, self.pool, self.broker, self.health, self.tmp,
                                 settings.worker_retry_sec, lambda: self.runtime_settings()["audio_retention_days"],
                                 filler_on=lambda: self.runtime_settings()["filler_filter"],
-                                call_rule_on=lambda: self.runtime_settings()["filler_call_rule"])
+                                call_rule_on=lambda: self.runtime_settings()["filler_call_rule"],
+                                on_complete=lambda jid: self.variants.on_complete(jid))
         self.providers = ProviderStore(self.db)
         self.providers.seed_from_env(settings)
         self.docs = DocumentService(self.store, self.providers, provider_clients or ProviderClients(),
@@ -68,7 +75,14 @@ class Services:
                                     publish=self.runner.publish, prompts=PromptStore(self.db),
                                     machine_label=self.health.machine_label)
         self.live = LiveManager(self.pool, self.tmp, self.runtime_settings, self.health)
+        self.variants = VariantService(self.db, self.store, self.runner, self.broker, self.uploads,
+                                       settings.data_dir, self.refilter, self.runtime_settings)
+        self.host = HostHelper(settings.helper_dir, settings.helper_requests_dir, db=self.db, workers=self.workers,
+                               pool=self.pool, health=self.health, broker=self.broker, runner=self.runner,
+                               setup_mode=settings.setup_mode)
+        self.health.mode_fn = self.host.mode_hint
         # Live sessions hold the default worker's model warm (idle unload floor) while they are open.
+        self.health.live_delay_fn = self.live.live_delay_sec
         self.health.idle_floor_fn = lambda: self.live.idle_floor((self.workers.default() or {"id": None})["id"])
         self.download_task: asyncio.Task | None = None
         self.store.titles_fn = self.docs.backfill_titles
@@ -92,6 +106,7 @@ class Services:
             asyncio.create_task(self.health.run_forever(), name="health"),
             asyncio.create_task(retention.run_forever(self.sweep_now), name="retention"),
             asyncio.create_task(self.live.run_forever(), name="live-expiry"),
+            asyncio.create_task(self.host.run_forever(), name="host-helper"),
         ]
 
     async def stop(self) -> None:
@@ -113,7 +128,8 @@ class Services:
         lang = s.default_language if s.default_language in LANGS else "auto"
         seeds = {k: s.retention_seed(k) for k in retention.WINDOWS}
         seeds.update(model_idle_unload_min=s.model_idle_unload_min, default_language=lang, filler_filter=True,
-                     filler_call_rule=True, live_default=False, live_latency="balanced")
+                     filler_call_rule=True, live_default=False, live_latency="balanced",
+                     final_model=DEFAULT_MODEL, live_model=DEFAULT_MODEL)
         for key, val in seeds.items():
             if not self.db.has_setting(key):   # stored null (= keep forever) is a real value
                 self.db.set_setting(key, val)
@@ -125,7 +141,9 @@ class Services:
                    filler_filter=bool(self.db.get_setting("filler_filter", True)),
                    filler_call_rule=bool(self.db.get_setting("filler_call_rule", True)),
                    live_default=bool(self.db.get_setting("live_default", False)),
-                   live_latency=self.db.get_setting("live_latency", "balanced"))
+                   live_latency=self.db.get_setting("live_latency", "balanced"),
+                   final_model=self.db.get_setting("final_model", DEFAULT_MODEL),
+                   live_model=self.db.get_setting("live_model", DEFAULT_MODEL))
         return out
 
     def sweep_now(self) -> dict[str, list[str]]:
@@ -156,6 +174,19 @@ class Services:
             raise IngestError(422, f"prompt must be at most {MAX_PROMPT} characters")
         return language, prompt
 
+    def check_model(self, model) -> str:
+        """A per-job model (422 if unknown); none = the final_model setting."""
+        try:
+            return check_model(model, self.runtime_settings()["final_model"])
+        except ModelInvalid as e:
+            raise IngestError(422, str(e)) from e
+
+    async def check_installed(self, model: str, worker_id: str | None) -> None:
+        """409 when the target native worker says this model isn't downloaded (unknown = let it queue)."""
+        row = self.pool.target(worker_id)
+        if await self.pool.model_installed(row, MODELS[model]) is False:
+            raise IngestError(409, f"{DISPLAY[model]} isn't downloaded on {row['name']}; download it in System → Models")
+
     def check_worker(self, worker_id: str | None) -> str | None:
         """Validate an optional per-job worker choice (422 if unknown or disabled)."""
         if not worker_id:
@@ -167,7 +198,7 @@ class Services:
 
     async def _register(self, *, job_id: str, dest: str, ext: str, filename: str, source: str, size: int,
                         language: str, prompt: str, recorded_at: str | None, worker_id: str | None = None,
-                        channels: int = 1, marks: list[dict] | None = None) -> dict:
+                        channels: int = 1, marks: list[dict] | None = None, model: str | None = None) -> dict:
         try:
             duration = await probe_duration(dest)
         except DecodeError as e:
@@ -180,7 +211,8 @@ class Services:
         self.store.create(job_id=job_id, filename=filename, source=source, size_bytes=size, channels=channels,
                           audio_sec=round(duration, 3) or None, language_req=language, prompt=prompt,
                           audio_path=dest, audio_mime=EXT_MIME.get(ext, "application/octet-stream"),
-                          recorded_at=recorded_at, worker_req=worker_id, marks=marks)
+                          recorded_at=recorded_at, worker_req=worker_id, marks=marks,
+                          model_req=model or self.runtime_settings()["final_model"])
         self.runner.notify()
         return self.runner.publish(job_id)
 
@@ -192,9 +224,11 @@ class Services:
             raise IngestError(e.status, str(e)) from e
 
     async def ingest_upload(self, up: ParsedUpload, *, language: str | None, prompt: str | None,
-                            source: str, worker_id: str | None = None, channels=1, marks=None) -> dict:
+                            source: str, worker_id: str | None = None, channels=1, marks=None,
+                            model=None) -> dict:
         try:
             language, prompt = self._validate(language, prompt)
+            model = self.check_model(model)
             try:
                 marks = parse_marks(marks)
             except MarksInvalid as e:
@@ -203,6 +237,7 @@ class Services:
                 raise IngestError(422, "channels must be 1 or 2")
             channels = int(channels)
             worker_id = self.check_worker(worker_id)
+            await self.check_installed(model, worker_id)
             filename = up.filename or "recording"
             ext = pick_extension(filename, up.content_type)
             if ext is None:
@@ -215,14 +250,16 @@ class Services:
         os.replace(up.path, dest)
         return await self._register(job_id=job_id, dest=dest, ext=ext, filename=filename, source=source,
                                     size=up.size, language=language, prompt=prompt, recorded_at=None,
-                                    worker_id=worker_id, channels=channels, marks=marks)
+                                    worker_id=worker_id, channels=channels, marks=marks, model=model)
 
     async def ingest_path(self, real_path: str, *, language: str | None, prompt: str | None,
-                          source: str = "mcp", worker_id: str | None = None) -> dict:
+                          source: str = "mcp", worker_id: str | None = None, model: str | None = None) -> dict:
         """`real_path` must already be validated by paths.resolve_allowed. The file is copied so retention
         and re-play behave the same as for uploads."""
         language, prompt = self._validate(language, prompt)
+        model = self.check_model(model)
         worker_id = self.check_worker(worker_id)
+        await self.check_installed(model, worker_id)
         filename = os.path.basename(real_path)
         ext = pick_extension(filename, None)
         if ext is None:
@@ -241,7 +278,7 @@ class Services:
             "+00:00", "Z")
         return await self._register(job_id=job_id, dest=dest, ext=ext, filename=filename, source=source,
                                     size=st.st_size, language=language, prompt=prompt, recorded_at=recorded,
-                                    worker_id=worker_id)
+                                    worker_id=worker_id, model=model)
 
     def retry(self, job_id: str) -> dict:
         r = self.store.row(job_id)
@@ -262,7 +299,8 @@ class Services:
                           audio_sec=r["audio_sec"], language_req=r["language_req"], prompt=r["prompt"],
                           audio_path=dest, audio_mime=r["audio_mime"], recorded_at=r["recorded_at"],
                           worker_req=r["worker_req"] if self.workers.row(r["worker_req"]) else None,
-                          channels=r["channels"] or 1, marks=self.store.marks(job_id))
+                          channels=r["channels"] or 1, marks=self.store.marks(job_id),
+                          model_req=r["model"] or r["model_req"])
         self.runner.notify()
         return self.runner.publish(new_id)
 
@@ -270,6 +308,8 @@ class Services:
         r = self.store.row(job_id)
         if r is None:
             return False
+        for run in self.variants.runs(job_id):       # A/B compare runs of this job (variants cascade)
+            self.variants._remove_run(run)
         self.runner.forget(job_id)
         self.docs.remove(job_id)
         retention.safe_remove(r["audio_path"], self.settings.data_dir)   # never MCP source paths

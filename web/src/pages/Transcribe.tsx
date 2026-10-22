@@ -6,6 +6,7 @@ import { JobCard, UploadCard } from "../components/JobCard";
 import type { NewAction } from "../components/ExportBar";
 import { useUpload } from "../lib/upload";
 import { ModelBanner } from "../components/Workers";
+import { SetupBanner } from "../components/Models";
 import { Kpis, RuntimeLine } from "../components/Kpis";
 import { NewTranscription, type NewTranscriptionHandle } from "../components/NewTranscription";
 import { RequestLog } from "../components/RequestLog";
@@ -66,6 +67,7 @@ export function TranscribePage({ jobId }: { jobId: string | null }) {
 
   return (
     <main className="page" id="p-transcribe">
+      <SetupBanner />
       <ModelBanner />
       <Kpis />
       <RuntimeLine />

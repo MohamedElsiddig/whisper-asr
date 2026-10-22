@@ -149,12 +149,13 @@ def _status_from_native(h: dict) -> str:
     return "busy" if h.get("busy") else "ready"
 
 
-def machine_label(row, probe: dict | None) -> str:
-    """For documents: "Whisper large-v3-turbo · Apple M5 Max (MLX)" / "... · RTX 4070 (OpenAI-compatible)"."""
+def machine_label(row, probe: dict | None, model: str | None = None) -> str:
+    """For documents: "Whisper large-v3-turbo · Apple M5 Max (MLX)" / "... · RTX 4070 (OpenAI-compatible)".
+    `model` = the model this job used on a native worker (P3.7)."""
     p = probe or {}
     if row["kind"] == "native":
         device, backend = p.get("device"), (p.get("backend") or "mlx").upper()
-        model = p.get("model") or "large-v3-turbo"
+        model = model or p.get("model") or "large-v3-turbo"
         return f"Whisper {model} · {device} ({backend})" if device else f"Whisper {model}"
     model = row["model"] or p.get("model") or "whisper"
     model = model if "whisper" in model.lower() else f"Whisper {model}"
@@ -171,6 +172,7 @@ class WorkerPool:
         self.transport = transport             # httpx transport for openai_compatible (tests)
         self._clients: dict[str, tuple[tuple, TranscriptionWorker]] = {}
         self.restarts = RestartLog(store.db)
+        self.setup_state_fn = lambda: "ready"   # Services: setup state (missing / app-only: builtin row not_set_up)
         self._gates: dict[str, "WorkerGate"] = {}
         self._probes: dict[str, tuple[float, dict]] = {}
 
@@ -253,6 +255,23 @@ class WorkerPool:
         except WorkerError as e:
             return {**base, "status": "offline", "error": str(e)}
 
+    async def model_installed(self, row, repo: str | None) -> bool | None:
+        """True/False if the native worker's /health lists `repo` (P3.7); None when unknown (offline, older worker,
+        openai_compatible)."""
+        if row is None or row["kind"] != "native" or not repo:
+            return None
+        h = (await self.probe(row)).get("health") or {}
+        if not h:
+            return None                                   # offline: unknown, the job waits in the queue
+        for m in h.get("models") or []:
+            if m.get("id") == repo:
+                return bool(m.get("present"))
+        if h.get("model_id") == repo:
+            return bool(h.get("model_present", True))
+        # A worker from before P3.7 (no `models` in /health) ignores X-Options `model` and would silently use its
+        # own model, so any other model counts as not available until the worker is restarted on the new code.
+        return False if "models" not in h else None
+
     def mark(self, wid: str, status: str, error: str | None = None) -> None:
         """Remember a failure seen during a job (so routing skips the worker until the next probe)."""
         prev = self._probes.get(wid, (0, {}))[1]
@@ -269,12 +288,17 @@ class WorkerPool:
 
     # --- public shape ---
     def to_public(self, row, probe: dict) -> dict:
+        setup = self.setup_state_fn() if row["builtin"] and probe["status"] == "offline" else "ready"
+        not_set_up = bool(row["enabled"]) and setup in ("missing", "app-only")
         return {"id": row["id"], "name": row["name"], "kind": row["kind"], "url": row["url"],
                 "has_token": bool(row["token"]), "token_hint": token_hint(row["token"]), "model": row["model"],
                 "is_default": bool(row["is_default"]), "enabled": bool(row["enabled"]), "builtin": bool(row["builtin"]),
-                "status": probe["status"] if row["enabled"] else "offline", "device": probe.get("device"),
-                "model_line": probe.get("model_line"), "latency_ms": probe.get("latency_ms"),
-                "last_seen_at": probe.get("last_seen_at"), "error": probe.get("error")}
+                "status": "not_set_up" if not_set_up else probe["status"] if row["enabled"] else "offline",
+                "device": probe.get("device"), "model_line": probe.get("model_line"),
+                "latency_ms": probe.get("latency_ms"), "last_seen_at": probe.get("last_seen_at"),
+                # app-only (decision 27): "not set up (app-only mode)" without the connection error
+                "error": None if setup == "app-only" and not_set_up else probe.get("error"),
+                "status_note": "app-only mode" if setup == "app-only" and not_set_up else None}
 
     async def public(self, row, force: bool = False) -> dict:
         return self.to_public(row, await self.probe(row, force))

@@ -1,4 +1,4 @@
-import type { Health, Job, JobDetail, JobList, JobQuery, Lang, Provider, ProviderInput, ProviderModels, RetentionDryRun, Settings, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest } from "./types";
+import type { Health, Job, JobDetail, JobList, JobQuery, Lang, Provider, ProviderInput, ProviderModels, RetentionDryRun, Settings, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind } from "./types";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -51,7 +51,7 @@ export const api = {
   saveSettings: (s: Partial<Settings>) => req<Settings>("/api/settings", json("PUT", s)),
   dryRunSettings: (s: Partial<Settings>) => req<RetentionDryRun>("/api/settings?dry_run=1", json("PUT", s)),
   jobs: (q: JobQuery = {}) => req<JobList>(`/api/jobs${jobsQueryString(q)}`),
-  job: (id: string) => req<JobDetail>(`/api/jobs/${encodeURIComponent(id)}`),
+  job: (id: string, includeFiltered = false) => req<JobDetail>(`/api/jobs/${encodeURIComponent(id)}${includeFiltered ? "?include_filtered=1" : ""}`),
   cancel: (id: string) => req<Job>(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   retry: (id: string) => req<Job>(`/api/jobs/${encodeURIComponent(id)}/retry`, { method: "POST" }),
   remove: (id: string) => req<void>(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -69,6 +69,16 @@ export const api = {
   setRouting: (r: Routing) => req<Routing>("/api/workers/routing", json("PUT", r)),
   cancelDownload: (id: string) => req<unknown>(`/api/workers/${encodeURIComponent(id)}/download/cancel`, { method: "POST" }),
   downloadModel: (id: string, modelId: string) => req<unknown>(`/api/workers/${encodeURIComponent(id)}/download`, json("POST", { model_id: modelId })),
+  variants: (id: string) => req<{ variants: Variant[] }>(`/api/jobs/${encodeURIComponent(id)}/variants`),
+  startVariant: (id: string, model: ModelKey) => req<Variant>(`/api/jobs/${encodeURIComponent(id)}/variants`, json("POST", { model })),
+  useVariant: (id: string, model: ModelKey) => req<Job>(`/api/jobs/${encodeURIComponent(id)}/variants/${model}/use`, { method: "POST" }),
+  discardVariant: (id: string, model: ModelKey) => req<void>(`/api/jobs/${encodeURIComponent(id)}/variants/${model}`, { method: "DELETE" }),
+  // Change 27a: the host helper (localhost only; 503 = helper offline, 409 = an action is already running).
+  host: () => req<HostInfo>("/api/host"),
+  hostAction: (action: HostActionKind, reuseEnv?: boolean) =>
+    req<{ id: string }>("/api/host/actions", json("POST", reuseEnv ? { action, reuse_env: true } : { action })),
+  hostActionStatus: (id: string) => req<HostAction>(`/api/host/actions/${encodeURIComponent(id)}`),
+  cancelHostAction: (id: string) => req<unknown>(`/api/host/actions/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   prompts: () => req<DocPrompt[]>("/api/prompts"),
   savePrompt: (k: PromptKind, text: string) => req<DocPrompt>(`/api/prompts/${k}`, json("PUT", { text })),
   resetPrompt: (k: PromptKind) => req<DocPrompt>(`/api/prompts/${k}/reset`, { method: "POST" }),
@@ -95,6 +105,8 @@ export interface UploadOpts {
   prompt: string;
   source: "upload" | "record";
   workerId?: string | null;
+  /** P3.7: "turbo" | "large-v3"; omitted = the default for final transcripts. */
+  model?: string | null;
   /** Change 14: stereo call recording (L = You, R = Others). */
   channels?: 1 | 2;
   /** P3.5: marks taken while recording, [{t, note}] (sent as JSON). */
@@ -112,6 +124,7 @@ export function uploadJob(file: Blob, filename: string, o: UploadOpts): Promise<
     fd.append("prompt", o.prompt);
     fd.append("source", o.source);
     if (o.workerId) fd.append("worker_id", o.workerId);
+    if (o.model) fd.append("model", o.model);
     if (o.channels === 2) fd.append("channels", "2");
     if (o.marks?.length) fd.append("marks", JSON.stringify(o.marks));
     const x = new XMLHttpRequest();

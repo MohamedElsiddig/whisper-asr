@@ -32,7 +32,7 @@ describe("model state", () => {
     vi.spyOn(api, "health").mockResolvedValue(health({ model_present: false }));
     render(<ModelBanner />);
     expect(screen.getByText(/Apple M5 Max, 36 GB unified/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Download to LM Studio folder/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Download Turbo$/ }));
     await waitFor(() => expect(spy).toHaveBeenCalledWith("wk_mac", "mlx-community/whisper-large-v3-turbo"));
   });
 });
@@ -50,7 +50,7 @@ describe("download cancel", () => {
     act(() => setStateForTests({ health: health({ model_present: false, download: { status: "cancelled", bytes: 41, total: 100, error: null } }) }));
     render(<ModelBanner />);
     expect(screen.getByText("Download cancelled")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Download again/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Download Turbo again/ })).toBeInTheDocument();
   });
 });
 
@@ -115,7 +115,7 @@ describe("model missing on a non-builtin default worker (QA 2026-10-21)", () => 
     const secondRow = rows.find((r) => r.textContent?.includes("Second Mac"))!;
     expect(macRow.textContent).not.toMatch(/Model not downloaded/);
     expect(secondRow.textContent).toMatch(/Model not downloaded/);
-    fireEvent.click(within(secondRow).getByRole("button", { name: /Download to LM Studio folder/ }));
+    fireEvent.click(within(secondRow).getByRole("button", { name: /^Download Turbo$/ }));
     await waitFor(() => expect(spy).toHaveBeenCalledWith("wk_2", "mlx-community/whisper-tiny-mlx"));
   });
 });

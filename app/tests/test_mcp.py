@@ -29,7 +29,7 @@ async def test_list_tools(h):
         tools = {t.name: t for t in (await c.list_tools()).tools}
     assert set(tools) == TOOLS
     props = tools["transcribe"].input_schema["properties"]
-    assert set(props) == {"path", "language", "prompt", "worker_id"}                    # ctx is not exposed
+    assert set(props) == {"path", "language", "prompt", "worker_id", "model"}                    # ctx is not exposed
     assert props["language"]["default"] == "auto"
     assert "get_document_instructions" in tools["transcribe"].description
     assert set(tools["generate_documents"].input_schema["properties"]) == {"job_id", "provider"}

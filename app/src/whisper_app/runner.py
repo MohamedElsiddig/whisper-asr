@@ -23,6 +23,7 @@ from .audio import SAMPLE_RATE, DecodeError, decode_to_pcm
 from .channels import mic_threshold, rms_per_second, span_silent, speech_energy, split_stereo, voiced_islands
 from .chunking import plan_chunks, speech_window
 from .fillers import apply_filters
+from .models import DEFAULT_MODEL, DISPLAY, MODELS, repo_for, used_name
 from .workers import machine_label
 from .events import Broker
 from .health import HealthMonitor
@@ -30,7 +31,7 @@ from .ids import now_iso
 from .jobs import TERMINAL, JobStore, remove_file
 from .rules import clean_segments, prepare_prompt
 from .worker_client import (TranscriptionWorker, WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing,
-                            WorkerOffline, WorkerStalled, WorkerTimeout)
+                            WorkerModelNotInstalled, WorkerOffline, WorkerStalled, WorkerTimeout)
 
 log = logging.getLogger(__name__)
 PROGRESS_CAP = 0.95
@@ -41,7 +42,9 @@ DETECT_MIN_PROB = 0.5
 
 class JobRunner:
     def __init__(self, store: JobStore, pool, broker: Broker, health: HealthMonitor,
-                 tmp_dir: str, retry_sec: float, retention_days, filler_on=lambda: True, call_rule_on=lambda: True):
+                 tmp_dir: str, retry_sec: float, retention_days, filler_on=lambda: True, call_rule_on=lambda: True,
+                 on_complete=None):
+        self.on_complete = on_complete        # job_id -> None, after a job is done (A/B compare runs -> variants)
         self.filler_on = filler_on            # callable -> bool (setting filler_filter)
         self.call_rule_on = call_rule_on      # callable -> bool (setting filler_call_rule, two-channel jobs)
         self.store = store
@@ -231,9 +234,11 @@ class JobRunner:
         lanes = self.lanes(job_id, row["channels"] or 1)
         keep_pcm = False
         probe = await self.pool.probe(wrow)
+        name = row["model_req"] if row["model_req"] in MODELS else DEFAULT_MODEL
+        model = repo_for(wrow, name)              # repo id for native workers; None = the worker's own model
         self.store.update(job_id, status="running", started_at=row["started_at"] or now_iso(), error=None,
-                          worker_id=wrow["id"], worker_label=wrow["name"],
-                          transcribed_by=machine_label(wrow, probe))
+                          worker_id=wrow["id"], worker_label=wrow["name"], model=used_name(wrow, name),
+                          transcribed_by=machine_label(wrow, probe, DISPLAY[name] if model else None))
         self.publish(job_id)
         try:
             bounds, done = await self._prepare_pcm(row, lanes)
@@ -256,7 +261,7 @@ class JobRunner:
                 # every chunk (so the Arabic lead-in applies and chunks can't re-detect differently). For a call
                 # recording, detect on the channel with more speech and use it for both.
                 lane = max(range(len(lanes)), key=lambda k: speech_energy(rms[k])) if stereo else 0
-                language = await self._detect(job_id, client, lanes[lane][1])
+                language = await self._detect(job_id, client, lanes[lane][1], model)
             prompt = prepare_prompt(language or lang_req, r["prompt"])
             language_fixed = language is not None
             total_work = sum(b[-1] for b in bounds) / SAMPLE_RATE
@@ -283,7 +288,8 @@ class JobRunner:
                             break                               # cancel also works between islands
                         sa, sb = int(a * SAMPLE_RATE), int(b * SAMPLE_RATE)
                         task = asyncio.create_task(client.transcribe(
-                            pcm, language, prompt, (sb - sa) / SAMPLE_RATE, start_byte=sa * 4, length=(sb - sa) * 4))
+                            pcm, language, prompt, (sb - sa) / SAMPLE_RATE, start_byte=sa * 4, length=(sb - sa) * 4,
+                            model=model))
                         await self._track_progress(job_id, task, time.monotonic(), done_sec + (a - c0), b - a,
                                                    total_work, client if wrow["kind"] == "native" else None)
                         part = task.result()
@@ -343,6 +349,9 @@ class JobRunner:
                 keep_pcm = False
             await asyncio.sleep(self.retry_sec)
             return
+        except WorkerModelNotInstalled:
+            return self._fail(job_id, f"{DISPLAY.get(name, name)} isn't downloaded on {wrow['name']}; download it in "
+                                      "System → Models, then retry")
         except (WorkerError, DecodeError) as e:
             return self._fail(job_id, str(e))
         except asyncio.CancelledError:
@@ -358,11 +367,11 @@ class JobRunner:
                     remove_file(pth)
         self._complete(job_id)
 
-    async def _detect(self, job_id: str, client, pcm: str) -> str | None:
+    async def _detect(self, job_id: str, client, pcm: str, model: str | None = None) -> str | None:
         """Detected language code, or None to fall back to auto-detection per chunk (logged)."""
         start, n = await asyncio.to_thread(speech_window, pcm)
         try:
-            det = await client.detect(pcm, start * 4, n * 4)
+            det = await client.detect(pcm, start * 4, n * 4, model=model)
         except (WorkerOffline, WorkerAuthError, WorkerBusy, WorkerModelMissing):
             raise                                            # requeue as for a chunk
         except WorkerError as e:
@@ -432,8 +441,10 @@ class JobRunner:
         r = self.store.row(job_id)
         log.info("job %s done: %.1fs audio in %.1fs (%sx), %d segments, %d chunk(s)", job_id, r["audio_sec"],
                  r["processing_sec"] or 0, r["speed_x"], r["segment_count"], r["chunks_total"] or 0)
-        if self.retention_days() == 0:
+        if self.retention_days() == 0 and not r["parent_id"]:
             remove_file(r["audio_path"])
             self.store.update(job_id, audio_available=0)
         self.publish(job_id)
         self._resolve(job_id)
+        if self.on_complete is not None:
+            self.on_complete(job_id)

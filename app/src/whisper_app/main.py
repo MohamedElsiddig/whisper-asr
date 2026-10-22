@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import __version__, api, openai_api, workers_api
+from . import __version__, api, host_api, openai_api, workers_api
 from .config import Settings
 from .mcp_tools import LocalBackend, build_mcp
 from .providers import ProviderClients
@@ -55,6 +55,7 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     app.state.services = services
     app.state.mcp = mcp
     app.include_router(workers_api.build_router())   # before /api/* catch-alls
+    app.include_router(host_api.build_router())
     app.include_router(api.build_router())
     for router in openai_api.build_routers():   # /v1 and /openai/v1 (Groq layout)
         app.include_router(router)

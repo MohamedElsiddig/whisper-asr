@@ -180,7 +180,8 @@ async def test_stats_and_settings(h, wav):
     assert (await h.client.get("/api/settings")).json() == {
         "audio_retention_days": 7, "transcript_retention_days": None, "document_retention_days": None,
         "model_idle_unload_min": 5, "default_language": "auto", "filler_filter": True, "filler_call_rule": True,
-            "live_default": False, "live_latency": "balanced"}
+            "live_default": False, "live_latency": "balanced",
+            "final_model": "turbo", "live_model": "turbo"}
     r = await h.client.put("/api/settings", json={"model_idle_unload_min": 1})
     assert r.json()["model_idle_unload_min"] == 1 and h.worker.config_calls[-1] == 1   # pushed to the worker
     assert (await h.client.put("/api/settings", json={"audio_retention_days": -1})).status_code == 422

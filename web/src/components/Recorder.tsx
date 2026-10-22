@@ -3,6 +3,18 @@ import { fmtChip } from "../lib/format";
 import { callWarning, type Recorder, type Track } from "../lib/recorder";
 import { Icon } from "./Icons";
 import { LiveSpeedLabelled, LiveSwitch, MarkButton } from "./Live";
+import { MicPicker } from "./MicPicker";
+
+/** Change 27b: the quiet-mic message with "Change microphone" (opens the same picker as the options row). */
+export function QuietMic() {
+  return (
+    <div className="quiet27" role="alert">
+      <Icon name="alert" />
+      <span>Your microphone is very quiet — is the right mic selected?</span>
+      <MicPicker variant="button" align="end" listenWanted />
+    </div>
+  );
+}
 
 /** Bars: the last 3/4 show the recorded peaks; the remaining quarter is a dotted "future" baseline. */
 function Wave({ levels, flat, className = "" }: { levels: number[]; flat?: boolean; className?: string }) {
@@ -40,16 +52,16 @@ function Meter({ level, label }: { level: number; label: string }) {
   );
 }
 
-function TrackRow({ who, t, icon, onMute, bad }: { who: "you" | "others"; t: Track; icon: "mic" | "spkr"; onMute: () => void; bad?: boolean }) {
+function TrackRow({ who, t, icon, onMute, bad, quiet }: { who: "you" | "others"; t: Track; icon: "mic" | "spkr"; onMute: () => void; bad?: boolean; quiet?: boolean }) {
   const name = who === "you" ? "You" : "Others";
   return (
-    <div className={`trk${t.muted ? " muted" : ""}${bad ? " bad" : ""}`}>
+    <div className={`trk${t.muted ? " muted" : ""}${bad ? " bad" : ""}${quiet ? " quiet" : ""}`}>
       <div className="tl">
         <span className={`spk ${who === "you" ? "you" : "oth"}`}>{name}</span>
         <span className="tsrc" title={t.label}>
           {icon === "mic" ? <Icon name="mic" /> : <Speaker />} {t.label}
         </span>
-        <span className="lvl" aria-live="off">{t.muted ? <span className="nc-muted">Muted</span> : bad ? <span className="nc-bad">no signal</span> : t.db != null ? `${t.db} dB` : "—"}</span>
+        <span className="lvl" aria-live="off">{t.muted ? <span className="nc-muted">Muted</span> : bad ? <span className="nc-bad">no signal</span> : quiet ? <span className="q27">{t.db != null ? `${t.db} dB · ` : ""}very quiet</span> : t.db != null ? `${t.db} dB` : "—"}</span>
         <button type="button" className="mute" aria-pressed={t.muted} aria-label={`${t.muted ? "Unmute" : "Mute"} ${name}`} onClick={onMute}>
           {icon === "mic" ? <Icon name="mic" /> : <Speaker />}
           {t.muted ? "Muted" : "Mute"}
@@ -58,6 +70,7 @@ function TrackRow({ who, t, icon, onMute, bad }: { who: "you" | "others"; t: Tra
       {/* muted or no signal: the input is dropped, so show it flat */}
       <Wave levels={t.levels} flat={bad || t.muted} className="w2" />
       <Meter level={bad || t.muted ? 0 : t.level} label={`${name} input level${t.muted ? " (muted)" : ""}`} />
+      {quiet && <QuietMic />}
     </div>
   );
 }
@@ -105,7 +118,7 @@ export function RecorderPanel({ rec, onStop, busy }: { rec: Recorder; onStop: ()
   const call = st.mode === "call" && st.phase === "recording";
   const warn = callWarning(st);
   const p = pct(rec.level);
-  const lv = p < 4 ? "very quiet" : p > 92 ? "too loud" : "level ok";
+  const lv = p < 4 || rec.quiet ? "very quiet" : p > 92 ? "too loud" : "level ok";
   return (
     <div className={`dz rec${call ? " dz-call" : ""}`} aria-label="Recorder">
       <div className="rec-top">
@@ -149,12 +162,15 @@ export function RecorderPanel({ rec, onStop, busy }: { rec: Recorder; onStop: ()
             </div>
           ) : null}
           <div className="trks">
-            <TrackRow who="you" t={rec.mic} icon="mic" onMute={() => rec.toggleMute("mic")} />
+            <TrackRow who="you" t={rec.mic} icon="mic" onMute={() => rec.toggleMute("mic")} quiet={rec.quiet} />
             <TrackRow who="others" t={rec.sys} icon="spkr" onMute={() => rec.toggleMute("sys")} bad={warn} />
           </div>
         </>
       ) : (
-        <Wave levels={rec.levels} />
+        <>
+          <Wave levels={rec.levels} flat={rec.quiet} />
+          {rec.quiet && <QuietMic />}
+        </>
       )}
       <div className="rec-bot">
         {!call && (

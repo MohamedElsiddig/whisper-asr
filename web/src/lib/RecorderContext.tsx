@@ -12,8 +12,11 @@ import { backupChunk, clearSession, findUnfinished, newSessionId, type Recovered
 import { useRecorder, type ChunkInfo, type RecMode, type Recorder, type RecResult } from "./recorder";
 import { startUpload } from "./upload";
 import { useStore } from "../api/store";
+import type { ModelKey } from "../api/types";
+import { saveLiveDelay } from "./models";
 import { createLiveTap, type LiveTap } from "./liveTap";
 import { LiveSession } from "./liveSession";
+import { readMicId, readMicLabel, saveMic } from "./mics";
 import { LiveWindower, resampleTo16k, STEP_SEC, type LiveLatency, type LiveSeg } from "./liveWindow";
 
 export interface Mark {
@@ -26,7 +29,7 @@ export interface LiveDraft {
   marks: Mark[];
 }
 
-const LIVE_KEY = "liveOn", LAT_KEY = "liveLatency";
+const LIVE_KEY = "liveOn", LAT_KEY = "liveLatency", LMODEL_KEY = "liveModel";
 function readPref<T extends string>(k: string, allowed: readonly T[]): T | null {
   try {
     const v = localStorage.getItem(k);
@@ -47,6 +50,8 @@ export interface SessionOpts {
   language: Lang;
   prompt: string;
   workerId: string | null;
+  /** P3.7: model for the final transcript; null/omitted = the default. */
+  model?: string | null;
 }
 
 export interface EndedEarly {
@@ -76,6 +81,9 @@ export interface RecorderCtx {
   setLiveOn: (on: boolean) => void;
   latency: LiveLatency;
   setLatency: (l: LiveLatency) => void;
+  /** P3.7 (owner): the Live model is selectable too (default from Settings.live_model, else Turbo). */
+  liveModel: ModelKey;
+  setLiveModel: (m: ModelKey) => void;
   /** The current (or last) live session; null when Live was off. */
   live: LiveSession | null;
   marks: Mark[];
@@ -85,6 +93,13 @@ export interface RecorderCtx {
   setMarkNote: (i: number, note: string) => void;
   closeMarkNote: () => void;
   draftFor: (jobId: string) => LiveDraft | null;
+  // ---- Change 27b: microphone choice (remembered; null = the system default). Applies to the next recording.
+  micId: string | null;
+  micLabel: string | null;
+  setMic: (id: string | null, label: string | null) => void;
+  /** The global bar's "Mic very quiet · Change" asks the recorder to open its picker. */
+  micPickerWanted: boolean;
+  setMicPickerWanted: (v: boolean) => void;
 }
 
 const Ctx = createContext<RecorderCtx | null>(null);
@@ -127,6 +142,10 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
   const [latStored, setLatStored] = useState<LiveLatency | null>(() => readPref(LAT_KEY, ["faster", "balanced", "accurate"] as const));
   const liveOn = liveStored ? liveStored === "on" : !!settings?.live_default; // default OFF
   const latency: LiveLatency = latStored ?? settings?.live_latency ?? "balanced";
+  const [liveModelStored, setLiveModelStored] = useState<ModelKey | null>(() => readPref(LMODEL_KEY, ["turbo", "large-v3"] as const));
+  const liveModel: ModelKey = liveModelStored ?? settings?.live_model ?? "turbo";
+  const liveModelRef = useRef(liveModel);
+  liveModelRef.current = liveModel;
   const latencyRef = useRef(latency);
   latencyRef.current = latency;
   const [live, setLive] = useState<LiveSession | null>(null);
@@ -138,6 +157,14 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
   marksRef.current = marks;
   const [editingMark, setEditingMark] = useState<number | null>(null);
   const drafts = useRef(new Map<string, LiveDraft>());
+  const [mic, setMicState] = useState<{ id: string | null; label: string | null }>(() => ({ id: readMicId(), label: readMicLabel() }));
+  const micRef = useRef(mic.id);
+  micRef.current = mic.id;
+  const [micPickerWanted, setMicPickerWanted] = useState(false);
+  const setMic = useCallback((id: string | null, label: string | null) => {
+    setMicState({ id, label });
+    saveMic(id, label);
+  }, []);
 
   const upload = useCallback(async (r: RecResult, s: Session | null, suffix = "", m: Mark[] = [], draft: LiveSeg[] = []) => {
     const sess = s ?? { sid: newSessionId(), startedAt: Date.now() - r.durationSec * 1000, opts: { language: "auto" as Lang, prompt: "", workerId: null } };
@@ -152,6 +179,7 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
       prompt: sess.opts.prompt,
       source: "record",
       workerId: sess.opts.workerId,
+      model: sess.opts.model ?? null,
       channels: r.channels,
       marks: m.length ? m : undefined,
     });
@@ -181,12 +209,16 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
     tapRef.current = null;
     const ls = liveRef.current;
     liveRef.current = null;
-    if (ls) void ls.end();
+    if (ls) {
+      // P3.7: remember the measured delay per live model (shown in System → Models and the Live model hint).
+      if (ls.state.lagSec != null && ls.opts.model) saveLiveDelay(ls.opts.model, ls.state.lagSec);
+      void ls.end();
+    }
     return ls;
   }, []);
   const beginLive = useCallback(
     (opts: SessionOpts, channels: 1 | 2, elapsed: () => number) => {
-      const ls = new LiveSession({ channels, language: opts.language, prompt: opts.prompt, workerId: opts.workerId }, elapsed);
+      const ls = new LiveSession({ channels, language: opts.language, prompt: opts.prompt, workerId: opts.workerId, model: liveModelRef.current }, elapsed);
       liveRef.current = ls;
       setLive(ls);
       void ls.start();
@@ -263,7 +295,7 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
       // Live off → no /api/live calls at all.
       if (liveOn) beginLive(opts, mode === "call" ? 2 : 1, rec.getElapsed);
       else setLive(null);
-      void rec.start(mode);
+      void rec.start(mode, micRef.current);
     },
     [rec, liveOn, beginLive],
   );
@@ -359,6 +391,10 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
     },
     [active, beginLive, endLive, rec],
   );
+  const setLiveModel = useCallback((m: ModelKey) => {
+    setLiveModelStored(m);
+    savePref(LMODEL_KEY, m);
+  }, []);
   const setLatency = useCallback((l: LiveLatency) => {
     setLatStored(l);
     savePref(LAT_KEY, l);
@@ -375,10 +411,11 @@ export function RecorderProvider({ children, confirmFn = (m: string) => window.c
     () => ({
       rec, active, start, stopAndUpload, discard, endedEarly, dismissEndedEarly: () => setEndedEarly(null),
       recovery: active ? null : recovery, uploadRecovery, discardRecovery, uploadError, subscribeChunks,
-      liveOn, setLiveOn, latency, setLatency, live, marks, editingMark, addMark, setMarkNote, closeMarkNote: () => setEditingMark(null),
+      liveOn, setLiveOn, latency, setLatency, liveModel, setLiveModel, live, marks, editingMark, addMark, setMarkNote, closeMarkNote: () => setEditingMark(null),
       draftFor: (id: string) => drafts.current.get(id) ?? null,
+      micId: mic.id, micLabel: mic.label, setMic, micPickerWanted, setMicPickerWanted,
     }),
-    [rec, active, start, stopAndUpload, discard, endedEarly, recovery, uploadRecovery, discardRecovery, uploadError, subscribeChunks, liveOn, setLiveOn, latency, setLatency, live, marks, editingMark, addMark, setMarkNote],
+    [rec, active, start, stopAndUpload, discard, endedEarly, recovery, uploadRecovery, discardRecovery, uploadError, subscribeChunks, liveOn, setLiveOn, latency, setLatency, liveModel, setLiveModel, live, marks, editingMark, addMark, setMarkNote, mic, setMic, micPickerWanted],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

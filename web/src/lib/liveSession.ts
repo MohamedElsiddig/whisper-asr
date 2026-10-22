@@ -27,6 +27,8 @@ export interface LiveOpts {
   language: string;
   prompt: string;
   workerId: string | null;
+  /** P3.7: live model ("turbo" | "large-v3"); omitted = the server default. */
+  model?: string | null;
 }
 
 const BUSY_REASON = "Live is paused while another job transcribes; recording continues.";
@@ -49,7 +51,7 @@ export class LiveSession {
   private lagSamples: number[] = [];
   private lagTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(private opts: LiveOpts, private elapsed: () => number, private fetchFn: typeof fetch = (...a) => fetch(...a)) {
+  constructor(readonly opts: LiveOpts, private elapsed: () => number, private fetchFn: typeof fetch = (...a) => fetch(...a)) {
     this.state = { ...initial, auto: !opts.language || opts.language === "auto" };
   }
 
@@ -77,6 +79,7 @@ export class LiveSession {
       try {
         const body: Record<string, unknown> = { channels: this.opts.channels, language: this.opts.language || "auto", prompt: this.opts.prompt };
         if (this.opts.workerId) body.worker_id = this.opts.workerId;
+        if (this.opts.model) body.model = this.opts.model;
         const r = await this.fetchFn("/api/live/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
         if (this.ended) return;
         if (r.ok) {

@@ -1,5 +1,10 @@
 # Handoff: Whisper ASR console (state as of 2026-10-21)
 
+> **Status (22 Oct, 15:32Z):** P3.7 is **done and deployed** (QA DEPLOY OK: host helper, This machine card, mic picker, quiet-mic, no speech on mic; Large-v3 default final model). Host helper pid in `run/`. Owner worker unchanged (<pid>/<pid>). Open minor issues: /api/host shows `error`/unreachable for ~5 s right after start/setup (cached worker probe; fix: drop the cache when a start/setup finishes); a cancel that lands after the last step succeeded ends `done`. **Stopped until the owner says continue** (next: P3.8).
+
+- **Plan additions (owner, 22 Oct, from wisprflow.ai):** P3.8 after P3.7 = personal vocabulary (saved names/terms auto-sent as the prompt to every job + live; learn from transcript edits) and quiet-speech gain normalization. P8 after P7 = dictation anywhere (global hotkey + paste at cursor via the host helper, opt-in; mockups first), Polish mode (local LM Studio LLM by default, no paid calls without approval), optional snippets. Order: P3.7 → P3.8 → P4 → P5 → P6 → P7 → P8.
+- **More plan additions (owner, 22 Oct, from OpenWhispr, github.com/OpenWhispr/openwhispr, MIT):** P8 = use OpenWhispr's Self-Hosted mode against `http://localhost:9000/v1` (it POSTs multipart to `{url}/audio/transcriptions`, no auth, reads `{text}`, sends `prompt` from its dictionary; plain http OK on localhost); verify WebM input, add `/v1/audio/translations` (Whisper translate task), a "Use with OpenWhispr" card + README. Own dictation app only as fallback (owner said "add them all"; option A assumed, confirm). P3.8 += search across transcripts (full-text + semantic), import from YouTube/audio URL (yt-dlp in Docker). P4 += voice fingerprints (sherpa-onnx speaker embeddings; renames persist). P5 += ICS calendar link first (no admin), call auto-detect prompt; Integrations page laid out like OpenWhispr's (Meetings / Assistant / Developer groups, one card per integration).
+
 Read this first when continuing in a new session. Then read `design/whisper-ui/decisions.md`. Owner decisions there override everything, including the spec and mockups.
 
 ## What this is
@@ -45,6 +50,46 @@ Live UI preview with sample data: container `whisper-ui-preview` → http://127.
 - **Frontend:** `web/src/` (React 19 + Vite + TS, plain CSS tokens in `styles.css`, hash routes).
 
 ## Status
+- **Change 27a/27b backend built (2026-10-22, committed locally, not deployed, not pushed):** host helper + This machine API (decision 29) and no speech on mic (decision 30). The frontend is built in parallel by another agent against `docs/API-CONTRACT.md` "This machine: host helper + no speech on mic".
+  - **Helper:** `worker/host-helper.sh` (POSIX sh; `make up` / `make dev` start it, `make down` stops it; pidfile `run/helper.pid`). It polls `run/helper/requests/`, runs only the allowlist, and does the work through `worker/setup.sh` (new subcommands `check-python`, `create-env`, `install`, `use-existing`, `mode-set`, `info`, `worker-start`, `worker-stop`; the Makefile's `worker-start` / `worker-stop` now call them). The app env is `.worker-env/` (was `run/worker-env`; git-ignored). compose mounts `./run/helper/requests` rw at `/host-helper/requests`; `./run` stays ro.
+  - **API:** `GET /api/host`, `POST /api/host/actions`, `GET /api/host/actions/{id}`, `POST …/cancel` (`app/src/whisper_app/host.py`, `host_api.py`), SSE `host`. A done setup enables This Mac (default if the default isn't ready); a done uninstall disables it (default moves first) and sets `SETUP_MODE=app-only`.
+  - **Mic note:** `Job.mic_note` / `Job.hidden_count` (columns `mic_note`, `hidden_you`, `hidden_others`, computed in `db.JOB_COUNTS_SQL` with every chunk, refilter and variant swap; the migration backfills 2-channel jobs once). MCP `get_transcript` text/timestamps/vtt get the note line. Thresholds in `db.py`.
+  - **Rules:** no kept You segments; or < 2 s kept with some hidden; or ≥ 80% of You segments hidden and ≤ 12 kept You words (`MIC_HIDDEN_SHARE_PCT`, `MIC_MAX_KEPT_WORDS`, coordinator 22 Oct).
+  - **Owner's 2-channel jobs (read-only, on a DB copy, deleted):** <job-id> (24 of 27 You hidden) → `no_speech`; <job-id> (12 of 22), <job-id> (0 of 135), <job-id> (0 of 8) → none.
+  - **Suites:** backend 305 passed / 1 skipped (`make test`); helper sh tests 44 (`sh worker/test_host_helper.sh`, on macOS sh and in the app image); worker 27 (`~/whisper-env/bin/python -I -B -m unittest discover -s worker`, scratch HOME/run/.env, nothing installed).
+  - **Deploy:** `make up` (rebuilds the app with the new mounts and starts the helper; the running worker keeps its pids since `make up` doesn't restart it). The first boot adds the 3 job columns and backfills 2-channel jobs. `make down` from now on also stops the helper. Linux (P7): the requests dir must be writable by container uid 1000.
+- **P3.7 backend built (2026-10-22, uncommitted, not deployed):** model choice (`final_model`, `live_model`, per job, live, `/v1`, MCP), variants (A/B compare, use, delete), worker LRU of 2 models with idle unload per model, download allowlist with both repos, and `make setup-worker` / `uninstall-worker` / setup-missing status. Contract: `docs/API-CONTRACT.md` "Local model choice…" (includes the differences from the frontend shapes and the measured numbers).
+  - **Suites:** backend 268 passed / 1 skipped; worker 22 (native, `~/whisper-env`, nothing installed; setup and `make up` tests use a scratch HOME/.env and a repo copy).
+  - **Decision 27 (setup mode):** `make up` asks [1] App + local GPU worker / [2] App only when no env is found, and remembers `SETUP_MODE` in `.env` (`make up MODE=app-only`; `make setup-worker` sets full). App-only starts no supervisor. This Mac shows `not_set_up` + `status_note: "app-only mode"` with no error, and health is healthy when another worker is ready. The logic is in `worker/setup.sh up`. The web UI doesn't read `status_note` or `setup: "app-only"` yet. On the first deploy, `make up` writes `SETUP_MODE=full` into the owner's `.env` (the env is usable).
+  - **Large-v3** (`~/.lmstudio/models/mlx-community/whisper-large-v3-mlx`, `weights.npz`) loads on a test worker (:9012) in 1.4 s; `mlx_whisper.load_models` reads safetensors, else npz. The download endpoint answers `done` without re-downloading.
+  - **A/B** on QA copies (isolated app :9002, deleted afterwards): Large-v3 runs at about half Turbo's speed (12–24× vs 20–49×). Words differ by 56% on NR1/NR2 (mostly Arabic vs Latin spelling of terms) and 14% on the call. The live round trip is 0.2 s with Turbo and 0.5–0.6 s with Large-v3.
+  - **Deploy:** after `make up`, also restart the worker (`make restart`). Done 22 Oct 14:02Z: the owner's worker now runs as supervisor pid <pid> / worker pid <pid> (replaces <pid>/<pid>; never signal them). Large-v3 is the default `final_model`.
+  - **Open:** on NR2 (Auto, no prompt), Turbo's first ~30 s came out as English even though `ar` was detected; Large-v3 stayed Arabic. Also, the Compare page's "Keep A" gives 409 when B is the original transcript (by design: the original is never deleted).
+- **QA round 6 (2026-10-22): P3.5 live transcription + marks + change 25: PASSED with 3 fixes (uncommitted, for review).**
+  - **Suites:** backend 248 passed / 1 skipped and web 104 + tsc 0. These ran on a clean `git archive HEAD` copy plus the QA fixes only, because the shared working tree has WIP (`web/src/App.tsx` imports a missing `./pages/Compare`). All live, recording and prompt tests ran on an isolated app (:9002) and test worker (:9012). All browser work ran in `whisper-asr-tools`.
+  - **Latency** (NR1 150 s; median / p90 / max speech-to-line):
+    - Faster: 0.27 / 1.12 / 1.91 s
+    - Balanced: 2.17 / 4.23 / 5.73 s
+    - Accurate: 1.57 / 4.67 / 6.21 s
+    - Steps are 2.5 / 4 / 6 s. Switching mid-recording works, all windows returned 200, and there is ≤ 1 partial line.
+  - **Quality:** live text vs the final pass has 0.55 similarity (batch vs final is 0.72). Lines stay in time order with no overlaps and no repeats at the boundaries. The final pass replaces the live lines.
+  - **Calls:** Others 13 lines, You 0, no "Thank you."; Re-share works with Live on.
+  - **Pages, busy and offline:** streaming continues across pages, and the bar shows the latest line, ⏱ and Mark. A batch job gives 409 and Live pauses with its reason, then resumes. Offline gives 503 and a pause, then auto-resumes. Recording was never affected.
+  - **Marks:** the button, M key, note, counter, final/partial/recovered upload, PATCH (bad input gives 422), txt-ts/srt/vtt/json ⚑, MCP, the Marks (n) jump list and "show only" all work. The documents user message gets `[MARK MM:SS]` lines in time order (fake LLM), the HTML/PDF show ⚑ lines, and `get_document_instructions` has the 23b wording.
+  - **New default notice:** "A new default is available", View differences and Use new default work. The edit stays in Versions.
+  - **Fixed 1 (`app/src/whisper_app/live.py` `DETECT_*` ~l.56-58, `_note_audio`/detect ~l.399-430):** NR2 with an English names prompt fixed `en` at p=0.68 on 10 s of speech, so live lines came out as English translations. Live now fixes the language at 10 s only if p ≥ 0.8; otherwise it keeps collecting up to 30 s of speech. Test: `test_unsure_early_detection_is_not_fixed_or_forced`.
+  - **Fixed 2:** the boundary repeat ("مبارك ماشي" twice) is fixed by `BOUNDARY_TRIM_SEC`, which is now in HEAD.
+  - **Fixed 3 (`web/src/components/Live.tsx` `LiveSpeedLabelled`, `web/src/styles.css` `.lspeed`/`.ctl2` ~l.1030-1035, 1090):** at 1440/1280, "Live speed" was split from its control, the language switch wrapped inside itself, and the card title wrapped. Checked in 10 viewport/theme combinations with no horizontal scroll.
+  - **Open:**
+    - In the first ~30 s of mixed Arabic/English speech, some live windows can be English (Whisper auto-detects per window).
+    - On Accurate, the last ~5 s before Stop are not shown live (the final pass covers them).
+    - Rare reworded duplicates across window overlaps (call, ~0:46/0:48).
+  - **Regression on :9000** (QA-named 150 s clips, deleted by id): /api/jobs ×2, /v1 text, /openai/v1 verbose_json, MCP HTTP, MCP stdio and UI upload are all done. Same-file paths are identical (similarity 1.0). Every page passes at 2560/390 in light and dark. Screenshots: `review-out/qa/r6-*`.
+  - **Owner data and safety:**
+    - The 6 baseline jobs, provider, workers, settings and prompts hash-match the baseline.
+    - The only additions are the owner's own new job `<job-id>`.
+    - Owner pids <pid> were never signalled. QA made 0 OpenCode calls; the 2 calls in the log are the owner's own Generate at 13:20Z.
+    - `~/Downloads/New_Recording*_transcript.txt` were already missing at the start of the round (not removed by QA).
 - **QA round 5 (2026-10-22): P3.4 safe recording + decisions 21/22/22a: PASSED with 1 fix.**
   - **Suites:** backend 212, worker 6, web 88 (`node:22.23.4-slim`). All browser work ran in `whisper-asr-tools`. Recording tests ran on an isolated app (:9002) and test worker (:9012).
   - **Page switches:**
@@ -65,7 +110,7 @@ Live UI preview with sample data: container `whisper-ui-preview` → http://127.
   - **Recording bar:** meters 8 px, no header overlap, sticky, both themes and both viewports.
   - **Fixed:** mic-island segments are now clamped to the island (`app/src/whisper_app/runner.py`). Whisper pads short islands to 30 s, so a short real phrase could look ≥ 20 s and be dropped by the call rule. Test: `test_mic_island_segments_are_clamped_to_the_island`.
   - **Open:** the UI has no way to show filtered segments or `filtered_count` (decision 21 says "can be shown").
-  - **Owner data and safety:** hash-verified untouched; owner pid <n>/71970 never signalled; 0 OpenCode calls. Screenshots: `review-out/qa/r5-*`.
+  - **Owner data and safety:** hash-verified untouched; owner pids <pid> never signalled; 0 OpenCode calls. Screenshots: `review-out/qa/r5-*`.
 - **QA round 4 (2026-10-22): changes 19/19a/19b/19c, watchdog, filler filter (+ rule 20), Node 22.23.4 pin: PASSED with 1 fix.**
   - **Suites:** backend 189, worker OK, web 81 (on `node:22.23.4-slim`).
   - **Watchdog:** tested on an isolated worker (:9012) and an isolated app (:9002).
@@ -84,7 +129,7 @@ Live UI preview with sample data: container `whisper-ui-preview` → http://127.
   - **19b:** a muted meter is flat and grey, labelled "Muted".
   - **19c:** no `/models` request on System load or reload; one request when a picker opens or a key changes (tested with a fake provider).
   - **No OpenCode usage:** no requests mention the owner's provider id; the browser guard recorded 0 attempts.
-  - **Incident:** a QA script briefly SIGSTOPped the owner's worker *supervisor* (pid <n>) for about 45 s (10:15:05–10:15:49) because of a pid-selection bug. It was resumed; the owner's worker (<pid>) was never stopped and didn't restart.
+  - **Incident:** a QA script briefly SIGSTOPped the owner's worker *supervisor* (pid <pid>) for about 45 s (10:15:05–10:15:49) because of a pid-selection bug. It was resumed; the owner's worker (<pid>) was never stopped and didn't restart.
   - Owner data is hash-verified untouched. Screenshots: `review-out/qa/r4-*`.
 - **Phase 1 (Mac) is built.** Backend: 100 tests passing; speed ~35× realtime on the M5 Max; the model unloads after 5 idle minutes (GPU memory 1.5 GB → 0).
   Frontend: every page is built; 35 web tests passing. It was smoke-tested against the real backend.
@@ -156,13 +201,31 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
     (1.5× chunk + 2 min) or 3 failed /health during a job, requeues from the last chunk, and logs the restart.
   - Health: `restarts_today`, `last_restart_at`, `restart_note`.
   - Live test on a separate stall-once worker (port 9011, now removed): stalled 10:05:51; timeout 10:08:19 (148 s, expected 150); `/shutdown` 202; supervisor
-    restart (pid <n> → 72676); the job was requeued, fell back to This Mac and finished.
+    restart (pid <pid> → 72676); the job was requeued, fell back to This Mac and finished.
 - **Filler filter:**
   - `fillers.py`, setting `filler_filter` (default on), `Job.filtered_count`.
   - NR2 (two runs, same result): 1 removed, "ترجمة نانسي قنقر" at the file end (1552–1575 s); the diff is clean (no real speech touched).
   - In the 1289–1358 s block the credit at 1342 s is **kept**. Whisper gave it a whole 30-s window (1342–1372), which carries quiet but real audio (span median RMS 0.021 vs threshold 0.014), so it's neither at a chunk end nor in a low-RMS stretch.
   - Owner option: also drop a blocklisted ≤ 6-word segment that spans ≥ 20 s (a whole decode window).
 - **Download name:** the timestamped txt is `<stem>_transcript_timestamps.txt`.
+
+## Open owner decisions (asked 2026-10-22, owner: "will test sometime after we finish")
+1. ~~make up setup prompt~~ → **decided (row 27)**: choose App + local worker (offers setup) or App only (remote worker).
+2. ~~CPU worker~~ → **no for now** (row 28).
+3. ~~Laptop scope~~ → **P7 only**.
+4. ~~Mic issue~~ → **approved (row 30)**, built with the host helper in P3.7. Still ask which mic was used on the 17:08 call.
+5. Model auto-detect plan: new Mac without LM Studio downloads to `~/Library/Application Support/Whisper ASR/models`; Linux + NVIDIA runs everything in Docker with a `whisper-models` volume (P7).
+
+## Who works on what
+- **This Mac (main session):** P3.5 QA, P3.7, then P4 Speakers, P5 Meet + Teams, P6 Groq + OpenAI.
+- **Home laptop (Linux, RTX 4070), separate Claude session:** **P7 only** (owner chose the recommendation, 2026-10-22): the CUDA worker in Docker, Linux + NVIDIA detection in `make up`, the `whisper-models` volume, the laptop as a worker for the Mac, and the "Start GPU worker" action of the host helper on Linux.
+- Sync through the private GitHub repo: pull before starting, and don't edit an area the other session owns.
+
+## Public GitHub repo (2026-10-22)
+Pushed to `git@github.com:MohamedElsiddig/whisper-asr.git` (**private repo**, owner confirmed; `design/` is kept for other Claude sessions): **one sanitized commit** (50f6dd5) from a separate copy, with a README, no skill copy, no reference screenshots, and the noreply author. **Never push this repo directly.** Follow `.private/PUBLISH.md` (git-ignored) for every publish.
+
+## Standing rule: README follows the features (owner, 2026-10-22)
+Every phase that adds or changes a user-facing feature, a requirement or a setup step updates `README.md` (features, requirements, quick start, status). Examples: P7 NVIDIA/Linux CUDA worker, P6 Groq/OpenAI, P3.7 model choice and `make setup-worker`, P4/P5. Every GitHub publish includes the current README.
 
 ## Standing rule: document prompts follow the features (owner, 2026-10-22)
 Every phase that changes the transcript's content updates the **default** document prompts, and the owner approves the wording diff.
@@ -181,7 +244,7 @@ Open items for later:
 - backup granularity is 5 s (sessions under 5 s can't be recovered; `requestData()` on pagehide)
 - calls force one detected language on both channels
 - the owner's call job's documents were generated before the refilter; offer a Regenerate
-**After P3.4 is QA'd and deployed: STOP. Start nothing (not P3.5) until the owner says continue.**
+**After P3.4 is QA'd and deployed: STOP. Start nothing (not P3.5) until the owner says continue.** Session id and resume command: `docs/SESSION.md`.
 
 ## ▶ RESUMED (owner, 2026-10-22): yes to all 4 open decisions; proceed with watchdog, filler filter and git repo. (Previous hold below.)
 

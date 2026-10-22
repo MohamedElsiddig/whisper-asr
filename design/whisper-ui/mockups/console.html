@@ -16,8 +16,10 @@
   var rc = p.get('rec'); if (['picker', 'nocall', 'unsupported'].indexOf(rc) >= 0) h.dataset.rec = rc;
   if (p.get('view') === 'text') h.dataset.view = 'text';
   var md = p.get('model'); if (md === 'missing' || md === 'downloading') h.dataset.model = md;
-  (p.get('c') || '').split(',').forEach(function (s) { s = s.trim(); if (/^([1-9]|1[0-4]|23|26)$/.test(s)) h.classList.add('c' + s); });
+  (p.get('c') || '').split(',').forEach(function (s) { s = s.trim(); if (/^([1-9]|1[0-4]|23|2[67])$/.test(s)) h.classList.add('c' + s); });
+  if (h.classList.contains('c27')) h.classList.add('c26');
   if (h.classList.contains('c26')) h.classList.add('c23');
+  if (h.classList.contains('c27')) { var hm = p.get('hm'); h.dataset.hm = ['ready', 'missing', 'setting', 'apponly', 'linux'].indexOf(hm) >= 0 ? hm : 'ready'; if (p.get('quiet') === '1') h.dataset.quiet = '1'; if (p.get('nomic') === '1') h.dataset.nomic = '1'; }
   if (p.get('dl') === 'running') h.dataset.dl = 'running';
   if (p.get('lv3') === 'installed') h.dataset.lv3 = 'installed';
   if (p.get('nolms') === '1') h.dataset.nolms = '1';
@@ -92,6 +94,8 @@ html:not(.c5):not(.c14) .dz-rec, html:not([data-state=recording]) .dz-rec, html.
 html:not(.c14) .only-c14{display:none !important}
 html:not(.c23) .only-c23, html.c23 .no-c23{display:none !important}
 html:not(.c26) .only-c26, html.c26 .no-c26,
+html:not(.c27) .only-c27, html.c27 .no-c27,
+html:not([data-quiet]) .only-quiet, html:not([data-nomic]) .only-nomic,
 html:not(.c26) .only-setup, html:not([data-setup]) .only-setup, html.c26[data-setup] .no-setup, html.c26[data-setup] .no-mstate,
 html:not([data-lv3]) .only-lv3, html[data-lv3] .no-lv3,
 html:not([data-dl]) .only-dl, html[data-dl] .no-dl, html[data-lv3] .only-dl,
@@ -751,6 +755,79 @@ html[data-cmp=diff] .crow.same{display:none}
 .crow .clab{display:none}
 @media (max-width:1180px){ .mrow{grid-template-columns:minmax(0,1fr) auto} .mrow .mspd{grid-column:1/-1;order:3} .mrow .mst{grid-column:1/-1;justify-content:flex-start;order:4} }
 
+
+/* ===================== CHANGE 27: this machine, mic picker, quiet mic, no speech on mic ===================== */
+.hmv{display:none;flex-direction:column;gap:12px}
+html[data-hm=ready] .hmv.ready,html[data-hm=missing] .hmv.missing,html[data-hm=setting] .hmv.setting,html[data-hm=apponly] .hmv.apponly,html[data-hm=linux] .hmv.linux{display:flex}
+.hmb{padding:12px 13px 14px}
+.det{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
+.det li{display:inline-flex;align-items:center;gap:8px;height:30px;padding:0 11px;border:1px solid var(--border);border-radius:var(--r-ctl);background:var(--inset);font-size:12.5px;color:var(--text-2)}
+.det .dk{font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
+.det .okc{color:var(--green);font-weight:600}
+.det li.wstate{background:var(--surface)}
+.hma{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.hma .muted{font-size:12px}
+.hmp{border:1px solid var(--primary-soft-border);background:var(--primary-soft);border-radius:var(--r-ctl);padding:10px 12px}
+.hmpl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12.5px}
+.hmpl .mono{font-size:11.5px}
+.hmp .pbar{margin:8px 0;background:var(--surface)}
+.hsteps{list-style:none;margin:0;padding:0;display:flex;gap:6px 18px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.hsteps li{display:inline-flex;align-items:center;gap:6px}
+.hsteps li.ok{color:var(--green);font-weight:600}
+.hsteps li.now{color:var(--text);font-weight:600}
+.rmw{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.rmc{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 12px;border-radius:var(--r-ctl);background:var(--red-soft);border:1px solid color-mix(in srgb,var(--red) 35%,var(--border));font-size:12.5px;color:var(--text-2)}
+.rmc[hidden]{display:none}
+/* change 25 options panel (as shipped) + Microphone row */
+.acts25{justify-content:center;gap:10px}
+.rec25{gap:8px}.rdot25{width:9px;height:9px;border-radius:50%;background:#e5484d;display:inline-block}
+.opts25{margin:14px auto 0;max-width:760px;width:100%;border:1px solid var(--border);border-radius:12px;background:var(--surface);padding:6px 14px;text-align:left}
+.orow25{display:grid;grid-template-columns:130px auto 1fr;align-items:center;gap:14px;padding:9px 0}
+.orow25+.orow25{border-top:1px solid var(--border)}
+.orow25.sub25{padding-left:16px;grid-template-columns:114px auto 1fr}
+.olab25{font-size:12.5px;font-weight:600;color:var(--text)}
+.ohint25{font-size:12px;color:var(--muted);line-height:1.4}
+.octl25 > *{margin:0 !important}
+html.c27 .lsl::after{content:""}
+html.c27[data-live=on]:not([data-liveu]) .lsl::after{content:""}
+.micb{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 10px;border:1px solid var(--btn-border,var(--border));border-radius:var(--r-ctl);background:var(--surface);font-size:12.5px;font-weight:600;color:var(--text);cursor:pointer;max-width:320px}
+.micb .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.micb svg{flex:none;color:var(--muted)}
+.quiet27 .micmenu{left:auto;right:0}
+.micmenu [role=option] .n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.micmenu{position:absolute;top:calc(100% + 6px);left:0;min-width:340px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-ctl);box-shadow:0 8px 24px rgba(16,24,40,.16);padding:4px;z-index:25}
+[data-theme=dark] .micmenu{box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.micmenu[hidden]{display:none}
+.micmenu [role=option]{display:grid;grid-template-columns:16px minmax(0,1fr) 46px;align-items:center;gap:8px;height:36px;padding:0 10px;border-radius:6px;font-size:12.5px;cursor:pointer}
+.micmenu [role=option]:hover,.micmenu [role=option].act{background:var(--inset)}
+.micmenu [role=option] .ck{color:var(--primary);font-weight:700}
+.micmenu [role=option][aria-selected=true] .n{font-weight:600}
+.micmenu .lv{height:4px;border-radius:4px;background:var(--inset);overflow:hidden}
+.micmenu .lv i{display:block;height:100%;background:var(--green)}
+.micmenu .mmf{padding:6px 10px 4px;font-size:11.5px;color:var(--muted);border-top:1px solid var(--border);margin-top:4px}
+.micmenu .mmh{padding:6px 10px 4px}
+/* quiet mic */
+.q27{display:none;color:var(--amber);font-weight:600}
+html[data-quiet] .q27{display:inline} html[data-quiet] .no-quiet27{display:none}
+html[data-quiet] .trk:first-child .w2 i{height:2px !important;background:var(--border-strong) !important}
+html[data-quiet] .trk:first-child .meter i{width:3% !important}
+html.c27[data-quiet] .trk:first-child{border-color:color-mix(in srgb,var(--amber) 45%,var(--border))}
+.quiet27{grid-column:1/-1;display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:4px;padding:8px 10px;border-radius:var(--r-ctl);background:var(--amber-soft);color:var(--text-2);font-size:12.5px}
+.quiet27 svg{color:var(--amber)}
+.quiet27 .mwrap18{margin-left:auto}
+.trk{grid-template-areas:"tl tl" "wv mt" "q q"}
+.quiet27{grid-area:q}
+.rbq{display:inline-flex;align-items:center;height:24px;padding:0 9px;border-radius:var(--r-pill);background:var(--amber-soft);color:var(--amber);font-size:12px;font-weight:700;border:1px solid color-mix(in srgb,var(--amber) 40%,var(--border))}
+/* no speech on mic */
+.nomicm{color:var(--amber);font-weight:600}
+.segs li.nomic{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 10px;margin:2px 0 6px;border:1px dashed var(--border-strong);border-radius:var(--r-ctl);direction:ltr;font-size:12.5px;color:var(--text-2)}
+.segs li.nomic .hl{color:var(--muted)}
+.segs li.nomic button{border:0;background:none;color:var(--primary);font-weight:600;cursor:pointer;padding:0;font-size:12.5px}
+.segs li.hid{display:none;opacity:.55}
+.segs.showhid li.hid{display:grid}
+.segs li.hid .htag{font:600 10px var(--sans);text-transform:uppercase;letter-spacing:.05em;color:var(--faint);border:1px dashed var(--border-strong);border-radius:4px;padding:0 5px;margin-inline-start:8px}
+.ftext .nomicp{direction:ltr;text-align:left;font-size:12.5px;color:var(--text-2);border:1px dashed var(--border-strong);border-radius:var(--r-ctl);padding:8px 10px}
+
 /* ===================== MID WIDTHS ===================== */
 @media (max-width:1180px){
   .sysgrid{grid-template-columns:minmax(0,1fr)}
@@ -843,6 +920,14 @@ html[data-cmp=diff] .crow.same{display:none}
   .kv dd{padding-top:3px}
   .ep > div{padding:14px}
   .params td:first-child{width:118px}
+  .orow25,.orow25.sub25{grid-template-columns:1fr;gap:6px;padding-left:0}
+  .micb{max-width:none;width:100%;height:40px}
+  .micmenu{left:0;right:0;min-width:0}
+  .micmenu [role=option]{height:44px}
+  .quiet27 .mwrap18{margin-left:0;width:100%}.quiet27 .btn{width:100%}
+  .det li{height:auto;min-height:32px;padding:6px 10px;flex-wrap:wrap}
+  .hma .btn{width:100%}
+  .rmw,.rmw .btn{width:100%}
   .mbanner.setup .btn{width:100%}
   .mdl{flex-wrap:wrap}.mdl .mdt{flex-basis:100%}
   .mrow{padding:10px}
@@ -873,7 +958,8 @@ html[data-cmp=diff] .crow.same{display:none}
   .recbar23 .mark23{flex-basis:auto}
   .recbar23 a.btn{display:none}
   .dz .row .seg.sm{width:100%;margin-top:4px}.dz .row .seg.sm button{flex:1;height:34px;font-size:13px}
-  .trk{grid-template-columns:minmax(0,1fr);grid-template-areas:"tl" "wv" "mt"}
+  .trk{grid-template-columns:minmax(0,1fr);grid-template-areas:"tl" "wv" "mt" "q"}
+  .lvl{white-space:nowrap}
   .trk .tl{flex-wrap:wrap}.tsrc{flex-basis:calc(100% - 140px)}
   .mute{height:36px}
   .nocall{flex-wrap:wrap}.nocall .btn{margin-left:0;width:100%}
@@ -985,6 +1071,7 @@ html[data-cmp=diff] .crow.same{display:none}
       <span class="recdot" aria-hidden="true"></span><b>Recording</b><span class="timer mono">12:41</span>
       <span class="rbm"><span>You</span><span class="meter"><i style="width:62%"></i></span></span>
       <span class="rbm callonly"><span>Others</span><span class="meter"><i style="width:48%"></i></span></span>
+      <a class="rbq only-c27 only-quiet" href="?page=transcribe" data-page="transcribe" data-change="27">Mic very quiet · Change</a>
       <span class="rbl liveonly" dir="auto" title="latest live line"><span class="ldot"></span><span id="rbline">Great. Anything else?</span></span>
       <span class="sp"></span>
       <button class="btn sm mark23" type="button" data-change="23" aria-keyshortcuts="M" title="Mark this moment (M)"><span class="flag" aria-hidden="true">⚑</span>Mark<kbd>M</kbd><span class="mcount" aria-label="marks so far">3</span></button>
@@ -1059,7 +1146,7 @@ html[data-cmp=diff] .crow.same{display:none}
                 <div class="rec-top">
                   <span class="recdot" aria-hidden="true"></span><span class="lbl">Recording</span>
                   <span class="timer" id="recTimer">00:12</span>
-                  <span class="mic"><svg class="i"><use href="#i-mic"/></svg>MacBook Pro Microphone</span>
+                  <span class="mic"><svg class="i"><use href="#i-mic"/></svg><span class="micname">MacBook Pro Microphone</span></span>
                   <span class="lsw only-c23" data-change="23" style="margin-left:14px"><button type="button" role="switch" aria-checked="false" class="sw23" aria-describedby="lhint"><i></i></button><span class="lsl">Live transcript</span></span>
                 </div>
                 <div class="wave" id="wave" aria-hidden="true"></div>
@@ -1079,11 +1166,12 @@ html[data-cmp=diff] .crow.same{display:none}
                 <div class="nocall" role="alert"><svg class="i"><use href="#i-info"/></svg><span><b>No call audio detected.</b> Stop and share again with ‘Share system audio’ on. Recording mic only for now.</span><button class="btn sm">Retry</button></div>
                 <div class="trks">
                   <div class="trk">
-                    <div class="tl"><span class="spk you">You</span><span class="tsrc"><svg class="i"><use href="#i-mic"/></svg> MacBook Pro Microphone</span>
-                      <span class="lvl"><span class="mono">−12 dB</span></span>
+                    <div class="tl"><span class="spk you">You</span><span class="tsrc"><svg class="i"><use href="#i-mic"/></svg> <span class="micname">MacBook Pro Microphone</span></span>
+                      <span class="lvl"><span class="mono no-quiet27">−12 dB</span><span class="mono q27">−58 dB · very quiet</span></span>
                       <button class="mute" type="button" aria-pressed="false" aria-label="Mute You"><svg class="i"><use href="#i-mic"/></svg>Mute</button></div>
                     <div class="wave w2" data-seed="1" aria-hidden="true"></div>
                     <div class="meter" role="meter" aria-label="You level" aria-valuenow="62" aria-valuemin="0" aria-valuemax="100"><i style="width:62%"></i></div>
+                    <div class="quiet27 only-c27 only-quiet" role="alert" data-change="27"><svg class="i"><use href="#i-info"/></svg><span>Your microphone is very quiet — is the right mic selected?</span><span class="mwrap18"><button class="btn sm" data-micbtn aria-haspopup="listbox" aria-expanded="false">Change microphone</button></span></div>
                   </div>
                   <div class="trk">
                     <div class="tl"><span class="spk oth">Others</span><span class="tsrc"><svg class="i"><use href="#i-spkr"/></svg> Call · system audio</span>
@@ -1121,7 +1209,7 @@ html[data-cmp=diff] .crow.same{display:none}
           <section class="card job done hide-running hide-empty hide-finalizing" aria-labelledby="h-job">
             <div class="ch jh">
               <span class="fic"><svg class="i" style="width:12px;height:12px"><use href="#i-note"/></svg></span>
-              <div class="fname"><b id="h-job">clip20.ogg</b><small><span class="ok18 only-c23">✓ Done · </span>20.0 s · Arabic <span class="no-c23">(ar)</span><span class="only-c23">(auto-detected)</span> · 5 segments · just now<span class="only-c11" data-change="11"> · on This Mac</span><span class="only-c26" data-change="26"> · <span class="no-lv3">turbo</span><span class="only-lv3">large-v3</span></span></small></div>
+              <div class="fname"><b id="h-job">clip20.ogg</b><small><span class="ok18 only-c23">✓ Done · </span>20.0 s · Arabic <span class="no-c23">(ar)</span><span class="only-c23">(auto-detected)</span> · 5 segments · just now<span class="only-c11" data-change="11"> · on This Mac</span><span class="only-c26" data-change="26"> · <span class="no-lv3">turbo</span><span class="only-lv3">large-v3</span></span><span class="nomicm only-c27 only-nomic" data-change="27"> · No speech detected on your mic</span></small></div>
               <div class="right"><span class="badge done no-c23">done</span><span class="split18 only-c23"><button class="btn sm primary"><svg class="i"><use href="#i-up"/></svg>Upload another</button><button class="btn sm primary" aria-label="More ways to add"><svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button></span></div>
             </div>
             <div class="actsbar23 only-c23" data-change="23"><div class="acts23">
@@ -1331,6 +1419,20 @@ html[data-cmp=diff] .crow.same{display:none}
         <button class="btn sm primary"><svg class="i"><use href="#i-copy"/></svg>Copy command</button>
       </div>
       <div class="pgrid sysgrid">
+        <section class="card only-c27" aria-labelledby="h-hm" style="grid-column:1/-1" data-change="27">
+          <div class="ch"><h2 id="h-hm">This machine</h2><span class="note" style="margin-left:0">detected by the host helper</span></div>
+          <div class="hmb">
+            <div class="hmv ready"><ul class="det"><li><span class="dk">System</span>macOS · Apple M5 Max · 36 GB</li><li><span class="dk">LM Studio</span><span class="okc">found ✓</span></li><li><span class="dk">Models</span>Turbo <span class="okc">✓</span> · Large-v3 <span class="okc">✓</span></li><li class="wstate"><span class="dk">Worker</span><span class="wsdot ok"><span class="dot"></span>This Mac · ready · default</span></li></ul><div class="rmw"><button class="btn sm danger" id="rmBtn" aria-expanded="false" aria-controls="rmConfirm">Remove worker from this machine</button>
+              <div class="rmc" id="rmConfirm" hidden role="alertdialog" aria-label="Confirm removal"><span><b>Remove the worker from this Mac?</b> Deletes the Python environment in the app folder (~1.2 GB). Models, recordings and jobs stay.</span><button class="btn sm danger">Remove</button><button class="btn sm" id="rmCancel">Cancel</button></div></div></div>
+            <div class="hmv missing"><ul class="det"><li><span class="dk">System</span>macOS · Apple M5 Max · 36 GB</li><li><span class="dk">LM Studio</span><span class="okc">found ✓</span></li><li><span class="dk">Models</span>Turbo <span class="okc">✓</span> · Large-v3 <span class="okc">✓</span></li><li class="wstate"><span class="dk">Worker</span><span class="wsdot warn"><span class="dot"></span>Worker not set up</span></li></ul><div class="hma"><button class="btn primary">Set up this Mac as a worker</button><span class="muted">~2 min · installs a small Python environment in the app folder only</span></div></div>
+            <div class="hmv setting"><ul class="det"><li><span class="dk">System</span>macOS · Apple M5 Max · 36 GB</li><li><span class="dk">LM Studio</span><span class="okc">found ✓</span></li><li><span class="dk">Models</span>Turbo <span class="okc">✓</span> · Large-v3 <span class="okc">✓</span></li><li class="wstate"><span class="dk">Worker</span><span class="wsdot busy"><span class="dot"></span>Setting up…</span></li></ul><div class="hmp"><div class="hmpl"><b>Setting up this Mac as a worker</b><span class="mono muted">step 2 of 4 · about 1 min left</span><button class="btn sm" style="margin-left:auto">Cancel</button></div>
+                    <div class="pbar" role="progressbar" aria-valuenow="38" aria-valuemin="0" aria-valuemax="100" aria-label="Worker setup"><i style="width:38%"></i></div>
+                    <ol class="hsteps"><li class="ok">Checking Python ✓</li><li class="now"><span class="spin" aria-hidden="true"></span>Creating environment…</li><li>Installing mlx-whisper</li><li>Starting worker</li></ol></div></div>
+            <div class="hmv apponly"><ul class="det"><li><span class="dk">System</span>macOS · Apple M5 Max · 36 GB</li><li><span class="dk">LM Studio</span><span class="okc">found ✓</span></li><li><span class="dk">Models</span>Turbo <span class="okc">✓</span> · Large-v3 <span class="okc">✓</span></li><li class="wstate"><span class="dk">Worker</span><span class="wsdot off"><span class="dot"></span>App-only mode · this Mac isn’t transcribing</span></li></ul><div class="hma"><button class="btn primary">Use this Mac as a worker too</button><span class="muted">jobs go to the 4070 laptop until then</span></div></div>
+            <div class="hmv linux"><ul class="det"><li><span class="dk">System</span>Linux · NVIDIA RTX 4070 · 8 GB VRAM</li><li><span class="dk">Docker GPU</span><span class="okc">✓</span></li><li><span class="dk">Model</span>large-v3-turbo · CTranslate2 fp16 (downloads 1.6 GB on first start)</li><li class="wstate"><span class="dk">Worker</span><span class="wsdot off"><span class="dot"></span>not running</span></li></ul>
+                    <div class="hma"><button class="btn primary">Start GPU worker (Docker, CUDA)</button><span class="muted">compose profile cuda · gpus: all</span></div></div>
+          </div>
+        </section>
         <section class="card only-c11" aria-labelledby="h-wk" style="grid-column:1/-1" data-change="11">
           <div class="ch"><h2 id="h-wk">Workers</h2><span class="note" style="margin-left:0">which machine transcribes</span></div>
           <ul class="prov wlist">
@@ -1976,6 +2078,70 @@ print(r.text)</pre>
     var cs = document.getElementById('cmpSeg');
     cs.addEventListener('click', function (e) { var b = e.target.closest('button'); if (!b) return; cs.querySelectorAll('button').forEach(function (x) { x.setAttribute('aria-pressed', x === b); }); if (b.dataset.v === 'diff') h.dataset.cmp = 'diff'; else delete h.dataset.cmp; });
     if (P.get('only') === 'diff') cs.querySelector('[data-v=diff]').click();
+  }
+
+  // ----- change 27: change-25 options panel + Microphone row, quiet mic, this machine, no speech on mic -----
+  if (h.classList.contains('c27')) {
+    var MICS = [['MacBook Pro Microphone', 'default', 62], ['AirPods Pro', '', 0], ['USB Headset', '', 0]];
+    var micSel = 0; try { var mm0 = localStorage.getItem('micDev'); if (mm0 !== null) micSel = Math.min(2, +mm0); } catch (x) {}
+    if (P.get('mic') === 'airpods') micSel = 1;
+    function micLabel(i) { return MICS[i][0] + (MICS[i][1] ? ' (default)' : ''); }
+    function micMenuHtml(id) {
+      return '<div class="micmenu" id="' + id + '" role="listbox" aria-label="Microphone" hidden><div class="mmh micro">Microphone</div>' + MICS.map(function (m, i) {
+        return '<div role="option" tabindex="-1" data-i="' + i + '" aria-selected="' + (i === micSel) + '"><span class="ck">' + (i === micSel ? '✓' : '') + '</span><span class="n">' + micLabel(i) + '</span><span class="lv" aria-hidden="true"><i style="width:' + (i === micSel ? (h.dataset.quiet ? 3 : 62) : (i === 1 ? 48 : 0)) + '%"></i></span></div>'; }).join('') +
+        '<div class="mmf">Matches your system input by default · remembered</div></div>';
+    }
+    function applyMic() {
+      document.querySelectorAll('.micname').forEach(function (e) { e.textContent = MICS[micSel][0]; });
+      document.querySelectorAll('.micb .nm').forEach(function (e) { e.textContent = micLabel(micSel); });
+      document.querySelectorAll('.micmenu [role=option]').forEach(function (o) { var on = +o.dataset.i === micSel; o.setAttribute('aria-selected', on); o.querySelector('.ck').textContent = on ? '✓' : ''; });
+    }
+    function wireMic(btn, menu) {
+      btn.addEventListener('click', function (e) { e.stopPropagation(); var open = menu.hidden; document.querySelectorAll('.micmenu').forEach(function (m) { m.hidden = true; }); menu.hidden = !open; btn.setAttribute('aria-expanded', open); });
+      menu.addEventListener('click', function (e) { e.stopPropagation(); var o = e.target.closest('[role=option]'); if (!o) return; micSel = +o.dataset.i; try { localStorage.setItem('micDev', micSel); } catch (x) {} applyMic(); menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); btn.focus(); });
+      menu.addEventListener('keydown', function (e) { if (e.key === 'Escape') { menu.hidden = true; btn.focus(); } });
+    }
+    document.addEventListener('click', function () { if (P.get('menu') !== 'mic') document.querySelectorAll('.micmenu').forEach(function (m) { m.hidden = true; }); });
+    // change 25 layout: actions row + labelled options panel
+    var row = document.getElementById('recBtn').parentNode, rb = document.getElementById('recBtn');
+    var callOn = h.dataset.src === 'call';
+    rb.innerHTML = '<span class="rdot25"></span>' + (callOn ? 'Record call' : 'Record'); rb.classList.add('rec25');
+    var srcEl = document.getElementById('srcSeg'), swEl = row.querySelector('.lsw');
+    var opts = document.createElement('div'); opts.className = 'opts25'; opts.setAttribute('data-change', '25 27');
+    opts.innerHTML =
+      '<div class="orow25" data-change="27"><span class="olab25">Microphone</span><span class="octl25"><span class="mwrap18"><button type="button" class="micb" aria-haspopup="listbox" aria-expanded="false" data-micbtn><svg class="i"><use href="#i-mic"/></svg><span class="nm"></span><svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>' + micMenuHtml('micm1') + '</span></span><span class="ohint25">Pick the mic you speak into; also used for the You track</span></div>' +
+      '<div class="orow25"><span class="olab25">Source</span><span class="octl25" data-src></span><span class="ohint25">' + (callOn ? 'Your mic + everyone on the call (Slack, Meet, Teams…)' : 'Only your microphone') + '</span></div>' +
+      '<div class="orow25"><span class="olab25">Live transcript</span><span class="octl25" data-sw></span><span class="ohint25">' + (h.dataset.live === 'on' ? 'Text appears a few seconds behind; the final transcript replaces it when you stop' : 'Off · the transcript appears after you stop') + '</span></div>' +
+      (h.dataset.live === 'on' ? '<div class="orow25 sub25"><span class="olab25">Live speed</span><span class="octl25"><div class="seg sm" role="group" aria-label="Live speed"><button type="button" aria-pressed="false">Faster</button><button type="button" aria-pressed="true">Balanced</button><button type="button" aria-pressed="false">Accurate</button></div></span><span class="ohint25">Faster ~3 s · Balanced ~5 s · Accurate ~8 s, best live text</span></div>' : '');
+    row.after(opts); opts.querySelector('[data-src]').append(srcEl); opts.querySelector('[data-sw]').append(swEl);
+    var lh = document.getElementById('lhint'); if (lh) lh.style.display = 'none';
+    srcEl.addEventListener('click', function () { setTimeout(function () { rb.innerHTML = '<span class="rdot25"></span>' + (h.dataset.src === 'call' ? 'Record call' : 'Record'); }, 0); });
+    // quiet-mic button opens the same picker
+    document.querySelectorAll('.quiet27 [data-micbtn]').forEach(function (b, k) { b.insertAdjacentHTML('afterend', micMenuHtml('micq' + k)); });
+    document.querySelectorAll('[data-micbtn]').forEach(function (b) { wireMic(b, b.nextElementSibling); });
+    applyMic();
+    if (P.get('menu') === 'mic') { var tgt = h.dataset.quiet && h.dataset.state === 'recording' ? document.querySelector('.quiet27 [data-micbtn]') : document.querySelector('.micb'); tgt.nextElementSibling.hidden = false; tgt.setAttribute('aria-expanded', 'true'); }
+    // remove worker confirm
+    var rmB = document.getElementById('rmBtn'), rmC = document.getElementById('rmConfirm');
+    rmB.addEventListener('click', function () { rmC.hidden = !rmC.hidden; rmB.setAttribute('aria-expanded', !rmC.hidden); });
+    document.getElementById('rmCancel').addEventListener('click', function () { rmC.hidden = true; rmB.setAttribute('aria-expanded', 'false'); rmB.focus(); });
+    if (P.get('confirm') === '1') { rmC.hidden = false; rmB.setAttribute('aria-expanded', 'true'); }
+    // done job, no speech on the mic (2-channel job)
+    if (h.dataset.nomic) {
+      var segsEl = document.getElementById('segs'), items = segsEl.querySelectorAll('li:not(.mk)');
+      items.forEach(function (el, i) {
+        if (!el.classList.contains('two')) { el.classList.add('two'); el.querySelector('.ts').insertAdjacentHTML('afterend', '<span class="spk oth">Others</span>'); }
+        else el.querySelector('.spk').outerHTML = '<span class="spk oth">Others</span>';
+        if (i === 2) { el.classList.add('hid'); el.querySelector('.spk').outerHTML = '<span class="spk you">You</span>'; el.querySelector('p').insertAdjacentHTML('beforeend', '<span class="htag">hidden · not speech</span>'); }
+      });
+      segsEl.insertAdjacentHTML('afterbegin', '<li class="nomic" data-change="27"><span class="spk you">You</span><b>No speech detected on your mic</b><span class="hl">· Hidden lines: 22</span><button type="button" id="showHid" aria-expanded="false">(show)</button></li>' +
+        '<li class="two hid"><button class="ts" dir="ltr">00:02</button><span class="spk you">You</span><p dir="auto">Thank you.<span class="htag">hidden · filler</span></p></li>' +
+        '<li class="two hid"><button class="ts" dir="ltr">00:15</button><span class="spk you">You</span><p dir="auto">ترجمة نانسي قنقر<span class="htag">hidden · filler</span></p></li>');
+      document.getElementById('showHid').addEventListener('click', function () { var on = segsEl.classList.toggle('showhid'); this.textContent = on ? '(hide)' : '(show)'; this.setAttribute('aria-expanded', on); });
+      if (P.get('show') === '1') document.getElementById('showHid').click();
+      var oth = seg.filter(function (x, i) { return i !== 2; }).map(function (x) { return x[2]; }).join(' ');
+      document.getElementById('ftext').innerHTML = '<p class="nomicp"><span class="spk you" style="margin:0 8px 0 0">You</span><b>No speech detected on your mic</b> · Hidden lines: 22 (show)</p><p dir="rtl"><span class="spk oth">Others</span>' + oth + '</p><p style="font-size:11px;color:var(--faint);direction:ltr;text-align:left">sample data</p>';
+    }
   }
   // ----- change 11: add-worker form -----
   var addwk = document.getElementById('addwk'), wform = document.getElementById('wform');

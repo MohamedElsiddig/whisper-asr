@@ -133,6 +133,21 @@ Spacing: 4-pt base. Main padding 14 / 22 / 16 px. Grid gap 14 px. Card header 44
    - **Model missing** (`model=missing` with c=26): the banner lists both models (Turbo "recommended" for Live, Large-v3 optional) with "Download Turbo" (primary) and "Download Large-v3".
    - Not drawn: changes 23a/25 (recorder options), which exist only as inject scripts in `changes/`.
 
+27. **This machine + mic picker** (decisions 29–30, `c=27`).
+   - c=27 implies 26 → 23 and redraws the recorder in the shipped change-25 layout: actions row "Choose file · ● Record / ● Record call", plus an options panel with labelled rows.
+   - Flags: `hm=ready|missing|setting|apponly|linux`, `confirm=1`, `menu=mic`, `mic=airpods`, `quiet=1`, `nomic=1` (`show=1`).
+   - **This machine** card (top of System, "detected by the host helper"):
+     - Chips: System (macOS · Apple M5 Max · 36 GB), LM Studio found ✓, Models Turbo ✓ · Large-v3 ✓, Worker state.
+     - States:
+       - ready: "This Mac · ready · default", plus a danger "Remove worker from this machine" with an inline confirm (env ~1.2 GB; models, recordings and jobs stay).
+       - missing: primary "Set up this Mac as a worker" + "~2 min · installs a small Python environment in the app folder only".
+       - setting: progress bar + steps Checking Python ✓ · Creating environment… · Installing mlx-whisper · Starting worker, with Cancel.
+       - apponly: "App-only mode · this Mac isn't transcribing" + "Use this Mac as a worker too".
+       - linux: Linux · NVIDIA RTX 4070 · Docker GPU ✓ + "Start GPU worker (Docker, CUDA)".
+   - **Microphone row** (first in the options panel): a button-select "🎙 MacBook Pro Microphone (default) ▾". It opens a listbox (AirPods Pro, USB Headset) with ✓ and a small live level per device, and the footer "Matches your system input by default · remembered". The choice is stored in localStorage, and the name shows next to You (call recorder) and in the mic recorder header.
+   - **Quiet mic** (`state=recording&src=call&quiet=1`): the You track goes flat, reads "−58 dB · very quiet" and gets an amber border. Under it: "Your microphone is very quiet — is the right mic selected?" + "Change microphone", which opens the same picker. The global bar gets an amber "Mic very quiet · Change" chip.
+   - **No speech on mic** (`nomic=1`, 2-channel done job): the meta ends "· No speech detected on your mic" (amber). Timestamps start with a dashed row "[You] No speech detected on your mic · Hidden lines: 22 (show)"; show reveals the dimmed hidden You lines tagged "hidden · filler / not speech". Full text starts with the same notice, followed by the Others paragraph.
+
 ## States & copy
 
 - Status badges: `done` (primary-soft), `running` (amber), queue position (neutral), `ok` and `failed · unsupported codec` (green / red, always with text, never color alone).

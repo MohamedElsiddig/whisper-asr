@@ -9,8 +9,12 @@ Endpoints (see docs/API-CONTRACT.md, "Worker"):
   POST /transcribe  body = little-endian float32 mono 16 kHz PCM, header X-Options (JSON)
   POST /unload      free the model now
   POST /config      {"idle_unload_min": number}
+  POST /detect      body = PCM, optional X-Options {"model"}
 
-The model is loaded on the first job and unloaded after MODEL_IDLE_UNLOAD_MIN idle minutes.
+Models (decision 24/26): X-Options `model` (repo id or short name, default MODEL_ID) picks the model per request;
+up to WORKER_MAX_LOADED (2) stay loaded, least recently used dropped first, and each is unloaded after
+MODEL_IDLE_UNLOAD_MIN idle minutes. /health lists the known models (id, name, size, present, loaded).
+Models live in ~/.lmstudio/models when LM Studio is installed, else in the app models folder.
 Prompt shaping (Arabic lead-in) and the repeat-collapse filter live in the app, so the
 worker only runs the model with the skill's decoding settings.
 """
@@ -24,6 +28,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -33,14 +38,29 @@ import numpy as np
 HOST = os.environ.get("WORKER_HOST", "127.0.0.1")
 PORT = int(os.environ.get("WORKER_PORT", "9001"))
 TOKEN = os.environ.get("WORKER_TOKEN", "")
-MODELS_ROOT = os.path.expanduser(os.environ.get("MODELS_ROOT", "~/.lmstudio/models"))  # LM Studio folder
-MODEL_NAME = "large-v3-turbo"
-MODEL_ID = os.environ.get("MODEL_ID", "mlx-community/whisper-large-v3-turbo")
+# Models live in the LM Studio folder when LM Studio is installed, else in the app models folder (decision 26).
+LMSTUDIO_ROOT = os.path.expanduser("~/.lmstudio/models")
+APP_MODELS_ROOT = os.path.expanduser(os.environ.get("WORKER_APP_MODELS_DIR",
+                                                    "~/Library/Application Support/Whisper ASR/models"))
+if os.environ.get("MODELS_ROOT"):
+    MODELS_ROOT, MODELS_ROOT_KIND = os.path.expanduser(os.environ["MODELS_ROOT"]), "custom"
+elif os.path.isdir(os.path.expanduser("~/.lmstudio")):
+    MODELS_ROOT, MODELS_ROOT_KIND = LMSTUDIO_ROOT, "lmstudio"
+else:
+    MODELS_ROOT, MODELS_ROOT_KIND = APP_MODELS_ROOT, "app"
+# Known models: repo id -> (short name, expected download size). The short name is what the app sends.
+KNOWN_MODELS = {
+    "mlx-community/whisper-large-v3-turbo": ("large-v3-turbo", 1_613_977_880),
+    "mlx-community/whisper-large-v3-mlx": ("large-v3", 3_083_522_487),     # weights.npz (decision 24)
+}
+MODEL_ID = os.environ.get("MODEL_ID", "mlx-community/whisper-large-v3-turbo")   # the default model
+MODEL_NAME = KNOWN_MODELS.get(MODEL_ID, (MODEL_ID.rsplit("/", 1)[-1],))[0]
 MODEL_PATH = os.path.expanduser(os.environ.get("MODEL_PATH", os.path.join(MODELS_ROOT, MODEL_ID)))
 # Only these repos may be downloaded via POST /download (exact repo ids).
 DOWNLOAD_ALLOWLIST = tuple(x.strip() for x in os.environ.get(
-    "WORKER_DOWNLOAD_ALLOWLIST", "mlx-community/whisper-large-v3-turbo").split(",") if x.strip())
-SUGGESTED_SIZE = 1_613_977_880
+    "WORKER_DOWNLOAD_ALLOWLIST", ",".join(KNOWN_MODELS)).split(",") if x.strip())
+SUGGESTED_SIZE = KNOWN_MODELS["mlx-community/whisper-large-v3-turbo"][1]
+MAX_LOADED = int(os.environ.get("WORKER_MAX_LOADED", "2"))   # models kept in GPU memory at once (LRU)
 # Test hook for the app's watchdog (never set for the default worker): the first /transcribe after start hangs,
 # once per marker file, so a supervised restart doesn't stall again.
 DEBUG_STALL_ONCE = os.environ.get("WORKER_DEBUG_STALL_ONCE") == "1"
@@ -59,10 +79,38 @@ def _now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def model_present(path=MODEL_PATH):
-    """True if the model folder has config.json and a weights file."""
+def model_present(path=None):
+    """True if the model folder has config.json and a weights file (mlx_whisper.load_models reads
+    weights.safetensors, else weights.npz)."""
+    path = MODEL_PATH if path is None else path
     return os.path.isfile(os.path.join(path, "config.json")) and any(
         os.path.isfile(os.path.join(path, w)) for w in ("weights.safetensors", "weights.npz"))
+
+
+def model_ids():
+    """Models this worker knows: the default, the known ones and anything allowlisted (in that order)."""
+    return list(dict.fromkeys([MODEL_ID, *KNOWN_MODELS, *DOWNLOAD_ALLOWLIST]))
+
+
+def path_for(model_id):
+    if model_id == MODEL_ID:
+        return MODEL_PATH
+    dest = os.path.join(MODELS_ROOT, model_id)
+    if not os.path.realpath(dest).startswith(os.path.realpath(MODELS_ROOT) + os.sep):
+        raise HttpError(400, "invalid model id")
+    return dest
+
+
+def resolve_model(value):
+    """A request's `model` (repo id or short name; None = default) -> repo id. Unknown -> 400."""
+    if value in (None, ""):
+        return MODEL_ID
+    if not isinstance(value, str):
+        raise HttpError(400, "model must be a string")
+    for mid in model_ids():
+        if value == mid or value == KNOWN_MODELS.get(mid, (None,))[0]:
+            return mid
+    raise HttpError(400, f"unknown model: {value!r}; known: {', '.join(model_ids())}")
 
 
 def _dir_bytes(path):
@@ -106,6 +154,7 @@ class Downloader:
         dest = os.path.realpath(os.path.join(MODELS_ROOT, model_id))
         if not dest.startswith(os.path.realpath(MODELS_ROOT) + os.sep):
             raise HttpError(400, "invalid model_id")
+        os.makedirs(MODELS_ROOT, exist_ok=True)       # the app models folder may not exist yet
         with self.lock:
             if self.state["status"] == "running":
                 raise HttpError(409, f"a download is already running ({self.state['model_id']})")
@@ -189,109 +238,160 @@ def _parse_idle(value):
 
 
 class ModelState:
-    """Owns the model lifecycle. One transcription at a time (`busy` lock)."""
+    """Owns the model lifecycle. One request at a time (`busy` lock); up to MAX_LOADED models stay loaded
+    (least recently used is dropped first) and each one is unloaded after `idle_unload_min` idle minutes."""
 
     def __init__(self, idle_unload_min):
         self.idle_unload_min = idle_unload_min
         self.busy = threading.Lock()
-        self.meta = threading.Lock()  # guards loaded/last_used
-        self.loaded = False
-        self.last_used = None  # epoch seconds
+        self.meta = threading.Lock()  # guards cache/used
+        self.cache = OrderedDict()    # model id -> loaded model, least recently used first
+        self.used = {}                # model id -> epoch seconds of the last request
         self.started = time.time()
         info = mx.device_info()
         self.device = info.get("device_name", "Apple GPU")
         self.total_mem = int(info.get("memory_size", 0))
 
-    def _load(self):
-        from mlx_whisper.transcribe import ModelHolder
-        t = time.time()
-        ModelHolder.get_model(MODEL_PATH, mx.float16)
-        self.loaded = True
-        log.info("model loaded in %.1fs, active=%d MB", time.time() - t, mx.get_active_memory() >> 20)
+    @property
+    def loaded(self):
+        return bool(self.cache)
 
-    def unload(self, reason):
-        """Drop every reference to the model and return GPU memory to the system."""
+    @property
+    def last_used(self):
+        return max(self.used.values()) if self.used else None
+
+    @staticmethod
+    def _load_model(path):
+        from mlx_whisper.load_models import load_model
+        return load_model(path, dtype=mx.float16)
+
+    def _model(self, model_id):
+        """The loaded model for `model_id` (loading it, and evicting the LRU one beyond MAX_LOADED). Installs it in
+        mlx_whisper's ModelHolder so mlx_whisper.transcribe uses it instead of loading its own copy."""
+        from mlx_whisper.transcribe import ModelHolder
+        path = path_for(model_id)
         with self.meta:
-            if not self.loaded:
+            model = self.cache.get(model_id)
+        if model is None:
+            # loaded outside `meta` so /health keeps answering (requests are serialised by `busy`)
+            t = time.time()
+            model = self._load_model(path)
+            log.info("model %s loaded in %.1fs, active=%d MB", model_id, time.time() - t,
+                     mx.get_active_memory() >> 20)
+        with self.meta:
+            self.cache[model_id] = model
+            self.cache.move_to_end(model_id)
+            self.used.setdefault(model_id, time.time())
+            evict = [m for m in list(self.cache)[:-MAX_LOADED]] if MAX_LOADED > 0 else []
+        for m in evict:
+            self.unload(f"LRU (max {MAX_LOADED} loaded)", m)
+        ModelHolder.model, ModelHolder.model_path = model, path
+        return model, path
+
+    def unload(self, reason, model_id=None):
+        """Drop one model (or all) and return GPU memory to the system. True if anything was unloaded."""
+        from mlx_whisper import audio
+        from mlx_whisper.transcribe import ModelHolder
+        with self.meta:
+            ids = [m for m in self.cache if model_id in (None, m)]
+            if not ids:
                 return False
-            from mlx_whisper import audio
-            from mlx_whisper.transcribe import ModelHolder
-            ModelHolder.model = None
-            ModelHolder.model_path = None
-            for fn in ("mel_filters", "hanning"):
-                cached = getattr(audio, fn, None)
-                if cached is not None and hasattr(cached, "cache_clear"):
-                    cached.cache_clear()
-            gc.collect()
-            mx.clear_cache()
-            mx.reset_peak_memory()
-            self.loaded = False
-        log.info("model unloaded (%s), active=%d MB", reason, mx.get_active_memory() >> 20)
+            for m in ids:
+                dropped = self.cache.pop(m)
+                self.used.pop(m, None)
+                if ModelHolder.model is dropped:
+                    ModelHolder.model = None
+                    ModelHolder.model_path = None
+                del dropped
+            if not self.cache:
+                for fn in ("mel_filters", "hanning"):
+                    cached = getattr(audio, fn, None)
+                    if cached is not None and hasattr(cached, "cache_clear"):
+                        cached.cache_clear()
+        gc.collect()
+        mx.clear_cache()
+        mx.reset_peak_memory()
+        log.info("model(s) %s unloaded (%s), active=%d MB", ", ".join(ids), reason, mx.get_active_memory() >> 20)
         return True
 
-    def transcribe(self, pcm, language, prompt):
+    def _touch(self, model_id):
+        with self.meta:
+            if model_id in self.cache:
+                self.used[model_id] = time.time()
+
+    def transcribe(self, pcm, language, prompt, model_id=None):
         import mlx_whisper
+        model_id = model_id or MODEL_ID
         if DEBUG_STALL_ONCE and not os.path.exists(STALL_MARKER):
             open(STALL_MARKER, "w").close()
             log.warning("WORKER_DEBUG_STALL_ONCE: simulating a stalled transcription")
             time.sleep(24 * 3600)
-        with self.meta:
-            if not self.loaded:
-                self._load()
+        _, path = self._model(model_id)
         t = time.time()
         try:
             result = mlx_whisper.transcribe(
                 pcm,
-                path_or_hf_repo=MODEL_PATH,
+                path_or_hf_repo=path,
                 language=language,
                 condition_on_previous_text=False,  # prevents runaway repetition loops
                 initial_prompt=prompt or None,
                 verbose=None,
             )
         finally:
-            with self.meta:
-                self.last_used = time.time()
+            self._touch(model_id)
         segments = [{"start": round(float(s["start"]), 3), "end": round(float(s["end"]), 3),
                      "text": str(s["text"]).strip()} for s in result.get("segments", [])]
         return {
             "language": result.get("language"),
             "segments": segments,
+            "model": model_id,
             "processing_sec": round(time.time() - t, 3),
             "audio_sec": round(len(pcm) / SAMPLE_RATE, 3),
         }
 
-    def detect(self, pcm):
+    def detect(self, pcm, model_id=None):
         """Language id on (up to) the first 30 s of `pcm`, exactly as mlx_whisper.transcribe does it
         (log-mel with N_SAMPLES padding -> pad_or_trim to N_FRAMES -> model.detect_language), without a prompt."""
         from mlx_whisper.audio import N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
-        from mlx_whisper.transcribe import ModelHolder
-        with self.meta:
-            if not self.loaded:
-                self._load()
+        model_id = model_id or MODEL_ID
+        model, _ = self._model(model_id)
         t = time.time()
         try:
-            model = ModelHolder.get_model(MODEL_PATH, mx.float16)
             mel = log_mel_spectrogram(pcm[:N_SAMPLES], n_mels=model.dims.n_mels, padding=N_SAMPLES)
             segment = pad_or_trim(mel, N_FRAMES, axis=-2).astype(mx.float16)
             _, probs = model.detect_language(segment)
         finally:
-            with self.meta:
-                self.last_used = time.time()
+            self._touch(model_id)
         lang = max(probs, key=probs.get)
         top = sorted(probs.items(), key=lambda kv: -kv[1])[:3]
         return {"language": lang, "probability": round(float(probs[lang]), 4),
                 "top": [{"language": k, "probability": round(float(v), 4)} for k, v in top],
-                "processing_sec": round(time.time() - t, 3)}
+                "model": model_id, "processing_sec": round(time.time() - t, 3)}
 
     def maybe_idle_unload(self):
+        """Unload each model that has been idle for idle_unload_min (never while a request runs)."""
+        now = time.time()
         with self.meta:
-            idle_for = time.time() - self.last_used if self.last_used else 0
-            due = self.loaded and idle_for >= self.idle_unload_min * 60
+            due = [m for m in self.cache if now - self.used.get(m, now) >= self.idle_unload_min * 60]
         if due and self.busy.acquire(blocking=False):
             try:
-                self.unload(f"idle {idle_for / 60:.1f} min")
+                for m in due:
+                    self.unload(f"idle {(now - self.used.get(m, now)) / 60:.1f} min", m)
             finally:
                 self.busy.release()
+
+    def models(self):
+        out = []
+        with self.meta:
+            loaded = set(self.cache)
+        for mid in model_ids():
+            path = path_for(mid)
+            present = model_present(path)
+            name, expected = KNOWN_MODELS.get(mid, (mid.rsplit("/", 1)[-1], None))
+            out.append({"id": mid, "name": name, "path": path, "present": present, "loaded": mid in loaded,
+                        "size_bytes": _dir_bytes(path) if present else expected, "default": mid == MODEL_ID,
+                        "downloadable": mid in DOWNLOAD_ALLOWLIST})
+        return out
 
     def health(self):
         last = self.last_used
@@ -299,6 +399,8 @@ class ModelState:
             "online": True,
             "backend": BACKEND,
             "model_loaded": self.loaded,
+            "loaded_models": list(self.cache),
+            "max_loaded": MAX_LOADED,
             "busy": self.busy.locked(),
             "device": self.device,
             "runtime": "metal · mlx",
@@ -306,6 +408,9 @@ class ModelState:
             "model_id": MODEL_ID,
             "model_path": MODEL_PATH,
             "model_present": model_present(),
+            "models": self.models(),
+            "models_root": MODELS_ROOT,
+            "models_root_kind": MODELS_ROOT_KIND,
             "dtype": "fp16",
             "active_mem_bytes": int(mx.get_active_memory()),
             "peak_mem_bytes": int(mx.get_peak_memory()),
@@ -420,13 +525,28 @@ class Handler(BaseHTTPRequestHandler):
         prompt = opts.get("prompt") or ""
         if not isinstance(prompt, str) or len(prompt) > MAX_PROMPT_CHARS:
             raise HttpError(400, f"prompt must be a string of at most {MAX_PROMPT_CHARS} chars")
-        return language, prompt
+        return language, prompt, self._model_opt(opts)
+
+    def _model_opt(self, opts=None):
+        """X-Options `model` -> repo id whose files are present (503 model_not_found otherwise)."""
+        if opts is None:
+            try:
+                opts = json.loads(self.headers.get("X-Options") or "{}")
+            except ValueError:
+                raise HttpError(400, "X-Options must be JSON")
+            if not isinstance(opts, dict):
+                raise HttpError(400, "X-Options must be a JSON object")
+        model_id = resolve_model(opts.get("model"))
+        if not model_present(path_for(model_id)):
+            if model_id == MODEL_ID:      # the default model missing = the worker can't work (jobs wait)
+                raise HttpError(503, f"model_not_found: {path_for(model_id)}")
+            # another model not downloaded: only requests for it fail; the worker stays ready
+            raise HttpError(404, f"model_not_installed: {model_id} (download it first)")
+        return model_id
 
     def _transcribe(self):
-        language, prompt = self._options()
+        language, prompt, model_id = self._options()
         n = self._length()
-        if not model_present():
-            raise HttpError(503, f"model_not_found: {MODEL_PATH}")
         if n == 0 or n % 4:
             raise HttpError(400, "body must be non-empty float32 PCM (length multiple of 4)")
         if not STATE.busy.acquire(blocking=False):
@@ -435,9 +555,9 @@ class Handler(BaseHTTPRequestHandler):
             pcm = np.frombuffer(self._read_body(), dtype="<f4")
             if not np.isfinite(pcm).all():
                 raise HttpError(400, "PCM contains NaN/Inf")
-            result = STATE.transcribe(pcm, language, prompt)
-            log.info("transcribed %.1fs audio in %.1fs (%.1fx)", result["audio_sec"],
-                     result["processing_sec"], result["audio_sec"] / max(result["processing_sec"], 1e-6))
+            result = STATE.transcribe(pcm, language, prompt, model_id)
+            log.info("transcribed %.1fs audio in %.1fs (%.1fx) with %s", result["audio_sec"],
+                     result["processing_sec"], result["audio_sec"] / max(result["processing_sec"], 1e-6), model_id)
             if STATE.idle_unload_min == 0:
                 STATE.unload("idle_unload_min=0")
             return 200, result
@@ -445,8 +565,7 @@ class Handler(BaseHTTPRequestHandler):
             STATE.busy.release()
 
     def _detect(self):
-        if not model_present():
-            raise HttpError(503, f"model_not_found: {MODEL_PATH}")
+        model_id = self._model_opt()
         n = self._length()
         if n == 0 or n % 4:
             raise HttpError(400, "body must be non-empty float32 PCM (length multiple of 4)")
@@ -456,7 +575,7 @@ class Handler(BaseHTTPRequestHandler):
             pcm = np.frombuffer(self._read_body(), dtype="<f4")
             if not np.isfinite(pcm).all():
                 raise HttpError(400, "PCM contains NaN/Inf")
-            out = STATE.detect(pcm)
+            out = STATE.detect(pcm, model_id)
             log.info("detected %s (p=%.2f) on %.1fs", out["language"], out["probability"], len(pcm) / SAMPLE_RATE)
             return 200, out
         finally:
@@ -471,11 +590,16 @@ class Handler(BaseHTTPRequestHandler):
         return 202, {"shutting_down": True, "pid": os.getpid()}
 
     def _unload(self):
-        self._read_body()
+        """Unload every model, or one: {"model": id}."""
+        try:
+            body = json.loads(self._read_body() or b"{}")
+        except ValueError:
+            raise HttpError(400, 'expected {} or {"model": id}')
+        model_id = resolve_model(body.get("model")) if isinstance(body, dict) and body.get("model") else None
         if not STATE.busy.acquire(blocking=False):
             raise HttpError(409, "busy: a transcription is running")
         try:
-            return 200, {"unloaded": STATE.unload("requested"), **STATE.health()}
+            return 200, {"unloaded": STATE.unload("requested", model_id), **STATE.health()}
         finally:
             STATE.busy.release()
 
@@ -524,8 +648,8 @@ def main():
     threading.Thread(target=_idle_loop, daemon=True, name="idle-unload").start()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.daemon_threads = True
-    log.info("worker on http://%s:%d device=%s model=%s idle_unload_min=%s",
-             HOST, PORT, STATE.device, MODEL_PATH, STATE.idle_unload_min)
+    log.info("worker on http://%s:%d device=%s model=%s models_root=%s (%s) idle_unload_min=%s",
+             HOST, PORT, STATE.device, MODEL_PATH, MODELS_ROOT, MODELS_ROOT_KIND, STATE.idle_unload_min)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

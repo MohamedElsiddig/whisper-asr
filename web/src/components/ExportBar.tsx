@@ -11,6 +11,7 @@ import { Speaker } from "./Recorder";
 import { ViewToggle, type TranscriptView } from "./Transcript";
 import { defaultProvider, initials, usable } from "../lib/providers";
 import { hrefFor } from "../lib/router";
+import { isInstalled, MODELS, modelKeyOf, otherModel, useWorkerModels } from "../lib/models";
 import { Icon } from "./Icons";
 
 export function CopyButton({ text, label, icon = true, className = "btn sm", ariaLabel }: { text: string | (() => string); label: string; icon?: boolean; className?: string; ariaLabel?: string }) {
@@ -334,6 +335,26 @@ export function UploadAnother({ onNew }: { onNew: (a: NewAction) => void }) {
   );
 }
 
+/** P3.7: "Compare models ▾" → the Compare page (runs the other local model on the same audio). */
+function CompareMenu({ job }: { job: JobDetail }) {
+  const models = useWorkerModels();
+  const workers = useStore((st) => st.workers);
+  const settings = useStore((st) => st.settings);
+  const w = workers?.find((x) => x.id === job.worker_id);
+  if (w && w.kind !== "native") return null; // remote workers pick their own model
+  const a = modelKeyOf(job.model) ?? settings?.final_model ?? "turbo";
+  const b = otherModel(a);
+  const ok = isInstalled(models, b) && job.audio_available;
+  const items: MenuItem[] = [
+    ok
+      ? { key: "ab", href: `${hrefFor.compare(job.id)}?run=1`, label: <><span>{MODELS[a].label} vs {MODELS[b].label}</span><span className="sub">side by side</span></> }
+      : !job.audio_available
+        ? { key: "ab", href: hrefFor.compare(job.id), label: <><span>{MODELS[a].label} vs {MODELS[b].label}</span><span className="sub">audio deleted · view only</span></> }
+        : { key: "dl", href: hrefFor.system, label: <><span>Download {MODELS[b].label} first</span><span className="sub">System → Models</span></> },
+  ];
+  return <MenuButton icon={null} label="Compare models" title="Compare models" items={items} />;
+}
+
 export interface MenuItem {
   key: string;
   label: ReactNode;
@@ -446,6 +467,7 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
                     ]}
                   />
                 )}
+                {job.status === "done" && <CompareMenu job={job} />}
               </span>
               <span className="tsep" aria-hidden="true" />
             </>

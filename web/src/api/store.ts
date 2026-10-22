@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
-import { api, urls } from "./client";
-import type { Health, Job, JobDetail, Provider, Routing, Segment, Settings, Stats, WorkerInfo } from "./types";
+import { api, ApiError, urls } from "./client";
+import type { Health, HostInfo, Job, JobDetail, Provider, Routing, Segment, Settings, Stats, WorkerInfo } from "./types";
 
 export interface State {
   health: Health | null;
@@ -17,6 +17,11 @@ export interface State {
   workers: WorkerInfo[] | null; // null until loaded (or the backend has no /api/workers)
   routing: Routing | null;
   workersError: string | null;
+  /** Change 27a: what the host helper reports about this machine. */
+  host: HostInfo | null;
+  /** "absent" = this backend has no /api/host (the card stays hidden). */
+  hostStatus: "loading" | "ok" | "absent" | "error";
+  hostError: string | null;
 }
 
 const RECENT = 50;
@@ -36,6 +41,9 @@ let state: State = {
   workers: null,
   routing: null,
   workersError: null,
+  host: null,
+  hostStatus: "loading",
+  hostError: null,
 };
 
 const subs = new Set<() => void>();
@@ -98,6 +106,17 @@ export async function loadWorkers(force = false) {
     set({ workers: r.workers, routing: r.routing, workersError: null });
   } catch (e) {
     set({ workersError: msg(e) });
+  }
+}
+export async function loadHost() {
+  try {
+    const h = await api.host();
+    // Defensive: anything without the helper block isn't the host API (older backend, proxy page).
+    if (!h || typeof h !== "object" || Array.isArray(h) || !h.helper || !h.worker) return set({ host: null, hostStatus: "absent", hostError: null });
+    set({ host: h, hostStatus: "ok", hostError: null });
+  } catch (e) {
+    if (e instanceof ApiError && (e.status === 404 || e.status === 405)) set({ host: null, hostStatus: "absent", hostError: null });
+    else set((s) => ({ hostStatus: s.host ? "ok" : "error", hostError: msg(e) }));
   }
 }
 export function setWorkers(fn: (w: WorkerInfo[]) => WorkerInfo[]) {
@@ -208,6 +227,15 @@ function connect() {
     const { id } = JSON.parse((e as MessageEvent).data) as { id: string };
     removeJob(id);
     deletedListeners.forEach((f) => f(id));
+  });
+  // Change 27a: the helper's online state or an action's status changed.
+  src.addEventListener("host", (e) => {
+    try {
+      const h = JSON.parse((e as MessageEvent).data) as HostInfo;
+      if (h && h.helper && h.worker) set({ host: h, hostStatus: "ok", hostError: null });
+    } catch {
+      /* ignore a malformed event */
+    }
   });
   src.addEventListener("health", (e) => {
     set({ health: JSON.parse((e as MessageEvent).data), healthError: null });

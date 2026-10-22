@@ -6,6 +6,7 @@ import { ApiDocsPage } from "./pages/ApiDocs";
 import { HistoryPage } from "./pages/History";
 import { SystemPage } from "./pages/System";
 import { TranscribePage } from "./pages/Transcribe";
+import { ComparePage } from "./pages/Compare";
 import { useRoute } from "./lib/router";
 import { useTheme } from "./lib/theme";
 import { RecorderProvider } from "./lib/RecorderContext";
@@ -26,6 +27,7 @@ export function App() {
         {route.page === "history" && <HistoryPage />}
         {route.page === "system" && <SystemPage focusProviders={location.hash.includes("?providers")} />}
         {route.page === "api" && <ApiDocsPage />}
+        {route.page === "compare" && route.jobId && <ComparePage jobId={route.jobId} />}
       </Layout>
     </RecorderProvider>
   );

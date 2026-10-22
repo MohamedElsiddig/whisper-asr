@@ -41,7 +41,7 @@ export function dismissUpload() {
 }
 
 /** Resolves with the created job, or null when the upload failed or was cancelled (the card shows why). */
-export async function startUpload(blob: Blob, name: string, opts: { language: Lang; prompt: string; source: "upload" | "record"; workerId?: string | null; channels?: 1 | 2; marks?: { t: number; note: string }[] }): Promise<Job | null> {
+export async function startUpload(blob: Blob, name: string, opts: { language: Lang; prompt: string; source: "upload" | "record"; workerId?: string | null; model?: string | null; channels?: 1 | 2; marks?: { t: number; note: string }[] }): Promise<Job | null> {
   ctrl?.abort();
   const c = new AbortController();
   ctrl = c;

@@ -6,6 +6,9 @@ import { ProvidersCard } from "../components/ProvidersCard";
 import { SaveButton } from "../components/Buttons";
 import { PromptsCard } from "../components/PromptsCard";
 import { WorkersCard } from "../components/Workers";
+import { ModelsSection, SetupBanner } from "../components/Models";
+import { ThisMachineCard } from "../components/ThisMachine";
+import { setupMissing } from "../lib/models";
 import { API_BASE, FALLBACK } from "../lib/constants";
 import { deletionSummary, engineOf, fmtGB, fmtLimit, fmtUptime, relTime } from "../lib/format";
 import type { Settings } from "../api/types";
@@ -23,6 +26,8 @@ function WorkerCard() {
         <span className="end">
           {!h ? (
             <span className="pill neutral"><span className="dot" />checking…</span>
+          ) : setupMissing(h) ? (
+            <span className="pill warn"><span className="dot" />not set up</span>
           ) : !online ? (
             <span className="pill bad"><span className="dot" />Offline<span className="hint">· run: make up</span></span>
           ) : w?.model_loaded ? (
@@ -70,6 +75,7 @@ function WorkerCard() {
         <dt>Uptime</dt>
         <dd>{w ? fmtUptime(w.uptime_sec) : "—"}</dd>
       </dl>
+      <ModelsSection />
     </section>
   );
 }
@@ -292,9 +298,14 @@ export function SystemPage({ focusProviders }: { focusProviders?: boolean }) {
   useEffect(() => {
     if (focusProviders) document.getElementById("providers")?.scrollIntoView({ block: "start" });
   }, [focusProviders]);
+  // Change 27a: with the host helper online, the This machine card offers setup itself (no terminal banner).
+  const helperOnline = useStore((s) => !!s.host?.helper.online);
   return (
     <main className="page" id="p-system">
+      {!helperOnline && <SetupBanner />}
       <div className="pgrid sysgrid">
+        {/* Design change 27a (approved): detect / set up / start this machine's worker via the host helper */}
+        <ThisMachineCard />
         {/* Design change 11 (approved): which machine transcribes */}
         <WorkersCard />
         <WorkerCard />

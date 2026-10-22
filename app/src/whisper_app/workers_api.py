@@ -159,7 +159,12 @@ def build_router() -> APIRouter:
         try:
             if row["kind"] == "native":
                 h = await client.health()
-                return {"models": [h["model_id"]] if h.get("model_id") else []}
+                # P3.7: the worker lists its known models (id, name, size, present, loaded); older workers don't
+                detail = h.get("models") or ([{"id": h["model_id"], "name": h.get("model"), "present":
+                                               h.get("model_present", True), "loaded": h.get("model_loaded")}]
+                                             if h.get("model_id") else [])
+                return {"models": [m["id"] for m in detail if m.get("present")], "detail": detail,
+                        "models_root": h.get("models_root"), "models_root_kind": h.get("models_root_kind")}
             return {"models": await client.models()}
         except WorkerError as e:
             return _err(502, str(e))

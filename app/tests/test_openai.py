@@ -6,7 +6,8 @@ async def _post(h, wav, **data):
 
 async def test_models(h):
     assert (await h.client.get("/v1/models")).json() == {
-        "object": "list", "data": [{"id": "large-v3-turbo", "object": "model", "owned_by": "local"}]}
+        "object": "list", "data": [{"id": "large-v3-turbo", "object": "model", "owned_by": "local"},
+                                   {"id": "large-v3", "object": "model", "owned_by": "local"}]}
 
 
 async def test_formats(h, wav):

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { cleanMicLabel, QuietWatch } from "./mics";
 
 // ============================================================ state machine (pure, unit-tested)
 export type RecMode = "mic" | "call";
@@ -161,7 +162,10 @@ export interface Recorder {
   levels: number[];
   mic: Track;
   sys: Track;
-  start: (mode?: RecMode) => Promise<void>;
+  /** Change 27b: You stays near silent (~20 s while Others talks; ~30 s mic only). Clears when the level recovers. */
+  quiet: boolean;
+  /** `deviceId`: the chosen microphone (null/undefined = the system default). A missing device falls back to the default. */
+  start: (mode?: RecMode, deviceId?: string | null) => Promise<void>;
   stop: () => Promise<RecResult | null>;
   /** Seconds recorded right now (not the value from the last render). */
   getElapsed: () => number;
@@ -188,6 +192,10 @@ export function useRecorder(callbacks: RecorderCallbacks = {}): Recorder {
   const [, setTick] = useState(0);
   const [micName, setMicName] = useState("");
   const [muted, setMuted] = useState({ mic: false, sys: false });
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  const [quiet, setQuiet] = useState(false);
+  const quietW = useRef(new QuietWatch());
   const g = useRef({
     gen: 0, // invalidates late async results (e.g. a share dialog resolved after Cancel)
     mic: null as MediaStream | null,
@@ -319,9 +327,15 @@ export function useRecorder(callbacks: RecorderCallbacks = {}): Recorder {
     rec.start(TIMESLICE_MS);
     x.rec = rec;
     x.t0 = performance.now();
+    quietW.current.reset();
     const loop = () => {
-      sample(x.micA);
+      const micRms = sample(x.micA);
       const rms = sample(x.sysA);
+      // 27b quiet-mic watch: You below about -50 dBFS (while Others has audio in call mode).
+      const othersActive = x.channels === 2 ? !!x.sysA && rms >= SILENT_RMS : null;
+      const wasQuiet = quietW.current.quiet;
+      const q = quietW.current.push(performance.now(), x.micA && micRms > 1e-5 ? 20 * Math.log10(micRms) : null, othersActive, mutedRef.current.mic);
+      if (q !== wasQuiet) setQuiet(q);
       // silence watch on the system side (call mode)
       if (x.channels === 2 && x.sysA) {
         const now = performance.now();
@@ -348,19 +362,30 @@ export function useRecorder(callbacks: RecorderCallbacks = {}): Recorder {
   };
 
   const start = useCallback(
-    async (mode: RecMode = "mic") => {
+    async (mode: RecMode = "mic", deviceId?: string | null) => {
       if (stRef.current.phase !== "idle" && stRef.current.phase !== "error") return;
       cleanup();
       const x = g.current;
       const gen = x.gen;
       setMuted({ mic: false, sys: false });
+      setQuiet(false);
+      quietW.current.reset();
       dispatch({ t: "start", mode });
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
         dispatch({ t: "mic_fail", error: "Recording isn't supported in this browser." });
         return;
       }
       try {
-        const mic = await navigator.mediaDevices.getUserMedia({ audio: mode === "call" ? { echoCancellation: true, noiseSuppression: true } : true });
+        const base: MediaTrackConstraints = mode === "call" ? { echoCancellation: true, noiseSuppression: true } : {};
+        let mic: MediaStream;
+        try {
+          mic = await navigator.mediaDevices.getUserMedia({ audio: deviceId ? { ...base, deviceId: { exact: deviceId } } : mode === "call" ? base : true });
+        } catch (e: any) {
+          // 27b: the chosen mic is gone (unplugged, AirPods away): fall back to the system default.
+          if (!deviceId || (e?.name !== "OverconstrainedError" && e?.name !== "NotFoundError" && e?.name !== "NotReadableError")) throw e;
+          if (gen !== x.gen) return;
+          mic = await navigator.mediaDevices.getUserMedia({ audio: mode === "call" ? base : true });
+        }
         if (gen !== x.gen) return stopStream(mic);
         x.mic = mic;
         const track = mic.getAudioTracks()[0];
@@ -375,7 +400,7 @@ export function useRecorder(callbacks: RecorderCallbacks = {}): Recorder {
         } catch {
           /* keep label */
         }
-        setMicName(name.replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)\s*$/i, "") || "Default microphone");
+        setMicName(cleanMicLabel(name) || "Default microphone");
 
         const Ctx = window.AudioContext || (window as any).webkitAudioContext;
         const ctx: AudioContext = new Ctx();
@@ -494,6 +519,7 @@ export function useRecorder(callbacks: RecorderCallbacks = {}): Recorder {
     levels: x.micA?.levels ?? [],
     mic: track(x.micA, muted.mic, micName || "Microphone"),
     sys: track(x.sysA, muted.sys, "Call · system audio"),
+    quiet: st.phase === "recording" && quiet,
     start,
     stop,
     getElapsed: () => (g.current.rec && g.current.t0 ? (performance.now() - g.current.t0) / 1000 : 0),

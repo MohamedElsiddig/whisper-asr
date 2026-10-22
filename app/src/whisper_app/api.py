@@ -14,6 +14,7 @@ from .docs_gen.service import DocsConflict, DocsNotFound
 from .exports import content_disposition, to_json, to_srt, to_text, to_timestamped, to_vtt
 from .jobs import MarksInvalid, decode_cursor, parse_marks
 from .live import MAX_WINDOW_SEC, LiveError
+from .variants import VariantError
 from .providers import DEFAULT_BASE_URL, KINDS as PROVIDER_KINDS, ProviderError, ProviderInvalid, ProviderNeedsKey
 from .services import IngestError, Services
 
@@ -24,7 +25,8 @@ UPLOAD_OPENAPI = {"requestBody": {"required": True, "content": {"multipart/form-
         "file": {"type": "string", "format": "binary"}, "language": {"type": "string", "enum": ["ar", "en", "auto"]},
         "prompt": {"type": "string"}, "source": {"type": "string", "enum": ["upload", "record"]},
         "worker_id": {"type": "string"}, "channels": {"type": "integer", "enum": [1, 2]},
-        "marks": {"type": "string", "description": "JSON [{t: seconds, note: string}]"}}}}}}}
+        "marks": {"type": "string", "description": "JSON [{t: seconds, note: string}]"},
+        "model": {"type": "string", "enum": ["turbo", "large-v3"]}}}}}}}
 LIVE_AUDIO_OPENAPI = {"requestBody": {"required": True, "content": {"application/octet-stream": {"schema": {
     "type": "string", "format": "binary", "description": "float32 little-endian mono 16 kHz PCM"}}}}}
 
@@ -55,6 +57,12 @@ class SettingsPatch(BaseModel):
     filler_call_rule: bool | None = None
     live_default: bool | None = None
     live_latency: Literal["faster", "balanced", "accurate"] | None = None
+    final_model: Literal["turbo", "large-v3"] | None = None
+    live_model: Literal["turbo", "large-v3"] | None = None
+
+
+class CompareRequest(BaseModel):
+    model: str
 
 
 class JobPatch(BaseModel):
@@ -67,6 +75,7 @@ class LiveCreate(BaseModel):
     language: str = "auto"
     prompt: str = ""
     worker_id: str | None = None
+    model: str | None = None
 
 
 class PromptPut(BaseModel):
@@ -114,7 +123,8 @@ def build_router() -> APIRouter:
             job = await svc.ingest_upload(up, language=up.fields.get("language"), prompt=up.fields.get("prompt"),
                                           source=source, worker_id=up.fields.get("worker_id") or None,
                                           channels=up.fields.get("channels") or 1,
-                                          marks=up.fields.get("marks") or None)
+                                          marks=up.fields.get("marks") or None,
+                                          model=up.fields.get("model") or None)
         except IngestError as e:
             return _err(e.status, str(e))
         return JSONResponse(job, status_code=201)
@@ -152,6 +162,40 @@ def build_router() -> APIRouter:
             except MarksInvalid as e:
                 return _err(422, str(e))
         return svc.runner.publish(job_id)
+
+    # ---------------- A/B compare (P3.7, change 26); /compare is an alias of POST /variants
+    @r.post("/jobs/{job_id}/variants", status_code=202)
+    @r.post("/jobs/{job_id}/compare", status_code=202)
+    async def compare(request: Request, job_id: str, body: CompareRequest):
+        svc = _svc(request)
+        try:
+            return JSONResponse(await svc.variants.compare(job_id, body.model, svc.pool), status_code=202)
+        except VariantError as e:
+            return _err(e.status, str(e))
+
+    @r.delete("/jobs/{job_id}/variants/{model}", status_code=204)
+    async def delete_variant(request: Request, job_id: str, model: str):
+        try:
+            _svc(request).variants.delete(job_id, model)
+        except VariantError as e:
+            return _err(e.status, str(e))
+        return Response(status_code=204)
+
+    @r.get("/jobs/{job_id}/variants")
+    async def variants(request: Request, job_id: str):
+        try:
+            return _svc(request).variants.list(job_id)
+        except VariantError as e:
+            return _err(e.status, str(e))
+
+    @r.post("/jobs/{job_id}/variants/{model}/use")
+    async def use_variant(request: Request, job_id: str, model: str):
+        try:
+            return await _svc(request).variants.use(job_id, model)
+        except VariantError as e:
+            return _err(e.status, str(e))
+        except IngestError as e:
+            return _err(e.status, str(e))
 
     @r.post("/jobs/{job_id}/refilter")
     async def refilter(request: Request, job_id: str):
@@ -219,7 +263,7 @@ def build_router() -> APIRouter:
     async def live_create(request: Request, body: LiveCreate):
         try:
             out = await _svc(request).live.create(channels=body.channels, language=body.language,
-                                                  prompt=body.prompt, worker_id=body.worker_id)
+                                                  prompt=body.prompt, worker_id=body.worker_id, model=body.model)
         except LiveError as e:
             return _live_err(e)
         return JSONResponse(out, status_code=201)
@@ -291,7 +335,7 @@ def build_router() -> APIRouter:
     async def put_settings(request: Request, body: SettingsPatch, dry_run: int = 0):
         changes = body.model_dump(exclude_unset=True)
         for k in ("model_idle_unload_min", "default_language", "filler_filter", "filler_call_rule", "live_default",
-                  "live_latency"):
+                  "live_latency", "final_model", "live_model"):
             if k in changes and changes[k] is None:
                 return _err(422, f"{k} cannot be null")
         if dry_run:

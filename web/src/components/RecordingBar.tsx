@@ -19,7 +19,7 @@ function MiniLevel({ who, level, muted, bad }: { who: string; level: number; mut
 
 /** P3.4: shown on every other page while a recording runs, so it is never out of sight (pending owner review). */
 export function GlobalRecordingBar({ page }: { page: Page }) {
-  const { rec, active, stopAndUpload } = useRecorderCtx();
+  const { rec, active, stopAndUpload, setMicPickerWanted } = useRecorderCtx();
   const [busy, setBusy] = useState(false);
   if (!active || page === "transcribe") return null;
   const call = rec.st.mode === "call";
@@ -42,6 +42,19 @@ export function GlobalRecordingBar({ page }: { page: Page }) {
             {rec.st.retrying ? "waiting for Chrome…" : "Re-share"}
           </button>
         </span>
+      )}
+      {/* Change 27b: the quiet-mic warning follows you to every page */}
+      {recording && rec.quiet && (
+        <button
+          type="button"
+          className="rbq"
+          onClick={() => {
+            setMicPickerWanted(true);
+            navigate(hrefFor.transcribe);
+          }}
+        >
+          Mic very quiet · Change
+        </button>
       )}
       {recording && <LatestLiveLine />}
       <span className="sp" />

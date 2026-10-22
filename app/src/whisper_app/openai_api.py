@@ -1,8 +1,9 @@
 """OpenAI- and Groq-compatible speech-to-text.
 
 Served at /v1 (OpenAI layout, `base_url=http://localhost:9000/v1`) and /openai/v1 (Groq layout,
-`GROQ_BASE_URL=http://localhost:9000/openai/v1`, e.g. for Hermes Agent). Any model name maps to the local
-whisper-large-v3-turbo; any bearer token is accepted unless API_KEY is set. Uploads stream to disk.
+`GROQ_BASE_URL=http://localhost:9000/openai/v1`, e.g. for Hermes Agent). `model` large-v3-turbo / large-v3 picks
+that local model; any other name ("whisper-1", ...) uses the final_model setting. Any bearer token is accepted
+unless API_KEY is set. Uploads stream to disk.
 """
 import hmac
 import logging
@@ -12,10 +13,12 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from .exports import to_flat_text, to_srt, to_vtt
 from .jobs import remove_file
+from .models import lenient
 from .services import IngestError, Services
 
 log = logging.getLogger(__name__)
 MODEL_ID = "large-v3-turbo"
+MODEL_NAMES = (MODEL_ID, "large-v3")    # the models' own names; lenient() also takes the keys turbo / large-v3
 FORMATS = ("json", "text", "srt", "vtt", "verbose_json")
 SYNC_TIMEOUT_SEC = 12 * 3600
 PREFIXES = ("/v1", "/openai/v1")
@@ -67,7 +70,7 @@ def build_router(prefix: str) -> APIRouter:
 
     @r.get("/models")
     async def models():
-        return {"object": "list", "data": [{"id": MODEL_ID, "object": "model", "owned_by": "local"}]}
+        return {"object": "list", "data": [{"id": m, "object": "model", "owned_by": "local"} for m in MODEL_NAMES]}
 
     @r.post("/audio/transcriptions", openapi_extra=UPLOAD_OPENAPI)
     async def transcriptions(request: Request):
@@ -85,10 +88,12 @@ def build_router(prefix: str) -> APIRouter:
         if fmt not in FORMATS:
             remove_file(up.path)
             return oai_error(400, f"response_format must be one of {', '.join(FORMATS)}", "response_format")
-        # model / temperature / timestamp_granularities[] are accepted and ignored (one local model).
+        # model: a local model name (large-v3-turbo, large-v3) picks it; anything else ("whisper-1", ...) uses the
+        # final_model setting. temperature / timestamp_granularities[] are accepted and ignored.
+        model = lenient(f.get("model"), svc.runtime_settings()["final_model"])
         try:
             job = await svc.ingest_upload(up, language=_language(f.get("language")), prompt=f.get("prompt"),
-                                          source="api")
+                                          source="api", model=model)
         except IngestError as e:
             return oai_error(e.status, str(e), "file")
         job = await svc.runner.wait_terminal(job["id"], SYNC_TIMEOUT_SEC)

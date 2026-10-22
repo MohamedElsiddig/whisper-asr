@@ -11,9 +11,10 @@ absolute start time `t0`. Each window is transcribed on the session's worker thr
 
 The response carries only what changed: newly final segments plus the current tentative one (the client merges).
 
-Language (decision 2a for live): with `auto`, the language is detected without the prompt on the first ~10 s of
-speech, then fixed for the session (the Arabic lead-in applies to a Latin-only prompt). Until then each window is
-transcribed with a provisional detection.
+Language (decision 2a for live): with `auto`, the language is detected without the prompt on the speech so far. It is
+fixed for the session at 10 s of speech when confident (p >= 0.8), else at 30 s (p >= 0.5; otherwise auto per window).
+The Arabic lead-in applies to a Latin-only prompt. Until then only a confident provisional detection is used; when
+unsure each window is auto-detected by Whisper without the prompt.
 
 Filters: the filler rules (fillers.apply_filters) and, on calls, the mic voiced-island gate on L and the silence
 gate on R; a silent mono window is not sent either.
@@ -36,9 +37,11 @@ from .channels import GATE_RMS, mic_threshold, span_silent, voiced_islands
 from .config import LANGS
 from .fillers import apply_filters, normalise
 from .ids import ulid
+from .models import DISPLAY, ModelInvalid, check_model, repo_for
 from .jobs import remove_file
 from .rules import clean_segments, prepare_prompt
-from .worker_client import WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing, WorkerOffline
+from .worker_client import (WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing, WorkerModelNotInstalled,
+                            WorkerOffline)
 from .workers import LiveBusy
 
 log = logging.getLogger(__name__)
@@ -50,7 +53,9 @@ MAX_WINDOW_SEC = 30
 MIN_WINDOW_SEC = 0.3
 MAX_PROMPT = 2000
 WARM_MIN = 3                 # idle-unload floor (minutes) while a session is open: > IDLE_EXPIRE_SEC
-DETECT_SPEECH_SEC = 10       # detect once on this much speech, then fix the language
+DETECT_SPEECH_SEC = 10       # first chance to fix the language: only when confident (DETECT_FIX_PROB)
+DETECT_MAX_SPEECH_SEC = 30   # otherwise keep collecting up to this much speech (as batch 2a), then decide
+DETECT_FIX_PROB = 0.8        # QA round 6: NR2 (Arabic + English terms) fixed "en" at p=0.68 on 10 s and translated
 DETECT_MIN_SPEECH_SEC = 2    # provisional detection needs at least this much
 DETECT_MIN_PROB = 0.5
 SPEECH_RMS = 0.01            # a 1-s stretch at or above this counts as speech for detection (chunking.SPEECH_RMS_MIN)
@@ -60,6 +65,8 @@ PROMOTE_SLACK = 0.05         # a tentative line starting this much before the ne
 KEEP_COMMITTED = 20
 MIC_HISTORY_SEC = 600        # L channel: 1-s RMS history used for the adaptive mic threshold
 SPEAKER = {"L": "you", "R": "others"}
+STEP_SEC = {"faster": 2.5, "balanced": 4.0, "accurate": 6.0}   # web/src/lib/liveWindow.ts
+RTT_EMA = 0.2                # smoothing of the measured window round trip per model
 
 
 class LiveError(Exception):
@@ -191,6 +198,7 @@ class LiveSession:
     language_req: str
     prompt: str
     worker_id: str
+    model: str = "turbo"                 # model key (P3.7: settings live_model, or a per-session override)
     language: str | None = None          # fixed language (after detection, or chosen)
     provisional: str | None = None       # detected on < DETECT_SPEECH_SEC of speech
     speech: list[np.ndarray] = field(default_factory=list)
@@ -211,6 +219,16 @@ class LiveManager:
         self.health = health             # HealthMonitor (idle setting of the default worker)
         self.clock = clock
         self.sessions: dict[str, LiveSession] = {}
+        self.rtt: dict[str, float] = {}  # model key -> smoothed seconds per window round trip (worker part)
+
+    def live_delay_sec(self, model: str) -> float | None:
+        """Measured live delay for a model: the current Live speed step + the smoothed window round trip
+        (null until a live window ran with that model since the app started)."""
+        rtt = self.rtt.get(model)
+        if rtt is None:
+            return None
+        step = STEP_SEC.get(self.settings_fn().get("live_latency", "balanced"), 4.0)
+        return round(step + rtt, 1)
 
     # --- sessions ---
     def active_on(self, worker_id: str | None) -> bool:
@@ -220,12 +238,16 @@ class LiveManager:
         """Minimum idle-unload minutes for a worker right now (0 = no live session holds it warm)."""
         return WARM_MIN if worker_id and self.active_on(worker_id) else 0
 
-    async def create(self, *, channels, language, prompt, worker_id) -> dict:
+    async def create(self, *, channels, language, prompt, worker_id, model=None) -> dict:
         if str(channels) not in ("1", "2"):
             raise LiveError(422, "invalid", "channels must be 1 or 2")
         language = (language or "auto").strip().lower()
         if language not in LANGS:
             raise LiveError(422, "invalid", "language must be one of ar, en, auto")
+        try:
+            model = check_model(model, self.settings_fn()["live_model"])
+        except ModelInvalid as e:
+            raise LiveError(422, "invalid", str(e)) from e
         prompt = (prompt or "").strip()
         if len(prompt) > MAX_PROMPT:
             raise LiveError(422, "invalid", f"prompt must be at most {MAX_PROMPT} characters")
@@ -242,17 +264,21 @@ class LiveManager:
         status = (await self.pool.probe(row))["status"]
         if status in ("offline", "auth_failed", "model_missing"):
             raise LiveError(503, "offline", f"worker {row['name']} is {status.replace('_', ' ')}")
+        if await self.pool.model_installed(row, repo_for(row, model)) is False:
+            raise LiveError(409, "model_missing", f"{DISPLAY[model]} isn't downloaded on {row['name']}")
         sid = ulid()
         s = LiveSession(id=sid, channels=int(channels), language_req=language, prompt=prompt, worker_id=row["id"],
-                        language=None if language == "auto" else language, last_used=self.clock())
+                        model=model, language=None if language == "auto" else language, last_used=self.clock())
         s.lanes = {ch: ChannelState(SPEAKER[ch] if s.channels == 2 else None)
                    for ch in (("L", "R") if s.channels == 2 else ("L",))}
         first_here = not self.active_on(row["id"])
         self.sessions[sid] = s
         if first_here:
             await self._warm(row["id"])
-        log.info("live session %s on %s: %d channel(s), language %s", sid, row["name"], s.channels, language)
-        return {"session_id": sid, "language": s.current_language, "worker_id": row["id"]}
+        log.info("live session %s on %s: %d channel(s), language %s, model %s", sid, row["name"], s.channels,
+                 language, model)
+        return {"session_id": sid, "language": s.current_language, "worker_id": row["id"],
+                "model": model if row["kind"] == "native" else (row["model"] or "whisper")}
 
     async def delete(self, sid: str) -> bool:
         s = self.sessions.pop(sid, None)
@@ -370,24 +396,24 @@ class LiveManager:
         if s.channels == 2 and lane.speaker == "you":
             lane.rms_hist.extend(float(x) for x in r)
             del lane.rms_hist[:-MIC_HISTORY_SEC]
-        if s.language is None and s.speech_sec < DETECT_SPEECH_SEC:
+        if s.language is None and s.speech_sec < DETECT_MAX_SPEECH_SEC:
             for i, v in enumerate(r):
                 if v >= SPEECH_RMS:
                     blk = fresh[i * SAMPLE_RATE:(i + 1) * SAMPLE_RATE]
                     s.speech.append(blk)
                     s.speech_sec += len(blk) / SAMPLE_RATE
 
-    async def _language(self, s: LiveSession, client) -> str | None:
+    async def _language(self, s: LiveSession, client, model: str | None = None) -> str | None:
         """Fixed language, else a (provisional) detection on the speech collected so far (no prompt)."""
         if s.language is not None:
             return s.language
         if s.speech_sec < DETECT_MIN_SPEECH_SEC:
             return s.provisional
         path = self._pcm(s, "detect")
-        speech = np.concatenate(s.speech)[: DETECT_SPEECH_SEC * SAMPLE_RATE]
+        speech = np.concatenate(s.speech)[: DETECT_MAX_SPEECH_SEC * SAMPLE_RATE]
         await asyncio.to_thread(self._write, path, speech)
         try:
-            det = await client.detect(path, 0, len(speech) * 4)
+            det = await client.detect(path, 0, len(speech) * 4, model=model)
         except (WorkerOffline, WorkerBusy, WorkerAuthError, WorkerModelMissing):
             raise
         except WorkerError as e:
@@ -395,7 +421,8 @@ class LiveManager:
             det = {}
         lang, prob = det.get("language"), det.get("probability")
         ok = bool(lang) and prob is not None and prob >= DETECT_MIN_PROB
-        if s.speech_sec >= DETECT_SPEECH_SEC:
+        sure = ok and prob >= DETECT_FIX_PROB
+        if (s.speech_sec >= DETECT_SPEECH_SEC and sure) or s.speech_sec >= DETECT_MAX_SPEECH_SEC:
             s.language = lang if ok else None
             s.speech = []
             if s.language:
@@ -406,7 +433,9 @@ class LiveManager:
                 s.language = ""
                 log.warning("live %s: detection unsure (%s, p=%s); auto per window", s.id, lang, prob)
         else:
-            s.provisional = lang if ok else s.provisional
+            # Only a confident provisional result is forced on windows; when unsure, Whisper auto-detects per
+            # window without the prompt (a wrong forced language translates instead of transcribing).
+            s.provisional = lang if sure else None
         return s.language or s.provisional
 
     @staticmethod
@@ -427,14 +456,16 @@ class LiveManager:
         if row is None or not row["enabled"]:
             raise LiveError(503, "offline", "the session's worker was removed or disabled")
         client, gate = self.pool.client(row), self.pool.gate(row["id"])
+        model = repo_for(row, s.model)
         path = self._pcm(s, channel)
         await asyncio.to_thread(self._write, path, pcm)
         try:
             await gate.acquire_live()
         except LiveBusy as e:
             raise LiveError(409, "busy", str(e)) from e
+        t_start = time.monotonic()
         try:
-            language = await self._language(s, client)
+            language = await self._language(s, client, model)
             # Before any detection the prompt is held back: Auto + a Latin-only prompt makes Whisper translate
             # (decision 2a). Unsure after 10 s of speech (language ""): the prompt is used as given, as in batch.
             prompt = prepare_prompt(language, s.prompt) if language or s.language == "" else ""
@@ -442,7 +473,7 @@ class LiveManager:
             for a, b in spans:
                 sa, sb = int(a * SAMPLE_RATE), int(b * SAMPLE_RATE)
                 part = await client.transcribe(path, language or None, prompt, (sb - sa) / SAMPLE_RATE,
-                                               start_byte=sa * 4, length=(sb - sa) * 4)
+                                               start_byte=sa * 4, length=(sb - sa) * 4, model=model)
                 span = b - a
                 raw += [{**sg, "start": min(float(sg["start"]), span) + a, "end": min(float(sg["end"]), span) + a}
                         for sg in part.get("segments") or []]
@@ -452,10 +483,15 @@ class LiveManager:
             raise LiveError(503, "offline", str(e)) from e
         except WorkerBusy as e:
             raise LiveError(409, "busy", str(e)) from e
+        except WorkerModelNotInstalled as e:
+            raise LiveError(409, "model_missing", f"{DISPLAY[s.model]} isn't downloaded on {row['name']}") from e
         except WorkerError as e:
             raise LiveError(502, "error", str(e)) from e
         finally:
             gate.release()
+        took = time.monotonic() - t_start
+        prev = self.rtt.get(s.model)
+        self.rtt[s.model] = took if prev is None else prev + RTT_EMA * (took - prev)
         segs = clean_segments(sorted(raw, key=lambda x: x["start"]), max_end=dur)
         st = self.settings_fn()
         stereo = s.channels == 2

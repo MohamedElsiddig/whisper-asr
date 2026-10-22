@@ -11,7 +11,11 @@ export type ModelState =
 export function modelState(h: Health | null): ModelState {
   if (!h) return { kind: "ok" };
   const w = h.worker;
-  const d = w.download;
+  if (w.setup === "missing" || h.error === "worker_not_setup") return { kind: "ok" }; // the setup banner covers it
+  // P3.7: a download of another model (e.g. Large-v3 while Turbo is installed) isn't "the model is downloading".
+  const dRaw = w.download;
+  const own = (id?: string | null) => !id || id === w.model_id || id === w.suggested?.model_id;
+  const d = dRaw && own(dRaw.model_id) ? dRaw : null;
   if (d?.status === "running") {
     const total = d.total || w.suggested?.size_bytes || 0;
     return { kind: "downloading", bytes: d.bytes, total, pct: total ? Math.min(100, Math.round((d.bytes / total) * 100)) : 0 };

@@ -41,6 +41,13 @@ class Settings(BaseSettings):
     chromium_path: str = "/usr/bin/chromium"
     default_speed_x: float = 25.0
     app_internal_url: str = "http://127.0.0.1:9000"  # used by the stdio MCP proxy
+    # Worker setup status written by `make up` / `make setup-worker` (run/ is bind-mounted read-only).
+    worker_setup_file: str = "/host-run/worker-setup.json"
+    # Decision 27: SETUP_MODE in .env (make up asks): "full" | "app-only" (no local worker; remote workers only).
+    setup_mode: str = ""
+    # Decision 29: the host helper's output (run/helper via the read-only run/ mount) and its request folder (rw).
+    helper_dir: str = "/host-run/helper"
+    helper_requests_dir: str = "/host-helper/requests"
     api_key: str = ""  # optional: if set, /v1 and /openai/v1 require "Authorization: Bearer <API_KEY>"
 
     def retention_seed(self, name: str) -> int | None:

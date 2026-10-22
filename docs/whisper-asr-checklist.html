@@ -20,15 +20,17 @@ tr:last-child td{border-bottom:0}td:first-child{font-variant-numeric:tabular-num
 <tr><td>P1.5</td><td>Workers and model detection</td><td>Choose which machine transcribes, use the laptop&#x27;s existing Whisper as-is, model-missing banner with download, Auto detect-first, key-based model lists</td><td><span class="pill done">Done</span> Done (QA passed 21 Oct)</td></tr>
 <tr><td>P1.6</td><td>Calls and polish</td><td>Record mic + call audio with You / Others labels, documents panel, actions on top, Upload another, visible buttons, regrouped toolbar, button contrast, watchdog, filler filter, git repo</td><td><span class="pill done">Done</span> Done (final QA passed 22 Oct); your test next</td></tr>
 <tr><td>P3.4</td><td>Safe recording (bug) + call filler fix</td><td>Recording keeps going when you switch pages; a recording bar on every page; partial audio is saved, never discarded; crash recovery; confirm before closing the tab; remove fake &quot;Thank you&quot; lines on calls</td><td><span class="pill done">Done</span> Done (QA passed 22 Oct)</td></tr>
-<tr><td>P3.5</td><td>Live transcription</td><td>Optional live transcript while recording (on/off switch); text appears a few seconds behind the speakers, labelled You/Others on calls, Mark moments; the full-quality pass replaces it on Stop</td><td><span class="pill part">Partly</span> Fully deployed 22 Oct (Live, Mark, latency switch, recorder layout, marks in documents); QA running</td></tr>
-<tr><td>P3.7</td><td>More accurate local model</td><td>Download Whisper large-v3 (full, 3.1 GB) into LM Studio; choose Turbo or Large-v3 per worker and per job; Live always uses Turbo; A/B test on your recordings to pick the default</td><td><span class="pill part">Partly</span> Design approved (Live model selectable too); being built; downloading Large-v3</td></tr>
-<tr><td>P4</td><td>Speakers</td><td>Speaker diarization: count speakers and label Speaker 1/2/3, rename them, combine with You/Others on calls</td><td><span class="pill todo">Not yet</span> Planned (after P3.5)</td></tr>
-<tr><td>P5</td><td>Meet and Teams</td><td>Import recorded or transcribed Google Meet and Microsoft Teams meetings with real participant names, attendance, title and calendar; keep local Whisper for the text and use the official transcript for who-spoke-when</td><td><span class="pill todo">Not yet</span> Planned (after P4)</td></tr>
+<tr><td>P3.5</td><td>Live transcription</td><td>Optional live transcript while recording (on/off switch); text appears a few seconds behind the speakers, labelled You/Others on calls, Mark moments; the full-quality pass replaces it on Stop</td><td><span class="pill done">Done</span> Done (QA passed 22 Oct; a live-language accuracy fix ships with the next deploy)</td></tr>
+<tr><td>P3.7</td><td>More accurate local model</td><td>Download Whisper large-v3 (full, 3.1 GB) into LM Studio; choose Turbo or Large-v3 per worker and per job; Live always uses Turbo; A/B test on your recordings to pick the default</td><td><span class="pill done">Done</span> Done (QA passed 22 Oct): Large-v3 default for final transcripts, Turbo for live; This machine card; mic picker and quiet-mic warning; no speech on your mic</td></tr>
+<tr><td>P3.8</td><td>Vocabulary, quiet speech, search, import</td><td>A saved list of names and terms used on every job and live session (learns from your fixes); quiet or whispered speech boosted before transcribing; search across all transcripts; transcribe from a YouTube or audio link</td><td><span class="pill todo">Not yet</span> Planned (after P3.7)</td></tr>
+<tr><td>P4</td><td>Speakers</td><td>Speaker diarization: count speakers and label Speaker 1/2/3, rename them, combine with You/Others on calls; voice fingerprints remember people across meetings</td><td><span class="pill todo">Not yet</span> Planned (after P3.5)</td></tr>
+<tr><td>P5</td><td>Meet and Teams</td><td>Import recorded or transcribed Google Meet and Microsoft Teams meetings with real participant names, attendance, title and calendar; keep local Whisper for the text and use the official transcript for who-spoke-when ; first a calendar link (ICS, no admin setup) for meeting title and attendees; offer &quot;Record this call?&quot; when a call starts</td><td><span class="pill todo">Not yet</span> Planned (after P4)</td></tr>
 <tr><td>P6</td><td>Cloud transcription</td><td>Optional cloud transcription engines as workers: <strong>Groq and OpenAI</strong> (others later if wanted), chosen per job or as default, with keys in the UI; local stays the default</td><td><span class="pill todo">Not yet</span> Planned (after P5)</td></tr>
 <tr><td>P7</td><td>Laptop test</td><td>Add the RTX 4070 laptop&#x27;s existing Docker Whisper as a worker and test it on site</td><td><span class="pill todo">Not yet</span> Planned (you test later)</td></tr>
+<tr><td>P8</td><td>Dictation anywhere</td><td>Use OpenWhispr (free, open source) as the hotkey front end, pointed at this app&#x27;s local Whisper (<code>/v1</code>); add <code>/v1/audio/translations</code> so you can speak Arabic and paste English; a &quot;Use with OpenWhispr&quot; card. Building our own dictation app (with Polish mode and snippets) stays as the fallback</td><td><span class="pill todo">Not yet</span> Planned (after P7)</td></tr>
 <tr><td>P3</td><td>Real documents</td><td>Your own provider key generates both documents for real</td><td><span class="pill done">Done</span> Done (you tested it with OpenCode Go, 21 Oct)</td></tr>
 </tbody></table></div>
-<p>Order (owner, 22 Oct): P3.5 Live transcription → P3.7 Large-v3 model → P4 Speakers → P5 Meet and Teams → P6 Groq + OpenAI → P7 Laptop. Next phase starts when you say continue.</p>
+<p>Order (owner, 22 Oct): P3.5 Live transcription → P3.7 Large-v3 model → P3.8 Vocabulary + quiet speech → P4 Speakers → P5 Meet and Teams → P6 Groq + OpenAI → P7 Laptop → P8 Dictation. Next phase starts when you say continue.</p>
 <h2>Original request: 21 Oct 2026</h2>
 <div class="tw"><table><thead><tr><th>#</th><th>Owner asked for</th><th>Status</th><th>Where we are</th></tr></thead><tbody>
 <tr><td>1</td><td>An app using the local Whisper model I downloaded (the record-transcripting one)</td><td><span class="pill done">Done</span></td><td>Uses the large-v3-turbo model from LM Studio on the Mac GPU, at about 35–45× realtime. A 26-minute meeting takes about 40 seconds.</td></tr>
@@ -78,17 +80,29 @@ tr:last-child td{border-bottom:0}td:first-child{font-variant-numeric:tabular-num
 <tr><td>Recording must not stop or be lost when I switch to another page (bug found 22 Oct)</td><td><span class="pill done">Done</span></td></tr>
 <tr><td>Remove fake &quot;Thank you.&quot; lines on my side of call recordings</td><td><span class="pill done">Done</span></td></tr>
 <tr><td>Show the hidden (filtered) lines in the app when I want to see them</td><td><span class="pill todo">Not yet</span> Later (needs a small design)</td></tr>
-<tr><td>See the transcript live while recording, with an option to switch live transcription on or off</td><td><span class="pill part">Partly</span> Being built (P3.5)</td></tr>
-<tr><td>Mark important moments during a meeting (Mark button or M key) and see them in the transcript and documents</td><td><span class="pill part">Partly</span> Being built (P3.5)</td></tr>
+<tr><td>See the transcript live while recording, with an option to switch live transcription on or off</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Mark important moments during a meeting (Mark button or M key) and see them in the transcript and documents</td><td><span class="pill done">Done</span></td></tr>
 <tr><td>Option to transcribe with Groq or OpenAI instead of the Mac</td><td><span class="pill todo">Not yet</span> P6</td></tr>
-<tr><td>Use the more accurate Whisper large-v3 model (download it, choose per job; Live stays on Turbo)</td><td><span class="pill todo">Not yet</span> P3.7</td></tr>
+<tr><td>Warn me when my mic is too quiet, and let me pick the microphone (quiet-mic issue, 22 Oct call)</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Detect this machine and set it up as a worker from the app (host helper)</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Use the more accurate Whisper large-v3 model (download it, choose per job; Live stays on Turbo)</td><td><span class="pill done">Done</span></td></tr>
 <tr><td>Detect how many people spoke and tell them apart (speaker diarization)</td><td><span class="pill todo">Not yet</span> P4</td></tr>
 <tr><td>Connect Google Meet: import recorded meetings with participant names and attendance</td><td><span class="pill todo">Not yet</span> P5</td></tr>
 <tr><td>Connect Microsoft Teams: import recorded meetings with participant names and attendance</td><td><span class="pill todo">Not yet</span> P5</td></tr>
 <tr><td>Name the real speakers on transcripts using the meeting&#x27;s own transcript, while keeping local Whisper quality</td><td><span class="pill todo">Not yet</span> P5</td></tr>
 <tr><td>Documents list the actual attendees, meeting title and date, with action items owned by named people</td><td><span class="pill todo">Not yet</span> P5</td></tr>
 <tr><td>A handoff note so another session can continue</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Personal vocabulary: names and terms remembered for every job, learning from my corrections (from Wispr Flow)</td><td><span class="pill todo">Not yet</span> P3.8</td></tr>
+<tr><td>Boost quiet or whispered speech before transcribing (from Wispr Flow)</td><td><span class="pill todo">Not yet</span> P3.8</td></tr>
+<tr><td>Dictate into any app with a hotkey, using the local model (OpenWhispr pointed at this app)</td><td><span class="pill todo">Not yet</span> P8</td></tr>
+<tr><td>Speak Arabic, paste English (translation dictation)</td><td><span class="pill todo">Not yet</span> P8</td></tr>
+<tr><td>Polish mode and snippets (OpenWhispr has them; own build only if needed)</td><td><span class="pill todo">Not yet</span> P8</td></tr>
+<tr><td>Search across all my transcripts, by words or meaning (from OpenWhispr)</td><td><span class="pill todo">Not yet</span> P3.8</td></tr>
+<tr><td>Transcribe from a YouTube or audio link (from OpenWhispr)</td><td><span class="pill todo">Not yet</span> P3.8</td></tr>
+<tr><td>Remember people&#x27;s voices across meetings; a speaker rename sticks (from OpenWhispr)</td><td><span class="pill todo">Not yet</span> P4</td></tr>
+<tr><td>Calendar link (ICS) for meeting title and attendees, no admin setup (from OpenWhispr)</td><td><span class="pill todo">Not yet</span> P5</td></tr>
+<tr><td>Offer &quot;Record this call?&quot; when a Teams, Meet or Slack call starts (from OpenWhispr)</td><td><span class="pill todo">Not yet</span> P5</td></tr>
 <tr><td>OpenCode Go works from this app (it needs a session header and its own app name)</td><td><span class="pill done">Done</span></td></tr>
 </tbody></table></div>
-<p><strong>Score:</strong> 44 done · 2 partly · 9 not yet (55 items)</p>
+<p><strong>Score:</strong> 49 done · 0 partly · 18 not yet (67 items)</p>
 </main></body></html>

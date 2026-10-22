@@ -11,7 +11,8 @@ from whisper_app.worker_client import WorkerBusy, WorkerError, WorkerOffline
 
 ENV_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY", "OPENAI_MODEL", "OPENCODE_MODEL",
             "WORKER_TOKEN", "WORKER_URL", "AUDIO_RETENTION_DAYS", "MODEL_IDLE_UNLOAD_MIN", "DEFAULT_LANGUAGE",
-            "MAX_UPLOAD_MB", "HOST_HOME", "ALLOWED_DIRS", "HOST_OUTPUT_DIR", "DATA_DIR", "OUTPUT_DIR")
+            "MAX_UPLOAD_MB", "HOST_HOME", "ALLOWED_DIRS", "HOST_OUTPUT_DIR", "DATA_DIR", "OUTPUT_DIR",
+            "SETUP_MODE", "HELPER_DIR", "HELPER_REQUESTS_DIR", "WORKER_SETUP_FILE")
 
 
 class FakeWorker:
@@ -35,6 +36,9 @@ class FakeWorker:
         self.detect_fail: str | None = None
         self.detect_calls: list[dict] = []
         self.model_present = True
+        # P3.7: repo ids of the models downloaded on this fake worker
+        self.installed = {"mlx-community/whisper-large-v3-turbo", "mlx-community/whisper-large-v3-mlx"}
+        self.legacy = False      # a worker from before P3.7: /health has no `models` (ignores X-Options model)
         self.segments = [{"start": 0.0, "end": 1.5, "text": " مرحبا مرحبا مرحبا مرحبا "},
                          {"start": 1.5, "end": 2.9, "text": "access to GoDaddy"},
                          {"start": 2.9, "end": 3.0, "text": "   "}]
@@ -51,27 +55,38 @@ class FakeWorker:
     async def health(self):
         if not self.online or self.health_down:
             raise WorkerOffline("fake offline")
+        h = await self._health()
+        if self.legacy:
+            for k in ("models", "models_root", "models_root_kind"):
+                h.pop(k)
+        return h
+
+    async def _health(self):
         return {"online": True, "model_loaded": bool(self.calls), "device": "Apple M5 Max", "runtime": "metal · mlx",
                 "model": "large-v3-turbo", "model_path": "/m", "model_present": self.model_present,
                 "backend": "mlx", "model_id": "mlx-community/whisper-large-v3-turbo", "dtype": "fp16",
                 "active_mem_bytes": 1600 << 20 if self.calls else 0, "peak_mem_bytes": 2000 << 20,
                 "total_mem_bytes": 36 << 30, "idle_unload_min": self.idle, "last_used_at": None, "uptime_sec": 1,
-                "pid": self.pid, "started_at": f"2026-10-22T08:00:{self.pid % 60:02d}Z"}
+                "pid": self.pid, "started_at": f"2026-10-22T08:00:{self.pid % 60:02d}Z",
+                "models": [{"id": m, "name": m.rsplit("/", 1)[-1], "present": m in self.installed, "loaded": False,
+                            "size_bytes": 1000} for m in ("mlx-community/whisper-large-v3-turbo",
+                                                          "mlx-community/whisper-large-v3-mlx")],
+                "models_root": "/Users/test/.lmstudio/models", "models_root_kind": "lmstudio"}
 
     async def set_config(self, idle):
         self.config_calls.append(idle)
         self.idle = idle
         return await self.health()
 
-    async def detect(self, pcm_path, start_byte, length):
+    async def detect(self, pcm_path, start_byte, length, model=None):
         if not self.online:
             raise WorkerOffline("fake offline")
-        self.detect_calls.append({"start_byte": start_byte, "bytes": length, "pcm": pcm_path})
+        self.detect_calls.append({"start_byte": start_byte, "bytes": length, "pcm": pcm_path, "model": model})
         if self.detect_fail:
             raise WorkerError(self.detect_fail)
         return {"language": self.detected, "probability": self.detect_prob}
 
-    async def transcribe(self, pcm_path, language, prompt, audio_sec, start_byte=0, length=None):
+    async def transcribe(self, pcm_path, language, prompt, audio_sec, start_byte=0, length=None, model=None):
         if not self.online:
             raise WorkerOffline("fake offline")
         if self.busy_times:
@@ -81,15 +96,19 @@ class FakeWorker:
             self.stall_once = False
             from whisper_app.worker_client import WorkerTimeout
             raise WorkerTimeout("worker call timed out at fake/transcribe")
+        if model and model not in self.installed:
+            from whisper_app.worker_client import WorkerModelNotInstalled
+            raise WorkerModelNotInstalled(f"model_not_installed: {model}")
         size = os.path.getsize(pcm_path) - start_byte if length is None else length
         self.calls.append({"language": language, "prompt": prompt, "bytes": size, "audio_sec": audio_sec,
-                           "start_byte": start_byte, "pcm": pcm_path})
+                           "start_byte": start_byte, "pcm": pcm_path, "model": model})
         if self.gate is not None:
             await self.gate.wait()
         await asyncio.sleep(0.01)
         if self.fail:
             raise WorkerError(self.fail)
-        segs = self.segments_fn(audio_sec) if self.segments_fn else self.segments
+        segs = self.segments_fn(audio_sec, model) if self.segments_fn and self.segments_fn.__code__.co_argcount == 2 \
+            else self.segments_fn(audio_sec) if self.segments_fn else self.segments
         return {"language": language or self.detected, "segments": segs, "processing_sec": 0.1}
 
 
@@ -113,7 +132,10 @@ def settings(tmp_path, host, clean_env):
     (tmp_path / "static").mkdir()
     return Settings(data_dir=str(tmp_path / "data"), output_dir=str(tmp_path / "out"), host_home=str(host),
                     host_output_dir="/Users/test/Downloads/whisper-asr", static_dir=str(tmp_path / "static"),
-                    worker_retry_sec=0.05, worker_probe_ttl=0.05, worker_token="x" * 20)
+                    worker_retry_sec=0.05, worker_probe_ttl=0.05, worker_token="x" * 20,
+                    # never the real run/helper mounts (make test runs in the app image with them mounted)
+                    helper_dir=str(tmp_path / "helper"), helper_requests_dir=str(tmp_path / "helper" / "requests"),
+                    worker_setup_file=str(tmp_path / "worker-setup.json"))
 
 
 @pytest.fixture(scope="session")

@@ -1,14 +1,18 @@
 # Whisper ASR. Host stays clean: only docker + the existing ~/whisper-env are used.
 SHELL := /bin/bash
-PY    := $(HOME)/whisper-env/bin/python
+# the worker's Python: .worker-env/ (made by make setup-worker or the app) if present, else ~/whisper-env
+PY    := $(shell sh worker/setup.sh python)
 PID   := run/worker.pid
 LOG   := run/worker.log
 URL   := http://127.0.0.1:9000
+MODE  ?=
+UP_APP ?= docker compose up -d --build app
+TRIES ?= 1 2 3 4 5 6 7 8 9 10
 
-.PHONY: init up down restart worker worker-start worker-stop dev logs status test clean
+.PHONY: helper-start helper-stop init up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker
 
 init:  ## create .env (with a random WORKER_TOKEN), run/ and ~/Downloads/whisper-asr
-	@mkdir -p run "$(HOME)/Downloads/whisper-asr"
+	@mkdir -p run/helper/requests "$(HOME)/Downloads/whisper-asr"
 	@[ -f .env ] || { cp .env.example .env; chmod 600 .env; echo "created .env"; }
 	@if ! grep -qE '^WORKER_TOKEN=.{16,}' .env; then \
 	  tok=$$(openssl rand -hex 24); \
@@ -17,32 +21,39 @@ init:  ## create .env (with a random WORKER_TOKEN), run/ and ~/Downloads/whisper
 	@tz=$$(readlink /etc/localtime | sed 's#.*/zoneinfo/##'); \
 	  if [ -n "$$tz" ] && grep -q '^TZ=UTC$$' .env; then sed -i '' "s#^TZ=UTC#TZ=$$tz#" .env; echo "TZ=$$tz"; fi
 
-up: init  ## build + start the app container and the native worker
-	docker compose up -d --build app
-	@$(MAKE) --no-print-directory worker-start
+up: init  ## build + start the app and the native worker; MODE=app-only = no local worker (decision 27)
+	@d=$$(MODE="$(MODE)" sh worker/setup.sh up) || exit $$?; \
+	  sh worker/host-helper.sh start || exit $$?; \
+	  $(UP_APP) || exit $$?; \
+	  case "$$d" in \
+	    start) $(MAKE) --no-print-directory worker-start ;; \
+	    app-only) if [ -f $(PID) ] && kill -0 $$(cat $(PID)) 2>/dev/null; then \
+	        echo "note: a local worker is still running (make worker-stop stops it)"; fi ;; \
+	    *) echo "(the app is up and shows \"Worker not set up\" until then)" ;; \
+	  esac
 	@$(MAKE) --no-print-directory status
 
+setup-worker:  ## fresh Mac: venv + mlx-whisper in .worker-env/ (or reuse ~/whisper-env); DRY_RUN=1 to preview
+	@sh worker/setup.sh setup
+
+uninstall-worker:  ## remove .worker-env/ (never ~/whisper-env)
+	@$(MAKE) --no-print-directory worker-stop
+	@sh worker/setup.sh uninstall
+
 worker-start:  ## start the worker under worker/supervisor.sh (restarts it when it exits; pid = supervisor)
-	@if [ -f $(PID) ] && kill -0 $$(cat $(PID)) 2>/dev/null; then \
-	  echo "worker already running (supervisor pid $$(cat $(PID)))"; \
-	else \
-	  set -a; . ./.env; set +a; \
-	  SUPERVISOR_STOP=run/worker.stop nohup sh worker/supervisor.sh $(PY) worker/worker.py >> $(LOG) 2>&1 & echo $$! > $(PID); \
-	  printf "starting worker (first start imports mlx, up to ~60 s)"; \
-	  for i in $$(seq 1 90); do \
-	    kill -0 $$(cat $(PID)) 2>/dev/null || { echo; echo "worker failed to start, see $(LOG)"; tail -5 $(LOG); exit 1; }; \
-	    curl -fs -m 2 -H "X-Worker-Token: $$WORKER_TOKEN" http://127.0.0.1:9001/health >/dev/null && break; \
-	    printf .; sleep 1; done; echo; echo "worker started (supervisor pid $$(cat $(PID)), log $(LOG))"; \
-	fi
+	@sh worker/setup.sh worker-start
 
 worker-stop:
-	@touch run/worker.stop; \
-	if [ -f $(PID) ] && kill -0 $$(cat $(PID)) 2>/dev/null; then \
-	  pkill -TERM -P $$(cat $(PID)) 2>/dev/null; kill $$(cat $(PID)) 2>/dev/null; \
-	  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do kill -0 $$(cat $(PID)) 2>/dev/null || break; sleep 0.5; done; \
-	  echo "worker stopped"; fi; rm -f $(PID)
+	@sh worker/setup.sh worker-stop
 
-down:  ## stop the app container and the worker
+helper-start:  ## the host helper (decision 29): lets the app set up / start / stop the local worker
+	@sh worker/host-helper.sh start
+
+helper-stop:
+	@sh worker/host-helper.sh stop
+
+down:  ## stop the host helper, the app container and the worker
+	@sh worker/host-helper.sh stop
 	-docker compose --profile dev down
 	@$(MAKE) --no-print-directory worker-stop
 
@@ -53,6 +64,7 @@ worker: init worker-stop  ## run the worker in the foreground
 
 dev: init  ## uvicorn --reload + Vite (http://localhost:5173), worker in background
 	-docker compose stop app
+	@sh worker/host-helper.sh start
 	@$(MAKE) --no-print-directory worker-start
 	docker compose --profile dev up --build app-dev web-dev
 
@@ -60,9 +72,10 @@ logs:
 	docker compose logs -f --tail=100 app & tail -n 50 -f $(LOG); kill %1 2>/dev/null || true
 
 status:
+	@sh worker/host-helper.sh status
 	@if [ -f $(PID) ] && kill -0 $$(cat $(PID)) 2>/dev/null; then echo "worker: running (pid $$(cat $(PID)))"; else echo "worker: stopped"; fi
 	@docker compose ps --format 'table {{.Name}}\t{{.Status}}\t{{.Ports}}'
-	@for i in 1 2 3 4 5 6 7 8 9 10; do curl -fs $(URL)/api/health >/dev/null && break; sleep 1; done; \
+	@for i in $(TRIES); do curl -fs $(URL)/api/health >/dev/null && break; sleep 1; done; \
 	  curl -s $(URL)/api/health | head -c 600; echo
 
 test: init  ## pytest inside the app image (no live paid API calls)
