@@ -341,7 +341,7 @@ Node.js security release of 2026-10-21 (CVE-2026-111497 Brotli RCE, -106069, -10
 1. Read the QA report, confirm the fixes, then do your own browser check: 2560 + 390, light and dark, every page, and the Auto-language result.
 2. Build change 11 (approved): backend `workers` table + routing + OpenAI-compatible worker client + model detection/download API, and the UI per the mockup. Then QA it.
    - The owner's **Linux RTX 4070 laptop already runs Docker with a Whisper container.** **Confirmed 2026-10-22, not a guess:**
-     container `whisper-asr-api` at `http://192.168.1.50:9000/v1` (the same box as the old `192.168.1.50`), OpenAI-compatible,
+     container `whisper-asr-api` at `http://gpu-laptop:9000/v1` (the same box as the old `192.168.1.50`), OpenAI-compatible,
      `GET /v1/models`, `GET /health`, `POST /v1/audio/transcriptions`, `POST /v1/audio/translations`, `large-v3-turbo` fp16, keyless.
    - Plan: worker kind **OpenAI-compatible** uses it as-is — verified against `OpenAICompatWorker` in this repo, whose probes and
      `verbose_json`-then-`json` path all exist there. **No CUDA worker of our own is needed.** Details: `docs/CONSOLIDATION.md` §3.
