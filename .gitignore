@@ -10,3 +10,9 @@ design/whisper-ui/review-out/
 *.log
 .private/
 .worker-env/
+
+# vendored CUDA worker: never commit the 3.1 GB cache or real transcripts
+worker/cuda/models/
+worker/cuda/data/
+worker/cuda/shots/
+worker/cuda/audio/

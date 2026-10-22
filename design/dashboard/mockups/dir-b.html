@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Direction B — Drop-first</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { overflow: hidden; display: flex; flex-direction: column; }
+  .head { height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 24px; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .mark { width: 26px; height: 26px; border-radius: 8px; background: linear-gradient(145deg,#2563eb,#7c3aed); display: grid; place-items: center; }
+  .mark svg { width: 14px; height: 14px; stroke: #fff; }
+  .head b { font-size: 13px; font-weight: 600; }
+  .head .cr { font-size: 11.5px; color: var(--muted-2); }
+  .head .grow { flex: 1; }
+  .head a { font-size: 12.5px; color: var(--muted); text-decoration: none; font-weight: 550; }
+
+  .wrap { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0,1fr) 300px; gap: 18px; padding: 20px 24px; max-width: 1240px; width: 100%; margin: 0 auto; }
+  .left { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+  .right { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+
+  .hero { border: 1.5px dashed var(--border-strong); border-radius: 16px; background: var(--surface); padding: 26px 24px; text-align: center; box-shadow: var(--shadow); }
+  .hero .ring { width: 58px; height: 58px; border-radius: 50%; margin: 0 auto 12px; display: grid; place-items: center; background: var(--accent-soft); border: 1px solid var(--accent-line); color: var(--accent); }
+  .hero .ring svg { width: 24px; height: 24px; }
+  .hero h2 { margin: 0 0 4px; font-size: 17px; font-weight: 600; letter-spacing: -.3px; }
+  .hero p { margin: 0 0 14px; font-size: 12px; color: var(--muted); }
+  .hero .row { display: flex; gap: 8px; justify-content: center; align-items: center; }
+  .hero .hint { margin-top: 12px; font-size: 11px; color: var(--muted-2); }
+
+  .result { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .rhead { display: flex; align-items: center; gap: 9px; padding: 12px 15px; border-bottom: 1px solid var(--border); }
+  .rhead .fn { font-size: 12.5px; font-weight: 600; }
+  .rhead .mt { font-size: 11px; color: var(--muted); }
+  .rhead .grow { flex: 1; }
+  .rbody { padding: 14px 15px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .tbox { flex: 1; min-height: 0; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 13px 15px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .rfoot { display: flex; gap: 7px; padding: 10px 14px; border-top: 1px solid var(--border); align-items: center; }
+  .rfoot .grow { flex: 1; }
+
+  .hist { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .hrow { display: flex; align-items: center; gap: 9px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+  .hrow:last-child { border-bottom: 0; }
+  .hrow .ico { width: 24px; height: 24px; border-radius: 7px; background: var(--surface-2); border: 1px solid var(--border); display: grid; place-items: center; color: var(--muted); flex: none; }
+  .hrow .ico svg { width: 12px; height: 12px; }
+  .hrow .t { min-width: 0; flex: 1; }
+  .hrow .t b { display: block; font-size: 12px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hrow .t span { font-size: 10.5px; color: var(--muted-2); }
+  .hrow .sp { font-size: 11.5px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  .foot { border-top: 1px solid var(--border); background: var(--surface); padding: 9px 24px; display: flex; gap: 14px; align-items: center; font-size: 11.5px; color: var(--muted); }
+  .foot .grow { flex: 1; }
+  @media (max-width: 700px) {
+    body { overflow: auto; }
+    .head { padding: 0 14px; gap: 8px; }
+    .head a { display: none; }
+    .wrap { grid-template-columns: minmax(0,1fr); padding: 12px; gap: 12px; height: auto; }
+    .hero { padding: 20px 16px; }
+    .hero .row { flex-wrap: wrap; }
+    .transcript { font-size: 15.5px; }
+    .rfoot, .chips { flex-wrap: wrap; }
+    .foot { flex-wrap: wrap; gap: 8px 12px; }
+    .foot .mono { font-size: 10.5px; }
+  }
+</style>
+</head>
+<body>
+<header class="head">
+  <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round"><path d="M12 3v18M7 8v8M17 8v8M3 11v2M21 11v2"/></svg></div>
+  <b>Whisper ASR</b><span class="cr">gpu-laptop</span>
+  <div class="grow"></div>
+  <a href="#">History</a>
+  <a href="#">API</a>
+  <span class="pill"><i class="dot"></i>Healthy</span>
+</header>
+
+<div class="wrap">
+  <div class="left">
+    <section class="hero">
+      <div class="ring"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 16V4m0 0L7 9m5-5 5 5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></div>
+      <h2>Drop a voice note or recording</h2>
+      <p>Arabic and English, auto-detected. Up to 200 MB per file.</p>
+      <div class="row">
+        <button class="btn primary">Choose file</button>
+        <button class="btn">Record from mic</button>
+      </div>
+      <div class="hint">large-v3-turbo · cuda float16 · ~24× realtime</div>
+    </section>
+
+    <section class="card result">
+      <div class="rhead">
+        <div>
+          <div class="fn">clip20.ogg</div>
+          <div class="mt">20.0 s · Arabic · just now</div>
+        </div>
+        <div class="grow"></div>
+        <span class="chip accent">transcribed in 1.38 s</span>
+      </div>
+      <div class="rbody">
+        <div class="tbox">
+          <div class="transcript">لا أقلص بسنة، بسانة، بس إذا وضحت البكتر وبدأنا الآن مئة بالمئة نشتغل على هاي التاسك بالشكل الواضح، ويأني لا أعتقد أن تأخذ وقت كثير منك، يعني ما بدي أقول إنه ما بدي أحطك بمأزق بس قصدي…</div>
+        </div>
+        <div class="chips">
+          <span class="chip">20.0 s audio</span>
+          <span class="chip">1.38 s processing</span>
+          <span class="chip">14.5× realtime</span>
+          <span class="chip">5 segments</span>
+          <span class="chip">ar</span>
+        </div>
+      </div>
+      <div class="rfoot">
+        <button class="btn">Copy text</button>
+        <button class="btn">.srt</button>
+        <button class="btn">.vtt</button>
+        <div class="grow"></div>
+        <button class="btn primary">New</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="right">
+    <section class="card hist" style="flex:none">
+      <div class="card-hd"><h3>Recent</h3><span class="sub">last 5</span></div>
+      <div class="hrow"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/></svg></div><div class="t"><b>conversation.m4a</b><span>26:14 · ar · Arabic</span></div><div class="sp">23.6×</div></div>
+      <div class="hrow"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/></svg></div><div class="t"><b>clip20.ogg</b><span>00:20 · ar · Arabic</span></div><div class="sp">14.5×</div></div>
+      <div class="hrow"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/></svg></div><div class="t"><b>voice-note-1432.ogg<span class="sample">sample</span></b><span>00:11 · ar · Arabic</span></div><div class="sp">12.7×</div></div>
+      <div class="hrow"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/></svg></div><div class="t"><b>standup.m4a<span class="sample">sample</span></b><span>18:04 · en · English</span></div><div class="sp">25.7×</div></div>
+      <div class="hrow"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/></svg></div><div class="t"><b>interview.wav<span class="sample">sample</span></b><span>47:22 · en · English</span></div><div class="sp">23.5×</div></div>
+    </section>
+
+    <section class="card">
+      <div class="card-hd"><h3>Device</h3><span class="sub">idle</span></div>
+      <div style="padding:13px 15px; display:flex; flex-direction:column; gap:11px">
+        <div>
+          <div style="display:flex; justify-content:space-between; margin-bottom:6px"><span class="label">VRAM</span><span class="num" style="font-size:11.5px">2.2 / 8.0 GB</span></div>
+          <div class="bar"><i style="width:28%"></i></div>
+        </div>
+        <dl class="kv" style="margin:0">
+          <dt>GPU</dt><dd>RTX 4070 L</dd>
+          <dt>Temp</dt><dd>38 °C</dd>
+          <dt>Model</dt><dd>large-v3-turbo</dd>
+        </dl>
+      </div>
+    </section>
+  </div>
+</div>
+
+<footer class="foot">
+  <span class="pill" style="padding:3px 9px; font-size:11px"><i class="dot"></i>ok</span>
+  <span class="mono">192.168.1.50:9000/v1/audio/transcriptions</span>
+  <div class="grow"></div>
+  <span>uptime 27 min</span><span>·</span><span>0 jobs queued</span>
+</footer>
+<script>
+  if (new URLSearchParams(location.search).get('theme') === 'dark') document.body.classList.add('dark');
+</script>
+</body>
+</html>

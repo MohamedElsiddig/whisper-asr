@@ -1,0 +1,32 @@
+# OpenAI-compatible transcription API + dashboard, on top of the existing CUDA whisper image.
+# No model download here: faster-whisper pulls from the mounted HF cache in /models.
+# No host toolchain: the frontend is plain HTML/CSS/JS, so there is nothing to compile
+# and nothing installed on the laptop beyond Docker itself.
+FROM whisper-asr:cuda
+
+ENV PYTHONUNBUFFERED=1 \
+    HF_HOME=/models \
+    WHISPER_MODEL=large-v3-turbo \
+    WHISPER_DEVICE=cuda \
+    WHISPER_COMPUTE=float16 \
+    DATA_DIR=/data \
+    PORT=9000
+
+RUN /usr/src/.venv/bin/pip install --no-cache-dir \
+      fastapi==0.115.6 uvicorn==0.34.0 python-multipart==0.0.20
+
+ENV LD_LIBRARY_PATH=/usr/src/.venv/lib/python3.11/site-packages/nvidia/cublas/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/cudnn/lib:$LD_LIBRARY_PATH
+
+WORKDIR /work
+COPY server.py /work/server.py
+COPY static /work/static
+
+RUN mkdir -p /data
+
+EXPOSE 9000
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 \
+  CMD /usr/src/.venv/bin/python3 -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:9000/health',timeout=3).status==200 else 1)"
+
+ENTRYPOINT ["/usr/src/.venv/bin/python3", "/work/server.py"]
+CMD []

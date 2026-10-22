@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Direction A — Console</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { overflow: hidden; }
+  .app { display: grid; grid-template-columns: 232px minmax(0,1fr); height: 100vh; }
+
+  /* ---------- rail ---------- */
+  .rail { border-right: 1px solid var(--border); background: var(--surface); display: flex; flex-direction: column; padding: 16px 12px; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 18px; }
+  .mark { width: 30px; height: 30px; border-radius: 9px; background: linear-gradient(145deg,#2563eb,#7c3aed); display: grid; place-items: center; }
+  .mark svg { width: 16px; height: 16px; stroke: #fff; }
+  .brand b { font-size: 13.5px; letter-spacing: -.1px; display: block; }
+  .brand span { font-size: 10.5px; color: var(--muted-2); letter-spacing: .3px; }
+  .nav { display: flex; flex-direction: column; gap: 2px; }
+  .nav a { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 9px; color: var(--muted); text-decoration: none; font-size: 12.5px; font-weight: 550; }
+  .nav a.on { background: var(--accent-soft); color: var(--accent); }
+  .nav a svg { width: 15px; height: 15px; }
+  .rail-spacer { flex: 1; }
+  .hostbox { border: 1px solid var(--border); border-radius: 11px; padding: 10px 11px; background: var(--surface-2); }
+  .hostbox .label { display: block; margin-bottom: 4px; }
+  .hostbox .val { font-size: 11.5px; font-weight: 600; }
+  .hostbox .mono { color: var(--muted); display: block; margin-top: 2px; }
+
+  /* ---------- main ---------- */
+  .main { display: flex; flex-direction: column; min-width: 0; }
+  .topbar { height: 62px; display: flex; align-items: center; gap: 12px; padding: 0 22px; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .topbar h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: -.2px; }
+  .topbar .crumb { font-size: 12px; color: var(--muted-2); }
+  .topbar .grow { flex: 1; }
+
+  .grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0,1fr) 336px; gap: 16px; padding: 16px 22px 20px; }
+  .col { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+
+  /* drop zone */
+  .dropzone { margin: 14px; border: 1.5px dashed var(--border-strong); border-radius: 12px; padding: 22px; text-align: center; background: var(--surface-2); }
+  .dropzone .ico { width: 40px; height: 40px; margin: 0 auto 10px; border-radius: 11px; background: var(--accent-soft); border: 1px solid var(--accent-line); display: grid; place-items: center; color: var(--accent); }
+  .dropzone .ico svg { width: 19px; height: 19px; }
+  .dropzone b { font-size: 13.5px; display: block; }
+  .dropzone p { margin: 4px 0 12px; font-size: 11.5px; color: var(--muted); }
+  .dropzone .row { display: flex; gap: 8px; justify-content: center; }
+
+  /* result */
+  .result { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .result-hd { display: flex; align-items: center; gap: 10px; padding: 13px 16px; border-bottom: 1px solid var(--border); }
+  .fileicon { width: 28px; height: 28px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border); display: grid; place-items: center; color: var(--muted); }
+  .fileicon svg { width: 14px; height: 14px; }
+  .result-hd .fname { font-size: 13px; font-weight: 600; }
+  .result-hd .meta { font-size: 11px; color: var(--muted); }
+  .result-body { flex: 1; min-height: 0; padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
+  .tbox { flex: 1; min-height: 0; border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; background: var(--surface-2); overflow: hidden; }
+  .stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
+  .stat .label { display: block; margin-bottom: 3px; }
+  .stat .v { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.3px; }
+  .stat .v small { font-size: 10.5px; font-weight: 500; color: var(--muted); margin-left: 2px; }
+  .result-ft { display: flex; gap: 7px; align-items: center; border-top: 1px solid var(--border); padding: 11px 16px; }
+  .result-ft .grow { flex: 1; }
+
+  /* system panel */
+  .sysbody { padding: 14px 16px; display: flex; flex-direction: column; gap: 13px; }
+  .gpu { display: flex; align-items: baseline; justify-content: space-between; }
+  .gpu .big { font-size: 20px; font-weight: 600; letter-spacing: -.5px; font-variant-numeric: tabular-nums; }
+  .gpu .big small { font-size: 11.5px; color: var(--muted); font-weight: 500; }
+  .spark { height: 42px; width: 100%; }
+  .recent { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .recent .tblwrap { overflow: hidden; flex: 1; }
+  td .dur { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .speed { font-variant-numeric: tabular-nums; font-weight: 550; }
+  /* ---------- phone (~390 px) ---------- */
+  @media (max-width: 700px) {
+    body { overflow: auto; }
+    .app { grid-template-columns: minmax(0,1fr); height: auto; }
+    .rail { display: none; }
+    .topbar { height: 54px; padding: 0 14px; gap: 8px; }
+    .topbar .crumb, .topbar .chip { display: none; }
+    .grid { grid-template-columns: minmax(0,1fr); padding: 12px; gap: 12px; height: auto; }
+    .dropzone { padding: 18px 14px; }
+    .stats { grid-template-columns: repeat(3, 1fr); grid-auto-rows: auto; }
+    .result-ft { flex-wrap: wrap; }
+    .transcript { font-size: 15.5px; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- rail -->
+  <aside class="rail">
+    <div class="brand">
+      <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M7 8v8M17 8v8M3 11v2M21 11v2"/></svg></div>
+      <div><b>Whisper ASR</b><span>gpu-laptop · RTX 4070</span></div>
+    </div>
+    <nav class="nav">
+      <a class="on" href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Z"/><path d="M19 11v1a7 7 0 0 1-14 0v-1M12 19v3"/></svg>Transcribe</a>
+      <a href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5M12 8v4l3 2"/></svg>History</a>
+      <a href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7.5h.01M7 17h.01"/></svg>System</a>
+      <a href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m8 9-3 3 3 3M16 9l3 3-3 3M13 5l-2 14"/></svg>API</a>
+    </nav>
+    <div class="rail-spacer"></div>
+    <div class="hostbox">
+      <span class="label">Endpoint</span>
+      <div class="val">OpenAI-compatible</div>
+      <span class="mono">192.168.1.50:9000/v1</span>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <h1>Transcribe</h1><span class="crumb">/ new</span>
+      <div class="grow"></div>
+      <span class="chip">large-v3-turbo <b>·</b> float16</span>
+      <span class="pill"><i class="dot"></i>Healthy · 38 °C</span>
+      <button class="btn ghost" aria-label="theme">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+      </button>
+    </header>
+
+    <div class="grid">
+      <div class="col">
+        <!-- upload -->
+        <section class="card">
+          <div class="card-hd">
+            <h3>New transcription</h3>
+            <span class="sub">200 MB max · serialised on one GPU</span>
+          </div>
+          <div class="dropzone">
+            <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 16V4m0 0L7 9m5-5 5 5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></div>
+            <b>Drop a recording here</b>
+            <p>OGG · WAV · M4A · MP3 · FLAC &nbsp;—&nbsp; or paste a path</p>
+            <div class="row">
+              <button class="btn primary">Choose file</button>
+              <button class="btn">Record</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- result -->
+        <section class="card result">
+          <div class="result-hd">
+            <div class="fileicon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></div>
+            <div>
+              <div class="fname">clip20.ogg</div>
+              <div class="meta">20.0 s · Arabic (ar) · 5 segments · just now</div>
+            </div>
+            <div class="grow" style="flex:1"></div>
+            <span class="chip accent">done</span>
+          </div>
+          <div class="result-body">
+            <div class="tbox">
+              <div class="transcript">لا أقلص بسنة، بسانة، بس إذا وضحت البكتر وبدأنا الآن مئة بالمئة نشتغل على هاي التاسك بالشكل الواضح، ويأني لا أعتقد أن تأخذ وقت كثير منك، يعني ما بدي أقول إنه ما بدي أحطك بمأزق بس قصدي…</div>
+            </div>
+            <div class="stats">
+              <div class="stat"><span class="label">Audio</span><div class="v">20.0<small>s</small></div></div>
+              <div class="stat"><span class="label">Processed</span><div class="v">1.38<small>s</small></div></div>
+              <div class="stat"><span class="label">Speed</span><div class="v">14.5<small>×</small></div></div>
+              <div class="stat"><span class="label">Language</span><div class="v">ar</div></div>
+              <div class="stat"><span class="label">Segments</span><div class="v">5</div></div>
+            </div>
+          </div>
+          <div class="result-ft">
+            <button class="btn">Copy text</button>
+            <button class="btn">.txt</button>
+            <button class="btn">.srt</button>
+            <button class="btn">.vtt</button>
+            <div class="grow"></div>
+            <button class="btn primary">New</button>
+          </div>
+        </section>
+      </div>
+
+      <!-- right column -->
+      <div class="col">
+        <section class="card">
+          <div class="card-hd"><h3>System</h3><span class="sub">live</span></div>
+          <div class="sysbody">
+            <div>
+              <div class="gpu"><span class="label">GPU memory</span><span class="num muted" style="font-size:11.5px">2.2 / 8.0 GB</span></div>
+              <div class="bar" style="margin-top:7px"><i style="width:28%"></i></div>
+            </div>
+            <svg class="spark" viewBox="0 0 300 42" preserveAspectRatio="none">
+              <defs><linearGradient id="g1" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".35"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>
+              <path d="M0 40 L20 39 L40 38 L60 40 L80 39 L100 37 L120 39 L140 12 L160 38 L180 39 L200 40 L220 38 L240 39 L260 37 L280 39 L300 40 L300 42 L0 42 Z" fill="url(#g1)"/>
+              <path d="M0 40 L20 39 L40 38 L60 40 L80 39 L100 37 L120 39 L140 12 L160 38 L180 39 L200 40 L220 38 L240 39 L260 37 L280 39 L300 40" fill="none" stroke="var(--accent)" stroke-width="1.6"/>
+            </svg>
+            <dl class="kv" style="margin:0">
+              <dt>Device</dt><dd>cuda · float16</dd>
+              <dt>Beam / VAD</dt><dd>5 · on</dd>
+              <dt>Utilisation</dt><dd>0 %</dd>
+              <dt>Uptime</dt><dd>27 min</dd>
+            </dl>
+          </div>
+        </section>
+
+        <section class="card recent">
+          <div class="card-hd"><h3>Recent</h3><span class="sub">last 5</span></div>
+          <div class="tblwrap">
+            <table>
+              <thead><tr><th>File</th><th>Audio</th><th>Speed</th></tr></thead>
+              <tbody>
+                <tr><td class="name">conversation.m4a</td><td class="dur">26:14</td><td class="speed">23.6×</td></tr>
+                <tr><td class="name">clip20.ogg</td><td class="dur">00:20</td><td class="speed">14.5×</td></tr>
+                <tr><td class="name">voice-note-1432.ogg<span class="sample">sample</span></td><td class="dur">00:11</td><td class="speed">12.7×</td></tr>
+                <tr><td class="name">standup.m4a<span class="sample">sample</span></td><td class="dur">18:04</td><td class="speed">25.7×</td></tr>
+                <tr><td class="name">interview.wav<span class="sample">sample</span></td><td class="dur">47:22</td><td class="speed">23.5×</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+  if (new URLSearchParams(location.search).get('theme') === 'dark') document.body.classList.add('dark');
+</script>
+</body>
+</html>

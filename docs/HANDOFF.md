@@ -9,9 +9,13 @@
 Read this first when continuing in a new session. Then read `design/whisper-ui/decisions.md`. Owner decisions there override everything, including the spec and mockups.
 
 > **Second codebase, one goal (2026-10-22):** read `docs/CONSOLIDATION.md` before P7 or any worker work.
-> It records the homelab worker container already running on the Linux laptop (built, healthy, measured),
-> the approved-but-unbuilt D4 monitoring design, the Linux deltas tested on that laptop, the port 9000
-> collision, and the six merge decisions waiting on the owner. **Nothing is merged yet.**
+> The homelab CUDA worker is **built, healthy and measured** on the Linux laptop, and its source is now
+> **inside this repo** at `worker/cuda/` (server, Dockerfile, compose, and the dashboard it actually
+> serves at `/`). Its design record is at `design/dashboard/`. The worker dashboard is built, not a
+> mockup: KPI tiles, speed chart, job log, upload and mic capture, with history in `data/jobs.jsonl`.
+> What is still open is not code — it is the six decisions in CONSOLIDATION §6 (ports, UI split,
+> Hermes routing, laptop runtime, theme) and the Linux support work in §4. **Files landed, trees not
+> merged.**
 
 ## What this is
 A local transcription console and API. The owner's LM Studio MLX model `~/.lmstudio/models/mlx-community/whisper-large-v3-turbo`

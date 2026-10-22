@@ -1,0 +1,38 @@
+services:
+  whisper-asr-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    image: whisper-asr-api:local
+    container_name: whisper-asr-api
+    restart: unless-stopped
+
+    gpus: all
+
+    ports:
+      - "9000:9000"
+
+    environment:
+      TZ: Asia/Dubai
+      WHISPER_MODEL: large-v3-turbo
+      WHISPER_DEVICE: cuda
+      WHISPER_COMPUTE: float16
+      WHISPER_MODEL_DIR: /models
+      HF_HOME: /models
+      DATA_DIR: /data
+      JOBS_MAX: "500"
+      PORT: "9000"
+      MAX_UPLOAD_MB: "200"
+
+    volumes:
+      - ./server.py:/work/server.py:ro
+      - ./static:/work/static:ro
+      - ./models:/models
+      - ./data:/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "/usr/src/.venv/bin/python3 -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:9000/health',timeout=3).status==200 else 1)\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s

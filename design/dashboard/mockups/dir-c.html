@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Direction C — Operations board</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
+  .head { height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 22px; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .mark { width: 26px; height: 26px; border-radius: 8px; background: linear-gradient(145deg,#2563eb,#7c3aed); display: grid; place-items: center; }
+  .mark svg { width: 14px; height: 14px; stroke: #fff; }
+  .head b { font-size: 13px; font-weight: 600; }
+  .head .cr { font-size: 11.5px; color: var(--muted-2); }
+  .head .grow { flex: 1; }
+
+  .body { flex: 1; min-height: 0; padding: 16px 22px 18px; display: flex; flex-direction: column; gap: 14px; }
+  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .tile { padding: 13px 15px; }
+  .tile .label { display: flex; align-items: center; gap: 6px; }
+  .tile .big { font-size: 24px; font-weight: 600; letter-spacing: -.7px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .tile .big small { font-size: 12px; color: var(--muted); font-weight: 500; letter-spacing: 0; }
+  .tile .sub { font-size: 11px; color: var(--muted); margin-top: 3px; }
+
+  .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0,1fr) 330px; gap: 14px; }
+  .lcol { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+  .rcol { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+
+  .chart { padding: 0 0 6px; }
+  .chartbox { padding: 12px 16px 4px; }
+  .chart svg { width: 100%; height: 128px; display: block; }
+  .legend { display: flex; gap: 14px; font-size: 11px; color: var(--muted); padding: 6px 16px 10px; align-items: center; }
+  .legend i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; margin-right: 5px; }
+
+  .log { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .log .wrap { flex: 1; min-height: 0; overflow: hidden; }
+  .st { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; color: var(--ok); }
+  .st .dot { width: 5px; height: 5px; }
+  .tname { display: flex; align-items: center; gap: 8px; }
+  .gl { font-size: 10.5px; font-weight: 600; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); padding: 1px 6px; border-radius: 5px; text-transform: uppercase; letter-spacing: .4px; }
+
+  .up { margin: 12px; border: 1.5px dashed var(--border-strong); border-radius: 11px; padding: 16px 12px; text-align: center; background: var(--surface-2); }
+  .up .ring { width: 36px; height: 36px; border-radius: 50%; margin: 0 auto 8px; display: grid; place-items: center; background: var(--accent-soft); border: 1px solid var(--accent-line); color: var(--accent); }
+  .up .ring svg { width: 16px; height: 16px; }
+  .up b { font-size: 12.5px; display: block; }
+  .up p { font-size: 11px; color: var(--muted); margin: 3px 0 10px; }
+
+  .endpoint { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .codebox { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; }
+  .codebox .mono { color: var(--text); display: block; word-break: break-all; line-height: 1.6; }
+  @media (max-width: 700px) {
+    body { overflow: auto; }
+    .head { padding: 0 12px; gap: 8px; }
+    .head .chip, .head .pill { display: none; }
+    .body { padding: 12px; gap: 12px; height: auto; }
+    .tiles { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+    .tile .big { font-size: 19px; }
+    .cols { grid-template-columns: minmax(0,1fr); }
+    .chart svg { height: 90px; }
+    table th:nth-child(1), table td:nth-child(1),
+    table th:nth-child(5), table td:nth-child(5) { display: none; }
+    td, th { padding: 9px 8px; }
+    .lcol { min-height: auto; gap: 12px; }
+    .log, .log .wrap { flex: none; min-height: auto; overflow: visible; }
+    .rcol { min-height: auto; }
+  }
+</style>
+</head>
+<body>
+<header class="head">
+  <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round"><path d="M12 3v18M7 8v8M17 8v8M3 11v2M21 11v2"/></svg></div>
+  <b>Whisper ASR</b><span class="cr">Operations</span>
+  <div class="grow"></div>
+  <span class="chip">large-v3-turbo</span>
+  <span class="pill"><i class="dot"></i>Healthy · 38 °C</span>
+  <button class="btn primary">Upload</button>
+</header>
+
+<div class="body">
+  <div class="tiles">
+    <div class="card tile">
+      <span class="label">Status</span>
+      <div class="big" style="color:var(--ok)">Healthy</div>
+      <div class="sub">health ok · model loaded</div>
+    </div>
+    <div class="card tile">
+      <span class="label">GPU memory</span>
+      <div class="big">2.2<small> / 8.0 GB</small></div>
+      <div class="bar" style="margin-top:8px"><i style="width:28%"></i></div>
+    </div>
+    <div class="card tile">
+      <span class="label">Throughput</span>
+      <div class="big">23.6<small>× realtime</small></div>
+      <div class="sub">median over last 7 jobs</div>
+    </div>
+    <div class="card tile">
+      <span class="label">Audio processed</span>
+      <div class="big">26.6<small> min today</small></div>
+      <div class="sub">7 jobs · 0 failed</div>
+    </div>
+  </div>
+
+  <div class="cols">
+    <div class="lcol">
+      <section class="card chart">
+        <div class="card-hd"><h3>Processing speed</h3><span class="sub">× realtime, last 24 h</span></div>
+        <div class="chartbox">
+          <svg viewBox="0 0 720 128" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="cg" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".30"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient>
+            </defs>
+            <g stroke="var(--border)" stroke-width="1">
+              <line x1="0" y1="24" x2="720" y2="24"/><line x1="0" y1="64" x2="720" y2="64"/><line x1="0" y1="104" x2="720" y2="104"/>
+            </g>
+            <path d="M0 104 L90 96 L180 88 L270 92 L360 74 L450 60 L540 52 L630 44 L720 40 L720 128 L0 128 Z" fill="url(#cg)"/>
+            <path d="M0 104 L90 96 L180 88 L270 92 L360 74 L450 60 L540 52 L630 44 L720 40" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>
+            <circle cx="720" cy="40" r="3.5" fill="var(--accent)"/>
+          </svg>
+        </div>
+        <div class="legend"><span><i style="background:var(--accent)"></i>× realtime</span><span class="muted">peak 26.1× · floor 12.7× · chart is sample data</span></div>
+      </section>
+
+      <section class="card log">
+        <div class="card-hd"><h3>Request log</h3><span class="sub">newest first</span></div>
+        <div class="wrap">
+          <table>
+            <thead><tr><th>Time</th><th>File</th><th>Audio</th><th>Lang</th><th>Speed</th><th>Status</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">17:56</td><td><div class="tname">conversation.m4a</div></td><td class="num">26:14.7</td><td><span class="gl">ar</span></td><td class="num">23.6×</td><td><span class="st"><i class="dot"></i>ok</span></td></tr>
+              <tr><td class="mono">17:55</td><td><div class="tname">clip20.ogg</div></td><td class="num">00:20.0</td><td><span class="gl">ar</span></td><td class="num">14.5×</td><td><span class="st"><i class="dot"></i>ok</span></td></tr>
+              <tr><td class="mono">16:41</td><td><div class="tname">voice-note-1432.ogg<span class="sample">sample</span></div></td><td class="num">00:11.4</td><td><span class="gl">ar</span></td><td class="num">12.7×</td><td><span class="st"><i class="dot"></i>ok</span></td></tr>
+              <tr><td class="mono">15:02</td><td><div class="tname">standup.m4a<span class="sample">sample</span></div></td><td class="num">18:04.2</td><td><span class="gl">en</span></td><td class="num">25.7×</td><td><span class="st"><i class="dot"></i>ok</span></td></tr>
+              <tr><td class="mono">13:20</td><td><div class="tname">interview.wav<span class="sample">sample</span></div></td><td class="num">47:22.8</td><td><span class="gl">en</span></td><td class="num">23.5×</td><td><span class="st"><i class="dot"></i>ok</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <div class="rcol">
+      <section class="card">
+        <div class="card-hd"><h3>New transcription</h3></div>
+        <div class="up">
+          <div class="ring"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 16V4m0 0L7 9m5-5 5 5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></div>
+          <b>Drop audio</b>
+          <p>or click to browse · 200 MB max</p>
+          <button class="btn primary" style="width:100%; justify-content:center">Choose file</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-hd"><h3>Runtime</h3><span class="sub">container</span></div>
+        <div class="endpoint">
+          <dl class="kv" style="margin:0">
+            <dt>Container</dt><dd>whisper-asr-api</dd>
+            <dt>Device</dt><dd>cuda · float16</dd>
+            <dt>Beam / VAD</dt><dd>5 · on</dd>
+            <dt>Max upload</dt><dd>200 MB</dd>
+            <dt>Queue</dt><dd>0 waiting</dd>
+            <dt>Uptime</dt><dd>27 min</dd>
+          </dl>
+          <div class="codebox">
+            <span class="label">Endpoint</span>
+            <span class="mono">192.168.1.50:9000/v1/audio/transcriptions</span>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+<script>
+  if (new URLSearchParams(location.search).get('theme') === 'dark') document.body.classList.add('dark');
+</script>
+</body>
+</html>

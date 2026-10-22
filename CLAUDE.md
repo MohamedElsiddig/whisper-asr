@@ -2,7 +2,7 @@
 
 Local transcription app: a Docker app (FastAPI + React) plus a native MLX worker using the LM Studio model on the Mac GPU.
 
-**Start every session by reading `docs/HANDOFF.md`** (original session id and resume command: `docs/SESSION.md`) (current state, next steps), then `design/whisper-ui/decisions.md`. Owner decisions are final and override the spec and mockups.
+**Start every session by reading `docs/HANDOFF.md`** (original session id and resume command: `docs/SESSION.md`) (current state, next steps), then `design/whisper-ui/decisions.md`. If the task involves the worker, the GPU box, ports or the dashboard, read `docs/CONSOLIDATION.md` first: the Linux CUDA worker is vendored at `worker/cuda/` and its dashboard design at `design/dashboard/`. Owner decisions are final and override the spec and mockups.
 
 - Host stays clean: build, dev and test only in Docker. Only `worker/worker.py` runs natively, with the existing `~/whisper-env`. Never install on the host.
 - UI changes: follow the `design-review` skill (mockup → CURRENT vs NEW at 2560×1440 and 390×844, 2× HD, one change at a time, `open` the images) before building.
