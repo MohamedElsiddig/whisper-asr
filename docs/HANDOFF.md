@@ -1,9 +1,10 @@
 # Handoff: Whisper ASR console (state as of 2026-10-21)
 
-> **Status (22 Oct, 15:32Z):** P3.7 is **done and deployed** (QA DEPLOY OK: host helper, This machine card, mic picker, quiet-mic, no speech on mic; Large-v3 default final model). Host helper pid in `run/`. Owner worker unchanged (<pid>/<pid>). Open minor issues: /api/host shows `error`/unreachable for ~5 s right after start/setup (cached worker probe; fix: drop the cache when a start/setup finishes); a cancel that lands after the last step succeeded ends `done`. **Stopped until the owner says continue** (next: P3.8).
+> **Status (22 Oct, 15:32Z):** P3.7 is **done and deployed** (QA DEPLOY OK: host helper, This machine card, mic picker, quiet-mic, no speech on mic; Large-v3 default final model). Host helper pid in `run/`. Owner worker unchanged (<pid>/<pid>). Open minor issues: /api/host shows `error`/unreachable for ~5 s right after start/setup (cached worker probe; fix: drop the cache when a start/setup finishes); a cancel that lands after the last step succeeded ends `done`. Published to GitHub as <commit> (sanitized, base for the next publish = local <commit>+). **Stopped until the owner says continue** (next: P3.8).
 
 - **Plan additions (owner, 22 Oct, from wisprflow.ai):** P3.8 after P3.7 = personal vocabulary (saved names/terms auto-sent as the prompt to every job + live; learn from transcript edits) and quiet-speech gain normalization. P8 after P7 = dictation anywhere (global hotkey + paste at cursor via the host helper, opt-in; mockups first), Polish mode (local LM Studio LLM by default, no paid calls without approval), optional snippets. Order: P3.7 → P3.8 → P4 → P5 → P6 → P7 → P8.
 - **More plan additions (owner, 22 Oct, from OpenWhispr, github.com/OpenWhispr/openwhispr, MIT):** P8 = use OpenWhispr's Self-Hosted mode against `http://localhost:9000/v1` (it POSTs multipart to `{url}/audio/transcriptions`, no auth, reads `{text}`, sends `prompt` from its dictionary; plain http OK on localhost); verify WebM input, add `/v1/audio/translations` (Whisper translate task), a "Use with OpenWhispr" card + README. Own dictation app only as fallback (owner said "add them all"; option A assumed, confirm). P3.8 += search across transcripts (full-text + semantic), import from YouTube/audio URL (yt-dlp in Docker). P4 += voice fingerprints (sherpa-onnx speaker embeddings; renames persist). P5 += ICS calendar link first (no admin), call auto-detect prompt; Integrations page laid out like OpenWhispr's (Meetings / Assistant / Developer groups, one card per integration).
+- **P3.8 += Clean up transcript (owner yes, 22 Oct):** optional button or auto step; sends the transcript + saved vocabulary to the owner's local LM Studio model (OpenAI-compatible, no cost) or a chosen provider; fixes names, terms and punctuation only, never meaning; non-destructive (original kept, Original / Cleaned switch, like the filler filter). Paid providers only with explicit opt-in. Mockup first.
 
 Read this first when continuing in a new session. Then read `design/whisper-ui/decisions.md`. Owner decisions there override everything, including the spec and mockups.
 
@@ -88,7 +89,7 @@ Live UI preview with sample data: container `whisper-ui-preview` → http://127.
   - **Owner data and safety:**
     - The 6 baseline jobs, provider, workers, settings and prompts hash-match the baseline.
     - The only additions are the owner's own new job `<job-id>`.
-    - Owner pids <pid> were never signalled. QA made 0 OpenCode calls; the 2 calls in the log are the owner's own Generate at 13:20Z.
+    - Owner pids <pid>/<pid> were never signalled. QA made 0 OpenCode calls; the 2 calls in the log are the owner's own Generate at 13:20Z.
     - `~/Downloads/New_Recording*_transcript.txt` were already missing at the start of the round (not removed by QA).
 - **QA round 5 (2026-10-22): P3.4 safe recording + decisions 21/22/22a: PASSED with 1 fix.**
   - **Suites:** backend 212, worker 6, web 88 (`node:22.23.4-slim`). All browser work ran in `whisper-asr-tools`. Recording tests ran on an isolated app (:9002) and test worker (:9012).
@@ -110,7 +111,7 @@ Live UI preview with sample data: container `whisper-ui-preview` → http://127.
   - **Recording bar:** meters 8 px, no header overlap, sticky, both themes and both viewports.
   - **Fixed:** mic-island segments are now clamped to the island (`app/src/whisper_app/runner.py`). Whisper pads short islands to 30 s, so a short real phrase could look ≥ 20 s and be dropped by the call rule. Test: `test_mic_island_segments_are_clamped_to_the_island`.
   - **Open:** the UI has no way to show filtered segments or `filtered_count` (decision 21 says "can be shown").
-  - **Owner data and safety:** hash-verified untouched; owner pids <pid> never signalled; 0 OpenCode calls. Screenshots: `review-out/qa/r5-*`.
+  - **Owner data and safety:** hash-verified untouched; owner pids <pid>/<pid> never signalled; 0 OpenCode calls. Screenshots: `review-out/qa/r5-*`.
 - **QA round 4 (2026-10-22): changes 19/19a/19b/19c, watchdog, filler filter (+ rule 20), Node 22.23.4 pin: PASSED with 1 fix.**
   - **Suites:** backend 189, worker OK, web 81 (on `node:22.23.4-slim`).
   - **Watchdog:** tested on an isolated worker (:9012) and an isolated app (:9002).
