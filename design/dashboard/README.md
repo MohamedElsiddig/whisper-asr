@@ -1,6 +1,8 @@
 # whisper-asr dashboard — design record
 
-Proposal artefacts only. No production code lives here yet.
+Proposal artefacts, **implemented**: the D4 dashboard ships inside the worker container and its source
+lives at `worker/cuda/static/` (`index.html`, `app.css`, `app.js`, fonts). This folder keeps the spec,
+the directions and the review sheets as the design record; it is not the source of truth for the UI.
 
 - `spec.md` — what the dashboard must do, and the `/api/*` routes the service has to grow.
 - `decisions.md` — owner decisions, one line per change. Read this before building.

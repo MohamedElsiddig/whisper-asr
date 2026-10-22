@@ -59,7 +59,8 @@ A private `base_url` needs no API key.
 ## Operations
 
 ```bash
-cd ~/Documents/homelab/docker/whisper-asr-api
+# from this repo (the homelab copy is frozen; do not run it there)
+cd worker/cuda
 docker compose up -d                     # start
 docker compose logs -f --tail 50          # follow
 docker compose down                      # stop

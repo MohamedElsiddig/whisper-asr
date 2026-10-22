@@ -17,13 +17,13 @@ Sources: the owner's requests in the build session of 21 Oct 2026, in order, and
 | P4 | Speakers | Speaker diarization: count speakers and label Speaker 1/2/3, rename them, combine with You/Others on calls; voice fingerprints remember people across meetings | ⬜ Planned (after P3.5) |
 | P5 | Meet and Teams | Import recorded or transcribed Google Meet and Microsoft Teams meetings with real participant names, attendance, title and calendar; keep local Whisper for the text and use the official transcript for who-spoke-when ; first a calendar link (ICS, no admin setup) for meeting title and attendees; offer "Record this call?" when a call starts | ⬜ Planned (after P4) |
 | P6 | Cloud transcription | Optional cloud transcription engines as workers: **Groq and OpenAI** (others later if wanted), chosen per job or as default, with keys in the UI; local stays the default | ⬜ Planned (after P5) |
-| P7 | Laptop and merge | Use the RTX 4070 laptop's existing Docker Whisper as a worker, run the app itself on Linux, and fold that project into this one (one frontend, one model cache) | 🟡 Worker endpoint already live on the laptop and verified (large-v3-turbo, 14.5–27× on Arabic, keyless, healthy); Linux app fixes and the merge are pending your decisions |
+| P7 | Laptop and merge | Use the RTX 4070 laptop's existing Docker Whisper as a worker, run the app itself on Linux, and fold that project into this one (one frontend, one model cache) | 🟡 Merge verified 22 Oct: the worker's code, compose and dashboard are in this repo and byte-identical to the laptop's; the app itself has not run on the laptop yet. Left: 10 code fixes (reproducible base image, build without buildx, the port-9000 clash, the silent `make init` failure on Linux, a real "Start GPU worker"), move the model cache, and 8 decisions |
 | P8 | Dictation anywhere | Use OpenWhispr (free, open source) as the hotkey front end, pointed at this app's local Whisper (`/v1`); add `/v1/audio/translations` so you can speak Arabic and paste English; a "Use with OpenWhispr" card. Building our own dictation app (with Polish mode and snippets) stays as the fallback | ⬜ Planned (after P7) |
 | P3 | Real documents | Your own provider key generates both documents for real | ✅ Done (you tested it with OpenCode Go, 21 Oct) |
 
 Order (owner, 22 Oct): P3.5 Live transcription → P3.7 Large-v3 model → P3.8 Vocabulary + quiet speech → P4 Speakers → P5 Meet and Teams → P6 Groq + OpenAI → P7 Laptop → P8 Dictation. Next phase starts when you say continue.
 
-**P7 is partly done already (22 Oct):** the laptop worker exists and is measured — see `docs/CONSOLIDATION.md`. What remains on that side is Linux app support (portable `sed`, a Dockerfile that builds without BuildKit, `make up` off Apple Silicon, helper dir ownership), the port 9000 plan, and merging the two trees. Six decisions are listed in §6 of that file.
+**P7 status after the 22 Oct audit:** the merge of the two codebases is *done* — the laptop worker's server, compose and dashboard are in this repo and match the laptop's copy byte for byte (only host names and IPs were scrubbed for publishing). The worker itself keeps running and Hermes keeps using it. What is left is **not another merge**: make the worker's base image rebuildable, build the app on a Docker without buildx, give the app its own port (8010) so it stops clashing with the worker on 9000, fix `make init` on Linux (it currently says it succeeded but writes an empty token and UTC), add the real "Start GPU worker" action, move the 1.6 GB model cache into the repo, and decide 8 open questions (ports, UI split, Hermes routing, laptop runtime, theme, exposure, cache, base image). The full evidence and the four safe stages (S0–S4) are in `docs/HANDOFF.md` → "P7 merge audit".
 
 ## Original request: 21 Oct 2026
 
@@ -74,7 +74,7 @@ Order (owner, 22 Oct): P3.5 Live transcription → P3.7 Large-v3 model → P3.8 
 | Separate file name for the timestamped .txt download | ✅ |
 | A muted call track shows a flat meter | ✅ |
 | The System page doesn't call OpenCode with my key until I open a model picker | ✅ |
-| Use the same app on my RTX 4070 laptop | ⬜ P7 |
+| Use the same app on my RTX 4070 laptop | ⬜ P7 — worker side done and merged (verified 22 Oct); app has not run there yet: base image, buildx-free build, port 8010, `make init` fix, real "Start GPU worker", 1.6 GB cache move, 8 decisions (`HANDOFF.md` → "P7 merge audit") |
 | Recording must not stop or be lost when I switch to another page (bug found 22 Oct) | ✅ |
 | Remove fake "Thank you." lines on my side of call recordings | ✅ |
 | Show the hidden (filtered) lines in the app when I want to see them | ⬜ Later (needs a small design) |

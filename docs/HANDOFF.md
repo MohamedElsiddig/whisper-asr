@@ -2,6 +2,8 @@
 
 > **Status (22 Oct, 15:32Z):** P3.7 is **done and deployed** (QA DEPLOY OK: host helper, This machine card, mic picker, quiet-mic, no speech on mic; Large-v3 default final model). Host helper pid in `run/`. Owner worker unchanged (<pid>/<pid>). Open minor issues: /api/host shows `error`/unreachable for ~5 s right after start/setup (cached worker probe; fix: drop the cache when a start/setup finishes); a cancel that lands after the last step succeeded ends `done`. Published to GitHub as <commit> (sanitized, base for the next publish = local <commit>+). **Stopped until the owner says continue** (next: P3.8).
 
+> **P7 audit (22 Oct, architect, nothing built):** the `homelab` worker is **merged at file level and verified** — `worker/cuda/{server.py,transcribe.py,Dockerfile.api,docker-compose.yaml}` are byte-identical to the origin's working tree, everything else differs only by sanitisation. **Merging is not P7:** the app has never run on the laptop, and six real blockers remain (base image unreproducible, no buildx, port 9000, silent `make init`, `start_gpu` stub, un-runnable vendored compose). Full findings, task list, decisions and S0–S4: see **"P7 merge audit"** below. `homelab`'s copy is still the only copy of 458 uncommitted lines + untracked `static/` — **freeze it before touching it; never re-copy it here** (it is unsanitised).
+
 - **Plan additions (owner, 22 Oct, from wisprflow.ai):** P3.8 after P3.7 = personal vocabulary (saved names/terms auto-sent as the prompt to every job + live; learn from transcript edits) and quiet-speech gain normalization. P8 after P7 = dictation anywhere (global hotkey + paste at cursor via the host helper, opt-in; mockups first), Polish mode (local LM Studio LLM by default, no paid calls without approval), optional snippets. Order: P3.7 → P3.8 → P4 → P5 → P6 → P7 → P8.
 - **More plan additions (owner, 22 Oct, from OpenWhispr, github.com/OpenWhispr/openwhispr, MIT):** P8 = use OpenWhispr's Self-Hosted mode against `http://localhost:9000/v1` (it POSTs multipart to `{url}/audio/transcriptions`, no auth, reads `{text}`, sends `prompt` from its dictionary; plain http OK on localhost); verify WebM input, add `/v1/audio/translations` (Whisper translate task), a "Use with OpenWhispr" card + README. Own dictation app only as fallback (owner said "add them all"; option A assumed, confirm). P3.8 += search across transcripts (full-text + semantic), import from YouTube/audio URL (yt-dlp in Docker). P4 += voice fingerprints (sherpa-onnx speaker embeddings; renames persist). P5 += ICS calendar link first (no admin), call auto-detect prompt; Integrations page laid out like OpenWhispr's (Meetings / Assistant / Developer groups, one card per integration).
 - **P3.8 += Clean up transcript (owner yes, 22 Oct):** optional button or auto step; sends the transcript + saved vocabulary to the owner's local LM Studio model (OpenAI-compatible, no cost) or a chosen provider; fixes names, terms and punctuation only, never meaning; non-destructive (original kept, Original / Cleaned switch, like the filler filter). Paid providers only with explicit opt-in. Mockup first.
@@ -13,9 +15,101 @@ Read this first when continuing in a new session. Then read `design/whisper-ui/d
 > **inside this repo** at `worker/cuda/` (server, Dockerfile, compose, and the dashboard it actually
 > serves at `/`). Its design record is at `design/dashboard/`. The worker dashboard is built, not a
 > mockup: KPI tiles, speed chart, job log, upload and mic capture, with history in `data/jobs.jsonl`.
-> What is still open is not code — it is the six decisions in CONSOLIDATION §6 (ports, UI split,
-> Hermes routing, laptop runtime, theme) and the Linux support work in §4. **Files landed, trees not
-> merged.**
+> **Files are landed and verified; what remains is code plus owner decisions.** The earlier claim that
+> "what is still open is not code" is wrong: `start_gpu` is a stub, `make init` silently fails on
+> Linux, port 9000 collides and the base image is not reproducible. Read the audit below, not the
+> summary in CONSOLIDATION §6 alone.
+
+## P7 merge audit (2026-10-22, architect; read before starting P7)
+
+**Verified, not assumed:** run on the laptop itself, against both working trees. Nothing was built,
+started or restarted. Source of the detail: this section + `CONSOLIDATION.md` (now corrected inline).
+
+### Verdict
+- **The file merge is done and clean.** `worker/cuda/server.py`, `transcribe.py`, `Dockerfile.api`,
+  `docker-compose.yaml` and `static/` (except `index.html`) are **byte-identical (sha256)** to
+  `homelab/docker/whisper-asr-api`'s **working tree**, not just its last commit. `README.md`,
+  `static/index.html`, `design/dashboard/spec.md`, the four mockups and four capture scripts differ
+  **only** by host/IP sanitisation. Sanitisation grep (`10\.244|gpu-laptop`) is clean repo-wide.
+- **The merge does not by itself deliver P7.** P7 (checklist #77) means *the app runs on the RTX 4070
+  laptop*. That has never been attempted. What blocks it:
+  1. `worker/cuda/Dockerfile.api:5` is `FROM whisper-asr:cuda`, and **nothing in either repo builds
+     that tag** — it exists only as a local image on the laptop. After `docker system prune -a`, the
+     only working STT path cannot be rebuilt.
+  2. That Docker has **no buildx plugin** (`/usr/lib/docker/cli-plugins/` holds only
+     `docker-compose`), and `app/Dockerfile:1,12` needs the BuildKit frontend + `--mount=type=cache`.
+     Compose may not build the app at all.
+  3. **Port 9000 collision** (`docker-compose.yml:39,49` vs `worker/cuda/docker-compose.yaml:13`).
+  4. **`make init` fails silently on GNU sed** (`Makefile:19,22`): observed `.env` with
+     `WORKER_TOKEN=` **empty** and `TZ=UTC` on an `Asia/Dubai` host, while the recipe printed
+     "generated WORKER_TOKEN" and exited 0.
+  5. **`start_gpu` is a stub** (`worker/host-helper.sh:193,233`, "not built yet (P7)") although the
+     API contract, the helper allowlist and `web/src/components/ThisMachine.tsx:368-407` are built.
+  6. **The vendored compose cannot run where it sits**: fixed `container_name: whisper-asr-api`,
+     missing `./models`/`./data` (so 1.6 GB re-download as root), no `.dockerignore`.
+- **CONSOLIDATION §7.2 ("confirm `docker compose up --build` from `worker/cuda/`") is not safely
+  executable today** — it would collide with the live container and take Hermes STT down. Build only.
+
+### Cache and origin facts (correct earlier framing)
+- **Not one 3.1 GB cache but two 1.6 GB copies in one dir:** `models--mobiuslabsgmbh--faster-whisper-
+  large-v3-turbo/` (1.62 GB, used by `server.py` via `download_root`) + `hub/` (1.62 GB, from
+  `HF_HOME`). Both root-owned. Moving = 1.6 GB; ~1.6 GB reclaimable.
+- **`homelab` has never committed the dashboard:** its last committed `server.py` is 217 lines with no
+  `/api/jobs`; the `+425/−33` and all 16 `static/` files are uncommitted/untracked. Every byte is in
+  this repo at `7b07c30`, so nothing is lost — the risk is **reverse drift** (a `git checkout -- .`
+  or re-clone reverts the origin; a later agent re-copies the old, unsanitised version back in).
+
+### Task list (ordered; nothing started)
+**Code (this repo).** C1 portable `sed` + fail loudly (`Makefile:19,22`). C2 ignores: root
+`.gitignore` `models/`, new `worker/cuda/.gitignore` + `.dockerignore`, root `.dockerignore`
+`worker/cuda/models`. C3 `APP_HOST_PORT` (default 9000) in `docker-compose.yml:39,49` + `Makefile:7`.
+C4 Linux branch in `worker/setup.sh up` (app-only, no Mac prompt, `write_status app-only`; Linux
+wording in `check_python`/`steps`). C5 parameterise `worker/cuda/docker-compose.yaml`
+(`MODELS_DIR`, `DATA_DIR`, `WORKER_PORT`, `JOBS_MAX`, no fixed container name). C6 real `start_gpu`
+in `worker/host-helper.sh`. C7 `worker/cuda/Dockerfile.base` pinned by digest. C8 drop the cache
+mount **or** install `docker-buildx` (an ARG gate is impossible). C9 hide the MLX Models card on
+Linux (`web/src/components/Models.tsx`). C10 tests: Linux `up` case in `worker/test_setup.py`, flip
+`start_gpu` in `worker/test_host_helper.sh:115-118`, `make init` under GNU sed, Linux `start_gpu` in
+`app/tests/test_host.py:208`.
+
+**Docs.** D1 ARCHITECTURE §13 (done in this pass: vendored, cache, health fields, change 11). D2
+`design/dashboard/{README,spec,decisions}.md` (done in this pass). D3 `worker/cuda/README.md` origin
+path (done). D4 CONSOLIDATION corrections (done in this pass). D5 full README pass + checklist after
+the merge lands.
+
+**`homelab` (owner).** H1 commit **or** tag-and-remove `docker/whisper-asr-api` so it cannot be
+edited or reverted silently. H2 leave a pointer compose + `infra-roles.yaml:36` + README row. H3 move
+the 1.6 GB cache, delete `hub/`, point `MODELS_DIR`/`DATA_DIR` at it. H4 repoint Hermes only if the
+worker port changes.
+
+### Decisions still needed (owner)
+1. Repo shape — **keep `worker/cuda/` here; homelab keeps a pointer** (recommended; already true).
+2. Ports — **app `8010` via `APP_HOST_PORT`, worker stays `9000`** (recommended). Wrong choice either
+   fails to bind, or sends Hermes to the app (≈25 % slower, writes into the app's store).
+   **2b.** BuildKit — verify one build; then either drop the cache mount or install `docker-buildx`
+   (host change).
+3. UI — **(b) two surfaces by role, link them; defer (a)**. (a) needs an app-side proxy (no CORS
+   anywhere) and a rule for the two job stores.
+4. Hermes STT — **keep pointing at the worker directly** (relay costs ~25 %).
+5. Laptop runtime — **app-only on top of the existing worker; `start_gpu` manages that container**.
+6. D4 leftovers — **theme = match the React console; exposure = LAN only, no Caddy** (worker
+   `/api/jobs` returns transcripts, unauthenticated).
+7. Model cache — **move into `worker/cuda/models/`, delete `hub/`**; no symlink back to homelab.
+8. Base image — **add `worker/cuda/Dockerfile.base`**.
+
+### Traps
+Two job stores with no bridge; two `/v1` surfaces; no CORS on either side; `${HOME}/Documents` is
+bind-mounted read-only into the app (`docker-compose.yml:20-24`) and on this laptop contains **both**
+repos plus `.env`; `server.py` mounts `/static` at import (crashes without it); root `.dockerignore`
+doesn't exclude the cache; fresh `./data` looks like lost history (use `DATA_DIR` at the existing
+dir); `.private/PUBLISH.md` does not exist on this machine, so **do not publish from here**; the repo
+is 3 commits ahead of `origin/main` and never push it directly.
+
+### Sequencing (owner says yes per stage)
+**S0** docs + ignores + C1 (safe, no runtime change). **S1** self-contained build: C7 + C5 + build
+only. **S2** Linux app run isolated: C3 + C4 + C9 + C10 (owner: 2, 2b). **S3** maintenance window:
+H3 cache move + C6 `start_gpu` (owner: 5, 7). **S4** homelab decommission + publish from the Mac
+(owner: 1, 3, 4, 6).
 
 ## What this is
 A local transcription console and API. The owner's LM Studio MLX model `~/.lmstudio/models/mlx-community/whisper-large-v3-turbo`
@@ -224,13 +318,14 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 2. ~~CPU worker~~ → **no for now** (row 28).
 3. ~~Laptop scope~~ → **P7 only**.
 4. ~~Mic issue~~ → **approved (row 30)**, built with the host helper in P3.7. Still ask which mic was used on the 17:08 call.
-5. Model auto-detect plan: new Mac without LM Studio downloads to `~/Library/Application Support/Whisper ASR/models`; Linux + NVIDIA runs everything in Docker with a `whisper-models` volume (P7).
+5. Model auto-detect plan: new Mac without LM Studio downloads to `~/Library/Application Support/Whisper ASR/models`; Linux + NVIDIA runs everything in Docker and reuses the existing 1.6 GB `worker/cuda/models/` cache (no `whisper-models` volume — see "P7 merge audit").
 
 ## Who works on what
 - **This Mac (main session):** P3.5 QA, P3.7, then P4 Speakers, P5 Meet + Teams, P6 Groq + OpenAI.
-- **Home laptop (Linux, RTX 4070), separate Claude session:** **P7 only** (owner chose the recommendation, 2026-10-22): Linux + NVIDIA detection in `make up`, the `whisper-models` volume, the laptop as a worker for the Mac, and the "Start GPU worker" action of the host helper on Linux.
-  - **The CUDA worker is already built and running** (2026-10-22): container `whisper-asr-api`, image `whisper-asr-api:local`, `0.0.0.0:9000`, model `large-v3-turbo` cuda/fp16, keyless, `restart: unless-stopped`, healthy. Measured 14.5–27× realtime on Arabic; Hermes Agent already uses it as its STT. Source: `homelab/docker/whisper-asr-api`, scheduled to move to `worker/cuda/` here (CONSOLIDATION §5). **Do not write a second worker image.**
-  - **P7 is therefore Linux app support, not worker work:** portable `sed` (`sed -i ''` exits 2 on Linux), a Dockerfile that builds without BuildKit (that laptop's Docker ships no buildx), `make up` refusing to start a worker off Apple Silicon, the helper requests dir needing uid 1000, and the port 9000 collision (CONSOLIDATION §4).
+- **Home laptop (Linux, RTX 4070), separate Claude session:** **P7 only** (owner chose the recommendation, 2026-10-22): Linux + NVIDIA detection in `make up`, the model cache, the laptop as a worker for the Mac, and the "Start GPU worker" action of the host helper on Linux. **Start from "P7 merge audit" above — the audit is done, the code is not.**
+  - **The CUDA worker is already built and running** (2026-10-22): container `whisper-asr-api`, image `whisper-asr-api:local`, `0.0.0.0:9000`, model `large-v3-turbo` cuda/fp16, keyless, `restart: unless-stopped`, healthy. Measured 14.5–27× realtime on Arabic; Hermes Agent already uses it as its STT. Source: **`worker/cuda/` in this repo** (verified byte-identical to the origin). **Do not write a second worker image.**
+  - **The `homelab` copy is frozen**: `homelab/docker/whisper-asr-api` still holds the only uncommitted dashboard work, but everything is already here. Do not edit it, do not "sync" from it, and never copy it back — it is unsanitised (real hostname + IPs).
+  - **P7 is therefore Linux app support, not worker work:** the base image (`whisper-asr:cuda`) must become buildable (C7), the app must build without buildx (C8/2b), portable `sed` + fail-loudly in `make init` (C1), a Linux branch in `worker/setup.sh up` (C4), `APP_HOST_PORT` (C3), a parameterised vendored compose (C5), and the real `start_gpu` (C6). Details: "P7 merge audit" and CONSOLIDATION §4/§7.
 - Sync through the private GitHub repo: pull before starting, and don't edit an area the other session owns.
 
 ## Public GitHub repo (2026-10-22)
@@ -248,7 +343,7 @@ Every phase that changes the transcript's content updates the **default** docume
 
 If the owner edited a prompt, keep their version and show "new default available" (diff + "Use new default"). The locked suffix (output format and templates) never changes without approval. Regenerate `docs/DOCUMENT-PROMPTS.md` after each change.
 
-## Phase order (owner, 2026-10-22): **P3.5 Live → P3.7 Large-v3 model choice (decision 24) → P4 Speakers → P5 Meet + Teams → P6 Groq + OpenAI (was P3.6) → P7 Laptop (was P2).** ▶ P3.5 STARTED (owner said continue). **Owner: when P3.5 is done, start P3.7 automatically, then STOP until the owner says continue.** P3.7 also covers fresh-Mac setup: `make setup-worker` (venv + mlx-whisper in an app folder, `make uninstall` removes it), detection of a missing worker env ("Worker not set up · run make setup-worker"), and an "App models folder" label when LM Studio isn't installed.
+## Phase order (owner, 2026-10-22): **P3.5 Live → P3.7 Large-v3 model choice (decision 24) → P3.8 → P4 Speakers → P5 Meet + Teams → P6 Groq + OpenAI (was P3.6) → P7 Laptop (was P2) → P8 Dictation.** P3.5, P3.7 done; ▶ next is P3.8 unless the owner says "P7 now". **P7 is reviewed and ready, not started:** the file merge is verified and the plan is S0–S4 in "P7 merge audit"; it needs decisions 1–8 and must not begin as "just a merge". **Owner: when P3.5 is done, start P3.7 automatically, then STOP until the owner says continue.** P3.7 also covers fresh-Mac setup: `make setup-worker` (venv + mlx-whisper in an app folder, `make uninstall` removes it), detection of a missing worker env ("Worker not set up · run make setup-worker"), and an "App models folder" label when LM Studio isn't installed.
 
 ## ⏸ STOPPED (2026-10-22): P3.4 DONE (QA round 5 passed, deployed, commit 8020e41). **Waiting for the owner to say continue** → next P3.5 Live transcription (mockup first).
 Open items for later:
@@ -338,15 +433,10 @@ Owner has **no Groq/OpenAI keys yet** → build strictly to the docs, test with 
 Node.js security release of 2026-10-21 (CVE-2026-111497 Brotli RCE, -106069, -105483, -105482). The project now uses `node:22.23.4-slim` (Dockerfile web stage, the web-dev service, the preview container) and a `whisper-asr-tools` image (node:22.23.4 + Playwright 1.64.1) for review scripts. The app runtime has no Node. The owner's Homebrew Node 26.9.0 is still unpatched: Homebrew offers only 26.12.0, and the fix is 26.12.1. That's the owner's to upgrade, and this project no longer uses it. Other projects are handled by their own Claude sessions.
 
 ## Next steps
-1. Read the QA report, confirm the fixes, then do your own browser check: 2560 + 390, light and dark, every page, and the Auto-language result.
-2. Build change 11 (approved): backend `workers` table + routing + OpenAI-compatible worker client + model detection/download API, and the UI per the mockup. Then QA it.
-   - The owner's **Linux RTX 4070 laptop already runs Docker with a Whisper container.** **Confirmed 2026-10-22, not a guess:**
-     container `whisper-asr-api` at `http://gpu-laptop:9000/v1` (the same box as the old `192.168.1.50`), OpenAI-compatible,
-     `GET /v1/models`, `GET /health`, `POST /v1/audio/transcriptions`, `POST /v1/audio/translations`, `large-v3-turbo` fp16, keyless.
-   - Plan: worker kind **OpenAI-compatible** uses it as-is — verified against `OpenAICompatWorker` in this repo, whose probes and
-     `verbose_json`-then-`json` path all exist there. **No CUDA worker of our own is needed.** Details: `docs/CONSOLIDATION.md` §3.
-3. Hand off to the owner: results, screenshots of the real app, `make up`, client setup (below).
-4. Later: model detection and the Download button (MLX → LM Studio folder), and suggestions by hardware (ARCHITECTURE §13).
+1. **Current thread:** P7 is audited and ready (see "P7 merge audit"). Do not start it without the owner saying so; the standing order is P3.8 next. If P7 is chosen, follow S0 → S1 → S2 → S3 → S4 and stop at each owner decision.
+2. **P3.8 (the scheduled next phase):** vocabulary + quiet-speech gain, search, link import, Clean up transcript. Design mockups first, one change at a time.
+3. Everything older in this section is history (change 11, P1 QA) and already shipped; do not rebuild it.
+4. **The laptop worker is confirmed live** (2026-10-22): `whisper-asr-api` at `http://gpu-laptop:9000/v1`, OpenAI-compatible, `GET /v1/models`, `GET /health`, `POST /v1/audio/transcriptions`, `POST /v1/audio/translations`, `large-v3-turbo` fp16, keyless. It is registered through `openai_compatible` — no second CUDA image.
 
 ## Client setup (for the handoff)
 - **Claude Code:** `claude mcp add --transport http whisper-asr http://localhost:9000/mcp`

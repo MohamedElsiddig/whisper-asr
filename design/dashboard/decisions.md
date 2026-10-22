@@ -51,12 +51,22 @@ not a downscale) and the composed sheet is 2560 px wide. Script: `capture-2k.js`
 Re-audited at 2560: no overflow, no clipping, Arabic still resolves to Noto Sans Arabic (257
 glyphs). Open question 1 is therefore answered: the target viewport is 2560×1440.
 
-## Open questions — still needed before the build
+## 2026-10-22 — as built (record, not a new decision)
+
+The dashboard was implemented and is serving at `/` from `worker/cuda/static/` (10.9 KB HTML + 19.8 KB
+JS, no build step): KPI strip, speed chart, job log, upload and mic capture, history in
+`data/jobs.jsonl` (`JOBS_MAX=500`). Backed by `GET /api/system`, `/api/stats`, `/api/jobs`
+(POST/GET/GET id/export/DELETE) in `worker/cuda/server.py`. The source is now vendored in this repo;
+the homelab origin is frozen. No CORS, no auth.
+
+## Open questions (2 remain)
 
 1. ~~**Real viewport width.**~~ Answered 2026-10-20: 2560×1440 (2K). Layouts are tuned to it.
-2. **History across restarts.** Persist `jobs.jsonl` in a volume (survives `docker compose
-   down`), or reset per container run?
-3. **Mic recording** in the browser (MediaRecorder → upload), or file upload only?
-4. **Default theme** — dark or light?
+2. ~~**History across restarts.**~~ **Answered by the build (2026-10-22):** persists in the `./data`
+   bind (`data/jobs.jsonl`, `JOBS_MAX=500`), so it survives `docker compose down`.
+3. ~~**Mic recording** in the browser (MediaRecorder → upload), or file upload only?~~ **Answered by
+   the build:** `MediaRecorder` + `getUserMedia` (`static/app.js`), alongside file upload.
+4. **Default theme** — dark or light? *(still open; recommendation: match the React console's default)*
 5. **Exposure** — served at `/` on the laptop endpoint only, or also proxied through the Pi's
-   Caddy under a hostname?
+   Caddy under a hostname? *(still open; recommendation: LAN only, no Caddy — `/api/jobs` returns
+   transcripts and the worker has no auth)*

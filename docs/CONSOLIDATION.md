@@ -12,12 +12,22 @@ not need access to the homelab checkout or to that machine.
 Read order: this file, then `HANDOFF.md`, then `ARCHITECTURE.md` §13, then
 `design/dashboard/decisions.md`.
 
+> **Verified 2026-10-22 (architect audit; nothing was built).** The vendored files are byte-identical
+> to the origin's **working tree** (not just its last commit); only sanitisation differs. §4 items 4
+> and 6 are already satisfied on the laptop, §4.1 and §4.3 are understated below, and §7.2 is **not
+> safely executable today**. Corrections are inline. The full audit, the task list (C1–C10, D1–D5,
+> H1–H4), the eight decisions and the S0–S4 sequencing are in `HANDOFF.md` → "P7 merge audit".
+
 ---
 
 ## 0. What was absorbed into this repo (available now)
 
-The homelab side is vendored under `worker/cuda/` and `design/dashboard/`, copied verbatim from
-`docker/whisper-asr-api`. Nothing here conflicts with `worker/` (the native MLX worker).
+The homelab side is vendored under `worker/cuda/` and `design/dashboard/`, copied from
+`docker/whisper-asr-api` and **sanitised** for this repo (the origin keeps the real host name and IPs
+by design). `server.py`, `transcribe.py`, `Dockerfile.api` and `docker-compose.yaml` are byte-identical
+(sha256) to the origin's working tree; `README.md`, `static/index.html`, `design/dashboard/spec.md`,
+the four mockups and the four capture scripts differ **only** in the host/IP replacements. Nothing here
+conflicts with `worker/` (the native MLX worker).
 
 | Path | What it is | Lines / size |
 |---|---|---|
@@ -31,9 +41,21 @@ The homelab side is vendored under `worker/cuda/` and `design/dashboard/`, copie
 | `design/dashboard/*.js` | Capture / audit scripts (CDP, Playwright) | small |
 | `design/dashboard/review/web/` | The 1500-wide JPEG sheets | 456 KB |
 
-**Not copied, on purpose:** `models/` (3.1 GB cache — never commit, never duplicate), `data/`
+**Not copied, on purpose:** `models/` (the model cache — never commit, never duplicate), `data/`
 (`jobs.jsonl` holds real transcript content), `review/*.png` and `shots*` (5.3 MB of PNGs that can be
 re-captured from the scripts).
+
+**Also not copied:** the origin's own 4-line `.gitignore` (the repo-level one covers
+`worker/cuda/{models,data,shots,audio}` — verify with `git check-ignore`), and there is **no
+`worker/cuda/.dockerignore`**, which matters once the model cache moves in: the root `.dockerignore`
+does not exclude `worker/cuda/models`, so every app build would send that cache to the daemon.
+
+**Git reality in `homelab` (checked 2026-10-22):** the last committed `docker/whisper-asr-api/server.py`
+is 217 lines with **no `/api/jobs` and no dashboard**; the `+425/−33` lines of dashboard work and the
+whole `static/` tree are **untracked/uncommitted** there. Every byte is now in this repo (commit
+`7b07c30`), so nothing can be lost — but a `git checkout -- .` or a re-clone in `homelab` silently
+reverts the origin to the pre-dashboard version. Freeze or tag-and-remove the origin (§7, H1) before
+anyone works on it again, and **never re-copy it into this repo**: the originals are unsanitised.
 
 ---
 
@@ -64,13 +86,23 @@ approved as direction **A+C** and then implemented.
 2. **Two complete frontends for one job.** The React console is feature-complete; the worker's
    `static/` is a working console for its own box. This is the central decision (§6, item 3) — it is
    no longer "design vs product", it is "two products".
-3. **Two compose stacks, two model caches.** Worker cache is a 3.1 GB bind dir (`models/`,
-   git-ignored). `ARCHITECTURE.md` §13 plans a `whisper-models` volume for a CUDA worker. One cache,
-   not two, or the laptop pays 3.1 GB twice.
+3. **Two compose stacks, one model cache.** The worker cache is a 1.6 GB bind dir (`models/`,
+   git-ignored) plus a duplicate 1.6 GB `hub/` copy (§2 item 7). `ARCHITECTURE.md` §13 no longer plans
+   a `whisper-models` volume — the cache already exists, and a fresh volume would re-download it. One
+   cache inside this repo, not two on the laptop.
 4. **Two API surfaces with the same path.** Product `/v1` (relays to a worker) versus worker `/v1`
    (is the worker). Hermes points at the worker directly — see §6.
 5. **Two job stores.** Product uses SQLite with documents and retention; the worker uses
    `jobs.jsonl`. If the worker is absorbed, its history should feed the product's store, not compete.
+6. **No CORS on either side.** Neither `worker/cuda/server.py` nor the app registers a CORS
+   middleware, and the app has no proxy route. So "fold the worker's Operations content into the
+   React console" (§6 item 3a) needs a new app-side proxy plus a decision on the two job stores — it
+   is a phase, not a port of markup. Option (b) avoids both.
+7. **The "one 3.1 GB cache" is actually two 1.6 GB copies inside one directory.** Under
+   `models/`, faster-whisper's `download_root=/models` created
+   `models--mobiuslabsgmbh--faster-whisper-large-v3-turbo/` (1.62 GB, the one actually used) while
+   `HF_HOME=/models` created a redundant `hub/` (1.62 GB). Both are root-owned. Moving the cache is a
+   **1.6 GB** job, and ~1.6 GB is reclaimable.
 
 ---
 
@@ -116,7 +148,15 @@ implements Whisper's translate task, which P6/P8 adapters expect.
    loop on Opus. OGG/Opus (Telegram's voice-note format) transcribes cleanly now.
 
 **Known limits:** one resident model, so `model` is accepted but ignored; requests serialise on the
-single GPU; uploads cap at 200 MB; no diarization.
+single GPU; uploads cap at 200 MB; no diarization; **no auth**; **no CORS**.
+
+**Unreproducible dependency (found 2026-10-22):** `Dockerfile.api` starts `FROM whisper-asr:cuda`, and
+**no Dockerfile in either repo builds that tag** — it exists only as a local image on the laptop. It is
+most likely a local retag of `homelab/docker/wyoming-whisper/Dockerfile`
+(`rhasspy/wyoming-whisper:latest` + the `nvidia-cublas-cu12` / `nvidia-cudnn-cu12` wheels that
+`Dockerfile.api:18` puts on `LD_LIBRARY_PATH`), but nothing documents it. A `docker system prune -a` or
+a fresh machine therefore leaves the only working STT path unbuildable from source. Fix: a
+`worker/cuda/Dockerfile.base` with the upstream pinned **by digest** (decision 8).
 
 **Compatibility with the app, verified in its code:** `OpenAICompatWorker` probes `GET {url}/models`
 then `/health`, sends each chunk as 16-bit WAV to `{url}/audio/transcriptions`, tries `verbose_json`
@@ -133,12 +173,12 @@ throwaway container.
 
 | # | Delta | Evidence | Fix |
 |---|---|---|---|
-| 1 | `make init` uses BSD `sed -i ''` | reproduced, exit 2 on the laptop | portable `sed -i.bak` + remove, or `perl -pi -e` |
-| 2 | App image needs BuildKit (`--mount=type=cache` in the web stage); **that Docker has no buildx plugin** | classic builder fails; a patched Dockerfile **builds clean** there | gate the cache mount on `BUILDKIT=1`, or install buildx — a host change, so the Dockerfile fix is preferred (owner rule: host stays clean) |
-| 3 | `make up` refuses to start a worker on non-Apple-Silicon and exits | reproduced | app-only mode (`SETUP_MODE=app-only`) is the only working entry point today; P7 adds Linux detection |
-| 4 | Host helper needs `run/helper/requests` writable by container uid 1000 | already in HANDOFF | `chown 1000` in the repo dir, or a named volume |
-| 5 | Port 9000 held by the worker container | `ss -ltnp` on the laptop | move the app (proposal: **8010**) or the worker (proposal: 9100) |
-| 6 | The app container must reach the worker container | Docker networking | same compose network + service DNS (`http://whisper-asr-api:9000/v1`), or `extra_hosts: host.docker.internal:host-gateway` on Linux |
+| 1 | `make init` uses BSD `sed -i ''` — **and fails silently** | GNU sed exits 2, but the recipe swallows it and still prints "generated WORKER_TOKEN" with exit 0. Observed on the laptop: `.env` has `WORKER_TOKEN=` **empty** and `TZ=UTC` on an `Asia/Dubai` host. Consequence: `worker/worker.py` refuses to start the native worker; `jobs_today` / `restarts_today` count the wrong day | `sed -i.bak` + `rm` (or `perl -pi -e`) **and** fail loudly if the token/TZ were not written (C1) |
+| 2 | App image needs BuildKit (`--mount=type=cache` in the web stage, `app/Dockerfile:12`, plus the `docker/dockerfile:1.7` frontend) | classic builder fails; a patched Dockerfile builds clean there. **That Docker also has no `buildx` plugin** (only `docker-compose` in `/usr/lib/docker/cli-plugins/`) | **The earlier "gate the mount on `BUILDKIT=1`" idea is not implementable** — `RUN --mount` is parsed before any ARG is known. Either drop the cache mount or require `docker-buildx` (a host change: owner decision 2b). Verify one `docker compose build` first |
+| 3 | `make up` on Linux | Not a refusal: it prints a pointless Mac question, then starts app-only and leaves `worker-setup.json = missing`, so the UI shows a red **Worker not set up** banner; `setup.sh` also gives `brew install python` instructions | Linux branch in `worker/setup.sh up`: era+Linux ⇒ app-only, no prompt, `write_status app-only`; Linux wording in `check_python`/`steps` (C4). The React UI already knows Linux (`ThisMachine.tsx`) |
+| 4 | Host helper needs `run/helper/requests` writable by container uid 1000 | **Already satisfied here**: host user is uid 1000, the dir is `1000:1000`, and `/etc/docker/daemon.json` has no `userns-remap`. No action | Keep the note only for a remapped/other-uid host. Do not "fix" it |
+| 5 | Port 9000 held by the worker container | `ss -ltnp` on the laptop; also `Makefile:7`, `docker-compose.yml:39,49` | Add `APP_HOST_PORT` (default 9000, `${APP_HOST_PORT:-9000}:9000`) and set **8010** in the laptop's `.env`. Worker stays on 9000 (decision 2) |
+| 6 | The app container must reach the worker container | **Already solved**: `docker-compose.yml:31` has `extra_hosts: host.docker.internal:host-gateway`, and the worker publishes `0.0.0.0:9000` | Use `http://host.docker.internal:9000/v1` from the app. No compose-network merge needed for v1 |
 
 No host installs were made for any of this, and the repo working tree was not modified during the
 tests — the Dockerfile experiment ran on a throwaway copy.
@@ -180,8 +220,10 @@ whisper-asr/
     `static/` = box-local admin (GPU, queue, speed) reachable only on that host. No routing overlap.
 - **Hermes STT keeps pointing at the worker directly** (a relay costs ~25 %: 31× relayed vs 39–42×
   native in change 11 QA). The own-`/v1`-as-worker trick stays available for multi-host fallback.
-- **Model cache:** reuse the 3.1 GB `models/` dir already on disk. Do not let a `whisper-models`
-  volume download a second copy.
+- **Model cache:** one cache inside this repo (`worker/cuda/models/`, git-ignored), referenced by
+  `MODELS_DIR`. Move the **1.6 GB** `models--…` dir (not 3.1 GB) and delete the duplicate `hub/` copy.
+  No `whisper-models` named volume: the 1.6 GB is already on disk and a fresh volume would re-download
+  it. A symlink back into `homelab` is rejected — it keeps the hidden dependency the merge removes.
 
 ---
 
@@ -191,10 +233,14 @@ whisper-asr/
    the worker in `homelab` and link the two by documented contract only?
 2. **Ports on the laptop:** app `8010` + worker `9000` (recommended — no change to a healthy
    container), or app `9000` + worker `9100` (matches the Mac's muscle memory, requires moving the
-   worker)?
+   worker **and** repointing Hermes).
+   - **2b. BuildKit:** the app image needs BuildKit and that Docker has no `buildx`. Drop the
+     `--mount=type=cache` (keeps the host clean) or install `docker-buildx` (a host change)? Verify
+     one `docker compose build` first — compose may not build at all without buildx.
 3. **UI:** fold the worker's Operations content into the React console and retire `static/` (a), or
    keep both with distinct roles (b)? Recommended: **(b) first, (a) later** — (b) ships nothing new
-   and removes the overlap immediately.
+   and removes the overlap immediately. Note: (a) needs an app-side proxy (no CORS anywhere) and a
+   decision on the two job stores, so it is a phase rather than a task.
 4. **Hermes STT:** keep the direct worker URL (recommended), or route through the app's `/openai/v1`
    so jobs, retention and history apply to voice notes too?
 5. **Laptop runtime:** app-only on top of the existing worker (recommended, zero new images), or also
@@ -202,7 +248,13 @@ whisper-asr/
 6. **D4 leftovers** — partly answered by the shipped build: history **does** persist
    (`data/jobs.jsonl`), mic recording **does** exist (`MediaRecorder` + `getUserMedia`), direction is
    **A+C**. Still open: default theme, and whether the worker UI is served at `/` publicly or behind
-   the Pi's Caddy under a hostname.
+   the Pi's Caddy under a hostname. Recommended for the second one: **LAN only, no Caddy** — the
+   worker's `/api/jobs` returns transcripts and has no auth.
+7. **Model cache:** move the 1.6 GB `models--…` dir into `worker/cuda/models/` and delete the duplicate
+   `hub/` copy (recommended), or keep it where it is? Recommended: **move**, so the repo is
+   self-contained; point `MODELS_DIR` at it.
+8. **Base image:** add `worker/cuda/Dockerfile.base` (upstream pinned by digest) so `whisper-asr:cuda`
+   can be rebuilt after a prune or on a new machine (recommended), or keep relying on the local image?
 
 ---
 
@@ -215,10 +267,14 @@ Each step is independently shippable. Steps 1–3 need no owner decision.
    scripts carried the real IP. All replaced with the repo's published convention (`192.168.1.50`,
    `gpu-laptop`). Rule to keep: `grep -rniE "10\.244|<hostname>" worker/cuda design/dashboard` before
    every publish, because the homelab copies stay unsanitized by design.
-2. **Make `worker/cuda/` buildable from here.** It is a verbatim copy: `Dockerfile.api` expects the
-   owner's base image, and `docker-compose.yaml` mounts `./server.py`, `./static`, `./models`,
-   `./data` relative to itself. Confirm `docker compose up --build` from `worker/cuda/` on a Linux box
-   with the base image present, and confirm `models/` is git-ignored at this level too.
+2. **Make `worker/cuda/` buildable and runnable from here.** `Dockerfile.api` expects the owner's base
+   image, and `docker-compose.yaml` mounts `./server.py`, `./static`, `./models`, `./data` relative to
+   itself. **Do not run `docker compose up` there yet:** it sets `container_name: whisper-asr-api` and
+   `9000:9000`, which collide with the live container and take Hermes STT down; `./models` does not
+   exist at that path, so it would re-download 1.6 GB as root, and there is no `.dockerignore`. Do
+   `docker compose build` only until the compose is parameterised (`MODELS_DIR`, `DATA_DIR`,
+   `WORKER_PORT`, `JOBS_MAX`, no fixed container name). `models/` is git-ignored at this level (verify
+   with `git check-ignore --no-index`).
 3. **Keep the tree clean.** Add `worker/cuda/models/`, `worker/cuda/data/`, `worker/cuda/shots/` to
    the repo `.gitignore` (the vendored `.gitignore` only covers its own directory).
 4. **Linux support (P7).** Fix the six deltas in §4: portable `sed`, BuildKit gate on the cache mount,
@@ -239,10 +295,12 @@ Each step is independently shippable. Steps 1–3 need no owner decision.
 |---|---|
 | CUDA worker API + dashboard on the Linux laptop | **done, healthy, measured** (§3) |
 | Worker attached as Hermes STT | **done** — `provider: openai`, `base_url http://gpu-laptop:9000/v1`, `model large-v3-turbo`, `timeout 900`, `language ''` (auto) |
-| Worker source + D4 record inside this repo | **done** (§0) |
-| Product app on Linux | **not run yet**; §4 blockers are the first work items |
-| Merge of the two trees | **files landed**; UI/port decisions open (§6) |
-| README / checklist updates | deferred until the merge lands |
+| Worker source + D4 record inside this repo | **done** (§0), verified byte-identical to the origin's working tree |
+| Merge audit (2026-10-22) | **done, nothing built** — `HANDOFF.md` → "P7 merge audit": C1–C10 / D1–D5 / H1–H4, decisions 1–8, S0–S4 |
+| Product app on Linux | **not run yet**; §4 items 1, 2, 3, 5 are the real work (4 and 6 are already satisfied) |
+| Merge of the two trees | **files landed and audited**; code changes + decisions 1–8 open (§6) |
+| Origin in `homelab` | **still the only copy of 458 uncommitted lines + untracked `static/`** — must be frozen/tagged before anyone edits it (H1) |
+| README / checklist updates | README + checklist P7 rows kept current; full README pass waits for the merge |
 
 ---
 

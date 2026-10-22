@@ -227,13 +227,13 @@ Scheduled **after the Mac version passes QA**. The worker HTTP contract is kept 
 | Host | Worker backend | Runs in | Model |
 |---|---|---|---|
 | macOS, Apple Silicon | `mlx` | native (`~/whisper-env`) | `mlx-community/whisper-large-v3-turbo` in `~/.lmstudio/models/` (download target = LM Studio folder) |
-| Linux + NVIDIA (owner's RTX 4070 laptop) | `cuda` (faster-whisper / CTranslate2, fp16) | Docker, compose profile `cuda`, `gpus: all`, NVIDIA Container Toolkit | CTranslate2 large-v3-turbo in volume `whisper-models` |
+| Linux + NVIDIA (owner's RTX 4070 laptop) | `cuda` (faster-whisper / CTranslate2, fp16) | Docker, `worker/cuda/` | CTranslate2 large-v3-turbo in `worker/cuda/models/` (1.6 GB; **not** a `whisper-models` volume — the cache already exists and a new volume would re-download it) |
 | No GPU | `cpu` (faster-whisper int8) | Docker, profile `cpu` | same model, int8 |
 
-- **Host detection** by `make up`: `uname -s/-m`. On Linux it probes the GPU with a throwaway `docker run --rm --gpus all <cuda-base> nvidia-smi`, so there are no host tools to install, then selects the profile and writes `WORKER_BACKEND` to `.env`.
-- **Model detection.** Worker `/health` gains `backend`, `model_present`, `model_id`, `model_path`, `model_size_bytes`, `suggested: {model_id, compute_type, reason}` and `download: {status, progress, bytes, total} | null`. Add `POST /download {model_id}` with progress over `/health` and SSE.
+- **Host detection** by `make up`: `uname -s/-m`. As built (P3.7), detection lives in `worker/setup.sh` + the host helper: macOS checks `~/whisper-env` and the app env; Linux checks the host `nvidia-smi` and `docker info` (not a throwaway `docker run --gpus all`). A Linux branch that chooses app-only without the Mac prompt is still P7 work.
+- **Model detection.** Native worker `/health` gains `backend`, `model_present`, `model_id`, `model_path`, `model_size_bytes`, `suggested: {model_id, compute_type, reason}` and `download: {status, progress, bytes, total} | null`. Add `POST /download {model_id}` with progress over `/health` and SSE. **The CUDA worker's `/health` does not implement these** — it returns only `status`, `model`, `device`, `compute_type`, `loaded`, so the app shows no download state for it (by design: its model is baked into the mounted cache).
 - **Suggestion rules.** NVIDIA ≥ 6 GB VRAM → turbo fp16. 4–6 GB → turbo int8_float16. < 4 GB or CPU → turbo int8, with the slower-speed estimate shown.
-- **UI** (design change 11, pending): a "Model not downloaded" card and banner, with the suggested model, its size, the reason and a Download button with progress.
+- **UI** (design change 11, shipped 2026-10-21): a "Model not downloaded" card and banner, with the suggested model, its size, the reason and a Download button with progress.
 - **Workers list** (owner yes, 2026-10-21, phase 2). The System page gets a "Workers" card: each worker has a name, URL, token and live health (backend, device, model present). The owner sets a default, a job may override it, and jobs fail over to the next healthy worker. Remote workers (e.g. the Linux RTX 4070 laptop on the LAN) bind their LAN IP and require their token; the app stays localhost-only. The DB gains a `workers` table, the queue routes per job, and `Job` gains `worker_id`/`worker_label`. UI = part of design change 11.
 - **As built (change 11, 2026-10-21):**
   - **Workers:** a `workers` table (`app/src/whisper_app/workers.py`) with the builtin "This Mac" mirroring `WORKER_URL`/`WORKER_TOKEN`. One client
@@ -250,8 +250,8 @@ Scheduled **after the Mac version passes QA**. The worker HTTP contract is kept 
   - **Detect first (decision 2a):** for `auto`, native `POST /detect` runs mlx_whisper's own `detect_language` (no prompt) on ~30 s from the first
     speech. Then every chunk runs with the language fixed, so the Arabic lead-in applies. If the probability is < 0.5 or detection fails, it falls
     back to auto per chunk. OpenAI-compatible workers detect through a `verbose_json` transcription of the window.
-  - **`cuda` worker: exists, outside this repo** (2026-10-22). The owner's RTX 4070 laptop runs it as container `whisper-asr-api` on `:9000` —
+  - **`cuda` worker: source vendored here, running on the laptop** (2026-10-22). The owner's RTX 4070 laptop runs it as container `whisper-asr-api` on `:9000` —
     `large-v3-turbo` fp16, keyless, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/models` and `/health`, measured 14.5–27× on Arabic
-    audio. It is used as-is through `openai_compatible`, so no `cuda` image is needed here. The `cpu` image is still not built.
-    Merge and ownership plan: `docs/CONSOLIDATION.md`.
+    audio. Source and dashboard: `worker/cuda/` (STT API + its own `/` dashboard). It is used as-is through `openai_compatible`, so no `cuda` image is
+    needed here. The `cpu` image is still not built. Merge audit, open decisions and the ordered plan: `docs/CONSOLIDATION.md` and `HANDOFF.md` → "P7 merge audit".
 - **Groq/OpenAI STT compatibility** (owner, now, in phase 1): `/v1` and `/openai/v1` serve `audio/transcriptions` for Hermes Agent (`GROQ_BASE_URL=http://localhost:9000/openai/v1`, any `GROQ_API_KEY`).

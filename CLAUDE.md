@@ -2,7 +2,9 @@
 
 Local transcription app: a Docker app (FastAPI + React) plus a native MLX worker using the LM Studio model on the Mac GPU.
 
-**Start every session by reading `docs/HANDOFF.md`** (original session id and resume command: `docs/SESSION.md`) (current state, next steps), then `design/whisper-ui/decisions.md`. If the task involves the worker, the GPU box, ports or the dashboard, read `docs/CONSOLIDATION.md` first: the Linux CUDA worker is vendored at `worker/cuda/` and its dashboard design at `design/dashboard/`. Owner decisions are final and override the spec and mockups.
+**Start every session by reading `docs/HANDOFF.md`** (current state, next steps), then `design/whisper-ui/decisions.md`. If the task involves the worker, the GPU box, ports or the dashboard, read `docs/CONSOLIDATION.md` first: the Linux CUDA worker is vendored at `worker/cuda/` and its dashboard design at `design/dashboard/`. Owner decisions are final and override the spec and mockups.
+
+- **P7 / merging the homelab worker:** read `docs/HANDOFF.md` → "P7 merge audit" before touching anything. The files are already merged and verified; the remaining work is code (C1–C10) plus owner decisions 1–8. The `homelab/docker/whisper-asr-api` copy is **frozen and unsanitised** — never edit, "sync" from, or copy it back into this repo. Do **not** run `docker compose up` in `worker/cuda/` until its compose is parameterised (fixed `container_name` + port 9000 collide with the live worker and take Hermes STT down); build only.
 
 - Host stays clean: build, dev and test only in Docker. Only `worker/worker.py` runs natively, with the existing `~/whisper-env`. Never install on the host.
 - UI changes: follow the `design-review` skill (mockup → CURRENT vs NEW at 2560×1440 and 390×844, 2× HD, one change at a time, `open` the images) before building.

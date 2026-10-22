@@ -1,8 +1,10 @@
-# whisper-asr dashboard — spec (pre-build)
+# whisper-asr dashboard — spec (implemented)
 
-Status: direction approved (D4 Console + Operations, see `decisions.md`). No production code
-written yet — five open questions block the build.
-Date: 2026-10-20
+Status: direction **D4 Console + Operations** approved and **built**; the shipped UI lives at
+`worker/cuda/static/`. Design record only — do not treat this as the source of truth.
+Questions 2 and 3 below are answered by the build (history persists in `data/jobs.jsonl`; mic capture
+exists via `MediaRecorder`). Questions 4 (default theme) and 5 (exposure) remain open.
+Date: 2026-10-20 (built 2026-10-20; record updated 2026-10-22)
 
 ## 1. Why
 
