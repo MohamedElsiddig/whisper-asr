@@ -26,7 +26,7 @@ owner yes/no before code. Change numbers 33–41 in `design/whisper-ui/decisions
 | S4 | Link import: `yt-dlp`, `status=fetching`, dialog + queue progress | 36 |
 | S5 | Clean up + text model (LM Studio/Ollama/built-in/cloud), Original/Cleaned | 37, 38 |
 | S6 | Line editing + vocabulary suggestions from edits | 39, 40 |
-| S7 | Semantic search (opt-in, local embeddings, CPU) | 41 |
+| S7 | Semantic search (included — owner confirmed; opt-in, local embeddings, CPU, default off) | 41 |
 
 **S1 backend — done 2026-10-23** (`vocabulary.py`, `vocabulary_api.py`, schema + migrations, runner/Live
 wiring, `/v1` excluded, tests). The Wording tab (change 33) is frontend work and still needs the owner's
