@@ -16,6 +16,7 @@ import { API_BASE, FALLBACK } from "../lib/constants";
 import { deletionSummary, engineOf, fmtGB, fmtLimit, fmtUptime, relTime } from "../lib/format";
 import { memoryView } from "../lib/health";
 import { fmtDb, QUIET_HINT, quietNumbers } from "../lib/quiet";
+import { hoursLabel, sizeLabel } from "../lib/link";
 import type { QuietMode, Settings } from "../api/types";
 
 function WorkerCard() {
@@ -296,6 +297,8 @@ export function SettingsCard() {
   // P3.8 · S2 (change 34a): quiet speech boost, saved with the rest of this form.
   const [quietBoost, setQuietBoost] = useState<QuietMode>("auto");
   const [quietDoc, setQuietDoc] = useState(false);
+  // P3.8 · S4 (change 36f): "From a link" import — the whole feature switch, saved with this form.
+  const [linkImport, setLinkImport] = useState(true);
   const [msg, setMsg] = useState<{ tone: "ok" | "err" | ""; text: string }>({ tone: "", text: "" });
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<{ text: string; patch: Partial<Settings> } | null>(null);
@@ -311,11 +314,15 @@ export function SettingsCard() {
     setLiveDef(s.live_default ?? false);
     setLiveLat(s.live_latency ?? "balanced");
     setQuietBoost(s.quiet_boost ?? "auto");
+    setLinkImport(s.import_enabled ?? true);
   }, [s]);
   const idleN = Number(idle);
   const idleBad = idle === "" || !Number.isInteger(idleN) || idleN < 1 || idleN > 1440;
   const anyBad = idleBad || RET_ROWS.some((r) => badDays(ret[r.key]));
   const qnums = quietNumbers(s);
+  // The hint names the caps the backend enforces (change 36f); the defaults are the approved 3 h / 1 GB.
+  const linkHours = hoursLabel(s?.import_max_minutes ?? 180);
+  const linkSize = sizeLabel(s?.import_max_mb ?? 1024);
 
   const patch: Partial<Settings> = {};
   if (s) {
@@ -328,6 +335,7 @@ export function SettingsCard() {
     if (liveDef !== (s.live_default ?? false)) patch.live_default = liveDef;
     if (liveLat !== (s.live_latency ?? "balanced")) patch.live_latency = liveLat;
     if (quietBoost !== (s.quiet_boost ?? "auto")) patch.quiet_boost = quietBoost;
+    if (linkImport !== (s.import_enabled ?? true)) patch.import_enabled = linkImport;
   }
   const dirty = Object.keys(patch).length > 0;
   const clearMsg = () => setMsg({ tone: "", text: "" });
@@ -456,6 +464,15 @@ export function SettingsCard() {
                   <p>One gain for the whole recording, never per word. The loudest peak is kept under −1 dBFS, so nothing clips. Noisy recordings are left alone — boosting the hiss would make the transcript worse. Live measures once, after 5 s, and keeps that gain for the session.</p>
                 </div>
               )}
+              {/* P3.8 · S4 (change 36f): Link import — the whole feature switch; Off hides "From a link" */}
+              <dt><label htmlFor="set-link">Link import</label></dt>
+              <dd>
+                <span className="chk">
+                  <input id="set-link" type="checkbox" checked={linkImport} aria-describedby="set-link-h" onChange={(e) => { setLinkImport(e.target.checked); clearMsg(); }} />
+                  <span aria-hidden="true">{linkImport ? "On" : "Off"}</span>
+                </span>
+                <span id="set-link-h" className="sub">Fetch the audio from a link on this machine with yt-dlp · up to {linkHours} / {linkSize}. Off hides “From a link”.</span>
+              </dd>
               {/* P3.5 Live transcription defaults (the recorder remembers per-browser overrides) */}
               <dt id="set-live-l">Live transcript by default</dt>
               <dd>

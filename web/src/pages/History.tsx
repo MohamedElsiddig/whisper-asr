@@ -4,6 +4,7 @@ import { deletedListeners, removeJob, upsertJob, useStore } from "../api/store";
 import type { Job, JobQuery, JobStatus } from "../api/types";
 import { Icon } from "../components/Icons";
 import { audioDeletedNote, fmtAudio, fmtDate, fmtSpeed, jobLanguage } from "../lib/format";
+import { fetchPct } from "../lib/link";
 import { hrefFor, navigate } from "../lib/router";
 
 export type Range = "today" | "7d" | "30d" | "all";
@@ -55,6 +56,8 @@ function StatusCell({ j }: { j: Job }) {
       </span>
     );
   if (j.status === "running") return <span className="status run"><span className="dot" />running · {Math.round(j.progress * 100)}%</span>;
+  // Change 36: one vocabulary with running — "fetching · 43%" in the same amber, with the dot.
+  if (j.status === "fetching") return <span className="status run"><span className="dot" />fetching · {fetchPct(j)}%</span>;
   if (j.status === "queued") return <span className="status wait"><span className="dot" />queued{j.queue_position ? ` · #${j.queue_position}` : ""}</span>;
   return <span className="status off"><span className="dot" />cancelled</span>;
 }
@@ -206,6 +209,7 @@ export function HistoryPage() {
             <option value="done">ok</option>
             <option value="failed">failed</option>
             <option value="running">running</option>
+            <option value="fetching">fetching</option>
             <option value="queued">queued</option>
             <option value="cancelled">cancelled</option>
           </select>
@@ -234,7 +238,7 @@ export function HistoryPage() {
                     <td className="mono">{fmtDate(j.created_at)}</td>
                     <td className="wrap">
                       <div className="fcell"><a href={hrefFor.job(j.id)}><span>{j.filename}</span></a></div>
-                      {!j.audio_available && j.status !== "failed" && <small className="mnote">{audioDeletedNote(retention)}</small>}
+                      {!j.audio_available && j.status !== "failed" && j.status !== "fetching" && !(j.source === "link" && !j.audio_sec) && <small className="mnote">{audioDeletedNote(retention)}</small>}
                     </td>
                     <td className="num mono">{fmtAudio(j.audio_sec)}</td>
                     <td>{jobLanguage(j)}</td>
@@ -243,12 +247,30 @@ export function HistoryPage() {
                     <td><StatusCell j={j} /></td>
                     <td>
                       <div className="rowacts">
-                        {j.status === "failed" || j.status === "cancelled" ? (
+                        {j.status === "fetching" ? (
+                          <>
+                            {/* Change 36: a stuck download is cancellable without opening the job */}
+                            <button
+                              type="button"
+                              className="btn sm"
+                              onClick={async () => {
+                                try {
+                                  upsertJob(await api.cancel(j.id));
+                                } catch {
+                                  /* the job event will correct it */
+                                }
+                              }}
+                            >
+                              Cancel
+                            </button>
+                            <a className="btn sm" href={hrefFor.job(j.id)} aria-label={`Open ${j.filename}`}>Open</a>
+                          </>
+                        ) : j.status === "failed" || j.status === "cancelled" ? (
                           <button
                             type="button"
                             className="btn sm"
-                            disabled={!j.audio_available}
-                            title={j.audio_available ? undefined : "audio deleted"}
+                            disabled={!j.audio_available && !(j.source === "link" && !!j.source_url)}
+                            title={j.audio_available ? undefined : j.source === "link" && j.source_url ? "download the link again" : "audio deleted"}
                             onClick={async () => {
                               const n = await api.retry(j.id);
                               upsertJob(n);

@@ -18,6 +18,7 @@ import { api } from "../api/client";
 import { setSettings } from "../api/store";
 import { QuietHint } from "./Quiet";
 import { LatencySeg, LivePanel, LiveReason, LiveSwitch, MarksStrip } from "./Live";
+import { LinkDialog } from "./LinkDialog";
 
 const LANGS: { v: Lang; label: string }[] = [
   { v: "auto", label: "Auto" },
@@ -58,6 +59,10 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
   const fileRef = useRef<HTMLInputElement>(null);
   const chooseRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLElement>(null);
+  // P3.8 · S4 (change 36): the third way in. Settings → Link import Off means the button is not drawn.
+  const linkOn = useStore((s) => s.settings?.import_enabled !== false);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const linkRef = useRef<HTMLButtonElement>(null);
   // P3.4: the recorder is app-level (RecorderProvider); this card only renders its controls.
   const recCtx = useRecorderCtx();
   const rec = recCtx.rec;
@@ -186,12 +191,18 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
             <h3>Drop a recording here</h3>
             <p>{FORMATS_LABEL} &nbsp;—&nbsp; {fmtLimit(maxMb)} max</p>
             {/* Change 25: actions first; the Record button names the selected mode */}
-            <div className="row acts-r">
+            <div className={`row acts-r${linkOn ? " li-3" : ""}`}>
               <button ref={chooseRef} type="button" className="btn primary" disabled={uploading} onClick={() => fileRef.current?.click()}>Choose file</button>
               <button type="button" className="btn recbtn" disabled={uploading} onClick={() => startRec(mode)}>
                 <span className="rdot" aria-hidden="true" />
                 {mode === "call" && CALL_OK ? "Record call" : "Record"}
               </button>
+              {/* Change 36 (approved): a talk, a podcast or a lecture that already lives at a URL */}
+              {linkOn && (
+                <button ref={linkRef} type="button" className="btn ghost li-open" disabled={uploading} onClick={() => setLinkOpen(true)}>
+                  <Icon name="link" />From a link
+                </button>
+              )}
             </div>
             {/* …then the recording options as labelled rows with hints */}
             <div className="ropts" role="group" aria-label="Recording options">
@@ -257,6 +268,19 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
         )}
         {showQuietHint && <QuietHint mode={quietMode} onTurnOn={() => void turnQuietOn()} onDismiss={() => setHintDismissed(true)} />}
       </div>
+      {linkOpen && (
+        <LinkDialog
+          language={lang}
+          prompt={prompt.trim()}
+          workerId={workerId || null}
+          model={modelOut}
+          onClose={() => {
+            setLinkOpen(false);
+            // Focus goes back to the control that opened the dialog, not to the top of the page.
+            linkRef.current?.focus();
+          }}
+        />
+      )}
     </section>
   );
 });

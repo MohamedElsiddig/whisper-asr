@@ -12,6 +12,9 @@ TERMINAL = ("done", "failed", "cancelled")
 SPEED_WINDOW = 20
 MAX_MARKS = 500
 MAX_MARK_NOTE = 500
+# P3.8 S4: a link fetch cannot survive an app restart (its yt-dlp child died with the app and there is no audio
+# to resume from), so boot recovery fails it with this copy; the owner adds the link again.
+FETCH_INTERRUPTED = "The download was interrupted by a restart. Add the link again."
 
 
 class MarksInvalid(ValueError):
@@ -57,20 +60,24 @@ class JobStore:
 
     # --- create / mutate ---
     def create(self, *, filename: str, source: str, size_bytes: int, audio_sec: float | None, language_req: str,
-               prompt: str, audio_path: str, audio_mime: str, recorded_at: str | None = None,
+               prompt: str, audio_path: str | None, audio_mime: str | None, recorded_at: str | None = None,
                job_id: str | None = None, worker_req: str | None = None, channels: int = 1,
                marks: list[dict] | None = None, model_req: str | None = None, parent_id: str | None = None,
-               vocabulary: bool = True) -> str:
+               vocabulary: bool = True, status: str = "queued", source_url: str | None = None,
+               fetch_status: str | None = None) -> str:
         """`parent_id`: an A/B compare run (hidden from lists; its result becomes a variant of the parent).
-        `vocabulary`: 0 = an external API call (/v1, /openai/v1), which keeps its own prompt (P3.8 D5)."""
+        `vocabulary`: 0 = an external API call (/v1, /openai/v1), which keeps its own prompt (P3.8 D5).
+        `status="fetching"` (P3.8 S4): a link job that has no audio yet — the queue never picks it.
+        `audio_available` follows `audio_path`, so a fetching job cannot be played or retried as a file."""
         job_id = job_id or ulid()
         self.db.execute(
             "INSERT INTO jobs(id, filename, source, size_bytes, audio_sec, language_req, prompt, status, created_at,"
-            " recorded_at, audio_path, audio_mime, worker_req, channels, marks, model_req, parent_id, vocabulary)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (job_id, filename, source, size_bytes, audio_sec, language_req, prompt, "queued", now_iso(),
+            " recorded_at, audio_path, audio_mime, worker_req, channels, marks, model_req, parent_id, vocabulary,"
+            " audio_available, source_url, fetch_status)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (job_id, filename, source, size_bytes, audio_sec, language_req, prompt, status, now_iso(),
              recorded_at, audio_path, audio_mime, worker_req, channels, json.dumps(marks or [], ensure_ascii=False),
-             model_req, parent_id, int(bool(vocabulary))))
+             model_req, parent_id, int(bool(vocabulary)), int(bool(audio_path)), source_url, fetch_status))
         return job_id
 
     def set_marks(self, job_id: str, marks: list[dict]) -> None:
@@ -153,6 +160,9 @@ class JobStore:
                               " ELSE 0 END WHERE status='running'")
         self.db.execute("UPDATE jobs SET docs_status='failed', docs_error='interrupted by restart'"
                         " WHERE docs_status='running'")
+        # P3.8 S4: a link fetch has no audio to resume and its child process died with the app.
+        self.db.execute("UPDATE jobs SET status='failed', fetch_status='failed', finished_at=?, error=?"
+                        " WHERE status='fetching'", (now_iso(), FETCH_INTERRUPTED))
         return cur.rowcount
 
     # --- read ---
@@ -229,6 +239,12 @@ class JobStore:
             # P3.8 S2: what the quiet-speech boost did (null = not measured: loud enough, boost off, or a job
             # from before the feature). Shape: boost.record() — levels in dBFS.
             "quiet": json.loads(r["quiet"]) if r["quiet"] else None,
+            # P3.8 S4: the link import (null for a file/recording/API job). `error` carries the friendly
+            # message when a fetch fails; fetch_* say what the fetch phase did even after the job moved on.
+            "source_url": r["source_url"],
+            "fetch_status": r["fetch_status"],
+            "fetch_progress": round(r["fetch_progress"], 4) if r["fetch_progress"] is not None else None,
+            "fetch_bytes": r["fetch_bytes"], "fetch_total": r["fetch_total"],
             "worker_id": r["worker_id"], "worker_label": r["worker_label"], "worker_requested": r["worker_req"],
             "documents": {"status": r["docs_status"], "error": r["docs_error"],
                           "files": self.titles_fn(r["id"], files) if files and self.titles_fn else files,

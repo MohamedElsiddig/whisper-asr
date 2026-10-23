@@ -5,13 +5,13 @@ Both build agents implement exactly this. All JSON, UTF-8. Times are ISO-8601 UT
 ## Types
 
 ```ts
-type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+type JobStatus = "fetching" | "queued" | "running" | "done" | "failed" | "cancelled";
 type Lang = "ar" | "en" | "auto";
 
 interface Job {
   id: string;                 // ulid
   filename: string;
-  source: "upload" | "record" | "api" | "mcp";
+  source: "upload" | "record" | "api" | "mcp" | "link";
   size_bytes: number;
   audio_sec: number | null;   // known after decode
   language_req: Lang;
@@ -26,12 +26,17 @@ interface Job {
   upload_bytes?: number;      // client-side only during upload
   filtered_count: number;     // segments removed by the filler filter
   queue_position: number | null; // 1-based when queued
-  error: string | null;
+  error: string | null;       // a failed link fetch carries the friendly download message here
   created_at: string; started_at: string | null; finished_at: string | null;
   processing_sec: number | null;
   speed_x: number | null;     // audio_sec / processing_sec
   segment_count: number;
-  audio_available: boolean;   // false after retention sweep
+  audio_available: boolean;   // false after retention sweep, and while a link is still fetching
+  source_url: string | null;  // P3.8 S4: the link this job was fetched from (null for a file/recording/API job)
+  fetch_status: "pending" | "downloading" | "done" | "failed" | "cancelled" | null;   // the download phase
+  fetch_progress: number | null;  // 0..1 while downloading (null when the size is unknown)
+  fetch_bytes: number | null;     // bytes downloaded so far
+  fetch_total: number | null;     // the download's total when the site reports it
   vocab_used?: string[];      // P3.8 S1: the vocabulary terms this job's prompt carried ([] = none / an API call)
   quiet?: Quiet | null;       // P3.8 S2: what the quiet-speech boost did (null = nothing measured; see "Quiet boost")
   documents: { status: "none" | "running" | "done" | "failed"; error: string | null;
@@ -74,6 +79,7 @@ interface Health {
   app: { uptime_sec: number; version: string };
   queue: { waiting: number; running: number };
   limits: { max_upload_mb: number };
+  ytdlp_version: string | null;   // P3.8 S4: "2026.10.21" (the dialog footer); null when yt-dlp is missing
   decoding: string;           // "greedy decode · anti-loop on"
 }
 
@@ -96,6 +102,9 @@ interface Settings {
   quiet_target_rms: number;    // default 0.06 (≈ -24 dBFS): the speech level a boost aims for (0 < x <= 1)
   quiet_max_gain_db: number;   // default 18: the most a boost may add (0..60)
   quiet_min_snr_db: number;    // default 12: a background closer than this to the speech is not boosted (0..120)
+  import_enabled: boolean;     // default true (P3.8 S4, D4): "From a link"; false = no button and the API refuses
+  import_max_minutes: number;  // default 180: the longest link audio (1..1440)
+  import_max_mb: number;       // default 1024: the largest link download (1..51200)
   access_password_set: boolean;  // read-only: is the app-wide access password set (see "Authentication")?
 }
 // PUT /api/settings?dry_run=1 → { would_delete: { audio: n, transcripts: n, documents: n } } so the UI can confirm before shrinking a window.
@@ -153,10 +162,12 @@ covered.
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
 | POST | `/api/jobs` | multipart: `file`, `language` (default: the `default_language` setting, `auto` out of the box), `prompt`, `source` (`upload`/`record`). Streamed to disk; audio ogg/wav/m4a/mp3/flac/webm/aac/opus, video mp4/mov/mkv/m4v (audio track only) | `Job` (201). 413 if > max_upload_mb (default 5120 = 5 GB; early on Content-Length), 415 bad type or not decodable, 507 if `/data` free space < size × 1.5 |
-| GET | `/api/jobs` | `q`, `status`, `language`, `since` (ISO), `limit` (≤200, default 50), `cursor` | `{ items: Job[], next_cursor: string \| null }` newest first |
+| POST | `/api/jobs/from-url` | `{url, language?, prompt?, model?, worker_id?}` — P3.8 S4, see "Link import" | `Job` (201) with `status="fetching"`, `source="link"`, `source_url`; 403 when `import_enabled` is false, 422/502 with `{code, message, retryable}`, 429 when 3 fetches are already running |
+| POST | `/api/link/resolve` | `{url}` — the dialog's preview (no download) | `{url, site, title, duration_sec, bytes_approx, audio, ytdlp_version, limits:{max_minutes,max_mb}}`; 403 `disabled` when link import is off, 429 `too_many` when 2 lookups are already running, 422/502 `{code, message, retryable}` |
+| GET | `/api/jobs` | `q`, `status`, `language`, `since` (ISO), `limit` (≤200, default 50), `cursor` | `{ items: Job[], next_cursor: string \| null }` newest first. `status=fetching` lists links still downloading |
 | GET | `/api/jobs/{id}` | | `JobDetail` |
-| POST | `/api/jobs/{id}/cancel` | | `Job` (queued → cancelled; running → cancelled before the next chunk; the chunk in flight is discarded, finished chunks' segments are kept) |
-| POST | `/api/jobs/{id}/retry` | | new `Job` (requires audio_available) |
+| POST | `/api/jobs/{id}/cancel` | | `Job` (queued → cancelled; running → cancelled before the next chunk; the chunk in flight is discarded, finished chunks' segments are kept; **fetching** → the download child is killed, its temp dir removed, the job stays with `status="cancelled"`) |
+| POST | `/api/jobs/{id}/retry` | | new `Job` (requires audio_available, except a failed/cancelled **link** job: it is fetched again from its `source_url` and comes back as a new `fetching` job) |
 | DELETE | `/api/jobs/{id}` | | 204 (deletes audio, transcript and documents) |
 | GET | `/api/jobs/{id}/audio` | Range supported | audio bytes, original content-type |
 | GET | `/api/jobs/{id}/export.{txt\|srt\|vtt\|json}` | `timestamps=1` for txt → `[MM:SS] text` lines | file download (`Content-Disposition`): `<stem>_transcript.txt` (plain), `<stem>_transcript_timestamps.txt` (timestamps=1), `<stem>.srt/.vtt/.json` |
@@ -791,3 +802,66 @@ interface Hit {
 - **Errors:** `400` empty/too-short query; `422` unknown `mode`, bad `language`, unparseable `since`,
   malformed cursor, `q` over 200 characters, `limit` or `per_recording` out of range, `limit × per_recording`
   over 500, `job_id` over 64 characters.
+
+## Link import (P3.8 S4, backend built 2026-10-23; UI = design change 36)
+Transcribe a YouTube/Vimeo/SoundCloud page or a direct audio link without downloading it first. `yt-dlp`
+runs **inside the app container** (ffmpeg is already there; never on the host, never on the GPU worker),
+then the file joins the normal queue: same worker, same transcript, same History row.
+
+- **Outbound requests per import:** one URL guard (DNS + redirect hops) at `POST /api/jobs/from-url`, one
+  metadata pass (`--dump-single-json`) inside the fetch, then the download itself. The fetch does not repeat
+  the guard; a retry goes through `from-url`'s path again.
+- **Lifecycle:** `POST /api/jobs/from-url` creates a real job at once with `status="fetching"` (a real id,
+  so it survives a reload and shows in History) and returns 201. The metadata pass fills `filename` (the
+  resolved title) and `audio_sec`; the download then updates `fetch_*`; on success the file moves into
+  `/data/uploads` and the job becomes `queued` — the queue, the worker and every later state are the
+  shipped ones. `status="fetching"` is **not** in the queue list, is not counted in `queue.waiting`, and
+  cannot be cancelled by the queue (only by `POST /api/jobs/{id}/cancel`).
+- **One item, audio only:** `--no-playlist` (a playlist link takes its first item), `-x --audio-format m4a`,
+  `--no-config --no-exec` (no config file, no post-download commands). No cookies and no sign-in: a
+  members-only or age-gated video fails with `signin_required`.
+- **Caps** (`import_max_minutes` 180, `import_max_mb` 1024) are enforced three times: on the metadata
+  (`duration` / `filesize_approx`), on the byte count while downloading (the child is killed when it goes
+  over), and on the finished file (ffprobe duration + size). A download also needs up to `import_max_mb`
+  × 1.5 of free space on `/data` (`507 no_space`), like an upload.
+- **SSRF guard:** `http`/`https` only, credentials in the URL refused, the host resolved and **every**
+  address must be public (loopback, RFC1918, link-local, CGNAT 100.64/10, IPv6 ULA, multicast, reserved
+  and TEST-NET ranges are refused), and each hop of the redirect chain (max 5) is checked before yt-dlp
+  runs; the download resolves the host again. Known limit: DNS rebinding and a server that redirects
+  differently for yt-dlp's own request cannot be fully prevented this way.
+- **Cancel / delete / restart:** cancel kills the child's process group (SIGTERM, then SIGKILL), removes
+  the temp dir under `/data/imports/{job_id}` and keeps the job with `status="cancelled"` and the copy
+  "The download was cancelled. Nothing was saved, and no transcript was made." `DELETE` does the same and
+  drops the row. A restart fails every `fetching` job with `The download was interrupted by a restart.
+  Add the link again.` and clears `/data/imports` on boot — a fetch has no audio to resume from.
+- **Concurrency:** at most 3 fetches at once; a 4th is `429 {code:"too_many"}`. `POST /api/link/resolve`
+  allows 2 lookups at once (the dialog's "Try again" retries) and refuses the next with the same code.
+- **URL length:** over 4096 characters is `422 invalid_url` (the model's own bound is only a body sanity
+  limit, so the console gets the same friendly `code` as any other bad URL, not Pydantic's generic 422).
+- **Errors** are `{error, detail, message, code, retryable}` (the console maps `code` to its own copy):
+
+| `code` | HTTP | When | Retry |
+|---|---|---|---|
+| `invalid_url` | 422 | bad scheme/host/port, credentials in the URL, a private address, a redirect loop | no |
+| `unsupported` | 422 | no extractor for that page and no direct audio | no |
+| `removed` | 422 | private, removed, 404/410 | no |
+| `signin_required` | 422 | members-only, age-gated, login needed (no cookies by design) | no |
+| `bot_check` | 502 | YouTube's "confirm you're not a bot" | yes |
+| `too_long` | 422 | duration over `import_max_minutes` | no |
+| `too_large` | 422 | size over `import_max_mb` (metadata or while downloading) | no |
+| `no_audio` | 422 | the media has no audio stream, or nothing decodable was produced | no |
+| `network` | 502 | unreachable, DNS failure, timeout, stall, no progress | yes |
+| `no_space` | 507 | not enough free space on the data volume | no |
+| `too_many` | 429 | 3 fetches already running | yes |
+| `disabled` | 403 | link import is off in Settings (`import_enabled: false`) — both routes answer it | no |
+| `unavailable` | 503 | `yt-dlp` is missing from the image | no |
+
+- **Progress:** `fetch_status` goes `pending → downloading → done | failed | cancelled`; `fetch_progress`
+  (0..1, `null` when the site reports no size), `fetch_bytes`, `fetch_total`. SSE `job` events are
+  published at most once a second; the job is also published when the title arrives and when it fails.
+  A failed fetch keeps the friendly message in `Job.error` and `fetch_status="failed"`.
+- **Settings:** `import_enabled` (default true, owner decision D4), `import_max_minutes` 180,
+  `import_max_mb` 1024. Off = the console hides "From a link" **and** `POST /api/jobs/from-url` answers
+  403. `null` is rejected for all three.
+- **Version:** `/api/health` carries `ytdlp_version` (cached once at boot; `null` when the binary is
+  missing) for the dialog footer.

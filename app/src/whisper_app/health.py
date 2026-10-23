@@ -32,6 +32,7 @@ class HealthMonitor:
         self.setup_mode: str = ""            # SETUP_MODE (decision 27); the status file can also say app-only
         self.mode_fn = None                  # -> SETUP_MODE as the host helper last read it from .env (decision 29)
         self.live_delay_fn = None            # model key -> measured live delay seconds (LiveManager)
+        self.ytdlp_version_fn = None         # -> the cached `yt-dlp --version` (P3.8 S4 link import)
         self.db = db
         self.broker = broker
         self.settings_fn = settings_fn  # -> dict with model_idle_unload_min
@@ -211,6 +212,8 @@ class HealthMonitor:
             "app": {"uptime_sec": round(time.monotonic() - self.started, 1), "version": __version__},
             "queue": self.counts_fn(),
             "limits": {"max_upload_mb": self.max_upload_mb},
+            # P3.8 S4: the dialog footer's number; null when yt-dlp is missing from the image.
+            "ytdlp_version": self.ytdlp_version_fn() if self.ytdlp_version_fn else None,
             "decoding": "greedy decode · anti-loop on",
         }
 

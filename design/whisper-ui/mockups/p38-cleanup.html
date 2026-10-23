@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#37 Text model · #38 Clean up transcript — proposal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Arabic:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Tokens are the shipped ones (web/src/styles.css). Nothing new except the three classes #37/#38 add. */
+:root{
+  --bg:#f6f7f9;--surface:#fff;--inset:#f1f3f6;--border:#e3e6ec;--row:#e3e6ec;--border-strong:#d3d8e2;
+  --text:#0e1626;--text-2:#131b2b;--muted:#667085;--faint:#5f6b7e;
+  --primary:#2563eb;--primary-hover:#1d4ed8;--on-primary:#fff;--primary-soft:#eef4ff;--primary-soft-border:#c7dbff;--soft-btn-border:#5b87e0;
+  --green:#12855b;--green-soft:#e7f7f0;--green-ink:#0b7a53;--red:#c4320a;--red-soft:#fef3f2;--amber:#b54708;--amber-soft:#fffaeb;
+  --btn-border:#838b9b;--btn-text:#1f2937;--btn-shadow:0 1px 2px rgba(16,24,40,.06);
+  --seg-track:#e9ecf1;--seg-text:#3b4556;--seg-hover:rgba(16,24,40,.06);--seg-active-shadow:0 1px 2px rgba(37,99,235,.35);
+  --r-card:10px;--r-ctl:8px;--r-chip:6px;--r-pill:999px;
+  --shadow:0 1px 2px rgba(16,24,40,.05),0 3px 10px rgba(16,24,40,.045);
+  --sans:"Inter","Noto Sans Arabic","Geeza Pro",system-ui,sans-serif;
+  --arabic:"Noto Sans Arabic","Inter","Geeza Pro",system-ui,sans-serif;
+  --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace;
+  color-scheme:light;
+}
+[data-theme=dark]{
+  --bg:#0d1117;--surface:#121722;--inset:#171d2a;--border:#232a38;--row:#1b212e;--border-strong:#2e3647;
+  --text:#e8edf6;--text-2:#d5dbe6;--muted:#a3adbf;--faint:#8b95a7;
+  --primary:#7aa7ff;--primary-hover:#9bbcff;--on-primary:#0b1220;--primary-soft:#16233c;--primary-soft-border:#24395f;--soft-btn-border:#4a70b8;
+  --green:#34d399;--green-soft:#10261f;--green-ink:#34d399;--red:#f87171;--red-soft:#2a1518;--amber:#fbbf24;--amber-soft:#2a2112;
+  --btn-border:#646e83;--btn-text:#e5e9f0;--btn-shadow:0 1px 2px rgba(0,0,0,.35);
+  --seg-track:#1b2230;--seg-text:#c3cbd8;--seg-hover:rgba(255,255,255,.06);--seg-active-shadow:0 1px 2px rgba(0,0,0,.4);
+  --shadow:none;color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:400 13px/1.5 var(--sans);-webkit-font-smoothing:antialiased;font-feature-settings:"tnum" 1,"cv11" 1}
+.wrap{max-width:1260px;margin:0 auto;padding:26px 24px 80px}
+h1{font-size:21px;font-weight:700;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:15px;font-weight:600;margin:36px 0 10px}
+h3{font-size:11px;font-weight:600;margin:0 0 8px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint)}
+p{margin:0 0 10px;color:var(--muted);max-width:84ch}
+p b,li b,td b{color:var(--text);font-weight:600}
+code{font:12px var(--mono);font-feature-settings:normal;color:var(--text-2)}
+.mono{font-family:var(--mono);font-feature-settings:normal}
+.lead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.tag{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:var(--r-pill);background:var(--amber-soft);color:var(--amber);font-size:11px;font-weight:600}
+.tag.ok{background:var(--green-soft);color:var(--green-ink)}
+table{width:100%;border-collapse:collapse;font-size:12.5px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);overflow:hidden}
+th{text-align:left;font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint);padding:9px 12px;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:9px 12px;border-bottom:1px solid var(--row);vertical-align:top}
+tr:last-child td{border-bottom:0}
+ul{margin:0 0 10px;padding-left:18px;color:var(--muted)}
+li{margin:3px 0}
+.toggle{position:fixed;top:14px;right:14px;z-index:9;display:flex;gap:6px}
+.toggle button{height:28px;padding:0 11px;border-radius:7px;border:1px solid var(--btn-border);background:var(--surface);color:var(--text);font-size:12px;font-weight:600;cursor:pointer;box-shadow:var(--btn-shadow)}
+.toggle button[aria-pressed=true]{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:16px;align-items:start}
+.cap{font-size:11.5px;color:var(--faint);margin:6px 0 0}
+.small{font-size:11.5px;color:var(--faint)}
+
+/* ---------- shipped pieces (web/src/styles.css) ---------- */
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow);min-width:0}
+.ch{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 13px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.ch h2{font-size:13px;font-weight:600;margin:0}
+.ch .note{font-size:12px;color:var(--muted);white-space:nowrap}
+.ch .end{margin-left:auto}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:31px;padding:0 13px;border-radius:var(--r-ctl);border:1px solid var(--btn-border);background:var(--surface);font-size:13px;font-weight:600;color:var(--btn-text);box-shadow:var(--btn-shadow);cursor:pointer;white-space:nowrap}
+.btn.sm{height:28px;padding:0 10px;font-size:12px}
+.btn.ghost{background:var(--surface);color:var(--btn-text)}
+.btn.soft{background:var(--primary-soft);border-color:var(--soft-btn-border);color:var(--primary)}
+.btn:disabled{opacity:1;color:var(--faint);background:var(--inset);border-color:var(--border);box-shadow:none;cursor:not-allowed}
+.btn.dangerfill{background:var(--red);border-color:var(--red);color:#fff}
+[data-theme=dark] .btn.dangerfill{color:#1a0b0b}
+.seg{display:inline-flex;align-items:center;background:var(--seg-track);border:1px solid var(--border);border-radius:10px;padding:4px;gap:4px}
+.seg button{height:30px;padding:0 14px;border-radius:7px;border:0;background:none;font-size:13px;font-weight:600;color:var(--seg-text);cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:7px}
+.seg button[aria-pressed=true]{background:var(--primary);color:var(--on-primary);box-shadow:var(--seg-active-shadow)}
+.pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:var(--r-pill);font-size:12px;white-space:nowrap;font-weight:600}
+.pill.ok{background:var(--green-soft);color:var(--green-ink)}
+.pill.warn{background:var(--amber-soft);color:var(--amber)}
+.pill.bad{background:var(--red-soft);color:var(--red)}
+.pill.neutral{background:var(--inset);color:var(--muted)}
+.kv{display:grid;grid-template-columns:150px minmax(0,1fr);gap:0;font-size:12.5px;margin:0}
+.kv dt,.kv dd{margin:0;padding:9px 13px;border-bottom:1px solid var(--row)}
+.kv dt{color:var(--muted)}
+.kv dd{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.kv dt:last-of-type,.kv dd:last-of-type{border-bottom:0}
+.field{display:flex;align-items:center;gap:6px;height:30px;padding:0 10px;border:1px solid var(--btn-border);border-radius:var(--r-ctl);background:var(--surface);min-width:0;width:320px}
+.field input{border:0;outline:0;background:none;font:12px var(--mono);width:100%;min-width:0;font-feature-settings:normal;color:var(--text)}
+.pkf{display:flex;align-items:center;gap:6px;width:320px;height:30px;padding:0 8px 0 10px;border:1px solid var(--btn-border);border-radius:var(--r-ctl);background:var(--surface);cursor:pointer;text-align:left;min-width:0}
+.pkf .pid{font:500 12px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;font-feature-settings:normal}
+.pkf svg{margin-left:auto;color:var(--muted)}
+.sel{height:30px;padding:0 28px 0 10px;border:1px solid var(--btn-border);border-radius:var(--r-ctl);background:var(--surface);font-size:12px;appearance:none;
+  background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);
+  background-position:calc(100% - 13px) 13px,calc(100% - 9px) 13px;background-size:4px 4px;background-repeat:no-repeat;color:var(--text)}
+.sel:disabled{background:var(--inset);border-color:var(--border);color:var(--faint)}
+.fbar{display:flex;align-items:center;gap:10px;padding:10px 13px;flex-wrap:wrap}
+.fbar .msg{font-size:12px;color:var(--muted)}
+.fbar .msg.ok{color:var(--green-ink);font-weight:600}
+.fbar .msg.err{color:var(--red);font-weight:600}
+.fbar .cbtns{display:flex;gap:8px;margin-left:auto}
+.hint{font-size:12px;color:var(--muted);padding:10px 13px}
+.hint.top{border-top:1px solid var(--border)}
+.sub{font-size:11.5px;color:var(--muted)}
+.sw2{position:relative;flex:none;width:44px;height:30px;display:inline-flex;align-items:center;justify-content:center}
+.sw2 i{position:relative;display:block;width:32px;height:18px;border-radius:9px;background:var(--btn-border)}
+.sw2 i:after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--on-primary);box-shadow:0 1px 2px rgba(0,0,0,.35)}
+.sw2.on i{background:var(--primary)}
+.sw2.on i:after{left:16px}
+svg.i{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+svg.i.sm{width:12px;height:12px}
+
+/* ---------- new in #37 ---------- */
+.tmseg{padding:11px 13px;border-bottom:1px solid var(--row)}
+.tmdot{width:8px;height:8px;border-radius:50%;flex:none}
+.tmdot.ok{background:var(--green)}
+.tmdot.off{box-shadow:inset 0 0 0 1.5px var(--faint)}
+.tmdot.na{box-shadow:inset 0 0 0 1.5px var(--faint);background:linear-gradient(to top right,transparent calc(50% - 1px),var(--faint) calc(50% - 1px),var(--faint) calc(50% + 1px),transparent calc(50% + 1px))}
+.seg button[aria-pressed=true] .tmdot.ok{background:var(--on-primary)}
+.seg button[aria-pressed=true] .tmdot.off{box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--on-primary) 80%,transparent)}
+.seg button[aria-pressed=true] .tmdot.na{box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--on-primary) 80%,transparent);background:linear-gradient(to top right,transparent calc(50% - 1px),var(--on-primary) calc(50% - 1px),var(--on-primary) calc(50% + 1px),transparent calc(50% + 1px))}
+.tmst{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--green-ink);white-space:nowrap}
+.tmst.off{color:var(--faint);font-weight:500}
+.tmnote{display:flex;align-items:flex-start;gap:9px;margin:11px 13px 12px;padding:10px 12px;border-radius:var(--r-ctl);background:var(--inset);border:1px solid var(--border);font-size:12.5px;color:var(--text-2)}
+.tmnote>svg{flex:none;margin-top:1px;color:var(--muted)}
+.tmnote b{display:block;margin-bottom:2px;font-weight:600;color:var(--text)}
+.tmnote .tmlinks{display:flex;gap:14px;margin-top:8px}
+.tmnote .link{border:0;background:none;padding:0;font-size:12.5px;color:var(--primary);font-weight:600;cursor:pointer}
+.tmwarn{margin:11px 13px 0;padding:10px 12px;border-radius:var(--r-ctl);background:var(--amber-soft);border:1px solid color-mix(in srgb,var(--amber) 34%,var(--border));font-size:12.5px;color:var(--text-2)}
+.tmwarn b{display:flex;align-items:center;gap:7px;font-weight:600;color:var(--text)}
+.tmwarn b svg{color:var(--amber);flex:none}
+.tmwarn p{margin:5px 0 0;color:inherit}
+.tmallow{display:flex;align-items:center;gap:8px;margin-top:9px;flex-wrap:wrap}
+.tmallow .lab{font-size:12.5px;font-weight:600}
+.tmallow .sub{flex-basis:100%}
+/* ---------- new in #38 ---------- */
+.tbar{display:flex;align-items:center;gap:10px;padding:9px 13px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow);flex-wrap:wrap;row-gap:8px}
+.tgrp{display:inline-flex;align-items:center;gap:8px;flex:none}
+.tlab{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+.tsep{width:1px;height:22px;background:var(--border);flex:none}
+.tgrow{flex:1}
+.clsw{font-size:12px;font-weight:500;color:var(--text-2);white-space:nowrap}
+.cl-btn .i{width:13px;height:13px}
+.cunote{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:9px 13px;font-size:12.5px;color:var(--text-2);background:var(--surface);border:1px solid var(--border);border-top:0;border-radius:0 0 var(--r-card) var(--r-card)}
+.cunote>svg{flex:none}
+.cunote.ok{background:var(--green-soft);border-color:color-mix(in srgb,var(--green) 28%,var(--border));color:var(--green-ink)}
+.cunote.err{background:var(--red-soft);border-color:color-mix(in srgb,var(--red) 30%,var(--border));color:var(--red)}
+.cunote.info{background:var(--inset)}
+.cunote.confirm{background:var(--red-soft);border-color:color-mix(in srgb,var(--red) 35%,var(--border));color:var(--text)}
+.cunote.ask{background:var(--amber-soft);border-color:color-mix(in srgb,var(--amber) 35%,var(--border));color:var(--text)}
+.cunote .sp{flex:1 1 auto}
+.cunote b{font-weight:600}
+.cunote .btn{height:26px;font-size:12px}
+.cdw{text-decoration:underline dotted var(--green-ink);text-underline-offset:3px;text-decoration-thickness:1.5px}
+.trans{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow);padding:6px 0}
+.trans li{list-style:none;display:grid;grid-template-columns:62px minmax(0,1fr);align-items:baseline;gap:10px;padding:7px 10px;border-radius:var(--r-ctl)}
+.trans li.cchg{box-shadow:inset 2px 0 0 var(--green-ink)}
+.trans{padding-left:4px;padding-right:4px;margin:0}
+.trans .ts{font:600 11.5px var(--mono);color:var(--muted);border:1px solid var(--border);border-radius:var(--r-chip);padding:2px 0;text-align:center;font-feature-settings:normal}
+.trans p{margin:0;font-size:16px;line-height:1.75;color:var(--text-2);max-width:none}
+.menu{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-ctl);box-shadow:0 8px 24px rgba(16,24,40,.14);padding:4px;display:inline-flex;flex-direction:column;min-width:250px}
+.menu .mh{padding:6px 10px 4px}
+.menu .mh .micro{font-size:10px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint)}
+.menu .mh .sub2{font-size:11.5px;color:var(--muted)}
+.menu hr{border:0;border-top:1px solid var(--border);margin:4px 0}
+.menu button{display:flex;align-items:center;gap:8px;height:32px;padding:0 10px;border:0;background:none;border-radius:var(--r-chip);text-align:left;font-size:12.5px;color:var(--text);cursor:pointer}
+.menu button:hover{background:var(--inset)}
+.menu button.danger{color:var(--red)}
+.menu .sub{margin-left:auto;font-size:11px;color:var(--muted)}
+.menu .ext{font:600 12px var(--mono);font-feature-settings:normal;min-width:42px}
+.phone{width:390px;max-width:100%}
+.phone .seg{display:grid;grid-template-columns:1fr 1fr;width:100%}
+.phone .seg button{height:36px;justify-content:center}
+.phone .field,.phone .pkf{width:100%;height:36px}
+.phone .kv{grid-template-columns:minmax(0,1fr)}
+.phone .kv dt{padding-bottom:0;border-bottom:0}
+.phone .kv dd{padding-top:3px;flex-wrap:wrap}
+.phone .tbar{flex-wrap:wrap;row-gap:8px}
+.phone .tlab,.phone .tsep,.phone .tgrow{display:none}
+.phone .tgrp{flex:1 1 100%}
+@media (max-width:700px){
+  .tmseg .seg{display:grid;grid-template-columns:1fr 1fr;width:100%}
+  .tmseg .seg button{height:36px;justify-content:center}
+  .field,.pkf{width:100%;height:36px}
+  .tbar{flex-wrap:wrap;row-gap:8px}
+  .tlab,.tsep,.tgrow{display:none}
+  .tgrp{flex:1 1 100%}
+  .menu{min-width:0;width:100%}
+  .kv{grid-template-columns:minmax(0,1fr)}
+  .kv dt{padding-bottom:0;border-bottom:0}
+  .kv dd{padding-top:3px}
+  .ch .note{display:none}
+  .cunote .btn{flex:1 1 auto}
+  .cunote .sp{display:none}
+  .wrap{padding:22px 16px 60px}
+}
+</style>
+</head>
+<body>
+<div class="toggle">
+  <button id="tl" aria-pressed="true" onclick="setTheme('light')">Light</button>
+  <button id="td" aria-pressed="false" onclick="setTheme('dark')">Dark</button>
+</div>
+
+<div class="wrap">
+  <h1>#37 Text model · #38 Clean up transcript</h1>
+  <div class="lead">
+    <span class="tag">proposed</span>
+    <span class="small">P3.8 · S5 · design only · nothing built · every job, name, model and number here is sample data</span>
+  </div>
+  <p>Two changes that ship together: the <b>Text model</b> card that fills the dashed placeholder in
+  <b>System → Wording</b>, and a <b>Clean up transcript</b> action on a finished job with an
+  <b>Original | Cleaned</b> switch. The original transcript is never modified. Current vs new, every state,
+  at 2560×1440 and 390×844, light and dark: <code>../review-out/p38-cleanup/</code>.</p>
+
+  <h2>#37 — the card, as it looks when everything works</h2>
+  <div class="cols">
+    <div>
+      <div class="card">
+        <div class="ch"><h2>Text model</h2><span class="note">cleans up and translates a transcript</span>
+          <span class="end"><span class="pill ok"><span class="tmdot ok"></span>Ready</span></span></div>
+        <div class="tmseg"><div class="seg" role="group" aria-label="Text model source">
+          <button aria-pressed="true">LM Studio<span class="tmdot ok"></span></button>
+          <button aria-pressed="false">Ollama<span class="tmdot off"></span></button>
+          <button aria-pressed="false">Built-in<span class="tmdot na"></span></button>
+          <button aria-pressed="false">Cloud<span class="tmdot off"></span></button>
+        </div></div>
+        <dl class="kv">
+          <dt>Base URL</dt><dd><span class="field"><input value="http://localhost:1234/v1" readonly></span>
+            <span class="tmst"><span class="tmdot ok"></span>Running</span></dd>
+          <dt>Model</dt><dd><button class="pkf"><span class="pid">qwen2.5-7b-instruct</span>
+            <svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+            <span class="sub">32k context · 4.7 GB · loaded</span></dd>
+        </dl>
+        <div class="fbar"><span class="msg ok">✓ Works · 0.8 s</span>
+          <span class="cbtns"><button class="btn sm">Test</button><button class="btn sm ghost">Refresh</button></span></div>
+        <div class="hint top">Clean up sends the transcript lines to this model. Nothing else leaves this machine.</div>
+      </div>
+      <p class="cap">1135 × 314 px at 2560. Saves on change — picking a source, a provider or a model is the save.</p>
+    </div>
+    <div>
+      <h3>The model list reuses the shipped picker</h3>
+      <div class="card" style="padding:12px">
+        <div class="menu" style="min-width:0;width:100%;box-shadow:none;border:1px solid var(--border)">
+          <div style="display:flex;align-items:center;gap:8px;padding:0 10px;height:40px;border-bottom:1px solid var(--border)">
+            <svg class="i" viewBox="0 0 24 24"><path d="M11 4a7 7 0 1 0 4.2 12.6L21 21"/></svg>
+            <span class="mono" style="font-size:13px">qwen</span>
+            <span class="small" style="margin-left:auto;font-family:var(--mono)">↑↓ Enter Esc</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:6px;background:var(--inset)">
+            <span style="color:var(--primary);font-weight:700;font-size:12px">✓</span>
+            <span style="min-width:0"><b class="mono" style="font-size:12.5px">qwen2.5-7b-instruct</b>
+              <span class="small" style="display:block">Qwen2.5 7B Instruct</span></span>
+            <span class="mono small" style="margin-left:auto">32k · 4.7 GB</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;padding:7px 8px"><span style="width:12px"></span>
+            <span style="min-width:0"><b class="mono" style="font-size:12.5px">qwen2.5-3b-instruct</b>
+              <span class="small" style="display:block">Qwen2.5 3B Instruct</span></span>
+            <span class="mono small" style="margin-left:auto">32k · 2.1 GB</span></div>
+          <div style="display:flex;align-items:center;gap:8px;padding:7px 8px"><span style="width:12px"></span>
+            <span style="min-width:0"><b class="mono" style="font-size:12.5px">qwen2.5-14b-instruct</b>
+              <span class="small" style="display:block">Qwen2.5 14B Instruct</span></span>
+            <span class="mono small" style="margin-left:auto">32k · 9.0 GB</span></div>
+          <div style="display:flex;align-items:center;gap:8px;padding:7px 10px;border-top:1px solid var(--border)">
+            <span class="small">4 models · read from LM Studio</span>
+            <button class="btn sm" style="margin-left:auto;height:24px;font-size:11.5px">Refresh</button>
+          </div>
+        </div>
+      </div>
+      <p class="cap">Same <code>.pkf</code> / <code>.pkpop</code> / <code>.pkl</code> markup as the provider pickers. On a phone it is already the bottom sheet.</p>
+    </div>
+  </div>
+
+  <h2>#37 — Built-in and Cloud</h2>
+  <div class="cols">
+    <div>
+      <div class="card">
+        <div class="ch"><h2>Text model</h2><span class="note">cleans up and translates a transcript</span>
+          <span class="end"><span class="pill neutral">Not available here</span></span></div>
+        <div class="tmseg"><div class="seg">
+          <button aria-pressed="false">LM Studio<span class="tmdot off"></span></button>
+          <button aria-pressed="false">Ollama<span class="tmdot ok"></span></button>
+          <button aria-pressed="true">Built-in<span class="tmdot na"></span></button>
+          <button aria-pressed="false">Cloud<span class="tmdot off"></span></button>
+        </div></div>
+        <div class="tmnote"><svg class="i" viewBox="0 0 24 24"><path d="M12 16v-4M12 8h.01M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z"/></svg>
+          <div><b>Built-in runs on the Mac</b>This machine transcribes on the GPU worker, and Whisper already uses
+          its 8 GB of VRAM — a text model there would push Whisper out.
+          <div class="tmlinks"><button class="link">Use LM Studio</button><button class="link">Use Ollama</button></div></div></div>
+      </div>
+      <p class="cap">The Linux/CUDA app (D1 = A). The source stays visible so the architecture is explained, not hidden.</p>
+    </div>
+    <div>
+      <div class="card">
+        <div class="ch"><h2>Text model</h2><span class="note">cleans up and translates a transcript</span>
+          <span class="end"><span class="pill neutral">Not downloaded</span></span></div>
+        <div class="tmseg"><div class="seg">
+          <button aria-pressed="false">LM Studio<span class="tmdot off"></span></button>
+          <button aria-pressed="false">Ollama<span class="tmdot off"></span></button>
+          <button aria-pressed="true">Built-in<span class="tmdot off"></span></button>
+          <button aria-pressed="false">Cloud<span class="tmdot off"></span></button>
+        </div></div>
+        <dl class="kv">
+          <dt>Model</dt><dd><span class="mono" style="font-size:12px">qwen2.5-3b-instruct</span><span class="sub">2.1 GB · MLX</span></dd>
+          <dt>Runs on</dt><dd><span class="sub">this Mac · Apple M4 · loaded when needed</span></dd>
+        </dl>
+        <div class="fbar"><span class="msg">One-time download · 2.1 GB</span>
+          <span class="cbtns"><button class="btn sm soft">Download</button><button class="btn sm ghost">Refresh</button></span></div>
+        <div class="hint top">Loaded when a clean-up starts and unloaded after 5 minutes idle, so it doesn't hold memory.</div>
+      </div>
+      <p class="cap">The Mac: ~2 GB, once. Installed, the same card shows <code>installed · 2.1 GB · MLX</code> and a Test result.</p>
+    </div>
+  </div>
+
+  <div class="cols" style="margin-top:16px">
+    <div>
+      <div class="card">
+        <div class="ch"><h2>Text model</h2><span class="note">cleans up and translates a transcript</span>
+          <span class="end"><span class="pill neutral">Off</span></span></div>
+        <div class="tmseg"><div class="seg">
+          <button aria-pressed="false">LM Studio<span class="tmdot ok"></span></button>
+          <button aria-pressed="false">Ollama<span class="tmdot off"></span></button>
+          <button aria-pressed="false">Built-in<span class="tmdot na"></span></button>
+          <button aria-pressed="true">Cloud<span class="tmdot off"></span></button>
+        </div></div>
+        <div class="tmwarn"><b><svg class="i" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>The transcript text leaves this machine</b>
+          <p>Lines are sent to the provider below. Audio stays here, and the original transcript is kept.</p>
+          <div class="tmallow"><span class="sw2"><i></i></span><span class="lab">Allow cloud clean-up</span>
+            <span class="sub">You'll be asked before every clean-up.</span></div></div>
+        <dl class="kv" style="margin-top:11px">
+          <dt>Provider</dt><dd><select class="sel" disabled><option>OpenAI</option></select><span class="sub">a saved key is needed</span></dd>
+          <dt>Model</dt><dd><button class="pkf" disabled><span class="pid" style="color:var(--faint);font-family:var(--sans)">Choose a provider first</span>
+            <svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button></dd>
+        </dl>
+        <div class="fbar"><span class="msg">Cloud clean-up is off.</span><span class="cbtns"><button class="btn sm ghost">Refresh</button></span></div>
+        <div class="hint top">Your provider key is used. Nothing is sent until you allow it here and confirm each clean-up.</div>
+      </div>
+      <p class="cap">Off by default (D3): the switch here, then a confirm on every clean-up.</p>
+    </div>
+    <div class="phone">
+      <div class="card">
+        <div class="ch"><h2>Text model</h2><span class="end"><span class="pill ok"><span class="tmdot ok"></span>Ready</span></span></div>
+        <div class="tmseg"><div class="seg">
+          <button aria-pressed="true">LM Studio<span class="tmdot ok"></span></button>
+          <button aria-pressed="false">Ollama<span class="tmdot off"></span></button>
+          <button aria-pressed="false">Built-in<span class="tmdot na"></span></button>
+          <button aria-pressed="false">Cloud<span class="tmdot off"></span></button>
+        </div></div>
+        <dl class="kv">
+          <dt>Base URL</dt><dd><span class="field"><input value="http://localhost:1234/v1" readonly></span>
+            <span class="tmst"><span class="tmdot ok"></span>Running</span></dd>
+          <dt>Model</dt><dd><button class="pkf"><span class="pid">qwen2.5-7b-instruct</span>
+            <svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+            <span class="sub">32k context · 4.7 GB · loaded</span></dd>
+        </dl>
+        <div class="fbar"><span class="msg ok">✓ Works · 0.8 s</span>
+          <span class="cbtns" style="width:100%"><button class="btn sm" style="flex:1;height:36px">Test</button><button class="btn sm ghost" style="flex:1;height:36px">Refresh</button></span></div>
+        <div class="hint top">Clean up sends the transcript lines to this model. Nothing else leaves this machine.</div>
+      </div>
+      <p class="cap">390 px: the source seg becomes a 2 × 2 grid, fields full width, 36 px targets.</p>
+    </div>
+  </div>
+
+  <h2>#38 — the job toolbar</h2>
+  <div class="tbar">
+    <span class="tgrp"><span class="tlab">View</span><span class="seg"><button aria-pressed="true">Timestamps</button><button aria-pressed="false">Full text</button></span></span>
+    <span class="tsep"></span>
+    <span class="tgrp"><span class="tlab">Text</span><span class="seg"><button aria-pressed="false">Original</button><button aria-pressed="true">Cleaned</button></span>
+      <button class="btn sm" aria-label="Clean-up options"><svg class="i" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg></button>
+      <span class="clsw">Show changes</span><span class="sw2"><i></i></span></span>
+    <span class="tsep"></span>
+    <span class="tgrp"><span class="tlab">Transcript</span><button class="btn sm"><svg class="i" viewBox="0 0 24 24"><path d="M9 9h11v11H9zM5 15H4V4h11v1"/></svg>Copy</button>
+      <button class="btn sm"><svg class="i" viewBox="0 0 24 24"><path d="M12 4v12m0 0-4-4m4 4 4-4M4 20h16"/></svg>Download</button></span>
+    <span class="tgrow"></span>
+    <span class="tgrp"><span class="tlab">Documents <span style="text-transform:none;letter-spacing:0;color:var(--primary)">· cleaned</span></span>
+      <button class="btn sm soft">Generate · OpenCode Go</button></span>
+  </div>
+  <div class="cunote info"><svg class="i" viewBox="0 0 24 24"><path d="M12 16v-4M12 8h.01M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z"/></svg>
+    <span>Exports and documents use the cleaned text — files are saved as <code class="mono">…_cleaned.txt</code>.</span></div>
+  <p class="cap">Recommended placement A: its own <b>Text</b> group between View and Transcript, so the button, the switch, the diff and the menu have one home.</p>
+
+  <h3 style="margin-top:22px">The five state lines</h3>
+  <div class="cunote ok"><svg class="i" viewBox="0 0 24 24"><path d="m20 6-11 11-5-5"/></svg>
+    <span><b>Cleaned text is ready</b> · 8 lines changed</span><span class="sp"></span><button class="btn sm">View cleaned</button><button class="btn sm ghost" style="width:26px;padding:0">✕</button></div>
+  <div class="cunote err"><svg class="i" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+    <span><b>Clean up failed — the original transcript is unchanged.</b> The text model stopped answering.</span><span class="sp"></span><button class="btn sm">Try again</button></div>
+  <div class="cunote"><svg class="i" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+    <span><b>No text model yet.</b> Set one up in Wording to clean up a transcript.</span><span class="sp"></span><button class="btn sm">Set up a text model</button></div>
+  <div class="cunote ask"><svg class="i" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+    <span><b>Send 14 lines (905 characters) to OpenAI · gpt-4o-mini?</b> The text leaves this machine.</span><span class="sp"></span><button class="btn sm">Cancel</button><button class="btn sm">Send and clean up</button></div>
+  <div class="cunote confirm"><svg class="i" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+    <span><b>Remove the cleaned text?</b> The original transcript stays, and exports go back to the original.</span><span class="sp"></span><button class="btn sm">Cancel</button><button class="btn sm dangerfill">Remove</button></div>
+  <p class="cap">One row, inside the card, colour + icon + text. The Cleaned line (above) is the only permanent one; the rest are announcements with a dismiss.</p>
+
+  <h2>#38 — the diff and the menus</h2>
+  <div class="cols">
+    <div>
+      <ul class="trans">
+        <li class="cchg"><span class="ts">00:00</span><p>Okay, so, um — this is the Q3 planning session for the <span class="cdw">Qimam Platform.</span></p></li>
+        <li class="cchg"><span class="ts">00:05</span><p><span class="cdw">Nawaf Al-Harbi</span> is going to walk us through the budget for the new dashboard migration.</p></li>
+        <li class="cchg"><span class="ts">00:11</span><p>The Saudi Data &amp; AI Authority <span class="cdw">(SDAIA)</span> needs the report before the twenty sixth.</p></li>
+        <li><span class="ts">00:17</span><p>We're talking about three point two million for the first phase, right?</p></li>
+        <li class="cchg"><span class="ts">00:23</span><p><span class="cdw">Maram Al-Otaibi</span> said the Alinma Bank integration is blocked on the API keys.</p></li>
+      </ul>
+      <p class="cap">Show changes on: changed words carry a dotted underline (hover: <code>was: Kimam</code>), changed lines a 2 px left rule. Shape, not colour alone. Off: the cleaned text, plain.</p>
+    </div>
+    <div>
+      <div class="menu">
+        <div class="mh"><div class="micro">Cleaned text</div><div class="sub2">Saved as …_cleaned.txt</div><hr></div>
+        <button><span class="ext">.txt</span>plain text<span class="sub">cleaned</span></button>
+        <button><span class="ext">.txt</span>with timestamps<span class="sub">cleaned</span></button>
+        <button><span class="ext">.srt</span>subtitles<span class="sub">cleaned</span></button>
+        <button><span class="ext">.vtt</span>web subtitles<span class="sub">cleaned</span></button>
+        <button><span class="ext">.json</span>segments<span class="sub">cleaned</span></button>
+      </div>
+      <div class="menu" style="margin-top:14px">
+        <button><svg class="i sm" viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>Clean up again</button>
+        <button class="danger"><svg class="i sm" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>Remove clean-up</button>
+      </div>
+      <p class="cap">D9 in the Download menu (and <code>Documents · cleaned</code> in the toolbar); the <code>⋯</code> menu after a clean-up exists.</p>
+    </div>
+  </div>
+
+  <h2>What is not in this proposal</h2>
+  <ul>
+    <li>The <b>Clean up</b> card in the Wording tab stays the dashed <i>Next stage</i> placeholder (#39/#40).</li>
+    <li>No automatic clean-up after transcription (D8), no translation UI, no semantic search (S7).</li>
+    <li>No change to the transcript list, the player, the documents panel or the History page.</li>
+  </ul>
+</div>
+
+<script>
+  function setTheme(t) {
+    document.documentElement.dataset.theme = t;
+    document.getElementById("tl").setAttribute("aria-pressed", String(t === "light"));
+    document.getElementById("td").setAttribute("aria-pressed", String(t === "dark"));
+  }
+  if (new URLSearchParams(location.search).get("theme") === "dark") setTheme("dark");
+</script>
+</body>
+</html>

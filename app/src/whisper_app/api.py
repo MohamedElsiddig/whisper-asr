@@ -13,13 +13,14 @@ from .docs_gen.prompt_store import PromptInvalid, PromptStore
 from .docs_gen.prompts import KINDS
 from .docs_gen.service import DocsConflict, DocsNotFound
 from .exports import content_disposition, to_json, to_srt, to_text, to_timestamped, to_vtt
+from .imports import LinkError
 from .jobs import MarksInvalid, decode_cursor, parse_marks
 from .live import MAX_WINDOW_SEC, LiveError
 from .variants import VariantError
 from .providers import DEFAULT_BASE_URL, KINDS as PROVIDER_KINDS, ProviderError, ProviderInvalid, ProviderNeedsKey
 from .services import IngestError, Services
 
-STATUSES = ("queued", "running", "done", "failed", "cancelled")
+STATUSES = ("fetching", "queued", "running", "done", "failed", "cancelled")
 SSE_KEEPALIVE_SEC = 15
 UPLOAD_OPENAPI = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
     "type": "object", "required": ["file"], "properties": {
@@ -88,6 +89,10 @@ class SettingsPatch(BaseModel):
     quiet_target_rms: float | None = Field(None, gt=0, le=1)
     quiet_max_gain_db: float | None = Field(None, ge=0, le=60)
     quiet_min_snr_db: float | None = Field(None, ge=0, le=120)
+    # P3.8 S4: link import (design change 36). Off hides "From a link"; the caps are minutes and megabytes.
+    import_enabled: bool | None = None
+    import_max_minutes: int | None = Field(None, ge=1, le=1440)
+    import_max_mb: int | None = Field(None, ge=1, le=51200)
     # Write-only: never returned by the API. Typed `Any` on purpose so a bad value is rejected by
     # _password_error() (below) instead of Pydantic echoing the secret in the 422 `detail`.
     access_password: Any = None
@@ -240,7 +245,7 @@ def build_router() -> APIRouter:
 
     @r.post("/jobs/{job_id}/cancel")
     async def cancel_job(request: Request, job_id: str):
-        job = _svc(request).runner.cancel(job_id)
+        job = _svc(request).cancel(job_id)          # a link fetch kills its child; queued/running as before
         if job is None:
             raise HTTPException(404, "job not found")
         return job
@@ -248,7 +253,9 @@ def build_router() -> APIRouter:
     @r.post("/jobs/{job_id}/retry", status_code=201)
     async def retry_job(request: Request, job_id: str):
         try:
-            return JSONResponse(_svc(request).retry(job_id), status_code=201)
+            return JSONResponse(await _svc(request).retry(job_id), status_code=201)
+        except LinkError as e:                  # retrying a failed link job re-fetches: 502/429/403 are normal
+            return JSONResponse(e.payload(), status_code=e.status)
         except IngestError as e:
             return _err(e.status, str(e))
 
@@ -374,7 +381,8 @@ def build_router() -> APIRouter:
             return _err(422, error)
         for k in ("model_idle_unload_min", "default_language", "filler_filter", "filler_call_rule", "live_default",
                   "live_latency", "final_model", "live_model", "vocabulary_on", "vocabulary_budget_chars",
-                  "quiet_boost", "quiet_target_rms", "quiet_max_gain_db", "quiet_min_snr_db"):
+                  "quiet_boost", "quiet_target_rms", "quiet_max_gain_db", "quiet_min_snr_db",
+                  "import_enabled", "import_max_minutes", "import_max_mb"):
             if k in changes and changes[k] is None:
                 return _err(422, f"{k} cannot be null")
         if dry_run:

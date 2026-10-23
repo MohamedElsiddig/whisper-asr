@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#41 Search by meaning — proposal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Arabic:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Tokens are the shipped ones (web/src/styles.css) plus the scoped --sem pair proposed in #41b. */
+:root{
+  --bg:#f6f7f9;--surface:#fff;--inset:#f1f3f6;--border:#e3e6ec;--row:#e3e6ec;--border-strong:#d3d8e2;
+  --text:#0e1626;--text-2:#131b2b;--muted:#667085;--faint:#5f6b7e;
+  --primary:#2563eb;--primary-hover:#1d4ed8;--on-primary:#fff;--primary-soft:#eef4ff;--primary-soft-border:#c7dbff;
+  --green:#12855b;--green-soft:#e7f7f0;--red:#c4320a;--red-soft:#fef3f2;--amber:#b54708;--amber-soft:#fffaeb;
+  --violet:#7c3aed;--sem:#7c3aed;--sem-soft:#f4f0ff;--sem-border:#ded2fb;
+  --btn-border:#838b9b;--btn-text:#1f2937;--btn-shadow:0 1px 2px rgba(16,24,40,.06);--btn-primary-shadow:0 1px 2px rgba(37,99,235,.3);
+  --seg-track:#e9ecf1;--seg-text:#3b4556;--seg-hover:rgba(16,24,40,.06);--seg-active-shadow:0 1px 2px rgba(37,99,235,.35);
+  --r-card:10px;--r-ctl:8px;--r-chip:6px;--r-pill:999px;
+  --shadow:0 1px 2px rgba(16,24,40,.05),0 3px 10px rgba(16,24,40,.045);
+  --sans:"Inter","Noto Sans Arabic","Geeza Pro",system-ui,sans-serif;
+  --arabic:"Noto Sans Arabic","Inter","Geeza Pro",system-ui,sans-serif;
+  --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace;
+  color-scheme:light;
+}
+[data-theme=dark]{
+  --bg:#0d1117;--surface:#121722;--inset:#171d2a;--border:#232a38;--row:#1b212e;--border-strong:#2e3647;
+  --text:#e8edf6;--text-2:#d5dbe6;--muted:#a3adbf;--faint:#8b95a7;
+  --primary:#7aa7ff;--primary-hover:#9bbcff;--on-primary:#0b1220;--primary-soft:#16233c;--primary-soft-border:#24395f;
+  --green:#34d399;--green-soft:#10261f;--red:#f87171;--red-soft:#2a1518;--amber:#fbbf24;--amber-soft:#2a2112;
+  --violet:#a78bfa;--sem:#a78bfa;--sem-soft:#221a38;--sem-border:#3a2c5e;
+  --btn-border:#646e83;--btn-text:#e5e9f0;--btn-shadow:0 1px 2px rgba(0,0,0,.35);--btn-primary-shadow:0 1px 2px rgba(0,0,0,.35);
+  --seg-track:#1b2230;--seg-text:#c3cbd8;--seg-hover:rgba(255,255,255,.06);--seg-active-shadow:0 1px 2px rgba(0,0,0,.4);
+  --shadow:none;color-scheme:dark;
+}
+*{box-sizing:border-box}
+a{color:inherit;text-decoration:none}
+body{margin:0;background:var(--bg);color:var(--text);font:400 13px/1.5 var(--sans);-webkit-font-smoothing:antialiased;font-feature-settings:"tnum" 1,"cv11" 1}
+.wrap{max-width:1240px;margin:0 auto;padding:26px 24px 72px}
+h1{font-size:21px;font-weight:700;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:15px;font-weight:600;margin:34px 0 10px;letter-spacing:-.005em}
+h3{font-size:11px;font-weight:600;margin:0 0 8px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint)}
+p{margin:0 0 10px;color:var(--muted);max-width:82ch}
+p b,li b,td b{color:var(--text);font-weight:600}
+code{font:12px var(--mono);font-feature-settings:normal;color:var(--text-2)}
+.lead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.tag{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:var(--r-pill);background:var(--amber-soft);color:var(--amber);font-size:11px;font-weight:600}
+table{width:100%;border-collapse:collapse;font-size:12.5px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);overflow:hidden}
+th{text-align:left;font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint);padding:9px 12px;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:9px 12px;border-bottom:1px solid var(--row);vertical-align:top}
+tr:last-child td{border-bottom:0}
+ul{margin:0 0 10px;padding-left:18px;color:var(--muted)}
+li{margin:3px 0}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:14px;align-items:start}
+.cap{font-size:11.5px;color:var(--faint);margin:6px 0 0}
+.frame{border:1px solid var(--border);border-radius:var(--r-card);background:var(--surface);box-shadow:var(--shadow);overflow:hidden}
+.frame > .fh{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--border);font-size:11px;font-weight:600;color:var(--faint);text-transform:uppercase;letter-spacing:.05em}
+.frame > .fb{padding:0}
+.toggle{position:fixed;top:14px;right:14px;z-index:9;display:flex;gap:6px}
+.toggle button{height:28px;padding:0 11px;border-radius:7px;border:1px solid var(--btn-border);background:var(--surface);color:var(--text);font-size:12px;font-weight:600;cursor:pointer;box-shadow:var(--btn-shadow)}
+.toggle button[aria-pressed=true]{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.small{font-size:11.5px;color:var(--faint)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* ---------- shipped app pieces (web/src/styles.css) ---------- */
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow);min-width:0}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:31px;padding:0 13px;border-radius:var(--r-ctl);border:1px solid var(--btn-border);background:var(--surface);font-size:13px;font-weight:600;color:var(--btn-text);box-shadow:var(--btn-shadow);cursor:pointer;white-space:nowrap}
+.btn.sm{height:28px;padding:0 10px;font-size:12px}
+.btn.primary{background:var(--primary);border-color:var(--primary);color:var(--on-primary);box-shadow:var(--btn-primary-shadow)}
+.btn.danger{color:var(--red);border-color:color-mix(in srgb,var(--red) 45%,var(--btn-border))}
+.seg{display:inline-flex;align-items:center;background:var(--seg-track);border:1px solid var(--border);border-radius:10px;padding:4px;gap:4px}
+.seg button{height:30px;padding:0 14px;border-radius:7px;border:0;background:none;font-size:13px;font-weight:600;color:var(--seg-text);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--primary);color:var(--on-primary);box-shadow:var(--seg-active-shadow)}
+.sel{height:38px;padding:0 30px 0 11px;border:1px solid var(--btn-border);border-radius:var(--r-ctl);background:var(--surface);font-size:12px;appearance:none;color:var(--text);
+  background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);
+  background-position:calc(100% - 14px) 17px,calc(100% - 10px) 17px;background-size:4px 4px;background-repeat:no-repeat}
+.sw2{position:relative;flex:none;width:44px;height:30px;display:inline-flex;align-items:center;justify-content:center}
+.sw2 i{position:relative;display:block;width:32px;height:18px;border-radius:9px;background:var(--btn-border)}
+.sw2 i:after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--on-primary);box-shadow:0 1px 2px rgba(0,0,0,.35)}
+.sw2.on i{background:var(--primary)}
+.sw2.on i:after{left:16px}
+svg.i{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+/* ---------- change 35 (approved) — the page these sit in ---------- */
+.sbar{padding:11px 13px 9px;display:flex;align-items:center}
+.sfield{display:flex;flex:1 1 auto;align-items:center;gap:8px;height:38px;padding:0 6px 0 11px;border:1px solid var(--btn-border);border-radius:var(--r-ctl);background:var(--surface);min-width:0;max-width:640px}
+.sfield > svg.i{width:15px;height:15px;color:var(--faint)}
+.sfield input{flex:1 1 auto;min-width:0;border:0;outline:0;background:none;font-size:14px;color:var(--text)}
+.sfield .clr{width:26px;height:26px;display:grid;place-items:center;border:0;background:none;border-radius:var(--r-ctl);color:var(--muted);cursor:pointer}
+.sfilt{display:flex;align-items:center;gap:10px;padding:0 13px 11px;flex-wrap:wrap}
+.sw-lab{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--text-2);white-space:nowrap}
+.smeta{display:flex;align-items:center;gap:8px;padding:0 13px 10px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--border)}
+.smeta b{color:var(--text);font-weight:600}
+.smeta .right{margin-left:auto;color:var(--faint);white-space:nowrap}
+.sg{padding:12px 13px 9px}
+.sg + .sg{border-top:1px solid var(--border)}
+.sg-h{display:flex;align-items:center;gap:9px;min-width:0}
+.sg-f{display:inline-flex;align-items:center;gap:7px;min-width:0;font-size:13px;font-weight:600;color:var(--text)}
+.sg-f svg.i{width:14px;height:14px;color:var(--faint)}
+.sg-n{flex:none;display:inline-flex;align-items:center;height:19px;padding:0 7px;border-radius:var(--r-chip);background:var(--inset);border:1px solid var(--border);color:var(--faint);font-size:11px;font-weight:600}
+.sg-m{margin-left:auto;font-size:11.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.snips{margin-top:5px;display:flex;flex-direction:column;gap:1px}
+.snip{display:grid;grid-template-columns:54px minmax(0,1fr);gap:10px;align-items:start;padding:6px 8px;border-radius:var(--r-ctl)}
+.snip:hover{background:var(--inset)}
+.tchip{justify-self:start;font-family:var(--mono);font-feature-settings:normal;font-size:11.5px;font-weight:500;line-height:18px;padding:1px 6px;border-radius:var(--r-chip);border:1px solid var(--border);background:var(--surface);color:var(--muted)}
+.stxt{font-size:13px;line-height:1.55;color:var(--text-2);overflow-wrap:anywhere;max-width:620px}
+.stxt[lang=ar]{font-family:var(--arabic);font-size:13.5px;line-height:1.75}
+mark{background:var(--primary-soft);color:var(--primary);font-weight:600;border-radius:3px;padding:0 2px}
+.sg-more{margin:3px 0 0 62px;display:inline-flex;align-items:center;gap:5px;border:0;background:none;color:var(--primary);font-size:12px;font-weight:600;padding:4px 6px;border-radius:var(--r-chip)}
+.sg-more svg.i{width:12px;height:12px}
+.sempty{padding:42px 24px 46px;text-align:center}
+.sempty .ic{width:38px;height:38px;margin:0 auto 12px;border-radius:50%;background:var(--inset);border:1px solid var(--border);display:grid;place-items:center;color:var(--faint)}
+.sempty h3{margin:0 0 5px;font-size:14.5px;font-weight:600;color:var(--text);text-transform:none;letter-spacing:0}
+.sempty p{margin:0 auto;max-width:46ch;font-size:12.5px;line-height:1.6;color:var(--muted)}
+.sempty p + p{margin-top:6px}
+.sempty q{color:var(--text);font-weight:600;quotes:"“" "”"}
+.sempty .hint2{font-size:12px;color:var(--faint)}
+
+/* ---------- change 41 (proposed) ---------- */
+.sbar .mean{display:inline-flex;align-items:center;gap:8px;flex:none;margin-left:14px;font-size:12px;font-weight:600;color:var(--text-2);white-space:nowrap}
+.snote{display:flex;align-items:center;gap:6px;padding:0 13px 10px;font-size:11.5px;color:var(--faint)}
+.snote svg.i{width:12px;height:12px;color:var(--sem)}
+.snips.mixed .snip{grid-template-columns:66px 54px minmax(0,1fr)}
+.snips.mixed .mk{grid-column:1;grid-row:1}
+.snips.mixed .tchip{grid-column:2;grid-row:1}
+.snips.mixed .stxt{grid-column:3;grid-row:1}
+.mk{justify-self:start;display:inline-flex;align-items:center;height:19px;padding:0 7px;border-radius:var(--r-chip);font-size:11px;font-weight:600;white-space:nowrap}
+.mk.word{color:var(--primary);background:var(--primary-soft);border:1px solid var(--primary-soft-border)}
+.mk.sem{color:var(--sem);background:var(--sem-soft);border:1px solid var(--sem-border)}
+.idxbox{border-top:1px solid var(--border)}
+.idx{display:flex;align-items:center;gap:8px;padding:7px 13px;font-size:11.5px;color:var(--faint);position:relative;overflow:hidden}
+.idx .dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+.idx .dot.ok{color:var(--green)}
+.idx .dot.busy{color:var(--primary)}
+.idx .dot.bad{color:var(--red)}
+.idx b{color:var(--text-2);font-weight:600}
+.idx .iright{margin-left:auto;color:var(--faint);white-space:nowrap}
+.idx.err{color:var(--red)}
+.idx .idx-more{display:inline-flex;align-items:center;gap:4px;margin-left:6px;border:0;background:none;color:var(--primary);font-size:11.5px;font-weight:600;padding:3px 5px;border-radius:var(--r-chip);cursor:pointer}
+.idx .idx-more svg.i{width:11px;height:11px}
+.pbar{position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--inset)}
+.pbar i{display:block;height:100%;background:var(--primary)}
+.idxpanel{padding:2px 13px 11px;background:var(--inset);border-top:1px solid var(--border)}
+.idxpanel .row{display:grid;grid-template-columns:84px minmax(0,1fr);gap:10px;padding:3px 0;font-size:11.5px}
+.idxpanel .row span{color:var(--faint)}
+.idxpanel .row b{color:var(--text-2);font-weight:500}
+.idxpanel .priv{margin:7px 0 9px;font-size:11.5px;line-height:1.5;color:var(--muted)}
+.idxpanel .acts{display:flex;gap:8px}
+.sneed{padding:24px 24px 26px;text-align:center;border-bottom:1px solid var(--border)}
+.sneed .ic{width:34px;height:34px;margin:0 auto 10px;border-radius:50%;background:var(--sem-soft);border:1px solid var(--sem-border);display:grid;place-items:center;color:var(--sem)}
+.sneed .ic svg.i{width:16px;height:16px}
+.sneed h3{margin:0 0 5px;font-size:14px;font-weight:600;color:var(--text);text-transform:none;letter-spacing:0}
+.sneed p{margin:0 auto;max-width:52ch;font-size:12.5px;line-height:1.6;color:var(--muted)}
+.sneed .acts{display:flex;gap:8px;justify-content:center;margin:12px 0 0}
+.sneed .hint2{margin-top:9px;font-size:11.5px;color:var(--faint)}
+/* the phone card, drawn at 390 in a 358 frame */
+.phone{width:390px;max-width:100%}
+.phone .sbar{flex-wrap:wrap}
+.phone .sbar .mean{margin:11px 0 0;width:100%;justify-content:space-between;min-height:32px}
+.phone .sfield{height:44px}
+.phone .sfield input{font-size:16px}
+.phone .snote{padding:0 14px 11px}
+.phone .sfilt{flex-wrap:wrap;padding:0 14px 12px;gap:8px}
+.phone .sfilt .seg{width:100%}
+.phone .sfilt .seg button{flex:1;height:34px}
+.phone .sfilt .sel{flex:1 1 110px;height:40px;min-width:0;background-position:calc(100% - 14px) 18px,calc(100% - 10px) 18px}
+.phone .smeta{padding:0 14px 10px;font-size:12.5px}
+.phone .smeta .right{display:none}
+.phone .idx{padding:8px 14px;flex-wrap:wrap;row-gap:3px}
+.phone .idx .ihint{display:none}
+.phone .sg{padding:12px 14px 8px}
+.phone .sg-h{flex-wrap:wrap;row-gap:3px}
+.phone .sg-m{flex-basis:100%;margin-left:21px;white-space:normal}
+.phone .snips.mixed .snip{grid-template-columns:50px minmax(0,1fr);padding:7px 4px 8px}
+.phone .snips.mixed .tchip{grid-column:1;grid-row:1}
+.phone .snips.mixed .mk{grid-column:2;grid-row:1}
+.phone .snips.mixed .stxt{grid-column:1/-1;grid-row:2;margin-top:4px}
+.phone .sg-more{margin-left:58px;min-height:40px;font-size:13px}
+</style>
+</head>
+<body>
+<div class="toggle">
+  <button type="button" id="tl" aria-pressed="true">Light</button>
+  <button type="button" id="td" aria-pressed="false">Dark</button>
+</div>
+<div class="wrap">
+
+  <div class="lead">
+    <h1>#41 Search by meaning</h1>
+    <span class="tag">proposed — awaiting owner</span>
+  </div>
+  <p>P3.8 · <b>S7</b>. Design only: no production file was touched (<code>web/</code>, <code>app/</code>,
+  <code>worker/</code> untouched, containers not restarted, no index built, no model downloaded). Owner decisions:
+  <code>p38-semantic-decisions.md</code>; approved ones stay in <code>../decisions.md</code>.</p>
+  <p class="small"><b>Every result and every index number is sample data</b> (300 recordings, 14 MB, “Weekly sync ·
+  26 Oct.m4a” and friends): the semantic index does not exist yet. The shell, page, tokens and classes are the real
+  ones. Both sides of every CURRENT/NEW pair in <code>review-out/p38-semantic/</code> run the approved #35 search
+  page, so only the meaning layer differs.</p>
+
+  <h2>1 · The switch — off is still #35</h2>
+  <div class="frame">
+    <div class="fh">Search · “Search by meaning” off (default)</div>
+    <div class="fb">
+      <div class="card" style="border:0;border-radius:0;box-shadow:none">
+        <div class="sbar">
+          <label class="sfield"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="search" value="when will we start hiring" readonly><button type="button" class="clr"><svg class="i" viewBox="0 0 24 24" style="width:13px;height:13px"><path d="M18 6 6 18M6 6l12 12"/></svg></button></label>
+          <span class="mean"><span class="sw-lab">Search by meaning</span><span class="sw2"><i></i></span></span>
+        </div>
+        <div class="sfilt">
+          <div class="seg"><button type="button" aria-pressed="true">All</button><button type="button">Arabic</button><button type="button">English</button></div>
+          <select class="sel"><option>Any time</option></select>
+          <label class="sw-lab"><span class="sw2"><i></i></span>Include filtered lines</label>
+        </div>
+        <div class="smeta"><b>2</b> results in <b>2</b> recordings<span class="right">newest first</span></div>
+        <div class="sg"><div class="sg-h"><a class="sg-f"><svg class="i" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5"/></svg><span>Weekly sync.m4a</span></a><span class="sg-n">1 match</span><span class="sg-m">26 Oct · 14:02 · whisper-large-v3 · Arabic · 26:14</span></div>
+          <div class="snips"><a class="snip"><span class="tchip">13:32</span><span class="stxt">The budget for Q4 is approved, so we can start <mark>hiring</mark> next month.</span></a></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="cap">One switch, right of the field: 163 × 30 at 2560, and at 390 its own row (328 × 32, label left /
+  switch right). No explanation line, no index strip, no badges — the off state must stay identical to #35.</p>
+
+  <h2>2 · On — the explanation and the index strip</h2>
+  <div class="frame">
+    <div class="fh">Search · meaning on · index ready (SAMPLE data)</div>
+    <div class="fb">
+      <div class="card" style="border:0;border-radius:0;box-shadow:none">
+        <div class="sbar">
+          <label class="sfield"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="search" value="when will we start hiring" readonly><button type="button" class="clr"><svg class="i" viewBox="0 0 24 24" style="width:13px;height:13px"><path d="M18 6 6 18M6 6l12 12"/></svg></button></label>
+          <span class="mean"><span class="sw-lab">Search by meaning</span><span class="sw2 on"><i></i></span></span>
+        </div>
+        <div class="snote"><svg class="i" viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3"/></svg><span>Finds the same meaning, not just the same words — runs on this machine.</span></div>
+        <div class="sfilt">
+          <div class="seg"><button type="button" aria-pressed="true">All</button><button type="button">Arabic</button><button type="button">English</button></div>
+          <select class="sel"><option>Any time</option></select>
+          <label class="sw-lab"><span class="sw2"><i></i></span>Include filtered lines</label>
+        </div>
+        <div class="idxbox">
+          <div class="idx"><span class="dot ok"></span><span><b>Local index</b> · 300 recordings · 14 MB</span><span class="iright ihint">built 2 h ago</span><button type="button" class="idx-more">Details <svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button></div>
+        </div>
+        <div class="smeta"><b>9</b> results in <b>3</b> recordings · <b>5</b> by meaning<span class="right">best match first</span></div>
+        <div class="sg">
+          <div class="sg-h"><a class="sg-f"><svg class="i" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5"/></svg><span>Weekly sync.m4a</span></a><span class="sg-n">4 matches</span><span class="sg-m">26 Oct · 14:02 · whisper-large-v3 · Arabic · 26:14</span></div>
+          <div class="snips mixed">
+            <a class="snip"><span class="mk word">word</span><span class="tchip">13:32</span><span class="stxt">The budget for Q4 is approved, so we can start <mark>hiring</mark> next month.</span></a>
+            <a class="snip"><span class="mk sem">meaning</span><span class="tchip">22:40</span><span class="stxt">We agreed to open two backend roles once finance signs off.</span></a>
+            <a class="snip"><span class="mk sem">meaning</span><span class="tchip">09:15</span><span class="stxt" lang="ar" dir="auto">…لسه مستنيين موافقة المالية قبل ما نبدأ نوظف…</span></a>
+          </div>
+          <button type="button" class="sg-more">Show 1 more in this recording <svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="cap">Explanation line 27 px; strip 37 px; count line says <b>best match first</b> instead of
+  <code>newest first</code>. Badge colours: <code>word</code> 4.68:1 light / 6.57:1 dark, <code>meaning</code>
+  5.09 / 6.06 — text in the chip, so colour is never the only signal.</p>
+
+  <h2>3 · The Local index — strip states and the drawer</h2>
+  <div class="frame">
+    <div class="fh">Four states, one line each (37 px desktop / 39 px at 390)</div>
+    <div class="fb" style="padding:0">
+      <div class="idxbox"><div class="idx"><span class="dot ok"></span><span><b>Local index</b> · 300 recordings · 14 MB</span><span class="iright ihint">built 2 h ago</span><button type="button" class="idx-more">Details <svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button></div></div>
+      <div class="idxbox"><div class="idx"><span class="dot busy"></span><span><b>Building index</b> · 41% · 120 of 300 recordings</span><span class="iright ihint">about 2 min left</span><button type="button" class="idx-more">Stop</button><span class="pbar"><i style="width:41%"></i></span></div></div>
+      <div class="idxbox"><div class="idx err"><span class="dot bad"></span><span>Couldn't build the index — the database is out of space.</span><span class="iright"><button type="button" class="idx-more">Retry</button></span></div></div>
+      <div class="idxbox"><div class="idx"><span class="dot ok"></span><span><b>Local index</b> · 300 recordings · 14 MB</span><span class="iright ihint">built 2 h ago</span><button type="button" class="idx-more">Details <svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button></div>
+        <div class="idxpanel">
+          <div class="row"><span>Built</span><b>26 Oct 12:04 · 2 h ago</b></div>
+          <div class="row"><span>Indexed</span><b>300 recordings · 1,284 paragraphs</b></div>
+          <div class="row"><span>Size</span><b>14 MB</b></div>
+          <div class="row"><span>Model</span><b>local multilingual · 118 MB on disk</b></div>
+          <p class="priv">Nothing leaves this machine — the text is embedded here and the vectors stay in the local database.</p>
+          <div class="acts"><button type="button" class="btn sm">Rebuild index</button><button type="button" class="btn sm danger">Delete index</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="cap">Ready · building · error · <code>Details ⌄</code> open. At 390 <code>built 2 h ago</code> is hidden
+  (the drawer carries the exact time) but <code>Details</code>, <code>Stop</code> and <code>Retry</code> stay.</p>
+
+  <h2>4 · No index yet — the page never dead-ends</h2>
+  <div class="frame">
+    <div class="fh">Switch on, index never built</div>
+    <div class="fb">
+      <div class="card" style="border:0;border-radius:0;box-shadow:none">
+        <div class="smeta"><b>2</b> results in <b>2</b> recordings<span class="right">word matches only</span></div>
+        <div class="sneed">
+          <div class="ic"><svg class="i" viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <h3>Search by meaning needs a local index</h3>
+          <p>It reads your transcripts once and stores a small vector for each paragraph — 300 recordings, about 4 minutes, 14 MB.</p>
+          <div class="acts"><button type="button" class="btn primary">Build index</button><button type="button" class="btn">Turn off</button></div>
+          <p class="hint2">Nothing leaves this machine.</p>
+        </div>
+        <div class="sg"><div class="sg-h"><a class="sg-f"><svg class="i" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5"/></svg><span>Weekly sync.m4a</span></a><span class="sg-n">1 match</span><span class="sg-m">26 Oct · 14:02 · whisper-large-v3 · Arabic · 26:14</span></div>
+          <div class="snips"><a class="snip"><span class="tchip">13:32</span><span class="stxt">The budget for Q4 is approved, so we can start <mark>hiring</mark> next month.</span></a></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="cap">Turning the switch on does <b>not</b> start a 4-minute CPU job by itself. Word hits stay below the
+  callout; at 390 the buttons stack full width with <code>Build index</code> at the bottom.</p>
+
+  <h2>5 · Phone (390) — same page, badge beside the timestamp</h2>
+  <div class="grid2">
+    <div>
+      <div class="frame phone">
+        <div class="fh">390 × 844 · meaning on</div>
+        <div class="fb">
+          <div class="card" style="border:0;border-radius:0;box-shadow:none">
+            <div class="sbar"><label class="sfield"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="search" value="when will we start hiring" readonly></label></div>
+            <span class="mean" style="display:flex;margin:0 14px 10px;justify-content:space-between;align-items:center;font-size:12px;font-weight:600;color:var(--text-2)">Search by meaning <span class="sw2 on"><i></i></span></span>
+            <div class="snote"><svg class="i" viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3"/></svg><span>Finds the same meaning, not just the same words — runs on this machine.</span></div>
+            <div class="sfilt"><div class="seg"><button type="button" aria-pressed="true">All</button><button type="button">Arabic</button><button type="button">English</button></div>
+              <select class="sel"><option>Any time</option></select>
+              <label class="sw-lab"><span class="sw2"><i></i></span>Include filtered lines</label></div>
+            <div class="idxbox"><div class="idx"><span class="dot ok"></span><span><b>Local index</b> · 300 recordings · 14 MB</span><button type="button" class="idx-more">Details <svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button></div></div>
+            <div class="smeta"><b>9</b> results in <b>3</b> recordings · <b>5</b> by meaning</div>
+            <div class="sg">
+              <div class="sg-h"><a class="sg-f"><svg class="i" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5"/></svg><span>Weekly sync.m4a</span></a><span class="sg-n">4 matches</span><span class="sg-m">26 Oct · 14:02 · whisper-large-v3 · Arabic · 26:14</span></div>
+              <div class="snips mixed">
+                <a class="snip"><span class="tchip">13:32</span><span class="mk word">word</span><span class="stxt">The budget for Q4 is approved, so we can start <mark>hiring</mark> next month.</span></a>
+                <a class="snip"><span class="tchip">22:40</span><span class="mk sem">meaning</span><span class="stxt">We agreed to open two backend roles once finance signs off.</span></a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div>
+      <p><b>Why the badge moves up at 390:</b> a 3-column grid (badge · time · text) leaves ~150 px of text and
+      clamps every snippet to “The budget for Q4 is approved, so we can start…”. Beside the timestamp the snippet
+      gets the full 260 px and the row stays 2 lines.</p>
+      <p><b>Heights:</b> field row 108 px (field 44 + switch row 32 + gaps), explanation 44 px (2 lines), index strip
+      39 px, snippet 93 px with badges. Scroll width stays 390 in every state — no horizontal scroll.</p>
+      <p class="small">CURRENT vs NEW at both widths, light and dark, are in <code>review-out/p38-semantic/</code>
+      (<code>41a</code> switch, <code>41b</code> mixed results, <code>41c</code> index, <code>41d</code> all states,
+      <code>41e</code> where the index lives).</p>
+    </div>
+  </div>
+
+  <h2>6 · Copy, verbatim</h2>
+  <table>
+    <tr><th>Where</th><th>Text</th></tr>
+    <tr><td>Switch label</td><td><code>Search by meaning</code></td></tr>
+    <tr><td>Explanation (mode on)</td><td><code>Finds the same meaning, not just the same words — runs on this machine.</code></td></tr>
+    <tr><td>Strip · ready</td><td><code>Local index · 300 recordings · 14 MB</code> · <code>built 2 h ago</code> · <code>Details ⌄</code></td></tr>
+    <tr><td>Strip · building</td><td><code>Building index · 41% · 120 of 300 recordings</code> · <code>about 2 min left</code> · <code>Stop</code></td></tr>
+    <tr><td>Strip · error</td><td><code>Couldn't build the index — the database is out of space.</code> · <code>Retry</code></td></tr>
+    <tr><td>Drawer rows</td><td><code>Built</code> · <code>Indexed</code> · <code>Size</code> · <code>Model</code></td></tr>
+    <tr><td>Drawer privacy</td><td><code>Nothing leaves this machine — the text is embedded here and the vectors stay in the local database.</code></td></tr>
+    <tr><td>Drawer actions</td><td><code>Rebuild index</code> · <code>Delete index</code></td></tr>
+    <tr><td>No index yet</td><td><code>Search by meaning needs a local index</code> · <code>It reads your transcripts once and stores a small vector for each paragraph — 300 recordings, about 4 minutes, 14 MB.</code> · <code>Build index</code> · <code>Turn off</code> · <code>Nothing leaves this machine.</code></td></tr>
+    <tr><td>Count line</td><td><code>9 results in 3 recordings · 5 by meaning</code> · right: <code>best match first</code> / <code>word matches only</code> / <code>word matches only for now</code> / <code>no meaning matches</code></td></tr>
+    <tr><td>Badges</td><td><code>word</code> · <code>meaning</code> (tooltips: <code>Contains your words</code> · <code>Found by meaning — no words in common with your search</code>)</td></tr>
+    <tr><td>No matches at all</td><td><code>No matches for “…”</code> · <code>No line has these words, and nothing in the index was close in meaning.</code> · <code>Try a shorter phrase, the way you would say it out loud. Lines hidden as Whisper filler are not searched.</code></td></tr>
+  </table>
+
+  <h2>7 · Open questions</h2>
+  <ul>
+    <li>Badge labels <b>word / meaning</b>, or <code>words</code> / <code>by meaning</code>?</li>
+    <li>Ordering: <b>one ranked list, best match first</b> — or word hits always pinned first?</li>
+    <li>Where the index lives: <b>A · Search page strip + drawer</b> (drawn in §3) or B · System → Wording card
+    (<code>41e-options-*.png</code>, right)?</li>
+    <li>Is the mode remembered <b>per browser + in the URL</b> (<code>&amp;by=meaning</code>), or a server setting?</li>
+    <li><code>Rebuild index</code> behind <b><code>Details ⌄</code></b>, or always visible in the strip?</li>
+    <li><code>Stop</code> and <code>Delete index</code> — <b>in v1</b>, or later?</li>
+    <li>Keep <code>· 5 by meaning</code> in the count line, or drop it (the badges already say why)?</li>
+    <li>Badges <b>only when the list is mixed</b>, or on every row?</li>
+    <li>The embedding model is downloaded once (~118 MB): say it in the callout, and where does it come from?</li>
+  </ul>
+</div>
+<script>
+  const tl = document.getElementById("tl"), td = document.getElementById("td");
+  const set = (t) => {
+    document.documentElement.dataset.theme = t;
+    tl.setAttribute("aria-pressed", String(t === "light"));
+    td.setAttribute("aria-pressed", String(t === "dark"));
+  };
+  tl.onclick = () => set("light");
+  td.onclick = () => set("dark");
+  if (new URLSearchParams(location.search).get("theme") === "dark") set("dark");
+</script>
+</body>
+</html>

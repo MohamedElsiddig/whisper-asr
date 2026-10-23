@@ -97,7 +97,7 @@ Order (owner, 23 Oct): P3.8 Vocabulary, quiet speech, search, import, Clean up (
 | One dictation key with automatic language detection; a second key translates into a language I choose (English via Whisper; others via my local LM Studio model) | ⬜ P8 |
 | Polish (Clean up) for dictation; snippets later if wanted | ⬜ P8 |
 | Search across all my transcripts, by words or meaning (from OpenWhispr) | ⬜ P3.8 |
-| Transcribe from a YouTube or audio link (from OpenWhispr) | ⬜ P3.8 |
+| Transcribe from a YouTube or audio link (from OpenWhispr) | 🟡 P3.8 — built (paste link → preview → fetching progress → queue, caps, cancel); pending your test |
 | Auto-correct: Clean up transcript with my local model and vocabulary, keeping the original | ⬜ P3.8 |
 | Choose the model for Clean up and translation: LM Studio, Ollama, a built-in model the app downloads and runs itself, or a cloud provider | ⬜ P3.8 |
 | Laptop: Restart/Stop instead of "Set up" when the GPU worker is already running; warn when the app is open on the network | ⬜ Small follow-up |
@@ -106,4 +106,4 @@ Order (owner, 23 Oct): P3.8 Vocabulary, quiet speech, search, import, Clean up (
 | Offer "Record this call?" when a Teams, Meet or Slack call starts (from OpenWhispr) | ⬜ P5 |
 | OpenCode Go works from this app (it needs a session header and its own app name) | ✅ |
 
-**Score:** 50 done · 2 partly · 19 not yet (71 items)
+**Score:** 50 done · 3 partly · 18 not yet (71 items)

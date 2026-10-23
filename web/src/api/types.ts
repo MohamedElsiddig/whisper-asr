@@ -1,5 +1,6 @@
 // Mirrors docs/API-CONTRACT.md exactly.
-export type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+/** "fetching" = a link job downloading its audio (change 36); it is not in the queue until the download ends. */
+export type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled" | "fetching";
 export type Lang = "ar" | "en" | "auto";
 
 export interface DocFile {
@@ -26,7 +27,7 @@ export interface JobDocuments {
 export interface Job {
   id: string;
   filename: string;
-  source: "upload" | "record" | "api" | "mcp";
+  source: "upload" | "record" | "api" | "mcp" | "link";
   size_bytes: number;
   audio_sec: number | null;
   language_req: Lang;
@@ -60,6 +61,19 @@ export interface Job {
   mic_note?: "no_speech" | null;
   /** Change 27b: kept-out (filtered) lines per speaker; shown as "Hidden lines: N". */
   hidden_count?: { you: number; others: number } | null;
+  /**
+   * P3.8 · S4 (change 36): a job fetched from a link. `source_url` is the link the owner pasted; the
+   * `fetch_*` fields carry the download that runs before the job joins the queue.
+   */
+  source_url?: string | null;
+  /** The site's display name as the backend resolved it ("YouTube", "Direct audio"…). */
+  site?: string | null;
+  /** The download phase: pending → downloading → done | failed | cancelled. */
+  fetch_status?: "pending" | "downloading" | "done" | "failed" | "cancelled" | null;
+  /** 0–1, the same scale as `progress`. */
+  fetch_progress?: number | null;
+  fetch_bytes?: number | null;
+  fetch_total?: number | null;
 }
 
 export interface Segment {
@@ -203,6 +217,8 @@ export interface Health {
   limits: { max_upload_mb: number };
   decoding: string;
   workers_ready?: number;
+  /** P3.8 · S4 (change 36): the yt-dlp version inside the app container; shown in the link dialog's footer. */
+  ytdlp_version?: string | null;
 }
 
 export interface Stats {
@@ -235,6 +251,11 @@ export interface Settings {
   quiet_min_snr_db?: number;
   /** Read-only: an app-wide access password is set. The secret is never returned. */
   access_password_set?: boolean;
+  /** P3.8 · S4 (change 36): "From a link" import with yt-dlp inside the app. Off hides the entry. */
+  import_enabled?: boolean;
+  /** Caps for a link import (minutes / megabytes); the backend enforces them too. */
+  import_max_minutes?: number;
+  import_max_mb?: number;
 }
 /**
  * The write side of `PUT /api/settings`. The access password is write-only: it lives here, never on
@@ -491,4 +512,45 @@ export interface VocabularyImportResult {
   skipped?: number | unknown[];
   skipped_count?: number;
   terms?: VocabularyTerm[];
+}
+
+// ---- P3.8 · S4 (change 36): transcribe from a link. GET /api/link/resolve + POST /api/jobs/from-url.
+/** Why a link can't be imported; the dialog's copy lives in lib/link.ts (`errorCopy`). */
+export type LinkErrorCode =
+  | "invalid_url"
+  | "unsupported"
+  | "removed"
+  | "signin_required"
+  | "bot_check"
+  | "too_long"
+  | "too_large"
+  | "no_audio"
+  | "network"
+  /** 403: link import is off in Settings. */
+  | "link_disabled"
+  /** 429: the app already has its maximum number of fetches running. */
+  | "too_many"
+  /** 507: no room on disk for the download. */
+  | "no_space"
+  /** 422 from the API's own URL validation (over 4,096 characters). */
+  | "url_too_long"
+  /** 503: the image has no yt-dlp. */
+  | "unavailable"
+  | "unknown";
+/** What a link resolves to before the owner commits to it. */
+export interface LinkPreview {
+  /** "YouTube", "Vimeo", "SoundCloud", "Direct audio", or the host. */
+  site: string;
+  title: string;
+  duration_sec: number | null;
+  /** An estimate: `filesize_approx`, not a measurement (direct files are exact). */
+  bytes_approx: number | null;
+  audio: boolean;
+}
+export interface LinkJobInput {
+  url: string;
+  language?: Lang;
+  prompt?: string;
+  model?: string | null;
+  worker_id?: string | null;
 }

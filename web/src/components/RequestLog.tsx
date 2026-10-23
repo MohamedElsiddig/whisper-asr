@@ -3,7 +3,7 @@ import type { JobStatus } from "../api/types";
 import { fmtAudio, fmtSpeed, fmtTimeHM } from "../lib/format";
 import { hrefFor, navigate } from "../lib/router";
 
-export const STATUS_TEXT: Record<JobStatus, string> = { done: "ok", failed: "failed", running: "running", queued: "queued", cancelled: "cancelled" };
+export const STATUS_TEXT: Record<JobStatus, string> = { done: "ok", failed: "failed", running: "running", queued: "queued", cancelled: "cancelled", fetching: "fetching" };
 
 export function RequestLog({ current }: { current: string | null }) {
   const jobs = useStore((s) => s.jobs);

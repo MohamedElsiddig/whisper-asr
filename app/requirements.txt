@@ -7,3 +7,5 @@ mcp==2.3.0
 anthropic==1.17.0
 openai==3.35.1
 numpy==2.5.4
+# P3.8 S4 link import: fetches the audio from a link inside this container (ffmpeg is already in the image).
+yt-dlp==2026.10.21

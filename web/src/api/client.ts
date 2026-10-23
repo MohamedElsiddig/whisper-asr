@@ -1,4 +1,5 @@
-import type { Health, Job, JobDetail, JobList, JobQuery, Lang, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult } from "./types";
+import type { Health, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode } from "./types";
+import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -11,6 +12,24 @@ export class AuthRequiredError extends ApiError {
   constructor(message: string) {
     super(401, message);
     this.name = "AuthRequiredError";
+  }
+}
+
+/**
+ * A link that can't be imported (change 36). `code` picks the dialog's copy (lib/link.ts `errorCopy`);
+ * `retryable` is the backend's own answer (the dialog also retries the codes lib/link knows about).
+ */
+export class LinkError extends ApiError {
+  constructor(
+    status: number,
+    message: string,
+    public code: LinkErrorCode,
+    public retryable = false,
+    /** What the backend measured, for the "4 h 12 min" / "1.6 GB" sentences. */
+    public measured: { durationSec?: number | null; bytes?: number | null } = {},
+  ) {
+    super(status, message);
+    this.name = "LinkError";
   }
 }
 
@@ -54,6 +73,58 @@ const json = (method: string, body?: unknown): RequestInit => ({
   headers: { "Content-Type": "application/json", Accept: "application/json" },
   body: body === undefined ? undefined : JSON.stringify(body),
 });
+
+/** Pull `{code, message, retryable}` out of a link error body (the backend sends `{error, detail, code, retryable}`). */
+function parseLinkError(body: any) {
+  const inner = typeof body?.detail === "object" && body.detail ? body.detail : typeof body?.error === "object" && body.error ? body.error : {};
+  const code = typeof body?.code === "string" ? body.code : typeof inner?.code === "string" ? inner.code : "";
+  const message =
+    typeof inner?.message === "string"
+      ? inner.message
+      : typeof body?.error === "string"
+        ? body.error
+        : typeof body?.detail === "string"
+          ? body.detail
+          : typeof body?.message === "string"
+            ? body.message
+            : "";
+  const n = (v: unknown) => (typeof v === "number" && isFinite(v) ? v : null);
+  return {
+    rawCode: linkCode(code),
+    /** The body's `detail` as text: FastAPI's own 422 names the field and the limit there. */
+    detailText: typeof body?.detail === "string" ? body.detail : JSON.stringify(body?.detail ?? ""),
+    message,
+    retryable: body?.retryable === true || inner?.retryable === true,
+    durationSec: n(body?.duration_sec) ?? n(inner?.duration_sec) ?? n(body?.duration) ?? n(inner?.duration),
+    bytes: n(body?.bytes) ?? n(inner?.bytes) ?? n(body?.bytes_approx) ?? n(inner?.bytes_approx) ?? n(body?.size_bytes) ?? n(inner?.size_bytes),
+  };
+}
+
+/**
+ * A link request (change 36). Unlike `req` it keeps the error's `code`, which is what the dialog turns
+ * into copy — a 422 "too_long" is not a generic failure.
+ */
+async function linkReq<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, { headers: { Accept: "application/json" }, ...init });
+  if (res.status === 401) {
+    authListener?.(true);
+    throw new AuthRequiredError(await errorMessage(res));
+  }
+  if (!res.ok) {
+    let body: any = null;
+    try {
+      body = await res.json();
+    } catch {
+      /* not json */
+    }
+    const p = parseLinkError(body);
+    // A body without a code (403 import off, 429 too many, 507 no space, FastAPI's 422) still gets copy.
+    const code = codeForStatus(res.status, p.rawCode, p.detailText);
+    throw new LinkError(res.status, p.message || `${res.status} ${res.statusText || "request failed"}`, code, p.retryable, { durationSec: p.durationSec, bytes: p.bytes });
+  }
+  authListener?.(false);
+  return (await res.json()) as T;
+}
 
 export function jobsQueryString(q: JobQuery): string {
   const p = new URLSearchParams();
@@ -123,6 +194,11 @@ export const api = {
   importVocabulary: (text: string) => req<VocabularyImportResult>("/api/vocabulary/import", json("POST", { text })),
   // P3.8 · S3 (change 35): search every indexed transcript line.
   search: (b: SearchQuery) => req<SearchResponse>("/api/search", json("POST", b)),
+  // P3.8 · S4 (change 36): resolve a link for the preview, then create a job that fetches it.
+  // The resolve is a POST so a long URL stays out of the access log (the spec allows either).
+  resolveLink: async (url: string): Promise<LinkPreview> =>
+    normalisePreview(await linkReq<unknown>("/api/link/resolve", json("POST", { url })), url),
+  fromUrl: (i: LinkJobInput) => linkReq<Job>("/api/jobs/from-url", json("POST", i)),
 };
 
 export const urls = {

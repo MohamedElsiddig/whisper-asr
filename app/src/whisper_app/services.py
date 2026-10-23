@@ -16,6 +16,7 @@ from .events import Broker
 from .health import HealthMonitor
 from .host import HostHelper
 from .ids import ulid
+from .imports import DISABLED_MESSAGE, MAX_CONCURRENT, FetchManager, LinkError
 from .jobs import JobStore, MarksInvalid, parse_marks, remove_file
 from .live import LiveManager
 from .models import DEFAULT_MODEL, DISPLAY, ModelInvalid, check_model, models_capable, worker_id_for
@@ -100,6 +101,10 @@ class Services:
                                     publish=self.runner.publish, prompts=PromptStore(self.db),
                                     machine_label=self.health.machine_label)
         self.live = LiveManager(self.pool, self.tmp, self.runtime_settings, self.health, vocabulary=self.vocabulary)
+        # P3.8 S4: link import — yt-dlp runs in this container, then the file joins the normal queue.
+        self.fetch = FetchManager(self.store, settings.sub("imports"), self.uploads, self.runtime_settings,
+                                  self.runner.publish, self.import_fetched, max_concurrent=MAX_CONCURRENT)
+        self.health.ytdlp_version_fn = lambda: self.fetch.version
         self.variants = VariantService(self.db, self.store, self.runner, self.broker, self.uploads,
                                        settings.data_dir, self.refilter, self.runtime_settings,
                                        on_delete=self.search.delete_job)
@@ -119,6 +124,9 @@ class Services:
         n = self.store.recover_running()
         if n:
             log.info("restart recovery: %d running job(s) re-queued", n)
+        # P3.8 S4: no link fetch survives a restart, and the dialog footer wants the yt-dlp version once.
+        self.fetch.cleanup_leftovers()
+        await asyncio.to_thread(lambda: self.fetch.version)
         # Keep decoded PCM of queued jobs (resume from the last finished chunk); drop everything else.
         live = {r["id"] for r in self.db.all("SELECT id FROM jobs WHERE status IN ('queued','running')")}
         for name in os.listdir(self.tmp):
@@ -155,6 +163,7 @@ class Services:
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
         await self.runner.stop()
+        await self.fetch.close_all()
         await self.live.close_all()
         await self.pool.aclose()
         self.db.close()
@@ -209,7 +218,9 @@ class Services:
                      vocabulary_on=True, vocabulary_budget_chars=BUDGET_CHARS,
                      # P3.8 S2: quiet/whispered speech boost (design change 34, owner decision D7 = auto)
                      quiet_boost="auto", quiet_target_rms=boost.TARGET_RMS,
-                     quiet_max_gain_db=boost.MAX_GAIN_DB, quiet_min_snr_db=boost.MIN_SNR_DB)
+                     quiet_max_gain_db=boost.MAX_GAIN_DB, quiet_min_snr_db=boost.MIN_SNR_DB,
+                     # P3.8 S4: link import (design change 36, owner decision D4 = on by default)
+                     import_enabled=True, import_max_minutes=180, import_max_mb=1024)
         for key, val in seeds.items():
             if not self.db.has_setting(key):   # stored null (= keep forever) is a real value
                 self.db.set_setting(key, val)
@@ -241,6 +252,10 @@ class Services:
                    quiet_target_rms=self.db.get_setting("quiet_target_rms", boost.TARGET_RMS),
                    quiet_max_gain_db=self.db.get_setting("quiet_max_gain_db", boost.MAX_GAIN_DB),
                    quiet_min_snr_db=self.db.get_setting("quiet_min_snr_db", boost.MIN_SNR_DB),
+                   # P3.8 S4 link import; FetchManager.limits() coerces garbage back to the defaults
+                   import_enabled=bool(self.db.get_setting("import_enabled", True)),
+                   import_max_minutes=self.db.get_setting("import_max_minutes", 180),
+                   import_max_mb=self.db.get_setting("import_max_mb", 1024),
                    access_password_set=self.auth.password_set)
         return out
 
@@ -395,13 +410,56 @@ class Services:
                                     size=st.st_size, language=language, prompt=prompt, recorded_at=recorded,
                                     worker_id=worker_id, model=model, vocabulary=vocabulary)
 
-    def retry(self, job_id: str) -> dict:
+    # --- link import (P3.8 S4) ---
+    async def create_link_job(self, *, url: str, language: str | None = None, prompt: str | None = None,
+                              model: str | None = None, worker_id: str | None = None) -> dict:
+        """POST /api/jobs/from-url: validate everything, then start the fetch as a `fetching` job."""
+        if not self.runtime_settings()["import_enabled"]:
+            raise LinkError(403, "disabled", DISABLED_MESSAGE)
+        language, prompt = self._validate(language, prompt)
+        model = self.check_model(model)
+        worker_id = self.check_worker(worker_id)
+        await self.check_installed(model, worker_id)      # don't fetch 1 GB for a model that isn't there
+        url = await self.fetch.check_url(url)             # SSRF guard (scheme, addresses, redirects)
+        return self.fetch.start(url=url, language=language, prompt=prompt, model=model, worker_id=worker_id)
+
+    async def import_fetched(self, job_id: str, path: str, filename: str, size: int, duration: float) -> dict | None:
+        """FetchManager handoff: move the download into uploads and queue it like a dropped file."""
+        row = self.store.row(job_id)
+        if row is None or row["status"] != "fetching":
+            remove_file(path)                             # cancelled or deleted while the bytes arrived
+            return None
+        ext = os.path.splitext(path)[1].lstrip(".").lower() or "m4a"
+        dest = os.path.join(self.uploads, f"{job_id}.{ext}")
+        os.replace(path, dest)
+        self.store.update(job_id, filename=filename, size_bytes=size, audio_sec=round(duration, 3) or None,
+                          audio_path=dest, audio_mime=EXT_MIME.get(ext, "application/octet-stream"),
+                          audio_available=1, status="queued", fetch_status="done", fetch_progress=1,
+                          fetch_bytes=size, fetch_total=size, error=None, eta_sec=None)
+        self.runner.notify()
+        return self.runner.publish(job_id)
+
+    def cancel(self, job_id: str) -> dict | None:
+        """Cancel a job: a link fetch kills its child and drops the temp dir; queued/running as before."""
+        row = self.store.row(job_id)
+        if row is None:
+            return None
+        if row["status"] == "fetching":
+            return self.fetch.cancel(job_id)
+        return self.runner.cancel(job_id)
+
+    async def retry(self, job_id: str) -> dict:
         r = self.store.row(job_id)
         if r is None:
             raise IngestError(404, "job not found")
         if r["status"] not in ("done", "failed", "cancelled"):
             raise IngestError(409, "job is still queued or running")
         if not r["audio_available"] or not r["audio_path"] or not os.path.exists(r["audio_path"]):
+            # P3.8 S4: a link job that never got its audio is fetched again from its URL.
+            if r["source"] == "link" and r["source_url"]:
+                return await self.create_link_job(url=r["source_url"], language=r["language_req"],
+                                                  prompt=r["prompt"], model=r["model"] or r["model_req"],
+                                                  worker_id=r["worker_req"])
             raise IngestError(409, "audio is no longer available (deleted by retention)")
         new_id = ulid()
         ext = os.path.splitext(r["audio_path"])[1]
@@ -426,6 +484,7 @@ class Services:
         for run in self.variants.runs(job_id):       # A/B compare runs of this job (variants cascade)
             self.variants._remove_run(run)
         self.runner.forget(job_id)
+        self.fetch.forget(job_id)
         self.docs.remove(job_id)
         self.search.delete_job(job_id)                                   # also the retention funnel
         retention.safe_remove(r["audio_path"], self.settings.data_dir)   # never MCP source paths

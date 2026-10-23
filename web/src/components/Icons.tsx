@@ -26,13 +26,14 @@ export function IconSprite() {
       <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" /></symbol>
       <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8" /></symbol>
       <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.2 1.2" /><path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.2-1.2" /></symbol>
     </svg>
   );
 }
 
 export type IconName =
   | "mic" | "hist" | "srv" | "code" | "up" | "note" | "moon" | "sun" | "play" | "pause" | "copy" | "search"
-  | "x" | "stop" | "more" | "tag" | "dl" | "restart" | "doc" | "folder" | "alert" | "check" | "spark" | "chev";
+  | "x" | "stop" | "more" | "tag" | "dl" | "restart" | "doc" | "folder" | "alert" | "check" | "spark" | "chev" | "link";
 
 export function Icon({ name, size, className, style }: { name: IconName; size?: number; className?: string; style?: React.CSSProperties }) {
   const s = size ? { width: size, height: size, ...style } : style;

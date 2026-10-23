@@ -209,3 +209,132 @@ on a phone; (2) caps **3 h / 1 GB** (recommended) / match the 5 GB upload limit;
 (5) playlist links **first item only** (recommended) / refuse with its own message; (6) a failed fetch **stays in
 History with Retry** (recommended) / discarded; (7) legal line **always visible** (recommended) / behind a disclosure;
 (8) link jobs use the card's **Language** switch (recommended).
+
+# P3.8 · S5 decisions — #37 Text model · #38 Clean up transcript
+
+Separate file on purpose: `../decisions.md` is being written by another designer for other stages.
+Nothing here is approved. Answers are recorded one change at a time, with the owner's exact wording.
+
+Spec: `p38-cleanup.md`. Sheet: `p38-cleanup.html`. Prototypes: `../changes/37-text-model.js`,
+`../changes/38-cleanup.js`. Captures: `../review-out/p38-cleanup/` (2560×1440 and 390×844, 2×, light +
+dark; sheets composed at 5120 / 1600). **Every job, name, model, latency and size in the images is
+sample data** — the app's one real job is the owner's private recording.
+
+## Proposed 2026-10-23 — P3.8 · S5: #37 Text model · #38 Clean up transcript — **approved, awaiting owner**
+
+| # | Change | Decision | Owner's note |
+|---|---|---|---|
+| 37a | **Text model card** replaces the dashed `Text model · Next stage` placeholder in `System → Wording` (right column; the `Clean up` placeholder below it is untouched). Header `Text model` · note `cleans up and translates a transcript` · one status pill (`Ready` · `Needs a model` · `Not set up` · `Not available here` · `Not downloaded` · `Off` · `Ready · cloud` · `Test failed`); source seg **LM Studio · Ollama · Built-in · Cloud** with a per-source dot (● detected · ○ not running · ⊘ not available); `.kv` rows for the selected source; footer `Test` + `Refresh` with the result (`✓ Works · 0.8 s` / `✗ No answer from localhost:1234 — is the local server on?`); one footnote on what is sent. Saves on change (no Save button, like the Vocabulary card next to it). Measured **1135 × 314 px** at 2560 (was an 83 px dashed placeholder), **358 × 505 px** at 390 (seg becomes a 2 × 2 grid, fields full width). | **approved** | |
+| 37b | **Local sources + model list.** LM Studio (`http://localhost:1234/v1`) and Ollama (`http://localhost:11434/v1`) are auto-detected; `Running` / `Not running` with a start hint + `Refresh`; detected-but-empty = `Needs a model` · `No model loaded` · `Load an instruct model in LM Studio, then Refresh.`; nothing detected = `Not set up` + `Nothing is running on this machine — start LM Studio or Ollama`. The model list **reuses the shipped provider picker** (`.pkf` field + `.pkpop` search popover with rows, `Loaded` badge and a `4 models · read from LM Studio` footer); on a phone it is already the bottom sheet. `Test` is the only call and is never automatic. | **approved** | |
+| 37c | **Built-in = Mac only (D1 = A).** On the Linux/CUDA app the source is still listed but marked ⊘ and its panel says why in one sentence: `Built-in runs on the Mac` · `This machine transcribes on the GPU worker, and Whisper already uses its 8 GB of VRAM — a text model there would push Whisper out.` with `Use LM Studio` / `Use Ollama` as the way out. On the Mac: `installed · 2.1 GB · MLX` + `this Mac · Apple M4 · loaded when needed` + Test; before that, `Not downloaded` + `One-time download · 2.1 GB` + `Download`. Hint: loaded on demand, unloaded after 5 min idle. | **approved** | |
+| 37d | **Cloud = opt-in (D3).** Selecting Cloud shows an amber block `The transcript text leaves this machine` · `Lines are sent to the provider below. Audio stays here, and the original transcript is kept.` + a `Allow cloud clean-up` switch (off) + `You'll be asked before every clean-up.`; provider and model stay disabled until it is on. When on: `Ready · cloud`, `Provider` + `Model` + Test, `key saved · tested 2 h ago`, `128k context · about $0.001 per clean-up`. No call is made by opening the tab. | **approved** | |
+| 38a | **`Clean up transcript` in the job toolbar** (finished jobs only): a new **`Text`** group between **View** and **Transcript** with one button. Manual only (D8). Running: the button becomes `⟳ Cleaning up 3/7` (disabled) and a 2 px progress line runs along the bottom edge of the sticky bar, so no extra row is added; the Original transcript stays readable meanwhile. Failed: the state line explains and offers `Try again`. No text model: the button stays and explains itself — `No text model yet. Set one up in Wording to clean up a transcript.` + `Set up a text model` (no dead disabled button). Measured: the group is **391 × 40 px** at 2560 (seg 161, `⋯` 40) and the bar's content still fits (`.acts.tb` scrollWidth = clientWidth = 1928). | **approved** | |
+| 38b | **`Original \| Cleaned` switch + `Show changes`.** The switch appears only once a clean-up exists, and **the view stays on Original when it finishes** (D8) — a `✓ Cleaned text is ready · 8 lines changed` + `View cleaned` line offers the flip. In Cleaned, `Show changes` (switch in the Text group) marks changed **words** (dotted underline + `was: Kimam` on hover) and changed **lines** (2 px left rule) — shape, not colour alone; off = plain cleaned text, no marks. `⋯` holds `Clean up again` / `Remove clean-up`. | **approved** | |
+| 38c | **State line under the toolbar** (one row, inside the card, colour + icon + text): done (green, dismissible), cleaned (`ⓘ Exports and documents use the cleaned text — files are saved as …_cleaned.txt.`, **not** dismissible), failed (`Clean up failed — the original transcript is unchanged.` + `Try again`), remove confirm (`Remove the cleaned text? The original transcript stays, and exports go back to the original.` + `Cancel` / `Remove`, inline `.confirm`, no modal), cloud confirm (`Send 14 lines (905 characters) to OpenAI · gpt-4o-mini? The text leaves this machine.` + `Cancel` / `Send and clean up`). | **approved** | |
+| 38d | **Exports and documents follow the switch (D9).** While Cleaned is active: the Download menu gets a `Cleaned text / Saved as …_cleaned.txt` header and every item carries `cleaned` at the right; the Copy menu says `Copy cleaned text`; the Documents group label reads `Documents · cleaned`. Nothing changes while Original is active. | **approved** | |
+| 38e | **Placement of the switch** — A: its own `Text` group between View and Transcript (**recommended**; one home for the button, the switch, the diff and the menu; the group labels keep the toolbar readable) or B: inside the View group right after `Timestamps \| Full text` (no new label, but a second seg next to the first reads as one 4-way control and pushes `Compare models` behind the clean-up controls). Both drawn side by side on the same job. | **approved** | |
+| 38f | **Phone: the toolbar wraps instead of scrolling sideways.** Today at 390 px `.acts.tb` is a horizontal scroller, so `Copy`, `Download` and `Generate` are off-screen; at 1280 px it is not scrollable at all and those three are **clipped outside the card** (measured: 1068 px of content in a 648 px bar). With the new Text group this gets worse, so: `flex-wrap: wrap` + hide the spacer + Documents full width below 1180 px, and (measured) the View seg + `Compare models` do not fit one 328 px padded row either — the toolbar seg buttons drop to 12.5 px / 9 px padding at ≤700 px. Wrapped: phone toolbar `scrollWidth = clientWidth = 356` (861 before), 4 rows, bar 356 × 201. Everything becomes one tap away; the bar stays sticky — hence open question 5. | **approved** | |
+
+Not approved by this document. Answers are recorded one change at a time.
+
+Open questions for the owner (recommendations in the spec §6): (1) placement A (**recommended**) or B;
+(2) `Show changes` as a toolbar switch (**recommended**) or a `⋯` menu item; (3) `⋯` = `Clean up again` +
+`Remove clean-up` (**recommended**) or a visible re-run button; (4) phone wrap (**recommended**) or keep the
+scroller; (5) sticky toolbar at 390 or let it scroll away; (6) keep the Wording tab's `Clean up` placeholder
+for #39/#40 (**recommended**) or replace it with a summary card; (7) Built-in shown unavailable on Linux
+(**recommended**) or hidden off-Mac; (8) progress as `3/7` (**recommended**) or a percentage; (9) cloud =
+allow switch + confirm per action (**recommended**, D3) or confirm only; (10) `Clean up transcript` /
+`Cleaned` / `Clean up` labels or one wording throughout.
+
+# P3.8 · S6 — edit a line (#39) + vocabulary suggestions from edits (#40) — **approved, awaiting owner**
+
+Design only; nothing built. Sheet `mockups/p38-editing.html`, spec `mockups/p38-editing.md`,
+prototypes `changes/39-edit-line.js` and `changes/40-suggestions.js` injected into the real console,
+captures `review-out/p38-editing/` (2560×1440 and 390×844, 2×, light + dark; sheets composed at
+5120 / 1600, never downscaled). S6 of `docs/P38-PLAN.md`; change numbers continue after #38.
+**Every transcript line and every term in every image is sample data** — the real recording's text stays
+out of the repo (`tools/pre-edit-sample.js` swaps in sample lines with the real classes).
+
+| # | Change | Decision | Owner's note |
+|---|---|---|---|
+| 39a | **Pencil + inline editor on a Timestamps line.** A 26 px column is reserved at the **inline end of every row** (30 px on a phone) so nothing shifts; the pencil is `opacity 0` and appears on **row hover / `focus-within`**, and is **always visible at 0.55 on a phone** (no hover there). It is a real button (`Edit this line`), so Tab reaches it and `:focus-visible` shows the ring. Editing replaces the `<p>` with a field in the same grid area — same 16 px/1.75 font (`17 px` phone), `--surface`, 1 px `--primary`, radius 8, `dir` inherited (`rtl` + `--arabic` for Arabic) — growing to **32 % of the window height** then scrolling, with `Enter to save · Esc to cancel` at the inline start and `Cancel` + `Save` at the inline end (`direction:ltr`, so the button order never flips). The timestamp stays and still seeks; the player, marks and the list are untouched, and the list stops auto-scrolling while a row is open. States: **read** · **hover** · **editing** · **saving** (`Saving…`, field `aria-busy`) · **saved** (`✓ Line saved` + `Undo`, 8 s, under the line) · **save failed** (draft kept, `Couldn't save this line. Try again.`, `role=alert`) · **empty** (`Save` disabled, `A line can't be empty.`) · **long line** (grows, caps, scrolls) · **RTL**. Measured 2560: row 1902 × 42, text 1774, pencil 26 × 26; editing row 92 px, field 1810 × 42, `Save` 50 × 28. 390: row 340 × 76, pencil 30 × 30, editing row 138, `Save` 64 × 40. **Rejected:** an inline pencil right after the text (it moves with every line length and reflows on hover) and a floating action on the row (nothing to anchor it to). | **approved** | |
+| 39b | **Full text: a pencil after each sentence, shown per hovered paragraph.** Sentences are inline, so a pencil at the end of one sentence **reflows the paragraph under the pointer**; showing them for the whole hovered paragraph means one reflow, stable while the pointer moves inside it. Two ways to open the editor: **A (recommended)** the pencil switches to **Timestamps**, scrolls that line to the middle and opens the editor there — one editor, one set of states, no new mode; **B** the editor opens **in place** in the paragraph (it breaks at that sentence and rejoins on save) — nicer, but a second editor implementation and a second set of states. On a phone Full text keeps **tap = seek** (no hover); editing happens in Timestamps, one tap away via the view toggle. Evidence: `39c-fulltext-{desktop,phone}.png`. | **approved** | |
+| 39c | **Original/Cleaned and variants: edits always go to the original.** The Cleaned view (change 38) is **read-only** — no pencils, one hint above the text `Editing applies to the original. Cleaned lines follow it.` If the original changed after the last clean-up, the Cleaned view's state line says `3 lines edited since the clean-up` and `⋯ → Clean up again` refreshes it (#38 keeps that action in the menu); stale cleaned text is never shown as current, and exports that follow Cleaned are stale until it is re-cleaned (open question 8). **A/B variant** transcripts have **no pencils** and their text never feeds the vocabulary. Marks are time-based and do not move; a revealed filtered line can be edited and keeps its `hidden · filler` tag; exports, `Copy` and documents read the stored text, and an already generated document is only refreshed by its own Regenerate. | **approved** | |
+| 40a | **Suggestions panel under the Vocabulary list** (inside the Vocabulary card, between the term list and the footnote). Header `Suggested from your edits` + count chip (hidden at 0) + the explanation `Only from your own edits — nothing is added until you press Add. A/B compare runs are ignored.` + `Add all 3` at the inline end. Each row: the corrected term (`dir=auto`, `--arabic` for Arabic) · `from “nawaf al harbi”` · a one-line quoted context · `recording-2.m4a · 12:48` as a link to `#/job/{id}?t=…` · `3 edits`; `Add` and `Dismiss` outline at the end (the card's only primary stays the Add-term field). Newest first, **cap 20**, 212 px scroll. After Add the row leaves and the card footer says `Added “SABIC”` + `Undo` (8 s, the card's existing `fbar`); `Add all` → `Added 3 terms` + `Undo`. Over the 550-character budget the meter turns amber exactly as in #33 — suggestions are never silently dropped. Panel 213 px, card 541 → **754** at 2560; 390: panel 477, card 1 146, the **page** scrolls (no inner scroll). **Rejected:** a separate card in the right column — a pending suggestion is pending vocabulary and belongs in that list's flow. | **approved** | |
+| 40b | **Suggestions states and limits.** `none` — header (no chip) + `Nothing yet.` `Correct a line in a transcript and the fix shows up here.` · `few` (1–3) · `many` — `20` chip, `Add all 20`, one line `Only the newest 20 are kept — older suggestions are dropped.` · `all dismissed` — `All caught up.` `You dismissed 3 suggestions.` + `Undo` · `add failed` — the row keeps its text, `Couldn't add “SABIC”. Try again.` (`role=alert`), the button becomes `Retry` · `duplicate` — `Already in your vocabulary`, only `Dismiss` stays. Phone: rows stack term → context → buttons (40 px), the explanation moves to its own line under the title, and the list does not scroll inside the card. Rules: a candidate needs a **saved line edit on a finished job** (never clean-up, a variant, an import or a `/v1` job); a substitution of 1–4 words with similarity ≥ 0.5 and a name-like new token; **nothing is added automatically**; a term added here reaches the **next** Live session. | **approved** | |
+
+Not approved by this document. Answers are recorded one change at a time.
+
+Open questions for the owner (recommendations in the spec §10): (1) Full text **A** (pencil → Timestamps,
+recommended) or **B** (edit in place); (2) phone: pencil on every line (drawn) or only on the line you last
+tapped; (3) `✓ Line saved` + `Undo` inside the row (drawn) or in a card footer bar; (4) `from “nawaf al harbi”`
+(drawn) or the literal `nawaf al harbi → Nawaf Al-Harbi`; (5) a signal outside the Wording tab (dot) or the panel
+alone; (6) show the evidence (`3 edits`, drawn) or not; (7) editing during a running Live session — currently no; (8) after an edit, mark the clean-up stale (recommended) or flip exports back to Original.
+
+## What the images are
+
+- `39a-*` — the whole Transcribe page, CURRENT (no edit affordance) vs NEW (pencil on the hovered line),
+  2560×1440 and 390×844, light + dark. The phone pair is the job card itself (the page is ~2 900 px tall).
+- `39a2-*` — the same lines zoomed, native 2×, so the pencil and the reserved column are visible.
+- `39b-*` — the line in all seven states, desktop and phone, light + dark, native 2×.
+- `39c-*` — Full text A vs B, desktop and phone.
+- `40a-*` — the Wording tab, CURRENT (Vocabulary only) vs NEW (the panel), 2560×1440 and 390×844, light + dark.
+- `40b-*` — the panel in every state, native 2×.
+- `sheet-*.png` — the sheet at 1300 and 390, light + dark.
+
+# #41 Search by meaning — decisions (approved)
+
+> This file records **only** change #41 (P3.8 · S7). It is a *proposal*; nothing here is approved yet.
+> Approved decisions stay in `../decisions.md`, which this file does not edit.
+
+## Proposed 2026-10-23 — P3.8 · S7: **Search by meaning** (#41a–#41e) — **approved, awaiting owner**
+
+Design only; nothing built (`web/`, `app/`, `worker/` untouched; containers not restarted; no index built, no model
+downloaded). Sheet `mockups/p38-semantic.html`, spec `mockups/p38-semantic.md`, prototype
+`changes/41-semantic.js` injected **on top of the approved `35-search.js`**, captures
+`review-out/p38-semantic/` (2560×1440 and 390×844, 2×, light + dark; sheets composed at 5120 desktop / 1600 phone,
+never downscaled). S7 of `docs/P38-PLAN.md`.
+
+**Baseline:** the approved-but-unbuilt #35 search page. CURRENT = #35 word search for the same query and sample
+data; NEW = #41 on top, so only the meaning layer differs. **Every result and every index number is sample data**
+(300 recordings, 14 MB, “Weekly sync.m4a” and friends): the index does not exist and no real recording was
+transcribed for this review.
+
+| # | Change | Decision | Owner's note |
+|---|---|---|---|
+| 41a | **`Search by meaning` switch** in the field row, right of the word field (163 × 30 desktop, 14 px gap), **off by default**, remembered per browser + mirrored in the URL (`#/search?q=…&by=meaning`). While on, one line under the field row: `Finds the same meaning, not just the same words — runs on this machine.` (27 px desktop, 2 lines / 44 px at 390). Phone: own row, label left / switch right, 328 × 32. **Off state is #35 plus the switch — no explanation, no strip, no badges, count line still `newest first`.** Rejected: a second switch in the filter row next to `Include filtered lines` (a mode is not a filter; two identical switches read as the same control). | **approved** | |
+| 41b | **Mixed results — why each line is in the list.** When both kinds are present every snippet gets a **badge**: `word` (primary, 4.68:1 light / 6.57:1 dark) or `meaning` (violet, 5.09 / 6.06) — a 66 px badge column before the timestamp on desktop (row 34 px), and at 390 the badge moves **beside the timestamp** so the snippet keeps the full 260 px (a 3-column grid left ~150 px of text, evidence `41b-results-phone-*.png`). Badges appear **only when the list is mixed** — with one kind the `<mark>` already says why. Badged on **both** kinds, not only meaning, because the 2-line clamp can hide the `<mark>`. **Ordering: one ranked list, `best match first`** (word hits rank high, meaning hits by closeness; no second rule, no divider) and the count line reads `9 results in 3 recordings · 5 by meaning`. Jump-to-time, grouping by recording, `dir=auto`/`lang=ar` unchanged. New scoped pair `--sem-soft` / `--sem-border` (light `#f4f0ff` / `#ded2fb`, dark `#221a38` / `#3a2c5e`); `--violet` already ships. | **approved** | |
+| 41c | **Local index strip + drawer on the Search page**, between the filters and the count line, only while the mode is on. Ready: `● Local index · 300 recordings · 14 MB` + `built 2 h ago` + `Details ⌄` (37 px). Building: `● Building index · 41% · 120 of 300 recordings` + `about 2 min left` + `Stop`, 2 px bar at 41 %; results are word hits only and the count line says `word matches only for now`. Error: red `Couldn't build the index — the database is out of space.` + `Retry`, word hits only. Drawer (`--inset`, 5 rows): `Built 26 Oct 12:04 · 2 h ago` · `Indexed 300 recordings · 1,284 paragraphs` · `Size 14 MB` · `Model local multilingual · 118 MB on disk` · `Nothing leaves this machine — the text is embedded here and the vectors stay in the local database.` + `Rebuild index` (secondary) and `Delete index` (danger, optional — open question 6). At 390 the strip is one line (`built …` hidden, `Details`/`Stop`/`Retry` stay). | **approved** | |
+| 41d | **“No index yet” callout** so the page never dead-ends: `Search by meaning needs a local index` · `It reads your transcripts once and stores a small vector for each paragraph — 300 recordings, about 4 minutes, 14 MB.` · primary `Build index`, secondary `Turn off` · `Nothing leaves this machine.` Turning the switch on **does not** start a 4-minute CPU job by itself. Word hits stay below the callout (`word matches only`). At 390 the buttons stack full width with `Build index` at the bottom. | **approved** | |
+| 41e | **Option B, not recommended — the index as a card in System → Wording** (`41e-options-*.png`, right): `Local index` card with the same switch, one status line and `Rebuild` / `Delete`, landing in a half-width grid column next to the two dashed *Next stage* cards. Rejected because the mode and its index belong together (turning the switch on with no index must be recoverable in one click) and Wording is “how words are written”. Drawn so the owner can choose. | **approved (alternative)** | |
+
+Not approved here: a semantic index on the worker/GPU (S7 runs on the **CPU in the app container**, per
+`docs/P38-PLAN.md`); semantic search on the API (`/v1` stays word-free, like vocabulary, D5); re-ranking controls;
+a similarity percentage on a hit.
+
+### Measured (real console, 2×)
+
+| | 2560×1440 | 390×844 |
+|---|---|---|
+| Switch | 163 × 30, field row 58 px | 328 × 32, own row; field row 108 px |
+| Explanation line | 1074 × 27 | 356 × 44 (2 lines) |
+| Index strip | 1074 × 37 | 356 × 39 |
+| Snippet with badges | 34 px, columns `66px 54px …` | 93 px, columns `50px 260px` (badge in row 1) |
+| Card height (mixed results) | 641 px | 817 px |
+| Scroll width | 2560 | **390** (no horizontal scroll in any state) |
+| Contrast | word 4.68 · meaning 5.09 · strip 5.40 · note 5.40 · count 4.97 | dark: 6.57 · 6.06 · 5.94 · 5.94 · 7.93 |
+
+### Open questions for the owner (recommendations in **bold**)
+
+1. Badge labels **`word` / `meaning`** / `words` / `by meaning`?
+2. Ordering **one ranked list, `best match first`** / word hits always pinned first / two sections?
+3. Where the index lives **A · Search page strip + drawer** / B · Wording tab card (both drawn)?
+4. Mode remembered **per browser + in the URL** / a server setting shared by every device?
+5. `Rebuild index` behind **`Details ⌄`** / always visible in the strip?
+6. `Stop` while building and `Delete index` — **in v1** / later?
+7. Keep the count suffix **`· 5 by meaning`** / drop it?
+8. Badges **only when the list is mixed** / always on every row?
+9. The embedding model is downloaded once (~118 MB): say so in the callout (**recommended**) — and where does it
+   come from (the app image, or a first-run fetch)?
+
+Answers are recorded here, one change at a time, and the approved ones move to `../decisions.md`.

@@ -61,7 +61,12 @@ CREATE TABLE IF NOT EXISTS jobs (
   mic_note TEXT,
   hidden_you INTEGER NOT NULL DEFAULT 0,
   hidden_others INTEGER NOT NULL DEFAULT 0,
-  quiet TEXT
+  quiet TEXT,
+  source_url TEXT,
+  fetch_status TEXT,
+  fetch_progress REAL,
+  fetch_bytes INTEGER,
+  fetch_total INTEGER
 );
 CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, created_at);
@@ -179,6 +184,13 @@ COLUMNS = [
     # P3.8 S3: when this job's segments were last written to segments_fts (NULL = never; a boot backfill
     # picks up NULL, and rows older than finished_at after a refilter/variant swap)
     ("jobs", "search_indexed_at", "TEXT"),
+    # P3.8 S4 link import: the requested URL, the fetch phase (pending/downloading/done/failed/cancelled) and
+    # its progress. status='fetching' is a real job state that the queue never picks (it has no audio yet).
+    ("jobs", "source_url", "TEXT"),
+    ("jobs", "fetch_status", "TEXT"),
+    ("jobs", "fetch_progress", "REAL"),
+    ("jobs", "fetch_bytes", "INTEGER"),
+    ("jobs", "fetch_total", "INTEGER"),
 ]
 
 # Decision 30: under this much kept speech on the You channel (with some You segments filtered) = "no speech on

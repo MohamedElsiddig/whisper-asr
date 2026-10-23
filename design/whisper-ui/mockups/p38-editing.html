@@ -1,0 +1,574 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#39 Edit a line · #40 Vocabulary suggestions — proposal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Arabic:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Tokens are the shipped ones (web/src/styles.css). Nothing new except --green-ink from #34. */
+:root{
+  --bg:#f6f7f9;--surface:#fff;--inset:#f1f3f6;--border:#e3e6ec;--row:#e3e6ec;--border-strong:#d3d8e2;
+  --text:#0e1626;--text-2:#131b2b;--muted:#667085;--faint:#5f6b7e;
+  --primary:#2563eb;--primary-hover:#1d4ed8;--on-primary:#fff;--primary-soft:#eef4ff;--primary-soft-border:#c7dbff;
+  --green:#12855b;--green-ink:#0b7a53;--green-soft:#e7f7f0;--red:#c4320a;--red-soft:#fef3f2;--amber:#b54708;--amber-soft:#fffaeb;
+  --btn-border:#838b9b;--btn-text:#1f2937;--btn-shadow:0 1px 2px rgba(16,24,40,.06);
+  --seg-track:#e9ecf1;--seg-text:#3b4556;--seg-hover:rgba(16,24,40,.06);--seg-active-shadow:0 1px 2px rgba(37,99,235,.35);
+  --r-card:10px;--r-ctl:8px;--r-chip:6px;--r-pill:999px;
+  --shadow:0 1px 2px rgba(16,24,40,.05),0 3px 10px rgba(16,24,40,.045);
+  --sans:"Inter","Noto Sans Arabic","Geeza Pro",system-ui,sans-serif;
+  --arabic:"Noto Sans Arabic","Inter","Geeza Pro",system-ui,sans-serif;
+  --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace;
+  color-scheme:light;
+}
+[data-theme=dark]{
+  --bg:#0d1117;--surface:#121722;--inset:#171d2a;--border:#232a38;--row:#1b212e;--border-strong:#2e3647;
+  --text:#e8edf6;--text-2:#d5dbe6;--muted:#a3adbf;--faint:#8b95a7;
+  --primary:#7aa7ff;--primary-hover:#9bbcff;--on-primary:#0b1220;--primary-soft:#16233c;--primary-soft-border:#24395f;
+  --green:#34d399;--green-ink:#34d399;--green-soft:#10261f;--red:#f87171;--red-soft:#2a1518;--amber:#fbbf24;--amber-soft:#2a2112;
+  --btn-border:#646e83;--btn-text:#e5e9f0;--btn-shadow:0 1px 2px rgba(0,0,0,.35);
+  --seg-track:#1b2230;--seg-text:#c3cbd8;--seg-hover:rgba(255,255,255,.06);--seg-active-shadow:0 1px 2px rgba(0,0,0,.4);
+  --shadow:none;color-scheme:dark;
+}
+*{box-sizing:border-box}
+a{color:inherit;text-decoration:none}
+body{margin:0;background:var(--bg);color:var(--text);font:400 13px/1.5 var(--sans);-webkit-font-smoothing:antialiased;font-feature-settings:"tnum" 1,"cv11" 1}
+.wrap{max-width:1240px;margin:0 auto;padding:26px 24px 72px}
+h1{font-size:21px;font-weight:700;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:15px;font-weight:600;margin:34px 0 10px;letter-spacing:-.005em}
+h3{font-size:11px;font-weight:600;margin:0 0 8px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint)}
+p{margin:0 0 10px;color:var(--muted);max-width:84ch}
+p b,li b,td b{color:var(--text);font-weight:600}
+code{font:12px var(--mono);font-feature-settings:normal;color:var(--text-2)}
+.mono{font-family:var(--mono);font-feature-settings:normal}
+.lead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.tag{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:var(--r-pill);background:var(--amber-soft);color:var(--amber);font-size:11px;font-weight:600}
+.tag.ok{background:var(--green-soft);color:var(--green-ink)}
+table{width:100%;border-collapse:collapse;font-size:12.5px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);overflow:hidden}
+th{text-align:left;font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint);padding:9px 12px;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:9px 12px;border-bottom:1px solid var(--row);vertical-align:top}
+tr:last-child td{border-bottom:0}
+ul{margin:0 0 10px;padding-left:18px;color:var(--muted)}
+li{margin:3px 0}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:14px;align-items:start}
+.stack{display:flex;flex-direction:column;gap:12px}
+.cap{font-size:11.5px;color:var(--faint);margin:6px 0 0}
+.frame{border:1px solid var(--border);border-radius:var(--r-card);background:var(--surface);box-shadow:var(--shadow);overflow:hidden}
+.frame > .fh{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--border);font-size:11px;font-weight:600;color:var(--faint);text-transform:uppercase;letter-spacing:.05em}
+.frame > .fb{padding:12px}
+.frame > .fb.tight{padding:0}
+.toggle{position:fixed;top:14px;right:14px;z-index:9;display:flex;gap:6px}
+.toggle button{height:28px;padding:0 11px;border-radius:7px;border:1px solid var(--btn-border);background:var(--surface);color:var(--text);font-size:12px;font-weight:600;cursor:pointer;box-shadow:var(--btn-shadow)}
+.toggle button[aria-pressed=true]{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.phone{width:390px;max-width:100%}
+.small{font-size:11.5px;color:var(--faint)}
+.kbd{display:inline-flex;align-items:center;height:19px;padding:0 6px;border:1px solid var(--border-strong);border-bottom-width:2px;border-radius:5px;background:var(--surface);font:500 11px var(--mono);color:var(--text-2)}
+
+/* ---------- app pieces (from web/src/styles.css) ---------- */
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow);min-width:0}
+.ch{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 13px;border-bottom:1px solid var(--border)}
+.ch h2{font-size:13px;font-weight:600;margin:0}
+.ch .note{font-size:12px;color:var(--muted);white-space:nowrap}
+.ch .end{margin-left:auto;display:flex;gap:6px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:31px;padding:0 13px;border-radius:var(--r-ctl);border:1px solid var(--btn-border);background:var(--surface);font-size:13px;font-weight:600;color:var(--btn-text);box-shadow:var(--btn-shadow);cursor:pointer;white-space:nowrap;font-family:inherit}
+.btn.sm{height:28px;padding:0 10px;font-size:12px}
+.btn.primary{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.btn:disabled{opacity:.55;cursor:default}
+.lnk{border:1px solid var(--btn-border);background:var(--surface);color:var(--text);font:600 11.5px var(--sans);height:24px;padding:0 8px;border-radius:6px;cursor:pointer}
+.seg{display:inline-flex;align-items:center;background:var(--seg-track);border:1px solid var(--border);border-radius:10px;padding:4px;gap:4px}
+.seg button{height:30px;padding:0 14px;border-radius:7px;border:0;background:none;font-size:13px;font-weight:600;color:var(--seg-text);cursor:pointer;font-family:inherit}
+.seg button[aria-pressed=true]{background:var(--primary);color:var(--on-primary);box-shadow:var(--seg-active-shadow)}
+.bar{height:5px;border-radius:3px;background:var(--inset);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--primary)}
+.actsbar{display:flex;align-items:center;gap:10px;padding:8px 13px;border-bottom:1px solid var(--border)}
+.acts{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.tlab{font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint);margin-right:2px}
+
+/* ---------- transcript (change 1) ---------- */
+.segs{list-style:none;margin:8px 13px 0;padding:4px 0;max-height:min(56vh,620px);overflow:auto}
+.segs li{display:grid;grid-template-columns:62px minmax(0,1fr) 26px;align-items:baseline;gap:10px;padding:7px 10px;border-radius:var(--r-ctl)}
+.segs li + li{margin-top:1px}
+.segs li:hover{background:var(--inset)}
+.segs li.on{background:var(--primary-soft)}
+.ts{font-family:var(--mono);font-size:11.5px;font-weight:500;height:22px;padding:0 7px;border-radius:var(--r-chip);border:1px solid var(--border);background:var(--surface);color:var(--muted);cursor:pointer;justify-self:start;font-feature-settings:normal}
+.segs p{margin:0;max-width:none;font-size:16px;line-height:1.75;color:var(--text-2);overflow-wrap:anywhere}
+.segs p[dir=rtl]{font-family:var(--arabic)}
+.ftext{margin:8px 13px 0;padding:6px 10px 2px;max-height:min(56vh,620px);overflow:auto;font-size:16px;line-height:1.85;color:var(--text-2);overflow-wrap:anywhere}
+.ftext p{margin:0 0 .85em;max-width:none}
+.ftext p[dir=rtl]{font-family:var(--arabic)}
+.fs{border-radius:4px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+
+/* ---------- #39 edit a line (proposed) ---------- */
+.segs .ed{width:26px;height:26px;display:grid;place-items:center;padding:0;border:0;border-radius:7px;background:none;color:var(--faint);cursor:pointer;opacity:0;align-self:start;margin-top:2px;justify-self:end;flex:none}
+.segs li:hover .ed,.segs li.hov .ed,.segs li:focus-within .ed,.ftext p.hov .ed{opacity:1}
+.segs .ed:hover{background:var(--surface);color:var(--primary);box-shadow:var(--btn-shadow)}
+.segs .ed:focus-visible{opacity:1;outline:2px solid var(--primary);outline-offset:2px}
+.ed svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.segs li.hov{background:var(--inset)}
+.segs li.editing{align-items:start;background:var(--inset)}
+.segs li.editing .ed{display:none}
+.edw{display:block;grid-column:2 / -1;grid-row:1;min-width:0}
+.edf{display:block;width:100%;padding:7px 10px;border:1px solid var(--primary);border-radius:var(--r-ctl);background:var(--surface);color:var(--text-2);font:400 16px/1.75 var(--sans);resize:none;overflow:auto}
+.edf[dir=rtl]{font-family:var(--arabic)}
+.edf:disabled{color:var(--muted);background:var(--inset)}
+.edfoot{display:flex;align-items:center;gap:8px;margin-top:8px;direction:ltr}
+.edhint{font-size:11px;color:var(--faint)}
+.edsp{margin-left:auto}
+.ederr{margin-top:6px;font-size:12px;font-weight:600;color:var(--red);direction:ltr}
+.edok{grid-column:2 / -1;grid-row:2;display:flex;align-items:center;gap:10px;margin-top:2px;font-size:12px}
+.edok .ok{font-weight:600;color:var(--green-ink)}
+.ftext .ed{display:none;width:20px;height:20px;vertical-align:middle;margin:0 2px;border-radius:5px}
+.ftext p.hov .fs .ed{display:inline-grid}
+.ftext .edw{display:block;width:100%;margin:6px 0 2px}
+.ftext .edf{font:inherit;line-height:1.7}
+
+/* ---------- #40 suggestions (proposed) ---------- */
+.voc-budget{padding:10px 13px 11px;border-bottom:1px solid var(--border)}
+.voc-bt{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.voc-bt b{font:600 12.5px var(--mono);color:var(--text);font-feature-settings:normal}
+.voc-note{margin-top:7px;font-size:11.5px;color:var(--muted)}
+.voc-list{list-style:none;margin:0;padding:0;max-height:302px;overflow:auto}
+.voc-row{display:flex;align-items:center;gap:10px;padding:7px 13px;min-height:38px;border-bottom:1px solid var(--row)}
+.voc-row:last-child{border-bottom:0}
+.voc-row .t{flex:1 1 auto;min-width:0}
+.voc-row .t b{display:block;text-align:left;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.voc-row .t b[lang=ar]{font-family:var(--arabic)}
+.voc-row .t .k{display:block;font:11px var(--mono);color:var(--faint);font-feature-settings:normal}
+.sw2{position:relative;flex:none;width:44px;height:30px;display:inline-flex;align-items:center;justify-content:center}
+.sw2 i{position:relative;display:block;width:32px;height:18px;border-radius:9px;background:var(--btn-border)}
+.sw2 i:after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--on-primary);box-shadow:0 1px 2px rgba(0,0,0,.35)}
+.sw2.on i{background:var(--primary)}
+.sw2.on i:after{left:16px}
+.iconbtn{width:30px;height:30px;display:grid;place-items:center;border:0;background:none;border-radius:var(--r-ctl);color:var(--muted);cursor:pointer;flex:none}
+.iconbtn svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.voc-foot{padding:9px 13px;font-size:11.5px;color:var(--muted);border-top:1px solid var(--border)}
+.sug{border-top:1px solid var(--border);padding:9px 13px 2px}
+.sug-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.sug-h h3{margin:0;display:flex;align-items:center;gap:7px;font-size:12px;font-weight:600;color:var(--text);text-transform:none;letter-spacing:0}
+.sug-n{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--primary-soft);color:var(--primary);font-size:11px;font-weight:600}
+.sug-x{font-size:11.5px;color:var(--muted)}
+.sug-all{margin-left:auto}
+.sug-list{list-style:none;margin:8px 0 2px;padding:0;max-height:212px;overflow:auto}
+.sug-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 12px;padding:8px 10px;border-radius:var(--r-ctl)}
+.sug-row + .sug-row{margin-top:1px}
+.sug-row:hover{background:var(--inset)}
+.sug-t2{display:flex;align-items:baseline;gap:8px;min-width:0}
+.sug-t2 b{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sug-t2 b[lang=ar]{font-family:var(--arabic)}
+.sug-f{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sug-a{grid-row:1 / span 2;grid-column:2;display:flex;gap:6px}
+.sug-c{grid-column:1;font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sug-c a{color:var(--primary);font-weight:600}
+.sug-err{grid-column:1 / -1;font-size:11.5px;font-weight:600;color:var(--red)}
+.sug-empty{padding:12px 10px 14px;font-size:12px;color:var(--muted)}
+.sug-empty b{color:var(--text);font-weight:600}
+.sug-empty .lnk{margin-left:8px}
+.sug-more{padding:0 10px 8px;font-size:11px;color:var(--faint)}
+@media (max-width:700px){
+  .toggle{position:static;margin:0 0 12px;justify-content:flex-end}
+  .wrap{padding:18px 14px 60px}
+  .phone{width:100%}
+  table{font-size:12px}
+  th,td{padding:7px 8px}
+  th{white-space:normal}
+  .segs{margin:8px 8px 0}
+  .segs li{grid-template-columns:58px minmax(0,1fr) 30px;padding:8px}
+  .segs p{font-size:17px}
+  .segs .ed{width:30px;height:30px;opacity:.55;margin-top:0}
+  .segs .ed svg{width:16px;height:16px}
+  .edf{font-size:17px}
+  .edhint{display:none}
+  .edfoot .btn{height:40px;padding:0 16px}
+  .ftext{margin:8px 14px 0;font-size:17px}
+  .sug{padding:10px 12px 2px}
+  .sug-x{flex:1 0 100%;order:3}
+  .sug-all{margin-left:0;order:2}
+  .sug-row{grid-template-columns:minmax(0,1fr);gap:4px;padding:10px 8px}
+  .sug-c{grid-row:2;white-space:normal}
+  .sug-a{grid-row:3;grid-column:1;margin-top:4px}
+  .sug-row .btn{height:40px;padding:0 14px}
+  .sug-list{max-height:none;overflow:visible}
+}
+
+/* the 390 frame inside the sheet always uses the phone rules, whatever the sheet's own width */
+.phone .segs li{grid-template-columns:58px minmax(0,1fr) 30px;padding:8px}
+.phone .segs p{font-size:17px}
+.phone .segs .ed{width:30px;height:30px;opacity:.55;margin-top:0}
+.phone .segs .ed svg{width:16px;height:16px}
+.phone .edf{font-size:17px}
+.phone .edhint{display:none}
+.phone .edfoot .btn{height:40px;padding:0 16px}
+.phone .ftext{font-size:17px}
+.phone .sug{padding:10px 12px 2px}
+.phone .sug-x{flex:1 0 100%;order:3}
+.phone .sug-all{margin-left:0;order:2}
+.phone .sug-row{grid-template-columns:minmax(0,1fr);gap:4px;padding:10px 8px}
+.phone .sug-c{grid-row:2;white-space:normal}
+.phone .sug-a{grid-row:3;grid-column:1;margin-top:4px}
+.phone .sug-row .btn{height:40px;padding:0 14px}
+.phone .sug-list{max-height:none;overflow:visible}
+</style>
+</head>
+<body>
+<div class="toggle"><button id="tl" aria-pressed="true">Light</button><button id="td" aria-pressed="false">Dark</button></div>
+<div class="wrap">
+
+<div class="lead"><h1>#39 Edit a line · #40 Vocabulary suggestions</h1><span class="tag">proposed — awaiting owner</span></div>
+<p>P3.8 · <b>S6</b>. Design only: no production file was touched. The screenshots next to this sheet are the
+real console with a <b>sample transcript</b> (the recording's own text stays out of the repo) and a
+<b>sample vocabulary</b>. Owner decisions live in <code>mockups/p38-editing-decisions.md</code>.</p>
+
+<table>
+<tr><th>Change</th><th>What</th><th>Effort</th></tr>
+<tr><td><b>39a</b></td><td>Pencil + inline editor on a Timestamps line — read, hover, editing, saving, saved + undo, save failed, long line, RTL</td><td>M</td></tr>
+<tr><td><b>39b</b></td><td>Full text: a pencil after each sentence — <b>A</b> opens the line in Timestamps (recommended) / <b>B</b> edits in place</td><td>S / M</td></tr>
+<tr><td><b>39c</b></td><td>Original/Cleaned and A/B variants: edits always go to the <b>original</b>; the cleaned and variant views are read-only</td><td>S</td></tr>
+<tr><td><b>40a</b></td><td>Suggestions panel under the Vocabulary list: row, <code>from “…”</code>, context, recording link, Add / Dismiss / Add all</td><td>M</td></tr>
+<tr><td><b>40b</b></td><td>Suggestions states and limits: none, few, 20 (cap), all dismissed + undo, add failed, duplicate, phone layout</td><td>S</td></tr>
+</table>
+
+<h2>#39 · The line, in Timestamps</h2>
+<p>The pencil is the only new thing on a line. It sits in a <b>26 px column reserved at the end of every row</b>
+(so nothing shifts when it appears), and it is visible on hover, on keyboard focus, and <b>always on a phone</b>
+(no hover there). Editing replaces the text with a field the same size and font as the line, so the row does not
+jump; the timestamp chip, the player, marks and the rest of the list keep working.</p>
+
+<div class="frame">
+  <div class="fh">read · hover · editing — desktop, 2560</div>
+  <div class="fb tight">
+    <ol class="segs" dir="rtl" lang="ar" style="max-height:none">
+      <li><button class="ts" dir="ltr">00:00</button><p dir="auto">Let's start with the budget for the new request.</p><button class="ed" aria-label="Edit this line"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.83 2.83 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5 17.5 10.5"/></svg></button></li>
+      <li><button class="ts" dir="ltr">00:05</button><p dir="rtl">أنا أبغى أسوي طلب جديد على نفس الميزانية.</p><button class="ed" aria-label="Edit this line"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.83 2.83 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5 17.5 10.5"/></svg></button></li>
+      <li class="hov"><button class="ts" dir="ltr">00:08</button><p dir="rtl">نواف الحربى قال إن الفريق يحتاج موافقة قبل يوم الخميس.</p><button class="ed" aria-label="Edit this line"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.83 2.83 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5 17.5 10.5"/></svg></button></li>
+      <li class="editing">
+        <button class="ts" dir="ltr">00:08</button>
+        <p dir="rtl" style="display:none">نواف الحربى قال إن الفريق يحتاج موافقة قبل يوم الخميس.</p>
+        <div class="edw">
+          <textarea class="edf" rows="1" dir="rtl">نواف الحربي قال إن الفريق يحتاج موافقة قبل يوم الخميس.</textarea>
+          <div class="edfoot"><span class="edhint">Enter to save · Esc to cancel</span><span class="edsp"></span>
+            <button class="btn sm">Cancel</button><button class="btn sm primary">Save</button></div>
+        </div>
+      </li>
+      <li><button class="ts" dir="ltr">00:14</button><p dir="auto">Nawaf Al-Harbi will send the numbers tonight.</p><button class="ed" aria-label="Edit this line"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.83 2.83 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5 17.5 10.5"/></svg></button></li>
+    </ol>
+  </div>
+</div>
+<p class="cap">Sample lines. The hovered line shows the pencil at the inline end (left, because the transcript is
+Arabic); the third block is the editor in place. Pencil 26 × 26, hit area 26 × 26 on desktop, 30 × 30 on a phone.</p>
+
+<h2>#39 · Every state</h2>
+<div class="grid2">
+  <div class="frame"><div class="fh">saved · one-step undo</div><div class="fb tight">
+    <ol class="segs" dir="rtl" lang="ar" style="max-height:none">
+      <li><button class="ts" dir="ltr">00:08</button><p dir="rtl">نواف الحربي قال إن الفريق يحتاج موافقة قبل يوم الخميس.</p><button class="ed" aria-label="Edit this line"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.83 2.83 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5 17.5 10.5"/></svg></button>
+        <div class="edok"><span class="ok">✓ Line saved</span><button class="lnk">Undo</button></div></li>
+      <li><button class="ts" dir="ltr">00:14</button><p dir="auto">Nawaf Al-Harbi will send the numbers tonight.</p><button class="ed" aria-label="Edit this line"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.83 2.83 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5 17.5 10.5"/></svg></button></li>
+    </ol>
+  </div></div>
+  <div class="frame"><div class="fh">saving</div><div class="fb tight">
+    <ol class="segs" dir="rtl" lang="ar" style="max-height:none">
+      <li class="editing"><button class="ts" dir="ltr">00:08</button>
+        <div class="edw"><textarea class="edf" rows="1" dir="rtl" disabled>نواف الحربي قال إن الفريق يحتاج موافقة قبل يوم الخميس.</textarea>
+        <div class="edfoot"><span class="edhint">Enter to save · Esc to cancel</span><span class="edsp"></span>
+          <button class="btn sm" disabled>Cancel</button><button class="btn sm primary" disabled>Saving…</button></div></div></li>
+      <li><button class="ts" dir="ltr">00:14</button><p dir="auto">Nawaf Al-Harbi will send the numbers tonight.</p><button class="ed" aria-label="Edit this line"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.83 2.83 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5 17.5 10.5"/></svg></button></li>
+    </ol>
+  </div></div>
+  <div class="frame"><div class="fh">save failed</div><div class="fb tight">
+    <ol class="segs" dir="rtl" lang="ar" style="max-height:none">
+      <li class="editing"><button class="ts" dir="ltr">00:08</button>
+        <div class="edw"><textarea class="edf" rows="1" dir="rtl">نواف الحربي قال إن الفريق يحتاج موافقة قبل يوم الخميس.</textarea>
+        <div class="edfoot"><span class="edhint">Enter to save · Esc to cancel</span><span class="edsp"></span>
+          <button class="btn sm">Cancel</button><button class="btn sm primary">Save</button></div>
+        <div class="ederr" role="alert">Couldn't save this line. Try again.</div></div></li>
+      <li><button class="ts" dir="ltr">00:14</button><p dir="auto">Nawaf Al-Harbi will send the numbers tonight.</p><button class="ed" aria-label="Edit this line"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.83 2.83 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5 17.5 10.5"/></svg></button></li>
+    </ol>
+  </div></div>
+  <div class="frame"><div class="fh">long line — grows, then caps and scrolls</div><div class="fb tight">
+    <ol class="segs" dir="rtl" lang="ar" style="max-height:none">
+      <li class="editing"><button class="ts" dir="ltr">00:34</button>
+        <div class="edw"><textarea class="edf" rows="4" dir="rtl">أنا أعرف إن الموضوع ممكن يتأجل أسبوع، لكن إذا وصلنا رد من الشركة قبل يوم الأحد نقدر نبدأ بالمراجعة الداخلية ونرسل النسخة النهائية للعميل في نفس الأسبوع، وأتوقع إن الفريق الثاني ما عنده مانع إذا وضّحنا الميزانية من البداية، وكمان لازم نتفق على صيغة العرض قبل الاجتماع الجاي مع سابك عشان ما يتكرر اللي صار المرة الماضية.</textarea>
+        <div class="edfoot"><span class="edhint">Enter to save · Esc to cancel</span><span class="edsp"></span>
+          <button class="btn sm">Cancel</button><button class="btn sm primary">Save</button></div></div></li>
+    </ol>
+  </div></div>
+</div>
+<p class="cap">The field grows with the text up to <b>32 % of the window height</b>, then scrolls; Save and Cancel stay
+below it. Saved shows a <b>one-step Undo for 8 s</b> inside the same row — no toast, nothing to hunt for.</p>
+
+<h2>#39 · Phone</h2>
+<div class="stack">
+  <div class="phone">
+    <div class="frame"><div class="fh">390 · pencil always visible · editor 40 px buttons</div><div class="fb tight">
+      <ol class="segs" dir="rtl" lang="ar" style="max-height:none;margin:8px 8px 0">
+        <li><button class="ts" dir="ltr">00:05</button><p dir="rtl">أنا أبغى أسوي طلب جديد على نفس الميزانية.</p><button class="ed" aria-label="Edit this line"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.83 2.83 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5 17.5 10.5"/></svg></button></li>
+        <li class="editing"><button class="ts" dir="ltr">00:08</button>
+          <div class="edw"><textarea class="edf" rows="2" dir="rtl">نواف الحربي قال إن الفريق يحتاج موافقة قبل يوم الخميس.</textarea>
+          <div class="edfoot"><span class="edsp"></span><button class="btn sm">Cancel</button><button class="btn sm primary">Save</button></div></div></li>
+      </ol>
+    </div></div>
+  </div>
+</div>
+<p class="cap">On touch there is no hover, so the pencil is always shown at 55 % and the keyboard hint is dropped
+(the buttons are the affordance). Rows are 52 px, buttons 40 px.</p>
+
+<h2>#39 · Full text — A or B</h2>
+<p>Sentences are inline in a paragraph, so a pencil that appears at the end of a sentence <b>reflows the paragraph</b>
+under the pointer. Both options avoid that by showing the pencils once per <b>hovered paragraph</b>; the difference is
+where the editor opens.</p>
+<div class="grid2">
+  <div class="frame"><div class="fh">A · pencil opens the line in Timestamps — recommended</div><div class="fb tight">
+    <div class="ftext" dir="auto" lang="ar" style="max-height:none">
+      <p dir="rtl" class="hov">أنا أبغى أسوي طلب جديد على نفس الميزانية. <span class="fs">نواف الحربي قال إن الفريق يحتاج موافقة قبل يوم الخميس. <button class="ed" aria-label="Edit this sentence"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.83 2.83 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5 17.5 10.5"/></svg></button></span> وممكن نكون ملزومين نراجع العقد مع شركة سابك.</p>
+    </div>
+  </div></div>
+  <div class="frame"><div class="fh">B · edit in place, inside the paragraph</div><div class="fb tight">
+    <div class="ftext" dir="auto" lang="ar" style="max-height:none">
+      <p dir="rtl" class="hov">أنا أبغى أسوي طلب جديد على نفس الميزانية.
+        <span class="fs" style="display:none">نواف الحربي قال إن الفريق يحتاج موافقة قبل يوم الخميس.</span>
+        <span class="edw"><textarea class="edf" rows="2" dir="rtl">نواف الحربي قال إن الفريق يحتاج موافقة قبل يوم الخميس.</textarea>
+          <span class="edfoot"><span class="edhint">Enter to save · Esc to cancel</span><span class="edsp"></span>
+            <button class="btn sm">Cancel</button><button class="btn sm primary">Save</button></span></span>
+        وممكن نكون ملزومين نراجع العقد مع شركة سابك.</p>
+    </div>
+  </div></div>
+</div>
+<table style="margin-top:12px">
+<tr><th></th><th>A · open in Timestamps (recommended)</th><th>B · edit in place</th></tr>
+<tr><td><b>Editor</b></td><td>one implementation (the row editor)</td><td>a second, inline editor in the paragraph</td></tr>
+<tr><td><b>After the click</b></td><td>the view switches, the line scrolls to the middle, the field is focused</td><td>the paragraph breaks at that sentence; it rejoins on save</td></tr>
+<tr><td><b>Cost</b></td><td>you lose the paragraph's surroundings while editing</td><td>the paragraph re-wraps while editing; more code and more states</td></tr>
+</table>
+
+<h2>#39 · Original / Cleaned, variants, marks</h2>
+<ul>
+  <li><b>Edits always change the original transcript.</b> The Cleaned view (change 38) is generated from it and is
+  <b>read-only</b>: no pencils, and one hint line above the text — <code>Editing applies to the original. Cleaned lines follow it.</code></li>
+  <li>If the original changed after the last clean-up, the Cleaned view's state line says
+  <code>3 lines edited since the clean-up</code> and <code>⋯ → Clean up again</code> refreshes it (#38 keeps that
+  action in the menu). Old cleaned text is never shown as if it were current — and exports that follow Cleaned are
+  stale until it is re-cleaned (open question 8).</li>
+  <li><b>A/B variants</b> (<code>#/job/{id}?variant=…</code>) are evidence: <b>no pencils</b> there, and their text never
+  feeds the vocabulary (see #40).</li>
+  <li><b>Marks</b> are time-based and do not move. A hidden (filtered) line can be edited once revealed; its
+  <code>hidden · filler</code> tag stays.</li>
+  <li>Exports, <code>Copy</code> and documents read the stored text, so a saved edit is in them. A document that was
+  already generated is not regenerated — its own Regenerate button does that.</li>
+</ul>
+
+<h2>#39 · Keyboard, rules, copy</h2>
+<table>
+<tr><th>Key</th><th>Does</th></tr>
+<tr><td><span class="kbd">Tab</span> to the pencil, <span class="kbd">Enter</span></td><td>opens the editor on that line (the field is focused, caret at the end)</td></tr>
+<tr><td><span class="kbd">Enter</span></td><td>saves (no newline — a line is one sentence block)</td></tr>
+<tr><td><span class="kbd">Shift</span> + <span class="kbd">Enter</span></td><td>ignored (no newlines in a line)</td></tr>
+<tr><td><span class="kbd">Esc</span></td><td>cancels; the text is discarded, focus returns to the pencil</td></tr>
+<tr><td><span class="kbd">Tab</span> in the editor</td><td>hint → Cancel → Save → next line's pencil (focus is trapped in the row until saved or cancelled)</td></tr>
+</table>
+<table style="margin-top:12px">
+<tr><th>Where</th><th>Exact text</th></tr>
+<tr><td>Pencil</td><td>label <code>Edit this line</code> (Timestamps) · <code>Edit this sentence</code> (Full text)</td></tr>
+<tr><td>Editor hint</td><td><code>Enter to save · Esc to cancel</code> (hidden on a phone)</td></tr>
+<tr><td>Buttons</td><td><code>Save</code> · <code>Cancel</code> · saving: <code>Saving…</code></td></tr>
+<tr><td>Saved</td><td><code>✓ Line saved</code> + <code>Undo</code> (8 s)</td></tr>
+<tr><td>Save failed</td><td><code>Couldn't save this line. Try again.</code></td></tr>
+<tr><td>Empty field</td><td><code>A line can't be empty.</code> (Save disabled)</td></tr>
+<tr><td>Cleaned view</td><td><code>Editing applies to the original. Cleaned lines follow it.</code></td></tr>
+<tr><td>Cleaned, stale</td><td><code>3 lines edited since the clean-up</code> · <code>Clean up again</code> (in the <code>⋯</code> menu, per #38)</td></tr>
+</table>
+<p class="small" style="margin-top:10px">Limits: a line is 1–2000 characters after trimming; saving is optimistic-free (the row shows
+<code>Saving…</code> until the server answers, then the new text). A 409/404 keeps the editor open with the error.
+While a line is open for editing the list does not auto-scroll with playback, so the field never jumps away.</p>
+
+<h2>#40 · Suggestions, under the Vocabulary list</h2>
+<p>Whisper keeps getting the same names wrong, and the owner keeps fixing them by hand. Every time a line is
+edited, the app compares it with what Whisper produced; if the fix looks like a <b>name or a term</b> (a substitution,
+similar strings, not a re-phrase), it becomes a <b>candidate</b>. Candidates are <b>never added automatically</b> — they
+wait in this panel until the owner presses Add. A/B compare runs are excluded: a variant is another model's opinion,
+not a correction.</p>
+
+<div class="frame">
+  <div class="fh">desktop · 2560 · the panel sits between the term list and the footnote</div>
+  <div class="fb tight">
+    <div class="voc-budget">
+      <div class="voc-bt"><span><b>412</b> / 550 characters <span>used for the Whisper prompt</span></span></div>
+      <div class="bar" role="img" aria-label="412 of 550 characters used for the Whisper prompt" style="margin-top:6px"><i style="width:75%"></i></div>
+      <div class="voc-note">Whisper reads a short prompt only — past 550 characters it ignores the end of the list.</div>
+    </div>
+    <ul class="voc-list">
+      <li class="voc-row"><span class="t"><b>Nawaf Al-Harbi</b><span class="k">person · en</span></span><label class="sw2 on"><i></i></label><button class="iconbtn"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></button></li>
+      <li class="voc-row"><span class="t"><b lang="ar">نواف بن سعد الحربي</b><span class="k">person · ar</span></span><label class="sw2 on"><i></i></label><button class="iconbtn"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></button></li>
+      <li class="voc-row"><span class="t"><b>SABIC</b><span class="k">org · en</span></span><label class="sw2 on"><i></i></label><button class="iconbtn"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></button></li>
+    </ul>
+    <section class="sug">
+      <div class="sug-h">
+        <h3>Suggested from your edits <span class="sug-n">3</span></h3>
+        <span class="sug-x">Only from your own edits — nothing is added until you press Add. A/B compare runs are ignored.</span>
+        <button class="btn sm sug-all">Add all 3</button>
+      </div>
+      <ul class="sug-list">
+        <li class="sug-row">
+          <div class="sug-t2"><b>Nawaf Al-Harbi</b><span class="sug-f">from “nawaf al harbi”</span></div>
+          <div class="sug-a"><button class="btn sm">Add</button><button class="btn sm">Dismiss</button></div>
+          <div class="sug-c">“the request from Nawaf Al-Harbi about the budget” · <a>recording-2.m4a · 12:48</a> · 3 edits</div>
+        </li>
+        <li class="sug-row">
+          <div class="sug-t2"><b>SABIC</b><span class="sug-f">from “sabic”</span></div>
+          <div class="sug-a"><button class="btn sm">Add</button><button class="btn sm">Dismiss</button></div>
+          <div class="sug-c">“we review the contract with SABIC before Sunday” · <a>recording-2.m4a · 18:04</a> · 2 edits</div>
+        </li>
+        <li class="sug-row">
+          <div class="sug-t2"><b lang="ar">مها العتيبي</b><span class="sug-f">from “مها العتيبى”</span></div>
+          <div class="sug-a"><button class="btn sm">Add</button><button class="btn sm">Dismiss</button></div>
+          <div class="sug-c">“ومها العتيبي بتجهز العرض التقديمي الأسبوع الجاي” · <a>Weekly sync.m4a · 04:12</a> · 1 edit</div>
+        </li>
+      </ul>
+    </section>
+    <div class="voc-foot">Sent with every final transcript and the next Live session. API clients on <code>/v1</code> keep their own prompt.</div>
+  </div>
+</div>
+<p class="cap">Sample terms and suggestions. The row reads <b>term</b> · <code>from “what Whisper wrote”</code> ·
+the line it came from (one line, ellipsis) · the recording and time (a link to <code>#/job/{id}?t=…</code>) · how many
+edits back it up.</p>
+
+<h2>#40 · States</h2>
+<div class="grid2">
+  <div class="frame"><div class="fh">none yet</div><div class="fb tight"><section class="sug" style="border-top:0">
+    <div class="sug-h"><h3>Suggested from your edits</h3><span class="sug-x">Only from your own edits — nothing is added until you press Add. A/B compare runs are ignored.</span></div>
+    <div class="sug-empty"><b>Nothing yet.</b> Correct a line in a transcript and the fix shows up here.</div>
+  </section></div></div>
+
+  <div class="frame"><div class="fh">all dismissed</div><div class="fb tight"><section class="sug" style="border-top:0">
+    <div class="sug-h"><h3>Suggested from your edits</h3><span class="sug-x">Only from your own edits — nothing is added until you press Add. A/B compare runs are ignored.</span></div>
+    <div class="sug-empty"><b>All caught up.</b> You dismissed 3 suggestions.<button class="lnk">Undo</button></div>
+  </section></div></div>
+
+  <div class="frame"><div class="fh">20 — the cap</div><div class="fb tight"><section class="sug" style="border-top:0">
+    <div class="sug-h"><h3>Suggested from your edits <span class="sug-n">20</span></h3><button class="btn sm sug-all">Add all 20</button></div>
+    <ul class="sug-list" style="max-height:120px">
+      <li class="sug-row"><div class="sug-t2"><b>Nawaf Al-Harbi</b><span class="sug-f">from “nawaf al harbi”</span></div>
+        <div class="sug-a"><button class="btn sm">Add</button><button class="btn sm">Dismiss</button></div>
+        <div class="sug-c">“the request from Nawaf Al-Harbi about the budget” · <a>recording-2.m4a · 12:48</a> · 3 edits</div></li>
+      <li class="sug-row"><div class="sug-t2"><b>SABIC</b><span class="sug-f">from “sabic”</span></div>
+        <div class="sug-a"><button class="btn sm">Add</button><button class="btn sm">Dismiss</button></div>
+        <div class="sug-c">“we review the contract with SABIC before Sunday” · <a>recording-2.m4a · 18:04</a> · 2 edits</div></li>
+    </ul>
+    <div class="sug-more">Only the newest 20 are kept — older suggestions are dropped.</div>
+  </section></div></div>
+
+  <div class="frame"><div class="fh">add failed · duplicate</div><div class="fb tight"><section class="sug" style="border-top:0">
+    <div class="sug-h"><h3>Suggested from your edits <span class="sug-n">2</span></h3><button class="btn sm sug-all">Add all 2</button></div>
+    <ul class="sug-list" style="max-height:none">
+      <li class="sug-row"><div class="sug-t2"><b>SABIC</b><span class="sug-f">from “sabic”</span></div>
+        <div class="sug-a"><button class="btn sm primary">Retry</button><button class="btn sm">Dismiss</button></div>
+        <div class="sug-c">“we review the contract with SABIC before Sunday” · <a>recording-2.m4a · 18:04</a> · 2 edits</div>
+        <div class="sug-err" role="alert">Couldn't add “SABIC”. Try again.</div></li>
+      <li class="sug-row"><div class="sug-t2"><b>Daoud Mansour</b><span class="sug-f">from “dawood mansoor”</span></div>
+        <div class="sug-a"><button class="btn sm">Dismiss</button></div>
+        <div class="sug-c">Already in your vocabulary · <a>Weekly sync.m4a · 09:37</a></div></li>
+    </ul>
+  </section></div></div>
+</div>
+
+<h2>#40 · Phone</h2>
+<div class="phone"><div class="frame"><div class="fh">390 · the panel stacks: title, Add all, explanation, rows</div><div class="fb tight">
+  <section class="sug" style="border-top:0;padding:10px 12px 2px">
+    <div class="sug-h">
+      <h3>Suggested from your edits <span class="sug-n">3</span></h3>
+      <button class="btn sm sug-all">Add all 3</button>
+      <span class="sug-x">Only from your own edits — nothing is added until you press Add. A/B compare runs are ignored.</span>
+    </div>
+    <ul class="sug-list">
+      <li class="sug-row">
+        <div class="sug-t2"><b>Nawaf Al-Harbi</b><span class="sug-f">from “nawaf al harbi”</span></div>
+        <div class="sug-c">“the request from Nawaf Al-Harbi about the budget” · <a>recording-2.m4a · 12:48</a> · 3 edits</div>
+        <div class="sug-a"><button class="btn sm">Add</button><button class="btn sm">Dismiss</button></div>
+      </li>
+      <li class="sug-row">
+        <div class="sug-t2"><b lang="ar">مها العتيبي</b><span class="sug-f">from “مها العتيبى”</span></div>
+        <div class="sug-c">“ومها العتيبي بتجهز العرض التقديمي الأسبوع الجاي” · <a>Weekly sync.m4a · 04:12</a> · 1 edit</div>
+        <div class="sug-a"><button class="btn sm">Add</button><button class="btn sm">Dismiss</button></div>
+      </li>
+    </ul>
+  </section>
+</div></div></div>
+
+<h2>#40 · Rules and copy</h2>
+<table>
+<tr><th>Rule</th><th>Behaviour</th></tr>
+<tr><td><b>Only your edits</b></td><td>A candidate needs a saved line edit on a finished job. Nothing else creates one: not clean-up, not a variant, not an import.</td></tr>
+<tr><td><b>Names and terms only</b></td><td>Substitution of 1–4 words, similarity ≥ 0.5, the new text capitalised or rare (a name-like token). Re-phrasings, punctuation and filler fixes are ignored.</td></tr>
+<tr><td><b>Never automatic</b></td><td>A candidate is stored with <code>status=pending</code>; only Add (or Add all) writes a term. The prompt never sees a candidate.</td></tr>
+<tr><td><b>Cap 20</b></td><td>Newest first; a 21st drops the oldest. <code>Add all</code> adds every row shown, in one request.</td></tr>
+<tr><td><b>Add</b></td><td>Writes the term (<code>source=learned</code>), the row leaves the panel, the card footer says <code>Added “SABIC” · Undo</code> for 8 s. Over the 550-character budget the meter turns amber exactly as in #33.</td></tr>
+<tr><td><b>Duplicate</b></td><td>If the term already exists (case-insensitive) the row says <code>Already in your vocabulary</code> and keeps only Dismiss.</td></tr>
+<tr><td><b>Dismiss</b></td><td>Removes the row; <code>Undo</code> for 8 s in the empty/panel footer. A dismissed term can come back if the owner edits it again.</td></tr>
+<tr><td><b>A/B compare</b></td><td>Variant transcripts are read-only and never produce candidates — another model's wording is not a correction.</td></tr>
+</table>
+<table style="margin-top:12px">
+<tr><th>Where</th><th>Exact text</th></tr>
+<tr><td>Panel title</td><td><code>Suggested from your edits</code> + count chip (hidden at 0)</td></tr>
+<tr><td>Explanation</td><td><code>Only from your own edits — nothing is added until you press Add. A/B compare runs are ignored.</code></td></tr>
+<tr><td>Row</td><td><code>from “nawaf al harbi”</code> · <code>“the request from Nawaf Al-Harbi about the budget”</code> · <code>recording-2.m4a · 12:48</code> · <code>3 edits</code></td></tr>
+<tr><td>Buttons</td><td><code>Add</code> · <code>Dismiss</code> · <code>Add all 3</code> · <code>Retry</code></td></tr>
+<tr><td>None</td><td><code>Nothing yet.</code> <code>Correct a line in a transcript and the fix shows up here.</code></td></tr>
+<tr><td>All dismissed</td><td><code>All caught up.</code> <code>You dismissed 3 suggestions.</code> + <code>Undo</code></td></tr>
+<tr><td>Add failed</td><td><code>Couldn't add “SABIC”. Try again.</code></td></tr>
+<tr><td>Duplicate</td><td><code>Already in your vocabulary</code></td></tr>
+<tr><td>Cap</td><td><code>Only the newest 20 are kept — older suggestions are dropped.</code></td></tr>
+<tr><td>After Add</td><td><code>Added “SABIC”</code> + <code>Undo</code> · <code>Added 3 terms</code> + <code>Undo</code></td></tr>
+</table>
+
+<h2>Numbers and contrast</h2>
+<table>
+<tr><th>Item</th><th>Desktop 2560</th><th>Phone 390</th></tr>
+<tr><td>Line row</td><td>44 px (42 + 2 gap), 62 / 1fr / 26 px grid</td><td>58 px, 58 / 1fr / 30 px</td></tr>
+<tr><td>Pencil</td><td>26 × 26, 14 px icon, opacity 0 → 1 on hover/focus</td><td>30 × 30, 16 px icon, opacity .55 always</td></tr>
+<tr><td>Editor field</td><td>same 16 px/1.75 as the line, grows to 32 % of the window height</td><td>17 px, buttons 40 px</td></tr>
+<tr><td>Vocabulary card</td><td>1135 × 541 → <b>795</b> with 3 suggestions (the tab still fits 1440)</td><td>358 × 669 → ~1 480 (page scrolls; no inner scroll)</td></tr>
+<tr><td>Suggestion row</td><td>~48 px, 2 lines</td><td>~104 px, 3 lines, buttons 40 px</td></tr>
+<tr><td>Contrast</td><td>pencil <code>--faint</code> 5.4 / 5.6 · <code>from</code> + context <code>--muted</code> 4.97 / 7.0 · link <code>--primary</code> 5.2 / 7.9 · count chip <code>--primary</code> on <code>--primary-soft</code> 4.9 / 7.6 · <code>✓ Line saved</code> <code>--green-ink</code> 4.83 / 8.3 · error <code>--red</code> 5.5 / 6.4</td><td>same tokens</td></tr>
+</table>
+
+<h2>Frontend checklist (after approval)</h2>
+<ol style="color:var(--muted);padding-left:20px">
+  <li><code>components/Transcript.tsx</code> — <code>SegRow</code> gets the pencil button and the editor; <code>Para</code>/<code>FullText</code> get the sentence pencils (39b A). One <code>useLineEditor()</code> hook owns <code>{idx, draft, state, error}</code>; <code>Enter</code>/<code>Esc</code> on the field.</li>
+  <li><code>components/JobCard.tsx</code> — pass <code>onEdit</code> + <code>readOnly</code> (variant or Cleaned view) down to <code>TranscriptBody</code>; pause <code>follow</code> while a row is editing.</li>
+  <li><code>api/client.ts</code> + <code>api/types.ts</code> — <code>PATCH /api/jobs/{id}/segments/{idx}</code>, <code>SegmentEdit</code>, the vocabulary suggestion endpoints.</li>
+  <li><code>components/Vocabulary.tsx</code> — <code>&lt;Suggestions/&gt;</code> between the list and <code>.voc-foot</code>; reuse the card's <code>.fbar</code> undo for Add/Dismiss.</li>
+  <li><code>styles.css</code> — <code>.ed</code>, <code>.edw/.edf/.edfoot/.ederr/.edok</code>, <code>.sug*</code> from <code>changes/39-edit-line.js</code> and <code>changes/40-suggestions.js</code>; drop the demo hooks.</li>
+  <li><code>components/Icons.tsx</code> — add <code>i-edit</code> (24 grid, stroke 2, same as the rest of the sprite).</li>
+  <li>Tests: Enter saves, Esc cancels, empty disabled, error keeps the draft, undo restores, RTL field direction, no horizontal scroll at 390, suggestions cap 20, duplicate → <code>Already in your vocabulary</code>, A/B run creates no candidate.</li>
+</ol>
+
+<h2>Open questions</h2>
+<ol style="color:var(--muted);padding-left:20px">
+  <li><b>39b</b>: Full text — <b>A</b> pencil opens the line in Timestamps (recommended) or <b>B</b> edit in place?</li>
+  <li>Should a phone show the pencil on every line (drawn) or only on the line you last tapped?</li>
+  <li>Saved + Undo inside the row (drawn, 8 s) or in a card footer bar like the vocabulary card?</li>
+  <li>#40: <code>from “nawaf al harbi”</code> (drawn) or the literal <code>nawaf al harbi → Nawaf Al-Harbi</code>, which repeats the title?</li>
+  <li>#40: does the Wording tab need a signal outside the tab (a dot) or is the panel enough?</li>
+  <li>Should a suggestion show its evidence (<code>3 edits</code>, drawn) or just the term and the line?</li>
+</ol>
+
+<p class="small" style="margin-top:26px">Files: <code>mockups/p38-editing.html</code> (this sheet) ·
+<code>mockups/p38-editing.md</code> (spec) · <code>mockups/p38-editing-decisions.md</code> (proposed changes) ·
+<code>changes/39-edit-line.js</code> · <code>changes/40-suggestions.js</code> ·
+<code>tools/edit-review.cjs</code> · <code>review-out/p38-editing/</code></p>
+
+</div>
+<script>
+const q = new URLSearchParams(location.search);
+const set = (t) => {
+  document.documentElement.dataset.theme = t;
+  document.getElementById("tl").setAttribute("aria-pressed", String(t === "light"));
+  document.getElementById("td").setAttribute("aria-pressed", String(t === "dark"));
+};
+set(q.get("theme") === "dark" ? "dark" : "light");
+document.getElementById("tl").onclick = () => set("light");
+document.getElementById("td").onclick = () => set("dark");
+</script>
+</body>
+</html>

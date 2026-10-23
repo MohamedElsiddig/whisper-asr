@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, urls } from "../api/client";
-import { upsertJob, useStore } from "../api/store";
+import { removeJob, upsertJob, useStore } from "../api/store";
 import type { Job, JobDetail, Segment } from "../api/types";
 import { audioDeletedNote, jobLanguage, fmtAudio, fmtChip, fmtClock, fmtLeft, fmtProgressBytes, fmtSec, plural, relTime } from "../lib/format";
 import { healthView } from "../lib/health";
+import { fetchPct, linkSite } from "../lib/link";
 import { hrefFor, navigate } from "../lib/router";
 import { jumpQuery } from "../lib/search";
 import { cancelUpload, dismissUpload, type UploadState } from "../lib/upload";
@@ -21,24 +22,33 @@ import { QuietChip } from "./Quiet";
 function JobHeader({ job, children }: { job: JobDetail; children?: React.ReactNode }) {
   const now = useNow(5000);
   const parts: string[] = [];
-  if (job.audio_sec != null) parts.push(job.audio_sec < 60 ? `${fmtSec(job.audio_sec)} s` : fmtAudio(job.audio_sec));
-  const langText = jobLanguage(job);
-  if (langText !== "—") parts.push(langText);
-  if (job.status === "done") {
-    parts.push(plural(job.segment_count, "segment"));
-    parts.push(relTime(job.finished_at ?? job.created_at, now));
-  } else if (job.status === "running") parts.push(`started ${relTime(job.started_at ?? job.created_at, now)}`);
-  else parts.push(relTime(job.created_at, now));
-  if (job.worker_label && job.status !== "queued") parts.push(`on ${job.worker_label}`);
+  if (job.status === "fetching") {
+    // Change 36: where a worker name sits on other jobs, the site; then the length we know from the link.
+    const site = linkSite(job);
+    if (site) parts.push(site);
+    if (job.audio_sec != null) parts.push(fmtClock(job.audio_sec));
+  } else {
+    if (job.audio_sec != null) parts.push(job.audio_sec < 60 ? `${fmtSec(job.audio_sec)} s` : fmtAudio(job.audio_sec));
+    const langText = jobLanguage(job);
+    if (langText !== "—") parts.push(langText);
+    if (job.status === "done") {
+      parts.push(plural(job.segment_count, "segment"));
+      parts.push(relTime(job.finished_at ?? job.created_at, now));
+    } else if (job.status === "running") parts.push(`started ${relTime(job.started_at ?? job.created_at, now)}`);
+    else parts.push(relTime(job.created_at, now));
+    if (job.worker_label && job.status !== "queued") parts.push(`on ${job.worker_label}`);
+  }
   // P3.7: which local model produced it ("· turbo" / "· large-v3").
   const mk = modelKeyOf(job.model);
   if (mk) parts.push(MODELS[mk].short);
   // P3.8 · S2 (change 34c): what the quiet-speech boost did — its own line, so the meta line stays uncrowded.
   const qchip = job.status === "done" ? quietChip(job.quiet) : null;
   // Change 18: the status leads the meta line instead of a separate badge (text + colour, never colour alone).
+  // Change 36: `● Fetching` is the same amber as `● Running`, with its own word.
   const status =
     job.status === "done" ? <span className="jst ok">✓ Done</span>
     : job.status === "running" ? <span className="jst run">● Running</span>
+    : job.status === "fetching" ? <span className="jst run">● Fetching</span>
     : job.status === "queued" ? <span className="jst wait">Queued · #{job.queue_position ?? "?"}</span>
     : job.status === "failed" ? <span className="jst bad">✗ Failed</span>
     : <span className="jst wait">Cancelled</span>;
@@ -191,15 +201,42 @@ function CancelButton({ job }: { job: Job }) {
   );
 }
 
+/** Change 36: a cancelled download is worth deleting, not retrying (the link can be added again). */
+function DeleteJobButton({ job }: { job: Job }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      type="button"
+      className="btn sm"
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        try {
+          await api.remove(job.id);
+          removeJob(job.id);
+          navigate(hrefFor.history);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      Delete
+    </button>
+  );
+}
+
 function RetryButton({ job }: { job: Job }) {
   const [err, setErr] = useState<string | null>(null);
-  if (!job.audio_available) return <span className="note">audio deleted · can't retry</span>;
+  // Change 36: a link job has no audio yet, but Retry can fetch the link again (approved answer 6).
+  const relink = job.source === "link" && !!job.source_url;
+  if (!job.audio_available && !relink) return <span className="note">audio deleted · can't retry</span>;
   return (
     <>
       {err && <span className="note" role="alert" style={{ color: "var(--red)" }}>{err}</span>}
       <button
         type="button"
         className="btn sm"
+        title={relink && !job.audio_available ? "download the link again" : undefined}
         onClick={async () => {
           try {
             const n = await api.retry(job.id);
@@ -292,17 +329,103 @@ function QueuedCard({ job }: { job: JobDetail }) {
   );
 }
 
+/**
+ * Change 36: the text (and aria value) moves in 5 % steps so a screen reader is not spammed; the bar keeps
+ * the upload card's transition, so 5 % steps still look continuous.
+ */
+function useFetchPercent(pct: number, key: string): number {
+  const [shown, setShown] = useState(pct);
+  const last = useRef({ pct, key });
+  useEffect(() => {
+    if (last.current.key !== key) {
+      last.current = { pct, key };
+      setShown(pct);
+      return;
+    }
+    if (pct >= 100 || Math.abs(pct - last.current.pct) >= 5) {
+      last.current = { pct, key };
+      setShown(pct);
+    }
+  }, [pct, key]);
+  return shown;
+}
+
+/** The backend sends bytes, not an ETA: estimate it from the rate the bytes have actually arrived at. */
+function useFetchEta(job: Pick<Job, "fetch_bytes" | "fetch_total">, key: string): number | null {
+  const done = job.fetch_bytes ?? null;
+  const total = job.fetch_total ?? null;
+  const sample = useRef<{ t: number; done: number } | null>(null);
+  const [eta, setEta] = useState<number | null>(null);
+  useEffect(() => {
+    sample.current = null;
+    setEta(null);
+  }, [key]);
+  useEffect(() => {
+    if (done == null || !total || done >= total) {
+      setEta(null);
+      return;
+    }
+    const now = performance.now();
+    const s = sample.current;
+    if (!s) {
+      sample.current = { t: now, done };
+      return;
+    }
+    const dt = (now - s.t) / 1000;
+    if (dt < 1.5 || done <= s.done) return;
+    sample.current = { t: now, done };
+    setEta((total - done) / ((done - s.done) / dt));
+  }, [done, total]);
+  return eta;
+}
+
+/** Change 36: a link job downloading its audio, before it joins the queue. */
+function FetchingCard({ job }: { job: JobDetail }) {
+  const shown = useFetchPercent(fetchPct(job), job.id);
+  const eta = useFetchEta(job, job.id);
+  const bytes = job.fetch_bytes != null && job.fetch_total ? fmtProgressBytes(job.fetch_bytes, job.fetch_total) : "";
+  return (
+    <section className="card job" aria-labelledby={`h-job-${job.id}`}>
+      <JobHeader job={job}>
+        <CancelButton job={job} />
+      </JobHeader>
+      <div className="prog li-prog" aria-live="polite">
+        <div className="line">
+          <b>Downloading… {shown}%</b>
+          {bytes && (
+            <span className="mono" style={{ fontSize: 11.5 }}>
+              · {bytes}{eta != null ? ` · ${fmtEta(eta)}` : ""}
+            </span>
+          )}
+        </div>
+        <div className="pbar" role="progressbar" aria-label="Download progress" aria-valuenow={shown} aria-valuemin={0} aria-valuemax={100}>
+          <i style={{ width: `${shown}%` }} />
+        </div>
+        <p className="sub">Then it joins the queue like any other recording.</p>
+      </div>
+    </section>
+  );
+}
+
 function EndedCard({ job, onNew }: { job: JobDetail; onNew: (a: NewAction) => void }) {
   const failed = job.status === "failed";
+  // Change 36: a link whose download never finished has its own copy — nothing was saved.
+  const linkNoAudio = job.source === "link" && !job.audio_sec;
   return (
     <section className="card job" aria-labelledby={`h-job-${job.id}`}>
       <JobHeader job={job} />
       <div className={`tbox${failed ? " err" : ""}`} role={failed ? "alert" : undefined}>
-        {failed ? <>Transcription failed: {job.error ?? "unknown error"}</> : "This job was cancelled before it finished."}
+        {failed ? (
+          <>{linkNoAudio ? "Download failed" : "Transcription failed"}: {job.error ?? "unknown error"}</>
+        ) : linkNoAudio ? (
+          "The download was cancelled. Nothing was saved, and no transcript was made."
+        ) : (
+          "This job was cancelled before it finished."
+        )}
       </div>
       <Stats job={job} />
       <div className="acts">
-        <RetryButton job={job} />
+        {linkNoAudio && !failed ? <DeleteJobButton job={job} /> : <RetryButton job={job} />}
         <button type="button" className="btn sm primary push" onClick={() => onNew("file")}><Icon name="up" />Upload another</button>
       </div>
     </section>
@@ -459,6 +582,8 @@ function DoneCard({ job, onNew, at }: { job: JobDetail; onNew: (a: NewAction) =>
 
 export function JobCard({ job, onNew, at = null }: { job: JobDetail; onNew: (a: NewAction) => void; at?: number | null }) {
   switch (job.status) {
+    case "fetching":
+      return <FetchingCard job={job} />;
     case "running":
       return <RunningCard job={job} />;
     case "queued":

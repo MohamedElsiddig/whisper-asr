@@ -42,6 +42,12 @@ before indexing, 2–3 char prefixes), `POST /api/search` + `GET /api/search/sta
 retention, non-blocking boot backfill, `app/tests/test_search.py`). The Search page and the `?t=` jump
 (change 35) are frontend work against `docs/API-CONTRACT.md` → "Word search".
 
+**S4 backend — done 2026-10-23** (`imports.py`: `FetchManager` with `yt-dlp` in the app image, SSRF guard,
+3 h / 1 GB caps, progress, cancel/delete/restart cleanup, `status="fetching"` kept out of the queue,
+`POST /api/jobs/from-url` + `POST /api/link/resolve`, `import_*` settings, `ytdlp_version` on
+`/api/health`, `app/tests/test_imports.py`). The dialog, the fetching card and the Settings row (change 36)
+are frontend work against `docs/API-CONTRACT.md` → "Link import".
+
 ## Owner decisions (23 Oct)
 
 - **D1 = A**: built-in text model on the **Mac only** (`mlx-lm` in the existing worker env + a
