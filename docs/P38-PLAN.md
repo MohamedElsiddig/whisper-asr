@@ -1,0 +1,77 @@
+# P3.8 plan — vocabulary, quiet speech, search, link import, Clean up
+
+Status: **active** (owner said continue, 23 Oct). Design first: every stage gets a mockup and an
+owner yes/no before code. Change numbers 33–41 in `design/whisper-ui/decisions.md`.
+
+## Scope
+
+1. **Personal vocabulary** — saved names/terms, sent as the Whisper prompt to every final job and
+   Live session; learns from the owner's transcript edits (candidates, never auto-added).
+2. **Quiet / whispered speech boost** — measure the decoded PCM, apply one uniform gain per lane
+   when speech is quiet and the SNR is good, never clip. Auto by default; the job says what it did.
+3. **Search across transcripts** — SQLite FTS5 first (Arabic-aware, prefix), results jump to the
+   timestamp. Semantic search later, opt-in, CPU in the app container.
+4. **Transcribe from a YouTube/audio link** — `yt-dlp` inside the app container, SSRF-guarded,
+   duration/size caps, progress in the queue.
+5. **Clean up transcript** — a selectable text model fixes names/terms/punctuation only; the
+   original is kept and the UI has an Original/Cleaned switch.
+
+## Stages (each independently shippable)
+
+| Stage | Delivers | Mockup |
+|---|---|---|
+| S1 | Vocabulary core: table, prompt budget, Settings **Text** tab + card, import/export | 33 |
+| S2 | Quiet boost: measure/plan/apply, job chip, Live session gain | 34 |
+| S3 | Word search: FTS5 index + `/api/search` + Search page + `?t=` jump | 35 |
+| S4 | Link import: `yt-dlp`, `status=fetching`, dialog + queue progress | 36 |
+| S5 | Clean up + text model (LM Studio/Ollama/built-in/cloud), Original/Cleaned | 37, 38 |
+| S6 | Line editing + vocabulary suggestions from edits | 39, 40 |
+| S7 | Semantic search (opt-in, local embeddings, CPU) | 41 |
+
+## Owner decisions (23 Oct)
+
+- **D1 = A**: built-in text model on the **Mac only** (`mlx-lm` in the existing worker env + a
+  ~2 GB multilingual instruct model). **Not** on the Linux GPU (it would evict Whisper).
+- D2: semantic search **later, opt-in, default off**; full-text ships in S3.
+- D3: cloud clean-up **opt-in per action** with a "text leaves the machine" confirm.
+- D4: URL import **enabled by default**, one-line legal note, Settings switch.
+- D5: vocabulary **not** injected on `/v1`/`/openai/v1`; MCP yes with an opt-out flag.
+- D6: transcript **line editing** is in scope (pencil, save/cancel, one-step undo).
+- D7: quiet boost default **auto**.
+- D8: Clean up is a **manual button**; the view stays on Original until flipped.
+- D9: exports and documents **follow** the Original/Cleaned switch (`_cleaned` in file names).
+- D10: new fifth System tab **Text** (Vocabulary · Text model · Clean up).
+
+Open questions, recommended answers: one vocabulary list for both languages; new Live terms apply
+to the next session; cleaned lines keep their marks; link import takes one item (no playlists).
+
+## Data model (summary)
+
+- `vocabulary` (term, kind, lang, enabled, source, weight) + unique lower(term).
+- `vocab_candidates` (pending proposals from edits: term, from_term, job, idx, score, status).
+- `cleanups` (job_id, aligned segments, provider/model, batches, failed_batches, error).
+- `segments_fts` (standalone FTS5 — `segments` is WITHOUT ROWID, so no external content).
+- `embeddings` (S7 only; paragraph windows).
+- `jobs` gains `source_url`, `fetch_*`, `quiet_*`, `vocabulary`, `vocab_used`, `cleanup_*`,
+  `search_indexed_at`, `embed_indexed_at`.
+
+## Key risks
+
+- Whisper truncates `initial_prompt` (~223 tokens): budget in characters (~550), show
+  `chars_used/omitted`, never silently drop.
+- `rules.prepare_prompt` Arabic lead-in: decide on language + user prompt only (test both cases).
+- Learning junk: similarity ≥ 0.5, name-like test, filler/stopword blocklist, skip A/B runs,
+  candidates only.
+- Prompt injection into Clean up: locked system prompt, numbered lines, per-line length guard,
+  drop bad batches, original always kept.
+- Quiet boost vs mic-gate/filler thresholds: SNR ≥ 12 dB, clipping guard, uniform per-lane gain,
+  regression on the decision-21 rules.
+- SSRF via URLs: scheme + resolved-IP blocklist (loopback/RFC1918/link-local/CGNAT/ULA),
+  post-redirect re-check, `--no-config --no-exec --no-playlist`.
+- CUDA VRAM: no built-in text model on the worker; use LM Studio/Ollama/cloud with a VRAM hint.
+- `status=fetching` touches `api.STATUSES`, `JobStore.counts`, web types/JobCard/History.
+
+## Verification per stage
+
+`make test` (Docker), web `lint + test + build` in `node:22.23.4-slim`, worker tests unchanged
+(or extended for D1). One commit per stage after review. Real-recording QA before the owner tests.

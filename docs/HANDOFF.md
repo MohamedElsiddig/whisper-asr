@@ -152,6 +152,8 @@ Still open: your own test on real recordings. Hardware QA was dropped: the VRAM 
 
 **System page tabs (#32, approved and built 23 Oct):** four tabs — **This machine · Workers & models · Documents · Storage & access** — with count chips, `#/system?tab=…` deep links (legacy `?providers` → Documents, remembered last tab, full keyboard/ARIA). "Download … first" and Compare links open the Workers & models tab. Cards only moved; the recording bar now offsets the sticky tab strip so it can't cover it.
 
+**P3.8 started (owner, 23 Oct):** plan in `docs/P38-PLAN.md` — 7 stages (S1 vocabulary, S2 quiet boost, S3 word search, S4 link import, S5 clean-up + text model, S6 line editing/learning, S7 semantic search), each with a mockup (changes 33–41). Owner decisions: D1 = built-in text model **Mac only**; semantic search later/off; cloud opt-in; URL import on by default; vocabulary not injected on `/v1`; line editing in scope; quiet boost auto; clean-up manual; exports follow Original/Cleaned; new System **Text** tab. First mockup (33: Text tab + Vocabulary) is being produced.
+
 ## What this is
 A local transcription console and API. The owner's LM Studio MLX model `~/.lmstudio/models/mlx-community/whisper-large-v3-turbo`
 runs on the Mac GPU. A web UI, a REST API, OpenAI/Groq-compatible `/v1` + `/openai/v1`, an MCP server (HTTP + stdio), audio retention, and document
