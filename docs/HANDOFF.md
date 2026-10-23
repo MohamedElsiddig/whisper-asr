@@ -1,6 +1,8 @@
 # Handoff: Whisper ASR console (state as of 2026-10-21)
 
-> **Status (22 Oct, 15:32Z):** P3.7 is **done and deployed** (QA DEPLOY OK: host helper, This machine card, mic picker, quiet-mic, no speech on mic; Large-v3 default final model). Host helper pid in `run/`. Owner worker unchanged (<pid>/<pid>). Open minor issues: /api/host shows `error`/unreachable for ~5 s right after start/setup (cached worker probe; fix: drop the cache when a start/setup finishes); a cancel that lands after the last step succeeded ends `done`. Published to GitHub as <commit> (sanitized, base for the next publish = local <commit>+). **Stopped until the owner says continue** (next: P3.8).
+> **Deploy (23 Oct, Mac):** laptop work pulled from GitHub (fa6bde4..06d3644, local d8b8299) and deployed on the Mac with `make up` (app only rebuilt; worker <pid>/<pid> not restarted). Access password is **not set** (open, localhost-only as before). Jobs 7, final_model large-v3. Stopped; next on the Mac is P3.8 when the owner says continue.
+
+> **Status (22 Oct, 15:32Z):** P3.7 is **done and deployed** (QA DEPLOY OK: host helper, This machine card, mic picker, quiet-mic, no speech on mic; Large-v3 default final model). Host helper pid in `run/`. Owner worker unchanged (<pid>/<pid>). Open minor issues: /api/host shows `error`/unreachable for ~5 s right after start/setup (cached worker probe; fix: drop the cache when a start/setup finishes); a cancel that lands after the last step succeeded ends `done`. Published to GitHub as a661ad7 (sanitized, base for the next publish = local 1d271e9+). **Stopped until the owner says continue** (next: P3.8).
 
 > **P7 audit (22 Oct, architect, nothing built):** the `homelab` worker is **merged at file level and verified** — `worker/cuda/{server.py,transcribe.py,Dockerfile.api,docker-compose.yaml}` are byte-identical to the origin's working tree, everything else differs only by sanitisation. **Merging is not P7:** the app has never run on the laptop, and six real blockers remain (base image unreproducible, no buildx, port 9000, silent `make init`, `start_gpu` stub, un-runnable vendored compose). Full findings, task list, decisions and S0–S4: see **"P7 merge audit"** below. `homelab`'s copy is still the only copy of 458 uncommitted lines + untracked `static/` — **freeze it before touching it; never re-copy it here** (it is unsanitised).
 
@@ -139,6 +141,7 @@ Still open: your own test on real recordings. Hardware QA was dropped: the VRAM 
 
 **Compare models** works on the CUDA worker: a variant run for Large-v3 completed against the Turbo original (10.3 s vs 1.2 s on the 20 s clip), so the page compares two real models again (it silently compared Turbo with Turbo before the S1 wiring).
 
+**P7 closed (owner, 23 Oct):** the old homelab Whisper container is removed; the laptop app provisions the CUDA worker from `worker/cuda/` ("Set up this machine as a GPU worker" → host helper `start_gpu` → `setup.sh gpu-start`). Small follow-ups (not started): (1) when the GPU worker is ready + default, replace the "Set up…" button with Restart/Stop like the Mac card; (2) when `APP_BIND` is not loopback, replace "The app stays on localhost…" with a LAN warning that suggests an access password.
 **P7 accepted (owner, 23 Oct):** the owner tested the laptop app, ran a transcript comparison and kept the transcript they wanted. P7 is done; the next phase in the owner's order is **P3.8** (vocabulary, quiet speech, search, link import, Clean up transcript), which starts with design mockups.
 
 ## What this is

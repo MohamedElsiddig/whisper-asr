@@ -98,9 +98,10 @@ Order (owner, 22 Oct): P3.5 Live transcription → P3.7 Large-v3 model → P3.8 
 | Search across all my transcripts, by words or meaning (from OpenWhispr) | ⬜ P3.8 |
 | Transcribe from a YouTube or audio link (from OpenWhispr) | ⬜ P3.8 |
 | Auto-correct: Clean up transcript with my local model and vocabulary, keeping the original | ⬜ P3.8 |
+| Laptop: Restart/Stop instead of "Set up" when the GPU worker is already running; warn when the app is open on the network | ⬜ Small follow-up |
 | Remember people's voices across meetings; a speaker rename sticks (from OpenWhispr) | ⬜ P4 |
 | Calendar link (ICS) for meeting title and attendees, no admin setup (from OpenWhispr) | ⬜ P5 |
 | Offer "Record this call?" when a Teams, Meet or Slack call starts (from OpenWhispr) | ⬜ P5 |
 | OpenCode Go works from this app (it needs a session header and its own app name) | ✅ |
 
-**Score:** 50 done · 0 partly · 18 not yet (68 items)
+**Score:** 50 done · 0 partly · 19 not yet (69 items)
