@@ -103,7 +103,7 @@ describe("System page sections (change 32a)", () => {
       "Workers & models",
       "Documents",
       "Storage & access",
-      "Text",
+      "Wording",
     ]);
     expect(selected()).toHaveTextContent("This machine");
     expect(selected()).toHaveAttribute("tabindex", "0");
@@ -231,14 +231,14 @@ describe("System page sections (change 32a)", () => {
 
     fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
     fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" }); // wraps to the last tab
-    expect(selected()).toHaveTextContent("Text");
-    expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Text" }));
+    expect(selected()).toHaveTextContent("Wording");
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Wording" }));
 
     fireEvent.keyDown(document.activeElement!, { key: "Home" });
     expect(selected()).toHaveTextContent("This machine");
 
     fireEvent.keyDown(document.activeElement!, { key: "End" });
-    expect(selected()).toHaveTextContent("Text");
+    expect(selected()).toHaveTextContent("Wording");
     expect(panel()).toHaveAttribute("id", "stpanel-text");
   });
 

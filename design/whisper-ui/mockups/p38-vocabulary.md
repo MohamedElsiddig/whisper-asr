@@ -1,4 +1,4 @@
-# #33 Text tab + Vocabulary — spec (proposed, awaiting owner)
+# #33 Wording tab + Vocabulary — spec (proposed, awaiting owner)
 
 P3.8 · **S1**. Design only; no production file was touched. Owner decisions live in `../decisions.md`;
 the owner's answers override this spec.
@@ -201,7 +201,7 @@ never disagree. The same builder feeds final jobs and Live; it is not used for `
 2. Phone: **3 rows** (A, +44 px) or shortened labels on a phone only (B, 2 rows)? (`33g-strip-phone-2rows.png`)
 3. Chip counts **saved** terms (25, as drawn) or **enabled** terms (23)?
 4. Show the cap as characters only (550) or also *“about 220 tokens”*?
-5. Keep the two `Next stage` placeholders until 37/38, or hide the Text tab until the group is complete?
+5. Keep the two `Next stage` placeholders until 37/38, or hide the Wording tab until the group is complete?
 
 ## 12 · Files
 

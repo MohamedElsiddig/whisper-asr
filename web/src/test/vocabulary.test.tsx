@@ -453,7 +453,7 @@ describe("Text tab (change 33)", () => {
     stub({ "GET /api/vocabulary": list([A, B]) });
     window.history.replaceState(null, "", "#/system?tab=text");
     render(<SystemPage />);
-    const tab = await screen.findByRole("tab", { name: "Text, 2" });
+    const tab = await screen.findByRole("tab", { name: "Wording, 2" });
     expect(tab).toHaveAttribute("aria-selected", "true");
     expect(within(tab).getByText("2")).toHaveClass("stcnt");
     expect(screen.getByRole("tabpanel")).toHaveAttribute("id", "stpanel-text");
@@ -471,7 +471,7 @@ describe("Text tab (change 33)", () => {
     render(<SystemPage />);
     expect(await screen.findByRole("tabpanel")).toHaveAttribute("id", "stpanel-text");
     const tab = screen.getByRole("tab", { selected: true });
-    expect(tab).toHaveTextContent("Text");
+    expect(tab).toHaveTextContent("Wording");
     expect(tab.querySelector(".stcnt")).toBeNull();
     expect(window.location.hash).toBe("#/system?tab=text");
   });

@@ -20,7 +20,7 @@ owner yes/no before code. Change numbers 33–41 in `design/whisper-ui/decisions
 
 | Stage | Delivers | Mockup |
 |---|---|---|
-| S1 | Vocabulary core: table, prompt budget, Settings **Text** tab + card, import/export | 33 |
+| S1 | Vocabulary core: table, prompt budget, Settings **Wording** tab + card, import/export | 33 |
 | S2 | Quiet boost: measure/plan/apply, job chip, Live session gain | 34 |
 | S3 | Word search: FTS5 index + `/api/search` + Search page + `?t=` jump | 35 |
 | S4 | Link import: `yt-dlp`, `status=fetching`, dialog + queue progress | 36 |
@@ -29,7 +29,7 @@ owner yes/no before code. Change numbers 33–41 in `design/whisper-ui/decisions
 | S7 | Semantic search (opt-in, local embeddings, CPU) | 41 |
 
 **S1 backend — done 2026-10-23** (`vocabulary.py`, `vocabulary_api.py`, schema + migrations, runner/Live
-wiring, `/v1` excluded, tests). The Text tab (change 33) is frontend work and still needs the owner's
+wiring, `/v1` excluded, tests). The Wording tab (change 33) is frontend work and still needs the owner's
 answers to the five questions in the mockup spec.
 
 ## Owner decisions (23 Oct)
@@ -44,7 +44,7 @@ answers to the five questions in the mockup spec.
 - D7: quiet boost default **auto**.
 - D8: Clean up is a **manual button**; the view stays on Original until flipped.
 - D9: exports and documents **follow** the Original/Cleaned switch (`_cleaned` in file names).
-- D10: new fifth System tab **Text** (Vocabulary · Text model · Clean up).
+- D10: new fifth System tab **Wording** (Vocabulary · Text model · Clean up).
 
 Open questions, recommended answers: one vocabulary list for both languages; new Live terms apply
 to the next session; cleaned lines keep their marks; link import takes one item (no playlists).

@@ -93,7 +93,7 @@ spec `mockups/linux-models.md`, CURRENT vs NEW images `review-out/linux-models/`
 
 Not approved by this document. Answers are recorded one change at a time.
 
-## Proposed 2026-10-23 — P3.8 · S1: fifth System tab **Text** + Vocabulary card (#33a–#33b) — **awaiting owner**
+## Proposed 2026-10-23 — P3.8 · S1: fifth System tab **Wording** + Vocabulary card (#33a–#33b) — **approved (owner, 23 Oct)**
 
 Design only; nothing built. Sheet `mockups/p38-vocabulary.html`, spec `mockups/p38-vocabulary.md`,
 prototype `changes/33-text-tab-vocabulary.js` injected into the real console, captures
@@ -103,7 +103,7 @@ vocabulary backend does not exist yet.
 
 | # | Change | Decision | Owner's note |
 |---|---|---|---|
-| 33a | **Fifth System tab `Text`, appended last** (`This machine · Workers & models · Documents · Storage & access · Text`), count chip = **saved** terms (hidden at 0), `#/system?tab=text`, panel `#stpanel-text` with the **Vocabulary** card; two dashed *Next stage* cards for Text model (37) and Clean up (38) keep the tab's shape. Vocabulary card: header (`Filter` · `Import` · `Export ▾`), one add row (input + **Add**, the only primary), **prompt-budget meter** (`412 / 550 characters used for the Whisper prompt`, amber over the cap with `2 terms won't fit` and per-row `not sent` chips — dropped terms stay saved, never silently), scrollable term list (term, optional `kind · lang`, switch, delete + `Undo`), footnote stating every final transcript + the next Live session while `/v1` keeps its own prompt (D5). States: empty, filtered, no match, import panel (paste `term` or `term,kind,lang`), export `.txt`/`.json`, loading, error. Strip 587 → **675 px** at 2560 (one row, 46 px); at 390 px **2 → 3 rows (94 → 138 px)**, alternative B shortens two labels on a phone only to stay at 94 px. | **approved (owner, 23 Oct)** | |
+| 33a | **Fifth System tab `Wording`, appended last** (`This machine · Workers & models · Documents · Storage & access · Wording`), count chip = **saved** terms (hidden at 0), `#/system?tab=text`, panel `#stpanel-text` with the **Vocabulary** card; two dashed *Next stage* cards for Text model (37) and Clean up (38) keep the tab's shape. Vocabulary card: header (`Filter` · `Import` · `Export ▾`), one add row (input + **Add**, the only primary), **prompt-budget meter** (`412 / 550 characters used for the Whisper prompt`, amber over the cap with `2 terms won't fit` and per-row `not sent` chips — dropped terms stay saved, never silently), scrollable term list (term, optional `kind · lang`, switch, delete + `Undo`), footnote stating every final transcript + the next Live session while `/v1` keeps its own prompt (D5). States: empty, filtered, no match, import panel (paste `term` or `term,kind,lang`), export `.txt`/`.json`, loading, error. Strip 587 → **675 px** at 2560 (one row, 46 px); at 390 px **2 → 3 rows (94 → 138 px)**, alternative B shortens two labels on a phone only to stay at 94 px. | **approved (owner, 23 Oct)** | |
 | 33b | **Count-chip contrast fix (pre-existing #32 bug):** inside the active pill the chip is 80 % of `--on-primary` = **3.89:1** light at 10.5 px (needs 4.5). Set `color: var(--on-primary)` → 5.17:1 light / 7.84:1 dark. Also fixes “Workers & models 1”. One line of CSS. | **approved (owner, 23 Oct)** | |
 
 Not proposed here: learned suggestions (40), text model (37), Clean up (38). No suggestions panel is

@@ -550,7 +550,7 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
     { id: "workers", label: "Workers & models", count: workerCount },
     { id: "docs", label: "Documents" },
     { id: "storage", label: "Storage & access" },
-    { id: "text", label: "Text", count: vocabCount },
+    { id: "text", label: "Wording", count: vocabCount },
   ];
 
   return (
