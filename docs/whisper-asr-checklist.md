@@ -94,15 +94,16 @@ Order (owner, 22 Oct): P3.5 Live transcription → P3.7 Large-v3 model → P3.8 
 | Boost quiet or whispered speech before transcribing (from Wispr Flow) | ⬜ P3.8 |
 | Dictate into any app with a hotkey, using the local model (our own Whisper Dictate app) | ⬜ P8 |
 | Same dictation on the Linux laptop (Wayland): keyboard shortcut, auto-type at the cursor | ⬜ P8 (laptop) |
-| Speak Arabic, paste English (translation dictation) | ⬜ P8 |
+| One dictation key with automatic language detection; a second key translates into a language I choose (English via Whisper; others via my local LM Studio model) | ⬜ P8 |
 | Polish (Clean up) for dictation; snippets later if wanted | ⬜ P8 |
 | Search across all my transcripts, by words or meaning (from OpenWhispr) | ⬜ P3.8 |
 | Transcribe from a YouTube or audio link (from OpenWhispr) | ⬜ P3.8 |
 | Auto-correct: Clean up transcript with my local model and vocabulary, keeping the original | ⬜ P3.8 |
+| Choose the model for Clean up and translation: LM Studio, Ollama, a built-in model the app downloads and runs itself, or a cloud provider | ⬜ P3.8 |
 | Laptop: Restart/Stop instead of "Set up" when the GPU worker is already running; warn when the app is open on the network | ⬜ Small follow-up |
 | Remember people's voices across meetings; a speaker rename sticks (from OpenWhispr) | ⬜ P4 |
 | Calendar link (ICS) for meeting title and attendees, no admin setup (from OpenWhispr) | ⬜ P5 |
 | Offer "Record this call?" when a Teams, Meet or Slack call starts (from OpenWhispr) | ⬜ P5 |
 | OpenCode Go works from this app (it needs a session header and its own app name) | ✅ |
 
-**Score:** 50 done · 0 partly · 20 not yet (70 items)
+**Score:** 50 done · 0 partly · 21 not yet (71 items)
