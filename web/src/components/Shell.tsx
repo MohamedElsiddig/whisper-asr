@@ -12,6 +12,8 @@ import { EndedEarlyNotice, GlobalRecordingBar, RecoveryCard } from "./RecordingB
 const NAV: { page: Exclude<Page, "compare">; label: string; icon: IconName }[] = [
   { page: "transcribe", label: "Transcribe", icon: "mic" },
   { page: "history", label: "History", icon: "hist" },
+  // Change 35a (approved): its own page, between History and System.
+  { page: "search", label: "Search", icon: "search" },
   { page: "system", label: "System", icon: "srv" },
   { page: "api", label: "API", icon: "code" },
 ];
@@ -19,10 +21,14 @@ const NAV: { page: Exclude<Page, "compare">; label: string; icon: IconName }[] =
 export const TITLES: Record<Page, [string, string]> = {
   transcribe: ["Transcribe", "/ new"],
   history: ["History", "/ all jobs"],
+  search: ["Search", "/ all transcripts"],
   system: ["System", "/ worker & containers"],
   api: ["API", "/ OpenAI-compatible"],
   compare: ["Compare models", "/ Turbo vs Large-v3"],
 };
+
+/** `hrefFor.search` takes a query, so the nav asks for the bare page. */
+const hrefOf = (page: Exclude<Page, "compare">) => (page === "search" ? hrefFor.search() : hrefFor[page]);
 
 export function Sidebar({ page }: { page: Page }) {
   const device = useStore((s) => s.health?.worker.device);
@@ -40,7 +46,7 @@ export function Sidebar({ page }: { page: Page }) {
       </div>
       <nav className="nav" aria-label="Pages">
         {NAV.map((n) => (
-          <a key={n.page} href={hrefFor[n.page]} aria-current={n.page === page ? "page" : undefined}>
+          <a key={n.page} href={hrefOf(n.page)} aria-current={n.page === page ? "page" : undefined}>
             <Icon name={n.icon} />
             {n.label}
           </a>
@@ -103,7 +109,7 @@ export function MobileTabs({ page }: { page: Page }) {
   return (
     <nav className="mtabs" aria-label="Pages (compact)">
       {NAV.map((n) => (
-        <a key={n.page} href={hrefFor[n.page]} aria-current={n.page === page ? "page" : undefined}>
+        <a key={n.page} href={hrefOf(n.page)} aria-current={n.page === page ? "page" : undefined}>
           {n.label}
         </a>
       ))}

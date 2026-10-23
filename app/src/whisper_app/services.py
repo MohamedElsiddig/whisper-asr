@@ -22,6 +22,7 @@ from .models import DEFAULT_MODEL, DISPLAY, ModelInvalid, check_model, models_ca
 from .variants import VariantService
 from .providers import ProviderClients, ProviderStore
 from .runner import JobRunner
+from .search import SearchIndex
 from .uploads import ParsedUpload, UploadError, check_free_space, receive_upload
 from .vocabulary import BUDGET_CHARS, Vocabulary, VocabularyStore
 from .worker_client import TranscriptionWorker, WorkerBusy, WorkerError
@@ -54,6 +55,12 @@ class Services:
         settings.sub("docs")
         self._seed_settings()
         self.store = JobStore(self.db, settings.default_speed_x)
+        # P3.8 S3: the word index (segments_fts). Created before the runner/variants, whose hooks write to it.
+        self.search = SearchIndex(self.db, self.store)
+        self.search_task: asyncio.Task | None = None
+        self._search_reindex_pending = False   # a reindex asked for while the boot backfill was indexing
+        self._index_tasks: set[asyncio.Task] = set()   # completion index writes (threads), awaited on stop
+        self._stopping = False
         self.vocabulary = Vocabulary(VocabularyStore(self.db), self.runtime_settings)
         self.broker = Broker()
         self.workers = WorkerStore(self.db)
@@ -84,7 +91,7 @@ class Services:
                                 call_rule_on=lambda: self.runtime_settings()["filler_call_rule"],
                                 prompt_fn=self.vocabulary.compose_for_job,
                                 quiet_opts=lambda: boost.options(self.runtime_settings()),
-                                on_complete=lambda jid: self.variants.on_complete(jid))
+                                on_complete=self._job_complete)
         self.providers = ProviderStore(self.db)
         self.providers.seed_from_env(settings)
         self.docs = DocumentService(self.store, self.providers, provider_clients or ProviderClients(),
@@ -94,7 +101,8 @@ class Services:
                                     machine_label=self.health.machine_label)
         self.live = LiveManager(self.pool, self.tmp, self.runtime_settings, self.health, vocabulary=self.vocabulary)
         self.variants = VariantService(self.db, self.store, self.runner, self.broker, self.uploads,
-                                       settings.data_dir, self.refilter, self.runtime_settings)
+                                       settings.data_dir, self.refilter, self.runtime_settings,
+                                       on_delete=self.search.delete_job)
         self.host = HostHelper(settings.helper_dir, settings.helper_requests_dir, db=self.db, workers=self.workers,
                                pool=self.pool, health=self.health, broker=self.broker, runner=self.runner,
                                setup_mode=settings.setup_mode)
@@ -119,26 +127,76 @@ class Services:
         await self.health.refresh()
         await self.health.sync_idle_setting()
         self.health.workers_ready = await self.pool.ready_count()
+        # P3.8 S3: index finished jobs that are missing from segments_fts (never blocks the boot). A reindex
+        # requested while this runs is queued, not dropped.
+        backfill = asyncio.create_task(self.search.backfill(), name="search-backfill")
+        backfill.add_done_callback(self._search_boot_done)
         self._tasks = [
             asyncio.create_task(self.runner.run_forever(), name="queue"),
             asyncio.create_task(self.health.run_forever(), name="health"),
             asyncio.create_task(retention.run_forever(self.sweep_now), name="retention"),
             asyncio.create_task(self.live.run_forever(), name="live-expiry"),
             asyncio.create_task(self.host.run_forever(), name="host-helper"),
+            backfill,
         ]
 
     async def stop(self) -> None:
-        for t in self._tasks:
+        self._stopping = True
+        tasks = [*self._tasks, *([self.search_task] if self.search_task else [])]
+        for t in tasks:
             t.cancel()
-        for t in self._tasks:
+        for t in tasks:
             try:
                 await t
             except (asyncio.CancelledError, Exception):
                 pass
+        # A completion index write runs in a thread: let it finish (and swallow its error) before the DB closes.
+        pending = [t for t in self._index_tasks if not t.done()]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         await self.runner.stop()
         await self.live.close_all()
         await self.pool.aclose()
         self.db.close()
+
+    # --- search index hooks ---
+    def _job_complete(self, job_id: str) -> None:
+        """Runner hook: a finished job becomes a variant (A/B run) first — that removes the run's job and its
+        index rows — then the job's segments are indexed for search. The write runs in a thread so a large
+        transcript never blocks the event loop; the task is tracked and awaited on stop."""
+        self.variants.on_complete(job_id)
+        task = asyncio.create_task(self._index_job(job_id), name=f"search-index-{job_id}")
+        self._index_tasks.add(task)
+        task.add_done_callback(self._index_done)
+
+    async def _index_job(self, job_id: str) -> None:
+        await asyncio.to_thread(self.search.index_job, job_id)
+
+    def _index_done(self, task: asyncio.Task) -> None:
+        self._index_tasks.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            # The job is still searchable from the boot backfill (search_indexed_at is unchanged); never crash.
+            log.error("search: indexing a finished job failed", exc_info=task.exception())
+
+    def _search_boot_done(self, _task: asyncio.Task) -> None:
+        """The boot backfill finished: run a reindex that was requested while it was indexing."""
+        if self._search_reindex_pending:
+            self._search_reindex_pending = False
+            self.start_search_reindex()
+
+    def start_search_reindex(self) -> bool:
+        """POST /api/search/reindex: rebuild the whole word index in the background (one run at a time).
+        A request that lands while the boot backfill is indexing is queued for when it finishes, so it is
+        never a silent no-op. Returns False only when a rebuild is already running (or the app is stopping)."""
+        if self._stopping:
+            return False
+        if self.search_task is not None and not self.search_task.done():
+            return False
+        if self.search.busy:                       # the boot backfill is indexing
+            self._search_reindex_pending = True
+            return True
+        self.search_task = asyncio.create_task(self.search.backfill(force=True), name="search-reindex")
+        return True
 
     # --- runtime settings (DB) ---
     def _seed_settings(self) -> None:
@@ -369,6 +427,7 @@ class Services:
             self.variants._remove_run(run)
         self.runner.forget(job_id)
         self.docs.remove(job_id)
+        self.search.delete_job(job_id)                                   # also the retention funnel
         retention.safe_remove(r["audio_path"], self.settings.data_dir)   # never MCP source paths
         self.store.delete(job_id)
         self.broker.publish("job_deleted", {"id": job_id})
@@ -418,6 +477,8 @@ class Services:
                 restored.append({k: s[k] for k in ("idx", "start", "end", "speaker", "text")})
         before = {"kept": sum(not s["filtered"] for s in segs), "filtered": sum(s["filtered"] for s in segs)}
         self.store.set_filter_flags(job_id, flags)
+        # the filtered flags in segments_fts changed; a big job is rewritten in a thread, not on the loop
+        await asyncio.to_thread(self.search.index_job, job_id)
         after_segs = self.store.segments(job_id, include_filtered=True)
         after = {"kept": sum(not s["filtered"] for s in after_segs), "filtered": sum(s["filtered"] for s in after_segs),
                  "by_reason": dict(Counter(s["filter_reason"] for s in after_segs if s["filtered"]))}

@@ -436,8 +436,9 @@ table.dt td.msg { text-align: center; color: var(--muted); height: 80px; white-s
   .top .pill .hint { display: none; }
   .top .iconbtn { width: 44px; height: 44px; margin-right: -8px; }
   .top .iconbtn svg { width: 17px; height: 17px; }
-  .mtabs { display: flex; gap: 4px; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--border); overflow-x: auto; position: sticky; top: 60px; z-index: 4; }
-  .mtabs a { height: 40px; display: flex; align-items: center; padding: 0 14px; border-radius: 7px; font-weight: 600; color: var(--seg-text); white-space: nowrap; transition: background-color .12s, color .12s; }
+  /* Change 35e (approved): five tabs must fit 390 px — 14 px padding overflowed by 24 px, 11 px fits. */
+  .mtabs { display: flex; gap: 3px; padding: 8px 12px; background: var(--surface); border-bottom: 1px solid var(--border); overflow-x: auto; position: sticky; top: 60px; z-index: 4; }
+  .mtabs a { height: 40px; display: flex; align-items: center; padding: 0 11px; border-radius: 7px; font-weight: 600; color: var(--seg-text); white-space: nowrap; transition: background-color .12s, color .12s; }
   .mtabs a:hover:not([aria-current=page]) { background: var(--seg-hover); color: var(--text); }
   .mtabs a[aria-current=page] { background: var(--primary); color: var(--on-primary); box-shadow: var(--seg-active-shadow); }
   .page { padding: 12px 16px 24px; flex: none; }
@@ -1511,3 +1512,130 @@ table.dt td.muted { color: var(--muted); }
   .qwhy { margin-left: 0; }
 }
 @media (prefers-reduced-motion: reduce) { .qwhy svg.i { transition: none; } }
+
+/* ===================== P3.8 · S3 (change 35, approved): search across transcripts ===================== */
+/* 1120 px reading column: search results are prose, not a data table — a snippet must stay near its timestamp. */
+#p-search { max-width: 1120px; width: 100%; margin: 0 auto; }
+.srch { display: block; }
+.sbar { padding: 11px 13px 9px; min-width: 0; display: flex; }
+.sfield { display: flex; flex: 1 1 auto; align-items: center; gap: 8px; height: 38px; padding: 0 6px 0 11px;
+  border: 1px solid var(--btn-border); border-radius: var(--r-ctl); background: var(--surface); min-width: 0; max-width: 640px; }
+.sfield > svg.i { width: 15px; height: 15px; color: var(--faint); flex: none; }
+.sfield input { flex: 1 1 auto; min-width: 0; border: 0; outline: 0; background: none; font-size: 14px; }
+.sfield input::placeholder { color: var(--faint); }
+.sfield:focus-within { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.sfield .clr { width: 26px; height: 26px; }
+.sfield .clr svg.i { width: 13px; height: 13px; }
+.sfilt { display: flex; align-items: center; gap: 10px; padding: 0 13px 11px; flex-wrap: wrap; }
+.sfilt .sel { height: 38px; padding: 0 30px 0 11px; background-position: calc(100% - 14px) 17px, calc(100% - 10px) 17px; }
+.sw-lab { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; color: var(--text-2); white-space: nowrap; }
+.smeta { display: flex; align-items: center; gap: 8px; padding: 0 13px 10px;
+  font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--border); }
+.smeta b { color: var(--text); font-weight: 600; }
+.smeta .right { margin-left: auto; color: var(--faint); white-space: nowrap; }
+.sres { overflow: auto; max-height: calc(100vh - 300px); }
+.sg { padding: 12px 13px 9px; }
+.sg + .sg { border-top: 1px solid var(--border); }
+.sg-h { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.sg-f { display: inline-flex; align-items: center; gap: 7px; min-width: 0; font-size: 13px; font-weight: 600; color: var(--text); text-decoration: none; }
+.sg-f svg.i { width: 14px; height: 14px; color: var(--faint); flex: none; }
+.sg-f span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sg-f:hover { color: var(--primary); }
+/* --muted on --inset is 4.48:1 in light (11 px needs 4.5); --faint is 4.86:1 there (change 35b). */
+.sg-n { flex: none; display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: var(--r-chip);
+  background: var(--inset); border: 1px solid var(--border); color: var(--faint); font-size: 11px; font-weight: 600; }
+.sg-m { margin-left: auto; font-size: 11.5px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.snips { margin-top: 5px; display: flex; flex-direction: column; gap: 1px; }
+.snip { display: grid; grid-template-columns: 54px minmax(0, 1fr); gap: 10px; align-items: start;
+  padding: 6px 8px; border-radius: var(--r-ctl); text-decoration: none; }
+.snip:hover { background: var(--inset); }
+.snip:hover .tchip { color: var(--primary); border-color: var(--primary-soft-border); }
+.tchip { justify-self: start; font-family: var(--mono); font-feature-settings: normal; font-size: 11.5px; font-weight: 500;
+  line-height: 18px; padding: 1px 6px; border-radius: var(--r-chip); border: 1px solid var(--border); background: var(--surface); color: var(--muted); }
+.stxt { font-size: 13px; line-height: 1.55; color: var(--text-2); overflow-wrap: anywhere; max-width: 620px;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.stxt[lang=ar] { font-family: var(--arabic); font-size: 13.5px; line-height: 1.75; }
+.stxt mark { background: var(--primary-soft); color: var(--primary); font-weight: 600; border-radius: 3px; padding: 0 2px; }
+.sg-more { margin: 3px 0 0 62px; display: inline-flex; align-items: center; gap: 5px; border: 0; background: none;
+  color: var(--primary); font-size: 12px; font-weight: 600; padding: 4px 6px; border-radius: var(--r-chip); cursor: pointer; }
+.sg-more svg.i { width: 12px; height: 12px; transition: transform .12s; }
+.sg-more[aria-expanded=true] svg.i { transform: rotate(180deg); }
+.sg-more:hover { background: var(--primary-soft); }
+.sempty { padding: 46px 24px 52px; text-align: center; }
+.sempty .ic { width: 38px; height: 38px; margin: 0 auto 12px; border-radius: 50%; background: var(--inset);
+  border: 1px solid var(--border); display: grid; place-items: center; color: var(--faint); }
+.sempty .ic svg.i { width: 17px; height: 17px; }
+.sempty h3 { margin: 0 0 5px; font-size: 14.5px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.sempty p { margin: 0 auto; max-width: 46ch; font-size: 12.5px; line-height: 1.6; color: var(--muted); }
+.sempty p + p { margin-top: 6px; }
+.sempty .hint2 { font-size: 12px; color: var(--faint); }
+.sload { padding: 14px 13px 8px; }
+.skg { padding: 10px 0 12px; }
+.skg + .skg { border-top: 1px solid var(--border); }
+.skel.skh { height: 12px; border-radius: 4px; margin: 0 0 9px; }
+.skrow { display: grid; grid-template-columns: 54px minmax(0, 1fr); gap: 10px; align-items: center; padding: 5px 0; }
+.skrow .skel { height: 11px; border-radius: 4px; margin: 0; }
+.serr { display: flex; align-items: center; gap: 10px; padding: 16px 13px; color: var(--red); font-size: 12.5px; }
+.serr .btn { margin-left: auto; flex: none; }
+/* keyboard focus: the whole snippet is the target, so the ring goes on the row */
+.snip:focus-visible, .sg-f:focus-visible, .sg-more:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+/* 35d — the jump state on a job */
+.jumpnote { display: flex; align-items: center; gap: 8px; padding: 7px 13px; border-bottom: 1px solid var(--border);
+  background: var(--primary-soft); font-size: 12px; color: var(--text-2); }
+.jumpnote b { font-weight: 600; }
+.jumpnote .iconbtn { width: 24px; height: 24px; margin-left: auto; }
+.jumpnote .iconbtn svg.i { width: 12px; height: 12px; }
+.segs li.jump { background: var(--primary-soft); box-shadow: inset 3px 0 0 var(--primary); }
+.segs li.jump .ts { color: var(--primary); border-color: var(--primary-soft-border); }
+@keyframes jflash { 0% { background: color-mix(in srgb, var(--primary) 24%, var(--surface)); } 100% { background: var(--primary-soft); } }
+.segs li.jump { animation: jflash 1.4s ease-out 1; }
+/* 35c — the History entry: navigation, not an action, so no button box */
+.srchlink { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--primary); padding: 4px 2px; border-radius: 4px; text-decoration: none; }
+.srchlink svg.i { width: 13px; height: 13px; }
+.srchlink:hover { text-decoration: underline; }
+.srchlink:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+@media (max-width: 700px) {
+  .sbar { padding: 12px 14px 9px; }
+  .sfield { height: 44px; padding: 0 6px 0 12px; max-width: none; }
+  .sfield input { font-size: 16px; }
+  .sfield .clr { width: 32px; height: 32px; }
+  .sfilt { flex-wrap: wrap; padding: 0 14px 12px; gap: 8px; }
+  .sfilt .seg { width: 100%; }
+  .sfilt .seg button { flex: 1; height: 34px; }
+  .sfilt .sel { flex: 1 1 110px; height: 40px; min-width: 0; background-position: calc(100% - 14px) 18px, calc(100% - 10px) 18px; }
+  .sw-lab { font-size: 12px; }
+  .smeta { padding: 0 14px 10px; font-size: 12.5px; }
+  .smeta .right { display: none; }
+  .sres { max-height: min(58vh, 560px); overflow: auto; }
+  .sg { padding: 12px 14px 8px; }
+  .sg-h { flex-wrap: wrap; row-gap: 3px; }
+  .sg-f { font-size: 13.5px; max-width: 100%; }
+  .sg-m { flex-basis: 100%; margin-left: 21px; white-space: normal; }
+  .snip { grid-template-columns: 50px minmax(0, 1fr); padding: 7px 4px; min-height: 44px; }
+  .stxt { font-size: 13.5px; }
+  .stxt[lang=ar] { font-size: 15px; }
+  .sg-more { margin-left: 58px; min-height: 40px; font-size: 13px; }
+  .sempty { padding: 36px 18px 42px; }
+  /* on a phone the Search tab is always one tap away, so History needs no extra link row */
+  .srchlink { display: none; }
+  .serr { flex-wrap: wrap; }
+  .serr .btn { margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .segs li.jump { animation: none; }
+  .sg-more svg.i { transition: none; }
+}
+
+/* ===================== P3.8 · S3 follow-up: "Show N more in this recording" ===================== */
+/* loading + inline error for the per-recording request (the control disappears when all are shown) */
+.sg-more:disabled { color: var(--faint); cursor: default; background: none; }
+.sg-err { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 3px 0 0 62px; font-size: 12px; color: var(--red); }
+.sg-err .btn { flex: none; }
+@media (max-width: 700px) {
+  .sg-err { margin-left: 58px; }
+}
+/* the API's per-recording cap: how many of the chip's matches the list cannot show */
+.sg-note { display: inline-block; margin: 3px 0 0 62px; font-size: 11.5px; color: var(--faint); }
+@media (max-width: 700px) {
+  .sg-note { margin-left: 58px; }
+}

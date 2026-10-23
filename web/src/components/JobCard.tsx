@@ -2,15 +2,16 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, urls } from "../api/client";
 import { upsertJob, useStore } from "../api/store";
 import type { Job, JobDetail, Segment } from "../api/types";
-import { audioDeletedNote, jobLanguage, fmtAudio, fmtClock, fmtLeft, fmtProgressBytes, fmtSec, plural, relTime } from "../lib/format";
+import { audioDeletedNote, jobLanguage, fmtAudio, fmtChip, fmtClock, fmtLeft, fmtProgressBytes, fmtSec, plural, relTime } from "../lib/format";
 import { healthView } from "../lib/health";
 import { hrefFor, navigate } from "../lib/router";
+import { jumpQuery } from "../lib/search";
 import { cancelUpload, dismissUpload, type UploadState } from "../lib/upload";
 import { useNow } from "../lib/useNow";
 import { ExportBar, UploadAnother, type NewAction } from "./ExportBar";
 import { Icon } from "./Icons";
 import { AudioPlayerBar, useAudio } from "./Player";
-import { activeIndex, markedOnly, SpeakerChip, TranscriptBody, useTranscriptView, ViewToggle } from "./Transcript";
+import { activeIndex, jumpIndex, markedOnly, SpeakerChip, TranscriptBody, useTranscriptView, ViewToggle } from "./Transcript";
 import { LiveList } from "./Live";
 import { useRecorderCtxOptional } from "../lib/RecorderContext";
 import { modelKeyOf, MODELS } from "../lib/models";
@@ -360,7 +361,7 @@ function NoMicNotice({ job, h }: { job: Job; h: ReturnType<typeof useHiddenLines
   );
 }
 
-function DoneCard({ job, onNew }: { job: JobDetail; onNew: (a: NewAction) => void }) {
+function DoneCard({ job, onNew, at }: { job: JobDetail; onNew: (a: NewAction) => void; at: number | null }) {
   const [view, setView] = useTranscriptView();
   const retention = useStore((s) => s.settings?.audio_retention_days);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -369,6 +370,23 @@ function DoneCard({ job, onNew }: { job: JobDetail; onNew: (a: NewAction) => voi
   const segs = (nomic && hidden.merged) || job.segments || [];
   const dur = job.audio_sec ?? (segs.length ? segs[segs.length - 1].end : 0);
   const a = useAudio(audioRef, dur);
+  // Change 35d: the job was opened from a search hit (`#/job/{id}?t=812.4`). Dismissing the note clears
+  // `?t=` with replaceState, so a reload does not flash again and a copied URL still points at the job.
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const jumpKey = at != null ? `${job.id}:${at}` : null;
+  const jumpAt = at != null && dismissed !== jumpKey ? at : null;
+  const jumpQ = jumpAt != null ? jumpQuery(jumpAt) : null;
+  const jump = jumpAt != null ? jumpIndex(segs, jumpAt) : -1;
+  useEffect(() => {
+    if (jumpAt == null) return;
+    setView("timestamps"); // a full-text block cannot be scrolled to a segment
+    a.seek(jumpAt, false); // seeks and stays paused: autoplay would start a meeting in the room
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpAt, job.id]);
+  const dismissJump = () => {
+    setDismissed(jumpKey);
+    history.replaceState(null, "", hrefFor.job(job.id));
+  };
   // P3.5 marks: flag rows, jump list and "Show only marked moments"
   const marks = job.marks ?? [];
   const [marksOnly, setMarksOnly] = useState(false);
@@ -392,6 +410,18 @@ function DoneCard({ job, onNew }: { job: JobDetail; onNew: (a: NewAction) => voi
       <JobHeader job={job}>
         <UploadAnother onNew={onNew} />
       </JobHeader>
+      {jumpAt != null && (
+        <div className="jumpnote">
+          <Icon name="search" />
+          <span>
+            Opened at <b>{fmtChip(jumpAt)}</b>
+            {jumpQ && <> · “<b>{jumpQ}</b>”</>}
+          </span>
+          <button type="button" className="iconbtn" aria-label="Dismiss" onClick={dismissJump}>
+            <Icon name="x" />
+          </button>
+        </div>
+      )}
       {/* Change 15/18: sticky grouped toolbar (View · Transcript · Documents) + documents, then player, transcript, stats */}
       <ExportBar job={job} view={segs.length > 0 ? view : null} onView={setView} marksOnly={marksOnly} onMarksOnly={setMarksOnly} onMark={jumpTo} />
       {job.audio_available ? (
@@ -417,6 +447,7 @@ function DoneCard({ job, onNew }: { job: JobDetail; onNew: (a: NewAction) => voi
           follow={a.playing || jumping}
           marks={marks}
           onMark={jumpTo}
+          jump={jump >= 0 ? jump : null}
         />
       ) : (
         <div className="tbox segs-empty">{job.segment_count ? "Loading transcript…" : nomic ? <span className="nomic"><NoMicNotice job={job} h={hidden} /></span> : "No speech was detected in this recording."}</div>
@@ -426,14 +457,14 @@ function DoneCard({ job, onNew }: { job: JobDetail; onNew: (a: NewAction) => voi
   );
 }
 
-export function JobCard({ job, onNew }: { job: JobDetail; onNew: (a: NewAction) => void }) {
+export function JobCard({ job, onNew, at = null }: { job: JobDetail; onNew: (a: NewAction) => void; at?: number | null }) {
   switch (job.status) {
     case "running":
       return <RunningCard job={job} />;
     case "queued":
       return <QueuedCard job={job} />;
     case "done":
-      return <DoneCard job={job} onNew={onNew} />;
+      return <DoneCard job={job} onNew={onNew} at={at} />;
     default:
       return <EndedCard job={job} onNew={onNew} />;
   }

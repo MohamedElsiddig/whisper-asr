@@ -36,6 +36,12 @@ answers to the five questions in the mockup spec.
 settings, tests). The job chip and the Settings row (change 34) are frontend work against
 `docs/API-CONTRACT.md` → "Quiet / whispered speech boost".
 
+**S3 backend — done 2026-10-23** (`search.py`: standalone FTS5 `segments_fts` (Arabic diacritics removed
+before indexing, 2–3 char prefixes), `POST /api/search` + `GET /api/search/status` +
+`POST /api/search/reindex`, re-index hooks at job completion / refilter / A/B variant use / delete and
+retention, non-blocking boot backfill, `app/tests/test_search.py`). The Search page and the `?t=` jump
+(change 35) are frontend work against `docs/API-CONTRACT.md` → "Word search".
+
 ## Owner decisions (23 Oct)
 
 - **D1 = A**: built-in text model on the **Mac only** (`mlx-lm` in the existing worker env + a

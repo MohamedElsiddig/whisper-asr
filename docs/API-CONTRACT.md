@@ -719,3 +719,75 @@ interface Quiet {
 - **Settings (the numbers the UI must show):** `quiet_boost: "auto"` (default, owner decision D7),
   `quiet_target_rms: 0.06` (**-24.4 dBFS** — not 0.1), `quiet_max_gain_db: 18`, `quiet_min_snr_db: 12`;
   `null` is rejected, a stored garbage value falls back to the default instead of failing a job.
+
+## Word search (P3.8 S3, backend built 2026-10-23; UI = design change 35)
+Full-text search over **every stored transcript segment** (kept and filtered) in SQLite FTS5. Answers
+"which recording said this, and when?"; each snippet carries its segment start so the console can open
+`#/job/{id}?t=<start>`. Semantic/meaning search is S7 — `mode` exists only so that route can grow, and
+anything but `words` is refused today. The routes sit under `/api`, so the access password middleware
+guards them like every other console route.
+
+- **Index:** standalone `segments_fts` (`text`, `job_id`, `idx`, `start`, `speaker`, `filtered` —
+  the last five `UNINDEXED`), `tokenize = 'unicode61 remove_diacritics 2'`, `prefix = '2 3'`. It is
+  standalone because `segments` is `WITHOUT ROWID` and cannot be an external-content table. `text` is
+  the line with combining marks (Arabic harakat, Latin accents) removed — unicode61 treats a combining
+  mark as a word separator, so without that step `مُحَمَّد` would index as four one-letter fragments.
+  **Letters are not folded** (أ/ا, ي/ى, ة/ه are matched as written); `segments` keeps the original text,
+  so only a diacritised snippet reads slightly plainer than the transcript.
+- **Coverage:** finished jobs only. The index is rewritten at every mutation: job completion, refilter,
+  an A/B variant being used as the main transcript, deletion and retention (`segments_fts` rows for a
+  removed job/compare run go with it). A boot task indexes every finished job whose
+  `jobs.search_indexed_at` is NULL or older than `finished_at`, without blocking startup; a job queued or
+  running is not searchable yet.
+- **Query:** the input is split into words; FTS5 operators (`AND`, `OR`, `NEAR`, `-`, `"`, `*`, `:`) are
+  never parsed, each word becomes a quoted prefix (`"budget"*`). Words under 2 characters are dropped
+  (a one-letter prefix matches most of an archive); a query left with none is `400`, never an empty
+  result set. `POST` (not `GET`) keeps the query text out of URLs and access logs.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| POST | `/api/search` | `{q, mode?: "words", language?: "ar"\|"en", since?: ISO8601, include_filtered?: false, limit?: 20, cursor?, job_id?, per_recording?: 3}` | `{hits: Hit[], total, recordings, took_ms, next_cursor}` |
+| GET | `/api/search/status` | | `{words: {jobs, segments, indexed_at}, meaning: {enabled: false}}` |
+| POST | `/api/search/reindex` | | `202 {started: boolean}` — full rebuild in the background; `started` is `false` only when a rebuild is already running (still 202: the index is being rebuilt). A request that lands while the boot backfill is indexing is **queued**, not dropped |
+
+```ts
+interface Hit {
+  job_id: string; filename: string; created_at: string; language: "ar" | "en" | null;
+  model: string | null; audio_sec: number | null;
+  idx: number;              // the segment's stored index — a stable dedupe key within a recording
+  start: number;            // seconds into the recording ("13:32") — the jump target
+  speaker: "you" | "others" | null;
+  snippet: string;          // the line, HTML-escaped, with <mark>…</mark> around every match
+  score: number;            // this snippet's bm25 (negative; lower = better)
+  matched: number;          // matching segments in this recording (all of them, not just the 3 sent)
+}
+```
+
+- **`hits` is flat:** at most `per_recording` snippets per recording (default 3), best first; the console
+  groups them by `job_id` (the "3 snippets + Show N more" card). The first hit of a recording carries its
+  best `score`.
+- **`per_recording`** (1..50, default 3) is the snippet cap **per recording**; it never changes `total`,
+  `recordings` or a hit's `matched` (always the recording's full count). `limit` still caps the number of
+  recordings on the page. One response is capped at **500 snippets** (recordings on the page ×
+  `per_recording`; with `job_id` there is one recording), so `limit: 50` allows `per_recording` up to 10 —
+  above that the request is `422`.
+- **`job_id`** restricts the whole search (query, filters, counts) to one recording — the "Show N more in
+  this recording" call sends it with a larger `per_recording` and gets up to 50 snippets of that recording,
+  same shape and bm25 order, `matched` unchanged. An unknown or deleted id is an **empty result** (`hits: []`,
+  `total: 0`, `recordings: 0`), not a 404: the card may ask just after a delete.
+- **Order:** recordings **newest first** (`jobs.created_at` DESC, then `job_id` DESC — the approved spec
+  #35), paged in SQL; within a recording the best snippets by `bm25`, best first. `idx` is the stable
+  dedupe key for the "Show N more" merge.
+- **`total`** counts matching **segments** across every recording and every page; **`recordings`** counts
+  matching recordings. The design's "22 results in 4 recordings" is `total` / `recordings`.
+- **Filters:** `language` matches `jobs.language_detected` or `jobs.language_req` (like History);
+  `since` is a UTC ISO 8601 timestamp compared with `jobs.created_at`; `include_filtered` (default
+  `false`) adds the lines the filler rules hid (decisions 20/21) — they are always in the index, so the
+  switch never triggers a rebuild.
+- **Paging:** `limit` 1..50 (default 20) and `next_cursor` page **recordings**, not segments; the cursor
+  is opaque and `422` when malformed. `next_cursor` is `null` on the last page.
+- **Snippets are safe HTML:** the transcript is HTML-escaped and only the two markers FTS5 inserted become
+  `<mark>`/`</mark>`. A recording containing `<script>` can never inject markup through a result.
+- **Errors:** `400` empty/too-short query; `422` unknown `mode`, bad `language`, unparseable `since`,
+  malformed cursor, `q` over 200 characters, `limit` or `per_recording` out of range, `limit × per_recording`
+  over 500, `job_id` over 64 characters.

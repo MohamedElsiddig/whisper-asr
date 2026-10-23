@@ -54,8 +54,9 @@ describe("health pill", () => {
 
 describe("router", () => {
   it("parses hash routes", () => {
-    expect(parseHash("#/")).toEqual({ page: "transcribe", jobId: null });
-    expect(parseHash("#/job/abc")).toEqual({ page: "transcribe", jobId: "abc" });
+    expect(parseHash("#/")).toEqual({ page: "transcribe", jobId: null, t: null });
+    expect(parseHash("#/job/abc")).toEqual({ page: "transcribe", jobId: "abc", t: null });
+    expect(parseHash("#/job/abc?t=812.4").t).toBe(812.4);
     expect(parseHash("#/system?providers").page).toBe("system");
     expect(parseHash("#/api-docs").page).toBe("api");
   });

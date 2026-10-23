@@ -1126,6 +1126,70 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     emit("job", pub(j));
     return send(res, 201, pub(j)), true;
   }
+  // P3.8 · S3 (change 35): search every indexed transcript line. Sample data only — hits come from
+  // the seeded jobs and follow the real shape (≤3 snippets per recording, `<mark>` snippets, `matched`
+  // counts, `idx`, `next_cursor` pages recordings), so the console's grouping and jump can be reviewed.
+  if (path === "/api/search" && M === "POST") {
+    const b = await readJson(req);
+    const q = String(b.q ?? "").trim().toLowerCase();
+    const limit = Math.min(50, Number(b.limit ?? 20) || 20);
+    const off = Number(b.cursor ?? 0) || 0;
+    // "Show N more in this recording": one job, up to `per_recording` (3..50) snippets, no paging.
+    const one = typeof b.job_id === "string" && b.job_id ? b.job_id : null;
+    const perJob = one ? 0 : 3;
+    const perLimit = Math.min(50, Math.max(3, Number(b.per_recording ?? perJob) || perJob));
+    const wordAt = (text: string) => {
+      const lower = text.toLowerCase();
+      for (let i = lower.indexOf(q); i >= 0; i = lower.indexOf(q, i + q.length)) {
+        if (i === 0 || !/[\p{L}\p{N}]/u.test(text[i - 1])) return i;
+      }
+      return -1;
+    };
+    const matches = [];
+    if (q) {
+      // Recordings newest first — the backend's order (no best-match ranking any more).
+      for (const j of [...S.jobs].sort((x, y) => y.created_at.localeCompare(x.created_at))) {
+        if (j.status !== "done" || (b.language && j.language !== b.language)) continue;
+        if (b.since && j.created_at < b.since) continue;
+        const segs = b.include_filtered && j._hidden ? [...j.segments, ...j._hidden].sort((x, y) => x.start - y.start) : j.segments;
+        const found = segs
+          .map((s) => ({ s, i: wordAt(s.text) }))
+          .filter((x) => x.i >= 0);
+        if (!found.length || (one && j.id !== one)) continue;
+        matches.push({ j, found });
+      }
+    }
+    const total = matches.reduce((n, x) => n + x.found.length, 0);
+    const page = one ? matches : matches.slice(off, off + limit);
+    const hits = page.flatMap(({ j, found }) =>
+      found.slice(0, perLimit).map(({ s, i }) => {
+        const pad = s.start > 0 ? 1 : 0; // the snippet opens with an ellipsis
+        const text = s.text.trim();
+        const snippet = `${pad ? "…" : ""}${text.slice(0, i)}<mark>${text.slice(i, i + q.length)}</mark>${text.slice(i + q.length)}…`;
+        return {
+          job_id: j.id,
+          filename: j.filename,
+          created_at: j.created_at,
+          language: j.language,
+          model: j.model === "turbo" ? "whisper-large-v3-turbo" : "whisper-large-v3",
+          audio_sec: j.audio_sec,
+          start: s.start,
+          idx: s.idx,
+          speaker: s.speaker ?? null,
+          snippet,
+          score: -1,
+          matched: found.length,
+        };
+      }),
+    );
+    return send(res, 200, {
+      hits,
+      total,
+      recordings: matches.length,
+      took_ms: 3,
+      next_cursor: one ? null : off + limit < matches.length ? String(off + limit) : null,
+    }), true;
+  }
   if (path === "/api/jobs") {
     const q = (url.searchParams.get("q") ?? "").toLowerCase();
     const st = url.searchParams.get("status");

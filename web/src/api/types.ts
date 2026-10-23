@@ -264,6 +264,53 @@ export interface JobQuery {
   cursor?: string;
 }
 
+// ---- P3.8 · S3 (change 35): search across transcripts. POST /api/search (docs/API-CONTRACT.md).
+export interface SearchHit {
+  job_id: string;
+  filename: string;
+  created_at: string;
+  language: "ar" | "en" | null;
+  model: string | null;
+  /** Audio length, for the group meta ("26:14"); null when the audio was deleted. */
+  audio_sec: number | null;
+  /** Seconds into the recording ("13:32") — the jump target. */
+  start: number;
+  /** Segment index: unique per recording, unlike `start` (2-channel segments can share one). */
+  idx?: number | null;
+  speaker: "you" | "others" | null;
+  /** The line, HTML-escaped, with `<mark>…</mark>` around every match (never any other markup). */
+  snippet: string;
+  /** This snippet's bm25 (negative; lower = better). */
+  score: number;
+  /** Matching segments in this recording — all of them, not just the ≤ 3 snippets sent. */
+  matched: number;
+}
+export interface SearchResponse {
+  /** Flat: up to 3 snippets per recording, best first; the page groups them by `job_id`. */
+  hits: SearchHit[];
+  /** Matching segments across every recording and page. */
+  total: number;
+  /** How many recordings match. */
+  recordings: number;
+  took_ms?: number;
+  /** Pages recordings, not snippets; null on the last page. */
+  next_cursor: string | null;
+}
+export interface SearchQuery {
+  q: string;
+  mode?: "words";
+  language?: "ar" | "en";
+  since?: string;
+  include_filtered?: boolean;
+  /** 1..50, pages recordings. */
+  limit?: number;
+  cursor?: string;
+  /** "Show N more in this recording": every match for this recording, best first. */
+  job_id?: string;
+  /** Snippets per recording for that request (3..50; the page's initial request sends the default 3). */
+  per_recording?: number;
+}
+
 export type ProviderKind = "anthropic" | "openai" | "opencode_zen" | "opencode_go" | "openai_compatible";
 export interface Provider {
   id: string;

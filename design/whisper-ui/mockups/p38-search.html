@@ -1,0 +1,500 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#35 Search across transcripts — proposal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Arabic:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Tokens are the shipped ones (web/src/styles.css). Nothing new except --green-ink from #34. */
+:root{
+  --bg:#f6f7f9;--surface:#fff;--inset:#f1f3f6;--border:#e3e6ec;--row:#e3e6ec;--border-strong:#d3d8e2;
+  --text:#0e1626;--text-2:#131b2b;--muted:#667085;--faint:#5f6b7e;
+  --primary:#2563eb;--primary-hover:#1d4ed8;--on-primary:#fff;--primary-soft:#eef4ff;--primary-soft-border:#c7dbff;
+  --green:#12855b;--green-soft:#e7f7f0;--red:#c4320a;--red-soft:#fef3f2;--amber:#b54708;--amber-soft:#fffaeb;
+  --btn-border:#838b9b;--btn-text:#1f2937;--btn-shadow:0 1px 2px rgba(16,24,40,.06);
+  --seg-track:#e9ecf1;--seg-text:#3b4556;--seg-hover:rgba(16,24,40,.06);--seg-active-shadow:0 1px 2px rgba(37,99,235,.35);
+  --r-card:10px;--r-ctl:8px;--r-chip:6px;--r-pill:999px;
+  --shadow:0 1px 2px rgba(16,24,40,.05),0 3px 10px rgba(16,24,40,.045);
+  --sans:"Inter","Noto Sans Arabic","Geeza Pro",system-ui,sans-serif;
+  --arabic:"Noto Sans Arabic","Inter","Geeza Pro",system-ui,sans-serif;
+  --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace;
+  color-scheme:light;
+}
+[data-theme=dark]{
+  --bg:#0d1117;--surface:#121722;--inset:#171d2a;--border:#232a38;--row:#1b212e;--border-strong:#2e3647;
+  --text:#e8edf6;--text-2:#d5dbe6;--muted:#a3adbf;--faint:#8b95a7;
+  --primary:#7aa7ff;--primary-hover:#9bbcff;--on-primary:#0b1220;--primary-soft:#16233c;--primary-soft-border:#24395f;
+  --green:#34d399;--green-soft:#10261f;--red:#f87171;--red-soft:#2a1518;--amber:#fbbf24;--amber-soft:#2a2112;
+  --btn-border:#646e83;--btn-text:#e5e9f0;--btn-shadow:0 1px 2px rgba(0,0,0,.35);
+  --seg-track:#1b2230;--seg-text:#c3cbd8;--seg-hover:rgba(255,255,255,.06);--seg-active-shadow:0 1px 2px rgba(0,0,0,.4);
+  --shadow:none;color-scheme:dark;
+}
+*{box-sizing:border-box}
+a{color:inherit;text-decoration:none}
+body{margin:0;background:var(--bg);color:var(--text);font:400 13px/1.5 var(--sans);-webkit-font-smoothing:antialiased;font-feature-settings:"tnum" 1,"cv11" 1}
+.wrap{max-width:1240px;margin:0 auto;padding:26px 24px 72px}
+h1{font-size:21px;font-weight:700;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:15px;font-weight:600;margin:34px 0 10px;letter-spacing:-.005em}
+h3{font-size:11px;font-weight:600;margin:0 0 8px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint)}
+p{margin:0 0 10px;color:var(--muted);max-width:82ch}
+p b,li b,td b{color:var(--text);font-weight:600}
+code{font:12px var(--mono);font-feature-settings:normal;color:var(--text-2)}
+.mono{font-family:var(--mono);font-feature-settings:normal}
+.lead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.tag{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:var(--r-pill);background:var(--amber-soft);color:var(--amber);font-size:11px;font-weight:600}
+.tag.ok{background:var(--green-soft);color:var(--green)}
+table{width:100%;border-collapse:collapse;font-size:12.5px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);overflow:hidden}
+th{text-align:left;font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint);padding:9px 12px;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:9px 12px;border-bottom:1px solid var(--row);vertical-align:top}
+tr:last-child td{border-bottom:0}
+ul{margin:0 0 10px;padding-left:18px;color:var(--muted)}
+li{margin:3px 0}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:14px;align-items:start}
+.stack{display:flex;flex-direction:column;gap:12px}
+.cap{font-size:11.5px;color:var(--faint);margin:6px 0 0}
+.frame{border:1px solid var(--border);border-radius:var(--r-card);background:var(--surface);box-shadow:var(--shadow);overflow:hidden}
+.frame > .fh{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--border);font-size:11px;font-weight:600;color:var(--faint);text-transform:uppercase;letter-spacing:.05em}
+.frame > .fb{padding:12px}
+.toggle{position:fixed;top:14px;right:14px;z-index:9;display:flex;gap:6px}
+.toggle button{height:28px;padding:0 11px;border-radius:7px;border:1px solid var(--btn-border);background:var(--surface);color:var(--text);font-size:12px;font-weight:600;cursor:pointer;box-shadow:var(--btn-shadow)}
+.toggle button[aria-pressed=true]{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.phone{width:390px;max-width:100%}
+.small{font-size:11.5px;color:var(--faint)}
+
+/* ---------- app pieces used by the search page (from web/src/styles.css) ---------- */
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow);min-width:0}
+.ch{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 13px;border-bottom:1px solid var(--border)}
+.ch h2{font-size:13px;font-weight:600;margin:0}
+.ch .note{margin-left:auto;font-size:12px;color:var(--muted);white-space:nowrap}
+.ch .note.left{margin-left:0}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:31px;padding:0 13px;border-radius:var(--r-ctl);border:1px solid var(--btn-border);background:var(--surface);font-size:13px;font-weight:600;color:var(--btn-text);box-shadow:var(--btn-shadow);cursor:pointer;white-space:nowrap}
+.btn.sm{height:28px;padding:0 10px;font-size:12px}
+.seg{display:inline-flex;align-items:center;background:var(--seg-track);border:1px solid var(--border);border-radius:10px;padding:4px;gap:4px}
+.seg button{height:30px;padding:0 14px;border-radius:7px;border:0;background:none;font-size:13px;font-weight:600;color:var(--seg-text);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--primary);color:var(--on-primary);box-shadow:var(--seg-active-shadow)}
+.sel{height:30px;padding:0 28px 0 10px;border:1px solid var(--btn-border);border-radius:var(--r-ctl);background:var(--surface);font-size:12px;appearance:none;
+  background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);
+  background-position:calc(100% - 13px) 13px,calc(100% - 9px) 13px;background-size:4px 4px;background-repeat:no-repeat;color:var(--text)}
+.sw2{position:relative;flex:none;width:44px;height:30px;display:inline-flex;align-items:center;justify-content:center}
+.sw2 i{position:relative;display:block;width:32px;height:18px;border-radius:9px;background:var(--btn-border)}
+.sw2 i:after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--on-primary);box-shadow:0 1px 2px rgba(0,0,0,.35)}
+.sw2.on i{background:var(--primary)}
+.sw2.on i:after{left:16px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.mtabs{display:flex;gap:4px;padding:8px 16px;background:var(--surface);border-bottom:1px solid var(--border)}
+.mtabs a{height:40px;display:flex;align-items:center;padding:0 14px;border-radius:7px;font-weight:600;color:var(--seg-text);white-space:nowrap;font-size:13px}
+.mtabs a[aria-current=page]{background:var(--primary);color:var(--on-primary)}
+.nav{display:flex;flex-direction:column;gap:2px}
+.nav a{display:flex;align-items:center;gap:12px;height:33px;padding:0 11px;border-radius:var(--r-ctl);color:var(--muted);font-weight:600;font-size:13px}
+.nav a[aria-current=page]{background:var(--primary-soft);color:var(--primary)}
+svg.i{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+/* ---------- change 35 (proposed) ---------- */
+.srch{display:block}
+.sbar{padding:11px 13px 9px;display:flex}
+.sfield{display:flex;flex:1 1 auto;align-items:center;gap:8px;height:38px;padding:0 6px 0 11px;border:1px solid var(--btn-border);border-radius:var(--r-ctl);background:var(--surface);min-width:0;max-width:640px}
+.sfield > svg.i{width:15px;height:15px;color:var(--faint)}
+.sfield input{flex:1 1 auto;min-width:0;border:0;outline:0;background:none;font-size:14px;color:var(--text)}
+.sfield input::placeholder{color:var(--faint)}
+.sfield .clr{width:26px;height:26px;display:grid;place-items:center;border:0;background:none;border-radius:var(--r-ctl);color:var(--muted);cursor:pointer}
+.sfilt{display:flex;align-items:center;gap:10px;padding:0 13px 11px;flex-wrap:wrap}
+.sfilt .sel{height:38px;padding:0 30px 0 11px;background-position:calc(100% - 14px) 17px,calc(100% - 10px) 17px}
+.sw-lab{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--text-2);white-space:nowrap}
+.smeta{display:flex;align-items:center;gap:8px;padding:0 13px 10px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--border)}
+.smeta b{color:var(--text);font-weight:600}
+.smeta .right{margin-left:auto;color:var(--faint);white-space:nowrap}
+.sres{overflow:auto;max-height:520px}
+.sg{padding:12px 13px 9px}
+.sg + .sg{border-top:1px solid var(--border)}
+.sg-h{display:flex;align-items:center;gap:9px;min-width:0}
+.sg-f{display:inline-flex;align-items:center;gap:7px;min-width:0;font-size:13px;font-weight:600;color:var(--text)}
+.sg-f svg.i{width:14px;height:14px;color:var(--faint)}
+.sg-f span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sg-n{flex:none;display:inline-flex;align-items:center;height:19px;padding:0 7px;border-radius:var(--r-chip);background:var(--inset);border:1px solid var(--border);color:var(--faint);font-size:11px;font-weight:600}
+.sg-m{margin-left:auto;font-size:11.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.snips{margin-top:5px;display:flex;flex-direction:column;gap:1px}
+.snip{display:grid;grid-template-columns:54px minmax(0,1fr);gap:10px;align-items:start;padding:6px 8px;border-radius:var(--r-ctl);text-decoration:none}
+.snip:hover{background:var(--inset)}
+.tchip{justify-self:start;font-family:var(--mono);font-feature-settings:normal;font-size:11.5px;font-weight:500;line-height:18px;padding:1px 6px;border-radius:var(--r-chip);border:1px solid var(--border);background:var(--surface);color:var(--muted)}
+.stxt{font-size:13px;line-height:1.55;color:var(--text-2);overflow-wrap:anywhere;max-width:620px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.stxt[lang=ar]{font-family:var(--arabic);font-size:13.5px;line-height:1.75}
+mark{background:var(--primary-soft);color:var(--primary);font-weight:600;border-radius:3px;padding:0 2px}
+.sg-more{margin:3px 0 0 62px;display:inline-flex;align-items:center;gap:5px;border:0;background:none;color:var(--primary);font-size:12px;font-weight:600;padding:4px 6px;border-radius:var(--r-chip);cursor:pointer}
+.sg-more svg.i{width:12px;height:12px}
+.sempty{padding:42px 24px 46px;text-align:center}
+.sempty .ic{width:38px;height:38px;margin:0 auto 12px;border-radius:50%;background:var(--inset);border:1px solid var(--border);display:grid;place-items:center;color:var(--faint)}
+.sempty h3{margin:0 0 5px;font-size:14.5px;font-weight:600;color:var(--text);text-transform:none;letter-spacing:0}
+.sempty p{margin:0 auto;max-width:46ch;font-size:12.5px;line-height:1.6;color:var(--muted)}
+.sempty p + p{margin-top:6px}
+.sempty q{color:var(--text);font-weight:600;quotes:"“" "”";overflow-wrap:anywhere}
+.sempty .hint2{font-size:12px;color:var(--faint)}
+.serr{display:flex;align-items:center;gap:10px;padding:16px 13px;color:var(--red);font-size:12.5px}
+.serr .btn{margin-left:auto}
+.tfoot{display:flex;align-items:center;gap:10px;padding:10px 13px;border-top:1px solid var(--border);font-size:12px;color:var(--muted)}
+.tfoot .btn{margin-left:auto}
+.srchlink{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--primary)}
+.srchlink svg.i{width:13px;height:13px}
+.jumpnote{display:flex;align-items:center;gap:8px;padding:7px 13px;border-bottom:1px solid var(--border);background:var(--primary-soft);font-size:12px;color:var(--text-2)}
+.jumpnote .iconbtn{margin-left:auto;width:24px;height:24px;display:grid;place-items:center;border:0;background:none;color:var(--muted);cursor:pointer}
+.segs{list-style:none;margin:8px 13px 0;padding:4px 0}
+.segs li{display:grid;grid-template-columns:62px minmax(0,1fr);align-items:baseline;gap:10px;padding:7px 10px;border-radius:var(--r-ctl)}
+.segs li + li{margin-top:1px}
+.ts{font-family:var(--mono);font-size:11.5px;font-weight:500;height:22px;padding:0 7px;border-radius:var(--r-chip);border:1px solid var(--border);background:var(--surface);color:var(--muted);justify-self:start}
+.segs p{margin:0;font-size:15px;line-height:1.7;color:var(--text-2)}
+.segs p[lang=ar]{font-family:var(--arabic)}
+.segs li.jump{background:var(--primary-soft);box-shadow:inset 3px 0 0 var(--primary)}
+.segs li.jump .ts{color:var(--primary);border-color:var(--primary-soft-border)}
+.phone .sfield{height:44px}
+.phone .sfield input{font-size:16px}
+.phone .sfilt{flex-wrap:wrap;padding:0 14px 12px;gap:8px}
+.phone .sfilt .seg{width:100%}
+.phone .sfilt .seg button{flex:1;height:34px}
+.phone .sfilt .sel{flex:1 1 110px;height:40px;min-width:0;background-position:calc(100% - 14px) 18px,calc(100% - 10px) 18px}
+.phone .smeta{padding:0 14px 10px;font-size:12.5px}
+.phone .smeta .right{display:none}
+.phone .sg{padding:12px 14px 8px}
+.phone .sg-h{flex-wrap:wrap;row-gap:3px}
+.phone .sg-m{flex-basis:100%;margin-left:21px;white-space:normal}
+.phone .snip{grid-template-columns:50px minmax(0,1fr);padding:7px 4px;min-height:44px}
+.phone .stxt{font-size:13.5px}
+.phone .stxt[lang=ar]{font-size:15px}
+.phone .sg-more{margin-left:58px;min-height:40px;font-size:13px}
+.navwrap{padding:10px 12px;background:var(--surface);border-right:1px solid var(--border);border-radius:var(--r-card) 0 0 var(--r-card)}
+</style>
+</head>
+<body>
+<div class="toggle">
+  <button type="button" id="tl" aria-pressed="true">Light</button>
+  <button type="button" id="td" aria-pressed="false">Dark</button>
+</div>
+<div class="wrap">
+
+  <div class="lead">
+    <h1>#35 Search across transcripts</h1>
+    <span class="tag">proposed — awaiting owner</span>
+  </div>
+  <p>P3.8 · <b>S3</b>. Design only: no production file was touched (<code>web/</code>, <code>app/</code>,
+  <code>worker/</code> untouched, containers not restarted). Owner decisions live in
+  <code>../decisions.md</code>; the owner's answers override this sheet.</p>
+  <p class="small">Everything below is the shipped shell, tokens and components. <b>Every result is sample data</b>
+  (“Weekly sync.m4a” and friends): no real recording was transcribed for this review, so meeting content
+  stays out of the repo.</p>
+
+  <h2>1 · Where search lives</h2>
+  <div class="grid2">
+    <div class="frame">
+      <div class="fh">A · its own page + nav item — recommended</div>
+      <div class="fb">
+        <div class="nav" style="max-width:210px">
+          <a href="#">Transcribe</a><a href="#">History</a><a href="#" aria-current="page">Search</a><a href="#">System</a><a href="#">API</a>
+        </div>
+        <p class="cap">Sidebar: <b>Search</b> sits between History and System, using the existing
+        <code>i-search</code> icon. Phone: the same item as a fifth tab — measured 5 tabs fit 390 px once the tab
+        padding drops from 14 to 11 px (today five items overflow by 24 px).</p>
+      </div>
+    </div>
+    <div class="frame">
+      <div class="fh">B · inside History (“Files | Words”)</div>
+      <div class="fb">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <div class="seg"><button type="button">Files</button><button type="button" aria-pressed="true">Words</button></div>
+          <span class="small">4 nav items stay · inherits the job filters (status, range) that a word search does not use</span>
+        </div>
+        <p class="cap">No new page, but History becomes two screens in one card, and its filters (status, range,
+        export CSV) belong to <i>jobs</i>, not to hits. On a phone the toolbar grows to five rows before the first
+        result.</p>
+      </div>
+    </div>
+  </div>
+  <p class="cap"><b>C (not drawn):</b> a search field in the top bar / ⌘K overlay. Rejected: it has to work from
+  every page, needs an overlay with the same results list, and the app has no command palette today — more surface
+  for the same feature.</p>
+
+  <h2>2 · The page</h2>
+  <div class="frame">
+    <div class="fh">Search page · 1120 px reading column, results state (SAMPLE data)</div>
+    <div class="fb" style="padding:0">
+      <div class="card srch" style="border-radius:0;border:0;box-shadow:none">
+        <div class="sbar">
+          <label class="sfield">
+            <svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <span class="sr">Search all transcripts</span>
+            <input type="search" placeholder="Search all transcripts" value="budget">
+            <button type="button" class="clr" aria-label="Clear search"><svg class="i" viewBox="0 0 24 24" style="width:13px;height:13px"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+          </label>
+        </div>
+        <div class="sfilt">
+          <div class="seg" role="group" aria-label="Language">
+            <button type="button" aria-pressed="true">All</button><button type="button">Arabic</button><button type="button">English</button>
+          </div>
+          <select class="sel" aria-label="Date range"><option>Any time</option><option>Last 7 days</option><option>Last 30 days</option><option>Last year</option></select>
+          <label class="sw-lab"><span class="sw2"><i></i></span>Include filtered lines</label>
+        </div>
+        <div class="smeta"><b>22</b> results in <b>4</b> recordings<span class="right">newest first</span></div>
+        <div class="sres">
+          <article class="sg">
+            <div class="sg-h">
+              <a class="sg-f" href="#"><svg class="i" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5"/></svg><span>Weekly sync.m4a</span></a>
+              <span class="sg-n">12 matches</span>
+              <span class="sg-m">26 Oct · 14:02 · whisper-large-v3 · Arabic · 26:14</span>
+            </div>
+            <div class="snips">
+              <a class="snip" href="#"><span class="tchip">02:14</span><span class="stxt" lang="ar" dir="auto">…ناقشنا الـ <mark>budget</mark> مع فريق المنتج ووافقنا على الرقم قبل الإطلاق…</span></a>
+              <a class="snip" href="#"><span class="tchip">13:32</span><span class="stxt" dir="auto">The <mark>budget</mark> for Q4 is approved, so we can start hiring next month.</span></a>
+              <a class="snip" href="#"><span class="tchip">21:05</span><span class="stxt" dir="auto">So the remaining <mark>budget</mark> goes to the migration work, not the dashboard.</span></a>
+            </div>
+            <button type="button" class="sg-more">Show 9 more in this recording <svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+          </article>
+          <article class="sg">
+            <div class="sg-h">
+              <a class="sg-f" href="#"><svg class="i" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5"/></svg><span>Slack call with Omar · 22 Oct.m4a</span></a>
+              <span class="sg-n">5 matches</span>
+              <span class="sg-m">22 Oct · 09:41 · whisper-large-v3-turbo · Arabic · 12:08</span>
+            </div>
+            <div class="snips">
+              <a class="snip" href="#"><span class="tchip">04:12</span><span class="stxt" lang="ar" dir="auto">…الـ <mark>budget</mark> بتاع السيرفر خلص، محتاجين موافقة…</span></a>
+              <a class="snip" href="#"><span class="tchip">09:58</span><span class="stxt" dir="auto">We still have <mark>budget</mark> left for the GPU box this quarter.</span></a>
+            </div>
+            <button type="button" class="sg-more">Show 3 more in this recording <svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+          </article>
+          <article class="sg">
+            <div class="sg-h">
+              <a class="sg-f" href="#"><svg class="i" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5"/></svg><span>Standup · 20 Oct.m4a</span></a>
+              <span class="sg-n">3 matches</span>
+              <span class="sg-m">20 Oct · 10:05 · whisper-large-v3-turbo · English · 06:31</span>
+            </div>
+            <div class="snips">
+              <a class="snip" href="#"><span class="tchip">00:48</span><span class="stxt" dir="auto">No <mark>budget</mark> news today, still waiting on finance.</span></a>
+              <a class="snip" href="#"><span class="tchip">03:12</span><span class="stxt" dir="auto">I moved the <mark>budget</mark> review to Thursday.</span></a>
+            </div>
+            <button type="button" class="sg-more">Show 1 more in this recording <svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+          </article>
+        </div>
+        <div class="tfoot"><span>Showing 22 of 48 results</span><button type="button" class="btn sm">Show more results</button></div>
+      </div>
+    </div>
+  </div>
+  <p class="cap">One card, no page header: the top bar already says <b>Search · all transcripts</b>. The bar and the
+  filters stay put because only the result list scrolls (max-height 100vh − 300 px on desktop, 58vh on phone).</p>
+
+  <h2>3 · Phone (390)</h2>
+  <div class="phone">
+    <div class="frame">
+      <div class="fh">Search · 390 px</div>
+      <div class="fb" style="padding:0">
+        <div class="mtabs" style="padding:8px 12px;gap:3px"><a href="#" style="padding:0 11px">Transcribe</a><a href="#" style="padding:0 11px">History</a><a href="#" aria-current="page" style="padding:0 11px">Search</a><a href="#" style="padding:0 11px">System</a><a href="#" style="padding:0 11px">API</a></div>
+        <div class="card srch" style="border:0;border-radius:0;box-shadow:none">
+          <div class="sbar">
+            <label class="sfield"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="search" value="budget"></label>
+          </div>
+          <div class="sfilt">
+            <div class="seg"><button type="button" aria-pressed="true">All</button><button type="button">Arabic</button><button type="button">English</button></div>
+            <select class="sel"><option>Any time</option></select>
+            <label class="sw-lab"><span class="sw2"><i></i></span>Include filtered lines</label>
+          </div>
+          <div class="smeta"><b>22</b> results in <b>4</b> recordings</div>
+          <div class="sres" style="max-height:420px">
+            <article class="sg">
+              <div class="sg-h">
+                <a class="sg-f" href="#"><svg class="i" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5"/></svg><span>Weekly sync.m4a</span></a>
+                <span class="sg-n">12 matches</span>
+                <span class="sg-m">26 Oct · 14:02 · whisper-large-v3 · Arabic · 26:14</span>
+              </div>
+              <div class="snips">
+                <a class="snip" href="#"><span class="tchip">02:14</span><span class="stxt" lang="ar" dir="auto">…ناقشنا الـ <mark>budget</mark> مع فريق المنتج ووافقنا على الرقم قبل الإطلاق…</span></a>
+                <a class="snip" href="#"><span class="tchip">13:32</span><span class="stxt" dir="auto">The <mark>budget</mark> for Q4 is approved, so we can start hiring next month.</span></a>
+                <a class="snip" href="#"><span class="tchip">21:05</span><span class="stxt" dir="auto">So the remaining <mark>budget</mark> goes to the migration work, not the dashboard.</span></a>
+              </div>
+              <button type="button" class="sg-more">Show 9 more in this recording <svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+            </article>
+          </div>
+          <div class="tfoot"><span>Showing 22 of 48</span><button type="button" class="btn sm">Show more</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="cap">Full-width field (44 px), the language switch takes a whole row, date + “Include filtered lines”
+  share the next one. The five tabs fit with 11 px of padding. Timestamp chips are 49×22 but the whole snippet row is
+  the link, so the touch target is ≥ 44 px.</p>
+
+  <h2>4 · Every state</h2>
+  <div class="grid2">
+    <div class="frame">
+      <div class="fh">Before typing</div>
+      <div class="fb" style="padding:0">
+        <div class="sempty">
+          <div class="ic"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></div>
+          <h3>Search every transcript</h3>
+          <p>Words and names, Arabic or English. A result opens the recording at the moment it was said.</p>
+          <p class="hint2">Every finished transcript is searched, even when its audio has been deleted.</p>
+        </div>
+      </div>
+    </div>
+    <div class="frame">
+      <div class="fh">No results (query echoed)</div>
+      <div class="fb" style="padding:0">
+        <div class="sempty">
+          <div class="ic"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></div>
+          <h3>No matches for <q>budgetary</q></h3>
+          <p>Try a shorter word — search matches the start of words. Arabic and English are matched as written.</p>
+          <p class="hint2">Lines hidden as Whisper filler are not searched — include them above.</p>
+        </div>
+      </div>
+    </div>
+    <div class="frame">
+      <div class="fh">Typing · loading (debounced 250 ms)</div>
+      <div class="fb">
+        <div style="display:grid;gap:7px">
+          <div style="height:12px;width:240px;border-radius:4px;background:linear-gradient(90deg,var(--inset),var(--border),var(--inset))"></div>
+          <div style="display:grid;grid-template-columns:44px 1fr;gap:10px;align-items:center"><div style="height:16px;border-radius:4px;background:var(--inset)"></div><div style="height:11px;border-radius:4px;background:var(--inset)"></div></div>
+          <div style="display:grid;grid-template-columns:44px 1fr;gap:10px;align-items:center"><div style="height:16px;border-radius:4px;background:var(--inset)"></div><div style="height:11px;width:74%;border-radius:4px;background:var(--inset)"></div></div>
+          <div style="display:grid;grid-template-columns:44px 1fr;gap:10px;align-items:center"><div style="height:16px;border-radius:4px;background:var(--inset)"></div><div style="height:11px;width:58%;border-radius:4px;background:var(--inset)"></div></div>
+        </div>
+        <p class="cap">Skeleton rows in the shape of a real result row; the count line reads “Searching…” with
+        <code>aria-live="polite"</code>.</p>
+      </div>
+    </div>
+    <div class="frame">
+      <div class="fh">Error + Retry</div>
+      <div class="fb" style="padding:0">
+        <div class="serr" role="alert"><svg class="i" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg><span>Couldn't search: the index is being rebuilt (2 of 4 recordings).</span><button type="button" class="btn sm">Retry</button></div>
+      </div>
+    </div>
+  </div>
+
+  <h2>5 · History gets one link (35c)</h2>
+  <div class="frame">
+    <div class="fb" style="padding:0">
+      <div class="ch"><h2>All jobs</h2><span class="note left">newest first</span>
+        <a class="srchlink" href="#" style="margin-left:14px"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Search transcripts</a>
+        <button type="button" class="btn sm" style="margin-left:auto">Export CSV</button></div>
+    </div>
+  </div>
+  <p class="cap"><b>How the two differ:</b> the History field filters the <i>list of recordings</i> by file name
+  (placeholder “Search file names”, job filters, CSV export). The new link opens the words inside every recording,
+  with snippets and timestamps. On a phone there is no link: the Search tab is always one tap away.</p>
+
+  <h2>6 · Jumping to a hit (35d)</h2>
+  <div class="frame">
+    <div class="fh">Jump state — a job opened at ?t=812.4</div>
+    <div class="fb" style="padding:0">
+      <div class="jumpnote"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>Opened at <b>13:32</b> · “<b>budget</b>”</span>
+        <button type="button" class="iconbtn" aria-label="Dismiss"><svg class="i" viewBox="0 0 24 24" style="width:12px;height:12px"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+      <ul class="segs">
+        <li><span class="ts">12:41</span><p>Okay so before we start, the migration branch is merged and the tests are green.</p></li>
+        <li><span class="ts">13:02</span><p>The only thing left is the storage cleanup on the old volume.</p></li>
+        <li class="jump"><span class="ts">13:32</span><p>The budget for Q4 is approved, so we can start hiring next month.</p></li>
+        <li><span class="ts">13:58</span><p>Good. And the dashboard tiles stay as they are until the numbers arrive.</p></li>
+        <li><span class="ts">14:21</span><p lang="ar" dir="auto">…بعد كده نراجع جدول الاجتماع الأسبوع القادم…</p></li>
+      </ul>
+    </div>
+  </div>
+  <p class="cap">On load: the job opens in <b>Timestamps</b> view, the target line scrolls to the middle, flashes once
+  (1.4 s, <code>prefers-reduced-motion</code> respected) and keeps a 3 px primary bar on its left; the player seeks to
+  812.4 and stays <b>paused</b>. The note under the header can be dismissed, which drops <code>?t=</code> from the URL
+  so a reload does not flash again.</p>
+
+  <h2>7 · Copy</h2>
+  <table>
+    <thead><tr><th>Where</th><th>Copy</th></tr></thead>
+    <tbody>
+      <tr><td>Nav item · page title · crumb</td><td><code>Search</code> · <code>Search</code> · <code>/ all transcripts</code></td></tr>
+      <tr><td>Field</td><td>placeholder <code>Search all transcripts</code> · clear button <code>Clear search</code></td></tr>
+      <tr><td>Filters</td><td><code>All · Arabic · English</code> · <code>Any time / Last 7 days / Last 30 days / Last year</code> · <code>Include filtered lines</code></td></tr>
+      <tr><td>Count</td><td><code>22 results in 4 recordings</code> · with the switch on <code>… · includes hidden filler lines</code> · singular <code>1 result in 1 recording</code></td></tr>
+      <tr><td>Group</td><td><code>12 matches</code> · <code>Show 9 more in this recording</code> · meta <code>26 Oct · 14:02 · whisper-large-v3 · Arabic · 26:14</code></td></tr>
+      <tr><td>Empty</td><td><code>Search every transcript</code> · <code>Words and names, Arabic or English. A result opens the recording at the moment it was said.</code> · <code>Every finished transcript is searched, even when its audio has been deleted.</code></td></tr>
+      <tr><td>No results</td><td><code>No matches for “budgetary”</code> · <code>Try a shorter word — search matches the start of words. Arabic and English are matched as written.</code> · <code>Lines hidden as Whisper filler are not searched — include them above.</code></td></tr>
+      <tr><td>Error</td><td><code>Couldn't search: &lt;reason&gt;</code> + <code>Retry</code></td></tr>
+      <tr><td>Many</td><td><code>Showing 22 of 48 results</code> + <code>Show more results</code></td></tr>
+      <tr><td>Snippet link (tooltip + SR)</td><td><code>Open Weekly sync.m4a at 13:32</code></td></tr>
+      <tr><td>Jump note</td><td><code>Opened at 13:32 · “budget”</code> · dismiss <code>Dismiss</code></td></tr>
+      <tr><td>History</td><td><code>Search transcripts</code> (link) · field stays <code>Search file names</code></td></tr>
+    </tbody>
+  </table>
+
+  <h2>8 · Numbers and contrast</h2>
+  <div class="grid2">
+    <table>
+      <thead><tr><th>Measured</th><th>2560</th><th>390</th></tr></thead>
+      <tbody>
+        <tr><td>Page column</td><td>1120 (card 1076)</td><td>390 (card 358)</td></tr>
+        <tr><td>Field</td><td>640 × 38</td><td>328 × 44</td></tr>
+        <tr><td>Filter row</td><td>seg 202×40 · select 116×38 · switch 44×30</td><td>seg 328×44 · select 153×40</td></tr>
+        <tr><td>Count line</td><td>28</td><td>29</td></tr>
+        <tr><td>Result group</td><td>179</td><td>287</td></tr>
+        <tr><td>Snippet row</td><td>36</td><td>67 (2 lines)</td></tr>
+        <tr><td>Timestamp chip</td><td>49 × 22</td><td>49 × 22</td></tr>
+        <tr><td>Page scroll width</td><td>2560</td><td>390</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Contrast (light / dark)</th><th>Ratio</th></tr></thead>
+      <tbody>
+        <tr><td><code>mark</code> — primary on primary-soft</td><td>4.68 / 6.57</td></tr>
+        <tr><td>“N matches” chip — <b>fixed</b>: <code>--faint</code> on inset</td><td>4.86 / 5.58</td></tr>
+        <tr><td>Timestamp chip — muted on surface</td><td>4.97 / 7.93</td></tr>
+        <tr><td>Count line — muted on surface</td><td>4.97 / 7.93</td></tr>
+        <tr><td>Group meta — faint on surface</td><td>5.40 / 5.94</td></tr>
+        <tr><td>“Show more” — primary on surface</td><td>5.17 / 7.51</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="cap">One token defect found while drawing: the “N matches” chip was <code>--muted</code> on
+  <code>--inset</code> = <b>4.48:1</b> (11 px needs 4.5) — same class as #33b and #34d. Switched to
+  <code>--faint</code> (4.86). Nothing else fails AA in either theme.</p>
+
+  <h2>9 · Frontend checklist</h2>
+  <ul>
+    <li><code>lib/router.ts</code>: add <code>search</code> to <code>Page</code>, parse <code>#/search</code> (with
+      <code>?q=&amp;lang=&amp;since=&amp;filtered=</code>), and <code>?t=</code> on <code>#/job/:id</code> →
+      <code>route.at</code>. <code>hrefFor.search(q?)</code>.</li>
+    <li><code>components/Shell.tsx</code>: nav + <code>MobileTabs</code> item between History and System
+      (<code>search</code> icon), <code>TITLES.search = ["Search", "/ all transcripts"]</code>. Phone
+      <code>.mtabs</code> padding 14 → 11 px so five items fit 390 (measured 24 px overflow today).</li>
+    <li><code>pages/Search.tsx</code> (new): <code>useDebounced(q, 250)</code>, <code>api.search()</code> with an
+      abort/reqId guard (same pattern as History), states <code>empty | loading | ready | error</code>, cursor
+      “Show more”.</li>
+    <li><code>components/SearchResults.tsx</code>: group by <code>job_id</code>; 3 snippets + “Show N more in this
+      recording”; <code>&lt;mark&gt;</code> from the API's highlight ranges (never rebuild it by regex on the client —
+      Arabic normalisation must come from the index).</li>
+    <li><code>api/types.ts</code> + <code>client.ts</code>: <code>GET /api/search?q&amp;lang&amp;since&amp;filtered&amp;limit&amp;cursor</code>
+      → <code>{ total, recordings, items: [{job_id, filename, created_at, model, language, audio_sec, matches: [{start, text, ranges[]}]}] }</code>.</li>
+    <li><code>components/Transcript.tsx</code> / <code>Player.tsx</code>: accept <code>at</code>, force Timestamps
+      view, scroll + flash + focus the target row, <code>seek(at, false)</code>; dismiss clears <code>?t=</code>.</li>
+    <li><code>pages/History.tsx</code>: the <code>Search transcripts</code> link in the header (desktop only),
+      <code>Export CSV</code> keeps <code>margin-left:auto</code>.</li>
+    <li>Tests: router parse (<code>#/search?q=…</code>, <code>?t=</code>), debounce, empty/no-results/error copy,
+      group → snippet href, “Show more” cursor, jump focus + seek, 5-tab layout at 390, RTL snippet direction.</li>
+  </ul>
+
+  <h2>10 · Open questions</h2>
+  <ul>
+    <li>1 · Nav label <b>Search</b> (recommended) / Find / Transcripts?</li>
+    <li>2 · Entry point <b>A page + nav (recommended)</b> / B inside History / C top-bar field?</li>
+    <li>3 · 1120 px reading column (recommended, results are text) or full width like History?</li>
+    <li>4 · Default date range <b>Any time</b> (recommended) or Last 7 days like History?</li>
+    <li>5 · “Include filtered lines” in v1 (recommended, default off) — needs <code>filtered</code> in the index?</li>
+    <li>6 · 3 snippets + “Show N more” (recommended) or all matches inline?</li>
+    <li>7 · Jump seeks <b>paused</b> (recommended) or starts playing at that moment?</li>
+    <li>8 · History link on desktop only (recommended) or also as an icon button on phone?</li>
+  </ul>
+
+</div>
+<script>
+  const tl = document.getElementById("tl"), td = document.getElementById("td");
+  const set = (t) => {
+    document.documentElement.dataset.theme = t;
+    tl.setAttribute("aria-pressed", String(t === "light"));
+    td.setAttribute("aria-pressed", String(t === "dark"));
+  };
+  tl.onclick = () => set("light");
+  td.onclick = () => set("dark");
+  const q = new URLSearchParams(location.search).get("theme");
+  if (q === "dark") set("dark");
+</script>
+</body>
+</html>

@@ -84,11 +84,13 @@ def word_diff(main: list[dict], variant: list[dict]) -> dict:
 
 # ---------------------------------------------------------------- storage and flow
 class VariantService:
-    def __init__(self, db: Database, store, runner, broker, uploads_dir: str, data_dir: str, refilter, settings_fn):
+    def __init__(self, db: Database, store, runner, broker, uploads_dir: str, data_dir: str, refilter, settings_fn,
+                 on_delete=None):
         self.db, self.store, self.runner, self.broker = db, store, runner, broker
         self.uploads, self.data_dir = uploads_dir, data_dir
         self.refilter = refilter          # async job_id -> dict (Services.refilter)
         self.settings_fn = settings_fn
+        self.on_delete = on_delete        # job_id -> None, before a compare run's job row goes (search index rows)
         db.execute("""CREATE TABLE IF NOT EXISTS variants (
             job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, model TEXT NOT NULL,
             segments TEXT NOT NULL, language TEXT, audio_sec REAL, processing_sec REAL, speed_x REAL,
@@ -114,6 +116,8 @@ class VariantService:
     def _remove_run(self, run) -> None:
         self.runner.forget(run["id"])
         self._remove_audio(run["audio_path"])
+        if self.on_delete is not None:
+            self.on_delete(run["id"])
         self.store.delete(run["id"])
 
     def _remove_audio(self, path: str | None) -> None:

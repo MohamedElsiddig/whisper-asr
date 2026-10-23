@@ -166,6 +166,16 @@ export function activeIndex(segments: Segment[], t: number): number {
   return ans;
 }
 
+/**
+ * Change 35d: the segment to open a search hit on. A `t` past the last line uses the last one, one
+ * under the first uses the first (a hit can point at a moment a filtered line used to cover).
+ */
+export function jumpIndex(segments: Segment[], t: number): number {
+  if (!segments.length) return -1;
+  const i = activeIndex(segments, t);
+  return i < 0 ? 0 : i;
+}
+
 export interface FlagMark {
   t: number;
   note: string;
@@ -194,6 +204,8 @@ interface ViewProps {
   follow?: boolean;
   /** Running job: cap the height and stick to the newest text unless the reader scrolled up. */
   live?: boolean;
+  /** Change 35d: segment index to scroll to, focus and highlight (opened at `?t=`). */
+  jump?: number | null;
 }
 
 function useStickToBottom(ref: React.RefObject<HTMLElement | null>, live: boolean | undefined, dep: number) {
@@ -216,9 +228,15 @@ export function SpeakerChip({ who }: { who: "you" | "others" }) {
   return <span className={`spk ${who === "you" ? "you" : "oth"}`}>{speakerName(who)}</span>;
 }
 
-function SegRow({ s, on, canSeek, onSeek, mref, two }: { s: Segment; on: boolean; canSeek: boolean; onSeek?: (t: number) => void; mref?: MeasureRef; two?: boolean }) {
+function SegRow({ s, on, canSeek, onSeek, mref, two, jump }: { s: Segment; on: boolean; canSeek: boolean; onSeek?: (t: number) => void; mref?: MeasureRef; two?: boolean; jump?: boolean }) {
   return (
-    <li ref={mref} className={[on ? "on" : "", two ? "two" : "", s.filtered ? "hid" : ""].filter(Boolean).join(" ") || undefined} aria-current={on ? "true" : undefined}>
+    <li
+      ref={mref}
+      className={[on ? "on" : "", two ? "two" : "", s.filtered ? "hid" : "", jump ? "jump" : ""].filter(Boolean).join(" ") || undefined}
+      aria-current={on ? "true" : undefined}
+      tabIndex={jump ? -1 : undefined}
+      data-jump={jump ? "1" : undefined}
+    >
       <button
         type="button"
         className="ts"
@@ -262,7 +280,7 @@ function withMarks(segments: Segment[], marks: FlagMark[] | undefined): Row[] {
   return out;
 }
 
-export function SegmentList({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark, notice }: ViewProps) {
+export function SegmentList({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark, notice, jump }: ViewProps) {
   const list = useRef<HTMLOListElement>(null);
   useStickToBottom(list, live, segments.length);
   // Language not known yet (auto, still detecting): follow the text itself.
@@ -270,6 +288,7 @@ export function SegmentList({ segments, active, onSeek, language, partial, canSe
   const attrs = { dir: rtl ? "rtl" : "ltr", lang: language ?? undefined, "aria-label": "Transcript segments" };
   const rows = useMemo(() => withMarks(segments, marks), [segments, marks]);
   const activeRow = active < 0 ? -1 : rows.findIndex((r) => r.k === "s" && r.i === active);
+  const jumpRow = jump != null && jump >= 0 ? rows.findIndex((r) => r.k === "s" && r.i === jump) : -1;
   const partialRow = (mref?: MeasureRef) =>
     partial != null ? (
       <li ref={mref} className="partial" aria-label="Transcribing" key="partial">
@@ -277,6 +296,30 @@ export function SegmentList({ segments, active, onSeek, language, partial, canSe
         <p dir={rtl ? "rtl" : "ltr"}>…</p>
       </li>
     ) : null;
+
+  // Change 35d: bring the opened segment to the middle, focus it (a screen reader reads it next) and let
+  // the CSS flash it. Long transcripts render windowed, so retry for a few frames until the row exists.
+  useEffect(() => {
+    if (jumpRow < 0) return;
+    const ol = list.current;
+    if (!ol) return;
+    let tries = 0;
+    let raf = 0;
+    const tick = () => {
+      const li = ol.querySelector<HTMLElement>('li[data-jump="1"]');
+      if (li) {
+        li.scrollIntoView?.({ block: "center" });
+        li.focus({ preventScroll: true });
+        return;
+      }
+      if (++tries > 8 || typeof requestAnimationFrame !== "function") return;
+      raf = requestAnimationFrame(tick);
+    };
+    tick();
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [jumpRow, rows.length]);
 
   // Small transcripts: plain list, the card fits its content.
   useEffect(() => {
@@ -289,7 +332,7 @@ export function SegmentList({ segments, active, onSeek, language, partial, canSe
 
   const two = segments.some((x) => x.speaker);
   const renderRow = (r: Row, mref?: MeasureRef) =>
-    r.k === "s" ? <SegRow key={r.s.idx} mref={mref} s={r.s} on={r.i === active} canSeek={canSeek} onSeek={onSeek} two={two} /> : <MarkFlagRow key={`m${r.n}`} m={r.m} onMark={onMark} mref={mref} />;
+    r.k === "s" ? <SegRow key={r.s.idx} mref={mref} s={r.s} on={r.i === active} canSeek={canSeek} onSeek={onSeek} two={two} jump={r.i === jump} /> : <MarkFlagRow key={`m${r.n}`} m={r.m} onMark={onMark} mref={mref} />;
   const itemKey = useCallback((i: number) => (i < rows.length ? (rows[i].k === "s" ? (rows[i] as { s: Segment }).s.idx : `m${(rows[i] as { n: number }).n}`) : "partial"), [rows]);
   if (rows.length <= WINDOW_THRESHOLD)
     return (
@@ -309,7 +352,7 @@ export function SegmentList({ segments, active, onSeek, language, partial, canSe
       count={count}
       estimate={44}
       itemKey={itemKey}
-      follow={live ? count - 1 : follow ? activeRow : null}
+      follow={live ? count - 1 : follow ? activeRow : jumpRow >= 0 ? jumpRow : null}
       attrs={attrs}
       spacer={(h, key) => <li key={key} className="vsp" aria-hidden="true" style={{ height: h }} />}
       renderItem={(i, mref) => (i < rows.length ? renderRow(rows[i], mref) : partialRow(mref))}

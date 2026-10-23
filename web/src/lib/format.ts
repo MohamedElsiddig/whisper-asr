@@ -72,7 +72,7 @@ export function fmtTimeHM(iso: string): string {
   return isNaN(+d) ? "—" : `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+export const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 export function fmtDate(iso: string): string {
   const d = new Date(iso);
   return isNaN(+d) ? "—" : `${d.getDate()} ${MONTHS[d.getMonth()]} ${fmtTimeHM(iso)}`;

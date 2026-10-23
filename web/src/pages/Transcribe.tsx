@@ -17,7 +17,7 @@ function pickDefault(jobs: { id: string; status: string }[]): string | null {
   return (jobs.find((j) => j.status === "running") ?? jobs[0])?.id ?? null;
 }
 
-export function TranscribePage({ jobId }: { jobId: string | null }) {
+export function TranscribePage({ jobId, at = null }: { jobId: string | null; at?: number | null }) {
   const jobs = useStore((s) => s.jobs);
   const loaded = useStore((s) => s.jobsLoaded);
   const selected = jobId ?? pickDefault(jobs);
@@ -45,7 +45,7 @@ export function TranscribePage({ jobId }: { jobId: string | null }) {
 
   let jobArea: React.ReactNode;
   if (upload) jobArea = <UploadCard u={upload} />;
-  else if (detail) jobArea = <JobCard job={detail} onNew={onNew} />;
+  else if (detail) jobArea = <JobCard job={detail} onNew={onNew} at={at} />;
   else if (selected && missing === selected)
     jobArea = (
       <section className="card emptycard">

@@ -181,6 +181,11 @@ export function HistoryPage() {
         <div className="ch">
           <h2 id="h-hist">All jobs</h2>
           <span className="note left">newest first</span>
+          {/* Change 35c (approved): History searches file names; this goes to the page that searches every line.
+              Desktop only — on a phone the Search tab is one tap away (CSS hides it at ≤700 px). */}
+          <a className="srchlink" href={hrefFor.search()}>
+            <Icon name="search" />Search transcripts
+          </a>
           <button type="button" className="btn sm" style={{ marginLeft: "auto" }} disabled={!view.length} onClick={() => download(`whisper-jobs-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(view))}>
             <Icon name="dl" />Export CSV
           </button>

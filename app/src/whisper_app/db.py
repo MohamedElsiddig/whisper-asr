@@ -3,6 +3,7 @@
 The DB file holds provider API keys, so it is chmod 600 inside the `whisper-data` volume
 (see docs/ARCHITECTURE.md, "Secrets").
 """
+import contextlib
 import json
 import logging
 import os
@@ -78,6 +79,21 @@ CREATE TABLE IF NOT EXISTS segments (
   chunk_end REAL,
   PRIMARY KEY (job_id, idx)
 ) WITHOUT ROWID;
+
+-- P3.8 S3: word search over every stored segment. A standalone FTS5 table because `segments` is WITHOUT
+-- ROWID, so it cannot be the external-content table. `text` is the line with combining marks removed
+-- (search._normalise: unicode61 splits Arabic words at harakat); the other columns are filters/copy, stored
+-- but not indexed. Prefix indexes 2-3 serve "bud*" queries; tokens under 2 characters are dropped.
+CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(
+  text,
+  job_id UNINDEXED,
+  idx UNINDEXED,
+  start UNINDEXED,
+  speaker UNINDEXED,
+  filtered UNINDEXED,
+  tokenize = 'unicode61 remove_diacritics 2',
+  prefix = '2 3'
+);
 
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
@@ -160,6 +176,9 @@ COLUMNS = [
     ("vocabulary", "deleted_at", "TEXT"),
     # P3.8 S2: what the quiet-speech boost did to this job's PCM (JSON; NULL = not measured / boost off)
     ("jobs", "quiet", "TEXT"),
+    # P3.8 S3: when this job's segments were last written to segments_fts (NULL = never; a boot backfill
+    # picks up NULL, and rows older than finished_at after a refilter/variant swap)
+    ("jobs", "search_indexed_at", "TEXT"),
 ]
 
 # Decision 30: under this much kept speech on the You channel (with some You segments filtered) = "no speech on
@@ -244,6 +263,13 @@ class Database:
     def close(self):
         with self._lock:
             self.conn.close()
+
+    @contextlib.contextmanager
+    def locked(self):
+        """Hold the connection lock across several calls, e.g. a read whose result a transaction then writes
+        (another thread must not change the rows in between). The lock is reentrant, so nested helpers work."""
+        with self._lock:
+            yield
 
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
         with self._lock:

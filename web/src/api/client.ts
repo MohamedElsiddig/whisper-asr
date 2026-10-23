@@ -1,4 +1,4 @@
-import type { Health, Job, JobDetail, JobList, JobQuery, Lang, Provider, ProviderInput, ProviderModels, RetentionDryRun, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult } from "./types";
+import type { Health, Job, JobDetail, JobList, JobQuery, Lang, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult } from "./types";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -121,6 +121,8 @@ export const api = {
   updateVocabularyTerm: (id: string, patch: VocabularyPatch) =>
     req<VocabularyTerm>(`/api/vocabulary/${encodeURIComponent(id)}`, json("PATCH", patch)),
   importVocabulary: (text: string) => req<VocabularyImportResult>("/api/vocabulary/import", json("POST", { text })),
+  // P3.8 · S3 (change 35): search every indexed transcript line.
+  search: (b: SearchQuery) => req<SearchResponse>("/api/search", json("POST", b)),
 };
 
 export const urls = {
