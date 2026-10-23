@@ -131,7 +131,9 @@ Shipped and verified on the laptop, uncommitted until this stage's commit:
 
 Verified: backend **346 passed / 1 skipped / 2 known-unrelated failures** (`test_filters_call`, `test_mcp`); worker **27** tests; web **162**. Live: a Large-v3 final job → 11 segments, `loaded_models: ['large-v3']`, GPU **3939 MiB**, pill `large-v3`; Turbo job earlier. Owner decisions in force: max one model, idle unload on, Large-v3 default final, LAN exposed.
 
-Still open: the hardware QA (A/B, Live with Large-v3 on real audio, OOM with LM Studio, Hermes regression), and the worker's management routes are on the LAN without auth (accepted for now; the app password will not cover them).
+Still open: your own test on real recordings. Hardware QA was dropped: the VRAM limit was LM Studio holding 5.4 GB, and with it unloaded the 4070 has the full 8 GB. The worker's management routes remain on the LAN without auth (accepted for now; the app password does not cover them).
+
+**Model-switch health fix (23 Oct):** during a Turbo ↔ Large-v3 switch the worker blocked its event loop for ~2–3 s (`CACHE.acquire` + inference inside `async def`), so `/health` timed out and the console briefly said "no worker" while VRAM was already in use. The blocking half now runs in a thread (`asyncio.to_thread`); `/health` and `/api/system` answer in 1–47 ms during a load/inference (verified live), and `/health` stays lock-free. Worker tests: 29.
 
 **Optional access password (23 Oct):** Settings → **Access** sets or removes an HTTP Basic password. Unset = open on the LAN, as before. Set = the UI, `/api/*`, SSE, `/mcp`, `/v1` and `/openai/v1` require it; `GET/HEAD /v1/models` and loopback (container healthcheck, stdio MCP) are exempt. The password also works as `Authorization: Bearer` for OpenAI clients. Stored as PBKDF2-SHA256, never returned; per-IP lockout (10 failures / 5 min → 429). `APP_PASSWORD` is a first-boot seed; `make reset-password` recovers a forgotten one. HTTP MCP clients need `--header "Authorization: Bearer <password>"`. Verified live: LAN 401 → Basic/Bearer 200 → clear → open again. The worker ports (9000/9001) are **not** covered.
 

@@ -31,6 +31,7 @@ WHISPER_IDLE_UNLOAD_MIN idle minutes.
 One GPU: every transcription serialises behind a single lock, and `queue` reports
 what is genuinely waiting rather than pretending concurrency.
 """
+import asyncio
 import json
 import logging
 import os
@@ -131,6 +132,12 @@ def _append_job(rec: dict) -> None:
         old = _order.pop()
         _jobs.pop(old, None)
     _persist_all()
+
+
+def _append_job_locked(rec: dict) -> None:
+    """`_append_job` under the store lock, so an async handler can run it off the event loop."""
+    with _store_lock:
+        _append_job(rec)
 
 
 def _update_job(jid: str, **fields) -> dict:
@@ -399,6 +406,72 @@ def api_stats():
     }
 
 
+# ---------------------------------------------------------------- off-loop helpers
+
+
+def _write_file(path: str, data: bytes) -> None:
+    """Spill an upload to disk. Blocking, so async handlers run it with `asyncio.to_thread`."""
+    with open(path, "wb") as fh:
+        fh.write(data)
+
+
+def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_val):
+    """Load the model and transcribe one file: the blocking half of the OpenAI path.
+
+    Runs on a worker thread (`asyncio.to_thread`), never on the event loop, so `/health`, `/api/system`
+    and `/v1/models` keep answering while a model loads or the GPU is busy. `_waiting` counts the
+    requests blocked on the GPU and `path` is removed here, so both still happen if the client
+    disconnects and the awaiting request is cancelled.
+
+    Returns `(segments, info, elapsed_s)`; raises `VRAMInsufficient` (507), `models.NotInstalled`
+    (404) and anything the loader/transcriber raises.
+    """
+    global _waiting
+    _waiting += 1
+    queued = True
+    t0 = time.time()
+    try:
+        with _model_lock:
+            _waiting -= 1
+            queued = False
+            wm = CACHE.acquire(served)
+            temp_kwargs = {"temperature": temp_val} if temp_val is not None else {}
+            segments_iter, info = wm.transcribe(
+                path,
+                language=(language or None),
+                task=("translate" if task == "translate" else "transcribe"),
+                beam_size=BEAM,
+                **temp_kwargs,
+                initial_prompt=(prompt or None),
+                vad_filter=VAD,
+                vad_parameters={"min_silence_duration_ms": 500},
+                condition_on_previous_text=False,
+                compression_ratio_threshold=2.4,
+                log_prob_threshold=-1.0,
+                no_speech_threshold=0.6,
+            )
+            segments = list(segments_iter)
+            if CACHE.idle_unload_min == 0:
+                CACHE.unload(served, "idle_unload_min=0")
+        elapsed = time.time() - t0
+    finally:
+        if queued:
+            _waiting -= 1
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    return segments, info, elapsed
+
+
+async def _fail_job(job_id: str, error: str) -> None:
+    """Mark a job failed without blocking the loop on the jsonl rewrite."""
+    try:
+        await asyncio.to_thread(_update_job, job_id, status="failed", finished_at=_now(), error=error)
+    except KeyError:
+        pass
+
+
 # ---------------------------------------------------------------- jobs API
 
 
@@ -419,8 +492,7 @@ async def api_create_job(
     job_id = uuid.uuid4().hex[:12]
     suffix = os.path.splitext(file.filename or "in.wav")[1] or ".wav"
     tmp = f"/tmp/asr-job-{job_id}{suffix}"
-    with open(tmp, "wb") as fh:
-        fh.write(raw)
+    await asyncio.to_thread(_write_file, tmp, raw)
 
     rec = {
         "id": job_id,
@@ -442,8 +514,7 @@ async def api_create_job(
         "error": None,
         "source": "dashboard",
     }
-    with _store_lock:
-        _append_job(rec)
+    await asyncio.to_thread(_append_job_locked, rec)
     threading.Thread(
         target=_run, args=(job_id, tmp, language, task, prompt, temperature), daemon=True
     ).start()
@@ -603,8 +674,7 @@ async def transcribe(
     suffix = os.path.splitext(file.filename or "in.wav")[1] or ".wav"
     job_id = uuid.uuid4().hex[:12]
     tmp = f"/tmp/asr-{job_id}{suffix}"
-    with open(tmp, "wb") as fh:
-        fh.write(raw)
+    await asyncio.to_thread(_write_file, tmp, raw)
 
     temp_val = None
     try:
@@ -628,66 +698,31 @@ async def transcribe(
         "segment_count": None, "text": None, "error": None,
         "source": "api",
     }
-    with _store_lock:
-        _append_job(rec)
+    await asyncio.to_thread(_append_job_locked, rec)
 
-    global _waiting
-    _waiting += 1
-    queued = True
-    t0 = time.time()
+    # Everything that touches the GPU (and the jsonl store) runs off the event loop: a model load takes
+    # seconds, and a blocked loop is what made `/health` time out and the app mark this worker offline.
     try:
-        with _model_lock:
-            _waiting -= 1
-            queued = False
-            wm = CACHE.acquire(served)
-            temp_kwargs = {"temperature": temp_val} if temp_val is not None else {}
-            segments_iter, info = wm.transcribe(
-                tmp,
-                language=(language or None),
-                task=("translate" if task == "translate" else "transcribe"),
-                beam_size=BEAM,
-                **temp_kwargs,
-                initial_prompt=(prompt or None),
-                vad_filter=VAD,
-                vad_parameters={"min_silence_duration_ms": 500},
-                condition_on_previous_text=False,
-                compression_ratio_threshold=2.4,
-                log_prob_threshold=-1.0,
-                no_speech_threshold=0.6,
-            )
-            segments = list(segments_iter)
-            if CACHE.idle_unload_min == 0:
-                CACHE.unload(served, "idle_unload_min=0")
+        segments, info, elapsed = await asyncio.to_thread(
+            _infer, served, tmp, language, task, prompt, temp_val
+        )
     except VRAMInsufficient as exc:
         log.error("transcription failed: %s", exc)
-        try:
-            _update_job(job_id, status="failed", finished_at=_now(), error=str(exc))
-        except KeyError:
-            pass
+        await _fail_job(job_id, str(exc))
         return _vram_insufficient(exc)
     except Exception as exc:  # noqa: BLE001
         log.exception("transcription failed")
-        try:
-            _update_job(job_id, status="failed", finished_at=_now(), error=str(exc))
-        except KeyError:
-            pass
+        await _fail_job(job_id, str(exc))
         return JSONResponse({"error": {"message": str(exc), "type": "server_error"}}, 500)
-    finally:
-        if queued:
-            _waiting -= 1
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
 
-    elapsed = time.time() - t0
     text = " ".join(s.text.strip() for s in segments).strip()
     seg_rows = [
         {"id": i, "start": round(s.start, 3), "end": round(s.end, 3), "text": s.text.strip()}
         for i, s in enumerate(segments)
     ]
     try:
-        _update_job(
+        await asyncio.to_thread(
+            _update_job,
             job_id, status="done", finished_at=_now(),
             duration_s=round(info.duration, 3), processing_s=round(elapsed, 2),
             speed=round(info.duration / elapsed, 1) if elapsed else 0.0,

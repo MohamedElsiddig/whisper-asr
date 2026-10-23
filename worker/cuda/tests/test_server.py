@@ -57,15 +57,37 @@ class Info:
     language_probability = 0.98
 
 
-class FakeWhisper:
-    """Stands in for faster_whisper.WhisperModel: records the folder it was loaded from."""
+class Mark:
+    """When the blocking GPU work (model load or inference) began, and an event to wait on for it."""
 
-    def __init__(self, path):
+    def __init__(self):
+        self.at = None
+        self.event = threading.Event()
+
+    def __call__(self):
+        self.at = time.monotonic()
+        self.event.set()
+
+
+class FakeWhisper:
+    """Stands in for faster_whisper.WhisperModel: records the folder it was loaded from.
+
+    `delay` makes `transcribe` take as long as a real inference; `on_start` fires the moment the GPU
+    work begins, so a test can tell whether the HTTP surface kept answering meanwhile.
+    """
+
+    def __init__(self, path, delay=0.0, on_start=None):
         self.path = path
         self.calls = 0
+        self.delay = delay
+        self.on_start = on_start
 
     def transcribe(self, path, **kwargs):
         self.calls += 1
+        if self.on_start is not None:
+            self.on_start()
+        if self.delay:
+            time.sleep(self.delay)
         return iter([Seg(0.0, 1.0, " hello world")]), Info()
 
 
@@ -142,14 +164,22 @@ class WorkerTest(unittest.TestCase):
 
         self.loader_calls = []
         self.load_error = None
+        self.load_delay = 0.0
+        self.transcribe_delay = 0.0
+        self.load_mark = None
+        self.infer_mark = None
         self.set_cache()
 
     # ---------------------------------------------------------------- helpers
     def loader(self, path):
         self.loader_calls.append(path)
+        if self.load_mark is not None:
+            self.load_mark()
+        if self.load_delay:
+            time.sleep(self.load_delay)
         if self.load_error is not None:
             raise self.load_error
-        return FakeWhisper(path)
+        return FakeWhisper(path, delay=self.transcribe_delay, on_start=self.infer_mark)
 
     def set_cache(self, max_loaded=2, idle_unload_min=5.0, free_mb=20000, use_loader=True):
         cache = modelcache.ModelCache(
@@ -164,10 +194,69 @@ class WorkerTest(unittest.TestCase):
         return cache
 
     def transcribe(self, model="", response_format="json", data=b"RIFF" + b"\0" * 64):
-        return asyncio.run(server.transcribe(
+        return asyncio.run(
+            self.transcribe_async(model=model, response_format=response_format, data=data)
+        )
+
+    async def transcribe_async(self, model="", response_format="json", data=b"RIFF" + b"\0" * 64):
+        return await server.transcribe(
             file=Upload(data), model=model, language="", prompt="",
             response_format=response_format, temperature="", task="transcribe",
-        ))
+        )
+
+    async def asgi_get(self, path):
+        """One real request through the ASGI app: what the app's worker probe does."""
+        status = {}
+        body = bytearray()
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                status["code"] = message["status"]
+            elif message["type"] == "http.response.body":
+                body.extend(message.get("body", b""))
+
+        scope = {
+            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1", "method": "GET", "scheme": "http",
+            "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+            "headers": [(b"host", b"worker")], "client": ("127.0.0.1", 4242),
+            "server": ("worker", 9000), "app": server.app,
+        }
+        await server.app(scope, receive, send)
+        return status.get("code"), bytes(body)
+
+    async def probe_during(self, mark, model=""):
+        """Transcribe while probing /health and /api/system through the app.
+
+        Both probes must answer in well under a second while the GPU work is still running: before the
+        fix that work ran on the event loop, so the whole server stopped answering during a model load
+        and the app marked the worker offline.
+        """
+        server._sys()                     # warm the 3 s nvidia-smi cache: not what this measures
+        task = asyncio.ensure_future(self.transcribe_async(model=model))
+        try:
+            self.assertTrue(await asyncio.to_thread(mark.event.wait, 5), "the request never reached the GPU")
+            # This coroutine only resumes once the loop is free again: if the GPU work had blocked it,
+            # we are already seconds late here even though the request itself is still running.
+            lag = time.monotonic() - mark.at
+            self.assertLess(lag, 0.5, f"the event loop was blocked by the GPU work ({lag:.2f}s)")
+            self.assertFalse(task.done(), "the GPU work finished before the probe")
+            t0 = time.monotonic()
+            health_status, health_body = await asyncio.wait_for(self.asgi_get("/health"), 0.5)
+            system_status, system_body = await asyncio.wait_for(self.asgi_get("/api/system"), 0.5)
+            elapsed = time.monotonic() - t0
+            self.assertEqual(health_status, 200)
+            self.assertEqual(system_status, 200)
+            self.assertLess(elapsed, 0.5, f"/health + /api/system took {elapsed:.2f}s with the GPU busy")
+            self.assertFalse(task.done(), "the transcription must still be running when the probes return")
+            health = json.loads(health_body)
+            system = json.loads(system_body)
+        finally:
+            res = await task
+        return health, system, res
 
     @staticmethod
     def body(response):
@@ -447,6 +536,36 @@ class WorkerTest(unittest.TestCase):
         res = self.transcribe(model="large-v3-turbo")
         self.assertEqual(res.status_code, 500)
         self.assertEqual(server._waiting, 0)
+
+    # ---------------------------------------------------------------- the loop stays free
+    def test_health_and_system_answer_while_the_gpu_is_transcribing(self):
+        make_model(self.root, "large-v3-turbo")
+        self.transcribe_delay = 1.5
+        self.infer_mark = Mark()
+
+        health, system, res = asyncio.run(self.probe_during(self.infer_mark))
+
+        self.assertEqual(health["status"], "ok")
+        self.assertEqual(system["status"], "ok")
+        self.assertEqual(system["queue"], 0)                 # the GPU is held, nobody waits
+        self.assertEqual(server._waiting, 0)
+        self.assertEqual(res.status_code, 200)               # and the transcription still completes
+        self.assertEqual(self.body(res)["text"], "hello world")
+        self.assertEqual(next(iter(server._jobs.values()))["status"], "done")
+
+    def test_health_and_system_answer_while_a_model_loads(self):
+        """The live repro: switching Turbo <-> Large-v3 took /health down for the length of the load."""
+        make_model(self.root, "large-v3")
+        self.load_delay = 1.5
+        self.load_mark = Mark()
+
+        health, system, res = asyncio.run(self.probe_during(self.load_mark, model="large-v3"))
+
+        self.assertEqual(health["status"], "ok")
+        self.assertEqual(system["status"], "ok")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(self.body(res)["model"], "large-v3")
+        self.assertEqual(server.CACHE.stats()["loaded_models"], ["large-v3"])
 
     # ---------------------------------------------------------------- downloads
     def set_downloader(self, runner):
