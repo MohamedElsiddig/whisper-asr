@@ -1166,6 +1166,19 @@ table.dt td.muted { color: var(--muted); }
 .mdef .radio.off span { color: var(--muted); }
 .mnote { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
 .models .merr, .cstart .merr { color: var(--red); font-size: 12px; }
+/* Change 31a: the CUDA worker keeps one model resident — say so on the row it is loaded into. */
+.mem { display: inline-flex; align-items: center; gap: 5px; height: 18px; padding: 0 7px; border-radius: var(--r-pill);
+  border: 1px solid var(--border); background: var(--inset); font-size: 10.5px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.mem .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex: none; }
+/* Change 31a: not enough VRAM to load the model (only from the worker's own error, never guessed). */
+.mvram { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; padding: 8px 10px;
+  border-radius: var(--r-ctl); background: var(--amber-soft); border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--border));
+  font-size: 12px; color: var(--text-2); }
+.mvram b { color: var(--amber); }
+.mvram .btn { margin-left: auto; }
+/* Change 31c: on the CUDA worker the Model select sits next to a long Worker name; it must not shrink. */
+.ctl2 .wsel.wide { flex: 0 0 auto; }
+.ctl2 .wsel.wide .sel { min-width: 128px; }
 
 /* compare */
 .cmph h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -1203,6 +1216,8 @@ table.dt td.muted { color: var(--muted); }
   .mrow { grid-template-columns: minmax(0, 1fr) auto; }
   .mrow .mspd { grid-column: 1 / -1; order: 3; }
   .mrow .mst { grid-column: 1 / -1; justify-content: flex-start; order: 4; }
+  .mrow .mvram { order: 5; }
+  .mrow .merr { order: 6; }
   .mdl { flex-wrap: wrap; }
   .mdl .mdt { flex-basis: 100%; }
 }
@@ -1218,6 +1233,10 @@ table.dt td.muted { color: var(--muted); }
   .crow > * + * { border-left: 0; padding-top: 0; }
   .crow .clab { display: inline-flex; margin-bottom: 4px; }
   .mdef legend { min-width: 0; width: 100%; }
+  /* 31c: two selects both start with "Default ·", so keep the field labels visible on the phone. */
+  .ctl2 .wsel.wide .lab { display: inline-flex; min-width: 46px; }
+  .ctl2 .wsel.wide .sel { flex: 1; }
+  .mvram .btn { margin-left: 0; width: 100%; }
 }
 .sel:disabled { opacity: .55; cursor: not-allowed; }
 

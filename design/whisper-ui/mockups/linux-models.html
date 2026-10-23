@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Linux / CUDA models — changes 31a–31d</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Tokens and component rules are copied verbatim from web/src/styles.css (as of 2026-10-23),
+   so this sheet matches the app; the real review images are taken from the running app. */
+:root {
+  --bg: #f6f7f9; --surface: #ffffff; --inset: #f1f3f6; --border: #e3e6ec; --row: #e3e6ec; --border-strong: #d3d8e2;
+  --text: #0e1626; --text-2: #131b2b; --muted: #667085; --faint: #5f6b7e;
+  --primary: #2563eb; --primary-hover: #1d4ed8; --on-primary: #ffffff; --primary-soft: #eef4ff; --primary-soft-border: #c7dbff;
+  --soft-btn-border: #5b87e0; --green: #12855b; --green-soft: #e7f7f0; --red: #c4320a; --red-soft: #fef3f2;
+  --amber: #b54708; --amber-soft: #fffaeb; --rec: #e5383b;
+  --shadow: 0 1px 2px rgba(16, 24, 40, .05), 0 3px 10px rgba(16, 24, 40, .045);
+  --r-card: 10px; --r-ctl: 8px; --r-chip: 6px; --r-pill: 999px;
+  --sans: "Inter", "Noto Sans Arabic", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+  --btn-border: #838b9b; --btn-text: #1f2937; --btn-shadow: 0 1px 2px rgba(16, 24, 40, .06); --btn-primary-shadow: 0 1px 2px rgba(37, 99, 235, .3);
+  --seg-track: #e9ecf1; --seg-text: #3b4556; --seg-hover: rgba(16, 24, 40, .06); --seg-active-shadow: 0 1px 2px rgba(37, 99, 235, .35);
+  color-scheme: light;
+}
+[data-theme=dark] {
+  --bg: #0d1117; --surface: #121722; --inset: #171d2a; --border: #232a38; --row: #1b212e; --border-strong: #2e3647;
+  --text: #e8edf6; --text-2: #d5dbe6; --muted: #a3adbf; --faint: #8b95a7;
+  --primary: #7aa7ff; --primary-hover: #9bbcff; --on-primary: #0b1220; --primary-soft: #16233c; --primary-soft-border: #24395f;
+  --soft-btn-border: #4a70b8; --green: #34d399; --green-soft: #10261f; --red: #f87171; --red-soft: #2a1518;
+  --amber: #fbbf24; --amber-soft: #2a2112; --rec: #f87171; --shadow: none;
+  --btn-border: #646e83; --btn-text: #e5e9f0; --btn-shadow: 0 1px 2px rgba(0, 0, 0, .35); --btn-primary-shadow: 0 1px 2px rgba(0, 0, 0, .35);
+  --seg-track: #1b2230; --seg-text: #c3cbd8; --seg-hover: rgba(255, 255, 255, .06); --seg-active-shadow: 0 1px 2px rgba(0, 0, 0, .4);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 400 13px/1.45 var(--sans); -webkit-font-smoothing: antialiased; font-feature-settings: "tnum" 1, "cv11" 1; }
+button, select { font: inherit; color: inherit; }
+code, .mono { font-family: var(--mono); font-feature-settings: normal; }
+.micro { font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
+
+/* sheet chrome (not part of the app) */
+.sheet { max-width: 1180px; margin: 0 auto; padding: 28px 20px 60px; }
+.sheet > header { display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 6px; }
+.sheet h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; }
+.sheet .sub { margin: 4px 0 0; color: var(--muted); font-size: 12.5px; max-width: 760px; }
+.sheet .tog { margin-left: auto; }
+.sheet h2 { font-size: 15px; margin: 34px 0 4px; }
+.sheet h2 .n { color: var(--primary); }
+.sheet .why { margin: 0 0 14px; color: var(--muted); font-size: 12.5px; max-width: 820px; }
+.demos { display: grid; grid-template-columns: repeat(auto-fill, minmax(640px, 1fr)); gap: 16px; align-items: start; }
+.demo { min-width: 0; }
+.demo.wide { grid-column: 1 / -1; }
+.cap { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 6px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.cap code { overflow-wrap: anywhere; }
+.cap .t { font: 600 9.5px var(--mono); letter-spacing: .06em; padding: 2px 6px; border-radius: var(--r-pill); border: 1px solid var(--border-strong); color: var(--faint); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card); box-shadow: var(--shadow); min-width: 0; }
+@media (max-width: 700px) { .demos { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---- app rules, copied ---- */
+.card.ch-strip { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 50px; padding: 10px 13px; }
+.ch-strip h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.ctl2 { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.ctl2 .lab { font-size: 11px; color: var(--muted); }
+.ctl2 .field { width: 260px; }
+.seg { display: inline-flex; align-items: center; flex-wrap: wrap; background: var(--seg-track); border: 1px solid var(--border); border-radius: 10px; padding: 4px; gap: 4px; }
+.seg button { height: 30px; padding: 0 14px; border-radius: 7px; border: 0; background: none; font-size: 13px; font-weight: 600; color: var(--seg-text); cursor: pointer; white-space: nowrap; }
+.seg button[aria-pressed=true] { background: var(--primary); color: var(--on-primary); box-shadow: var(--seg-active-shadow); }
+.seg.sm { padding: 3px; gap: 3px; border-radius: 9px; }
+.seg.sm button { height: 25px; padding: 0 11px; font-size: 12px; border-radius: 6px; }
+.seg button:disabled { opacity: .45; cursor: not-allowed; }
+.field { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 1px solid var(--btn-border); border-radius: var(--r-ctl); background: var(--surface); min-width: 0; }
+.field input { border: 0; outline: 0; background: none; font-size: 12px; width: 100%; min-width: 0; }
+.field input::placeholder { color: var(--faint); }
+.field svg { color: var(--faint); }
+.wsel { display: inline-flex; align-items: center; gap: 6px; }
+.wsel .lab { font-size: 11px; color: var(--muted); }
+.wsel .sel { height: 30px; max-width: 220px; }
+.sel { height: 30px; padding: 0 28px 0 10px; border: 1px solid var(--btn-border); border-radius: var(--r-ctl); background: var(--surface); font-size: 12px; appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 13px) 13px, calc(100% - 9px) 13px; background-size: 4px 4px; background-repeat: no-repeat; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 31px; padding: 0 13px; border-radius: var(--r-ctl); border: 1px solid var(--btn-border); background: var(--surface); font-size: 13px; font-weight: 600; color: var(--btn-text); box-shadow: var(--btn-shadow); cursor: pointer; white-space: nowrap; }
+.btn.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); box-shadow: var(--btn-primary-shadow); }
+.btn.sm { height: 28px; padding: 0 10px; font-size: 12px; }
+.btn:disabled { opacity: 1; color: var(--faint); background: var(--inset); border-color: var(--border); box-shadow: none; cursor: not-allowed; }
+.tag { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: var(--r-pill); background: var(--primary-soft); color: var(--primary); font-size: 10.5px; font-weight: 600; white-space: nowrap; }
+.pbar { height: 6px; border-radius: 6px; background: var(--inset); margin-top: 8px; overflow: hidden; }
+.pbar i { display: block; height: 100%; background: var(--primary); border-radius: 6px; }
+.wsdot { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; min-width: 0; white-space: nowrap; }
+.wsdot.ok { color: var(--green); } .wsdot.off { color: var(--muted); } .wsdot.bad { color: var(--red); }
+.wsdot .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; }
+.wsdot.off .dot { background: transparent; border: 1.5px solid currentColor; width: 8px; height: 8px; }
+.models { border-top: 1px solid var(--border); padding: 12px 13px 14px; }
+.mh2 { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.fold { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.models .fold code { color: var(--text-2); }
+.mlist { list-style: none; margin: 0; padding: 0; }
+.mrow { display: grid; grid-template-columns: minmax(200px, 1.3fr) 70px minmax(160px, 1fr) minmax(200px, 1.2fr); align-items: center; gap: 12px; padding: 9px 10px; border: 1px solid var(--border); border-radius: var(--r-ctl); margin-bottom: 6px; background: var(--surface); }
+.mrow .merr { grid-column: 1 / -1; }
+.mid { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.mid code { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mnm { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+.msz { font: 12px var(--mono); color: var(--text-2); }
+.mspd { font-size: 12px; color: var(--text-2); }
+.mst { display: flex; align-items: center; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.mdl { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.mdl .mdt { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.mdl .pbar { flex: 1; min-width: 60px; margin: 0; }
+.mdef { border: 0; margin: 10px 0 0; padding: 0; display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; font-size: 12.5px; }
+.mdef legend { float: left; font-weight: 600; margin-right: 4px; padding: 0; min-width: 118px; }
+.mdef .muted { font-size: 12px; }
+.mdef .radio.off span { color: var(--muted); }
+.mnote { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
+.models .merr { color: var(--red); font-size: 12px; }
+.radio { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.radio input { width: 15px; height: 15px; margin: 0; accent-color: var(--primary); }
+.radio input:checked + span { color: var(--text); font-weight: 600; }
+.radio input:disabled + span { opacity: .55; }
+.mem { display: inline-flex; align-items: center; gap: 5px; height: 18px; padding: 0 7px; border-radius: var(--r-pill); border: 1px solid var(--border); background: var(--inset); font-size: 10.5px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.mem .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex: none; }
+.mvram { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; padding: 8px 10px; border-radius: var(--r-ctl);
+  background: var(--amber-soft); border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--border)); font-size: 12px; color: var(--text-2); }
+.mvram b { color: var(--amber); } .mvram .btn { margin-left: auto; }
+.mbanner { display: flex; align-items: center; gap: 12px; padding: 10px 13px; border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--border)); background: var(--amber-soft); border-radius: var(--r-card); }
+.mbanner.dl { background: var(--primary-soft); border-color: var(--primary-soft-border); }
+.mic2 { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; flex: none; font-weight: 700; background: var(--amber); color: var(--surface); }
+.mbanner.dl .mic2 { background: var(--primary); color: var(--on-primary); }
+.mbanner .mt { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 1px; }
+.mbanner .mt b { font-size: 13px; }
+.mbanner .mt span { font-size: 12px; color: var(--text-2); }
+.mbanner .mt .mono { font-size: 11.5px; color: var(--muted); }
+.mbanner .pbar { max-width: 520px; margin-top: 6px; background: var(--surface); }
+.mbanner .mbtns { display: flex; gap: 8px; flex-wrap: wrap; flex: none; }
+.wsub { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 10px 13px; padding: 10px 12px; border-radius: var(--r-ctl); background: var(--amber-soft); font-size: 12px; color: var(--text-2); }
+.wsub .mt { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 1px; }
+.wsub .mt b { font-size: 12.5px; }
+.wsub .mt span { font-size: 12px; color: var(--text-2); }
+.wsub .btn { margin-left: auto; }
+.orow { display: grid; grid-template-columns: 130px auto minmax(0, 1fr); align-items: center; gap: 14px; padding: 12px 13px; }
+.orow.sub { padding-left: 29px; grid-template-columns: 114px auto minmax(0, 1fr); }
+.olab { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.ohint { font-size: 12px; color: var(--muted); line-height: 1.4; }
+.octl { display: inline-flex; align-items: center; }
+.note { display: flex; align-items: flex-start; gap: 8px; padding: 10px 13px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
+.note b { color: var(--text-2); }
+@media (max-width: 1180px) { .mrow .mvram { order: 5; } .mrow .merr { order: 6; } .mrow { grid-template-columns: minmax(0, 1fr) auto; } .mrow .mspd { grid-column: 1 / -1; order: 3; } .mrow .mst { grid-column: 1 / -1; justify-content: flex-start; order: 4; } .mdl { flex-wrap: wrap; } .mdl .mdt { flex-basis: 100%; } }
+@media (max-width: 700px) {
+  .orow, .orow.sub { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .mbanner { flex-wrap: wrap; } .mbanner .btn { width: 100%; }
+  .mdef legend { min-width: 0; width: 100%; }
+  .ctl2 { margin-left: 0; flex-basis: 100%; flex-wrap: wrap; gap: 8px; }
+  .ctl2 .lab { display: none; }
+  .ctl2 .seg { width: 100%; } .ctl2 .seg button { flex: 1; }
+  .ctl2 .field { width: 100%; height: 40px; }
+  .sel, .wsel .sel { height: 40px; font-size: 16px; max-width: none; }
+  .wsel { width: 100%; } .wsel .sel { flex: 1; }
+  .ctl2 .wsel .lab { display: inline-flex; min-width: 46px; }
+  .btn { height: 40px; font-size: 14px; } .btn.sm { height: 36px; font-size: 13px; }
+  .card.ch-strip { flex-wrap: wrap; padding: 8px 14px; }
+}
+/* end app rules */
+</style>
+</head>
+<body>
+<div class="sheet">
+  <header>
+    <div>
+      <h1>Linux / CUDA worker · models</h1>
+      <p class="sub">Proposed changes <b>#31a–#31d</b> for the owner's review. Rules are copied from <code>web/src/styles.css</code>;
+        the real review images are captured from the running console at 2560×1440 and 390×844 (2×, light + dark).
+        Data below is the <b>real</b> worker state (Turbo 1.6 GB + Large-v3 3.1 GB installed, final = Large-v3, live = Turbo)
+        except where a card says <b>SAMPLE</b>.</p>
+    </div>
+    <button class="btn sm tog" id="tog" type="button">Dark</button>
+  </header>
+
+  <!-- ============================== 31a ============================== -->
+  <h2><span class="n">31a</span> · System → Models on Linux</h2>
+  <p class="why">The Worker card stops saying “nothing to download here” and lists the two models the CUDA worker manages,
+    with the defaults as radios (as on the Mac) and the worker's cache path. One model is resident at a time.</p>
+  <div class="demos">
+
+    <div class="demo">
+      <div class="cap">Installed <span class="t">REAL</span></div>
+      <div class="card"><div class="models">
+        <div class="mh2"><span class="micro">Models</span><span class="fold">Worker cache: <code>worker/cuda/models</code> → <code>/models</code></span></div>
+        <ul class="mlist">
+          <li class="mrow">
+            <div class="mid"><code>large-v3-turbo</code><span class="mnm">Turbo</span></div>
+            <span class="msz">1.6 GB</span><span class="mspd">fast · ~35–45× realtime</span>
+            <span class="mst"><span class="wsdot ok"><span class="dot"></span>installed</span><span class="tag">Live</span></span>
+          </li>
+          <li class="mrow">
+            <div class="mid"><code>large-v3</code><span class="mnm">Large-v3</span></div>
+            <span class="msz">3.1 GB</span><span class="mspd">more accurate, slower · ~10–15×</span>
+            <span class="mst"><span class="wsdot ok"><span class="dot"></span>installed</span><span class="tag">Final</span><span class="mem"><span class="dot"></span>in VRAM</span></span>
+          </li>
+        </ul>
+        <fieldset class="mdef"><legend>Final transcripts:</legend>
+          <label class="radio"><input type="radio" name="f1"><span>Turbo</span></label>
+          <label class="radio"><input type="radio" name="f1" checked><span>Large-v3</span></label>
+        </fieldset>
+        <fieldset class="mdef"><legend>Live:</legend>
+          <label class="radio"><input type="radio" name="l1" checked><span>Turbo</span></label>
+          <label class="radio"><input type="radio" name="l1"><span>Large-v3</span></label>
+        </fieldset>
+        <p class="mnote">Only one model stays in VRAM: the other one is unloaded first, so switching takes a few seconds.</p>
+      </div></div>
+      <div class="cap" style="margin-top:6px">“in VRAM” marks the model currently resident; it disappears after the 5-minute idle unload and on a fresh boot.</div>
+    </div>
+
+    <div class="demo">
+      <div class="cap">Not installed + downloading <span class="t">SAMPLE</span></div>
+      <div class="card"><div class="models">
+        <div class="mh2"><span class="micro">Models</span><span class="fold">Worker cache: <code>worker/cuda/models</code> → <code>/models</code></span></div>
+        <ul class="mlist">
+          <li class="mrow">
+            <div class="mid"><code>large-v3-turbo</code><span class="mnm">Turbo</span></div>
+            <span class="msz">1.6 GB</span><span class="mspd">fast · ~35–45× realtime</span>
+            <span class="mst"><span class="wsdot ok"><span class="dot"></span>installed</span><span class="tag">Live</span></span>
+          </li>
+          <li class="mrow">
+            <div class="mid"><code>large-v3</code><span class="mnm">Large-v3</span></div>
+            <span class="msz">3.1 GB</span><span class="mspd">more accurate, slower · ~10–15×</span>
+            <span class="mst"><span class="mdl">
+              <span class="mdt mono">41% · 1.3 / 3.1 GB · 2 min left</span>
+              <span class="pbar" role="progressbar" aria-valuenow="41" aria-valuemin="0" aria-valuemax="100" aria-label="Large-v3 download"><i style="width:41%"></i></span>
+              <button type="button" class="btn sm">Cancel</button></span></span>
+          </li>
+        </ul>
+        <fieldset class="mdef"><legend>Final transcripts:</legend>
+          <label class="radio"><input type="radio" name="f2" checked><span>Turbo</span></label>
+          <label class="radio off"><input type="radio" name="f2" disabled><span>Large-v3</span></label>
+          <span class="muted">download Large-v3 first</span>
+        </fieldset>
+        <fieldset class="mdef"><legend>Live:</legend>
+          <label class="radio"><input type="radio" name="l2" checked><span>Turbo</span></label>
+          <label class="radio off"><input type="radio" name="l2" disabled><span>Large-v3</span></label>
+        </fieldset>
+        <p class="mnote">Only one model stays in VRAM: the other one is unloaded first, so switching takes a few seconds.</p>
+      </div></div>
+    </div>
+
+    <div class="demo">
+      <div class="cap">Download failed → Retry <span class="t">SAMPLE</span></div>
+      <div class="card"><div class="models">
+        <div class="mh2"><span class="micro">Models</span><span class="fold">Worker cache: <code>worker/cuda/models</code> → <code>/models</code></span></div>
+        <ul class="mlist">
+          <li class="mrow">
+            <div class="mid"><code>large-v3</code><span class="mnm">Large-v3</span></div>
+            <span class="msz">3.1 GB</span><span class="mspd">more accurate, slower · ~10–15×</span>
+            <span class="mst"><span class="wsdot bad"><span class="dot"></span>not downloaded</span><button type="button" class="btn sm">Retry download</button></span>
+            <span class="merr">Download failed: connection reset at 1.9 / 3.1 GB</span>
+          </li>
+        </ul>
+        <p class="mnote">The worker keeps the partial file and resumes on Retry.</p>
+      </div></div>
+    </div>
+
+    <div class="demo">
+      <div class="cap">Not enough VRAM to load <span class="t">SAMPLE</span></div>
+      <div class="card"><div class="models">
+        <div class="mh2"><span class="micro">Models</span><span class="fold">Worker cache: <code>worker/cuda/models</code> → <code>/models</code></span></div>
+        <ul class="mlist">
+          <li class="mrow">
+            <div class="mid"><code>large-v3</code><span class="mnm">Large-v3</span></div>
+            <span class="msz">3.1 GB</span><span class="mspd">more accurate, slower · ~10–15×</span>
+            <span class="mst"><span class="wsdot ok"><span class="dot"></span>installed</span><span class="tag">Final</span></span>
+            <div class="mvram"><span><b>Not enough VRAM to load Large-v3.</b> LM Studio is using 5.4 GB of the 8.6 GB. Quit it, then Retry.</span><button type="button" class="btn sm">Retry</button></div>
+          </li>
+        </ul>
+        <p class="mnote">Only one model stays in VRAM: the other one is unloaded first, so switching takes a few seconds.</p>
+      </div></div>
+    </div>
+  </div>
+
+  <!-- ============================== 31b ============================== -->
+  <h2><span class="n">31b</span> · Recorder → Live model</h2>
+  <p class="why">Same change-25 row. Large-v3 is selectable as soon as the worker reports it installed; the hint shows the
+    measured live delay once each model has recorded (mono figures), and Linux copy when it isn't installed.</p>
+  <div class="demos">
+    <div class="demo wide">
+      <div class="cap">Measured delays <span class="t">SAMPLE FIGURES</span></div>
+      <div class="card">
+        <div class="orow sub"><span class="olab">Live model</span>
+          <span class="octl"><div class="seg sm" role="group" aria-label="Live model"><button type="button" aria-pressed="true">Turbo</button><button type="button">Large-v3</button></div></span>
+          <span class="ohint">Turbo <span class="mono">~4 s</span> behind · Large-v3 <span class="mono">~7 s</span> behind (measured)</span></div>
+        <div class="orow sub"><span class="olab">Live model</span>
+          <span class="octl"><div class="seg sm" role="group" aria-label="Live model"><button type="button" aria-pressed="true">Turbo</button><button type="button">Large-v3</button></div></span>
+          <span class="ohint">Turbo: shortest delay · Large-v3: better text, more delay</span></div>
+        <div class="orow sub"><span class="olab">Live model</span>
+          <span class="octl"><div class="seg sm" role="group" aria-label="Live model"><button type="button" aria-pressed="true">Turbo</button><button type="button" disabled>Large-v3</button></div></span>
+          <span class="ohint">Turbo: shortest delay · download Large-v3 (3.1 GB) in System → Models</span></div>
+      </div>
+      <div class="cap" style="margin-top:8px">Measured · not measured yet · Large-v3 not installed (title of the disabled button: “Download Large-v3 first (System → Models)”)</div>
+    </div>
+  </div>
+
+  <!-- ============================== 31c ============================== -->
+  <h2><span class="n">31c</span> · Transcribe header → Model</h2>
+  <p class="why">The per-job Model select appears on Linux whenever the selected worker manages models. Options name the
+    resolved default; a model that isn't downloaded is disabled and says so.</p>
+  <div class="demos">
+    <div class="demo wide">
+      <div class="cap">Desktop header</div>
+      <div class="card ch-strip">
+        <h3>New transcription</h3>
+        <div class="ctl2">
+          <span class="lab">Language</span>
+          <div class="seg" role="group" aria-label="Language"><button type="button" aria-pressed="true">Auto</button><button type="button">Arabic</button><button type="button">English</button></div>
+          <label class="wsel"><span class="lab">Worker</span><select class="sel" aria-label="Worker"><option>Default · GPU worker (this machine)</option></select></label>
+          <label class="wsel"><span class="lab">Model</span><select class="sel" aria-label="Model"><option>Default · Large-v3</option><option>Turbo (fast)</option><option>Large-v3 (more accurate)</option></select></label>
+          <label class="field"><input placeholder="Names &amp; terms (helps spelling)"></label>
+        </div>
+      </div>
+      <div class="cap" style="margin-top:8px">Options: <code>Default · Large-v3</code> · <code>Turbo (fast)</code> · <code>Large-v3 (more accurate)</code>; without the download: <code>Large-v3 (more accurate) · not downloaded</code> (disabled)</div>
+    </div>
+    <div class="demo">
+      <div class="cap">Large-v3 not downloaded</div>
+      <div class="card ch-strip">
+        <h3>New transcription</h3>
+        <div class="ctl2">
+          <label class="wsel"><span class="lab">Model</span><select class="sel" aria-label="Model"><option>Default · Large-v3</option><option>Turbo (fast)</option><option disabled>Large-v3 (more accurate) · not downloaded</option></select></label>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================== 31d ============================== -->
+  <h2><span class="n">31d</span> · Missing-model banner</h2>
+  <p class="why">Mac banner language, Linux noun. Shown on Transcribe above the KPI strip and inline in System → Workers
+    under the GPU worker row.</p>
+  <div class="demos">
+    <div class="demo wide">
+      <div class="cap">Missing <span class="t">SAMPLE</span></div>
+      <div class="mbanner" role="status"><span class="mic2" aria-hidden="true">!</span>
+        <div class="mt"><b>Large-v3 isn't downloaded on this machine</b><span>Turbo keeps working until it's here — 3.1 GB.</span></div>
+        <span class="mbtns"><button type="button" class="btn sm primary">Download Large-v3</button></span></div>
+    </div>
+    <div class="demo wide">
+      <div class="cap">Downloading <span class="t">SAMPLE</span></div>
+      <div class="mbanner dl" role="status" aria-live="polite"><span class="mic2" aria-hidden="true">↓</span>
+        <div class="mt"><b>Downloading Large-v3</b><span class="mono">41% · 1.3 / 3.1 GB · 2 min left</span>
+          <div class="pbar" role="progressbar" aria-valuenow="41" aria-valuemin="0" aria-valuemax="100" aria-label="Large-v3 download"><i style="width:41%"></i></div></div>
+        <button type="button" class="btn sm">Cancel</button></div>
+    </div>
+    <div class="demo wide">
+      <div class="cap">Failed · Retry <span class="t">SAMPLE</span></div>
+      <div class="mbanner" role="status"><span class="mic2" aria-hidden="true">!</span>
+        <div class="mt"><b>Large-v3 download failed</b><span>Connection reset at 1.9 / 3.1 GB. Turbo keeps working.</span></div>
+        <span class="mbtns"><button type="button" class="btn sm primary">Retry download</button></span></div>
+    </div>
+    <div class="demo wide">
+      <div class="cap">Inline, System → Workers under the GPU worker row <span class="t">SAMPLE</span></div>
+      <div class="card"><div class="wsub" role="status">
+        <span class="mt"><b>Large-v3 isn't downloaded on this machine</b><span>Turbo keeps working · 3.1 GB</span></span>
+        <button type="button" class="btn sm">Download Large-v3</button></div></div>
+    </div>
+  </div>
+
+  <div class="note"><span><b>Not in this proposal:</b> the Mac behaviour, copy and download flow stay as approved in change 26 —
+    these four changes only make the Linux/CUDA worker read the same. Figures in SAMPLE cards are illustrative;
+    the real values are in the captions of the review images.</span></div>
+</div>
+<script>
+  // theme toggle + ?theme=dark, so the sheet can be reviewed in both themes
+  const q = new URLSearchParams(location.search);
+  const set = (t) => { document.documentElement.dataset.theme = t; document.getElementById("tog").textContent = t === "dark" ? "Light" : "Dark"; };
+  set(q.get("theme") === "dark" ? "dark" : "light");
+  document.getElementById("tog").addEventListener("click", () => set(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
+</script>
+</body>
+</html>

@@ -4,7 +4,7 @@ import { loadHealth, loadWorkers, setRouting, setWorkers, useStore } from "../ap
 import type { Routing, WorkerInfo, WorkerInput, WorkerKind, WorkerTest } from "../api/types";
 import { fmtLeft, fmtProgressBytes, relTime } from "../lib/format";
 import { modelState, shortModelId, useDownloadLeft } from "../lib/modelState";
-import { MODELS, setupMissing } from "../lib/models";
+import { downloadWorker, managedDefault, managedWorker, MODELS, missingModel, modelGb, setupMissing, useRateLeft, useWorkerModels, type ModelNeed } from "../lib/models";
 import { isLinux, useHostPlatform } from "../lib/platform";
 import { Icon } from "./Icons";
 import { idsToModels, ModelCombo } from "./ModelPicker";
@@ -19,15 +19,16 @@ export function defaultWorker(list: WorkerInfo[] | null | undefined): WorkerInfo
 }
 
 // ---------------------------------------------------------------- model missing / download
-function useStartDownload() {
+function useStartDownload(explicit?: WorkerInfo | null) {
   const workers = useStore((s) => s.workers);
   const h = useStore((s) => s.health);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   // Health (model_present / suggested / download) describes the DEFAULT worker, so the download goes there too.
   // (QA 2026-10-21: it used to target the builtin "This Mac" even when another native worker was the default.)
-  const def = defaultWorker(workers);
-  const target = def && def.kind === "native" ? def : null;
+  // 31d: a worker that manages its own models (the CUDA worker) serves the same /download, so it is a target too.
+  // The 31d banner passes its own worker; otherwise the default one that can take a download (never a disabled row).
+  const target = explicit === undefined ? downloadWorker(workers) : explicit;
   const modelId = h?.worker.suggested?.model_id ?? h?.worker.model_id ?? null;
   const start = async (id: string | null = modelId) => {
     if (!target || !id) return setErr("No worker or suggested model to download.");
@@ -55,14 +56,89 @@ function useStartDownload() {
       setBusy(false);
     }
   };
-  return { start, cancel, busy, err, canStart: !!target && !!modelId };
+  return { start, cancel, busy, err, target, canStart: !!target && !!modelId };
 }
 
-/** Transcribe page banner (and the System worker row uses the same states). */
-export function ModelBanner({ inline = false }: { inline?: boolean }) {
+/**
+ * Transcribe page banner (and the System worker row uses the same states).
+ * Mac (native worker): the change-11 banner, unchanged. 31d: the banner belongs to the WORKER, not the platform —
+ * only a model-managing default (the CUDA worker) gets the "Large-v3 isn't downloaded" copy, so a plain
+ * OpenAI-compatible server or a remote Mac worker never shows a Download button that can't work.
+ */
+export function ModelBanner({ inline = false, worker }: { inline?: boolean; worker?: WorkerInfo }) {
+  const platform = useHostPlatform();
+  const workers = useStore((s) => s.workers);
+  const models = useWorkerModels();
+  const settings = useStore((s) => s.settings);
+  // `unknown` (the host helper hasn't answered yet) keeps the Mac copy — see lib/platform.ts.
+  const owner = worker ? managedWorker(worker) : isLinux(platform) ? managedDefault(workers) : null;
+  if (owner) {
+    const need = missingModel(models, settings);
+    return need.kind === "none" ? null : <MissingModelBanner need={need} worker={owner} inline={inline} />;
+  }
+  // A row-level banner only belongs to a native worker; a disabled row or a plain server shows none.
+  if (worker && !(worker.enabled && worker.kind === "native")) return null;
+  return <MacModelBanner inline={inline} />;
+}
+
+/** 31d: the CUDA worker's one missing model — `Large-v3 isn't downloaded on this machine`, with progress. */
+function MissingModelBanner({ need, inline, worker }: { need: Exclude<ModelNeed, { kind: "none" }>; inline: boolean; worker: WorkerInfo }) {
+  const dl = useStartDownload(worker);
+  const running = need.kind === "downloading" ? need.model.download : null;
+  const total = need.kind === "downloading" ? need.total : need.model.size_bytes;
+  const left = useRateLeft(running, total);
+  const label = need.model.meta.label;
+  const other = need.other.meta.label;
+  if (need.kind === "downloading") {
+    return (
+      <div className={inline ? "wsub dl" : "mbanner dl"} role="status" aria-live="polite">
+        {!inline && <span className="mic2"><Icon name="dl" /></span>}
+        <div className="mt">
+          <b>Downloading {label}</b>
+          <span className="mono">{need.pct}% · {fmtProgressBytes(need.bytes, need.total)}{left != null ? ` · ${fmtLeft(left)}` : ""}</span>
+          <div className="pbar" role="progressbar" aria-label={`${label} download`} aria-valuenow={need.pct} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${need.pct}%` }} /></div>
+          {dl.err && <span className="merr" role="alert">{dl.err}</span>}
+        </div>
+        <button type="button" className="btn sm" disabled={dl.busy} onClick={dl.cancel}>{dl.busy ? "Cancelling…" : "Cancel"}</button>
+      </div>
+    );
+  }
+  const title =
+    need.kind === "failed" ? `${label} download failed`
+      : need.kind === "cancelled" ? `${label} download cancelled`
+        : `${label} isn't downloaded on this machine`;
+  const sub =
+    need.kind === "failed" ? `${need.error.replace(/[.\s]+$/, "")}. ${other} keeps working.`
+      : need.kind === "cancelled" ? `Nothing was installed. ${other} keeps working.`
+        : inline ? `${other} keeps working · ${modelGb(need.model.size_bytes)}`
+          : `${other} keeps working until it's here — ${modelGb(need.model.size_bytes)}.`;
+  const action = need.kind === "failed" ? "Retry download" : need.kind === "cancelled" ? `Download ${label} again` : `Download ${label}`;
+  return (
+    <div className={inline ? "wsub" : "mbanner"} role="status">
+      {!inline && <span className="mic2" aria-hidden="true">!</span>}
+      <div className="mt">
+        <b>{title}</b>
+        <span>{sub}</span>
+        {dl.err && <span className="merr" role="alert">{dl.err}</span>}
+      </div>
+      <span className="mbtns">
+        <button type="button" className="btn sm primary" disabled={dl.busy || !dl.target} onClick={() => dl.start(need.model.model_id)}>
+          {dl.busy ? <span className="spin" aria-hidden="true" /> : <Icon name="dl" />}
+          {action}
+        </button>
+      </span>
+    </div>
+  );
+}
+
+/** Native (Mac) worker: what change 11 reviewed — its model is missing, so offer Turbo and Large-v3. */
+function MacModelBanner({ inline = false }: { inline?: boolean }) {
   const ms = modelState(useStore((s) => s.health));
   const left = useDownloadLeft();
   const dl = useStartDownload();
+  const views = useWorkerModels();
+  // The worker's own id (MLX repo on the Mac, "large-v3" on the CUDA worker) when it reports the model.
+  const modelIdOf = (k: "turbo" | "large-v3") => views.find((m) => m.key === k)?.model_id ?? MODELS[k].repo;
   const modelId = useStore((s) => s.health?.worker.suggested?.model_id ?? s.health?.worker.model_id ?? "");
   if (ms.kind === "ok") return null;
   if (ms.kind === "downloading") {
@@ -99,7 +175,7 @@ export function ModelBanner({ inline = false }: { inline?: boolean }) {
           {ms.error ? "Retry Turbo" : ms.cancelled ? "Download Turbo again" : "Download Turbo"}
         </button>
         {!inline && (
-          <button type="button" className="btn sm" disabled={dl.busy || !dl.canStart} onClick={() => dl.start(MODELS["large-v3"].repo)}>Download Large-v3</button>
+          <button type="button" className="btn sm" disabled={dl.busy || !dl.canStart} onClick={() => dl.start(modelIdOf("large-v3"))}>Download Large-v3</button>
         )}
       </span>
     </div>
@@ -324,8 +400,13 @@ function WorkerRow({ w }: { w: WorkerInfo }) {
   const [test, setTest] = useState<WorkerTest | null>(null);
   const [busy, setBusy] = useState<"" | "test" | "default" | "remove">("");
   const [err, setErr] = useState<string | null>(null);
-  const ms = modelState(useStore((s) => s.health));
-  const showModel = w.is_default && w.kind === "native" && ms.kind !== "ok";   // health = the default worker
+  const ms = modelState(useStore((s) => s.health));                          // health = the default worker
+  const settings = useStore((s) => s.settings);
+  const views = useWorkerModels();
+  // 31d: native workers show the banner when health says their model is missing; a model-managing worker
+  // (the CUDA worker) when the configured model isn't installed.
+  const needBanner = w.kind === "native" ? ms.kind !== "ok" : missingModel(views, settings).kind !== "none";
+  const showModel = w.is_default && (w.kind === "native" || !!w.models_capable) && needBanner;
 
   async function run(what: typeof busy, fn: () => Promise<void>) {
     setBusy(what);
@@ -341,7 +422,7 @@ function WorkerRow({ w }: { w: WorkerInfo }) {
   const latency = test?.ok && test.latency_ms != null ? test.latency_ms : w.latency_ms;
   const noSetup = useStore((s) => w.builtin && w.kind === "native" && setupMissing(s.health)) || w.status === "not_set_up";
   const sub = noSetup ? "run make setup-worker" : w.status === "offline" || w.status === "auth_failed" ? (w.last_seen_at ? `last seen ${relTime(w.last_seen_at)}` : "never seen") : latency != null ? `${Math.round(latency)} ms` : "";
-  const dev = noSetup ? `${w.device ?? "this Mac"} · worker env not installed` : showModel ? `${w.device ?? "this Mac"} · ${ms.kind === "downloading" ? "downloading model" : "model not downloaded"}` : w.model_line ?? ([w.device, w.model].filter(Boolean).join(" · ") || "—");
+  const dev = noSetup ? `${w.device ?? "this Mac"} · worker env not installed` : showModel && w.kind === "native" ? `${w.device ?? "this Mac"} · ${ms.kind === "downloading" ? "downloading model" : "model not downloaded"}` : w.model_line ?? ([w.device, w.model].filter(Boolean).join(" · ") || "—");
 
   return (
     <li className={editing ? "editing" : undefined}>
@@ -404,7 +485,7 @@ function WorkerRow({ w }: { w: WorkerInfo }) {
       {test && !test.ok && <div className="perr" role="alert">✗ {test.error || "unreachable"}</div>}
       {test?.ok && <div className="wtest" role="status">{testText(test)}{test.device ? ` · ${test.device}` : ""}</div>}
       {err && <div className="perr" role="alert">{err}</div>}
-      {showModel && <ModelBanner inline />}
+      {showModel && <ModelBanner inline worker={w} />}
       {editing && (
         <div className="padd" style={{ paddingTop: 0 }}>
           <WorkerForm initial={w} existing onDone={() => setEditing(false)} />

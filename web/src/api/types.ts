@@ -91,12 +91,34 @@ export interface DownloadState {
 }
 export interface WorkerModel {
   key: ModelKey;
-  model_id: string; // "mlx-community/whisper-large-v3-mlx"
+  model_id: string; // "mlx-community/whisper-large-v3-mlx", "large-v3" (CUDA worker)
+  /** Display name (Mac and CUDA: "whisper-large-v3-turbo" / "whisper-large-v3"). */
+  name?: string;
   size_bytes: number;
   installed: boolean;
+  /** Resident on the GPU right now (the CUDA worker keeps one model loaded). */
+  loaded?: boolean;
   download?: DownloadState | null;
   /** Measured live delay with this model (seconds), when known. */
   live_delay_sec?: number | null;
+}
+/**
+ * One model as a worker lists it in `/health` (`models`, also echoed by `/api/workers` → `models`).
+ * Note the ids are the worker's own: the MLX repo on the Mac, "large-v3-turbo"/"large-v3" on the CUDA worker.
+ */
+export interface WorkerModelRow {
+  id: string;
+  name: string;
+  /** Downloaded on the worker's disk. */
+  present: boolean;
+  /** Resident in GPU memory right now (the CUDA worker keeps one loaded). */
+  loaded: boolean;
+  /** Bytes on disk (measured when present, expected when not) — may be null on old workers. */
+  size_bytes: number | null;
+  /** The worker's own default when the request names no model. */
+  default: boolean;
+  /** The worker accepts a download request for it (allowlist). */
+  downloadable?: boolean;
 }
 export type VariantStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 export interface Variant {
@@ -273,6 +295,13 @@ export interface WorkerInfo {
   model_line: string | null;
   latency_ms: number | null;
   last_seen_at: string | null;
+  /**
+   * P7: this worker manages its own models per request (native MLX, or the CUDA worker). Optional: older
+   * backends omit it, so it reads as false and only native workers get model management.
+   */
+  models_capable?: boolean;
+  /** The models the worker reported (optional: a plain OpenAI-compatible server has none). */
+  models?: WorkerModelRow[] | null;
 }
 export interface Routing {
   fallback: "wait" | "next_ready";

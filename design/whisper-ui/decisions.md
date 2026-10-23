@@ -77,3 +77,18 @@ Owner decisions override `spec.md`. Build agents read this file first.
 | 28 | CPU worker | rejected for now (owner) | Not planned. |
 | 29 | Host helper + "This machine" card (detect, set up, start/stop worker from the app) | **approved** (owner, change 27a mockup, 22 Oct) | A tiny shell + curl helper started by `make up` (both modes), stopped by `make down`, accepting only an allowlist (detect, setup-worker, start, stop, uninstall-worker) via `run/` from the localhost app. System → Workers gets a "This machine" card: detected OS/chip/memory, LM Studio and models, worker state, **Set up this Mac as a worker** (progress → registered as This Mac, default if none). On Linux + NVIDIA (P7) it offers "Start GPU worker". Part of P3.7. |
 | 30 | Mic picker + quiet-mic warning + "no speech on your mic" | **approved** (owner, change 27b mockup, 22 Oct; built with the host helper in P3.7) | Microphone ▾ in the recorder (remembered, matches the system input by default, device name next to You). Warning when You stays near zero for ~20 s while Others has audio. A job with no real speech on the mic says so instead of showing invented lines. |
+
+## Approved 2026-10-23 — Linux / CUDA parity for models (#31a–#31d)
+
+Design only; every row is **approved (owner, 23 Oct)**. Mockup `mockups/linux-models.html`,
+spec `mockups/linux-models.md`, CURRENT vs NEW images `review-out/linux-models/` (2560×1440 and
+390×844, 2×, light + dark), injection `changes/31-linux-models.js`.
+
+| # | Change | Decision | Owner's note |
+|---|---|---|---|
+| 31a | System → Models on Linux: list Turbo + Large-v3 (Mac display names `whisper-large-v3-turbo` / `whisper-large-v3`, sizes **1.6 / 3.1 GB**), keep the **`in VRAM`** chip, Final + Live radios, `Download`/`Cancel`/`Retry download`, `Worker cache: worker/cuda/models → /models`, one-model-in-VRAM note, VRAM-short message naming the program holding the GPU | **approved (owner, 23 Oct)** | Replaces the "nothing to download here" paragraph, which is false: the CUDA worker serves `/download`. |
+| 31b | Recorder → Live model: Large-v3 selectable once installed, hint shows the measured delay (`Turbo ~4 s behind · Large-v3 ~7 s behind (measured)`), Linux wording when not installed | **approved (owner, 23 Oct)** | Change 25 layout unchanged; figures come from `saveLiveDelay` per model (SAMPLE numbers in the review). |
+| 31c | Transcribe header → Model select on Linux (any worker that manages models): `Default · Large-v3` / `Turbo (fast)` / `Large-v3 (more accurate)`, ` · not downloaded` when absent | **approved (owner, 23 Oct)** | Today `showModel = !linux`; the worker already accepts a per-request `model`. |
+| 31d | Missing-model banner on Transcribe and inline in System → Workers: `Large-v3 isn't downloaded on this machine · Download`, progress + Cancel, failed → `Retry download` | **approved (owner, 23 Oct)** | Mac banner language with the Linux noun; needs the download target to accept the CUDA (non-native) worker. |
+
+Not approved by this document. Answers are recorded one change at a time.

@@ -322,8 +322,10 @@ the worker is offline, model_missing or auth_failed (`next_ready`). With `wait` 
 - **Model-managing workers (P7 dual-model):** a native worker, or an `openai_compatible` worker whose `/health` or `/api/system`
   reports a `models` list (our CUDA worker), receives the model per request. `WorkerInfo` gains `models_capable: boolean` and
   `models: {id, name, present, loaded, size_bytes, default, downloadable}[] | null` (false/null for plain OpenAI-compatible
-  servers, which keep their configured model). Live uses Turbo on a CUDA worker (one model in VRAM at a time); a native worker
-  keeps `live_model`. See "Model-managing workers" below for the request field, `/download`, `/config` and the 404/507 semantics.
+  servers, which keep their configured model). Live takes the model per request too (`live_model` or the session's
+  `model`), as on the Mac; a model-managing GPU worker keeps one model resident, so a switch evicts the other
+  (a few seconds once, then the next batch job reloads its own). See "Model-managing workers" below for the request
+  field, `/download`, `/config` and the 404/507 semantics.
 
 - `POST /api/jobs` (multipart field `worker_id`) and MCP `transcribe(worker_id?)` accept an optional `worker_id` (422 if unknown or disabled). If omitted, the default worker is used.
   `Job` gains `worker_id`, `worker_label` (the worker actually used) and `worker_requested` (what was asked for, or null). The MCP result includes `worker`.
@@ -377,9 +379,16 @@ the worker's list by repo id for native, by short id for a model-managing server
   `/v1` `model`, MCP `transcribe(model:)` all take the app key (`turbo` / `large-v3`, or the model name / repo id). The app maps it
   to the worker's id above. `Job.model`, `Variant.model`, the live `model` and the UI pill record the key (`turbo`/`large-v3`) on
   both platforms; a plain server still records its configured model.
-- **Live:** on a CUDA worker Live always uses `large-v3-turbo`, whatever `live_model` or `{model}` says (owner decision: never two
-  CUDA models loaded, so Large-v3 must never be resident while Live is open); the session echoes `model: "turbo"`. A native worker
-  keeps `live_model` / the per-session `model`, as before.
+- **Live model semantics (owner decision 2026-10-23):** Live uses the requested model on every worker that takes a model per
+  request — the session's `model` if given, else the `live_model` setting, default `turbo` — mapped through `worker_id_for`
+  (`large-v3-turbo` / `large-v3` on a model-managing CUDA worker, the MLX repo id on native). The session echoes the key
+  (`turbo` / `large-v3`). A model-managing GPU worker holds one model at a time (`WHISPER_MAX_LOADED=1`): switching Live to
+  `large-v3` evicts `large-v3-turbo` (a few seconds on the first window) and the next batch job reloads Turbo. A model the
+  worker does not have installed is refused before the session opens: `409 {"reason": "model_missing"}` with the model named
+  ("large-v3 isn't downloaded on &lt;worker&gt;"), the same answer as a final job.
+  `live_delay_sec` in `worker.models[]` stays per key and per platform: it is the current Live step plus the smoothed
+  measured window round trip for that model since app start (`null` until a Live window ran with it) — never an estimate.
+  Live is still refused while a batch chunk runs on that worker (`409 reason: "busy"`).
 - **Worker routes (origin, not `/v1`):**
   - `GET /health` and `GET /api/system` carry `models` (rows above), `loaded_models`, `max_loaded`, `idle_unload_min`, `models_root`,
     `download: {status, model_id, bytes, total, error}` and, on `/api/system`, the GPU block (`gpu`, `vram_used_mb`, `vram_total_mb`,
@@ -399,7 +408,8 @@ the worker's list by repo id for native, by short id for a model-managing server
   probe's `models` list says the model is missing; `busy` stays `409`.
 - **Owner decisions in force:** never two CUDA models loaded (`WHISPER_MAX_LOADED=1` in `worker/cuda/docker-compose.yaml`,
   and the code default in `worker/cuda/server.py`; a load evicts the resident model *before* it allocates), idle
-  unload on (`WHISPER_IDLE_UNLOAD_MIN`, default 5 min), `final_model` set to `large-v3` on the GPU box, Live always Turbo.
+  unload on (`WHISPER_IDLE_UNLOAD_MIN`, default 5 min), `final_model` set to `large-v3` on the GPU box, Live switchable
+  (`live_model`, default Turbo — a switch evicts the other model once).
 - **Accepted risk (2026-10-23):** the management routes are unauthenticated at the worker origin, and
   `worker/cuda/docker-compose.yaml` publishes the port on all interfaces. The app-level LAN password is being designed
   separately (design change 31); until it lands, run the CUDA worker on a trusted network only.
@@ -435,14 +445,14 @@ the worker's list by repo id for native, by short id for a model-managing server
 - Filler and silence filters apply to live segments too (mic-island gate on L).
 - Marks: the client keeps `[{t: sec, note: string}]` and sends them with the final upload: `POST /api/jobs` field `marks` (JSON). `Job.marks: {t, note}[]`. `PATCH /api/jobs/{id}` `{marks}` edits them later. Exports: txt-with-timestamps adds `[mm:ss] ⚑ note` lines, srt/vtt add a cue `⚑ note`, json includes `marks`. Documents: the user message interleaves `[MARK mm:ss] note` lines in time order; the default prompts treat them as owner-flagged important moments (highlight; action item or decision when it reads like one). The owner approves the wording diff.
 - **Backend details (built 2026-10-22):**
-  - `POST /api/live/sessions` → `201 {session_id, language, worker_id}` (`language` = null until detected when auto). `worker_id` must be an enabled worker (else 422); none = the default. `503 {"reason":"offline"}` if the worker is offline / model missing / auth failed; `429 {"reason":"too_many"}` above 8 open sessions.
+  - `POST /api/live/sessions` → `201 {session_id, language, worker_id, model}` (`language` = null until detected when auto; `model` = the key used: the session's `model`, else `live_model`, default `turbo`; `409 {"reason":"model_missing"}` when the worker does not have that model installed, the error naming it). `worker_id` must be an enabled worker (else 422); none = the default. `503 {"reason":"offline"}` if the worker is offline / model missing / auth failed; `429 {"reason":"too_many"}` above 8 open sessions.
   - Audio: body ≤ 30 s (`413 too_large`), a multiple of 4 bytes with finite samples (`422 invalid`); `t0` required, ≥ 0; `channel=R` only on a 2-channel session (422). Errors are `{"reason", "error"}` with reason `busy` (409: a batch chunk is on the worker, or the worker itself said busy), `offline` (503), `not_found` (404: unknown, closed or expired; create a new session), `invalid`, `too_large`, `error` (502).
   - **The response is a delta:** the segments that became final with this window plus the current trailing segment (`final:false`, at most one per channel). The previous `final:false` line is either re-sent as final (when this window starts after it, so it can't be re-heard) or replaced by this window's rendering. Times are absolute seconds; starts are monotonic per channel; `speaker` is `you`/`others` on 2-channel sessions, else null.
   - De-dup: a segment ending inside final time (±0.3 s) is dropped; one that starts inside it loses the words repeating the end of the final text (match by words ending the old text and starting the new one; a 1-word match when the time overlap is ~1 word), or is dropped when it re-renders a final line (similarity ≥ 0.75) or is ≥ 80 % old time with no recognisable new words.
   - Language (auto): detection runs on the speech collected so far (1-s stretches with RMS ≥ 0.01, without the prompt), provisionally from 2 s, and is fixed once 10 s of speech are in (p ≥ 0.5). Before the first detection the prompt is not sent (Auto + a Latin-only prompt translates); with a detected or chosen `ar`, the Arabic lead-in applies. If still unsure at 10 s: no more detection, Whisper auto-detects per window and the prompt is used as given (as batch per chunk).
   - Filters: a silent window (every 1-s RMS below the gate) is not sent; L on calls sends only voiced islands (threshold from the mic's last 10 min); filler rules apply with no chunk-end rule (every window "ends", so that rule would drop real "Thanks everyone" lines); the call rule applies on 2-channel sessions.
   - Expiry: no audio for 2 min → the session is gone (404) and its temp files are removed (swept every 15 s).
-  - Warm model: while a session is open on a native worker, its idle unload is held at ≥ 3 min (above the expiry), so the model stays loaded between windows even with `model_idle_unload_min: 0`; the setting is pushed back when the worker's last session ends.
+  - Warm model: while a session is open on a native worker or a model-managing GPU worker, its idle unload is held at ≥ 3 min (above the expiry), so the model stays loaded between windows even with `model_idle_unload_min: 0`; the setting is pushed back when the worker's last session ends.
 - **Marks, backend details:** at most 500, `t` seconds ≥ 0, `note` ≤ 500 characters (whitespace collapsed to one line; empty allowed). Stored sorted by `t`; invalid → 422. `PATCH /api/jobs/{id}` `{"marks": [...]}` replaces them and returns the Job. Retry copies them. A mark goes after the segments that start at or before it. Plain txt has no marks; srt/vtt mark cues last 2 s (`⚑` alone when there is no note); MCP `get_transcript` timestamps/srt/vtt include them. Documents: `[MARK MM:SS] note` lines (just `[MARK MM:SS]` without a note); a long translation's part gets the marks from its first segment up to the next part's first segment.
 - **Prompts:** `GET /api/prompts` items gain `default_changed: bool` and `default_text` (the new default, only when `default_changed`). `default_changed` = the owner's edited text is in use and the shipped default changed since that edit was saved (hash stored with each save; edits saved before tracking count as made against the default current at first boot). `POST /api/prompts/{kind}/reset` = "Use new default".
 

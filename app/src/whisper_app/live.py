@@ -19,8 +19,12 @@ unsure each window is auto-detected by Whisper without the prompt.
 Filters: the filler rules (fillers.apply_filters) and, on calls, the mic voiced-island gate on L and the silence
 gate on R; a silent mono window is not sent either.
 
-Sessions idle for IDLE_EXPIRE_SEC expire. While a session is open on a native worker its idle unload is held at
->= WARM_MIN minutes, so the model stays loaded; it goes back to the setting when the last session ends.
+Sessions idle for IDLE_EXPIRE_SEC expire. While a session is open on a native or model-managing worker its idle
+unload is held at >= WARM_MIN minutes, so the model stays loaded; it goes back to the setting when the last session
+ends.
+
+The model is the session's choice, else `live_model` (default Turbo), mapped per worker (`worker_id_for`) — the same
+rule on the Mac and on a model-managing GPU worker, where the one resident model is swapped when they differ.
 """
 import asyncio
 import logging
@@ -37,7 +41,7 @@ from .channels import GATE_RMS, mic_threshold, span_silent, voiced_islands
 from .config import LANGS
 from .fillers import apply_filters, normalise
 from .ids import ulid
-from .models import DEFAULT_MODEL, DISPLAY, ModelInvalid, check_model, models_capable, used_name, worker_id_for
+from .models import DISPLAY, ModelInvalid, check_model, models_capable, used_name, worker_id_for
 from .jobs import remove_file
 from .rules import clean_segments, prepare_prompt
 from .worker_client import (WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing, WorkerModelNotInstalled,
@@ -265,11 +269,9 @@ class LiveManager:
         if status in ("offline", "auth_failed", "model_missing"):
             raise LiveError(503, "offline", f"worker {row['name']} is {status.replace('_', ' ')}")
         row = self.pool.store.row(row["id"]) or row      # capability from that probe
-        if row["kind"] != "native" and models_capable(row) and model != DEFAULT_MODEL:
-            # P7 dual-model: a GPU worker that manages models can't hold two at once (WHISPER_MAX_LOADED=1), so
-            # Live always runs on Turbo there. A native worker keeps the live_model choice (both models fit).
-            log.info("live: %s can't use %s for live; using %s", row["name"], model, DEFAULT_MODEL)
-            model = DEFAULT_MODEL
+        # The requested model (per-session, else `live_model`, default Turbo) is used on every worker that takes a
+        # model per request. A model-managing GPU worker (our CUDA worker, WHISPER_MAX_LOADED=1) can only keep one
+        # model resident, so switching evicts the other: a few seconds once, and the next batch job reloads its own.
         if await self.pool.model_installed(row, worker_id_for(row, model)) is False:
             raise LiveError(409, "model_missing", f"{DISPLAY[model]} isn't downloaded on {row['name']}")
         sid = ulid()

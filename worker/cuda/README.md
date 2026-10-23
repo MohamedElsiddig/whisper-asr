@@ -76,8 +76,11 @@ Model cache lives in `./models` (3.1 GB, gitignored) so recreates don't re-downl
 - **Don't pin `temperature` to 0.0.** That disables faster-whisper's fallback
   schedule and produces repetition loops on OGG/Opus (Telegram's voice-note format).
   The server only forwards temperature when explicitly set.
-- **One resident model, one GPU.** The `model` field is accepted but ignored, and
-  requests serialise — no batching.
+- **One resident model, one GPU.** The `model` field picks the model per request
+  (`large-v3-turbo` / `large-v3`), but only one stays in VRAM (`WHISPER_MAX_LOADED=1`):
+  switching models unloads the other first, so the first request after a switch pays the
+  load (a few seconds) and the GPU never holds two. Requests serialise — no batching.
+  This is why the console's Live model is switchable but a switch evicts the other model.
 - **Uploads cap at 200 MB** (`MAX_UPLOAD_MB`), roughly 27 minutes of 16 kHz mono.
   Longer recordings: chunk first, or run `transcribe.py` directly.
 - **CUDA libs need the loader path.** The derived image sets

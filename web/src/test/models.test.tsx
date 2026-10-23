@@ -3,11 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import { setStateForTests } from "../api/store";
 import type { Health, HostInfo, JobDetail, Settings, Variant, WorkerInfo, WorkerModel } from "../api/types";
-import { LiveModelSeg, ModelSelect, ModelsSection, SetupBanner } from "../components/Models";
+import { LiveModelSeg, liveModelHint, ModelSelect, ModelsSection, SetupBanner } from "../components/Models";
 import { ModelBanner, WorkersCard } from "../components/Workers";
 import { healthView } from "../lib/health";
 import { modelState } from "../lib/modelState";
-import { workerModels } from "../lib/models";
+import { modelWorker, workerModels } from "../lib/models";
 import { alignRows, summarize, wordDiff } from "../lib/compare";
 import { ComparePage } from "../pages/Compare";
 import { RecorderProvider } from "../lib/RecorderContext";
@@ -40,6 +40,19 @@ const hostInfo = (o: Partial<HostInfo> = {}): HostInfo => ({
   gpu: { vendor: "nvidia", name: "NVIDIA GeForce RTX 4070", docker_gpu: true },
   mode: "app-only", worker: { state: "not_set_up", detail: "app-only mode", worker_id: null }, action: null, ...o,
 });
+/** The CUDA worker (P7): an OpenAI-compatible worker that manages its own models. */
+const cuda = (o: Partial<WorkerInfo> = {}): WorkerInfo => ({
+  id: "wk_cuda", name: "4070 CUDA", kind: "openai_compatible", url: "http://host.docker.internal:9000/v1", has_token: false, token_hint: null,
+  model: null, is_default: true, enabled: true, builtin: false, status: "ready", device: "cuda", model_line: "cuda · large-v3-turbo",
+  latency_ms: 8, last_seen_at: null, models_capable: true, ...o,
+});
+/** The CUDA worker's own model ids (1.6 / 3.1 GB, one resident at a time). */
+const cudaModels = (lv3: Partial<WorkerModel> = {}): WorkerModel[] => [
+  { key: "turbo", model_id: "large-v3-turbo", name: "whisper-large-v3-turbo", size_bytes: 1.621e9, installed: true, loaded: false, download: null, live_delay_sec: 4.2 },
+  { key: "large-v3", model_id: "large-v3", name: "whisper-large-v3", size_bytes: 3.090e9, installed: false, loaded: false, download: null, live_delay_sec: null, ...lv3 },
+];
+const cudaHealth = (w: Partial<Health["worker"]> = {}, extra: Partial<Health> = {}) =>
+  health({ lmstudio: false, models_dir: "/models", models: cudaModels(), ...w }, extra);
 
 describe("models state", () => {
   it("derives both models, also from a pre-P3.7 health", () => {
@@ -89,19 +102,73 @@ describe("System → Models", () => {
     await waitFor(() => expect(save).toHaveBeenCalledWith({ final_model: "large-v3" }));
     expect(screen.getByText(/live ~9 s behind/)).toBeInTheDocument();
   });
-  it("Linux: models come from the CUDA worker — no MLX rows, downloads or progress, just a note", () => {
+  it("Linux: lists both models, the worker cache path, and downloads through the CUDA worker", async () => {
     act(() => setStateForTests({
-      host: hostInfo(), workers: [wk()], settings: settings(),
-      health: health({ lmstudio: false, models_dir: null, models: models({ download: { status: "running", bytes: 1.271e9, total: 3.1e9, error: null } }) }),
+      host: hostInfo(), workers: [cuda()], settings: settings({ final_model: "large-v3", live_model: "turbo" }),
+      health: cudaHealth(),
     }));
+    const dl = vi.spyOn(api, "downloadModel").mockResolvedValue({});
+    vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
     render(<ModelsSection />);
     expect(screen.getByText("Models")).toBeInTheDocument();
-    expect(screen.getByText(/provided by the CUDA worker/)).toBeInTheDocument();
     expect(screen.getByText("worker/cuda/models")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Download/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
-    expect(screen.queryByRole("group", { name: "Final transcripts:" })).not.toBeInTheDocument();
+    expect(screen.getByText("/models")).toBeInTheDocument();
+    expect(screen.getByText("whisper-large-v3-turbo")).toBeInTheDocument();
+    expect(screen.getByText("whisper-large-v3")).toBeInTheDocument();
+    expect(screen.getByText("1.6 GB")).toBeInTheDocument();
+    expect(screen.getByText("3.1 GB")).toBeInTheDocument();
+    expect(screen.getByText("Live")).toBeInTheDocument();
+    expect(screen.getByText("not downloaded")).toBeInTheDocument();
+    expect(screen.getByText(/Only one model stays in VRAM/)).toBeInTheDocument();
     expect(screen.queryByText(/App models folder:|Saved to/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Download$/ }));
+    await waitFor(() => expect(dl).toHaveBeenCalledWith("wk_cuda", "large-v3"));
+  });
+  it("Linux: download progress with Cancel, the in-VRAM chip, and a failure that offers Retry", async () => {
+    act(() => setStateForTests({
+      host: hostInfo(), workers: [cuda()], settings: settings({ final_model: "large-v3" }),
+      health: cudaHealth({ models: cudaModels({ download: { status: "running", bytes: 1.271e9, total: 3.1e9, error: null, model_id: "large-v3" } }) }),
+    }));
+    const cancel = vi.spyOn(api, "cancelDownload").mockResolvedValue({});
+    vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
+    const { unmount } = render(<ModelsSection />);
+    expect(screen.getByRole("progressbar", { name: "Large-v3 download" })).toHaveAttribute("aria-valuenow", "41");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(cancel).toHaveBeenCalledWith("wk_cuda"));
+    unmount();
+    act(() => setStateForTests({ health: cudaHealth({ models: cudaModels({ download: { status: "failed", bytes: 1.9e9, total: 3.1e9, error: "connection reset", model_id: "large-v3" } }) }) }));
+    render(<ModelsSection />);
+    expect(screen.getByText("Download failed: connection reset")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Retry download/ })).toBeInTheDocument();
+  });
+  it("Linux: the in-VRAM chip follows the worker, and only a real VRAM error gets the amber block", () => {
+    act(() => setStateForTests({
+      host: hostInfo(), workers: [cuda()], settings: settings({ final_model: "large-v3" }),
+      health: cudaHealth({ models: cudaModels({ installed: true, loaded: true }) }),
+    }));
+    vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
+    const { unmount } = render(<ModelsSection />);
+    expect(screen.getByText("in VRAM")).toBeInTheDocument();
+    unmount();
+    act(() => setStateForTests({
+      health: cudaHealth({ models: cudaModels({ download: { status: "failed", bytes: 0, total: 3.1e9, error: "not enough VRAM: 4200 MB needed, 3050 MB free", model_id: "large-v3" } }) }),
+    }));
+    render(<ModelsSection />);
+    expect(screen.getByText(/Not enough VRAM to load Large-v3\./)).toBeInTheDocument();
+    expect(screen.getByText(/not enough VRAM: 4200 MB needed/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByText(/Download failed:/)).not.toBeInTheDocument();
+  });
+  it("Linux: with Large-v3 installed both defaults can be set", async () => {
+    act(() => setStateForTests({
+      host: hostInfo(), workers: [cuda()], settings: settings({ final_model: "large-v3", live_model: "turbo" }),
+      health: cudaHealth({ models: cudaModels({ installed: true }) }),
+    }));
+    const save = vi.spyOn(api, "saveSettings").mockImplementation(async (p) => settings(p));
+    render(<ModelsSection />);
+    expect(screen.getByText("Final")).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole("group", { name: "Live:" })).getByRole("radio", { name: "Large-v3" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ live_model: "large-v3" }));
   });
 });
 
@@ -116,15 +183,44 @@ describe("Transcribe: Model select and Live model", () => {
     rerender(<ModelSelect value="" onChange={() => {}} />);
     expect(within(sel).getByRole("option", { name: "Large-v3 (more accurate)" })).not.toBeDisabled();
   });
-  it("Linux: no Model select — the CUDA worker owns the model, the Worker select picks the machine", () => {
+  it("Linux: the Model select shows for a worker that manages models (CUDA), with the worker's own state", () => {
     act(() => setStateForTests({
       host: hostInfo(),
-      workers: [wk(), wk({ id: "wk_cuda", name: "4070 CUDA", kind: "openai_compatible", builtin: false, is_default: true, has_token: false })],
+      workers: [cuda()],
+      health: cudaHealth(), settings: settings({ final_model: "large-v3" }),
+    }));
+    render(<RecorderProvider confirmFn={() => true}><NewTranscription /></RecorderProvider>);
+    const model = screen.getByRole("combobox", { name: "Model" });
+    expect(within(model).getByRole("option", { name: "Default · Large-v3" })).toBeInTheDocument();
+    expect(within(model).getByRole("option", { name: "Turbo (fast)" })).not.toBeDisabled();
+    expect(within(model).getByRole("option", { name: /Large-v3 \(more accurate\) · not downloaded/ })).toBeDisabled();
+    expect(screen.getByRole("combobox", { name: "Worker" })).toHaveDisplayValue("Default · 4070 CUDA");
+  });
+  it("Linux: a plain OpenAI-compatible worker keeps the Model select hidden", () => {
+    act(() => setStateForTests({
+      host: hostInfo(),
+      workers: [cuda({ models_capable: false })],
       health: health(), settings: settings(),
     }));
     render(<RecorderProvider confirmFn={() => true}><NewTranscription /></RecorderProvider>);
     expect(screen.queryByRole("combobox", { name: "Model" })).not.toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "Worker" })).toHaveDisplayValue("Default · 4070 CUDA");
+    expect(screen.getByRole("combobox", { name: "Worker" })).toBeInTheDocument();
+  });
+  it("Live hint: measured delays, the words before any measurement, and a missing Large-v3", () => {
+    const withDelays = (turbo: number | null, large: number | null, installed = true) =>
+      workerModels(cudaHealth({ models: [
+        { key: "turbo", model_id: "large-v3-turbo", size_bytes: 1.621e9, installed, live_delay_sec: turbo },
+        { key: "large-v3", model_id: "large-v3", size_bytes: 3.090e9, installed, live_delay_sec: large },
+      ] }));
+    expect(liveModelHint(withDelays(4.2, 7))).toBe("Turbo ~4 s behind · Large-v3 ~7 s behind (measured)");
+    expect(liveModelHint(withDelays(null, null))).toBe("Turbo: shortest delay · Large-v3: better text, more delay");
+    expect(liveModelHint(withDelays(null, null, false))).toBe("Turbo: shortest delay · download Large-v3 (3.1 GB) in System → Models");
+    // a measured Turbo delay survives the download hint (it is real data, not a guess)
+    const missing = workerModels(cudaHealth({ models: [
+      { key: "turbo", model_id: "large-v3-turbo", size_bytes: 1.621e9, installed: true, live_delay_sec: 4.2 },
+      { key: "large-v3", model_id: "large-v3", size_bytes: 3.090e9, installed: false, live_delay_sec: null },
+    ] }));
+    expect(liveModelHint(missing)).toBe("Turbo ~4 s behind · download Large-v3 (3.1 GB) in System → Models");
   });
   it("Live model row: Turbo / Large-v3, remembered", () => {
     localStorage.setItem("liveOn", "on");
@@ -179,6 +275,122 @@ describe("setup missing and model missing", () => {
     expect(screen.getByText("whisper-large-v3")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Download Large-v3" }));
     await waitFor(() => expect(dl).toHaveBeenCalledWith("wk_mac", LV3));
+  });
+});
+
+describe("31d: missing Large-v3 on the CUDA worker", () => {
+  const linux = (w: Partial<Health["worker"]> = {}, s: Partial<Settings> = {}) =>
+    act(() => setStateForTests({
+      host: hostInfo(), workers: [cuda()], routing: { fallback: "next_ready" },
+      health: cudaHealth(w), settings: settings({ final_model: "large-v3", live_model: "turbo", ...s }),
+    }));
+
+  it("names the model that is missing and downloads it through the CUDA worker", async () => {
+    linux();
+    const dl = vi.spyOn(api, "downloadModel").mockResolvedValue({});
+    vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
+    render(<ModelBanner />);
+    expect(screen.getByText("Large-v3 isn't downloaded on this machine")).toBeInTheDocument();
+    expect(screen.getByText("Turbo keeps working until it's here — 3.1 GB.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Download Large-v3" }));
+    await waitFor(() => expect(dl).toHaveBeenCalledWith("wk_cuda", "large-v3"));
+  });
+  it("shows progress with Cancel while downloading", async () => {
+    linux({ models: cudaModels({ download: { status: "running", bytes: 1.271e9, total: 3.1e9, error: null, model_id: "large-v3" } }) });
+    const cancel = vi.spyOn(api, "cancelDownload").mockResolvedValue({});
+    vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
+    render(<ModelBanner />);
+    expect(screen.getByText("Downloading Large-v3")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "Large-v3 download" })).toHaveAttribute("aria-valuenow", "41");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(cancel).toHaveBeenCalledWith("wk_cuda"));
+  });
+  it("offers Retry after a failure and Download again after a cancel, and goes away once installed", () => {
+    linux({ models: cudaModels({ download: { status: "failed", bytes: 1.9e9, total: 3.1e9, error: "connection reset", model_id: "large-v3" } }) });
+    const { unmount } = render(<ModelBanner />);
+    expect(screen.getByText("Large-v3 download failed")).toBeInTheDocument();
+    expect(screen.getByText("connection reset. Turbo keeps working.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Retry download/ })).toBeInTheDocument();
+    unmount();
+    linux({ models: cudaModels({ download: { status: "cancelled", bytes: 0, total: 3.1e9, error: null, model_id: "large-v3" } }) });
+    render(<ModelBanner />);
+    expect(screen.getByText("Large-v3 download cancelled")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download Large-v3 again" })).toBeInTheDocument();
+  });
+  it("stays away when Large-v3 is installed or nothing is configured to use it", () => {
+    linux({ models: cudaModels({ installed: true, loaded: true }) });
+    const { container } = render(<ModelBanner />);
+    expect(container).toBeEmptyDOMElement();
+    linux({}, { final_model: "turbo", live_model: "turbo" });
+    const second = render(<ModelBanner />);
+    expect(second.container).toBeEmptyDOMElement();
+  });
+  it("appears inline under the CUDA worker row, and only there", () => {
+    linux();
+    render(<WorkersCard />);
+    expect(screen.getByText("Large-v3 isn't downloaded on this machine")).toBeInTheDocument();
+    expect(screen.getByText("Turbo keeps working · 3.1 GB")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download Large-v3" })).toBeInTheDocument();
+  });
+});
+
+describe("31a–31d review fixes", () => {
+  /** What /api/workers really returns on Linux: the builtin "This Mac" row is still there, switched off. */
+  const mac = (o: Partial<WorkerInfo> = {}) => wk({ is_default: false, enabled: false, status: "offline", ...o });
+
+  it("downloads through the enabled worker when the disabled builtin row comes first", async () => {
+    expect(modelWorker([mac(), cuda()])?.id).toBe("wk_cuda");
+    expect(modelWorker([mac({ is_default: true }), cuda({ is_default: false })])?.id).toBe("wk_cuda");
+    act(() => setStateForTests({
+      host: hostInfo(), workers: [mac(), cuda()], settings: settings({ final_model: "large-v3", live_model: "turbo" }),
+      health: cudaHealth(),
+    }));
+    const dl = vi.spyOn(api, "downloadModel").mockResolvedValue({});
+    vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
+    render(<ModelsSection />);
+    fireEvent.click(screen.getByRole("button", { name: /^Download$/ }));
+    await waitFor(() => expect(dl).toHaveBeenCalledWith("wk_cuda", "large-v3"));
+  });
+
+  it("the Mac keeps the builtin native worker as the download target", () => {
+    expect(modelWorker([wk(), cuda({ is_default: false })])?.id).toBe("wk_mac");
+  });
+
+  it("Linux with a plain OpenAI-compatible default: no CUDA banner, no Download button", () => {
+    const plain = cuda({ id: "wk_oai", name: "OpenAI server", models_capable: false, models: null });
+    act(() => setStateForTests({
+      host: hostInfo(), workers: [mac(), plain], routing: { fallback: "next_ready" },
+      // a plain server lists no models: only its own model, and that one is present
+      health: health({ model_present: true, models: undefined }), settings: settings({ final_model: "large-v3" }),
+    }));
+    const { container } = render(<ModelBanner />);
+    expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByText(/isn't downloaded on this machine/)).not.toBeInTheDocument();
+    render(<WorkersCard />);
+    expect(screen.queryByRole("button", { name: /Download/ })).not.toBeInTheDocument();
+  });
+
+  it("while the host helper hasn't answered ('unknown') the CUDA banner waits, then appears on Linux", () => {
+    act(() => setStateForTests({
+      host: hostInfo({ platform: "unknown", os: null, gpu: null }), workers: [mac(), cuda()],
+      settings: settings({ final_model: "large-v3", live_model: "turbo" }), health: cudaHealth(),
+    }));
+    const { container } = render(<ModelBanner />);
+    expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByText(/isn't downloaded on this machine/)).not.toBeInTheDocument();
+    act(() => setStateForTests({ host: hostInfo() }));
+    expect(screen.getByText("Large-v3 isn't downloaded on this machine")).toBeInTheDocument();
+  });
+
+  it("Turbo used for both Live and Final reads Live · Final", () => {
+    act(() => setStateForTests({
+      host: hostInfo(), workers: [mac(), cuda()], settings: settings({ final_model: "turbo", live_model: "turbo" }),
+      health: cudaHealth(),
+    }));
+    render(<ModelsSection />);
+    expect(screen.getByText("Live · Final")).toBeInTheDocument();
+    expect(screen.queryByText("Final")).not.toBeInTheDocument();
+    expect(screen.queryByText("Live")).not.toBeInTheDocument();
   });
 });
 

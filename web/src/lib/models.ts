@@ -5,7 +5,8 @@
  */
 import { useRef } from "react";
 import { useStore } from "../api/store";
-import type { DownloadState, Health, ModelKey, WorkerModel } from "../api/types";
+import type { DownloadState, Health, ModelKey, Settings, WorkerInfo, WorkerModel } from "../api/types";
+import { fmtBytes } from "./format";
 
 export interface ModelMeta {
   key: ModelKey;
@@ -34,10 +35,15 @@ export function modelKeyOf(s: string | null | undefined): ModelKey | null {
   return null;
 }
 
+/** Model size in the app's format: 1.6 GB / 3.1 GB (owner decision 31a: one decimal, not 1.61/3.09). */
+export const modelGb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : fmtBytes(b));
+
 export interface ModelView extends WorkerModel {
   meta: ModelMeta;
   downloading: boolean;
   pct: number;
+  /** Resident on the GPU right now (only the CUDA worker reports it per model). */
+  loaded: boolean;
 }
 
 /** Both models with installed/download state. */
@@ -54,6 +60,7 @@ export function workerModels(h: Health | null): ModelView[] {
       model_id: m.model_id ?? meta.repo,
       size_bytes: m.size_bytes ?? meta.size,
       installed: !!m.installed,
+      loaded: !!m.loaded,
       download: d,
       live_delay_sec: m.live_delay_sec ?? null,
       meta,
@@ -84,6 +91,82 @@ export function useWorkerModels(): ModelView[] {
 }
 
 export const isInstalled = (list: ModelView[], k: ModelKey) => !!list.find((m) => m.key === k)?.installed;
+
+/**
+ * The worker that owns the models: the native "This Mac" on the Mac (builtin first, then the default native
+ * worker), else a worker that manages its own models (the CUDA worker under 31a). The Mac keeps precedence.
+ * A disabled row is never a target: on Linux the builtin "This Mac" row still exists (and comes first in
+ * `/api/workers`) but is switched off, so it would point downloads at a worker that isn't there.
+ */
+export function modelWorker(list: WorkerInfo[] | null | undefined): WorkerInfo | null {
+  const on = (list ?? []).filter((w) => w.enabled);
+  return (
+    on.find((w) => w.builtin && w.kind === "native") ??
+    on.find((w) => w.is_default && w.kind === "native") ??
+    on.find((w) => w.is_default && !!w.models_capable) ??
+    on.find((w) => !!w.models_capable) ??
+    null
+  );
+}
+
+/**
+ * 31d: the DEFAULT worker when it manages models without being the native MLX worker — i.e. the CUDA worker
+ * (`/download` lives there, health reports its per-model state). Native workers also report `models_capable`,
+ * so `kind` keeps the Mac and a remote Mac worker on the Mac banner.
+ */
+export function managedWorker(w: WorkerInfo | null | undefined): WorkerInfo | null {
+  return w && w.enabled && !!w.models_capable && w.kind !== "native" ? w : null;
+}
+
+/** The default worker's model manager, when the default one is (a plain OpenAI-compatible server is not). */
+export function managedDefault(list: WorkerInfo[] | null | undefined): WorkerInfo | null {
+  return managedWorker(list?.find((w) => w.is_default));
+}
+
+/**
+ * Where a download goes: the default worker when it can take one (native, or the CUDA worker), else the model
+ * owner from `modelWorker`. Disabled rows are skipped in both steps.
+ */
+export function downloadWorker(list: WorkerInfo[] | null | undefined): WorkerInfo | null {
+  const def = list?.find((w) => w.is_default && w.enabled) ?? null;
+  return def && (def.kind === "native" || !!def.models_capable) ? def : modelWorker(list);
+}
+
+/** A native worker is the only thing the change-11 (Mac) banner describes. */
+export const hasNative = (list: WorkerInfo[] | null | undefined) => (list ?? []).some((w) => w.enabled && w.kind === "native");
+
+
+/** 31d: the banner's state for the configured model a model-managing worker can't serve yet. */
+export type ModelNeed =
+  | { kind: "none" }
+  | { kind: "missing"; model: ModelView; other: ModelView }
+  | { kind: "downloading"; model: ModelView; other: ModelView; pct: number; bytes: number; total: number }
+  | { kind: "failed"; model: ModelView; other: ModelView; error: string }
+  | { kind: "cancelled"; model: ModelView; other: ModelView };
+
+/**
+ * 31d: on a worker that manages models (the CUDA worker), the model the app is configured to use (Final or Live)
+ * that isn't installed — with the other model as the fallback that "keeps working". Large-v3 wins: it is the
+ * optional model, so with nothing installed at all the older Mac banner keeps covering the setup case.
+ */
+export function missingModel(models: ModelView[], settings: Settings | null): ModelNeed {
+  const wanted = MODEL_KEYS.filter((k) => settings?.final_model === k || settings?.live_model === k);
+  const order = [...wanted].sort((a, b) => (a === "large-v3" ? -1 : b === "large-v3" ? 1 : 0));
+  for (const k of order) {
+    const m = models.find((x) => x.key === k);
+    const other = models.find((x) => x.key !== k && x.installed);
+    if (!m || m.installed || !other) continue;
+    const d = m.download;
+    const total = d?.total || m.size_bytes;
+    if (d?.status === "running") {
+      return { kind: "downloading", model: m, other, bytes: d.bytes, total, pct: total ? Math.min(100, Math.round((d.bytes / total) * 100)) : 0 };
+    }
+    if (d?.status === "failed") return { kind: "failed", model: m, other, error: d.error || "download failed" };
+    if (d?.status === "cancelled") return { kind: "cancelled", model: m, other };
+    return { kind: "missing", model: m, other };
+  }
+  return { kind: "none" };
+}
 
 /** Fresh Mac: the native worker environment isn't installed. */
 export function setupMissing(h: Health | null): boolean {

@@ -42,10 +42,10 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
   const noSetup = useStore((s) => setupMissing(s.health));
   const models = useWorkerModels();
   const linux = isLinux(useHostPlatform());
-  // The Model select applies to this Mac's local models (native workers); remote workers pick their own model.
-  // On Linux the CUDA worker container owns the model, so there is no local model choice at all.
+  // 31c: the Model select follows the worker, not the platform: a worker that manages its own models (the
+  // native MLX worker, or the CUDA worker on Linux) takes a per-request model. Other workers pick their own.
   const target = workerId ? workers?.find((w) => w.id === workerId) : defaultWorker(workers);
-  const showModel = !linux && (!target || target.kind === "native");
+  const showModel = !target || target.kind === "native" || !!target.models_capable;
   const modelOut = showModel && model && isInstalled(models, model as ModelKey) ? model : null;
   const [over, setOver] = useState(false);
   const upload = useUpload();
@@ -131,7 +131,8 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
             ))}
           </div>
           <WorkerSelect value={workerId} onChange={setWorkerId} disabled={noSetup} />
-          {showModel && <ModelSelect value={model} onChange={setModel} disabled={noSetup} />}
+          {/* 31c: wide only on Linux — the Mac header layout stays exactly as reviewed in change 26. */}
+          {showModel && <ModelSelect value={model} onChange={setModel} disabled={noSetup} wide={linux} />}
           <label className="field">
             <Icon name="tag" />
             <span className="sr">Names and terms</span>

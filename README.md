@@ -93,7 +93,7 @@ Tools: `transcribe`, `get_transcript`, `list_jobs`, `generate_documents`, `get_d
 |---|---|
 | `app/` | FastAPI backend, queue, chunking, filters, live sessions, MCP, document generation (+ tests) |
 | `worker/` | Native MLX worker, supervisor, setup script and host helper |
-| `worker/cuda/` | Linux/NVIDIA (CUDA) worker + its own dashboard, vendored from the homelab repo. **P7, not yet supported end to end** — see `docs/HANDOFF.md` → "P7 merge audit" |
+| `worker/cuda/` | Linux/NVIDIA (CUDA) worker + its own dashboard, vendored from the homelab repo. Runs on the laptop with the app (P7 in progress): Turbo + Large-v3, one model resident, VRAM and model download from the console. See `docs/HANDOFF.md` → "P7 built" |
 | `web/` | React + Vite + TypeScript console (+ tests) |
 | `docs/` | Architecture, API contract, document prompts, handoff notes, progress checklist |
 | `design/whisper-ui/` | Design review: mockups, spec, owner decisions, review tooling (runs in Docker) |

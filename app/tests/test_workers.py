@@ -570,18 +570,82 @@ async def test_cuda_final_job_sends_large_v3_and_records_the_key(cw, cuda_stt, w
     assert turbo["model"] == "turbo" and cuda_stt.requests[-1]["model"] == "large-v3-turbo"
 
 
-async def test_cuda_live_always_uses_turbo(cw, cuda_stt):
+async def live_window(h, sid, sec=4.0):
     import numpy as np
+    r = await h.client.post(f"/api/live/sessions/{sid}/audio?t0=0",
+                            content=np.full(int(sec * 16000), 0.1, dtype="<f4").tobytes())
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_cuda_live_uses_the_requested_model(cw, cuda_stt):
+    """Owner decision 2026-10-23: Live on a model-managing worker is switchable like on the Mac."""
     cuda_stt.models[1]["present"] = True
     w = await add_remote(cw)
     r = await cw.client.post("/api/live/sessions", json={"channels": 1, "language": "en", "worker_id": w["id"],
                                                           "model": "large-v3"})
     assert r.status_code == 201, r.text
-    assert r.json()["model"] == "turbo"                              # Large-v3 is never used for Live
-    audio = np.full(4 * 16000, 0.1, dtype="<f4").tobytes()
-    r = await cw.client.post(f"/api/live/sessions/{r.json()['session_id']}/audio?t0=0", content=audio)
-    assert r.status_code == 200, r.text
+    assert r.json()["model"] == "large-v3"                            # the key, not Turbo
+    await live_window(cw, r.json()["session_id"])
+    assert cuda_stt.requests[-1]["model"] == "large-v3"               # the worker's own id for it
+    # the default stays Turbo: a new session goes back to large-v3-turbo (the load evicts large-v3 at the worker)
+    r = await cw.client.post("/api/live/sessions", json={"channels": 1, "language": "en", "worker_id": w["id"]})
+    assert r.json()["model"] == "turbo"
+    await live_window(cw, r.json()["session_id"], 8.0)
     assert cuda_stt.requests[-1]["model"] == "large-v3-turbo"
+
+
+async def test_cuda_live_follows_the_live_model_setting_and_the_session_override(cw, cuda_stt):
+    cuda_stt.models[1]["present"] = True
+    w = await add_remote(cw)
+    await cw.client.put("/api/settings", json={"live_model": "large-v3"})
+    r = await cw.client.post("/api/live/sessions", json={"channels": 1, "language": "en", "worker_id": w["id"]})
+    assert r.json()["model"] == "large-v3"                            # the setting is honoured on CUDA
+    await live_window(cw, r.json()["session_id"])
+    assert cuda_stt.requests[-1]["model"] == "large-v3"
+    r = await cw.client.post("/api/live/sessions", json={"channels": 1, "language": "en", "worker_id": w["id"],
+                                                          "model": "turbo"})
+    assert r.json()["model"] == "turbo"                               # the per-session choice wins over the setting
+    await live_window(cw, r.json()["session_id"], 8.0)
+    assert cuda_stt.requests[-1]["model"] == "large-v3-turbo"
+
+
+async def test_plain_live_session_gets_no_per_request_model(hw, stt):
+    """A plain OpenAI-compatible worker (no `models_root`/`max_loaded` marker) keeps its own configured model:
+    Live must not send the app-side keys (`large-v3-turbo`/`large-v3`) for the default or an explicitly requested
+    model — the request carries only the worker's configured model."""
+    w = await add_remote(hw)
+    await hw.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
+    row = _worker_row((await hw.client.get("/api/workers")).json(), w["id"])
+    assert row["models_capable"] is False
+
+    r = await hw.client.post("/api/live/sessions", json={"channels": 1, "language": "en"})
+    assert r.status_code == 201, r.text
+    assert r.json()["worker_id"] == w["id"]                       # the plain worker became the default
+    assert r.json()["model"] == "Systran/faster-whisper-large-v3"  # its configured model, not a key
+    body = await live_window(hw, r.json()["session_id"])
+    assert body["segments"] and stt.requests[-1]["model"] == "Systran/faster-whisper-large-v3"
+
+    r = await hw.client.post("/api/live/sessions", json={"channels": 1, "language": "en", "model": "large-v3"})
+    assert r.status_code == 201, r.text
+    assert r.json()["model"] == "Systran/faster-whisper-large-v3"  # a per-session key is not pushed either
+    await live_window(hw, r.json()["session_id"], 8.0)
+    assert {x["model"] for x in stt.requests} == {"Systran/faster-whisper-large-v3"}
+
+
+async def test_cuda_live_delay_is_recorded_per_model_key(cw, cuda_stt):
+    """`live_delay_sec` is per key and only from measured round trips (UI 31b: "Large-v3 ~7 s behind (measured)")."""
+    cuda_stt.models[1]["present"] = True
+    w = await add_remote(cw)
+    await cw.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
+    await cw.svc.health.refresh()
+    sid = (await cw.client.post("/api/live/sessions", json={"channels": 1, "language": "en",
+                                                             "model": "large-v3"})).json()["session_id"]
+    await live_window(cw, sid)
+    models = {m["key"]: m for m in (await cw.client.get("/api/health")).json()["worker"]["models"]}
+    assert models["large-v3"]["installed"] is True
+    assert 4.0 <= models["large-v3"]["live_delay_sec"] < 5.0          # balanced step 4 s + the measured window RTT
+    assert models["turbo"]["live_delay_sec"] is None                  # never measured for Turbo
 
 
 async def test_cuda_model_not_installed_is_409_before_queueing(cw, cuda_stt, wav):
@@ -590,8 +654,10 @@ async def test_cuda_model_not_installed_is_409_before_queueing(cw, cuda_stt, wav
         r = await cw.client.post("/api/jobs", files={"file": ("a.wav", f, "audio/wav")},
                                  data={"worker_id": w["id"], "model": "large-v3"})
     assert r.status_code == 409 and "isn't downloaded" in r.json()["error"]
-    assert (await cw.client.post("/api/live/sessions", json={"worker_id": w["id"], "model": "large-v3"})).json()[
-        "model"] == "turbo"                                            # Live is turbo, so it is fine
+    r = await cw.client.post("/api/live/sessions", json={"worker_id": w["id"], "model": "large-v3"})
+    assert r.status_code == 409 and r.json()["reason"] == "model_missing"
+    assert "large-v3 isn't downloaded" in r.json()["error"]          # the Live error names the model
+    assert (await cw.client.post("/api/live/sessions", json={"worker_id": w["id"]})).json()["model"] == "turbo"
 
 
 async def test_cuda_download_and_cancel_are_proxied(cw, cuda_stt):

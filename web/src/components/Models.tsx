@@ -1,24 +1,25 @@
 /**
  * P3.7 (change 26 + owner modification): local models section, model selects, the Live model control,
- * and the fresh-Mac setup banner.
+ * and the fresh-Mac setup banner. Change 31a–31c: the same card and controls on the Linux/CUDA worker.
  */
 import { useId, useState } from "react";
 import { api } from "../api/client";
 import { loadHealth, setSettings, useStore } from "../api/store";
-import type { ModelKey, Settings, WorkerInfo } from "../api/types";
-import { fmtBytes, fmtLeft, fmtProgressBytes } from "../lib/format";
-import { isInstalled, MODEL_KEYS, MODELS, modelsFolder, readLiveDelay, setupMissing, useRateLeft, useWorkerModels, type ModelView } from "../lib/models";
+import type { ModelKey, Settings } from "../api/types";
+import { fmtLeft, fmtProgressBytes } from "../lib/format";
+import { isInstalled, MODEL_KEYS, MODELS, modelGb, modelsFolder, modelWorker, readLiveDelay, setupMissing, useRateLeft, useWorkerModels, type ModelView } from "../lib/models";
 import { useRecorderCtx } from "../lib/RecorderContext";
 import { CopyButton } from "./ExportBar";
 import { Icon } from "./Icons";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : fmtBytes(b));
 
-/** The native worker that owns the models: the builtin "This Mac", else the default native worker. */
-export function modelWorker(list: WorkerInfo[] | null | undefined): WorkerInfo | null {
-  return list?.find((w) => w.builtin && w.kind === "native") ?? list?.find((w) => w.is_default && w.kind === "native") ?? null;
-}
+/** 31a: the host folder behind the worker's `/models` (compose default; backend ask: `models_dir_host`). */
+const CUDA_CACHE_HOST = "worker/cuda/models";
+const VRAM_RE = /\bvram\b/i;
+
+/** The VRAM-short block appears only when the worker's own error says VRAM — it is never guessed. */
+const vramError = (text: string | null | undefined) => (text && VRAM_RE.test(text) ? text : null);
 
 function useModelDownload() {
   const workers = useStore((s) => s.workers);
@@ -73,7 +74,70 @@ async function saveModelSetting(p: Pick<Settings, "final_model"> | Pick<Settings
   setSettings(await api.saveSettings(p));
 }
 
-/** System → Worker (this Mac) → Models. On Linux the CUDA worker owns the models. */
+/** One model row: name · size · speed · status/tags, plus the download error or the VRAM-short block. */
+function ModelRow({ m, linux, offline, noSetup, uses, dl, anyDownloading }: {
+  m: ModelView;
+  linux: boolean;
+  offline: boolean;
+  noSetup: boolean;
+  uses: string[];
+  dl: ReturnType<typeof useModelDownload>;
+  anyDownloading: boolean;
+}) {
+  const e = dl.err?.key === m.key ? dl.err.text : m.download?.status === "failed" ? m.download.error || "download failed" : null;
+  const vram = linux ? vramError(e) : null;
+  const delay = m.installed && !linux ? delayText(m) : null;
+  const btn = (
+    <button type="button" className="btn sm" disabled={!dl.canStart || dl.busy === m.key || anyDownloading} title={anyDownloading ? "One download at a time" : undefined} onClick={() => dl.start(m)}>
+      {dl.busy === m.key ? <span className="spin" aria-hidden="true" /> : <Icon name="dl" />}
+      {e ? "Retry download" : m.download?.status === "cancelled" ? "Download again" : "Download"}
+    </button>
+  );
+  let status;
+  if (offline) {
+    status = <span className="wsdot off"><span className="dot" />not available</span>;
+  } else if (noSetup) {
+    status = <span className="wsdot warn"><span className="dot" />not set up</span>;
+  } else if (m.downloading) {
+    status = <DownloadProgress m={m} busy={dl.busy === m.key} onCancel={() => dl.cancel(m)} />;
+  } else if (m.installed) {
+    status = (
+      <>
+        <span className="wsdot ok"><span className="dot" />installed</span>
+        {uses.map((u) => <span className="tag" key={u}>{u}</span>)}
+        {linux && m.loaded && <span className="mem"><span className="dot" />in VRAM</span>}
+      </>
+    );
+  } else {
+    status = (
+      <>
+        {linux && <span className={`wsdot ${e ? "bad" : "off"}`}><span className="dot" />not downloaded</span>}
+        {btn}
+      </>
+    );
+  }
+  return (
+    <li className="mrow">
+      <div className="mid"><code>{m.meta.name}</code><span className="mnm">{m.meta.label}</span></div>
+      <span className="msz">{modelGb(m.size_bytes)}</span>
+      <span className="mspd">
+        {m.meta.speed}
+        {delay && <span className="mdelay"> · {delay}</span>}
+      </span>
+      <span className="mst">{status}</span>
+      {vram ? (
+        <div className="mvram" role="alert">
+          <span><b>Not enough VRAM to load {m.meta.label}.</b> {vram}</span>
+          <button type="button" className="btn sm" disabled={dl.busy === m.key} onClick={() => dl.start(m)}>Retry</button>
+        </div>
+      ) : (
+        e && <span className="merr" role="alert">{`Download failed: ${e}`}</span>
+      )}
+    </li>
+  );
+}
+
+/** System → Worker → Models. Mac: LM Studio folder. Linux: the CUDA worker's own cache and `/download`. */
 export function ModelsSection() {
   const h = useStore((s) => s.health);
   const host = useStore((s) => s.host);
@@ -81,8 +145,10 @@ export function ModelsSection() {
   const settings = useStore((s) => s.settings);
   const models = useWorkerModels();
   const dl = useModelDownload();
-  const noSetup = setupMissing(h);
+  // The Mac worker environment doesn't exist on Linux: the CUDA worker arrives as an ordinary worker.
+  const noSetup = !linux && setupMissing(h);
   const folder = modelsFolder(h);
+  const cache = h?.worker.models_dir || "/models";
   const finalM: ModelKey = settings?.final_model ?? "turbo";
   const liveM: ModelKey = settings?.live_model ?? "turbo";
   const [saving, setSaving] = useState(false);
@@ -100,66 +166,42 @@ export function ModelsSection() {
     }
   };
   const anyDownloading = models.some((m) => m.downloading);
+  const offline = linux && h?.worker.online === false;
+  // 31a: the CUDA worker keeps one model resident, so a row is either Live, Final, or both.
+  const usesOf = (m: ModelView): string[] => {
+    if (!linux) return [finalM === m.key && "Final transcripts", liveM === m.key && "Live"].filter(Boolean) as string[];
+    if (liveM === m.key && finalM === m.key) return ["Live · Final"];
+    if (liveM === m.key) return ["Live"];
+    if (finalM === m.key) return ["Final"];
+    return [];
+  };
 
   return (
     <div className="models" aria-labelledby={`${uid}-h`}>
       <div className="mh2">
         <span className="micro" id={`${uid}-h`}>Models</span>
-        {!linux && (
+        {linux ? (
+          <span className="fold">Worker cache: <code>{CUDA_CACHE_HOST}</code> → <code>{cache}</code></span>
+        ) : (
           <span className="fold">
             {folder.lmstudio ? "Saved to " : "App models folder: "}
             <code>{folder.path}</code>
           </span>
         )}
       </div>
-      {linux ? (
-        <p className="mnote">
-          Models are provided by the CUDA worker. Its 1.6 GB cache lives in <code>worker/cuda/models</code>{" "}
-          (mounted into the container), so there is nothing to download here.
-        </p>
-      ) : (
-        <>
-          <ul className="mlist">
-            {models.map((m) => {
-              const e = dl.err?.key === m.key ? dl.err.text : m.download?.status === "failed" ? m.download.error || "download failed" : null;
-              const uses = [finalM === m.key && "Final transcripts", liveM === m.key && "Live"].filter(Boolean) as string[];
-              const delay = m.installed ? delayText(m) : null;
-              return (
-                <li className="mrow" key={m.key}>
-                  <div className="mid"><code>{m.meta.name}</code><span className="mnm">{m.meta.label}</span></div>
-                  <span className="msz">{gb(m.size_bytes)}</span>
-                  <span className="mspd">
-                    {m.meta.speed}
-                    {delay && <span className="mdelay"> · {delay}</span>}
-                  </span>
-                  <span className="mst">
-                    {noSetup ? (
-                      <span className="wsdot warn"><span className="dot" />not set up</span>
-                    ) : m.downloading ? (
-                      <DownloadProgress m={m} busy={dl.busy === m.key} onCancel={() => dl.cancel(m)} />
-                    ) : m.installed ? (
-                      <>
-                        <span className="wsdot ok"><span className="dot" />installed</span>
-                        {uses.map((u) => <span className="tag" key={u}>{u}</span>)}
-                      </>
-                    ) : (
-                      <button type="button" className="btn sm" disabled={!dl.canStart || dl.busy === m.key || anyDownloading} title={anyDownloading ? "One download at a time" : undefined} onClick={() => dl.start(m)}>
-                        {dl.busy === m.key ? <span className="spin" aria-hidden="true" /> : <Icon name="dl" />}
-                        {e ? "Retry download" : m.download?.status === "cancelled" ? "Download again" : "Download"}
-                      </button>
-                    )}
-                  </span>
-                  {e && <span className="merr" role="alert">{`Download failed: ${e}`}</span>}
-                </li>
-              );
-            })}
-          </ul>
-          <DefaultRadios legend="Final transcripts:" name={`${uid}-final`} value={finalM} models={models} disabled={saving || noSetup} onChange={(v) => save({ final_model: v })} />
-          <DefaultRadios legend="Live:" name={`${uid}-live`} value={liveM} models={models} disabled={saving || noSetup} onChange={(v) => save({ live_model: v })} />
-          <p className="mnote">Turbo gives Live the shortest delay; Large-v3 gives better text and runs slower. You can change the Live model next to Live speed when you record.</p>
-          {err && <p className="merr" role="alert">{err}</p>}
-        </>
-      )}
+      <ul className="mlist">
+        {models.map((m) => (
+          <ModelRow key={m.key} m={m} linux={linux} offline={offline} noSetup={noSetup} uses={usesOf(m)} dl={dl} anyDownloading={anyDownloading} />
+        ))}
+      </ul>
+      <DefaultRadios legend="Final transcripts:" name={`${uid}-final`} value={finalM} models={models} disabled={saving || noSetup} onChange={(v) => save({ final_model: v })} />
+      <DefaultRadios legend="Live:" name={`${uid}-live`} value={liveM} models={models} disabled={saving || noSetup} onChange={(v) => save({ live_model: v })} />
+      <p className="mnote">
+        {linux
+          ? "Only one model stays in VRAM: the other one is unloaded first, so switching takes a few seconds."
+          : "Turbo gives Live the shortest delay; Large-v3 gives better text and runs slower. You can change the Live model next to Live speed when you record."}
+      </p>
+      {err && <p className="merr" role="alert">{err}</p>}
     </div>
   );
 }
@@ -184,15 +226,22 @@ function DefaultRadios({ legend, name, value, models, disabled, onChange }: { le
 }
 
 /** Transcribe header: Model select after Worker. "" = the default for final transcripts. */
-export function ModelSelect({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled?: boolean }) {
+export function ModelSelect({ value, onChange, disabled, wide }: { value: string; onChange: (v: string) => void; disabled?: boolean; wide?: boolean }) {
   const settings = useStore((s) => s.settings);
   const models = useWorkerModels();
   const uid = useId();
   const def = MODELS[settings?.final_model ?? "turbo"];
   return (
-    <label className="wsel" htmlFor={`${uid}-m`}>
+    <label className={`wsel${wide ? " wide" : ""}`} htmlFor={`${uid}-m`}>
       <span className="lab">Model</span>
-      <select id={`${uid}-m`} className="sel" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
+      <select
+        id={`${uid}-m`}
+        className="sel"
+        value={value}
+        disabled={disabled}
+        title="This model runs the job; a switch reloads the GPU model (a few seconds)."
+        onChange={(e) => onChange(e.target.value)}
+      >
         <option value="">Default · {def.label}</option>
         <option value="turbo" disabled={!isInstalled(models, "turbo")}>Turbo (fast){isInstalled(models, "turbo") ? "" : " · not downloaded"}</option>
         <option value="large-v3" disabled={!isInstalled(models, "large-v3")}>Large-v3 (more accurate){isInstalled(models, "large-v3") ? "" : " · not downloaded"}</option>
@@ -220,14 +269,29 @@ export function LiveModelSeg({ labelledBy }: { labelledBy?: string }) {
   );
 }
 
+/**
+ * 31b: hint under the Live model switch. Measured delays come from `saveLiveDelay` / the worker's
+ * `live_delay_sec`; before anything is measured the words stay qualitative; a missing Large-v3 points at the
+ * download instead of promising text it can't produce — keeping a measured Turbo number when there is one.
+ */
 export function liveModelHint(models: ModelView[]): string {
-  const parts = models.map((m) => {
-    const d = readLiveDelay(m.key, m.live_delay_sec);
-    return d != null ? `${m.meta.label} ~${Math.max(1, Math.round(d))} s behind (measured)` : null;
-  });
-  const known = parts.filter(Boolean);
-  if (known.length) return known.join(" · ");
-  return isInstalled(models, "large-v3") ? "Turbo: shortest delay · Large-v3: better live text, more delay" : "Turbo: shortest delay · download Large-v3 in System → Models for better live text";
+  const large = models.find((m) => m.key === "large-v3");
+  const turbo = models.find((m) => m.key === "turbo");
+  const turboDelay = turbo ? readLiveDelay(turbo.key, turbo.live_delay_sec) : null;
+  if (!large?.installed) {
+    const tip = `download Large-v3 (${modelGb(large?.size_bytes ?? MODELS["large-v3"].size)}) in System → Models`;
+    return turboDelay != null
+      ? `Turbo ~${Math.max(1, Math.round(turboDelay))} s behind · ${tip}`
+      : `Turbo: shortest delay · ${tip}`;
+  }
+  const measured = models
+    .map((m) => {
+      const d = readLiveDelay(m.key, m.live_delay_sec);
+      return d != null ? `${m.meta.label} ~${Math.max(1, Math.round(d))} s behind` : null;
+    })
+    .filter(Boolean) as string[];
+  if (measured.length) return `${measured.join(" · ")} (measured)`;
+  return "Turbo: shortest delay · Large-v3: better text, more delay";
 }
 
 const SETUP_CMD = "make setup-worker && make up";
