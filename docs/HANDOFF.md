@@ -139,6 +139,8 @@ Still open: your own test on real recordings. Hardware QA was dropped: the VRAM 
 
 **Compare models** works on the CUDA worker: a variant run for Large-v3 completed against the Turbo original (10.3 s vs 1.2 s on the 20 s clip), so the page compares two real models again (it silently compared Turbo with Turbo before the S1 wiring).
 
+**P7 accepted (owner, 23 Oct):** the owner tested the laptop app, ran a transcript comparison and kept the transcript they wanted. P7 is done; the next phase in the owner's order is **P3.8** (vocabulary, quiet speech, search, link import, Clean up transcript), which starts with design mockups.
+
 ## What this is
 A local transcription console and API. The owner's LM Studio MLX model `~/.lmstudio/models/mlx-community/whisper-large-v3-turbo`
 runs on the Mac GPU. A web UI, a REST API, OpenAI/Groq-compatible `/v1` + `/openai/v1`, an MCP server (HTTP + stdio), audio retention, and document
