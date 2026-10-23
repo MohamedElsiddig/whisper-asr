@@ -32,6 +32,10 @@ owner yes/no before code. Change numbers 33–41 in `design/whisper-ui/decisions
 wiring, `/v1` excluded, tests). The Wording tab (change 33) is frontend work and still needs the owner's
 answers to the five questions in the mockup spec.
 
+**S2 backend — done 2026-10-23** (`boost.py`: measure / plan / apply, `jobs.quiet`, runner + Live wiring,
+settings, tests). The job chip and the Settings row (change 34) are frontend work against
+`docs/API-CONTRACT.md` → "Quiet / whispered speech boost".
+
 ## Owner decisions (23 Oct)
 
 - **D1 = A**: built-in text model on the **Mac only** (`mlx-lm` in the existing worker env + a

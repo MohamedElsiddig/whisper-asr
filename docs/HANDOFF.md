@@ -155,6 +155,8 @@ Still open: your own test on real recordings. Hardware QA was dropped: the VRAM 
 
 **P3.8 started (owner, 23 Oct):** plan in `docs/P38-PLAN.md` — 7 stages (S1 vocabulary, S2 quiet boost, S3 word search, S4 link import, S5 clean-up + text model, S6 line editing/learning, S7 semantic search), each with a mockup (changes 33–41). Owner decisions: D1 = built-in text model **Mac only**; semantic search later/off; cloud opt-in; URL import on by default; vocabulary not injected on `/v1`; line editing in scope; quiet boost auto; clean-up manual; exports follow Original/Cleaned; new System **Wording** tab. First mockup (33: Wording tab + Vocabulary) is being produced.
 
+**S2 quiet speech built (23 Oct):** per-lane measurement on the decoded PCM, one uniform gain when speech is quiet and SNR ≥ 12 dB (max 18 dB, clipping guard), auto/off/always, Live gain locked after 5 s, `jobs.quiet` recorded, Settings row + job chip + recorder hint + Live chip. Live check: a −24 dB copy of the clip was refused as `noisy` (SNR 8 dB) with the correct record; the boost path is covered by synthetic tests. Backend 450 passed / 1 known; web 263.
+
 **S1 vocabulary core built (23 Oct):** fifth **Wording** tab with the Vocabulary card (add/filter/toggle/soft-delete+undo, import/export, prompt budget), backend table + `/api/vocabulary`, prompt injection for finals and Live (terms-only 550-char budget, the owner's prompt is never truncated), `/v1` and `/openai/v1` excluded. Verified live: add → soft delete → restore → permanent delete; backend 414 passed / 1 known environmental failure; web 240 tests. Learning from edits is S6.
 
 ## What this is

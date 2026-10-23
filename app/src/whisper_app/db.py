@@ -59,7 +59,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   parent_id TEXT,
   mic_note TEXT,
   hidden_you INTEGER NOT NULL DEFAULT 0,
-  hidden_others INTEGER NOT NULL DEFAULT 0
+  hidden_others INTEGER NOT NULL DEFAULT 0,
+  quiet TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, created_at);
@@ -157,6 +158,8 @@ COLUMNS = [
     # P3.8 S1 soft delete + casefold dedupe key (see the vocabulary table above).
     ("vocabulary", "term_key", "TEXT"),
     ("vocabulary", "deleted_at", "TEXT"),
+    # P3.8 S2: what the quiet-speech boost did to this job's PCM (JSON; NULL = not measured / boost off)
+    ("jobs", "quiet", "TEXT"),
 ]
 
 # Decision 30: under this much kept speech on the You channel (with some You segments filtered) = "no speech on

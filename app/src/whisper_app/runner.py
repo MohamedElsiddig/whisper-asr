@@ -19,6 +19,8 @@ import os
 import shutil
 import time
 
+import numpy as np
+
 from .audio import SAMPLE_RATE, DecodeError, decode_to_pcm
 from .channels import mic_threshold, rms_per_second, span_silent, speech_energy, split_stereo, voiced_islands
 from .chunking import plan_chunks, speech_window
@@ -30,6 +32,7 @@ from .health import HealthMonitor
 from .ids import now_iso
 from .jobs import TERMINAL, JobStore, remove_file
 from .rules import clean_segments, prepare_prompt
+from . import boost
 from .worker_client import (TranscriptionWorker, WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing,
                             WorkerModelNotInstalled, WorkerOffline, WorkerStalled, WorkerTimeout)
 
@@ -48,11 +51,12 @@ def _plain_prompt(language: str, user_prompt: str, job) -> tuple[str, list[str]]
 class JobRunner:
     def __init__(self, store: JobStore, pool, broker: Broker, health: HealthMonitor,
                  tmp_dir: str, retry_sec: float, retention_days, filler_on=lambda: True, call_rule_on=lambda: True,
-                 prompt_fn=None, on_complete=None):
+                 prompt_fn=None, on_complete=None, quiet_opts=None):
         self.on_complete = on_complete        # job_id -> None, after a job is done (A/B compare runs -> variants)
         self.filler_on = filler_on            # callable -> bool (setting filler_filter)
         self.call_rule_on = call_rule_on      # callable -> bool (setting filler_call_rule, two-channel jobs)
         self.prompt_fn = prompt_fn or _plain_prompt   # (language, user_prompt, job) -> (prompt, terms sent)
+        self.quiet_opts = quiet_opts or (lambda: boost.options({}))   # callable -> boost.options() dict
         self.store = store
         self.pool = pool                  # workers.WorkerPool
         self.broker = broker
@@ -202,11 +206,13 @@ class JobRunner:
             return [raw.get(sp or "mono") for sp, _ in lanes] if all(raw.get(sp or "mono") for sp, _ in lanes) else None
         return [raw] if len(lanes) == 1 else None
 
-    async def _prepare_pcm(self, row, lanes) -> tuple[list[list[int]], int]:
-        """Return (chunk bounds per lane, work items already done). Resumes if the PCM files and plan are intact."""
+    async def _prepare_pcm(self, row, lanes) -> tuple[list[list[int]], int, bool]:
+        """Return (chunk bounds per lane, work items already done, decoded). Resumes if the PCM files and plan
+        are intact; `decoded` says the PCM was written fresh (so a stored quiet-boost record no longer
+        describes it: the new files are unboosted)."""
         bounds = self._stored_bounds(row, lanes)
         if bounds and all(os.path.exists(p) and os.path.getsize(p) == b[-1] * 4 for (_, p), b in zip(lanes, bounds)):
-            return bounds, row["chunks_done"] or 0
+            return bounds, row["chunks_done"] or 0, False
         if not row["audio_available"] or not row["audio_path"] or not os.path.exists(row["audio_path"]):
             raise DecodeError("audio is no longer available (deleted by retention)")
         need = int((row["audio_sec"] or 0) * SAMPLE_RATE * 4 * 1.1 * len(lanes))
@@ -220,10 +226,84 @@ class JobRunner:
             await decode_to_pcm(row["audio_path"], lanes[0][1])
         new = [await asyncio.to_thread(plan_chunks, pth) for _, pth in lanes]
         if bounds == new:            # deterministic re-decode: keep finished chunks
-            return bounds, row["chunks_done"] or 0
+            return bounds, row["chunks_done"] or 0, True
         stored = new[0] if len(lanes) == 1 else {sp: b for (sp, _), b in zip(lanes, new)}
         self.store.reset_chunks(row["id"], stored, chunks_total=sum(len(b) - 1 for b in new))
-        return new, 0
+        return new, 0, True
+
+    @staticmethod
+    def _quiet_record(recs: dict, stereo: bool) -> dict:
+        """The stored record: the lane boosted most at the top (L/"you" on a tie), every lane under `lanes`.
+
+        A two-channel job always carries `lanes`, even when only one channel was measured, so the runner
+        can tell which gain belongs to which lane.
+        """
+        key = max(recs, key=lambda k: recs[k]["gain_db"])
+        out = dict(recs[key])
+        if stereo:
+            out["lanes"] = {sp: dict(rec) for sp, rec in recs.items()}
+        return out
+
+    async def _quiet(self, row, lanes) -> tuple[dict | None, list[np.ndarray | None]]:
+        """P3.8 S2: measure each lane once, plan one uniform gain, apply it in place, persist `jobs.quiet`.
+
+        Returns (record, the pre-boost 1-s RMS of each lane): the gates and filter rules are calibrated on
+        the original levels, so the caller reuses those arrays instead of reading the boosted file again.
+
+        Resume/retry safe: a job that already carries a record is never measured or boosted again (the PCM
+        is modified in place, so a second pass would compound the gain). The record is written *before* the
+        samples with `applied: false` and flipped to true after each write, so a crash or a failed write
+        reads back as "no gain" (boost.repair) instead of dividing the RMS by a gain the PCM lacks. A boost
+        never fails a job.
+
+        `quiet_boost = off` records `{reason: "off", gain_db: 0}` without measuring anything; such a record
+        is not a measurement, so a later run with the boost on measures then (the PCM is untouched).
+        """
+        arrays: list[np.ndarray | None] = [None] * len(lanes)
+        if row["quiet"]:
+            stored, changed = boost.repair(json.loads(row["quiet"]))
+            if stored.get("reason") != "off":
+                if changed:
+                    self.store.update(row["id"], quiet=json.dumps(stored, ensure_ascii=False))
+                return stored, arrays
+        opts = self.quiet_opts()
+        if opts.get("mode") == "off":
+            out = boost.off_record()
+            self.store.update(row["id"], quiet=json.dumps(out, ensure_ascii=False))
+            return out, arrays
+        stereo = len(lanes) > 1
+        recs, plans = {}, []
+        for i, (speaker, pcm) in enumerate(lanes):
+            key = speaker or "mono"
+            if not os.path.exists(pcm) or os.path.getsize(pcm) < 4:
+                continue
+            try:
+                m, arrays[i] = await asyncio.to_thread(boost.measure_lane, pcm)
+            except (OSError, ValueError) as e:      # a boost is an improvement, never a reason to fail a job
+                log.warning("job %s: could not measure %s for the quiet boost: %s", row["id"], key, e)
+                continue
+            p = boost.plan(m, opts)
+            recs[key] = boost.record(m, p, opts["mode"], applied=not p["gain_db"])
+            if p["gain_db"]:
+                plans.append((key, pcm, p["gain_db"]))
+        if not recs:
+            return None, arrays
+        self.store.update(row["id"], quiet=json.dumps(self._quiet_record(recs, stereo), ensure_ascii=False))
+        for key, pcm, gain in plans:
+            try:
+                await asyncio.to_thread(boost.apply_in_place, pcm, gain)
+            except (OSError, ValueError) as e:
+                log.warning("job %s: could not apply the quiet boost to %s: %s", row["id"], key, e)
+                recs[key] = boost.unapplied(recs[key])      # the PCM is untouched: say so, do not divide
+            else:
+                recs[key]["applied"] = True
+                rec = recs[key]
+                log.info("job %s: %s quiet speech boosted %+.1f dB (speech %.0f -> %.0f dBFS, background %s, "
+                         "peak %.0f dBFS)", row["id"], key, gain, rec["rms_before"], rec["rms_after"],
+                         "n/a" if rec["snr_db"] is None else f"{rec['snr_db']:.0f} dB", rec["peak"])
+        out = self._quiet_record(recs, stereo)
+        self.store.update(row["id"], quiet=json.dumps(out, ensure_ascii=False))
+        return out, arrays
 
     @staticmethod
     def work_items(bounds: list[list[int]]) -> list[tuple[int, int]]:
@@ -248,14 +328,32 @@ class JobRunner:
                           transcribed_by=machine_label(wrow, probe, DISPLAY[name] if model else None))
         self.publish(job_id)
         try:
-            bounds, done = await self._prepare_pcm(row, lanes)
+            bounds, done, decoded = await self._prepare_pcm(row, lanes)
+            if decoded:
+                # Fresh (unboosted) PCM: the stored record no longer describes these files, so measure again.
+                self.store.update(job_id, quiet=None)
+            quiet, measured = await self._quiet(self.store.row(job_id), lanes)   # P3.8 S2: one gain per lane, once
             total_sec = max(b[-1] for b in bounds) / SAMPLE_RATE
             work = self.work_items(bounds)
             self.store.update(job_id, audio_sec=round(total_sec, 3), chunks_total=len(work))
             stereo = len(lanes) == 2
             fillers = bool(self.filler_on())
             call_rule = bool(self.call_rule_on())
-            rms = ([await asyncio.to_thread(rms_per_second, pth) for _, pth in lanes] if stereo or fillers else None)
+            rms = None
+            if stereo or fillers:
+                # The pre-boost 1-s RMS the quiet boost measured is reused when it is there (no second read
+                # of the file); a resumed job measures the boosted file and divides the gain back out.
+                rms = [m if m is not None else await asyncio.to_thread(rms_per_second, pth)
+                       for m, (_, pth) in zip(measured, lanes)]
+                if quiet:
+                    # The PCM is boosted, but the gates and the filter rules are calibrated on the original
+                    # levels (GATE_RMS, the mic islands, the filler near-silence floor): a uniform gain scales
+                    # every 1-s RMS exactly, so divide it back out instead of re-decoding the audio.
+                    gains = boost.lane_gains(quiet, [sp or "mono" for sp, _ in lanes])
+                    for (speaker, _), arr, m in zip(lanes, rms, measured):
+                        g = gains.get(speaker or "mono", 0.0)
+                        if g and m is None:
+                            arr /= 10 ** (g / 20.0)
             r = self.store.row(job_id)
             lang_req = r["language_req"]
             if lang_req != "auto":

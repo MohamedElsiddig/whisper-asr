@@ -16,30 +16,42 @@
 
   const CSS = `
 /* ---- #34 quiet speech ---- */
+/* Chip ink: --green on --green-soft is only 4.18:1 in light, so the chip uses a darker green.
+   Light #0b7a53 = 4.83:1 on --green-soft; dark --green #34d399 = 8.28:1. Neutral chip = --faint (4.86 / 5.58). */
+:root { --green-ink: #0b7a53; }
+[data-theme=dark] { --green-ink: #34d399; }
 .qchip { display: inline-flex; align-items: center; gap: 5px; height: 19px; padding: 0 7px; border-radius: var(--r-chip);
-  font-size: 11px; font-weight: 600; white-space: nowrap; background: var(--inset); color: var(--muted); border: 1px solid transparent; }
-.qchip.ok { background: var(--green-soft); color: var(--green); }
+  font-size: 11px; font-weight: 600; white-space: nowrap; background: var(--inset); color: var(--faint); border: 1px solid transparent; }
+.qchip.ok { background: var(--green-soft); color: var(--green-ink); }
 .qchip.warn { background: var(--amber-soft); color: var(--amber); }
 .qchip .qv { font-family: var(--mono); font-feature-settings: normal; }
-.qline { display: flex; align-items: center; gap: 8px; margin-top: 3px; flex-wrap: wrap; min-width: 0; }
-.fname .qline { max-width: 100%; }
+/* The chip is a card-level line: full width, one row under the filename, aligned with it. */
+.ch.jh.q2 { flex-wrap: wrap; }
+.qline { order: 10; flex: 0 0 100%; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding-left: 34px; margin: 2px 0 5px; min-width: 0; }
 /* settings row */
-.qwhy { font-size: 12px; }
+.qwhy { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; color: var(--primary);
+  font-weight: 600; font-size: 12px; padding: 4px 2px; cursor: pointer; border-radius: 4px; margin-left: auto; }
+.qwhy svg.i { width: 12px; height: 12px; transition: transform .12s; }
+.qwhy[aria-expanded=true] svg.i { transform: rotate(180deg); }
 .qdoc { grid-column: 1 / -1; padding: 10px 13px 12px; border-bottom: 1px solid var(--row); background: var(--inset); }
 .qdoc .qnums { display: flex; gap: 22px; flex-wrap: wrap; }
 .qdoc .qnum b { display: block; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .qdoc .qnum .micro { font-size: 10px; }
 .qdoc p { margin: 8px 0 0; font-size: 12px; color: var(--muted); max-width: 78ch; }
+/* placement C demo: a sixth stat cell */
+.stats.six { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 /* recorder hint */
-.qhint { display: flex; align-items: center; gap: 8px; padding: 7px 2px 1px 3px; font-size: 12.5px; color: var(--text-2); }
+.qhint { display: flex; align-items: center; gap: 8px; padding: 0 13px 11px; font-size: 12.5px; color: var(--text-2); }
 .qhint > svg { color: var(--amber); flex: none; }
 .qhint .sp { flex: 1; }
 .qhint .iconbtn { color: var(--faint); }
 /* live chip in the recorder bar */
 .recq { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; }
 @media (max-width: 720px) {
-  .qhint { padding: 7px 2px 1px 1px; }
+  .qhint { padding: 0 14px 12px; align-items: flex-start; }
   .qdoc .qnums { gap: 14px 18px; }
+  .qwhy { margin-left: 0; }
 }
 `;
 
@@ -73,7 +85,7 @@
           .join("") +
         `</div>` +
         `<span class="sub">${HINT[mode]}</span>` +
-        `<button type="button" class="lnk qwhy" aria-expanded="${!!Q.settings.doc}">How this works</button>`;
+        `<button type="button" class="lnk qwhy" aria-expanded="${!!Q.settings.doc}">How this works${svg("m6 9 6 6 6-6", "")}</button>`;
       dd0.after(dd);
       dd0.after(dt);
       if (Q.settings.doc) {
@@ -145,16 +157,16 @@
     card.className = "card job done";
     card.setAttribute("aria-labelledby", "h-sample");
     card.innerHTML = `
-      <div class="ch jh">
+      <div class="ch jh${placement === "line" && chipHTML ? " q2" : ""}">
         <span class="fic">${svg("M5 3h9l5 5v13H5z M14 3v5h5", "")}</span>
         <div class="fname">
           <h2 class="fn" id="h-sample" title="Weekly sync.m4a">Weekly sync.m4a</h2>
           <small><span class="jst ok">✓ Done</span> · ${meta}${placement === "inline" ? " " + chipHTML : ""}</small>
-          ${placement === "line" && chipHTML ? `<div class="qline">${chipHTML}</div>` : ""}
         </div>
+        ${placement === "line" && chipHTML ? `<div class="qline">${chipHTML}</div>` : ""}
         <div class="right"><button type="button" class="btn sm">${svg("M12 16V4 M6 10l6-6 6 6 M4 20h16", "")}Upload another</button></div>
       </div>
-      <div class="stats">
+      <div class="stats${placement === "stats" ? " six" : ""}">
         <div><div class="micro">Audio</div><b>26:14.7</b></div>
         <div><div class="micro">Processed</div><b>1:04.2</b></div>
         <div><div class="micro">Speed</div><b>24.5<small>×</small></b></div>
@@ -177,7 +189,7 @@
 
   // ---------------------------------------------------------------- Transcribe: recorder hint
   if (Q.hint) {
-    const newCard = document.querySelector("#p-transcribe .card");
+    const newCard = document.querySelector("#p-transcribe .card.newcard");
     if (!newCard) console.log("!! quiet: New transcription card not found");
     else {
       const off = Q.hint === "off";
@@ -189,7 +201,9 @@
         `<span class="sp">That recording was quiet — ${off ? "quiet speech boost is off, so it is transcribed as recorded." : "it will be boosted before transcription."}</span>` +
         (off ? `<button type="button" class="lnk">Turn it on</button>` : "") +
         `<button type="button" class="iconbtn" aria-label="Dismiss">${svg("M6 6l12 12M18 6L6 18", "")}</button>`;
-      newCard.after(hint);
+      // Inside the recorder card's footer: it is the recording this line is about, and it keeps its
+      // place when the page re-renders (a sibling of the React-managed cards does not).
+      newCard.appendChild(hint);
     }
   }
 

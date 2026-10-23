@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { useStore } from "../api/store";
 import type { Lang, ModelKey } from "../api/types";
 import { ACCEPT_AUDIO, ACCEPT_RE, FALLBACK, FORMATS_LABEL } from "../lib/constants";
@@ -13,6 +13,10 @@ import { defaultWorker, WorkerSelect } from "./Workers";
 import { LiveModelSeg, liveModelHint, ModelSelect } from "./Models";
 import { isInstalled, setupMissing, useWorkerModels } from "../lib/models";
 import { isLinux, useHostPlatform } from "../lib/platform";
+import { isQuietTake } from "../lib/quiet";
+import { api } from "../api/client";
+import { setSettings } from "../api/store";
+import { QuietHint } from "./Quiet";
 import { LatencySeg, LivePanel, LiveReason, LiveSwitch, MarksStrip } from "./Live";
 
 const LANGS: { v: Lang; label: string }[] = [
@@ -109,6 +113,23 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
 
   // The panel also shows Step 2 (share dialog open) in call mode.
   const recording = recCtx.active;
+
+  // P3.8 · S2 (change 34f): a quiet take gets one dismissible line under the recorder — never a banner.
+  const settings = useStore((s) => s.settings);
+  const quietMode = settings?.quiet_boost ?? "auto";
+  const [hintDismissed, setHintDismissed] = useState(false);
+  useEffect(() => {
+    if (recording) setHintDismissed(false); // a new take gets its own hint
+  }, [recording]);
+  const showQuietHint = !recording && !hintDismissed && isQuietTake(rec.lastPeakDb, settings);
+  async function turnQuietOn() {
+    try {
+      setSettings(await api.saveSettings({ quiet_boost: "auto" }));
+      setHintDismissed(true);
+    } catch {
+      /* the hint stays until dismissed; the Settings row reports a failed save */
+    }
+  }
 
   return (
     <section className="card newcard" aria-labelledby="h-new" ref={cardRef}>
@@ -234,6 +255,7 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
             />
           </div>
         )}
+        {showQuietHint && <QuietHint mode={quietMode} onTurnOn={() => void turnQuietOn()} onDismiss={() => setHintDismissed(true)} />}
       </div>
     </section>
   );

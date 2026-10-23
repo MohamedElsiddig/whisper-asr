@@ -1,0 +1,666 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#34 Quiet speech boost — proposal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Arabic:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Tokens are the shipped ones (web/src/styles.css). Nothing new. */
+:root{
+  --bg:#f6f7f9;--surface:#fff;--inset:#f1f3f6;--border:#e3e6ec;--row:#e3e6ec;--border-strong:#d3d8e2;
+  --text:#0e1626;--text-2:#131b2b;--muted:#667085;--faint:#5f6b7e;
+  --primary:#2563eb;--primary-hover:#1d4ed8;--on-primary:#fff;--primary-soft:#eef4ff;--primary-soft-border:#c7dbff;
+  --green:#12855b;--green-soft:#e7f7f0;--red:#c4320a;--red-soft:#fef3f2;--amber:#b54708;--amber-soft:#fffaeb;
+  --btn-border:#838b9b;--btn-text:#1f2937;--btn-shadow:0 1px 2px rgba(16,24,40,.06);
+  --seg-track:#e9ecf1;--seg-text:#3b4556;--seg-hover:rgba(16,24,40,.06);--seg-active-shadow:0 1px 2px rgba(37,99,235,.35);
+  --r-card:10px;--r-ctl:8px;--r-chip:6px;--r-pill:999px;
+  --shadow:0 1px 2px rgba(16,24,40,.05),0 3px 10px rgba(16,24,40,.045);
+  --green-ink:#0b7a53; /* #34: --green on --green-soft is 4.18:1; this is 4.83:1 */
+  --sans:"Inter","Noto Sans Arabic","Geeza Pro",system-ui,sans-serif;
+  --arabic:"Noto Sans Arabic","Inter","Geeza Pro",system-ui,sans-serif;
+  --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace;
+  color-scheme:light;
+}
+[data-theme=dark]{
+  --bg:#0d1117;--surface:#121722;--inset:#171d2a;--border:#232a38;--row:#1b212e;--border-strong:#2e3647;
+  --text:#e8edf6;--text-2:#d5dbe6;--muted:#a3adbf;--faint:#8b95a7;
+  --primary:#7aa7ff;--primary-hover:#9bbcff;--on-primary:#0b1220;--primary-soft:#16233c;--primary-soft-border:#24395f;
+  --green:#34d399;--green-soft:#10261f;--red:#f87171;--red-soft:#2a1518;--amber:#fbbf24;--amber-soft:#2a2112;
+  --btn-border:#646e83;--btn-text:#e5e9f0;--btn-shadow:0 1px 2px rgba(0,0,0,.35);
+  --seg-track:#1b2230;--seg-text:#c3cbd8;--seg-hover:rgba(255,255,255,.06);--seg-active-shadow:0 1px 2px rgba(0,0,0,.4);
+  --green-ink:#34d399;
+  --shadow:none;color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:400 13px/1.5 var(--sans);-webkit-font-smoothing:antialiased;font-feature-settings:"tnum" 1,"cv11" 1}
+.wrap{max-width:1240px;margin:0 auto;padding:26px 24px 72px}
+h1{font-size:21px;font-weight:700;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:15px;font-weight:600;margin:34px 0 10px;letter-spacing:-.005em}
+h3{font-size:11px;font-weight:600;margin:0 0 8px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint)}
+p{margin:0 0 10px;color:var(--muted);max-width:80ch}
+p b,li b,td b{color:var(--text);font-weight:600}
+code{font:12px var(--mono);font-feature-settings:normal;color:var(--text-2)}
+.mono{font-family:var(--mono);font-feature-settings:normal}
+.lead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.tag{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:var(--r-pill);background:var(--amber-soft);color:var(--amber);font-size:11px;font-weight:600}
+.tag.ok{background:var(--green-soft);color:var(--green)}
+table{width:100%;border-collapse:collapse;font-size:12.5px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);overflow:hidden}
+th{text-align:left;font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint);padding:9px 12px;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:9px 12px;border-bottom:1px solid var(--row);vertical-align:top}
+tr:last-child td{border-bottom:0}
+ul{margin:0 0 10px;padding-left:18px;color:var(--muted)}
+li{margin:3px 0}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:14px;align-items:start}
+.stack{display:flex;flex-direction:column;gap:12px}
+.cap{font-size:11.5px;color:var(--faint);margin:6px 0 0}
+.frame{border:1px solid var(--border);border-radius:var(--r-card);background:var(--surface);box-shadow:var(--shadow);overflow:hidden}
+.frame > .fh{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--border);font-size:11px;font-weight:600;color:var(--faint);text-transform:uppercase;letter-spacing:.05em}
+.frame > .fb{padding:12px}
+.toggle{position:fixed;top:14px;right:14px;z-index:9}
+.phone{width:390px;max-width:100%}
+.phone .inner{border:1px solid var(--border);border-radius:14px;overflow:hidden;background:var(--bg)}
+
+/* ---------- app pieces (from web/src/styles.css, only what these components use) ---------- */
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow);min-width:0}
+.ch{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 13px;border-bottom:1px solid var(--border)}
+.ch.jh{border-bottom:1px solid var(--border);min-height:50px}
+.jh{min-height:50px;padding:0 13px}
+.fic{width:26px;height:26px;border-radius:7px;background:var(--inset);border:1px solid var(--border);display:grid;place-items:center;color:var(--muted);flex:none}
+.fic svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.fname{min-width:0}
+.fname .fn{margin:0;display:block;font-size:13px;font-weight:600;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fname small{display:block;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.jst{font-weight:600}.jst.ok{color:var(--green)}
+.jh .right{margin-left:auto;display:flex;align-items:center;gap:8px}
+.stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:11px 13px 9px}
+.stats .micro{font-size:10px}
+.stats b{display:block;font-size:15px;font-weight:600;margin-top:1px}
+.stats b small{font-size:10.5px;color:var(--muted);font-weight:500;margin-left:2px}
+.stats.six{grid-template-columns:repeat(6,minmax(0,1fr))}
+.micro{font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint);line-height:1.3}
+.btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:var(--r-ctl);border:1px solid var(--btn-border);background:var(--surface);color:var(--btn-text);font-size:12.5px;font-weight:600;box-shadow:var(--btn-shadow);cursor:pointer}
+.btn.sm{height:28px;font-size:12px;padding:0 10px}
+.btn svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.iconbtn{display:grid;place-items:center;width:26px;height:26px;border:0;background:none;border-radius:var(--r-chip);color:var(--muted);cursor:pointer}
+.iconbtn svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.seg{display:inline-flex;align-items:center;flex-wrap:wrap;background:var(--seg-track);border:1px solid var(--border);border-radius:10px;padding:4px;gap:4px}
+.seg button{height:30px;padding:0 14px;border-radius:7px;border:0;background:none;font-size:13px;font-weight:600;color:var(--seg-text);cursor:pointer;white-space:nowrap}
+.seg button[aria-pressed=true]{background:var(--primary);color:var(--on-primary);box-shadow:var(--seg-active-shadow)}
+.seg.sm{padding:3px;gap:3px;border-radius:9px}
+.seg.sm button{height:25px;padding:0 11px;font-size:12px;border-radius:6px}
+.kv{display:grid;grid-template-columns:150px minmax(0,1fr);gap:0;font-size:12.5px;margin:0}
+.kv dt,.kv dd{margin:0;padding:9px 13px;border-bottom:1px solid var(--row)}
+.kv dt{color:var(--muted)}
+.kv dd{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.kv .sub{color:var(--muted)}
+.kv dt:last-of-type,.kv dd:last-of-type{border-bottom:0}
+.qwhy{display:inline-flex;align-items:center;gap:4px;border:0;background:none;color:var(--primary);font-weight:600;font-size:12px;padding:4px 2px;cursor:pointer;margin-left:auto;font-family:inherit}
+.qwhy svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .12s}
+.qwhy[aria-expanded=true] svg{transform:rotate(180deg)}
+.qdoc{grid-column:1/-1;padding:10px 13px 12px;border-bottom:1px solid var(--row);background:var(--inset)}
+.qdoc .qnums{display:flex;gap:22px;flex-wrap:wrap}
+.qdoc .qnum b{display:block;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.qdoc .qnum .micro{font-size:10px}
+.qdoc p{margin:8px 0 0;font-size:12px;color:var(--muted);max-width:78ch}
+
+/* ---------- #34 ---------- */
+.ch.jh.q2{flex-wrap:wrap}
+.qline{order:10;flex:0 0 100%;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-left:34px;margin:2px 0 5px;min-width:0}
+.qchip{display:inline-flex;align-items:center;gap:5px;height:19px;padding:0 7px;border-radius:var(--r-chip);font-size:11px;font-weight:600;white-space:nowrap;background:var(--inset);color:var(--faint)}
+.qchip.ok{background:var(--green-soft);color:var(--green-ink)}
+.qchip.warn{background:var(--amber-soft);color:var(--amber)}
+.qchip .qv{font-family:var(--mono);font-feature-settings:normal}
+.qhint{display:flex;align-items:center;gap:8px;padding:0 13px 11px;font-size:12.5px;color:var(--text-2)}
+.qhint > svg{color:var(--amber);flex:none;width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.qhint .sp{flex:1}
+.qhint .iconbtn{color:var(--faint)}
+.qhint .lnk{border:0;background:none;color:var(--primary);font-weight:600;font-size:12.5px;padding:0 4px;cursor:pointer;font-family:inherit}
+.recbar{border:1px solid var(--border);border-radius:var(--r-ctl);background:var(--inset);padding:10px 12px;display:flex;flex-direction:column;gap:10px}
+.rec-top{display:flex;align-items:center;gap:10px;min-width:0}
+.recdot{width:10px;height:10px;border-radius:50%;background:#e5383b;flex:none}
+.rec-top .lbl{font-weight:600;font-size:13px}
+.rec-top .timer{font-family:var(--mono);font-size:20px;font-weight:600;font-feature-settings:normal}
+.rec-top .mic{margin-left:auto;font-size:11px;color:var(--muted)}
+.wave{display:flex;align-items:center;gap:2px;height:30px;overflow:hidden}
+.wave i{flex:1 1 0;min-width:2px;max-width:6px;border-radius:2px;background:var(--primary)}
+.rec-bot{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.meter{flex:1;max-width:220px;height:6px;border-radius:6px;background:var(--surface);border:1px solid var(--border);overflow:hidden}
+.meter i{display:block;height:100%;width:38%;background:var(--green)}
+.rec-bot .lv{font-size:11px;color:var(--muted)}
+.rec-bot .acts{margin-left:auto;display:flex;gap:7px}
+.recq{display:inline-flex;align-items:center;gap:6px}
+/* phone rendering of the same components (rules from the ≤720 px media query) */
+.ph .jh{min-height:56px;padding:0 14px}
+.ph .fname .fn{font-size:14px}
+.ph .fname small{font-size:12px}
+.ph .jh .right{display:contents}
+.ph .jh .fname{flex:1 1 0}
+.ph .kv{grid-template-columns:minmax(0,1fr)}
+.ph .kv dt{border-bottom:0;padding-bottom:0;font-size:11.5px}
+.ph .kv dd{padding-top:3px}
+.ph .seg.sm{width:100%}
+.ph .seg.sm button{flex:1;height:40px;font-size:13px}
+.ph .stats{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:10px;padding:12px 14px}
+.ph .stats.six{grid-template-columns:repeat(3,minmax(0,1fr))}
+.ph .stats b{font-size:16px}
+.ph .qwhy{margin-left:0}
+.ph .qhint{padding:0 14px 12px;align-items:flex-start}
+.ph .btn.sm{height:40px}
+.ph .btn{height:40px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="lead">
+  <h1 style="margin:0">#34 · Quiet speech boost</h1>
+  <span class="tag">proposed · awaiting owner</span>
+  <span class="tag ok">P3.8 · S2</span>
+</div>
+<p>Whisper loses words in quiet or whispered recordings. Before transcribing, the app measures the audio:
+if the speech is quiet <b>and</b> the background is clean, it applies <b>one</b> uniform gain (max +18 dB,
+clipping guard) to the whole recording. Noisy audio is left alone. Runs on final jobs and on Live
+(measured once after ~5 s, locked for the session). <b>Nothing in these images is built</b>; the job card
+is sample data because the app currently has no jobs.</p>
+<p style="margin-bottom:4px"><b>Three pieces:</b> a settings row (Auto · Off · Always), one chip on a finished
+job saying what happened, and one dismissible line after a quiet recording.</p>
+<p class="cap">Toggle light/dark with the button top-right; the settings control is clickable.</p>
+
+<!-- ============================================================ 1 · SETTINGS -->
+<h2>1 · Settings row — System → Storage &amp; access</h2>
+<p>Directly under <b>Filter Whisper filler lines</b> (the other "what the app does to my audio" row) and
+above the Live defaults. One segmented control, one hint line, and the numbers behind
+<b>How this works</b> so the row stays short. Row height <b>52 px</b> at 2560 (the filler row above it is 55 px),
+<b>139 px</b> at 390 where the kv stacks.</p>
+
+<div class="grid2">
+  <div class="stack">
+    <div class="frame">
+      <div class="fh">desktop · Auto (click to switch mode)</div>
+      <div class="fb" style="padding:0">
+        <div class="card" style="border:0;box-shadow:none">
+          <dl class="kv">
+            <dt>Filter Whisper filler lines</dt>
+            <dd><span class="sub">drops the made-up lines Whisper adds on silence</span></dd>
+            <dt>Quiet speech</dt>
+            <dd>
+              <div class="seg sm" role="group" aria-labelledby="q1"><button aria-pressed="true" data-mode="auto">Auto</button><button data-mode="off">Off</button><button data-mode="always">Always</button></div>
+              <span class="sub" id="hint1">Measures each recording and boosts quiet speech only when the background is clean.</span>
+              <button class="qwhy" aria-expanded="false" id="why1">How this works<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+            </dd>
+            <div class="qdoc" id="doc1" hidden>
+              <div class="qnums">
+                <div class="qnum"><div class="micro">Boost up to</div><b>+18 dB</b></div>
+                <div class="qnum"><div class="micro">Target level</div><b>−20 dBFS</b></div>
+                <div class="qnum"><div class="micro">Quiet below</div><b>−38 dBFS</b></div>
+                <div class="qnum"><div class="micro">Background</div><b>12 dB quieter</b></div>
+              </div>
+              <p>One gain for the whole recording, never per word. The loudest peak is kept under −1 dBFS, so nothing clips.
+              Noisy recordings are left alone — boosting the hiss would make the transcript worse. Live measures once,
+              after 5 s, and keeps that gain for the session.</p>
+            </div>
+          </dl>
+        </div>
+      </div>
+    </div>
+    <p class="cap">Click Auto / Off / Always to see the hint change; click <b>How this works</b> to open the numbers.</p>
+
+    <div class="frame">
+      <div class="fh">the three hints, side by side</div>
+      <div class="fb stack" style="gap:8px">
+        <div><span class="qchip" style="background:var(--primary-soft);color:var(--primary)">Auto</span> <span style="color:var(--muted)">Measures each recording and boosts quiet speech only when the background is clean.</span></div>
+        <div><span class="qchip">Off</span> <span style="color:var(--muted)">No boost — audio is transcribed exactly as recorded.</span></div>
+        <div><span class="qchip">Always</span> <span style="color:var(--muted)">Boosts quiet speech even when the background is noisy (the noise gets louder too).</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="stack">
+    <div class="frame" style="width:390px;max-width:100%">
+      <div class="fh">390 · same row, Auto</div>
+      <div class="fb ph">
+        <dl class="kv" style="border:1px solid var(--border);border-radius:var(--r-ctl);overflow:hidden">
+          <dt>Quiet speech</dt>
+          <dd>
+            <div class="seg sm"><button aria-pressed="true">Auto</button><button>Off</button><button>Always</button></div>
+            <span class="sub">Measures each recording and boosts quiet speech only when the background is clean.</span>
+            <button class="qwhy">How this works<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+          </dd>
+        </dl>
+      </div>
+    </div>
+    <p class="cap">Label above, control 330 px wide (three 40 px targets), hint wraps to 3 lines, link left-aligned.
+    No horizontal scroll: <code>scrollWidth = 390</code>.</p>
+    <div class="frame">
+      <div class="fh">what is <em>not</em> in the row</div>
+      <div class="fb">
+        <p style="margin:0">No numeric inputs, no per-recording toggle, no second switch. Target level and max gain are
+        read-only defaults inside <b>How this works</b>; changing them is not part of S2.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============================================================ 2 · JOB CHIP -->
+<h2>2 · Job chip — where it goes</h2>
+<p>The finished-job meta line is <code>✓ Done · 26:14.7 · Arabic (ar) · 486 segments · just now · on GPU worker · turbo</code>
+and it is <code>nowrap + ellipsis</code>: it already truncates on a phone. So the chip does not go inline.</p>
+
+<div class="frame">
+  <div class="fh">A · inline at the end of the meta line — rejected</div>
+  <div class="fb" style="padding:0">
+    <div class="card" style="border:0;border-radius:0;box-shadow:none">
+      <div class="ch jh">
+        <span class="fic"><svg viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/></svg></span>
+        <div class="fname" style="flex:1 1 0">
+          <div class="fn">Weekly sync.m4a</div>
+          <small><span class="jst ok">✓ Done</span> · 26:14.7 · Arabic (ar) · 486 segments · just now · on GPU worker · turbo <span class="qchip ok">Quiet speech boosted +12 dB</span></small>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<p class="cap">At 2560 it fits, but it lengthens a line that is already the densest in the card, and on a phone the
+whole chip is clipped by the ellipsis — a signal you cannot see is not a signal.</p>
+
+<div class="frame" style="margin-top:14px">
+  <div class="fh">B · its own line under the meta line — recommended</div>
+  <div class="fb" style="padding:0">
+    <div class="card" style="border:0;border-radius:0;box-shadow:none">
+      <div class="ch jh q2">
+        <span class="fic"><svg viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/></svg></span>
+        <div class="fname">
+          <div class="fn">Weekly sync.m4a</div>
+          <small><span class="jst ok">✓ Done</span> · 26:14.7 · Arabic (ar) · 486 segments · just now · on GPU worker · turbo</small>
+        </div>
+        <div class="qline"><span class="qchip ok">Quiet speech boosted +12 dB</span></div>
+        <div class="right"><button class="btn sm"><svg viewBox="0 0 24 24"><path d="M12 16V4M6 10l6-6 6 6M4 20h16"/></svg>Upload another</button></div>
+      </div>
+    </div>
+  </div>
+</div>
+<p class="cap">Header 50 → <b>69 px</b> at 2560 (+19) and 56 → <b>85 px</b> at 390 (+29). Full width, aligned with the
+filename (34 px indent), never truncated, and it survives the phone wrap because it is its own flex row
+(<code>flex:0 0 100%; order:10</code>).</p>
+
+<div class="frame" style="margin-top:14px">
+  <div class="fh">C · a “Quiet boost” cell in the stats strip — alternative</div>
+  <div class="fb" style="padding:0">
+    <div class="card" style="border:0;border-radius:0;box-shadow:none">
+      <div class="ch jh">
+        <span class="fic"><svg viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/></svg></span>
+        <div class="fname" style="flex:1 1 0">
+          <div class="fn">Weekly sync.m4a</div>
+          <small><span class="jst ok">✓ Done</span> · 26:14.7 · Arabic (ar) · 486 segments · just now · on GPU worker · turbo</small>
+        </div>
+      </div>
+      <div class="stats six">
+        <div><div class="micro">Audio</div><b>26:14.7</b></div>
+        <div><div class="micro">Processed</div><b>1:04.2</b></div>
+        <div><div class="micro">Speed</div><b>24.5<small>×</small></b></div>
+        <div><div class="micro">Language</div><b>ar</b></div>
+        <div><div class="micro">Segments</div><b>486</b></div>
+        <div><div class="micro">Quiet boost</div><b>+12 dB</b></div>
+      </div>
+    </div>
+  </div>
+</div>
+<p class="cap">Costs no header height, but it makes the stats strip 6 columns (at 390 it becomes 2 rows of 3), and it
+cannot say <i>why</i> nothing happened: “noisy, refused” and “off” both read as a dash. A cell states data, a chip
+states an event.</p>
+
+<h3 style="margin-top:20px">The five states</h3>
+<div class="stack">
+  <div class="frame"><div class="fb" style="padding:0"><div class="card" style="border:0;border-radius:0;box-shadow:none">
+    <div class="ch jh q2">
+      <span class="fic"><svg viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/></svg></span>
+      <div class="fname"><div class="fn">Weekly sync.m4a</div><small><span class="jst ok">✓ Done</span> · 26:14.7 · Arabic (ar) · 486 segments · just now · on GPU worker · turbo</small></div>
+      <div class="qline"><span class="qchip ok">Quiet speech boosted +12 dB</span></div>
+      <div class="right"><button class="btn sm">Upload another</button></div>
+    </div></div></div></div>
+  <div class="frame"><div class="fb" style="padding:0"><div class="card" style="border:0;border-radius:0;box-shadow:none">
+    <div class="ch jh q2">
+      <span class="fic"><svg viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/></svg></span>
+      <div class="fname"><div class="fn">Weekly sync.m4a</div><small><span class="jst ok">✓ Done</span> · 26:14.7 · Arabic (ar) · 486 segments · just now · on GPU worker · turbo</small></div>
+      <div class="qline"><span class="qchip">Loud enough · no boost</span></div>
+      <div class="right"><button class="btn sm">Upload another</button></div>
+    </div></div></div></div>
+  <div class="frame"><div class="fb" style="padding:0"><div class="card" style="border:0;border-radius:0;box-shadow:none">
+    <div class="ch jh q2">
+      <span class="fic"><svg viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/></svg></span>
+      <div class="fname"><div class="fn">Weekly sync.m4a</div><small><span class="jst ok">✓ Done</span> · 26:14.7 · Arabic (ar) · 486 segments · just now · on GPU worker · turbo</small></div>
+      <div class="qline"><span class="qchip warn">Noisy background · not boosted</span></div>
+      <div class="right"><button class="btn sm">Upload another</button></div>
+    </div></div></div></div>
+  <div class="frame"><div class="fb" style="padding:0"><div class="card" style="border:0;border-radius:0;box-shadow:none">
+    <div class="ch jh q2">
+      <span class="fic"><svg viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/></svg></span>
+      <div class="fname"><div class="fn">Weekly sync.m4a</div><small><span class="jst ok">✓ Done</span> · 26:14.7 · Arabic (ar) · 486 segments · just now · on GPU worker · turbo</small></div>
+      <div class="qline"><span class="qchip">Quiet speech · boost off</span></div>
+      <div class="right"><button class="btn sm">Upload another</button></div>
+    </div></div></div></div>
+  <div class="frame"><div class="fb" style="padding:0"><div class="card" style="border:0;border-radius:0;box-shadow:none">
+    <div class="ch jh q2">
+      <span class="fic"><svg viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/></svg></span>
+      <div class="fname"><div class="fn">Weekly sync.m4a</div><small><span class="jst ok">✓ Done</span> · 26:14.7 · Arabic (ar) · 486 segments · just now · on GPU worker · turbo</small></div>
+      <div class="qline"><span class="qchip ok">Quiet speech boosted +9 dB · noisy background</span></div>
+      <div class="right"><button class="btn sm">Upload another</button></div>
+    </div></div></div></div>
+</div>
+<p class="cap">Order: Auto boosted · Auto loud enough · Auto refused (noisy) · Off · Always (boosted despite noise).
+Chip widths 146–277 px, all 19 px tall. Green = changed the audio, amber = quiet but refused, grey = nothing happened.</p>
+
+<h3 style="margin-top:20px">390 px</h3>
+<div class="phone"><div class="inner ph" style="background:var(--surface)">
+  <div class="ch jh q2">
+    <span class="fic"><svg viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/></svg></span>
+    <div class="fname"><div class="fn">Weekly sync.m4a</div><small><span class="jst ok">✓ Done</span> · 26:14.7 · Arabic (ar) · 486 seg…</small></div>
+    <div class="qline"><span class="qchip ok">Quiet speech boosted +12 dB</span></div>
+    <div class="right"><button class="btn sm">Upload another</button></div>
+  </div>
+</div></div>
+<p class="cap">The button stays on the first row (unchanged); the chip takes a full row under the filename and is never
+clipped. Same markup as desktop — only <code>flex-wrap</code> does the work.</p>
+
+<!-- ============================================================ 3 · RECORDER HINT -->
+<h2>3 · Recorder hint — Transcribe</h2>
+<p>One line in the <b>New transcription</b> card's footer after a quiet recording. No banner, no background, no
+colour block: a small amber icon, one sentence, an optional action, and a dismiss ×. It lives inside the card
+because that is the recording it is about — and because a line injected beside the React-managed cards does not
+keep its place.</p>
+
+<div class="frame">
+  <div class="fb" style="padding:0">
+    <div class="card" style="border:0;border-radius:0;box-shadow:none">
+      <div style="padding:9px 13px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--border)">
+        <b style="color:var(--text);font-size:13px">New transcription</b>
+        <span class="micro" style="margin-left:auto">recorder card</span>
+      </div>
+      <div style="padding:16px 13px;display:flex;flex-direction:column;align-items:center;gap:4px;background:var(--inset);margin:12px 13px;border-radius:var(--r-ctl)">
+        <span style="font-size:12px;font-weight:600">Drop a recording here</span>
+        <span style="font-size:11px;color:var(--muted)">OGG · WAV · M4A · MP3 · FLAC · WEBM · MP4 · MOV · MKV — 5 GB max</span>
+      </div>
+      <div class="qhint">
+        <svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+        <span class="sp">That recording was quiet — it will be boosted before transcription.</span>
+        <button class="iconbtn" aria-label="Dismiss"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="qhint" style="padding-bottom:13px">
+        <svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+        <span class="sp">That recording was quiet — quiet speech boost is off, so it is transcribed as recorded.</span>
+        <button class="lnk">Turn it on</button>
+        <button class="iconbtn" aria-label="Dismiss"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+    </div>
+  </div>
+</div>
+<p class="cap">Top: boost on (Auto) — what happens to this recording. Bottom: boost off — the same fact plus a way to
+fix it. Dismiss hides it for the session; it comes back after the next quiet recording.</p>
+
+<h3 style="margin-top:20px">Live — the chip in the recorder bar</h3>
+<p>Live has no job header while recording, so the session gain is shown once, in the recorder's bottom bar, after the
+5-second measurement and then locked. Nothing is added when the level is fine or boost is off.</p>
+<div class="grid2">
+  <div class="frame">
+    <div class="fh">Live · boosted — after the 5 s measurement</div>
+    <div class="fb">
+      <div class="recbar">
+        <div class="rec-top"><span class="recdot"></span><span class="lbl">Recording</span><span class="timer">00:12</span><span class="mic">mic · Default microphone</span></div>
+        <div class="wave" id="wave"></div>
+        <div class="rec-bot">
+          <div class="meter"><i></i></div><span class="lv">level ok</span>
+          <span class="recq"><span class="qchip ok">Quiet boost +12 dB</span></span>
+          <span class="acts"><button class="btn sm">Discard</button><button class="btn sm" style="background:var(--primary);border-color:var(--primary);color:var(--on-primary)">Stop</button></span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="frame">
+    <div class="fh">Live · refused (noisy)</div>
+    <div class="fb">
+      <div class="recbar">
+        <div class="rec-top"><span class="recdot"></span><span class="lbl">Recording</span><span class="timer">00:12</span><span class="mic">mic · Default microphone</span></div>
+        <div class="rec-bot">
+          <div class="meter"><i style="width:22%"></i></div><span class="lv">level ok</span>
+          <span class="recq"><span class="qchip warn">Quiet boost skipped · noisy</span></span>
+          <span class="acts"><button class="btn sm">Discard</button><button class="btn sm" style="background:var(--primary);border-color:var(--primary);color:var(--on-primary)">Stop</button></span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<p class="cap">Sketch of the shipped recorder bar with the new chip (the real bar needs a microphone, so it cannot be
+captured from the running app). The resulting job gets the same chip as any other job, with <b>Live</b> nowhere
+needed — it is the same gain.</p>
+
+<!-- ============================================================ 4 · COPY -->
+<h2>4 · Copy (exact)</h2>
+<table>
+  <tr><th>Where</th><th>Text</th></tr>
+  <tr><td>Settings label</td><td><code>Quiet speech</code></td></tr>
+  <tr><td>Settings control</td><td><code>Auto</code> · <code>Off</code> · <code>Always</code> (default Auto)</td></tr>
+  <tr><td>Hint · Auto</td><td><code>Measures each recording and boosts quiet speech only when the background is clean.</code></td></tr>
+  <tr><td>Hint · Off</td><td><code>No boost — audio is transcribed exactly as recorded.</code></td></tr>
+  <tr><td>Hint · Always</td><td><code>Boosts quiet speech even when the background is noisy (the noise gets louder too).</code></td></tr>
+  <tr><td>Disclosure button</td><td><code>How this works</code></td></tr>
+  <tr><td>Disclosure numbers</td><td><code>Boost up to +18 dB</code> · <code>Target level −20 dBFS</code> · <code>Quiet below −38 dBFS</code> · <code>Background 12 dB quieter</code></td></tr>
+  <tr><td>Disclosure note</td><td><code>One gain for the whole recording, never per word. The loudest peak is kept under −1 dBFS, so nothing clips. Noisy recordings are left alone — boosting the hiss would make the transcript worse. Live measures once, after 5 s, and keeps that gain for the session.</code></td></tr>
+  <tr><td>Chip · boosted</td><td><code>Quiet speech boosted +12 dB</code></td></tr>
+  <tr><td>Chip · loud enough</td><td><code>Loud enough · no boost</code></td></tr>
+  <tr><td>Chip · refused</td><td><code>Noisy background · not boosted</code></td></tr>
+  <tr><td>Chip · off</td><td><code>Quiet speech · boost off</code></td></tr>
+  <tr><td>Chip · always</td><td><code>Quiet speech boosted +9 dB · noisy background</code></td></tr>
+  <tr><td>Chip tooltip (all)</td><td><code>Speech −31 dBFS → −19 dBFS · background 18 dB quieter · peak −2.1 dBFS</code></td></tr>
+  <tr><td>Recorder hint · on</td><td><code>That recording was quiet — it will be boosted before transcription.</code></td></tr>
+  <tr><td>Recorder hint · off</td><td><code>That recording was quiet — quiet speech boost is off, so it is transcribed as recorded.</code> + <code>Turn it on</code></td></tr>
+  <tr><td>Dismiss</td><td>icon × · SR label <code>Dismiss</code></td></tr>
+  <tr><td>Live chip</td><td><code>Quiet boost +12 dB</code> · <code>Quiet boost skipped · noisy</code></td></tr>
+</table>
+
+<!-- ============================================================ 5 · STATES -->
+<h2>5 · States</h2>
+<table>
+  <tr><th>State</th><th>Settings row</th><th>Job chip</th><th>Recorder</th></tr>
+  <tr><td><b>Auto · no change</b></td><td>Auto selected</td><td><code>Loud enough · no boost</code> (grey)</td><td>nothing</td></tr>
+  <tr><td><b>Auto · boosted</b></td><td>Auto</td><td><code>Quiet speech boosted +12 dB</code> (green)</td><td>hint line after stop</td></tr>
+  <tr><td><b>Auto · refused (noisy)</b></td><td>Auto</td><td><code>Noisy background · not boosted</code> (amber)</td><td>nothing (the mic was fine)</td></tr>
+  <tr><td><b>Off</b></td><td>Off</td><td><code>Quiet speech · boost off</code> (grey)</td><td>hint line + <code>Turn it on</code></td></tr>
+  <tr><td><b>Always · boosted despite noise</b></td><td>Always</td><td><code>Quiet speech boosted +9 dB · noisy background</code> (green)</td><td>hint line after stop</td></tr>
+  <tr><td><b>Live · boosted</b></td><td>Auto/Always</td><td>the job it produces, same as above</td><td><code>Quiet boost +12 dB</code> in the bar, after 5 s</td></tr>
+  <tr><td><b>Live · refused</b></td><td>Auto</td><td>same as the job above</td><td><code>Quiet boost skipped · noisy</code> (amber)</td></tr>
+  <tr><td><b>Running / queued / failed / cancelled</b></td><td>—</td><td><b>no chip</b> (nothing was measured)</td><td>—</td></tr>
+  <tr><td><b>No measurement</b> (old job, <code>quiet_gain_db = null</code>)</td><td>—</td><td><b>no chip</b></td><td>—</td></tr>
+  <tr><td><b>Settings loading</b></td><td>row hidden until settings load (same as today)</td><td>—</td><td>—</td></tr>
+  <tr><td><b>Settings save error</b></td><td>existing <code>.smsg.err</code> in the card header; the segmented control keeps the last saved value</td><td>—</td><td>—</td></tr>
+  <tr><td><b>Boosted but peak-limited</b> (<code>clipped</code> guard hit)</td><td>—</td><td><code>Quiet speech boosted +6 dB · peak limit</code></td><td>same wording</td></tr>
+</table>
+
+<!-- ============================================================ 6 · NUMBERS -->
+<h2>6 · Numbers and contrast</h2>
+<div class="grid2">
+  <table>
+    <tr><th>Measure</th><th>2560</th><th>390</th></tr>
+    <tr><td>Settings row height</td><td>52 px (filler row above: 55)</td><td>139 px</td></tr>
+    <tr><td>Segmented control</td><td>169 px · buttons 25 px</td><td>330 px · buttons 40 px</td></tr>
+    <tr><td>“How this works”</td><td>25 px target, right-aligned</td><td>25 px, left-aligned under the hint</td></tr>
+    <tr><td>Disclosure panel</td><td>115 px</td><td>196 px</td></tr>
+    <tr><td>Job header with chip</td><td>50 → 69 px</td><td>56 → 85 px</td></tr>
+    <tr><td>Chip</td><td>178 × 19 px (146–277 by state)</td><td>same, full row</td></tr>
+    <tr><td>Meta line</td><td>not clipped</td><td>clipped today — chip is not in it</td></tr>
+    <tr><td>Page scroll width</td><td>2560</td><td>390 (no horizontal scroll)</td></tr>
+  </table>
+  <div class="frame">
+    <div class="fh">contrast (WCAG AA needs 4.5 for text)</div>
+    <div class="fb">
+      <table style="border:0">
+        <tr><th>Pair</th><th>Light</th><th>Dark</th></tr>
+        <tr><td>chip boosted (green-ink on green-soft)</td><td id="c1">—</td><td id="c2">—</td></tr>
+        <tr><td>chip neutral (faint on inset)</td><td id="c3">—</td><td id="c4">—</td></tr>
+        <tr><td>chip refused (amber on amber-soft)</td><td id="c5">—</td><td id="c6">—</td></tr>
+        <tr><td>settings hint (muted on surface)</td><td id="c7">—</td><td id="c8">—</td></tr>
+        <tr><td>hint text (text-2 on bg)</td><td id="c9">—</td><td id="c10">—</td></tr>
+      </table>
+      <p class="cap">Measured from the computed colours in the running app, both themes.</p>
+    </div>
+  </div>
+</div>
+
+<!-- ============================================================ 7 · RULES -->
+<h2>7 · Rules for the implementing stage</h2>
+<ul>
+  <li><b>One gain, one decision.</b> Measure the decoded audio per lane before transcription; if speech RMS &lt; −38 dBFS
+  and SNR ≥ 12 dB, apply a single gain to reach −20 dBFS, capped at +18 dB, then reduce it so the peak stays ≤ −1 dBFS.
+  Never per-segment, never per-word.</li>
+  <li><b>Never silent.</b> Every finished job carries exactly one chip saying what happened, or none if nothing was measured.</li>
+  <li><b>Noisy is a refusal, not a failure.</b> The job still transcribes; the chip explains why the audio was left alone.</li>
+  <li><b>Live locks early.</b> Measure after ~5 s, show the chip once, keep that gain for the session (changing it mid-sentence
+  would pump the level).</li>
+  <li><b>Jobs record it.</b> <code>quiet_gain_db</code>, <code>quiet_rms_before</code>, <code>quiet_rms_after</code>,
+  <code>quiet_snr_db</code>, <code>quiet_reason</code> (<code>boosted</code> · <code>loud_enough</code> ·
+  <code>noisy</code> · <code>off</code> · <code>peak_limited</code>). The chip is rendered from the reason, never guessed.</li>
+  <li><b>Settings</b> <code>quiet_boost</code>: <code>"auto"</code> | <code>"off"</code> | <code>"always"</code>, default
+  <code>auto</code>. Target level and max gain are constants in S2, not settings.</li>
+  <li><b>Existing thresholds stay.</b> The mic-gate and filler rules (decision 21) are unchanged; this runs before decode
+  decisions that depend on absolute level.</li>
+</ul>
+
+<!-- ============================================================ 8 · CHECKLIST -->
+<h2>8 · Frontend checklist (after approval)</h2>
+<ul>
+  <li><code>pages/System.tsx</code> — one <code>&lt;dt&gt;/&lt;dd&gt;</code> row after the filler row: <code>.seg.sm</code>
+  (Auto · Off · Always), the hint span (swaps with the mode), the <code>.qwhy</code> disclosure, and the
+  <code>.qdoc</code> panel (<code>grid-column: 1 / -1</code>). Buttons are <code>type="button"</code>; the row lives inside
+  the existing save form, so a mode change must go through the same <code>patch</code>/<code>commit</code> path as the other
+  rows (dirty state + <code>SaveButton</code>), not save on click.</li>
+  <li><code>components/JobCard.tsx</code> — <code>JobHeader</code>: when <code>job.quiet_reason</code> is present, render
+  <code>&lt;div className="qline"&gt;</code> as a sibling of <code>.fname</code> and add <code>q2</code> to the header so it wraps;
+  the chip is a <code>span</code> with <code>title</code> for the numbers and an <code>sr</code>-only detail for screen readers.</li>
+  <li><code>components/Recorder.tsx</code> — <code>.qhint</code> under the New transcription card after a quiet stop
+  (state from the recorder), dismissible for the session; <code>Turn it on</code> opens System → Storage &amp; access.</li>
+  <li><code>components/Recorder.tsx</code> (Live) — <code>.recq</code> chip in <code>.rec-bot</code> once the session gain is
+  locked; nothing when the level is fine or boost is off.</li>
+  <li><code>styles.css</code> — <code>.qchip</code>, <code>.qline</code>, <code>.ch.jh.q2</code>, <code>.qwhy</code>,
+  <code>.qdoc</code>, <code>.qhint</code>, <code>.recq</code>, and the ≤720 px rules from <code>changes/34-quiet-boost.js</code>.
+  Drop the demo hooks.</li>
+  <li><code>api/types.ts</code> + <code>api/client.ts</code> — the <code>quiet_*</code> fields on <code>Job</code>,
+  <code>quiet_boost</code> on <code>Settings</code>.</li>
+  <li>Tests: chip per reason (5 + none + peak-limited); header grows but the meta line stays one line; no horizontal scroll
+  at 390; mode switch marks the form dirty and saves <code>quiet_boost</code>; the disclosure is keyboard operable and
+  <code>aria-expanded</code> flips; hint appears once and dismisses; Live chip appears only after the gain is locked.</li>
+  <li>QA: 2560×1440, 1280×800, 390×844, light + dark; a real quiet recording and a real noisy one before the owner tests.</li>
+</ul>
+
+<!-- ============================================================ 9 · QUESTIONS -->
+<h2>9 · Open questions</h2>
+<ol style="color:var(--muted);max-width:90ch">
+  <li><b>“Loud enough · no boost” on every normal job</b> — show it always (as drawn, predictable), or only when something
+  happened (boosted / refused / off)? Recommendation: <b>always</b>, so the line teaches the feature and never surprises.</li>
+  <li><b>Where exactly</b> — own line under the meta (B, recommended), inline (A), or a stats cell (C)?</li>
+  <li><b>Numbers</b> — confirm −38 / −20 / +18 dB / 12 dB SNR / −1 dBFS peak, or keep only the plan's 12 dB SNR and 18 dB max
+  and hide the rest?</li>
+  <li><b>Chip detail</b> — is the hover/AT detail line enough, or do you want the chip to be clickable and expand the numbers
+  under it?</li>
+  <li><b>Recorder hint</b> — dismiss for the session (drawn) or remember “don’t show again” per browser?</li>
+  <li><b>Off mode wording</b> — <code>Quiet speech · boost off</code> (drawn) or plain <code>Boost off</code>?</li>
+</ol>
+
+<!-- ============================================================ 10 · FILES -->
+<h2>10 · Files</h2>
+<table>
+  <tr><th>File</th><th>What</th></tr>
+  <tr><td><code>mockups/p38-quiet.html</code></td><td>this sheet (self-contained, light/dark)</td></tr>
+  <tr><td><code>mockups/p38-quiet.md</code></td><td>the spec</td></tr>
+  <tr><td><code>changes/34-quiet-boost.js</code></td><td>injected prototype on the real console (<code>window.__Q</code>)</td></tr>
+  <tr><td><code>tools/quiet-review.cjs</code></td><td>CURRENT vs NEW, row crops, placements, states, hint, measure.json</td></tr>
+  <tr><td><code>tools/quiet-sheet.cjs</code></td><td>renders this sheet to PNG</td></tr>
+  <tr><td><code>review-out/p38-quiet/</code></td><td>34a–34f captures, 2×, light + dark</td></tr>
+</table>
+
+<p class="cap" style="margin-top:22px">Every job in this sheet is sample data (“Weekly sync.m4a”); the app has no
+jobs right now. Nothing was written to the app: the prototype is injected into the page only.</p>
+</div>
+
+<button class="btn toggle" id="theme">Dark</button>
+
+<script>
+// wave bars (decorative)
+(function () {
+  const w = document.getElementById("wave");
+  const hs = [8, 14, 22, 10, 30, 18, 26, 12, 20, 34, 16, 9, 24, 28, 14, 11, 19, 32, 21, 13, 27, 17, 10, 23, 29, 15, 12, 25, 18, 8];
+  w.innerHTML = hs.map((h) => `<i style="height:${h}px"></i>`).join("");
+})();
+
+// theme toggle
+const root = document.documentElement, tb = document.getElementById("theme");
+const setTheme = (t) => {
+  root.setAttribute("data-theme", t);
+  tb.textContent = t === "dark" ? "Light" : "Dark";
+  paintContrast();
+};
+tb.addEventListener("click", () => setTheme(root.getAttribute("data-theme") === "dark" ? "light" : "dark"));
+if (new URLSearchParams(location.search).get("theme") === "dark") setTheme("dark");
+
+// settings control (prototype behaviour: hint follows the mode)
+const HINTS = {
+  auto: "Measures each recording and boosts quiet speech only when the background is clean.",
+  off: "No boost — audio is transcribed exactly as recorded.",
+  always: "Boosts quiet speech even when the background is noisy (the noise gets louder too).",
+};
+document.querySelectorAll("[data-mode]").forEach((b) => {
+  b.addEventListener("click", () => {
+    b.parentElement.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    document.getElementById("hint1").textContent = HINTS[b.dataset.mode];
+  });
+});
+document.getElementById("why1").addEventListener("click", (e) => {
+  const open = e.currentTarget.getAttribute("aria-expanded") === "true";
+  e.currentTarget.setAttribute("aria-expanded", String(!open));
+  document.getElementById("doc1").hidden = open;
+});
+
+// contrast readout, measured from the tokens actually rendered
+function lum(c) {
+  const [r, g, b] = c.match(/\d+(\.\d+)?/g).slice(0, 3).map(Number).map((v) => {
+    v /= 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function ratio(fg, bg) {
+  const a = lum(fg), b = lum(bg);
+  return ((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)).toFixed(2);
+}
+function tok(name) {
+  const el = document.createElement("div");
+  el.style.color = `var(${name})`;
+  document.body.appendChild(el);
+  const c = getComputedStyle(el).color;
+  el.remove();
+  return c;
+}
+function paintContrast() {
+  const cur = root.getAttribute("data-theme") || "light";
+  const both = (idL, idD, fg, bg) => {
+    const out = {};
+    for (const th of ["light", "dark"]) {
+      root.setAttribute("data-theme", th);
+      out[th] = ratio(tok(fg), tok(bg)) + ":1";
+    }
+    root.setAttribute("data-theme", cur);
+    const a = document.getElementById(idL), b = document.getElementById(idD);
+    if (a) a.textContent = out.light;
+    if (b) b.textContent = out.dark;
+  };
+  both("c1", "c2", "--green-ink", "--green-soft");
+  both("c3", "c4", "--faint", "--inset");
+  both("c5", "c6", "--amber", "--amber-soft");
+  both("c7", "c8", "--muted", "--surface");
+  both("c9", "c10", "--text-2", "--bg");
+}
+paintContrast();
+</script>
+</body>
+</html>

@@ -51,6 +51,7 @@ from .rules import clean_segments
 from .vocabulary import BUDGET_CHARS, build_prompt
 from .worker_client import (WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing, WorkerModelNotInstalled,
                             WorkerOffline)
+from . import boost
 from .workers import LiveBusy
 
 log = logging.getLogger(__name__)
@@ -140,8 +141,12 @@ class ChannelState:
     final_until: float = 0.0
     committed: list[dict] = field(default_factory=list)     # most recent final segments (for de-dup)
     tentative: dict | None = None
-    rms_hist: list[float] = field(default_factory=list)      # L on calls: 1-s RMS of audio seen so far
+    rms_hist: list[float] = field(default_factory=list)      # 1-s RMS of audio seen so far (mic gate + boost)
     seen_until: float = 0.0                                  # audio time already added to rms_hist / detection
+    peak: float = 0.0                                        # loudest raw sample seen (boost clipping guard)
+    gain_db: float = 0.0                                     # P3.8 S2: this lane's locked gain
+    quiet: dict | None = None                                # ... and what it did (None until measured)
+    boost_locked: bool = False                               # measured once per session: never again
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def _commit(self, s: dict) -> dict:
@@ -216,6 +221,10 @@ class LiveSession:
     speech_sec: float = 0.0
     last_used: float = 0.0
     lanes: dict[str, ChannelState] = field(default_factory=dict)
+    # P3.8 S2 quiet boost: the settings snapshot for the session, and what it did (locked once measured)
+    boost: dict = field(default_factory=dict)        # boost.options() at creation
+    quiet: dict | None = None                        # the headline record (the lane boosted most)
+    gain_db: float = 0.0
 
     @property
     def current_language(self) -> str | None:
@@ -289,6 +298,7 @@ class LiveManager:
                         model=model, language=None if language == "auto" else language, last_used=self.clock())
         if self.vocabulary is not None:
             s.terms, s.vocab_budget = self.vocabulary.terms(), self.vocabulary.budget()
+        s.boost = boost.options(self.settings_fn())     # P3.8 S2: the policy for this session, fixed at start
         s.lanes = {ch: ChannelState(SPEAKER[ch] if s.channels == 2 else None)
                    for ch in (("L", "R") if s.channels == 2 else ("L",))}
         first_here = not self.active_on(row["id"])
@@ -298,7 +308,7 @@ class LiveManager:
         log.info("live session %s on %s: %d channel(s), language %s, model %s", sid, row["name"], s.channels,
                  language, model)
         return {"session_id": sid, "language": s.current_language, "worker_id": row["id"],
-                "model": used_name(row, model)}
+                "model": used_name(row, model), "gain_db": s.gain_db, "quiet": s.quiet}
 
     async def delete(self, sid: str) -> bool:
         s = self.sessions.pop(sid, None)
@@ -390,7 +400,7 @@ class LiveManager:
         s.last_used = self.clock()
         return {"segments": [{"start": x["start"], "end": x["end"], "text": x["text"], "speaker": lane.speaker,
                               "final": x["final"]} for x in out],
-                "language": s.current_language}
+                "language": s.current_language, "gain_db": s.gain_db, "quiet": s.quiet}
 
     def _spans(self, s: LiveSession, lane: ChannelState, channel: str, t0: float, pcm: np.ndarray,
                rms: np.ndarray) -> list[tuple[float, float]]:
@@ -405,7 +415,7 @@ class LiveManager:
         return [(0.0, dur)]
 
     def _note_audio(self, s: LiveSession, lane: ChannelState, t0: float, pcm: np.ndarray) -> None:
-        """Add the part of the window not seen before to the L mic history and the detection buffer."""
+        """Add the part of the window not seen before to the lane's RMS history and the detection buffer."""
         dur = len(pcm) / SAMPLE_RATE
         new_from = max(0.0, lane.seen_until - t0)
         if new_from >= dur:
@@ -413,15 +423,50 @@ class LiveManager:
         fresh = pcm[int(new_from * SAMPLE_RATE):]
         lane.seen_until = max(lane.seen_until, t0 + dur)
         r = _rms_seconds(fresh)
-        if s.channels == 2 and lane.speaker == "you":
-            lane.rms_hist.extend(float(x) for x in r)
-            del lane.rms_hist[:-MIC_HISTORY_SEC]
+        # Every lane keeps its 1-s RMS history: the mic gate on L uses it, and the quiet boost measures on it.
+        lane.rms_hist.extend(float(x) for x in r)
+        del lane.rms_hist[:-MIC_HISTORY_SEC]
+        if fresh.size:
+            lane.peak = max(lane.peak, float(np.abs(fresh).max()))
         if s.language is None and s.speech_sec < DETECT_MAX_SPEECH_SEC:
             for i, v in enumerate(r):
                 if v >= SPEECH_RMS:
                     blk = fresh[i * SAMPLE_RATE:(i + 1) * SAMPLE_RATE]
                     s.speech.append(blk)
                     s.speech_sec += len(blk) / SAMPLE_RATE
+
+    def _lock_boost(self, s: LiveSession, lane: ChannelState) -> float:
+        """P3.8 S2: this lane's gain, measured once from the speech seen so far and then locked for the session.
+
+        Measured on the **raw** window statistics (never on boosted audio, so the decision cannot feed on
+        itself). Nothing is boosted until BOOST_MIN_SPEECH_SEC of speech is in; after that the same gain is
+        applied to every window, so the level never pumps between overlapping windows.
+        """
+        if lane.boost_locked or s.boost.get("mode") == "off":
+            return lane.gain_db
+        m = boost.measure_rms(lane.rms_hist, lane.peak)
+        if m["speech_sec"] < boost.BOOST_MIN_SPEECH_SEC:
+            return 0.0
+        opts = boost.options(s.boost)          # already resolved at creation; tolerant of an empty snapshot
+        p = boost.plan(m, opts)
+        lane.gain_db = p["gain_db"]
+        lane.quiet = boost.record(m, p, opts["mode"])
+        lane.boost_locked = True
+        # The session's headline is the lane that was boosted most (L/"you" on a tie: the mic is the one
+        # that matters); a call recording carries the per-lane records under `lanes`, keyed by speaker
+        # exactly as a job's record is (you / others), not by channel letter.
+        locked = [(ch, ln) for ch, ln in s.lanes.items() if ln.quiet is not None]
+        _, best = max(locked, key=lambda kv: kv[1].gain_db)
+        s.gain_db, s.quiet = best.gain_db, dict(best.quiet)
+        if s.channels == 2:
+            s.quiet["lanes"] = {ln.speaker or "mono": dict(ln.quiet) for _, ln in locked}
+        if s.gain_db:
+            log.info("live %s: quiet speech boosted %+.1f dB (speech %.0f -> %.0f dBFS, background %s, peak %.0f dBFS)",
+                     s.id, s.gain_db, s.quiet["rms_before"], s.quiet["rms_after"],
+                     "n/a" if s.quiet["snr_db"] is None else f"{s.quiet['snr_db']:.0f} dB", s.quiet["peak"])
+        else:
+            log.info("live %s: quiet boost: %s", s.id, s.quiet["reason"])
+        return lane.gain_db
 
     async def _language(self, s: LiveSession, client, model: str | None = None) -> str | None:
         """Fixed language, else a (provisional) detection on the speech collected so far (no prompt)."""
@@ -467,8 +512,11 @@ class LiveManager:
         dur = len(pcm) / SAMPLE_RATE
         if dur < MIN_WINDOW_SEC:
             return []
-        rms = _rms_seconds(pcm)
-        self._note_audio(s, lane, t0, pcm)
+        rms = _rms_seconds(pcm)                            # raw: the gates and filters keep their calibration
+        self._note_audio(s, lane, t0, pcm)                 # raw statistics: the boost measures on these
+        gain = self._lock_boost(s, lane)
+        if gain:                                           # one gain for the session, so no pumping
+            pcm = boost.gain_samples(pcm, gain)            # what Whisper hears; `rms` stays on the raw scale
         spans = self._spans(s, lane, channel, t0, pcm, rms)
         if not spans:
             return []

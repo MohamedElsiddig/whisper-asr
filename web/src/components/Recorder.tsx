@@ -4,6 +4,7 @@ import { callWarning, type Recorder, type Track } from "../lib/recorder";
 import { Icon } from "./Icons";
 import { LiveSpeedLabelled, LiveSwitch, MarkButton } from "./Live";
 import { MicPicker } from "./MicPicker";
+import { LiveQuietChip } from "./Quiet";
 
 /** Change 27b: the quiet-mic message with "Change microphone" (opens the same picker as the options row). */
 export function QuietMic() {
@@ -179,6 +180,8 @@ export function RecorderPanel({ rec, onStop, busy }: { rec: Recorder; onStop: ()
             <span className={`lv${lv === "level ok" ? "" : " warn"}`}>{lv}</span>
           </>
         )}
+        {/* P3.8 · S2 (change 34): the Live session's quiet-speech gain, measured once after 5 s */}
+        <LiveQuietChip />
         <div className="acts">
           <MarkButton />
           <button type="button" className="btn" onClick={rec.discard} disabled={busy}>Discard</button>

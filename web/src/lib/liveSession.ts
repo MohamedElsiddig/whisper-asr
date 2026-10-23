@@ -4,6 +4,7 @@
  * so it resumes by itself when the worker frees up. Recording is never affected.
  */
 import { useSyncExternalStore } from "react";
+import type { QuietReason } from "../api/types";
 import { mergeLive, type LiveSeg, type LiveWindow } from "./liveWindow";
 
 export type LiveStatus = "off" | "starting" | "live" | "paused" | "offline" | "error" | "ended";
@@ -17,10 +18,16 @@ export interface LiveState {
   sessionId: string | null;
   /** The language was requested as auto, so the server detects it. */
   auto: boolean;
+  /** P3.8 · S2: the quiet-speech gain measured once after 5 s, or null when the backend reports none. */
+  gainDb: number | null;
+  /** Why there is no boost ("noisy" = refused); null when the backend says nothing. */
+  quietReason: QuietReason | null;
+  /** The gain was capped by the clipping guard (Live records the same shape as a job). */
+  quietLimited: boolean | null;
 }
 
 const LAG_SAMPLE_MS = 500, LAG_WINDOW = 20; // 20 × 0.5 s = 10 s, more than one Accurate slice
-const initial: LiveState = { status: "off", reason: null, lines: [], language: null, lagSec: null, sessionId: null, auto: true };
+const initial: LiveState = { status: "off", reason: null, lines: [], language: null, lagSec: null, sessionId: null, auto: true, gainDb: null, quietReason: null, quietLimited: null };
 
 export interface LiveOpts {
   channels: 1 | 2;
@@ -37,6 +44,24 @@ const OFFLINE_REASON = "Live is paused: the worker is offline; recording continu
 function f32le(a: Float32Array): ArrayBuffer {
   // Float32Array is little-endian on every platform browsers run on; copy to a standalone buffer.
   return a.slice().buffer;
+}
+
+const QUIET_REASONS = ["boost", "noisy", "loud", "off"] as const;
+
+/**
+ * P3.8 · S2: the worker reports the quiet-speech gain on the session (`gain_db`) and on every audio
+ * reply as `quiet`, a record shaped exactly like a job's: `{ reason, gain_db, limited? }`. Read both.
+ */
+function readLiveQuiet(d: unknown): { gainDb?: number; quietReason?: QuietReason; quietLimited?: boolean } {
+  const o = d as { gain_db?: unknown; quiet?: unknown } | null;
+  const q = (o?.quiet ?? null) as { gain_db?: unknown; reason?: unknown; limited?: unknown } | null;
+  const gain = typeof o?.gain_db === "number" ? o.gain_db : typeof q?.gain_db === "number" ? q.gain_db : undefined;
+  const raw = typeof q?.reason === "string" ? q.reason : undefined;
+  const out: { gainDb?: number; quietReason?: QuietReason; quietLimited?: boolean } = {};
+  if (gain !== undefined) out.gainDb = gain;
+  if (raw && (QUIET_REASONS as readonly string[]).includes(raw)) out.quietReason = raw as QuietReason;
+  if (typeof q?.limited === "boolean") out.quietLimited = q.limited;
+  return out;
 }
 
 export class LiveSession {
@@ -83,12 +108,13 @@ export class LiveSession {
         const r = await this.fetchFn("/api/live/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
         if (this.ended) return;
         if (r.ok) {
-          const { session_id } = await r.json();
+          const body = (await r.json()) as { session_id: string };
+          const { session_id } = body;
           if (this.ended) {
             void this.fetchFn(`/api/live/sessions/${encodeURIComponent(session_id)}`, { method: "DELETE" });
             return;
           }
-          this.set({ sessionId: session_id, status: "live", reason: null });
+          this.set({ sessionId: session_id, status: "live", reason: null, ...readLiveQuiet(body) });
         } else this.pause(r.status);
       } catch {
         if (!this.ended) this.set({ status: "error", reason: "Live is unavailable right now; recording continues." });
@@ -149,6 +175,7 @@ export class LiveSession {
             status: "live",
             reason: null,
             language: d.language ?? this.state.language,
+            ...readLiveQuiet(d),
           });
           if (lastEnd != null) {
             this.lastEnd = lastEnd;

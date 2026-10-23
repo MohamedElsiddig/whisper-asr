@@ -226,6 +226,9 @@ class JobStore:
             "parent_id": r["parent_id"],
             # P3.8 S1: the vocabulary terms this job's prompt actually carried ([] when none / an API call)
             "vocab_used": json.loads(r["vocab_used"] or "[]"),
+            # P3.8 S2: what the quiet-speech boost did (null = not measured: loud enough, boost off, or a job
+            # from before the feature). Shape: boost.record() — levels in dBFS.
+            "quiet": json.loads(r["quiet"]) if r["quiet"] else None,
             "worker_id": r["worker_id"], "worker_label": r["worker_label"], "worker_requested": r["worker_req"],
             "documents": {"status": r["docs_status"], "error": r["docs_error"],
                           "files": self.titles_fn(r["id"], files) if files and self.titles_fn else files,

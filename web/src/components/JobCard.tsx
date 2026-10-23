@@ -14,8 +14,10 @@ import { activeIndex, markedOnly, SpeakerChip, TranscriptBody, useTranscriptView
 import { LiveList } from "./Live";
 import { useRecorderCtxOptional } from "../lib/RecorderContext";
 import { modelKeyOf, MODELS } from "../lib/models";
+import { quietChip } from "../lib/quiet";
+import { QuietChip } from "./Quiet";
 
-function JobHeader({ job, children }: { job: Job; children?: React.ReactNode }) {
+function JobHeader({ job, children }: { job: JobDetail; children?: React.ReactNode }) {
   const now = useNow(5000);
   const parts: string[] = [];
   if (job.audio_sec != null) parts.push(job.audio_sec < 60 ? `${fmtSec(job.audio_sec)} s` : fmtAudio(job.audio_sec));
@@ -30,6 +32,8 @@ function JobHeader({ job, children }: { job: Job; children?: React.ReactNode }) 
   // P3.7: which local model produced it ("· turbo" / "· large-v3").
   const mk = modelKeyOf(job.model);
   if (mk) parts.push(MODELS[mk].short);
+  // P3.8 · S2 (change 34c): what the quiet-speech boost did — its own line, so the meta line stays uncrowded.
+  const qchip = job.status === "done" ? quietChip(job.quiet) : null;
   // Change 18: the status leads the meta line instead of a separate badge (text + colour, never colour alone).
   const status =
     job.status === "done" ? <span className="jst ok">✓ Done</span>
@@ -38,7 +42,7 @@ function JobHeader({ job, children }: { job: Job; children?: React.ReactNode }) 
     : job.status === "failed" ? <span className="jst bad">✗ Failed</span>
     : <span className="jst wait">Cancelled</span>;
   return (
-    <div className="ch jh">
+    <div className={`ch jh${qchip ? " q2" : ""}`}>
       <span className="fic"><Icon name="note" size={12} /></span>
       <div className="fname">
         <h2 id={`h-job-${job.id}`} className="fn" title={job.filename}>{job.filename}</h2>
@@ -47,6 +51,7 @@ function JobHeader({ job, children }: { job: Job; children?: React.ReactNode }) 
           {job.status === "done" && job.mic_note === "no_speech" && <span className="nomicm"> · No speech detected on your mic</span>}
         </small>
       </div>
+      {qchip && <div className="qline"><QuietChip chip={qchip} /></div>}
       <div className="right">{children}</div>
     </div>
   );

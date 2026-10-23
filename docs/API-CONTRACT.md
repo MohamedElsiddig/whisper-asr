@@ -33,6 +33,7 @@ interface Job {
   segment_count: number;
   audio_available: boolean;   // false after retention sweep
   vocab_used?: string[];      // P3.8 S1: the vocabulary terms this job's prompt carried ([] = none / an API call)
+  quiet?: Quiet | null;       // P3.8 S2: what the quiet-speech boost did (null = nothing measured; see "Quiet boost")
   documents: { status: "none" | "running" | "done" | "failed"; error: string | null;
                provider_label: string | null;   // "Claude", "OpenCode Zen", "MCP client", ...
                model: string | null;
@@ -91,6 +92,10 @@ interface Settings {
   filler_call_rule: boolean;   // default true: two-channel jobs drop any <= 6-word segment spanning >= 20 s (decision 21)
   vocabulary_on: boolean;      // default true (P3.8 S1): send the owner's vocabulary with final jobs and Live sessions
   vocabulary_budget_chars: number;  // default 550: the term list's character budget (see "Vocabulary")
+  quiet_boost: "auto" | "off" | "always";   // default "auto" (P3.8 S2, D7); see "Quiet boost"
+  quiet_target_rms: number;    // default 0.06 (≈ -24 dBFS): the speech level a boost aims for (0 < x <= 1)
+  quiet_max_gain_db: number;   // default 18: the most a boost may add (0..60)
+  quiet_min_snr_db: number;    // default 12: a background closer than this to the speech is not boosted (0..120)
   access_password_set: boolean;  // read-only: is the app-wide access password set (see "Authentication")?
 }
 // PUT /api/settings?dry_run=1 → { would_delete: { audio: n, transcripts: n, documents: n } } so the UI can confirm before shrinking a window.
@@ -488,14 +493,14 @@ the worker's list by repo id for native, by short id for a model-managing server
 ## Live transcription (P3.5, change 23, approved 2026-10-22)
 - Settings gain `live_default: false` (default) and `live_latency: "faster" | "balanced" | "accurate"` (default `balanced`; target ~3 / ~5 / ~8 s).
 - The browser keeps recording exactly as now (MediaRecorder → final upload). **In addition**, when Live is on, an AudioWorklet taps the mixed graph, resamples each channel to 16 kHz mono float32, and every step (faster 2.5 s, balanced 4 s, accurate 6 s) sends the last window (step + 2 s overlap, cut back to the nearest pause where possible) to:
-  - `POST /api/live/sessions` `{channels: 1|2, language: "auto"|code, prompt, worker_id?}` → `{session_id}`
-  - `POST /api/live/sessions/{id}/audio?channel=L|R&t0=<sec>` body = raw f32le PCM → `{segments:[{start,end,text,speaker,final:boolean}], language}`. Absolute times; overlap de-duplication is done server-side, and `final:false` marks the trailing in-progress line.
+  - `POST /api/live/sessions` `{channels: 1|2, language: "auto"|code, prompt, worker_id?}` → `{session_id, gain_db, quiet}`
+  - `POST /api/live/sessions/{id}/audio?channel=L|R&t0=<sec>` body = raw f32le PCM → `{segments:[{start,end,text,speaker,final:boolean}], language, gain_db, quiet}`. Absolute times; overlap de-duplication is done server-side, and `final:false` marks the trailing in-progress line. `gain_db`/`quiet` describe the session's locked quiet boost (P3.8 S2, see "Quiet boost"); both are in every audio response, so the client needs no extra call.
   - `DELETE /api/live/sessions/{id}` at Stop or Discard.
 - The server detects the language on the first ~10 s of speech when auto (no prompt; same rule as 2a, including the Arabic lead-in), then fixes it for the session. Live sends to the chosen worker with **priority over queued batch jobs** for that slice, but never preempts a running batch chunk: if the worker is busy with a batch job, it returns `409 {"reason":"busy"}` and the UI shows "Live is paused while another job transcribes; recording continues". Offline → `503`.
 - Filler and silence filters apply to live segments too (mic-island gate on L).
 - Marks: the client keeps `[{t: sec, note: string}]` and sends them with the final upload: `POST /api/jobs` field `marks` (JSON). `Job.marks: {t, note}[]`. `PATCH /api/jobs/{id}` `{marks}` edits them later. Exports: txt-with-timestamps adds `[mm:ss] ⚑ note` lines, srt/vtt add a cue `⚑ note`, json includes `marks`. Documents: the user message interleaves `[MARK mm:ss] note` lines in time order; the default prompts treat them as owner-flagged important moments (highlight; action item or decision when it reads like one). The owner approves the wording diff.
 - **Backend details (built 2026-10-22):**
-  - `POST /api/live/sessions` → `201 {session_id, language, worker_id, model}` (`language` = null until detected when auto; `model` = the key used: the session's `model`, else `live_model`, default `turbo`; `409 {"reason":"model_missing"}` when the worker does not have that model installed, the error naming it). `worker_id` must be an enabled worker (else 422); none = the default. `503 {"reason":"offline"}` if the worker is offline / model missing / auth failed; `429 {"reason":"too_many"}` above 8 open sessions.
+  - `POST /api/live/sessions` → `201 {session_id, language, worker_id, model, gain_db, quiet}` (`language` = null until detected when auto; `model` = the key used: the session's `model`, else `live_model`, default `turbo`; `gain_db` = 0 and `quiet` = null at creation — the boost is measured after 5 s of speech, see "Quiet boost"; `409 {"reason":"model_missing"}` when the worker does not have that model installed, the error naming it). `worker_id` must be an enabled worker (else 422); none = the default. `503 {"reason":"offline"}` if the worker is offline / model missing / auth failed; `429 {"reason":"too_many"}` above 8 open sessions.
   - Audio: body ≤ 30 s (`413 too_large`), a multiple of 4 bytes with finite samples (`422 invalid`); `t0` required, ≥ 0; `channel=R` only on a 2-channel session (422). Errors are `{"reason", "error"}` with reason `busy` (409: a batch chunk is on the worker, or the worker itself said busy), `offline` (503), `not_found` (404: unknown, closed or expired; create a new session), `invalid`, `too_large`, `error` (502).
   - **The response is a delta:** the segments that became final with this window plus the current trailing segment (`final:false`, at most one per channel). The previous `final:false` line is either re-sent as final (when this window starts after it, so it can't be re-heard) or replaced by this window's rendering. Times are absolute seconds; starts are monotonic per channel; `speaker` is `you`/`others` on 2-channel sessions, else null.
   - De-dup: a segment ending inside final time (±0.3 s) is dropped; one that starts inside it loses the words repeating the end of the final text (match by words ending the old text and starting the new one; a 1-word match when the time overlap is ~1 word), or is dropped when it re-renders a final line (similarity ≥ 0.75) or is ≥ 80 % old time with no recognisable new words.
@@ -641,3 +646,76 @@ interface Term { id: string; term: string; kind: VocabKind; lang: "ar" | "en" | 
   (a change during a recording reaches the next session).
 - `/v1` and `/openai/v1` jobs are stored with `jobs.vocabulary = 0` (internal; retry and A/B compare
   keep the parent's flag) and never carry the terms.
+
+## Quiet / whispered speech boost (P3.8 S2, backend built 2026-10-23; UI = design change 34)
+One **uniform** gain per lane — never per word, chunk or window — applied to the PCM when the speech is
+quiet and the background is clean, so a quiet recording reaches Whisper at a usable level. The PCM is
+boosted in place on `/data`, once per job; Live applies the same gain to every window of the session.
+
+- **Measurement** (1-s RMS windows, `channels.rms_and_peak`, memmapped, one pass for RMS + peak): the
+  recording's **own** background is its low decile (p10); a window that stands `SPEECH_ABOVE_NOISE_DB` (6 dB)
+  above it carries speech, the rest is background. The floor also has an absolute bottom, `MIN_SPEECH_RMS`
+  0.0015 (≈ -56.5 dBFS) — **not** the silence gate (`GATE_RMS` 0.006 ≈ -44 dBFS): a whispered take where every
+  1-s window is under the gate must still be measured and boosted. A file whose 1-s level never varies (a
+  steady tone or a hiss) has no speech/background contrast and is left alone (`reason: "none"`), because at
+  1-s resolution a whisper cannot be told from noise. `speech_sec` = how many speech windows there are.
+- **Decision** (`boost.plan`), in this order:
+  1. `quiet_boost = off` → no gain, nothing is measured; the job records `{gain_db: 0, reason: "off",
+     mode: "off", applied: true}` (the "Quiet speech · boost off" chip). A stored `off` record is not a
+     measurement, so a later run with the boost on measures then (the PCM is untouched);
+  2. speech already ≥ `quiet_target_rms` × 0.5 (0.03 ≈ -30.5 dBFS) → `loud`;
+  3. `auto` only: SNR (speech/background, dB) below `quiet_min_snr_db` (12) → `noisy` — boosting would
+     only raise the hiss. `always` skips this gate (a noisy recording is boosted on request);
+  4. otherwise the gain is `min(quiet_max_gain_db, 20·log10(target/speech))`, then capped by the clipping
+     guard `20·log10(0.89/peak)`: the loudest sample of the lane stays below 0.89 (≈ -1 dBFS). When the
+     **clipping guard** is what held the gain down, `limited: true` is set (the "· peak limit" hint). The
+     gain is rounded **down** to 0.1 dB, and a correction under 1 dB is dropped (`reason: "none"`).
+- **Application:** `boost.apply_in_place` multiplies the file in 600-s blocks (float32) and clips to
+  ±0.999 as a last line of defence. Resume-safe: the record is written **before** the samples with
+  `applied: false` and flipped to `true` after each lane is written; a job that already has a record is never
+  measured or boosted again (a re-decode of the PCM — the audio was lost or changed — clears the record and
+  measures the fresh file). A write that fails is logged, the lane is repaired to `gain_db: 0, reason: "none"`,
+  and the job carries on: **a boost never fails a job**. A record read back with `applied: false` (a crash
+  between the two writes) is repaired the same way rather than re-boosted, so a partial write can never
+  compound. A job retried or re-run as an A/B variant gets its own measurement on its own decode.
+- **The boost changes only what Whisper hears.** The silence gate, the mic voiced-island gate and the
+  filler rules keep the **original** levels: the runner reuses the pre-boost 1-s RMS the boost measured (a
+  resumed job reads the boosted file and divides the gain back out). Otherwise a boosted recording would lose
+  the decision-21 rules.
+- **Record** (`Job.quiet`, and the Live `quiet`) — levels in dBFS, one decimal:
+
+```ts
+interface Quiet {
+  gain_db: number;            // 0 when nothing was applied
+  rms_before: number;         // speech level before (dBFS; -120 for digital silence)
+  rms_after: number;          // speech level after (== rms_before when gain_db is 0)
+  snr_db: number | null;      // speech - background; null = no background to measure (clean)
+  peak: number;               // loudest sample before the gain (dBFS)
+  reason: "boost" | "loud" | "noisy" | "none" | "off";
+  mode: "auto" | "always" | "off";   // the setting the decision was made with
+  applied: boolean;           // the PCM carries gain_db (false only for a crash between the two writes)
+  limited?: boolean;          // true: the clipping guard (peak) is what held the gain down
+  lanes?: { you: Quiet; others: Quiet };   // channels=2 only: per-lane records, top level = the boosted lane
+}
+```
+
+  For `reason: "off"` the record is minimal — `{gain_db: 0, reason: "off", mode: "off", applied: true}`:
+  nothing was measured, so the level fields are absent. A two-channel record **always** carries `lanes`,
+  with `gain_db: 0` for a lane that has no PCM or whose measurement failed (a missing lane is never read as
+  the mono gain).
+- `GET /api/jobs/{id}` and `GET /api/jobs` carry `quiet` (`null` only for a job from before the feature, or
+  a job whose audio could not be measured). A job that ran with `quiet_boost = off` carries the `off`
+  record described above. Exports and documents are unchanged.
+- **Which jobs:** every job that decodes audio — the console, MCP, `/v1` and `/openai/v1` — and Live. The
+  boost is a level normalisation, not a prompt, so the D5 vocabulary exclusion for `/v1` does not apply.
+- **Live:** the gain is measured once from the 1-s RMS history of the raw windows, as soon as a lane has
+  ≥ 5 s of speech, and then **locked for the session** (per lane; a 2-channel session carries the per-lane
+  records under `lanes` keyed `you` / `others` — the same keys as a job, never the channel letters — and the
+  headline is the lane boosted most, L on a tie). Every window after that is multiplied by the same gain
+  and clipped to ±0.999, so the level never pumps between overlapping windows. `quiet_boost` is snapshotted
+  when the session is created. The first windows (before 5 s of speech) are sent unboosted, and
+  `quiet_boost = off` leaves `quiet` null (nothing is measured). There is no Live SSE; `gain_db`/`quiet`
+  ride on the session-create and every audio response.
+- **Settings (the numbers the UI must show):** `quiet_boost: "auto"` (default, owner decision D7),
+  `quiet_target_rms: 0.06` (**-24.4 dBFS** — not 0.1), `quiet_max_gain_db: 18`, `quiet_min_snr_db: 12`;
+  `null` is rejected, a stored garbage value falls back to the default instead of failing a job.

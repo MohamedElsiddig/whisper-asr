@@ -82,6 +82,12 @@ class SettingsPatch(BaseModel):
     # P3.8 S1: send the owner's vocabulary with final jobs and Live sessions; the prompt character budget
     vocabulary_on: bool | None = None
     vocabulary_budget_chars: int | None = Field(None, ge=20, le=4000)   # 20 > the "Names and terms: " prefix
+    # P3.8 S2: quiet / whispered speech boost (design change 34). The target/ceiling/SNR values are the
+    # numbers boost.py applies; `auto` is the default, `off` never measures, `always` skips the SNR gate.
+    quiet_boost: Literal["auto", "off", "always"] | None = None
+    quiet_target_rms: float | None = Field(None, gt=0, le=1)
+    quiet_max_gain_db: float | None = Field(None, ge=0, le=60)
+    quiet_min_snr_db: float | None = Field(None, ge=0, le=120)
     # Write-only: never returned by the API. Typed `Any` on purpose so a bad value is rejected by
     # _password_error() (below) instead of Pydantic echoing the secret in the 422 `detail`.
     access_password: Any = None
@@ -367,7 +373,8 @@ def build_router() -> APIRouter:
         if error:
             return _err(422, error)
         for k in ("model_idle_unload_min", "default_language", "filler_filter", "filler_call_rule", "live_default",
-                  "live_latency", "final_model", "live_model", "vocabulary_on", "vocabulary_budget_chars"):
+                  "live_latency", "final_model", "live_model", "vocabulary_on", "vocabulary_budget_chars",
+                  "quiet_boost", "quiet_target_rms", "quiet_max_gain_db", "quiet_min_snr_db"):
             if k in changes and changes[k] is None:
                 return _err(422, f"{k} cannot be null")
         if dry_run:

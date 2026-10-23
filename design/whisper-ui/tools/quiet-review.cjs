@@ -55,11 +55,17 @@ async function inject(p, opts) {
 
 /** Union clip of the boxes of `sels`, padded. */
 async function clipOf(p, sels, pad = 0) {
+  // Scroll ONCE (first selector to the top), then read every box at that scroll position:
+  // scrolling per selector invalidates the boxes already read and clips against the viewport.
+  const has = await p.locator(sels[0]).count();
+  if (has) {
+    await p.evaluate((sel) => { const e = document.querySelector(sel); if (e) e.scrollIntoView({ block: "start", inline: "nearest" }); }, sels[0]);
+    await wait(p, 220);
+  }
   const boxes = [];
   for (const s of sels) {
     const el = p.locator(s).first();
     if (!(await el.count())) { console.log("   !! no", s); continue; }
-    await el.scrollIntoViewIfNeeded().catch(() => {});
     const bb = await el.boundingBox();
     if (bb) boxes.push(bb);
   }
@@ -73,6 +79,21 @@ async function clipOf(p, sels, pad = 0) {
 
 const b64 = (buf) => buf.toString("base64");
 
+/** Size the sheet to its content, then screenshot (no dead space, no downscaling). */
+async function shoot(c, file) {
+  await wait(c, 150);
+  const h = await c.evaluate(() => {
+    const b2 = document.body;
+    const kids = [...b2.children].map((e) => e.getBoundingClientRect().bottom);
+    return Math.ceil(Math.max(0, ...kids) + parseFloat(getComputedStyle(b2).paddingBottom) + 4);
+  });
+  await c.setViewportSize({ width: c.viewportSize().width, height: h });
+  await wait(c, 80);
+  await c.screenshot({ path: file });
+  await c.close();
+  console.log(path.basename(file));
+}
+
 /** Two images side by side, composed at `width` device pixels. */
 async function compose(file, left, right, ll, rl, width) {
   const c = await b.newPage();
@@ -80,10 +101,7 @@ async function compose(file, left, right, ll, rl, width) {
   await c.setContent(`<body style="margin:0;background:#0f172a;font:600 22px Inter,system-ui;color:#fff;display:flex;gap:28px;padding:22px;align-items:flex-start">
     <div style="flex:1;min-width:0"><div style="margin-bottom:10px">${ll}</div><img style="width:100%;border-radius:8px;display:block" src="data:image/png;base64,${left}"></div>
     <div style="flex:1;min-width:0"><div style="margin-bottom:10px;color:#93c5fd">${rl}</div><img style="width:100%;border-radius:8px;display:block" src="data:image/png;base64,${right}"></div></body>`);
-  await wait(c, 150);
-  await c.screenshot({ path: file, fullPage: true });
-  await c.close();
-  console.log(path.basename(file));
+  await shoot(c, file);
 }
 
 /** One image, labelled (a crop, or a column of crops). */
@@ -94,14 +112,68 @@ async function labelled(file, blocks, caption, sub, width, pad = 22) {
     <div style="color:#93c5fd;font:600 20px Inter,system-ui">${caption}</div>
     ${sub ? `<div style="color:#c7d2fe;font:500 15px Inter,system-ui;margin:5px 0 12px">${sub}</div>` : '<div style="height:10px"></div>'}
     ${blocks.map((b2) => `<div style="margin:0 0 14px"><div style="color:#e2e8f0;font:600 14px Inter,system-ui;margin-bottom:6px">${b2.label || ""}</div><img style="border-radius:8px;display:block;max-width:100%" src="data:image/png;base64,${b2.img}"></div>`).join("")}</body>`);
-  await wait(c, 120);
-  await c.screenshot({ path: file, fullPage: true });
+  await shoot(c, file);
+}
+
+/**
+ * Page shot for the CURRENT/NEW pair. Desktop: the whole viewport. Phone: the viewport scrolled so the job
+ * card's header sits ~130 px down (a fullPage shot renders sticky bars in the wrong place on this page).
+ */
+async function pageShot(p, vp) {
+  if (vp === "desktop") return p.screenshot();
+  await p.evaluate(() => {
+    const c = document.querySelector(".card.job.done");
+    const y = c ? c.getBoundingClientRect().top + window.scrollY - 130 : 0;
+    window.scrollTo(0, Math.max(0, y));
+  });
+  await wait(p, 350);
+  return p.screenshot();
+}
+
+/** The bottom of the New transcription card plus the hint under it. */
+async function hintClip(p) {
+  // Put the bottom of the card (and the hint) inside the viewport, then measure.
+  await p.evaluate(() => { const e = document.querySelector("#p-transcribe .qhint") || document.querySelector("#p-transcribe .card.newcard"); if (e) e.scrollIntoView({ block: "end", inline: "nearest" }); });
+  await wait(p, 220);
+  const card = await clipOf(p, ["#p-transcribe .card.newcard"], 0);
+  if (!card) return null;
+  // the hint sits in the card's footer: crop the last 120 px of the card (and a little air)
+  const h = Math.min(card.height, 120);
+  return { x: card.x, y: Math.round(card.y + card.height - h), width: card.width, height: Math.round(h + 6) };
+}
+
+/** Clip of `sel`, truncated to `maxW` CSS px from its left edge (keeps strips readable). */
+async function clipLeft(p, sel, maxW) {
+  const c = await clipOf(p, [sel], 0);
+  if (!c) return null;
+  return { x: c.x, y: c.y, width: Math.min(c.width, maxW), height: c.height };
+}
+
+/** Crop from a full-page screenshot (no viewport limit, true 2x). clip is in CSS px, viewport-relative. */
+async function shotCrop(p, clip) {
+  const scrollY = await p.evaluate(() => window.scrollY || 0);
+  const buf = await p.screenshot({ fullPage: true });
+  const c = await b.newPage();
+  await c.setViewportSize({ width: 10, height: 10 });
+  const data = await c.evaluate(async ({ b64, clip, scrollY }) => {
+    const img = new Image();
+    img.src = "data:image/png;base64," + b64;
+    await img.decode();
+    const s = 2; // deviceScaleFactor
+    const w = Math.round(clip.width * s), h = Math.round(clip.height * s);
+    const cv = document.createElement("canvas");
+    cv.width = w; cv.height = h;
+    cv.getContext("2d").drawImage(img, Math.round(clip.x * s), Math.round((clip.y + scrollY) * s), w, h, 0, 0, w, h);
+    return cv.toDataURL("image/png").split(",")[1];
+  }, { b64: buf.toString("base64"), clip, scrollY });
   await c.close();
-  console.log(path.basename(file));
+  return data;
 }
 
 /** Device-pixel width of the composed sheet: 2x the CSS width. */
 const W = { desktop: 5120, phone: 1600 };
+/** Sheet width that shows a crop at its native 2x size (never downscaled). */
+const nat = (clip, pad = 60) => Math.round(clip.width * 2 * 2 + pad);
 
 // ---------------------------------------------------------------- groups
 
@@ -128,12 +200,14 @@ async function groupSettings() {
         return dt && dd ? {
           rowH: Math.round(dd.getBoundingClientRect().height),
           cardW: card ? Math.round(card.getBoundingClientRect().width) : null,
-          hintColor: cs.color,
+          hintColor: getComputedStyle(dd.querySelector(".sub")).color,
           ddBg: getComputedStyle(dd).backgroundColor,
           cardBg: getComputedStyle(card).backgroundColor,
           scrollW: document.documentElement.scrollWidth,
           segW: Math.round(dd.querySelector(".seg").getBoundingClientRect().width),
           segBtnH: Math.round(dd.querySelector(".seg button").getBoundingClientRect().height),
+          whyH: Math.round(dd.querySelector(".qwhy").getBoundingClientRect().height),
+          rowNeighbourH: Math.round(dt.previousElementSibling.getBoundingClientRect().height),
         } : null;
       });
       if (box) measure[`settings-${vp}-${theme}`] = box;
@@ -154,7 +228,7 @@ async function groupSettings() {
       if (row) await labelled(path.join(OUT, `34b-row-${vp}-${theme}.png`), [
         { label: "NEW · row, Auto", img: row },
         { label: "NEW · “How this works” open", img: doc },
-      ], `Quiet speech — settings row (${vp}, ${theme})`, `row ${box ? box.rowH : "?"} px · hint ${box ? Math.round(box.segW) : "?"} px segmented`, vp === "desktop" ? 2600 : 1000);
+      ], `Quiet speech — settings row (${vp}, ${theme})`, `row ${box ? box.rowH : "?"} px · segmented ${box ? Math.round(box.segW) : "?"} px wide`, Math.max(...[row, doc].map((img) => (clip ? Math.round(clip.width * 2) : 0))) + 44);
     }
   }
 }
@@ -165,16 +239,16 @@ async function groupJob() {
       const base = { sampleJob: { chip: null } };
       let { ctx, p } = await open(theme, vp, "/#/");
       await inject(p, base);
-      const clipCur = await clipOf(p, [".card.job.done .ch.jh", ".card.job.done .stats"], 13);
+      const clipCur = await clipLeft(p, ".card.job.done .ch.jh", 760);
       const cur = clipCur ? (await p.screenshot({ clip: clipCur })).toString("base64") : "";
-      const pageCur = (await p.screenshot(vp === "desktop" ? undefined : { fullPage: true })).toString("base64");
+      const pageCur = (await pageShot(p, vp)).toString("base64");
       await ctx.close();
 
       ({ ctx, p } = await open(theme, vp, "/#/"));
       await inject(p, { sampleJob: { chip: "boost", placement: "line" } });
-      const clipNew = await clipOf(p, [".card.job.done .ch.jh", ".card.job.done .stats"], 13);
+      const clipNew = await clipLeft(p, ".card.job.done .ch.jh", 760);
       const nw = clipNew ? (await p.screenshot({ clip: clipNew })).toString("base64") : "";
-      const pageNew = (await p.screenshot(vp === "desktop" ? undefined : { fullPage: true })).toString("base64");
+      const pageNew = (await pageShot(p, vp)).toString("base64");
       const m = await p.evaluate(() => {
         const head = document.querySelector(".card.job.done .ch.jh");
         const small = head.querySelector("small");
@@ -196,7 +270,8 @@ async function groupJob() {
       await ctx.close();
 
       await compose(path.join(OUT, `34c-job-${vp}-${theme}.png`), cur, nw,
-        "CURRENT — finished job, no chip", "NEW — chip on its own line under the meta line", W[vp]);
+        "CURRENT — finished job, no chip", "NEW — chip on its own line under the meta line",
+        clipCur ? nat(clipCur, 90) : W[vp]);
       await compose(path.join(OUT, `34c-page-${vp}-${theme}.png`), pageCur, pageNew,
         "CURRENT — Transcribe (sample job)", "NEW — Transcribe (sample job + chip)", W[vp]);
     }
@@ -209,17 +284,17 @@ async function groupPlacements() {
     for (const [label, placement] of [["A · inline, end of the meta line", "inline"], ["B · own line under the meta (recommended)", "line"], ["C · a “Quiet boost” stat cell", "stats"]]) {
       const { ctx, p } = await open("light", vp, "/#/");
       await inject(p, { sampleJob: { chip: "boost", placement } });
-      const clip = await clipOf(p, [".card.job.done .ch.jh", ".card.job.done .stats"], 13);
+      const clip = await clipOf(p, [".card.job.done .ch.jh", ".card.job.done .stats"], 0);
       const img = clip ? (await p.screenshot({ clip })).toString("base64") : "";
       const meta = await p.evaluate(() => {
         const s = document.querySelector(".card.job.done .ch.jh small");
         return { clipped: s.scrollWidth > s.clientWidth + 1, visible: s.clientWidth };
       });
-      shots.push({ label: `${label}${meta.clipped ? " — meta line truncated" : ""}`, img });
+      shots.push({ label: `${label}${meta.clipped ? " — meta line truncated" : ""}`, img, w: clip ? Math.round(clip.width * 2) : 0 });
       await ctx.close();
     }
     await labelled(path.join(OUT, `34d-placements-${vp}.png`), shots,
-      `Chip placement — ${vp}`, "same job, same data; only the chip's position changes", vp === "desktop" ? 2600 : 1000);
+      `Chip placement — ${vp}`, "same job, same data; only the chip's position changes", Math.max(...shots.map((x) => x.w || 0)) + 44);
   }
 }
 
@@ -230,7 +305,7 @@ async function groupStates() {
       for (const [label, chip] of [["Auto · boosted", "boost"], ["Auto · loud enough", "none"], ["Auto · quiet but noisy (refused)", "noisy"], ["Off", "off"], ["Always · boosted despite noise", "always"]]) {
         const { ctx, p } = await open(theme, vp, "/#/");
         await inject(p, { sampleJob: { chip, placement: "line" } });
-        const clip = await clipOf(p, [".card.job.done .ch.jh"], 13);
+        const clip = await clipLeft(p, ".card.job.done .ch.jh", 760);
         const img = clip ? (await p.screenshot({ clip })).toString("base64") : "";
         const cs = await p.evaluate(() => {
           const c = document.querySelector(".qchip");
@@ -239,11 +314,11 @@ async function groupStates() {
           return { color: s.color, bg: s.backgroundColor, w: Math.round(c.getBoundingClientRect().width), h: Math.round(c.getBoundingClientRect().height) };
         });
         measure[`chip-${chip}-${vp}-${theme}`] = cs;
-        shots.push({ label: label + (cs ? ` · ${cs.w}×${cs.h} px` : ""), img });
+        shots.push({ label: label + (cs ? ` · ${cs.w}×${cs.h} px` : ""), img, w: clip ? Math.round(clip.width * 2) : 0 });
         await ctx.close();
       }
       await labelled(path.join(OUT, `34e-states-${vp}-${theme}.png`), shots,
-        `Job chip — every state (${vp}, ${theme})`, "sample job; one chip per finished job", vp === "desktop" ? 2600 : 1000);
+        `Job chip — every state (${vp}, ${theme})`, "sample job; one chip per finished job", Math.max(...shots.map((x) => x.w || 0)) + 44);
     }
   }
 }
@@ -251,19 +326,19 @@ async function groupStates() {
 async function groupHint() {
   for (const theme of ["light", "dark"]) {
     for (const vp of ["desktop", "phone"]) {
-      const sel = ["#p-transcribe .card", ".qhint"];
+      const sel = ["#p-transcribe .card.newcard", ".qhint"];
       let { ctx, p } = await open(theme, vp, "/#/");
       await inject(p, {});
       const cur = await clipOf(p, [sel[0]], 13);
-      const curImg = cur ? (await p.screenshot({ clip: cur })).toString("base64") : "";
+      const curImg = cur ? await shotCrop(p, await hintClip(p)) : "";
       await ctx.close();
 
       const imgs = [];
       for (const [label, hint] of [["boost on (Auto)", "on"], ["boost off", "off"]]) {
         ({ ctx, p } = await open(theme, vp, "/#/"));
         await inject(p, { hint });
-        const clip = await clipOf(p, sel, 13);
-        imgs.push({ label, img: clip ? (await p.screenshot({ clip })).toString("base64") : "" });
+        const clip = await hintClip(p);
+        imgs.push({ label, img: clip ? await shotCrop(p, clip) : "" });
         if (hint === "on") {
           const m = await p.evaluate(() => {
             const h = document.querySelector(".qhint");
@@ -275,7 +350,7 @@ async function groupHint() {
         await ctx.close();
       }
       await labelled(path.join(OUT, `34f-hint-${vp}-${theme}.png`), [{ label: "CURRENT — nothing under the recorder", img: curImg }].concat(imgs),
-        `Recorder hint — ${vp}, ${theme}`, "one line, no banner, dismissible", vp === "desktop" ? 2600 : 1000);
+        `Recorder hint — ${vp}, ${theme}`, "one line, no banner, dismissible", cur ? Math.round(cur.width * 2) + 44 : 1600);
     }
   }
 }

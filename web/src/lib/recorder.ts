@@ -164,6 +164,12 @@ export interface Recorder {
   sys: Track;
   /** Change 27b: You stays near silent (~20 s while Others talks; ~30 s mic only). Clears when the level recovers. */
   quiet: boolean;
+  /**
+   * P3.8 · S2 (change 34f): the loudest mic level (dBFS) of the last finished recording, or null when
+   * there is none yet. The caller compares it with Settings → Quiet speech to decide whether to say the
+   * take was quiet; it is cleared when the next recording starts.
+   */
+  lastPeakDb: number | null;
   /** `deviceId`: the chosen microphone (null/undefined = the system default). A missing device falls back to the default. */
   start: (mode?: RecMode, deviceId?: string | null) => Promise<void>;
   stop: () => Promise<RecResult | null>;
@@ -196,6 +202,8 @@ export function useRecorder(callbacks: RecorderCallbacks = {}): Recorder {
   mutedRef.current = muted;
   const [quiet, setQuiet] = useState(false);
   const quietW = useRef(new QuietWatch());
+  /** P3.8 · S2: the loudest mic level of the take being recorded / of the last finished one. */
+  const lastPeak = useRef<number | null>(null);
   const g = useRef({
     gen: 0, // invalidates late async results (e.g. a share dialog resolved after Cancel)
     mic: null as MediaStream | null,
@@ -214,6 +222,8 @@ export function useRecorder(callbacks: RecorderCallbacks = {}): Recorder {
     t0: 0,
     silentSince: 0,
     channels: 1 as 1 | 2,
+    /** P3.8 · S2: the loudest mic RMS of this take (dBFS), null until speech is seen. */
+    maxDb: null as number | null,
   });
 
   const stopStream = (s: MediaStream | null) => s?.getTracks().forEach((t) => t.stop());
@@ -327,10 +337,14 @@ export function useRecorder(callbacks: RecorderCallbacks = {}): Recorder {
     rec.start(TIMESLICE_MS);
     x.rec = rec;
     x.t0 = performance.now();
+    x.maxDb = null;
     quietW.current.reset();
     const loop = () => {
       const micRms = sample(x.micA);
       const rms = sample(x.sysA);
+      // P3.8 · S2: remember the loudest speech of the take (the quiet-take hint after Stop).
+      const micDb = x.micA?.db;
+      if (micDb != null) x.maxDb = x.maxDb == null ? micDb : Math.max(x.maxDb, micDb);
       // 27b quiet-mic watch: You below about -50 dBFS (while Others has audio in call mode).
       const othersActive = x.channels === 2 ? !!x.sysA && rms >= SILENT_RMS : null;
       const wasQuiet = quietW.current.quiet;
@@ -370,6 +384,7 @@ export function useRecorder(callbacks: RecorderCallbacks = {}): Recorder {
       setMuted({ mic: false, sys: false });
       setQuiet(false);
       quietW.current.reset();
+      lastPeak.current = null; // P3.8 · S2: the previous take's level no longer describes this one
       dispatch({ t: "start", mode });
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
         dispatch({ t: "mic_fail", error: "Recording isn't supported in this browser." });
@@ -468,6 +483,7 @@ export function useRecorder(callbacks: RecorderCallbacks = {}): Recorder {
       }
       const blob = new Blob(x.chunks, { type: x.mime.split(";")[0] });
       const out: RecResult = { blob, ext: extFor(x.mime), channels: x.channels, durationSec: x.t0 ? (performance.now() - x.t0) / 1000 : 0, mime: x.mime };
+      lastPeak.current = x.maxDb; // P3.8 · S2: read before cleanup; the hint after Stop uses it
       cleanup();
       dispatch({ t: "stop" });
       return out;
@@ -520,6 +536,7 @@ export function useRecorder(callbacks: RecorderCallbacks = {}): Recorder {
     mic: track(x.micA, muted.mic, micName || "Microphone"),
     sys: track(x.sysA, muted.sys, "Call · system audio"),
     quiet: st.phase === "recording" && quiet,
+    lastPeakDb: lastPeak.current,
     start,
     stop,
     getElapsed: () => (g.current.rec && g.current.t0 ? (performance.now() - g.current.t0) / 1000 : 0),

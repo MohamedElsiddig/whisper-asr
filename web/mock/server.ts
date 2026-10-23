@@ -25,6 +25,8 @@ interface Job {
   model: "turbo" | "large-v3";
   mic_note?: "no_speech" | null;
   hidden_count?: { you: number; others: number } | null;
+  /** P3.8 · S2: what the quiet-speech boost did (sample data for the console preview). */
+  quiet?: { gain_db: number; rms_before: number; rms_after: number; snr_db: number | null; peak: number; reason: "loud" | "noisy" | "none" | "off" | "boost"; mode: "auto" | "off" | "always"; limited?: boolean } | null;
   _hidden?: Seg[];
 }
 interface Worker {
@@ -139,7 +141,7 @@ function job(p: Partial<Job> & { filename: string; created: number; dur: number 
 
 // ------------------------------------------------------------------ state
 function defaultSettings() {
-  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate", final_model: "turbo" as ModelKey, live_model: "turbo" as ModelKey, access_password_set: false };
+  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate", final_model: "turbo" as ModelKey, live_model: "turbo" as ModelKey, quiet_boost: "auto" as "auto" | "off" | "always", quiet_target_rms: 0.06, quiet_max_gain_db: 18, quiet_min_snr_db: 12, access_password_set: false };
 }
 type RetKey = "audio_retention_days" | "transcript_retention_days" | "document_retention_days";
 
@@ -321,6 +323,8 @@ function seed(scenario: string) {
   const add = (j: Job) => S.jobs.push(j);
   const clip = job({ id: "01JMOCKCLIP20", filename: "clip20.ogg", created: now - 45_000, dur: 20.0, lang: "ar", speed: 14.5 });
   clip.marks = [{ t: 7, note: "pricing decision" }, { t: 12, note: "" }, { t: 18, note: "follow up with Sara" }];
+  // P3.8 · S2: sample quiet-boost results, so every chip state can be seen in the preview.
+  clip.quiet = { gain_db: 12, rms_before: -31, rms_after: -19, snr_db: 18, peak: -2.1, reason: "boost", mode: "auto" };
   add(clip);
   const conv = job({ id: "01JMOCKCONV", filename: "conversation.m4a", created: now - 4 * 60_000, dur: 1574.7, lang: "ar", speed: 23.6 });
   conv.documents = {
@@ -333,10 +337,19 @@ function seed(scenario: string) {
   };
   add(conv);
   add(job({ filename: "voice-note-1432.ogg", created: now - 1.3 * H, dur: 11.4, lang: "ar", speed: 12.7, source: "record", language_req: "auto" }));
-  add(job({ filename: "standup.m4a", created: now - 3 * H, dur: 1084.2, lang: "en", speed: 25.7, source: "api", worker_id: "wk_4070", worker_label: "4070 laptop (gpu-laptop)" }));
+  const vn = S.jobs[S.jobs.length - 1];
+  vn.quiet = { gain_db: 0, rms_before: -34, rms_after: -34, snr_db: 7, peak: -3.2, reason: "noisy", mode: "auto" };
+  const standup = job({ filename: "standup.m4a", created: now - 3 * H, dur: 1084.2, lang: "en", speed: 25.7, source: "api", worker_id: "wk_4070", worker_label: "4070 laptop (gpu-laptop)" });
+  standup.quiet = { gain_db: 0, rms_before: -21, rms_after: -21, snr_db: 22, peak: -1.4, reason: "loud", mode: "auto" };
+  add(standup);
   add(job({ filename: "board-call-recording-final-v2.m4a", created: now - 1 * D - 2 * H, dur: null, status: "failed", error: "unsupported codec" }));
   add(job({ filename: "lecture-week-3.mp3", created: now - 2 * D, dur: 3130.4, lang: "en", speed: 22.9, source: "mcp" }));
+  const lecture = S.jobs[S.jobs.length - 1];
+  // peak-limited: the clipping guard capped the gain, so the chip says so (change 34e).
+  lecture.quiet = { gain_db: 6, rms_before: -33, rms_after: -27, snr_db: 21, peak: -7.0, reason: "boost", mode: "auto", limited: true };
   add(job({ filename: "meeting-notes.ogg", created: now - 3 * D, dur: 571.0, lang: "ar", speed: 24.2 }));
+  // boost off: nothing measured, the chip says why (change 34e).
+  S.jobs[S.jobs.length - 1].quiet = { gain_db: 0, rms_before: -35, rms_after: -35, snr_db: null, peak: -2.8, reason: "off", mode: "off" };
   const call = job({ id: "01JMOCKCALL", filename: "call-2026-10-21-153012.webm", created: now - 25 * 60_000, dur: 20.0, lang: "ar", speed: 13.9, source: "record", channels: 2 });
   call.segments = withSpeakers(call.segments);
   add(call);
@@ -783,7 +796,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     if (b.model === "large-v3" && S.lv3 !== "installed") return send(res, 422, { reason: "invalid", error: "Large-v3 isn't downloaded" }), true;
     const id = `live_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
     S.live.set(id, { channels: b.channels === 2 ? 2 : 1, language: b.language && b.language !== "auto" ? b.language : null });
-    return send(res, 201, { session_id: id }), true;
+    // P3.8 · S2: the gain is measured once, after ~5 s; the preview reports it up front so the chip shows.
+    // `quiet` is the same record a job carries ({reason, gain_db, ...}), never a bare string.
+    return send(res, 201, {
+      session_id: id,
+      gain_db: S.settings.quiet_boost === "off" ? 0 : 12,
+      quiet: S.settings.quiet_boost === "off" ? { reason: "off", gain_db: 0 } : { reason: "boost", gain_db: 12, rms_before: -31, rms_after: -19, snr_db: 18, peak: -2.1, mode: "auto" },
+    }), true;
   }
   const lm = path.match(/^\/api\/live\/sessions\/([^/]+)(\/audio)?$/);
   if (lm) {

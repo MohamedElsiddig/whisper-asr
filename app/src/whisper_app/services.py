@@ -26,7 +26,7 @@ from .uploads import ParsedUpload, UploadError, check_free_space, receive_upload
 from .vocabulary import BUDGET_CHARS, Vocabulary, VocabularyStore
 from .worker_client import TranscriptionWorker, WorkerBusy, WorkerError
 from .workers import WorkerPool, WorkerStore
-from . import retention
+from . import boost, retention
 
 log = logging.getLogger(__name__)
 MAX_PROMPT = 2000
@@ -83,6 +83,7 @@ class Services:
                                 filler_on=lambda: self.runtime_settings()["filler_filter"],
                                 call_rule_on=lambda: self.runtime_settings()["filler_call_rule"],
                                 prompt_fn=self.vocabulary.compose_for_job,
+                                quiet_opts=lambda: boost.options(self.runtime_settings()),
                                 on_complete=lambda jid: self.variants.on_complete(jid))
         self.providers = ProviderStore(self.db)
         self.providers.seed_from_env(settings)
@@ -147,7 +148,10 @@ class Services:
         seeds.update(model_idle_unload_min=s.model_idle_unload_min, default_language=lang, filler_filter=True,
                      filler_call_rule=True, live_default=False, live_latency="balanced",
                      final_model=DEFAULT_MODEL, live_model=DEFAULT_MODEL,
-                     vocabulary_on=True, vocabulary_budget_chars=BUDGET_CHARS)
+                     vocabulary_on=True, vocabulary_budget_chars=BUDGET_CHARS,
+                     # P3.8 S2: quiet/whispered speech boost (design change 34, owner decision D7 = auto)
+                     quiet_boost="auto", quiet_target_rms=boost.TARGET_RMS,
+                     quiet_max_gain_db=boost.MAX_GAIN_DB, quiet_min_snr_db=boost.MIN_SNR_DB)
         for key, val in seeds.items():
             if not self.db.has_setting(key):   # stored null (= keep forever) is a real value
                 self.db.set_setting(key, val)
@@ -174,6 +178,11 @@ class Services:
                    live_model=self.db.get_setting("live_model", DEFAULT_MODEL),
                    vocabulary_on=bool(self.db.get_setting("vocabulary_on", True)),
                    vocabulary_budget_chars=self.db.get_setting("vocabulary_budget_chars", BUDGET_CHARS),
+                   # P3.8 S2 quiet boost; the values are coerced by boost.options() before use
+                   quiet_boost=self.db.get_setting("quiet_boost", "auto"),
+                   quiet_target_rms=self.db.get_setting("quiet_target_rms", boost.TARGET_RMS),
+                   quiet_max_gain_db=self.db.get_setting("quiet_max_gain_db", boost.MAX_GAIN_DB),
+                   quiet_min_snr_db=self.db.get_setting("quiet_min_snr_db", boost.MIN_SNR_DB),
                    access_password_set=self.auth.password_set)
         return out
 

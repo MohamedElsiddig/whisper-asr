@@ -32,19 +32,31 @@ async def split_stereo(src: str, left: str, right: str) -> float:
     return size / 4 / SAMPLE_RATE
 
 
-def rms_per_second(pcm_path: str) -> np.ndarray:
-    """RMS of each 1-s window (memory-mapped, so hours of audio are fine)."""
+def rms_and_peak(pcm_path: str) -> tuple[np.ndarray, float]:
+    """Per-1-s RMS and the loudest absolute sample, in one memory-mapped pass (hours of audio are fine)."""
     a = np.memmap(pcm_path, dtype="<f4", mode="r")
     n = len(a) // SAMPLE_RATE
     out = np.empty(n + (1 if len(a) % SAMPLE_RATE else 0), dtype=np.float32)
+    peak = 0.0
     step = 600  # seconds per block
-    for b in range(0, n, step):
-        blk = np.asarray(a[b * SAMPLE_RATE:min(n, b + step) * SAMPLE_RATE], dtype=np.float32)
-        out[b:b + len(blk) // SAMPLE_RATE] = np.sqrt((blk.reshape(-1, SAMPLE_RATE) ** 2).mean(axis=1))
-    if len(a) % SAMPLE_RATE:
-        tail = np.asarray(a[n * SAMPLE_RATE:], dtype=np.float32)
-        out[-1] = float(np.sqrt((tail ** 2).mean()))
-    return out
+    try:
+        for b in range(0, n, step):
+            blk = np.asarray(a[b * SAMPLE_RATE:min(n, b + step) * SAMPLE_RATE], dtype=np.float32)
+            if blk.size:
+                out[b:b + len(blk) // SAMPLE_RATE] = np.sqrt((blk.reshape(-1, SAMPLE_RATE) ** 2).mean(axis=1))
+                peak = max(peak, float(np.abs(blk).max()))
+        if len(a) % SAMPLE_RATE:
+            tail = np.asarray(a[n * SAMPLE_RATE:], dtype=np.float32)
+            out[-1] = float(np.sqrt((tail ** 2).mean()))
+            peak = max(peak, float(np.abs(tail).max()))
+    finally:
+        del a
+    return out, peak
+
+
+def rms_per_second(pcm_path: str) -> np.ndarray:
+    """RMS of each 1-s window (memory-mapped, so hours of audio are fine)."""
+    return rms_and_peak(pcm_path)[0]
 
 
 def speech_energy(rms: np.ndarray) -> float:

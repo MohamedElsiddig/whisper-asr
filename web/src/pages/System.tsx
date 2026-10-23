@@ -15,7 +15,8 @@ import { isSystemTab, type SystemTab } from "../lib/router";
 import { API_BASE, FALLBACK } from "../lib/constants";
 import { deletionSummary, engineOf, fmtGB, fmtLimit, fmtUptime, relTime } from "../lib/format";
 import { memoryView } from "../lib/health";
-import type { Settings } from "../api/types";
+import { fmtDb, QUIET_HINT, quietNumbers } from "../lib/quiet";
+import type { QuietMode, Settings } from "../api/types";
 
 function WorkerCard() {
   const h = useStore((s) => s.health);
@@ -292,6 +293,9 @@ export function SettingsCard() {
   const [filler, setFiller] = useState(true);
   const [liveDef, setLiveDef] = useState(false);
   const [liveLat, setLiveLat] = useState<"faster" | "balanced" | "accurate">("balanced");
+  // P3.8 · S2 (change 34a): quiet speech boost, saved with the rest of this form.
+  const [quietBoost, setQuietBoost] = useState<QuietMode>("auto");
+  const [quietDoc, setQuietDoc] = useState(false);
   const [msg, setMsg] = useState<{ tone: "ok" | "err" | ""; text: string }>({ tone: "", text: "" });
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<{ text: string; patch: Partial<Settings> } | null>(null);
@@ -306,10 +310,12 @@ export function SettingsCard() {
     setFiller(s.filler_filter ?? true);
     setLiveDef(s.live_default ?? false);
     setLiveLat(s.live_latency ?? "balanced");
+    setQuietBoost(s.quiet_boost ?? "auto");
   }, [s]);
   const idleN = Number(idle);
   const idleBad = idle === "" || !Number.isInteger(idleN) || idleN < 1 || idleN > 1440;
   const anyBad = idleBad || RET_ROWS.some((r) => badDays(ret[r.key]));
+  const qnums = quietNumbers(s);
 
   const patch: Partial<Settings> = {};
   if (s) {
@@ -321,6 +327,7 @@ export function SettingsCard() {
     if (filler !== (s.filler_filter ?? true)) patch.filler_filter = filler;
     if (liveDef !== (s.live_default ?? false)) patch.live_default = liveDef;
     if (liveLat !== (s.live_latency ?? "balanced")) patch.live_latency = liveLat;
+    if (quietBoost !== (s.quiet_boost ?? "auto")) patch.quiet_boost = quietBoost;
   }
   const dirty = Object.keys(patch).length > 0;
   const clearMsg = () => setMsg({ tone: "", text: "" });
@@ -416,6 +423,39 @@ export function SettingsCard() {
                 </span>
                 <span id="set-filler-h" className="sub">drops the made-up lines Whisper adds on silence (“Thanks for watching”, “اشتركوا في القناة”…)</span>
               </dd>
+              {/* P3.8 · S2 (change 34a): quiet speech boost — Auto / Off / Always, with the numbers behind it */}
+              <dt id="set-quiet-l">Quiet speech</dt>
+              <dd>
+                <div className="seg sm" role="group" aria-labelledby="set-quiet-l">
+                  {(["auto", "off", "always"] as const).map((m) => (
+                    <button key={m} type="button" aria-pressed={quietBoost === m} onClick={() => { setQuietBoost(m); clearMsg(); }}>
+                      {{ auto: "Auto", off: "Off", always: "Always" }[m]}
+                    </button>
+                  ))}
+                </div>
+                <span className="sub">{QUIET_HINT[quietBoost]}</span>
+                <button
+                  type="button"
+                  className="qwhy"
+                  aria-expanded={quietDoc}
+                  aria-controls="set-quiet-doc"
+                  onClick={() => setQuietDoc((o) => !o)}
+                >
+                  How this works
+                  <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+                </button>
+              </dd>
+              {quietDoc && (
+                <div className="qdoc" id="set-quiet-doc">
+                  <div className="qnums">
+                    <div className="qnum"><div className="micro">Boost up to</div><b>+{qnums.maxGain} dB</b></div>
+                    <div className="qnum"><div className="micro">Target level</div><b>{fmtDb(qnums.target)} dBFS</b></div>
+                    <div className="qnum"><div className="micro">Quiet below</div><b>{fmtDb(qnums.below)} dBFS</b></div>
+                    <div className="qnum"><div className="micro">Background</div><b>{qnums.snr} dB quieter</b></div>
+                  </div>
+                  <p>One gain for the whole recording, never per word. The loudest peak is kept under −1 dBFS, so nothing clips. Noisy recordings are left alone — boosting the hiss would make the transcript worse. Live measures once, after 5 s, and keeps that gain for the session.</p>
+                </div>
+              )}
               {/* P3.5 Live transcription defaults (the recorder remembers per-browser overrides) */}
               <dt id="set-live-l">Live transcript by default</dt>
               <dd>

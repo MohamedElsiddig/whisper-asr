@@ -10,6 +10,8 @@
   --primary: #2563eb; --primary-hover: #1d4ed8; --on-primary: #ffffff; --primary-soft: #eef4ff; --primary-soft-border: #c7dbff;
   --soft-btn-border: #5b87e0; /* change 19 (QA r4): soft-primary button border, 3.5:1 surface / 3.2:1 inset */
   --green: #12855b; --green-soft: #e7f7f0; --red: #c4320a; --red-soft: #fef3f2; --amber: #b54708; --amber-soft: #fffaeb;
+  /* change 34d: --green on --green-soft is 4.18:1 — an 11 px chip needs 4.5. #0b7a53 = 4.83:1. */
+  --green-ink: #0b7a53;
   --rec: #e5383b;
   --shadow: 0 1px 2px rgba(16, 24, 40, .05), 0 3px 10px rgba(16, 24, 40, .045);
   --r-card: 10px; --r-ctl: 8px; --r-chip: 6px; --r-pill: 999px;
@@ -34,6 +36,7 @@
   --primary: #7aa7ff; --primary-hover: #9bbcff; --on-primary: #0b1220; --primary-soft: #16233c; --primary-soft-border: #24395f;
   --soft-btn-border: #4a70b8; /* change 19 (QA r4): 3.7:1 surface / 3.4:1 inset */
   --green: #34d399; --green-soft: #10261f; --red: #f87171; --red-soft: #2a1518; --amber: #fbbf24; --amber-soft: #2a2112;
+  --green-ink: #34d399; /* change 34d: 8.28:1 on --green-soft */
   --rec: #f87171;
   --shadow: none;
   --tok-s: #6ee7b7; --tok-k: #c4b5fd;
@@ -1473,3 +1476,38 @@ table.dt td.muted { color: var(--muted); }
   .recta { height: 120px; font-size: 13px; }
 }
 @media (prefers-reduced-motion: reduce) { .sw2 i, .sw2 i:after { transition: none; } }
+
+/* ===================== P3.8 · S2 (change 34, approved): quiet speech boost ===================== */
+.qchip { display: inline-flex; align-items: center; gap: 5px; height: 19px; padding: 0 7px; border-radius: var(--r-chip);
+  font-size: 11px; font-weight: 600; white-space: nowrap; background: var(--inset); color: var(--faint); border: 1px solid transparent; }
+/* change 34d: --faint is 4.86:1 on --inset (--muted would be 4.48) and --green-ink 4.83:1 on --green-soft. */
+.qchip.ok { background: var(--green-soft); color: var(--green-ink); }
+.qchip.warn { background: var(--amber-soft); color: var(--amber); }
+/* the job chip is a card-level line: full width, one row under the meta line, aligned with the filename */
+.ch.jh.q2 { flex-wrap: wrap; }
+.qline { order: 10; flex: 0 0 100%; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding-left: 34px; margin: 2px 0 5px; min-width: 0; }
+/* settings row */
+.qwhy { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; color: var(--primary);
+  font-weight: 600; font-size: 12px; padding: 4px 2px; cursor: pointer; border-radius: 4px; margin-left: auto; }
+.qwhy svg.i { width: 12px; height: 12px; transition: transform .12s; }
+.qwhy[aria-expanded=true] svg.i { transform: rotate(180deg); }
+.qwhy:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.qdoc { grid-column: 1 / -1; padding: 10px 13px 12px; border-bottom: 1px solid var(--row); background: var(--inset); }
+.qdoc .qnums { display: flex; gap: 22px; flex-wrap: wrap; }
+.qdoc .qnum b { display: block; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.qdoc .qnum .micro { font-size: 10px; }
+.qdoc p { margin: 8px 0 0; font-size: 12px; color: var(--muted); max-width: 78ch; }
+/* recorder hint after a quiet take */
+.qhint { display: flex; align-items: center; gap: 8px; padding: 8px 4px 0 14px; font-size: 12.5px; color: var(--text-2); }
+.qhint > svg { color: var(--amber); flex: none; }
+.qhint .sp { flex: 1; }
+.qhint .iconbtn { color: var(--faint); }
+/* the Live chip in the recorder bar */
+.recq { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; }
+@media (max-width: 720px) {
+  .qhint { padding: 8px 2px 0 3px; align-items: flex-start; }
+  .qdoc .qnums { gap: 14px 18px; }
+  .qwhy { margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) { .qwhy svg.i { transition: none; } }

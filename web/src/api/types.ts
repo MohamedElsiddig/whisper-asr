@@ -74,8 +74,30 @@ export interface Segment {
   filter_reason?: "silent" | "filler" | "call_long_span" | null;
 }
 
+/** P3.8 · S2 (change 34): the quiet/whispered speech boost. */
+export type QuietMode = "auto" | "off" | "always";
+/** boost = gain applied · loud = nothing to correct · noisy = refused · off = setting off · none = not measured. */
+export type QuietReason = "loud" | "noisy" | "none" | "off" | "boost";
+export interface JobQuiet {
+  /** dB added to the whole recording (0 when nothing was boosted). */
+  gain_db: number;
+  /** Speech level before/after the boost. dBFS, or linear RMS if the backend sends 0–1 (see lib/quiet.ts). */
+  rms_before: number;
+  rms_after: number;
+  /** How much quieter the background is than the speech (dB); null = no background to measure (clean). */
+  snr_db: number | null;
+  /** Loudest sample of the recording (dBFS). */
+  peak: number;
+  reason: QuietReason;
+  mode: QuietMode;
+  /** The gain was capped by the clipping guard (the peak would have gone over −1 dBFS). */
+  limited?: boolean;
+}
+
 export interface JobDetail extends Job {
   segments: Segment[];
+  /** P3.8 · S2: what the quiet-speech boost did; null/absent when the backend has no measurement. */
+  quiet?: JobQuiet | null;
 }
 
 // ---- P3.7 (change 26): local model choice, A/B compare, fresh-Mac setup.
@@ -203,6 +225,14 @@ export interface Settings {
   /** P3.7: default model for final transcripts and for Live. */
   final_model?: ModelKey;
   live_model?: ModelKey;
+  /** P3.8 · S2 (change 34): quiet/whispered speech boost. "auto" = only when the background is clean. */
+  quiet_boost?: QuietMode;
+  /** Target speech level the boost aims for (linear RMS 0–1; 0.1 = −20 dBFS). */
+  quiet_target_rms?: number;
+  /** Never boost more than this (dB). */
+  quiet_max_gain_db?: number;
+  /** Only boost when the background is at least this much quieter than the speech (dB). */
+  quiet_min_snr_db?: number;
   /** Read-only: an app-wide access password is set. The secret is never returned. */
   access_password_set?: boolean;
 }
