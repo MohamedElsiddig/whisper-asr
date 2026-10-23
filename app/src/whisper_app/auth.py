@@ -1,0 +1,303 @@
+"""Optional access password for the whole app (owner decision, 2026-10-23).
+
+Unset = exactly the old behaviour (the app is as open as its bind address). Set = every request needs the
+password, sent as HTTP Basic (browsers) or `Authorization: Bearer <password>` (OpenAI-compatible clients).
+The password is stored as PBKDF2-HMAC-SHA256 (16-byte salt, iterations from AUTH_PBKDF2_ITERATIONS) under
+the `access_password` settings key: either the record dict, or `""` for an explicit "off" (which wins over
+an APP_PASSWORD env seed on later boots). The hash is never returned by the API.
+
+Exempt: OPTIONS, `GET`/`HEAD /v1/models` (the container healthcheck target) and requests from loopback (the
+healthcheck and the stdio MCP proxy run inside the container). The middleware is a raw ASGI app, not
+`BaseHTTPMiddleware`: SSE (`/api/events`) and audio streaming must not be buffered.
+"""
+import asyncio
+import base64
+import binascii
+import hashlib
+import hmac
+import ipaddress
+import json
+import logging
+import os
+import threading
+import time
+
+log = logging.getLogger(__name__)
+
+SETTINGS_KEY = "access_password"
+SCHEME = "pbkdf2_sha256"
+SALT_BYTES = 16
+DEFAULT_ITERATIONS = 210_000
+MIN_PASSWORD_LEN = 8
+MAX_PASSWORD_LEN = 200
+
+CACHE_MAX = 16
+CACHE_TTL_SEC = 15 * 60
+RECORD_TTL_SEC = 2.0     # re-read the DB this often so `make reset-password` applies without a restart
+LOCK_WINDOW_SEC = 5 * 60
+LOCK_RETRY_AFTER_SEC = 30
+FAILS_MAX = 1000
+
+REALM = 'Basic realm="Whisper ASR", charset="UTF-8"'
+LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
+OAI_PREFIXES = ("/v1", "/openai/v1")
+_UNLOADED = object()
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def _hash(secret: str, salt: bytes, iterations: int) -> bytes:
+    return hashlib.pbkdf2_hmac("sha256", secret.encode("utf-8"), salt, iterations)
+
+
+class AccessGuard:
+    """Loads, sets, clears and verifies the one access password (thread-safe, no plaintext at rest)."""
+
+    def __init__(self, db, iterations: int = DEFAULT_ITERATIONS, max_failures: int = 10):
+        self.db = db
+        self.iterations = max(1, int(iterations))
+        self.max_failures = max(1, int(max_failures))
+        self._record = _UNLOADED
+        self._loaded_at = 0.0
+        self.record_ttl = RECORD_TTL_SEC
+        self._cache: dict[str, tuple[float, bool]] = {}
+        self._fails: dict[str, list[float]] = {}
+        self.pbkdf2_calls = 0        # how many PBKDF2 runs happened (tests assert the cache is used)
+        self._lock = threading.Lock()
+
+    # --- storage ---
+    def _load(self):
+        now = _now()
+        if self._record is not _UNLOADED and now - self._loaded_at < self.record_ttl:
+            return self._record
+        fresh = self.db.get_setting(SETTINGS_KEY)
+        changed = fresh != self._record
+        self._record = fresh
+        self._loaded_at = now
+        if changed:
+            self._forget_attempts()
+        return fresh
+
+    @property
+    def password_set(self) -> bool:
+        record = self._load()
+        if isinstance(record, dict):
+            return bool(record)
+        return isinstance(record, str) and record != ""
+
+    def _forget_attempts(self) -> None:
+        with self._lock:
+            self._cache.clear()
+            self._fails.clear()
+
+    def set_password(self, secret: str) -> None:
+        if not isinstance(secret, str) or not MIN_PASSWORD_LEN <= len(secret) <= MAX_PASSWORD_LEN:
+            raise ValueError(f"the access password must be {MIN_PASSWORD_LEN}..{MAX_PASSWORD_LEN} characters")
+        salt = os.urandom(SALT_BYTES)
+        record = {"scheme": SCHEME, "salt": salt.hex(), "iterations": self.iterations,
+                  "hash": _hash(secret, salt, self.iterations).hex()}
+        self.db.set_setting(SETTINGS_KEY, record)
+        self._record = record
+        self._loaded_at = _now()
+        self._forget_attempts()
+
+    def clear_password(self) -> None:
+        self.db.set_setting(SETTINGS_KEY, "")
+        self._record = ""
+        self._loaded_at = _now()
+        self._forget_attempts()
+
+    def reload(self) -> None:
+        """Pick up a record written outside this instance (e.g. `python -m whisper_app.reset_password`)."""
+        self._record = self.db.get_setting(SETTINGS_KEY)
+        self._loaded_at = _now()
+        self._forget_attempts()
+
+    # --- verification ---
+    def verify(self, secret: str) -> bool:
+        if not isinstance(secret, str) or secret == "":
+            return False
+        record = self._load()
+        if not isinstance(record, dict):
+            return False
+        key = hashlib.sha256(secret.encode("utf-8")).hexdigest()
+        now = _now()
+        with self._lock:
+            hit = self._cache.get(key)
+        if hit is not None and hit[0] > now:
+            return hit[1]
+        ok = self._check(secret, record)
+        if ok:
+            with self._lock:
+                if len(self._cache) >= CACHE_MAX:
+                    for stale in [k for k, v in self._cache.items() if v[0] <= now]:
+                        self._cache.pop(stale, None)
+                    if len(self._cache) >= CACHE_MAX:
+                        self._cache.pop(next(iter(self._cache)))
+                self._cache[key] = (now + CACHE_TTL_SEC, True)
+        return ok
+
+    def _check(self, secret: str, record: dict) -> bool:
+        if record.get("scheme") != SCHEME:
+            return False
+        try:
+            salt = bytes.fromhex(str(record["salt"]))
+            iterations = int(record["iterations"])
+            expected = bytes.fromhex(str(record["hash"]))
+        except (KeyError, TypeError, ValueError):
+            log.warning("access password record is malformed; refusing to authenticate")
+            return False
+        if not salt or iterations < 1 or not expected:
+            return False
+        with self._lock:
+            self.pbkdf2_calls += 1
+        return hmac.compare_digest(_hash(secret, salt, iterations), expected)
+
+    # --- per-address lockout (never for loopback: an operator in the container must not lock themselves out) ---
+    def locked(self, address: str) -> bool:
+        now = _now()
+        with self._lock:
+            times = [t for t in self._fails.get(address, ()) if now - t < LOCK_WINDOW_SEC]
+            if times:
+                self._fails[address] = times
+            else:
+                self._fails.pop(address, None)
+            return len(times) >= self.max_failures
+
+    def record_failure(self, address: str) -> None:
+        now = _now()
+        with self._lock:
+            times = [t for t in self._fails.get(address, ()) if now - t < LOCK_WINDOW_SEC]
+            times.append(now)
+            self._fails[address] = times
+            while len(self._fails) > FAILS_MAX:
+                self._fails.pop(next(iter(self._fails)))
+
+    def note_success(self, address: str) -> None:
+        with self._lock:
+            self._fails.pop(address, None)
+
+
+# --- HTTP credentials (module-level so they can be tested without an app) ---
+def basic_secret(header_value: str) -> str | None:
+    """Decode a Basic credential: `user:password` -> password; `password:` -> the username (tolerance)."""
+    payload = header_value + "=" * (-len(header_value) % 4)
+    try:
+        raw = base64.b64decode(payload.encode("latin-1"), validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    try:
+        decoded = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        decoded = raw.decode("latin-1")
+    user, sep, password = decoded.partition(":")
+    if not sep:
+        return decoded or None
+    return password or user or None
+
+
+def bearer_secret(header_value: str) -> str | None:
+    return header_value.strip() or None
+
+
+def secret_from_headers(headers) -> str | None:
+    """The password from `Authorization`: Basic (password, or username when the password part is empty) or Bearer."""
+    auth = ""
+    for name, value in headers:
+        if name == b"authorization":
+            auth = value.decode("latin-1")
+            break
+    lowered = auth.lower()
+    if lowered.startswith("basic "):
+        return basic_secret(auth[6:].strip())
+    if lowered.startswith("bearer "):
+        return bearer_secret(auth[7:])
+    return None
+
+
+def is_loopback(host: str) -> bool:
+    if not host:
+        return False
+    if host in LOOPBACK_HOSTS:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def is_openai_path(path: str) -> bool:
+    return any(path == p or path.startswith(p + "/") for p in OAI_PREFIXES)
+
+
+class AccessAuthMiddleware:
+    """Raw ASGI gate (no buffering): 401 with a Basic challenge, or 429 once an address is locked out."""
+
+    def __init__(self, app, guard: AccessGuard, trust_loopback: bool = True, api_key: str = ""):
+        self.app = app
+        self.guard = guard
+        self.trust_loopback = trust_loopback
+        self.api_key = api_key
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            return await self.app(scope, receive, send)
+        method = scope.get("method", "GET")
+        path = scope.get("path", "")
+        if (method == "OPTIONS" or (method in ("GET", "HEAD") and path == "/v1/models")
+                or not self.guard.password_set):
+            return await self.app(scope, receive, send)
+        host = (scope.get("client") or ("", 0))[0]
+        loopback = is_loopback(host)
+        if loopback and self.trust_loopback:
+            return await self.app(scope, receive, send)
+        if not loopback and self.guard.locked(host):
+            return await self._deny(scope, send, 429)
+        secret = secret_from_headers(scope.get("headers", ()))
+        if secret:
+            # PBKDF2 (210k rounds) is CPU-bound: run it off the event loop so one login cannot stall SSE,
+            # audio streaming and the queue for every other client.
+            verified = await asyncio.to_thread(self.guard.verify, secret)
+            if verified or self._legacy_api_key(path, secret):
+                if not loopback:
+                    self.guard.note_success(host)
+                state = scope.get("state")
+                if not isinstance(state, dict):
+                    scope["state"] = state = {}
+                state["access_authed"] = True
+                return await self.app(scope, receive, send)
+        if not loopback:
+            self.guard.record_failure(host)
+        return await self._deny(scope, send, 401)
+
+    def _legacy_api_key(self, path: str, secret: str) -> bool:
+        """`API_KEY` stays accepted on the OpenAI paths only (union with the access password)."""
+        return bool(self.api_key) and is_openai_path(path) and hmac.compare_digest(
+            secret.encode(), self.api_key.encode())
+
+    async def _deny(self, scope, send, status: int) -> None:
+        path = scope.get("path", "")
+        if is_openai_path(path):
+            message = ("invalid or missing access password" if status == 401
+                       else f"too many failed attempts, retry in {LOCK_RETRY_AFTER_SEC} s")
+            body = {"error": {"message": message, "type": "authentication_error", "param": None,
+                              "code": "invalid_api_key" if status == 401 else "rate_limited"}}
+        else:
+            error = "authentication required" if status == 401 else "too many failed attempts"
+            detail = ("send HTTP Basic credentials: any username and the access password"
+                      if status == 401 else f"retry in {LOCK_RETRY_AFTER_SEC} s")
+            body = {"error": error, "detail": detail}
+        payload = json.dumps(body).encode()
+        head = scope.get("method") == "HEAD"     # a HEAD response must never carry a body
+        headers = [(b"content-type", b"application/json; charset=utf-8"),
+                   (b"cache-control", b"no-store")]
+        if not head:
+            headers.insert(1, (b"content-length", str(len(payload)).encode()))
+        if status == 401:
+            headers.append((b"www-authenticate", REALM.encode()))
+        else:
+            headers.append((b"retry-after", str(LOCK_RETRY_AFTER_SEC).encode()))
+        await send({"type": "http.response.start", "status": status, "headers": headers})
+        await send({"type": "http.response.body", "body": b"" if head else payload})

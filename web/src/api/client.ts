@@ -1,9 +1,27 @@
-import type { Health, Job, JobDetail, JobList, JobQuery, Lang, Provider, ProviderInput, ProviderModels, RetentionDryRun, Settings, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind } from "./types";
+import type { Health, Job, JobDetail, JobList, JobQuery, Lang, Provider, ProviderInput, ProviderModels, RetentionDryRun, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind } from "./types";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
   }
+}
+
+/** 401 on an `/api` request: the app has an access password and this tab has not signed in yet. */
+export class AuthRequiredError extends ApiError {
+  constructor(message: string) {
+    super(401, message);
+    this.name = "AuthRequiredError";
+  }
+}
+
+/**
+ * The store listens here so a 401 anywhere raises the "Reload to sign in" banner (and a send that gets
+ * through clears it). Kept as a callback to avoid a client ↔ store import cycle.
+ */
+type AuthListener = (required: boolean) => void;
+let authListener: AuthListener | null = null;
+export function setAuthListener(fn: AuthListener | null) {
+  authListener = fn;
 }
 
 async function errorMessage(res: Response): Promise<string> {
@@ -21,7 +39,12 @@ async function errorMessage(res: Response): Promise<string> {
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, { headers: { Accept: "application/json" }, ...init });
+  if (res.status === 401) {
+    authListener?.(true);
+    throw new AuthRequiredError(await errorMessage(res));
+  }
   if (!res.ok) throw new ApiError(res.status, await errorMessage(res));
+  authListener?.(false);
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
@@ -48,8 +71,8 @@ export const api = {
   health: () => req<Health>("/api/health"),
   stats: () => req<Stats>("/api/stats"),
   settings: () => req<Settings>("/api/settings"),
-  saveSettings: (s: Partial<Settings>) => req<Settings>("/api/settings", json("PUT", s)),
-  dryRunSettings: (s: Partial<Settings>) => req<RetentionDryRun>("/api/settings?dry_run=1", json("PUT", s)),
+  saveSettings: (s: SettingsWrite) => req<Settings>("/api/settings", json("PUT", s)),
+  dryRunSettings: (s: SettingsWrite) => req<RetentionDryRun>("/api/settings?dry_run=1", json("PUT", s)),
   jobs: (q: JobQuery = {}) => req<JobList>(`/api/jobs${jobsQueryString(q)}`),
   job: (id: string, includeFiltered = false) => req<JobDetail>(`/api/jobs/${encodeURIComponent(id)}${includeFiltered ? "?include_filtered=1" : ""}`),
   cancel: (id: string) => req<Job>(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
@@ -139,6 +162,7 @@ export function uploadJob(file: Blob, filename: string, o: UploadOpts): Promise<
         /* ignore */
       }
       if (x.status >= 200 && x.status < 300) return resolve(body as Job);
+      if (x.status === 401) authListener?.(true);
       reject(new ApiError(x.status, uploadErrorMessage(x.status, body)));
     };
     x.onerror = () => reject(new ApiError(0, "Network error: the app is not reachable."));

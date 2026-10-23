@@ -14,7 +14,7 @@ MODE  ?=
 UP_APP ?= docker compose up -d --build app
 TRIES ?= 1 2 3 4 5 6 7 8 9 10
 
-.PHONY: helper-start helper-stop init up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker
+.PHONY: helper-start helper-stop init up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker reset-password
 
 init:  ## create .env (with a random WORKER_TOKEN), run/ and ~/Downloads/whisper-asr
 	@mkdir -p run/helper/requests "$(HOME)/Downloads/whisper-asr"
@@ -86,8 +86,18 @@ status:
 	@sh worker/host-helper.sh status
 	@if [ -f $(PID) ] && kill -0 $$(cat $(PID)) 2>/dev/null; then echo "worker: running (pid $$(cat $(PID)))"; else echo "worker: stopped"; fi
 	@docker compose ps --format 'table {{.Name}}\t{{.Status}}\t{{.Ports}}'
-	@for i in $(TRIES); do curl -fs $(URL)/api/health >/dev/null && break; sleep 1; done; \
-	  curl -s $(URL)/api/health | head -c 600; echo
+	@code=; for i in $(TRIES); do \
+	  code=$$(curl -s -o /dev/null -w '%{http_code}' $(URL)/v1/models); \
+	  [ "$$code" = 200 ] && break; [ "$$code" = 401 ] && break; sleep 1; \
+	done; \
+	case "$$code" in \
+	  200) echo "app: up" ;; \
+	  401) echo "app: up (password required)" ;; \
+	  *) echo "app: not responding (HTTP $$code)" ;; \
+	esac
+
+reset-password:  ## clear the app-wide access password (recovery: forgotten password or lockout)
+	docker compose exec -T app python -m whisper_app.reset_password
 
 test: init  ## pytest inside the app image (no live paid API calls)
 	docker compose build app

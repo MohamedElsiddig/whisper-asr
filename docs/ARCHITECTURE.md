@@ -178,6 +178,27 @@ The job is requeued from its last finished chunk. **Filler filter:** see API-CON
 - The worker requires `X-Worker-Token` (random, from `.env`), so other local processes can't use the GPU endpoint.
   Docker Desktop forwards `host.docker.internal` to the Mac's loopback, so the worker stays bound to `127.0.0.1` (verified).
 - `/v1` and `/openai/v1` accept any bearer token; setting `API_KEY` in `.env` makes them require it.
+- **Optional access password (2026-10-23).** The app can require a password for everything it serves (UI,
+  static files, `/docs`, `/api` including SSE, `/mcp`, `/v1`, `/openai/v1`). It is an HTTP Basic gate (any
+  username, the password as the password) implemented as a raw ASGI middleware — not `BaseHTTPMiddleware`,
+  which would buffer SSE and audio streaming. The same value is accepted as `Authorization: Bearer` so
+  OpenAI-compatible clients keep working (and `API_KEY` stays a union on the OpenAI paths). Exempt:
+  `OPTIONS`, `GET`/`HEAD /v1/models` (the container healthcheck) and loopback clients (the healthcheck and the
+  stdio MCP proxy); `AUTH_TRUST_LOOPBACK=0` disables the loopback exemption. The password is stored as
+  PBKDF2-HMAC-SHA256 (16-byte salt, 210000 iterations default) under `access_password` in `app.db`; the raw
+  value is never stored or returned, only `access_password_set`. `APP_PASSWORD` seeds it on first boot; an
+  invalid seed is logged and skipped (never a startup crash). Clearing writes `""`, which wins over the env
+  on later boots. 10 failures per address in 5 minutes → 429
+  (`Retry-After: 30`), reset on success or password change, never applied to loopback. `make
+  reset-password` clears it. This is a LAN guard, not transport security: without HTTPS the Basic header is
+  base64, and it does **not** cover the worker ports (native 9001, CUDA 9000), which keep their own token.
+  Deployment caveats: the exemption trusts the **container's** loopback, so with `network_mode: host` (or any
+  process sharing the container's network namespace) every local request is loopback and the bypass protects
+  nothing — set `AUTH_TRUST_LOOPBACK=0` there (the app logs a warning when `APP_BIND` is non-loopback and
+  trust-loopback is on). Conversely, host-originated clients that go through the published port (e.g. Claude
+  Code or LM Studio using `http://localhost:9000/mcp`) arrive from the Docker gateway, not loopback, so they
+  need `Authorization: Bearer <password>` and share one lockout counter. The success cache and the failure
+  counters live in the process: a single uvicorn worker today, so `--workers N` would weaken the lockout.
 - **Secrets (provider API keys).** Keys added in the UI are stored in plain text in `app.db` inside the
   `whisper-data` Docker volume. The DB file (and its `-wal`/`-shm`) is `chmod 600`, owned by the container's non-root
   `app` user, and re-checked at every start. The API never returns a key, only `key_hint` (last 4 chars). They are

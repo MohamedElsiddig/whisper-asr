@@ -139,7 +139,7 @@ function job(p: Partial<Job> & { filename: string; created: number; dur: number 
 
 // ------------------------------------------------------------------ state
 function defaultSettings() {
-  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate", final_model: "turbo" as ModelKey, live_model: "turbo" as ModelKey };
+  return { audio_retention_days: 7 as number | null, transcript_retention_days: null as number | null, document_retention_days: null as number | null, model_idle_unload_min: 5, default_language: "ar" as "ar" | "en" | "auto", filler_filter: true, live_default: false, live_latency: "balanced" as "faster" | "balanced" | "accurate", final_model: "turbo" as ModelKey, live_model: "turbo" as ModelKey, access_password_set: false };
 }
 type RetKey = "audio_retention_days" | "transcript_retention_days" | "document_retention_days";
 
@@ -754,6 +754,19 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
           if (b[k] === "large-v3" && S.lv3 !== "installed") return send(res, 409, { error: "Download Large-v3 first." }), true;
           next[k] = b[k];
         }
+      // Access password (write-only; mirrors the backend's validation and never echoes the value).
+      if ("access_password" in b && "access_password_clear" in b) return send(res, 422, { error: "send access_password or access_password_clear, not both" }), true;
+      if ("access_password" in b) {
+        const v = b.access_password;
+        if (typeof v !== "string") return send(res, 422, { error: "access_password must be a string" }), true;
+        if (v !== v.trim()) return send(res, 422, { error: "access_password must not start or end with whitespace" }), true;
+        if (v.length < 8 || v.length > 200) return send(res, 422, { error: "access_password must be 8..200 characters" }), true;
+        next.access_password_set = true;
+      }
+      if ("access_password_clear" in b) {
+        if (b.access_password_clear !== true) return send(res, 422, { error: "access_password_clear must be true" }), true;
+        next.access_password_set = false;
+      }
       if (url.searchParams.get("dry_run") === "1") return send(res, 200, { would_delete: sweep(next, false) }), true;
       sweep(next, true);
       S.settings = next;

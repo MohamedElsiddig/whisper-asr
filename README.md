@@ -59,10 +59,21 @@ To skip the question, run `make up MODE=app-only` (or `MODE=full`). Running `mak
 | `make setup-worker` / `make uninstall-worker` | Create or remove the worker's Python env (`.worker-env/`; `~/whisper-env` is never removed). `DRY_RUN=1` previews |
 | `make helper-start` / `make helper-stop` | Start or stop the host helper by hand (`make up` / `make down` do it) |
 | `make test` | Backend tests (in Docker) |
+| `make reset-password` | Clear the optional access password (recovery: forgotten password or lockout) |
 | `make dev` | Hot-reload dev mode (uvicorn + Vite on :5173) |
 | `make clean` | Stop and **delete all data** (jobs, audio, provider keys). Asks first. |
 
-The app binds to **127.0.0.1 only**. Provider keys are stored in the app's Docker volume and are never shown again in full. `.env` is git-ignored.
+The app binds to **127.0.0.1 only** by default. Provider keys are stored in the app's Docker volume and are never shown again in full. `.env` is git-ignored.
+
+### On your local network (optional access password)
+
+To use the console from a phone or another computer, set `APP_BIND=0.0.0.0` in `.env` and run `make up` again. That exposes the app to the whole LAN, so **set an access password first** (Settings, or `PUT /api/settings`). Without one, the UI is open to anyone on the network.
+
+- Once a password is set, the whole app needs it: the UI and static files, `/docs`, `/api` (including the live events stream), `/mcp`, `/v1` and `/openai/v1`. Browsers show the standard HTTP Basic dialog: any username, the password as the password.
+- OpenAI-compatible clients use the same password as the API key: `Authorization: Bearer <password>`, or `curl -u <password>: …`. `GET`/`HEAD /v1/models` stays public so healthchecks work.
+- Requests from inside the container (loopback) are exempt: the Docker healthcheck and the stdio MCP proxy. Set `AUTH_TRUST_LOOPBACK=0` to turn that off, and also when the container shares the host's network namespace (`network_mode: host`) — then every local request looks like loopback and the bypass protects nothing. The same applies to anything that reaches the gateway address, e.g. LM Studio or Claude Code on the host using `http://localhost:9000/mcp`: they must send the header too (see "Use it from other tools").
+- `APP_PASSWORD` in `.env` seeds the password on first boot only. Setting or clearing it in Settings then wins on later boots. `make reset-password` clears it if you are locked out; after 10 failed attempts from one address in 5 minutes that address gets `429 Too Many Requests` for a while.
+- This protects the **app**. The worker ports (native `127.0.0.1:9001`, CUDA `9000`) are not covered. Traffic is plain HTTP — the Basic header is base64, not encryption — so use it on a trusted LAN, or put the app behind HTTPS (see `docs/ARCHITECTURE.md` §8).
 
 ## Use it from other tools
 
@@ -74,7 +85,7 @@ curl http://localhost:9000/v1/audio/transcriptions -F file=@meeting.m4a -F model
 **Groq-compatible clients (e.g. Hermes Agent)**
 ```
 GROQ_BASE_URL=http://localhost:9000/openai/v1
-GROQ_API_KEY=local        # any value
+GROQ_API_KEY=local        # any value, or the access password if one is set
 ```
 
 **MCP**
@@ -84,6 +95,18 @@ GROQ_API_KEY=local        # any value
   "whisper-asr": {"command": "/usr/local/bin/docker", "args": ["exec", "-i", "whisper-asr-app-1", "python", "-m", "whisper_app.mcp_stdio"]}
   ```
 - LM Studio `mcp.json`: `"whisper-asr": {"url": "http://localhost:9000/mcp"}`
+
+With an access password set, add the header to the HTTP clients above (the stdio proxy needs nothing):
+```sh
+claude mcp add --transport http whisper-asr http://localhost:9000/mcp --header "Authorization: Bearer <password>"
+```
+```json
+"whisper-asr": {"url": "http://localhost:9000/mcp", "headers": {"Authorization": "Bearer <password>"}}
+```
+The streamed-HTTP MCP server runs on the host, so its requests reach the container through the Docker
+gateway rather than loopback: without the header they get `401`. All host-originated clients share that one
+source address, so a handful of wrong passwords there locks out every host client (not the LAN, which keeps
+its own addresses) for a few minutes.
 
 Tools: `transcribe`, `get_transcript`, `list_jobs`, `generate_documents`, `get_document_instructions`, `save_document`, `health`.
 

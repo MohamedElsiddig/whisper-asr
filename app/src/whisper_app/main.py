@@ -11,6 +11,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__, api, host_api, openai_api, workers_api
+from .auth import AccessAuthMiddleware, is_loopback
 from .config import Settings
 from .mcp_tools import LocalBackend, build_mcp
 from .providers import ProviderClients
@@ -36,6 +37,12 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
                provider_clients: ProviderClients | None = None, start_background: bool = True,
                worker_transport=None) -> FastAPI:
     settings = settings or Settings()
+    # The container always listens on 0.0.0.0; APP_BIND is how the host publishes it (docker-compose.yml, .env).
+    bind = (os.environ.get("APP_BIND") or "127.0.0.1").strip()
+    if settings.auth_trust_loopback and not is_loopback(bind):
+        log.warning("the app is published on %s with AUTH_TRUST_LOOPBACK on: anything reaching this container's "
+                    "loopback (network_mode: host, or a process in the same network namespace) skips the access "
+                    "password. Set AUTH_TRUST_LOOPBACK=0 there.", bind)
     services = Services(settings, worker=worker, provider_clients=provider_clients, worker_transport=worker_transport)
     mcp = build_mcp(LocalBackend(services))
     mcp_app = mcp.streamable_http_app(
@@ -60,6 +67,9 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     for router in openai_api.build_routers():   # /v1 and /openai/v1 (Groq layout)
         app.include_router(router)
     app.router.routes.extend(mcp_app.routes)  # POST/GET/DELETE /mcp
+    # Optional access password (raw ASGI so SSE and audio streaming are never buffered).
+    app.add_middleware(AccessAuthMiddleware, guard=services.auth,
+                       trust_loopback=settings.auth_trust_loopback, api_key=settings.api_key)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException):

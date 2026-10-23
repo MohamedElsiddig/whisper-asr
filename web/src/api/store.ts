@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { api, ApiError, urls } from "./client";
+import { api, ApiError, AuthRequiredError, setAuthListener, urls } from "./client";
 import type { Health, HostInfo, Job, JobDetail, Provider, Routing, Segment, Settings, Stats, WorkerInfo } from "./types";
 
 export interface State {
@@ -7,6 +7,8 @@ export interface State {
   healthError: string | null;
   stats: Stats | null;
   settings: Settings | null;
+  /** The app has an access password and this tab has not signed in yet (a request came back 401). */
+  authRequired: boolean;
   jobs: Job[]; // recent jobs, newest first (request log, queue)
   jobsLoaded: boolean;
   jobsError: string | null;
@@ -31,6 +33,7 @@ let state: State = {
   healthError: null,
   stats: null,
   settings: null,
+  authRequired: false,
   jobs: [],
   jobsLoaded: false,
   jobsError: null,
@@ -63,12 +66,38 @@ export function useStore<T>(sel: (s: State) => T): T {
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+// --- optional access password (HTTP Basic) ---
+/** Stop the event stream without scheduling a retry (its reconnects would just 401 again). */
+function pauseStream() {
+  es?.close();
+  es = null;
+  clearTimeout(retryTimer);
+  if (state.live !== "down") set({ live: "down" });
+}
+
+/**
+ * A 401 raised by any request / a send that gets through. Pauses the SSE reconnect loop while the
+ * password is missing, and resumes it once a request succeeds (the browser has prompted by then).
+ */
+export function setAuthRequired(required: boolean) {
+  if (state.authRequired === required) return;
+  // Signing in clears the errors a 401 left behind, so the page recovers without a reload.
+  set(required ? { authRequired: true } : { authRequired: false, healthError: null, jobsError: null });
+  if (required) pauseStream();
+  else if (started) connect();
+}
+
+/** A 401 is not an app failure: the banner explains it, so these loaders stay quiet. */
+const authFailure = (e: unknown) => state.authRequired || e instanceof AuthRequiredError;
+
+setAuthListener(setAuthRequired);
+
 // ---------- loaders ----------
 export async function loadHealth() {
   try {
     set({ health: await api.health(), healthError: null });
   } catch (e) {
-    set({ healthError: msg(e) });
+    set({ healthError: authFailure(e) ? null : msg(e) });
   }
 }
 let statsTimer: ReturnType<typeof setTimeout> | undefined;
@@ -134,7 +163,7 @@ export async function loadJobs() {
     const r = await api.jobs({ limit: RECENT });
     set({ jobs: r.items, jobsLoaded: true, jobsError: null });
   } catch (e) {
-    set({ jobsLoaded: true, jobsError: msg(e) });
+    set({ jobsLoaded: true, jobsError: authFailure(e) ? null : msg(e) });
   }
 }
 export async function loadDetail(id: string): Promise<JobDetail | null> {
@@ -207,6 +236,11 @@ let pollTimer: ReturnType<typeof setInterval> | undefined;
 
 function connect() {
   if (typeof EventSource === "undefined") return;
+  // The stream needs the same credential as the API: don't spin against a 401.
+  if (state.authRequired) {
+    pauseStream();
+    return;
+  }
   es?.close();
   set({ live: "connecting" });
   const src = new EventSource(urls.events);
@@ -247,6 +281,7 @@ function connect() {
       src.close();
       if (es === src) es = null;
       set({ live: "down" });
+      if (state.authRequired) return; // a 401 stream: wait for the banner's Reload
       clearTimeout(retryTimer);
       const delay = Math.min(15000, 1000 * 2 ** retry++);
       retryTimer = setTimeout(connect, delay);
@@ -273,7 +308,7 @@ export function start() {
   connect();
   // Fallback poll while the event stream is down.
   pollTimer = setInterval(() => {
-    if (state.live !== "open") {
+    if (state.live !== "open" && !state.authRequired) {
       loadHealth();
       loadJobs();
     }

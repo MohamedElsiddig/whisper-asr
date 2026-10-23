@@ -2,12 +2,13 @@
 import asyncio
 import json
 import os
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from .auth import MAX_PASSWORD_LEN, MIN_PASSWORD_LEN
 from .docs_gen.prompt_store import PromptInvalid, PromptStore
 from .docs_gen.prompts import KINDS
 from .docs_gen.service import DocsConflict, DocsNotFound
@@ -39,6 +40,25 @@ def _err(status: int, message: str) -> JSONResponse:
     return JSONResponse({"error": message, "detail": message}, status_code=status)
 
 
+def _password_error(changes: dict) -> str | None:
+    """Validate the write-only access-password fields. Messages never repeat the submitted value."""
+    given = "access_password" in changes
+    clear = "access_password_clear" in changes
+    if given and clear:
+        return "send access_password or access_password_clear, not both"
+    if given:
+        value = changes["access_password"]
+        if not isinstance(value, str):
+            return "access_password must be a string"
+        if value != value.strip():
+            return "access_password must not start or end with whitespace"
+        if not MIN_PASSWORD_LEN <= len(value) <= MAX_PASSWORD_LEN:
+            return f"access_password must be {MIN_PASSWORD_LEN}..{MAX_PASSWORD_LEN} characters"
+    if clear and not isinstance(changes["access_password_clear"], bool):
+        return "access_password_clear must be true or false"
+    return None
+
+
 def _job_or_404(svc: Services, job_id: str):
     r = svc.store.row(job_id)
     if r is None:
@@ -59,6 +79,10 @@ class SettingsPatch(BaseModel):
     live_latency: Literal["faster", "balanced", "accurate"] | None = None
     final_model: Literal["turbo", "large-v3"] | None = None
     live_model: Literal["turbo", "large-v3"] | None = None
+    # Write-only: never returned by the API. Typed `Any` on purpose so a bad value is rejected by
+    # _password_error() (below) instead of Pydantic echoing the secret in the 422 `detail`.
+    access_password: Any = None
+    access_password_clear: Any = None
 
 
 class CompareRequest(BaseModel):
@@ -334,11 +358,18 @@ def build_router() -> APIRouter:
     @r.put("/settings")
     async def put_settings(request: Request, body: SettingsPatch, dry_run: int = 0):
         changes = body.model_dump(exclude_unset=True)
+        error = None
+        if "access_password" in changes or "access_password_clear" in changes:
+            error = _password_error(changes)
+        if error:
+            return _err(422, error)
         for k in ("model_idle_unload_min", "default_language", "filler_filter", "filler_call_rule", "live_default",
                   "live_latency", "final_model", "live_model"):
             if k in changes and changes[k] is None:
                 return _err(422, f"{k} cannot be null")
         if dry_run:
+            changes.pop("access_password", None)
+            changes.pop("access_password_clear", None)
             return _svc(request).retention_preview(changes)
         return await _svc(request).update_settings(changes)
 

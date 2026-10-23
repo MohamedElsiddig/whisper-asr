@@ -10,6 +10,16 @@
 
 Read this first when continuing in a new session. Then read `design/whisper-ui/decisions.md`. Owner decisions there override everything, including the spec and mockups.
 
+> **Access password (23 Oct, backend).** The app now has an optional password for everything it serves
+> (UI, static files, `/docs`, `/api` including SSE, `/mcp`, `/v1`, `/openai/v1`): HTTP Basic with any
+> username, and the same value works as `Authorization: Bearer` for OpenAI-compatible clients. It is
+> Settings-managed (`access_password` / `access_password_clear` on `PUT /api/settings`, read-only
+> `access_password_set`), stored as a PBKDF2 hash in `app.db`; `APP_PASSWORD` seeds it on first boot and
+> `make reset-password` clears it. Loopback is exempt (container healthcheck, stdio MCP proxy) and
+> `GET /v1/models` stays public. **The worker ports are NOT covered** (native `9001`, CUDA `9000`), and the
+> traffic is plain HTTP — Basic is base64, not encryption — so treat it as LAN-only protection unless the
+> app is behind HTTPS. Unset = the old open behaviour. See `docs/API-CONTRACT.md` → "Authentication".
+
 > **Second codebase, one goal (2026-10-22):** read `docs/CONSOLIDATION.md` before P7 or any worker work.
 > The homelab CUDA worker is **built, healthy and measured** on the Linux laptop, and its source is now
 > **inside this repo** at `worker/cuda/` (server, Dockerfile, compose, and the dashboard it actually
@@ -121,7 +131,11 @@ Shipped and verified on the laptop, uncommitted until this stage's commit:
 
 Verified: backend **346 passed / 1 skipped / 2 known-unrelated failures** (`test_filters_call`, `test_mcp`); worker **27** tests; web **162**. Live: a Large-v3 final job → 11 segments, `loaded_models: ['large-v3']`, GPU **3939 MiB**, pill `large-v3`; Turbo job earlier. Owner decisions in force: max one model, idle unload on, Large-v3 default final, LAN exposed.
 
-Still open: the Models/download card and the Live/final/per-job model pickers on Linux (design mockups in progress), the optional access password (designed, not built), hardware QA (A/B, OOM with LM Studio, Hermes regression), and the worker's management routes are on the LAN without auth (accepted for now; the app password will not cover them).
+Still open: the hardware QA (A/B, Live with Large-v3 on real audio, OOM with LM Studio, Hermes regression), and the worker's management routes are on the LAN without auth (accepted for now; the app password will not cover them).
+
+**Optional access password (23 Oct):** Settings → **Access** sets or removes an HTTP Basic password. Unset = open on the LAN, as before. Set = the UI, `/api/*`, SSE, `/mcp`, `/v1` and `/openai/v1` require it; `GET/HEAD /v1/models` and loopback (container healthcheck, stdio MCP) are exempt. The password also works as `Authorization: Bearer` for OpenAI clients. Stored as PBKDF2-SHA256, never returned; per-IP lockout (10 failures / 5 min → 429). `APP_PASSWORD` is a first-boot seed; `make reset-password` recovers a forgotten one. HTTP MCP clients need `--header "Authorization: Bearer <password>"`. Verified live: LAN 401 → Basic/Bearer 200 → clear → open again. The worker ports (9000/9001) are **not** covered.
+
+**Compare models** works on the CUDA worker: a variant run for Large-v3 completed against the Turbo original (10.3 s vs 1.2 s on the 20 s clip), so the page compares two real models again (it silently compared Turbo with Turbo before the S1 wiring).
 
 ## What this is
 A local transcription console and API. The owner's LM Studio MLX model `~/.lmstudio/models/mlx-community/whisper-large-v3-turbo`

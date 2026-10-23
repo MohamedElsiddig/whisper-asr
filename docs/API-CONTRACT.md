@@ -88,10 +88,57 @@ interface Settings {
   model_idle_unload_min: number; default_language: Lang;   // default "auto" (owner, 2026-10-21; was "ar")
   filler_filter: boolean;      // default true: drop known Whisper credit/subtitle hallucinations (see "Filler filter")
   filler_call_rule: boolean;   // default true: two-channel jobs drop any <= 6-word segment spanning >= 20 s (decision 21)
+  access_password_set: boolean;  // read-only: is the app-wide access password set (see "Authentication")?
 }
 // PUT /api/settings?dry_run=1 → { would_delete: { audio: n, transcripts: n, documents: n } } so the UI can confirm before shrinking a window.
 // Retention never touches files in the owner's folders (~/Downloads/whisper-asr copies are the owner's).
 ```
+
+## Authentication (optional access password, added 2026-10-23)
+
+The app is open (today's behaviour) until an access password is set. Once set, **every** route needs it:
+the web UI and its static files, `/docs`, `/openapi.json`, all of `/api` (including the `/api/events` SSE
+stream), `/mcp`, `/v1` and `/openai/v1`.
+
+- **Browsers** get the standard HTTP Basic dialog: any username, the password as the password
+  (`WWW-Authenticate: Basic realm="Whisper ASR", charset="UTF-8"`). The same-origin `EventSource` reuses
+  the cached credential, so `/api/events` keeps working.
+- **OpenAI-compatible clients** send the password as an API key: `Authorization: Bearer <password>`.
+  If the username field is used and the password part is empty (`-u <password>:`), the username is taken
+  as the password.
+- **Exempt:** `OPTIONS`, `GET`/`HEAD /v1/models` (the container healthcheck target) and requests whose ASGI
+  client address is loopback (the in-container healthcheck and the stdio MCP proxy). The path match is exact
+  and case-sensitive: `/V1/models`, `/v1/models/` and `/v1/models-…` are gated. `AUTH_TRUST_LOOPBACK=0` turns
+  the loopback exemption off.
+- **MCP over HTTP:** `POST/GET /mcp` is gated like everything else. Host clients (`claude mcp add --transport
+  http … --header "Authorization: Bearer <password>"`, or LM Studio's `"headers"` entry) must send the
+  password, because a request from the host reaches the container through the Docker gateway, not loopback.
+  Every host-originated request shares that one gateway address, so failures there use one shared counter;
+  requests from real LAN addresses are counted separately.
+- **Lockout:** 10 (`AUTH_MAX_FAILURES`) failed attempts from one address within 5 minutes → `429` with
+  `Retry-After: 30` for that address. Loopback is never locked out. A success or a password change resets the
+  counter. Both the failure counters and the success cache are **per process**: the image runs a single
+  uvicorn worker today, so the limit is global; running more workers would multiply the attempts allowed and
+  make a success in one worker invisible to the others.
+- **401 shape:** `/v1` and `/openai/v1` use the OpenAI error shape
+  (`{"error": {"message", "type": "authentication_error", "param": null, "code": "invalid_api_key"}}`); all
+  other paths use `{"error": "authentication required", "detail": ...}`. 429 uses the same shapes.
+- **Unset = exactly the old behaviour.** The password is a write-only setting:
+
+```jsonc
+// PUT /api/settings  (validated in the endpoint, never echoed in a 422)
+{ "access_password": "8..200 characters" }       // set or replace
+{ "access_password_clear": true }                // remove (stored as "", which beats an APP_PASSWORD seed)
+```
+
+Rules: one of the two fields per request; not `null`; 8–200 characters; no leading/trailing whitespace.
+The hash (PBKDF2-HMAC-SHA256, 16-byte salt, `AUTH_PBKDF2_ITERATIONS` default 210000) lives in the
+`settings` table; the API only ever returns `access_password_set`.
+`APP_PASSWORD` in `.env` seeds the password on first boot only (once the key exists, including `""`, env is
+ignored). An invalid `APP_PASSWORD` (after stripping, shorter than 8 or longer than 200 characters) is
+**ignored with a startup warning** — the app starts with no password instead of crash-looping. `make
+reset-password` clears it for lockout recovery. The worker ports (native 9001, CUDA 9000) are **not**
+covered.
 
 ## Endpoints (`/api`)
 
@@ -128,7 +175,7 @@ Same routes under both prefixes: `/v1` (OpenAI layout) and `/openai/v1` (Groq la
   - `srt` | `vtt`
   - `verbose_json` → `{task:"transcribe", language, duration, text, segments:[{id, seek, start, end, text, tokens:[], temperature, avg_logprob, compression_ratio, no_speech_prob}]}` (unknown numbers are 0)
 - Synchronous: waits in the same queue. 503 `worker_offline` if the worker is down at submit time.
-- Auth: any `Authorization: Bearer <x>` is accepted (localhost only). If `API_KEY` is set in `.env`, the bearer must match (401 otherwise).
+- Auth: any `Authorization: Bearer <x>` is accepted. If `API_KEY` is set in `.env`, the bearer must match (401 otherwise). If the app-wide access password is set, the password (Basic or Bearer) is accepted too; `GET …/models` stays public. See "Authentication".
 - Errors use the OpenAI shape `{"error": {"message", "type", "param", "code"}}` (413 `file_too_large`, 415, 422, 503, 507, 500).
 - `GET …/models` → `{object:"list", data:[{id:"large-v3-turbo", object:"model", owned_by:"local"}]}`.
 

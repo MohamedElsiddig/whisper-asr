@@ -50,6 +50,13 @@ class Settings(BaseSettings):
     helper_requests_dir: str = "/host-helper/requests"
     api_key: str = ""  # optional: if set, /v1 and /openai/v1 require "Authorization: Bearer <API_KEY>"
 
+    # Optional access password for the whole app (2026-10-23). `app_password` only seeds it on first boot;
+    # once set or cleared in Settings the stored value wins. Empty = never seed (open, as before).
+    app_password: str = ""
+    auth_pbkdf2_iterations: int = Field(210000, ge=1000)
+    auth_trust_loopback: bool = True   # the container healthcheck and the stdio MCP proxy connect over loopback
+    auth_max_failures: int = Field(10, ge=1, le=1000)
+
     def retention_seed(self, name: str) -> int | None:
         raw = str(getattr(self, name)).strip().lower()
         if raw in ("", "null", "none", "never"):

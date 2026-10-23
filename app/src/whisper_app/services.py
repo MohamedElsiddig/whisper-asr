@@ -7,6 +7,7 @@ import shutil
 from datetime import datetime, timezone
 
 from .audio import EXT_MIME, DecodeError, pick_extension, probe_channels, probe_duration
+from .auth import AccessGuard
 from .config import LANGS, Settings
 from .db import Database
 from .docs_gen.prompt_store import PromptStore
@@ -44,6 +45,9 @@ class Services:
         self.settings = settings
         os.makedirs(settings.data_dir, exist_ok=True)
         self.db = Database(settings.db_path)
+        # The optional access password (2026-10-23). Created before _seed_settings, which may hash APP_PASSWORD.
+        self.auth = AccessGuard(self.db, iterations=settings.auth_pbkdf2_iterations,
+                                max_failures=settings.auth_max_failures)
         self.uploads = settings.sub("uploads")
         self.tmp = settings.sub("tmp")
         settings.sub("docs")
@@ -143,6 +147,16 @@ class Services:
         for key, val in seeds.items():
             if not self.db.has_setting(key):   # stored null (= keep forever) is a real value
                 self.db.set_setting(key, val)
+        # APP_PASSWORD only seeds the access password while no record exists (clearing in the UI stores "",
+        # which wins on later boots). An invalid value is a warning, never a crash: the container must start.
+        seed = (s.app_password or "").strip()
+        if seed and not self.db.has_setting("access_password"):
+            try:
+                self.auth.set_password(seed)
+            except ValueError as exc:      # the message names the rule, never the value
+                log.warning("APP_PASSWORD ignored, the app starts without an access password: %s", exc)
+            else:
+                log.info("access password seeded from APP_PASSWORD")
 
     def runtime_settings(self) -> dict:
         out = {k: self.db.get_setting(k) for k in retention.WINDOWS}
@@ -153,7 +167,8 @@ class Services:
                    live_default=bool(self.db.get_setting("live_default", False)),
                    live_latency=self.db.get_setting("live_latency", "balanced"),
                    final_model=self.db.get_setting("final_model", DEFAULT_MODEL),
-                   live_model=self.db.get_setting("live_model", DEFAULT_MODEL))
+                   live_model=self.db.get_setting("live_model", DEFAULT_MODEL),
+                   access_password_set=self.auth.password_set)
         return out
 
     def sweep_now(self) -> dict[str, list[str]]:
@@ -166,6 +181,14 @@ class Services:
         return {"would_delete": {k: len(v) for k, v in p.items()}}
 
     async def update_settings(self, changes: dict) -> dict:
+        changes = dict(changes)
+        # Write-only access-password fields (validated by PUT /api/settings): never stored as ordinary settings.
+        if "access_password" in changes:
+            self.auth.set_password(changes.pop("access_password"))
+            log.info("access password set")
+        if changes.pop("access_password_clear", False):
+            self.auth.clear_password()
+            log.info("access password cleared")
         for k, v in changes.items():
             self.db.set_setting(k, v)
         if "model_idle_unload_min" in changes:

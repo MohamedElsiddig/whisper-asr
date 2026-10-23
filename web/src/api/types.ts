@@ -203,7 +203,19 @@ export interface Settings {
   /** P3.7: default model for final transcripts and for Live. */
   final_model?: ModelKey;
   live_model?: ModelKey;
+  /** Read-only: an app-wide access password is set. The secret is never returned. */
+  access_password_set?: boolean;
 }
+/**
+ * The write side of `PUT /api/settings`. The access password is write-only: it lives here, never on
+ * `Settings`, so a read response can never be mistaken for something that carries the secret.
+ */
+export type SettingsWrite = Partial<Omit<Settings, "access_password_set">> & {
+  /** 8–200 characters, no leading/trailing whitespace. Never logged or stored client-side. */
+  access_password?: string;
+  /** `true` removes the password (the app is open on the LAN again). Not both fields in one request. */
+  access_password_clear?: true;
+};
 export interface RetentionDryRun {
   would_delete: { audio: number; transcripts: number; documents: number };
 }

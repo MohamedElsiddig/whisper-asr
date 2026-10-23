@@ -706,6 +706,13 @@ table.dt td.msg { text-align: center; color: var(--muted); height: 80px; white-s
 .kv dt { display: flex; align-items: center; }
 @media (max-width: 700px) { .kv dt { display: block; } }
 
+/* Access password (Settings → Access): the same .kv rows; the field needs room, .perr sits under them. */
+.access .field { width: 260px; max-width: 100%; }
+.access .perr { padding: 0 13px 10px; }
+/* The saved notice is two sentences: let it take the room it needs before the Reload button. */
+.access .fbar .msg { flex: 1 1 220px; }
+@media (max-width: 700px) { .access .field { width: 100%; height: 40px; } }
+
 /* ===================== CHANGE 10b: document prompts (approved) ===================== */
 .prompts { padding: 10px 13px 0; }
 .pbar-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }

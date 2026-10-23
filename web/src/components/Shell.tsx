@@ -111,6 +111,26 @@ export function MobileTabs({ page }: { page: Page }) {
   );
 }
 
+/**
+ * A request came back 401: the app has an access password this tab hasn't signed in to. A reload lets the
+ * browser run the Basic challenge; the SSE loop stays paused until then (see store.setAuthRequired).
+ */
+export function AuthBanner() {
+  const required = useStore((s) => s.authRequired);
+  if (!required) return null;
+  return (
+    <div className="mbanner auth" role="alert">
+      <div className="mt">
+        <b>Authentication required — Reload to sign in</b>
+        <span>The app has an access password. Your browser will ask for it after the reload.</span>
+      </div>
+      <div className="mbtns">
+        <button type="button" className="btn sm primary" onClick={() => window.location.reload()}>Reload</button>
+      </div>
+    </div>
+  );
+}
+
 export function Layout({ page, theme, onToggleTheme, children }: { page: Page; theme: Theme; onToggleTheme: () => void; children: ReactNode }) {
   return (
     <div className="app">
@@ -120,6 +140,7 @@ export function Layout({ page, theme, onToggleTheme, children }: { page: Page; t
         <MobileTabs page={page} />
         <GlobalRecordingBar page={page} />
         <div className="appnotes">
+          <AuthBanner />
           <RecoveryCard />
           <EndedEarlyNotice />
         </div>

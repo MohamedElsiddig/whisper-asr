@@ -3,7 +3,7 @@
 Served at /v1 (OpenAI layout, `base_url=http://localhost:9000/v1`) and /openai/v1 (Groq layout,
 `GROQ_BASE_URL=http://localhost:9000/openai/v1`, e.g. for Hermes Agent). `model` large-v3-turbo / large-v3 picks
 that local model; any other name ("whisper-1", ...) uses the final_model setting. Any bearer token is accepted
-unless API_KEY is set. Uploads stream to disk.
+unless API_KEY is set (the app-wide access password is also accepted). Uploads stream to disk.
 """
 import hmac
 import logging
@@ -43,10 +43,14 @@ def is_openai_path(path: str) -> bool:
 
 def _authorized(request: Request, api_key: str) -> bool:
     if not api_key:
-        return True  # localhost-only: any (or no) bearer token is accepted
+        return True  # any (or no) bearer token is accepted
     auth = request.headers.get("authorization", "")
     token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-    return hmac.compare_digest(token.encode(), api_key.encode())
+    if token and hmac.compare_digest(token.encode(), api_key.encode()):
+        return True
+    # Union: the optional app-wide access password (Basic or Bearer) already passed the ASGI guard.
+    state = request.scope.get("state") or {}
+    return bool(state.get("access_authed"))
 
 
 def _language(value: str | None) -> str | None:

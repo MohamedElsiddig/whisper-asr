@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from "react";
 import { api } from "../api/client";
-import { setSettings, useStore } from "../api/store";
+import { setAuthRequired, setSettings, useStore } from "../api/store";
 import { CopyButton } from "../components/ExportBar";
 import { ProvidersCard } from "../components/ProvidersCard";
 import { SaveButton } from "../components/Buttons";
@@ -143,6 +143,144 @@ const fromDraft = (d: Draft): number | null => (d.never ? null : Number(d.days))
 const badDays = (d: Draft) => !d.never && (d.days === "" || !Number.isInteger(Number(d.days)) || Number(d.days) < 0 || Number(d.days) > 36500);
 /** A window shrinks when Never becomes a number, or the number goes down. */
 export const lowers = (oldV: number | null, newV: number | null) => newV != null && (oldV == null || newV < oldV);
+
+/** Mirrors the backend's rules for a new access password; the message never repeats the secret. */
+export function passwordError(pw: string, repeat: string): string | null {
+  if (pw !== pw.trim()) return "The password can't start or end with a space.";
+  if (pw.length < 8 || pw.length > 200) return "Use 8–200 characters.";
+  if (pw !== repeat) return "The passwords don't match.";
+  return null;
+}
+
+/** Tabs served on loopback stay open after the password is set (the backend exempts loopback). */
+const onLoopback = /^(localhost|127(\.\d{1,3}){3}|\[?::1\]?)$/i.test(window.location.hostname);
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * Settings → Access: the optional HTTP Basic password for the whole app. Its own buttons and messages,
+ * separate from the retention form above; the secret only ever lives in this component's state.
+ */
+export function AccessBlock() {
+  const s = useStore((x) => x.settings);
+  const [pw, setPw] = useState("");
+  const [repeat, setRepeat] = useState("");
+  const [err, setErr] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; reload: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (!s) return null;
+  const on = s.access_password_set === true;
+  const showFields = !on || editing;
+  const clear = () => {
+    setPw("");
+    setRepeat("");
+  };
+
+  async function savePassword(e: React.FormEvent) {
+    e.preventDefault();
+    const bad = passwordError(pw, repeat);
+    if (bad) return setErr(bad);
+    setBusy(true);
+    setErr("");
+    try {
+      setSettings(await api.saveSettings({ access_password: pw }));
+      clear();
+      setEditing(false);
+      setNotice({
+        text: "Saved — reload to sign in. Check it from another device to test the network.",
+        reload: true,
+      });
+      // On the LAN this tab's next requests 401 until the browser prompts. On loopback nothing changes.
+      if (!onLoopback) setAuthRequired(true);
+    } catch (e2) {
+      setErr(errText(e2));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removePassword() {
+    setBusy(true);
+    setErr("");
+    try {
+      setSettings(await api.saveSettings({ access_password_clear: true }));
+      clear();
+      setEditing(false);
+      setConfirmRemove(false);
+      setNotice({ text: "Removed — the app is open on the LAN again.", reload: false });
+      setAuthRequired(false);
+    } catch (e2) {
+      setErr(errText(e2));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="access">
+      <div className="subh kvh">Access</div>
+      <form onSubmit={savePassword} noValidate>
+        <dl className="kv">
+          <dt>Network password</dt>
+          <dd>
+            {on ? (
+              <>
+                <span className="pill ok"><span className="dot" aria-hidden="true" />On — required on the network</span>
+                {!editing && (
+                  <>
+                    <button type="button" className="btn sm" disabled={busy} onClick={() => { setEditing(true); setErr(""); setNotice(null); }}>Change password</button>
+                    <button type="button" className="btn sm ghost danger" disabled={busy} onClick={() => { setConfirmRemove(true); setErr(""); setNotice(null); }}>Remove password</button>
+                  </>
+                )}
+              </>
+            ) : (
+              <span className="sub">Off — anyone who can reach this app can use it.</span>
+            )}
+          </dd>
+          {showFields && (
+            <>
+              <dt><label htmlFor="set-access-pw">Password</label></dt>
+              <dd>
+                <span className="field">
+                  <input id="set-access-pw" type="password" value={pw} autoComplete="new-password" spellCheck={false}
+                    aria-invalid={!!err} aria-describedby="set-access-hint"
+                    onChange={(e) => { setPw(e.target.value); setErr(""); }} />
+                </span>
+                <span id="set-access-hint" className="sub">Required on the network. Leave unset to keep the app open on the LAN.</span>
+              </dd>
+              <dt><label htmlFor="set-access-pw2">Repeat password</label></dt>
+              <dd>
+                <span className="field">
+                  <input id="set-access-pw2" type="password" value={repeat} autoComplete="new-password" spellCheck={false}
+                    aria-invalid={!!err} onChange={(e) => { setRepeat(e.target.value); setErr(""); }} />
+                </span>
+                <button type="submit" className="btn sm primary" disabled={busy}>{busy ? "Saving…" : on ? "Save password" : "Set password"}</button>
+                {on && <button type="button" className="btn sm" disabled={busy} onClick={() => { setEditing(false); clear(); setErr(""); }}>Cancel</button>}
+              </dd>
+            </>
+          )}
+        </dl>
+        {err && <div className="perr" role="alert">{err}</div>}
+        {notice && (
+          <div className="fbar" role="status">
+            <span className="msg ok">{notice.text}</span>
+            {notice.reload && <button type="button" className="btn sm" onClick={() => window.location.reload()}>Reload</button>}
+          </div>
+        )}
+        {confirmRemove && (
+          <div className="confirm" role="alertdialog" aria-labelledby="access-confirm-t">
+            <p id="access-confirm-t">Remove the access password? Anyone on the LAN will be able to open the app.</p>
+            <div className="cbtns">
+              <button type="button" className="btn sm" autoFocus onClick={() => setConfirmRemove(false)}>Cancel</button>
+              <button type="button" className="btn sm dangerfill" disabled={busy} onClick={removePassword}>{busy ? "Removing…" : "Remove password"}</button>
+            </div>
+          </div>
+        )}
+      </form>
+    </div>
+  );
+}
 
 export function SettingsCard() {
   const s = useStore((x) => x.settings);
@@ -307,6 +445,7 @@ export function SettingsCard() {
           </>
         )}
       </form>
+      <AccessBlock />
     </section>
   );
 }

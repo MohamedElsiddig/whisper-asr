@@ -12,7 +12,10 @@ from whisper_app.worker_client import WorkerBusy, WorkerError, WorkerOffline
 ENV_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY", "OPENAI_MODEL", "OPENCODE_MODEL",
             "WORKER_TOKEN", "WORKER_URL", "AUDIO_RETENTION_DAYS", "MODEL_IDLE_UNLOAD_MIN", "DEFAULT_LANGUAGE",
             "MAX_UPLOAD_MB", "HOST_HOME", "ALLOWED_DIRS", "HOST_OUTPUT_DIR", "DATA_DIR", "OUTPUT_DIR",
-            "SETUP_MODE", "HELPER_DIR", "HELPER_REQUESTS_DIR", "WORKER_SETUP_FILE")
+            "SETUP_MODE", "HELPER_DIR", "HELPER_REQUESTS_DIR", "WORKER_SETUP_FILE",
+            # the optional access password must never leak in from the owner's .env / shell
+            "API_KEY", "APP_PASSWORD", "AUTH_PBKDF2_ITERATIONS", "AUTH_TRUST_LOOPBACK", "AUTH_MAX_FAILURES",
+            "APP_BIND")
 
 
 class FakeWorker:
