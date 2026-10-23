@@ -145,6 +145,8 @@ Still open: your own test on real recordings. Hardware QA was dropped: the VRAM 
 **P7 closed (owner, 23 Oct):** the old homelab Whisper container is removed; the laptop app provisions the CUDA worker from `worker/cuda/` ("Set up this machine as a GPU worker" → host helper `start_gpu` → `setup.sh gpu-start`). Small follow-ups (not started): (1) when the GPU worker is ready + default, replace the "Set up…" button with Restart/Stop like the Mac card; (2) when `APP_BIND` is not loopback, replace "The app stays on localhost…" with a LAN warning that suggests an access password.
 **P7 accepted (owner, 23 Oct):** the owner tested the laptop app, ran a transcript comparison and kept the transcript they wanted. P7 is done; the next phase in the owner's order is **P3.8** (vocabulary, quiet speech, search, link import, Clean up transcript), which starts with design mockups.
 
+**Worker setup verified by the owner (23 Oct):** on the laptop they stopped the worker with `docker compose down`, then pressed **Set up this machine as a GPU worker** in the app — it brought the container back and the app re-registered it. The Mac's **Set up this Mac** path was also tested and works. This is the full "no terminal, no homelab" loop.
+
 ## What this is
 A local transcription console and API. The owner's LM Studio MLX model `~/.lmstudio/models/mlx-community/whisper-large-v3-turbo`
 runs on the Mac GPU. A web UI, a REST API, OpenAI/Groq-compatible `/v1` + `/openai/v1`, an MCP server (HTTP + stdio), audio retention, and document
