@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, urls } from "../api/client";
-import { removeJob, upsertJob, useStore } from "../api/store";
+import { loadDetail, removeJob, upsertJob, useStore } from "../api/store";
 import type { Job, JobDetail, Segment } from "../api/types";
 import { audioDeletedNote, jobLanguage, fmtAudio, fmtChip, fmtClock, fmtLeft, fmtProgressBytes, fmtSec, plural, relTime } from "../lib/format";
 import { healthView } from "../lib/health";
@@ -16,6 +16,8 @@ import { AudioPlayerBar, useAudio } from "./Player";
 import { activeIndex, jumpIndex, markedOnly, SpeakerChip, TranscriptBody, useTranscriptView, ViewToggle } from "./Transcript";
 import { LiveList } from "./Live";
 import { useRecorderCtxOptional } from "../lib/RecorderContext";
+import { liveBlocksEditing, useLiveState } from "../lib/liveSession";
+import { useLineEditor } from "./LineEdit";
 import { modelKeyOf, MODELS } from "../lib/models";
 import { quietChip } from "../lib/quiet";
 import { QuietChip } from "./Quiet";
@@ -497,6 +499,24 @@ function DoneCard({ job, onNew, at }: { job: JobDetail; onNew: (a: NewAction) =>
   const shown = cl.mode === "cleaned" && cl.cleaned ? cl.cleaned : segs;
   const dur = job.audio_sec ?? (shown.length ? shown[shown.length - 1].end : 0);
   const a = useAudio(audioRef, dur);
+  // Change 39: editing the original in place. One editor for the whole card; a saved edit is also
+  // applied on top of the server's segments until the refreshed detail arrives.
+  const edit = useLineEditor({ jobId: job.id, onSaved: () => void loadDetail(job.id) });
+  const { reset: resetEdit } = edit;
+  useEffect(() => {
+    resetEdit();
+  }, [job.id, resetEdit]);
+  // A Live session owns the transcript while it records: its draft is not the stored text, so saving is
+  // paused — but an open draft is kept (disabled) rather than thrown away.
+  const rec = useRecorderCtxOptional();
+  const liveState = useLiveState(rec?.live ?? null);
+  const liveOn = !!rec?.live && liveBlocksEditing(liveState.status);
+  const originalMode = cl.mode === "original";
+  const editable = originalMode && !liveOn;
+  useEffect(() => {
+    // Leaving the original shows another text; the draft does not belong to it. Live only pauses (above).
+    if (!originalMode) edit.cancel();
+  }, [originalMode, edit.cancel]);
   // Change 35d: the job was opened from a search hit (`#/job/{id}?t=812.4`). Dismissing the note clears
   // `?t=` with replaceState, so a reload does not flash again and a copied URL still points at the job.
   const [dismissed, setDismissed] = useState<string | null>(null);
@@ -528,6 +548,21 @@ function DoneCard({ job, onNew, at }: { job: JobDetail; onNew: (a: NewAction) =>
     setJumping(true); // scroll the list to the moment once
   };
   const active = job.audio_available ? activeIndex(shown, a.time) : -1;
+  // Change 39: the saved edits applied on top of the server's segments (the cleaned view is never
+  // overlaid — it is read-only). ExportBar gets these, so Copy already has a saved line.
+  const editedSegs = useMemo(() => {
+    if (!editable || !Object.keys(edit.edits).length) return shown;
+    return shown.map((s) => (s.idx in edit.edits ? { ...s, text: edit.edits[s.idx] } : s));
+  }, [shown, editable, edit.edits]);
+  // The paragraph filter ("Show only marked moments") is a view, not a copy: keep it out of ExportBar.
+  const viewSegs = useMemo(() => (marksOnly && marks.length ? markedOnly(editedSegs, marks) : editedSegs), [editedSegs, marks, marksOnly]);
+  /** Change 39 (answer A): a Full-text pencil switches to Timestamps and opens that line's editor there. */
+  const openSentence = (idx: number) => {
+    setView("timestamps");
+    // Look the line up by its stored idx: filtered lines leave gaps, so the array position is not the idx.
+    const line = editedSegs.find((s) => s.idx === idx);
+    edit.open(idx, line?.text ?? "");
+  };
   // Reset the player when switching jobs.
   useEffect(() => {
     audioRef.current?.pause();
@@ -550,7 +585,7 @@ function DoneCard({ job, onNew, at }: { job: JobDetail; onNew: (a: NewAction) =>
         </div>
       )}
       {/* Change 15/18: sticky grouped toolbar (View · Text · Transcript · Documents) + documents, then player, transcript, stats */}
-      <ExportBar job={job} view={segs.length > 0 ? view : null} onView={setView} marksOnly={marksOnly} onMarksOnly={setMarksOnly} onMark={jumpTo} cleanup={cl} />
+      <ExportBar job={job} view={segs.length > 0 ? view : null} onView={setView} marksOnly={marksOnly} onMarksOnly={setMarksOnly} onMark={jumpTo} cleanup={cl} segments={editedSegs} />
       {job.audio_available ? (
         <>
           <audio ref={audioRef} src={urls.audio(job.id)} preload="metadata" />
@@ -563,20 +598,32 @@ function DoneCard({ job, onNew, at }: { job: JobDetail; onNew: (a: NewAction) =>
         </div>
       )}
       {shown.length ? (
-        <TranscriptBody
-          notice={nomic ? <NoMicNotice job={job} h={hidden} /> : undefined}
-          view={view}
-          segments={marksOnly && marks.length ? markedOnly(shown, marks) : shown}
-          diff={cl.showChanges ? cl.diff : null}
-          active={marksOnly && marks.length ? -1 : active}
-          onSeek={(t) => a.seek(t)}
-          language={job.language}
-          canSeek={job.audio_available}
-          follow={a.playing || jumping}
-          marks={marks}
-          onMark={jumpTo}
-          jump={jump >= 0 ? jump : null}
-        />
+        <>
+          {cl.mode === "cleaned" && (
+            <p className="ednote">
+              <Icon name="note" />
+              Editing applies to the original. Cleaned lines follow it.
+            </p>
+          )}
+          <TranscriptBody
+            notice={nomic ? <NoMicNotice job={job} h={hidden} /> : undefined}
+            view={view}
+            segments={viewSegs}
+            diff={cl.showChanges ? cl.diff : null}
+            active={marksOnly && marks.length ? -1 : active}
+            onSeek={(t) => a.seek(t)}
+            language={job.language}
+            canSeek={job.audio_available}
+            follow={(a.playing || jumping) && edit.idx == null}
+            marks={marks}
+            onMark={jumpTo}
+            jump={jump >= 0 ? jump : null}
+            editable={editable}
+            editPaused={originalMode && liveOn}
+            editor={edit}
+            onEditSentence={openSentence}
+          />
+        </>
       ) : (
         <div className="tbox segs-empty">{job.segment_count ? "Loading transcript…" : nomic ? <span className="nomic"><NoMicNotice job={job} h={hidden} /></span> : "No speech was detected in this recording."}</div>
       )}

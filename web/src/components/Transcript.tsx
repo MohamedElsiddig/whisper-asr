@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import type { Segment } from "../api/types";
 import type { DiffToken, SegmentDiff } from "../lib/cleanup";
 import { fmtChip, speakerName } from "../lib/format";
+import { LineEditor, Pencil, SavedBar, type LineEditApi } from "./LineEdit";
 
 // ---------------------------------------------------------------- view toggle (change 1a)
 export type TranscriptView = "timestamps" | "full";
@@ -55,6 +56,11 @@ interface WindowedProps {
   className: string;
   /** Index to keep in view (active segment while playing). */
   follow: number | null;
+  /**
+   * Change 39: an index that must be in the DOM even though the reader is somewhere else (a line being
+   * edited, opened from Full text). The window moves to it once and stays until the reader scrolls.
+   */
+  reveal?: number | null;
   attrs?: Record<string, string | undefined>;
 }
 
@@ -62,12 +68,14 @@ interface WindowedProps {
  * Variable-height windowing: rows are measured after render (ResizeObserver) and cached by key,
  * unmeasured rows use `estimate`. Only rows inside the viewport ± OVERSCAN are in the DOM.
  */
-function Windowed({ as: Tag, count, estimate, itemKey, renderItem, spacer, className, follow, attrs }: WindowedProps) {
+function Windowed({ as: Tag, count, estimate, itemKey, renderItem, spacer, className, follow, reveal, attrs }: WindowedProps) {
   const box = useRef<HTMLElement | null>(null);
   const heights = useRef(new Map<string, number>());
   const els = useRef(new Map<string, HTMLElement>());
   const [, bump] = useState(0);
   const [view, setView] = useState({ top: 0, h: 620 });
+  /** The row a reveal asked for; cleared by the next scroll (ours or the reader's). */
+  const [pinned, setPinned] = useState<number | null>(null);
   const ro = useRef<ResizeObserver | null>(null);
 
   useLayoutEffect(() => {
@@ -106,8 +114,23 @@ function Windowed({ as: Tag, count, estimate, itemKey, renderItem, spacer, class
     }
     return Math.min(lo, Math.max(0, count - 1));
   };
-  const start = count ? find(Math.max(0, view.top - OVERSCAN)) : 0;
-  const end = count ? find(view.top + view.h + OVERSCAN) : -1;
+  // Change 39: a reveal keeps the row it points at inside the rendered window. The window is anchored
+  // on that row (not on `view.top`), so it is in the DOM on the very first pass — no scroll event needed,
+  // which also makes it testable in jsdom. The next scroll releases it.
+  useEffect(() => {
+    setPinned(reveal != null && reveal >= 0 && reveal < count ? reveal : null);
+  }, [reveal, count]);
+  const anchorTop = pinned != null ? Math.max(0, offsets[pinned] - view.h / 3) : view.top;
+  const start = count ? find(Math.max(0, anchorTop - OVERSCAN)) : 0;
+  const end = count ? find(anchorTop + view.h + OVERSCAN) : -1;
+
+  // Bring a revealed row into view once (the row is already rendered by the anchored window above).
+  useEffect(() => {
+    if (pinned == null) return;
+    const el = box.current!;
+    el.scrollTop = Math.max(0, offsets[pinned] - el.clientHeight / 3);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pinned]);
 
   // Keep the followed row visible (without moving the page).
   useEffect(() => {
@@ -135,7 +158,11 @@ function Windowed({ as: Tag, count, estimate, itemKey, renderItem, spacer, class
     <Tag
       ref={box as never}
       className={`${className} virt`}
-      onScroll={(e: React.UIEvent<HTMLElement>) => setView({ top: e.currentTarget.scrollTop, h: e.currentTarget.clientHeight })}
+      onScroll={(e: React.UIEvent<HTMLElement>) => {
+        // A scroll — the reader's, or the one that brought the revealed row into view — ends the pin.
+        setPinned(null);
+        setView({ top: e.currentTarget.scrollTop, h: e.currentTarget.clientHeight });
+      }}
       {...attrs}
     >
       {spacer(offsets[start], "sp-top")}
@@ -209,6 +236,14 @@ interface ViewProps {
   jump?: number | null;
   /** Change 38: the "Show changes" marks, computed once when the owner turns the switch on. */
   diff?: SegmentDiff | null;
+  /** Change 39: the original transcript of a finished job may be edited in place. */
+  editable?: boolean;
+  /** Change 39: an editor is open but paused (a Live session started) — keep the draft, do not save it. */
+  editPaused?: boolean;
+  /** Change 39: the one open editor (state lives in the job card, so only one row can be open). */
+  editor?: LineEditApi;
+  /** Change 39 (answer A): a Full-text sentence pencil opens that line in Timestamps. */
+  onEditSentence?: (idx: number) => void;
 }
 
 function useStickToBottom(ref: React.RefObject<HTMLElement | null>, live: boolean | undefined, dep: number) {
@@ -261,11 +296,17 @@ export function MarkedWords({ tokens }: { tokens: DiffToken[] }) {
   );
 }
 
-function SegRow({ s, on, canSeek, onSeek, mref, two, jump, diff, changed }: { s: Segment; on: boolean; canSeek: boolean; onSeek?: (t: number) => void; mref?: MeasureRef; two?: boolean; jump?: boolean; diff?: DiffToken[]; changed?: boolean }) {
+function SegRow({ s, on, canSeek, onSeek, mref, two, jump, diff, changed, editable, paused, editor }: { s: Segment; on: boolean; canSeek: boolean; onSeek?: (t: number) => void; mref?: MeasureRef; two?: boolean; jump?: boolean; diff?: DiffToken[]; changed?: boolean; editable?: boolean; paused?: boolean; editor?: LineEditApi }) {
+  // Change 39: the saved text stands in until the job detail reloads; the editor replaces the line.
+  const text = editor?.edits[s.idx] ?? s.text;
+  // A Live session can start while a draft is open: the editor stays (disabled) so the draft is not lost.
+  const editing = !!editor && editor.idx === s.idx && (!!editable || !!paused);
+  const saved = editable ? editor?.saved[s.idx] : undefined;
   return (
     <li
       ref={mref}
-      className={[on ? "on" : "", two ? "two" : "", s.filtered ? "hid" : "", jump ? "jump" : "", changed ? "cchg" : ""].filter(Boolean).join(" ") || undefined}
+      data-idx={s.idx}
+      className={[on ? "on" : "", two ? "two" : "", s.filtered ? "hid" : "", jump ? "jump" : "", changed ? "cchg" : "", editable ? "er" : "", editing ? "editing" : ""].filter(Boolean).join(" ") || undefined}
       aria-current={on ? "true" : undefined}
       tabIndex={jump ? -1 : undefined}
       data-jump={jump ? "1" : undefined}
@@ -281,10 +322,29 @@ function SegRow({ s, on, canSeek, onSeek, mref, two, jump, diff, changed }: { s:
         {fmtChip(s.start)}
       </button>
       {two && (s.speaker ? <SpeakerChip who={s.speaker} /> : <span aria-hidden="true" />)}
-      <p dir={textDir(s.text)}>
-        {diff ? <MarkedWords tokens={diff} /> : s.text.trim()}
-        {s.filtered && <span className="htag">{hiddenTag(s.filter_reason)}</span>}
-      </p>
+      {editing && editor ? (
+        <LineEditor
+          text={text}
+          draft={editor.draft}
+          start={s.start}
+          dir={textDir(text)}
+          saving={editor.saving}
+          paused={!editable && !!paused}
+          error={editor.error}
+          onDraft={editor.setDraft}
+          onSave={editor.save}
+          onCancel={editor.cancel}
+        />
+      ) : (
+        <p dir={textDir(text)}>
+          {diff ? <MarkedWords tokens={diff} /> : text.trim()}
+          {s.filtered && <span className="htag">{hiddenTag(s.filter_reason)}</span>}
+        </p>
+      )}
+      {editable && !editing && editor && editor.idx == null && (
+        <Pencil label="Edit this line" register={(el) => editor.registerPencil(s.idx, el)} onClick={() => editor.open(s.idx, text)} />
+      )}
+      {saved && editor && <SavedBar start={s.start} error={saved.error} onUndo={() => editor.undo(s.idx)} />}
     </li>
   );
 }
@@ -316,7 +376,7 @@ function withMarks(segments: Segment[], marks: FlagMark[] | undefined): Row[] {
   return out;
 }
 
-export function SegmentList({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark, notice, jump, diff }: ViewProps) {
+export function SegmentList({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark, notice, jump, diff, editable, editPaused, editor }: ViewProps) {
   const list = useRef<HTMLOListElement>(null);
   useStickToBottom(list, live, segments.length);
   // Language not known yet (auto, still detecting): follow the text itself.
@@ -357,6 +417,36 @@ export function SegmentList({ segments, active, onSeek, language, partial, canSe
     };
   }, [jumpRow, rows.length]);
 
+  // Change 39: opening a line (a Full-text sentence, or a pencil further down) brings it to the middle,
+  // retrying while a windowed row mounts — the same dance as the search jump above. If the row still
+  // cannot be mounted (the list changed under us), the editor closes instead of sitting on an invisible line.
+  const editIdx = editor?.idx != null && (editable || editPaused) ? editor.idx : null;
+  const editRow = editIdx != null ? rows.findIndex((r) => r.k === "s" && r.s.idx === editIdx) : -1;
+  const cancelEdit = editor?.cancel;
+  useEffect(() => {
+    if (editIdx == null || !cancelEdit) return;
+    const ol = list.current;
+    if (!ol) return;
+    let tries = 0;
+    let raf = 0;
+    const tick = () => {
+      const li = ol.querySelector<HTMLElement>(`li[data-idx="${editIdx}"]`);
+      if (li) {
+        li.scrollIntoView?.({ block: "center" });
+        return;
+      }
+      if (++tries > 8 || typeof requestAnimationFrame !== "function") {
+        cancelEdit();
+        return;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    tick();
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [editIdx, cancelEdit, rows.length]);
+
   // Small transcripts: plain list, the card fits its content.
   useEffect(() => {
     if (!follow || activeRow < 0 || rows.length > WINDOW_THRESHOLD) return;
@@ -380,6 +470,9 @@ export function SegmentList({ segments, active, onSeek, language, partial, canSe
         jump={r.i === jump}
         diff={diff?.tokens.get(r.s.idx)}
         changed={diff?.lines.has(r.s.idx)}
+        editable={editable}
+        paused={editPaused}
+        editor={editor}
       />
     ) : (
       <MarkFlagRow key={`m${r.n}`} m={r.m} onMark={onMark} mref={mref} />
@@ -404,6 +497,7 @@ export function SegmentList({ segments, active, onSeek, language, partial, canSe
       estimate={44}
       itemKey={itemKey}
       follow={live ? count - 1 : follow ? activeRow : jumpRow >= 0 ? jumpRow : null}
+      reveal={editRow >= 0 ? editRow : null}
       attrs={attrs}
       spacer={(h, key) => <li key={key} className="vsp" aria-hidden="true" style={{ height: h }} />}
       renderItem={(i, mref) => (i < rows.length ? renderRow(rows[i], mref) : partialRow(mref))}
@@ -431,7 +525,7 @@ export function paragraphs(segments: Segment[]): number[][] {
   return out;
 }
 
-function Para({ idx, segments, active, canSeek, onSeek, tail, mref, marks, onMark, diff }: { idx: number[]; segments: Segment[]; active: number; canSeek: boolean; onSeek?: (t: number) => void; tail?: boolean; mref?: MeasureRef; marks?: FlagMark[]; onMark?: (t: number) => void; diff?: SegmentDiff | null }) {
+function Para({ idx, segments, active, canSeek, onSeek, tail, mref, marks, onMark, diff, editable, onEditSentence }: { idx: number[]; segments: Segment[]; active: number; canSeek: boolean; onSeek?: (t: number) => void; tail?: boolean; mref?: MeasureRef; marks?: FlagMark[]; onMark?: (t: number) => void; diff?: SegmentDiff | null; editable?: boolean; onEditSentence?: (idx: number) => void }) {
   return (
     <p dir={textDir(idx.map((i) => segments[i].text).join(" "))} ref={mref}>
       {/* each paragraph starts at a speaker change (or a pause), so the label leads it */}
@@ -446,7 +540,9 @@ function Para({ idx, segments, active, canSeek, onSeek, tail, mref, marks, onMar
             title={canSeek ? `Play from ${fmtChip(s.start)}` : fmtChip(s.start)}
             onClick={canSeek ? () => onSeek?.(s.start) : undefined}
           >
-            {d ? <MarkedWords tokens={d} /> : s.text.trim()}{s.filtered && <span className="htag">{hiddenTag(s.filter_reason)}</span>}{" "}
+            {d ? <MarkedWords tokens={d} /> : s.text.trim()}{s.filtered && <span className="htag">{hiddenTag(s.filter_reason)}</span>}
+            {/* Change 39 (answer A): the pencil hands the line to Timestamps — one editor, one set of states. */}
+            {editable && onEditSentence && <Pencil label="Edit this sentence" className="fsed" onClick={() => onEditSentence(s.idx)} />}{" "}
             {marks
               ?.filter((m) => m.t >= (i === 0 ? -Infinity : s.start) && m.t < (segments[i + 1]?.start ?? Infinity))
               .map((m) => (
@@ -462,12 +558,14 @@ function Para({ idx, segments, active, canSeek, onSeek, tail, mref, marks, onMar
   );
 }
 
-export function FullText({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark, notice, diff }: ViewProps) {
+export function FullText({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark, notice, diff, editable, editor, onEditSentence }: ViewProps) {
   const paras = useMemo(() => paragraphs(segments), [segments]);
   const activePara = useMemo(() => (active < 0 ? -1 : paras.findIndex((p) => p[0] <= active && active <= p[p.length - 1])), [paras, active]);
   const box = useRef<HTMLDivElement>(null);
   const attrs = { lang: language ?? undefined, dir: "auto", "aria-label": "Full transcript" };
   const tail = partial != null;
+  // Change 39: one editor at a time. While a draft is open, a second sentence must not replace it.
+  const sentenceEditable = !!editable && editor?.idx == null;
   useStickToBottom(box, live, segments.length);
 
   useEffect(() => {
@@ -483,7 +581,7 @@ export function FullText({ segments, active, onSeek, language, partial, canSeek,
     return (
       <div className={`ftext${live ? " live" : ""}`} ref={box} {...attrs}>
         {notice && <p className="nomicp">{notice}</p>}
-        {paras.map((p, i) => <Para key={p[0]} idx={p} segments={segments} active={active} canSeek={canSeek} onSeek={onSeek} tail={tail && i === paras.length - 1} marks={marks} onMark={onMark} diff={diff} />)}
+        {paras.map((p, i) => <Para key={p[0]} idx={p} segments={segments} active={active} canSeek={canSeek} onSeek={onSeek} tail={tail && i === paras.length - 1} marks={marks} onMark={onMark} diff={diff} editable={sentenceEditable} onEditSentence={onEditSentence} />)}
         {tail && !paras.length && <p className="fs partial">…</p>}
       </div>
     );
@@ -499,7 +597,7 @@ export function FullText({ segments, active, onSeek, language, partial, canSeek,
       follow={live ? paras.length - 1 : follow ? activePara : null}
       attrs={attrs}
       spacer={(h, key) => <div key={key} aria-hidden="true" style={{ height: h }} />}
-      renderItem={(i, mref) => <Para key={paras[i][0]} mref={mref} idx={paras[i]} segments={segments} active={active} canSeek={canSeek} onSeek={onSeek} tail={tail && i === paras.length - 1} marks={marks} onMark={onMark} diff={diff} />}
+      renderItem={(i, mref) => <Para key={paras[i][0]} mref={mref} idx={paras[i]} segments={segments} active={active} canSeek={canSeek} onSeek={onSeek} tail={tail && i === paras.length - 1} marks={marks} onMark={onMark} diff={diff} editable={sentenceEditable} onEditSentence={onEditSentence} />}
     />
     </>
   );

@@ -1,4 +1,4 @@
-import type { VocabularyList, VocabularyTerm } from "../api/types";
+import type { VocabCandidate, VocabularyList, VocabularyTerm } from "../api/types";
 
 /**
  * P3.8 · S1 (change 33): the prompt budget. Whisper reads `initial_prompt` only up to ~223 tokens,
@@ -186,4 +186,90 @@ export function skippedReasons(res: { skipped?: number | unknown[] }): ImportSki
       why: typeof r.why === "string" ? r.why : "skipped",
     };
   });
+}
+
+// ---------------------------------------------------------------- P3.8 · S6 (change 40): suggestions
+
+/** How many suggestions the panel keeps: newest first, the 21st drops the oldest (the backend's rule too). */
+export const CANDIDATE_CAP = 20;
+
+const int = (v: unknown): number | null => {
+  const n = typeof v === "string" ? Number(v) : v;
+  return typeof n === "number" && Number.isFinite(n) ? n : null;
+};
+/** Numbers may arrive as strings from a backend built around form values. */
+const numLoose = int;
+
+function candidateOf(raw: unknown): VocabCandidate | null {
+  if (!raw || typeof raw !== "object") return null;
+  const c = raw as Record<string, unknown>;
+  const term = typeof c.term === "string" ? c.term.trim() : "";
+  if (!term) return null;
+  const id = c.id == null ? "" : String(c.id);
+  if (!id) return null;
+  return {
+    id,
+    term,
+    from: str(c.from) ?? str(c.from_term) ?? str(c.original) ?? null,
+    job_id: c.job_id == null ? null : String(c.job_id),
+    filename: str(c.filename) ?? str(c.file) ?? null,
+    t: numLoose(c.t) ?? numLoose(c.start) ?? null,
+    edits: Math.max(1, int(c.edits) ?? 1),
+    score: numLoose(c.score) ?? 0,
+    context: str(c.context) ?? str(c.snippet) ?? str(c.line) ?? null,
+    created_at: str(c.created_at) ?? "",
+  };
+}
+
+/**
+ * Reads `GET /api/vocabulary/candidates`. The brief names `{items}`; the design doc also mentions a
+ * count, and another shape may answer `{candidates}` / `{suggestions}` / a bare array. Rows without an
+ * id or a term are dropped — they could be neither accepted nor dismissed.
+ */
+export function normaliseCandidates(raw: unknown): VocabCandidate[] {
+  const body = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(body.items)
+      ? body.items
+      : Array.isArray(body.candidates)
+        ? body.candidates
+        : Array.isArray(body.suggestions)
+          ? body.suggestions
+          : [];
+  return list.map(candidateOf).filter((c): c is VocabCandidate => c !== null);
+}
+
+/** The evidence on a row: "3 edits" / "1 edit". */
+export function candidateEdits(n: number): string {
+  const v = Number.isFinite(n) && n > 1 ? Math.round(n) : 1;
+  return `${v} ${v === 1 ? "edit" : "edits"}`;
+}
+
+/** `POST …/accept` answers the created term (`{term}` or the term itself); null when it says nothing usable. */
+export function normaliseAcceptedTerm(raw: unknown): VocabularyTerm | null {
+  const body = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const inner = body.term;
+  if (inner && typeof inner === "object") return termOf(inner);
+  if (typeof inner === "string" && inner.trim()) return termOf({ term: inner, id: body.id });
+  return termOf(body);
+}
+
+export interface AcceptAllResult {
+  added: number;
+  terms: VocabularyTerm[];
+  skipped: { id: string; why: string }[];
+}
+
+/** `POST …/accept-all` answers `{added, terms?, skipped?: [{id, why}]}`; a bare count is honoured too. */
+export function normaliseAcceptAll(raw: unknown): AcceptAllResult {
+  const body = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const terms = (Array.isArray(body.terms) ? body.terms : [])
+    .map(termOf)
+    .filter((t): t is VocabularyTerm => t !== null);
+  const skipped = (Array.isArray(body.skipped) ? body.skipped : []).map((x) => {
+    const r = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
+    return { id: r.id == null ? "" : String(r.id), why: typeof r.why === "string" ? r.why : "skipped" };
+  });
+  return { added: int(body.added) ?? terms.length, terms, skipped };
 }

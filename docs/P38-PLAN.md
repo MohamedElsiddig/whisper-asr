@@ -58,6 +58,19 @@ no Linux tests. Tests: `app/tests/test_text_models.py`, `app/tests/test_cleanup.
 (change 37) and the job toolbar's Text group (change 38) are frontend work against
 `docs/API-CONTRACT.md` → "Text model + Clean up".
 
+**S6 backend — done 2026-10-23** (`edits.py`: `PATCH /api/jobs/{id}/segments/{idx}` (validation, one-line
+normalisation, a text-guarded write so two clients cannot both save, recount, `segment_edits` history,
+one-step Undo that withdraws only the undone pair, search re-index, SSE `job` + `segments`, 404 for an A/B
+run, 409 while unfinished) and `GET /api/jobs/{id}/edits`; `vocabulary.py`: `analyse_edit`
+(substitutions only, 1–4 words, similarity ≥ 0.5, a **name** test — Latin capital or an Arabic 3+ letter word
+— so lowercase spelling fixes and plurals never learn) and `Vocabulary.learn` + the `vocab_candidates` table
+(pending only, cap 20, reopen a dismissed pair after 7 days, never auto-add); `vocabulary_api.py` candidates
+endpoints (list, accept with `code:"duplicate"`, dismiss, accept-all — pending only); `cleanup.py`
+`note_edit` — an edit marks a stored clean-up `stale` with `lines_edited`, Undo clears the line (and
+`cleanup_status` follows both ways), a fresh run resets it, edits during a run stay marked.
+Tests: `app/tests/test_edits.py`). The pencils/editor (change 39) and the suggestions panel (change 40)
+are frontend work against `docs/API-CONTRACT.md` → "Line editing + suggestions".
+
 ## Owner decisions (23 Oct)
 
 - **D1 = A**: built-in text model on the **Mac only** (`mlx-lm` in the existing worker env + a
@@ -78,7 +91,8 @@ to the next session; cleaned lines keep their marks; link import takes one item 
 ## Data model (summary)
 
 - `vocabulary` (term, kind, lang, enabled, source, weight) + unique lower(term).
-- `vocab_candidates` (pending proposals from edits: term, from_term, job, idx, score, status).
+- `vocab_candidates` (pending proposals from edits: term, from_term, job, idx, score, edits, status).
+- `segment_edits` (job, idx, before, after, at, undo — the line-edit history and one-step Undo).
 - `cleanups` (job_id, aligned segments, provider/model, batches, failed_batches, error).
 - `segments_fts` (standalone FTS5 — `segments` is WITHOUT ROWID, so no external content).
 - `embeddings` (S7 only; paragraph windows).

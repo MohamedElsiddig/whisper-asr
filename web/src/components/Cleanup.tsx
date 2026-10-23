@@ -203,7 +203,7 @@ export function useCleanup(job: JobDetail): CleanupController {
           setNotice({ kind: "blocked", detail: e.message });
           return;
         }
-        setCleanup({ status: "failed", progress: 0, batches: 0, batches_done: 0, failed_batches: 0, lines_changed: 0, words_changed: 0, provider: null, model: null, error: errText(e), sec: null, created_at: "", mode: "original" });
+        setCleanup({ status: "failed", progress: 0, batches: 0, batches_done: 0, failed_batches: 0, lines_changed: 0, words_changed: 0, provider: null, model: null, error: errText(e), sec: null, created_at: "", mode: "original", lines_edited: 0 });
       }
     },
     [job.id, mode, schedule],
@@ -319,6 +319,16 @@ export function useCleanup(job: JobDetail): CleanupController {
         text: `Couldn't remove the cleaned text.${notice.detail ? ` ${notice.detail}` : ""}`,
         actions: ["dismiss"],
       };
+    // Change 39: a saved line edit makes the cleaned copy out of date. It stays viewable and exportable,
+    // but never looks current; "Clean up again" lives in the toolbar's ⋯ menu (change 38).
+    if (cleanup?.status === "stale") {
+      const n = Math.max(0, cleanup.lines_edited);
+      return {
+        tone: "info",
+        text: `${n} ${n === 1 ? "line" : "lines"} edited since the clean-up.`,
+        actions: [],
+      };
+    }
     if (cleanup?.status === "failed" && dismissed !== "failed") {
       const f = failureText(cleanup.error);
       return { tone: "err", lead: f.lead, text: f.text, actions: ["tryAgain", "dismiss"] };

@@ -2,7 +2,12 @@ import type { Cleanup, Health, Job, JobDetail, JobList, JobQuery, Lang, LinkJobI
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(
+    public status: number,
+    message: string,
+    /** The backend's own `detail` / `error` string when the body carried one (change 39: a 4xx line save). */
+    public detail: string | null = null,
+  ) {
     super(message);
   }
 }
@@ -43,17 +48,32 @@ export function setAuthListener(fn: AuthListener | null) {
   authListener = fn;
 }
 
-async function errorMessage(res: Response): Promise<string> {
+/** The message the UI shows, from an error body (`error`, `detail` or `message`, object or FastAPI's list). */
+function messageOf(body: any): string | null {
+  const m = body?.error ?? body?.detail ?? body?.message;
+  if (typeof m === "string") return m;
+  if (m && typeof m === "object" && typeof m.error === "string") return m.error;
+  if (Array.isArray(m) && m[0]?.msg) return String(m[0].msg);
+  return null;
+}
+
+/**
+ * Read an error response once: the sentence (as before) plus the backend's plain `detail`/`error` string,
+ * which a 4xx keeps for its own copy (a refused line save says why).
+ */
+async function readError(res: Response): Promise<{ message: string; detail: string | null }> {
+  let body: any = null;
   try {
-    const body = await res.json();
-    const m = body?.error ?? body?.detail ?? body?.message;
-    if (typeof m === "string") return m;
-    if (m && typeof m === "object" && typeof m.error === "string") return m.error;
-    if (Array.isArray(m) && m[0]?.msg) return String(m[0].msg);
+    body = await res.json();
   } catch {
     /* not json */
   }
-  return `${res.status} ${res.statusText || "request failed"}`;
+  const detail = typeof body?.detail === "string" ? body.detail : typeof body?.error === "string" ? body.error : null;
+  return { message: messageOf(body) ?? `${res.status} ${res.statusText || "request failed"}`, detail };
+}
+
+async function errorMessage(res: Response): Promise<string> {
+  return (await readError(res)).message;
 }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -62,7 +82,10 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     authListener?.(true);
     throw new AuthRequiredError(await errorMessage(res));
   }
-  if (!res.ok) throw new ApiError(res.status, await errorMessage(res));
+  if (!res.ok) {
+    const e = await readError(res);
+    throw new ApiError(res.status, e.message, e.detail);
+  }
   authListener?.(false);
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -218,6 +241,19 @@ export const api = {
   removeCleanup: (id: string) => req<void>(`/api/jobs/${encodeURIComponent(id)}/cleanup`, { method: "DELETE" }),
   setCleanupMode: (id: string, mode: "original" | "cleaned") =>
     req<Job>(`/api/jobs/${encodeURIComponent(id)}`, json("PATCH", { cleanup_mode: mode })),
+  // P3.8 · S6 (change 39): fix one transcript line. Answers the previous text (for Undo) plus the stored
+  // segment; 409 while the job runs or Live is recording. The body is read by lib/edits.ts.
+  editSegment: (id: string, idx: number, text: string) =>
+    req<unknown>(`/api/jobs/${encodeURIComponent(id)}/segments/${idx}`, json("PATCH", { text })),
+  // P3.8 · S6 (change 40): terms learned from the owner's own line edits. Nothing is added until accept.
+  // The list/answer bodies are read by lib/vocabulary.ts (the backend is landing in parallel).
+  vocabCandidates: () => req<unknown>("/api/vocabulary/candidates"),
+  acceptCandidate: (id: string) =>
+    req<unknown>(`/api/vocabulary/candidates/${encodeURIComponent(id)}/accept`, { method: "POST" }),
+  dismissCandidate: (id: string) =>
+    req<void>(`/api/vocabulary/candidates/${encodeURIComponent(id)}/dismiss`, { method: "POST" }),
+  acceptAllCandidates: (ids: string[]) =>
+    req<unknown>("/api/vocabulary/candidates/accept-all", json("POST", { ids })),
 };
 
 export const urls = {

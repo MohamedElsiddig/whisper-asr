@@ -145,6 +145,44 @@ CREATE TABLE IF NOT EXISTS vocabulary (
   last_used_at TEXT,
   deleted_at TEXT
 );
+
+-- P3.8 S6: one row per saved line edit (design change 39). `before` is what the line said, `after` what the
+-- owner saved; the console's one-step Undo is another saved edit, so the history also answers "what did this
+-- line say before the edit I just made?" and "how many lines changed since the last clean-up" (cleanup.py).
+CREATE TABLE IF NOT EXISTS segment_edits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  before TEXT NOT NULL,
+  after TEXT NOT NULL,
+  at TEXT NOT NULL,
+  undo INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS segment_edits_job ON segment_edits(job_id, at);
+
+-- P3.8 S6: vocabulary suggestions learned from saved line edits (design change 40) — candidates only, never
+-- added automatically. `term_key`/`from_key` are casefolded (vocabulary._term_key); the unique pair index means
+-- the same correction twice is one row with `edits` counting the saves. Rows are kept after accept/dismiss so a
+-- dismissed suggestion does not resurface immediately (vocabulary.py, reopen after 7 days).
+CREATE TABLE IF NOT EXISTS vocab_candidates (
+  id TEXT PRIMARY KEY,
+  term TEXT NOT NULL,
+  term_key TEXT NOT NULL,
+  from_term TEXT NOT NULL,
+  from_key TEXT NOT NULL,
+  job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  start REAL,
+  context TEXT,
+  score REAL NOT NULL DEFAULT 0,
+  edits INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'pending',
+  term_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS vocab_candidates_pair ON vocab_candidates(term_key, from_key);
+CREATE INDEX IF NOT EXISTS vocab_candidates_status ON vocab_candidates(status, updated_at);
 """
 
 # Additive migrations for DBs created by an earlier schema: (table, column, definition).
@@ -306,6 +344,27 @@ class Database:
                 for sql, params in statements:
                     self.conn.execute(sql, tuple(params))
                 self.conn.execute("COMMIT")
+            except BaseException:
+                self.conn.execute("ROLLBACK")
+                raise
+
+    def transaction_if(self, guard: str, guard_params: Iterable[Any],
+                       statements: list[tuple[str, Iterable[Any]]]) -> bool:
+        """Run `statements` in one transaction only when `guard` changes at least one row.
+
+        The guard is the write's own precondition (e.g. `UPDATE segments … WHERE … AND text=?`), checked inside
+        the same transaction as the rest: two callers cannot both pass a check they read before the other wrote.
+        Returns False (and commits nothing) when the guard matched no row."""
+        with self._lock:
+            self.conn.execute("BEGIN")
+            try:
+                if self.conn.execute(guard, tuple(guard_params)).rowcount == 0:
+                    self.conn.execute("ROLLBACK")
+                    return False
+                for sql, params in statements:
+                    self.conn.execute(sql, tuple(params))
+                self.conn.execute("COMMIT")
+                return True
             except BaseException:
                 self.conn.execute("ROLLBACK")
                 raise

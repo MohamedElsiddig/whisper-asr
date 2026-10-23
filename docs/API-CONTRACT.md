@@ -225,7 +225,7 @@ Errors on `/api/*`: `{ "error": string, "detail": ... }` with the HTTP status.
 
 ### SSE events (`/api/events`)
 - `event: job` → `data: Job` on every state/progress change (progress ticks at most once per second; includes `chunks_done`/`chunks_total`).
-- `event: segments` → `data: { job_id, segments: Segment[], chunks_done, chunks_total }` after **each finished chunk**; `segments` is the full list so far (replace, don't append).
+- `event: segments` → `data: { job_id, segments: Segment[], chunks_done, chunks_total }` after **each finished chunk**; `segments` is the full list so far (replace, don't append). Also sent after a refilter and after a **saved line edit** (`{ job_id, segments }`, the full kept list) — see "Line editing".
 - `event: job_deleted` → `data: { id }` when a job is deleted (DELETE or transcript retention).
 - `event: health` → `data: Health` every 10 s (and once on connect).
 
@@ -650,8 +650,9 @@ interface HostAction {             // GET /api/host/actions/{id}
 
 ## Vocabulary (P3.8 S1, backend built 2026-10-23; UI = design change 33)
 A saved list of names/terms, sent as the Whisper prompt with every **final job** and every **Live
-session**. `/v1` and `/openai/v1` keep the client's own prompt (decision D5). Learning terms from
-transcript edits is stage 6; nothing here is written by the app yet.
+session**. `/v1` and `/openai/v1` keep the client's own prompt (decision D5). The app also **suggests**
+terms learned from the owner's saved line edits (stage 6, see "Line editing + suggestions") — a suggestion
+never reaches the prompt until the owner accepts it.
 
 - **Prompt:** `<user prompt>` then `Names and terms: a, b, c`. The user's own text is sent exactly as
   `/v1` sends it (the Arabic lead-in included, never truncated); `vocabulary_budget_chars` (default
@@ -960,13 +961,15 @@ interface TextModelProbe {
   base_url?: string; info?: object; provider_id?: string; provider_label?: string;
 }
 interface Cleanup {
-  status: "running" | "done" | "failed";   // the LAST attempt (a failed re-run keeps the previous copy)
+  status: "running" | "done" | "failed" | "stale";   // the LAST attempt; "stale" = the copy is out of date
   mode: "original" | "cleaned";  // the view switch (D9); after a run it is "original" until the owner flips it
-  progress: number;              // 0..1 = batches_done / batches (1 when done)
+  progress: number;              // 0..1 = batches_done / batches (1 when done or stale)
   batches: number; batches_done: number; failed_batches: number;
   lines_changed: number; words_changed: number;   // of the stored copy
   provider: "lmstudio" | "ollama" | "builtin" | "cloud"; model: string | null;
   error: string | null; sec: number | null; created_at: string;
+  stale: boolean;                // true iff status === "stale" (a line was edited since the copy was made)
+  lines_edited: number;          // how many lines changed since then ("3 lines edited since the clean-up")
 }
 interface CleanedSegment {        // JobDetail.segments_cleaned, aligned with segments by idx
   idx: number; start: number; end: number; speaker: "you" | "others" | null;
@@ -1033,3 +1036,88 @@ interface CleanedSegment {        // JobDetail.segments_cleaned, aligned with se
   Availability is the model folder only (no download route); the model is loaded on the first call and
   unloaded after `TEXT_IDLE_UNLOAD_MIN` (5) idle minutes; `TEXT_MODEL_ID` defaults to
   `mlx-community/Qwen2.5-3B-Instruct-4bit`.
+
+## Line editing + suggestions (P3.8 S6, backend built 2026-10-23; UI = design changes 39/40)
+One transcript line can be corrected in place. **Only a finished job's original transcript is editable**:
+timestamps, speaker and marks never move; the stored text does, so exports, Copy, documents and the word
+index see the saved line at once. A/B compare runs (`parent_id`) are evidence, not a transcript you own:
+they answer `404` (like the console's missing pencils). A queued/running job answers `409` (its text is
+still streaming). **A saved line is guarded on the text it was read from**: if another save (or a retry /
+refilter) changed the line in between, the PATCH answers `409 "the line changed while you were editing it;
+reload the transcript"` and nothing is written — two clients can never both commit an Undo to text the
+owner never saw.
+
+**Live:** there is deliberately **no** Live check on these routes, because there is nothing to check — a
+Live session has no job id and its transcript is a browser-side draft, so no job can be "owned" by Live.
+The console hides the pencils while a session records (design 39 rule 1); the backend stays honest rather
+than inventing a job↔session relation. (A client comment that promises a 409 "while Live is recording" is
+wrong — update it to the console rule.)
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| PATCH | `/api/jobs/{id}/segments/{idx}` | `{text}` | `SegmentEdit`; `404` unknown job/line or an A/B run, `409` not finished, `422` empty or > 2000 characters |
+| GET | `/api/jobs/{id}/edits` | | `[{idx, from, to, at}]`, oldest first (`[]` for a job nobody edited); `404` unknown job |
+| GET | `/api/vocabulary/candidates` | | `{items: Suggestion[], count}` — pending suggestions, newest first, at most 20 |
+| GET | `/api/vocabulary/candidates/{id}` | | `Suggestion`; `404` |
+| POST | `/api/vocabulary/candidates/{id}/accept` | | `{term: Term, duplicate: false}`; `409` `code: "duplicate"` when the term is already saved (the row is resolved either way); idempotent for an accepted row |
+| POST | `/api/vocabulary/candidates/{id}/dismiss` | | `204`; `404` unknown suggestion |
+| POST | `/api/vocabulary/candidates/accept-all` | optional `{ids?: string[]}` | `{added, terms: Term[], skipped: [{id, why}]}`; absent `ids` = every pending row (cap 20), more than 20 explicit ids = `422`; an accepted/dismissed id is **skipped** (`why: "already resolved"`), never re-added |
+
+```ts
+interface SegmentEdit {
+  idx: number; text: string;      // the saved line (whitespace collapsed to single spaces, one line)
+  previous: string;               // one-step Undo: PATCH this back
+  edited_at: string | null;       // null when the text was already exactly this (a no-op save)
+  candidates: Suggestion[];       // suggestions this save produced ([] on a no-op or an undo)
+}
+interface Suggestion {            // the design spec calls it a "suggestion"; the API/database say candidate
+  id: string; term: string; from_term: string;          // "Nawaf Al-Harbi" / "nawaf al harbi"
+  job_id: string; filename: string; idx: number; t: number;  // `t` = the line's start, for `#/job/{id}?t=…`
+  context: string;                // the edited line, for the quoted context
+  edits: number;                  // how many saved edits produced this pair (2 edits = one row, edits: 2)
+  score: number;                  // similarity of the two runs (0.5..1)
+  status: "pending"; created_at: string; updated_at: string;
+}
+```
+
+- **Validation:** `text` must be a string; whitespace (including a newline) collapses to one line; empty
+  (`422 "a line can't be empty"`) and over 2000 characters (`422`) are refused. Saving the same text is a
+  no-op (`edited_at: null`, no edit row, no suggestion, no stale mark). The line is **recounted** with the
+  job's other segment counts (a word count feeds `mic_note`), and the job's `segment_count` stays right.
+- **Undo is the previous text coming back.** Every save appends to `segment_edits`; the console's one-step
+  Undo PATCHes `previous`. An undo also **withdraws the suggestion that the undone edit produced** — the
+  analysis of that edit (A → B) is recomputed and only those pair(s) are touched, so another pending
+  suggestion the same line produced earlier stays (the mistake teaches nothing; its evidence is removed,
+  and a pair other saves also produced just loses one `edits`). This is why `SegmentEdit.candidates` is `[]`
+  there. A redo (the same fix again) teaches again. The history is capped at 500 rows per job (the oldest
+  are pruned).
+- **Learning rules** (`vocabulary.analyse_edit`): only a **substitution**, of 1–4 words each side (an
+  insertion or a deletion teaches nothing), the whole line not a rewrite (similarity ≥ 0.5), the two runs
+  similar (≥ 0.5), and the corrected run **name-like**: a Latin word with a capital (`Nawaf`, `SABIC`,
+  `GoDaddy`, all-caps and mixed case included), or an Arabic word of 3+ letters once harakat are removed.
+  It is a **name** test, not a spell-checker: a plain lowercase fix (`recieve` → `receive`), a plural
+  (`budget` → `budgets`), sentence-initial capitalisation (`hello` → `Hello`), a filler/stopword fix
+  (`yes` → `yeah`) and a term with a comma are ignored. The owner's spelling is kept (case, hyphen);
+  `score` is the similarity. At most 5 suggestions per save.
+- **Never automatic:** a suggestion is stored in `vocab_candidates` (`status="pending"`), is not part of the
+  prompt and is not counted by the vocabulary meter. `accept` writes the term (`source: "learned"`, `lang`
+  `"ar"` for an Arabic term, else `null`); `accept-all` may push the prompt over its budget exactly like a
+  manual add (the meter reports what does not fit, nothing is dropped silently).
+- **Duplicates** are the vocabulary's own rule (`casefold()`, so punctuation still counts): accepting a term
+  that is already saved answers `409` with `code: "duplicate"` and resolves the row as accepted — the
+  console shows "Already in your vocabulary", never an error loop.
+- **Dismissed** rows are kept (`status="dismissed"`) so the same pair cannot resurface immediately; a new edit
+  of the same pair reopens it after **7 days**. An accepted pair reopens if its term is deleted from the
+  vocabulary. The table is bounded: only the newest **20 pending** rows are kept (the panel's cap), and
+  accepted/dismissed rows are dropped after **90 days**.
+- **Where learning is skipped:** A/B compare runs (`parent_id`) and `/v1`/`/openai/v1` jobs (`source="api"`) —
+  another model's wording and an external client's transcript are not the owner correcting Whisper.
+  Clean-up text, variants, imports and Live are not editable paths, so they never teach anything either.
+- **Clean-up goes stale (design 39c):** a saved edit on a job with a stored cleaned copy flips it to
+  `status="stale"` with `lines_edited = N` (one per distinct line). The Cleaned view and the Download menu
+  say `N lines edited since the clean-up`, `⋯ → Clean up again` refreshes it, and exports/documents that
+  follow Cleaned keep serving the stored copy (marked stale) until the owner re-runs the clean-up (open
+  question 8, owner's answer: mark stale, do not flip exports back). An **Undo that restores the text the
+  copy was made from** clears that line again (and `done` comes back at 0). Edits that land *during* a run
+  stay marked when it finishes, because the copy was made from the earlier text. A failed re-run keeps the
+  previous copy and its `lines_edited`.

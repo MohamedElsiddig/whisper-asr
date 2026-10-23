@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { createPortal } from "react-dom";
 import { api, ApiError, urls } from "../api/client";
 import { upsertJob, useStore } from "../api/store";
-import type { DocFile, JobDetail, Provider } from "../api/types";
+import type { DocFile, JobDetail, Provider, Segment } from "../api/types";
 import { copyText } from "../lib/clipboard";
 import { fmtChip, relTime, transcriptText, transcriptWithTimestamps } from "../lib/format";
 import { cleanupFraction, cleanupProgress } from "../lib/cleanup";
@@ -421,13 +421,15 @@ const Ext = ({ ext, children }: { ext: string; children: ReactNode }) => (
   </>
 );
 
-export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, onMark, cleanup }: { job: JobDetail; view: TranscriptView | null; onView: (v: TranscriptView) => void; marksOnly?: boolean; onMarksOnly?: (v: boolean) => void; onMark?: (t: number) => void; cleanup?: CleanupController }) {
+export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, onMark, cleanup, segments: shown }: { job: JobDetail; view: TranscriptView | null; onView: (v: TranscriptView) => void; marksOnly?: boolean; onMarksOnly?: (v: boolean) => void; onMark?: (t: number) => void; cleanup?: CleanupController; segments?: Segment[] }) {
   const marks = job.marks ?? [];
   const [localErr, setLocalErr] = useState<string | null>(null);
   const [posting, setPosting] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const done = job.status === "done";
-  const segs = job.segments ?? [];
+  // Change 39: the card passes the segments it is showing (a saved line edit is in Copy immediately,
+  // without waiting for the refreshed detail).
+  const segs = shown ?? job.segments ?? [];
   const docsRunning = job.documents?.status === "running";
   const hasDocs = (job.documents?.files?.length ?? 0) > 0;
   // Change 38 (D9): the switch picks the copy that is copied, exported and described. While the cleaned
@@ -435,7 +437,10 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
   const cleanedMode = cleanup?.mode === "cleaned";
   const shownSegs = cleanedMode && cleanup?.cleaned ? cleanup.cleaned : segs;
   const running = !!cleanup && (cleanup.busy || cleanup.cleanup?.status === "running");
-  const hasClean = !!cleanup && (cleanup.cleanup?.status === "done" || (cleanup.cleaned?.length ?? 0) > 0);
+  // A stale clean-up is still a stored cleaned copy: the switch and "Clean up again" keep working.
+  const hasClean = !!cleanup && (cleanup.cleanup?.status === "done" || cleanup.cleanup?.status === "stale" || (cleanup.cleaned?.length ?? 0) > 0);
+  const staleLines = cleanup?.cleanup?.status === "stale" ? Math.max(0, cleanup.cleanup.lines_edited) : 0;
+  const stale = staleLines > 0;
   const progress = cleanup ? cleanupProgress(cleanup.cleanup) : null;
 
   useEffect(() => {
@@ -563,7 +568,7 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
               header={
                 cleanedMode ? (
                   <div className="mh">
-                    <div className="micro">Cleaned text</div>
+                    <div className="micro">Cleaned text{stale ? ` · ${staleLines} line${staleLines === 1 ? "" : "s"} out of date` : ""}</div>
                     <div className="sub2">Saved as …_cleaned.txt</div>
                     <hr />
                   </div>
@@ -580,7 +585,7 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
           </span>
           <span className="tgrp tgrp-docs" role="group" aria-label="Documents">
             <span className="tlab" aria-hidden="true">
-              Documents{cleanedMode && <span className="clchip">· cleaned</span>}
+              Documents{cleanedMode && <span className="clchip">· cleaned{stale ? " · out of date" : ""}</span>}
             </span>
             <GenerateSplit disabled={!done || segs.length === 0} busy={posting || docsRunning} onGenerate={generate} regenerate={hasDocs} />
           </span>

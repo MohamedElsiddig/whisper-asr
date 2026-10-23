@@ -52,6 +52,7 @@ const CLEANUP: Cleanup = {
   error: null,
   sec: 8.4,
   created_at: new Date().toISOString(),
+  lines_edited: 0,
   mode: "original",
 };
 const DONE = { cleanup: CLEANUP, segments_cleaned: CLEANED };
@@ -363,6 +364,29 @@ describe("change 38: diff + failure copy helpers", () => {
       lead: "Clean up failed — the original transcript is unchanged.",
       text: "The text model stopped answering.",
     });
+  });
+});
+
+describe("change 39: a saved line edit makes the clean-up stale", () => {
+  const STALE = { ...DONE, cleanup: { ...CLEANUP, status: "stale" as const, lines_edited: 3 } };
+
+  it("says 3 lines edited since the clean-up, and Clean up again stays in the menu", () => {
+    stub();
+    render(<JobCard job={job(STALE)} onNew={() => {}} />);
+    expect(document.querySelector(".cunote.info")!.textContent).toBe("3 lines edited since the clean-up.");
+    // the stored cleaned copy is still viewable, and refreshing it is one click away
+    expect(screen.getByRole("group", { name: "Which text" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clean-up options" }));
+    expect(screen.getByRole("menuitem", { name: /Clean up again/ })).toBeInTheDocument();
+  });
+
+  it("keeps the Download menu honest: Cleaned text · 3 lines out of date", async () => {
+    stub({ "PATCH /api/jobs/j1": () => json(job({ ...STALE, cleanup: { ...STALE.cleanup, mode: "cleaned" } })) });
+    render(<JobCard job={job(STALE)} onNew={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Cleaned" }));
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    expect(await screen.findByText("Cleaned text · 3 lines out of date")).toBeInTheDocument();
+    expect(document.querySelector(".tgrp-docs .clchip")!.textContent).toBe("· cleaned · out of date");
   });
 });
 

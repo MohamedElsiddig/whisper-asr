@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import (__version__, api, cleanup, host_api, imports, openai_api, search_api, textmodel_api,
+from . import (__version__, api, cleanup, edits, host_api, imports, openai_api, search_api, textmodel_api,
                vocabulary_api, workers_api)
 from .auth import AccessAuthMiddleware, is_loopback
 from .config import Settings
@@ -69,6 +69,7 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     app.include_router(imports.build_router())      # P3.8 S4: /api/link/resolve, /api/jobs/from-url
     app.include_router(textmodel_api.build_router())   # P3.8 S5: /api/textmodel
     app.include_router(cleanup.build_router())      # P3.8 S5: /api/jobs/{id}/cleanup
+    app.include_router(edits.build_router())        # P3.8 S6: /api/jobs/{id}/segments/{idx}, /api/jobs/{id}/edits
     app.include_router(api.build_router())
     for router in openai_api.build_routers():   # /v1 and /openai/v1 (Groq layout)
         app.include_router(router)

@@ -18,7 +18,8 @@ export interface DocFile {
  * clean-up is a second copy, and `mode` is which copy the exports and documents use (docs/API-CONTRACT.md).
  */
 export interface Cleanup {
-  status: "running" | "done" | "failed";
+  /** `stale`: the original gained saved line edits after this run (P3.8 · S6). */
+  status: "running" | "done" | "failed" | "stale";
   /** 0–1: batches_done / batches (1 when done). */
   progress: number;
   batches: number;
@@ -34,6 +35,38 @@ export interface Cleanup {
   created_at: string;
   /** The job's stored switch (D9). The view itself always opens on Original (D8). */
   mode: "original" | "cleaned";
+  /** P3.8 · S6: true iff `status === "stale"` (the backend also sends it on its own). */
+  stale?: boolean;
+  /** P3.8 · S6: how many original lines were edited after this run ("3 lines edited since the clean-up"). */
+  lines_edited: number;
+}
+
+/** P3.8 · S6 (change 39): what `PATCH /api/jobs/{id}/segments/{idx}` answers — the old text, for Undo. */
+export interface SegmentEdit {
+  idx: number;
+  previous: string;
+  text: string;
+}
+
+/**
+ * P3.8 · S6 (change 40): a term Whisper got wrong that the owner fixed by hand, waiting in the Wording
+ * tab. Nothing is added until the owner presses Add (`status=pending`).
+ */
+export interface VocabCandidate {
+  id: string;
+  term: string;
+  /** What Whisper wrote (the corrected term's original spelling), when the backend sends it. */
+  from: string | null;
+  job_id: string | null;
+  filename: string | null;
+  /** The segment's start, so the row can link to `#/job/{id}?t=…`. */
+  t: number | null;
+  /** Saved edits of the same pair ("3 edits"). */
+  edits: number;
+  score: number;
+  /** One line around the fix, for the row's quoted context. */
+  context: string | null;
+  created_at: string;
 }
 
 /** A cleaned line, aligned with `Segment` by `idx`; the backend also sends the word diff for "Show changes". */

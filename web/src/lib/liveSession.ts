@@ -218,3 +218,12 @@ export function useLiveState(s: LiveSession | null): LiveState {
     () => (s ? s.state : EMPTY),
   );
 }
+
+/**
+ * P3.8 · S6 (change 39): while Live transcribes, a finished transcript stays read-only — the draft is not
+ * the stored text, and the backend answers 409 on an edit then. "paused"/"offline" still belong to a
+ * recording in progress (it continues and resumes), so they count too.
+ */
+export function liveBlocksEditing(status: LiveStatus): boolean {
+  return status === "starting" || status === "live" || status === "paused" || status === "offline";
+}

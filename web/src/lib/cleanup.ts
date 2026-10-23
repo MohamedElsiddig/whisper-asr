@@ -7,13 +7,16 @@ import type { Cleanup, CleanedSegment, Segment } from "../api/types";
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
 const num = (v: unknown): number => (typeof v === "number" && isFinite(v) ? v : 0);
-const STATUSES = ["running", "done", "failed"];
+const STATUSES = ["running", "done", "failed", "stale"];
 const MODES = ["original", "cleaned"];
 
 export function normaliseCleanup(v: unknown): Cleanup | null {
   if (!isObj(v)) return null;
-  const status = str(v.status);
-  if (!status || !STATUSES.includes(status)) return null;
+  const raw = str(v.status);
+  if (!raw || !STATUSES.includes(raw)) return null;
+  // The backend also sends `stale: true` with the last run's status; the flag wins so an older
+  // payload without `status: "stale"` still shows the out-of-date note (change 39).
+  const status = v.stale === true && raw === "done" ? "stale" : raw;
   const mode = str(v.mode);
   return {
     status: status as Cleanup["status"],
@@ -29,6 +32,7 @@ export function normaliseCleanup(v: unknown): Cleanup | null {
     sec: typeof v.sec === "number" && isFinite(v.sec) ? v.sec : null,
     created_at: str(v.created_at) ?? "",
     mode: mode && MODES.includes(mode) ? (mode as Cleanup["mode"]) : "original",
+    lines_edited: num(v.lines_edited),
   };
 }
 

@@ -13,6 +13,7 @@ from .config import LANGS, Settings
 from .db import Database
 from .docs_gen.prompt_store import PromptStore
 from .docs_gen.service import DocumentService
+from .edits import EditService
 from .events import Broker
 from .health import HealthMonitor
 from .host import HostHelper
@@ -109,6 +110,9 @@ class Services:
             builtin_info=lambda: (self.health.last or {}).get("text_models"))
         self.cleanup = CleanupService(self.db, self.store, self.text_models, self.runner.publish)
         self.store.cleanup = self.cleanup
+        # P3.8 S6: saved line edits — the stored text, the search index, learning and the clean-up's stale mark.
+        self.edits = EditService(self.db, self.store, self.search, self.vocabulary, self.cleanup,
+                                 self.runner.publish, self.broker)
         self.health.features_fn = self.text_models.features
         self.docs = DocumentService(self.store, self.providers, self.provider_clients,
                                     data_dir=settings.data_dir, output_dir=settings.output_dir,

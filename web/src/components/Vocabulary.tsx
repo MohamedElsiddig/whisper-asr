@@ -3,6 +3,7 @@ import { api, urls } from "../api/client";
 import type { VocabularyTerm } from "../api/types";
 import { CleanUpNextStage } from "./TextModel";
 import { Icon } from "./Icons";
+import { Suggestions, type AddedSuggestions } from "./Suggestions";
 import {
   VOCAB_BUDGET,
   normalizeVocabulary,
@@ -111,6 +112,8 @@ export function VocabularyCard({ onCount }: { onCount?: (n: number) => void }) {
   const [msg, setMsg] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   /** Removed terms still restorable, oldest first — one bar and one Undo each. */
   const [undo, setUndo] = useState<UndoEntry[]>([]);
+  /** Change 40: the terms a suggestion just added ("Added “SABIC”" + Undo, 8 s). */
+  const [added, setAdded] = useState<AddedSuggestions | null>(null);
   const menuRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
@@ -154,6 +157,13 @@ export function VocabularyCard({ onCount }: { onCount?: (n: number) => void }) {
     }, wait);
     return () => window.clearTimeout(id);
   }, [undo]);
+
+  // Change 40: the "Added …" bar has the same 8 s.
+  useEffect(() => {
+    if (!added) return;
+    const id = window.setTimeout(() => setAdded(null), UNDO_MS);
+    return () => window.clearTimeout(id);
+  }, [added]);
 
   // Close the export menu on an outside click.
   useEffect(() => {
@@ -296,6 +306,30 @@ export function VocabularyCard({ onCount }: { onCount?: (n: number) => void }) {
     } finally {
       setBusy(false);
     }
+  }
+
+  /**
+   * Change 40: a suggestion was added. The row joins the list (the backend's own term) unless it sent none
+   * — then the card reloads instead of guessing ids, which deleting and toggling depend on.
+   */
+  function takeAdded(e: AddedSuggestions) {
+    setMsg(null);
+    setAdded(e);
+    if (!e.terms.length) {
+      setReload((n) => n + 1);
+      return;
+    }
+    const known = new Set(terms.map((t) => String(t.id)));
+    applyTerms(enabledFirst([...terms, ...e.terms.filter((t) => !known.has(String(t.id)))]));
+  }
+
+  /** Undo of an added suggestion: remove the term again (the soft delete keeps its row server-side). */
+  async function undoAdded(e: AddedSuggestions) {
+    setAdded(null);
+    if (!e.terms.length) return;
+    const ids = new Set(e.terms.map((t) => String(t.id)));
+    applyTerms(terms.filter((t) => !ids.has(String(t.id))));
+    await Promise.all(e.terms.map((t) => api.updateVocabularyTerm(t.id, { deleted: true }).catch(() => {})));
   }
 
   const filteredHeader = cutOnly ? (
@@ -465,6 +499,9 @@ export function VocabularyCard({ onCount }: { onCount?: (n: number) => void }) {
         </div>
       )}
 
+      {/* Change 40: pending suggestions from the owner's own line edits, between the list and the footnote. */}
+      {ready && <Suggestions terms={terms} onAdded={takeAdded} onError={(text) => setMsg({ tone: "err", text })} />}
+
       {ready && (
         <div className="hint top voc-foot">
           {on ? (
@@ -488,6 +525,15 @@ export function VocabularyCard({ onCount }: { onCount?: (n: number) => void }) {
           </button>
         </div>
       ))}
+
+      {added && (
+        <div className="fbar voc-undo" role="status">
+          <span className="msg ok">{added.label}</span>
+          <button type="button" className="btn sm" onClick={() => void undoAdded(added)}>
+            Undo
+          </button>
+        </div>
+      )}
     </section>
   );
 }

@@ -214,6 +214,7 @@ function onJobEvent(j: Job) {
     if (j.status === "done" && state.details[j.id]) loadDetail(j.id);
   }
   if (prev && prev.documents?.status !== j.documents?.status && state.details[j.id]) loadDetail(j.id);
+  jobEventListeners.forEach((f) => f("job", j.id));
 }
 
 /** SSE `segments` carries the full list so far: replace, don't append. */
@@ -228,6 +229,12 @@ export function replaceSegments(jobId: string, segs: Segment[], chunks?: { chunk
 
 /** Listeners for job_deleted (History keeps its own rows). */
 export const deletedListeners = new Set<(id: string) => void>();
+
+/**
+ * Change 40: anything derived from edits (the Wording tab's suggestions) re-reads when a job or its
+ * segments change — a saved line edit is what produces a suggestion, in this tab or another one.
+ */
+export const jobEventListeners = new Set<(kind: "job" | "segments", id: string) => void>();
 
 // ---------- live connection ----------
 let es: EventSource | null = null;
@@ -257,6 +264,7 @@ function connect() {
     const d = JSON.parse((e as MessageEvent).data) as { job_id: string; segments: Segment[]; chunks_done?: number; chunks_total?: number | null };
     const chunks = d.chunks_done != null ? { chunks_done: d.chunks_done, chunks_total: d.chunks_total ?? null } : undefined;
     replaceSegments(d.job_id, d.segments, chunks);
+    jobEventListeners.forEach((f) => f("segments", d.job_id));
   });
   src.addEventListener("job_deleted", (e) => {
     const { id } = JSON.parse((e as MessageEvent).data) as { id: string };

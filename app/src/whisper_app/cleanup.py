@@ -63,6 +63,22 @@ class CleanupError(Exception):
         self.status = status
 
 
+def _json_list(raw) -> list:
+    try:
+        v = json.loads(raw or "[]")
+    except ValueError:
+        return []
+    return v if isinstance(v, list) else []
+
+
+def _json_obj(raw) -> dict:
+    try:
+        v = json.loads(raw or "{}")
+    except ValueError:
+        return {}
+    return v if isinstance(v, dict) else {}
+
+
 # ---------------------------------------------------------------- the numbered-line protocol
 def _wire(text: str) -> str:
     """One line as sent to the model: the protocol is line based, so a newline or a run of spaces inside a
@@ -181,9 +197,19 @@ class CleanupService:
             words_changed INTEGER NOT NULL DEFAULT 0,
             error TEXT, sec REAL,
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+        # P3.8 S6: edits made since this copy was produced. `edited_idx` = the line indices the owner changed;
+        # `edit_base` = what each of those lines said when the copy was made (so an Undo back to that text clears
+        # the line again). `status` becomes "stale" while any remain (line edits after a clean-up, design 39c).
+        have = {r["name"] for r in db.all("PRAGMA table_info(cleanups)")}
+        for col, ddl in (("edited_idx", "TEXT NOT NULL DEFAULT '[]'"), ("edit_base", "TEXT NOT NULL DEFAULT '{}'")):
+            if col not in have:
+                db.execute(f"ALTER TABLE cleanups ADD COLUMN {col} {ddl}")
         self.tasks: dict[str, asyncio.Task] = {}
         self._auto: set[asyncio.Task] = set()
         self._aborted: set[str] = set()   # removed/deleted while a run was in flight: never write afterwards
+        # Edits that land while a run is in flight: {idx: the text the run's copy will be based on}. The run
+        # replaces the edit marks with these on success (those edits are newer than the copy it produced).
+        self._run_edits: dict[str, dict[int, str]] = {}
         self.timeout = 300.0          # one batch; a local 3B model answers 6k characters well inside this
         self.max_chars = MAX_BATCH_CHARS
 
@@ -195,11 +221,15 @@ class CleanupService:
     def _public(r) -> dict:
         total = r["batches"] or 0
         done = r["batches_done"] or 0
-        progress = 1.0 if r["status"] == "done" else (round(done / total, 4) if total else 0.0)
+        edited = _json_list(r["edited_idx"]) if "edited_idx" in r.keys() else []
+        progress = 1.0 if r["status"] in ("done", "stale") else (round(done / total, 4) if total else 0.0)
         return {"status": r["status"], "progress": progress, "batches": total, "batches_done": done,
                 "failed_batches": r["failed_batches"] or 0, "lines_changed": r["lines_changed"] or 0,
                 "words_changed": r["words_changed"] or 0, "provider": r["provider"], "model": r["model"],
-                "error": r["error"], "sec": r["sec"], "created_at": r["created_at"]}
+                "error": r["error"], "sec": r["sec"], "created_at": r["created_at"],
+                # P3.8 S6: how many lines the owner edited since this copy was made (design 39c). `stale` is
+                # also `status=="stale"`; the two fields let the console say "N lines edited since the clean-up".
+                "stale": r["status"] == "stale", "lines_edited": len(edited)}
 
     def summary(self, job_id: str) -> dict | None:
         r = self._row(job_id)
@@ -242,6 +272,41 @@ class CleanupService:
                 return segs, True
         return self.store.segments(job_id), False
 
+    def note_edit(self, job_id: str, idx: int, before: str, after: str) -> None:
+        """A line was saved (P3.8 S6): the stored cleaned copy is now out of date for that line.
+
+        The row keeps `edited_idx` (which lines changed) and `edit_base` (what each said when the copy was
+        made), so an Undo that restores that text clears the line again and the console says
+        "N lines edited since the clean-up" (design 39c). A run in flight collects its own set: its copy is
+        based on the text at the start, so only edits newer than that stay marked when it succeeds.
+        """
+        r = self._row(job_id)
+        if r is None:
+            return
+        edited = _json_list(r["edited_idx"])
+        base = _json_obj(r["edit_base"])
+        key = str(idx)
+        if idx not in edited:
+            edited.append(idx)
+            base[key] = before
+        elif after == base.get(key):
+            edited = [i for i in edited if i != idx]
+            base.pop(key, None)
+        fields = {"edited_idx": json.dumps(edited), "edit_base": json.dumps(base, ensure_ascii=False)}
+        if r["status"] in ("done", "stale") and r["segments"] and r["segments"] != "[]":
+            fields["status"] = "stale" if edited else "done"
+        self._patch(job_id, **fields)
+        if job_id in self._run_edits:
+            run = self._run_edits[job_id]
+            if idx not in run:
+                run[idx] = before
+            elif after == run[idx]:
+                run.pop(idx, None)
+        # Both directions of the switch are mirrored on the job (`stale` after an edit, `done` after an Undo
+        # that cleared the last line) — one place, so the column cannot be left on `stale` (review finding 6).
+        if fields.get("status") in ("stale", "done"):
+            self.store.update(job_id, cleanup_status=fields["status"])
+
     # --- write ---
     def _write(self, job_id: str, **fields) -> None:
         now = now_iso()
@@ -251,6 +316,14 @@ class CleanupService:
                f" ON CONFLICT(job_id) DO UPDATE SET "
                + ", ".join(f"{k}=excluded.{k}" for k in (*fields, "updated_at")))
         self.db.execute(sql, values)
+
+    def _patch(self, job_id: str, **fields) -> None:
+        """Update an existing row (the row was read a moment ago; a delete in between is a no-op)."""
+        if not fields:
+            return
+        cols = ", ".join(f"{k}=?" for k in fields)
+        self.db.execute(f"UPDATE cleanups SET {cols}, updated_at=? WHERE job_id=?",
+                        (*fields.values(), now_iso(), job_id))
 
     def recover(self) -> int:
         """Boot: a clean-up cannot survive a restart (its task died with the app); keep it as a failed state."""
@@ -283,6 +356,7 @@ class CleanupService:
         provider = cfg["source"]
         model = cfg["model"] or (self._builtin_model() if provider == "builtin" else None)
         self._aborted.discard(job_id)
+        self._run_edits[job_id] = {}         # edits that land during this run are newer than the copy it makes
         # Never clear `segments` here: a re-run leaves the previous good copy in place (status "running" only
         # while it runs), so a failed "Clean up again" keeps what the owner already had. On success the copy is
         # replaced; on failure it stays (and `mode` is original until the owner flips it — D8).
@@ -299,6 +373,7 @@ class CleanupService:
     def _task_done(self, job_id: str) -> None:
         self.tasks.pop(job_id, None)
         self._aborted.discard(job_id)      # the run has ended: nothing is left to guard against
+        self._run_edits.pop(job_id, None)
 
     def _builtin_model(self) -> str | None:
         try:
@@ -344,11 +419,15 @@ class CleanupService:
                                    f"({failed} of {len(batches)} parts).")
                 return
             rows, lines, words = align(segs, texts)
-            self._write(job_id, status="done", segments=json.dumps(rows, ensure_ascii=False),
+            run_edits = self._run_edits.get(job_id, {})
+            edited = sorted(run_edits)
+            self._write(job_id, status="stale" if edited else "done", segments=json.dumps(rows, ensure_ascii=False),
                         batches=len(batches), batches_done=len(batches), failed_batches=failed,
                         lines_changed=lines, words_changed=words, provider=provider, model=model, error=None,
-                        sec=round(time.monotonic() - t0, 3))
-            self.store.update(job_id, cleanup_status="done", cleanup_mode=MODE_ORIGINAL)
+                        sec=round(time.monotonic() - t0, 3),
+                        edited_idx=json.dumps(edited),
+                        edit_base=json.dumps({str(i): t for i, t in run_edits.items()}, ensure_ascii=False))
+            self.store.update(job_id, cleanup_status="stale" if edited else "done", cleanup_mode=MODE_ORIGINAL)
             self.publish(job_id)
         except asyncio.CancelledError:
             if job_id not in self._aborted:      # a removed/deleted clean-up must not come back as "failed"
@@ -405,6 +484,7 @@ class CleanupService:
         if self.store.row(job_id) is None:
             raise CleanupError(404, "job not found")
         self._aborted.add(job_id)
+        self._run_edits.pop(job_id, None)
         task = self.tasks.pop(job_id, None)
         if task is not None and not task.done():
             task.cancel()
@@ -420,6 +500,7 @@ class CleanupService:
         if task is not None and not task.done():
             task.cancel()
         self._aborted.discard(job_id)
+        self._run_edits.pop(job_id, None)
 
     async def close(self) -> None:
         tasks = [*self.tasks.values(), *self._auto]
