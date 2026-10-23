@@ -83,7 +83,7 @@ async def test_non_destructive_api_exports_and_refilter(h, wav):
     assert len(full) == 7 and sum(s["filtered"] for s in full) == 3                 # originals kept in the DB
     assert {s["filter_reason"] for s in full if s["filtered"]} == {"filler", "call_long_span"}
     txt = (await h.client.get(f"/api/jobs/{jid}/export.txt", params={"timestamps": 1})).text
-    assert "Thank you." not in txt and "Oh my God." not in txt and "microphone?" in txt       # exports: kept only
+    assert "Thank you." not in txt and "Oh my God." not in txt and "second reviewer?" in txt       # exports: kept only
     # switching the call rule off and refiltering restores "Oh my God." (nothing was deleted)
     await h.client.put("/api/settings", json={"filler_call_rule": False})
     r = (await h.client.post(f"/api/jobs/{jid}/refilter")).json()
