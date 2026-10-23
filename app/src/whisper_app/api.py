@@ -79,6 +79,9 @@ class SettingsPatch(BaseModel):
     live_latency: Literal["faster", "balanced", "accurate"] | None = None
     final_model: Literal["turbo", "large-v3"] | None = None
     live_model: Literal["turbo", "large-v3"] | None = None
+    # P3.8 S1: send the owner's vocabulary with final jobs and Live sessions; the prompt character budget
+    vocabulary_on: bool | None = None
+    vocabulary_budget_chars: int | None = Field(None, ge=20, le=4000)   # 20 > the "Names and terms: " prefix
     # Write-only: never returned by the API. Typed `Any` on purpose so a bad value is rejected by
     # _password_error() (below) instead of Pydantic echoing the secret in the 422 `detail`.
     access_password: Any = None
@@ -364,7 +367,7 @@ def build_router() -> APIRouter:
         if error:
             return _err(422, error)
         for k in ("model_idle_unload_min", "default_language", "filler_filter", "filler_call_rule", "live_default",
-                  "live_latency", "final_model", "live_model"):
+                  "live_latency", "final_model", "live_model", "vocabulary_on", "vocabulary_budget_chars"):
             if k in changes and changes[k] is None:
                 return _err(422, f"{k} cannot be null")
         if dry_run:

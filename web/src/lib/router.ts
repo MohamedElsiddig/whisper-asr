@@ -2,8 +2,8 @@ import { useSyncExternalStore } from "react";
 
 export type Page = "transcribe" | "history" | "system" | "api" | "compare";
 
-/** Design change 32a: the System page's four sections (`#/system?tab=<id>`). */
-export const SYSTEM_TABS = ["machine", "workers", "docs", "storage"] as const;
+/** Design change 32a: the System page's sections (`#/system?tab=<id>`); #33 appended `text` last. */
+export const SYSTEM_TABS = ["machine", "workers", "docs", "storage", "text"] as const;
 export type SystemTab = (typeof SYSTEM_TABS)[number];
 export const isSystemTab = (v: string | null | undefined): v is SystemTab =>
   v != null && (SYSTEM_TABS as readonly string[]).includes(v);

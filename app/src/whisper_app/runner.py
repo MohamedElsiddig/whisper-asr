@@ -40,13 +40,19 @@ HEALTH_MAX_FAILS = 3
 DETECT_MIN_PROB = 0.5
 
 
+def _plain_prompt(language: str, user_prompt: str, job) -> tuple[str, list[str]]:
+    """No vocabulary (a runner built without one): only the Arabic lead-in rule."""
+    return prepare_prompt(language, user_prompt), []
+
+
 class JobRunner:
     def __init__(self, store: JobStore, pool, broker: Broker, health: HealthMonitor,
                  tmp_dir: str, retry_sec: float, retention_days, filler_on=lambda: True, call_rule_on=lambda: True,
-                 on_complete=None):
+                 prompt_fn=None, on_complete=None):
         self.on_complete = on_complete        # job_id -> None, after a job is done (A/B compare runs -> variants)
         self.filler_on = filler_on            # callable -> bool (setting filler_filter)
         self.call_rule_on = call_rule_on      # callable -> bool (setting filler_call_rule, two-channel jobs)
+        self.prompt_fn = prompt_fn or _plain_prompt   # (language, user_prompt, job) -> (prompt, terms sent)
         self.store = store
         self.pool = pool                  # workers.WorkerPool
         self.broker = broker
@@ -263,7 +269,12 @@ class JobRunner:
                 # recording, detect on the channel with more speech and use it for both.
                 lane = max(range(len(lanes)), key=lambda k: speech_energy(rms[k])) if stereo else 0
                 language = await self._detect(job_id, client, lanes[lane][1], model)
-            prompt = prepare_prompt(language or lang_req, r["prompt"])
+            # P3.8 S1: the owner's vocabulary + the Arabic lead-in (a /v1 job keeps its own prompt).
+            # The terms sent are recorded on the job, so the UI can show what Whisper was told.
+            prompt, vocab_used = self.prompt_fn(language or lang_req, r["prompt"], r)
+            self.store.update(job_id, vocab_used=json.dumps(vocab_used, ensure_ascii=False))
+            if vocab_used:
+                log.info("job %s: prompt has %d vocabulary term(s), %d chars", job_id, len(vocab_used), len(prompt))
             language_fixed = language is not None
             total_work = sum(b[-1] for b in bounds) / SAMPLE_RATE
             done_sec = sum((bounds[ln][i + 1] - bounds[ln][i]) for ln, i in work[:done]) / SAMPLE_RATE

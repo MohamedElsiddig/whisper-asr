@@ -59,16 +59,18 @@ class JobStore:
     def create(self, *, filename: str, source: str, size_bytes: int, audio_sec: float | None, language_req: str,
                prompt: str, audio_path: str, audio_mime: str, recorded_at: str | None = None,
                job_id: str | None = None, worker_req: str | None = None, channels: int = 1,
-               marks: list[dict] | None = None, model_req: str | None = None, parent_id: str | None = None) -> str:
-        """`parent_id`: an A/B compare run (hidden from lists; its result becomes a variant of the parent)."""
+               marks: list[dict] | None = None, model_req: str | None = None, parent_id: str | None = None,
+               vocabulary: bool = True) -> str:
+        """`parent_id`: an A/B compare run (hidden from lists; its result becomes a variant of the parent).
+        `vocabulary`: 0 = an external API call (/v1, /openai/v1), which keeps its own prompt (P3.8 D5)."""
         job_id = job_id or ulid()
         self.db.execute(
             "INSERT INTO jobs(id, filename, source, size_bytes, audio_sec, language_req, prompt, status, created_at,"
-            " recorded_at, audio_path, audio_mime, worker_req, channels, marks, model_req, parent_id)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " recorded_at, audio_path, audio_mime, worker_req, channels, marks, model_req, parent_id, vocabulary)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job_id, filename, source, size_bytes, audio_sec, language_req, prompt, "queued", now_iso(),
              recorded_at, audio_path, audio_mime, worker_req, channels, json.dumps(marks or [], ensure_ascii=False),
-             model_req, parent_id))
+             model_req, parent_id, int(bool(vocabulary))))
         return job_id
 
     def set_marks(self, job_id: str, marks: list[dict]) -> None:
@@ -222,6 +224,8 @@ class JobStore:
             if (r["channels"] or 1) == 2 else None,
             "model": r["model"], "model_requested": r["model_req"], "transcribed_by": r["transcribed_by"],
             "parent_id": r["parent_id"],
+            # P3.8 S1: the vocabulary terms this job's prompt actually carried ([] when none / an API call)
+            "vocab_used": json.loads(r["vocab_used"] or "[]"),
             "worker_id": r["worker_id"], "worker_label": r["worker_label"], "worker_requested": r["worker_req"],
             "documents": {"status": r["docs_status"], "error": r["docs_error"],
                           "files": self.titles_fn(r["id"], files) if files and self.titles_fn else files,

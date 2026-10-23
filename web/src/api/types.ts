@@ -370,3 +370,48 @@ export interface HostAction extends HostActionRef {
   /** Last 20 lines of the action log ("" when none). */
   log_tail: string | null;
 }
+
+// ---- P3.8 · S1 (change 33): the Vocabulary card. GET/POST/PATCH/DELETE /api/vocabulary.
+export interface VocabularyTerm {
+  id: string;
+  term: string;
+  /** Optional hint shown under the term ("person · en"). */
+  kind: string | null;
+  lang: string | null;
+  note?: string | null;
+  /** Off = saved but not sent in the prompt. */
+  enabled: boolean;
+  /** Where the term came from ("manual", "import", …) — export-only. */
+  source?: string | null;
+  weight?: number | null;
+}
+export interface VocabularyList {
+  /** List order = prompt order. */
+  terms: VocabularyTerm[];
+  /** Characters of the term block only (never the owner's own prompt). */
+  chars_used: number;
+  /** Character cap for the term block (550). */
+  budget: number;
+  /** Ids of the enabled terms past the cap (Whisper does not receive them). */
+  omitted: string[];
+  /** The `vocabulary_on` setting: false = no terms are sent and `chars_used` is 0. */
+  on: boolean;
+}
+export interface VocabularyInput {
+  term: string;
+  kind?: string | null;
+  lang?: string | null;
+  enabled?: boolean;
+}
+export interface VocabularyPatch {
+  enabled?: boolean;
+  /** Soft delete so `Undo` can restore the row. */
+  deleted?: boolean;
+}
+export interface VocabularyImportResult {
+  added: number;
+  /** The backend reports the count as `skipped_count` and the reasons as a `skipped` list. */
+  skipped?: number | unknown[];
+  skipped_count?: number;
+  terms?: VocabularyTerm[];
+}

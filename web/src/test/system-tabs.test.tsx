@@ -42,6 +42,7 @@ describe("router ?tab=", () => {
     expect(parseHash("#/system?tab=workers").tab).toBe("workers");
     expect(parseHash("#/system?tab=docs")).toMatchObject({ page: "system", jobId: null, tab: "docs" });
     expect(parseHash("#/system?tab=storage").tab).toBe("storage");
+    expect(parseHash("#/system?tab=text").tab).toBe("text");
     expect(parseHash("#/system?tab=machine").tab).toBe("machine");
     expect(parseHash("#/system?tab=nope").tab).toBeUndefined();
     expect(parseHash("#/system?tab=").tab).toBeUndefined();
@@ -58,6 +59,7 @@ describe("router ?tab=", () => {
       "#/system?tab=workers",
       "#/system?tab=docs",
       "#/system?tab=storage",
+      "#/system?tab=text",
     ]);
   });
 });
@@ -89,7 +91,7 @@ describe("System tab precedence", () => {
 });
 
 describe("System page sections (change 32a)", () => {
-  it("renders the four approved tabs, one exposed panel and one Tab stop", () => {
+  it("renders the five approved tabs, one exposed panel and one Tab stop", () => {
     act(() =>
       setStateForTests({
         settings: { audio_retention_days: 7, transcript_retention_days: null, document_retention_days: null, model_idle_unload_min: 5, default_language: "auto" as const },
@@ -101,6 +103,7 @@ describe("System page sections (change 32a)", () => {
       "Workers & models",
       "Documents",
       "Storage & access",
+      "Text",
     ]);
     expect(selected()).toHaveTextContent("This machine");
     expect(selected()).toHaveAttribute("tabindex", "0");
@@ -116,6 +119,9 @@ describe("System page sections (change 32a)", () => {
     expect(document.getElementById("stpanel-docs")).toContainElement(document.querySelector("#prompts"));
     expect(document.querySelector("#stpanel-storage #h-set")).not.toBeNull();
     expect(document.querySelector("#stpanel-storage .access")).not.toBeNull();
+    expect(document.querySelector("#stpanel-text #h-voc")).not.toBeNull();
+    expect(document.querySelector("#stpanel-text #h-tmodel")).not.toBeNull();
+    expect(document.querySelector("#stpanel-text #h-clean")).not.toBeNull();
   });
 
   it("clicking a tab shows its panel and rewrites the URL without re-rendering through the router", () => {
@@ -225,15 +231,15 @@ describe("System page sections (change 32a)", () => {
 
     fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
     fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" }); // wraps to the last tab
-    expect(selected()).toHaveTextContent("Storage & access");
-    expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Storage & access" }));
+    expect(selected()).toHaveTextContent("Text");
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Text" }));
 
     fireEvent.keyDown(document.activeElement!, { key: "Home" });
     expect(selected()).toHaveTextContent("This machine");
 
     fireEvent.keyDown(document.activeElement!, { key: "End" });
-    expect(selected()).toHaveTextContent("Storage & access");
-    expect(panel()).toHaveAttribute("id", "stpanel-storage");
+    expect(selected()).toHaveTextContent("Text");
+    expect(panel()).toHaveAttribute("id", "stpanel-text");
   });
 
   it("shows the worker-row count on the Workers & models chip", () => {

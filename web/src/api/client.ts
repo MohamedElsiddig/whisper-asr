@@ -1,4 +1,4 @@
-import type { Health, Job, JobDetail, JobList, JobQuery, Lang, Provider, ProviderInput, ProviderModels, RetentionDryRun, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind } from "./types";
+import type { Health, Job, JobDetail, JobList, JobQuery, Lang, Provider, ProviderInput, ProviderModels, RetentionDryRun, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult } from "./types";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -114,6 +114,13 @@ export const api = {
   testProvider: (id: string) => req<Provider>(`/api/providers/${encodeURIComponent(id)}/test`, { method: "POST" }),
   providerModels: (id: string, refresh = false) =>
     req<ProviderModels>(`/api/providers/${encodeURIComponent(id)}/models${refresh ? "?refresh=1" : ""}`),
+  // P3.8 · S1 (change 33): the owner's vocabulary. The GET answer is normalised by lib/vocabulary.ts.
+  // Delete and restore are both `updateVocabularyTerm` (`{deleted: true|false}`) so Undo keeps the row.
+  vocabulary: () => req<unknown>("/api/vocabulary"),
+  addVocabularyTerm: (t: VocabularyInput) => req<VocabularyTerm>("/api/vocabulary", json("POST", t)),
+  updateVocabularyTerm: (id: string, patch: VocabularyPatch) =>
+    req<VocabularyTerm>(`/api/vocabulary/${encodeURIComponent(id)}`, json("PATCH", patch)),
+  importVocabulary: (text: string) => req<VocabularyImportResult>("/api/vocabulary/import", json("POST", { text })),
 };
 
 export const urls = {
@@ -121,6 +128,8 @@ export const urls = {
   exportFile: (id: string, fmt: "txt" | "srt" | "vtt" | "json", timestamps = false) =>
     `/api/jobs/${encodeURIComponent(id)}/export.${fmt}${timestamps ? "?timestamps=1" : ""}`,
   events: "/api/events",
+  /** Change 33: the vocabulary download (client-side fallback is not needed — the file comes from the API). */
+  vocabularyExport: (format: "txt" | "json") => `/api/vocabulary/export?format=${format}`,
 };
 
 export interface UploadOpts {

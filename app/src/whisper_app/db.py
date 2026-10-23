@@ -4,10 +4,13 @@ The DB file holds provider API keys, so it is chmod 600 inside the `whisper-data
 (see docs/ARCHITECTURE.md, "Secrets").
 """
 import json
+import logging
 import os
 import sqlite3
 import threading
 from typing import Any, Iterable
+
+log = logging.getLogger(__name__)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -99,6 +102,27 @@ CREATE TABLE IF NOT EXISTS providers (
   last_test_error TEXT,
   created_at TEXT NOT NULL
 );
+
+-- P3.8 S1: the owner's vocabulary (names and terms sent as the Whisper prompt). One list for both languages;
+-- `weight` orders the prompt (stage 6 may raise a term), `source` is manual | learned (S6).
+-- `term_key` = Python casefold(term), unique among live rows (SQLite's lower() folds ASCII only);
+-- `deleted_at` is the soft delete the card's Undo clears (DELETE is the permanent one).
+-- The two unique indexes are created in Database._migrate: on an older DB the columns are added there
+-- first, and an index in SCHEMA would run before the column exists.
+CREATE TABLE IF NOT EXISTS vocabulary (
+  id TEXT PRIMARY KEY,
+  term TEXT NOT NULL,
+  term_key TEXT,
+  kind TEXT DEFAULT 'term',
+  lang TEXT,
+  note TEXT,
+  enabled INTEGER DEFAULT 1,
+  source TEXT DEFAULT 'manual',
+  weight INTEGER DEFAULT 0,
+  created_at TEXT,
+  last_used_at TEXT,
+  deleted_at TEXT
+);
 """
 
 # Additive migrations for DBs created by an earlier schema: (table, column, definition).
@@ -126,6 +150,13 @@ COLUMNS = [
     ("jobs", "mic_note", "TEXT"),
     ("jobs", "hidden_you", "INTEGER NOT NULL DEFAULT 0"),
     ("jobs", "hidden_others", "INTEGER NOT NULL DEFAULT 0"),
+    # P3.8 S1: 1 = the owner's vocabulary is sent with this job's prompt (0 = an external API call, D5),
+    # vocab_used = JSON list of the terms actually sent (empty when none fitted the budget).
+    ("jobs", "vocabulary", "INTEGER NOT NULL DEFAULT 1"),
+    ("jobs", "vocab_used", "TEXT"),
+    # P3.8 S1 soft delete + casefold dedupe key (see the vocabulary table above).
+    ("vocabulary", "term_key", "TEXT"),
+    ("vocabulary", "deleted_at", "TEXT"),
 ]
 
 # Decision 30: under this much kept speech on the You channel (with some You segments filtered) = "no speech on
@@ -181,6 +212,31 @@ class Database:
         if "mic_note" in added:
             # decision 30: fill mic_note / hidden counts for existing 2-channel jobs once (reads segments only)
             self.conn.execute(JOB_COUNTS_SQL + " WHERE channels=2")
+        if "vocabulary" in added:
+            # P3.8 S1: an old /v1 or /openai/v1 job keeps the client's own prompt (decision D5), so retrying
+            # it must not start injecting the owner's terms. Mirrors the mic_note backfill above.
+            self.conn.execute("UPDATE jobs SET vocabulary=0 WHERE source='api'")
+        # P3.8 S1: the vocabulary's unique indexes, live rows only. An earlier build shipped a full
+        # `vocabulary_term` (deleted rows included, ASCII-only lower()) — replace it in place.
+        idx = {r["name"]: (r["sql"] or "") for r in self.conn.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='vocabulary'")}
+        if "deleted_at" not in idx.get("vocabulary_term", ""):
+            self.conn.execute("DROP INDEX IF EXISTS vocabulary_term")
+        self.conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS vocabulary_term_key"
+                          " ON vocabulary(term_key) WHERE deleted_at IS NULL")
+        self.conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS vocabulary_term"
+                          " ON vocabulary(lower(term)) WHERE deleted_at IS NULL")
+        if "term_key" in added:
+            for r in self.conn.execute("SELECT id, term FROM vocabulary WHERE term_key IS NULL"
+                                       " ORDER BY rowid").fetchall():
+                try:
+                    self.conn.execute("UPDATE vocabulary SET term_key=? WHERE id=?",
+                                      (" ".join(r["term"].split()).casefold(), r["id"]))
+                except sqlite3.IntegrityError:
+                    # Two saved rows differ only by Unicode case (the old ASCII-only index let them in):
+                    # the first keeps the key; this one stays live but out of the casefold check.
+                    log.warning("vocabulary: %r duplicates an earlier term ignoring case; it keeps no term_key",
+                                r["term"])
 
     def close(self):
         with self._lock:

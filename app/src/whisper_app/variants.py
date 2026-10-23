@@ -166,7 +166,8 @@ class VariantService:
                           audio_sec=r["audio_sec"], language_req=lang,
                           prompt=r["prompt"], audio_path=dest, audio_mime=r["audio_mime"],
                           recorded_at=r["recorded_at"], worker_req=r["worker_id"] or r["worker_req"],
-                          channels=r["channels"] or 1, model_req=model, parent_id=job_id)
+                          channels=r["channels"] or 1, model_req=model, parent_id=job_id,
+                          vocabulary=bool(r["vocabulary"]))
         log.info("compare %s with %s queued as %s", job_id, model, run_id)
         self.runner.notify()
         self.publish(job_id)

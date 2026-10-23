@@ -28,6 +28,10 @@ owner yes/no before code. Change numbers 33–41 in `design/whisper-ui/decisions
 | S6 | Line editing + vocabulary suggestions from edits | 39, 40 |
 | S7 | Semantic search (opt-in, local embeddings, CPU) | 41 |
 
+**S1 backend — done 2026-10-23** (`vocabulary.py`, `vocabulary_api.py`, schema + migrations, runner/Live
+wiring, `/v1` excluded, tests). The Text tab (change 33) is frontend work and still needs the owner's
+answers to the five questions in the mockup spec.
+
 ## Owner decisions (23 Oct)
 
 - **D1 = A**: built-in text model on the **Mac only** (`mlx-lm` in the existing worker env + a

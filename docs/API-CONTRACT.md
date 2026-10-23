@@ -32,6 +32,7 @@ interface Job {
   speed_x: number | null;     // audio_sec / processing_sec
   segment_count: number;
   audio_available: boolean;   // false after retention sweep
+  vocab_used?: string[];      // P3.8 S1: the vocabulary terms this job's prompt carried ([] = none / an API call)
   documents: { status: "none" | "running" | "done" | "failed"; error: string | null;
                provider_label: string | null;   // "Claude", "OpenCode Zen", "MCP client", ...
                model: string | null;
@@ -88,6 +89,8 @@ interface Settings {
   model_idle_unload_min: number; default_language: Lang;   // default "auto" (owner, 2026-10-21; was "ar")
   filler_filter: boolean;      // default true: drop known Whisper credit/subtitle hallucinations (see "Filler filter")
   filler_call_rule: boolean;   // default true: two-channel jobs drop any <= 6-word segment spanning >= 20 s (decision 21)
+  vocabulary_on: boolean;      // default true (P3.8 S1): send the owner's vocabulary with final jobs and Live sessions
+  vocabulary_budget_chars: number;  // default 550: the term list's character budget (see "Vocabulary")
   access_password_set: boolean;  // read-only: is the app-wide access password set (see "Authentication")?
 }
 // PUT /api/settings?dry_run=1 → { would_delete: { audio: n, transcripts: n, documents: n } } so the UI can confirm before shrinking a window.
@@ -585,3 +588,56 @@ interface HostAction {             // GET /api/host/actions/{id}
   - `Job.hidden_count: {you: number, others: number} | null`: filtered (hidden) segments per channel; `null` for mono jobs.
   - In the jobs list and job detail; recomputed on every chunk, on refilter and on Use (variants); existing jobs are backfilled once by a DB migration.
   - MCP `get_transcript`: `text` and `timestamps` start with the line `[You] No speech detected on your mic (n hidden lines)`, `vtt` gets the same as a `NOTE` block, `srt` is unchanged (no comment syntax); `json` carries `mic_note` and `hidden_count`. MCP `list_jobs` items add `mic_note`.
+
+## Vocabulary (P3.8 S1, backend built 2026-10-23; UI = design change 33)
+A saved list of names/terms, sent as the Whisper prompt with every **final job** and every **Live
+session**. `/v1` and `/openai/v1` keep the client's own prompt (decision D5). Learning terms from
+transcript edits is stage 6; nothing here is written by the app yet.
+
+- **Prompt:** `<user prompt>` then `Names and terms: a, b, c`. The user's own text is sent exactly as
+  `/v1` sends it (the Arabic lead-in included, never truncated); `vocabulary_budget_chars` (default
+  550 ≈ Whisper's ~223-token `initial_prompt`) caps the **term list only**. A prompt that already
+  fills the budget leaves no room, so the terms are reported as not sent. Whole terms are appended
+  while they fit: the first term that does not fit **and every term after it** are dropped (a later
+  short term never jumps the queue), and a term is never cut mid-word. Nothing is silent: the API
+  reports what is not sent. The Arabic lead-in is decided on the language and the **user's** prompt
+  only, so Arabic terms cannot suppress it for a Latin prompt.
+- **Order** = prompt order: enabled first, then `weight` (desc), then most recently used, then order
+  added. With the S1 defaults (weight 0, never used) that is order added, so the newest long names are
+  the ones that fall off.
+- **Settings:** `vocabulary_on: true`, `vocabulary_budget_chars: 550` (20..4000; `null` is rejected).
+  Off = no terms are sent and `chars_used` is 0.
+- **Endpoints:**
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/api/vocabulary` | | `{terms: Term[], chars_used, budget, omitted, not_sent_ids: string[], on}` (`chars_max` = `budget`, the design spec's name). `terms` are all live (not deleted) terms in prompt order; `chars_used` is the length of the term block a job without a custom prompt would send (the meter counts the enabled ones) |
+| POST | `/api/vocabulary` | `{term, kind?, lang?, note?, enabled?}` | `Term` (201); `422` bad term/kind/lang/comma, `409` duplicate |
+| PATCH | `/api/vocabulary/{id}` | any of `{term, kind, lang, note, enabled, weight}` | `Term`; `422`, `409`, `404` |
+| PATCH | `/api/vocabulary/{id}` | `{deleted: true}` | `204` — **soft delete**: the row is kept, hidden from lists/prompt/exports. Repeating it is still `204`; `404` only for an unknown id |
+| PATCH | `/api/vocabulary/{id}` | `{deleted: false}` | the restored `Term` (same id, order, note, weight — the card's Undo); `404` unknown id, `409` if the term was added again meanwhile |
+| DELETE | `/api/vocabulary/{id}` | | `204` — **permanent** (hard delete, also of a soft-deleted row); `404` |
+| POST | `/api/vocabulary/import` | `{text}` | `{added, skipped: [{term, why}], skipped_count, terms: Term[]}` |
+| GET | `/api/vocabulary/export?format=txt\|json` | | file download `vocabulary.txt` (one term per line) / `vocabulary.json` (every field) |
+
+```ts
+type VocabKind = "term" | "person" | "org" | "product" | "place";
+interface Term { id: string; term: string; kind: VocabKind; lang: "ar" | "en" | null; note: string | null;
+                 enabled: boolean; source: "manual" | "learned"; weight: number;
+                 created_at: string; last_used_at: string | null }
+```
+- `term` is trimmed and whitespace-collapsed, 1..80 characters, **no commas** (the prompt list and the
+  txt export/import are comma separated), unique case-insensitively — `casefold()`, so "nawaf"/"Nawaf"
+  and "Café"/"café" collide; `note` ≤ 500; `weight` an integer -1000..1000.
+- **Import** takes one term per line: `term` or `term,kind,lang` (both optional; blank lines ignored).
+  A line that repeats a live term or an earlier line is skipped (`why: "duplicate"`), never written
+  twice; a bad line is skipped with its reason. Import never fails the whole paste (a row that loses a
+  race against a concurrent save is reported as a duplicate too).
+- **Deleted terms** are soft-deleted rows: not in `terms`, not in the prompt, not in the export, and not
+  counted as duplicates on import or create. `DELETE` removes the row for good.
+- **`Job.vocab_used: string[]`** — the terms this job's prompt actually carried (`[]` for an API call,
+  an empty vocabulary, or when none fitted). The prompt is composed when the job starts, so a queued
+  job uses the vocabulary as it is then. Live sessions snapshot the terms at `POST /api/live/sessions`
+  (a change during a recording reaches the next session).
+- `/v1` and `/openai/v1` jobs are stored with `jobs.vocabulary = 0` (internal; retry and A/B compare
+  keep the parent's flag) and never carry the terms.

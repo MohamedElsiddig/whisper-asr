@@ -9,6 +9,7 @@ import { SectionTabs, type SectionTab } from "../components/SectionTabs";
 import { WorkersCard } from "../components/Workers";
 import { ModelsSection, SetupBanner } from "../components/Models";
 import { ThisMachineCard } from "../components/ThisMachine";
+import { NextStageCards, VocabularyCard } from "../components/Vocabulary";
 import { setupMissing, shownWorkers } from "../lib/models";
 import { isSystemTab, type SystemTab } from "../lib/router";
 import { API_BASE, FALLBACK } from "../lib/constants";
@@ -506,8 +507,10 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
   // Change 27a: with the host helper online, the This machine card offers setup itself (no terminal banner).
   const helperOnline = useStore((s) => !!s.host?.helper.online);
   // Count chip: the worker rows the Workers card actually lists. `shownWorkers` is that card's own filter,
-  // and the number selector keeps the four-panel page still when host/worker refreshes arrive.
+  // and the number selector keeps the page still when host/worker refreshes arrive.
   const workerCount = useStore((s) => shownWorkers(s.workers, s.host?.platform === "linux").length);
+  // Change 33: the Text tab's chip counts every saved vocabulary term (the card reports its own list).
+  const [vocabCount, setVocabCount] = useState(0);
   const [active, setActive] = useState<SystemTab>(() => resolveSystemTab(tab));
 
   // replaceState (not location.hash) keeps the router asleep: the page is not re-rendered on a tab change.
@@ -547,6 +550,7 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
     { id: "workers", label: "Workers & models", count: workerCount },
     { id: "docs", label: "Documents" },
     { id: "storage", label: "Storage & access" },
+    { id: "text", label: "Text", count: vocabCount },
   ];
 
   return (
@@ -571,6 +575,11 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
       </div>
       <div className="stpanel sysgrid" role="tabpanel" id="stpanel-storage" aria-labelledby="sttab-storage" tabIndex={0} hidden={active !== "storage"}>
         <SettingsCard />
+      </div>
+      <div className="stpanel sysgrid" role="tabpanel" id="stpanel-text" aria-labelledby="sttab-text" tabIndex={0} hidden={active !== "text"}>
+        {/* Design change 33 (approved): the owner's Vocabulary + the next P3.8 stages (37/38) as placeholders */}
+        <VocabularyCard onCount={setVocabCount} />
+        <NextStageCards />
       </div>
     </main>
   );

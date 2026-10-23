@@ -23,6 +23,7 @@ from .variants import VariantService
 from .providers import ProviderClients, ProviderStore
 from .runner import JobRunner
 from .uploads import ParsedUpload, UploadError, check_free_space, receive_upload
+from .vocabulary import BUDGET_CHARS, Vocabulary, VocabularyStore
 from .worker_client import TranscriptionWorker, WorkerBusy, WorkerError
 from .workers import WorkerPool, WorkerStore
 from . import retention
@@ -53,6 +54,7 @@ class Services:
         settings.sub("docs")
         self._seed_settings()
         self.store = JobStore(self.db, settings.default_speed_x)
+        self.vocabulary = Vocabulary(VocabularyStore(self.db), self.runtime_settings)
         self.broker = Broker()
         self.workers = WorkerStore(self.db)
         # P7: the builtin "This Mac" is a native MLX worker, so it exists on macOS only. The host
@@ -80,6 +82,7 @@ class Services:
                                 settings.worker_retry_sec, lambda: self.runtime_settings()["audio_retention_days"],
                                 filler_on=lambda: self.runtime_settings()["filler_filter"],
                                 call_rule_on=lambda: self.runtime_settings()["filler_call_rule"],
+                                prompt_fn=self.vocabulary.compose_for_job,
                                 on_complete=lambda jid: self.variants.on_complete(jid))
         self.providers = ProviderStore(self.db)
         self.providers.seed_from_env(settings)
@@ -88,7 +91,7 @@ class Services:
                                     host_output_dir=settings.host_output_path, chromium=settings.chromium_path,
                                     publish=self.runner.publish, prompts=PromptStore(self.db),
                                     machine_label=self.health.machine_label)
-        self.live = LiveManager(self.pool, self.tmp, self.runtime_settings, self.health)
+        self.live = LiveManager(self.pool, self.tmp, self.runtime_settings, self.health, vocabulary=self.vocabulary)
         self.variants = VariantService(self.db, self.store, self.runner, self.broker, self.uploads,
                                        settings.data_dir, self.refilter, self.runtime_settings)
         self.host = HostHelper(settings.helper_dir, settings.helper_requests_dir, db=self.db, workers=self.workers,
@@ -143,7 +146,8 @@ class Services:
         seeds = {k: s.retention_seed(k) for k in retention.WINDOWS}
         seeds.update(model_idle_unload_min=s.model_idle_unload_min, default_language=lang, filler_filter=True,
                      filler_call_rule=True, live_default=False, live_latency="balanced",
-                     final_model=DEFAULT_MODEL, live_model=DEFAULT_MODEL)
+                     final_model=DEFAULT_MODEL, live_model=DEFAULT_MODEL,
+                     vocabulary_on=True, vocabulary_budget_chars=BUDGET_CHARS)
         for key, val in seeds.items():
             if not self.db.has_setting(key):   # stored null (= keep forever) is a real value
                 self.db.set_setting(key, val)
@@ -168,6 +172,8 @@ class Services:
                    live_latency=self.db.get_setting("live_latency", "balanced"),
                    final_model=self.db.get_setting("final_model", DEFAULT_MODEL),
                    live_model=self.db.get_setting("live_model", DEFAULT_MODEL),
+                   vocabulary_on=bool(self.db.get_setting("vocabulary_on", True)),
+                   vocabulary_budget_chars=self.db.get_setting("vocabulary_budget_chars", BUDGET_CHARS),
                    access_password_set=self.auth.password_set)
         return out
 
@@ -236,7 +242,8 @@ class Services:
 
     async def _register(self, *, job_id: str, dest: str, ext: str, filename: str, source: str, size: int,
                         language: str, prompt: str, recorded_at: str | None, worker_id: str | None = None,
-                        channels: int = 1, marks: list[dict] | None = None, model: str | None = None) -> dict:
+                        channels: int = 1, marks: list[dict] | None = None, model: str | None = None,
+                        vocabulary: bool = True) -> dict:
         try:
             duration = await probe_duration(dest)
         except DecodeError as e:
@@ -250,7 +257,7 @@ class Services:
                           audio_sec=round(duration, 3) or None, language_req=language, prompt=prompt,
                           audio_path=dest, audio_mime=EXT_MIME.get(ext, "application/octet-stream"),
                           recorded_at=recorded_at, worker_req=worker_id, marks=marks,
-                          model_req=model or self.runtime_settings()["final_model"])
+                          model_req=model or self.runtime_settings()["final_model"], vocabulary=vocabulary)
         self.runner.notify()
         return self.runner.publish(job_id)
 
@@ -263,7 +270,8 @@ class Services:
 
     async def ingest_upload(self, up: ParsedUpload, *, language: str | None, prompt: str | None,
                             source: str, worker_id: str | None = None, channels=1, marks=None,
-                            model=None) -> dict:
+                            model=None, vocabulary: bool = True) -> dict:
+        """`vocabulary=False` for /v1 and /openai/v1: an API client keeps its own prompt (P3.8 D5)."""
         try:
             language, prompt = self._validate(language, prompt)
             model = self.check_model(model)
@@ -288,10 +296,12 @@ class Services:
         os.replace(up.path, dest)
         return await self._register(job_id=job_id, dest=dest, ext=ext, filename=filename, source=source,
                                     size=up.size, language=language, prompt=prompt, recorded_at=None,
-                                    worker_id=worker_id, channels=channels, marks=marks, model=model)
+                                    worker_id=worker_id, channels=channels, marks=marks, model=model,
+                                    vocabulary=vocabulary)
 
     async def ingest_path(self, real_path: str, *, language: str | None, prompt: str | None,
-                          source: str = "mcp", worker_id: str | None = None, model: str | None = None) -> dict:
+                          source: str = "mcp", worker_id: str | None = None, model: str | None = None,
+                          vocabulary: bool = True) -> dict:
         """`real_path` must already be validated by paths.resolve_allowed. The file is copied so retention
         and re-play behave the same as for uploads."""
         language, prompt = self._validate(language, prompt)
@@ -316,7 +326,7 @@ class Services:
             "+00:00", "Z")
         return await self._register(job_id=job_id, dest=dest, ext=ext, filename=filename, source=source,
                                     size=st.st_size, language=language, prompt=prompt, recorded_at=recorded,
-                                    worker_id=worker_id, model=model)
+                                    worker_id=worker_id, model=model, vocabulary=vocabulary)
 
     def retry(self, job_id: str) -> dict:
         r = self.store.row(job_id)
@@ -338,7 +348,7 @@ class Services:
                           audio_path=dest, audio_mime=r["audio_mime"], recorded_at=r["recorded_at"],
                           worker_req=r["worker_req"] if self.workers.row(r["worker_req"]) else None,
                           channels=r["channels"] or 1, marks=self.store.marks(job_id),
-                          model_req=r["model"] or r["model_req"])
+                          model_req=r["model"] or r["model_req"], vocabulary=bool(r["vocabulary"]))
         self.runner.notify()
         return self.runner.publish(new_id)
 

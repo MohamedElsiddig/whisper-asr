@@ -96,8 +96,9 @@ def build_router(prefix: str) -> APIRouter:
         # final_model setting. temperature / timestamp_granularities[] are accepted and ignored.
         model = lenient(f.get("model"), svc.runtime_settings()["final_model"])
         try:
+            # vocabulary=False: an API client keeps its own prompt; the owner's terms are not injected (P3.8 D5).
             job = await svc.ingest_upload(up, language=_language(f.get("language")), prompt=f.get("prompt"),
-                                          source="api", model=model)
+                                          source="api", model=model, vocabulary=False)
         except IngestError as e:
             return oai_error(e.status, str(e), "file")
         job = await svc.runner.wait_terminal(job["id"], SYNC_TIMEOUT_SEC)

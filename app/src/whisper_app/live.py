@@ -25,6 +25,10 @@ ends.
 
 The model is the session's choice, else `live_model` (default Turbo), mapped per worker (`worker_id_for`) — the same
 rule on the Mac and on a model-managing GPU worker, where the one resident model is swapped when they differ.
+
+Vocabulary (P3.8 S1): the owner's terms are snapshotted when the session is created (terms + budget), so a
+change made during a recording reaches the **next** session. The Arabic lead-in is still decided per window on
+the detected language and the user's own prompt only, so Arabic terms cannot suppress it.
 """
 import asyncio
 import logging
@@ -43,7 +47,8 @@ from .fillers import apply_filters, normalise
 from .ids import ulid
 from .models import DISPLAY, ModelInvalid, check_model, models_capable, used_name, worker_id_for
 from .jobs import remove_file
-from .rules import clean_segments, prepare_prompt
+from .rules import clean_segments
+from .vocabulary import BUDGET_CHARS, build_prompt
 from .worker_client import (WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing, WorkerModelNotInstalled,
                             WorkerOffline)
 from .workers import LiveBusy
@@ -203,6 +208,8 @@ class LiveSession:
     prompt: str
     worker_id: str
     model: str = "turbo"                 # model key (P3.7: settings live_model, or a per-session override)
+    terms: list[str] = field(default_factory=list)   # vocabulary snapshot (P3.8 S1), in prompt order
+    vocab_budget: int = BUDGET_CHARS
     language: str | None = None          # fixed language (after detection, or chosen)
     provisional: str | None = None       # detected on < DETECT_SPEECH_SEC of speech
     speech: list[np.ndarray] = field(default_factory=list)
@@ -216,12 +223,13 @@ class LiveSession:
 
 
 class LiveManager:
-    def __init__(self, pool, tmp_dir: str, settings_fn, health, clock=time.monotonic):
+    def __init__(self, pool, tmp_dir: str, settings_fn, health, clock=time.monotonic, vocabulary=None):
         self.pool = pool                 # workers.WorkerPool
         self.tmp_dir = tmp_dir
         self.settings_fn = settings_fn   # -> runtime settings (filler rules, model_idle_unload_min)
         self.health = health             # HealthMonitor (idle setting of the default worker)
         self.clock = clock
+        self.vocabulary = vocabulary     # vocabulary.Vocabulary | None (terms snapshotted per session)
         self.sessions: dict[str, LiveSession] = {}
         self.rtt: dict[str, float] = {}  # model key -> smoothed seconds per window round trip (worker part)
 
@@ -243,6 +251,8 @@ class LiveManager:
         return WARM_MIN if worker_id and self.active_on(worker_id) else 0
 
     async def create(self, *, channels, language, prompt, worker_id, model=None) -> dict:
+        """A session snapshots the vocabulary here (terms + budget): terms added while it records reach the
+        next session. The prompt itself is composed per window, when the language is known."""
         if str(channels) not in ("1", "2"):
             raise LiveError(422, "invalid", "channels must be 1 or 2")
         language = (language or "auto").strip().lower()
@@ -277,6 +287,8 @@ class LiveManager:
         sid = ulid()
         s = LiveSession(id=sid, channels=int(channels), language_req=language, prompt=prompt, worker_id=row["id"],
                         model=model, language=None if language == "auto" else language, last_used=self.clock())
+        if self.vocabulary is not None:
+            s.terms, s.vocab_budget = self.vocabulary.terms(), self.vocabulary.budget()
         s.lanes = {ch: ChannelState(SPEAKER[ch] if s.channels == 2 else None)
                    for ch in (("L", "R") if s.channels == 2 else ("L",))}
         first_here = not self.active_on(row["id"])
@@ -476,7 +488,9 @@ class LiveManager:
             language = await self._language(s, client, model)
             # Before any detection the prompt is held back: Auto + a Latin-only prompt makes Whisper translate
             # (decision 2a). Unsure after 10 s of speech (language ""): the prompt is used as given, as in batch.
-            prompt = prepare_prompt(language, s.prompt) if language or s.language == "" else ""
+            # The session's vocabulary snapshot is appended (P3.8 S1); the lead-in is decided on the user prompt.
+            prompt = build_prompt(s.prompt, s.terms, language, s.vocab_budget)[0] \
+                if language or s.language == "" else ""
             raw = []
             for a, b in spans:
                 sa, sb = int(a * SAMPLE_RATE), int(b * SAMPLE_RATE)

@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#33 Text tab + Vocabulary — proposal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Arabic:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Tokens are the shipped ones (web/src/styles.css). Nothing new. */
+:root{
+  --bg:#f6f7f9;--surface:#fff;--inset:#f1f3f6;--border:#e3e6ec;--row:#e3e6ec;--border-strong:#d3d8e2;
+  --text:#0e1626;--text-2:#131b2b;--muted:#667085;--faint:#5f6b7e;
+  --primary:#2563eb;--primary-hover:#1d4ed8;--on-primary:#fff;--primary-soft:#eef4ff;--primary-soft-border:#c7dbff;
+  --green:#12855b;--green-soft:#e7f7f0;--red:#c4320a;--red-soft:#fef3f2;--amber:#b54708;--amber-soft:#fffaeb;
+  --btn-border:#838b9b;--btn-text:#1f2937;--btn-shadow:0 1px 2px rgba(16,24,40,.06);--btn-primary-shadow:0 1px 2px rgba(37,99,235,.3);
+  --seg-track:#e9ecf1;--seg-text:#3b4556;--seg-hover:rgba(16,24,40,.06);--seg-active-shadow:0 1px 2px rgba(37,99,235,.35);
+  --r-card:10px;--r-ctl:8px;--r-chip:6px;--r-pill:999px;
+  --shadow:0 1px 2px rgba(16,24,40,.05),0 3px 10px rgba(16,24,40,.045);
+  --sans:"Inter","Noto Sans Arabic","Geeza Pro",system-ui,sans-serif;
+  --arabic:"Noto Sans Arabic","Inter","Geeza Pro",system-ui,sans-serif;
+  --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace;
+  color-scheme:light;
+}
+[data-theme=dark]{
+  --bg:#0d1117;--surface:#121722;--inset:#171d2a;--border:#232a38;--row:#1b212e;--border-strong:#2e3647;
+  --text:#e8edf6;--text-2:#d5dbe6;--muted:#a3adbf;--faint:#8b95a7;
+  --primary:#7aa7ff;--primary-hover:#9bbcff;--on-primary:#0b1220;--primary-soft:#16233c;--primary-soft-border:#24395f;
+  --green:#34d399;--green-soft:#10261f;--red:#f87171;--red-soft:#2a1518;--amber:#fbbf24;--amber-soft:#2a2112;
+  --btn-border:#646e83;--btn-text:#e5e9f0;--btn-shadow:0 1px 2px rgba(0,0,0,.35);--btn-primary-shadow:0 1px 2px rgba(0,0,0,.35);
+  --seg-track:#1b2230;--seg-text:#c3cbd8;--seg-hover:rgba(255,255,255,.06);--seg-active-shadow:0 1px 2px rgba(0,0,0,.4);
+  --shadow:none;color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:400 13px/1.5 var(--sans);-webkit-font-smoothing:antialiased;font-feature-settings:"tnum" 1,"cv11" 1}
+.wrap{max-width:1240px;margin:0 auto;padding:28px 24px 72px}
+h1{font-size:21px;font-weight:700;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:15px;font-weight:600;margin:36px 0 12px;letter-spacing:-.005em}
+h3{font-size:12px;font-weight:600;margin:0 0 8px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint)}
+p{margin:0 0 10px;color:var(--muted);max-width:78ch}
+p b,li b,td b{color:var(--text);font-weight:600}
+code{font:12px var(--mono);font-feature-settings:normal;color:var(--text-2)}
+.mono{font-family:var(--mono);font-feature-settings:normal}
+.muted{color:var(--muted)}
+.faint{color:var(--faint)}
+.ok{color:var(--green);font-weight:600}
+.bad{color:var(--red);font-weight:600}
+.tag{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:var(--r-pill);background:var(--amber-soft);color:var(--amber);font-size:11px;font-weight:600}
+.lead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+table{width:100%;border-collapse:collapse;font-size:12.5px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);overflow:hidden}
+th{text-align:left;font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint);padding:9px 12px;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:9px 12px;border-bottom:1px solid var(--row);vertical-align:top}
+tr:last-child td{border-bottom:0}
+ul{margin:0 0 10px;padding-left:18px;color:var(--muted)}
+li{margin:3px 0}
+
+/* ---------- app pieces (copied from web/src/styles.css, only what the card uses) ---------- */
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow);min-width:0}
+.ch{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 13px;border-bottom:1px solid var(--border)}
+.ch h2{margin:0;font-size:13px;font-weight:600}
+.ch .note{margin-left:auto;font-size:12px;color:var(--muted);white-space:nowrap}
+.ch .note.left{margin-left:0}
+.ch .end{margin-left:auto;display:flex;gap:6px;align-items:center}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:31px;padding:0 13px;border-radius:var(--r-ctl);border:1px solid var(--btn-border);background:var(--surface);font-size:13px;font-weight:600;color:var(--btn-text);box-shadow:var(--btn-shadow);cursor:pointer;white-space:nowrap;text-decoration:none}
+.btn.sm{height:28px;padding:0 10px;font-size:12px}
+.btn.primary{background:var(--primary);border-color:var(--primary);color:var(--on-primary);box-shadow:var(--btn-primary-shadow)}
+.btn:disabled{opacity:1;color:var(--faint);background:var(--inset);border-color:var(--border);box-shadow:none;cursor:not-allowed}
+.field{display:flex;align-items:center;gap:6px;height:30px;padding:0 10px;border:1px solid var(--btn-border);border-radius:var(--r-ctl);background:var(--surface);min-width:0}
+.field svg{color:var(--faint);flex:none}
+.field input{border:0;outline:0;background:none;font-size:12px;width:100%;min-width:0;font-family:var(--sans);color:var(--text)}
+.field input::placeholder{color:var(--faint)}
+.field:focus-within{border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-soft)}
+.pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:var(--r-pill);font-size:12px;white-space:nowrap}
+.pill.warn{background:var(--amber-soft);color:var(--amber);font-weight:600}
+.pill.neutral{background:var(--inset);color:var(--muted);font-weight:600}
+.hint{display:block;font-size:12px;color:var(--muted);padding:10px 13px}
+.hint.top{border-top:1px solid var(--border)}
+.hint code{font:12px var(--mono);font-feature-settings:normal;color:var(--text-2)}
+.bar{height:4px;border-radius:4px;background:var(--inset);margin-top:9px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--primary);border-radius:4px}
+.iconbtn{width:30px;height:30px;display:grid;place-items:center;border:0;background:none;border-radius:var(--r-ctl);color:var(--muted);cursor:pointer;flex:none}
+.iconbtn:hover{background:var(--inset);color:var(--text)}
+.show{border:0;background:none;color:var(--primary);font-size:12px;font-weight:600;cursor:pointer;padding:0 2px;flex:none}
+.menu{position:absolute;right:0;top:calc(100% + 6px);z-index:10;min-width:224px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-ctl);box-shadow:0 8px 24px rgba(16,24,40,.14);padding:4px;display:flex;flex-direction:column}
+[data-theme=dark] .menu{box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.menu button{display:flex;align-items:center;gap:8px;width:100%;height:32px;padding:0 10px;border:0;background:none;border-radius:var(--r-chip);text-align:left;font:400 12.5px var(--sans);color:var(--text);cursor:pointer;white-space:nowrap}
+.menu button:hover{background:var(--inset)}
+.menu .sub{margin-left:auto;font-size:11px;color:var(--muted)}
+.ptext{display:block;width:100%;resize:vertical;padding:8px 10px;border:1px solid var(--btn-border);border-radius:var(--r-ctl);background:var(--surface);color:var(--text-2);font:12px/1.6 var(--mono);font-feature-settings:normal}
+
+/* ---------- the tab strip (change 12 language, shipped in #32) ---------- */
+.stbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 14px 10px;border-bottom:1px solid var(--border);background:var(--bg)}
+.sttabs{display:inline-flex;align-items:center;gap:4px;padding:4px;background:var(--seg-track);border:1px solid var(--border);border-radius:10px;flex-wrap:wrap}
+.sttabs [role=tab]{display:inline-flex;align-items:center;gap:7px;height:36px;padding:0 16px;border:0;border-radius:8px;background:none;font:600 14px var(--sans);color:var(--seg-text);white-space:nowrap}
+.sttabs [role=tab][aria-selected=true]{background:var(--primary);color:var(--on-primary);box-shadow:var(--seg-active-shadow)}
+.stcnt{display:inline-flex;align-items:center;justify-content:center;min-width:13px;height:16px;padding:0 2px;border-radius:5px;font:600 10.5px var(--mono);color:var(--faint);font-feature-settings:normal}
+.sttabs [role=tab][aria-selected=true] .stcnt{color:color-mix(in srgb,var(--on-primary) 80%,transparent)}
+.phone .sttabs{display:flex;width:100%}
+.phone .sttabs [role=tab]{flex:1 1 calc(50% - 4px);height:40px;padding:0 10px;font-size:13.5px;justify-content:center}
+.phone.alt .sttabs [role=tab]{flex:1 1 calc(33.33% - 4px);padding:0 6px;font-size:13px}
+
+/* ---------- #33 Vocabulary card ---------- */
+.voc .ch{flex-wrap:wrap;row-gap:8px;padding:9px 13px}
+.voc .ch .end{margin-left:auto;gap:6px;flex-wrap:wrap}
+.voc .fld{width:172px}
+.voc .fld input{font-size:12px}
+.voc-fc{font:500 11.5px var(--mono);color:var(--faint);font-feature-settings:normal}
+.voc-fl{display:inline-flex;align-items:center;gap:6px}
+.voc-add{display:flex;gap:8px;padding:10px 13px;border-bottom:1px solid var(--border)}
+.voc-add .field{flex:0 1 620px;min-width:0}
+.voc-add .btn{margin-left:auto}
+.voc-budget{padding:10px 13px 11px;border-bottom:1px solid var(--border)}
+.voc-bt{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.voc-bt b{font:600 12.5px var(--mono);color:var(--text);font-feature-settings:normal}
+.voc-cut{display:inline-flex;align-items:center;height:28px;padding:0 10px;border-radius:var(--r-pill);border:1px solid color-mix(in srgb,var(--amber) 35%,transparent);background:var(--amber-soft);color:var(--amber);font:600 12px var(--sans);cursor:pointer}
+.voc-bar{height:5px}
+.voc-bar.over i{background:var(--amber)}
+.voc-note{margin-top:7px;font-size:11.5px;color:var(--muted)}
+.voc-listwrap{position:relative}
+.voc-listwrap:after{content:"";position:absolute;left:0;right:0;bottom:0;height:20px;pointer-events:none;background:linear-gradient(to bottom,transparent,var(--surface))}
+.voc-list{list-style:none;margin:0;padding:0;max-height:302px;overflow:auto}
+.voc-row{display:flex;align-items:center;gap:10px;padding:7px 13px;min-height:38px;border-bottom:1px solid var(--row)}
+.voc-row:last-child{border-bottom:0}
+.voc-row .t{flex:1 1 auto;min-width:0}
+.voc-row .t b{display:block;text-align:left;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.voc-row .t b[lang=ar]{font-family:var(--arabic)}
+.voc-row .t .k{display:block;font:11px var(--mono);color:var(--faint);font-feature-settings:normal}
+.voc-row.off .t b{color:var(--muted);font-weight:500}
+.ns{flex:none;font-size:11px;font-weight:600;color:var(--amber);background:var(--amber-soft);border-radius:var(--r-chip);padding:2px 6px}
+.sw2{position:relative;flex:none;width:44px;height:30px;display:inline-flex;align-items:center;justify-content:center}
+.sw2 input{position:absolute;inset:0;margin:0;opacity:0;cursor:pointer}
+.sw2 i{position:relative;display:block;width:32px;height:18px;border-radius:9px;background:var(--btn-border)}
+.sw2 i:after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.35)}
+.sw2 input:checked + i{background:var(--primary)}
+.sw2 input:checked + i:after{left:16px}
+.voc-empty{padding:26px 16px 28px;text-align:center}
+.voc-empty .ic{width:30px;height:30px;margin:0 auto 10px;border-radius:8px;display:grid;place-items:center;background:var(--primary-soft);color:var(--primary)}
+.voc-empty p{margin:0 auto 12px;max-width:44ch;font-size:12.5px;color:var(--muted)}
+.voc-empty p b{display:block;margin-bottom:2px;font-size:13px;color:var(--text)}
+.voc-imp{padding:11px 13px;border-bottom:1px solid var(--border)}
+.voc-imph{display:block;margin-bottom:8px}
+.voc-imph b{font-size:12.5px;margin-right:7px}
+.voc-imph .sub{font-size:12px;color:var(--muted)}
+.recta{min-height:92px;height:92px;font-size:12px}
+.voc-impf{display:flex;align-items:center;gap:8px;margin-top:9px;flex-wrap:wrap}
+.voc-prev{margin-right:auto;font-size:12px;color:var(--muted)}
+.voc-err{display:flex;align-items:center;gap:10px;padding:12px 13px;flex-wrap:wrap;font-size:12.5px;color:var(--red)}
+.voc-nores{padding:16px 13px;font-size:12.5px;color:var(--muted);list-style:none}
+.voc-note,.voc-foot{max-width:none}
+.voc-side{display:grid;gap:14px;align-content:start}
+.deck{border-style:dashed;background:transparent;box-shadow:none}
+.deck .hint{font-size:12px}
+
+/* ---------- sheet scaffolding ---------- */
+.specimen{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);overflow:hidden}
+.specimen .cap{font-size:11.5px;color:var(--muted);padding:8px 12px;border-top:1px solid var(--border);background:var(--inset)}
+.cap b{color:var(--text)}
+.phone{width:390px;max-width:100%;border:1px solid var(--border-strong);border-radius:16px;overflow:hidden;background:var(--bg)}
+.phone .topbar{height:56px;display:flex;align-items:center;padding:0 16px;background:var(--surface);border-bottom:1px solid var(--border);font-weight:700;font-size:17px}
+.phone .body{padding:12px 16px 16px}
+.kbd{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:20px;padding:0 5px;border:1px solid var(--border-strong);border-radius:5px;background:var(--inset);font:600 11px var(--mono);color:var(--text-2)}
+.switch{position:fixed;right:16px;bottom:16px;display:flex;gap:6px;padding:5px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-ctl);box-shadow:var(--shadow)}
+.switch button{height:28px;padding:0 10px;border:1px solid transparent;border-radius:6px;background:none;font:600 12px var(--sans);color:var(--muted);cursor:pointer}
+.switch button[aria-pressed=true]{background:var(--primary);color:var(--on-primary)}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+.row{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}
+.col{flex:1 1 420px;min-width:0}
+.q{counter-reset:qq;list-style:none;padding:4px 16px;margin:0;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card)}
+.q li{counter-increment:qq;display:flex;gap:10px;padding:9px 0;border-bottom:1px solid var(--row);color:var(--text)}
+.q li:last-child{border-bottom:0}
+.q li:before{content:counter(qq);flex:none;width:20px;height:20px;border-radius:50%;background:var(--primary-soft);color:var(--primary);font:600 11px var(--mono);display:grid;place-items:center}
+.q small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+.chk{list-style:none;padding:0;margin:0}
+.chk li{display:flex;gap:9px;padding:7px 0;border-bottom:1px solid var(--row);color:var(--text)}
+.chk li:last-child{border-bottom:0}
+.chk li:before{content:"☐";color:var(--faint);font-size:14px;line-height:1.2}
+.note-box{border-left:3px solid var(--primary);background:var(--primary-soft);padding:10px 12px;border-radius:0 var(--r-ctl) var(--r-ctl) 0;font-size:12.5px;color:var(--text-2);margin:0 0 12px}
+@media (max-width:900px){.wrap{padding:20px 16px 56px}.grid2{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="lead">
+    <h1 style="margin:0">#33 Text tab + Vocabulary</h1>
+    <span class="tag">proposed · awaiting owner</span>
+  </div>
+  <p><b>P3.8 · S1.</b> The System page gets a fifth tab, <b>Text</b>, and its first card: the owner's <b>Vocabulary</b> — the names and words Whisper keeps getting wrong, sent as the prompt with every final transcript and the next Live session. No other card moves.</p>
+  <p class="faint" style="font-size:12px">Measured on the real console at <span class="mono">http://127.0.0.1:8010</span> (Linux/CUDA, 1 worker, 2 models, no network password). The tab strip stays one row at 2560 px (<b>587 → 675 px</b> wide, still 46 px tall) and at 1280 px. On a 390 px phone it goes from 2 rows to <b>3</b> (94 → 138 px) unless two labels are shortened (§1, option B). Terms in every image are <b>sample data</b>: the vocabulary backend is not built yet.</p>
+
+  <div class="note-box">
+    <b>Shape only, nothing more.</b> The tab is defined with three sections — <b>Vocabulary</b> · <b>Text model</b> · <b>Clean up</b> — but only Vocabulary is proposed here. The other two are dashed <i>Next stage</i> placeholders so the owner can see the tab's eventual shape; they are designed in changes <b>37</b> and <b>38</b> and are not part of this approval. The learned-term suggestions panel (change <b>40</b>) is deliberately <b>not</b> here.
+  </div>
+
+  <h2>1 · The fifth tab</h2>
+  <p>Appended <b>last</b>, so no existing tab moves and no remembered tab or deep link changes meaning. It reuses the shipped strip exactly: same height, same solid pill, same count chip — the chip is the number of <b>saved terms</b> (25 → all saved, including the 2 switched off). At zero terms the chip disappears (the component already hides a 0).</p>
+
+  <div class="specimen">
+    <div class="stbar">
+      <div class="sttabs" role="tablist" aria-label="System sections — current">
+        <button role="tab" aria-selected="false">This machine</button>
+        <button role="tab" aria-selected="false">Workers &amp; models <span class="stcnt">1</span></button>
+        <button role="tab" aria-selected="false">Documents</button>
+        <button role="tab" aria-selected="true">Storage &amp; access</button>
+      </div>
+    </div>
+    <div class="cap"><b style="color:var(--text)">CURRENT · four tabs.</b> Nothing changes for this row. 587 px wide at 2560.</div>
+  </div>
+
+  <div class="specimen" style="margin-top:12px">
+    <div class="stbar">
+      <div class="sttabs" role="tablist" aria-label="System sections — proposed">
+        <button role="tab" aria-selected="false">This machine</button>
+        <button role="tab" aria-selected="false">Workers &amp; models <span class="stcnt">1</span></button>
+        <button role="tab" aria-selected="false">Documents</button>
+        <button role="tab" aria-selected="false">Storage &amp; access</button>
+        <button role="tab" aria-selected="true">Text <span class="stcnt">25</span></button>
+      </div>
+    </div>
+    <div class="cap"><b style="color:var(--text)">NEW · five tabs, Text selected.</b> 675 px at 2560, one row, 46 px tall. <code>#/system?tab=text</code>; the count is the saved-term count, so a screen reader hears <b>Text, 25</b>.</div>
+  </div>
+
+  <div class="row" style="margin-top:16px">
+    <div class="col">
+      <div class="phone">
+        <div class="topbar">System</div>
+        <div class="body">
+          <div class="sttabs" role="tablist" aria-label="Phone A">
+            <button role="tab" aria-selected="false">This machine</button>
+            <button role="tab" aria-selected="false">Workers &amp; models <span class="stcnt">1</span></button>
+            <button role="tab" aria-selected="false">Documents</button>
+            <button role="tab" aria-selected="false">Storage &amp; access</button>
+            <button role="tab" aria-selected="true">Text <span class="stcnt">25</span></button>
+          </div>
+          <p class="faint" style="font-size:11.5px;margin:10px 0 0">A — the literal reading: 3 rows, the last tile full width, <b>138 px</b>.</p>
+        </div>
+      </div>
+    </div>
+    <div class="col">
+      <div class="phone alt">
+        <div class="topbar">System</div>
+        <div class="body">
+          <div class="sttabs" role="tablist" aria-label="Phone B">
+            <button role="tab" aria-selected="false">This machine</button>
+            <button role="tab" aria-selected="false">Workers <span class="stcnt">1</span></button>
+            <button role="tab" aria-selected="false">Documents</button>
+            <button role="tab" aria-selected="false">Storage</button>
+            <button role="tab" aria-selected="true">Text <span class="stcnt">25</span></button>
+          </div>
+          <p class="faint" style="font-size:11.5px;margin:10px 0 0">B — two labels shortened <i>on a phone only</i>: 2 rows, <b>94 px</b>, exactly today's height.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p style="margin-top:10px"><b>Recommendation: A.</b> It changes nothing about how labels work and keeps one vocabulary of names across widths; the extra 44 px only exists on the System page, which is not where the phone is used. B is the better choice if the owner finds that 44 px matters — it costs a <code>shortLabel</code> on two tabs in <code>SectionTabs</code>.</p>
+
+  <h2>2 · The Vocabulary card (loaded)</h2>
+  <p>One box, one primary action. The list is the card; the meter explains what the list costs Whisper.</p>
+
+  <section class="card voc" aria-labelledby="sheet-voc">
+    <div class="ch">
+      <h2 id="sheet-voc">Vocabulary</h2>
+      <span class="note left">names and words Whisper gets wrong</span>
+      <span class="end">
+        <span class="field fld"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input placeholder="Filter terms" aria-label="Filter terms"></span>
+        <button type="button" class="btn sm">Import</button>
+        <button type="button" class="btn sm">Export <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>
+      </span>
+    </div>
+    <div class="voc-add">
+      <span class="field"><input placeholder="Add a name or word…" aria-label="New term" dir="auto"></span>
+      <button type="button" class="btn sm primary">Add</button>
+    </div>
+    <div class="voc-budget">
+      <div class="voc-bt"><span><b>412</b> / 550 characters <span>used for the Whisper prompt</span></span></div>
+      <div class="bar voc-bar" role="img" aria-label="412 of 550 characters used for the Whisper prompt"><i style="width:75%"></i></div>
+      <div class="voc-note">Whisper reads a short prompt only — past 550 characters it ignores the end of the list.</div>
+    </div>
+    <div class="voc-listwrap">
+      <ul class="voc-list">
+        <li class="voc-row"><span class="t"><b dir="auto">Nawaf Al-Harbi</b><span class="k">person · en</span></span><label class="sw2"><input type="checkbox" checked aria-label="Send “Nawaf Al-Harbi” in the prompt"><i aria-hidden="true"></i></label><button type="button" class="iconbtn" aria-label="Delete “Nawaf Al-Harbi”"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button></li>
+        <li class="voc-row"><span class="t"><b dir="auto" lang="ar">نواف بن سعد الحربي</b><span class="k">person · ar</span></span><label class="sw2"><input type="checkbox" checked aria-label="Send “نواف بن سعد الحربي” in the prompt"><i aria-hidden="true"></i></label><button type="button" class="iconbtn" aria-label="Delete “نواف بن سعد الحربي”"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button></li>
+        <li class="voc-row"><span class="t"><b dir="auto">Abdulrahman Al-Mutairi</b><span class="k">person · en</span></span><label class="sw2"><input type="checkbox" checked aria-label="Send “Abdulrahman Al-Mutairi” in the prompt"><i aria-hidden="true"></i></label><button type="button" class="iconbtn" aria-label="Delete “Abdulrahman Al-Mutairi”"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button></li>
+        <li class="voc-row"><span class="t"><b dir="auto" lang="ar">عبدالرحمن بن ناصر المطيري</b><span class="k">person · ar</span></span><label class="sw2"><input type="checkbox" checked aria-label="Send “عبدالرحمن بن ناصر المطيري” in the prompt"><i aria-hidden="true"></i></label><button type="button" class="iconbtn" aria-label="Delete “عبدالرحمن بن ناصر المطيري”"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button></li>
+        <li class="voc-row"><span class="t"><b dir="auto">Maram Al-Otaibi</b><span class="k">person · en</span></span><label class="sw2"><input type="checkbox" checked aria-label="Send “Maram Al-Otaibi” in the prompt"><i aria-hidden="true"></i></label><button type="button" class="iconbtn" aria-label="Delete “Maram Al-Otaibi”"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button></li>
+        <li class="voc-row"><span class="t"><b dir="auto">Qimam Platform</b><span class="k">product · en</span></span><label class="sw2"><input type="checkbox" checked aria-label="Send “Qimam Platform” in the prompt"><i aria-hidden="true"></i></label><button type="button" class="iconbtn" aria-label="Delete “Qimam Platform”"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button></li>
+        <li class="voc-row off"><span class="t"><b dir="auto" lang="ar">توكلنا</b></span><label class="sw2"><input type="checkbox" aria-label="Send “توكلنا” in the prompt"><i aria-hidden="true"></i></label><button type="button" class="iconbtn" aria-label="Delete “توكلنا”"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button></li>
+      </ul>
+    </div>
+    <div class="hint top voc-foot">Sent with every final transcript and the next Live session. API clients on <code>/v1</code> keep their own prompt.</div>
+  </section>
+
+  <table style="margin-top:14px">
+    <thead><tr><th style="width:190px">Part</th><th>What it does</th><th style="width:250px">Notes</th></tr></thead>
+    <tbody>
+      <tr><td><b>Header</b></td><td>Title, one-line reason, then <b>Filter</b> · <b>Import</b> · <b>Export ▾</b> on the right.</td><td>Import/Export are secondary (outline); no primary button lives in the header.</td></tr>
+      <tr><td><b>Add row</b></td><td>One input + <b>Add</b> (primary), the card's only primary action. Enter also adds.</td><td>Kind/language are optional and only set through Import; inferred as <i>(term only)</i> otherwise.</td></tr>
+      <tr><td><b>Prompt budget</b></td><td><code>412 / 550 characters used for the Whisper prompt</code>, a 5 px bar, and one sentence on why the cap exists.</td><td>The number is the string the backend actually sends (terms joined by <code>, </code>), not a term count.</td></tr>
+      <tr><td><b>Term rows</b></td><td>Term (bold, <code>dir=auto</code>), optional <code>kind · lang</code>, a switch, delete.</td><td>44 × 30 switch hit area; the row dims when off. Nothing is colour-only: the knob position and the dimmed term both say "off".</td></tr>
+      <tr><td><b>List scroll</b></td><td>Past ~7 rows the list scrolls inside the card (302 px desktop / 348 px phone) with a soft bottom fade.</td><td>The meter and the footnote stay in view — the card never grows to 1 400 px.</td></tr>
+      <tr><td><b>Footnote</b></td><td>Where the terms go: every final transcript and the next Live session; <code>/v1</code> clients keep their own prompt (D5).</td><td>Prose, one line; it is the only place the Live/API rule is stated, so it stays.</td></tr>
+      <tr><td><b>Right column</b></td><td>Two dashed <i>Next stage</i> cards: Text model (change 37), Clean up (change 38).</td><td>Not part of this approval; they keep the tab from looking half-empty and show where the phase is going.</td></tr>
+    </tbody>
+  </table>
+
+  <h2>3 · States</h2>
+  <p>Shown at ~586 px so four states fit in one row; in the app the card is 1 135 px wide, as in §2.</p>
+  <div class="grid2">
+
+    <div class="specimen">
+      <section class="card voc">
+        <div class="ch"><h2>Vocabulary</h2><span class="note left">names and words Whisper gets wrong</span>
+          <span class="end"><span class="field fld"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input placeholder="Filter terms" aria-label="Filter terms"></span><button class="btn sm">Import</button><button class="btn sm">Export <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></span>
+        </div>
+        <div class="voc-add"><span class="field"><input placeholder="Add a name or word…" aria-label="New term"></span><button class="btn sm primary">Add</button></div>
+        <div class="voc-budget">
+          <div class="voc-bt"><span><b>522</b> / 550 characters <span>used for the Whisper prompt</span></span><button type="button" class="voc-cut">2 terms won't fit</button></div>
+          <div class="bar voc-bar over"><i style="width:95%"></i></div>
+          <div class="voc-note">Whisper reads a short prompt only — past 550 characters it ignores the end of the list.</div>
+        </div>
+        <div class="voc-listwrap"><ul class="voc-list">
+          <li class="voc-row"><span class="t"><b dir="auto">Nawaf Al-Harbi</b><span class="k">person · en</span></span><label class="sw2"><input type="checkbox" checked><i></i></label><button class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg></button></li>
+          <li class="voc-row"><span class="t"><b dir="auto" lang="ar">نواف بن سعد الحربي</b><span class="k">person · ar</span></span><label class="sw2"><input type="checkbox" checked><i></i></label><button class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg></button></li>
+          <li class="voc-row"><span class="t"><b dir="auto">Abdulrahman Al-Mutairi</b><span class="k">person · en</span></span><label class="sw2"><input type="checkbox" checked><i></i></label><button class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg></button></li>
+          <li class="voc-row"><span class="t"><b dir="auto">Saudi Data and AI Authority</b><span class="k">org · en</span></span><span class="ns">not sent</span><label class="sw2"><input type="checkbox" checked><i></i></label><button class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg></button></li>
+          <li class="voc-row"><span class="t"><b dir="auto" lang="ar">المركز الوطني للبيانات</b><span class="k">org · ar</span></span><span class="ns">not sent</span><label class="sw2"><input type="checkbox" checked><i></i></label><button class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg></button></li>
+        </ul></div>
+        <div class="hint top voc-foot">Sent with every final transcript and the next Live session. API clients on <code>/v1</code> keep their own prompt.</div>
+      </section>
+      <div class="cap"><b>Over budget.</b> The bar turns amber, the meter becomes a button, and the two terms Whisper would ignore carry a <b>not sent</b> chip. They stay saved. Clicking <b>2 terms won't fit</b> shows only those two rows, with <i>Back to all</i>.</div>
+    </div>
+
+    <div class="specimen">
+      <section class="card voc">
+        <div class="ch"><h2>Vocabulary</h2><span class="note left">names and words Whisper gets wrong</span>
+          <span class="end"><span class="field fld"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input placeholder="Filter terms" aria-label="Filter terms"></span><button class="btn sm">Import</button><button class="btn sm">Export <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></span>
+        </div>
+        <div class="voc-add"><span class="field"><input placeholder="Add a name or word…" aria-label="New term"></span><button class="btn sm primary">Add</button></div>
+        <div class="voc-empty">
+          <div class="ic"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h12v17l-6-4.5L6 21z"/></svg></div>
+          <p><b>No terms yet</b>Add names or words Whisper gets wrong — people, products, places.</p>
+          <button class="btn sm">Paste a list…</button>
+        </div>
+        <div class="hint top voc-foot">Sent with every final transcript and the next Live session. API clients on <code>/v1</code> keep their own prompt.</div>
+      </section>
+      <div class="cap"><b>Empty — first visit.</b> No meter before the first term (nothing to budget). <b>Paste a list…</b> opens Import; the add field above is still the fastest path.</div>
+    </div>
+
+    <div class="specimen">
+      <section class="card voc">
+        <div class="ch"><h2>Vocabulary</h2><span class="note left">names and words Whisper gets wrong</span>
+          <span class="end"><span class="field fld"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input placeholder="Filter terms" aria-label="Filter terms"></span><button class="btn sm">Import</button><button class="btn sm">Export <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></span>
+        </div>
+        <div class="voc-add"><span class="field"><input placeholder="Add a name or word…" aria-label="New term"></span><button class="btn sm primary">Add</button></div>
+        <div class="voc-imp">
+          <div class="voc-imph"><b>Import terms</b><span class="sub">One per line — <code>term</code> or <code>term,kind,lang</code></span></div>
+          <textarea class="ptext recta" aria-label="Terms to import" spellcheck="false">نواف الحربي, person, ar
+Qimam Platform, product, en
+Tanfeeth Program
+Maram Al-Otaibi, person, en
+الهيئة السعودية للبيانات
+NEOM, place, en
+Absher, product, en
+تصاريح البناء
+Qimam Platform
+Absher</textarea>
+          <div class="voc-impf"><span class="voc-prev">8 new · 2 duplicates skipped</span><button class="btn sm">Cancel</button><button class="btn sm primary">Import 8 terms</button></div>
+        </div>
+        <div class="voc-budget">
+          <div class="voc-bt"><span><b>412</b> / 550 characters <span>used for the Whisper prompt</span></span></div>
+          <div class="bar voc-bar"><i style="width:75%"></i></div>
+          <div class="voc-note">Whisper reads a short prompt only — past 550 characters it ignores the end of the list.</div>
+        </div>
+        <div class="voc-listwrap"><ul class="voc-list">
+          <li class="voc-row"><span class="t"><b dir="auto">Nawaf Al-Harbi</b><span class="k">person · en</span></span><label class="sw2"><input type="checkbox" checked><i></i></label><button class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg></button></li>
+          <li class="voc-row"><span class="t"><b dir="auto" lang="ar">نواف بن سعد الحربي</b><span class="k">person · ar</span></span><label class="sw2"><input type="checkbox" checked><i></i></label><button class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg></button></li>
+          <li class="voc-row"><span class="t"><b dir="auto">Abdulrahman Al-Mutairi</b><span class="k">person · en</span></span><label class="sw2"><input type="checkbox" checked><i></i></label><button class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg></button></li>
+        </ul></div>
+        <div class="hint top voc-foot">Sent with every final transcript and the next Live session. API clients on <code>/v1</code> keep their own prompt.</div>
+      </section>
+      <div class="cap"><b>Import.</b> Inline panel, never a modal: paste one per line (<code>term</code> or <code>term,kind,lang</code>). The preview counts new vs duplicates before anything is saved; the button says <b>Import 8 terms</b>.</div>
+    </div>
+
+    <div class="specimen">
+      <section class="card voc">
+        <div class="ch"><h2>Vocabulary</h2><span class="note left">names and words Whisper gets wrong</span>
+          <span class="end">
+            <span class="voc-fl"><span class="voc-fc">9 of 25</span><button class="show">Clear</button></span>
+            <span class="field fld"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input value="ال" aria-label="Filter terms" dir="auto"></span>
+            <button class="btn sm">Import</button>
+            <button class="btn sm">Export <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>
+          </span>
+        </div>
+        <div class="voc-add"><span class="field"><input placeholder="Add a name or word…" aria-label="New term"></span><button class="btn sm primary">Add</button></div>
+        <div class="voc-budget">
+          <div class="voc-bt"><span><b>412</b> / 550 characters <span>used for the Whisper prompt</span></span></div>
+          <div class="bar voc-bar"><i style="width:75%"></i></div>
+          <div class="voc-note">Whisper reads a short prompt only — past 550 characters it ignores the end of the list.</div>
+        </div>
+        <div class="voc-listwrap"><ul class="voc-list">
+          <li class="voc-row"><span class="t"><b dir="auto" lang="ar">نواف بن سعد الحربي</b><span class="k">person · ar</span></span><label class="sw2"><input type="checkbox" checked><i></i></label><button class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg></button></li>
+          <li class="voc-row"><span class="t"><b dir="auto" lang="ar">مصرف الراجحي</b><span class="k">org · ar</span></span><label class="sw2"><input type="checkbox" checked><i></i></label><button class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg></button></li>
+          <li class="voc-row"><span class="t"><b dir="auto" lang="ar">لوحة تحكم المنصة</b><span class="k">product · ar</span></span><label class="sw2"><input type="checkbox" checked><i></i></label><button class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg></button></li>
+        </ul></div>
+        <div class="hint top voc-foot">Sent with every final transcript and the next Live session. API clients on <code>/v1</code> keep their own prompt.</div>
+      </section>
+      <div class="cap"><b>Filter.</b> Filters as you type, case-insensitive, Arabic as typed. <code>9 of 25</code> + <b>Clear</b>; no match reads <i>No terms match “zz”.</i> The meter keeps counting <b>all</b> enabled terms, not the filtered view.</div>
+    </div>
+  </div>
+
+  <p style="margin-top:12px">Also drawn, in the review images: <b>Export menu</b> (<code>Export as .txt</code> — one term per line in prompt order · <code>Export as .json</code> — all fields), <b>Loading</b> (<i>Loading vocabulary…</i>, controls disabled) and <b>Error</b> (<i>Couldn't load the vocabulary.</i> + <b>Retry</b>, inside the card, the rest of the page untouched). Deleting shows <i>Removed “Nawaf Al-Harbi” · Undo</i> in the card footer for 8 s instead of a confirm dialog.</p>
+
+  <h2>4 · Rules</h2>
+  <table>
+    <tbody>
+      <tr><td style="width:190px"><b>Budget</b></td><td>Count the exact string sent: enabled terms in list order, joined by a comma and a space. Cap <b>550</b> characters (≈223 Whisper tokens). The first term that does not fit and <b>every term after it</b> are not sent — never trimmed mid-word, never a later short term jumping the queue.</td></tr>
+      <tr><td><b>Off by default?</b></td><td>New terms are <b>on</b>. A term switched off is skipped entirely (not counted in the budget) and stays in the list, dimmed.</td></tr>
+      <tr><td><b>Order</b></td><td>Order added, oldest first — that is the prompt order, and it is why the newest long names are the ones that fall off the end. Reordering is <b>not</b> in S1; the plan's stage 6 can add drag or a weight.</td></tr>
+      <tr><td><b>Duplicates</b></td><td>Case-insensitive on the term; a paste that repeats an existing term (or a line twice) counts as <i>duplicates skipped</i> and is never written twice.</td></tr>
+      <tr><td><b>Import</b></td><td><code>term</code> or <code>term,kind,lang</code> per line; blank lines ignored; <code>kind ∈ person · org · product · place</code>, <code>lang ∈ ar · en</code>, both optional. Over 550 characters the import still lands — the meter then shows what will not be sent.</td></tr>
+      <tr><td><b>Export</b></td><td><code>.txt</code>: one term per line in prompt order. <code>.json</code>: <code>{term, kind, lang, enabled}</code> objects. Both download from the browser, nothing is written server-side.</td></tr>
+      <tr><td><b>Where it applies</b></td><td>Every final transcript and the next Live session. <code>/v1</code> and <code>/openai/v1</code> clients keep their own prompt (D5). A change made while recording reaches the <b>next</b> Live session, not the running one.</td></tr>
+      <tr><td><b>Not here</b></td><td>Learned suggestions (change <b>40</b>), the text model (37) and Clean up (38) are separate changes. <b>No suggestions panel is drawn</b>, and the two placeholder cards are marked <i>Next stage</i>.</td></tr>
+      <tr><td><b>Delete</b></td><td>No confirm: an immediate remove with <b>Undo</b> for 8 s in the card footer. Deleting is a list edit, not a destructive action on transcripts.</td></tr>
+    </tbody>
+  </table>
+
+  <h2>5 · Copy</h2>
+  <table>
+    <thead><tr><th style="width:230px">Where</th><th>Exact text</th></tr></thead>
+    <tbody>
+      <tr><td>Tab label</td><td><code>Text</code> · chip = saved terms · screen reader <code>Text, 25</code></td></tr>
+      <tr><td>Card title / note</td><td><code>Vocabulary</code> · <code>names and words Whisper gets wrong</code></td></tr>
+      <tr><td>Filter</td><td><code>Filter terms</code> · result <code>9 of 25</code> · <code>Clear</code> · empty <code>No terms match “zz”.</code></td></tr>
+      <tr><td>Buttons</td><td><code>Import</code> · <code>Export</code> · <code>Add</code> · <code>Paste a list…</code> · <code>Cancel</code> · <code>Import 8 terms</code></td></tr>
+      <tr><td>Add row</td><td><code>Add a name or word…</code></td></tr>
+      <tr><td>Meter</td><td><code>412 / 550 characters used for the Whisper prompt</code> · over: <code>522 / 550 characters used for the Whisper prompt</code> + <code>2 terms won't fit</code></td></tr>
+      <tr><td>Meter note</td><td><code>Whisper reads a short prompt only — past 550 characters it ignores the end of the list.</code></td></tr>
+      <tr><td>Row</td><td><code>not sent</code> chip · switch <code>Send “Nawaf Al-Harbi” in the prompt</code> · delete <code>Delete “Nawaf Al-Harbi”</code></td></tr>
+      <tr><td>Empty</td><td><code>No terms yet</code> / <code>Add names or words Whisper gets wrong — people, products, places.</code></td></tr>
+      <tr><td>Import panel</td><td><code>Import terms</code> · <code>One per line — term or term,kind,lang</code> · <code>8 new · 2 duplicates skipped</code></td></tr>
+      <tr><td>Export menu</td><td><code>Export as .txt</code> <span class="faint">25 terms</span> · <code>Export as .json</code> <span class="faint">all fields</span></td></tr>
+      <tr><td>Loading / error</td><td><code>Loading vocabulary…</code> · <code>Couldn't load the vocabulary.</code> + <code>Retry</code></td></tr>
+      <tr><td>Footnote</td><td><code>Sent with every final transcript and the next Live session. API clients on /v1 keep their own prompt.</code></td></tr>
+      <tr><td>Remove toast</td><td><code>Removed “Nawaf Al-Harbi”</code> + <code>Undo</code></td></tr>
+    </tbody>
+  </table>
+
+  <h2>6 · Numbers, width and contrast</h2>
+  <table>
+    <tbody>
+      <tr><td style="width:230px"><b>Tab strip, 2560</b></td><td>587 → <b>675 px</b> wide, one row, 46 px tall (unchanged). Tabs 125 / 178 / 111 / 151 / <b>84</b>.</td></tr>
+      <tr><td><b>Tab strip, 1280</b></td><td>Still one row (the page column is ~1 000 px). Below 700 px it wraps as today.</td></tr>
+      <tr><td><b>Tab strip, 390</b></td><td>2 → <b>3 rows</b>, 94 → <b>138 px</b> (option B keeps 94 px). Tiles 172 × 4, last one 348.</td></tr>
+      <tr><td><b>Card, 2560</b></td><td>1135 × 541 px (half of the two-column grid, unchanged); list viewport 302 px of 1 192. Whole tab fits in 1440 without page scroll.</td></tr>
+      <tr><td><b>Card, 390</b></td><td>358 × 669 px; list 348 px; page 1 130 px tall, no horizontal scroll (<code>scrollWidth = 390</code>).</td></tr>
+      <tr><td><b>Contrast (light / dark)</b></td><td>Term 18.1 / 15.3 · <code>kind · lang</code> 5.4 / 5.9 · meter text 5.0 / 7.9 · amber chip 5.2 / 9.5 · switch off track 3.4 / 3.5 (UI, ≥3) · disabled Add 5.4 / 5.9.</td></tr>
+      <tr><td><b>Count chip in the active pill</b></td><td><b>3.9:1</b> light as shipped in #32 (10.5 px text needs 4.5). #33b fixes it to solid <code>--on-primary</code> → <b>5.17:1</b> / 7.84:1. Applies to “Workers &amp; models 1” too.</td></tr>
+      <tr><td><b>Targets</b></td><td>Row 38 px desktop / 52 px phone · switch hit area 44 × 30 · delete 30 / 40 px · all buttons 28 / 40 px · amber meter button 28 / 34 px.</td></tr>
+    </tbody>
+  </table>
+
+  <h2>7 · Frontend checklist (after approval)</h2>
+  <ol class="chk">
+    <li><code>web/src/lib/router.ts</code> — add <code>"text"</code> to <code>SystemTab</code> / <code>isSystemTab</code>, and keep <code>#/system?tab=text</code> as the canonical URL.</li>
+    <li><code>pages/System.tsx</code> — fifth entry in <code>tabs</code> (<code>Text</code>, <code>count = terms.length</code>), a fifth <code>role=tabpanel</code> <code>#stpanel-text</code> with <code>VocabularyCard</code> + the two placeholder cards; nothing else moves.</li>
+    <li>New <code>components/Vocabulary.tsx</code> — header (filter/import/export), add row, meter, list, import panel, footnote, undo toast; all local state in one place.</li>
+    <li>Backend S1: <code>GET /api/vocabulary</code> → <code>{ settings: { prompt_chars_max }, terms: [{ id, term, kind, lang, enabled }] }</code> with <code>chars_used</code>, <code>chars_max</code>, <code>not_sent_ids</code> computed server-side (one source of truth); <code>POST /api/vocabulary</code> (add / bulk import, returns skipped duplicates), <code>PATCH</code> (enable), <code>DELETE</code> (or <code>PATCH deleted:true</code> for undo).</li>
+    <li>CSS from <code>changes/33-text-tab-vocabulary.js</code> → <code>styles.css</code> as <code>.voc …</code>; drop the <code>!important</code>-free demo hooks and the <code>.deck</code> placeholders when 37/38 land.</li>
+    <li>#33b: <code>.sttabs [role=tab][aria-selected=true] .stcnt { color: var(--on-primary) }</code>.</li>
+    <li>Tests: tab exists + deep link + remembered tab still work; budget maths (exactly 550 fits, 551 drops that term and the rest); disabled terms excluded; duplicate import skipped; filter + clear; empty state; over-budget shows <b>not sent</b> and the meter button filters to them; undo restores.</li>
+    <li>QA at 2560×1440, 1280×800 and 390×844, light + dark: no page scroll on the Text tab at 2560, no horizontal scroll at 390, tab strip rows 1 / 1 / 3.</li>
+  </ol>
+
+  <h2>8 · Open questions</h2>
+  <ol class="q">
+    <li><div>Tab position — appended <b>last</b> (as drawn) or <b>before Storage &amp; access</b>?<small>Last keeps every existing tab where it is. Before Storage puts the text settings next to Documents and leaves housekeeping at the end. Image: <code>33e-order-alt-strip.png</code>.</small></div></li>
+    <li><div>Phone strip — accept <b>3 rows / +44 px</b> (A), or shorten <i>Workers &amp; models</i> → <i>Workers</i> and <i>Storage &amp; access</i> → <i>Storage</i> on a phone to keep 2 rows (B)?<small>Image: <code>33g-strip-phone-2rows.png</code>. Recommendation A; B if the 44 px matters.</small></div></li>
+    <li><div>Count chip: saved terms (as drawn, 25) or <b>enabled</b> terms (23)?<small>Saved is the list length the owner can see; enabled is what actually reaches Whisper. Recommendation: saved, because the chip matches the rows.</small></div></li>
+    <li><div>Is 550 the cap to show, or should the UI say <i>“about 220 tokens”</i> as well?<small>One number, in characters, is checkable against what the owner types. Recommendation: characters only.</small></div></li>
+    <li><div>Keep the two <i>Next stage</i> placeholders in the Text tab until 37/38 land, or hide the tab until the whole group exists?<small>Placeholders avoid a tab with one card and show where the phase is going; hiding keeps the System page exactly as approved in #32. Recommendation: keep the placeholders.</small></div></li>
+  </ol>
+
+</div>
+<div class="switch"><button type="button" aria-pressed="true" data-t="light">Light</button><button type="button" aria-pressed="false" data-t="dark">Dark</button></div>
+<script>
+  const q = new URLSearchParams(location.search);
+  const set = (t) => {
+    document.documentElement.dataset.theme = t;
+    document.querySelectorAll(".switch button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.t === t)));
+  };
+  if (q.has("theme")) document.querySelector(".switch").style.display = "none";
+  set(q.get("theme") === "dark" ? "dark" : "light");
+  document.querySelectorAll(".switch button").forEach((b) => b.addEventListener("click", () => set(b.dataset.t)));
+</script>
+</body>
+</html>
