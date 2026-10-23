@@ -164,6 +164,27 @@ describe("P3.4 safe recording", () => {
     expect(screen.getByTestId("phase")).toHaveTextContent("idle");
   });
 
+  it("publishes the recording bar's height so the System tab strip can stick under it (change 32a)", async () => {
+    installFakes();
+    // jsdom has no layout: give every element a height so the measured value is visible.
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(41);
+    const { container } = render(
+      <div className="main">
+        <Harness />
+      </div>,
+    );
+    const main = container.querySelector(".main") as HTMLElement;
+    expect(main.style.getPropertyValue("--recbar-h")).toBe("");
+    fireEvent.click(screen.getByText("rec mic"));
+    await flush();
+    fireEvent.click(screen.getByText("go system"));
+    expect(screen.getByRole("region", { name: "Recording in progress" })).toBeInTheDocument();
+    expect(main.style.getPropertyValue("--recbar-h")).toBe("41px");
+    // No bar on the recorder page (it has its own panel): the token goes back to the 0 default.
+    fireEvent.click(screen.getByText("go transcribe"));
+    expect(main.style.getPropertyValue("--recbar-h")).toBe("");
+  });
+
   it("stopping the screen share keeps recording the mic, offers Re-share, and Stop uploads ONE 2-channel job (22a)", async () => {
     installFakes();
     render(<Harness />);

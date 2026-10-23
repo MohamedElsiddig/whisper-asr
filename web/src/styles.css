@@ -19,8 +19,9 @@
   --tok-s: #0b7a53; --tok-k: #7c3aed;
   /* Change 12: solid switches (segmented controls + tab bars) */
   --violet: #7c3aed;
-  /* Change 15: height of the sticky app header the actions bar sits under (0 on desktop; set on phone below). */
-  --topbar-h: 60px; --mtabs-h: 57px; --sticky-top: 0px;
+  /* Change 15: height of the sticky app header the actions bar sits under (0 on desktop; set on phone below).
+     --recbar-h is the measured height of the global recording bar, published by RecordingBar.tsx (change 32a). */
+  --topbar-h: 60px; --mtabs-h: 57px; --sticky-top: 0px; --recbar-h: 0px;
   /* Change 17: buttons that look like buttons */
   --btn-border: #838b9b; /* change 19: ≥ 3:1 on surface (3.4) and inset (3.1) */ --btn-text: #1f2937; --btn-shadow: 0 1px 2px rgba(16, 24, 40, .06); --btn-primary-shadow: 0 1px 2px rgba(37, 99, 235, .3);
   --seg-track: #e9ecf1; --seg-text: #3b4556; --seg-hover: rgba(16, 24, 40, .06); --seg-active-shadow: 0 1px 2px rgba(37, 99, 235, .35);
@@ -532,6 +533,40 @@ table.dt td.msg { text-align: center; color: var(--muted); height: 80px; white-s
 .pic.sm { width: 22px; height: 22px; font-size: 9px; }
 .sysgrid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto 1fr auto; }
 .sysgrid > section { align-self: start; }
+
+/* ===================== SYSTEM SECTION TABS (change 32a) ===================== */
+/* Page-level tabs, one step above an in-card tab row so the Prompts card's own tabs stay subordinate.
+   Editor note: the bar is sticky on desktop only; the phone keeps its two sticky bars instead. */
+.stbar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+         margin: 0 -22px 14px; padding: 12px 22px 10px; background: var(--bg); border-bottom: 1px solid var(--border); }
+.sttabs { display: inline-flex; align-items: center; gap: 4px; padding: 4px; background: var(--seg-track);
+          border: 1px solid var(--border); border-radius: 10px; flex-wrap: wrap; }
+.sttabs [role=tab] { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 16px;
+          border: 0; border-radius: 8px; background: none; font-size: 14px; font-weight: 600; color: var(--seg-text);
+          white-space: nowrap; cursor: pointer; transition: background-color .12s, color .12s; }
+.sttabs [role=tab]:hover:not([aria-selected=true]) { background: var(--seg-hover); color: var(--text); }
+.sttabs [role=tab][aria-selected=true] { background: var(--primary); color: var(--on-primary); box-shadow: var(--seg-active-shadow); }
+.sttabs [role=tab]:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+/* count chip: real numbers only, quiet so it never reads as a second tab */
+.stcnt { display: inline-flex; align-items: center; justify-content: center; min-width: 13px; height: 16px; padding: 0 2px;
+         border-radius: 5px; background: transparent; font: 600 10.5px var(--mono); color: var(--faint);
+         font-feature-settings: normal; letter-spacing: 0; }
+.sttabs [role=tab][aria-selected=true] .stcnt { color: color-mix(in srgb, var(--on-primary) 80%, transparent); }
+.stpanel { flex: none; display: grid; gap: 14px; }
+.stpanel[hidden] { display: none; }
+.stpanel > .card { align-self: start; }
+/* A recording bar sticks at the very top of the scroller above everything (`.recbar`, z-index 7). While it
+   is there the strip drops below its measured height, so the tabs stay clickable instead of being covered.
+   No recording → `--recbar-h` is 0 and nothing moves. On the phone the strip is static (below), so no offset. */
+.main:has(.recbar) .stbar { top: var(--recbar-h); }
+@media (prefers-reduced-motion: reduce) { .sttabs [role=tab] { transition: none; } }
+/* phone: same segmented look, two per row, 40px targets, not sticky (it would stack a third bar
+   under the page header + the mobile page nav) */
+@media (max-width: 700px) {
+  .stbar { position: static; margin: 0 0 12px; padding: 0 0 12px; }
+  .sttabs { display: flex; width: 100%; }
+  .sttabs [role=tab] { flex: 1 1 calc(50% - 4px); height: 40px; padding: 0 10px; font-size: 13.5px; justify-content: center; }
+}
 .prov { list-style: none; margin: 0; padding: 0; }
 .prov > li { border-bottom: 1px solid var(--row); }
 .prow { display: grid; grid-template-columns: minmax(180px, 1.1fr) minmax(150px, .9fr) minmax(220px, 1.4fr) 92px minmax(170px, 1fr) 150px; align-items: center; gap: 14px; padding: 10px 13px; min-height: 56px; }
@@ -581,7 +616,7 @@ table.dt td.msg { text-align: center; color: var(--muted); height: 80px; white-s
 .acts a.btn[aria-disabled=true] { pointer-events: none; }
 @media (max-width: 1180px) {
   .sysgrid { grid-template-columns: minmax(0, 1fr); }
-  .sysgrid > section { grid-row: auto !important; }
+  .sysgrid > section { grid-row: auto; }
   .prow { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
   .prow .pmodel { grid-column: 1 / -1; }
   .pedit { margin-left: 0; }

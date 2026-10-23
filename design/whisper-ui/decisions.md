@@ -92,3 +92,19 @@ spec `mockups/linux-models.md`, CURRENT vs NEW images `review-out/linux-models/`
 | 31d | Missing-model banner on Transcribe and inline in System → Workers: `Large-v3 isn't downloaded on this machine · Download`, progress + Cancel, failed → `Retry download` | **approved (owner, 23 Oct)** | Mac banner language with the Linux noun; needs the download target to accept the CUDA (non-native) worker. |
 
 Not approved by this document. Answers are recorded one change at a time.
+
+## Proposed 2026-10-23 — System page tabs (#32a–#32b) — **awaiting owner**
+
+Design only; nothing built. Mockup sheet `mockups/system-tabs.html`, spec `mockups/system-tabs.md`,
+CURRENT vs NEW `review-out/system-tabs/` (2560×1440 + 390×844, 2×, light + dark),
+injection `changes/32-system-tabs.js`. The owner asked for tabs so each group of settings is its own
+tab. Two taxonomies were proposed; **A** is the recommendation (4 tabs, no card splits).
+
+| # | Change | Decision |
+|---|---|---|
+| 32a | **Tab taxonomy + behaviour.** Recommended **A**: `This machine` (This machine · Containers) · `Workers & models` (Workers + routing · Worker + Models) · `Documents` (Document generation · Document prompts) · `Storage & access` (Settings: retention, idle unload, filler, live defaults, Access). Page-level tab bar reuses the change-12 solid switch one step larger (36 px / 14 px desktop, 40 px / 13.5 px phone, 2×2 grid on phone, count chip on Workers only), sticky on desktop, static on phone. Deep link `#/system?tab=<id>`, legacy `?providers` → Documents, last tab remembered in `localStorage["system.tab"]`, roving tabindex + ←/→/Home/End, scroll-to-top on change, banners stay above the bar, no new max-width, no new copy. Alternative **B** (one tab per card: This machine · Workers · Models · Storage · Security · Documents) needs two card splits and a three-row phone strip. Measured: page 2321 px → no scroll at 2560×1440; 5221 px → 821 px at 390 on the default tab. | **approved (owner, 23 Oct)** |
+| 32b | **Per-tab layout.** Where the lone half-width card sits: Containers on `This machine` (as 32a, right column of `Workers & models` empty) vs Containers beside the Worker card (fills the most-used tab). No card widths change either way; the alternative is shown in `32a-alt-containers-beside-worker.png`. | **approved (owner, 23 Oct)** |
+
+Open questions for the owner: (1) Containers on This machine or beside Worker (32b); (2) keep the count chips; (3) should `#/system` from a "Download … first" link open the workers/models tab directly.
+
+Not approved by this document. Answers are recorded one change at a time.

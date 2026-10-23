@@ -4,7 +4,7 @@ import { loadHealth, loadWorkers, setRouting, setWorkers, useStore } from "../ap
 import type { Routing, WorkerInfo, WorkerInput, WorkerKind, WorkerTest } from "../api/types";
 import { fmtLeft, fmtProgressBytes, relTime } from "../lib/format";
 import { modelState, shortModelId, useDownloadLeft } from "../lib/modelState";
-import { downloadWorker, managedDefault, managedWorker, MODELS, missingModel, modelGb, setupMissing, useRateLeft, useWorkerModels, type ModelNeed } from "../lib/models";
+import { downloadWorker, managedDefault, managedWorker, MODELS, missingModel, modelGb, setupMissing, shownWorkers, useRateLeft, useWorkerModels, type ModelNeed } from "../lib/models";
 import { isLinux, useHostPlatform } from "../lib/platform";
 import { Icon } from "./Icons";
 import { idsToModels, ModelCombo } from "./ModelPicker";
@@ -189,7 +189,7 @@ export function WorkerSelect({ value, onChange, disabled }: { value: string; onC
   const uid = useId();
   // On Linux there is no native MLX worker: the builtin "This Mac" row is Mac-only, so neither the
   // default label nor the option list may offer it (the CUDA worker is the machine).
-  const shown = (workers ?? []).filter((w) => !(linux && w.builtin && w.kind === "native"));
+  const shown = shownWorkers(workers, linux);
   if (shown.length === 0) return null;
   const def = defaultWorker(shown);
   const note = (w: WorkerInfo) =>
@@ -501,8 +501,9 @@ export function WorkersCard() {
   const routing = useStore((s) => s.routing);
   const error = useStore((s) => s.workersError);
   const linux = host?.platform === "linux";
-  // On Linux there is no native MLX worker: the builtin "This Mac" row is Mac-only noise.
-  const shown = (workers ?? []).filter((w) => !(linux && w.builtin && w.kind === "native"));
+  // On Linux there is no native MLX worker: the builtin "This Mac" row is Mac-only noise. Same helper as
+  // the System count chip (change 32a), so the list and the number cannot drift apart.
+  const shown = shownWorkers(workers, linux);
   const [adding, setAdding] = useState(false);
   const [rErr, setRErr] = useState<string | null>(null);
   const setRoute = async (fallback: Routing["fallback"]) => {

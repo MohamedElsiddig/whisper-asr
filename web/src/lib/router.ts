@@ -1,20 +1,33 @@
 import { useSyncExternalStore } from "react";
 
 export type Page = "transcribe" | "history" | "system" | "api" | "compare";
+
+/** Design change 32a: the System page's four sections (`#/system?tab=<id>`). */
+export const SYSTEM_TABS = ["machine", "workers", "docs", "storage"] as const;
+export type SystemTab = (typeof SYSTEM_TABS)[number];
+export const isSystemTab = (v: string | null | undefined): v is SystemTab =>
+  v != null && (SYSTEM_TABS as readonly string[]).includes(v);
+
 export interface Route {
   page: Page;
   jobId: string | null;
+  /** System page deep link. Unknown or missing `?tab=` values stay undefined (the page picks a default). */
+  tab?: SystemTab;
 }
 
 /** Hash routes, so deep links work without server-side SPA fallback: #/ #/job/:id #/history #/system #/api-docs */
 export function parseHash(hash: string): Route {
-  const path = hash.replace(/^#/, "").split("?")[0] || "/";
+  const [rawPath, rawQuery = ""] = hash.replace(/^#/, "").split("?");
+  const path = rawPath || "/";
   const m = path.match(/^\/job\/([^/]+)/);
   if (m) return { page: "transcribe", jobId: decodeURIComponent(m[1]) };
   const c = path.match(/^\/compare\/([^/]+)/);
   if (c) return { page: "compare", jobId: decodeURIComponent(c[1]) };
   if (path.startsWith("/history")) return { page: "history", jobId: null };
-  if (path.startsWith("/system")) return { page: "system", jobId: null };
+  if (path.startsWith("/system")) {
+    const tab = new URLSearchParams(rawQuery).get("tab");
+    return { page: "system", jobId: null, ...(isSystemTab(tab) ? { tab } : {}) };
+  }
   if (path.startsWith("/api-docs")) return { page: "api", jobId: null };
   return { page: "transcribe", jobId: null };
 }
@@ -26,6 +39,9 @@ export const hrefFor = {
   api: "#/api-docs",
   job: (id: string) => `#/job/${encodeURIComponent(id)}`,
   compare: (id: string) => `#/compare/${encodeURIComponent(id)}`,
+  /** Deep link to one System section. `hrefFor.system` stays bare on purpose: it opens the section this
+   *  browser remembers (the first one on a fresh browser), and the page then canonicalises the URL. */
+  systemTab: (id: SystemTab) => `#/system?tab=${id}`,
 };
 
 export function navigate(href: string) {

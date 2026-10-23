@@ -229,7 +229,8 @@ describe("System worker card memory", () => {
       }),
     );
     render(<SystemPage />);
-    const row = screen.getByText("GPU memory (VRAM)").nextElementSibling as HTMLElement;
+    fireEvent.click(screen.getByRole("tab", { name: /^Workers & models/ }));
+    const row = within(screen.getByRole("tabpanel")).getByText("GPU memory (VRAM)").nextElementSibling as HTMLElement;
     expect(row).toHaveTextContent("2.0 / 8 GB VRAM · peak 3.0 GB");
     expect(row).toHaveTextContent("reported by the worker container · NVIDIA GeForce RTX 4070 Laptop GPU");
     expect(within(row).getByRole("img")).toHaveAttribute("aria-label", "2.0 of 8 GB VRAM");
@@ -255,9 +256,10 @@ describe("loaded model in the header pill and the worker card", () => {
       }),
     );
     render(<SystemPage />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Workers & models/ }));
   };
-  /** The Worker card's "Model" row. */
-  const modelRow = () => screen.getByText("Model").nextElementSibling as HTMLElement;
+  /** The Worker card's "Model" row, scoped to the visible panel (the other panels stay mounted but hidden). */
+  const modelRow = () => within(screen.getByRole("tabpanel")).getByText("Model").nextElementSibling as HTMLElement;
 
   it("Linux: the pill shows what is on the GPU, not the configured model", () => {
     act(() =>

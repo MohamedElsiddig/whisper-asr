@@ -110,6 +110,6 @@ describe("Generate documents", () => {
     await waitFor(() => expect(spy).toHaveBeenCalledWith("j1", "p1"));
     fireEvent.click(screen.getByRole("button", { name: "Choose provider" }));
     expect(screen.getByRole("menuitem", { name: /OpenCode Zen/ })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Manage providers…" })).toHaveAttribute("href", "#/system?providers");
+    expect(screen.getByRole("menuitem", { name: "Manage providers…" })).toHaveAttribute("href", "#/system?tab=docs");
   });
 });

@@ -135,6 +135,15 @@ export function downloadWorker(list: WorkerInfo[] | null | undefined): WorkerInf
 /** A native worker is the only thing the change-11 (Mac) banner describes. */
 export const hasNative = (list: WorkerInfo[] | null | undefined) => (list ?? []).some((w) => w.enabled && w.kind === "native");
 
+/**
+ * The worker rows the console shows. On Linux there is no native MLX worker, so the builtin "This Mac" row
+ * still arrives in `/api/workers` (first) but is Mac-only noise. Change 32a: the System count chip and the
+ * Workers card both filter through here, so the number can never disagree with the list.
+ */
+export function shownWorkers(list: WorkerInfo[] | null | undefined, linux: boolean): WorkerInfo[] {
+  return (list ?? []).filter((w) => !(linux && w.builtin && w.kind === "native"));
+}
+
 
 /** 31d: the banner's state for the configured model a model-managing worker can't serve yet. */
 export type ModelNeed =

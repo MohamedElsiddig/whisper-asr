@@ -482,7 +482,7 @@ describe("P3.7 toolbar: Compare models on a model-managing worker (P7)", () => {
     const r = render(<JobCard job={doneJob({ worker_id: "wk_cuda" })} onNew={() => {}} />);
     open();
     expect(screen.getByRole("menuitem").textContent).toBe("Download Large-v3 firstSystem → Models");
-    expect(screen.getByRole("menuitem")).toHaveAttribute("href", "#/system");
+    expect(screen.getByRole("menuitem")).toHaveAttribute("href", "#/system?tab=workers");
     r.unmount();
     act(() => setStateForTests({ health: cudaHealth({ models: cudaModels({ installed: true }) }) }));
     render(<JobCard job={doneJob({ worker_id: "wk_cuda", audio_available: false })} onNew={() => {}} />);

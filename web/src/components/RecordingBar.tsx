@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { fmtChip } from "../lib/format";
 import { useRecorderCtx } from "../lib/RecorderContext";
 import { hrefFor, navigate, type Page } from "../lib/router";
@@ -21,11 +21,29 @@ function MiniLevel({ who, level, muted, bad }: { who: string; level: number; mut
 export function GlobalRecordingBar({ page }: { page: Page }) {
   const { rec, active, stopAndUpload, setMicPickerWanted } = useRecorderCtx();
   const [busy, setBusy] = useState(false);
-  if (!active || page === "transcribe") return null;
+  const bar = useRef<HTMLDivElement>(null);
+  // This bar sticks to the top of the scroller above everything (z-index 7). Change 32a: the System tab
+  // strip sticks under it, so publish the bar's measured height (`--recbar-h`, read by `.stbar` in
+  // styles.css) — it wraps differently on the phone and in the two-line/live states.
+  const shown = active && page !== "transcribe";
+  useLayoutEffect(() => {
+    const el = bar.current;
+    const scroller = el?.closest<HTMLElement>(".main");
+    if (!el || !scroller) return;
+    const apply = () => scroller.style.setProperty("--recbar-h", `${el.offsetHeight}px`);
+    apply();
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(apply);
+    ro?.observe(el);
+    return () => {
+      ro?.disconnect();
+      scroller.style.removeProperty("--recbar-h");
+    };
+  }, [shown]);
+  if (!shown) return null;
   const call = rec.st.mode === "call";
   const recording = rec.st.phase === "recording";
   return (
-    <div className="recbar" role="region" aria-label="Recording in progress">
+    <div className="recbar" role="region" aria-label="Recording in progress" ref={bar}>
       <span className="recdot" aria-hidden="true" />
       <b>{recording ? "Recording" : "Starting recording…"}</b>
       <span className="timer mono" role="timer" aria-label="Elapsed">{fmtChip(rec.elapsed)}</span>

@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#32 System tabs — proposal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Tokens copied from web/src/styles.css (approved design system). Nothing new. */
+:root{
+  --bg:#f6f7f9;--surface:#fff;--inset:#f1f3f6;--border:#e3e6ec;--row:#e3e6ec;--border-strong:#d3d8e2;
+  --text:#0e1626;--text-2:#131b2b;--muted:#667085;--faint:#5f6b7e;
+  --primary:#2563eb;--on-primary:#fff;--primary-soft:#eef4ff;
+  --green:#12855b;--green-soft:#e7f7f0;--red:#c4320a;--amber:#b54708;--amber-soft:#fffaeb;
+  --btn-border:#838b9b;--seg-track:#e9ecf1;--seg-text:#3b4556;--seg-hover:rgba(16,24,40,.06);
+  --seg-active-shadow:0 1px 2px rgba(37,99,235,.35);
+  --r-card:10px;--r-ctl:8px;--r-chip:6px;--r-pill:999px;
+  --shadow:0 1px 2px rgba(16,24,40,.05),0 3px 10px rgba(16,24,40,.045);
+  --sans:"Inter",system-ui,-apple-system,sans-serif;--mono:"JetBrains Mono",ui-monospace,Menlo,monospace;
+  color-scheme:light;
+}
+[data-theme=dark]{
+  --bg:#0d1117;--surface:#121722;--inset:#171d2a;--border:#232a38;--row:#1b212e;--border-strong:#2e3647;
+  --text:#e8edf6;--text-2:#d5dbe6;--muted:#a3adbf;--faint:#8b95a7;
+  --primary:#7aa7ff;--on-primary:#0b1220;--primary-soft:#16233c;
+  --green:#34d399;--green-soft:#10261f;--red:#f87171;--amber:#fbbf24;--amber-soft:#2a2112;
+  --btn-border:#646e83;--seg-track:#1b2230;--seg-text:#c3cbd8;--seg-hover:rgba(255,255,255,.06);
+  --seg-active-shadow:0 1px 2px rgba(0,0,0,.4);
+  --shadow:none;color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:400 13px/1.5 var(--sans);-webkit-font-smoothing:antialiased;font-feature-settings:"tnum" 1,"cv11" 1}
+.wrap{max-width:1240px;margin:0 auto;padding:28px 24px 64px}
+h1{font-size:21px;font-weight:700;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:15px;font-weight:600;margin:34px 0 12px;letter-spacing:-.005em}
+h3{font-size:12px;font-weight:600;margin:0 0 8px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint)}
+p{margin:0 0 10px;color:var(--muted);max-width:78ch}
+p b,li b{color:var(--text);font-weight:600}
+.tag{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:var(--r-pill);background:var(--amber-soft);color:var(--amber);font-size:11px;font-weight:600}
+.lead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow)}
+.pad{padding:14px 16px}
+.row{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}
+.col{flex:1 1 420px;min-width:0}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{text-align:left;font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint);padding:9px 12px;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:9px 12px;border-bottom:1px solid var(--row);vertical-align:top}
+tr:last-child td{border-bottom:0}
+code{font:12px var(--mono);font-feature-settings:normal;color:var(--text-2)}
+.mono{font-family:var(--mono);font-feature-settings:normal}
+.muted{color:var(--muted)}
+.faint{color:var(--faint)}
+.ok{color:var(--green);font-weight:600}
+.bad{color:var(--red);font-weight:600}
+ul{margin:0 0 10px;padding-left:18px;color:var(--muted)}
+li{margin:3px 0}
+/* ---------- the tab bar, exactly as proposed for the app ---------- */
+.sttabs{display:inline-flex;align-items:center;gap:4px;padding:4px;background:var(--seg-track);border:1px solid var(--border);border-radius:10px;flex-wrap:wrap}
+.sttabs [role=tab]{display:inline-flex;align-items:center;gap:7px;height:36px;padding:0 16px;border:0;border-radius:8px;background:none;font:600 14px var(--sans);color:var(--seg-text);white-space:nowrap}
+.sttabs [role=tab][aria-selected=true]{background:var(--primary);color:var(--on-primary);box-shadow:var(--seg-active-shadow)}
+.sttabs [role=tab].fakehover{background:var(--seg-hover);color:var(--text)}
+.sttabs [role=tab].fakefocus{outline:2px solid var(--primary);outline-offset:2px}
+.stcnt{min-width:13px;height:16px;display:inline-flex;align-items:center;justify-content:center;padding:0 2px;border-radius:5px;font:600 10.5px var(--mono);color:var(--faint);font-feature-settings:normal}
+.sttabs [role=tab][aria-selected=true] .stcnt{color:color-mix(in srgb,var(--on-primary) 80%,transparent)}
+.stbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 14px 10px;border-bottom:1px solid var(--border);background:var(--bg)}
+.specimen{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);overflow:hidden}
+.specimen .cap{font-size:11.5px;color:var(--muted);padding:8px 12px;border-top:1px solid var(--border);background:var(--inset)}
+/* phone frame: a real 390 px column, so the wrapping is the real wrapping */
+.phone{width:390px;max-width:100%;border:1px solid var(--border-strong);border-radius:16px;overflow:hidden;background:var(--bg)}
+.phone .topbar{height:60px;display:flex;align-items:center;padding:0 16px;background:var(--surface);border-bottom:1px solid var(--border);font-weight:700;font-size:17px}
+.phone .mtabs{display:flex;gap:4px;padding:8px 16px;background:var(--surface);border-bottom:1px solid var(--border);overflow:hidden}
+.phone .mtabs span{height:40px;display:flex;align-items:center;padding:0 14px;border-radius:7px;font-weight:600;color:var(--seg-text);white-space:nowrap;font-size:13px}
+.phone .mtabs span[aria-current]{background:var(--primary);color:var(--on-primary);box-shadow:var(--seg-active-shadow)}
+.phone .body{padding:12px 16px 16px}
+.phone .sttabs{display:flex;width:100%}
+.phone .sttabs [role=tab]{flex:1 1 calc(50% - 4px);height:40px;padding:0 10px;font-size:13.5px;justify-content:center}
+.phone .panel{margin-top:12px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);padding:12px 14px;font-size:12px;color:var(--muted)}
+.kbd{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:20px;padding:0 5px;border:1px solid var(--border-strong);border-radius:5px;background:var(--inset);font:600 11px var(--mono);color:var(--text-2)}
+.switch{position:fixed;right:16px;bottom:16px;display:flex;gap:6px;padding:5px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-ctl);box-shadow:var(--shadow)}
+.switch button{height:28px;padding:0 10px;border:1px solid transparent;border-radius:6px;background:none;font:600 12px var(--sans);color:var(--muted);cursor:pointer}
+.switch button[aria-pressed=true]{background:var(--primary);color:var(--on-primary)}
+.map{display:grid;grid-template-columns:150px minmax(0,1fr);font-size:12.5px}
+.map div{padding:8px 12px;border-bottom:1px solid var(--row)}
+.map div:nth-child(2n+1){color:var(--muted);border-right:1px solid var(--row)}
+.map div:last-child,.map div:nth-last-child(2){border-bottom:0}
+.q{counter-reset:qq;list-style:none;padding:0;margin:0}
+.q li{counter-increment:qq;display:flex;gap:10px;padding:9px 0;border-bottom:1px solid var(--row);color:var(--text)}
+.q li:last-child{border-bottom:0}
+.q li:before{content:counter(qq);flex:none;width:20px;height:20px;border-radius:50%;background:var(--primary-soft);color:var(--primary);font:600 11px var(--mono);display:grid;place-items:center}
+.q small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+@media (max-width:900px){.wrap{padding:20px 16px 56px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="lead">
+    <h1 style="margin:0">#32 System tabs</h1>
+    <span class="tag">proposed · awaiting owner</span>
+  </div>
+  <p style="margin-bottom:4px"><b>32a</b> — the tab taxonomy and the tab bar's behaviour. The System page becomes four tabs; the cards themselves are only <b>moved</b>, never restyled, reworded or split.
+  <b>32b</b> — the per-tab layout question that 32a does not settle (which column the lone half-width card sits in).</p>
+  <p class="faint" style="font-size:12px">Measured on the real console at <span class="mono">http://127.0.0.1:8010</span> (Linux/CUDA worker, 1 worker, 2 models installed, no network password): today the page scrolls <b>2321 px</b> at 2560×1440 and <b>5221 px</b> at 390×844.</p>
+
+  <h2>1 · The two taxonomies</h2>
+  <div class="row">
+    <div class="col card">
+      <div class="pad" style="border-bottom:1px solid var(--border)">
+        <h3 style="color:var(--primary)">A — by task · recommended</h3>
+        <p style="margin:0"><b>This machine · Workers &amp; models · Documents · Storage &amp; access</b></p>
+        <p style="margin:8px 0 0;font-size:12px">Four tabs. Every card keeps its current width and its current neighbours where it matters: the worker list, its routing, the default worker and the models stay in one tab; the retention rows keep the single <b>Save</b> they have today.</p>
+      </div>
+      <div class="map">
+        <div>This machine</div><div>This machine (145) · Containers (178)</div>
+        <div>Workers &amp; models</div><div>Workers + routing (228) · Worker + Models (667)</div>
+        <div>Documents</div><div>Document generation (382) · Document prompts (662)</div>
+        <div>Storage &amp; access</div><div>Settings — retention, idle unload, filler, live defaults — plus Access (582)</div>
+      </div>
+    </div>
+    <div class="col card">
+      <div class="pad" style="border-bottom:1px solid var(--border)">
+        <h3>B — one tab per card</h3>
+        <p style="margin:0"><b>This machine · Workers · Models · Storage · Security · Documents</b></p>
+        <p style="margin:8px 0 0;font-size:12px">Six tabs, closer to the literal “one tab per card”. Costs: two cards have to be split (Models out of Worker, Access out of Settings), the retention form's single Save becomes two, and on a phone the strip is three rows.</p>
+      </div>
+      <div class="map">
+        <div>This machine</div><div>This machine (145)</div>
+        <div>Workers</div><div>Workers + routing (228) · Worker status (450, models removed)</div>
+        <div>Models</div><div>Models (262) — new card, moved out of Worker</div>
+        <div>Storage</div><div>Settings without Access (421)</div>
+        <div>Security</div><div>Access (180) — new card, moved out of Settings</div>
+        <div>Documents</div><div>Document generation (382) · Document prompts (662)</div>
+      </div>
+    </div>
+  </div>
+
+  <h3 style="margin-top:20px">Why A</h3>
+  <table class="card">
+    <thead><tr><th style="width:170px"></th><th>A · by task</th><th>B · one per card</th></tr></thead>
+    <tbody>
+      <tr><td>Tabs to scan</td><td><b>4</b>, all on one row at 2560 and 2×2 on a phone</td><td>6 — two rows on desktop, three on a phone</td></tr>
+      <tr><td>Card changes needed</td><td><b>none</b> — cards are moved as they are</td><td>2 splits: Models out of Worker, Access out of Settings</td></tr>
+      <tr><td>One form, one button</td><td>retention + idle unload + filler + live defaults keep today's single <b>Save</b></td><td>the same Save would have to cover fields in two tabs</td></tr>
+      <tr><td>Empty tabs</td><td>none</td><td>“Models” and “Security” each hold one short card</td></tr>
+      <tr><td>Where a new user lands</td><td>This machine — the setup button and detection chips are the first thing on the page</td><td>This machine — same, but the tab it needs next (Workers) is a different label from Models</td></tr>
+      <tr><td>Page scroll at 2560×1440</td><td class="ok">0 px on every tab</td><td class="ok">0 px on every tab</td></tr>
+    </tbody>
+  </table>
+
+  <h2>2 · The tab bar</h2>
+  <p>The change-12 solid-switch language, one step larger than an in-card tab row (36 px / 14 px here, 34 px / 14 px inside a card) so the Prompts card's own SRS / Translation tabs never read as siblings of the page tabs. Track, active pill, hover and focus ring are the approved ones.</p>
+
+  <div class="card specimen">
+    <div class="stbar">
+      <div class="sttabs" role="tablist" aria-label="System sections">
+        <button role="tab" aria-selected="true">This machine</button>
+        <button role="tab" aria-selected="false">Workers &amp; models <span class="stcnt">1</span></button>
+        <button role="tab" aria-selected="false">Documents</button>
+        <button role="tab" aria-selected="false">Storage &amp; access</button>
+      </div>
+    </div>
+    <div class="cap"><b style="color:var(--text)">Default.</b> “This machine” is where a first visit lands. The count is the number of workers the Workers card is showing.</div>
+  </div>
+  <div class="card specimen" style="margin-top:12px">
+    <div class="stbar">
+      <div class="sttabs" role="tablist" aria-label="System sections">
+        <button role="tab" aria-selected="false">This machine</button>
+        <button role="tab" aria-selected="true">Workers &amp; models <span class="stcnt">1</span></button>
+        <button role="tab" aria-selected="false">Documents</button>
+        <button role="tab" aria-selected="false" class="fakehover">Storage &amp; access</button>
+      </div>
+    </div>
+    <div class="cap"><b style="color:var(--text)">Mid-tab, with hover on the next one.</b> The count chip goes to 80 % of the on-primary colour inside the active pill — it never introduces a second colour.</div>
+  </div>
+  <div class="card specimen" style="margin-top:12px">
+    <div class="stbar">
+      <div class="sttabs" role="tablist" aria-label="System sections">
+        <button role="tab" aria-selected="false">This machine</button>
+        <button role="tab" aria-selected="false" class="fakefocus">Workers &amp; models <span class="stcnt">1</span></button>
+        <button role="tab" aria-selected="false">Documents</button>
+        <button role="tab" aria-selected="false">Storage &amp; access</button>
+      </div>
+    </div>
+    <div class="cap"><b style="color:var(--text)">Keyboard focus</b> (2 px primary ring, offset 2). Focus moves with <span class="kbd">←</span> <span class="kbd">→</span> <span class="kbd">Home</span> <span class="kbd">End</span>; <span class="kbd">Tab</span> enters and leaves the strip once.</div>
+  </div>
+  <div class="card specimen" style="margin-top:12px">
+    <div class="stbar">
+      <div class="sttabs" role="tablist" aria-label="System sections">
+        <button role="tab" aria-selected="false">This machine</button>
+        <button role="tab" aria-selected="false">Workers &amp; models <span class="stcnt">2</span></button>
+        <button role="tab" aria-selected="false">Documents</button>
+        <button role="tab" aria-selected="false">Storage &amp; access</button>
+      </div>
+    </div>
+    <div class="cap"><b style="color:var(--text)">A second machine.</b> Counts are real numbers only: the Workers card's rows and (in B) the models actually installed. No badge on Documents today, because no provider has a key.</div>
+  </div>
+
+  <h2>3 · Phone (390 px)</h2>
+  <div class="row">
+    <div class="phone">
+      <div class="topbar">System</div>
+      <div class="mtabs"><span>Transcribe</span><span>History</span><span aria-current="page">System</span><span>API</span></div>
+      <div class="body">
+        <div class="sttabs" role="tablist" aria-label="System sections">
+          <button role="tab" aria-selected="true">This machine</button>
+          <button role="tab" aria-selected="false">Workers &amp; models <span class="stcnt">1</span></button>
+          <button role="tab" aria-selected="false">Documents</button>
+          <button role="tab" aria-selected="false">Storage &amp; access</button>
+        </div>
+        <div class="panel">A — four tabs, 2×2, 40 px targets, whole page 821 px instead of 5221 px.</div>
+      </div>
+    </div>
+    <div class="phone">
+      <div class="topbar">System</div>
+      <div class="mtabs"><span>Transcribe</span><span>History</span><span aria-current="page">System</span><span>API</span></div>
+      <div class="body">
+        <div class="sttabs" role="tablist" aria-label="System sections">
+          <button role="tab" aria-selected="true">This machine</button>
+          <button role="tab" aria-selected="false">Workers</button>
+          <button role="tab" aria-selected="false">Models <span class="stcnt">2</span></button>
+          <button role="tab" aria-selected="false">Storage</button>
+          <button role="tab" aria-selected="false">Security</button>
+          <button role="tab" aria-selected="false">Documents</button>
+        </div>
+        <div class="panel">B — six tabs, three rows, 151 px of strip above the first card.</div>
+      </div>
+    </div>
+  </div>
+  <p style="margin-top:10px">Two per row, never a sideways-scrolling strip: with four labels a scroller hides two of them behind a gesture. The strip is <b>not</b> sticky on a phone — the page header and the mobile page nav are already two sticky bars, and a third would eat ~100 px of an 844 px screen. Switching a tab scrolls the page back to the top, so a tab never opens mid-scroll.</p>
+
+  <h2>4 · Behaviour (32a)</h2>
+  <table class="card">
+    <tbody>
+      <tr><td style="width:190px"><b>URL</b></td><td><code>#/system?tab=workers</code> · no <code>tab</code> = the first tab. The value survives a reload and can be shared.</td></tr>
+      <tr><td><b>Legacy link</b></td><td><code>#/system?providers</code> (ExportBar → “Manage providers”) opens <b>Documents</b>; <code>#/system</code> from “Download Large-v3 first” and from Compare keeps opening This machine today — it should become <code>#/system?tab=workers</code> (the Models block).</td></tr>
+      <tr><td><b>Remembered</b></td><td>The last tab is stored per browser (<code>localStorage["system.tab"]</code>). An explicit <code>?tab=</code> wins over the stored one; an unknown value falls back to This machine.</td></tr>
+      <tr><td><b>Keyboard</b></td><td><code>role=tablist</code> / <code>tab</code> / <code>tabpanel</code>, roving tabindex, <span class="kbd">←</span> <span class="kbd">→</span> wrap, <span class="kbd">Home</span> <span class="kbd">End</span> jump, <span class="kbd">Tab</span> leaves the strip. Panels are labelled by their tab and are focusable.</td></tr>
+      <tr><td><b>Sticky</b></td><td>Desktop: the strip sticks to the top of the page scroller while a long tab scrolls. Phone: static (see above).</td></tr>
+      <tr><td><b>Width</b></td><td>No new max-width. Panels keep today's two-column grid, so every card keeps its present width; at 2560 the page simply ends sooner.</td></tr>
+      <tr><td><b>Global things</b></td><td>The setup banner, the recording bar and the health pill stay <b>above</b> the tabs and on every tab — a tab never hides something the page is telling you.</td></tr>
+      <tr><td><b>Empty / loading</b></td><td>No new copy: each card already owns its empty and loading states (“Loading workers…”, “Loading settings…”, the missing-model rows). A tab is never empty, so there is nothing new to write.</td></tr>
+      <tr><td><b>Contrast</b></td><td>Active pill: <b>5.17:1</b> light (#2563eb with white), <b>7.84:1</b> dark (#7aa7ff with #0b1220). Inactive label on the track: <b>8.17:1</b> light (#3b4556 on #e9ecf1) / <b>9.75:1</b> dark (#c3cbd8 on #1b2230). Count chip: <b>4.56:1</b> light / <b>5.28:1</b> dark.</td></tr>
+    </tbody>
+  </table>
+
+  <h2>5 · Open questions</h2>
+  <ol class="q" style="background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);padding:4px 16px">
+    <li><div>Containers on This machine, or beside the Worker card (32b)?<small>Beside it fills the right column of the most-used tab; on This machine keeps “what runs here” with “what was detected here”.</small></div></li>
+    <li><div>Keep the count chips at all?<small>Today they read “Workers &amp; models 1”. With one worker it adds little; with a second machine it earns its place.</small></div></li>
+    <li><div>Should <code>#/system</code> from a “Download … first” link open the Models block directly?<small>Today it opens the top of the page, which after this change would be This machine — one word answer: yes / keep.</small></div></li>
+  </ol>
+
+</div>
+<div class="switch"><button type="button" aria-pressed="true" data-t="light">Light</button><button type="button" aria-pressed="false" data-t="dark">Dark</button></div>
+<script>
+  // theme: ?theme=dark pins it (used by the capture script); the buttons flip it here
+  const q = new URLSearchParams(location.search);
+  const set = (t) => {
+    document.documentElement.dataset.theme = t;
+    document.querySelectorAll(".switch button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.t === t)));
+  };
+  // A pinned theme comes from the capture script: hide the switch so it is not baked into the PNG.
+  if (q.has("theme")) document.querySelector(".switch").style.display = "none";
+  set(q.get("theme") === "dark" ? "dark" : "light");
+  document.querySelectorAll(".switch button").forEach((b) => b.addEventListener("click", () => set(b.dataset.t)));
+</script>
+</body>
+</html>

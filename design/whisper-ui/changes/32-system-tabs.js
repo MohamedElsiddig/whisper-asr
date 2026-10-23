@@ -20,6 +20,8 @@
 (async () => {
   const O = Object.assign({ mode: "a", tab: null, counts: 1, cont: "machine" }, window.__ST || {});
   const page = document.getElementById("p-system");
+  // Never inject twice: a second pass would wrap the panels again (and the panels carry .sysgrid).
+  if (!page || page.querySelector(":scope > .stbar")) return;
   const grid = page && page.querySelector(".sysgrid");
   if (!grid) return;
 
@@ -112,12 +114,11 @@
 .sttabs [role=tab]:hover:not([aria-selected=true]) { background: var(--seg-hover); color: var(--text); }
 .sttabs [role=tab][aria-selected=true] { background: var(--primary); color: var(--on-primary); box-shadow: var(--seg-active-shadow); }
 .sttabs [role=tab]:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-/* count chip: real numbers only, quiet so it never competes with the label */
-.stcnt { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px;
-         border-radius: var(--r-pill); background: var(--inset); border: 1px solid var(--border);
-         font: 600 10.5px var(--mono); color: var(--muted); font-feature-settings: normal; }
-.sttabs [role=tab][aria-selected=true] .stcnt { background: color-mix(in srgb, var(--on-primary) 20%, transparent);
-         border-color: color-mix(in srgb, var(--on-primary) 35%, transparent); color: var(--on-primary); }
+/* count chip: real numbers only, quiet so it never reads as a second tab */
+.stcnt { display: inline-flex; align-items: center; justify-content: center; min-width: 13px; height: 16px; padding: 0 2px;
+         border-radius: 5px; background: transparent; font: 600 10.5px var(--mono); color: var(--faint);
+         font-feature-settings: normal; letter-spacing: 0; }
+.sttabs [role=tab][aria-selected=true] .stcnt { color: color-mix(in srgb, var(--on-primary) 80%, transparent); }
 .stpanel { flex: none; display: grid; gap: 14px; }
 .stpanel[hidden] { display: none; }
 .stpanel > .card { align-self: start; }

@@ -86,7 +86,7 @@ function ProviderMenu({ m, list, title, disabled, onPick, className = "menu up" 
         </button>
       ))}
       {list.length > 0 && <hr />}
-      <a role="menuitem" href={hrefFor.system + "?providers"} onClick={() => m.setOpen(false)}>
+      <a role="menuitem" href={hrefFor.systemTab("docs")} onClick={() => m.setOpen(false)}>
         Manage providers…
       </a>
     </div>
@@ -250,7 +250,7 @@ export function DocumentsPanel({ job, localError }: { job: JobDetail; localError
       <div className="docs v2 err" role="alert">
         <div className="dhead">
           <div className="dstat"><span className="sdot bad" /><b>Documents not started.</b> <span className="muted">{localError}</span></div>
-          <a className="btn sm ghost" href={hrefFor.system + "?providers"}>Manage providers</a>
+          <a className="btn sm ghost" href={hrefFor.systemTab("docs")}>Manage providers</a>
         </div>
       </div>
     );
@@ -352,7 +352,7 @@ function CompareMenu({ job }: { job: JobDetail }) {
       ? { key: "ab", href: `${hrefFor.compare(job.id)}?run=1`, label: <><span>{MODELS[a].label} vs {MODELS[b].label}</span><span className="sub">side by side</span></> }
       : !job.audio_available
         ? { key: "ab", href: hrefFor.compare(job.id), label: <><span>{MODELS[a].label} vs {MODELS[b].label}</span><span className="sub">audio deleted · view only</span></> }
-        : { key: "dl", href: hrefFor.system, label: <><span>Download {MODELS[b].label} first</span><span className="sub">System → Models</span></> },
+        : { key: "dl", href: hrefFor.systemTab("workers"), label: <><span>Download {MODELS[b].label} first</span><span className="sub">System → Models</span></> },
   ];
   return <MenuButton icon={null} label="Compare models" title="Compare models" items={items} />;
 }

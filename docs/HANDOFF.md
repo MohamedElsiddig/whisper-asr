@@ -150,6 +150,8 @@ Still open: your own test on real recordings. Hardware QA was dropped: the VRAM 
 
 **Worker setup verified by the owner (23 Oct):** on the laptop they stopped the worker with `docker compose down`, then pressed **Set up this machine as a GPU worker** in the app — it brought the container back and the app re-registered it. The Mac's **Set up this Mac** path was also tested and works. This is the full "no terminal, no homelab" loop.
 
+**System page tabs (#32, approved and built 23 Oct):** four tabs — **This machine · Workers & models · Documents · Storage & access** — with count chips, `#/system?tab=…` deep links (legacy `?providers` → Documents, remembered last tab, full keyboard/ARIA). "Download … first" and Compare links open the Workers & models tab. Cards only moved; the recording bar now offsets the sticky tab strip so it can't cover it.
+
 ## What this is
 A local transcription console and API. The owner's LM Studio MLX model `~/.lmstudio/models/mlx-community/whisper-large-v3-turbo`
 runs on the Mac GPU. A web UI, a REST API, OpenAI/Groq-compatible `/v1` + `/openai/v1`, an MCP server (HTTP + stdio), audio retention, and document

@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setStateForTests } from "../api/store";
 import type { Provider } from "../api/types";
@@ -21,6 +21,7 @@ describe("owner fix 2026-10-22: no provider model calls on page load", () => {
       }),
     );
     render(<SystemPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "Documents" }));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
     });
@@ -28,6 +29,7 @@ describe("owner fix 2026-10-22: no provider model calls on page load", () => {
     expect(urls.filter((u) => /\/api\/providers\/[^/]+\/models/.test(u))).toEqual([]);
     // closed pickers still show the saved model ids
     expect(screen.getByRole("button", { name: /OpenCode Go model/ })).toHaveTextContent("glm-5.1");
+    fireEvent.click(screen.getByRole("tab", { name: "Storage & access" }));
     expect(screen.getByRole("checkbox", { name: "Filter Whisper filler lines" })).toBeChecked();
   });
 });

@@ -5,10 +5,12 @@ import { CopyButton } from "../components/ExportBar";
 import { ProvidersCard } from "../components/ProvidersCard";
 import { SaveButton } from "../components/Buttons";
 import { PromptsCard } from "../components/PromptsCard";
+import { SectionTabs, type SectionTab } from "../components/SectionTabs";
 import { WorkersCard } from "../components/Workers";
 import { ModelsSection, SetupBanner } from "../components/Models";
 import { ThisMachineCard } from "../components/ThisMachine";
-import { setupMissing } from "../lib/models";
+import { setupMissing, shownWorkers } from "../lib/models";
+import { isSystemTab, type SystemTab } from "../lib/router";
 import { API_BASE, FALLBACK } from "../lib/constants";
 import { deletionSummary, engineOf, fmtGB, fmtLimit, fmtUptime, relTime } from "../lib/format";
 import { memoryView } from "../lib/health";
@@ -23,7 +25,7 @@ function WorkerCard() {
   const online = !!w?.online && h?.status !== "worker_offline";
   const mem = memoryView(w, platform);
   return (
-    <section className="card" aria-labelledby="h-worker" style={{ gridRow: "span 2" }}>
+    <section className="card" aria-labelledby="h-worker">
       <div className="ch">
         <h2 id="h-worker">Worker</h2>
         <span className="note left">{linux ? "CUDA worker on this machine" : "native MLX on this Mac"}</span>
@@ -450,27 +452,125 @@ export function SettingsCard() {
   );
 }
 
-export function SystemPage({ focusProviders }: { focusProviders?: boolean }) {
-  useEffect(() => {
-    if (focusProviders) document.getElementById("providers")?.scrollIntoView({ block: "start" });
-  }, [focusProviders]);
+const TAB_KEY = "system.tab";
+
+/** The remembered section (per browser). */
+function rememberedSystemTab(): SystemTab | null {
+  try {
+    const v = localStorage.getItem(TAB_KEY);
+    return isSystemTab(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where the page opens (change 32a): explicit `?tab=` → legacy `?providers` (= Documents) →
+ * remembered tab → This machine. An explicit but unknown `?tab=` wins over the remembered tab and
+ * falls back to This machine (the URL is normalised on mount).
+ */
+export function resolveSystemTab(tab?: SystemTab, hash = window.location.hash): SystemTab {
+  const params = new URLSearchParams(hash.split("?")[1] ?? "");
+  const raw = params.get("tab");
+  if (raw != null) return isSystemTab(raw) ? raw : "machine";
+  if (isSystemTab(tab)) return tab;
+  if (params.has("providers")) return "docs";
+  return rememberedSystemTab() ?? "machine";
+}
+
+/** `#/system` is the canonical URL for This machine; the other sections carry `?tab=<id>`. */
+const urlForTab = (id: SystemTab) => (id === "machine" ? "#/system" : `#/system?tab=${id}`);
+
+/** Rewrite the hash through the History API so the router (and the page) is not re-rendered. */
+function writeSystemUrl(id: SystemTab) {
+  const href = urlForTab(id);
+  if (window.location.hash === href) return;
+  try {
+    history.replaceState(history.state, "", href);
+  } catch {
+    /* file:// */
+  }
+}
+
+/** Switching a section returns the page scroller to the top (`.main` on desktop, the window on the phone). */
+function scrollPageTop() {
+  const scroller = document.querySelector(".main");
+  if (scroller && scroller.scrollHeight > scroller.clientHeight) scroller.scrollTop = 0;
+  else {
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+  }
+}
+
+export function SystemPage({ tab }: { tab?: SystemTab }) {
   // Change 27a: with the host helper online, the This machine card offers setup itself (no terminal banner).
   const helperOnline = useStore((s) => !!s.host?.helper.online);
+  // Count chip: the worker rows the Workers card actually lists. `shownWorkers` is that card's own filter,
+  // and the number selector keeps the four-panel page still when host/worker refreshes arrive.
+  const workerCount = useStore((s) => shownWorkers(s.workers, s.host?.platform === "linux").length);
+  const [active, setActive] = useState<SystemTab>(() => resolveSystemTab(tab));
+
+  // replaceState (not location.hash) keeps the router asleep: the page is not re-rendered on a tab change.
+  useEffect(() => {
+    try {
+      localStorage.setItem(TAB_KEY, active);
+    } catch {
+      /* private mode */
+    }
+    writeSystemUrl(active);
+  }, [active]);
+
+  // A System link followed while the page is already open (a legacy `?providers` bookmark, a pasted `?tab=`
+  // URL, or the sidebar's bare `#/system`) changes only the hash, so the page never re-mounts. Our own tab
+  // clicks use replaceState and fire no event, so this never fights them.
+  useEffect(() => {
+    const onHash = () => {
+      const hash = window.location.hash;
+      if (!hash.startsWith("#/system")) return;
+      const wanted = resolveSystemTab(undefined, hash);
+      if (wanted !== active) setActive(wanted);
+      // Always leave a canonical URL — even when the panel already matches: a bare `#/system` opens the
+      // remembered section, so the URL has to say which one (the sidebar link would otherwise strip it).
+      writeSystemUrl(wanted);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [active]);
+
+  const select = (id: SystemTab) => {
+    if (id !== active) scrollPageTop();
+    setActive(id);
+  };
+
+  const tabs: SectionTab<SystemTab>[] = [
+    { id: "machine", label: "This machine" },
+    { id: "workers", label: "Workers & models", count: workerCount },
+    { id: "docs", label: "Documents" },
+    { id: "storage", label: "Storage & access" },
+  ];
+
   return (
     <main className="page" id="p-system">
       {!helperOnline && <SetupBanner />}
-      <div className="pgrid sysgrid">
+      <SectionTabs tabs={tabs} value={active} onChange={select} label="System sections" />
+      <div className="stpanel sysgrid" role="tabpanel" id="stpanel-machine" aria-labelledby="sttab-machine" tabIndex={0} hidden={active !== "machine"}>
         {/* Design change 27a (approved): detect / set up / start this machine's worker via the host helper */}
         <ThisMachineCard />
+        <ContainersCard />
+      </div>
+      <div className="stpanel sysgrid" role="tabpanel" id="stpanel-workers" aria-labelledby="sttab-workers" tabIndex={0} hidden={active !== "workers"}>
         {/* Design change 11 (approved): which machine transcribes */}
         <WorkersCard />
         <WorkerCard />
-        <ContainersCard />
-        <SettingsCard />
+      </div>
+      <div className="stpanel sysgrid" role="tabpanel" id="stpanel-docs" aria-labelledby="sttab-docs" tabIndex={0} hidden={active !== "docs"}>
         {/* Design change 10 (approved): Document generation providers */}
         <ProvidersCard />
         {/* Design change 10b (approved): editable document prompts */}
         <PromptsCard />
+      </div>
+      <div className="stpanel sysgrid" role="tabpanel" id="stpanel-storage" aria-labelledby="sttab-storage" tabIndex={0} hidden={active !== "storage"}>
+        <SettingsCard />
       </div>
     </main>
   );

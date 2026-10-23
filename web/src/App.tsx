@@ -25,7 +25,7 @@ export function App() {
       <Layout page={route.page} theme={theme} onToggleTheme={toggle}>
         {route.page === "transcribe" && <TranscribePage jobId={route.jobId} />}
         {route.page === "history" && <HistoryPage />}
-        {route.page === "system" && <SystemPage focusProviders={location.hash.includes("?providers")} />}
+        {route.page === "system" && <SystemPage tab={route.tab} />}
         {route.page === "api" && <ApiDocsPage />}
         {route.page === "compare" && route.jobId && <ComparePage jobId={route.jobId} />}
       </Layout>

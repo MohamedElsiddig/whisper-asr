@@ -181,7 +181,7 @@ export function ComparePage({ jobId }: { jobId: string }) {
               <p>The audio for this recording was deleted (retention), so it can't be transcribed again.</p>
             ) : !isInstalled(models, b) ? (
               <p>
-                {B.label} isn't downloaded yet. <a className="btn sm" href={hrefFor.system}>Open System → Models</a>
+                {B.label} isn't downloaded yet. <a className="btn sm" href={hrefFor.systemTab("workers")}>Open System → Models</a>
               </p>
             ) : (
               <>

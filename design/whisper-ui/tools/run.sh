@@ -4,5 +4,5 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 exec docker run --rm --add-host=host.docker.internal:host-gateway \
   -v "$here/..:/work" -w /work/tools -e PLAYWRIGHT=/tools/node_modules/playwright -e NODE_PATH=/tools/node_modules \
-  ${DARK:+-e DARK=$DARK} ${APP_PORT:+-e APP_PORT=$APP_PORT} ${APP_URL:+-e APP_URL=$APP_URL} ${PRE:+-e PRE=$PRE} ${CLIPH:+-e CLIPH=$CLIPH} ${ZPAD:+-e ZPAD=$ZPAD} ${ONLY:+-e ONLY=$ONLY} \
+  ${DARK:+-e DARK=$DARK} ${APP_PORT:+-e APP_PORT=$APP_PORT} ${APP_URL:+-e APP_URL=$APP_URL} ${PRE:+-e PRE=$PRE} ${CLIPH:+-e CLIPH=$CLIPH} ${ZPAD:+-e ZPAD=$ZPAD} ${ONLY:+-e ONLY=$ONLY} ${SHEETONLY:+-e SHEETONLY=$SHEETONLY} \
   whisper-asr-tools node "$@"
