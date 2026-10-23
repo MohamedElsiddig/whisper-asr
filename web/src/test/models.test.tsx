@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import { setStateForTests } from "../api/store";
 import type { Health, HostInfo, JobDetail, Settings, Variant, WorkerInfo, WorkerModel } from "../api/types";
+import { JobCard } from "../components/JobCard";
 import { LiveModelSeg, liveModelHint, ModelSelect, ModelsSection, SetupBanner } from "../components/Models";
 import { ModelBanner, WorkersCard } from "../components/Workers";
 import { healthView } from "../lib/health";
@@ -444,5 +445,49 @@ describe("compare", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(del).toHaveBeenCalledWith("j1", "large-v3"));
     expect(await screen.findByRole("button", { name: "Run Large-v3" })).toBeInTheDocument();
+  });
+});
+
+describe("P3.7 toolbar: Compare models on a model-managing worker (P7)", () => {
+  const doneJob = (o: Partial<JobDetail> = {}): JobDetail =>
+    ({
+      id: "j1", filename: "conversation.m4a", status: "done", audio_sec: 60, speed_x: 38, processing_sec: 41, model: "turbo",
+      language: "ar", audio_available: true, segment_count: 1, created_at: new Date().toISOString(), finished_at: new Date().toISOString(),
+      segments: [{ idx: 0, start: 0, end: 3, text: "Send it to Omer." }], documents: { status: "none", error: null, files: [] }, ...o,
+    }) as JobDetail;
+  const open = () => fireEvent.click(screen.getByRole("button", { name: /Compare models/ }));
+
+  it("shows on the CUDA worker (openai_compatible + models_capable) and runs the other model", () => {
+    act(() => setStateForTests({ workers: [cuda()], health: cudaHealth({ models: cudaModels({ installed: true }) }), settings: settings() }));
+    render(<JobCard job={doneJob({ worker_id: "wk_cuda" })} onNew={() => {}} />);
+    open();
+    const items = within(screen.getByRole("menu", { name: "Compare models" })).getAllByRole("menuitem");
+    expect(items).toHaveLength(1);
+    expect(items[0].textContent).toBe("Turbo vs Large-v3side by side");
+    expect(items[0]).toHaveAttribute("href", "#/compare/j1?run=1");
+  });
+  it("still hides on a plain OpenAI-compatible server (no models_capable)", () => {
+    act(() => setStateForTests({ workers: [cuda({ id: "wk_oai", kind: "openai_compatible", models_capable: false })], health: cudaHealth(), settings: settings() }));
+    render(<JobCard job={doneJob({ worker_id: "wk_oai" })} onNew={() => {}} />);
+    expect(screen.queryByRole("button", { name: /Compare models/ })).toBeNull();
+  });
+  it("unchanged on This Mac (native): appears for a done job", () => {
+    act(() => setStateForTests({ workers: [wk()], health: health({ models: models({ installed: true }) }), settings: settings() }));
+    render(<JobCard job={doneJob({ worker_id: "wk_mac" })} onNew={() => {}} />);
+    open();
+    expect(screen.getByRole("menuitem")).toHaveAttribute("href", "#/compare/j1?run=1");
+  });
+  it("points at System → Models when Large-v3 isn't installed, and at a view-only page with no audio", () => {
+    act(() => setStateForTests({ workers: [cuda()], health: cudaHealth(), settings: settings() }));
+    const r = render(<JobCard job={doneJob({ worker_id: "wk_cuda" })} onNew={() => {}} />);
+    open();
+    expect(screen.getByRole("menuitem").textContent).toBe("Download Large-v3 firstSystem → Models");
+    expect(screen.getByRole("menuitem")).toHaveAttribute("href", "#/system");
+    r.unmount();
+    act(() => setStateForTests({ health: cudaHealth({ models: cudaModels({ installed: true }) }) }));
+    render(<JobCard job={doneJob({ worker_id: "wk_cuda", audio_available: false })} onNew={() => {}} />);
+    open();
+    expect(screen.getByRole("menuitem").textContent).toBe("Turbo vs Large-v3audio deleted · view only");
+    expect(screen.getByRole("menuitem")).toHaveAttribute("href", "#/compare/j1");
   });
 });

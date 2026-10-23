@@ -341,7 +341,9 @@ function CompareMenu({ job }: { job: JobDetail }) {
   const workers = useStore((st) => st.workers);
   const settings = useStore((st) => st.settings);
   const w = workers?.find((x) => x.id === job.worker_id);
-  if (w && w.kind !== "native") return null; // remote workers pick their own model
+  // Model-managing workers (the CUDA worker) take the model per request, so Compare is valid there too;
+  // only a plain OpenAI-compatible server picks its own model and can't run a chosen one.
+  if (w && w.kind !== "native" && !w.models_capable) return null;
   const a = modelKeyOf(job.model) ?? settings?.final_model ?? "turbo";
   const b = otherModel(a);
   const ok = isInstalled(models, b) && job.audio_available;

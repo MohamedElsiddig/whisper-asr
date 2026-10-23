@@ -185,7 +185,7 @@ export function ComparePage({ jobId }: { jobId: string }) {
               </p>
             ) : (
               <>
-                <p>Transcribe this recording again with <b>{B.label}</b> ({B.speed}) and compare it with your {A.label} transcript line by line. Nothing leaves this Mac.</p>
+                <p>Transcribe this recording again with <b>{B.label}</b> ({B.speed}) and compare it with your {A.label} transcript line by line. Nothing leaves this machine.</p>
                 <button type="button" className="btn primary" disabled={busy === "start"} onClick={start}>
                   {busy === "start" ? <span className="spin" aria-hidden="true" /> : <Icon name="restart" />}
                   {v?.status === "failed" ? "Try again" : `Run ${B.label}`}
