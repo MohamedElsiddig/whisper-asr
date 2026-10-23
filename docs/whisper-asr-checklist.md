@@ -18,7 +18,7 @@ Sources: the owner's requests in the build session of 21 Oct 2026, in order, and
 | P5 | Meet and Teams | Import recorded or transcribed Google Meet and Microsoft Teams meetings with real participant names, attendance, title and calendar; keep local Whisper for the text and use the official transcript for who-spoke-when ; first a calendar link (ICS, no admin setup) for meeting title and attendees; offer "Record this call?" when a call starts | ⬜ Planned (after P4) |
 | P6 | Cloud transcription | Optional cloud transcription engines as workers: **Groq and OpenAI** (others later if wanted), chosen per job or as default, with keys in the UI; local stays the default | ⬜ Planned (after P5) |
 | P7 | Laptop and merge | Use the RTX 4070 laptop's existing Docker Whisper as a worker, run the app itself on Linux, and fold that project into this one (one frontend, one model cache) | ✅ **Done (you tested 23 Oct):** app on the laptop at :8010 and on the LAN, worker built and started from this repo, dual-model (Turbo/Large-v3) with the same Models/Live/Model/Compare UI as the Mac, real VRAM, host-aware screens, optional access password, and the model-switch health fix |
-| P8 | Dictation anywhere | Our own small menu-bar app (Whisper Dictate, Swift, built from the repo with the Mac's existing compiler; no new installs): hold a hotkey in any app, speak, and the text is typed at your cursor using your local Whisper; a second hotkey for speak Arabic, paste English (`/v1/audio/translations`); uses your saved vocabulary and chosen mic; optional Clean up with your LM Studio model; on/off from This machine | ⬜ Planned (after P6) |
+| P8 | Dictation anywhere | Our own small menu-bar app (Whisper Dictate, Swift, built from the repo with the Mac's existing compiler; no new installs): hold a hotkey in any app, speak, and the text is typed at your cursor using your local Whisper; a second hotkey for speak Arabic, paste English (`/v1/audio/translations`); uses your saved vocabulary and chosen mic; optional Clean up with your LM Studio model; on/off from This machine. **Linux (laptop, Wayland):** the same via a KDE/GNOME shortcut, auto-typed at the cursor | ⬜ Planned (after P6) |
 | P3 | Real documents | Your own provider key generates both documents for real | ✅ Done (you tested it with OpenCode Go, 21 Oct) |
 
 Order (owner, 22 Oct): P3.5 Live transcription → P3.7 Large-v3 model → P3.8 Vocabulary + quiet speech → P4 Speakers → P5 Meet and Teams → P6 Groq + OpenAI → P7 Laptop → P8 Dictation. Next phase starts when you say continue.
@@ -93,6 +93,7 @@ Order (owner, 22 Oct): P3.5 Live transcription → P3.7 Large-v3 model → P3.8 
 | Personal vocabulary: names and terms remembered for every job, learning from my corrections (from Wispr Flow) | ⬜ P3.8 |
 | Boost quiet or whispered speech before transcribing (from Wispr Flow) | ⬜ P3.8 |
 | Dictate into any app with a hotkey, using the local model (our own Whisper Dictate app) | ⬜ P8 |
+| Same dictation on the Linux laptop (Wayland): keyboard shortcut, auto-type at the cursor | ⬜ P8 (laptop) |
 | Speak Arabic, paste English (translation dictation) | ⬜ P8 |
 | Polish (Clean up) for dictation; snippets later if wanted | ⬜ P8 |
 | Search across all my transcripts, by words or meaning (from OpenWhispr) | ⬜ P3.8 |
@@ -104,4 +105,4 @@ Order (owner, 22 Oct): P3.5 Live transcription → P3.7 Large-v3 model → P3.8 
 | Offer "Record this call?" when a Teams, Meet or Slack call starts (from OpenWhispr) | ⬜ P5 |
 | OpenCode Go works from this app (it needs a session header and its own app name) | ✅ |
 
-**Score:** 50 done · 0 partly · 19 not yet (69 items)
+**Score:** 50 done · 0 partly · 20 not yet (70 items)
