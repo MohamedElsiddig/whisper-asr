@@ -534,6 +534,26 @@ async def test_models_capability_detected_from_probe(cw):
     assert [(m["id"], m["present"]) for m in row["models"]] == [("large-v3-turbo", True), ("large-v3", False)]
 
 
+async def test_cuda_backend_is_explicit_in_health():
+    """P3.8 S5: a GPU worker must never be read as MLX (that would offer the Mac-only built-in text model).
+    `device` may be the card's name, so an explicit `backend: "cuda"` from /health wins."""
+    def handler(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok", "device": "NVIDIA GeForce RTX 4070",
+                                             "backend": "cuda", "compute_type": "float16", "models_root": "/models",
+                                             "max_loaded": 2, "loaded_models": [], "models": []})
+        if request.url.path == "/api/system":
+            return httpx.Response(200, json={})
+        return httpx.Response(200, json={"object": "list", "data": [{"id": "large-v3-turbo"}]})
+
+    c = OpenAICompatWorker("http://srv/v1", None, None, transport=httpx.MockTransport(handler))
+    try:
+        h = await c.health()
+    finally:
+        await c.aclose()
+    assert h["backend"] == "cuda" and h["device"] == "NVIDIA GeForce RTX 4070"
+
+
 async def test_plain_server_is_not_models_capable(hw):
     plain = await add_remote(hw)
     row = _worker_row((await hw.client.get("/api/workers")).json(), plain["id"])

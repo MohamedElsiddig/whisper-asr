@@ -13,6 +13,36 @@ export interface DocFile {
   title?: string | null;
 }
 
+/**
+ * P3.8 · S5 (change 38): one clean-up of a finished transcript. The original segments are never touched; a
+ * clean-up is a second copy, and `mode` is which copy the exports and documents use (docs/API-CONTRACT.md).
+ */
+export interface Cleanup {
+  status: "running" | "done" | "failed";
+  /** 0–1: batches_done / batches (1 when done). */
+  progress: number;
+  batches: number;
+  batches_done: number;
+  failed_batches: number;
+  lines_changed: number;
+  words_changed: number;
+  provider: TextModelSource | null;
+  model: string | null;
+  /** A failed run's own sentence; it starts with "Clean up failed — the original transcript is unchanged." */
+  error: string | null;
+  sec: number | null;
+  created_at: string;
+  /** The job's stored switch (D9). The view itself always opens on Original (D8). */
+  mode: "original" | "cleaned";
+}
+
+/** A cleaned line, aligned with `Segment` by `idx`; the backend also sends the word diff for "Show changes". */
+export interface CleanedSegment extends Segment {
+  changed: boolean;
+  /** Changed runs, in order, each with the word(s) it replaced. */
+  changed_words: { was: string; now: string }[];
+}
+
 export interface JobDocuments {
   status: "none" | "running" | "done" | "failed";
   error: string | null;
@@ -74,6 +104,8 @@ export interface Job {
   fetch_progress?: number | null;
   fetch_bytes?: number | null;
   fetch_total?: number | null;
+  /** P3.8 · S5 (change 38): the clean-up of this transcript, when one exists. */
+  cleanup?: Cleanup | null;
 }
 
 export interface Segment {
@@ -112,6 +144,8 @@ export interface JobDetail extends Job {
   segments: Segment[];
   /** P3.8 · S2: what the quiet-speech boost did; null/absent when the backend has no measurement. */
   quiet?: JobQuiet | null;
+  /** P3.8 · S5 (change 38): the cleaned copy, when a clean-up finished. Never replaces `segments`. */
+  segments_cleaned?: CleanedSegment[] | null;
 }
 
 // ---- P3.7 (change 26): local model choice, A/B compare, fresh-Mac setup.
@@ -219,12 +253,86 @@ export interface Health {
   workers_ready?: number;
   /** P3.8 · S4 (change 36): the yt-dlp version inside the app container; shown in the link dialog's footer. */
   ytdlp_version?: string | null;
+  /** P3.8 · S5: what this machine can do with text models, without any request. */
+  features?: { builtin_text_model: boolean; cloud_text_model: boolean; text_model_source: TextModelSource };
 }
 
 export interface Stats {
   today: { audio_sec: number; jobs: number; failed: number };
   throughput: { median_speed_x: number | null; window_jobs: number };
   speed_series: { t: string; speed_x: number }[];
+}
+
+/** P3.8 · S5 (change 37): where the text model runs. One at a time. */
+export type TextModelSource = "lmstudio" | "ollama" | "builtin" | "cloud";
+/** One source button: can this machine run it at all, and why not. No request is made for it. */
+export interface TextModelSourceInfo {
+  id: TextModelSource;
+  label: string;
+  available: boolean;
+  reason: string | null;
+}
+/** GET /api/textmodel: the saved choice, whether it can work right now, and the four sources. No request. */
+export interface TextModelState {
+  source: TextModelSource;
+  /** The local source's URL (null for builtin/cloud). */
+  base_url: string | null;
+  /** The model id ("" = not chosen yet). */
+  model: string;
+  provider_id: string | null;
+  cloud_allowed: boolean;
+  cleanup_auto: boolean;
+  /** Can a clean-up run with this configuration right now (before any detection). */
+  ready: boolean;
+  reason: string | null;
+  sources: TextModelSourceInfo[];
+}
+/**
+ * GET /api/textmodel/models?source=: one source detected on demand (a local HTTP GET, the worker's cached
+ * health, or the provider's model list). Never called on page load for the cloud source.
+ */
+export interface TextModelProbe {
+  source: TextModelSource;
+  available: boolean;
+  running: boolean;
+  models: { id: string; name: string; context_tokens: number | null; loaded: boolean | null }[];
+  /** The human sentence when nothing answers ("No answer from host.docker.internal:1234 — is the local server on?"). */
+  detail: string | null;
+  cached: boolean;
+  fetched_at: string;
+  source_kind: "local" | "worker" | "provider";
+  base_url?: string;
+  info?: {
+    available?: boolean;
+    installed?: boolean;
+    model?: string | null;
+    path?: string | null;
+    loaded?: boolean;
+    idle_unload_min?: number;
+    size_bytes?: number | null;
+    runtime?: string | null;
+    error?: string | null;
+  };
+  provider_id?: string;
+  provider_label?: string;
+}
+/** The write side of PUT /api/textmodel — every field optional, saved on change. */
+export interface TextModelPatch {
+  source?: TextModelSource;
+  base_url?: string;
+  model?: string;
+  provider_id?: string;
+  cloud_allowed?: boolean;
+  cleanup_auto?: boolean;
+}
+/** POST /api/textmodel/test: the only call that costs anything, and only when the owner presses Test. */
+export interface TextModelTest {
+  ok: boolean;
+  source: TextModelSource;
+  model: string;
+  /** Seconds the round trip took. */
+  sec: number;
+  error: string | null;
 }
 
 export interface Settings {
@@ -256,6 +364,19 @@ export interface Settings {
   /** Caps for a link import (minutes / megabytes); the backend enforces them too. */
   import_max_minutes?: number;
   import_max_mb?: number;
+  /**
+   * P3.8 · S5 (change 37): the text model that cleans up (and translates) a transcript. Read here, written
+   * only through `PUT /api/textmodel` (which validates them).
+   */
+  text_model_source?: TextModelSource;
+  text_model_base_url?: string;
+  /** The model id ("" = none chosen yet; Built-in ignores it). */
+  text_model_name?: string;
+  /** Cloud only: a saved providers row (null = the first usable one). */
+  text_model_provider_id?: string | null;
+  text_model_cloud_allowed?: boolean;
+  /** P3.8 · S5: clean up automatically after a transcript. Off by default (D8: manual); never cloud. */
+  cleanup_auto?: boolean;
 }
 /**
  * The write side of `PUT /api/settings`. The access password is write-only: it lives here, never on
@@ -361,6 +482,8 @@ export interface ProviderModel {
   context_tokens: number | null;
   recommended: boolean;
   price?: string | null; // only if the API ever returns it
+  /** Change 37: the local server has this model resident right now ("Loaded" badge). */
+  loaded?: boolean;
 }
 export interface ProviderModels {
   models: ProviderModel[];

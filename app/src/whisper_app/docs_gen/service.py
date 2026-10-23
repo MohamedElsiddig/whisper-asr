@@ -82,7 +82,7 @@ def fmt_duration(sec: float | None) -> str:
 class DocumentService:
     def __init__(self, store: JobStore, providers: ProviderStore, clients: ProviderClients, *, data_dir: str,
                  output_dir: str, host_output_dir: str, chromium: str, publish, prompts: PromptStore,
-                 machine_label=lambda: DEFAULT_MACHINE):
+                 machine_label=lambda: DEFAULT_MACHINE, cleaned_segments=None):
         self.store = store
         self.providers = providers
         self.clients = clients
@@ -93,6 +93,8 @@ class DocumentService:
         self.publish = publish  # job_id -> None
         self.prompts = prompts
         self.machine_label = machine_label  # -> "Whisper large-v3-turbo · Apple M5 Max (MLX)"
+        # P3.8 S5: job_id -> cleaned segments, when the job's view switch is on Cleaned (owner decision D9).
+        self.cleaned_segments = cleaned_segments
         self.tasks: dict[str, asyncio.Task] = {}
 
     # --- helpers ---
@@ -115,10 +117,23 @@ class DocumentService:
     def docs_dir(self, job_id: str) -> str:
         return os.path.join(self.data_dir, "docs", job_id)
 
+    def _segments(self, r, cleaned: bool | None = None) -> list[dict]:
+        """The segments the documents are written from: the cleaned copy when `cleaned` is true (an explicit
+        view from the console) or, when it is None, while the job's stored switch is on Cleaned — P3.8 S5,
+        owner decision D9. `cleaned=False` forces the original."""
+        if r is None:                       # the job was deleted between the start and this call
+            return []
+        want = (r["cleanup_mode"] or "original") == "cleaned" if cleaned is None else bool(cleaned)
+        if want and self.cleaned_segments is not None:
+            segs = self.cleaned_segments(r["id"])
+            if segs is not None:
+                return segs
+        return self.store.segments(r["id"])
+
     def user_message(self, r, kind: str, segs: list[dict] | None = None, part: str = "",
-                     marks: list[dict] | None = None) -> str:
+                     marks: list[dict] | None = None, cleaned: bool | None = None) -> str:
         """`marks` None = all the job's marks (a whole-recording call); parts pass the marks in their range."""
-        segs = self.store.segments(r["id"]) if segs is None else segs
+        segs = self._segments(r, cleaned) if segs is None else segs
         marks = self.store.marks(r["id"]) if marks is None else marks
         lang = r["language_detected"] or r["language_req"]
         return user_message(kind=kind, filename=r["filename"], duration=fmt_duration(r["audio_sec"]),
@@ -136,7 +151,9 @@ class DocumentService:
         return [m for m in marks if lo <= m["t"] < hi]
 
     # --- generation through a provider ---
-    def start(self, job_id: str, provider_ref: str | None) -> dict:
+    def start(self, job_id: str, provider_ref: str | None, cleaned: bool | None = None) -> dict:
+        """`cleaned`: the console's current view (P3.8 S5). None = follow the job's stored switch; the API passes
+        the client's view explicitly so a page that reopened on Original cannot send cleaned text."""
         r = self._done_job(job_id)
         if r["docs_status"] == "running" and job_id in self.tasks:
             raise DocsConflict("documents are already being generated for this job")
@@ -146,7 +163,7 @@ class DocumentService:
         self.store.update(job_id, docs_status="running", docs_error=None, docs_provider_label=p["label"],
                           docs_model=p["model"])
         self.publish(job_id)
-        task = asyncio.create_task(self._run(job_id, dict(p)))
+        task = asyncio.create_task(self._run(job_id, dict(p), cleaned))
         self.tasks[job_id] = task
         task.add_done_callback(lambda _t: self.tasks.pop(job_id, None))
         return self.store.public(job_id)
@@ -157,13 +174,15 @@ class DocumentService:
             await asyncio.shield(task)
         return self.store.public(job_id)
 
-    async def _one(self, job_id: str, p: dict, kind: str) -> None:
+    async def _one(self, job_id: str, p: dict, kind: str, cleaned: bool | None = None) -> None:
         r = self.store.row(job_id)
         system = self.prompts.system(kind)   # same text for every call (and part) of this run
-        segs = self.store.segments(job_id)
+        segs = self._segments(r, cleaned)    # cleaned text while Cleaned is active (P3.8 S5, D9)
         plan = plan_parts(segs, r["audio_sec"]) if kind == "translation" else [(0, len(segs))]
         if len(plan) == 1:
-            text = await self.clients.generate(p, system, self.user_message(r, kind, segs), session=f"wa-{job_id}-{kind}")
+            text = await self.clients.generate(p, system,
+                                               self.user_message(r, kind, segs, cleaned=cleaned),
+                                               session=f"wa-{job_id}-{kind}")
             await self.save(job_id, kind, text)
             return
         # Long translation: sequential parts (each continues the previous numbering), joined, rendered once.
@@ -173,7 +192,8 @@ class DocumentService:
             part = segs[a:b]
             note = part_note(k, len(plan), part[0]["start"], part[-1]["end"], next_no, prev)
             raw = await self.clients.generate(p, system, self.user_message(r, kind, part, note,
-                                                                           marks=self.part_marks(marks, segs, plan, k)),
+                                                                           marks=self.part_marks(marks, segs, plan, k),
+                                                                           cleaned=cleaned),
                                               session=f"wa-{job_id}-{kind}")   # same id for every part
             t, body = extract_body(raw)
             title = title or t
@@ -184,10 +204,10 @@ class DocumentService:
         joined = (f"<!-- title: {title} -->\n" if title else "") + "\n".join(bodies)
         await self.save(job_id, kind, joined)
 
-    async def _run(self, job_id: str, p: dict) -> None:
+    async def _run(self, job_id: str, p: dict, cleaned: bool | None = None) -> None:
         try:
             # Two focused calls (one per document), run concurrently.
-            await asyncio.gather(*(self._one(job_id, p, k) for k in KINDS))
+            await asyncio.gather(*(self._one(job_id, p, k, cleaned) for k in KINDS))
         except (ProviderError, PdfError, DocsConflict, ValueError) as e:
             self._finish(job_id, "failed", str(e))
         except asyncio.CancelledError:

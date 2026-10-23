@@ -1,10 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { api, ApiError, urls } from "../api/client";
 import { upsertJob, useStore } from "../api/store";
 import type { DocFile, JobDetail, Provider } from "../api/types";
 import { copyText } from "../lib/clipboard";
 import { fmtChip, relTime, transcriptText, transcriptWithTimestamps } from "../lib/format";
+import { cleanupFraction, cleanupProgress } from "../lib/cleanup";
+import { CleanupNoteBar, type CleanupController } from "./Cleanup";
 import { useNow } from "../lib/useNow";
 import { supportsCallAudio } from "../lib/recorder";
 import { Speaker } from "./Recorder";
@@ -363,37 +365,45 @@ export interface MenuItem {
   onSelect?: () => void;
   href?: string;
   download?: boolean | string;
+  /** Change 38: a right-hand note on the row ("cleaned"). */
+  sub?: string;
+  /** A destructive row (Remove clean-up). */
+  danger?: boolean;
 }
 
 /** Change 18: one button + portal menu (keyboard: ↑↓ Esc Tab), used for Copy ▾ and Download ▾. */
-export function MenuButton({ icon, label, title, items, disabled }: { icon: ReactNode; label: ReactNode; title: string; items: MenuItem[]; disabled?: boolean }) {
+export function MenuButton({ icon, label, title, items, disabled, chevron = true, ariaLabel, header }: { icon: ReactNode; label: ReactNode; title: string; items: MenuItem[]; disabled?: boolean; chevron?: boolean; ariaLabel?: string; header?: ReactNode }) {
   const m = useProviderMenu();
   return (
     <span className="mbtn" ref={m.wrap}>
-      <button ref={m.toggle} type="button" className="btn sm" aria-haspopup="menu" aria-expanded={m.open} disabled={disabled} onClick={() => m.setOpen((o) => !o)}>
+      <button ref={m.toggle} type="button" className="btn sm" aria-haspopup="menu" aria-expanded={m.open} aria-label={ariaLabel} disabled={disabled} onClick={() => m.setOpen((o) => !o)}>
         {icon}
         {label}
-        <svg className="i chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        {chevron && <svg className="i chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>}
       </button>
       {m.open && (
         <PortalMenu anchor={m.toggle} onClose={() => m.setOpen(false)}>
           <div className="menu pmenu tbmenu" role="menu" ref={m.menu} onKeyDown={m.onMenuKey} aria-label={title}>
+            {header}
             {items.map((it) =>
               it.href ? (
-                <a key={it.key} role="menuitem" href={it.href} download={it.download} onClick={() => m.setOpen(false)}>
+                <a key={it.key} role="menuitem" className={it.danger ? "danger" : undefined} href={it.href} download={it.download} onClick={() => m.setOpen(false)}>
                   {it.label}
+                  {it.sub && <span className="sub">{it.sub}</span>}
                 </a>
               ) : (
                 <button
                   key={it.key}
                   type="button"
                   role="menuitem"
+                  className={it.danger ? "danger" : undefined}
                   onClick={() => {
                     m.setOpen(false);
                     it.onSelect?.();
                   }}
                 >
                   {it.label}
+                  {it.sub && <span className="sub">{it.sub}</span>}
                 </button>
               ),
             )}
@@ -411,7 +421,7 @@ const Ext = ({ ext, children }: { ext: string; children: ReactNode }) => (
   </>
 );
 
-export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, onMark }: { job: JobDetail; view: TranscriptView | null; onView: (v: TranscriptView) => void; marksOnly?: boolean; onMarksOnly?: (v: boolean) => void; onMark?: (t: number) => void }) {
+export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, onMark, cleanup }: { job: JobDetail; view: TranscriptView | null; onView: (v: TranscriptView) => void; marksOnly?: boolean; onMarksOnly?: (v: boolean) => void; onMark?: (t: number) => void; cleanup?: CleanupController }) {
   const marks = job.marks ?? [];
   const [localErr, setLocalErr] = useState<string | null>(null);
   const [posting, setPosting] = useState(false);
@@ -420,6 +430,13 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
   const segs = job.segments ?? [];
   const docsRunning = job.documents?.status === "running";
   const hasDocs = (job.documents?.files?.length ?? 0) > 0;
+  // Change 38 (D9): the switch picks the copy that is copied, exported and described. While the cleaned
+  // lines are still loading, the transcript shows the original and the state line says so.
+  const cleanedMode = cleanup?.mode === "cleaned";
+  const shownSegs = cleanedMode && cleanup?.cleaned ? cleanup.cleaned : segs;
+  const running = !!cleanup && (cleanup.busy || cleanup.cleanup?.status === "running");
+  const hasClean = !!cleanup && (cleanup.cleanup?.status === "done" || (cleanup.cleaned?.length ?? 0) > 0);
+  const progress = cleanup ? cleanupProgress(cleanup.cleanup) : null;
 
   useEffect(() => {
     if (!copied) return;
@@ -440,14 +457,17 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
     }
   }
   const copy = async (what: "text" | "ts") => {
-    const ok = await copyText(what === "text" ? transcriptText(segs) : transcriptWithTimestamps(segs));
+    const ok = await copyText(what === "text" ? transcriptText(shownSegs) : transcriptWithTimestamps(shownSegs));
     setCopied(ok ? (what === "text" ? "Copied text" : "Copied with timestamps") : "Copy failed");
   };
-  const dl = (f: "txt" | "srt" | "vtt" | "json", ts = false) => (done ? urls.exportFile(job.id, f, ts) : undefined);
+  const dl = (f: "txt" | "srt" | "vtt" | "json", ts = false) => (done ? urls.exportFile(job.id, f, ts, cleanedMode) : undefined);
 
   return (
     <>
-      <div className="actsbar">
+      <div
+        className={`actsbar${running ? " clrun" : ""}`}
+        style={running ? ({ "--clp": `${Math.round(cleanupFraction(cleanup?.cleanup ?? null) * 100)}%` } as CSSProperties) : undefined}
+      >
         <div className="acts tb" role="toolbar" aria-label="Transcript actions">
           {view && (
             <>
@@ -474,13 +494,61 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
               <span className="tsep" aria-hidden="true" />
             </>
           )}
+          {/* Change 38 (approved): the Text group between View and Transcript */}
+          {cleanup && (
+            <>
+              <span className="tgrp tgrp-text" role="group" aria-label="Text">
+                <span className="tlab" aria-hidden="true">Text</span>
+                {hasClean && !running && (
+                  <div className="seg vt cl-seg" role="group" aria-label="Which text">
+                    <button type="button" aria-pressed={!cleanedMode} onClick={() => cleanup.flip("original")}>Original</button>
+                    <button type="button" aria-pressed={cleanedMode} onClick={() => cleanup.flip("cleaned")}>Cleaned</button>
+                  </div>
+                )}
+                {running ? (
+                  <button type="button" className="btn sm cl-btn" aria-disabled="true">
+                    <span className="spin" aria-hidden="true" />
+                    <span aria-live="polite">Cleaning up</span>
+                    {progress && <span className="cnt">{progress.done}/{progress.total}</span>}
+                  </button>
+                ) : hasClean ? (
+                  <MenuButton
+                    icon={<Icon name="more" />}
+                    label={null}
+                    ariaLabel="Clean-up options"
+                    title="Clean-up options"
+                    chevron={false}
+                    items={[
+                      { key: "again", label: <><Icon name="spark" /><span>Clean up again</span></>, onSelect: () => cleanup.start() },
+                      { key: "remove", label: <><Icon name="x" /><span>Remove clean-up</span></>, danger: true, onSelect: () => cleanup.remove() },
+                    ]}
+                  />
+                ) : (
+                  <button type="button" className="btn sm cl-btn" onClick={() => cleanup.start()}>
+                    <Icon name="spark" />
+                    Clean up transcript
+                  </button>
+                )}
+                {cleanedMode && (
+                  <>
+                    <span className="clsw">Show changes</span>
+                    <label className="sw2" title="Show changes">
+                      <input type="checkbox" checked={cleanup.showChanges} aria-label="Show changes" onChange={(e) => cleanup.setShowChanges(e.target.checked)} />
+                      <i aria-hidden="true" />
+                    </label>
+                  </>
+                )}
+              </span>
+              <span className="tsep" aria-hidden="true" />
+            </>
+          )}
           <span className="tgrp" role="group" aria-label="Transcript">
             <span className="tlab" aria-hidden="true">Transcript</span>
             <MenuButton
               icon={<Icon name={copied && copied !== "Copy failed" ? "check" : "copy"} />}
               label={copied ?? "Copy"}
               title="Copy"
-              disabled={!segs.length}
+              disabled={!shownSegs.length}
               items={[
                 { key: "text", label: "Copy text", onSelect: () => copy("text") },
                 { key: "ts", label: job.channels === 2 ? "Copy with timestamps and speakers" : "Copy with timestamps", onSelect: () => copy("ts") },
@@ -492,22 +560,33 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
               label="Download"
               title="Download"
               disabled={!done}
+              header={
+                cleanedMode ? (
+                  <div className="mh">
+                    <div className="micro">Cleaned text</div>
+                    <div className="sub2">Saved as …_cleaned.txt</div>
+                    <hr />
+                  </div>
+                ) : undefined
+              }
               items={[
-                { key: "txt", label: <Ext ext=".txt">plain text</Ext>, href: dl("txt"), download: true },
-                { key: "txt-ts", label: <Ext ext=".txt">with timestamps</Ext>, href: dl("txt", true), download: true },
-                { key: "srt", label: <Ext ext=".srt">subtitles</Ext>, href: dl("srt"), download: true },
-                { key: "vtt", label: <Ext ext=".vtt">web subtitles</Ext>, href: dl("vtt"), download: true },
-                { key: "json", label: <Ext ext=".json">segments</Ext>, href: dl("json"), download: true },
+                { key: "txt", label: <Ext ext=".txt">plain text</Ext>, href: dl("txt"), download: true, sub: cleanedMode ? "cleaned" : undefined },
+                { key: "txt-ts", label: <Ext ext=".txt">with timestamps</Ext>, href: dl("txt", true), download: true, sub: cleanedMode ? "cleaned" : undefined },
+                { key: "srt", label: <Ext ext=".srt">subtitles</Ext>, href: dl("srt"), download: true, sub: cleanedMode ? "cleaned" : undefined },
+                { key: "vtt", label: <Ext ext=".vtt">web subtitles</Ext>, href: dl("vtt"), download: true, sub: cleanedMode ? "cleaned" : undefined },
+                { key: "json", label: <Ext ext=".json">segments</Ext>, href: dl("json"), download: true, sub: cleanedMode ? "cleaned" : undefined },
               ]}
             />
           </span>
-          <span className="tgrow" aria-hidden="true" />
-          <span className="tgrp" role="group" aria-label="Documents">
-            <span className="tlab" aria-hidden="true">Documents</span>
+          <span className="tgrp tgrp-docs" role="group" aria-label="Documents">
+            <span className="tlab" aria-hidden="true">
+              Documents{cleanedMode && <span className="clchip">· cleaned</span>}
+            </span>
             <GenerateSplit disabled={!done || segs.length === 0} busy={posting || docsRunning} onGenerate={generate} regenerate={hasDocs} />
           </span>
         </div>
       </div>
+      {cleanup?.note && <CleanupNoteBar note={cleanup.note} onAction={cleanup.act} />}
       <DocumentsPanel job={job} localError={localErr} />
     </>
   );

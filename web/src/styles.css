@@ -1731,3 +1731,111 @@ table.dt td.muted { color: var(--muted); }
 .li-prog .pbar { height: 6px; border-radius: 6px; background: var(--inset); margin-top: 8px; overflow: hidden; }
 .li-prog .pbar i { display: block; height: 100%; background: var(--primary); border-radius: 6px; }
 .li-prog .sub { margin: 9px 0 0; font-size: 11.5px; color: var(--faint); }
+
+/* ===================== P3.8 · S5 (change 37, approved): text model card ===================== */
+.tmseg { padding: 11px 13px; border-bottom: 1px solid var(--row); }
+.tmseg .seg button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
+.tmodel .fbar .cbtns { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+.tmodel .fbar .cbtns .btn { margin-left: 0; }
+.tmdot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.tmdot.ok { background: var(--green); }
+.tmdot.off { box-shadow: inset 0 0 0 1.5px var(--faint); }
+.tmdot.na { box-shadow: inset 0 0 0 1.5px var(--faint); background: linear-gradient(to top right, transparent calc(50% - 1px), var(--faint) calc(50% - 1px), var(--faint) calc(50% + 1px), transparent calc(50% + 1px)); }
+/* On the blue pill the dot must not be colour-on-colour: white keeps all three states legible. */
+.seg button[aria-pressed=true] .tmdot.ok { background: var(--on-primary); }
+.seg button[aria-pressed=true] .tmdot.off { box-shadow: inset 0 0 0 1.5px var(--on-primary); }
+.seg button[aria-pressed=true] .tmdot.na { box-shadow: inset 0 0 0 1.5px var(--on-primary); background: linear-gradient(to top right, transparent calc(50% - 1px), var(--on-primary) calc(50% - 1px), var(--on-primary) calc(50% + 1px), transparent calc(50% + 1px)); }
+.tmodel .field { width: 320px; max-width: 100%; }
+.tmodel .field input { font-family: var(--mono); font-feature-settings: normal; }
+.tmodel .pkf { width: 320px; max-width: 100%; }
+.tmst { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--green-ink); white-space: nowrap; }
+.tmst.off { color: var(--faint); font-weight: 500; }
+.tm .sub { font-size: 11.5px; color: var(--muted); }
+.tm .tmid { font: 500 12px var(--mono); font-feature-settings: normal; }
+.tmnote { display: flex; align-items: flex-start; gap: 9px; margin: 11px 13px 12px; padding: 10px 12px; border-radius: var(--r-ctl); background: var(--inset); border: 1px solid var(--border); font-size: 12.5px; color: var(--text-2); }
+.tmnote > svg { flex: none; margin-top: 1px; color: var(--muted); }
+.tmnote b { display: block; margin-bottom: 2px; font-weight: 600; color: var(--text); }
+.tmnote .tmlinks { display: flex; gap: 14px; margin-top: 8px; }
+.tmnote .link { border: 0; background: none; padding: 0; font-size: 12.5px; cursor: pointer; }
+.tmwarn { margin: 11px 13px 0; padding: 10px 12px; border-radius: var(--r-ctl); background: var(--amber-soft); border: 1px solid color-mix(in srgb, var(--amber) 34%, var(--border)); font-size: 12.5px; color: var(--text-2); }
+.tmwarn b { display: flex; align-items: center; gap: 7px; font-weight: 600; color: var(--text); }
+.tmwarn b svg { color: var(--amber); flex: none; }
+.tmwarn p { margin: 5px 0 0; }
+.tmallow { display: flex; align-items: center; gap: 8px; margin-top: 9px; flex-wrap: wrap; }
+.tmallow .sw2 { width: 40px; }
+.tmallow .lab { font-size: 12.5px; font-weight: 600; }
+.tmallow .sub { flex-basis: 100%; }
+.tmodel .btn.soft { background: var(--primary-soft); border-color: var(--soft-btn-border); color: var(--primary); }
+.tmodel .btn.soft:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 14%, var(--surface)); border-color: var(--primary); }
+@media (max-width: 700px) {
+  .tmseg .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; width: 100%; }
+  .tmseg .seg button { height: 36px; padding: 0 8px; }
+  .tmodel .fbar .cbtns { width: 100%; }
+  .tmodel .fbar .cbtns .btn { flex: 1; height: 36px; }
+  .tmodel .field, .tmodel .pkf { width: 100%; height: 36px; }
+  .tm dd { flex-wrap: wrap; }
+  .tm .pkwrap { flex: 1 1 100%; }
+  .tm .sub { flex-basis: 100%; }
+}
+
+/* ===================== P3.8 · S5 (change 38, approved): clean up a transcript ===================== */
+/* 38f: the toolbar wraps instead of clipping at 1280 and scrolling sideways at 390 (owner-approved). */
+.acts.tb { flex-wrap: wrap; row-gap: 8px; }
+.acts.tb .tgrow { display: none; }
+.acts.tb .tgrp-docs { margin-left: auto; }
+.acts.tb .tgrp-text { min-width: 0; }
+.cl-btn .i { width: 13px; height: 13px; }
+.cl-btn .cnt { font-family: var(--mono); font-size: 11.5px; font-feature-settings: normal; opacity: .85; }
+.clsw { font-size: 12px; font-weight: 500; color: var(--text-2); white-space: nowrap; }
+.seg.vt.cl-seg button { padding: 0 12px; }
+/* Running: a 2 px progress line on the bottom edge of the sticky bar (no extra row). */
+.actsbar.clrun:after { content: ""; position: absolute; left: 0; bottom: -1px; height: 2px; width: var(--clp, 0%); background: var(--primary); border-radius: 0 2px 2px 0; transition: width .3s; }
+/* The state line under the toolbar. */
+.cunote { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; padding: 9px 13px; font-size: 12.5px;
+  color: var(--text-2); background: var(--surface); border-bottom: 1px solid var(--border); }
+.cunote > svg { flex: none; }
+.cunote.ok { background: var(--green-soft); border-bottom-color: color-mix(in srgb, var(--green) 28%, var(--border)); color: var(--green-ink); }
+.cunote.err { background: var(--red-soft); border-bottom-color: color-mix(in srgb, var(--red) 30%, var(--border)); color: var(--red); }
+.cunote.info { background: var(--inset); }
+.cunote.confirm { background: var(--red-soft); border-bottom-color: color-mix(in srgb, var(--red) 35%, var(--border)); color: var(--text); }
+.cunote.ask { background: var(--amber-soft); border-bottom-color: color-mix(in srgb, var(--amber) 35%, var(--border)); color: var(--text); }
+.cunote .sp { flex: 1 1 auto; }
+.cunote b { font-weight: 600; }
+.cunote code { font: 12px var(--mono); font-feature-settings: normal; }
+.cunote .btn { height: 26px; font-size: 12px; }
+.cunote .iconbtn { color: currentColor; opacity: .8; }
+/* Changed words in the cleaned text: a shape signal (dotted underline), not colour alone. */
+.segs li.cchg { box-shadow: inset 2px 0 0 var(--green-ink); }
+.cdw { text-decoration: underline dotted var(--green-ink); text-underline-offset: 3px; text-decoration-thickness: 1.5px; }
+.cdw[data-tip] { position: relative; cursor: help; }
+.cdw[data-tip]:hover:after, .cdw.tipshow:after { content: attr(data-tip); position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 8;
+  max-width: min(240px, calc(100vw - 40px)); white-space: normal; overflow-wrap: anywhere;
+  background: var(--text); color: var(--surface); font-size: 11.5px; font-weight: 500;
+  padding: 4px 8px; border-radius: var(--r-chip); box-shadow: 0 4px 14px rgba(16, 24, 40, .25); }
+/* 38d: near the right edge the tooltip flips so it stays inside the card. */
+.cdw[data-side=end][data-tip]:hover:after, .cdw[data-side=end].tipshow:after { left: auto; right: 0; }
+.menu .mh .micro { font-size: 10px; }
+.menu .mh .sub2 { font-size: 11.5px; color: var(--muted); }
+.tlab .clchip { margin-left: 5px; text-transform: none; letter-spacing: 0; color: var(--primary); }
+@media (max-width: 1180px) {
+  .acts.tb .tgrp-docs { flex-basis: 100%; margin-left: 0; }
+}
+@media (max-width: 700px) {
+  /* undo the sideways scroller for this toolbar: every action is one tap away (38f) */
+  .actsbar .acts.tb { flex-wrap: wrap; overflow-x: visible; -webkit-mask-image: none; mask-image: none; }
+  .acts.tb .tgrp { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+  .acts.tb .seg.vt { flex: 1 1 auto; }
+  .acts.tb .seg.vt button { flex: 1; padding: 0 9px; font-size: 12.5px; }
+  .acts.tb .tgrp-docs .split { width: 100%; }
+  .acts.tb .tgrp-docs .split > .btn:first-child { flex: 1 1 auto; }
+  .cunote { padding: 10px 14px; }
+  .cunote .btn { flex: 1 1 auto; }
+  .cunote .sp { display: none; }
+}
+/* change 37: the no-model hint sits under its field, like the mockup */
+.tm .tmsub { flex-basis: 100%; }
+/* change 37: the built-in model's path when it is not downloaded */
+.tm-path { margin-top: 6px; }
+.tm-path code { font: 11.5px var(--mono); font-feature-settings: normal; overflow-wrap: anywhere; color: var(--muted); }
+/* change 37: the cloud Test confirm sits inside the card, above the footer */
+.tmodel .confirm { margin: 11px 13px 0; }

@@ -1,0 +1,407 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, ApiError } from "../api/client";
+import { loadDetail, upsertJob, useStore } from "../api/store";
+import type { CleanedSegment, Cleanup, Job, JobDetail } from "../api/types";
+import {
+  cloudAskText,
+  diffOf,
+  failureText,
+  normaliseCleanup,
+  type SegmentDiff,
+} from "../lib/cleanup";
+import { cloudLabel } from "../lib/textmodel";
+import { Icon } from "./Icons";
+
+/**
+ * Design change 38 (approved): **Clean up transcript** on a finished job.
+ *
+ * The original is never touched: a clean-up is a second copy (`segments_cleaned`), and the Original |
+ * Cleaned switch picks which one is shown and exported (D9). The view always opens on Original (D8);
+ * nothing flips by itself. The backend also stores the switch (`PATCH {cleanup_mode}`) so documents and
+ * exports follow it; this hook keeps the view state and drives the polls.
+ */
+
+export type CleanupMode = "original" | "cleaned";
+
+export type CleanupAction = "viewCleaned" | "tryAgain" | "dismiss" | "cancel" | "remove" | "send" | "retryLoad" | "setUp";
+
+/** One row under the toolbar. `tone` picks the colour + icon; `actions` says which buttons it gets. */
+export interface CleanupNote {
+  tone: "info" | "ok" | "err" | "confirm" | "ask";
+  lead?: string;
+  text?: string;
+  /** Rendered as `<code>` at the end of `text` (the `…_cleaned.txt` note). */
+  code?: string;
+  actions: CleanupAction[];
+}
+
+export interface CleanupController {
+  cleanup: Cleanup | null;
+  cleaned: CleanedSegment[] | null;
+  mode: CleanupMode;
+  showChanges: boolean;
+  busy: boolean;
+  note: CleanupNote | null;
+  /** Only when Show changes is on (built once from the backend's per-line diff). */
+  diff: SegmentDiff | null;
+  start: () => void;
+  /** Opens the inline "Remove the cleaned text?" confirm. */
+  remove: () => void;
+  flip: (mode: CleanupMode) => void;
+  setShowChanges: (v: boolean) => void;
+  dismiss: () => void;
+  act: (a: CleanupAction) => void;
+}
+
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** A 409 that means "you cannot start yet", versus a surprise (already running, not finished). */
+const cannotStart = (e: unknown) =>
+  e instanceof ApiError && e.status === 409 && !/already running|not finished|no transcript/i.test(e.message);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export function useCleanup(job: JobDetail): CleanupController {
+  const settings = useStore((s) => s.settings);
+  const providers = useStore((s) => s.providers);
+  const [cleanup, setCleanup] = useState<Cleanup | null>(job.cleanup ?? null);
+  const [cleaned, setCleaned] = useState<CleanedSegment[] | null>(job.segments_cleaned ?? null);
+  const [mode, setMode] = useState<CleanupMode>("original");
+  const [showChanges, setShow] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState<"remove" | "cloud" | null>(null);
+  const [notice, setNotice] = useState<{ kind: "nomodel" | "blocked" | "loadErr" | "removeErr" | "cleanedLoading"; detail?: string } | null>(null);
+  const [dismissed, setDismissed] = useState<"done" | "failed" | null>(null);
+  const alive = useRef(true);
+  const pollId = useRef<number | null>(null);
+  /** One poll chain at a time: a job opened mid-clean-up resumes watching it. */
+  const polling = useRef(false);
+  /** The stored switch is reconciled once per job open (see the effect below). */
+  const reconciled = useRef<string | null>(null);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      if (pollId.current != null) window.clearTimeout(pollId.current);
+    };
+  }, []);
+
+  // Opening another job starts clean: Original, no diff, no stale notes (D8).
+  useEffect(() => {
+    setCleanup(job.cleanup ?? null);
+    setCleaned(job.segments_cleaned ?? null);
+    setMode("original");
+    setShow(false);
+    setBusy(false);
+    setConfirm(null);
+    setNotice(null);
+    setDismissed(null);
+    reconciled.current = null;
+  }, [job.id]);
+
+  /**
+   * D8/D9: the view opens on Original. If the job was left on Cleaned, put the stored switch back so
+   * downloads and documents agree with the screen (the export links also carry an explicit `cleaned=0`).
+   * Once per job: a later flip is the owner's move and must not be undone.
+   */
+  useEffect(() => {
+    if (!job.cleanup || reconciled.current === job.id) return;
+    reconciled.current = job.id;
+    if (job.cleanup.mode === "cleaned") {
+      void api.setCleanupMode(job.id, "original").then((j) => upsertJob(j)).catch(() => {});
+    }
+  }, [job.id, job.cleanup]);
+
+  // Opening another job stops watching the previous one's clean-up.
+  useEffect(
+    () => () => {
+      if (pollId.current != null) window.clearTimeout(pollId.current);
+      polling.current = false;
+    },
+    [job.id],
+  );
+
+  // A store update (SSE / detail reload) brings the backend's own clean-up fields in.
+  useEffect(() => {
+    if (job.cleanup) setCleanup(job.cleanup);
+    if (job.segments_cleaned?.length) setCleaned(job.segments_cleaned);
+  }, [job.cleanup, job.segments_cleaned]);
+
+  const schedule = useCallback((id: string) => {
+    if (polling.current) return;
+    polling.current = true;
+    if (pollId.current != null) window.clearTimeout(pollId.current);
+    const tick = async (failures: number) => {
+      await sleep(1500);
+      if (!alive.current) return;
+      let next: Cleanup | null = null;
+      try {
+        next = normaliseCleanup(await api.cleanupState(id));
+      } catch {
+        if (failures + 1 >= 3) {
+          polling.current = false;
+          setBusy(false);
+          setNotice({ kind: "loadErr" });
+          setCleanup((c) => (c ? { ...c, status: "failed", error: "Couldn't read the clean-up." } : c));
+          return;
+        }
+        pollId.current = window.setTimeout(() => void tick(failures + 1), 0);
+        return;
+      }
+      if (!alive.current) return;
+      if (next) setCleanup(next);
+      if (next?.status === "running") {
+        pollId.current = window.setTimeout(() => void tick(0), 0);
+        return;
+      }
+      polling.current = false;
+      setBusy(false);
+      setNotice(null);
+      // The cleaned lines themselves only come with the job detail, not with the summary.
+      void loadDetail(id);
+    };
+    pollId.current = window.setTimeout(() => void tick(0), 0);
+  }, []);
+
+  // A job opened while its clean-up is still running keeps watching it (not only after a POST here).
+  useEffect(() => {
+    if (cleanup?.status === "running") schedule(job.id);
+  }, [cleanup?.status, job.id, schedule]);
+
+  const run = useCallback(
+    async (confirmCloud = false) => {
+      setConfirm(null);
+      setNotice(null);
+      setDismissed(null);
+      if (mode === "cleaned") {
+        setMode("original");
+        setShow(false);
+        void api.setCleanupMode(job.id, "original").catch(() => {});
+      }
+      setBusy(true);
+      try {
+        const res: Job = await api.cleanup(job.id, confirmCloud);
+        if (!alive.current) return;
+        const c = normaliseCleanup(res.cleanup);
+        if (c) setCleanup(c);
+        if (!c || c.status === "running") schedule(job.id);
+        else setBusy(false);
+      } catch (e) {
+        if (!alive.current) return;
+        setBusy(false);
+        // A stale screen (the source went cloud after this page loaded) still gets its consent step.
+        if (e instanceof ApiError && e.status === 409 && /confirm/i.test(e.message)) {
+          setConfirm("cloud");
+          return;
+        }
+        if (cannotStart(e)) {
+          const m = errText(e);
+          // "Cloud clean-up is off" / "Confirm…" are their own instructions, not the no-model copy.
+          setNotice(/cloud|confirm/i.test(m) ? { kind: "blocked", detail: m } : { kind: "nomodel", detail: m });
+          return;
+        }
+        if (e instanceof ApiError && e.status === 409) {
+          setNotice({ kind: "blocked", detail: e.message });
+          return;
+        }
+        setCleanup({ status: "failed", progress: 0, batches: 0, batches_done: 0, failed_batches: 0, lines_changed: 0, words_changed: 0, provider: null, model: null, error: errText(e), sec: null, created_at: "", mode: "original" });
+      }
+    },
+    [job.id, mode, schedule],
+  );
+
+  const loadCleaned = useCallback(async () => {
+    setNotice({ kind: "cleanedLoading" });
+    try {
+      const d = await loadDetail(job.id);
+      if (!alive.current) return;
+      if (d?.segments_cleaned?.length) {
+        setCleaned(d.segments_cleaned);
+        setNotice(null);
+        return;
+      }
+      setNotice({ kind: "loadErr" });
+    } catch {
+      if (alive.current) setNotice({ kind: "loadErr" });
+    }
+  }, [job.id]);
+
+  const flip = useCallback(
+    (m: CleanupMode) => {
+      setMode(m);
+      if (m === "original") setShow(false);
+      // The backend stores the switch so exports and documents follow it (D9). A failed PATCH is not fatal
+      // here because every export link carries `?cleaned=1` explicitly.
+      void api.setCleanupMode(job.id, m).then((j) => upsertJob(j)).catch(() => {});
+      if (m === "cleaned" && !cleaned) void loadCleaned();
+    },
+    [job.id, cleaned, loadCleaned],
+  );
+
+  const start = useCallback(() => {
+    if (busy) return;
+    // Cloud asks every time (D3), even when the Wording switch is on.
+    if (settings?.text_model_source === "cloud") setConfirm("cloud");
+    else void run();
+  }, [busy, settings?.text_model_source, run]);
+
+  const remove = useCallback(async () => {
+    setBusy(true);
+    try {
+      await api.removeCleanup(job.id);
+      if (!alive.current) return;
+      setCleanup(null);
+      setCleaned(null);
+      setMode("original");
+      setShow(false);
+      setConfirm(null);
+      setNotice(null);
+      setDismissed(null);
+    } catch (e) {
+      if (alive.current) {
+        setConfirm(null);
+        setNotice({ kind: "removeErr", detail: errText(e) });
+      }
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  }, [job.id]);
+
+  const dismiss = useCallback(() => {
+    if (cleanup?.status === "done") setDismissed("done");
+    else if (cleanup?.status === "failed") setDismissed("failed");
+    setNotice((n) => (n && n.kind !== "cleanedLoading" ? null : n));
+  }, [cleanup?.status]);
+
+  const act = useCallback(
+    (a: CleanupAction) => {
+      if (a === "cancel") return setConfirm(null);
+      if (a === "remove") return void remove();
+      if (a === "send") return void run(true);
+      if (a === "dismiss") return dismiss();
+      if (a === "viewCleaned") {
+        setDismissed("done");
+        flip("cleaned");
+        return;
+      }
+      if (a === "tryAgain") return start();
+      if (a === "retryLoad") return void loadCleaned();
+    },
+    [remove, run, dismiss, flip, start, loadCleaned],
+  );
+
+  const cloudTitle = cloudAskText(
+    job.segments ?? [],
+    cloudLabel(providers, settings?.text_model_provider_id, settings?.text_model_name),
+  );
+
+  const note: CleanupNote | null = (() => {
+    if (confirm === "remove")
+      return {
+        tone: "confirm",
+        lead: "Remove the cleaned text?",
+        text: "The original transcript stays, and exports go back to the original.",
+        actions: ["cancel", "remove"],
+      };
+    if (confirm === "cloud")
+      return { tone: "ask", lead: cloudTitle, text: "The text leaves this machine.", actions: ["cancel", "send"] };
+    if (notice?.kind === "nomodel")
+      return {
+        tone: "err",
+        lead: "No text model yet.",
+        text: "Set one up in Wording to clean up a transcript.",
+        actions: ["setUp", "dismiss"],
+      };
+    if (notice?.kind === "blocked")
+      return { tone: "err", text: notice.detail, actions: ["dismiss"] };
+    if (notice?.kind === "removeErr")
+      return {
+        tone: "err",
+        text: `Couldn't remove the cleaned text.${notice.detail ? ` ${notice.detail}` : ""}`,
+        actions: ["dismiss"],
+      };
+    if (cleanup?.status === "failed" && dismissed !== "failed") {
+      const f = failureText(cleanup.error);
+      return { tone: "err", lead: f.lead, text: f.text, actions: ["tryAgain", "dismiss"] };
+    }
+    if (cleanup?.status === "done" && dismissed !== "done")
+      return {
+        tone: "ok",
+        lead: "Cleaned text is ready",
+        text: cleanup.lines_changed != null ? `· ${cleanup.lines_changed} ${cleanup.lines_changed === 1 ? "line" : "lines"} changed` : undefined,
+        actions: ["viewCleaned", "dismiss"],
+      };
+    if (notice?.kind === "loadErr")
+      return { tone: "err", text: "Couldn't load the cleaned text.", actions: ["retryLoad", "dismiss"] };
+    if (notice?.kind === "cleanedLoading" && mode === "cleaned")
+      return { tone: "info", text: "Loading the cleaned text…", actions: [] };
+    if (mode === "cleaned")
+      return {
+        tone: "info",
+        text: "Exports and documents use the cleaned text — files are saved as ",
+        code: "…_cleaned.txt",
+        actions: [],
+      };
+    return null;
+  })();
+
+  const diff = useMemo(
+    () => (showChanges && mode === "cleaned" && cleaned ? diffOf(cleaned) : null),
+    [showChanges, mode, cleaned],
+  );
+
+  return {
+    cleanup,
+    cleaned,
+    mode,
+    showChanges,
+    busy,
+    note,
+    diff,
+    start,
+    remove: () => setConfirm("remove"),
+    flip,
+    setShowChanges: setShow,
+    dismiss,
+    act,
+  };
+}
+
+/** The state line under the toolbar (`.cunote`, change 38). */
+export function CleanupNoteBar({ note, onAction }: { note: CleanupNote; onAction: (a: CleanupAction) => void }) {
+  const icon = note.tone === "ok" ? "check" : note.tone === "info" ? "note" : "alert";
+  return (
+    <div className={`cunote ${note.tone}`} role={note.tone === "err" ? "alert" : "status"} aria-live="polite">
+      <Icon name={icon} />
+      <span>
+        {note.lead && <b>{note.lead}</b>}
+        {note.lead && note.text ? " " : ""}
+        {note.text}
+        {note.code && <code className="mono">{note.code}</code>}
+        {note.code && "."}
+      </span>
+      <span className="sp" />
+      {note.actions.map((a) => {
+        if (a === "dismiss")
+          return (
+            <button key={a} type="button" className="iconbtn" aria-label="Dismiss" onClick={() => onAction(a)}>
+              <Icon name="x" />
+            </button>
+          );
+        if (a === "setUp")
+          return (
+            <a key={a} className="btn sm" href="#/system?tab=text">Set up a text model</a>
+          );
+        return (
+          <button
+            key={a}
+            type="button"
+            className={`btn sm${a === "remove" ? " dangerfill" : ""}`}
+            onClick={() => onAction(a)}
+          >
+            {{ viewCleaned: "View cleaned", tryAgain: "Try again", cancel: "Cancel", remove: "Remove", send: "Send and clean up", retryLoad: "Retry" }[a] ?? a}
+          </button>
+        );
+      })}
+    </div>
+  );
+}

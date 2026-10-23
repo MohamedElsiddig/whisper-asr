@@ -31,7 +31,8 @@ describe("change 18: header + grouped toolbar", () => {
     fireEvent.click(screen.getByRole("button", { name: /Download/ }));
     const items = within(screen.getByRole("menu", { name: "Download" })).getAllByRole("menuitem");
     expect(items.map((i) => i.textContent)).toEqual([".txtplain text", ".txtwith timestamps", ".srtsubtitles", ".vttweb subtitles", ".jsonsegments"]);
-    expect(items[1]).toHaveAttribute("href", "/api/jobs/j1/export.txt?timestamps=1");
+    // change 38: the copy is always explicit (cleaned=0), never left to the job's stored switch
+    expect(items[1]).toHaveAttribute("href", "/api/jobs/j1/export.txt?timestamps=1&cleaned=0");
     expect(items[0]).toHaveAttribute("download");
   });
   it("Copy ▾ copies with timestamps and speakers for two-channel jobs", async () => {

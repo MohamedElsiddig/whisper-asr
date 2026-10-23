@@ -1,4 +1,4 @@
-import type { Health, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode } from "./types";
+import type { Cleanup, Health, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 
 export class ApiError extends Error {
@@ -149,7 +149,8 @@ export const api = {
   cancel: (id: string) => req<Job>(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   retry: (id: string) => req<Job>(`/api/jobs/${encodeURIComponent(id)}/retry`, { method: "POST" }),
   remove: (id: string) => req<void>(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  // Without provider_id the backend uses the default document provider.
+  // Without provider_id the backend uses the default document provider. Change 38: documents follow the
+  // job's stored `cleanup_mode` (PATCH /api/jobs/{id}), not a flag on this call (D9).
   documents: (id: string, providerId?: string) =>
     req<Job>(`/api/jobs/${encodeURIComponent(id)}/documents`, providerId ? json("POST", { provider_id: providerId }) : { method: "POST" }),
   providers: () => req<Provider[]>("/api/providers"),
@@ -199,12 +200,37 @@ export const api = {
   resolveLink: async (url: string): Promise<LinkPreview> =>
     normalisePreview(await linkReq<unknown>("/api/link/resolve", json("POST", { url })), url),
   fromUrl: (i: LinkJobInput) => linkReq<Job>("/api/jobs/from-url", json("POST", i)),
+  // P3.8 · S5 (change 37): the text model that cleans up / translates a transcript. The payload is
+  // normalised by lib/textmodel.ts (the card degrades to "not set up" when a field is missing).
+  textModel: () => req<TextModelState>("/api/textmodel"),
+  saveTextModel: (patch: TextModelPatch) => req<TextModelState>("/api/textmodel", json("PUT", patch)),
+  textModelModels: (source: TextModelSource, refresh = false) =>
+    req<TextModelProbe>(`/api/textmodel/models?source=${encodeURIComponent(source)}${refresh ? "&refresh=1" : ""}`),
+  testTextModel: () => req<TextModelTest>("/api/textmodel/test", { method: "POST" }),
+  // P3.8 · S5 (change 38): clean up a finished transcript, read its state, drop the cleaned copy, and say
+  // which copy the exports/documents use. 409 when no text model is set up; cloud needs confirm_cloud.
+  cleanup: (id: string, confirmCloud = false) =>
+    req<Job>(
+      `/api/jobs/${encodeURIComponent(id)}/cleanup`,
+      confirmCloud ? json("POST", { confirm_cloud: true }) : { method: "POST" },
+    ),
+  cleanupState: (id: string) => req<Cleanup>(`/api/jobs/${encodeURIComponent(id)}/cleanup`),
+  removeCleanup: (id: string) => req<void>(`/api/jobs/${encodeURIComponent(id)}/cleanup`, { method: "DELETE" }),
+  setCleanupMode: (id: string, mode: "original" | "cleaned") =>
+    req<Job>(`/api/jobs/${encodeURIComponent(id)}`, json("PATCH", { cleanup_mode: mode })),
 };
 
 export const urls = {
   audio: (id: string) => `/api/jobs/${encodeURIComponent(id)}/audio`,
-  exportFile: (id: string, fmt: "txt" | "srt" | "vtt" | "json", timestamps = false) =>
-    `/api/jobs/${encodeURIComponent(id)}/export.${fmt}${timestamps ? "?timestamps=1" : ""}`,
+  /**
+   * Change 38 (D9): `cleaned` exports the cleaned copy and names the file `…_cleaned.txt`. The flag is
+   * **always explicit** (`1` or `0`): with no flag the backend follows the job's stored mode, and the
+   * screen could be showing the other copy.
+   */
+  exportFile: (id: string, fmt: "txt" | "srt" | "vtt" | "json", timestamps = false, cleaned = false) => {
+    const q = [timestamps ? "timestamps=1" : "", `cleaned=${cleaned ? 1 : 0}`].filter(Boolean).join("&");
+    return `/api/jobs/${encodeURIComponent(id)}/export.${fmt}?${q}`;
+  },
   events: "/api/events",
   /** Change 33: the vocabulary download (client-side fallback is not needed — the file comes from the API). */
   vocabularyExport: (format: "txt" | "json") => `/api/vocabulary/export?format=${format}`,

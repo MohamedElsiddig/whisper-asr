@@ -48,6 +48,16 @@ retention, non-blocking boot backfill, `app/tests/test_search.py`). The Search p
 `/api/health`, `app/tests/test_imports.py`). The dialog, the fetching card and the Settings row (change 36)
 are frontend work against `docs/API-CONTRACT.md` → "Link import".
 
+**S5 backend — done 2026-10-23** (`text_models.py`: four sources — LM Studio, Ollama, the Mac's built-in
+mlx-lm model, cloud — with detection on demand only and a 60 s cache; `cleanup.py`: the numbered-line
+protocol, a locked system prompt, 6000-char batches, per-line length guards, the >30% failure threshold,
+aligned segments in `cleanups`, `jobs.cleanup_status/mode`, the Original/Cleaned switch, exports and
+documents following it; `textmodel_api.py` + `/api/jobs/{id}/cleanup`; `features` on `/api/health`;
+`worker/worker.py` `POST /text/generate` + `/health text_models` — untested on Linux, the native worker has
+no Linux tests. Tests: `app/tests/test_text_models.py`, `app/tests/test_cleanup.py`). The Text model card
+(change 37) and the job toolbar's Text group (change 38) are frontend work against
+`docs/API-CONTRACT.md` → "Text model + Clean up".
+
 ## Owner decisions (23 Oct)
 
 - **D1 = A**: built-in text model on the **Mac only** (`mlx-lm` in the existing worker env + a

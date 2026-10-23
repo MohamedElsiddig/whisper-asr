@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .auth import MAX_PASSWORD_LEN, MIN_PASSWORD_LEN
+from .cleanup import CleanupError
 from .docs_gen.prompt_store import PromptInvalid, PromptStore
 from .docs_gen.prompts import KINDS
 from .docs_gen.service import DocsConflict, DocsNotFound
@@ -104,8 +105,9 @@ class CompareRequest(BaseModel):
 
 
 class JobPatch(BaseModel):
-    """PATCH /api/jobs/{id}: only `marks` is editable (P3.5)."""
+    """PATCH /api/jobs/{id}: `marks` (P3.5) and the Original | Cleaned switch (P3.8 S5)."""
     marks: list[dict] | None = None
+    cleanup_mode: Literal["original", "cleaned"] | None = None
 
 
 class LiveCreate(BaseModel):
@@ -122,6 +124,9 @@ class PromptPut(BaseModel):
 
 class DocumentsRequest(BaseModel):
     provider_id: str | None = None
+    # P3.8 S5: the console passes its current view, so a reload that reopens on Original cannot generate
+    # documents from the cleaned copy (absent = follow the job's stored cleanup_mode).
+    cleaned: bool | None = None
 
 
 class ProviderCreate(BaseModel):
@@ -199,6 +204,11 @@ def build_router() -> APIRouter:
                 svc.store.set_marks(job_id, parse_marks(fields["marks"] or []))
             except MarksInvalid as e:
                 return _err(422, str(e))
+        if "cleanup_mode" in fields:
+            try:
+                svc.cleanup.set_mode(job_id, fields["cleanup_mode"])
+            except CleanupError as e:
+                return _err(e.status, str(e))
         return svc.runner.publish(job_id)
 
     # ---------------- A/B compare (P3.7, change 26); /compare is an alias of POST /variants
@@ -274,15 +284,18 @@ def build_router() -> APIRouter:
                             headers={"Cache-Control": "private, max-age=3600"})
 
     @r.get("/jobs/{job_id}/export.{fmt}")
-    async def export(request: Request, job_id: str, fmt: str, timestamps: int = 0):
+    async def export(request: Request, job_id: str, fmt: str, timestamps: int = 0,
+                     cleaned: int | None = Query(None, ge=0, le=1)):
+        """`cleaned=1`/`0` picks the copy for this download; absent, the job's stored switch decides (D9).
+        Cleaned files are named `…_cleaned`."""
         svc = _svc(request)
         row = _job_or_404(svc, job_id)
         if fmt not in ("txt", "srt", "vtt", "json"):
             raise HTTPException(404, "format must be txt, srt, vtt or json")
-        segs = svc.store.segments(job_id)
+        segs, is_cleaned = svc.cleanup.segments_for_export(job_id, None if cleaned is None else bool(cleaned))
         marks = svc.store.marks(job_id)
         lang = row["language_detected"] or row["language_req"]
-        stem = row["filename"].rsplit(".", 1)[0].replace(" ", "_")
+        stem = row["filename"].rsplit(".", 1)[0].replace(" ", "_") + ("_cleaned" if is_cleaned else "")
         if fmt == "txt":
             body = to_timestamped(segs, row["filename"], lang, marks=marks) if timestamps else to_text(segs)
             media = "text/plain; charset=utf-8"
@@ -292,7 +305,13 @@ def build_router() -> APIRouter:
         elif fmt == "vtt":
             body, media, name = to_vtt(segs, marks), "text/vtt; charset=utf-8", f"{stem}.vtt"
         else:
-            body, media, name = to_json(svc.store.detail(job_id)), "application/json", f"{stem}.json"
+            detail = svc.store.detail(job_id)
+            # the JSON export carries the copy it was asked for, once (no duplicate `segments_cleaned`)
+            detail.pop("segments_cleaned", None)
+            if is_cleaned:
+                detail["segments"] = segs
+                detail["exported"] = "cleaned"
+            body, media, name = to_json(detail), "application/json", f"{stem}.json"
         return Response(body, media_type=media, headers={"Content-Disposition": content_disposition(name)})
 
     # ---------------- live transcription (P3.5)
@@ -337,7 +356,8 @@ def build_router() -> APIRouter:
     async def documents(request: Request, job_id: str, body: DocumentsRequest | None = None):
         svc = _svc(request)
         try:
-            job = svc.docs.start(job_id, body.provider_id if body else None)
+            job = svc.docs.start(job_id, body.provider_id if body else None,
+                                 cleaned=body.cleaned if body else None)
         except DocsNotFound:
             raise HTTPException(404, "job not found")
         except DocsConflict as e:

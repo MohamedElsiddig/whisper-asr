@@ -182,7 +182,8 @@ export function upsertJob(j: Job, mergeDetail = true) {
   set((s) => {
     const jobs = s.jobs.slice();
     const i = jobs.findIndex((x) => x.id === j.id);
-    const { segments: _drop, ...plain } = j as JobDetail;
+    // `segments` and `segments_cleaned` are detail-only: a Job payload must not wipe them.
+    const { segments: _drop, segments_cleaned: _drop2, ...plain } = j as JobDetail;
     if (i >= 0) jobs[i] = { ...jobs[i], ...plain };
     else {
       jobs.unshift(plain);

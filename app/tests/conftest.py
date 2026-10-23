@@ -39,6 +39,12 @@ class FakeWorker:
         self.detect_fail: str | None = None
         self.detect_calls: list[dict] = []
         self.model_present = True
+        # P3.8 S5: the built-in text model on this (native) worker
+        self.text_calls: list[dict] = []
+        self.text_fail: str | None = None
+        self.text_reply = "OK"
+        self.text_installed = True
+        self.text_model = "mlx-community/Qwen2.5-3B-Instruct-4bit"
         # P3.7: repo ids of the models downloaded on this fake worker
         self.installed = {"mlx-community/whisper-large-v3-turbo", "mlx-community/whisper-large-v3-mlx"}
         self.legacy = False      # a worker from before P3.7: /health has no `models` (ignores X-Options model)
@@ -74,7 +80,17 @@ class FakeWorker:
                 "models": [{"id": m, "name": m.rsplit("/", 1)[-1], "present": m in self.installed, "loaded": False,
                             "size_bytes": 1000} for m in ("mlx-community/whisper-large-v3-turbo",
                                                           "mlx-community/whisper-large-v3-mlx")],
-                "models_root": "/Users/test/.lmstudio/models", "models_root_kind": "lmstudio"}
+                "models_root": "/Users/test/.lmstudio/models", "models_root_kind": "lmstudio",
+                # P3.8 S5: the built-in clean-up model (Mac only)
+                "text_models": {"available": True, "installed": self.text_installed, "model": self.text_model,
+                                "loaded": False, "size_bytes": 2_100_000_000, "runtime": "metal · mlx-lm",
+                                "idle_unload_min": 5, "error": None}}
+
+    async def text_generate(self, system, user, max_tokens=1024, timeout=120.0):
+        self.text_calls.append({"system": system, "user": user, "max_tokens": max_tokens, "timeout": timeout})
+        if self.text_fail:
+            raise WorkerError(self.text_fail)
+        return self.text_reply
 
     async def set_config(self, idle):
         self.config_calls.append(idle)

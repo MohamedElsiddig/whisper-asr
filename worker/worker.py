@@ -10,6 +10,8 @@ Endpoints (see docs/API-CONTRACT.md, "Worker"):
   POST /unload      free the model now
   POST /config      {"idle_unload_min": number}
   POST /detect      body = PCM, optional X-Options {"model"}
+  POST /text/generate  {"system", "user", "max_tokens"} -> one clean-up batch from the built-in mlx-lm model
+                       (P3.8 S5; 409 while a transcription runs; untested on Linux — no mlx there)
 
 Models (decision 24/26): X-Options `model` (repo id or short name, default MODEL_ID) picks the model per request;
 up to WORKER_MAX_LOADED (2) stay loaded, least recently used dropped first, and each is unloaded after
@@ -61,6 +63,12 @@ DOWNLOAD_ALLOWLIST = tuple(x.strip() for x in os.environ.get(
     "WORKER_DOWNLOAD_ALLOWLIST", ",".join(KNOWN_MODELS)).split(",") if x.strip())
 SUGGESTED_SIZE = KNOWN_MODELS["mlx-community/whisper-large-v3-turbo"][1]
 MAX_LOADED = int(os.environ.get("WORKER_MAX_LOADED", "2"))   # models kept in GPU memory at once (LRU)
+# P3.8 S5: the built-in text model (mlx-lm) the app uses for Clean up. Mac only — owner decision D1: a CUDA
+# worker keeps its VRAM for Whisper. Loaded on the first POST /text/generate, unloaded after TEXT_IDLE_UNLOAD_MIN
+# idle minutes, so it does not hold memory between clean-ups.
+TEXT_MODEL_ID = os.environ.get("TEXT_MODEL_ID", "mlx-community/Qwen2.5-3B-Instruct-4bit")
+TEXT_MODEL_PATH = os.path.expanduser(os.environ.get("TEXT_MODEL_PATH", os.path.join(MODELS_ROOT, TEXT_MODEL_ID)))
+TEXT_IDLE_UNLOAD_MIN = float(os.environ.get("TEXT_IDLE_UNLOAD_MIN", "5"))
 # Test hook for the app's watchdog (never set for the default worker): the first /transcribe after start hangs,
 # once per marker file, so a supervised restart doesn't stall again.
 DEBUG_STALL_ONCE = os.environ.get("WORKER_DEBUG_STALL_ONCE") == "1"
@@ -85,6 +93,15 @@ def model_present(path=None):
     path = MODEL_PATH if path is None else path
     return os.path.isfile(os.path.join(path, "config.json")) and any(
         os.path.isfile(os.path.join(path, w)) for w in ("weights.safetensors", "weights.npz"))
+
+
+def text_model_present(path=None):
+    """True when the built-in text model folder looks loadable (mlx-lm accepts a local HF/MLX folder)."""
+    path = TEXT_MODEL_PATH if path is None else path
+    if not os.path.isfile(os.path.join(path, "config.json")):
+        return False
+    return any(os.path.isfile(os.path.join(path, w)) for w in
+               ("model.safetensors", "model.safetensors.index.json", "weights.safetensors", "weights.npz"))
 
 
 def model_ids():
@@ -425,10 +442,108 @@ class ModelState:
                           "reason": f"{self.device}, {round(self.total_mem / 2**30)} GB unified memory: "
                                     "large-v3-turbo fp16 on MLX"},
             "download": DOWNLOADER.snapshot(),
+            # P3.8 S5: the built-in clean-up model (the app hides Built-in when this worker is absent/CUDA)
+            "text_models": text_model_info(),
         }
 
 
 STATE = None  # set in main()
+
+
+class TextModelState:
+    """P3.8 S5: the built-in clean-up model (mlx-lm) — loaded on first use, unloaded after an idle spell.
+
+    It is a separate lock from `ModelState.busy`: `POST /text/generate` is refused while a transcription runs
+    (409), so the two never hold the GPU at once; and it is **not** counted in `WORKER_MAX_LOADED`, which
+    describes Whisper models. Availability is the model folder only (there is no download route for it yet).
+
+    On the Mac both may be resident between jobs (Whisper ~1.6 GB + the ~2 GB text model), which is why this
+    exists on the native worker only (owner decision D1). The mlx-lm path is exercised by the Mac's test run
+    only — there is no mlx on Linux, so it is untested there."""
+
+    def __init__(self, idle_unload_min):
+        self.idle_unload_min = idle_unload_min
+        self.lock = threading.Lock()
+        self.model = None
+        self.tokenizer = None
+        self.used = None
+        self.error = None
+
+    @property
+    def loaded(self):
+        return self.model is not None
+
+    def info(self):
+        present = text_model_present()
+        return {"available": True, "installed": present, "model": TEXT_MODEL_ID, "path": TEXT_MODEL_PATH,
+                "loaded": self.loaded, "idle_unload_min": self.idle_unload_min,
+                "size_bytes": _dir_bytes(TEXT_MODEL_PATH) if present else None,
+                "runtime": "metal · mlx-lm", "error": self.error}
+
+    def _load(self):
+        from mlx_lm import load
+        t = time.time()
+        self.model, self.tokenizer = load(TEXT_MODEL_PATH)
+        log.info("text model %s loaded in %.1fs, active=%d MB", TEXT_MODEL_ID, time.time() - t,
+                 mx.get_active_memory() >> 20)
+
+    def unload(self, reason):
+        if self.model is None:
+            return False
+        self.model = self.tokenizer = None
+        gc.collect()
+        mx.clear_cache()
+        log.info("text model %s unloaded (%s), active=%d MB", TEXT_MODEL_ID, reason, mx.get_active_memory() >> 20)
+        return True
+
+    def maybe_idle_unload(self):
+        if self.model is None or self.used is None:
+            return False
+        if time.time() - self.used < self.idle_unload_min * 60:
+            return False
+        if not self.lock.acquire(blocking=False):
+            return False
+        try:
+            if self.model is not None and self.used is not None and \
+                    time.time() - self.used >= self.idle_unload_min * 60:
+                return self.unload(f"idle {(time.time() - self.used) / 60:.1f} min")
+            return False
+        finally:
+            self.lock.release()
+
+    def generate(self, system, user, max_tokens=1024):
+        if not text_model_present():
+            raise HttpError(503, f"text_model_not_found: {TEXT_MODEL_PATH}")
+        from mlx_lm import generate as mlx_generate
+        with self.lock:
+            try:
+                if self.model is None:
+                    self._load()
+                messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+                prompt = self.tokenizer.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
+                t = time.time()
+                text = mlx_generate(self.model, self.tokenizer, prompt=prompt, max_tokens=max_tokens, verbose=False)
+                self.used = time.time()
+                self.error = None
+            except HttpError:
+                raise
+            except Exception as e:          # a missing mlx-lm, a bad model folder, OOM: report, never crash
+                self.error = f"{type(e).__name__}: {e}"[:500]
+                log.exception("text model generation failed")
+                raise HttpError(500, self.error)
+        return {"text": str(text), "model": TEXT_MODEL_ID, "sec": round(time.time() - t, 3)}
+
+
+TEXT_STATE = None  # set in main()
+
+
+def text_model_info():
+    state = TEXT_STATE
+    present = text_model_present()
+    return {"available": True, "installed": present, "model": TEXT_MODEL_ID, "path": TEXT_MODEL_PATH,
+            "loaded": bool(state and state.loaded), "idle_unload_min": TEXT_IDLE_UNLOAD_MIN,
+            "size_bytes": _dir_bytes(TEXT_MODEL_PATH) if present else None,
+            "runtime": "metal · mlx-lm", "error": getattr(state, "error", None)}
 
 
 class HttpError(Exception):
@@ -504,7 +619,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._dispatch({"/transcribe": self._transcribe, "/unload": self._unload, "/config": self._config,
                         "/download": self._download, "/download/cancel": self._download_cancel,
-                        "/detect": self._detect, "/shutdown": self._shutdown})
+                        "/detect": self._detect, "/shutdown": self._shutdown,
+                        "/text/generate": self._text_generate})
 
     # --- routes ---
     def _options(self):
@@ -589,6 +705,35 @@ class Handler(BaseHTTPRequestHandler):
         threading.Timer(0.2, lambda: os._exit(3)).start()
         return 202, {"shutting_down": True, "pid": os.getpid()}
 
+    def _text_generate(self):
+        """P3.8 S5: one clean-up batch through the built-in mlx-lm model. {"system","user","max_tokens"}.
+
+        Refused while a transcription is running (409): the text model is loaded outside `max_loaded`, and two
+        models resident on the same GPU is exactly the OOM the CUDA rule (D1) avoids on the worker side."""
+        try:
+            body = json.loads(self._read_body() or b"{}")
+        except ValueError:
+            raise HttpError(400, 'expected {"system", "user", "max_tokens"}')
+        if not isinstance(body, dict):
+            raise HttpError(400, 'expected {"system", "user", "max_tokens"}')
+        system, user = body.get("system") or "", body.get("user") or ""
+        if not isinstance(system, str) or not isinstance(user, str) or not user.strip():
+            raise HttpError(400, "system and user must be strings, and user must not be empty")
+        if len(system) > 8000 or len(user) > 64000:
+            raise HttpError(413, "system/user is too long")
+        max_tokens = body.get("max_tokens", 1024)
+        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= 8192:
+            raise HttpError(400, "max_tokens must be an integer 1..8192")
+        if STATE.busy.locked():
+            raise HttpError(409, "busy: a transcription is running")
+        if TEXT_STATE is None:
+            raise HttpError(503, "the text model is not initialised")
+        out = TEXT_STATE.generate(system, user, max_tokens)
+        log.info("text model answered %d chars in %.1fs (max_tokens=%d)", len(out["text"]), out["sec"], max_tokens)
+        if TEXT_IDLE_UNLOAD_MIN == 0:
+            TEXT_STATE.unload("idle_unload_min=0")
+        return 200, out
+
     def _unload(self):
         """Unload every model, or one: {"model": id}."""
         try:
@@ -632,24 +777,30 @@ def _idle_loop():
         time.sleep(10)
         try:
             STATE.maybe_idle_unload()
+            if TEXT_STATE is not None:
+                TEXT_STATE.maybe_idle_unload()
         except Exception:
             log.exception("idle check failed")
 
 
 def main():
-    global STATE
+    global STATE, TEXT_STATE
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if len(TOKEN) < 16:
         print("ERROR WORKER_TOKEN must be set (>= 16 chars); run `make init`", file=sys.stderr)
         sys.exit(2)
     if not model_present():
         log.warning("model not found: %s (jobs will fail until it exists)", MODEL_PATH)
+    if not text_model_present():
+        log.warning("built-in text model not found: %s (Clean up with Built-in will fail)", TEXT_MODEL_PATH)
     STATE = ModelState(_parse_idle(os.environ.get("MODEL_IDLE_UNLOAD_MIN", "5")))
+    TEXT_STATE = TextModelState(TEXT_IDLE_UNLOAD_MIN)
     threading.Thread(target=_idle_loop, daemon=True, name="idle-unload").start()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.daemon_threads = True
-    log.info("worker on http://%s:%d device=%s model=%s models_root=%s (%s) idle_unload_min=%s",
-             HOST, PORT, STATE.device, MODEL_PATH, MODELS_ROOT, MODELS_ROOT_KIND, STATE.idle_unload_min)
+    log.info("worker on http://%s:%d device=%s model=%s models_root=%s (%s) idle_unload_min=%s text_model=%s",
+             HOST, PORT, STATE.device, MODEL_PATH, MODELS_ROOT, MODELS_ROOT_KIND, STATE.idle_unload_min,
+             TEXT_MODEL_ID)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

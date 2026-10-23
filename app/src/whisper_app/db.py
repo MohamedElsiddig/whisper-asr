@@ -191,6 +191,10 @@ COLUMNS = [
     ("jobs", "fetch_progress", "REAL"),
     ("jobs", "fetch_bytes", "INTEGER"),
     ("jobs", "fetch_total", "INTEGER"),
+    # P3.8 S5 clean up: the run's state (NULL = never run; running | done | failed) and the view switch
+    # (original | cleaned). The cleaned segments live in `cleanups` (created by cleanup.CleanupService).
+    ("jobs", "cleanup_status", "TEXT"),
+    ("jobs", "cleanup_mode", "TEXT"),
 ]
 
 # Decision 30: under this much kept speech on the You channel (with some You segments filtered) = "no speech on

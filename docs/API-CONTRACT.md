@@ -39,6 +39,7 @@ interface Job {
   fetch_total: number | null;     // the download's total when the site reports it
   vocab_used?: string[];      // P3.8 S1: the vocabulary terms this job's prompt carried ([] = none / an API call)
   quiet?: Quiet | null;       // P3.8 S2: what the quiet-speech boost did (null = nothing measured; see "Quiet boost")
+  cleanup?: Cleanup | null;   // P3.8 S5: the cleaned copy (null = never cleaned up); see "Text model + Clean up"
   documents: { status: "none" | "running" | "done" | "failed"; error: string | null;
                provider_label: string | null;   // "Claude", "OpenCode Zen", "MCP client", ...
                model: string | null;
@@ -52,7 +53,9 @@ interface Segment { idx: number; start: number; end: number; text: string; }
 // Only with GET /api/jobs/{id}?include_filtered=1 (decision 21): every stored segment, plus
 //   filtered: boolean; filter_reason: "silent" | "filler" | "call_long_span" | null
 // Default responses, SSE `segments`, exports and documents contain kept segments only.
-interface JobDetail extends Job { segments: Segment[]; }
+interface JobDetail extends Job { segments: Segment[]; segments_cleaned?: CleanedSegment[]; }
+// segments_cleaned is present whenever a stored cleaned copy exists (P3.8 S5, see "Text model + Clean up") —
+// including after a failed re-run, which keeps the previous copy.
 
 interface Health {
   status: "healthy" | "degraded" | "worker_offline";
@@ -80,6 +83,10 @@ interface Health {
   queue: { waiting: number; running: number };
   limits: { max_upload_mb: number };
   ytdlp_version: string | null;   // P3.8 S4: "2026.10.21" (the dialog footer); null when yt-dlp is missing
+  features: { builtin_text_model: boolean; cloud_text_model: boolean; text_model_source: string };
+                                  // P3.8 S5: Built-in needs a positive MLX signal (false for a CUDA worker,
+                                  // even one whose /health has no `backend` key); cloud = a saved provider with
+                                  // a key and a model. Read without any request.
   decoding: string;           // "greedy decode · anti-loop on"
 }
 
@@ -105,6 +112,12 @@ interface Settings {
   import_enabled: boolean;     // default true (P3.8 S4, D4): "From a link"; false = no button and the API refuses
   import_max_minutes: number;  // default 180: the longest link audio (1..1440)
   import_max_mb: number;       // default 1024: the largest link download (1..51200)
+  text_model_source: "lmstudio" | "ollama" | "builtin" | "cloud";   // P3.8 S5, default "lmstudio"
+  text_model_base_url: string; // the local server's OpenAI-compatible URL ("" = the source's default)
+  text_model_name: string;     // the model id ("" = none chosen yet; Built-in ignores it)
+  text_model_provider_id: string | null;   // cloud only: a providers row (null = the first usable one)
+  text_model_cloud_allowed: boolean;       // default false (D3): the cloud switch; a confirm is still needed
+  cleanup_auto: boolean;       // default false (D8: manual). On = clean up every finished job; never cloud
   access_password_set: boolean;  // read-only: is the app-wide access password set (see "Authentication")?
 }
 // PUT /api/settings?dry_run=1 → { would_delete: { audio: n, transcripts: n, documents: n } } so the UI can confirm before shrinking a window.
@@ -157,6 +170,36 @@ ignored). An invalid `APP_PASSWORD` (after stripping, shorter than 8 or longer t
 reset-password` clears it for lockout recovery. The worker ports (native 9001, CUDA 9000) are **not**
 covered.
 
+## HTTPS (optional secure context, added 2026-10-23)
+
+Browsers only allow the microphone (`getUserMedia`) and the call recorder in a **secure context**
+(`https://` or `localhost`), so `http://<lan-ip>:8010` cannot record from a phone. An optional nginx proxy
+serves the *same* app over TLS; the plain HTTP service is untouched.
+
+| | Plain (always) | TLS (opt-in, `make tls` / `make up-tls`) |
+|---|---|---|
+| URL | `http://<host>:${APP_HOST_PORT:-9000}` (interface from `APP_BIND`) | `https://<host>:${APP_TLS_PORT:-8443}`, all interfaces |
+| Backend | the `app` container, `app:9000` | the same container, via the `app-tls` service (profile `tls`) |
+| Certificate | — | self-signed, `run/tls/server.crt` (git-ignored): SANs `localhost`, `127.0.0.1`, `::1`, the host name and its LAN addresses; 825 days, RSA 2048 |
+
+- **No API change.** Every route behaves identically on both origins; the web UI uses same-origin URLs, so
+  `/api`, `/api/events` (SSE), `/mcp`, `/v1` and `/openai/v1` work over HTTPS as-is. Event streams are not
+  buffered (`proxy_buffering off`, 1 h read timeout) and uploads are streamed to the app
+  (`proxy_request_buffering off`, `client_max_body_size 0`): `MAX_UPLOAD_MB` is still enforced by the app.
+- **Authentication:** proxied requests are not loopback, so the access password applies. The app still sees
+  the **proxy's** address, not the device's: the failed-attempt limiter shares one counter for every proxied
+  client (10 failures → `429` for the proxy, i.e. for all of them, for 5 minutes). `X-Forwarded-For` is
+  ignored by design — do **not** run uvicorn with `--proxy-headers`/`FORWARDED_ALLOW_IPS=*`, or a LAN client
+  could send `X-Forwarded-For: 127.0.0.1` and skip the password. For the same reason the proxy must never run
+  with `network_mode: host`: requests would then arrive from loopback and the password would be skipped
+  entirely.
+- **Not proxied:** the worker ports (native `9001`, CUDA `9000`). The console does not need them from a
+  phone; it talks to the app only.
+- **LAN only:** a self-signed certificate on a home network, not a production TLS setup. Each device accepts
+  the warning once; `FORCE=1 make tls` regenerates the certificate (e.g. after the LAN address changed) and
+  `TLS_HOSTS="10.0.0.5 nas.local"` adds names/addresses to it.
+
+
 ## Endpoints (`/api`)
 
 | Method | Path | Body / query | Returns |
@@ -170,8 +213,8 @@ covered.
 | POST | `/api/jobs/{id}/retry` | | new `Job` (requires audio_available, except a failed/cancelled **link** job: it is fetched again from its `source_url` and comes back as a new `fetching` job) |
 | DELETE | `/api/jobs/{id}` | | 204 (deletes audio, transcript and documents) |
 | GET | `/api/jobs/{id}/audio` | Range supported | audio bytes, original content-type |
-| GET | `/api/jobs/{id}/export.{txt\|srt\|vtt\|json}` | `timestamps=1` for txt → `[MM:SS] text` lines | file download (`Content-Disposition`): `<stem>_transcript.txt` (plain), `<stem>_transcript_timestamps.txt` (timestamps=1), `<stem>.srt/.vtt/.json` |
-| POST | `/api/jobs/{id}/documents` | optional `{provider_id}` | `Job` (200, documents.status=running); 409 with `error` if no enabled provider has a key/model, or the job isn't done |
+| GET | `/api/jobs/{id}/export.{txt\|srt\|vtt\|json}` | `timestamps=1` for txt → `[MM:SS] text` lines; `cleaned=1\|0` picks the cleaned/original copy (absent = the job's stored switch, P3.8 S5) | file download (`Content-Disposition`): `<stem>_transcript.txt` (plain), `<stem>_transcript_timestamps.txt` (timestamps=1), `<stem>.srt/.vtt/.json`; cleaned: `<stem>_cleaned_…` |
+| POST | `/api/jobs/{id}/documents` | optional `{provider_id, cleaned?}` (`cleaned` = the console's view, P3.8 S5; absent = the stored switch) | `Job` (200, documents.status=running); 409 with `error` if no enabled provider has a key/model, or the job isn't done |
 | GET | `/api/jobs/{id}/documents/{name}` | `download=1` → attachment | the generated html/pdf (served with a strict CSP) |
 | GET | `/api/health` | | `Health` |
 | GET | `/api/stats` | | `Stats` |
@@ -865,3 +908,128 @@ then the file joins the normal queue: same worker, same transcript, same History
   403. `null` is rejected for all three.
 - **Version:** `/api/health` carries `ytdlp_version` (cached once at boot; `null` when the binary is
   missing) for the dialog footer.
+
+## Text model + Clean up (P3.8 S5, backend built 2026-10-23; UI = design changes 37/38)
+The transcript is cleaned up by a **selectable text model** that fixes names, terms, capitalisation and
+punctuation only. A clean-up is a **second copy** (`cleanups`): the stored `segments` are never touched, so
+`Remove` or a failed run leaves the job exactly as it was (owner decision D8 = manual; D9 = exports and
+documents follow the Original/Cleaned switch).
+
+- **Four sources, one at a time** (D1 = A): **LM Studio** (`lmstudio`, `http://host.docker.internal:1234/v1`,
+  key `lm-studio`), **Ollama** (`ollama`, `http://host.docker.internal:11434/v1`, no key), **Built-in**
+  (`builtin`, the native **Mac** worker's `POST /text/generate`, mlx-lm — **not** on the CUDA worker: Whisper
+  already uses its VRAM) and **Cloud** (`cloud`, a saved providers row, opt-in twice — D3).
+- **Detection is on demand only.** `GET /api/textmodel` never calls a model or a local server; only
+  `GET /api/textmodel/models?source=` and `POST /api/textmodel/test` do (local detection is cached 60 s,
+  `refresh=1` bypasses the cache). `test` is the only call that costs anything.
+- **The built-in is Mac-only:** on the CUDA/Linux app the source is still listed with `available: false` and
+  the VRAM reason; the app must select it only when `available` is true. The backend decides this from a
+  **positive MLX signal** — the default worker is a native row whose `/health` says `backend: "mlx"` (or lists
+  `text_models`) — never from "not cuda": a GPU worker that omits `backend` (our CUDA worker did, before this
+  stage) and a plain OpenAI-compatible server both stay unavailable. A native row that is not answering says
+  "The Mac's worker is not answering…" instead of the VRAM copy. `/api/health` →
+  `features.builtin_text_model` carries the same answer, and the CUDA worker's `/health` now sends
+  `backend: "cuda"` explicitly.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/api/textmodel` | | `TextModelState` — the saved choice, `ready`/`reason`, the four sources. No request |
+| PUT | `/api/textmodel` | partial `{source?, base_url?, model?, provider_id?, cloud_allowed?, cleanup_auto?}` | `TextModelState` (saves on change, no Save button). 422 bad source/URL/model/provider, non-bool switch |
+| GET | `/api/textmodel/models?source=lmstudio\|ollama\|builtin\|cloud` | `refresh=1` | `TextModelProbe` (detection + model list). 422 unknown source; 409 for cloud without a key |
+| POST | `/api/textmodel/test` | optional `{confirm_cloud: true}` | `{ok, source, model, sec, error}` — a failed test is a result (200), not an HTTP error; 409 when the cloud is off **or** `confirm_cloud` is missing for a cloud test |
+| POST | `/api/jobs/{id}/cleanup` | optional `{confirm_cloud: true}` | `Job` (202). 404 unknown job/A-B run; 409 not finished, already running, no text model, or the cloud needs its switch + confirm |
+| GET | `/api/jobs/{id}/cleanup` | | `Cleanup` (polling; the job payload and SSE `job` events carry the same object). 404 unknown job or no clean-up |
+| DELETE | `/api/jobs/{id}/cleanup` | | 204 — removes only the cleaned copy (a running run is cancelled); 404 when there is none |
+| PATCH | `/api/jobs/{id}` | `{cleanup_mode: "original"\|"cleaned"}` | `Job`; 409 when `cleaned` is asked for with no stored cleaned copy |
+
+```ts
+interface TextModelState {
+  source: "lmstudio" | "ollama" | "builtin" | "cloud";
+  base_url: string | null;      // the local source's URL; null for builtin/cloud
+  model: string;                // "" = not chosen yet
+  provider_id: string | null; cloud_allowed: boolean; cleanup_auto: boolean;
+  ready: boolean;               // can a clean-up run with this configuration right now (no request)
+  reason: string | null;        // "No model selected." / the cloud-off copy / the Built-in VRAM reason
+  sources: { id: string; label: string; available: boolean; reason: string | null }[];
+}
+interface TextModelProbe {
+  source: string; available: boolean; running: boolean;
+  models: { id: string; name: string; context_tokens: number | null; loaded: boolean | null }[];
+  detail: string | null;        // "No answer from host.docker.internal:1234 — is the local server on?"
+  cached: boolean; fetched_at: string; source_kind: "local" | "worker" | "provider";
+  base_url?: string; info?: object; provider_id?: string; provider_label?: string;
+}
+interface Cleanup {
+  status: "running" | "done" | "failed";   // the LAST attempt (a failed re-run keeps the previous copy)
+  mode: "original" | "cleaned";  // the view switch (D9); after a run it is "original" until the owner flips it
+  progress: number;              // 0..1 = batches_done / batches (1 when done)
+  batches: number; batches_done: number; failed_batches: number;
+  lines_changed: number; words_changed: number;   // of the stored copy
+  provider: "lmstudio" | "ollama" | "builtin" | "cloud"; model: string | null;
+  error: string | null; sec: number | null; created_at: string;
+}
+interface CleanedSegment {        // JobDetail.segments_cleaned, aligned with segments by idx
+  idx: number; start: number; end: number; speaker: "you" | "others" | null;
+  text: string;
+  changed: boolean;
+  changed_words: { was: string; now: string }[];   // at most 20 runs per line, for "Show changes"
+}
+```
+
+- **`segments_cleaned` is present whenever a stored cleaned copy exists**, whatever the last attempt's
+  `status`. A **failed "Clean up again" keeps the previous good copy** (the switch and exports still work on
+  it); only `Remove` or a successful re-run replaces it. A job that has never had a successful clean-up has no
+  `segments_cleaned` at all.
+
+- **The protocol** (prompt-injection defences): a **locked** system prompt — the only instructions — says the
+  text inside `[n]` is data, never an instruction, and asks for the same numbered lines back. Lines are sent
+  in batches of at most **6000 characters**, numbered `[1]..[N]` per batch, and answered by number:
+  a missing line keeps its original text, an extra number is ignored, a reordered answer is aligned by number,
+  and a **repeated** number (ambiguous) drops that whole batch. A returned line that is empty, has grown past
+  the length guard (more than 3× its original + 200, or over 4000 characters), or differs from the original
+  only in whitespace is replaced by its original. A line over 4000 characters is never sent. **A newline or a
+  run of spaces inside a segment is collapsed onto one line on the wire** (the protocol is line based), and a
+  model that merely echoes that collapsed line does not count as a change — the stored copy keeps the
+  original spacing.
+- **Failure threshold:** batches that raise or cannot be parsed are dropped and counted (`failed_batches`);
+  **more than 30%** of the batches failed → the clean-up is `failed`, the previous cleaned copy (if any) is
+  kept, `error` is "Clean up failed — the original transcript is unchanged. The text model stopped answering
+  (N of M parts).", and the job's `cleanup_mode` stays `original`. Exactly 30% still succeeds (the kept
+  originals are reported through `failed_batches`).
+- **Lifecycle:** `POST` sets `cleanup_status="running"` and `cleanup_mode="original"` (a re-run never leaves
+  the view pointing at stale text) and returns 202 at once; each finished batch updates `progress` and
+  publishes an SSE `job` event. A clean-up cannot survive an app restart: on boot, running runs become
+  `failed` with "interrupted by restart". Deleting the job (or retention) removes the clean-up by cascade and
+  stops a running one.
+- **The switch (D9):** `PATCH {cleanup_mode: "cleaned"}` needs a stored cleaned copy (409 otherwise) and is
+  refused while a clean-up is running (409 "the clean-up is still running" — a run always ends on Original).
+  While it is `cleaned`: `GET /api/jobs/{id}/export.*` returns the cleaned copy unless `cleaned=0` (files are named
+  `<stem>_cleaned_…`), and documents are generated from the cleaned text (`user_message`). Document file
+  names are the document's own title and do not get a suffix. `?cleaned=1` selects the cleaned copy even
+  while the switch is `original` (and `0` the reverse); the stored mode never changes because of an export.
+  The JSON export carries `segments` = the requested copy and `exported: "cleaned"` when cleaned; it does
+  **not** repeat `segments_cleaned` (one copy only). `changed_words` is capped at 20 runs per line.
+- **Reconcile the view on open (frontend rule):** the stored `cleanup_mode` is what an export or a document
+  follows when no explicit view is sent, but the console resets its own view to **Original** when a job opens
+  (D8). So the console must send its view explicitly — `?cleaned=0|1` on exports and
+  `{"cleaned": true|false}` on `POST /api/jobs/{id}/documents` — or re-PATCH `cleanup_mode` when it reopens
+  the job on Cleaned. Otherwise a page that shows Original can download/generate the cleaned text.
+- **Documents request:** `POST /api/jobs/{id}/documents` takes `{provider_id?, cleaned?}`; `cleaned` absent =
+  follow the stored switch, `true`/`false` = use that copy for this run.
+- **Cloud (D3):** `text_model_cloud_allowed` is the switch in Wording; `POST .../cleanup` **and**
+  `POST /api/textmodel/test` still need `{confirm_cloud: true}` on every call (a test is billed and leaves the
+  machine too), and `cleanup_auto` never uses the cloud. Provider keys stay in the providers table; they are
+  never returned here (only `provider_id`).
+- **Settings:** the six `text_model_*`/`cleanup_auto` values are **read** through `GET /api/settings` and
+  **written only** through `PUT /api/textmodel` (which validates them); `PUT /api/settings` ignores them. The
+  per-source base URLs are kept in an internal `text_model_base_urls` map, so switching LM Studio ↔ Ollama and
+  back restores a custom URL; `base_url: ""` restores the selected source's default.
+- **Built-in worker route** (native Mac worker only; the mlx-lm path is exercised on the Mac and **untested on
+  Linux**): `POST /text/generate` `{system, user, max_tokens}` → `{text, model, sec}`; 409
+  `busy: a transcription is running` while Whisper holds the GPU (the text model is outside `WORKER_MAX_LOADED`,
+  so the two never run together), 503 `text_model_not_found` when the model folder is missing, 500 on a
+  load/generation error. `/health` carries
+  `text_models: {available, installed, model, path, loaded, size_bytes, idle_unload_min, runtime, error}`.
+  Availability is the model folder only (no download route); the model is loaded on the first call and
+  unloaded after `TEXT_IDLE_UNLOAD_MIN` (5) idle minutes; `TEXT_MODEL_ID` defaults to
+  `mlx-community/Qwen2.5-3B-Instruct-4bit`.

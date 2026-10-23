@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, urls } from "../api/client";
 import type { VocabularyTerm } from "../api/types";
+import { CleanUpNextStage } from "./TextModel";
 import { Icon } from "./Icons";
 import {
   VOCAB_BUDGET,
@@ -86,20 +87,9 @@ function TermRow({ t, notSent, onToggle, onDelete }: {
   );
 }
 
-/** The tab's two later stages (changes 37/38) — dashed placeholders, no actions. */
+/** The tab's later stage (change 38 is now on the job view); the Wording card stays a placeholder. */
 export function NextStageCards() {
-  return (
-    <div className="voc-side">
-      <section className="card deck" aria-labelledby="h-tmodel">
-        <div className="ch"><h2 id="h-tmodel">Text model</h2><span className="end"><span className="pill neutral">Next stage</span></span></div>
-        <div className="hint">What cleans up and translates a transcript. Designed in change 37 — not part of this proposal.</div>
-      </section>
-      <section className="card deck" aria-labelledby="h-clean">
-        <div className="ch"><h2 id="h-clean">Clean up</h2><span className="end"><span className="pill neutral">Next stage</span></span></div>
-        <div className="hint">Fixes names, terms and punctuation; the original transcript is kept. Designed in change 38.</div>
-      </section>
-    </div>
-  );
+  return <CleanUpNextStage />;
 }
 
 export function VocabularyCard({ onCount }: { onCount?: (n: number) => void }) {

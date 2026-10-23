@@ -13,8 +13,13 @@ URL   := http://127.0.0.1:$(APP_HOST_PORT)
 MODE  ?=
 UP_APP ?= docker compose up -d --build app
 TRIES ?= 1 2 3 4 5 6 7 8 9 10
+# HTTPS proxy port (docker-compose.yml: app-tls, profile `tls`). `make tls` reads the same .env.
+APP_TLS_PORT := $(shell sed -n 's/^APP_TLS_PORT=//p' .env 2>/dev/null)
+ifeq ($(APP_TLS_PORT),)
+APP_TLS_PORT := 8443
+endif
 
-.PHONY: helper-start helper-stop init up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker reset-password
+.PHONY: helper-start helper-stop init up up-tls down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker reset-password tls
 
 init:  ## create .env (with a random WORKER_TOKEN), run/ and ~/Downloads/whisper-asr
 	@mkdir -p run/helper/requests "$(HOME)/Downloads/whisper-asr"
@@ -44,6 +49,21 @@ up: init  ## build + start the app and the native worker; MODE=app-only = no loc
 	  esac
 	@$(MAKE) --no-print-directory status
 
+# HTTPS is optional and does not touch the HTTP service: same app container, one nginx in front.
+# Needed for the microphone from a phone or another machine (getUserMedia needs a secure context).
+tls: init  ## generate a self-signed HTTPS cert (run/tls/) and start the HTTPS proxy; FORCE=1 to regenerate
+	@sh scripts/tls.sh
+	# --force-recreate: nginx reads the certificate at startup, so a regenerated one only takes
+	# effect in a new container (a plain `up -d` would leave the running one on the old cert).
+	@docker compose --profile tls up -d --no-deps --force-recreate app-tls
+	@docker compose ps --status running --services | grep -qx app || \
+	  echo "https: note: the app container is not running — use \`make up-tls\` (or \`make up\`)"
+	@echo "https: proxy up on port $(APP_TLS_PORT) (plain HTTP on $(APP_HOST_PORT) is unchanged)"
+
+up-tls: init  ## make up, then the HTTPS proxy on APP_TLS_PORT (phone/another machine: microphone)
+	@$(MAKE) --no-print-directory up
+	@$(MAKE) --no-print-directory tls
+
 setup-worker:  ## fresh Mac: venv + mlx-whisper in .worker-env/ (or reuse ~/whisper-env); DRY_RUN=1 to preview
 	@sh worker/setup.sh setup
 
@@ -65,7 +85,7 @@ helper-stop:
 
 down:  ## stop the host helper, the app container and the worker
 	@sh worker/host-helper.sh stop
-	-docker compose --profile dev down
+	-docker compose --profile dev --profile tls down
 	@$(MAKE) --no-print-directory worker-stop
 
 restart: down up
@@ -85,7 +105,7 @@ logs:
 status:
 	@sh worker/host-helper.sh status
 	@if [ -f $(PID) ] && kill -0 $$(cat $(PID)) 2>/dev/null; then echo "worker: running (pid $$(cat $(PID)))"; else echo "worker: stopped"; fi
-	@docker compose ps --format 'table {{.Name}}\t{{.Status}}\t{{.Ports}}'
+	@docker compose --profile tls ps --format 'table {{.Name}}\t{{.Status}}\t{{.Ports}}'
 	@code=; for i in $(TRIES); do \
 	  code=$$(curl -s -o /dev/null -w '%{http_code}' $(URL)/v1/models); \
 	  [ "$$code" = 200 ] && break; [ "$$code" = 401 ] && break; sleep 1; \

@@ -33,6 +33,7 @@ class HealthMonitor:
         self.mode_fn = None                  # -> SETUP_MODE as the host helper last read it from .env (decision 29)
         self.live_delay_fn = None            # model key -> measured live delay seconds (LiveManager)
         self.ytdlp_version_fn = None         # -> the cached `yt-dlp --version` (P3.8 S4 link import)
+        self.features_fn = None              # -> {builtin_text_model, cloud_text_model, ...} (P3.8 S5)
         self.db = db
         self.broker = broker
         self.settings_fn = settings_fn  # -> dict with model_idle_unload_min
@@ -214,6 +215,8 @@ class HealthMonitor:
             "limits": {"max_upload_mb": self.max_upload_mb},
             # P3.8 S4: the dialog footer's number; null when yt-dlp is missing from the image.
             "ytdlp_version": self.ytdlp_version_fn() if self.ytdlp_version_fn else None,
+            # P3.8 S5: what this machine can do for the text model (Built-in is Mac only, cloud needs a provider)
+            "features": self.features_fn() if self.features_fn else {},
             "decoding": "greedy decode · anti-loop on",
         }
 

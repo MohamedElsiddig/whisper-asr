@@ -356,6 +356,8 @@ class WorkerTest(unittest.TestCase):
         for key in ("loaded_models", "max_loaded", "idle_unload_min", "models_root", "download",
                     "vram_free_mb", "models"):
             self.assertIn(key, health)
+        # P3.8 S5: an explicit backend, so the app never reads "no backend key" as "MLX" (Built-in is Mac-only)
+        self.assertEqual(health["backend"], "cuda")
         self.assertEqual(health["model"], "large-v3-turbo")     # old field kept
         self.assertIs(health["loaded"], True)
         row = next(m for m in health["models"] if m["id"] == "large-v3-turbo")

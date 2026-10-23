@@ -27,6 +27,19 @@ Read this first when continuing in a new session. Then read `design/whisper-ui/d
 > traffic is plain HTTP — Basic is base64, not encryption — so treat it as LAN-only protection unless the
 > app is behind HTTPS. Unset = the old open behaviour. See `docs/API-CONTRACT.md` → "Authentication".
 
+> **Optional HTTPS (23 Oct, implemented, uncommitted at time of writing).** The microphone needs a secure
+> context, so `http://<lan-ip>:8010` cannot record from a phone. Added: `scripts/tls.sh` (`make tls`) generates
+> a self-signed certificate into `run/tls/` (git-ignored; openssl runs in `python:3.13-slim`, nothing on the
+> host) with SANs for localhost/127.0.0.1/::1/host name/LAN IPs, 825 days, RSA 2048, `FORCE=1` regenerates and
+> `TLS_HOSTS="…"` adds names; `deploy/nginx-tls.conf` + compose service `app-tls` (profile `tls`,
+> `nginx:1.27-alpine`, `${APP_TLS_PORT:-8443}:443`) proxies to the one `app:9000` (SSE and uploads unbuffered,
+> `X-Forwarded-*` set). `make up` is unchanged (HTTP on `APP_HOST_PORT`); `make up-tls` = `make up` + `make tls`.
+> Verified: `docker compose --profile tls config`, cert SANs, `nginx -t`, and a live start/stop against the
+> running app (`/v1/models` 200, `/` 200, `/api/events` SSE streaming, healthcheck healthy, plain HTTP
+> untouched). Not verified: a real phone recording, and any device trust beyond accepting the warning once.
+> Caveats: proxied requests reach the app from the proxy's address (password still required, lockout counter
+> shared) and the app must keep ignoring `X-Forwarded-For` (never `--proxy-headers`/`FORWARDED_ALLOW_IPS=*`).
+
 > **Second codebase, one goal (2026-10-22):** read `docs/CONSOLIDATION.md` before P7 or any worker work.
 > The homelab CUDA worker is **built, healthy and measured** on the Linux laptop, and its source is now
 > **inside this repo** at `worker/cuda/` (server, Dockerfile, compose, and the dashboard it actually

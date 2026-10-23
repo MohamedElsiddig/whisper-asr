@@ -12,6 +12,7 @@ TERMINAL = ("done", "failed", "cancelled")
 SPEED_WINDOW = 20
 MAX_MARKS = 500
 MAX_MARK_NOTE = 500
+_UNSET = object()      # "the caller did not pre-fetch the clean-up" (None = there is none)
 # P3.8 S4: a link fetch cannot survive an app restart (its yt-dlp child died with the app and there is no audio
 # to resume from), so boot recovery fails it with this copy; the owner adds the link again.
 FETCH_INTERRUPTED = "The download was interrupted by a restart. Add the link again."
@@ -57,6 +58,7 @@ class JobStore:
         self.db = db
         self.default_speed_x = default_speed_x
         self.titles_fn = None   # set by Services: fills DocFile.title for documents saved before titles existed
+        self.cleanup = None     # set by Services: CleanupService (summary / segments), P3.8 S5
 
     # --- create / mutate ---
     def create(self, *, filename: str, source: str, size_bytes: int, audio_sec: float | None, language_req: str,
@@ -211,7 +213,7 @@ class JobStore:
             info[r["id"]] = (pos, round(ahead, 1) if r["audio_sec"] else None)
         return info
 
-    def to_public(self, r, queue_info: dict | None = None) -> dict:
+    def to_public(self, r, queue_info: dict | None = None, cleanup=_UNSET) -> dict:
         if queue_info is None and r["status"] == "queued":
             queue_info = self._queue_info()
         pos, q_eta = (queue_info or {}).get(r["id"], (None, None))
@@ -250,7 +252,14 @@ class JobStore:
                           "files": self.titles_fn(r["id"], files) if files and self.titles_fn else files,
                           "provider_label": r["docs_provider_label"], "model": r["docs_model"],
                           "doc_type": r["docs_type"], "generated_at": r["docs_at"] if files else None},
+            # P3.8 S5: the cleaned copy (null = never cleaned up). `mode` is the view switch (D9).
+            "cleanup": self._cleanup_view(r, cleanup),
         }
+
+    def _cleanup_view(self, r, summary=_UNSET) -> dict | None:
+        if summary is _UNSET:
+            summary = self.cleanup.summary(r["id"]) if self.cleanup is not None else None
+        return {**summary, "mode": r["cleanup_mode"] or "original"} if summary else None
 
     def public(self, job_id: str) -> dict | None:
         r = self.row(job_id)
@@ -263,7 +272,12 @@ class JobStore:
         segs = self.segments(job_id, include_filtered)
         if include_filtered:
             segs = [{k: v for k, v in s.items() if k != "chunk_end"} for s in segs]
-        return {**self.to_public(r), "segments": segs}
+        d = {**self.to_public(r), "segments": segs}
+        cleaned = self.cleanup.segments(job_id) if self.cleanup is not None else None
+        if cleaned is not None:
+            # the Original | Cleaned switch reads this; it must not refetch the whole job (design 38b)
+            d["segments_cleaned"] = cleaned
+        return d
 
     def list(self, *, q: str = "", status: str | None = None, language: str | None = None, since: str | None = None,
              limit: int = 50, cursor: str | None = None) -> tuple[list[dict], str | None]:
@@ -291,7 +305,8 @@ class JobStore:
         sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
         rows = self.db.all(sql, (*params, limit + 1))
         qi = self._queue_info()
-        items = [self.to_public(r, qi) for r in rows[:limit]]
+        cleanups = self.cleanup.summaries([r["id"] for r in rows[:limit]]) if self.cleanup is not None else {}
+        items = [self.to_public(r, qi, cleanups.get(r["id"])) for r in rows[:limit]]
         nxt = encode_cursor(rows[limit - 1]["created_at"], rows[limit - 1]["id"]) if len(rows) > limit else None
         return items, nxt
 

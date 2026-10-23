@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Segment } from "../api/types";
+import type { DiffToken, SegmentDiff } from "../lib/cleanup";
 import { fmtChip, speakerName } from "../lib/format";
 
 // ---------------------------------------------------------------- view toggle (change 1a)
@@ -206,6 +207,8 @@ interface ViewProps {
   live?: boolean;
   /** Change 35d: segment index to scroll to, focus and highlight (opened at `?t=`). */
   jump?: number | null;
+  /** Change 38: the "Show changes" marks, computed once when the owner turns the switch on. */
+  diff?: SegmentDiff | null;
 }
 
 function useStickToBottom(ref: React.RefObject<HTMLElement | null>, live: boolean | undefined, dep: number) {
@@ -228,11 +231,41 @@ export function SpeakerChip({ who }: { who: "you" | "others" }) {
   return <span className={`spk ${who === "you" ? "you" : "oth"}`}>{speakerName(who)}</span>;
 }
 
-function SegRow({ s, on, canSeek, onSeek, mref, two, jump }: { s: Segment; on: boolean; canSeek: boolean; onSeek?: (t: number) => void; mref?: MeasureRef; two?: boolean; jump?: boolean }) {
+/**
+ * Change 38: the cleaned line with its changed words marked. The dotted underline is a shape signal (not
+ * colour alone); the tooltip names the word it replaced, and flips to the right edge in the second half
+ * of a line so it cannot run past the card on a phone.
+ */
+export function MarkedWords({ tokens }: { tokens: DiffToken[] }) {
+  return (
+    <>
+      {tokens.map((t, i) => (
+        <Fragment key={i}>
+          {t.changed ? (
+            <span
+              className="cdw"
+              data-tip={t.was ? `was: ${t.was}` : undefined}
+              data-side={i * 2 > tokens.length ? "end" : undefined}
+              title={t.was ? `was: ${t.was}` : "changed"}
+            >
+              {t.text}
+              <span className="sr">{t.was ? ` (was: ${t.was})` : " (changed)"}</span>
+            </span>
+          ) : (
+            t.text
+          )}
+          {i < tokens.length - 1 ? " " : ""}
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
+function SegRow({ s, on, canSeek, onSeek, mref, two, jump, diff, changed }: { s: Segment; on: boolean; canSeek: boolean; onSeek?: (t: number) => void; mref?: MeasureRef; two?: boolean; jump?: boolean; diff?: DiffToken[]; changed?: boolean }) {
   return (
     <li
       ref={mref}
-      className={[on ? "on" : "", two ? "two" : "", s.filtered ? "hid" : "", jump ? "jump" : ""].filter(Boolean).join(" ") || undefined}
+      className={[on ? "on" : "", two ? "two" : "", s.filtered ? "hid" : "", jump ? "jump" : "", changed ? "cchg" : ""].filter(Boolean).join(" ") || undefined}
       aria-current={on ? "true" : undefined}
       tabIndex={jump ? -1 : undefined}
       data-jump={jump ? "1" : undefined}
@@ -248,7 +281,10 @@ function SegRow({ s, on, canSeek, onSeek, mref, two, jump }: { s: Segment; on: b
         {fmtChip(s.start)}
       </button>
       {two && (s.speaker ? <SpeakerChip who={s.speaker} /> : <span aria-hidden="true" />)}
-      <p dir={textDir(s.text)}>{s.text.trim()}{s.filtered && <span className="htag">{hiddenTag(s.filter_reason)}</span>}</p>
+      <p dir={textDir(s.text)}>
+        {diff ? <MarkedWords tokens={diff} /> : s.text.trim()}
+        {s.filtered && <span className="htag">{hiddenTag(s.filter_reason)}</span>}
+      </p>
     </li>
   );
 }
@@ -280,7 +316,7 @@ function withMarks(segments: Segment[], marks: FlagMark[] | undefined): Row[] {
   return out;
 }
 
-export function SegmentList({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark, notice, jump }: ViewProps) {
+export function SegmentList({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark, notice, jump, diff }: ViewProps) {
   const list = useRef<HTMLOListElement>(null);
   useStickToBottom(list, live, segments.length);
   // Language not known yet (auto, still detecting): follow the text itself.
@@ -332,7 +368,22 @@ export function SegmentList({ segments, active, onSeek, language, partial, canSe
 
   const two = segments.some((x) => x.speaker);
   const renderRow = (r: Row, mref?: MeasureRef) =>
-    r.k === "s" ? <SegRow key={r.s.idx} mref={mref} s={r.s} on={r.i === active} canSeek={canSeek} onSeek={onSeek} two={two} jump={r.i === jump} /> : <MarkFlagRow key={`m${r.n}`} m={r.m} onMark={onMark} mref={mref} />;
+    r.k === "s" ? (
+      <SegRow
+        key={r.s.idx}
+        mref={mref}
+        s={r.s}
+        on={r.i === active}
+        canSeek={canSeek}
+        onSeek={onSeek}
+        two={two}
+        jump={r.i === jump}
+        diff={diff?.tokens.get(r.s.idx)}
+        changed={diff?.lines.has(r.s.idx)}
+      />
+    ) : (
+      <MarkFlagRow key={`m${r.n}`} m={r.m} onMark={onMark} mref={mref} />
+    );
   const itemKey = useCallback((i: number) => (i < rows.length ? (rows[i].k === "s" ? (rows[i] as { s: Segment }).s.idx : `m${(rows[i] as { n: number }).n}`) : "partial"), [rows]);
   if (rows.length <= WINDOW_THRESHOLD)
     return (
@@ -380,21 +431,22 @@ export function paragraphs(segments: Segment[]): number[][] {
   return out;
 }
 
-function Para({ idx, segments, active, canSeek, onSeek, tail, mref, marks, onMark }: { idx: number[]; segments: Segment[]; active: number; canSeek: boolean; onSeek?: (t: number) => void; tail?: boolean; mref?: MeasureRef; marks?: FlagMark[]; onMark?: (t: number) => void }) {
+function Para({ idx, segments, active, canSeek, onSeek, tail, mref, marks, onMark, diff }: { idx: number[]; segments: Segment[]; active: number; canSeek: boolean; onSeek?: (t: number) => void; tail?: boolean; mref?: MeasureRef; marks?: FlagMark[]; onMark?: (t: number) => void; diff?: SegmentDiff | null }) {
   return (
     <p dir={textDir(idx.map((i) => segments[i].text).join(" "))} ref={mref}>
       {/* each paragraph starts at a speaker change (or a pause), so the label leads it */}
       {segments[idx[0]]?.speaker && (idx[0] === 0 || segments[idx[0] - 1].speaker !== segments[idx[0]].speaker) && <SpeakerChip who={segments[idx[0]].speaker!} />}
       {idx.map((i) => {
         const s = segments[i];
+        const d = diff?.tokens.get(s.idx);
         return (
           <span
             key={s.idx}
-            className={`fs${i === active ? " on" : ""}${canSeek ? " seek" : ""}${s.filtered ? " hid" : ""}`}
+            className={`fs${i === active ? " on" : ""}${canSeek ? " seek" : ""}${s.filtered ? " hid" : ""}${diff?.lines.has(s.idx) ? " cchg" : ""}`}
             title={canSeek ? `Play from ${fmtChip(s.start)}` : fmtChip(s.start)}
             onClick={canSeek ? () => onSeek?.(s.start) : undefined}
           >
-            {s.text.trim()}{s.filtered && <span className="htag">{hiddenTag(s.filter_reason)}</span>}{" "}
+            {d ? <MarkedWords tokens={d} /> : s.text.trim()}{s.filtered && <span className="htag">{hiddenTag(s.filter_reason)}</span>}{" "}
             {marks
               ?.filter((m) => m.t >= (i === 0 ? -Infinity : s.start) && m.t < (segments[i + 1]?.start ?? Infinity))
               .map((m) => (
@@ -410,7 +462,7 @@ function Para({ idx, segments, active, canSeek, onSeek, tail, mref, marks, onMar
   );
 }
 
-export function FullText({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark, notice }: ViewProps) {
+export function FullText({ segments, active, onSeek, language, partial, canSeek, follow, live, marks, onMark, notice, diff }: ViewProps) {
   const paras = useMemo(() => paragraphs(segments), [segments]);
   const activePara = useMemo(() => (active < 0 ? -1 : paras.findIndex((p) => p[0] <= active && active <= p[p.length - 1])), [paras, active]);
   const box = useRef<HTMLDivElement>(null);
@@ -431,7 +483,7 @@ export function FullText({ segments, active, onSeek, language, partial, canSeek,
     return (
       <div className={`ftext${live ? " live" : ""}`} ref={box} {...attrs}>
         {notice && <p className="nomicp">{notice}</p>}
-        {paras.map((p, i) => <Para key={p[0]} idx={p} segments={segments} active={active} canSeek={canSeek} onSeek={onSeek} tail={tail && i === paras.length - 1} marks={marks} onMark={onMark} />)}
+        {paras.map((p, i) => <Para key={p[0]} idx={p} segments={segments} active={active} canSeek={canSeek} onSeek={onSeek} tail={tail && i === paras.length - 1} marks={marks} onMark={onMark} diff={diff} />)}
         {tail && !paras.length && <p className="fs partial">…</p>}
       </div>
     );
@@ -447,7 +499,7 @@ export function FullText({ segments, active, onSeek, language, partial, canSeek,
       follow={live ? paras.length - 1 : follow ? activePara : null}
       attrs={attrs}
       spacer={(h, key) => <div key={key} aria-hidden="true" style={{ height: h }} />}
-      renderItem={(i, mref) => <Para key={paras[i][0]} mref={mref} idx={paras[i]} segments={segments} active={active} canSeek={canSeek} onSeek={onSeek} tail={tail && i === paras.length - 1} marks={marks} onMark={onMark} />}
+      renderItem={(i, mref) => <Para key={paras[i][0]} mref={mref} idx={paras[i]} segments={segments} active={active} canSeek={canSeek} onSeek={onSeek} tail={tail && i === paras.length - 1} marks={marks} onMark={onMark} diff={diff} />}
     />
     </>
   );

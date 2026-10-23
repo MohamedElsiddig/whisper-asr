@@ -460,7 +460,9 @@ describe("Text tab (change 33)", () => {
     expect(screen.getByRole("heading", { name: "Vocabulary" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Text model" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Clean up" })).toBeInTheDocument();
-    expect(screen.getAllByText("Next stage")).toHaveLength(2);
+    // change 37: the Text model placeholder is now the real card; only Clean up is still "Next stage".
+    expect(screen.getByRole("group", { name: "Text model source" })).toBeInTheDocument();
+    expect(screen.getAllByText("Next stage")).toHaveLength(1);
     expect(window.location.hash).toBe("#/system?tab=text");
     expect(localStorage.getItem("system.tab")).toBe("text");
   });

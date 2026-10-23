@@ -185,7 +185,10 @@ async def test_stats_and_settings(h, wav):
             "vocabulary_on": True, "vocabulary_budget_chars": 550,   # P3.8 S1
             "quiet_boost": "auto", "quiet_target_rms": 0.06,         # P3.8 S2
             "quiet_max_gain_db": 18.0, "quiet_min_snr_db": 12.0,
-            "import_enabled": True, "import_max_minutes": 180, "import_max_mb": 1024}   # P3.8 S4
+            "import_enabled": True, "import_max_minutes": 180, "import_max_mb": 1024,   # P3.8 S4
+            # P3.8 S5 (written by PUT /api/textmodel, readable here)
+            "text_model_source": "lmstudio", "text_model_base_url": "", "text_model_name": "",
+            "text_model_provider_id": None, "text_model_cloud_allowed": False, "cleanup_auto": False}
     r = await h.client.put("/api/settings", json={"model_idle_unload_min": 1})
     assert r.json()["model_idle_unload_min"] == 1 and h.worker.config_calls[-1] == 1   # pushed to the worker
     assert (await h.client.put("/api/settings", json={"audio_retention_days": -1})).status_code == 422

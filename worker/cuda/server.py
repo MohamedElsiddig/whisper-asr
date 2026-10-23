@@ -579,6 +579,9 @@ def health():
     stats = CACHE.stats()
     return {
         "status": "ok",
+        # the app's built-in text model is Mac-only: a CUDA worker must say so explicitly, so "no backend key"
+        # is never read as "MLX" by an older app build (P3.8 S5, owner decision D1)
+        "backend": "cuda",
         "model": DEFAULT_MODEL,
         "device": DEVICE,
         "compute_type": COMPUTE,

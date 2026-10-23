@@ -1,0 +1,383 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { api } from "../api/client";
+import { getState, setStateForTests } from "../api/store";
+import type { CleanedSegment, Cleanup, JobDetail, Segment, Settings } from "../api/types";
+import { JobCard } from "../components/JobCard";
+import { TextModelCard } from "../components/TextModel";
+import { failureText, markedTokens } from "../lib/cleanup";
+import type { TextModelProbe, TextModelState } from "../api/types";
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+type Route = (init?: RequestInit) => Response | Promise<Response>;
+
+function stub(routes: Record<string, Route> = {}) {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    const hit = routes[`${method} ${url}`];
+    if (hit) return hit(init);
+    return json({});
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+const body = (init?: RequestInit) => JSON.parse(String(init?.body));
+const calls = (f: ReturnType<typeof stub>, method: string, path: string) =>
+  f.mock.calls.filter(([u, i]) => String(u) === path && ((i?.method ?? "GET").toUpperCase() === method));
+
+const ORIGINAL: Segment[] = [
+  { idx: 0, start: 0, end: 5, text: "Okay so um this is the Q3 planning session for the Qiman Platform." },
+  { idx: 1, start: 6, end: 12, text: "Amal Al-Otaibi said the Kimam integration is blocked on the API keys." },
+];
+const CLEANED: CleanedSegment[] = [
+  { idx: 0, start: 0, end: 5, text: "Okay, so, this is the Q3 planning session for the Qiman Platform.", changed: true, changed_words: [{ was: "Okay so um", now: "Okay, so," }] },
+  { idx: 1, start: 6, end: 12, text: "Amal Al-Otaibi said the Qiman integration is blocked on the API keys.", changed: true, changed_words: [{ was: "Kimam", now: "Qiman" }] },
+];
+const CLEANUP: Cleanup = {
+  status: "done",
+  progress: 1,
+  batches: 7,
+  batches_done: 7,
+  failed_batches: 0,
+  lines_changed: 2,
+  words_changed: 2,
+  provider: "lmstudio",
+  model: "qwen2.5-7b-instruct",
+  error: null,
+  sec: 8.4,
+  created_at: new Date().toISOString(),
+  mode: "original",
+};
+const DONE = { cleanup: CLEANUP, segments_cleaned: CLEANED };
+
+const OPENAI = { id: "openai", kind: "openai" as const, label: "OpenAI", base_url: null, model: "gpt-4o-mini", has_key: true, key_hint: null, is_default: true, enabled: true, last_test: null };
+const tmState = (o: Partial<TextModelState> = {}): TextModelState => ({
+  source: "lmstudio",
+  base_url: "http://host.docker.internal:1234/v1",
+  model: "qwen2.5-7b-instruct",
+  provider_id: null,
+  cloud_allowed: false,
+  cleanup_auto: false,
+  ready: true,
+  reason: null,
+  sources: [
+    { id: "lmstudio", label: "LM Studio", available: true, reason: null },
+    { id: "ollama", label: "Ollama", available: true, reason: null },
+    { id: "builtin", label: "Built-in", available: false, reason: "Built-in runs on the Mac." },
+    { id: "cloud", label: "Cloud", available: true, reason: null },
+  ],
+  ...o,
+});
+const tmProbe = (source: TextModelProbe["source"], o: Partial<TextModelProbe> = {}): TextModelProbe => ({
+  source,
+  available: true,
+  running: false,
+  models: [],
+  detail: null,
+  cached: false,
+  fetched_at: new Date().toISOString(),
+  source_kind: "local",
+  ...o,
+});
+
+const base = {
+  id: "j1",
+  filename: "meeting.m4a",
+  status: "done",
+  audio_sec: 120,
+  language: "en",
+  language_req: "auto",
+  language_source: "detected",
+  audio_available: false,
+  segment_count: 2,
+  created_at: new Date().toISOString(),
+  finished_at: new Date().toISOString(),
+  processing_sec: 5,
+  speed_x: 20,
+  channels: 1,
+  segments: ORIGINAL,
+  documents: { status: "none", error: null, files: [] },
+};
+const job = (o: object = {}) => ({ ...base, ...o }) as unknown as JobDetail;
+
+beforeEach(() => {
+  localStorage.clear();
+  act(() => setStateForTests({ providers: [], settings: null }));
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  act(() => setStateForTests({ providers: [], settings: null }));
+});
+
+const toolbar = () => screen.getByRole("toolbar", { name: "Transcript actions" });
+
+describe("change 38: Clean up transcript", () => {
+  it("idle: an own Text group between View and Transcript, one button, no switch", () => {
+    stub();
+    render(<JobCard job={job()} onNew={() => {}} />);
+    const groups = [...toolbar().querySelectorAll(":scope > [role=group]")].map((g) => g.getAttribute("aria-label"));
+    expect(groups).toEqual(["View", "Text", "Transcript", "Documents"]);
+    const text = within(toolbar()).getByRole("group", { name: "Text" });
+    expect(within(text).getByRole("button", { name: "Clean up transcript" })).toBeEnabled();
+    expect(within(text).queryByRole("group", { name: "Which text" })).toBeNull();
+    expect(document.querySelector(".cunote")).toBeNull();
+  });
+
+  it("running: Cleaning up 3/7, the progress line, and the transcript stays on Original", async () => {
+    stub({
+      "POST /api/jobs/j1/cleanup": () =>
+        json(job({ cleanup: { ...CLEANUP, status: "running", progress: 0.43, batches: 7, batches_done: 3, sec: null } })),
+    });
+    render(<JobCard job={job()} onNew={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    const btn = await screen.findByRole("button", { name: /Cleaning up/ });
+    expect(btn).toHaveTextContent("Cleaning up");
+    expect(btn).toHaveTextContent("3/7");
+    expect(document.querySelector(".actsbar.clrun")).not.toBeNull();
+    expect(screen.getByText(/Qiman Platform/)).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Which text" })).toBeNull();
+  });
+
+  it("resumes watching a clean-up that was already running when the job opened", async () => {
+    stub({ "GET /api/jobs/j1/cleanup": () => json(CLEANUP) });
+    render(<JobCard job={job({ cleanup: { ...CLEANUP, status: "running", progress: 0.43, batches_done: 3 } })} onNew={() => {}} />);
+    expect(screen.getByRole("button", { name: /Cleaning up/ })).toHaveTextContent("3/7");
+    expect(await screen.findByText("Cleaned text is ready", {}, { timeout: 4000 })).toBeInTheDocument();
+  });
+
+  it("done: the switch appears on Original, with a dismissible 'Cleaned text is ready' line", async () => {
+    stub({ "POST /api/jobs/j1/cleanup": () => json(job(DONE)) });
+    render(<JobCard job={job()} onNew={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    expect(await screen.findByText("Cleaned text is ready")).toBeInTheDocument();
+    expect(screen.getByText(/· 2 lines changed/)).toBeInTheDocument();
+    const sw = screen.getByRole("group", { name: "Which text" });
+    expect(within(sw).getByRole("button", { name: "Original" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(sw).getByRole("button", { name: "Cleaned" })).toHaveAttribute("aria-pressed", "false");
+    // D8: nothing flips by itself, the original is still the text on screen
+    expect(screen.getByText(/Kimam integration/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText("Cleaned text is ready")).toBeNull();
+  });
+
+  it("view cleaned: the cleaned copy, the D9 note, Show changes, and the cleaned documents label", async () => {
+    const f = stub({ "PATCH /api/jobs/j1": () => json(job({ ...DONE, cleanup: { ...CLEANUP, mode: "cleaned" } })) });
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "View cleaned" }));
+    expect(await screen.findByText(/Qiman integration/)).toBeInTheDocument();
+    expect(screen.queryByText(/Kimam integration/)).toBeNull();
+    expect(document.querySelector(".cunote.info")!.textContent).toContain(
+      "Exports and documents use the cleaned text — files are saved as …_cleaned.txt.",
+    );
+    expect(screen.getByLabelText("Show changes")).not.toBeChecked();
+    expect(document.querySelector(".tgrp-docs .clchip")!.textContent).toBe("· cleaned");
+    // the switch is stored on the job so exports and documents follow it (D9)
+    await waitFor(() => expect(calls(f, "PATCH", "/api/jobs/j1")).toHaveLength(1));
+    expect(body(calls(f, "PATCH", "/api/jobs/j1")[0][1])).toEqual({ cleanup_mode: "cleaned" });
+  });
+
+  it("Show changes marks the changed words from the backend's own diff", async () => {
+    stub({ "PATCH /api/jobs/j1": () => json(job({ ...DONE, cleanup: { ...CLEANUP, mode: "cleaned" } })) });
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Cleaned" }));
+    fireEvent.click(document.querySelector('input[aria-label="Show changes"]') as HTMLElement);
+    const marks = await screen.findAllByText("Qiman", { selector: ".cdw" });
+    expect(marks.some((m) => m.getAttribute("data-tip") === "was: Kimam")).toBe(true);
+    expect(document.querySelectorAll(".segs li.cchg").length).toBeGreaterThan(0);
+    expect(screen.getByText("Okay, so,", { selector: ".cdw" })).toHaveAttribute("data-tip", "was: Okay so um");
+  });
+
+  it("no text model: the failed attempt explains itself and links to Wording", async () => {
+    stub({ "POST /api/jobs/j1/cleanup": () => json({ error: "No model selected." }, 409) });
+    render(<JobCard job={job()} onNew={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    expect(await screen.findByText("No text model yet.")).toBeInTheDocument();
+    expect(screen.getByText("Set one up in Wording to clean up a transcript.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Set up a text model" })).toHaveAttribute("href", "#/system?tab=text");
+    expect(screen.queryByRole("group", { name: "Which text" })).toBeNull();
+  });
+
+  it("failed: the original is unchanged, with Try again and the backend's reason", async () => {
+    stub({
+      "POST /api/jobs/j1/cleanup": () =>
+        json({ error: "Clean up failed — the original transcript is unchanged. The text model stopped answering (2 of 7 parts)." }, 500),
+    });
+    render(<JobCard job={job()} onNew={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    expect(await screen.findByText("Clean up failed — the original transcript is unchanged.")).toBeInTheDocument();
+    expect(screen.getByText("The text model stopped answering (2 of 7 parts).")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.getByText(/Kimam integration/)).toBeInTheDocument();
+  });
+
+  it("cloud asks every time, then sends confirm_cloud with the request", async () => {
+    const settings = {
+      text_model_source: "cloud",
+      text_model_provider_id: "openai",
+      text_model_name: "gpt-4o-mini",
+    } as unknown as Settings;
+    act(() =>
+      setStateForTests({
+        settings,
+        providers: [{ id: "openai", kind: "openai", label: "OpenAI", base_url: null, model: "gpt-4o-mini", has_key: true, key_hint: null, is_default: true, enabled: true, last_test: null }],
+      }),
+    );
+    const f = stub({ "POST /api/jobs/j1/cleanup": () => json(job(DONE)) });
+    render(<JobCard job={job({ segments: [{ idx: 0, start: 0, end: 1, text: "send this" }, { idx: 1, start: 2, end: 3, text: "and this" }] })} onNew={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    expect(await screen.findByText("Send 2 lines (17 characters) to OpenAI · gpt-4o-mini?")).toBeInTheDocument();
+    expect(screen.getByText("The text leaves this machine.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText("The text leaves this machine.")).toBeNull();
+    expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Send and clean up" }));
+    await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(1));
+    expect(body(calls(f, "POST", "/api/jobs/j1/cleanup")[0][1])).toEqual({ confirm_cloud: true });
+  });
+
+  it("remove: the confirm names what stays, then the clean-up is gone", async () => {
+    const f = stub({ "DELETE /api/jobs/j1/cleanup": () => new Response(null, { status: 204 }) });
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Clean-up options" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Remove clean-up/ }));
+    expect(await screen.findByText("Remove the cleaned text?")).toBeInTheDocument();
+    expect(screen.getByText("The original transcript stays, and exports go back to the original.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(calls(f, "DELETE", "/api/jobs/j1/cleanup")).toHaveLength(1));
+    expect(await screen.findByRole("button", { name: "Clean up transcript" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Which text" })).toBeNull();
+  });
+
+  it("exports follow the switch and are named …_cleaned.txt", async () => {
+    stub({ "PATCH /api/jobs/j1": () => json(job({ ...DONE, cleanup: { ...CLEANUP, mode: "cleaned" } })) });
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
+    // Original: no cleaned flag
+    fireEvent.click(screen.getByRole("button", { name: /Download/ }));
+    // explicit cleaned=0: the screen is on Original, so the download must not follow a stored mode
+    expect(within(screen.getByRole("menu", { name: "Download" })).getAllByRole("menuitem")[0]).toHaveAttribute("href", "/api/jobs/j1/export.txt?cleaned=0");
+    fireEvent.click(screen.getByRole("button", { name: /Download/ }));
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Download" })).toBeNull());
+    // Cleaned: the same menu carries the flag, the header and the per-row note
+    fireEvent.click(screen.getByRole("button", { name: "Cleaned" }));
+    fireEvent.click(screen.getByRole("button", { name: /Download/ }));
+    const menu = await screen.findByRole("menu", { name: "Download" });
+    expect(within(menu).getByText("Cleaned text")).toBeInTheDocument();
+    expect(within(menu).getByText("Saved as …_cleaned.txt")).toBeInTheDocument();
+    const items = within(menu).getAllByRole("menuitem");
+    expect(items.map((i) => i.getAttribute("href"))).toEqual([
+      "/api/jobs/j1/export.txt?cleaned=1",
+      "/api/jobs/j1/export.txt?timestamps=1&cleaned=1",
+      "/api/jobs/j1/export.srt?cleaned=1",
+      "/api/jobs/j1/export.vtt?cleaned=1",
+      "/api/jobs/j1/export.json?cleaned=1",
+    ]);
+    expect(within(items[0]).getByText("cleaned")).toBeInTheDocument();
+  });
+
+  it("documents follow the stored switch", async () => {
+    const spy = vi.spyOn(api, "documents").mockResolvedValue(job({ status: "running" }));
+    const f = stub({ "PATCH /api/jobs/j1": () => json(job({ ...DONE, cleanup: { ...CLEANUP, mode: "cleaned" } })) });
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Cleaned" }));
+    await waitFor(() => expect(calls(f, "PATCH", "/api/jobs/j1")).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Generate documents" }));
+    await waitFor(() => expect(spy).toHaveBeenCalledWith("j1", undefined));
+  });
+
+  it("reopens on Original and puts the stored switch back so documents agree with the screen", async () => {
+    const f = stub({ "PATCH /api/jobs/j1": () => json(job({ ...DONE, cleanup: { ...CLEANUP, mode: "original" } })) });
+    render(<JobCard job={job({ ...DONE, cleanup: { ...CLEANUP, mode: "cleaned" } })} onNew={() => {}} />);
+    expect(within(screen.getByRole("group", { name: "Which text" })).getByRole("button", { name: "Original" })).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(calls(f, "PATCH", "/api/jobs/j1")).toHaveLength(1));
+    expect(body(calls(f, "PATCH", "/api/jobs/j1")[0][1])).toEqual({ cleanup_mode: "original" });
+    // once per open: the owner's later flips are never undone
+    await new Promise((r) => setTimeout(r, 30));
+    expect(calls(f, "PATCH", "/api/jobs/j1")).toHaveLength(1);
+  });
+
+  it("a backend that asks for consent opens the cloud confirm, even when this screen thinks the source is local", async () => {
+    const f = stub({
+      "POST /api/jobs/j1/cleanup": (init) => {
+        const b = init?.body ? JSON.parse(String(init.body)) : {};
+        return b.confirm_cloud ? json(job(DONE)) : json({ error: "Confirm sending the transcript to the cloud provider first." }, 409);
+      },
+    });
+    render(<JobCard job={job()} onNew={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    expect(await screen.findByText("The text leaves this machine.")).toBeInTheDocument();
+    expect(screen.queryByText("No text model yet.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send and clean up" }));
+    await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(2));
+    expect(body(calls(f, "POST", "/api/jobs/j1/cleanup")[1][1])).toEqual({ confirm_cloud: true });
+  });
+
+  it("switching the source to Cloud in Wording makes the job ask for consent in the same session", async () => {
+    const settings = { text_model_source: "lmstudio", text_model_name: "qwen2.5-7b-instruct" } as unknown as Settings;
+    act(() => setStateForTests({ settings, providers: [OPENAI] }));
+    const f = stub({
+      "GET /api/textmodel": () => json(tmState()),
+      "GET /api/textmodel/models?source=lmstudio": () =>
+        json(tmProbe("lmstudio", { running: true, models: [{ id: "qwen2.5-7b-instruct", name: "Qwen2.5 7B Instruct", context_tokens: 32768, loaded: true }] })),
+      "GET /api/textmodel/models?source=ollama": () => json(tmProbe("ollama")),
+      "PUT /api/textmodel": () => json(tmState({ source: "cloud", model: "gpt-4o-mini", provider_id: "openai", cloud_allowed: true })),
+    });
+    render(
+      <>
+        <TextModelCard />
+        <JobCard job={job()} onNew={() => {}} />
+      </>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /^Cloud/ }));
+    await waitFor(() => expect(getState().settings?.text_model_source).toBe("cloud"));
+    expect(getState().settings?.text_model_cloud_allowed).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    expect(await screen.findByText(/Send 2 lines \(.*\) to OpenAI · gpt-4o-mini\?/)).toBeInTheDocument();
+    expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(0);
+  });
+});
+
+describe("change 38: diff + failure copy helpers", () => {
+  it("locates each changed run in the cleaned line, with the word it replaced", () => {
+    expect(markedTokens("the Qiman integration", [{ was: "Kimam", now: "Qiman" }])).toEqual([
+      { text: "the ", changed: false },
+      { text: "Qiman", changed: true, was: "Kimam" },
+      { text: " integration", changed: false },
+    ]);
+  });
+
+  it("keeps the design's lead sentence and the backend's reason apart", () => {
+    expect(failureText("Clean up failed — the original transcript is unchanged. The text model stopped answering (2 of 7 parts).")).toEqual({
+      lead: "Clean up failed — the original transcript is unchanged.",
+      text: "The text model stopped answering (2 of 7 parts).",
+    });
+    expect(failureText(null)).toEqual({
+      lead: "Clean up failed — the original transcript is unchanged.",
+      text: "The text model stopped answering.",
+    });
+  });
+});
+
+describe("change 38f: the phone toolbar wraps instead of scrolling sideways", () => {
+  const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+
+  it("wraps, hides the grow spacer, and gives Documents its own row", () => {
+    expect(css).toMatch(/\.acts\.tb \{ flex-wrap: wrap; row-gap: 8px; \}/);
+    expect(css).toMatch(/\.acts\.tb \.tgrow \{ display: none; \}/);
+    expect(css).toMatch(/\.acts\.tb \.tgrp-docs \{ margin-left: auto; \}/);
+    expect(css).toMatch(/\.acts\.tb \.tgrp-docs \{ flex-basis: 100%; margin-left: 0; \}/);
+  });
+
+  it("undoes the sideways scroller and its fade on the transcript toolbar", () => {
+    expect(css).toMatch(/\.actsbar \.acts\.tb \{ flex-wrap: wrap; overflow-x: visible; -webkit-mask-image: none; mask-image: none; \}/);
+    expect(css).toMatch(/\.acts\.tb \.seg\.vt button \{ flex: 1; padding: 0 9px; font-size: 12\.5px; \}/);
+  });
+});

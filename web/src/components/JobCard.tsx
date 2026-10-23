@@ -9,6 +9,7 @@ import { hrefFor, navigate } from "../lib/router";
 import { jumpQuery } from "../lib/search";
 import { cancelUpload, dismissUpload, type UploadState } from "../lib/upload";
 import { useNow } from "../lib/useNow";
+import { useCleanup } from "./Cleanup";
 import { ExportBar, UploadAnother, type NewAction } from "./ExportBar";
 import { Icon } from "./Icons";
 import { AudioPlayerBar, useAudio } from "./Player";
@@ -491,7 +492,10 @@ function DoneCard({ job, onNew, at }: { job: JobDetail; onNew: (a: NewAction) =>
   const hidden = useHiddenLines(job);
   const nomic = job.mic_note === "no_speech";
   const segs = (nomic && hidden.merged) || job.segments || [];
-  const dur = job.audio_sec ?? (segs.length ? segs[segs.length - 1].end : 0);
+  // Change 38: the clean-up switch picks the copy on screen; the original stays untouched beside it.
+  const cl = useCleanup(job);
+  const shown = cl.mode === "cleaned" && cl.cleaned ? cl.cleaned : segs;
+  const dur = job.audio_sec ?? (shown.length ? shown[shown.length - 1].end : 0);
   const a = useAudio(audioRef, dur);
   // Change 35d: the job was opened from a search hit (`#/job/{id}?t=812.4`). Dismissing the note clears
   // `?t=` with replaceState, so a reload does not flash again and a copied URL still points at the job.
@@ -499,7 +503,7 @@ function DoneCard({ job, onNew, at }: { job: JobDetail; onNew: (a: NewAction) =>
   const jumpKey = at != null ? `${job.id}:${at}` : null;
   const jumpAt = at != null && dismissed !== jumpKey ? at : null;
   const jumpQ = jumpAt != null ? jumpQuery(jumpAt) : null;
-  const jump = jumpAt != null ? jumpIndex(segs, jumpAt) : -1;
+  const jump = jumpAt != null ? jumpIndex(shown, jumpAt) : -1;
   useEffect(() => {
     if (jumpAt == null) return;
     setView("timestamps"); // a full-text block cannot be scrolled to a segment
@@ -523,7 +527,7 @@ function DoneCard({ job, onNew, at }: { job: JobDetail; onNew: (a: NewAction) =>
     a.seek(t, false);
     setJumping(true); // scroll the list to the moment once
   };
-  const active = job.audio_available ? activeIndex(segs, a.time) : -1;
+  const active = job.audio_available ? activeIndex(shown, a.time) : -1;
   // Reset the player when switching jobs.
   useEffect(() => {
     audioRef.current?.pause();
@@ -545,8 +549,8 @@ function DoneCard({ job, onNew, at }: { job: JobDetail; onNew: (a: NewAction) =>
           </button>
         </div>
       )}
-      {/* Change 15/18: sticky grouped toolbar (View · Transcript · Documents) + documents, then player, transcript, stats */}
-      <ExportBar job={job} view={segs.length > 0 ? view : null} onView={setView} marksOnly={marksOnly} onMarksOnly={setMarksOnly} onMark={jumpTo} />
+      {/* Change 15/18: sticky grouped toolbar (View · Text · Transcript · Documents) + documents, then player, transcript, stats */}
+      <ExportBar job={job} view={segs.length > 0 ? view : null} onView={setView} marksOnly={marksOnly} onMarksOnly={setMarksOnly} onMark={jumpTo} cleanup={cl} />
       {job.audio_available ? (
         <>
           <audio ref={audioRef} src={urls.audio(job.id)} preload="metadata" />
@@ -558,11 +562,12 @@ function DoneCard({ job, onNew, at }: { job: JobDetail; onNew: (a: NewAction) =>
           {audioDeletedNote(retention)} · the transcript is kept
         </div>
       )}
-      {segs.length ? (
+      {shown.length ? (
         <TranscriptBody
           notice={nomic ? <NoMicNotice job={job} h={hidden} /> : undefined}
           view={view}
-          segments={marksOnly && marks.length ? markedOnly(segs, marks) : segs}
+          segments={marksOnly && marks.length ? markedOnly(shown, marks) : shown}
+          diff={cl.showChanges ? cl.diff : null}
           active={marksOnly && marks.length ? -1 : active}
           onSeek={(t) => a.seek(t)}
           language={job.language}

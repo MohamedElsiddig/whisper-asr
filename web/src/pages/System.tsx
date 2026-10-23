@@ -10,6 +10,7 @@ import { WorkersCard } from "../components/Workers";
 import { ModelsSection, SetupBanner } from "../components/Models";
 import { ThisMachineCard } from "../components/ThisMachine";
 import { NextStageCards, VocabularyCard } from "../components/Vocabulary";
+import { TextModelCard } from "../components/TextModel";
 import { setupMissing, shownWorkers } from "../lib/models";
 import { isSystemTab, type SystemTab } from "../lib/router";
 import { API_BASE, FALLBACK } from "../lib/constants";
@@ -634,9 +635,12 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
         <SettingsCard />
       </div>
       <div className="stpanel sysgrid" role="tabpanel" id="stpanel-text" aria-labelledby="sttab-text" tabIndex={0} hidden={active !== "text"}>
-        {/* Design change 33 (approved): the owner's Vocabulary + the next P3.8 stages (37/38) as placeholders */}
+        {/* Design change 33 (approved): the owner's Vocabulary; change 37 (approved): the Text model card */}
         <VocabularyCard onCount={setVocabCount} />
-        <NextStageCards />
+        <div className="voc-side">
+          <TextModelCard />
+          <NextStageCards />
+        </div>
       </div>
     </main>
   );

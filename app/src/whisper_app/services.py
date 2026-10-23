@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 from .audio import EXT_MIME, DecodeError, pick_extension, probe_channels, probe_duration
 from .auth import AccessGuard
+from .cleanup import CleanupService
 from .config import LANGS, Settings
 from .db import Database
 from .docs_gen.prompt_store import PromptStore
@@ -24,6 +25,7 @@ from .variants import VariantService
 from .providers import ProviderClients, ProviderStore
 from .runner import JobRunner
 from .search import SearchIndex
+from .text_models import BUILTIN_OFFLINE, BUILTIN_UNAVAILABLE, TextModelService
 from .uploads import ParsedUpload, UploadError, check_free_space, receive_upload
 from .vocabulary import BUDGET_CHARS, Vocabulary, VocabularyStore
 from .worker_client import TranscriptionWorker, WorkerBusy, WorkerError
@@ -74,6 +76,7 @@ class Services:
                 platform = (json.load(f) or {}).get("platform")
         except (OSError, ValueError):
             pass
+        self.platform = platform
         self.workers.seed_builtin(settings.worker_url, settings.worker_token, platform=platform)
         # `worker` (tests) replaces the client of the built-in "This Mac" worker
         self.pool = WorkerPool(self.workers, tmp_dir=self.tmp, probe_ttl=settings.worker_probe_ttl,
@@ -95,11 +98,24 @@ class Services:
                                 on_complete=self._job_complete)
         self.providers = ProviderStore(self.db)
         self.providers.seed_from_env(settings)
-        self.docs = DocumentService(self.store, self.providers, provider_clients or ProviderClients(),
+        # One credential-free clients object for cloud generation and model lists (tests inject fakes).
+        self.provider_clients = provider_clients or ProviderClients()
+        # P3.8 S5: the selectable text model (LM Studio / Ollama / the Mac's built-in / cloud) and clean up.
+        self.text_models = TextModelService(
+            self.runtime_settings, self.providers, self.provider_clients,
+            write_setting=lambda k, v: self.db.set_setting(k, v),
+            read_setting=lambda k, d=None: self.db.get_setting(k, d),
+            builtin_fn=self._builtin_text_generate, builtin_state=self._builtin_text_state,
+            builtin_info=lambda: (self.health.last or {}).get("text_models"))
+        self.cleanup = CleanupService(self.db, self.store, self.text_models, self.runner.publish)
+        self.store.cleanup = self.cleanup
+        self.health.features_fn = self.text_models.features
+        self.docs = DocumentService(self.store, self.providers, self.provider_clients,
                                     data_dir=settings.data_dir, output_dir=settings.output_dir,
                                     host_output_dir=settings.host_output_path, chromium=settings.chromium_path,
                                     publish=self.runner.publish, prompts=PromptStore(self.db),
-                                    machine_label=self.health.machine_label)
+                                    machine_label=self.health.machine_label,
+                                    cleaned_segments=self.cleanup.segments)
         self.live = LiveManager(self.pool, self.tmp, self.runtime_settings, self.health, vocabulary=self.vocabulary)
         # P3.8 S4: link import — yt-dlp runs in this container, then the file joins the normal queue.
         self.fetch = FetchManager(self.store, settings.sub("imports"), self.uploads, self.runtime_settings,
@@ -124,6 +140,9 @@ class Services:
         n = self.store.recover_running()
         if n:
             log.info("restart recovery: %d running job(s) re-queued", n)
+        # P3.8 S5: a clean-up's task died with the app; its state becomes "failed" (the original is untouched).
+        if self.cleanup.recover():
+            log.info("restart recovery: interrupted clean-up(s) marked failed")
         # P3.8 S4: no link fetch survives a restart, and the dialog footer wants the yt-dlp version once.
         self.fetch.cleanup_leftovers()
         await asyncio.to_thread(lambda: self.fetch.version)
@@ -163,6 +182,7 @@ class Services:
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
         await self.runner.stop()
+        await self.cleanup.close()
         await self.fetch.close_all()
         await self.live.close_all()
         await self.pool.aclose()
@@ -177,6 +197,9 @@ class Services:
         task = asyncio.create_task(self._index_job(job_id), name=f"search-index-{job_id}")
         self._index_tasks.add(task)
         task.add_done_callback(self._index_done)
+        # P3.8 S5: `cleanup_auto` (off by default, D8) — a background hook that never raises and never uses cloud.
+        if self.runtime_settings()["cleanup_auto"]:
+            self.cleanup.start_auto(job_id)
 
     async def _index_job(self, job_id: str) -> None:
         await asyncio.to_thread(self.search.index_job, job_id)
@@ -220,7 +243,11 @@ class Services:
                      quiet_boost="auto", quiet_target_rms=boost.TARGET_RMS,
                      quiet_max_gain_db=boost.MAX_GAIN_DB, quiet_min_snr_db=boost.MIN_SNR_DB,
                      # P3.8 S4: link import (design change 36, owner decision D4 = on by default)
-                     import_enabled=True, import_max_minutes=180, import_max_mb=1024)
+                     import_enabled=True, import_max_minutes=180, import_max_mb=1024,
+                     # P3.8 S5: the text model used by Clean up (design changes 37/38). The cloud is off until
+                     # the owner allows it (D3); clean up stays manual unless `cleanup_auto` is turned on (D8).
+                     text_model_source="lmstudio", text_model_base_url="", text_model_name="",
+                     text_model_provider_id=None, text_model_cloud_allowed=False, cleanup_auto=False)
         for key, val in seeds.items():
             if not self.db.has_setting(key):   # stored null (= keep forever) is a real value
                 self.db.set_setting(key, val)
@@ -256,8 +283,38 @@ class Services:
                    import_enabled=bool(self.db.get_setting("import_enabled", True)),
                    import_max_minutes=self.db.get_setting("import_max_minutes", 180),
                    import_max_mb=self.db.get_setting("import_max_mb", 1024),
+                   # P3.8 S5 text model + clean up (validated by TextModelService.update / the API models)
+                   text_model_source=self.db.get_setting("text_model_source", "lmstudio"),
+                   text_model_base_url=self.db.get_setting("text_model_base_url", ""),
+                   text_model_name=self.db.get_setting("text_model_name", ""),
+                   text_model_provider_id=self.db.get_setting("text_model_provider_id"),
+                   text_model_cloud_allowed=bool(self.db.get_setting("text_model_cloud_allowed", False)),
+                   cleanup_auto=bool(self.db.get_setting("cleanup_auto", False)),
                    access_password_set=self.auth.password_set)
         return out
+
+    # --- built-in text model (P3.8 S5; Mac only — owner decision D1) ---
+    def _builtin_text_state(self) -> tuple[bool, str | None]:
+        """(can this machine run the built-in text model, why not). Requires a **positive MLX signal** from the
+        default worker: a native row whose /health says `backend="mlx"` (or lists `text_models`). The CUDA
+        worker's /health carries no `backend` key on older builds, so "not cuda" is never read as "MLX": a GPU
+        worker (or a plain OpenAI-compatible server) must not be offered a second model next to Whisper (D1)."""
+        row = self.workers.default()
+        if row is None or row["kind"] != "native" or not row["enabled"]:
+            return False, BUILTIN_UNAVAILABLE
+        last = self.health.last if self.health.online else {}
+        if last.get("backend") == "cuda" or str(last.get("device") or "").strip().lower() == "cuda":
+            return False, BUILTIN_UNAVAILABLE
+        if last.get("backend") != "mlx" and not isinstance(last.get("text_models"), dict):
+            return False, BUILTIN_OFFLINE          # a native row that is not answering (yet)
+        return True, None
+
+    def _builtin_text_available(self) -> bool:
+        return self._builtin_text_state()[0]
+
+    async def _builtin_text_generate(self, system: str, user: str, max_tokens: int, timeout: float) -> str:
+        return await self.pool.default_client().text_generate(system, user, max_tokens=max_tokens,
+                                                             timeout=timeout)
 
     def sweep_now(self) -> dict[str, list[str]]:
         return retention.sweep(self.store, self.runtime_settings(), data_dir=self.settings.data_dir,
@@ -485,6 +542,7 @@ class Services:
             self.variants._remove_run(run)
         self.runner.forget(job_id)
         self.fetch.forget(job_id)
+        self.cleanup.forget(job_id)
         self.docs.remove(job_id)
         self.search.delete_job(job_id)                                   # also the retention funnel
         retention.safe_remove(r["audio_path"], self.settings.data_dir)   # never MCP source paths

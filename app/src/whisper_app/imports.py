@@ -243,7 +243,8 @@ def map_error(stderr: str) -> LinkError:
     if "not a bot" in text or "confirm you" in text and "bot" in text:
         return LinkError(502, "bot_check", "YouTube is asking this machine to confirm it isn't a bot. Try again "
                                            "in a few minutes - a newer yt-dlp usually fixes it.", retryable=True)
-    if "private" in text or "has been removed" in text or "video unavailable" in text or "no longer available" in text:
+    if any(s in text for s in ("private", "has been removed", "video unavailable", "video is unavailable",
+                               "no longer available")):
         return LinkError(422, "removed", "This video is private or has been removed.")
     if "http error 404" in text or "http error 410" in text:
         return LinkError(422, "removed", "That link is gone (the site answered 404). Check the address.")

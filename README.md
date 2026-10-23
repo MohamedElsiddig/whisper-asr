@@ -60,6 +60,7 @@ To skip the question, run `make up MODE=app-only` (or `MODE=full`). Running `mak
 | `make helper-start` / `make helper-stop` | Start or stop the host helper by hand (`make up` / `make down` do it) |
 | `make test` | Backend tests (in Docker) |
 | `make reset-password` | Clear the optional access password (recovery: forgotten password or lockout) |
+| `make tls` | Generate a self-signed HTTPS certificate (`run/tls/`) and start the HTTPS proxy (`make up-tls` = `make up` + `make tls`) |
 | `make dev` | Hot-reload dev mode (uvicorn + Vite on :5173) |
 | `make clean` | Stop and **delete all data** (jobs, audio, provider keys). Asks first. |
 
@@ -67,13 +68,30 @@ The app binds to **127.0.0.1 only** by default. Provider keys are stored in the 
 
 ### On your local network (optional access password)
 
-To use the console from a phone or another computer, set `APP_BIND=0.0.0.0` in `.env` and run `make up` again. That exposes the app to the whole LAN, so **set an access password first** (Settings, or `PUT /api/settings`). Without one, the UI is open to anyone on the network.
+To use the console from a phone or another computer, set `APP_BIND=0.0.0.0` in `.env` and run `make up` again. That exposes the app to the whole LAN, so **set an access password first** (Settings, or `PUT /api/settings`). Without one, the UI is open to anyone on the network. To record with the phone's **microphone** you also need HTTPS — see "Record from your phone or another machine" below.
 
 - Once a password is set, the whole app needs it: the UI and static files, `/docs`, `/api` (including the live events stream), `/mcp`, `/v1` and `/openai/v1`. Browsers show the standard HTTP Basic dialog: any username, the password as the password.
 - OpenAI-compatible clients use the same password as the API key: `Authorization: Bearer <password>`, or `curl -u <password>: …`. `GET`/`HEAD /v1/models` stays public so healthchecks work.
 - Requests from inside the container (loopback) are exempt: the Docker healthcheck and the stdio MCP proxy. Set `AUTH_TRUST_LOOPBACK=0` to turn that off, and also when the container shares the host's network namespace (`network_mode: host`) — then every local request looks like loopback and the bypass protects nothing. The same applies to anything that reaches the gateway address, e.g. LM Studio or Claude Code on the host using `http://localhost:9000/mcp`: they must send the header too (see "Use it from other tools").
 - `APP_PASSWORD` in `.env` seeds the password on first boot only. Setting or clearing it in Settings then wins on later boots. `make reset-password` clears it if you are locked out; after 10 failed attempts from one address in 5 minutes that address gets `429 Too Many Requests` for a while.
 - This protects the **app**. The worker ports (native `127.0.0.1:9001`, CUDA `9000`) are not covered. Traffic is plain HTTP — the Basic header is base64, not encryption — so use it on a trusted LAN, or put the app behind HTTPS (see `docs/ARCHITECTURE.md` §8).
+
+### Record from your phone or another machine (optional HTTPS)
+
+Browsers only allow the **microphone** (`getUserMedia`, and with it the call recorder) in a *secure context*: `https://` or `localhost`. `http://<lan-ip>:8010` is not one, so the mic stays blocked there even with a password. Start the optional HTTPS proxy — same app container, one nginx in front:
+
+```sh
+make up-tls     # make up + generate a self-signed certificate + start the proxy on :8443
+make tls        # the same, when the app is already running
+```
+
+Then open **https://<lan-ip>:8443** on the phone (the command prints the address, e.g. `https://192.168.1.50:8443`), accept the certificate warning once, and the mic works.
+
+- **One app, not two.** It is a reverse proxy to `app:9000`: same container, same database, same jobs. Plain HTTP on `APP_HOST_PORT` (`8010`) keeps working unchanged, so `make status`, the stdio MCP config and the OpenAI-compatible clients need no edit. `APP_TLS_PORT=8443` in `.env` changes the HTTPS port.
+- **The certificate is self-signed** (`run/tls/server.crt` + `server.key`, git-ignored, 825 days, RSA 2048). It covers `localhost`, this host's name and its LAN addresses. Accept the warning once per browser and device; nothing else is needed. `FORCE=1 make tls` regenerates it (for example after the LAN address changed) and `TLS_HOSTS="10.0.0.5 nas.local" make tls` adds extra addresses or names. `openssl` runs in a Docker image, so nothing is installed on the host.
+- **Works with `APP_BIND=127.0.0.1`.** The proxy reaches the app over Docker's network, so only the HTTPS port is exposed to the LAN.
+- **The access password still applies**: proxied requests arrive from the proxy container (not loopback), so they are not exempt. Two consequences: the failed-attempt limiter sees one shared address (ten wrong passwords through the proxy lock it out for everyone for a few minutes), and the app must keep ignoring `X-Forwarded-For` — do **not** start the app with `--proxy-headers`/`FORWARDED_ALLOW_IPS=*`, or a client could claim `127.0.0.1` and skip the password.
+- **LAN only.** A self-signed certificate on a home network, not meant to be published to the internet; for that you need a real certificate for a real host name.
 
 ## Use it from other tools
 
@@ -119,6 +137,7 @@ Tools: `transcribe`, `get_transcript`, `list_jobs`, `generate_documents`, `get_d
 | `worker/cuda/` | Linux/NVIDIA (CUDA) worker + its own dashboard, vendored from the homelab repo. Runs on the laptop with the app (P7 in progress): Turbo + Large-v3, one model resident, VRAM and model download from the console. See `docs/HANDOFF.md` → "P7 built" |
 | `web/` | React + Vite + TypeScript console (+ tests) |
 | `docs/` | Architecture, API contract, document prompts, handoff notes, progress checklist |
+| `deploy/` | nginx config for the optional HTTPS proxy (`make tls`); the certificate goes to `run/tls/` |
 | `design/whisper-ui/` | Design review: mockups, spec, owner decisions, review tooling (runs in Docker) |
 | `design/dashboard/` | Design record for the CUDA worker's dashboard (implemented; source in `worker/cuda/static/`) |
 

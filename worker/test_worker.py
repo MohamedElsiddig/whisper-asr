@@ -295,5 +295,63 @@ class ModelRouteTests(unittest.TestCase):
         self.assertIn("model_not_found", body["error"])
 
 
+class FakeTextState:
+    """Stands in for TextModelState: no mlx_lm, no model (the Linux-hosted suite has neither)."""
+
+    def __init__(self):
+        self.calls = []
+        self.loaded = False
+
+    def maybe_idle_unload(self):
+        return False
+
+    def generate(self, system, user, max_tokens=1024):
+        self.calls.append({"system": system, "user": user, "max_tokens": max_tokens})
+        return {"text": "cleaned", "model": "fake/text", "sec": 0.1}
+
+
+class TextModelRouteTests(unittest.TestCase):
+    """P3.8 S5: /health text_models and POST /text/generate (the model itself is mocked: mlx_lm is not needed)."""
+    setUpClass = classmethod(WorkerTests.setUpClass.__func__)
+    tearDownClass = classmethod(WorkerTests.tearDownClass.__func__)
+    req = WorkerTests.req
+
+    def setUp(self):
+        self.fake = FakeTextState()
+        self.w.TEXT_STATE = self.fake
+
+    def tearDown(self):
+        self.w.TEXT_STATE = None
+
+    def test_health_reports_the_builtin_text_model(self):
+        code, h = self.req("GET", "/health")
+        self.assertEqual(code, 200)
+        self.assertEqual(h["text_models"]["model"], self.w.TEXT_MODEL_ID)
+        self.assertFalse(h["text_models"]["installed"])      # the temp MODELS_ROOT has no text model
+        self.assertFalse(h["text_models"]["loaded"])
+
+    def test_generate_validates_and_answers(self):
+        code, body = self.req("POST", "/text/generate", {"system": "s", "user": "u", "max_tokens": 64})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["text"], "cleaned")
+        self.assertEqual(self.fake.calls[-1], {"system": "s", "user": "u", "max_tokens": 64})
+        self.assertEqual(self.req("POST", "/text/generate", {"user": ""})[0], 400)
+        self.assertEqual(self.req("POST", "/text/generate", {"user": 5})[0], 400)
+        self.assertEqual(self.req("POST", "/text/generate", {"user": "u", "max_tokens": 0})[0], 400)
+        self.assertEqual(self.req("POST", "/text/generate", {"user": "u", "max_tokens": 9000})[0], 400)
+
+    def test_generate_is_refused_while_a_transcription_runs(self):
+        """The text model is loaded outside `max_loaded`: two models on the GPU at once is the OOM we avoid."""
+        self.assertTrue(self.w.STATE.busy.acquire(blocking=False))
+        try:
+            code, body = self.req("POST", "/text/generate", {"user": "u"})
+        finally:
+            self.w.STATE.busy.release()
+        self.assertEqual(code, 409)
+        self.assertIn("busy", body["error"])
+        self.assertEqual(self.fake.calls, [])          # the model was never called
+        self.assertEqual(self.req("POST", "/text/generate", {"user": "u"})[0], 200)
+
+
 if __name__ == "__main__":
     unittest.main()

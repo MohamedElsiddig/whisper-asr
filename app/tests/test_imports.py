@@ -225,6 +225,7 @@ async def test_redirect_loop_is_refused(monkeypatch):
 @pytest.mark.parametrize("stderr,code,status", [
     ("ERROR: [youtube] x: Private video. Sign in if you've been granted access", "removed", 422),
     ("ERROR: [youtube] x: Video unavailable", "removed", 422),
+    ("ERROR: [youtube] dQw4w9WgXcQ: This video is unavailable", "removed", 422),
     ("ERROR: [youtube] x: This video has been removed by the uploader", "removed", 422),
     ("ERROR: [generic] x: Unable to download webpage: HTTP Error 404: File not found", "removed", 422),
     ("ERROR: [youtube] x: Sign in to confirm your age", "signin_required", 422),

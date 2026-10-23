@@ -52,6 +52,8 @@ class TranscriptionWorker(Protocol):
     async def transcribe(self, pcm_path: str, language: str | None, prompt: str, audio_sec: float,
                          start_byte: int = 0, length: int | None = None, model: str | None = None) -> dict: ...
     async def detect(self, pcm_path: str, start_byte: int, length: int, model: str | None = None) -> dict: ...
+    async def text_generate(self, system: str, user: str, max_tokens: int = 1024,
+                            timeout: float = 120.0) -> str: ...
     async def aclose(self) -> None: ...
 
 
@@ -145,6 +147,18 @@ class WorkerClient:
             headers["X-Options"] = json.dumps({"model": model})
         return await self._request("POST", "/detect", content=body, timeout=httpx.Timeout(120.0, connect=5.0),
                                    headers=headers)
+
+    async def text_generate(self, system: str, user: str, max_tokens: int = 1024,
+                            timeout: float = 120.0) -> str:
+        """The native Mac worker's built-in text model (P3.8 S5): mlx-lm, loaded on demand, unloaded when idle.
+        A CUDA worker does not implement it (owner decision D1), so callers check availability first."""
+        body = await self._request("POST", "/text/generate",
+                                   json={"system": system, "user": user, "max_tokens": max_tokens},
+                                   timeout=httpx.Timeout(timeout, connect=5.0))
+        text = body.get("text") if isinstance(body, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            raise WorkerError("the built-in text model returned no text")
+        return text
 
 
 # ---------------------------------------------------------------- OpenAI-compatible STT servers
@@ -311,6 +325,10 @@ class OpenAICompatWorker:
                                      or info.get("cuda_device"))
                     if isinstance(out["device"], dict):
                         out["device"] = out["device"].get("name")
+                    # a worker that names its backend (our CUDA worker now does) is believed over the device
+                    # string, which may be the GPU's marketing name rather than "cuda" (P3.8 S5)
+                    if isinstance(info.get("backend"), str) and info["backend"].strip():
+                        out["backend"] = info["backend"].strip().lower()
                     out.update(self._model_fields(info))
         except (WorkerOffline, ValueError):
             pass
@@ -333,7 +351,8 @@ class OpenAICompatWorker:
         default_id = p.get("default_model") or next((m["id"] for m in model_info if m.get("default")), None)
         default_row = next((m for m in model_info if m["id"] == default_id), None)
         device = p.get("device") or urlparse(self.base_url).netloc
-        backend = "cuda" if str(device).strip().lower() == "cuda" else "openai_compatible"
+        backend = "cuda" if p.get("backend") == "cuda" or str(device).strip().lower() == "cuda" \
+            else "openai_compatible"
         # The resident model: the worker's `loaded_models` first, else any listed model flagged loaded. A plain
         # server has neither, so there `model_loaded` stays its own `loaded` flag (None when it has no /health).
         loaded = [m for m in (p.get("loaded_models") or []) if isinstance(m, str) and m]

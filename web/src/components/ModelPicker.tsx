@@ -324,6 +324,7 @@ export function ModelCombo({
                         <b>
                           <span>{highlight(m.id, q.trim())}</span>
                           {m.recommended && <i className="recbadge">recommended</i>}
+                          {m.loaded && <i className="recbadge">Loaded</i>}
                         </b>
                         {m.display_name && m.display_name !== m.id && <small>{highlight(m.display_name, q.trim())}</small>}
                       </span>
