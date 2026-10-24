@@ -1,0 +1,19 @@
+# Whisper Dictate — Linux/Wayland config. Copy to ~/.config/whisper-asr/dictate.conf, then:
+#   chmod 600 ~/.config/whisper-asr/dictate.conf
+# The script refuses the file if it is group/world accessible (it may hold the password).
+# Plain `KEY=value` shell assignments, no `export` needed.
+
+# Where the app listens (no trailing slash). This laptop uses 8010.
+APP_URL=http://127.0.0.1:8010
+
+# The app's access password, if one is set in Settings. Leave empty when the app is open.
+PASSWORD=
+
+# Whisper model for dictation: large-v3-turbo (fast) or large-v3 (slower, more accurate).
+MODEL=large-v3-turbo
+
+# auto, ar or en. auto lets Whisper detect the language of each take.
+LANGUAGE=auto
+
+# Safety stop: a recording is transcribed automatically after this many seconds. 0 = no limit.
+MAX_SECONDS=300

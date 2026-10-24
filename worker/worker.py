@@ -6,7 +6,9 @@ Stdlib + mlx + mlx_whisper + numpy only. Binds 127.0.0.1 and requires X-Worker-T
 
 Endpoints (see docs/API-CONTRACT.md, "Worker"):
   GET  /health      model/memory state
-  POST /transcribe  body = little-endian float32 mono 16 kHz PCM, header X-Options (JSON)
+  POST /transcribe  body = little-endian float32 mono 16 kHz PCM, header X-Options (JSON;
+                    {"language", "prompt", "model", "task"} — task "translate" = Whisper's translate task,
+                    any language -> English, default "transcribe")
   POST /unload      free the model now
   POST /config      {"idle_unload_min": number}
   POST /detect      body = PCM, optional X-Options {"model"}
@@ -336,9 +338,12 @@ class ModelState:
             if model_id in self.cache:
                 self.used[model_id] = time.time()
 
-    def transcribe(self, pcm, language, prompt, model_id=None):
+    def transcribe(self, pcm, language, prompt, model_id=None, task="transcribe"):
         import mlx_whisper
         model_id = model_id or MODEL_ID
+        # P8: "translate" = Whisper's translate task (any language -> English); the app sends it per chunk.
+        if task not in ("transcribe", "translate"):
+            raise HttpError(400, f"unsupported task: {task!r}")
         if DEBUG_STALL_ONCE and not os.path.exists(STALL_MARKER):
             open(STALL_MARKER, "w").close()
             log.warning("WORKER_DEBUG_STALL_ONCE: simulating a stalled transcription")
@@ -350,6 +355,7 @@ class ModelState:
                 pcm,
                 path_or_hf_repo=path,
                 language=language,
+                task=task,
                 condition_on_previous_text=False,  # prevents runaway repetition loops
                 initial_prompt=prompt or None,
                 verbose=None,
@@ -360,6 +366,7 @@ class ModelState:
                      "text": str(s["text"]).strip()} for s in result.get("segments", [])]
         return {
             "language": result.get("language"),
+            "task": task,
             "segments": segments,
             "model": model_id,
             "processing_sec": round(time.time() - t, 3),
@@ -641,7 +648,10 @@ class Handler(BaseHTTPRequestHandler):
         prompt = opts.get("prompt") or ""
         if not isinstance(prompt, str) or len(prompt) > MAX_PROMPT_CHARS:
             raise HttpError(400, f"prompt must be a string of at most {MAX_PROMPT_CHARS} chars")
-        return language, prompt, self._model_opt(opts)
+        task = opts.get("task") or "transcribe"
+        if task not in ("transcribe", "translate"):
+            raise HttpError(400, f"unsupported task: {task!r}")
+        return language, prompt, self._model_opt(opts), task
 
     def _model_opt(self, opts=None):
         """X-Options `model` -> repo id whose files are present (503 model_not_found otherwise)."""
@@ -661,7 +671,7 @@ class Handler(BaseHTTPRequestHandler):
         return model_id
 
     def _transcribe(self):
-        language, prompt, model_id = self._options()
+        language, prompt, model_id, task = self._options()
         n = self._length()
         if n == 0 or n % 4:
             raise HttpError(400, "body must be non-empty float32 PCM (length multiple of 4)")
@@ -671,9 +681,11 @@ class Handler(BaseHTTPRequestHandler):
             pcm = np.frombuffer(self._read_body(), dtype="<f4")
             if not np.isfinite(pcm).all():
                 raise HttpError(400, "PCM contains NaN/Inf")
-            result = STATE.transcribe(pcm, language, prompt, model_id)
-            log.info("transcribed %.1fs audio in %.1fs (%.1fx) with %s", result["audio_sec"],
-                     result["processing_sec"], result["audio_sec"] / max(result["processing_sec"], 1e-6), model_id)
+            result = STATE.transcribe(pcm, language, prompt, model_id, task)
+            log.info("%s %.1fs audio in %.1fs (%.1fx) with %s",
+                     "translated" if task == "translate" else "transcribed",
+                     result["audio_sec"], result["processing_sec"],
+                     result["audio_sec"] / max(result["processing_sec"], 1e-6), model_id)
             if STATE.idle_unload_min == 0:
                 STATE.unload("idle_unload_min=0")
             return 200, result

@@ -74,7 +74,7 @@ def _term_key(term: str) -> str:
     return " ".join((term or "").split()).casefold()
 
 
-def plan(user_prompt, terms, language, budget_chars: int = BUDGET_CHARS) -> dict:
+def plan(user_prompt, terms, language, budget_chars: int = BUDGET_CHARS, task: str = "transcribe") -> dict:
     """The prompt to send and which terms fit.
 
     `terms` are strings, or rows ({id, term}) — `sent` / `omitted` then carry the ids. Returns
@@ -87,7 +87,7 @@ def plan(user_prompt, terms, language, budget_chars: int = BUDGET_CHARS) -> dict
     """
     budget = budget_chars if isinstance(budget_chars, int) and not isinstance(budget_chars, bool) \
         and budget_chars > 0 else BUDGET_CHARS
-    base = prepare_prompt(language, (user_prompt or "").strip())
+    base = prepare_prompt(language, (user_prompt or "").strip(), task)
     room = 0 if len(base) >= budget else budget
     block = ""
     sent, omitted, full = [], [], False
@@ -488,16 +488,17 @@ class Vocabulary:
         """Enabled terms in prompt order ([] while the setting is off)."""
         return [r["term"] for r in self.store.prompt_rows()] if self.enabled() else []
 
-    def compose(self, language, user_prompt) -> tuple[str, list[str]]:
+    def compose(self, language, user_prompt, task: str = "transcribe") -> tuple[str, list[str]]:
         """(prompt, the terms actually sent) for a console/MCP job or a Live session."""
-        p = plan(user_prompt, self.terms(), language, self.budget())
+        p = plan(user_prompt, self.terms(), language, self.budget(), task)
         return p["prompt"], p["sent"]
 
     def compose_for_job(self, language, user_prompt, job) -> tuple[str, list[str]]:
         """Runner hook: a job ingested through /v1 or /openai/v1 keeps its own prompt (decision D5)."""
+        task = (job["task"] if job is not None and "task" in job.keys() else None) or "transcribe"
         if job is not None and not job["vocabulary"]:
-            return prepare_prompt(language, user_prompt), []
-        return self.compose(language, user_prompt)
+            return prepare_prompt(language, user_prompt, task), []
+        return self.compose(language, user_prompt, task)
 
     def summary(self) -> dict:
         """GET /api/vocabulary: the rows, the meter and which terms the prompt would drop.

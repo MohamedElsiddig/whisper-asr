@@ -6,11 +6,13 @@ ARABIC_LEAD_IN = "اجتماع عمل باللهجة العربية مع مصط�
 _REPEAT_RE = re.compile(r"(\b.{2,40}?\b)(\s*\1){2,}")
 
 
-def prepare_prompt(language: str, prompt: str) -> str:
+def prepare_prompt(language: str, prompt: str, task: str = "transcribe") -> str:
     """An English-only prompt nudges Whisper into translating the opening lines.
-    For Arabic, lead with a short Arabic sentence so it keeps transcribing."""
+    For Arabic, lead with a short Arabic sentence so it keeps transcribing. A `translate` job (P8) has the
+    opposite target (any language -> English), so it never gets the Arabic lead-in: that would nudge Whisper
+    back into writing Arabic."""
     prompt = (prompt or "").strip()
-    if language == "ar" and prompt and not ARABIC_RE.search(prompt):
+    if language == "ar" and prompt and not ARABIC_RE.search(prompt) and task != "translate":
         return ARABIC_LEAD_IN + prompt
     return prompt
 

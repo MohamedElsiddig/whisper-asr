@@ -30,7 +30,7 @@ from .workers import machine_label
 from .events import Broker
 from .health import HealthMonitor
 from .ids import now_iso
-from .jobs import TERMINAL, JobStore, remove_file
+from .jobs import TERMINAL, TASK_TRANSCRIBE, JobStore, remove_file
 from .rules import clean_segments, prepare_prompt
 from . import boost
 from .worker_client import (TranscriptionWorker, WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing,
@@ -45,7 +45,8 @@ DETECT_MIN_PROB = 0.5
 
 def _plain_prompt(language: str, user_prompt: str, job) -> tuple[str, list[str]]:
     """No vocabulary (a runner built without one): only the Arabic lead-in rule."""
-    return prepare_prompt(language, user_prompt), []
+    task = (job["task"] if job is not None and "task" in job.keys() else None) or TASK_TRANSCRIBE
+    return prepare_prompt(language, user_prompt, task), []
 
 
 class JobRunner:
@@ -356,6 +357,8 @@ class JobRunner:
                             arr /= 10 ** (g / 20.0)
             r = self.store.row(job_id)
             lang_req = r["language_req"]
+            # P8: every chunk goes out with the job's task ('transcribe', or 'translate' -> English).
+            job_task = r["task"] or TASK_TRANSCRIBE
             if lang_req != "auto":
                 language = lang_req
                 self.store.update(job_id, language_source="chosen", language_detected=lang_req)
@@ -399,7 +402,7 @@ class JobRunner:
                         sa, sb = int(a * SAMPLE_RATE), int(b * SAMPLE_RATE)
                         task = asyncio.create_task(client.transcribe(
                             pcm, language, prompt, (sb - sa) / SAMPLE_RATE, start_byte=sa * 4, length=(sb - sa) * 4,
-                            model=model))
+                            model=model, task=job_task))
                         await self._track_progress(job_id, task, time.monotonic(), done_sec + (a - c0), b - a,
                                                    total_work, client if wrow["kind"] == "native" else None)
                         part = task.result()

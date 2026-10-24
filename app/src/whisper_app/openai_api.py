@@ -4,6 +4,10 @@ Served at /v1 (OpenAI layout, `base_url=http://localhost:9000/v1`) and /openai/v
 `GROQ_BASE_URL=http://localhost:9000/openai/v1`, e.g. for Hermes Agent). `model` large-v3-turbo / large-v3 picks
 that local model; any other name ("whisper-1", ...) uses the final_model setting. Any bearer token is accepted
 unless API_KEY is set (the app-wide access password is also accepted). Uploads stream to disk.
+
+`POST …/audio/translations` (P8) is the same call with Whisper's translate task: speech in any language -> English.
+The job records the task, and the worker is asked for it per chunk (native: X-Options `task`; OpenAI-compatible:
+the `/audio/translations` route plus a `task` form field).
 """
 import hmac
 import logging
@@ -12,7 +16,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from .exports import to_flat_text, to_srt, to_vtt
-from .jobs import remove_file
+from .jobs import TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, remove_file
 from .models import lenient
 from .services import IngestError, Services
 
@@ -63,10 +67,58 @@ def _language(value: str | None) -> str | None:
 
 
 def _verbose(job: dict, segs: list[dict], text: str) -> dict:
-    return {"task": "transcribe", "language": job["language"], "duration": job["audio_sec"], "text": text,
+    return {"task": job["task"] if job.get("task") in TASKS else TASK_TRANSCRIBE, "language": job["language"],
+            "duration": job["audio_sec"], "text": text,
             "segments": [{"id": s["idx"], "seek": 0, "start": s["start"], "end": s["end"], "text": s["text"],
                           "tokens": [], "temperature": 0.0, "avg_logprob": 0.0, "compression_ratio": 0.0,
                           "no_speech_prob": 0.0} for s in segs]}
+
+
+async def _audio(request: Request, task: str):
+    """POST …/audio/transcriptions and …/audio/translations: one handler, one difference (the task)."""
+    svc: Services = request.app.state.services
+    if not _authorized(request, svc.settings.api_key):
+        return oai_error(401, "invalid API key", code="invalid_api_key")
+    if not await svc.worker_online():
+        return oai_error(503, "transcription worker is offline (run `make up` on the Mac)", code="worker_offline")
+    try:
+        up = await svc.receive(request)
+    except IngestError as e:
+        return oai_error(e.status, str(e), "file", "file_too_large" if e.status == 413 else None)
+    f = up.fields
+    fmt = (f.get("response_format") or "json").strip()
+    if fmt not in FORMATS:
+        remove_file(up.path)
+        return oai_error(400, f"response_format must be one of {', '.join(FORMATS)}", "response_format")
+    # model: a local model name (large-v3-turbo, large-v3) picks it; anything else ("whisper-1", ...) uses the
+    # final_model setting. temperature / timestamp_granularities[] are accepted and ignored.
+    model = lenient(f.get("model"), svc.runtime_settings()["final_model"])
+    try:
+        # vocabulary=False: an API client keeps its own prompt; the owner's terms are not injected (P3.8 D5).
+        job = await svc.ingest_upload(up, language=_language(f.get("language")), prompt=f.get("prompt"),
+                                      source="api", model=model, vocabulary=False, task=task)
+    except IngestError as e:
+        return oai_error(e.status, str(e), "file")
+    job = await svc.runner.wait_terminal(job["id"], SYNC_TIMEOUT_SEC)
+    if job is None:
+        return oai_error(500, "job was deleted while waiting")
+    if job["status"] != "done":
+        if job["status"] in ("queued", "running"):
+            # the message keeps its old wording for transcriptions ("transcription still running")
+            return oai_error(504, f"{'translation' if task == TASK_TRANSLATE else 'transcription'} still "
+                                  f"{job['status']} after {SYNC_TIMEOUT_SEC} s", code="timeout")
+        return oai_error(500, job["error"] or f"job {job['status']}", code=job["status"])
+    segs = svc.store.segments(job["id"])
+    text = to_flat_text(segs)
+    if fmt == "text":
+        return PlainTextResponse(text)
+    if fmt == "srt":
+        return PlainTextResponse(to_srt(segs), media_type="application/x-subrip")
+    if fmt == "vtt":
+        return PlainTextResponse(to_vtt(segs), media_type="text/vtt")
+    if fmt == "verbose_json":
+        return _verbose(job, segs, text)
+    return {"text": text}
 
 
 def build_router(prefix: str) -> APIRouter:
@@ -78,48 +130,12 @@ def build_router(prefix: str) -> APIRouter:
 
     @r.post("/audio/transcriptions", openapi_extra=UPLOAD_OPENAPI)
     async def transcriptions(request: Request):
-        svc: Services = request.app.state.services
-        if not _authorized(request, svc.settings.api_key):
-            return oai_error(401, "invalid API key", code="invalid_api_key")
-        if not await svc.worker_online():
-            return oai_error(503, "transcription worker is offline (run `make up` on the Mac)", code="worker_offline")
-        try:
-            up = await svc.receive(request)
-        except IngestError as e:
-            return oai_error(e.status, str(e), "file", "file_too_large" if e.status == 413 else None)
-        f = up.fields
-        fmt = (f.get("response_format") or "json").strip()
-        if fmt not in FORMATS:
-            remove_file(up.path)
-            return oai_error(400, f"response_format must be one of {', '.join(FORMATS)}", "response_format")
-        # model: a local model name (large-v3-turbo, large-v3) picks it; anything else ("whisper-1", ...) uses the
-        # final_model setting. temperature / timestamp_granularities[] are accepted and ignored.
-        model = lenient(f.get("model"), svc.runtime_settings()["final_model"])
-        try:
-            # vocabulary=False: an API client keeps its own prompt; the owner's terms are not injected (P3.8 D5).
-            job = await svc.ingest_upload(up, language=_language(f.get("language")), prompt=f.get("prompt"),
-                                          source="api", model=model, vocabulary=False)
-        except IngestError as e:
-            return oai_error(e.status, str(e), "file")
-        job = await svc.runner.wait_terminal(job["id"], SYNC_TIMEOUT_SEC)
-        if job is None:
-            return oai_error(500, "job was deleted while waiting")
-        if job["status"] != "done":
-            if job["status"] in ("queued", "running"):
-                return oai_error(504, f"transcription still {job['status']} after {SYNC_TIMEOUT_SEC} s",
-                                 code="timeout")
-            return oai_error(500, job["error"] or f"job {job['status']}", code=job["status"])
-        segs = svc.store.segments(job["id"])
-        text = to_flat_text(segs)
-        if fmt == "text":
-            return PlainTextResponse(text)
-        if fmt == "srt":
-            return PlainTextResponse(to_srt(segs), media_type="application/x-subrip")
-        if fmt == "vtt":
-            return PlainTextResponse(to_vtt(segs), media_type="text/vtt")
-        if fmt == "verbose_json":
-            return _verbose(job, segs, text)
-        return {"text": text}
+        return await _audio(request, TASK_TRANSCRIBE)
+
+    @r.post("/audio/translations", openapi_extra=UPLOAD_OPENAPI)
+    async def translations(request: Request):
+        """Whisper translate task: any spoken language -> English text (P8 dictation, second key)."""
+        return await _audio(request, TASK_TRANSLATE)
 
     return r
 

@@ -11,7 +11,7 @@
 - **Text model for Clean up + translation (owner, 23 Oct; P3.8, reused by P8):** a selectable "Text model" with four sources: (1) **LM Studio** (OpenAI-compatible, auto-detect `localhost:1234` via host.docker.internal), (2) **Ollama** (OpenAI-compatible `:11434/v1`, auto-detect), (3) **Built-in**: the app downloads a small instruct model (e.g. Qwen ~3–8B, 4-bit) and runs it on the GPU worker — MLX (`mlx-lm`) in the native Mac worker env, CUDA in the laptop worker; never on CPU in Docker; lazy load + idle unload like Whisper; needs the owner's OK for the extra package in the worker env, (4) **Cloud**: the existing document providers (Claude/OpenAI/OpenCode/custom), opt-in, never in tests. Model list per source with search (reuse the provider model picker). Mockup first.
 - **P8 keys (owner, 23 Oct):** Key 1 = dictation, language auto-detected (output = spoken language). Key 2 = translate, with a **target-language picker** (default English). English target: Whisper `translate` task (`/v1/audio/translations`), fast. Any other target (e.g. Arabic, French): Whisper transcribes (auto-detect), then the text is translated by the owner's **local LM Studio model** (OpenAI-compatible, free; a paid provider only if the owner picks one), keeping the saved vocabulary terms as-is. Same on Mac and Linux. Settings: target language, key 2 on/off.
 - **P8 split (owner, 23 Oct):** this Linux/laptop session owns the **Linux/Wayland half** of P8 (`dictate/linux/dictate.sh`, `pw-record`, `wtype`, the password config file); **another agent/session owns the Mac half** (the Swift `Whisper Dictate` menu-bar app). Coordinate on the shared contract (`/v1/audio/transcriptions`, `/v1/audio/translations`, vocabulary prompt, optional clean-up) rather than editing each other's tree. `wtype` is already installed on this laptop.
-- **P8 Linux dictation (owner, 23 Oct; laptop session builds it):** the laptop runs **Wayland** (CachyOS). Script `dictate/linux/dictate.sh` bound to a KDE/GNOME custom shortcut: toggle (press = start, press again = stop; no hold-to-talk on Wayland), records with `pw-record`, POSTs to the laptop app `:8010/v1/audio/transcriptions` (or `/translations` with `--translate` on a second shortcut), uses the saved vocabulary as `prompt`, then **auto-types with `wtype`** (owner chose option A; ask before `sudo pacman -S wtype`), `wl-copy` as fallback, `notify-send` for Listening/Done. If the access password is set, send it from a 0600 config file. ~2–3 h.
+- **P8 Linux dictation (owner, 23 Oct; laptop session builds it):** the laptop runs **Wayland** (CachyOS). Script `dictate/linux/dictate.sh` bound to a KDE/GNOME custom shortcut: toggle (press = start, press again = stop; no hold-to-talk on Wayland), records with `pw-record`, POSTs to the laptop app `:8010/v1/audio/transcriptions` (or `/translations` with `--translate` on a second shortcut), uses the saved vocabulary as `prompt`, then **auto-types with `wtype`** (owner chose option A; ask before `sudo pacman -S wtype`), `wl-copy` as fallback, `notify-send` for Listening/Done. If the access password is set, send it from a 0600 config file. ~2–3 h. → **Built 24 Oct (uncommitted): see the status block at the top of this file.**
 - **More plan additions (owner, 22 Oct, from OpenWhispr, github.com/OpenWhispr/openwhispr, MIT):** P8 = use OpenWhispr's Self-Hosted mode against `http://localhost:9000/v1` (it POSTs multipart to `{url}/audio/transcriptions`, no auth, reads `{text}`, sends `prompt` from its dictionary; plain http OK on localhost); verify WebM input, add `/v1/audio/translations` (Whisper translate task), a "Use with OpenWhispr" card + README. Own dictation app only as fallback (owner said "add them all"; option A assumed, confirm). P3.8 += search across transcripts (full-text + semantic), import from YouTube/audio URL (yt-dlp in Docker). P4 += voice fingerprints (sherpa-onnx speaker embeddings; renames persist). P5 += ICS calendar link first (no admin), call auto-detect prompt; Integrations page laid out like OpenWhispr's (Meetings / Assistant / Developer groups, one card per integration).
 - **P3.8 += Clean up transcript (owner yes, 22 Oct):** optional button or auto step; sends the transcript + saved vocabulary to the owner's local LM Studio model (OpenAI-compatible, no cost) or a chosen provider; fixes names, terms and punctuation only, never meaning; non-destructive (original kept, Original / Cleaned switch, like the filler filter). Paid providers only with explicit opt-in. Mockup first.
 
@@ -39,6 +39,51 @@ Read this first when continuing in a new session. Then read `design/whisper-ui/d
 > untouched). Not verified: a real phone recording, and any device trust beyond accepting the warning once.
 > Caveats: proxied requests reach the app from the proxy's address (password still required, lockout counter
 > shared) and the app must keep ignoring `X-Forwarded-For` (never `--proxy-headers`/`FORWARDED_ALLOW_IPS=*`).
+
+> **P8 Linux/Wayland half (24 Oct, built, uncommitted).** `dictate/linux/dictate.sh` + `dictate.conf.example`
+> + `README.md` + `test_dictate.sh`, parallel to the Mac Swift app (the other session's half). Toggle from a
+> KDE/GNOME shortcut: press 1 records with `pw-record` (16 kHz mono s16 WAV, `$XDG_RUNTIME_DIR`), press 2
+> SIGINTs it, POSTs `{APP_URL}/v1/audio/transcriptions` (`model` = `MODEL`, default `large-v3-turbo`,
+> `response_format=json`, `language` only when not `auto`, `prompt` = the app's own `Names and terms: …`
+> block from `GET /api/vocabulary`, budget applied, skipped on failure, `Authorization: Bearer $PASSWORD`),
+> parses `text` with python3, types it with `wtype -` (`wl-copy` + toast as fallback) and deletes the take.
+> `--translate` → `/v1/audio/translations`; `--cancel`; 300 s `MAX_SECONDS` watchdog; `mkdir` lock with stale
+> takeover; stale state/pid discard (zombie-aware); config refused unless mode 0600; log at
+> `~/.local/state/whisper-asr/dictate.log` (never the text or the password); a failed take is copied to
+> `failed.wav`.
+> **Verified:** `sh dictate/linux/test_dictate.sh` — 92 checks green, no mic/app/Docker (fake
+> `pw-record`/`wtype`/`wl-copy`/`curl`/`notify-send` on PATH; covers toggle, endpoint, fields, vocabulary
+> on/off/failure, password header, stale state, cancel, lock, escalation, max duration, config perms, and
+> that nothing is typed on 401/000/empty). The same suite is green under **real dash** (`python:3.13-slim`,
+> Docker, `/bin/sh` → dash). One **live** end-to-end run against this laptop's app (`:8010`, CUDA worker,
+> 5 s real recording converted to 16 kHz mono): HTTP 200, real transcript typed; the test job was deleted.
+> On the real microphone: `pw-record --rate 16000 --channels 1 --format s16` produced a valid 1.41 s mono
+> 16 kHz WAV, and as a **background child of a non-interactive shell** it exits ~100 ms after SIGINT with the
+> header intact (1.47 s of a 1.5 s take), so a normal stop is immediate — the INT→TERM→KILL escalation
+> (2 s + 0.5 s) is only a safety net.
+> **Not verified:** the actual shortcut in KDE/GNOME (compositor → script → `wtype` into a focused window)
+> and a spoken take through it end to end — that is the owner's test.
+> **Gap, flagged not fixed (fixed 24 Oct — see below):** this app build has **no `/v1/audio/translations`** (POST
+> returned a bare 405 — checked live), so the translate shortcut reports "no /v1/audio/translations yet" and types
+> nothing; the dictation shortcut is unaffected. The Mac half needs the same endpoint. The script is the client
+> contract as briefed; the endpoint is backend work (Whisper `translate` task) and belongs to whoever owns the P8
+> backend/app row. Nothing in `app/` or `web/` was touched for this.
+>
+> **P8 translate endpoint (24 Oct, backend built, uncommitted).** `POST /v1/audio/translations` and
+> `/openai/v1/audio/translations` now exist: same multipart contract as transcriptions, Whisper's translate task
+> (any language → English), `verbose_json` answers `task:"translate"`. `jobs.task` (`transcribe` |
+> `translate`, additive column, defaults to transcribe so every old row/request is unchanged), `POST /api/jobs`
+> accepts `task` (422 on anything else), retry and A/B compare carry it. The runner sends the task per chunk:
+> native worker → `X-Options {"task": "translate"}` → `mlx_whisper.transcribe(task=…)` (a transcription's header
+> and request are byte-identical to before); `openai_compatible` → `POST {url}/audio/translations` +
+> `task=translate` (the CUDA worker already served that route and field). A translation job does **not** get the
+> Arabic lead-in prompt (`prepare_prompt(task=…)`), which would otherwise push Whisper back into writing Arabic;
+> the vocabulary block is still sent when the job carries one. Tests: `app/tests/test_translations.py` (18).
+> Still open: the Linux script's `--translate` path has not been re-run against this build (the script reported
+> the gap cleanly, so re-run `dictate.sh --translate` with a real Arabic take); `dictate/linux/README.md` ("waits
+> on the app") and `dictate.sh`'s 405 branch/message are now stale copy — that half is the other session's
+> uncommitted work, so it was left untouched; the Mac Swift half now has the endpoint it needs; no target other
+> than English (other targets = transcribe + the S5 text model).
 
 > **Second codebase, one goal (2026-10-22):** read `docs/CONSOLIDATION.md` before P7 or any worker work.
 > The homelab CUDA worker is **built, healthy and measured** on the Linux laptop, and its source is now
@@ -165,6 +210,8 @@ Still open: your own test on real recordings. Hardware QA was dropped: the VRAM 
 **Worker setup verified by the owner (23 Oct):** on the laptop they stopped the worker with `docker compose down`, then pressed **Set up this machine as a GPU worker** in the app — it brought the container back and the app re-registered it. The Mac's **Set up this Mac** path was also tested and works. This is the full "no terminal, no homelab" loop.
 
 **System page tabs (#32, approved and built 23 Oct):** four tabs — **This machine · Workers & models · Documents · Storage & access** — with count chips, `#/system?tab=…` deep links (legacy `?providers` → Documents, remembered last tab, full keyboard/ARIA). "Download … first" and Compare links open the Workers & models tab. Cards only moved; the recording bar now offsets the sticky tab strip so it can't cover it.
+
+**P8 Linux half built (24 Oct):** `dictate/linux/dictate.sh` (toggle, `pw-record`, POST to `/v1/audio/transcriptions` or `--translate`, vocabulary prompt, `wtype`/`wl-copy`, `notify-send`, 0600 config, 92 tests) — live take typed; `/v1/audio/translations` added and verified (Arabic audio → English, `task: translate`). Owner still needs to bind the KDE/GNOME shortcuts and test the real key. Mac half is the other agent's.
 
 **P3.8 complete (24 Oct):** S1 vocabulary, S2 quiet speech, S3 word search, S4 link import, S5 clean up + text model, S6 line editing/learning, S7 meaning search — all built, reviewed and committed. See the stage lines below.
 

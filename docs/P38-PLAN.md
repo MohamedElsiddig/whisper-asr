@@ -84,8 +84,15 @@ Tests: `app/tests/test_embeddings.py` (fake embedder — no network, no model). 
 callout and badges (change 41, #41a–#41e) are frontend work against `docs/API-CONTRACT.md` → "Search by
 meaning".
 
-## Owner decisions (23 Oct)
+**Shared with P8 (built 2026-10-24): Whisper's translate task.** `POST /v1/audio/translations` (+ `/openai/v1`)
+turns the dictation clients' second key into English text: `jobs.task` (`transcribe` | `translate`, additive
+column), the runner passing `task` to every chunk, both worker clients (native `X-Options task`,
+`openai_compatible` → `/audio/translations`), and `prepare_prompt(task=…)` skipping the Arabic lead-in for a
+translation (the S1 vocabulary block is still sent). Tests: `app/tests/test_translations.py`. Translation into any
+**other** target language stays on the S5 text model (transcribe, then translate the text with LM Studio), so the
+saved vocabulary survives. See `docs/API-CONTRACT.md` → "Dictation translation (P8)".
 
+## Owner decisions (23 Oct)
 - **D1 = A**: built-in text model on the **Mac only** (`mlx-lm` in the existing worker env + a
   ~2 GB multilingual instruct model). **Not** on the Linux GPU (it would evict Whisper).
 - D2: semantic search **later, opt-in, default off**; full-text ships in S3.
@@ -107,6 +114,7 @@ to the next session; cleaned lines keep their marks; link import takes one item 
 - `vocab_candidates` (pending proposals from edits: term, from_term, job, idx, score, edits, status).
 - `segment_edits` (job, idx, before, after, at, undo — the line-edit history and one-step Undo).
 - `cleanups` (job_id, aligned segments, provider/model, batches, failed_batches, error).
+- `jobs.task` (`transcribe` | `translate`, default `transcribe`) — P8's Whisper translate task.
 - `segments_fts` (standalone FTS5 — `segments` is WITHOUT ROWID, so no external content).
 - `embeddings` (S7 only; paragraph windows).
 - `jobs` gains `source_url`, `fetch_*`, `quiet_*`, `vocabulary`, `vocab_used`, `cleanup_*`,

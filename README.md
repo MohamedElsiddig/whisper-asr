@@ -98,6 +98,8 @@ Then open **https://<lan-ip>:8443** on the phone (the command prints the address
 **OpenAI SDK / curl**
 ```sh
 curl http://localhost:9000/v1/audio/transcriptions -F file=@meeting.m4a -F model=whisper-large-v3-turbo
+# translate: Arabic (or any language) speech -> English text, same form fields
+curl http://localhost:9000/v1/audio/translations -F file=@arabic.m4a -F language=ar
 ```
 
 **Groq-compatible clients (e.g. Hermes Agent)**
@@ -128,6 +130,25 @@ its own addresses) for a few minutes.
 
 Tools: `transcribe`, `get_transcript`, `list_jobs`, `generate_documents`, `get_document_instructions`, `save_document`, `health`.
 
+## Dictation on the Linux laptop (Wayland)
+
+Press a keyboard shortcut, speak, press it again — the text is typed at your cursor by the local Whisper
+model (P8). Script: `dictate/linux/dictate.sh`; no installs, nothing in Docker.
+
+```sh
+mkdir -p ~/.config/whisper-asr
+cp dictate/linux/dictate.conf.example ~/.config/whisper-asr/dictate.conf && chmod 600 ~/.config/whisper-asr/dictate.conf
+# set APP_URL=http://127.0.0.1:8010, and PASSWORD if the app has one
+# then bind two KDE/GNOME custom shortcuts: dictate.sh  and  dictate.sh --translate
+```
+
+The first press records with `pw-record` (16 kHz mono WAV), the second stops it, posts it to
+`/v1/audio/transcriptions` with your saved vocabulary as the prompt, types the text with `wtype`
+(`wl-copy` + a toast as the fallback) and deletes the take. `--cancel` discards a take; a 300 s limit
+stops a forgotten recording and transcribes it anyway. `--translate` posts the same take to
+`/v1/audio/translations`: Whisper's translate task, so Arabic (or any language) speech comes out as English
+text. More: `dictate/linux/README.md`; tests: `sh dictate/linux/test_dictate.sh`.
+
 ## Repository layout
 
 | Path | Contents |
@@ -140,6 +161,7 @@ Tools: `transcribe`, `get_transcript`, `list_jobs`, `generate_documents`, `get_d
 | `deploy/` | nginx config for the optional HTTPS proxy (`make tls`); the certificate goes to `run/tls/` |
 | `design/whisper-ui/` | Design review: mockups, spec, owner decisions, review tooling (runs in Docker) |
 | `design/dashboard/` | Design record for the CUDA worker's dashboard (implemented; source in `worker/cuda/static/`) |
+| `dictate/linux/` | Wayland dictation: `dictate.sh` (toggle, `pw-record` → app → `wtype`), config example, tests (P8) |
 
 ## Status
 

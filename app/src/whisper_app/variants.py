@@ -21,6 +21,7 @@ from difflib import SequenceMatcher
 from .db import Database
 from .fillers import normalise
 from .ids import now_iso, ulid
+from .jobs import TASK_TRANSCRIBE
 from .models import DEFAULT_MODEL, DISPLAY, ModelInvalid, check_model, worker_id_for
 
 log = logging.getLogger(__name__)
@@ -171,7 +172,7 @@ class VariantService:
                           prompt=r["prompt"], audio_path=dest, audio_mime=r["audio_mime"],
                           recorded_at=r["recorded_at"], worker_req=r["worker_id"] or r["worker_req"],
                           channels=r["channels"] or 1, model_req=model, parent_id=job_id,
-                          vocabulary=bool(r["vocabulary"]))
+                          vocabulary=bool(r["vocabulary"]), task=r["task"] or TASK_TRANSCRIBE)
         log.info("compare %s with %s queued as %s", job_id, model, run_id)
         self.runner.notify()
         self.publish(job_id)

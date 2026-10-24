@@ -420,12 +420,13 @@ class PeakWorker(FakeWorker):
         super().__init__()
         self.peaks = []
 
-    async def transcribe(self, pcm_path, language, prompt, audio_sec, start_byte=0, length=None, model=None):
+    async def transcribe(self, pcm_path, language, prompt, audio_sec, start_byte=0, length=None, model=None,
+                         task="transcribe"):
         a = np.fromfile(pcm_path, dtype="<f4")
         end = len(a) if length is None else (start_byte + length) // 4
         a = a[start_byte // 4:end]
         self.peaks.append(float(np.abs(a).max()) if a.size else 0.0)
-        return await super().transcribe(pcm_path, language, prompt, audio_sec, start_byte, length, model)
+        return await super().transcribe(pcm_path, language, prompt, audio_sec, start_byte, length, model, task)
 
 
 async def test_quiet_job_reports_the_boost_and_sends_boosted_audio(make_harness, tmp_path):

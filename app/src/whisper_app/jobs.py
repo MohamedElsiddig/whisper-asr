@@ -9,6 +9,10 @@ from .db import JOB_COUNTS_SQL, Database
 from .ids import now_iso, ulid
 
 TERMINAL = ("done", "failed", "cancelled")
+# P8: what the worker is asked to do with each chunk. 'transcribe' = write down what is said (every job before
+# P8); 'translate' = Whisper's translate task, i.e. speech in any language -> English text.
+TASKS = ("transcribe", "translate")
+TASK_TRANSCRIBE, TASK_TRANSLATE = TASKS
 SPEED_WINDOW = 20
 MAX_MARKS = 500
 MAX_MARK_NOTE = 500
@@ -66,20 +70,22 @@ class JobStore:
                job_id: str | None = None, worker_req: str | None = None, channels: int = 1,
                marks: list[dict] | None = None, model_req: str | None = None, parent_id: str | None = None,
                vocabulary: bool = True, status: str = "queued", source_url: str | None = None,
-               fetch_status: str | None = None) -> str:
+               fetch_status: str | None = None, task: str = "transcribe") -> str:
         """`parent_id`: an A/B compare run (hidden from lists; its result becomes a variant of the parent).
         `vocabulary`: 0 = an external API call (/v1, /openai/v1), which keeps its own prompt (P3.8 D5).
         `status="fetching"` (P3.8 S4): a link job that has no audio yet — the queue never picks it.
+        `task` (P8): 'transcribe' (everything the console/API did before) or 'translate' (-> English).
         `audio_available` follows `audio_path`, so a fetching job cannot be played or retried as a file."""
         job_id = job_id or ulid()
         self.db.execute(
             "INSERT INTO jobs(id, filename, source, size_bytes, audio_sec, language_req, prompt, status, created_at,"
             " recorded_at, audio_path, audio_mime, worker_req, channels, marks, model_req, parent_id, vocabulary,"
-            " audio_available, source_url, fetch_status)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " audio_available, source_url, fetch_status, task)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job_id, filename, source, size_bytes, audio_sec, language_req, prompt, status, now_iso(),
              recorded_at, audio_path, audio_mime, worker_req, channels, json.dumps(marks or [], ensure_ascii=False),
-             model_req, parent_id, int(bool(vocabulary)), int(bool(audio_path)), source_url, fetch_status))
+             model_req, parent_id, int(bool(vocabulary)), int(bool(audio_path)), source_url, fetch_status,
+             TASK_TRANSLATE if task == TASK_TRANSLATE else TASK_TRANSCRIBE))
         return job_id
 
     def set_marks(self, job_id: str, marks: list[dict]) -> None:
@@ -223,6 +229,9 @@ class JobStore:
             "audio_sec": r["audio_sec"], "language_req": r["language_req"], "language": r["language_detected"],
             "language_source": r["language_source"] or ("chosen" if r["language_req"] != "auto" else None),
             "prompt": r["prompt"], "status": r["status"], "progress": round(r["progress"] or 0, 4),
+            # P8: 'transcribe' (the spoken language) or 'translate' (-> English). Rows from before the column
+            # read the schema default; an older row object without it still reports a transcription.
+            "task": r["task"] if "task" in r.keys() and r["task"] in TASKS else TASK_TRANSCRIBE,
             "eta_sec": q_eta if r["status"] == "queued" else (r["eta_sec"] if r["status"] == "running" else None),
             "queue_position": pos if r["status"] == "queued" else None,
             "error": r["error"], "created_at": r["created_at"], "started_at": r["started_at"],

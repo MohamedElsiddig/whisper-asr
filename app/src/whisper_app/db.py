@@ -66,7 +66,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   fetch_status TEXT,
   fetch_progress REAL,
   fetch_bytes INTEGER,
-  fetch_total INTEGER
+  fetch_total INTEGER,
+  task TEXT NOT NULL DEFAULT 'transcribe'
 );
 CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, created_at);
@@ -256,6 +257,9 @@ COLUMNS = [
     # P3.8 S7: when this job's paragraphs were last embedded (NULL = never; the boot backfill picks up NULL,
     # a row older than finished_at after a refilter/variant/edit, and rows built with another model).
     ("jobs", "embed_indexed_at", "TEXT"),
+    # P8 dictation: 'transcribe' (default, the spoken language) or 'translate' (Whisper's translate task: any
+    # input language -> English). Rows from before this column are transcriptions, hence the NOT NULL default.
+    ("jobs", "task", "TEXT NOT NULL DEFAULT 'transcribe'"),
 ]
 
 # Decision 30: under this much kept speech on the You channel (with some You segments filtered) = "no speech on

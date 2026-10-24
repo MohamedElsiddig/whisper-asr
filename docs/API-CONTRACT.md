@@ -17,6 +17,9 @@ interface Job {
   language_req: Lang;
   language: string | null;    // detected/used, e.g. "ar"
   language_source: "detected" | "chosen" | null;   // decision 2a; UI shows "Arabic (auto-detected)"
+  task: "transcribe" | "translate";   // P8: what the worker was asked to do with the audio. "transcribe" = write
+                                     // down what is said; "translate" = Whisper's translate task (speech in any
+                                     // language -> English), i.e. a job created by POST …/audio/translations.
   worker_id: string | null; worker_label: string | null; worker_requested: string | null;   // change 11
   prompt: string;
   status: JobStatus;
@@ -204,7 +207,7 @@ serves the *same* app over TLS; the plain HTTP service is untouched.
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| POST | `/api/jobs` | multipart: `file`, `language` (default: the `default_language` setting, `auto` out of the box), `prompt`, `source` (`upload`/`record`). Streamed to disk; audio ogg/wav/m4a/mp3/flac/webm/aac/opus, video mp4/mov/mkv/m4v (audio track only) | `Job` (201). 413 if > max_upload_mb (default 5120 = 5 GB; early on Content-Length), 415 bad type or not decodable, 507 if `/data` free space < size × 1.5 |
+| POST | `/api/jobs` | multipart: `file`, `language` (default: the `default_language` setting, `auto` out of the box), `prompt`, `source` (`upload`/`record`), `task` (`transcribe` default / `translate` = Whisper's translate task, any language → English, P8). Streamed to disk; audio ogg/wav/m4a/mp3/flac/webm/aac/opus, video mp4/mov/mkv/m4v (audio track only) | `Job` (201). 413 if > max_upload_mb (default 5120 = 5 GB; early on Content-Length), 415 bad type or not decodable, 422 unknown `task`, 507 if `/data` free space < size × 1.5 |
 | POST | `/api/jobs/from-url` | `{url, language?, prompt?, model?, worker_id?}` — P3.8 S4, see "Link import" | `Job` (201) with `status="fetching"`, `source="link"`, `source_url`; 403 when `import_enabled` is false, 422/502 with `{code, message, retryable}`, 429 when 3 fetches are already running |
 | POST | `/api/link/resolve` | `{url}` — the dialog's preview (no download) | `{url, site, title, duration_sec, bytes_approx, audio, ytdlp_version, limits:{max_minutes,max_mb}}`; 403 `disabled` when link import is off, 429 `too_many` when 2 lookups are already running, 422/502 `{code, message, retryable}` |
 | GET | `/api/jobs` | `q`, `status`, `language`, `since` (ISO), `limit` (≤200, default 50), `cursor` | `{ items: Job[], next_cursor: string \| null }` newest first. `status=fetching` lists links still downloading |
@@ -236,6 +239,7 @@ Same routes under both prefixes: `/v1` (OpenAI layout) and `/openai/v1` (Groq la
   - `text` → `text/plain`, the text only
   - `srt` | `vtt`
   - `verbose_json` → `{task:"transcribe", language, duration, text, segments:[{id, seek, start, end, text, tokens:[], temperature, avg_logprob, compression_ratio, no_speech_prob}]}` (unknown numbers are 0)
+- `POST …/audio/translations` (P8): the same call with Whisper's **translate task** — speech in any language comes out as **English** text. Same multipart fields as transcriptions (`file`, `model`, `language`, `prompt`, `response_format`, `temperature`; `language` is the *source* language, omitted/unknown = auto-detect), same response formats and errors. The only differences: the job records `task: "translate"`, `verbose_json` answers `{task:"translate", …}` (json is still `{text}`), and the Arabic lead-in prompt is **not** prepended (it would push Whisper back into writing Arabic). Every chunk is sent to the worker with the task: native → `X-Options {"task": "translate"}`; `openai_compatible` → the `/audio/translations` route with a `task=translate` form field. The 504 message says "translation still running".
 - Synchronous: waits in the same queue. 503 `worker_offline` if the worker is down at submit time.
 - Auth: any `Authorization: Bearer <x>` is accepted. If `API_KEY` is set in `.env`, the bearer must match (401 otherwise). If the app-wide access password is set, the password (Basic or Bearer) is accepted too; `GET …/models` stays public. See "Authentication".
 - Errors use the OpenAI shape `{"error": {"message", "type", "param", "code"}}` (413 `file_too_large`, 415, 422, 503, 507, 500).
@@ -273,7 +277,7 @@ The stdio server (`python -m whisper_app.mcp_stdio`) exposes the same tools and 
 ## Worker (native, `127.0.0.1:9001`, header `X-Worker-Token` on every route)
 Backend-neutral: the planned `cuda`/`cpu` Docker workers implement the same contract.
 - `GET /health` → `{online:true, backend:"mlx", model_loaded, busy, device, runtime, model, model_id, model_path, model_present, dtype, active_mem_bytes, peak_mem_bytes, total_mem_bytes, idle_unload_min, last_used_at, uptime_sec}`. `model_present` = the model dir has `config.json` and weights.
-- `POST /transcribe` body = raw little-endian float32 mono 16 kHz PCM (one chunk, ≤ ~16 min from the app; the worker accepts up to 6 h); header `X-Options: {"language": "ar"|"en"|<whisper code>|null, "prompt": str}` (JSON; the app already applied the Arabic lead-in) → `{language, segments:[{start,end,text}], processing_sec, audio_sec}` (chunk-relative times). One request at a time (409 if busy). 503 `model_not_found: <path>` if the model is missing; 400 on bad body/options; 401 bad token.
+- `POST /transcribe` body = raw little-endian float32 mono 16 kHz PCM (one chunk, ≤ ~16 min from the app; the worker accepts up to 6 h); header `X-Options: {"language": "ar"|"en"|<whisper code>|null, "prompt": str, "model"?: id, "task"?: "transcribe"|"translate"}` (JSON; the app already applied the Arabic lead-in; `task` is sent only for a translation, default `transcribe`) → `{language, task, segments:[{start,end,text}], processing_sec, audio_sec}` (chunk-relative times; `task` is `translate` for a translation job). One request at a time (409 if busy). 503 `model_not_found: <path>` if the model is missing; 400 on bad body/options (including an unknown `task`); 401 bad token.
 - `POST /unload` → frees the model now (409 if busy).
 - `POST /detect`, `POST /download`, `POST /download/cancel`: see "Language detection" and "Model detection and download".
 - `POST /shutdown` → 202, then the process exits at once (watchdog restart; `worker/supervisor.sh` starts a new one). `/health` also returns `pid` and `started_at`.
@@ -440,6 +444,8 @@ the worker is offline, model_missing or auth_failed (`next_ready`). With `wait` 
   `Job` gains `worker_id`, `worker_label` (the worker actually used) and `worker_requested` (what was asked for, or null). The MCP result includes `worker`.
 - `openai_compatible` workers receive each chunk as a 16 kHz mono WAV through `POST {url}/audio/transcriptions` (`model`, `language` unless auto,
   `prompt`, `response_format=verbose_json`; fall back to `json` when segments are unsupported, then segments = whole chunk). Timestamps are offset per chunk as now.
+  A **translation** chunk (P8, `task: "translate"`) goes to `POST {url}/audio/translations` instead, with the same fields plus `task=translate`
+  (our CUDA worker serves both routes with that form field; a server with neither route fails the job with its own 404 message).
   Its health is filled from `GET {url-origin}/api/system` when that route exists (our CUDA worker): `vram_used_mb`/`vram_total_mb`
   → `active_mem_bytes`/`total_mem_bytes`, plus `mem_kind:"vram"`, `gpu_name`, `uptime_s` → `uptime_sec`, `loaded` → `model_loaded`,
   `loaded_models[0]` → `loaded_model` (which model is resident; a model-managing worker's `model_loaded` follows that list), `queue`.
@@ -1204,3 +1210,26 @@ interface Suggestion {            // the design spec calls it a "suggestion"; th
   copy was made from** clears that line again (and `done` comes back at 0). Edits that land *during* a run
   stay marked when it finishes, because the copy was made from the earlier text. A failed re-run keeps the
   previous copy and its `lines_edited`.
+
+## Dictation translation (P8, built 2026-10-24)
+
+Whisper's second task, used by the P8 dictation clients (Linux/Wayland `dictate/linux/dictate.sh --translate`
+and the Mac menu-bar app): speak Arabic (or any language), get **English** text typed at the cursor.
+
+- **Endpoint:** `POST /v1/audio/translations` and `POST /openai/v1/audio/translations` — the transcription
+  contract (same fields, formats, queue, auth, error shapes), with `task=translate`. See
+  "OpenAI- and Groq-compatible" above.
+- **Job:** `task: "translate"` on the `Job`/`JobDetail` shape (default `"transcribe"`; the column is additive, so
+  every job from before P8 reads back as a transcription). `POST /api/jobs` also accepts `task` (422 on anything
+  else). Retry and A/B compare carry the task to the new job.
+- **Prompt:** a translation job never gets the Arabic lead-in (`rules.prepare_prompt(task="translate")`): that
+  lead-in asks Whisper to keep writing Arabic. The saved vocabulary block is still sent when the job is a console
+  job or a Live-session-style call; `/v1` and `/openai/v1` keep the client's own prompt (P3.8 D5) — which is how
+  the dictation script sends the owner's terms.
+- **Worker:** identical contract on both halves (see "Worker"): native `X-Options {"task": "translate"}` →
+  `mlx_whisper.transcribe(task="translate")`; `openai_compatible` → `POST {url}/audio/translations` with
+  `task=translate` (our CUDA worker: `server.py`, `_run`/`_infer` `task=translate`). A transcription's request is
+  unchanged (no `task` key), so existing clients see byte-identical traffic.
+- **Only English as the target.** Any other target (Arabic→French, …) is out of scope here: the P8 plan handles
+  those by transcribing first and translating the text with the local LM Studio model (the P3.8 S5 text model),
+  which keeps the saved vocabulary.

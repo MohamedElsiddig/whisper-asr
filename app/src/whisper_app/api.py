@@ -29,7 +29,10 @@ UPLOAD_OPENAPI = {"requestBody": {"required": True, "content": {"multipart/form-
         "prompt": {"type": "string"}, "source": {"type": "string", "enum": ["upload", "record"]},
         "worker_id": {"type": "string"}, "channels": {"type": "integer", "enum": [1, 2]},
         "marks": {"type": "string", "description": "JSON [{t: seconds, note: string}]"},
-        "model": {"type": "string", "enum": ["turbo", "large-v3"]}}}}}}}
+        "model": {"type": "string", "enum": ["turbo", "large-v3"]},
+        "task": {"type": "string", "enum": ["transcribe", "translate"],
+                 "description": "translate = Whisper's translate task (any language -> English); default transcribe"}
+    }}}}}}
 LIVE_AUDIO_OPENAPI = {"requestBody": {"required": True, "content": {"application/octet-stream": {"schema": {
     "type": "string", "format": "binary", "description": "float32 little-endian mono 16 kHz PCM"}}}}}
 
@@ -160,7 +163,8 @@ def build_router() -> APIRouter:
     # ---------------- jobs
     @r.post("/jobs", status_code=201, openapi_extra=UPLOAD_OPENAPI)
     async def create_job(request: Request):
-        """multipart: file, language (ar|en|auto), prompt, source (upload|record). Streamed to disk."""
+        """multipart: file, language (ar|en|auto), prompt, source (upload|record), task (transcribe|translate).
+        Streamed to disk."""
         svc = _svc(request)
         try:
             up = await svc.receive(request)
@@ -172,7 +176,8 @@ def build_router() -> APIRouter:
                                           source=source, worker_id=up.fields.get("worker_id") or None,
                                           channels=up.fields.get("channels") or 1,
                                           marks=up.fields.get("marks") or None,
-                                          model=up.fields.get("model") or None)
+                                          model=up.fields.get("model") or None,
+                                          task=up.fields.get("task") or None)
         except IngestError as e:
             return _err(e.status, str(e))
         return JSONResponse(job, status_code=201)

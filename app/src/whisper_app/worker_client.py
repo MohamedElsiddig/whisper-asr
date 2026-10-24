@@ -50,7 +50,8 @@ class TranscriptionWorker(Protocol):
     async def set_config(self, idle_unload_min: float) -> dict: ...
     async def unload(self) -> dict: ...
     async def transcribe(self, pcm_path: str, language: str | None, prompt: str, audio_sec: float,
-                         start_byte: int = 0, length: int | None = None, model: str | None = None) -> dict: ...
+                         start_byte: int = 0, length: int | None = None, model: str | None = None,
+                         task: str = "transcribe") -> dict: ...
     async def detect(self, pcm_path: str, start_byte: int, length: int, model: str | None = None) -> dict: ...
     async def text_generate(self, system: str, user: str, max_tokens: int = 1024,
                             timeout: float = 120.0) -> str: ...
@@ -107,8 +108,10 @@ class WorkerClient:
         return await self._request("POST", "/unload", content=b"")
 
     async def transcribe(self, pcm_path: str, language: str | None, prompt: str, audio_sec: float,
-                         start_byte: int = 0, length: int | None = None, model: str | None = None) -> dict:
-        """Send one chunk (byte range of the PCM file), streamed from disk. `model` = repo id (None = default)."""
+                         start_byte: int = 0, length: int | None = None, model: str | None = None,
+                         task: str = "transcribe") -> dict:
+        """Send one chunk (byte range of the PCM file), streamed from disk. `model` = repo id (None = default).
+        `task='translate'` (P8) adds X-Options `task`; a transcription's header is unchanged."""
         size = os.path.getsize(pcm_path) - start_byte if length is None else length
 
         async def body() -> AsyncIterator[bytes]:
@@ -119,9 +122,11 @@ class WorkerClient:
                     left -= len(chunk)
                     yield chunk
 
+        options = {"language": language, "prompt": prompt, **({"model": model} if model else {})}
+        if task == "translate":
+            options["task"] = "translate"
         headers = {"Content-Length": str(size), "Content-Type": "application/octet-stream",
-                   "X-Options": json.dumps({"language": language, "prompt": prompt,
-                                            **({"model": model} if model else {})}, ensure_ascii=True)}
+                   "X-Options": json.dumps(options, ensure_ascii=True)}
         # Generous read timeout: even at 1x realtime the job finishes within audio_sec + model load.
         # Watchdog timeout: ~1.5x the chunk's audio + 2 min (model load included); past it the call is a stall.
         timeout = httpx.Timeout(connect=5.0, read=audio_sec * 1.5 + 120, write=120.0, pool=5.0)
@@ -432,10 +437,14 @@ class OpenAICompatWorker:
         return {"language": lang, "probability": 1.0 if lang else None}
 
     async def transcribe(self, pcm_path: str, language: str | None, prompt: str, audio_sec: float,
-                         start_byte: int = 0, length: int | None = None, model: str | None = None) -> dict:
+                         start_byte: int = 0, length: int | None = None, model: str | None = None,
+                         task: str = "transcribe") -> dict:
+        """`task='translate'` (P8) posts to `/audio/translations` (the OpenAI route our CUDA worker also serves)
+        with the same `task` form field; a transcription's request is unchanged."""
         import time as _time
         length = (os.path.getsize(pcm_path) - start_byte) if length is None else length
         wav = await pcm_to_wav(pcm_path, start_byte, length)
+        route = "/audio/translations" if task == "translate" else "/audio/transcriptions"
         timeout = httpx.Timeout(connect=5.0, read=max(600.0, audio_sec * 3 + 120), write=120.0, pool=5.0)
         t0 = _time.monotonic()
         for fmt in (("verbose_json", "json") if self.verbose_ok else ("json",)):
@@ -444,7 +453,9 @@ class OpenAICompatWorker:
                 data["language"] = language
             if prompt:
                 data["prompt"] = prompt
-            r = await self._send("POST", f"{self.base_url}/audio/transcriptions", data=data,
+            if task == "translate":
+                data["task"] = "translate"
+            r = await self._send("POST", f"{self.base_url}{route}", data=data,
                                  files={"file": ("chunk.wav", wav, "audio/wav")}, timeout=timeout)
             if r.status_code in (409, 429, 503):
                 raise WorkerBusy(f"{self.base_url} is busy ({r.status_code}): {self._error(r)}")

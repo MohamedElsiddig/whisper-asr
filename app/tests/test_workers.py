@@ -85,7 +85,7 @@ class FakeSTT:
             self.configs.append(value)
             self.idle = value
             return httpx.Response(200, json={"ok": True, "idle_unload_min": value})
-        if path.endswith("/audio/transcriptions"):
+        if path.endswith("/audio/transcriptions") or path.endswith("/audio/translations"):
             body = request.content
             fields = {}
             for part in body.split(b"--")[1:]:
@@ -94,6 +94,7 @@ class FakeSTT:
                     fields[name] = part.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n", 1)[0].decode()
             fields["auth"] = request.headers.get("authorization")
             fields["wav"] = b"RIFF" in body and b"WAVE" in body
+            fields["path"] = path                      # P8: which route the client used
             self.requests.append(fields)
             if self.mode == "not_installed":
                 return httpx.Response(404, json={"error": {"message": "model_not_installed: large-v3",

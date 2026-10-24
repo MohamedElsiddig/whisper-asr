@@ -112,8 +112,9 @@ class LiveFake(FakeWorker):
         self.words, self.group = words or timeline(), group
         self.reply = None                                      # fixed segments instead of the timeline
 
-    async def transcribe(self, pcm_path, language, prompt, audio_sec, start_byte=0, length=None, model=None):
-        await super().transcribe(pcm_path, language, prompt, audio_sec, start_byte, length, model)
+    async def transcribe(self, pcm_path, language, prompt, audio_sec, start_byte=0, length=None, model=None,
+                         task="transcribe"):
+        await super().transcribe(pcm_path, language, prompt, audio_sec, start_byte, length, model, task)
         if self.reply is not None:
             return {"language": language or self.detected, "segments": self.reply}
         first = np.fromfile(pcm_path, dtype="<f4", count=1)[0]

@@ -92,8 +92,8 @@ Order (owner, 23 Oct): P3.8 Vocabulary, quiet speech, search, import, Clean up (
 | A handoff note so another session can continue | ✅ |
 | Personal vocabulary: names and terms remembered for every job, learning from my corrections (from Wispr Flow) | ✅ P3.8 — saved list sent to final jobs + Live, Wording tab, budget, import/export, learning from edits (suggestions, never auto-added) |
 | Boost quiet or whispered speech before transcribing (from Wispr Flow) | ✅ P3.8 — auto/off/always, per-lane gain, Live lock, job chip, recorder hint |
-| Dictate into any app with a hotkey, using the local model (our own Whisper Dictate app) | ⬜ P8 |
-| Same dictation on the Linux laptop (Wayland): keyboard shortcut, auto-type at the cursor | ⬜ P8 (laptop) |
+| Dictate into any app with a hotkey, using the local model (our own Whisper Dictate app) | 🟡 P8 — Linux half built (`dictate/linux`, KDE/GNOME shortcut); Mac app by the other agent |
+| Same dictation on the Linux laptop (Wayland): keyboard shortcut, auto-type at the cursor | 🟡 P8 (laptop) — `dictate/linux/` built and tested (toggle, `wtype`/`wl-copy`, vocabulary, password, cancel, 300 s limit); your shortcut test next. Translate waits on `/v1/audio/translations` |
 | One dictation key with automatic language detection; a second key translates into a language I choose (English via Whisper; others via my local LM Studio model) | ⬜ P8 |
 | Polish (Clean up) for dictation; snippets later if wanted | ⬜ P8 |
 | Search across all my transcripts, by words or meaning (from OpenWhispr) | ✅ P3.8 — Search page (words + opt-in meaning), filters, jump to time |
@@ -106,4 +106,4 @@ Order (owner, 23 Oct): P3.8 Vocabulary, quiet speech, search, import, Clean up (
 | Offer "Record this call?" when a Teams, Meet or Slack call starts (from OpenWhispr) | ⬜ P5 |
 | OpenCode Go works from this app (it needs a session header and its own app name) | ✅ |
 
-**Score:** 55 done · 0 partly · 16 not yet (71 items)
+**Score:** 55 done · 2 partly · 14 not yet (71 items)

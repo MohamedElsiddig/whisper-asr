@@ -20,7 +20,7 @@ from .health import HealthMonitor
 from .host import HostHelper
 from .ids import ulid
 from .imports import DISABLED_MESSAGE, MAX_CONCURRENT, FetchManager, LinkError
-from .jobs import JobStore, MarksInvalid, parse_marks, remove_file
+from .jobs import JobStore, MarksInvalid, TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, parse_marks, remove_file
 from .live import LiveManager
 from .models import DEFAULT_MODEL, DISPLAY, ModelInvalid, check_model, models_capable, worker_id_for
 from .variants import VariantService
@@ -378,6 +378,13 @@ class Services:
             raise IngestError(422, f"prompt must be at most {MAX_PROMPT} characters")
         return language, prompt
 
+    def _task(self, task: str | None) -> str:
+        """P8: 'transcribe' (default) or 'translate' (Whisper's translate task -> English); 422 otherwise."""
+        task = (task or TASK_TRANSCRIBE).strip().lower()
+        if task not in TASKS:
+            raise IngestError(422, f"task must be one of {', '.join(TASKS)}")
+        return task
+
     def check_model(self, model) -> str:
         """A per-job model (422 if unknown); none = the final_model setting."""
         try:
@@ -408,7 +415,7 @@ class Services:
     async def _register(self, *, job_id: str, dest: str, ext: str, filename: str, source: str, size: int,
                         language: str, prompt: str, recorded_at: str | None, worker_id: str | None = None,
                         channels: int = 1, marks: list[dict] | None = None, model: str | None = None,
-                        vocabulary: bool = True) -> dict:
+                        vocabulary: bool = True, task: str = TASK_TRANSCRIBE) -> dict:
         try:
             duration = await probe_duration(dest)
         except DecodeError as e:
@@ -422,7 +429,8 @@ class Services:
                           audio_sec=round(duration, 3) or None, language_req=language, prompt=prompt,
                           audio_path=dest, audio_mime=EXT_MIME.get(ext, "application/octet-stream"),
                           recorded_at=recorded_at, worker_req=worker_id, marks=marks,
-                          model_req=model or self.runtime_settings()["final_model"], vocabulary=vocabulary)
+                          model_req=model or self.runtime_settings()["final_model"], vocabulary=vocabulary,
+                          task=task)
         self.runner.notify()
         return self.runner.publish(job_id)
 
@@ -435,10 +443,12 @@ class Services:
 
     async def ingest_upload(self, up: ParsedUpload, *, language: str | None, prompt: str | None,
                             source: str, worker_id: str | None = None, channels=1, marks=None,
-                            model=None, vocabulary: bool = True) -> dict:
-        """`vocabulary=False` for /v1 and /openai/v1: an API client keeps its own prompt (P3.8 D5)."""
+                            model=None, vocabulary: bool = True, task: str = TASK_TRANSCRIBE) -> dict:
+        """`vocabulary=False` for /v1 and /openai/v1: an API client keeps its own prompt (P3.8 D5).
+        `task='translate'` for /v1/audio/translations: Whisper translates the speech to English (P8)."""
         try:
             language, prompt = self._validate(language, prompt)
+            task = self._task(task)
             model = self.check_model(model)
             try:
                 marks = parse_marks(marks)
@@ -462,7 +472,7 @@ class Services:
         return await self._register(job_id=job_id, dest=dest, ext=ext, filename=filename, source=source,
                                     size=up.size, language=language, prompt=prompt, recorded_at=None,
                                     worker_id=worker_id, channels=channels, marks=marks, model=model,
-                                    vocabulary=vocabulary)
+                                    vocabulary=vocabulary, task=task)
 
     async def ingest_path(self, real_path: str, *, language: str | None, prompt: str | None,
                           source: str = "mcp", worker_id: str | None = None, model: str | None = None,
@@ -556,7 +566,8 @@ class Services:
                           audio_path=dest, audio_mime=r["audio_mime"], recorded_at=r["recorded_at"],
                           worker_req=r["worker_req"] if self.workers.row(r["worker_req"]) else None,
                           channels=r["channels"] or 1, marks=self.store.marks(job_id),
-                          model_req=r["model"] or r["model_req"], vocabulary=bool(r["vocabulary"]))
+                          model_req=r["model"] or r["model_req"], vocabulary=bool(r["vocabulary"]),
+                          task=r["task"] or TASK_TRANSCRIBE)
         self.runner.notify()
         return self.runner.publish(new_id)
 

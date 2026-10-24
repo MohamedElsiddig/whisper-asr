@@ -177,7 +177,6 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.req("GET", "/health")[0], 200)
 
 
-
 def _fake_model_dir(root, repo, weights="weights.safetensors"):
     d = os.path.join(root, repo)
     os.makedirs(d, exist_ok=True)
@@ -211,9 +210,11 @@ class ModelChoiceTests(unittest.TestCase):
         st._load_model = lambda path: self.loads.append(path) or types.SimpleNamespace(path=path)
         self.w.STATE = self.st = st
         seen = self.seen = []
+        kw_seen = self.kw = []
 
         def fake_transcribe(pcm, *, path_or_hf_repo, **kw):
             seen.append((path_or_hf_repo, self.holder.model.path, self.holder.model_path))
+            kw_seen.append(kw)
             return {"language": "en", "segments": [{"start": 0, "end": 1, "text": "hi"}]}
         self.mlx_whisper.transcribe = fake_transcribe
         self.addCleanup(setattr, self.mlx_whisper, "transcribe", self.real_transcribe)
@@ -258,6 +259,19 @@ class ModelChoiceTests(unittest.TestCase):
         self.assertTrue(self.st.unload("test"))
         self.assertFalse(self.st.loaded)
         self.assertIsNone(self.holder.model)
+
+    def test_task_reaches_mlx_and_the_response(self):
+        """P8: 'translate' is mlx_whisper's translate task (any language -> English); the default is unchanged."""
+        pcm = __import__("numpy").zeros(1600, dtype="float32")
+        out = self.st.transcribe(pcm, "ar", "", self.w.resolve_model(None))
+        self.assertEqual(self.kw[-1]["task"], "transcribe")
+        self.assertEqual(out["task"], "transcribe")
+        out = self.st.transcribe(pcm, "ar", "", self.w.resolve_model(None), "translate")
+        self.assertEqual(self.kw[-1]["task"], "translate")
+        self.assertEqual(out["task"], "translate")
+        with self.assertRaises(self.w.HttpError) as e:
+            self.st.transcribe(pcm, "ar", "", None, "summarise")
+        self.assertEqual(e.exception.status, 400)
 
     def test_resolve_model(self):
         self.assertEqual(self.w.resolve_model("large-v3-turbo"), "mlx-community/whisper-large-v3-turbo")
