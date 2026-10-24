@@ -13,7 +13,7 @@ runs in Docker — it talks to the app you already run.
    `~/Documents/whisper-asr/dictate/linux/dictate.sh` (full path — KDE does not expand `~`, so use
    `/home/<you>/…`). GNOME → Settings → Keyboard → Custom Shortcuts, same command.
 4. **Shortcut 2 (translate into English):** the same command with `--translate`
-   (uses `POST /v1/audio/translations`; needs the app's P8 translate endpoint — see Notes).
+   (uses `POST /v1/audio/translations`, implemented and verified).
 
 ## Notes
 
@@ -37,9 +37,9 @@ runs in Docker — it talks to the app you already run.
 - **Exit codes:** 0 ok · 1 usage/config/dependency · 2 recording · 3 app/HTTP · 4 nothing heard.
 - **The Caddy/`https://app.local` URL is not needed here:** dictation runs on the laptop and talks to
   loopback. Use the HTTP URL in `APP_URL` unless you deliberately point it somewhere else.
-- **`--translate` is built but waits on the app:** this app build has no `/v1/audio/translations`
-  endpoint yet, so the translate shortcut reports that and types nothing. The dictation shortcut is
-  unaffected.
+- **`--translate` works:** the app now serves `/v1/audio/translations` (Whisper translate task);
+  verified with an Arabic take → English text. Other target languages go through the text model
+  (P3.8), not Whisper.
 - **Tests:** `sh dictate/linux/test_dictate.sh` — no microphone, no app, no Docker (fake `pw-record`,
   `wtype`, `wl-copy`, `curl`, `notify-send` on `PATH`).
 - **The Mac half is separate:** the Swift menu-bar app (`Whisper Dictate`) is built by another session
