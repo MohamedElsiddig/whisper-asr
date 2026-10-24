@@ -66,6 +66,7 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     app.include_router(host_api.build_router())
     app.include_router(vocabulary_api.build_router())
     app.include_router(search_api.build_router())
+    app.include_router(search_api.build_console_router())   # P3.8 S7: /api/index/* (the Search page's strip)
     app.include_router(imports.build_router())      # P3.8 S4: /api/link/resolve, /api/jobs/from-url
     app.include_router(textmodel_api.build_router())   # P3.8 S5: /api/textmodel
     app.include_router(cleanup.build_router())      # P3.8 S5: /api/jobs/{id}/cleanup

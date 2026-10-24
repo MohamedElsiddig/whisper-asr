@@ -94,6 +94,11 @@ class SettingsPatch(BaseModel):
     import_enabled: bool | None = None
     import_max_minutes: int | None = Field(None, ge=1, le=1440)
     import_max_mb: int | None = Field(None, ge=1, le=51200)
+    # P3.8 S7: meaning search (design change 41). Off by default; the model is baked into the image, so
+    # `embeddings.ALLOWED_MODELS` has exactly one legal value today (checked below) and a second one there is
+    # all a future model needs.
+    search_semantic: bool | None = None
+    search_embed_model: str | None = Field(None, max_length=200)
     # Write-only: never returned by the API. Typed `Any` on purpose so a bad value is rejected by
     # _password_error() (below) instead of Pydantic echoing the secret in the 422 `detail`.
     access_password: Any = None
@@ -402,9 +407,13 @@ def build_router() -> APIRouter:
         for k in ("model_idle_unload_min", "default_language", "filler_filter", "filler_call_rule", "live_default",
                   "live_latency", "final_model", "live_model", "vocabulary_on", "vocabulary_budget_chars",
                   "quiet_boost", "quiet_target_rms", "quiet_max_gain_db", "quiet_min_snr_db",
-                  "import_enabled", "import_max_minutes", "import_max_mb"):
+                  "import_enabled", "import_max_minutes", "import_max_mb",
+                  "search_semantic", "search_embed_model"):
             if k in changes and changes[k] is None:
                 return _err(422, f"{k} cannot be null")
+        if "search_embed_model" in changes:
+            if not _svc(request).embeddings.supported(changes["search_embed_model"]):
+                return _err(422, "search_embed_model must be a model built into this image")
         if dry_run:
             changes.pop("access_password", None)
             changes.pop("access_password_clear", None)

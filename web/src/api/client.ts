@@ -218,6 +218,15 @@ export const api = {
   importVocabulary: (text: string) => req<VocabularyImportResult>("/api/vocabulary/import", json("POST", { text })),
   // P3.8 · S3 (change 35): search every indexed transcript line.
   search: (b: SearchQuery) => req<SearchResponse>("/api/search", json("POST", b)),
+  // P3.8 · S7 (change 41): the local meaning index. The bodies are read by lib/localIndex.ts, which accepts
+  // both the console shape (`recordings`/`paragraphs`/`bytes`/`progress`) and the search status shape
+  // (`jobs`/`chunks`/`size_bytes`/`building`), so the strip never guesses.
+  indexStatus: () => req<unknown>("/api/index/status"),
+  buildIndex: () => req<unknown>("/api/index/build", { method: "POST" }),
+  /** Full rebuild (a model change, or after Delete): stops a running build, then re-embeds every job. */
+  rebuildIndex: () => req<unknown>("/api/search/rebuild", { method: "POST" }),
+  stopIndex: () => req<unknown>("/api/index/stop", { method: "POST" }),
+  deleteIndex: () => req<void>("/api/index", { method: "DELETE" }),
   // P3.8 · S4 (change 36): resolve a link for the preview, then create a job that fetches it.
   // The resolve is a POST so a long URL stays out of the access log (the spec allows either).
   resolveLink: async (url: string): Promise<LinkPreview> =>

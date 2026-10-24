@@ -18,9 +18,31 @@ export interface SearchFilters {
   lang: SearchLang;
   range: SearchRange;
   filtered: boolean;
+  /** P3.8 · S7 (change 41): "Search by meaning". Off by default; a #35 request is byte-identical. */
+  by?: boolean;
 }
 
-export const DEFAULT_SEARCH: SearchFilters = { q: "", lang: "", range: "any", filtered: false };
+export const DEFAULT_SEARCH: SearchFilters = { q: "", lang: "", range: "any", filtered: false, by: false };
+
+/**
+ * Change 41: the mode is remembered per browser (`localStorage["search.meaning"]`) and mirrored in the
+ * URL (`&by=meaning`), exactly like the other filters. A private-mode browser just never remembers it.
+ */
+export const MEANING_KEY = "search.meaning";
+export function readMeaningPref(): boolean {
+  try {
+    return localStorage.getItem(MEANING_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+export function writeMeaningPref(on: boolean): void {
+  try {
+    localStorage.setItem(MEANING_KEY, on ? "1" : "0");
+  } catch {
+    /* storage disabled: the switch still works for this page */
+  }
+}
 
 /**
  * The backend drops query words under 2 characters and 400s a query left with none ("a", "a b").
@@ -53,6 +75,9 @@ export function parseSearchFilters(rawQuery: string, now = new Date()): Partial<
   }
   const filtered = p.get("filtered");
   if (filtered === "1" || filtered === "true") out.filtered = true;
+  // P3.8 · S7: `by=meaning` is the literal in the approved mockup; `by=1` is accepted as the same switch.
+  const by = p.get("by");
+  if (by === "meaning" || by === "1" || by === "true") out.by = true;
   return out;
 }
 
@@ -75,6 +100,8 @@ export function searchHref(f: Partial<SearchFilters>): string {
   if (f.lang) p.set("lang", f.lang);
   if (f.range && f.range !== "any") p.set("range", f.range);
   if (f.filtered) p.set("filtered", "1");
+  // Change 41: a result link keeps the mode; without it the page opens in word search.
+  if (f.by) p.set("by", "meaning");
   const s = p.toString();
   return s ? `#/search?${s}` : "#/search";
 }
@@ -100,6 +127,7 @@ export function searchBody(f: SearchFilters, cursor?: string, now = new Date()):
     ...(f.lang ? { language: f.lang } : {}),
     ...(since ? { since } : {}),
     include_filtered: f.filtered,
+    ...(f.by ? { mode: "meaning" as const } : {}),
     limit: 20,
     ...(cursor ? { cursor } : {}),
   };
@@ -116,6 +144,7 @@ export function recordingBody(f: SearchFilters, jobId: string, now = new Date())
     ...(f.lang ? { language: f.lang } : {}),
     ...(since ? { since } : {}),
     include_filtered: f.filtered,
+    ...(f.by ? { mode: "meaning" as const } : {}),
     job_id: jobId,
     per_recording: PER_RECORDING_MAX,
   };
@@ -247,3 +276,55 @@ export function rememberJump(q: string, at: number): void {
 export function jumpQuery(at: number): string | null {
   return pending && Math.abs(pending.at - at) < 0.06 ? pending.q : null;
 }
+
+// ---------------------------------------------------------------- change 41: meaning hits
+/** A hit's kind. No `via` (an older backend, or word search off) means it matched words. */
+export type HitVia = "word" | "meaning";
+export const viaOf = (h: { via?: string | null }): HitVia => (h.via === "meaning" ? "meaning" : "word");
+
+/**
+ * Badges appear only when the list holds both kinds (decision 41b): with one kind the `<mark>` already
+ * says why the line is there, and a badge on every row would be noise.
+ */
+export function isMixed(hits: { via?: string | null }[]): boolean {
+  let word = false, meaning = false;
+  for (const h of hits) {
+    if (viaOf(h) === "meaning") meaning = true;
+    else word = true;
+    if (word && meaning) return true;
+  }
+  return false;
+}
+
+/** `· 5 by meaning`: the response's own count, or what the loaded hits show when it is absent. */
+export function meaningCount(hits: { via?: string | null }[], byMeaning?: number | null): number {
+  if (typeof byMeaning === "number" && isFinite(byMeaning)) return Math.max(0, byMeaning);
+  return hits.filter((h) => viaOf(h) === "meaning").length;
+}
+
+/**
+ * The count line's right-hand note. Word search keeps #35's `newest first`; with the mode on the note
+ * says whether the meaning layer actually answered, so `best match first` never lies while building.
+ */
+export function meaningNote(o: {
+  on: boolean;
+  /** The index status, when it has loaded. */
+  index: "none" | "building" | "ready" | "error" | null;
+  /** The search response's own account of the meaning layer, when the backend sends it. */
+  semantic?: { used: boolean; reason?: string } | null;
+  /** How many matches came from meaning. */
+  byMeaning: number;
+}): string {
+  if (!o.on) return "newest first";
+  const byMeaning = o.byMeaning > 0;
+  if (o.semantic) {
+    if (o.semantic.used) return byMeaning ? "best match first" : "no meaning matches";
+    return o.semantic.reason === "building" ? "word matches only for now" : "word matches only";
+  }
+  if (o.index === "building") return "word matches only for now";
+  if (o.index === "none" || o.index === "error") return "word matches only";
+  if (o.index === "ready") return byMeaning ? "best match first" : "no meaning matches";
+  // The status has not answered yet: claim only what the hits prove.
+  return byMeaning ? "best match first" : "word matches only";
+}
+

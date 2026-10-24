@@ -778,9 +778,9 @@ interface Quiet {
 ## Word search (P3.8 S3, backend built 2026-10-23; UI = design change 35)
 Full-text search over **every stored transcript segment** (kept and filtered) in SQLite FTS5. Answers
 "which recording said this, and when?"; each snippet carries its segment start so the console can open
-`#/job/{id}?t=<start>`. Semantic/meaning search is S7 — `mode` exists only so that route can grow, and
-anything but `words` is refused today. The routes sit under `/api`, so the access password middleware
-guards them like every other console route.
+`#/job/{id}?t=<start>`. Meaning search is a **separate mode** (`mode: "meaning"`, S7, below); without it this
+route is unchanged, so the switch on the Search page can never alter the old result by accident. The routes sit
+under `/api`, so the access password middleware guards them like every other console route.
 
 - **Index:** standalone `segments_fts` (`text`, `job_id`, `idx`, `start`, `speaker`, `filtered` —
   the last five `UNINDEXED`), `tokenize = 'unicode61 remove_diacritics 2'`, `prefix = '2 3'`. It is
@@ -801,8 +801,8 @@ guards them like every other console route.
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| POST | `/api/search` | `{q, mode?: "words", language?: "ar"\|"en", since?: ISO8601, include_filtered?: false, limit?: 20, cursor?, job_id?, per_recording?: 3}` | `{hits: Hit[], total, recordings, took_ms, next_cursor}` |
-| GET | `/api/search/status` | | `{words: {jobs, segments, indexed_at}, meaning: {enabled: false}}` |
+| POST | `/api/search` | `{q, mode?: "words"\|"meaning", language?: "ar"\|"en", since?: ISO8601, include_filtered?: false, limit?: 20, cursor?, job_id?, per_recording?: 3}` | `{hits: Hit[], total, recordings, took_ms, next_cursor}` (+ `by_meaning`, `mode`, `semantic` in meaning mode) |
+| GET | `/api/search/status` | | `{words: {jobs, segments, indexed_at}, meaning: {enabled, state, model, jobs, chunks, size_bytes, built_at, building, error}}` |
 | POST | `/api/search/reindex` | | `202 {started: boolean}` — full rebuild in the background; `started` is `false` only when a rebuild is already running (still 202: the index is being rebuilt). A request that lands while the boot backfill is indexing is **queued**, not dropped |
 
 ```ts
@@ -846,6 +846,89 @@ interface Hit {
 - **Errors:** `400` empty/too-short query; `422` unknown `mode`, bad `language`, unparseable `since`,
   malformed cursor, `q` over 200 characters, `limit` or `per_recording` out of range, `limit × per_recording`
   over 500, `job_id` over 64 characters.
+
+## Search by meaning (P3.8 S7, backend built 2026-10-24; UI = design change 41)
+Semantic search over **paragraph windows**, on the **CPU inside the app container** (never on the GPU
+worker, where a second model would evict Whisper). Off by default (`search_semantic: false`), opt-in per
+server, and **nothing leaves this machine**: the text is embedded here and the vectors stay in the local
+database. The embedding model is baked into the app image at build time (`app/Dockerfile`), so a running
+container never downloads one.
+
+- **Settings:** `search_semantic` (bool, default `false`) and `search_embed_model` (default
+  `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`, 384 dims, multilingual). The brief's
+  `intfloat/multilingual-e5-small` is **not** in fastembed's supported-model list (0.9.0 ships e5-large,
+  2.2 GB); this MiniLM is the same shape and is what the image bakes. Any other name is `422`
+  (`embeddings.ALLOWED_MODELS`). Turning the mode on does **not** start a build — the Search page's
+  `Build index` does; a boot with the mode on backfills whatever is missing, in the background.
+- **Index:** table `embeddings` (`job_id`, `chunk`, `idx`, `start`, `end`, `text`, `model`, `dim`, `vec`),
+  `PRIMARY KEY (job_id, chunk)`; `vec` is the L2-normalised float32 vector as a BLOB, so cosine similarity
+  is a dot product. Paragraphs, not lines: consecutive **kept** segments are grouped until a pause of
+  **2 s or more**, a **speaker change** (two-channel jobs) or the **90 s cap**; `idx` is the window's first
+  stored segment index. Hidden (filtered) lines are **not** embedded — the word index keeps them behind
+  `include_filtered`, but a paragraph stitched from filler is noise; a refilter re-embeds the job.
+- **Lifecycle:** rewritten at every mutation through the existing word-index hooks — job completion,
+  refilter, an A/B variant being used, a saved line edit, deletion and retention (vectors go with the job).
+  One background build at a time, incremental by default (missing, behind `finished_at`, or built with
+  another model), batched 32 texts per embedder call, one job at a time, off the event loop. Progress is
+  `building: {done, total}` in **recordings**, not chunks.
+- **Query:** `POST /api/search` with `mode: "meaning"` returns the **hybrid**: the same word hits plus meaning
+  windows, merged into **one ranked list, best match first**. The word half is **set-based, not one query per
+  recording**: one bm25-ranked read (SQLite refuses `bm25()` inside `GROUP BY`, so a recording's best hit is its
+  first appearance), one exact per-recording count, one `(job, start)` read for de-duplication, and FTS snippets
+  only for the recordings that land on the page. It covers the archive's best **200** recordings by bm25; the
+  meaning half the best 200 by similarity. `score` becomes a 0..1 relevance for both kinds — a word hit's bm25
+  is mapped to `0.5…1.0` (an exact match is never buried under a vaguely similar paragraph), a meaning hit is
+  its cosine similarity. Word hits keep `<mark>`; a meaning snippet has no marks and is clipped at 400
+  characters of the window text (HTML escaping can make the returned string a little longer). When a word hit
+  falls inside a meaning window the window is dropped before ranking (the word hit wins), so a duplicate can
+  neither be counted nor pull a recording up the list.
+  Filters (`language`, `since`) apply to both halves by the jobs table; `include_filtered` affects only the
+  word half; `job_id` restricts both. The whole query runs in a worker thread (`asyncio.to_thread`): loading the
+  ONNX model and scanning every stored vector must never stall SSE, health or Live audio.
+- **Counts:** `total` = matching word segments + `by_meaning`; `recordings` is exact (the word count is SQL and
+  meaning-only recordings are added, whatever the caps); `by_meaning` = the meaning hits the result set can show
+  — at most `per_recording` per recording, from the top 200 recordings by similarity, so it is a bound rather
+  than a whole-archive count. A recording's `matched` is its exact word count plus the windows that survived
+  de-duplication.
+- **While the index is unusable** the response is the word hits plus `semantic.reason` — `off` (mode off),
+  `none` (never built), `building` (a build is running; its rows are not used yet) or `error` (the model could
+  not be loaded). A failed **rebuild** does not disable a good index: with vectors present the meaning half
+  still answers, while `status.state` stays `error` so the strip can offer `Retry`. A failed model never fails
+  the request; one job that cannot be embedded is logged and skipped, not charged to the whole build.
+- **Errors:** `409` from `/index` and `/rebuild` while `search_semantic` is off; `/stop` and `/delete` always
+  answer (`{stopped, state}` and `{chunks, state}`).
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| POST | `/api/search` | `{q, mode: "meaning", language?, since?, include_filtered?, limit?, cursor?, job_id?, per_recording?}` | `{hits, total, recordings, by_meaning, mode: "meaning", semantic, took_ms, next_cursor}` |
+| GET | `/api/search/status` | | `.meaning = {enabled, state: "none"\|"building"\|"ready"\|"error", model, jobs, chunks, size_bytes, built_at, building: {done,total}\|null, error}` |
+| POST | `/api/search/index` | | `202 {started, state}` — incremental build; idempotent |
+| POST | `/api/search/rebuild` | | `202 {started, state}` — stops a running build, then rebuilds every job |
+| POST | `/api/search/stop` | | `{stopped, state}` — stops after the batch in flight; rows already written stay |
+| POST | `/api/search/delete` | | `{chunks, state: "none"}` — the whole index (allowed while the mode is off) |
+
+- **Requests from the console** may send `by_meaning: true` instead of `mode: "meaning"` (that is how
+  `web/src/lib/search.ts` spells the switch); the two are the same request. The Search page's strip and drawer
+  call `/api/index/status`, `/api/index/build`, `/api/index/stop` and `DELETE /api/index` — thin aliases of the
+  routes above that answer in the console's own names (`recordings`, `paragraphs`, `bytes`, `done`, `total`,
+  `progress`, `model_bytes`, `eta_sec`), so `web/src/lib/localIndex.ts` needs no mapping. `mode` and
+  `/api/search/*` stay the canonical contract.
+
+```ts
+interface MeaningHit extends Omit<Hit, "score"> {
+  via: "word" | "meaning";   // only in mode "meaning" (mode "words" is byte-identical to S3)
+  chunk: number | null;      // the paragraph window's ordinal; null for a word hit
+  score: number;             // 0..1 relevance (word: 0.5..1 from bm25; meaning: cosine)
+}
+// semantic: {used: true, indexed: number} | {used: false, reason: "off" | "none" | "building" | "error"}
+// `indexed` = how many stored vectors the query was compared against (the console does not print it)
+```
+
+- **Model and image growth:** `pip install fastembed==0.9.0` adds onnxruntime, and the build downloads the
+  model once into `/models/fastembed` (`FASTEMBED_CACHE_PATH`): **~240 MB** of cache plus ~60 MB of
+  onnxruntime, so the app image grows by roughly 0.3 GB. `SKIP_EMBED_MODEL=1` builds the image without it
+  (meaning search then reports `error`, word search is unaffected).
+- **Not on `/v1` or `/openai/v1`** (like vocabulary, D5): meaning search is a console feature.
 
 ## Link import (P3.8 S4, backend built 2026-10-23; UI = design change 36)
 Transcribe a YouTube/Vimeo/SoundCloud page or a direct audio link without downloading it first. `yt-dlp`

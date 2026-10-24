@@ -1,17 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { SearchHit } from "../api/types";
+import type { SearchHit, SearchSemantic } from "../api/types";
 import { Icon } from "../components/Icons";
+import { IndexCallout, LocalIndex, useLocalIndex } from "../components/LocalIndex";
 import { SearchResults } from "../components/SearchResults";
 import { parseHash, useRoute } from "../lib/router";
 import {
   DEFAULT_SEARCH,
   SEARCH_RANGES,
   isSearchable,
+  meaningCount,
+  meaningNote,
   mergeHits,
+  readMeaningPref,
   recordingBody,
   searchBody,
   searchHref,
+  writeMeaningPref,
   type SearchFilters,
   type SearchRange,
 } from "../lib/search";
@@ -34,13 +39,23 @@ function BeforeTyping() {
   );
 }
 
-function NoResults({ q, filtered }: { q: string; filtered: boolean }) {
+/** Change 41: with the meaning layer answering, "no matches" is a different sentence. */
+function NoResults({ q, filtered, meaning }: { q: string; filtered: boolean; meaning: boolean }) {
   return (
     <div className="sempty">
       <div className="ic"><Icon name="search" /></div>
       <h3>No matches for “{q}”</h3>
-      <p>Try a shorter word — search matches the start of words. Arabic and English are matched as written.</p>
-      <p className="hint2">Lines hidden as Whisper filler are not searched{filtered ? "" : " — include them above"}.</p>
+      {meaning ? (
+        <>
+          <p>No line has these words, and nothing in the index was close in meaning.</p>
+          <p className="hint2">Try a shorter phrase, the way you would say it out loud. Lines hidden as Whisper filler are not searched.</p>
+        </>
+      ) : (
+        <>
+          <p>Try a shorter word — search matches the start of words. Arabic and English are matched as written.</p>
+          <p className="hint2">Lines hidden as Whisper filler are not searched{filtered ? "" : " — include them above"}.</p>
+        </>
+      )}
     </div>
   );
 }
@@ -71,17 +86,21 @@ function Skeleton() {
 export function SearchPage() {
   const route = useRoute();
   // The route is the deep link; the page then owns its state and mirrors it back with replaceState.
+  // Change 41: a link without `&by=meaning` keeps this browser's remembered mode (off by default).
   const [f, setF] = useState<SearchFilters>(() => ({
     ...DEFAULT_SEARCH,
     q: route.q ?? "",
     lang: route.lang ?? "",
     range: route.range ?? "any",
     filtered: route.filtered ?? false,
+    by: route.by ?? readMeaningPref(),
   }));
   const [q, setQ] = useState(f.q);
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [total, setTotal] = useState(0);
   const [recordings, setRecordings] = useState(0);
+  const [byMeaning, setByMeaning] = useState(0);
+  const [semantic, setSemantic] = useState<SearchSemantic | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>(isSearchable(f.q) ? "loading" : "idle");
   const [err, setErr] = useState<string | null>(null);
@@ -92,6 +111,8 @@ export function SearchPage() {
   const [moreBusy, setMoreBusy] = useState<Record<string, boolean>>({});
   const [moreErr, setMoreErr] = useState<Record<string, string>>({});
   const reqId = useRef(0);
+  // Change 41: the index status only exists for this page while the mode is on; the strip reports it.
+  const index = useLocalIndex(!!f.by);
 
   /** Clear the per-recording expansions: they belong to one query + filter set. */
   const resetExpanded = () => {
@@ -113,8 +134,17 @@ export function SearchPage() {
     const onHash = () => {
       const r = parseHash(location.hash);
       if (r.page !== "search") return;
-      const next: SearchFilters = { q: r.q ?? "", lang: r.lang ?? "", range: r.range ?? "any", filtered: r.filtered ?? false };
-      setF((x) => (x.q === next.q && x.lang === next.lang && x.range === next.range && x.filtered === next.filtered ? x : next));
+      const next: SearchFilters = {
+        q: r.q ?? "",
+        lang: r.lang ?? "",
+        range: r.range ?? "any",
+        filtered: r.filtered ?? false,
+        // A shared link that names the mode wins; a bare one keeps this browser's preference.
+        by: r.by ?? readMeaningPref(),
+      };
+      setF((x) =>
+        x.q === next.q && x.lang === next.lang && x.range === next.range && x.filtered === next.filtered && !!x.by === next.by ? x : next,
+      );
       setQ((x) => (x === next.q ? x : next.q));
     };
     window.addEventListener("hashchange", onHash);
@@ -129,6 +159,8 @@ export function SearchPage() {
       setHits([]);
       setTotal(0);
       setRecordings(0);
+      setByMeaning(0);
+      setSemantic(null);
       setCursor(null);
       setPhase("idle");
       resetExpanded();
@@ -136,14 +168,18 @@ export function SearchPage() {
     }
     const id = ++reqId.current;
     setPhase("loading");
+    setSemantic(null);
     resetExpanded();
     api
       .search(searchBody(f))
       .then((r) => {
         if (id !== reqId.current) return;
-        setHits(r.hits ?? []);
+        const list = r.hits ?? [];
+        setHits(list);
         setTotal(r.total ?? 0);
         setRecordings(r.recordings ?? 0);
+        setByMeaning(meaningCount(list, r.by_meaning));
+        setSemantic(r.semantic ?? null);
         setCursor(r.next_cursor ?? null);
         setPhase("ready");
       })
@@ -160,6 +196,28 @@ export function SearchPage() {
     if (location.hash !== href) history.replaceState(null, "", href);
   }, [f]);
 
+  // Change 41: a build finishing (or the index being deleted) changes what this query can return, so it
+  // runs again once. The first status answer for a mode is the baseline (the request already asked for
+  // meaning); only a later ready ⇄ not-ready change is a reason to re-run.
+  const wasReady = useRef<boolean | null>(null);
+  useEffect(() => {
+    wasReady.current = null;
+  }, [!!f.by]);
+  useEffect(() => {
+    if (index.status == null) return;
+    const ready = index.status.state === "ready";
+    const prev = wasReady.current;
+    wasReady.current = ready;
+    if (prev == null || !f.by || prev === ready) return;
+    setRetry((n) => n + 1);
+  }, [index.status?.state, f.by]);
+
+  const setMeaning = (on: boolean) => {
+    writeMeaningPref(on);
+    resetExpanded();
+    setF((x) => ({ ...x, by: on }));
+  };
+
   async function more() {
     if (!cursor || paging) return;
     const id = reqId.current;
@@ -172,6 +230,8 @@ export function SearchPage() {
       setHits((x) => mergeHits(x, r.hits ?? []));
       setTotal(r.total ?? total);
       setRecordings(r.recordings ?? recordings);
+      if (typeof r.by_meaning === "number") setByMeaning(r.by_meaning);
+      if (r.semantic) setSemantic(r.semantic);
       setCursor(r.next_cursor ?? null);
     } catch (e) {
       if (id !== reqId.current) return;
@@ -213,6 +273,11 @@ export function SearchPage() {
     setF((x) => ({ ...x, q: "" }));
   };
 
+  const note = meaningNote({ on: !!f.by, index: index.status?.state ?? null, semantic, byMeaning });
+  // "Nothing was close in meaning" is only true when the index actually answered.
+  const meaningAnswered = !!f.by && (semantic?.used === true || (semantic == null && index.status?.state === "ready"));
+  const showCallout = !!f.by && index.status?.state === "none";
+
   return (
     <main className="page" id="p-search">
       <section className="card srch" aria-label="Search transcripts">
@@ -232,7 +297,29 @@ export function SearchPage() {
               </button>
             )}
           </div>
+          {/* Change 41a: a mode, not a filter — it sits next to the field, not in the filter row. */}
+          <label className="mean" title="Finds lines with the same meaning, not just the same words. Runs on this machine.">
+            <span className="sw-lab">Search by meaning</span>
+            <span className="sw2">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label="Search by meaning"
+                aria-describedby={f.by ? "snote41" : undefined}
+                checked={!!f.by}
+                onChange={(e) => setMeaning(e.target.checked)}
+              />
+              <i />
+            </span>
+          </label>
         </div>
+
+        {f.by && (
+          <div className="snote" id="snote41">
+            <Icon name="spark" />
+            <span>Finds the same meaning, not just the same words — runs on this machine.</span>
+          </div>
+        )}
 
         <div className="sfilt">
           <div className="seg" role="group" aria-label="Language">
@@ -259,18 +346,24 @@ export function SearchPage() {
           </label>
         </div>
 
+        {/* Change 41c: the index strip exists only while the mode is on. */}
+        {f.by && <LocalIndex index={index} />}
+
         {phase === "idle" ? null : phase === "loading" ? (
           <div className="smeta" aria-live="polite">Searching…</div>
         ) : phase === "error" ? null : hits.length ? (
           <div className="smeta" aria-live="polite">
             <b>{total}</b> {total === 1 ? "result" : "results"} in <b>{recordings}</b>{" "}
             {recordings === 1 ? "recording" : "recordings"}
+            {byMeaning > 0 && <> · <b>{byMeaning}</b> by meaning</>}
             {f.filtered ? " · includes hidden filler lines" : ""}
-            <span className="right">newest first</span>
+            <span className="right">{note}</span>
           </div>
         ) : null}
 
         <div className="sres" aria-busy={phase === "loading"}>
+          {/* Change 41d: the callout sits above whatever word results exist. */}
+          {showCallout && <IndexCallout index={index} onTurnOff={() => setMeaning(false)} />}
           {phase === "idle" ? (
             <BeforeTyping />
           ) : phase === "loading" ? (
@@ -282,7 +375,7 @@ export function SearchPage() {
               <button type="button" className="btn sm" onClick={() => setRetry((n) => n + 1)}>Retry</button>
             </div>
           ) : !hits.length ? (
-            <NoResults q={f.q.trim()} filtered={f.filtered} />
+            <NoResults q={f.q.trim()} filtered={f.filtered} meaning={meaningAnswered} />
           ) : (
             <SearchResults
               hits={hits}

@@ -183,6 +183,26 @@ CREATE TABLE IF NOT EXISTS vocab_candidates (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS vocab_candidates_pair ON vocab_candidates(term_key, from_key);
 CREATE INDEX IF NOT EXISTS vocab_candidates_status ON vocab_candidates(status, updated_at);
+
+-- P3.8 S7: local meaning search. One row per paragraph window (embeddings.paragraphs(): kept segments
+-- grouped until a >= 2 s pause, a speaker change or the 90 s cap), never per line. `vec` is the
+-- L2-normalised float32 vector as a BLOB, so cosine similarity is a dot product; `dim` and `model` are
+-- stored per row so a model change (or an image with another model) never mixes vector spaces. `idx` is
+-- the window's first stored segment index (a stable key within the recording). The primary key covers
+-- every read and delete by job.
+CREATE TABLE IF NOT EXISTS embeddings (
+  job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  chunk INTEGER NOT NULL,
+  idx INTEGER NOT NULL DEFAULT 0,
+  start REAL NOT NULL,
+  "end" REAL NOT NULL,
+  text TEXT NOT NULL,
+  model TEXT NOT NULL,
+  dim INTEGER NOT NULL,
+  vec BLOB NOT NULL,
+  PRIMARY KEY (job_id, chunk)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS embeddings_model ON embeddings(model);
 """
 
 # Additive migrations for DBs created by an earlier schema: (table, column, definition).
@@ -233,6 +253,9 @@ COLUMNS = [
     # (original | cleaned). The cleaned segments live in `cleanups` (created by cleanup.CleanupService).
     ("jobs", "cleanup_status", "TEXT"),
     ("jobs", "cleanup_mode", "TEXT"),
+    # P3.8 S7: when this job's paragraphs were last embedded (NULL = never; the boot backfill picks up NULL,
+    # a row older than finished_at after a refilter/variant/edit, and rows built with another model).
+    ("jobs", "embed_indexed_at", "TEXT"),
 ]
 
 # Decision 30: under this much kept speech on the You channel (with some You segments filtered) = "no speech on

@@ -27,6 +27,20 @@ RUN useradd --uid 1000 --create-home --shell /usr/sbin/nologin app
 WORKDIR /app
 COPY app/requirements.txt app/requirements-test.txt ./
 RUN pip install -r requirements.txt -r requirements-test.txt
+# P3.8 S7: bake the meaning-search embedding model into the image, so a running container never downloads one
+# (the console promises "nothing leaves this machine"). This is the only build step that needs the network
+# beyond pip and it adds ~240 MB (model + tokenizer + ONNX graph) plus onnxruntime (~60 MB) to the image.
+# `SKIP_EMBED_MODEL=1` builds without it: meaning search then reports an error in the console and word search is
+# unaffected (used for a network-free build).
+ARG SKIP_EMBED_MODEL=0
+ENV FASTEMBED_CACHE_PATH=/models/fastembed
+RUN if [ "$SKIP_EMBED_MODEL" != 1 ]; then \
+      python -c "from fastembed import TextEmbedding; TextEmbedding(model_name='sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2', cache_dir='/models/fastembed')" \
+      && chown -R app:app /models; \
+    else mkdir -p /models/fastembed && chown -R app:app /models; fi
+# After the download: the cache is complete, so Hugging Face access is refused from here on (a missing or half
+# written model fails loudly at load instead of quietly pulling ~240 MB while the owner is searching).
+ENV HF_HUB_OFFLINE=1
 COPY app/pyproject.toml ./
 COPY app/src ./src
 COPY app/tests ./tests

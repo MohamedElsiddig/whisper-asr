@@ -21,6 +21,8 @@ export interface Route {
   lang?: SearchFilters["lang"];
   range?: SearchFilters["range"];
   filtered?: boolean;
+  /** Change 41: `#/search?q=…&by=meaning` — the meaning mode is on for this link. */
+  by?: boolean;
 }
 
 const parseAt = (raw: string | null): number | null => {
@@ -53,7 +55,9 @@ const atQuery = (t: number) => `?t=${Number(t.toFixed(1))}`;
 export const hrefFor = {
   transcribe: "#/",
   history: "#/history",
-  search: (q?: string) => searchHref(q ? { q } : {}),
+  search: (q?: string, opts?: { by?: boolean }) =>
+    searchHref({ ...(q ? { q } : {}), ...(opts?.by ? { by: true } : {}) }),
+
   system: "#/system",
   api: "#/api-docs",
   /** Change 35d: `at` opens the job at that second (search jump). */

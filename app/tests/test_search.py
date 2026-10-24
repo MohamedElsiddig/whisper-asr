@@ -216,8 +216,11 @@ async def test_snippets_escape_html_and_only_add_marks(h):
 async def test_empty_query_and_unknown_mode(h):
     assert (await post(h, q="")).status_code == 400
     assert (await post(h, q="   ")).status_code == 400
+    r = await post(h, q="budget", mode="nonsense")
+    assert r.status_code == 422 and "words or meaning" in r.json()["error"]
+    # P3.8 S7: "meaning" is a real mode now, and answers word hits + the reason the index is unusable
     r = await post(h, q="budget", mode="meaning")
-    assert r.status_code == 422 and "semantic search" in r.json()["error"]
+    assert r.status_code == 200 and r.json()["semantic"] == {"used": False, "reason": "off"}
     assert (await post(h, q="x" * 201)).status_code == 422
 
 
@@ -225,7 +228,10 @@ async def test_status_and_reindex(h):
     seed(h)
     body = (await h.client.get("/api/search/status")).json()
     assert body["words"]["jobs"] == 1 and body["words"]["segments"] == 2
-    assert body["words"]["indexed_at"] and body["meaning"] == {"enabled": False}
+    assert body["words"]["indexed_at"]
+    meaning = body["meaning"]                      # P3.8 S7: off by default, and honest about it
+    assert meaning["enabled"] is False and meaning["state"] == "none"
+    assert meaning["jobs"] == 0 and meaning["chunks"] == 0 and meaning["building"] is None
     r = await h.client.post("/api/search/reindex")
     assert r.status_code == 202 and isinstance(r.json()["started"], bool)
 

@@ -188,7 +188,10 @@ async def test_stats_and_settings(h, wav):
             "import_enabled": True, "import_max_minutes": 180, "import_max_mb": 1024,   # P3.8 S4
             # P3.8 S5 (written by PUT /api/textmodel, readable here)
             "text_model_source": "lmstudio", "text_model_base_url": "", "text_model_name": "",
-            "text_model_provider_id": None, "text_model_cloud_allowed": False, "cleanup_auto": False}
+            "text_model_provider_id": None, "text_model_cloud_allowed": False, "cleanup_auto": False,
+            # P3.8 S7: meaning search (off by default; the model is the one baked into the image)
+            "search_semantic": False,
+            "search_embed_model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"}
     r = await h.client.put("/api/settings", json={"model_idle_unload_min": 1})
     assert r.json()["model_idle_unload_min"] == 1 and h.worker.config_calls[-1] == 1   # pushed to the worker
     assert (await h.client.put("/api/settings", json={"audio_retention_days": -1})).status_code == 422

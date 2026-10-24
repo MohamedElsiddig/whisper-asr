@@ -14,6 +14,7 @@ from .db import Database
 from .docs_gen.prompt_store import PromptStore
 from .docs_gen.service import DocumentService
 from .edits import EditService
+from .embeddings import DEFAULT_MODEL as EMBED_MODEL, EmbeddingIndex
 from .events import Broker
 from .health import HealthMonitor
 from .host import HostHelper
@@ -64,6 +65,10 @@ class Services:
         self.search_task: asyncio.Task | None = None
         self._search_reindex_pending = False   # a reindex asked for while the boot backfill was indexing
         self._index_tasks: set[asyncio.Task] = set()   # completion index writes (threads), awaited on stop
+        # P3.8 S7: the paragraph index for meaning search. Attached to the word index, so every mutation hook
+        # (completion, refilter, variant, edit, delete) keeps both indexes current — no second set of hooks.
+        self.embeddings = EmbeddingIndex(self.db, self.store, self.runtime_settings)
+        self.search.embeddings = self.embeddings
         self._stopping = False
         self.vocabulary = Vocabulary(VocabularyStore(self.db), self.runtime_settings)
         self.broker = Broker()
@@ -162,6 +167,10 @@ class Services:
         # requested while this runs is queued, not dropped.
         backfill = asyncio.create_task(self.search.backfill(), name="search-backfill")
         backfill.add_done_callback(self._search_boot_done)
+        # P3.8 S7: keep the meaning index caught up while the mode is on (incremental; a fresh enable indexes
+        # everything once, in the background — the console's `Build index` is not required for old jobs).
+        if self.embeddings.enabled:
+            self.embeddings.start()
         self._tasks = [
             asyncio.create_task(self.runner.run_forever(), name="queue"),
             asyncio.create_task(self.health.run_forever(), name="health"),
@@ -185,6 +194,9 @@ class Services:
         pending = [t for t in self._index_tasks if not t.done()]
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
+        # P3.8 S7: same for the meaning index — stop the build and wait for the batch in flight (a thread cannot
+        # be interrupted, and the DB is about to close underneath it).
+        await self.embeddings.close()
         await self.runner.stop()
         await self.cleanup.close()
         await self.fetch.close_all()
@@ -251,7 +263,10 @@ class Services:
                      # P3.8 S5: the text model used by Clean up (design changes 37/38). The cloud is off until
                      # the owner allows it (D3); clean up stays manual unless `cleanup_auto` is turned on (D8).
                      text_model_source="lmstudio", text_model_base_url="", text_model_name="",
-                     text_model_provider_id=None, text_model_cloud_allowed=False, cleanup_auto=False)
+                     text_model_provider_id=None, text_model_cloud_allowed=False, cleanup_auto=False,
+                     # P3.8 S7: meaning search is opt-in and off by default (owner decision D2); enabling it
+                     # does not start a 4-minute build — the Search page's `Build index` does (design #41d).
+                     search_semantic=False, search_embed_model=EMBED_MODEL)
         for key, val in seeds.items():
             if not self.db.has_setting(key):   # stored null (= keep forever) is a real value
                 self.db.set_setting(key, val)
@@ -294,6 +309,9 @@ class Services:
                    text_model_provider_id=self.db.get_setting("text_model_provider_id"),
                    text_model_cloud_allowed=bool(self.db.get_setting("text_model_cloud_allowed", False)),
                    cleanup_auto=bool(self.db.get_setting("cleanup_auto", False)),
+                   # P3.8 S7 meaning search (validated by EmbeddingIndex.model / PUT /api/settings)
+                   search_semantic=bool(self.db.get_setting("search_semantic", False)),
+                   search_embed_model=self.db.get_setting("search_embed_model", EMBED_MODEL),
                    access_password_set=self.auth.password_set)
         return out
 
@@ -344,6 +362,10 @@ class Services:
             await self.health.sync_idle_setting()
         if any(k in changes for k in retention.WINDOWS):
             self.sweep_now()   # immediate sweep after a settings change
+        if "search_embed_model" in changes:
+            # a new model means a new vector space: unload the old one, and let the status show 0 chunks until
+            # the console rebuilds (the rows carry their model, so search never mixes the two)
+            self.embeddings.forget_embedder()
         return self.runtime_settings()
 
     # --- ingestion ---

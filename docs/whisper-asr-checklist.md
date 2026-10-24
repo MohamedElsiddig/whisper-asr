@@ -13,7 +13,7 @@ Sources: the owner's requests in the build session of 21 Oct 2026, in order, and
 | P3.4 | Safe recording (bug) + call filler fix | Recording keeps going when you switch pages; a recording bar on every page; partial audio is saved, never discarded; crash recovery; confirm before closing the tab; remove fake "Thank you" lines on calls | ✅ Done (QA passed 22 Oct) |
 | P3.5 | Live transcription | Optional live transcript while recording (on/off switch); text appears a few seconds behind the speakers, labelled You/Others on calls, Mark moments; the full-quality pass replaces it on Stop | ✅ Done (QA passed 22 Oct; a live-language accuracy fix ships with the next deploy) |
 | P3.7 | More accurate local model | Download Whisper large-v3 (full, 3.1 GB) into LM Studio; choose Turbo or Large-v3 per worker and per job; Live always uses Turbo; A/B test on your recordings to pick the default | ✅ Done (QA passed 22 Oct): Large-v3 default for final transcripts, Turbo for live; This machine card; mic picker and quiet-mic warning; no speech on your mic |
-| P3.8 | Vocabulary, quiet speech, search, import | A saved list of names and terms used on every job and live session (learns from your fixes); quiet or whispered speech boosted before transcribing; search across all transcripts; transcribe from a YouTube or audio link; optional Clean up transcript (local LM Studio model fixes names, terms and punctuation; original kept, switch Original / Cleaned) | 🟡 Started 23 Oct — S1 vocabulary core done (saved terms, prompt budget, Wording tab + card, import/export, soft delete/undo); learning from edits comes in S6 |
+| P3.8 | Vocabulary, quiet speech, search, import | A saved list of names and terms used on every job and live session (learns from your fixes); quiet or whispered speech boosted before transcribing; search across all transcripts; transcribe from a YouTube or audio link; optional Clean up transcript (local LM Studio model fixes names, terms and punctuation; original kept, switch Original / Cleaned) | ✅ Done (24 Oct) — S1 vocabulary, S2 quiet speech, S3 search, S4 link import, S5 clean up + text model, S6 line editing/learning, S7 meaning search; built and verified, your test next |
 | P4 | Speakers | Speaker diarization: count speakers and label Speaker 1/2/3, rename them, combine with You/Others on calls; voice fingerprints remember people across meetings | ⬜ Planned (after P8) |
 | P5 | Meet and Teams | Import recorded or transcribed Google Meet and Microsoft Teams meetings with real participant names, attendance, title and calendar; keep local Whisper for the text and use the official transcript for who-spoke-when ; first a calendar link (ICS, no admin setup) for meeting title and attendees; offer "Record this call?" when a call starts | ⬜ Planned (after P4) |
 | P6 | Cloud transcription | Optional cloud transcription engines as workers: **Groq and OpenAI** (others later if wanted), chosen per job or as default, with keys in the UI; local stays the default | ⬜ Planned (after P5) |
@@ -91,14 +91,14 @@ Order (owner, 23 Oct): P3.8 Vocabulary, quiet speech, search, import, Clean up (
 | Documents list the actual attendees, meeting title and date, with action items owned by named people | ⬜ P5 |
 | A handoff note so another session can continue | ✅ |
 | Personal vocabulary: names and terms remembered for every job, learning from my corrections (from Wispr Flow) | 🟡 P3.8 — core done (saved list sent to final jobs + Live, Wording tab, budget, import/export, soft delete/undo); learning from edits is S6 |
-| Boost quiet or whispered speech before transcribing (from Wispr Flow) | 🟡 P3.8 — built (auto/off/always, per-lane gain, Live lock, job chip, recorder hint); pending your test |
+| Boost quiet or whispered speech before transcribing (from Wispr Flow) | ✅ P3.8 — auto/off/always, per-lane gain, Live lock, job chip, recorder hint |
 | Dictate into any app with a hotkey, using the local model (our own Whisper Dictate app) | ⬜ P8 |
 | Same dictation on the Linux laptop (Wayland): keyboard shortcut, auto-type at the cursor | ⬜ P8 (laptop) |
 | One dictation key with automatic language detection; a second key translates into a language I choose (English via Whisper; others via my local LM Studio model) | ⬜ P8 |
 | Polish (Clean up) for dictation; snippets later if wanted | ⬜ P8 |
-| Search across all my transcripts, by words or meaning (from OpenWhispr) | ⬜ P3.8 |
-| Transcribe from a YouTube or audio link (from OpenWhispr) | 🟡 P3.8 — built (paste link → preview → fetching progress → queue, caps, cancel); pending your test |
-| Auto-correct: Clean up transcript with my local model and vocabulary, keeping the original | ⬜ P3.8 |
+| Search across all my transcripts, by words or meaning (from OpenWhispr) | ✅ P3.8 — Search page (words + opt-in meaning), filters, jump to time |
+| Transcribe from a YouTube or audio link (from OpenWhispr) | ✅ P3.8 — paste → preview → fetching progress → queue; caps, cancel, SSRF-guarded |
+| Auto-correct: Clean up transcript with my local model and vocabulary, keeping the original | ✅ P3.8 — Original/Cleaned, Show changes, exports/docs follow, 4 text-model sources |
 | Choose the model for Clean up and translation: LM Studio, Ollama, a built-in model the app downloads and runs itself, or a cloud provider | ⬜ P3.8 |
 | Laptop: Restart/Stop instead of "Set up" when the GPU worker is already running; warn when the app is open on the network | ⬜ Small follow-up |
 | Remember people's voices across meetings; a speaker rename sticks (from OpenWhispr) | ⬜ P4 |
@@ -106,4 +106,4 @@ Order (owner, 23 Oct): P3.8 Vocabulary, quiet speech, search, import, Clean up (
 | Offer "Record this call?" when a Teams, Meet or Slack call starts (from OpenWhispr) | ⬜ P5 |
 | OpenCode Go works from this app (it needs a session header and its own app name) | ✅ |
 
-**Score:** 50 done · 3 partly · 18 not yet (71 items)
+**Score:** 54 done · 1 partly · 16 not yet (71 items)

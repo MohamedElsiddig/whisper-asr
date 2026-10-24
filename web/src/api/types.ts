@@ -410,6 +410,13 @@ export interface Settings {
   text_model_cloud_allowed?: boolean;
   /** P3.8 · S5: clean up automatically after a transcript. Off by default (D8: manual); never cloud. */
   cleanup_auto?: boolean;
+  /**
+   * P3.8 · S7 (change 41): the app-wide meaning-search switch. Off by default; the Search page turns it on
+   * when the owner presses `Build index`, because the backend refuses a build with a 409 until it is set.
+   */
+  search_semantic?: boolean;
+  /** The embedding model baked into the image; only names in the image's allowlist are accepted. */
+  search_embed_model?: string;
 }
 /**
  * The write side of `PUT /api/settings`. The access password is write-only: it lives here, never on
@@ -440,6 +447,8 @@ export interface JobQuery {
 }
 
 // ---- P3.8 · S3 (change 35): search across transcripts. POST /api/search (docs/API-CONTRACT.md).
+/** P3.8 · S7 (change 41): how a snippet was found. An older backend omits it, which reads as `word`. */
+export type SearchVia = "word" | "meaning";
 export interface SearchHit {
   job_id: string;
   filename: string;
@@ -459,6 +468,18 @@ export interface SearchHit {
   score: number;
   /** Matching segments in this recording — all of them, not just the ≤ 3 snippets sent. */
   matched: number;
+  /** P3.8 · S7: `meaning` for a line found by closeness, not words. Absent = `word` (#35). */
+  via?: SearchVia | null;
+}
+/**
+ * P3.8 · S7: what the meaning layer did for this request. `used: false` carries the reason, so the page can
+ * say "word matches only for now" without waiting for the index status.
+ */
+export interface SearchSemantic {
+  used: boolean;
+  /** How many indexed paragraphs the query was compared against (only when used). */
+  indexed?: number;
+  reason?: "off" | "building" | "none" | "error";
 }
 export interface SearchResponse {
   /** Flat: up to 3 snippets per recording, best first; the page groups them by `job_id`. */
@@ -467,13 +488,24 @@ export interface SearchResponse {
   total: number;
   /** How many recordings match. */
   recordings: number;
+  /**
+   * P3.8 · S7: how many of those matches came from meaning. The count line reads `· 5 by meaning`.
+   * Optional: an older backend omits it (the page then counts the loaded `via: "meaning"` hits).
+   */
+  by_meaning?: number;
+  /** P3.8 · S7: whether the meaning layer answered, and why not. */
+  semantic?: SearchSemantic | null;
   took_ms?: number;
   /** Pages recordings, not snippets; null on the last page. */
   next_cursor: string | null;
 }
 export interface SearchQuery {
   q: string;
-  mode?: "words";
+  /**
+   * P3.8 · S7 (change 41): `"meaning"` asks for the hybrid word + meaning list. Omitted (or `"words"`)
+   * is exactly the #35 word search — the switch cannot change the old result by accident.
+   */
+  mode?: "words" | "meaning";
   language?: "ar" | "en";
   since?: string;
   include_filtered?: boolean;
@@ -484,6 +516,38 @@ export interface SearchQuery {
   job_id?: string;
   /** Snippets per recording for that request (3..50; the page's initial request sends the default 3). */
   per_recording?: number;
+}
+
+// ---- P3.8 · S7 (change 41): the local meaning index. GET /api/index/status + build/stop/delete.
+export type IndexState = "none" | "building" | "ready" | "error";
+/** The embedding index that powers "Search by meaning". Every field is normalised by lib/localIndex.ts. */
+export interface IndexStatus {
+  state: IndexState;
+  /** Recordings embedded so far (ready: all of them). The backend may send this as `jobs`. */
+  recordings: number;
+  /** Paragraph vectors stored (the backend may send this as `chunks`). */
+  paragraphs: number;
+  /** Bytes on disk (the backend may send this as `size_bytes`). */
+  bytes: number;
+  /** When the last build finished (ISO); null when never built. */
+  built_at: string | null;
+  /** 0–1. `done` of `total` recordings (what the strip prints as `41% · 120 of 300`). */
+  progress: number;
+  done: number;
+  total: number;
+  /** The embedding model's display name ("local multilingual"). */
+  model: string | null;
+  /** The model's size on disk, bytes. */
+  model_bytes: number | null;
+  /** A failed build's own sentence ("the database is out of space"). */
+  error: string | null;
+  /** Optional: seconds left, when the backend can estimate it (the strip otherwise estimates from progress). */
+  eta_sec?: number | null;
+  /**
+   * P3.8 · S7: `false` when `search_semantic` is off for this app — the backend refuses a build with a
+   * 409, so pressing `Build index` turns the feature on first (it is local and free).
+   */
+  enabled?: boolean;
 }
 
 export type ProviderKind = "anthropic" | "openai" | "opencode_zen" | "opencode_go" | "openai_compatible";

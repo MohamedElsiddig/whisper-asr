@@ -1640,6 +1640,95 @@ table.dt td.muted { color: var(--muted); }
   .sg-note { margin-left: 58px; }
 }
 
+/* ===================== P3.8 · S7 (change 41, approved): search by meaning ===================== */
+/* Scoped to the Search page: `.mk`, `.idx` and `.pbar` are already used elsewhere in the console. */
+#p-search { --sem: var(--violet); --sem-soft: #f4f0ff; --sem-border: #ded2fb; }
+[data-theme=dark] #p-search { --sem-soft: #221a38; --sem-border: #3a2c5e; }
+
+/* 41a — the mode switch, next to the word field (a mode, not a filter) */
+#p-search .sbar { align-items: center; }
+#p-search .mean { display: inline-flex; align-items: center; gap: 8px; flex: none; margin-left: 14px;
+  font-size: 12px; font-weight: 600; color: var(--text-2); white-space: nowrap; cursor: pointer; }
+#p-search .mean .sw2 { margin: 0; }
+/* one line of explanation, only while the mode is on */
+#p-search .snote { display: flex; align-items: center; gap: 6px; padding: 0 13px 10px; font-size: 11.5px; color: var(--faint); }
+#p-search .snote svg.i { width: 12px; height: 12px; color: var(--sem); flex: none; }
+
+/* 41b — why a line is in the list: badges only when the list holds both kinds */
+#p-search .snips.mixed .snip { grid-template-columns: 66px 54px minmax(0, 1fr); }
+#p-search .snips.mixed .mk { grid-column: 1; grid-row: 1; }
+#p-search .snips.mixed .tchip { grid-column: 2; grid-row: 1; }
+#p-search .snips.mixed .stxt { grid-column: 3; grid-row: 1; }
+#p-search .mk { justify-self: start; display: inline-flex; align-items: center; height: 19px; padding: 0 7px;
+  border-radius: var(--r-chip); font-size: 11px; font-weight: 600; letter-spacing: .01em; white-space: nowrap; }
+#p-search .mk.word { color: var(--primary); background: var(--primary-soft); border: 1px solid var(--primary-soft-border); }
+#p-search .mk.sem { color: var(--sem); background: var(--sem-soft); border: 1px solid var(--sem-border); }
+
+/* 41c — the local index strip + its Details drawer */
+#p-search .idxbox { border-bottom: 1px solid var(--border); }
+#p-search .idx { display: flex; align-items: center; gap: 8px; padding: 7px 13px; font-size: 11.5px; color: var(--faint);
+  position: relative; overflow: hidden; min-height: 37px; box-sizing: border-box; }
+#p-search .idx .dot { width: 6px; height: 6px; }
+#p-search .idx .dot.ok { color: var(--green); }
+#p-search .idx .dot.busy { color: var(--primary); }
+#p-search .idx .dot.bad { color: var(--red); }
+#p-search .idx b { color: var(--text-2); font-weight: 600; }
+#p-search .idx .iright { margin-left: auto; color: var(--faint); white-space: nowrap; }
+#p-search .idx.err { color: var(--red); }
+#p-search .idx-more { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; border: 0; background: none;
+  color: var(--primary); font-size: 11.5px; font-weight: 600; padding: 3px 5px; border-radius: var(--r-chip); cursor: pointer; }
+#p-search .idx-more svg.i { width: 11px; height: 11px; }
+#p-search .idx-more:hover:not(:disabled) { background: var(--primary-soft); }
+#p-search .idx-more:disabled { color: var(--faint); cursor: default; }
+#p-search .idx-more[aria-expanded=true] svg.i { transform: rotate(180deg); }
+#p-search .idx-more:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+#p-search .idx .pbar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; border-radius: 0;
+  margin: 0; background: var(--inset); }
+#p-search .idx .pbar i { display: block; height: 100%; background: var(--primary); }
+#p-search .idxpanel { padding: 2px 13px 11px; background: var(--inset); border-top: 1px solid var(--border); }
+#p-search .idxpanel .row { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 10px; padding: 3px 0; font-size: 11.5px; }
+#p-search .idxpanel .row span { color: var(--faint); }
+#p-search .idxpanel .row b { color: var(--text-2); font-weight: 500; }
+#p-search .idxpanel .priv { margin: 7px 0 9px; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
+#p-search .idxpanel .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+#p-search .idxpanel .btn.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, var(--btn-border)); }
+#p-search .idx-acterr { padding: 0 13px 7px; font-size: 11.5px; color: var(--red); }
+
+/* 41d — "no index yet" callout, above whatever word results exist */
+#p-search .sneed { padding: 24px 24px 26px; text-align: center; border-bottom: 1px solid var(--border); }
+#p-search .sneed .ic { width: 34px; height: 34px; margin: 0 auto 10px; border-radius: 50%; background: var(--sem-soft);
+  border: 1px solid var(--sem-border); display: grid; place-items: center; color: var(--sem); }
+#p-search .sneed .ic svg.i { width: 16px; height: 16px; }
+#p-search .sneed h3 { margin: 0 0 5px; font-size: 14px; font-weight: 600; color: var(--text); }
+#p-search .sneed p { margin: 0 auto; max-width: 52ch; font-size: 12.5px; line-height: 1.6; color: var(--muted); }
+#p-search .sneed .acts { display: flex; gap: 8px; justify-content: center; margin: 12px 0 0; }
+#p-search .sneed .hint2 { margin-top: 9px; font-size: 11.5px; color: var(--faint); }
+#p-search .sneed .sneed-err { margin-top: 9px; font-size: 11.5px; color: var(--red); }
+#p-search .sneed .btn.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); box-shadow: var(--btn-primary-shadow); }
+
+@media (max-width: 700px) {
+  #p-search .sbar { flex-wrap: wrap; }
+  #p-search .mean { margin: 11px 0 0; width: 100%; justify-content: space-between; min-height: 32px; }
+  #p-search .snote { padding: 0 14px 11px; align-items: flex-start; }
+  #p-search .idx { padding: 8px 14px; flex-wrap: wrap; row-gap: 3px; }
+  /* the drawer carries the exact time; Retry/Stop stay one line down if they must */
+  #p-search .idx .ihint { display: none; }
+  /* a 24 px-tall touch target inside the 39 px strip */
+  #p-search .idx-more { padding: 5px 7px; }
+  #p-search .idxpanel { padding: 4px 14px 12px; }
+  #p-search .idxpanel .row { grid-template-columns: 74px minmax(0, 1fr); }
+  /* a 3-column grid leaves ~150 px of text at 390: the badge moves up beside the timestamp and the
+     snippet gets the full card width (evidence 41b-results-phone-*.png) */
+  #p-search .snips.mixed .snip { grid-template-columns: 50px minmax(0, 1fr); padding: 7px 4px 8px; min-height: 44px; }
+  #p-search .snips.mixed .tchip { grid-column: 1; grid-row: 1; }
+  #p-search .snips.mixed .mk { grid-column: 2; grid-row: 1; }
+  #p-search .snips.mixed .stxt { grid-column: 1 / -1; grid-row: 2; margin-top: 4px; max-width: none; }
+  #p-search .sneed { padding: 22px 18px 24px; }
+  #p-search .sneed .acts { flex-direction: column-reverse; }
+  #p-search .sneed .acts .btn { width: 100%; height: 40px; }
+}
+
+
 /* ===================== P3.8 · S4 / change 36: transcribe from a link (approved) ===================== */
 /* -- entry: the third action beside Choose file / Record -------------------------------- */
 .acts-r .li-open { gap: 7px; }

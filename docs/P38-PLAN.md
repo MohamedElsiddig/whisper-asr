@@ -71,6 +71,19 @@ endpoints (list, accept with `code:"duplicate"`, dismiss, accept-all — pending
 Tests: `app/tests/test_edits.py`). The pencils/editor (change 39) and the suggestions panel (change 40)
 are frontend work against `docs/API-CONTRACT.md` → "Line editing + suggestions".
 
+**S7 backend — done 2026-10-24** (`embeddings.py`: `paragraphs()` (a ≥2 s pause, a speaker change or the 90 s
+cap ends a window; kept lines only), the `embeddings` table (`vec` = L2-normalised float32, `model`/`dim` per
+row), `EmbeddingIndex` (incremental/full background build batched 32, progress in **recordings**, stop,
+`delete_all`, `built_at` from `jobs.embed_indexed_at`, the model loaded lazily with `local_files_only`),
+`search.py` `mode="meaning"` (word hits + meaning windows, one ranked list best first, `via`/`chunk`, 0..1
+`score` with a 0.5 floor for word hits, `by_meaning`, `semantic.reason`, window dedupe), the
+`/api/search/index|rebuild|stop|delete` routes, `search_semantic` / `search_embed_model` settings, and the
+existing word-index hooks refreshing the vectors (completion, refilter, variant, edit, delete, retention).
+`app/Dockerfile` bakes `fastembed` + the model (~0.3 GB image growth) so nothing is fetched at runtime.
+Tests: `app/tests/test_embeddings.py` (fake embedder — no network, no model). The switch, strip, drawer,
+callout and badges (change 41, #41a–#41e) are frontend work against `docs/API-CONTRACT.md` → "Search by
+meaning".
+
 ## Owner decisions (23 Oct)
 
 - **D1 = A**: built-in text model on the **Mac only** (`mlx-lm` in the existing worker env + a

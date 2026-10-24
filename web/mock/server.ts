@@ -187,6 +187,20 @@ const S = {
   prompts: {} as Record<string, { text: string; updated_at: string | null; versions: { n: number; text: string; created_at: string }[] }>,
   bootAt: Date.now() - 3840_000,
   lastUsed: Date.now() - 60_000,
+  // P3.8 · S7 (change 41): the local meaning index, so the strip's four states can be previewed.
+  index: {
+    state: "ready" as "none" | "building" | "ready" | "error",
+    recordings: 300,
+    paragraphs: 1284,
+    bytes: 14 * 1024 ** 2,
+    built_at: new Date(Date.now() - 2 * 3600_000).toISOString() as string | null,
+    done: 300,
+    total: 300,
+    model: "local multilingual",
+    // Change 41 review: the baked MiniLM cache is ~240 MB in the app image (never downloaded at runtime).
+    model_bytes: 240 * 1024 ** 2,
+    error: null as string | null,
+  },
 };
 const clients = new Set<ServerResponse>();
 
@@ -604,6 +618,26 @@ function exportFile(j: Job, fmt: string, timestamps: boolean): [string, string] 
 }
 
 // ------------------------------------------------------------------ http helpers
+/** P3.8 · S7: the strip's status in the console shape (lib/localIndex.ts reads it). */
+function idxStatus() {
+  const i = S.index;
+  if (i.state === "building" && i.done < i.total) i.done = Math.min(i.total, i.done + 10); // moves while previewing
+  return {
+    state: i.state,
+    enabled: true,
+    recordings: i.recordings,
+    paragraphs: i.paragraphs,
+    bytes: i.bytes,
+    built_at: i.built_at,
+    progress: i.total ? Math.min(1, i.done / i.total) : 0,
+    done: i.done,
+    total: i.total,
+    model: i.model,
+    model_bytes: i.model_bytes,
+    error: i.error,
+    eta_sec: i.state === "building" ? (i.total - i.done) : null,
+  };
+}
 function send(res: ServerResponse, code: number, body?: unknown, type = "application/json") {
   res.statusCode = code;
   if (body === undefined) return res.end();
@@ -688,6 +722,18 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     if (S.dlCancelled) S.modelMode = "missing";
     seedWorkers();
     seedHost(url.searchParams);
+    // P3.8 · S7 (change 41): ?idx=none|building|error previews the strip's states (default: ready).
+    const idx = url.searchParams.get("idx");
+    S.index = {
+      ...S.index,
+      state: idx === "none" || idx === "building" || idx === "error" ? idx : "ready",
+      done: idx === "building" ? 120 : S.index.total,
+      error: idx === "error" ? "the database is out of space" : null,
+      built_at: idx === "none" || idx === "error" ? null : new Date(Date.now() - 2 * 3600_000).toISOString(),
+      recordings: idx === "none" ? 0 : 300,
+      paragraphs: idx === "none" ? 0 : 1284,
+      bytes: idx === "none" ? 0 : 14 * 1024 ** 2,
+    };
     // change 27b: nomic=1 → the call job's mic side had no real speech (You lines hidden as filler / not speech)
     const callJ = S.jobs.find((x) => x.id === "01JMOCKCALL");
     if (callJ && url.searchParams.get("nomic") === "1") {
@@ -715,6 +761,24 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     clients.add(res);
     req.on("close", () => clients.delete(res));
     return true;
+  }
+  // P3.8 · S7 (change 41): the meaning index, in the shape lib/localIndex.ts reads.
+  if (path === "/api/index/status" && M === "GET") return send(res, 200, idxStatus()), true;
+  if (path === "/api/index/build" && M === "POST") {
+    S.index = { ...S.index, state: "building", done: 0, error: null };
+    return send(res, 202, idxStatus()), true;
+  }
+  if (path === "/api/search/rebuild" && M === "POST") {
+    S.index = { ...S.index, state: "building", done: 0, paragraphs: 0, bytes: 0, error: null };
+    return send(res, 202, idxStatus()), true;
+  }
+  if (path === "/api/index/stop" && M === "POST") {
+    S.index = { ...S.index, state: S.index.paragraphs ? "ready" : "none" };
+    return send(res, 200, idxStatus()), true;
+  }
+  if (path === "/api/index" && M === "DELETE") {
+    S.index = { ...S.index, state: "none", recordings: 0, paragraphs: 0, bytes: 0, built_at: null, done: 0 };
+    return send(res, 204), true;
   }
   if (path === "/api/health") return send(res, 200, health()), true;
   if (path === "/api/host" && M === "GET") return send(res, 200, hostInfo()), true;
@@ -1182,10 +1246,48 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
         };
       }),
     );
+    // P3.8 · S7: mode "meaning" adds paragraph-window hits (sample data) and says how each line was found.
+    const meaningOn = b.mode === "meaning";
+    const meaningReady = meaningOn && !one && S.index.state === "ready";
+    let out = hits as Record<string, unknown>[];
+    let byMeaning = 0;
+    if (meaningOn) {
+      out = hits.map((h) => ({ ...h, via: "word", chunk: null, score: 0.8 }));
+      if (meaningReady) {
+        for (const { j, found } of page) {
+          const spare = j.segments.filter((s) => !found.some((f) => f.s.idx === s.idx)).slice(0, 2);
+          for (const [n, s] of spare.entries()) {
+            byMeaning++;
+            out.push({
+              job_id: j.id,
+              filename: j.filename,
+              created_at: j.created_at,
+              language: j.language,
+              model: j.model === "turbo" ? "whisper-large-v3-turbo" : "whisper-large-v3",
+              audio_sec: j.audio_sec,
+              start: s.start,
+              idx: s.idx,
+              speaker: s.speaker ?? null,
+              snippet: s.text.trim().slice(0, 200),
+              score: 0.42,
+              matched: found.length + spare.length,
+              via: "meaning",
+              chunk: n,
+            });
+          }
+        }
+      }
+    }
+    const semantic = !meaningOn
+      ? null
+      : meaningReady
+        ? { used: true, indexed: S.index.paragraphs }
+        : { used: false, reason: S.index.state === "building" ? "building" : S.index.state === "error" ? "error" : "none" };
     return send(res, 200, {
-      hits,
-      total,
+      hits: out,
+      total: total + byMeaning,
       recordings: matches.length,
+      ...(meaningOn ? { by_meaning: byMeaning, mode: "meaning", semantic } : {}),
       took_ms: 3,
       next_cursor: one ? null : off + limit < matches.length ? String(off + limit) : null,
     }), true;
