@@ -1,4 +1,4 @@
-import type { Cleanup, Health, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest } from "./types";
+import type { Cleanup, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 
 export class ApiError extends Error {
@@ -35,6 +35,18 @@ export class LinkError extends ApiError {
   ) {
     super(status, message);
     this.name = "LinkError";
+  }
+}
+
+/**
+ * 409 from POST /api/history/clear (change 43): nothing was deleted. `runningJobs` is the backend's own
+ * count when the body carried one; **null** when it did not (another tab or a /v1 client is already
+ * clearing) — the card then shows the API's message and stays retryable instead of going quiet.
+ */
+export class HistoryBusyError extends ApiError {
+  constructor(message: string, public runningJobs: number | null) {
+    super(409, message);
+    this.name = "HistoryBusyError";
   }
 }
 
@@ -147,6 +159,33 @@ async function linkReq<T>(path: string, init?: RequestInit): Promise<T> {
   }
   authListener?.(false);
   return (await res.json()) as T;
+}
+
+/**
+ * POST /api/history/clear (change 43). Like `linkReq` it keeps a field the UI needs: the 409 body's
+ * `running_jobs`, so the row can say "2 jobs are running" instead of a bare error.
+ */
+async function startHistoryClear(): Promise<HistoryClearStart> {
+  const res = await fetch("/api/history/clear", json("POST", { confirm: true }));
+  if (res.status === 401) {
+    authListener?.(true);
+    throw new AuthRequiredError(await errorMessage(res));
+  }
+  if (!res.ok) {
+    let body: any = null;
+    try {
+      body = await res.json();
+    } catch {
+      /* not json */
+    }
+    const message = messageOf(body) ?? `${res.status} ${res.statusText || "request failed"}`;
+    const running = Number(body?.running_jobs);
+    // 0 or a missing field is not a "N jobs are running" state: keep it null so the caller says why.
+    if (res.status === 409) throw new HistoryBusyError(message, Number.isFinite(running) && running > 0 ? Math.floor(running) : null);
+    throw new ApiError(res.status, message, typeof body?.detail === "string" ? body.detail : null);
+  }
+  authListener?.(false);
+  return (await res.json()) as HistoryClearStart;
 }
 
 export function jobsQueryString(q: JobQuery): string {
@@ -265,6 +304,15 @@ export const api = {
     req<void>(`/api/vocabulary/candidates/${encodeURIComponent(id)}/dismiss`, { method: "POST" }),
   acceptAllCandidates: (ids: string[]) =>
     req<unknown>("/api/vocabulary/candidates/accept-all", json("POST", { ids })),
+  // P8 · S1 (change 43): clear all history. The summary feeds the row and the bar's denominator; the
+  // POST starts the delete (409 + `running_jobs` while jobs run) and GET is the progress polled once a second.
+  historySummary: () => req<HistorySummary>("/api/history/summary"),
+  clearHistory: () => startHistoryClear(),
+  historyClear: () => req<HistoryClearStatus>("/api/history/clear"),
+  // P8 · S4 (change 42i): the local dictation app (Linux). The state carries the newest action, so the
+  // card's poll is one request; the POST answers 202 {id}, 409 while another action runs, 503 helper offline.
+  dictate: () => req<DictateInfo>("/api/dictate"),
+  dictateAction: (body: DictateActionInput) => req<{ id: string }>("/api/dictate/actions", json("POST", body)),
 };
 
 export const urls = {

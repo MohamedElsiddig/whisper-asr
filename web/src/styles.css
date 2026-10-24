@@ -2017,3 +2017,100 @@ table.dt td.muted { color: var(--muted); }
 .tm-tech { flex-basis: 100%; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 /* change 37: a probe's "no models at this URL" line names the address it asked */
 .tmnote code { font: 12px var(--mono); font-feature-settings: normal; color: var(--text-2); }
+
+/* ===================== P8 · S1 (change 43, approved): Clear all history =====================
+   The History block at the end of Settings → Storage & access: the card's own .subh / .kv /
+   .confirm / .fbar / .perr shapes, so it cannot drift from Retention and Access above it. */
+.hist { border-top: 1px solid var(--border); padding-bottom: 6px; }
+.hist .kv dd { align-items: flex-start; }
+.hist .histrow { display: flex; align-items: flex-start; gap: 12px; width: 100%; }
+.hist .histrow .sub { flex: 1 1 auto; min-width: 0; line-height: 1.5; }
+.hist .histrow .btn { flex: none; margin-top: -2px; }
+.hist .hprog { padding: 2px 13px 13px; }
+.hist .hprog .top { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; margin-bottom: 6px; }
+.hist .hprog .pct { margin-left: auto; font-weight: 600; font-feature-settings: "tnum" 1; }
+.hist .hprog .pbar { margin-top: 0; }
+.hist .hprog .sub { margin: 6px 0 0; font-size: 11.5px; color: var(--muted); font-feature-settings: "tnum" 1; }
+.hist .confirm, .hist .perr, .hist .fbar { margin: 0 13px 12px; }
+.hist .confirm .sub { display: block; margin-top: 2px; }
+@media (max-width: 700px) {
+  .hist .histrow { flex-wrap: wrap; gap: 8px; }
+  .hist .histrow .sub { flex: 1 1 100%; }
+  .hist .histrow .btn { margin: -2px 0 0 auto; height: 36px; }
+  .hist { padding-bottom: 9px; }
+}
+
+/* change 43: the defect found while drawing the mockup — `.btn.ghost.danger` (0,3,0) out-specifies
+   `.btn:disabled` (0,2,0), so a disabled destructive button still looked clickable. Scoped to it. */
+.btn.ghost.danger:disabled,
+.btn.ghost.danger[aria-disabled=true],
+.btn.ghost.danger:disabled:hover,
+.btn.ghost.danger[aria-disabled=true]:hover,
+.btn.ghost.danger:disabled:active,
+.btn.ghost.danger[aria-disabled=true]:active {
+  color: var(--faint); border-color: var(--border); background: var(--inset);
+  box-shadow: none; cursor: not-allowed;
+}
+
+/* ===================== P8 · S4 (change 42i, approved): Dictation setup card =====================
+   Full width at the top of This machine, under This machine. One primary in the header's `.end`, app
+   rows in the shared `.kv`, and the card always ends with a `.hint` footer (the owner's placement rule). */
+.dict { grid-column: 1 / -1; }
+.dict .drow { display: flex; align-items: flex-start; gap: 11px; padding: 11px 13px; }
+.dict .dico { width: 30px; height: 30px; border-radius: 8px; background: var(--inset); border: 1px solid var(--border); display: grid; place-items: center; color: var(--text-2); flex: none; }
+.dict .dico svg { width: 16px; height: 16px; }
+.dict .dtext { flex: 1 1 auto; min-width: 0; }
+.dict .dt1 { font-size: 12.5px; font-weight: 600; margin-bottom: 1px; }
+.dict .sub { font-size: 12px; color: var(--muted); line-height: 1.45; }
+.dict .sub code { font: 11.5px var(--mono); font-feature-settings: normal; color: var(--text-2); }
+.dict .dsteps { list-style: none; margin: 0; padding: 2px 13px 6px; display: flex; flex-direction: column; }
+.dict .dsteps.plan { padding-bottom: 12px; }
+.dict .step { display: flex; align-items: center; gap: 9px; min-height: 27px; font-size: 12.5px; color: var(--muted); }
+.dict .step .g { width: 16px; height: 16px; display: grid; place-items: center; flex: none; }
+.dict .step .g svg { width: 13px; height: 13px; }
+.dict .step.ok { color: var(--text); }
+.dict .step.ok .g { color: var(--green); }
+.dict .step.now { color: var(--text); font-weight: 600; }
+.dict .step.now .g { color: var(--primary); }
+.dict .step.off { color: var(--faint); }
+.dict .step.bad { color: var(--red); font-weight: 600; }
+.dict .step .val { margin-left: auto; font-size: 11.5px; color: var(--faint); font-weight: 400; font-feature-settings: "tnum" 1; }
+.dict .step.bad .val { color: var(--red); font-weight: 600; }
+.dict .spin { width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--primary); animation: spin .8s linear infinite; flex: none; }
+.dict .recbox { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 9px; border-radius: 6px; border: 1px dashed var(--primary); background: var(--primary-soft); color: var(--primary); font: 600 11.5px var(--sans); cursor: pointer; }
+.dict .recbox:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.dict .recdot { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); }
+.dict .errline { flex-basis: 100%; font-size: 12px; color: var(--red); font-weight: 500; }
+.dict .rowhint { flex-basis: 100%; font-size: 12px; color: var(--muted); }
+.dict .pill.model.acc { background: var(--primary-soft); border-color: var(--primary-soft-border); color: var(--primary); }
+.dict .kv dt { align-self: center; }
+.dict .hint.dfoot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--border); padding: 9px 13px 11px; }
+.dict .hint.dfoot .sp { flex: 1 1 auto; }
+.dict .hint.dfoot .lks { display: inline-flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.dict .hint.dfoot .link { background: none; border: 0; padding: 0; font: 600 12px var(--sans); color: var(--primary); cursor: pointer; }
+.dict .hint.dfoot .link:disabled,
+.dict .hint.dfoot .link[aria-disabled=true] { color: var(--faint); cursor: not-allowed; }
+.dict .hint.dfoot .link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.dict .hint.dfoot .m { font-size: 11.5px; color: var(--faint); font-feature-settings: "tnum" 1; }
+.dict .offline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 13px 0; }
+.dict .rmrow { display: flex; align-items: flex-start; gap: 12px; width: 100%; }
+.dict .rmrow .sub { flex: 1 1 auto; min-width: 0; }
+.dict .rmrow .btn { flex: none; margin-top: -2px; }
+.dict .dict-rm { border-top: 1px solid var(--border); }
+.dict .confirm.dict-rmc { margin: 0 13px 12px; }
+.dict .confirm .rmbody { flex: 1 1 260px; display: flex; flex-direction: column; gap: 7px; }
+.dict .confirm p { flex: none; }
+.dict .perr.flat { padding: 0 13px 10px; margin: 0; }
+.dict .boot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 13px 14px; }
+.dict .boot .bad { color: var(--red); font-size: 12px; font-weight: 500; }
+.dict .fbar { margin: 0 13px 12px; }
+@media (max-width: 700px) {
+  .dict .drow { padding: 10px 12px; }
+  .dict .dsteps { padding: 2px 12px 6px; }
+  .dict .rmrow { flex-wrap: wrap; gap: 8px; }
+  .dict .rmrow .sub { flex: 1 1 100%; }
+  .dict .rmrow .btn { margin: -2px 0 0 auto; height: 36px; }
+  .dict .kv dt { align-self: start; }
+  .dict .hint.dfoot .link { min-height: 32px; }
+  .dict .confirm.dict-rmc { margin: 0 12px 12px; }
+}

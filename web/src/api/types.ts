@@ -774,3 +774,100 @@ export interface LinkJobInput {
   model?: string | null;
   worker_id?: string | null;
 }
+
+// ---- P8 · S1 (change 43): clear all history. GET /api/history/summary + GET/POST /api/history/clear.
+/** What a clear would remove: the row and the confirm read it before anything is deleted. */
+export interface HistorySummary {
+  jobs: number;
+  recordings: number;
+  transcripts: number;
+  documents: number;
+  bytes: number;
+}
+/** "idle" = nothing cleared yet, "running" = polling, "done" = finished, "failed" = stopped part-way. */
+export type HistoryClearState = "idle" | "running" | "done" | "failed";
+export interface HistoryPerKind {
+  recordings: number;
+  transcripts: number;
+  documents: number;
+}
+/** The 202 answer to POST /api/history/clear (`started: false` = a clear was already running). */
+export interface HistoryClearStart {
+  started: boolean;
+  summary: HistorySummary;
+}
+/** GET /api/history/clear — the live progress behind the bar and the counts. */
+export interface HistoryClearStatus {
+  state: HistoryClearState;
+  /** Items deleted so far across all three kinds (recordings + transcripts + documents) — the bar's numerator. */
+  done: number;
+  /** All items to delete (recordings + transcripts + documents) — the bar's denominator, not a recording count. */
+  total: number;
+  per_kind: HistoryPerKind;
+  bytes_freed: number;
+  /** Why it stopped, for the red line — set when `state` is "failed". */
+  error: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+// ---- P8 · S4 (change 42i): the Dictation setup card. GET/POST /api/dictate.
+/** One step of a dictation action; `label` is what the card renders, verbatim. */
+export interface DictateStep {
+  key: string;
+  label: string;
+  status: "pending" | "running" | "done" | "failed";
+}
+export type DictateActionStatus = "running" | "done" | "failed" | "cancelled";
+/** The latest dictation action: what the card shows as Installing…/Removing… and, on failure, as Error. */
+export interface DictateAction {
+  id: string;
+  /** The helper's own name ("dictate_enable", "dictate_uninstall"…). */
+  action: string;
+  status: DictateActionStatus;
+  steps: DictateStep[];
+  error: string | null;
+}
+export interface DictateShortcuts {
+  dictate: string | null;
+  translate: string | null;
+}
+/** GET /api/dictate: what is installed on the host, plus the newest installer action. */
+export interface DictateInfo {
+  /** From the host helper's own file; "unknown" until it has looked. */
+  platform: "linux" | "darwin" | "unknown";
+  helper: { online: boolean };
+  installed: boolean;
+  version: string | null;
+  running: boolean;
+  autostart: boolean;
+  shortcuts: DictateShortcuts;
+  /** `kbuildsycoca6` is available, so a recorded chord can be registered. */
+  kde_ok: boolean;
+  /** The host helper can open KDE's shortcut editor (the manual fallback). */
+  kde_settings?: boolean;
+  /** The address the dictation app posts to (remembered at install time). */
+  app_url: string | null;
+  /** ISO-639-1 code for the second key's translation; always a string, "en" by default. */
+  translate_target: string;
+  action: DictateAction | null;
+}
+export type DictateActionKind =
+  | "enable"
+  | "turn_off"
+  | "uninstall"
+  | "set_shortcuts"
+  | "set_autostart"
+  | "open"
+  /** Opens KDE's own shortcut editor on the host (the manual path). */
+  | "open_settings";
+/** POST /api/dictate/actions — only the fields the action understands are sent. */
+export interface DictateActionInput {
+  action: DictateActionKind;
+  /** `set_shortcuts` needs both; `enable` passes the current pair so a repair keeps them. */
+  shortcuts?: { dictate: string; translate: string };
+  /** `set_autostart`, or `enable` (defaults to on). */
+  autostart?: boolean;
+  /** `uninstall` only: also delete `~/.config/whisper-asr/dictate.conf`. */
+  remove_settings?: boolean;
+}

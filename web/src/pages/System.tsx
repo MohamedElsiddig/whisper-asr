@@ -9,6 +9,8 @@ import { SectionTabs, type SectionTab } from "../components/SectionTabs";
 import { WorkersCard } from "../components/Workers";
 import { ModelsSection, SetupBanner } from "../components/Models";
 import { ThisMachineCard } from "../components/ThisMachine";
+import { HistoryBlock } from "../components/HistoryBlock";
+import { DictationCard } from "../components/DictationCard";
 import { VocabularyCard } from "../components/Vocabulary";
 import { CleanUpCard, TextModelCard } from "../components/TextModel";
 import { setupMissing, shownWorkers } from "../lib/models";
@@ -507,6 +509,8 @@ export function SettingsCard() {
         )}
       </form>
       <AccessBlock />
+      {/* P8 · S1 (change 43, approved): "Clear all history" at the end of Settings, under Access */}
+      <HistoryBlock />
     </section>
   );
 }
@@ -618,6 +622,8 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
       <div className="stpanel sysgrid" role="tabpanel" id="stpanel-machine" aria-labelledby="sttab-machine" tabIndex={0} hidden={active !== "machine"}>
         {/* Design change 27a (approved): detect / set up / start this machine's worker via the host helper */}
         <ThisMachineCard />
+        {/* P8 · S4 (change 42i, approved): one-click dictation setup — Linux only, it renders nothing elsewhere */}
+        <DictationCard />
         <ContainersCard />
       </div>
       <div className="stpanel sysgrid" role="tabpanel" id="stpanel-workers" aria-labelledby="sttab-workers" tabIndex={0} hidden={active !== "workers"}>

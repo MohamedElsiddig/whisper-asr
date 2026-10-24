@@ -130,24 +130,26 @@ its own addresses) for a few minutes.
 
 Tools: `transcribe`, `get_transcript`, `list_jobs`, `generate_documents`, `get_document_instructions`, `save_document`, `health`.
 
-## Dictation on the Linux laptop (Wayland)
+## Dictation (Linux)
 
-Press a keyboard shortcut, speak, press it again — the text is typed at your cursor by the local Whisper
-model (P8). Script: `dictate/linux/dictate.sh`; no installs, nothing in Docker.
+Press a shortcut, speak, press it again: the text is typed at your cursor by your own Whisper model
+(P8, Wayland and X11).
 
-```sh
-mkdir -p ~/.config/whisper-asr
-cp dictate/linux/dictate.conf.example ~/.config/whisper-asr/dictate.conf && chmod 600 ~/.config/whisper-asr/dictate.conf
-# set APP_URL=http://127.0.0.1:8010, and PASSWORD if the app has one
-# then bind two KDE/GNOME custom shortcuts: dictate.sh  and  dictate.sh --translate
-```
+**One-click setup:** **System → This machine → Enable dictation** installs the app, two shortcut entries,
+autostart and a config file — no terminal, nothing to edit by hand. The card also shows what is installed,
+lets you re-record both shortcuts, turn dictation off, or remove it (your settings are kept unless you tick
+**Also delete my settings**).
 
-The first press records with `pw-record` (16 kHz mono WAV), the second stops it, posts it to
-`/v1/audio/transcriptions` with your saved vocabulary as the prompt, types the text with `wtype`
-(`wl-copy` + a toast as the fallback) and deletes the take. `--cancel` discards a take; a 300 s limit
-stops a forgotten recording and transcribes it anyway. `--translate` posts the same take to
-`/v1/audio/translations`: Whisper's translate task, so Arabic (or any language) speech comes out as English
-text. More: `dictate/linux/README.md`; tests: `sh dictate/linux/test_dictate.sh`.
+- **`Meta+Alt+D`** dictates in the language you speak.
+- **`Meta+Alt+T`** translates into the target picked in **Whisper Dictate → Settings → Translate target**
+  (English by default). English uses Whisper's own translate task; **any other language needs a text
+  model** — choose one in **Settings → Wording** (LM Studio, Ollama, built-in or cloud).
+- The app is `dictate/linux/whisper-dictate` (GTK3 pill, tray icon, settings window, single instance); a
+  headless `dictate.sh` fallback is installed alongside. Config: `~/.config/whisper-asr/dictate.conf`
+  (0600); log: `~/.local/state/whisper-asr/dictate.log` (never the text or the password).
+
+More: `dictate/linux/README.md`; tests: `python3 -I dictate/linux/test_whisper_dictate.py`,
+`sh dictate/linux/test_dictate.sh`.
 
 ## Repository layout
 
@@ -161,7 +163,7 @@ text. More: `dictate/linux/README.md`; tests: `sh dictate/linux/test_dictate.sh`
 | `deploy/` | nginx config for the optional HTTPS proxy (`make tls`); the certificate goes to `run/tls/` |
 | `design/whisper-ui/` | Design review: mockups, spec, owner decisions, review tooling (runs in Docker) |
 | `design/dashboard/` | Design record for the CUDA worker's dashboard (implemented; source in `worker/cuda/static/`) |
-| `dictate/linux/` | Wayland dictation: `dictate.sh` (toggle, `pw-record` → app → `wtype`), config example, tests (P8) |
+| `dictate/linux/` | Linux dictation: the `whisper-dictate` GTK app (pill, tray, settings), `dictate.sh` headless fallback, config example, tests (P8) |
 
 ## Status
 
