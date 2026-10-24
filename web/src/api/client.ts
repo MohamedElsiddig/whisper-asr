@@ -238,7 +238,9 @@ export const api = {
   saveTextModel: (patch: TextModelPatch) => req<TextModelState>("/api/textmodel", json("PUT", patch)),
   textModelModels: (source: TextModelSource, refresh = false) =>
     req<TextModelProbe>(`/api/textmodel/models?source=${encodeURIComponent(source)}${refresh ? "&refresh=1" : ""}`),
-  testTextModel: () => req<TextModelTest>("/api/textmodel/test", { method: "POST" }),
+  /** The cloud test is billed and leaves the machine: it needs the same per-action confirm as a clean-up. */
+  testTextModel: (confirmCloud = false) =>
+    req<TextModelTest>("/api/textmodel/test", confirmCloud ? json("POST", { confirm_cloud: true }) : { method: "POST" }),
   // P3.8 · S5 (change 38): clean up a finished transcript, read its state, drop the cleaned copy, and say
   // which copy the exports/documents use. 409 when no text model is set up; cloud needs confirm_cloud.
   cleanup: (id: string, confirmCloud = false) =>

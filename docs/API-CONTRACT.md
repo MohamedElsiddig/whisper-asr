@@ -1045,7 +1045,9 @@ interface TextModelState {
 interface TextModelProbe {
   source: string; available: boolean; running: boolean;
   models: { id: string; name: string; context_tokens: number | null; loaded: boolean | null }[];
-  detail: string | null;        // "No answer from host.docker.internal:1234 — is the local server on?"
+  detail: string | null;        // "No answer from host.docker.internal:1234 — is the local server on?",
+                                // or "<host> is running, but <url>/models answered 404 — check the Base URL…"
+                                // when the server answers at its root but not at /v1/models (models: [])
   cached: boolean; fetched_at: string; source_kind: "local" | "worker" | "provider";
   base_url?: string; info?: object; provider_id?: string; provider_label?: string;
 }
@@ -1116,6 +1118,12 @@ interface CleanedSegment {        // JobDetail.segments_cleaned, aligned with se
   **written only** through `PUT /api/textmodel` (which validates them); `PUT /api/settings` ignores them. The
   per-source base URLs are kept in an internal `text_model_base_urls` map, so switching LM Studio ↔ Ollama and
   back restores a custom URL; `base_url: ""` restores the selected source's default.
+- **A local base URL always ends in `/v1`** (LM Studio and Ollama serve their OpenAI-compatible API there).
+  `http://host:1234`, `http://host:1234/` and `http://host:1234/v1/` are all normalised to
+  `http://host:1234/v1` — at save and when read — and the normalised value is what `TextModelState.base_url`
+  and `TextModelProbe.base_url` report. A custom prefix that already ends in `/v1` (`…/api/v1`) is kept, never
+  doubled. The probe and generation call `<base_url>/models` / `<base_url>/chat/completions`, so a URL pasted
+  exactly as LM Studio shows it still lists its models.
 - **Built-in worker route** (native Mac worker only; the mlx-lm path is exercised on the Mac and **untested on
   Linux**): `POST /text/generate` `{system, user, max_tokens}` → `{text, model, sec}`; 409
   `busy: a transcription is running` while Whisper holds the GPU (the text model is outside `WORKER_MAX_LOADED`,

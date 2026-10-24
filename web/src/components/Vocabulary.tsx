@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, urls } from "../api/client";
 import type { VocabularyTerm } from "../api/types";
-import { CleanUpNextStage } from "./TextModel";
 import { Icon } from "./Icons";
 import { Suggestions, type AddedSuggestions } from "./Suggestions";
 import {
@@ -89,10 +88,6 @@ function TermRow({ t, notSent, onToggle, onDelete }: {
 }
 
 /** The tab's later stage (change 38 is now on the job view); the Wording card stays a placeholder. */
-export function NextStageCards() {
-  return <CleanUpNextStage />;
-}
-
 export function VocabularyCard({ onCount }: { onCount?: (n: number) => void }) {
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [terms, setTerms] = useState<VocabularyTerm[]>([]);

@@ -99,11 +99,11 @@ Order (owner, 23 Oct): P3.8 Vocabulary, quiet speech, search, import, Clean up (
 | Search across all my transcripts, by words or meaning (from OpenWhispr) | ✅ P3.8 — Search page (words + opt-in meaning), filters, jump to time |
 | Transcribe from a YouTube or audio link (from OpenWhispr) | ✅ P3.8 — paste → preview → fetching progress → queue; caps, cancel, SSRF-guarded |
 | Auto-correct: Clean up transcript with my local model and vocabulary, keeping the original | ✅ P3.8 — Original/Cleaned, Show changes, exports/docs follow, 4 text-model sources |
-| Choose the model for Clean up and translation: LM Studio, Ollama, a built-in model the app downloads and runs itself, or a cloud provider | ⬜ P3.8 |
+| Choose the model for Clean up and translation: LM Studio, Ollama, a built-in model the app downloads and runs itself, or a cloud provider | ✅ P3.8 — Text model card (LM Studio/Ollama/Built-in/Cloud), test, per-source base URLs |
 | Laptop: Restart/Stop instead of "Set up" when the GPU worker is already running; warn when the app is open on the network | ⬜ Small follow-up |
 | Remember people's voices across meetings; a speaker rename sticks (from OpenWhispr) | ⬜ P4 |
 | Calendar link (ICS) for meeting title and attendees, no admin setup (from OpenWhispr) | ⬜ P5 |
 | Offer "Record this call?" when a Teams, Meet or Slack call starts (from OpenWhispr) | ⬜ P5 |
 | OpenCode Go works from this app (it needs a session header and its own app name) | ✅ |
 
-**Score:** 55 done · 2 partly · 14 not yet (71 items)
+**Score:** 56 done · 2 partly · 13 not yet (71 items)

@@ -12,11 +12,13 @@ import {
   SOURCE_IDS,
   contextLabel,
   cloudProvider,
+  lmStudioTempHint,
   modelMeta,
   normaliseProbe,
   cloudLabel,
   normaliseState,
   pillFor,
+  probeErrorText,
   probeModels,
   secLabel,
   sourceDot,
@@ -106,6 +108,24 @@ export function TextModelCard() {
   const [tested, setTested] = useState<TextModelTest | null>(null);
   /** Change 37 follow-up: a cloud Test sends a line to the provider, so it asks first. */
   const [testConfirm, setTestConfirm] = useState(false);
+  /** The Base URL being edited (LM Studio/Ollama may run on another machine); null = show the saved one. */
+  const [baseDraft, setBaseDraft] = useState<{ source: TextModelSource; value: string } | null>(null);
+  /**
+   * Saves run one at a time (review W1). A Base URL commit and a model pick can overlap, and two PUTs in
+   * flight together land in whatever order the network gives them — the slower answer then reverts the save
+   * that already succeeded. Each call takes a ticket, and only the newest answer settles `busy` or rolls back.
+   */
+  const saveChain = useRef<Promise<boolean>>(Promise.resolve(true));
+  const saveTicket = useRef(0);
+  const saveLatest = useRef(0);
+  /** The tail of that chain, so a source click can wait for the save instead of racing it. */
+  const inFlight = useRef<Promise<boolean> | null>(null);
+  /** Base URL commits queue too: a second edit must not be dropped while the first save is in flight. */
+  const commitChain = useRef<Promise<void>>(Promise.resolve());
+  /** The Base URL a commit is already queued for — a blur and a source click both ask for it, once. */
+  const committingValue = useRef<string | null>(null);
+  /** The stale-model clear is attempted once per (source, model, URL, probe); a failure waits for a Refresh. */
+  const modelClears = useRef<string>("");
   const [saveErr, setSaveErr] = useState<{ patch: TextModelPatch; text: string } | null>(null);
   const alive = useRef(true);
   useEffect(() => {
@@ -157,44 +177,130 @@ export function TextModelCard() {
   const source: TextModelSource = state?.source ?? "lmstudio";
   const probeNow = probes[source];
 
-  /** Save on change: `PUT /api/textmodel` answers with the whole state, so it replaces the local one. */
-  async function save(patch: TextModelPatch, optimistic?: Partial<TextModelState>) {
-    if (!state || busy) return;
-    const prev = state;
-    if (optimistic) setState({ ...state, ...optimistic });
+  /**
+   * Save on change: `PUT /api/textmodel` answers with the whole state, so it replaces the local one.
+   * Resolves `true` only when the server took the patch. Saves are serialised through `saveChain`, so the
+   * call order is the request order no matter how slow each answer is.
+   */
+  function save(patch: TextModelPatch, optimistic?: Partial<TextModelState>): Promise<boolean> {
+    if (!state) return Promise.resolve(false);
+    const prevSource = state.source;
+    // What this patch replaces, captured before the optimistic update: a failed save puts back only its own
+    // fields, so an older save that already succeeded is never reverted by a newer one that failed.
+    const before: Partial<TextModelState> = {};
+    for (const key of Object.keys(patch)) {
+      (before as Record<string, unknown>)[key] = (state as unknown as Record<string, unknown>)[key];
+    }
+    const ticket = ++saveTicket.current;
+    saveLatest.current = ticket;
+    if (optimistic) setState((cur) => (cur ? { ...cur, ...optimistic } : cur));
     setSaveErr(null);
     setTested(null);
     setBusy(true);
-    try {
-      const next = await api.saveTextModel(patch);
-      if (!alive.current) return;
-      const st = normaliseState(next, null, platform);
-      setState(st);
-      syncSettings(st);
-    } catch (e) {
-      if (!alive.current) return;
-      setState(prev);
-      setSaveErr({ patch, text: `Couldn't save the text model. ${errText(e)}` });
-    } finally {
-      if (alive.current) setBusy(false);
-    }
+    const run = saveChain.current.then(async (): Promise<boolean> => {
+      if (!alive.current) return false;
+      try {
+        const next = await api.saveTextModel(patch);
+        if (!alive.current) return false;
+        const st = normaliseState(next, null, platform);
+        setState(st);
+        syncSettings(st);
+        // The new source has its own URL: detection must follow it, not the previous source's probe.
+        if (st.source !== prevSource) {
+          if (st.source === "builtin") void probe("builtin", true);
+          else if (st.source !== "cloud") void probe(st.source, true);
+        }
+        return true;
+      } catch (e) {
+        if (!alive.current) return false;
+        // A superseded save never puts its old value back: the newer answer is what the card shows.
+        if (ticket === saveLatest.current) setState((cur) => (cur ? { ...cur, ...before } : cur));
+        setSaveErr({ patch, text: `Couldn't save the text model. ${errText(e)}` });
+        return false;
+      } finally {
+        if (alive.current && ticket === saveLatest.current) setBusy(false);
+      }
+    });
+    saveChain.current = run.catch(() => false);
+    inFlight.current = saveChain.current;
+    return run;
   }
 
-  function pickSource(id: TextModelSource) {
+  /** True while the Base URL holds an edit that differs from what is saved. */
+  const baseDirty = () =>
+    !!baseDraft && baseDraft.source === source && !!baseDraft.value.trim() && baseDraft.value.trim() !== (state?.base_url ?? "");
+
+  async function pickSource(id: TextModelSource) {
     if (!state || id === state.source) return;
     setTestConfirm(false);
-    void save({ source: id }, { source: id });
-    if (id === "builtin") void probe("builtin");
-    else if (id === "lmstudio" || id === "ollama") void probe(id);
-    // The cloud is probed when its model list is opened, never here.
+    // A click on a source while the Base URL is being edited must not be swallowed by that save: finish
+    // the edit, then switch. Only the source is sent — the backend keeps one saved Base URL per local
+    // source (text_model_base_urls), so a LAN address survives switching away and back.
+    if (baseDirty()) await commitBase();
+    if (inFlight.current) await inFlight.current;
+    // Never carry another source's model id under a local server. If the target's list is already known
+    // and does not contain it, clear it in the same save; otherwise the probe effect below clears it.
+    const patch: TextModelPatch = { source: id };
+    const listed = probes[id]?.running && probes[id]!.models.some((m) => m.id === state.model);
+    if ((id === "lmstudio" || id === "ollama") && state.model && probes[id]?.running && !listed) patch.model = "";
+    await save(patch, patch.model === "" ? { source: id, model: "" } : { source: id });
   }
 
-  async function runTest() {
+  const baseValue = baseDraft?.source === source ? baseDraft.value : (state?.base_url ?? probeNow?.base_url ?? "");
+
+  /**
+   * Save an edited Base URL, drop the probe that belonged to the old one, and detect the new address.
+   * Commits queue (a second edit is not dropped while the first save is in flight), the same value is only
+   * queued once (a blur and a source click both ask), and a failed save keeps the typed draft so the owner
+   * can correct the address instead of retyping it.
+   */
+  function commitBase(): Promise<void> {
+    const src = source;
+    const value = baseValue.trim();
+    const current = (state?.base_url ?? "").trim();
+    if (!state || !value || value === current) {
+      if (!state) return Promise.resolve();
+      committingValue.current = null;
+      setBaseDraft(null);
+      return Promise.resolve();
+    }
+    if (committingValue.current === value) return commitChain.current;
+    committingValue.current = value;
+    const run = commitChain.current.then(async () => {
+      if (!alive.current) return;
+      setTested(null);
+      setTestConfirm(false);
+      // The old probe answered for the old address: clear it so Running/Checking and the model list
+      // belong to the address that was just saved.
+      const previous = probeRef.current;
+      const cleared = { ...probeRef.current };
+      delete cleared[src];
+      probeRef.current = cleared;
+      setProbes(cleared);
+      const ok = await save({ base_url: value }, { base_url: value });
+      if (!alive.current) return;
+      if (!ok) {
+        // Nothing was saved, so the old address is still the truth: bring its probe back and leave the
+        // typed draft in the field for the owner to fix.
+        probeRef.current = previous;
+        setProbes(previous);
+        committingValue.current = null;
+        return;
+      }
+      // A newer edit may have replaced the draft while this one was saving: only clear the one just saved.
+      setBaseDraft((d) => (d && d.value.trim() === value ? null : d));
+      if (src !== "cloud") void probe(src, true);
+    });
+    commitChain.current = run.catch(() => {});
+    return commitChain.current;
+  }
+
+  async function runTest(confirmCloud = false) {
     if (!state || testing) return;
     setTesting(true);
     setTested(null);
     try {
-      const r = await api.testTextModel();
+      const r = await api.testTextModel(confirmCloud);
       if (alive.current) setTested(r);
     } catch (e) {
       if (!alive.current) return;
@@ -217,6 +323,32 @@ export function TextModelCard() {
   const localRunning = probeNow?.running === true;
   const localModels = probeModels(probeNow);
   const cloudAvailable = !!state && sourceInfo(state, "cloud").available;
+  const isLocal = source === "lmstudio" || source === "ollama";
+  /** A local server's list is the truth: another source's saved id is never shown as a "custom id". */
+  const modelShown = state?.model
+    ? isLocal && probeNow?.running && !probeNow.models.some((m) => m.id === state.model)
+      ? ""
+      : state.model
+    : "";
+
+  // A model the selected local server does not list (switched source, edited URL, deleted from the
+  // server) is cleared once a **fresh** probe comes back with a real list, so the picker goes back to
+  // "choose a model…". Review W2: an empty list is never evidence — a Base URL that answers at the root
+  // but 404s on /v1/models (a typo) also reads running:true with no models, and clearing there would
+  // silently delete the owner's choice. The "check the Base URL" note is the answer for that case.
+  useEffect(() => {
+    if (!state || !isLocal || !state.model || !probeNow?.running) return;
+    // A cached probe already answered for an older state: only a refreshed one may clear anything.
+    if (probeNow.cached) return;
+    if (probeNow.models.length === 0) return;
+    if (probeNow.models.some((m) => m.id === state.model)) return;
+    const key = `${source}|${state.model}|${state.base_url ?? ""}|${probeNow.fetched_at}`;
+    if (modelClears.current === key) return;
+    modelClears.current = key;
+    void save({ model: "" }, { model: "" });
+    // `save` is re-created each render; only the values in the key may trigger this again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source, state?.model, state?.base_url, probeNow?.running, probeNow?.cached, probeNow?.models.length, probeNow?.fetched_at]);
 
   const canTest =
     !!state &&
@@ -226,14 +358,23 @@ export function TextModelCard() {
       ? builtinAvailable && builtinInstalled
       : source === "cloud"
         ? state.cloud_allowed && cloudAvailable && !!state.model
-        : localRunning && !!state.model);
+        : localRunning && !!modelShown);
   const canRefresh = !!state && !(source === "builtin" && !builtinAvailable);
 
   const footMessage = (() => {
     if (!state) return null;
     if (currentTest) {
       if (currentTest.ok) return <span className="msg ok">✓ Works{currentTest.sec != null ? ` · ${secLabel(currentTest.sec)}` : ""}</span>;
-      return <span className="msg err">✗ {currentTest.error || (source === "cloud" ? "The provider did not answer." : "No answer from the model.")}</span>;
+      const raw = currentTest.error || (source === "cloud" ? "The provider did not answer." : "No answer from the model.");
+      const friendly = lmStudioTempHint(raw);
+      if (friendly)
+        return (
+          <>
+            <span className="msg err" title={raw}>✗ {friendly}</span>
+            <span className="sub tm-tech" title={raw}>{raw}</span>
+          </>
+        );
+      return <span className="msg err">✗ {raw}</span>;
     }
     if (source === "cloud") {
       if (!state.cloud_allowed) return <span className="msg">Cloud clean-up is off.</span>;
@@ -247,7 +388,7 @@ export function TextModelCard() {
       return null;
     }
     if (!localRunning) return <span className="msg">No text model found.</span>;
-    if (!state.model) return <span className="msg">No model to test yet.</span>;
+    if (!modelShown) return <span className="msg">No model to test yet.</span>;
     return null;
   })();
 
@@ -318,8 +459,7 @@ export function TextModelCard() {
                     type="button"
                     aria-pressed={source === id}
                     aria-label={`${sourceInfo(state, id).label}, ${DOT_WORD[d]}`}
-                    disabled={busy}
-                    onClick={() => pickSource(id)}
+                    onClick={() => void pickSource(id)}
                   >
                     {sourceInfo(state, id).label}
                     <Dot state={d} />
@@ -336,19 +476,40 @@ export function TextModelCard() {
                 <dt><label htmlFor="tm-base">Base URL</label></dt>
                 <dd>
                   <span className="field">
-                    <input id="tm-base" value={probeNow?.base_url ?? state.base_url ?? ""} readOnly aria-label="Base URL" spellCheck={false} />
+                    <input
+                      id="tm-base"
+                      value={baseValue}
+                      aria-label="Base URL"
+                      aria-describedby="tm-base-hint"
+                      aria-invalid={!!saveErr?.patch.base_url || undefined}
+                      title={baseValue}
+                      spellCheck={false}
+                      onChange={(e) => setBaseDraft({ source, value: e.target.value })}
+                      onBlur={() => void commitBase()}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        } else if (e.key === "Escape") {
+                          setBaseDraft(null);
+                        }
+                      }}
+                    />
                   </span>
                   <StatusLine on={localRunning} checking={!probeNow && !!probing[source]} />
+                  <span id="tm-base-hint" className="sub tmsub">
+                    Use the LAN address if the model runs on another machine (e.g. http://192.168.1.50:1234/v1).
+                  </span>
                 </dd>
                 <dt>Model</dt>
                 <dd>
-                  {localRunning && (localModels.length > 0 || state.model) ? (
+                  {localRunning && (localModels.length > 0 || modelShown) ? (
                     <ModelCombo
                       label={source === "ollama" ? "Ollama" : "LM Studio"}
-                      value={state.model}
+                      value={modelShown}
                       data={modelData}
                       loading={!!probing[source]}
-                      error={probeErr[source] ? `couldn't load models — ${probeErr[source]}` : null}
+                      error={probeErr[source] ? probeErrorText(probeErr[source]) : null}
                       onRefresh={() => void probe(source, true)}
                       onCommit={(id) => void save({ model: id }, { model: id })}
                       footer={modelData ? `${modelData.models.length} ${modelData.models.length === 1 ? "model" : "models"} · read from ${source === "ollama" ? "Ollama" : "LM Studio"}` : undefined}
@@ -359,18 +520,31 @@ export function TextModelCard() {
                       <span className="pid ph">{localRunning ? "No model loaded" : "—"}</span>
                     </button>
                   )}
-                  {state.model && localRunning && (
-                    <span className="sub">{modelMeta(localModels.find((m) => m.id === state.model), probes[source]?.models.find((m) => m.id === state.model)?.loaded ? state.model : null)}</span>
-                  )}
-                  {!state.model && localRunning && localModels.length === 0 && (
-                    <span className="sub tmsub">Load an instruct model in {source === "ollama" ? "Ollama" : "LM Studio"}, then Refresh.</span>
+                  {modelShown && localRunning && (
+                    <span className="sub">{modelMeta(localModels.find((m) => m.id === modelShown), probes[source]?.models.find((m) => m.id === modelShown)?.loaded ? modelShown : null)}</span>
                   )}
                 </dd>
               </dl>
+              {localRunning && localModels.length === 0 && (
+                <div className="tmnote">
+                  <Icon name="alert" />
+                  <div>
+                    No models found at <code>{state.base_url ?? probeNow?.base_url ?? ""}</code> — check the Base URL and press Refresh.
+                  </div>
+                </div>
+              )}
               {probes.lmstudio && probes.ollama && !probes.lmstudio.running && !probes.ollama.running && (
                 <Note title="Nothing is running on this machine">
                   Start LM Studio or Ollama — Whisper ASR looks for both automatically. The built-in model runs on the Mac only.
                 </Note>
+              )}
+              {probeErr[source] && (
+                <div className="fbar" role="alert">
+                  <span className="msg err">✗ {probeErrorText(probeErr[source])}</span>
+                  <span className="cbtns">
+                    <button type="button" className="btn sm" onClick={() => void probe(source, true)}>Retry</button>
+                  </span>
+                </div>
               )}
             </>
           )}
@@ -475,7 +649,7 @@ export function TextModelCard() {
                         value={state.model}
                         data={modelData}
                         loading={!!probing.cloud}
-                        error={probeErr.cloud ? `couldn't load models — ${probeErr.cloud}` : null}
+                        error={probeErr.cloud ? probeErrorText(probeErr.cloud) : null}
                         onRefresh={() => void probe("cloud", true)}
                         onCommit={(id) => void save({ model: id }, { model: id })}
                         disabled={!state.cloud_allowed}
@@ -505,7 +679,7 @@ export function TextModelCard() {
                   className="btn sm primary"
                   onClick={() => {
                     setTestConfirm(false);
-                    void runTest();
+                    void runTest(true);
                   }}
                 >
                   Test anyway
@@ -562,12 +736,17 @@ export function TextModelCard() {
   );
 }
 
-/** Change 37: the Wording tab's "Clean up" card is still the #33 placeholder until #39/#40. */
-export function CleanUpNextStage() {
+/** Change 38: where Clean up lives (it runs on a finished transcript, not from here). */
+export function CleanUpCard() {
   return (
-    <section className="card deck" aria-labelledby="h-clean">
-      <div className="ch"><h2 id="h-clean">Clean up</h2><span className="end"><span className="pill neutral">Next stage</span></span></div>
-      <div className="hint">Fixes names, terms and punctuation; the original transcript is kept. Designed in change 38.</div>
+    <section className="card" aria-labelledby="h-clean">
+      <div className="ch">
+        <h2 id="h-clean">Clean up</h2>
+      </div>
+      <div className="hint">
+        Open a finished transcript → <b>Text</b> → <b>Clean up transcript</b>. The original is kept —
+        switch <b>Original / Cleaned</b> to compare, and exports and documents follow the switch.
+      </div>
     </section>
   );
 }

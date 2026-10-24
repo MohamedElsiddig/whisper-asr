@@ -193,3 +193,19 @@ export function cloudLabel(providers: Provider[] | null | undefined, providerId:
   const label = p?.label ?? providerId ?? "the provider";
   return `${label} · ${model || p?.model || "the model"}`;
 }
+
+/** The laptop's LM Studio could not create `~/.lmstudio/.internal/temp`; the raw path is not a helpful lead. */
+export const LMSTUDIO_TEMP_LEAD = "LM Studio couldn't create its temporary folder — restart LM Studio, then Test again.";
+
+/** The friendly lead for that LM Studio failure, else null (the raw error stays available to the caller). */
+export function lmStudioTempHint(error: string | null | undefined): string | null {
+  return /\.lmstudio[\\/]+\.internal[\\/]+temp/i.test(error ?? "") ? LMSTUDIO_TEMP_LEAD : null;
+}
+
+/**
+ * The model-list (`/models`) error line, shared by the picker and the card. An LM Studio temporary-folder
+ * failure reads with its friendly lead instead of the raw path; anything else keeps the technical text.
+ */
+export function probeErrorText(error: string): string {
+  return lmStudioTempHint(error) ?? `couldn't load models — ${error}`;
+}

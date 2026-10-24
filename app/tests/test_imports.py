@@ -52,6 +52,17 @@ if "--dump-single-json" in args:
         fail("Unable to download webpage: <urlopen error [Errno -3] Temporary failure in name resolution>")
     if path == "unsupported":
         fail("Unsupported URL: https://media.example.test/unsupported")
+    if path == "bigmeta":
+        # yt-dlp prints the whole metadata as ONE line; a long video is ~650 KB, past readline()'s 64 KiB limit.
+        # The title is multi-byte UTF-8 and the payload is 200 KB, so the read chunks also cross character bytes.
+        meta = {"title": "Big Metadata Talk \u2014 \u0627\u0644\u0645\u062d\u0627\u062f\u062b\u0629 "
+                         "\u0627\u0644\u0635\u0648\u062a\u064a\u0629",
+                "duration": 1234.5, "filesize_approx": 12345678,
+                "extractor_key": "Youtube", "acodec": "opus", "description": "x" * 200000,
+                "formats": [{"format_id": "251", "ext": "webm", "abr": 128, "filesize": 12345678}]}
+        sys.stdout.buffer.write(json.dumps(meta, ensure_ascii=False).encode("utf-8") + b"\n")
+        sys.stdout.buffer.flush()
+        raise SystemExit(0)
     meta = {"title": "Fake Talk", "duration": 48.0, "filesize_approx": 4000000,
             "extractor_key": "Youtube", "acodec": "opus"}
     meta.update(META.get(path, {}))
@@ -460,8 +471,9 @@ async def test_oversized_url_is_a_friendly_invalid_url(link, make_harness):
 
 
 async def test_url_filename_is_always_a_safe_name():
-    for url in ("https://example.com/a/b/talk.mp3", "https://example.com/", "https://example.com/a/..%2F..%2Fetc/passwd",
-                "https://example.com/" + "x" * 400 + ".m4a"):
+    urls = ("https://example.com/a/b/talk.mp3", "https://example.com/",
+            "https://example.com/a/..%2F..%2Fetc/passwd", "https://example.com/" + "x" * 400 + ".m4a")
+    for url in urls:
         name = imports.url_filename(url)
         assert os.path.basename(name) == name and "/" not in name and len(name) <= 125
     assert imports.url_filename("https://example.com/a/b/talk.mp3") == "talk.mp3"
@@ -531,3 +543,26 @@ async def test_close_all_stops_running_fetches(link, make_harness):
     assert h.svc.fetch._active == {} and import_dirs(h) == []
     # shutdown does not rewrite the row: boot recovery fails it with "interrupted by a restart"
     assert h.svc.store.row(job["id"])["status"] == "fetching"
+
+
+# --------------------------------------------------------------------------------------- metadata size
+async def test_resolve_parses_a_very_large_single_line_metadata(link, make_harness):
+    """yt-dlp's `--dump-single-json` output is one line: ~650 KB for a long video, far past readline()'s 64 KiB."""
+    h = await make_harness()
+    r = await h.client.post("/api/link/resolve", json={"url": link_url("bigmeta")})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["title"] == ("Big Metadata Talk \u2014 \u0627\u0644\u0645\u062d\u0627\u062f\u062b\u0629 "
+                             "\u0627\u0644\u0635\u0648\u062a\u064a\u0629")
+    assert "\ufffd" not in body["title"], "the multi-byte title was decoded chunk by chunk"
+    assert body["duration_sec"] == 1234.5 and body["bytes_approx"] == 12345678 and body["site"] == "YouTube"
+
+
+async def test_metadata_beyond_the_cap_fails_gracefully(link, make_harness, monkeypatch):
+    monkeypatch.setattr(imports, "MAX_METADATA_BYTES", 1000)   # the fake prints ~200 KB
+    h = await make_harness()
+    started = time.monotonic()
+    r = await h.client.post("/api/link/resolve", json={"url": link_url("bigmeta")})
+    assert time.monotonic() - started < 10
+    assert r.status_code == 502 and r.json()["code"] == "network"
+    assert "too large to read" in r.json()["message"] and r.json()["retryable"] is False

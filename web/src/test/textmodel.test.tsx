@@ -22,6 +22,8 @@ function stub(routes: Record<string, Route> = {}) {
 }
 
 const body = (init?: RequestInit) => JSON.parse(String(init?.body));
+const calls = (f: ReturnType<typeof stub>, method: string, path: string) =>
+  f.mock.calls.filter(([u, i]) => String(u) === path && ((i?.method ?? "GET").toUpperCase() === method));
 const NOW = new Date().toISOString();
 
 const QWEN = { id: "qwen2.5-7b-instruct", name: "Qwen2.5 7B Instruct", context_tokens: 32768, loaded: true };
@@ -114,6 +116,94 @@ describe("change 37: Text model card", () => {
     expect(within(seg()).getByRole("button", { name: "Cloud, not running" })).toBeInTheDocument();
   });
 
+  it("the Base URL is editable for a model on another machine, and Running follows that address", async () => {
+    const LAN = "http://192.168.1.50:1234/v1";
+    const f = stub({
+      "GET /api/textmodel": () => json(state()),
+      "GET /api/textmodel/models?source=lmstudio": () => json(probe("lmstudio")),
+      "GET /api/textmodel/models?source=lmstudio&refresh=1": () =>
+        json(probe("lmstudio", { running: false, models: [], base_url: LAN, detail: "No answer from 192.168.1.50:1234 — is the local server on?" })),
+      "GET /api/textmodel/models?source=ollama": () => json(probe("ollama", { running: false })),
+      "PUT /api/textmodel": () => json(state({ base_url: LAN })),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByText("Running")).toBeInTheDocument();
+    expect(
+      screen.getByText("Use the LAN address if the model runs on another machine (e.g. http://192.168.1.50:1234/v1)."),
+    ).toBeInTheDocument();
+    const input = screen.getByLabelText("Base URL");
+    fireEvent.change(input, { target: { value: LAN } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(1));
+    expect(body(calls(f, "PUT", "/api/textmodel")[0][1])).toEqual({ base_url: LAN });
+    // the badge and the model list belong to the address that was saved
+    expect(await screen.findByText("Not running")).toBeInTheDocument();
+    expect(screen.getByLabelText("Base URL")).toHaveValue(LAN);
+    expect(f.mock.calls.some(([u, i]) => String(u) === "/api/textmodel/models?source=lmstudio&refresh=1" && (i?.method ?? "GET") === "GET")).toBe(true);
+  });
+
+  it("switching source sends only the source, so each local machine keeps its own Base URL", async () => {
+    const LAN = "http://192.168.1.50:11434/v1";
+    const f = stub({
+      "GET /api/textmodel": () => json(state()),
+      "GET /api/textmodel/models?source=lmstudio": () => json(probe("lmstudio")),
+      "GET /api/textmodel/models?source=ollama": () => json(probe("ollama", { running: false })),
+      "GET /api/textmodel/models?source=ollama&refresh=1": () =>
+        json(probe("ollama", { running: true, base_url: LAN, models: [{ id: "llama3.2", name: "llama3.2", context_tokens: null, loaded: false }] })),
+      "PUT /api/textmodel": () => json(state({ source: "ollama", base_url: LAN, model: "llama3.2" })),
+    });
+    render(<TextModelCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "Ollama, not running" }));
+    await waitFor(() => expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(1));
+    // no base_url in the patch: the backend keeps one saved URL per local source
+    expect(body(calls(f, "PUT", "/api/textmodel")[0][1])).toEqual({ source: "ollama" });
+    await waitFor(() => expect(screen.getByLabelText("Base URL")).toHaveValue(LAN));
+    expect(await screen.findByText("Running")).toBeInTheDocument();
+  });
+
+  it("an LM Studio temporary-folder failure gets a friendly lead and keeps the raw error", async () => {
+    const raw =
+      "No answer from host.docker.internal:1234 — is the local server on? LM Studio could not create /Users/you/.lmstudio/.internal/temp/chat";
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () => json(state()),
+      "POST /api/textmodel/test": () => json({ ok: false, source: "lmstudio", model: "qwen2.5-7b-instruct", sec: 0.2, error: raw }),
+    });
+    render(<TextModelCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "Test" }));
+    expect(
+      await screen.findByText("✗ LM Studio couldn't create its temporary folder — restart LM Studio, then Test again."),
+    ).toBeInTheDocument();
+    // the technical detail stays available below, and as the message's title
+    expect(screen.getByText(raw)).toHaveClass("tm-tech");
+  });
+
+  it("a model-list failure with LM Studio's temp path reads with the friendly lead, not the raw path", async () => {
+    const raw =
+      "No answer from host.docker.internal:1234 — is the local server on? LM Studio could not create /Users/you/.lmstudio/.internal/temp/models";
+    let fail = false;
+    const f = stub({
+      "GET /api/textmodel": () => json(state()),
+      "GET /api/textmodel/models?source=lmstudio": () => json(probe("lmstudio")),
+      "GET /api/textmodel/models?source=lmstudio&refresh=1": () => (fail ? json({ error: raw }, 502) : json(probe("lmstudio"))),
+      "GET /api/textmodel/models?source=ollama": () => json(probe("ollama", { running: false })),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByText("Running")).toBeInTheDocument();
+    fail = true;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "✗ LM Studio couldn't create its temporary folder — restart LM Studio, then Test again.",
+    );
+    expect(alert).not.toHaveTextContent(".lmstudio/.internal/temp");
+    // Retry asks again
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(f.mock.calls.filter(([u]) => String(u) === "/api/textmodel/models?source=lmstudio&refresh=1").length).toBe(2),
+    );
+  });
+
   it("Test reports the backend's seconds, and a failure shows its own sentence", async () => {
     let call = 0;
     stub({
@@ -137,10 +227,187 @@ describe("change 37: Text model card", () => {
     render(<TextModelCard />);
     expect(await screen.findByText("Needs a model")).toBeInTheDocument();
     expect(screen.getByText("No model loaded")).toBeInTheDocument();
-    expect(screen.getByText("Load an instruct model in LM Studio, then Refresh.")).toBeInTheDocument();
+    expect(document.querySelector(".tmnote")!.textContent).toContain(
+      "No models found at http://host.docker.internal:1234/v1 — check the Base URL and press Refresh.",
+    );
     expect(screen.getByText("No model to test yet.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Test" })).toBeNull();
     expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument();
+  });
+
+  it("switching to LM Studio never carries the cloud model over as a custom id", async () => {
+    const f = stub({
+      "GET /api/textmodel": () => json(state({ source: "cloud", model: "deepseek-v4.1-flash", provider_id: "openai", cloud_allowed: true })),
+      "GET /api/textmodel/models?source=lmstudio": () => json(probe("lmstudio")),
+      "GET /api/textmodel/models?source=lmstudio&refresh=1": () => json(probe("lmstudio")),
+      "GET /api/textmodel/models?source=ollama": () => json(probe("ollama", { running: false })),
+      "PUT /api/textmodel": () => json(state({ source: "lmstudio", model: "" })),
+    });
+    render(<TextModelCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "LM Studio, detected" }));
+    await waitFor(() => expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(1));
+    // the target's list is already known and does not contain it → cleared in the same save
+    expect(body(calls(f, "PUT", "/api/textmodel")[0][1])).toEqual({ source: "lmstudio", model: "" });
+    expect(await screen.findByRole("button", { name: "LM Studio model" })).toHaveTextContent("choose a model…");
+    expect(screen.queryByText(/custom id/)).toBeNull();
+    expect(screen.queryByText(/deepseek-v4\.1-flash/)).toBeNull();
+  });
+
+  it("a local server that answers with no models keeps the saved model and points at the Base URL", async () => {
+    const f = stub({
+      ...localProbes({ models: [] }),
+      "GET /api/textmodel": () => json(state()),
+      "GET /api/textmodel/models?source=lmstudio&refresh=1": () => json(probe("lmstudio", { models: [] })),
+      "PUT /api/textmodel": () => json(state({ model: "" })),
+    });
+    render(<TextModelCard />);
+    // "running, no models" is also what a typo'd Base URL looks like (root answers, /v1/models 404s), so an
+    // empty list is never evidence: nothing is cleared, and the note names the address it asked.
+    await waitFor(() => expect(document.querySelector(".tmnote")).not.toBeNull());
+    expect(document.querySelector(".tmnote")!.textContent).toContain(
+      "No models found at http://host.docker.internal:1234/v1 — check the Base URL and press Refresh.",
+    );
+    expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
+    expect(screen.queryByText(/custom id/)).toBeNull();
+  });
+
+  it("a cached probe never clears the saved model; a refreshed one that lists others does", async () => {
+    const LAN = "http://192.168.1.50:1234/v1";
+    const OTHER = [{ id: "llama3.2", name: "llama3.2", context_tokens: null, loaded: false }];
+    const f = stub({
+      "GET /api/textmodel": () => json(state()),
+      "GET /api/textmodel/models?source=lmstudio": () => json(probe("lmstudio", { cached: true, models: OTHER })),
+      "GET /api/textmodel/models?source=lmstudio&refresh=1": () => json(probe("lmstudio", { base_url: LAN, models: OTHER })),
+      "GET /api/textmodel/models?source=ollama": () => json(probe("ollama", { running: false })),
+      "PUT /api/textmodel": (init) =>
+        body(init).base_url ? json(state({ base_url: LAN })) : json(state({ base_url: LAN, model: "" })),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByText("Running")).toBeInTheDocument();
+    // a cached answer may predate the saved choice: it must not delete it
+    expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(0);
+    const input = screen.getByLabelText("Base URL");
+    fireEvent.change(input, { target: { value: LAN } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(2));
+    expect(body(calls(f, "PUT", "/api/textmodel")[0][1])).toEqual({ base_url: LAN });
+    expect(body(calls(f, "PUT", "/api/textmodel")[1][1])).toEqual({ model: "" });
+  });
+
+  it("editing the Base URL re-probes and drops a model the new address does not list", async () => {
+    const LAN = "http://192.168.1.50:1234/v1";
+    const f = stub({
+      "GET /api/textmodel": () => json(state()),
+      "GET /api/textmodel/models?source=lmstudio": () => json(probe("lmstudio")),
+      "GET /api/textmodel/models?source=lmstudio&refresh=1": () =>
+        json(probe("lmstudio", { base_url: LAN, models: [{ id: "llama3.2", name: "llama3.2", context_tokens: null, loaded: false }] })),
+      "GET /api/textmodel/models?source=ollama": () => json(probe("ollama", { running: false })),
+      "PUT /api/textmodel": (init) => (body(init).base_url ? json(state({ base_url: LAN })) : json(state({ base_url: LAN, model: "" }))),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByText("Running")).toBeInTheDocument();
+    const input = screen.getByLabelText("Base URL");
+    fireEvent.change(input, { target: { value: LAN } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(2));
+    expect(body(calls(f, "PUT", "/api/textmodel")[0][1])).toEqual({ base_url: LAN });
+    expect(body(calls(f, "PUT", "/api/textmodel")[1][1])).toEqual({ model: "" });
+    expect(f.mock.calls.some(([u]) => String(u) === "/api/textmodel/models?source=lmstudio&refresh=1")).toBe(true);
+    expect(await screen.findByRole("button", { name: "LM Studio model" })).toHaveTextContent("choose a model…");
+  });
+
+  it("two overlapping saves are serialised through one chain, so the newest answer wins", async () => {
+    let releaseFirst: (() => void) | null = null;
+    const f = stub({
+      ...localProbes(),
+      "GET /api/textmodel": () => json(state()),
+      "PUT /api/textmodel": (init) => {
+        const b = body(init);
+        if (!releaseFirst) {
+          // the first pick stays in flight until the test lets it answer — and answers late, after the second
+          return new Promise<Response>((res) => {
+            releaseFirst = () => res(json(state({ model: b.model })));
+          });
+        }
+        return json(state({ model: b.model }));
+      },
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByText("Running")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "LM Studio model: qwen2.5-7b-instruct" }));
+    fireEvent.click(await screen.findByRole("option", { name: /qwen2\.5-3b-instruct/ }));
+    await waitFor(() => expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(1));
+    // pick again while the first save is unanswered: it queues behind it instead of racing it
+    fireEvent.click(screen.getByRole("button", { name: "LM Studio model: qwen2.5-3b-instruct" }));
+    fireEvent.click(await screen.findByRole("option", { name: /qwen2\.5-7b-instruct/ }));
+    expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(1);
+    releaseFirst!();
+    await waitFor(() => expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(2));
+    expect(body(calls(f, "PUT", "/api/textmodel")[0][1])).toEqual({ model: "qwen2.5-3b-instruct" });
+    expect(body(calls(f, "PUT", "/api/textmodel")[1][1])).toEqual({ model: "qwen2.5-7b-instruct" });
+    // the late answer of the superseded save never puts its model back, and `busy` cleared with the newest
+    await waitFor(() => expect(screen.getByRole("button", { name: "LM Studio model: qwen2.5-7b-instruct" })).toBeInTheDocument());
+    expect(screen.queryByText(/Couldn't save the text model/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
+  });
+
+  it("a failed Base URL save keeps the typed draft so the owner can fix it", async () => {
+    const LAN = "http://192.168.1.50:1234/v1";
+    const f = stub({
+      ...localProbes(),
+      "GET /api/textmodel": () => json(state()),
+      "PUT /api/textmodel": () => json({ error: "base_url must be a URL" }, 422),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByText("Running")).toBeInTheDocument();
+    const input = screen.getByLabelText("Base URL");
+    fireEvent.change(input, { target: { value: LAN } });
+    fireEvent.blur(input);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't save the text model.");
+    // the address stays in the field instead of snapping back to the saved one
+    expect(screen.getByLabelText("Base URL")).toHaveValue(LAN);
+    expect(screen.getByLabelText("Base URL")).toHaveAttribute("aria-invalid", "true");
+    // and the probe for the address that is still saved comes back
+    expect(screen.getByText("Running")).toBeInTheDocument();
+    expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(1);
+  });
+
+  it("a second Base URL edit made while the first is saving is queued, not dropped", async () => {
+    const FIRST = "http://192.168.1.50:1234/v1";
+    const SECOND = "http://192.168.1.60:1234/v1";
+    let releaseFirst: (() => void) | null = null;
+    const f = stub({
+      "GET /api/textmodel": () => json(state()),
+      "GET /api/textmodel/models?source=lmstudio": () => json(probe("lmstudio")),
+      "GET /api/textmodel/models?source=lmstudio&refresh=1": () =>
+        json(probe("lmstudio", { running: false, models: [], detail: "No answer from 192.168.1.60:1234 — is the local server on?" })),
+      "GET /api/textmodel/models?source=ollama": () => json(probe("ollama", { running: false })),
+      "PUT /api/textmodel": (init) => {
+        const b = body(init);
+        if (b.base_url === FIRST && !releaseFirst) {
+          return new Promise<Response>((res) => {
+            releaseFirst = () => res(json(state({ base_url: FIRST })));
+          });
+        }
+        return json(state({ base_url: b.base_url ?? FIRST }));
+      },
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByText("Running")).toBeInTheDocument();
+    const input = screen.getByLabelText("Base URL");
+    fireEvent.change(input, { target: { value: FIRST } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(1));
+    // edit again while the first save is unanswered: this edit must not be swallowed
+    fireEvent.change(input, { target: { value: SECOND } });
+    fireEvent.blur(input);
+    expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(1);
+    releaseFirst!();
+    await waitFor(() => expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(2));
+    expect(body(calls(f, "PUT", "/api/textmodel")[1][1])).toEqual({ base_url: SECOND });
+    await waitFor(() => expect(screen.getByLabelText("Base URL")).toHaveValue(SECOND));
   });
 
   it("nothing detected: Not set up, the start hint, no Test", async () => {
@@ -225,7 +492,12 @@ describe("change 37: Text model card", () => {
     const f = stub({
       ...localProbes(),
       "GET /api/textmodel": () => json(state({ source: "cloud", model: "gpt-4o-mini", provider_id: "openai", cloud_allowed: true })),
-      "POST /api/textmodel/test": () => json({ ok: true, source: "cloud", model: "gpt-4o-mini", sec: 1.9, error: null }),
+      "POST /api/textmodel/test": (init) => {
+        const b = init?.body ? JSON.parse(String(init.body)) : {};
+        return b.confirm_cloud
+          ? json({ ok: true, source: "cloud", model: "gpt-4o-mini", sec: 1.9, error: null })
+          : json({ error: "Confirm sending a test request to the cloud provider first." }, 409);
+      },
     });
     act(() =>
       setStateForTests({
@@ -243,17 +515,19 @@ describe("change 37: Text model card", () => {
     expect(f.mock.calls.some(([u]) => String(u) === "/api/textmodel/test")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Test anyway" }));
     expect(await screen.findByText("✓ Works · 1.9 s")).toBeInTheDocument();
+    // the request itself carries the consent, not just the click
+    expect(body(calls(f, "POST", "/api/textmodel/test")[0][1])).toEqual({ confirm_cloud: true });
   });
 
   it("a cloud Test the backend refuses without consent asks again, then runs", async () => {
     let call = 0;
-    stub({
+    const f = stub({
       ...localProbes(),
       "GET /api/textmodel": () => json(state({ source: "cloud", model: "gpt-4o-mini", provider_id: "openai", cloud_allowed: true })),
       "POST /api/textmodel/test": () => {
         call += 1;
         return call === 1
-          ? json({ error: "Confirm sending the transcript to the cloud provider first." }, 409)
+          ? json({ error: "Confirm sending a test request to the cloud provider first." }, 409)
           : json({ ok: true, source: "cloud", model: "gpt-4o-mini", sec: 1.2, error: null });
       },
     });
@@ -266,6 +540,10 @@ describe("change 37: Text model card", () => {
     expect(await screen.findByRole("alertdialog")).toHaveTextContent("Send a test line to OpenAI · gpt-4o-mini?");
     fireEvent.click(screen.getByRole("button", { name: "Test anyway" }));
     expect(await screen.findByText("✓ Works · 1.2 s")).toBeInTheDocument();
+    // every attempt asks with consent (the backend still re-asked on the first one)
+    const sent = calls(f, "POST", "/api/textmodel/test");
+    expect(sent).toHaveLength(2);
+    expect(sent.every(([, init]) => body(init).confirm_cloud === true)).toBe(true);
   });
 
   it("publishes the saved choice to Settings so the job view knows a cloud source needs a confirm", async () => {

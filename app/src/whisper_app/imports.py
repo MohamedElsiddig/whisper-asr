@@ -23,6 +23,7 @@ Failures carry a short machine `code` the console maps to its own copy (`invalid
 `too_many`, `unavailable`), a friendly `message`, and `retryable` (the dialog offers "Try again" only then).
 """
 import asyncio
+import codecs
 import ipaddress
 import json
 import logging
@@ -58,6 +59,11 @@ DOWNLOAD_TIMEOUT_SEC = 5 * 3600     # wall clock; the caps allow a 3 h audio and
 STALL_SEC = 300                     # no output for this long = a dead connection, kill the child
 KILL_GRACE_SEC = 5                  # SIGTERM -> SIGKILL for a child that ignores the first signal
 POLL_SEC = 0.5                      # how often a running child is checked (cancel, cap, stall, timeout)
+# `--dump-single-json` prints the whole metadata as ONE line: a long video is ~650 KB, and asyncio's default
+# StreamReader limit (64 KiB) makes `readline()` raise on it. Metadata is read in chunks instead (no line
+# limit), the reader's own limit is raised for stderr/progress lines, and the payload is bounded explicitly.
+STREAM_LIMIT = 16 << 20             # StreamReader buffer for readline() (stderr, progress lines)
+MAX_METADATA_BYTES = 64 << 20       # a metadata payload beyond this is refused instead of buffered
 PROGRESS_PREFIX = "__PROGRESS__"
 # Every check below is "is this address on the public internet": Python's is_global is False for loopback,
 # RFC1918, link-local, CGNAT (100.64/10), unique-local (fc00::/7), multicast, reserved and TEST-NET ranges.
@@ -626,14 +632,34 @@ class FetchManager:
         """Run a child with a wall-clock and a stall timeout; returns (code, stdout, stderr tail)."""
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE, start_new_session=True)
+            stderr=asyncio.subprocess.PIPE, start_new_session=True, limit=STREAM_LIMIT)
         if entry is not None:
             entry.proc = proc
-        out_lines: list[str] = []
+        out_chunks: list[str] = []
         err_lines: list[str] = []
         last = [time.monotonic()]
+        too_big = [False]
 
         async def pump(stream, sink: list[str], is_stdout: bool) -> None:
+            if is_stdout and on_line is None:
+                # metadata: one JSON line that can be far larger than readline()'s limit, so read chunks.
+                # Decode incrementally: a multi-byte UTF-8 character can straddle a chunk boundary, and
+                # decoding each chunk on its own would turn its halves into U+FFFD (a corrupted title).
+                decoder = codecs.getincrementaldecoder("utf-8")("replace")
+                total = 0
+                while True:
+                    raw = await stream.read(64 * 1024)
+                    if not raw:
+                        sink.append(decoder.decode(b"", final=True))
+                        return
+                    last[0] = time.monotonic()
+                    total += len(raw)
+                    if total > MAX_METADATA_BYTES:
+                        too_big[0] = True
+                        self._sigkill(proc)          # stop a child that would keep writing into a full pipe
+                        return
+                    sink.append(decoder.decode(raw))
+                return
             while True:
                 raw = await stream.readline()
                 if not raw:
@@ -643,12 +669,11 @@ class FetchManager:
                 sink.append(text)
                 if not is_stdout:
                     del sink[:-40]                     # stderr: only the tail is read
-                elif on_line is not None:
+                else:
                     del sink[:-40]                     # a download: progress lines, the output file is on disk
                     on_line(text)
-                # metadata stdout (on_line is None) is the JSON itself: keep all of it
 
-        pumps = [asyncio.create_task(pump(proc.stdout, out_lines, True)),
+        pumps = [asyncio.create_task(pump(proc.stdout, out_chunks, True)),
                  asyncio.create_task(pump(proc.stderr, err_lines, False))]
         waiter = asyncio.create_task(proc.wait())
         started = time.monotonic()
@@ -677,13 +702,16 @@ class FetchManager:
             await asyncio.gather(*pumps, return_exceptions=True)
             if not waiter.done():
                 await waiter
+        if too_big[0]:
+            raise LinkError(502, "network", "That link's details are too large to read. Download the file and upload "
+                                            "it instead.")
         if timed_out:
             raise LinkError(502, "network", "That download took too long. Check this machine's connection and try "
                                             "again.", retryable=True)
         if stalled:
             raise LinkError(502, "network", "The download stopped making progress. Check this machine's connection "
                                             "and try again.", retryable=True)
-        return proc.returncode or 0, "\n".join(out_lines), "\n".join(err_lines)
+        return proc.returncode or 0, "".join(out_chunks), "\n".join(err_lines)
 
 
 def _int_or_none(text: str) -> int | None:

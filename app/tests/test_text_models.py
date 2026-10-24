@@ -58,6 +58,18 @@ def recorder(body, status=200):
     return httpx.MockTransport(handler), calls
 
 
+def router(routes):
+    """A MockTransport that answers per URL path (everything else 404) and records each request URL."""
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        status, body = routes.get(request.url.path, (404, {"error": "not found"}))
+        return httpx.Response(status, json=body)
+
+    return httpx.MockTransport(handler), calls
+
+
 def service(tmp_path, settings=None, transport=None, clients=None, **kw):
     db = Database(str(tmp_path / "app.db"))
     store = ProviderStore(db)
@@ -146,6 +158,73 @@ async def test_probe_uses_the_saved_url_of_each_source(tmp_path):
     assert calls[-1]["url"] == "http://b.local:2/v1/models"
     await svc.probe("lmstudio")
     assert calls[-1]["url"] == "http://a.local:1/v1/models"
+    db.close()
+
+
+# ---------------------------------------------------------------- /v1 normalisation (live bug 2026-10-24)
+@pytest.mark.parametrize("typed", ["http://192.168.1.50:1234", "http://192.168.1.50:1234/",
+                                   "http://192.168.1.50:1234/v1", "http://192.168.1.50:1234/v1/",
+                                   "http://192.168.1.50:1234/api/v1", "http://192.168.1.50:1234/api/v1/"])
+async def test_base_url_without_v1_lists_the_models_and_is_never_doubled(tmp_path, typed):
+    """LM Studio shows `http://host:1234` but serves `/v1/models`: the pasted URL must still list models."""
+    transport, calls = router({"/v1/models": (200, {"data": [{"id": "qwen2.5-7b-instruct"}]}),
+                               "/api/v1/models": (200, {"data": [{"id": "qwen2.5-7b-instruct"}]})})
+    svc, s, _store, db = service(tmp_path, transport=transport)
+    expected = "http://192.168.1.50:1234" + ("/api/v1" if "/api" in typed else "/v1")
+    assert svc.update({"base_url": typed})["base_url"] == expected        # state shows the normalised URL
+    assert s.data["text_model_base_urls"] == {"lmstudio": expected}       # and the stored map holds it
+    out = await svc.probe("lmstudio")
+    assert out["base_url"] == expected
+    assert out["running"] is True and out["detail"] is None
+    assert [m["id"] for m in out["models"]] == ["qwen2.5-7b-instruct"]
+    assert calls == [expected + "/models"]                               # one call, no doubled /v1
+    db.close()
+
+
+async def test_a_legacy_saved_url_without_v1_is_normalised_on_read(tmp_path):
+    """A URL saved before this rule (the live bug) is fixed without re-saving it."""
+    transport, calls = recorder({"data": [{"id": "qwen2.5-7b-instruct"}]})
+    svc, s, _store, db = service(tmp_path, transport=transport)
+    s.set("text_model_base_urls", {"lmstudio": "http://192.168.1.50:1234"})
+    assert svc.config()["base_url"] == "http://192.168.1.50:1234/v1"
+    assert svc.state()["base_url"] == "http://192.168.1.50:1234/v1"
+    out = await svc.probe("lmstudio")
+    assert calls[0]["url"] == "http://192.168.1.50:1234/v1/models"
+    assert out["running"] is True and len(out["models"]) == 1
+    # the legacy single-value setting is normalised too
+    s.data.pop("text_model_base_urls")
+    s.set("text_model_base_url", "http://192.168.1.50:1234/")
+    assert svc.config()["base_url"] == "http://192.168.1.50:1234/v1"
+    db.close()
+
+
+async def test_a_wrong_path_is_reported_when_the_server_answers_at_its_root(tmp_path):
+    transport, calls = router({"/": (200, {"ok": True})})          # the server is up; only its root answers
+    svc, _s, _store, db = service(tmp_path, transport=transport)
+    svc.update({"base_url": "http://192.168.1.50:1234/wrong"})
+    out = await svc.probe("lmstudio")
+    assert out["running"] is True and out["models"] == []          # not a silent empty list
+    assert "is running" in out["detail"] and "404" in out["detail"] and "/v1" in out["detail"]
+    assert out["base_url"] == "http://192.168.1.50:1234/wrong/v1"
+    assert calls == ["http://192.168.1.50:1234/wrong/v1/models", "http://192.168.1.50:1234/"]
+    db.close()
+
+
+async def test_a_server_that_answers_nowhere_is_not_running(tmp_path):
+    transport, _calls = router({})                                 # 404 everywhere
+    svc, _s, _store, db = service(tmp_path, transport=transport)
+    out = await svc.probe("lmstudio")
+    assert out["running"] is False and out["models"] == []
+    assert out["detail"] == "host.docker.internal:1234 answered 404"
+    db.close()
+
+
+async def test_generate_uses_the_normalised_v1_url(tmp_path):
+    transport, calls = router({"/v1/chat/completions": (200, {"choices": [{"message": {"content": "ok"}}]})})
+    svc, _s, _store, db = service(tmp_path, transport=transport)
+    svc.update({"base_url": "http://192.168.1.50:1234", "model": "qwen2.5-7b-instruct"})
+    assert await svc.generate("s", "u") == "ok"
+    assert calls == ["http://192.168.1.50:1234/v1/chat/completions"]
     db.close()
 
 

@@ -2013,3 +2013,7 @@ table.dt td.muted { color: var(--muted); }
   .sug-row .btn { height: 40px; padding: 0 14px; }
   .sug-list { max-height: none; overflow: visible; }
 }
+/* change 37: LM Studio's temporary-folder failure keeps its technical detail under the friendly lead */
+.tm-tech { flex-basis: 100%; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+/* change 37: a probe's "no models at this URL" line names the address it asked */
+.tmnote code { font: 12px var(--mono); font-feature-settings: normal; color: var(--text-2); }

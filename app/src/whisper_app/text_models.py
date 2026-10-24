@@ -9,6 +9,10 @@ Four sources, one at a time (design change 37, owner decision D1 = A):
   cloud     a saved provider row (System → Providers), opt-in twice (D3): the switch here, then a confirm on
             every clean-up.
 
+A local base URL is normalised to end in `/v1` (see `_normalise_base_url`): `http://host:1234` and
+`http://host:1234/v1/` both mean `http://host:1234/v1`, so the console can paste the address LM Studio shows
+without the `/v1` suffix and still list its models.
+
 Detection (an HTTP GET to LM Studio/Ollama, or the default worker's last /health) runs **only** when the
 console asks for a model list or a test — never on page load — and is cached for DETECT_TTL_SEC.
 `state()`, `sources()` and `config()` make no request, so opening the Wording tab cannot call a model.
@@ -19,7 +23,7 @@ network or a paid API.
 """
 import logging
 import time
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 import httpx
 
@@ -61,6 +65,28 @@ def _netloc(url: str) -> str:
     return urlparse(url).netloc or url
 
 
+def _origin(url: str) -> str:
+    """`http://host:port` of a URL (its root), without any path."""
+    u = urlparse(url)
+    return f"{u.scheme}://{u.netloc}" if u.scheme and u.netloc else url
+
+
+def _normalise_base_url(url: str) -> str:
+    """A local source's base URL always ends in `/v1`, the OpenAI-compatible root of LM Studio and Ollama:
+    `http://host:1234`, `http://host:1234/` and `http://host:1234/v1/` all become `http://host:1234/v1`.
+    A custom prefix that already ends in `/v1` (`http://host:1234/api/v1`) is kept as it is — never doubled."""
+    url = (url or "").strip().rstrip("/")
+    if not url:
+        return ""
+    u = urlparse(url)
+    if not u.netloc:
+        return url
+    path = u.path.rstrip("/")
+    if not path.endswith("/v1"):
+        path += "/v1"
+    return urlunparse((u.scheme, u.netloc, path, u.params, u.query, u.fragment))
+
+
 def _check_base_url(url) -> str:
     if not isinstance(url, str):
         raise TextModelError(422, "base_url must be a string")
@@ -72,7 +98,7 @@ def _check_base_url(url) -> str:
     u = urlparse(url)
     if u.scheme not in ("http", "https") or not u.netloc:
         raise TextModelError(422, "base_url must be an http(s) URL")
-    return url.rstrip("/")
+    return _normalise_base_url(url)
 
 
 def _check_model(model) -> str:
@@ -127,11 +153,12 @@ class TextModelService:
 
     # ---------------------------------------------------------------- configuration
     def _urls(self) -> dict:
-        """The last custom base URL kept per local source (so switching LM Studio ↔ Ollama never loses one)."""
+        """The last custom base URL kept per local source (so switching LM Studio ↔ Ollama never loses one).
+        Values are normalised, so a URL saved before this rule (without `/v1`) still fits."""
         raw = self.read_setting("text_model_base_urls", {}) if self.read_setting is not None else {}
         if not isinstance(raw, dict):
             return {}
-        return {k: v.strip().rstrip("/") for k, v in raw.items()
+        return {k: _normalise_base_url(v) for k, v in raw.items()
                 if k in LOCAL and isinstance(v, str) and v.strip()}
 
     def config(self) -> dict:
@@ -140,7 +167,7 @@ class TextModelService:
         source = s.get("text_model_source")
         source = source if source in SOURCES else "lmstudio"
         urls = self._urls()
-        stored = (s.get("text_model_base_url") or "").strip().rstrip("/")   # written by earlier builds
+        stored = _normalise_base_url(s.get("text_model_base_url") or "")  # written by earlier builds
         base_url = (urls.get(source) or stored or DEFAULT_BASE_URL.get(source, "")) if source in LOCAL else ""
         return {
             "source": source,
@@ -309,8 +336,9 @@ class TextModelService:
     async def _probe_local(self, source: str, refresh: bool = False) -> dict:
         cfg = self.config()
         # the source's own saved URL first (it may not be the selected one), then the effective (legacy) value
-        base_url = self._urls().get(source) or \
-            (cfg["base_url"] if cfg["source"] == source else None) or DEFAULT_BASE_URL[source]
+        base_url = _normalise_base_url(self._urls().get(source) or
+                                       (cfg["base_url"] if cfg["source"] == source else None) or
+                                       DEFAULT_BASE_URL[source])
         key = (source, base_url)
         hit = self._cache.get(key)
         if hit and not refresh and self.clock() - hit[0] < DETECT_TTL_SEC:
@@ -319,7 +347,7 @@ class TextModelService:
         try:
             async with httpx.AsyncClient(transport=self.http_transport,
                                          timeout=httpx.Timeout(DETECT_TIMEOUT_SEC)) as c:
-                r = await c.get(base_url.rstrip("/") + "/models", headers=headers)
+                r = await c.get(base_url + "/models", headers=headers)
         except httpx.HTTPError as e:
             out = {"source": source, "available": True, "running": False, "models": [], "cached": False,
                    "detail": f"No answer from {_netloc(base_url)} — is the local server on?",
@@ -328,9 +356,18 @@ class TextModelService:
             self._cache[key] = (self.clock(), out)
             return out
         if r.status_code >= 400:
-            out = {"source": source, "available": True, "running": False, "models": [], "cached": False,
-                   "detail": f"{_netloc(base_url)} answered {r.status_code}", "base_url": base_url,
-                   "fetched_at": now_iso(), "source_kind": "local"}
+            # A server that answers at its root but not at /v1/models is up, just not where we call it (a wrong
+            # path, or something that is not an OpenAI-compatible API): say so instead of a bare "empty".
+            if await self._answers_at_root(base_url, headers):
+                out = {"source": source, "available": True, "running": True, "models": [], "cached": False,
+                       "detail": f"{_netloc(base_url)} is running, but {base_url}/models answered "
+                                 f"{r.status_code} — check the Base URL (LM Studio and Ollama serve their "
+                                 f"OpenAI API under /v1).",
+                       "base_url": base_url, "fetched_at": now_iso(), "source_kind": "local"}
+            else:
+                out = {"source": source, "available": True, "running": False, "models": [], "cached": False,
+                       "detail": f"{_netloc(base_url)} answered {r.status_code}", "base_url": base_url,
+                       "fetched_at": now_iso(), "source_kind": "local"}
             self._cache[key] = (self.clock(), out)
             return out
         try:
@@ -341,6 +378,19 @@ class TextModelService:
                "base_url": base_url, "fetched_at": now_iso(), "source_kind": "local"}
         self._cache[key] = (self.clock(), out)
         return out
+
+    async def _answers_at_root(self, base_url: str, headers: dict) -> bool:
+        """True when the server answers at its root (`http://host:port/`): LM Studio's page, Ollama's
+        "Ollama is running". Never a second request when the URL we called already is the root."""
+        root = _origin(base_url)
+        if root.rstrip("/") == base_url.rstrip("/"):
+            return False
+        try:
+            async with httpx.AsyncClient(transport=self.http_transport,
+                                         timeout=httpx.Timeout(DETECT_TIMEOUT_SEC)) as c:
+                return (await c.get(root + "/", headers=headers)).status_code < 400
+        except httpx.HTTPError:
+            return False
 
     # ---------------------------------------------------------------- generation
     async def test(self, confirm_cloud: bool = False) -> dict:
@@ -414,7 +464,7 @@ class TextModelService:
         model = cfg["model"]
         if not model:
             raise TextModelError(409, NO_MODEL)
-        base_url = cfg["base_url"] or DEFAULT_BASE_URL[cfg["source"]]
+        base_url = _normalise_base_url(cfg["base_url"] or DEFAULT_BASE_URL[cfg["source"]])
         headers = {"Authorization": f"Bearer {LOCAL_KEY[cfg['source']]}"} if cfg["source"] in LOCAL_KEY else {}
         body = {"model": model, "messages": [{"role": "system", "content": system},
                                              {"role": "user", "content": user}],

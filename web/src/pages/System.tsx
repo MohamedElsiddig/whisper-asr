@@ -9,8 +9,8 @@ import { SectionTabs, type SectionTab } from "../components/SectionTabs";
 import { WorkersCard } from "../components/Workers";
 import { ModelsSection, SetupBanner } from "../components/Models";
 import { ThisMachineCard } from "../components/ThisMachine";
-import { NextStageCards, VocabularyCard } from "../components/Vocabulary";
-import { TextModelCard } from "../components/TextModel";
+import { VocabularyCard } from "../components/Vocabulary";
+import { CleanUpCard, TextModelCard } from "../components/TextModel";
 import { setupMissing, shownWorkers } from "../lib/models";
 import { isSystemTab, type SystemTab } from "../lib/router";
 import { API_BASE, FALLBACK } from "../lib/constants";
@@ -639,7 +639,7 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
         <VocabularyCard onCount={setVocabCount} />
         <div className="voc-side">
           <TextModelCard />
-          <NextStageCards />
+          <CleanUpCard />
         </div>
       </div>
     </main>

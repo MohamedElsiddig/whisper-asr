@@ -460,9 +460,14 @@ describe("Text tab (change 33)", () => {
     expect(screen.getByRole("heading", { name: "Vocabulary" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Text model" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Clean up" })).toBeInTheDocument();
-    // change 37: the Text model placeholder is now the real card; only Clean up is still "Next stage".
+    // B4: the Wording "Clean up" card is informational — no hardcoded "Ready" status
+    const clean = screen.getByRole("heading", { name: "Clean up" }).closest("section")!;
+    expect(clean.querySelector(".pill")).toBeNull();
+    expect(clean).toHaveTextContent("Clean up transcript");
+    // changes 37/38: both cards are real now; no "Next stage" placeholder remains.
     expect(screen.getByRole("group", { name: "Text model source" })).toBeInTheDocument();
-    expect(screen.getAllByText("Next stage")).toHaveLength(1);
+    expect(screen.queryByText("Next stage")).not.toBeInTheDocument();
+    expect(screen.getByText(/Clean up transcript/)).toBeInTheDocument();
     expect(window.location.hash).toBe("#/system?tab=text");
     expect(localStorage.getItem("system.tab")).toBe("text");
   });
