@@ -50,6 +50,7 @@ MAX_HITS = 500                # hard cap on one response's snippets (recordings 
 SNIPPET_TOKENS = 12
 SNIPPET_ELLIPSIS = "…"
 MARK_OPEN, MARK_CLOSE = "\x01", "\x02"   # private markers from snippet(); html-escaped, then swapped for <mark>
+DELETE_BATCH = 200            # rows removed per statement by `delete_all` (change 43)
 MAX_WORD_JOBS = 200           # recordings whose word hits are merged into one meaning search (bounded work)
 MAX_WORD_RANK_ROWS = 2000     # bm25-ranked rows read to find those recordings (bm25 cannot be grouped)
 MAX_WORD_STARTS = 5000        # (job, start) pairs read to de-duplicate word hits against paragraph windows
@@ -217,6 +218,27 @@ class SearchIndex:
         self.db.execute("DELETE FROM segments_fts WHERE job_id=?", (job_id,))
         if self.embeddings is not None:
             self.embeddings.delete_job(job_id)
+
+    def delete_all(self) -> int:
+        """Empty the whole word index and return the number of rows removed (change 43, clear all history).
+
+        The table itself stays (it is part of the schema): only its rows go, in batches, so a large archive
+        never holds the connection lock for long. `jobs.search_indexed_at` is reset right after the last batch
+        under the same lock, so a later backfill rebuilds the index instead of believing it is already there —
+        the same reason `EmbeddingIndex.delete_all` resets `embed_indexed_at`.
+        """
+        total = 0
+        with self.db.locked():
+            while True:
+                cur = self.db.execute("DELETE FROM segments_fts WHERE rowid IN"
+                                      " (SELECT rowid FROM segments_fts LIMIT ?)", (DELETE_BATCH,))
+                if not cur.rowcount:
+                    break
+                total += cur.rowcount
+            self.db.execute("UPDATE jobs SET search_indexed_at=NULL")
+        if total:
+            log.info("search: deleted %d index row(s) (clear all history)", total)
+        return total
 
     def _refresh_meaning(self, job_id: str) -> None:
         """Keep the paragraph index in step with a job's segments (no-op while the mode is off).

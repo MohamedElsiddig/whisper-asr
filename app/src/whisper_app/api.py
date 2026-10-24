@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from .auth import MAX_PASSWORD_LEN, MIN_PASSWORD_LEN
 from .cleanup import CleanupError
@@ -14,6 +14,7 @@ from .docs_gen.prompt_store import PromptInvalid, PromptStore
 from .docs_gen.prompts import KINDS
 from .docs_gen.service import DocsConflict, DocsNotFound
 from .exports import content_disposition, to_json, to_srt, to_text, to_timestamped, to_vtt
+from .host_api import check_origin
 from .imports import LinkError
 from .jobs import MarksInvalid, decode_cursor, parse_marks
 from .live import MAX_WINDOW_SEC, LiveError
@@ -157,6 +158,18 @@ class ProviderPatch(BaseModel):
     enabled: bool | None = None
 
 
+class HistoryClearRequest(BaseModel):
+    """change 43 (P8 · clear all history): the one destructive call.
+
+    Only the JSON literal `true` confirms: `StrictBool` refuses `"true"`, `"yes"`, `"1"`, `1` and every other
+    loosely truthy value with a 422, and `extra="forbid"` refuses a field the client invented. So a typed or
+    half-remembered request can never delete anything — a missing or `false` `confirm` is the 400 "are you sure"
+    answer instead.
+    """
+    model_config = ConfigDict(extra="forbid")
+    confirm: StrictBool = False
+
+
 def build_router() -> APIRouter:
     r = APIRouter(prefix="/api")
 
@@ -276,7 +289,7 @@ def build_router() -> APIRouter:
             return JSONResponse(await _svc(request).retry(job_id), status_code=201)
         except LinkError as e:                  # retrying a failed link job re-fetches: 502/429/403 are normal
             return JSONResponse(e.payload(), status_code=e.status)
-        except IngestError as e:
+        except IngestError as e:                # 503 while the history is being cleared (change 43)
             return _err(e.status, str(e))
 
     @r.delete("/jobs/{job_id}", status_code=204)
@@ -385,6 +398,41 @@ def build_router() -> APIRouter:
             "Content-Disposition": content_disposition(name).replace("attachment", disp, 1),
             # Generated HTML is sanitised; CSP blocks scripts and external loads as a second line.
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:"})
+
+    # ---------------- history: clear all history (change 43, P8; design #43)
+    @r.get("/history/summary")
+    async def history_summary(request: Request):
+        """What a clear would delete: `jobs`, `recordings` (audio still on disk), `transcripts` (a job with at
+        least one stored segment), `documents` (files under /data/docs) and the bytes those audio/document
+        files take. Cheap: COUNT queries plus one directory walk, never the rows themselves."""
+        return await _svc(request).history.summary()
+
+    @r.get("/history/clear")
+    async def history_clear_status(request: Request):
+        """The running or last clear: `state` (idle|running|done|failed), `done`/`total` (the sum of the three
+        kinds; `done` is held one short of `total` until both indexes are empty), `per_kind`, `bytes_freed`
+        and the failure message. The last result stays until the next clear starts."""
+        return _svc(request).history.status()
+
+    @r.post("/history/clear", status_code=202)
+    async def history_clear(request: Request, body: HistoryClearRequest | None = None):
+        """Start the clear in the background (202 with the summary it counted). 400 without `confirm`, 422 when
+        `confirm` is anything but the JSON literal `true`, 409 while a job is queued/running/fetching (with
+        `running_jobs`) or while a clear is already running."""
+        check_origin(request)                     # CSRF: a browser POST from another site is refused
+        svc = _svc(request)
+        if body is None or not body.confirm:
+            return _err(400, "confirm must be true: clearing the history cannot be undone")
+        if svc.history.running:
+            return _err(409, "a clear is already running")
+        active = svc.history.active_jobs()
+        if active:
+            msg = (f"{active} job(s) are queued, running or fetching; clear the history once they finish")
+            return JSONResponse({"error": msg, "detail": msg, "running_jobs": active}, status_code=409)
+        summary = await svc.history.summary()
+        if not svc.history.start():               # lost a race with another POST while the summary was read
+            return _err(409, "a clear is already running")
+        return JSONResponse({"started": True, "summary": summary}, status_code=202)
 
     # ---------------- health / stats / settings / events
     @r.get("/health")

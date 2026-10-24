@@ -17,6 +17,7 @@ from .edits import EditService
 from .embeddings import DEFAULT_MODEL as EMBED_MODEL, EmbeddingIndex
 from .events import Broker
 from .health import HealthMonitor
+from .history import CLEARING_MESSAGE, HistoryClear
 from .host import HostHelper
 from .ids import ulid
 from .imports import DISABLED_MESSAGE, MAX_CONCURRENT, FetchManager, LinkError
@@ -142,6 +143,12 @@ class Services:
         self.health.idle_floor_fn = lambda: self.live.idle_floor((self.workers.default() or {"id": None})["id"])
         self.download_task: asyncio.Task | None = None
         self.store.titles_fn = self.docs.backfill_titles
+        # change 43 (P8 · clear all history): the one destructive action, wired last so every collaborator it
+        # has to quieten (documents, clean-ups, fetches, the runner) already exists.
+        self.history = HistoryClear(settings=settings, db=self.db, store=self.store, search=self.search,
+                                    embeddings=self.embeddings, broker=self.broker, docs=self.docs,
+                                    cleanup=self.cleanup, runner=self.runner, fetch=self.fetch,
+                                    health=self.health)
         self._tasks: list[asyncio.Task] = []
 
     # --- lifecycle ---
@@ -190,6 +197,9 @@ class Services:
                 await t
             except (asyncio.CancelledError, Exception):
                 pass
+        # change 43: a clear runs in a thread that cannot be interrupted, so it is cancelled and waited for
+        # first — before the meaning index stops and before the DB closes underneath it.
+        await self.history.close()
         # A completion index write runs in a thread: let it finish (and swallow its error) before the DB closes.
         pending = [t for t in self._index_tasks if not t.done()]
         if pending:
@@ -385,6 +395,18 @@ class Services:
             raise IngestError(422, f"task must be one of {', '.join(TASKS)}")
         return task
 
+    def _assert_can_ingest(self) -> None:
+        """change 43 (clear all history): no new job while the archive is being deleted — 503.
+
+        One helper for every entry point this stage owns (`POST /api/jobs`, the link import, `/v1` and
+        `/openai/v1` audio, MCP `transcribe`, `retry`), so a second tab or an API client cannot slip a job into
+        an archive that is going away. Live sessions create no job and keep working (their PCM is skipped by the
+        clear). An A/B compare run creates its row in `variants.py`, which is outside this stage: it is caught by
+        the engine's own re-check before the job rows go (the run ends `failed` instead of deleting it).
+        """
+        if self.history.deleting:
+            raise IngestError(503, CLEARING_MESSAGE)
+
     def check_model(self, model) -> str:
         """A per-job model (422 if unknown); none = the final_model setting."""
         try:
@@ -447,6 +469,7 @@ class Services:
         """`vocabulary=False` for /v1 and /openai/v1: an API client keeps its own prompt (P3.8 D5).
         `task='translate'` for /v1/audio/translations: Whisper translates the speech to English (P8)."""
         try:
+            self._assert_can_ingest()          # change 43: 503 while the history is being cleared
             language, prompt = self._validate(language, prompt)
             task = self._task(task)
             model = self.check_model(model)
@@ -479,6 +502,7 @@ class Services:
                           vocabulary: bool = True) -> dict:
         """`real_path` must already be validated by paths.resolve_allowed. The file is copied so retention
         and re-play behave the same as for uploads."""
+        self._assert_can_ingest()              # change 43: before the copy, so no orphan file is left behind
         language, prompt = self._validate(language, prompt)
         model = self.check_model(model)
         worker_id = self.check_worker(worker_id)
@@ -507,6 +531,7 @@ class Services:
     async def create_link_job(self, *, url: str, language: str | None = None, prompt: str | None = None,
                               model: str | None = None, worker_id: str | None = None) -> dict:
         """POST /api/jobs/from-url: validate everything, then start the fetch as a `fetching` job."""
+        self._assert_can_ingest()              # change 43: before any URL lookup, 503 while a clear is running
         if not self.runtime_settings()["import_enabled"]:
             raise LinkError(403, "disabled", DISABLED_MESSAGE)
         language, prompt = self._validate(language, prompt)
@@ -542,6 +567,7 @@ class Services:
         return self.runner.cancel(job_id)
 
     async def retry(self, job_id: str) -> dict:
+        self._assert_can_ingest()              # change 43: a retry creates a new job, so it waits for the clear
         r = self.store.row(job_id)
         if r is None:
             raise IngestError(404, "job not found")
