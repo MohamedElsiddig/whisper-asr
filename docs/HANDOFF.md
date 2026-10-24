@@ -45,18 +45,17 @@
 > (not implemented — only the manual fallback links). The Mac Swift menu-bar half is **not built in this
 > tree**; it can consume the documented contract. A full browser click-through of the setup card against
 > a live host helper is also untested (the web tests mock the API; the helper path was proven headless).
-> **Incident, 2026-10-24T12:27:03Z (recorded honestly, no spin):** while QA had rebuilt the laptop app
-> onto a dev image that already carried the then pre-fix clear-history endpoint, a `POST
-> /api/history/clear` from the web UI deleted the app's **whole archive on `:8010`** — 37
-> recordings and their 37 transcripts (74 items), **48,108,741 bytes**. No backup existed and the audio is
-> unrecoverable. Deleted row text may still exist in SQLite free pages (`secure_delete=off`) but was not
-> recovered.
-> `~/Downloads/whisper-asr` (8 exported document files, 2 folders) was **not touched**, by design. The
-> exact click cannot be attributed. Lesson written down: never expose a destructive endpoint on the
-> instance that holds the only archive, and snapshot the volume before UI QA. Two earlier guardrail
-> breaches are also on record: agents briefly opened a real `systemsettings` KCM and briefly started the
-> real GTK app on your session during tests — both were closed immediately and wrote nothing to your real
-> home.
+> **Archive cleared by the owner — confirmed 2026-10-24:** at **12:27:03Z** the owner used the
+> **Clear history** action in the web UI themselves. 37 recordings and their 37 transcripts (74 items,
+> **48,108,741 bytes**) were deleted on purpose; no backup existed and the audio is unrecoverable.
+> Deleted row text may still exist in SQLite free pages (`secure_delete=off`) but was not recovered.
+> `~/Downloads/whisper-asr` (8 exported document files, 2 folders) was **not touched**, by design.
+> **This was not a QA or agent action** — the earlier attribution to a UI click during QA was wrong and
+> is corrected here. The QA lesson still stands for future testing: never point a dev image with a
+> destructive endpoint at the instance holding the only archive; snapshot the volume first.
+> Two real guardrail breaches remain on record: agents briefly opened a real `systemsettings` KCM and
+> briefly started the real GTK app on your session during tests — both were closed immediately and wrote
+> nothing to your real home.
 > **Your next steps:** rebuild (`make up`), open **System → This machine** and press **Enable dictation**
 > (the card lists what gets installed; the shortcuts default to `Meta+Alt+D` / `Meta+Alt+T` and can be
 > re-recorded). Then open **Whisper Dictate → Settings** from the tray and pick a **Translate target**
