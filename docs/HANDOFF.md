@@ -56,6 +56,11 @@
 > Two real guardrail breaches remain on record: agents briefly opened a real `systemsettings` KCM and
 > briefly started the real GTK app on your session during tests — both were closed immediately and wrote
 > nothing to your real home.
+> **Known issue (owner, 2026-10-24, defer to the #44 continuation):** in Whisper Dictate → Settings the
+> **Translate target** dropdown opens but closes instantly when clicked, so a target cannot be picked
+> reliably. `Gtk.ComboBoxText` in `dictate/linux/whisper-dictate` (`SettingsWindow`); replace with a
+> MenuButton + scrollable Popover (or dialog) and verify on Plasma/X11. Recorded in memory as
+> `dictate-translate-target-dropdown-bug`; do **not** fix before the owner says continue #44.
 > **Your next steps:** rebuild (`make up`), open **System → This machine** and press **Enable dictation**
 > (the card lists what gets installed; the shortcuts default to `Meta+Alt+D` / `Meta+Alt+T` and can be
 > re-recorded). Then open **Whisper Dictate → Settings** from the tray and pick a **Translate target**
