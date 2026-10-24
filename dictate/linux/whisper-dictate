@@ -117,6 +117,8 @@ WAITING_AFTER = 20.0
 QUOTE_CHARS = 60
 LINE_CAP_ROUND = 1                # cairo.LINE_CAP_ROUND, without importing pycairo for one constant
 FORM_MAX_HEIGHT = 600             # the settings form scrolls past this instead of clipping
+FORM_GUTTER = 12                  # extra clear space right of every row, on top of the scrollbar's
+                                  # own column (overlay scrolling off keeps that column outside)
 LIVE_STATES = ("listening", "transcribing", "limit-reached")
 
 LANGUAGE_NAMES = {"ar": "Arabic", "en": "English"}
@@ -801,10 +803,17 @@ class SettingsWindow(Gtk.Window):
         self.banner_box.hide()
 
         form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.form = form
+        # The scrollbar used to be drawn over the right edge of the Model, Language and Translate
+        # target controls, so their arrows were hard to click (owner, 2026-10-24). It now takes its
+        # own width and every row keeps a gutter clear of it. The captions are children of the form,
+        # so they are inset by the same gutter and nothing shifts out of line.
+        form.set_margin_end(FORM_GUTTER)
         # Two settings were added after design #42: the form scrolls instead of clipping them on a
         # small screen, and the footer stays visible.
         self.form_scroll = Gtk.ScrolledWindow()
         self.form_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.form_scroll.set_overlay_scrolling(False)
         self.form_scroll.set_propagate_natural_height(True)
         self.form_scroll.set_max_content_height(FORM_MAX_HEIGHT)
         self.form_scroll.add(form)
@@ -859,7 +868,13 @@ class SettingsWindow(Gtk.Window):
         silence_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         silence_box.pack_start(self.auto_stop, False, False, 0)
         silence_box.pack_start(self.silence_sec, False, False, 0)
-        silence_units = Gtk.Label(xalign=0.0, label="seconds of quiet (0 = never)")
+        silence_units = Gtk.Label(xalign=0.0, label="seconds of quiet\n(0 = never)")
+        self.silence_units = silence_units
+        # Measured on Broadway/Adwaita: with the gutter the row offers 301 px, and a one-line
+        # label (154 px minimum) next to the 122 px spin entry forced the row to 340 px and grew
+        # the whole window to 539 px. The explicit break makes it two lines of 92 px, and line
+        # wrap lets a larger font reflow instead of clipping. The test asserts both.
+        silence_units.set_line_wrap(True)
         silence_units.get_style_context().add_class("settings-hint")
         silence_box.pack_start(silence_units, False, False, 0)
         self._row(form, "Stop after silence",

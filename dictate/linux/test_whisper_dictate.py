@@ -2044,6 +2044,53 @@ def gui_probe(display: str) -> int:
             window.destroy()
             settle(10)
 
+    def settings_scroller() -> None:
+        """The owner's bug: the form's scrollbar was drawn over the right edge of the combos."""
+        window = app.SettingsWindow(FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010")))
+        try:
+            settle()
+            scroll = window.form_scroll
+            form = window.form                          # the scroller wraps the form in a viewport
+            bar = scroll.get_vscrollbar()
+            assert window.get_size().width == 500, f"the form widened the window: {window.get_size()}"
+            assert not scroll.get_overlay_scrolling(), "overlay scrolling draws the bar over the form"
+            assert scroll.get_policy()[0] == Gtk.PolicyType.NEVER, scroll.get_policy()
+            assert not scroll.get_hscrollbar().get_mapped(), "a horizontal scrollbar appeared"
+            gutter = form.get_margin_end()
+            assert gutter == app.FORM_GUTTER >= 8, (gutter, app.FORM_GUTTER)
+            assert form.get_allocation().height > scroll.get_allocation().height and bar.get_mapped(), \
+                "the form is not scrolling, so the scrollbar overlap was not exercised"
+            # get_allocation() reads 0 for an overlay bar, so translate to the scroller's space.
+            # The clearance is the fix, so assert the measured gap and not the order: equality still
+            # passes when the bar sits on top of the rows (no gutter: 0 px) and when an overlay bar
+            # (6 px on Adwaita) takes back half the gutter.
+            bar_x = bar.translate_coordinates(scroll, 0, 0)[0]
+            form_clear = bar_x - form.get_allocation().width
+            assert form_clear >= app.FORM_GUTTER - 1, \
+                f"the scrollbar starts {form_clear} px past the form, not {app.FORM_GUTTER} clear"
+            for name, widget in (("Model", window.model), ("Language", window.language),
+                                 ("Translate target", window.translate_target),
+                                 ("Mic bubble", window.mic_bubble),
+                                 ("Translate target hint", window.target_hint)):
+                x = widget.translate_coordinates(scroll, 0, 0)[0]
+                clear = bar_x - (x + widget.get_allocation().width)
+                assert clear >= app.FORM_GUTTER - 1, \
+                    f"{name} keeps {clear} px clear of the scrollbar, not {app.FORM_GUTTER}"
+            # "0 = never" is narrower than a clamped row: wrapped, never clipped
+            units = window.silence_units
+            assert units.get_text().replace("\n", " ") == "seconds of quiet (0 = never)", \
+                units.get_text()
+            assert units.get_line_wrap(), "the units label cannot reflow on a larger font"
+            assert units.get_allocation().width >= units.get_preferred_width()[0], \
+                f"the 0 = never label is clipped: {units.get_allocation().width} of " \
+                f"{units.get_preferred_width()[0]}"
+            assert units.get_layout().get_pixel_size()[0] <= units.get_allocation().width, \
+                units.get_layout().get_pixel_size()
+            assert units.get_layout().get_line_count() == 2, units.get_layout().get_line_count()
+        finally:
+            window.destroy()
+            settle(10)
+
     checks = (
         ("bubble contrast (light)", lambda: bubble_contrast(False)),
         ("bubble contrast (dark)", lambda: bubble_contrast(True)),
@@ -2052,6 +2099,7 @@ def gui_probe(display: str) -> int:
         ("surface comes from the pill box", surface_source),
         ("each mode requests its own size", mode_sizes),
         ("zero silence survives the settings form", zero_silence),
+        ("the scrollbar keeps clear of the settings form", settings_scroller),
     )
     failed = 0
     for name, check in checks:
@@ -2072,14 +2120,16 @@ class GuiWindowProbeTests(SandboxCase):
     """The real GTK windows, drawn on a Broadway display in a child process (never the owner's :0).
 
     What a headless display can settle is covered here: the widget-level drawing (W1), the size each
-    mode requests plus the post-map retry (W2) and the settings form round-trip (W5). The real KWin
-    geometry and the look under the owner's Plasma theme still need the owner's session.
+    mode requests plus the post-map retry (W2), the settings form round-trip (W5) and the settings
+    scrollbar geometry (the owner's 2026-10-24 bug). The real KWin geometry and the look under the
+    owner's Plasma theme still need the owner's session.
     """
 
     CHECKS = ("bubble contrast (light)", "bubble contrast (dark)",
               "transparent fallback (light)", "transparent fallback (dark)",
               "surface comes from the pill box", "each mode requests its own size",
-              "zero silence survives the settings form")
+              "zero silence survives the settings form",
+              "the scrollbar keeps clear of the settings form")
 
     def test_the_windows_on_a_headless_broadway_display(self):
         # Broadway's socket lives in XDG_RUNTIME_DIR, so it is started here, inside the sandbox
