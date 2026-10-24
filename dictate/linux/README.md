@@ -47,8 +47,13 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   placed on the pointer's monitor 72 px above its work area. If KWin refuses to keep it above, the tray
   icon still carries the state and errors are also notifications.
 - **Hold to dictate (the mic bubble).** One window in two shapes: at rest the 56 × 56 bubble, during a
-  take the 300 × 56 pill, and back to the bubble when the Done drain runs out (it never vanishes). A
-  KDE `.desktop` shortcut only reports the key *press*, so holding the shortcut cannot work; the bubble
+  take the 300 × 56 pill, and back to the bubble when the Done drain runs out (it never vanishes). If
+  the window goes away — the compositor destroys it, or it is unmapped while GTK still reports it as
+  shown (checked against the actual screen state, not just the widget flags) — the app rebuilds or
+  re-maps it itself: the take's tick during a take, a 2 s watch at rest. It logs `pill window
+  recreated` / `pill window re-shown` (one line per repair attempt, at most every 2 s, so a window
+  that cannot be recovered never floods the log). A KDE `.desktop` shortcut only reports the
+  key *press*, so holding the shortcut cannot work; the bubble
   is the hold-to-talk surface instead. Press starts a take (in the tray's translate mode when that is
   on), release stops and transcribes; if the take already ended (silence auto-stop, the 300 s limit,
   cancel) the release does nothing. Tooltip `Hold to dictate`. `SHOW_MIC_BUBBLE=off` (Settings →

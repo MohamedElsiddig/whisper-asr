@@ -23,6 +23,7 @@ from .host_api import check_origin
 from .services import Services
 
 FALLBACK_APP_URL = "http://127.0.0.1:8010"
+SCHEMES = ("http", "https")
 
 
 class Shortcuts(BaseModel):
@@ -49,10 +50,31 @@ def _err(status: int, message: str) -> JSONResponse:
     return JSONResponse({"error": message, "detail": message}, status_code=status)
 
 
+def _scheme(request: Request) -> str:
+    """The scheme the page was served with: the proxy's X-Forwarded-Proto, else this connection's own scheme.
+
+    The owner reaches the app through a TLS-terminating proxy (Caddy at https://app.local), so the request
+    arrives in the container as plain HTTP and the proxy's header is the only proof the page was https. Only
+    http/https are accepted (the first value of a list, as a proxy chain appends), so nothing else is ever
+    interpolated into the address.
+    """
+    forwarded = (request.headers.get("x-forwarded-proto") or "").strip().lower().split(",")[0].strip()
+    if forwarded in SCHEMES:
+        return forwarded
+    scheme = (getattr(request.url, "scheme", "") or "").lower()
+    return scheme if scheme in SCHEMES else "http"
+
+
 def app_url(request: Request) -> str:
-    """The address the dictation app should POST to: the page that installed it, else the local default."""
+    """The address the dictation app should POST to: the page that installed it, else the local default.
+
+    The scheme comes from the page (see _scheme), not from a hardcoded http: the address is seeded into the
+    owner's dictate.conf on a first Enable, and http://app.local instead of https://app.local broke dictation
+    from Caddy. The host still comes from the Host header and must match APP_URL_RE, so no other header can
+    put an address there.
+    """
     host = (request.headers.get("host") or "").strip()
-    url = f"http://{host}" if host else ""
+    url = f"{_scheme(request)}://{host}" if host else ""
     return url if APP_URL_RE.fullmatch(url) else FALLBACK_APP_URL
 
 

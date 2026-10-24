@@ -1104,6 +1104,21 @@ def load_app_module():
     return module
 
 
+_APP_MODULE = None
+
+
+def app_module():
+    """The loaded app module, shared: the fakes below call its real `pill_lost` predicate.
+
+    `load_app_module()` is a fresh exec of the app file, so it is loaded once here and reused; the
+    fakes only need its pure helpers, never a GTK display.
+    """
+    global _APP_MODULE
+    if _APP_MODULE is None:
+        _APP_MODULE = load_app_module()
+    return _APP_MODULE
+
+
 class HoldHost:
     """The DictateApp attributes bubble_pressed/bubble_released touch, with no GTK at all."""
 
@@ -1127,22 +1142,77 @@ class HoldHost:
 
 
 class FakePill:
-    """Records which mode the app asked the window for: bubble, pill, or really hidden."""
+    """Records what the app asked the window for: bubble, pill, or really hidden.
+
+    It mirrors the real window's health API: `show_*_mode` maps a hidden window but, like GTK, does
+    not remap a window that is still visible (a WM unmap), which is what `lost()` and `reassert()`
+    are for. `lost()` calls the app's own predicate, so a regression in it fails these tests too.
+    """
 
     def __init__(self):
         self.mode = None
+        self.mapped = False
+        self.ever_mapped = False
+        self.screen_gone = False        # the WM unmapped it: still visible, nothing on screen
+        self.off = False
+        self.placements = 0
+        self.reasserts = 0
+        self.rendered = []
+
+    def _show(self, mode):
+        was_visible = self.get_visible()
+        self.mode = mode
+        if not was_visible:
+            self.mapped = True
+            self.ever_mapped = True
 
     def show_bubble_mode(self):
-        self.mode = "bubble"
+        self._show("bubble")
 
     def show_pill_mode(self):
-        self.mode = "pill"
+        self._show("pill")
 
     def hide(self):
         self.mode = "hidden"
+        self.mapped = False
+        self.screen_gone = False
 
     def get_visible(self):
         return self.mode not in (None, "hidden")
+
+    def get_mapped(self):
+        return self.mapped
+
+    def lost(self):
+        return app_module().pill_lost(self.get_visible(), self.mapped, self.ever_mapped,
+                                      self.screen_gone)
+
+    def off_screen(self):
+        return self.off
+
+    def place(self):
+        self.placements += 1
+        self.off = False
+
+    def reassert(self):
+        self.reasserts += 1
+        if self.mode in (None, "hidden"):
+            self.mode = "bubble"
+        self.mapped = True
+        self.ever_mapped = True
+        self.screen_gone = False
+
+    def render(self, model):
+        self.rendered.append(model)
+
+    def set_levels(self, levels):
+        self.levels = levels
+
+    def set_timer(self, text):
+        self.timer = text
+
+    def set_drain_fraction(self, fraction):
+        self.drain = fraction
 
 
 class FakeEngine:
@@ -1179,13 +1249,53 @@ class FakeWindow:
 
     def __init__(self, visible: bool = True, held=None):
         self.visible = visible
+        self.mapped = visible
+        self.ever_mapped = visible
+        self.screen_gone = False        # the WM unmapped it: still visible, nothing on screen
         self.held = held
         self.levels = None
         self.timer = None
         self.drain = None
+        self.off = False
+        self.placements = 0
+        self.reasserts = 0
 
     def get_visible(self):
         return self.visible
+
+    def get_mapped(self):
+        return self.mapped
+
+    def lost(self):
+        return app_module().pill_lost(self.visible, self.mapped, self.ever_mapped,
+                                      self.screen_gone)
+
+    def off_screen(self):
+        return self.off
+
+    def place(self):
+        self.placements += 1
+        self.off = False
+
+    def reassert(self):
+        self.reasserts += 1
+        self.visible = self.mapped = self.ever_mapped = True
+        self.screen_gone = False
+
+    def render(self, model):
+        pass
+
+    def show_pill_mode(self):
+        self.visible = self.mapped = self.ever_mapped = True
+        self.screen_gone = False
+
+    def show_bubble_mode(self):
+        self.visible = self.mapped = self.ever_mapped = True
+        self.screen_gone = False
+
+    def hide(self):
+        self.visible = self.mapped = False
+        self.screen_gone = False
 
     def pointer_held(self):
         return self.held
@@ -1200,17 +1310,42 @@ class FakeWindow:
         self.drain = fraction
 
 
+class StuckWindow(FakeWindow):
+    """A window no repair can bring back (a compositor that keeps unmapping it).
+
+    `show_*_mode` and `reassert` deliberately leave it lost: that is the case the repair backoff is
+    for, and the case that used to log twice per 100 ms tick.
+    """
+
+    def reassert(self):
+        self.reasserts += 1
+
+    def show_pill_mode(self):
+        pass
+
+    def show_bubble_mode(self):
+        pass
+
+
 def tick_host(app, pill=None, engine=None, silence=None, state: str = "listening"):
     """A DictateApp stand-in for the ticker: the real _tick/_on_limit/_on_auto_stop, fakes elsewhere."""
     host = SimpleNamespace(
         pill=pill, no_pill=pill is None, state=state, engine=engine,
         config=core.Config(app_url="http://127.0.0.1:8010", max_seconds=300, silence_sec=2.5),
-        _hold=False, _silence=silence, _ticker=0xBEEF, _hide_at=0.0, _hide_total=0.0,
+        _hold=False, _silence=silence, _ticker=0xBEEF, _idle_watch=None, _pill_born_at=0.0,
+        _repair_at=0.0, _quitting=False, _hide_at=0.0, _hide_total=0.0,
         _paused=False, _pinned=False, _auto_stopped=False,
         _transcribe_started=time.monotonic(), _last_tray_second=-1, _last_transcribe_second=-1,
         stops=[], notes=[], tray=[])
     host._tick = lambda: app.DictateApp._tick(host)
     host._start_ticker = lambda: app.DictateApp._start_ticker(host)
+    host._stop_ticker = lambda: setattr(host, "_ticker", None)
+    host._ensure_pill = lambda: app.DictateApp._ensure_pill(host)
+    host._keep_pill = lambda **kw: app.DictateApp._keep_pill(host, **kw)
+    host._repair_pill = lambda **kw: app.DictateApp._repair_pill(host, **kw)
+    host._show_pill = lambda: app.DictateApp._show_pill(host)
+    host._stop_idle_watch = lambda: setattr(host, "_idle_watch", None)
+    host._pill_visible = lambda: app.DictateApp._pill_visible(host)
     host._on_limit = lambda: app.DictateApp._on_limit(host)
     host._on_auto_stop = lambda: app.DictateApp._on_auto_stop(host)
     host._refresh_tray = lambda: host.tray.append(host.state)
@@ -1230,17 +1365,33 @@ def tick_host(app, pill=None, engine=None, silence=None, state: str = "listening
 def bubble_host(app, show_mic_bubble: bool = True, no_pill: bool = False, state: str = "idle"):
     """A DictateApp stand-in for the bubble decisions: the real helpers, a fake pill window."""
     pill = FakePill()
-    host = SimpleNamespace(pill=pill, no_pill=no_pill, state=state, _ticker=None,
-                           _hide_at=0.0, _hide_total=0.0, _pinned=False,
+    host = SimpleNamespace(pill=pill, no_pill=no_pill, state=state,
+                           _ticker=None, _idle_watch=None, _pill_born_at=0.0, _repair_at=0.0,
+                           _quitting=False,
+                           _hide_at=0.0, _hide_total=0.0, _pinned=False, notes=[],
                            config=core.Config(app_url="http://127.0.0.1:8010",
                                               show_mic_bubble=show_mic_bubble))
     host._bubble_enabled = app.DictateApp._bubble_enabled
+    host.log = host._log = lambda message, **_kw: host.notes.append(message)
     host.bubble_wanted = lambda: app.DictateApp.bubble_wanted(host)
+    host._ensure_pill = lambda: app.DictateApp._ensure_pill(host)
+    host._keep_pill = lambda **kw: app.DictateApp._keep_pill(host, **kw)
+    host._repair_pill = lambda **kw: app.DictateApp._repair_pill(host, **kw)
+    host._show_pill = lambda: app.DictateApp._show_pill(host)
+    host._pill_visible = lambda: app.DictateApp._pill_visible(host)
+    host._restore_pill = lambda: app.DictateApp._restore_pill(host)
+    host._arm_hide = lambda seconds: setattr(host, "_hide_at", seconds)
     host._collapse_to_bubble = lambda: app.DictateApp._collapse_to_bubble(host)
+    host._watch_pill = lambda: app.DictateApp._watch_pill(host)
+    host._start_ticker = lambda: setattr(host, "_ticker", 1)
     host._stop_ticker = lambda: setattr(host, "_ticker", None)
-    host.hide_pill = lambda: pill.hide()
+    host._start_idle_watch = lambda: setattr(host, "_idle_watch", 1)
+    host._stop_idle_watch = lambda: setattr(host, "_idle_watch", None)
+    host.hide_pill = lambda: app.DictateApp.hide_pill(host)
     host._refresh_tray = lambda: None
+    host.pill_model = lambda: app.PillModel("00:00", "Dictate", "Stop", bars=True)
     host.show_idle_bubble = lambda: app.DictateApp.show_idle_bubble(host)
+    host.collapse_pill = lambda: app.DictateApp.collapse_pill(host)
     return host, pill
 
 
@@ -1655,6 +1806,321 @@ class AppModuleTests(unittest.TestCase):
         app.DictateApp.collapse_pill(host)
         self.assertIsNone(pill.mode)                  # a live take is never collapsed away
 
+    # -- never stay windowless (the owner's 2026-10-25 bug) ----------------------
+    @staticmethod
+    def rebuild_factory(app, created):
+        """A PillWindow stand-in for a rebuild: it records the new window and never touches GTK."""
+        class RebuiltPill(FakePill):
+            def __init__(self, owner):
+                super().__init__()
+                self.owner = owner
+                created.append(self)
+        return RebuiltPill
+
+    def test_pill_destroyed_logs_it_and_queues_a_rebuild(self):
+        """The window can die out of band; the app must not keep `pill = None` forever."""
+        app = self.app
+        host, pill = bubble_host(app)
+        app.DictateApp.show_idle_bubble(host)
+        queued = []
+        with mock.patch.object(app.GLib, "idle_add",
+                               side_effect=lambda fn, *args: queued.append(fn) or 1):
+            app.DictateApp.pill_destroyed(host)
+        self.assertIsNone(host.pill)
+        self.assertIn("pill window destroyed", host.notes)
+        self.assertEqual(len(queued), 1)              # rebuilt outside the GTK destroy signal
+        created = []
+        with mock.patch.object(app, "PillWindow", self.rebuild_factory(app, created)):
+            self.assertFalse(queued[0]())             # the one-shot idle callback
+        self.assertEqual(len(created), 1)
+        self.assertIs(host.pill, created[0])
+        self.assertEqual(host.pill.mode, "bubble")    # the idle state comes back as the bubble
+        self.assertIn("pill window recreated", host.notes)
+        self.assertIsNotNone(host._idle_watch)        # the slow watch is armed again
+
+    def test_a_take_after_the_window_died_recreates_and_shows_it(self):
+        app = self.app
+        host, _pill = bubble_host(app)
+        app.DictateApp.show_idle_bubble(host)
+        host.pill = None                              # what pill_destroyed leaves behind
+        created = []
+        with mock.patch.object(app, "PillWindow", self.rebuild_factory(app, created)):
+            app.DictateApp._show_pill(host)            # start_take's path
+        self.assertEqual(len(created), 1)
+        self.assertEqual(host.pill.mode, "pill")
+        self.assertTrue(host.pill.rendered)            # the take's state, not a blank window
+        self.assertIn("pill window recreated", host.notes)
+        self.assertIsNotNone(host._ticker)             # the take is watched again
+        self.assertIsNone(host._idle_watch)            # never two watchers at once
+
+    def test_a_visible_but_unmapped_pill_is_re_shown(self):
+        """`get_visible()` alone hid this: a window the WM unmapped looked fine and stayed gone."""
+        app = self.app
+        host, pill = bubble_host(app)
+        app.DictateApp.show_idle_bubble(host)
+        pill.mapped = False                            # visible per GTK, nothing on screen
+        self.assertTrue(pill.get_visible())
+        self.assertTrue(app.DictateApp._repair_pill(host))
+        self.assertEqual(pill.reasserts, 1)
+        self.assertIn("pill window re-shown", host.notes)
+        self.assertFalse(app.DictateApp._repair_pill(host))   # healthy now: no work, no log
+        self.assertEqual(pill.reasserts, 1)
+
+    def test_the_next_take_re_shows_a_visible_but_unmapped_pill(self):
+        app = self.app
+        host, pill = bubble_host(app)
+        app.DictateApp.show_idle_bubble(host)
+        pill.mapped = False
+        app.DictateApp._show_pill(host)
+        self.assertEqual(pill.reasserts, 1)
+        self.assertIn("pill window re-shown", host.notes)
+
+    def test_the_take_tick_re_shows_a_window_the_wm_unmapped(self):
+        app = self.app
+        window = FakeWindow()
+        host = tick_host(app, pill=window, engine=FakeEngine())
+        window.mapped = False
+        self.assertTrue(app.DictateApp._tick(host))
+        self.assertEqual(window.reasserts, 1)
+
+    def test_the_take_tick_rebuilds_a_window_destroyed_mid_take(self):
+        """A window lost during a take must come back, and the take's limit/silence watch must go on."""
+        app = self.app
+        window = FakeWindow()
+        host = tick_host(app, pill=window, engine=FakeEngine())
+        host.pill = None                              # destroyed mid-take
+        created = []
+        with mock.patch.object(app, "PillWindow", self.rebuild_factory(app, created)):
+            self.assertTrue(app.DictateApp._tick(host))   # the ticker is still alive
+        self.assertIs(host.pill, created[0])
+        self.assertEqual(host.pill.mode, "pill")
+        self.assertTrue(host.pill.rendered)
+        self.assertIn("pill window recreated", host.notes)
+        self.assertEqual(host.engine.limit_polls, 1)  # MAX_SECONDS is still watched
+
+    def test_the_idle_watch_rebuilds_a_destroyed_bubble(self):
+        app = self.app
+        host, _pill = bubble_host(app)
+        app.DictateApp.show_idle_bubble(host)
+        host.pill = None
+        created = []
+        with mock.patch.object(app, "PillWindow", self.rebuild_factory(app, created)):
+            self.assertTrue(app.DictateApp._watch_pill(host))
+        self.assertIs(host.pill, created[0])
+        self.assertEqual(host.pill.mode, "bubble")     # no pill flash at rest
+        self.assertIn("pill window recreated", host.notes)
+
+    def test_the_idle_watch_re_shows_a_bubble_the_wm_unmapped(self):
+        app = self.app
+        host, pill = bubble_host(app)
+        app.DictateApp.show_idle_bubble(host)
+        pill.mapped = False
+        self.assertTrue(app.DictateApp._watch_pill(host))
+        self.assertEqual(pill.reasserts, 1)
+        self.assertIn("pill window re-shown", host.notes)
+
+    def test_the_idle_watch_does_nothing_while_the_bubble_is_healthy(self):
+        app = self.app
+        self.assertGreaterEqual(app.IDLE_WATCH_MS, 1000)      # never a 10 Hz loop at rest
+        host, pill = bubble_host(app)
+        app.DictateApp.show_idle_bubble(host)
+        self.assertIsNone(host._ticker)                       # no 100 ms ticker at rest
+        self.assertIsNotNone(host._idle_watch)                # only the slow watch
+        self.assertTrue(app.DictateApp._watch_pill(host))     # healthy: the watch stays
+        self.assertEqual((pill.reasserts, pill.placements), (0, 0))
+        self.assertEqual(host.notes, [])                      # and logs nothing per tick
+
+    def test_the_idle_watch_is_a_two_second_source_not_the_ticker(self):
+        app = self.app
+        scheduled = []
+        host = SimpleNamespace(_idle_watch=None, no_pill=False, _quitting=False,
+                               bubble_wanted=lambda: True,
+                               _watch_pill=lambda: None)
+        with mock.patch.object(app.GLib, "timeout_add",
+                               side_effect=lambda ms, fn: scheduled.append((ms, fn)) or 11):
+            app.DictateApp._start_idle_watch(host)
+            app.DictateApp._start_idle_watch(host)            # already running: never doubled
+        self.assertEqual(scheduled, [(app.IDLE_WATCH_MS, host._watch_pill)])
+        self.assertEqual(host._idle_watch, 11)
+        self.assertNotEqual(app.IDLE_WATCH_MS, 100)
+
+    def test_the_idle_watch_stops_when_no_window_is_wanted(self):
+        app = self.app
+        host, _pill = bubble_host(app)
+        app.DictateApp.show_idle_bubble(host)
+        host.config = core.Config(app_url="http://127.0.0.1:8010", show_mic_bubble=False)
+        self.assertFalse(app.DictateApp._watch_pill(host))    # bubble switched off
+        self.assertIsNone(host._idle_watch)
+
+        host, _pill = bubble_host(app, no_pill=True)
+        host._idle_watch = 5
+        self.assertFalse(app.DictateApp._watch_pill(host))    # --no-pill
+        self.assertIsNone(host._idle_watch)
+
+        host, _pill = bubble_host(app)
+        app.DictateApp.show_idle_bubble(host)
+        host._quitting = True
+        self.assertFalse(app.DictateApp._watch_pill(host))    # quitting
+        self.assertIsNone(host._idle_watch)
+
+        host, _pill = bubble_host(app, state="listening")
+        host._idle_watch = 5
+        self.assertFalse(app.DictateApp._watch_pill(host))    # a take owns the 10 Hz ticker
+        self.assertIsNone(host._idle_watch)
+
+    def test_a_pill_destroyed_again_at_once_is_left_to_the_idle_watch(self):
+        """A create/destroy loop must not busy-spin: the 2 s watch is the retry path."""
+        app = self.app
+        host, _pill = bubble_host(app)
+        app.DictateApp.show_idle_bubble(host)
+        host._pill_born_at = time.monotonic()
+        queued = []
+        with mock.patch.object(app.GLib, "idle_add", side_effect=lambda fn, *a: queued.append(fn)):
+            app.DictateApp.pill_destroyed(host)
+        self.assertEqual(queued, [])
+        self.assertIsNotNone(host._idle_watch)
+        self.assertTrue(any("destroyed at once" in note for note in host.notes), host.notes)
+
+    def test_lost_covers_a_visible_but_unmapped_window(self):
+        """The real check: visible is not enough — the WM can unmap a window GTK still calls visible."""
+        app = self.app
+
+        def stub(visible=True, mapped=True, ever_mapped=True, screen_gone=False, gdk_state=None):
+            return SimpleNamespace(
+                get_visible=lambda: visible, get_mapped=lambda: mapped,
+                _ever_mapped=ever_mapped, _screen_gone=screen_gone,
+                get_window=lambda: None if gdk_state is None else SimpleNamespace(
+                    get_state=lambda: gdk_state))
+
+        self.assertTrue(app.PillWindow.lost(stub(mapped=False)))
+        self.assertTrue(app.PillWindow.lost(stub(screen_gone=True)))  # an unmap-event while visible
+        self.assertTrue(app.PillWindow.lost(stub(gdk_state=129)))     # the GdkWindow is withdrawn
+        self.assertTrue(app.PillWindow.lost(stub(visible=False)))     # a hidden window
+        self.assertFalse(app.PillWindow.lost(stub(ever_mapped=False, mapped=False)))  # first map
+        self.assertFalse(app.PillWindow.lost(stub(gdk_state=256)))    # mapped and not withdrawn
+
+    def test_pill_lost_is_a_pure_predicate(self):
+        """The one predicate both the real window and the fakes call (W1's regression net)."""
+        app = self.app
+        self.assertTrue(app.pill_lost(False, False, True))
+        self.assertTrue(app.pill_lost(True, False, True))
+        self.assertTrue(app.pill_lost(True, True, True, screen_gone=True))
+        self.assertFalse(app.pill_lost(True, True, True))
+        self.assertFalse(app.pill_lost(True, False, False))           # the first map is pending
+        self.assertFalse(app.pill_lost(True, True, False, screen_gone=True))  # ... never fought
+
+    def test_a_window_the_screen_unmapped_is_repaired_without_gtk_noticing(self):
+        """W1: GTK still reports visible+mapped; only the screen state says the window is gone."""
+        app = self.app
+        host, pill = bubble_host(app)
+        app.DictateApp.show_idle_bubble(host)
+        pill.screen_gone = True           # the WM unmapped it: the widget flags are untouched
+        self.assertTrue(pill.get_visible())
+        self.assertTrue(pill.get_mapped())
+        self.assertTrue(pill.lost())
+        self.assertFalse(app.DictateApp._pill_visible(host))
+        self.assertTrue(app.DictateApp._repair_pill(host))
+        self.assertEqual(pill.reasserts, 1)
+        self.assertFalse(pill.lost())
+        self.assertTrue(app.DictateApp._pill_visible(host))
+        self.assertEqual(host.notes.count("pill window re-shown"), 1)
+
+    def test_a_repair_that_never_succeeds_backs_off(self):
+        """A lost window must not be re-shown (and logged) twice per 100 ms tick (W2)."""
+        app = self.app
+        window = StuckWindow()
+        host = tick_host(app, pill=window, engine=FakeEngine())
+        window.mapped = False
+        clock = [1000.0]
+        with mock.patch.object(app, "time", SimpleNamespace(monotonic=lambda: clock[0])):
+            for _step in range(20):       # 20 ticks = 2 s of the take ticker
+                app.DictateApp._tick(host)
+                clock[0] = round(clock[0] + 0.1, 3)
+        self.assertEqual(window.reasserts, 1)
+        self.assertEqual(host.notes.count("pill window re-shown"), 1)
+
+    def test_a_repair_that_keeps_failing_retries_about_once_per_two_seconds(self):
+        app = self.app
+        window = StuckWindow()
+        host = tick_host(app, pill=window, engine=FakeEngine())
+        window.mapped = False
+        clock = [1000.0]
+        with mock.patch.object(app, "time", SimpleNamespace(monotonic=lambda: clock[0])):
+            for _step in range(60):       # 6 s of ticks
+                app.DictateApp._tick(host)
+                clock[0] = round(clock[0] + 0.1, 3)
+        self.assertEqual(window.reasserts, 3)                       # t = 0, 2 s, 4 s
+        self.assertEqual(host.notes.count("pill window re-shown"), 3)
+
+    def test_a_one_off_loss_is_repaired_on_the_next_tick(self):
+        """The floor never delays the first fix: a window lost with no recent attempt goes at once."""
+        app = self.app
+        window = FakeWindow()
+        host = tick_host(app, pill=window, engine=FakeEngine())
+        window.mapped = False
+        self.assertTrue(app.DictateApp._tick(host))
+        self.assertEqual((window.reasserts, host.notes.count("pill window re-shown")), (1, 1))
+        self.assertFalse(window.lost())
+
+    def test_a_loss_right_after_a_repair_is_the_same_flap_and_waits(self):
+        """Unmapped again within 2 s of the repair: rate-limited, or a flap would log 10 lines a second."""
+        app = self.app
+        window = FakeWindow()
+        host = tick_host(app, pill=window, engine=FakeEngine())
+        window.mapped = False
+        app.DictateApp._tick(host)
+        window.mapped = False                       # the compositor unmaps it again immediately
+        app.DictateApp._tick(host)
+        self.assertEqual(window.reasserts, 1)
+        self.assertEqual(host.notes.count("pill window re-shown"), 1)
+
+    def test_an_off_screen_pill_is_placed_again(self):
+        app = self.app
+        host, pill = bubble_host(app)
+        app.DictateApp.show_idle_bubble(host)
+        pill.off = True
+        self.assertTrue(app.DictateApp._repair_pill(host))
+        self.assertEqual(pill.placements, 1)
+        self.assertFalse(pill.off)
+        self.assertIn("pill window moved back on screen", host.notes)
+        self.assertFalse(app.DictateApp._repair_pill(host))
+
+    def test_off_screen_is_judged_against_every_monitors_work_area(self):
+        """The real check: a monitor change must move a window that is outside all of them."""
+        app = self.app
+
+        def monitor(x, y, width, height):
+            return SimpleNamespace(get_workarea=lambda: SimpleNamespace(
+                x=x, y=y, width=width, height=height))
+
+        def display(*monitors):
+            return SimpleNamespace(get_n_monitors=lambda: len(monitors),
+                                   get_monitor=lambda index: monitors[index])
+
+        def window(x, y):
+            return SimpleNamespace(get_window=lambda: SimpleNamespace(
+                get_origin=lambda: (True, x, y)))
+
+        two = display(monitor(0, 0, 2560, 1400), monitor(2560, 0, 1920, 1080))
+        with mock.patch.object(app, "Gdk", SimpleNamespace(
+                Display=SimpleNamespace(get_default=lambda: two))):
+            self.assertFalse(app.PillWindow.off_screen(window(3000, 500)))   # the second monitor
+            self.assertTrue(app.PillWindow.off_screen(window(2600, 1300)))   # below both
+            self.assertTrue(app.PillWindow.off_screen(window(-200, 100)))    # left of every monitor
+        # A display that reports no work area (e.g. Broadway) must never be called off screen.
+        empty = display(monitor(0, 0, 0, 0))
+        with mock.patch.object(app, "Gdk", SimpleNamespace(
+                Display=SimpleNamespace(get_default=lambda: empty))):
+            self.assertFalse(app.PillWindow.off_screen(window(-5000, -5000)))
+        # No GdkWindow yet (a hidden window): nothing to judge.
+        with mock.patch.object(app, "Gdk", SimpleNamespace(
+                Display=SimpleNamespace(get_default=lambda: two))):
+            self.assertFalse(app.PillWindow.off_screen(
+                SimpleNamespace(get_window=lambda: None)))
+            self.assertFalse(app.PillWindow.off_screen(
+                SimpleNamespace(get_window=lambda: SimpleNamespace(
+                    get_origin=lambda: (False, 0, 0)))))
+
     def test_bubble_and_pill_geometry(self):
         app = self.app
         self.assertEqual(app.BUBBLE_SIZE, 56)
@@ -1818,27 +2284,81 @@ class CommandLineTests(SandboxCase):
 
 
 # --------------------------------------------------------------------------- GTK on Broadway
+BROADWAY_PORT_BASE = 8080          # broadwayd listens for its browser canvas on 8080 + display
+
+
+def broadway_port_free(number: int) -> bool:
+    """Whether `8080 + display` can actually be bound here.
+
+    broadwayd needs both its (abstract) socket and that TCP port; a daemon orphaned by an earlier run
+    still holds the port, and broadwayd then prints "Listening" for the socket and exits with
+    "Unable to listen to port N" — leaving Gtk.init_check() with no display at all.
+    """
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.bind(("127.0.0.1", BROADWAY_PORT_BASE + number))
+    except OSError:
+        return False
+    finally:
+        probe.close()
+    return True
+
+
+def broadway_display_numbers():
+    """The display numbers to try, starting at this pid's own, so two suites never pick the same."""
+    base = 40 + os.getpid() % 20
+    return [40 + (base - 40 + offset) % 20 for offset in range(20)]
+
+
+def _kill_broadway(process) -> None:
+    if process.poll() is None:
+        process.kill()
+    process.wait(timeout=5)
+    if process.stdout is not None:
+        process.stdout.close()
+
+
+def launch_broadway(binary: str, number: int, settle: float = 0.3):
+    """Start broadwayd on one display; None when it never bound its TCP port.
+
+    The "Listening" line is printed for the socket *before* the TCP port is bound, so the process is
+    polled again after a short settle: a late bind failure must be retried on another display instead
+    of silently handing out a display GTK opens as None.
+    """
+    process = subprocess.Popen([binary, f":{number}"], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True)
+    listening = False
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        if process.poll() is not None:
+            break
+        if not select.select([process.stdout], [], [], 0.1)[0]:
+            continue
+        line = process.stdout.readline()
+        if not line:                              # stdout closed: the daemon is gone
+            break
+        if "Listening" in line:
+            listening = True
+            break
+    if listening:
+        time.sleep(settle)
+        if process.poll() is None:
+            return process
+    _kill_broadway(process)
+    return None
+
+
 def start_broadway():
     """A private headless Broadway display, so real GTK windows can be drawn without X or Wayland."""
     binary = shutil.which("broadwayd")
     if binary is None:
         return None, None
-    number = 40 + (os.getpid() % 20)
-    process = subprocess.Popen([binary, f":{number}"], stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, text=True)
-    line = ""
-    deadline = time.time() + 5
-    while time.time() < deadline:
-        if select.select([process.stdout], [], [], 0.1)[0]:
-            line = process.stdout.readline()
-            if "Listening" in line:
-                return process, f":{number}"
-        if process.poll() is not None:
-            break
-    process.kill()
-    process.wait(timeout=5)
-    if process.stdout is not None:
-        process.stdout.close()
+    for number in broadway_display_numbers():
+        if not broadway_port_free(number):
+            continue
+        process = launch_broadway(binary, number)
+        if process is not None:
+            return process, f":{number}"
     return None, None
 
 
@@ -1862,6 +2382,7 @@ class FakeWindowApp:
     def __init__(self, config=None):
         self.config = config or core.Config(app_url="http://127.0.0.1:8010")
         self.applied = []
+        self.logs = []
 
     def set_pill_paused(self, value):
         pass
@@ -1882,7 +2403,7 @@ class FakeWindowApp:
         pass
 
     def log(self, *args):
-        pass
+        self.logs.append(args[0] if args else "")
 
     def apply_config(self, config):
         self.config = config
@@ -1997,6 +2518,53 @@ def gui_probe(display: str) -> int:
             pill.destroy()
             settle(10)
 
+    def window_recovery() -> None:
+        """The owner's 2026-10-25 bug, on a real window.
+
+        An out-of-band unmap leaves GTK's `get_visible()`/`get_mapped()` both saying the widget is
+        fine, so the repair has to come from the screen state (`unmap-event`, WITHDRAWN). This is the
+        regression the widget flags hid: repairing only when `get_mapped()` was False did nothing.
+        """
+        owner = FakeWindowApp()
+        pill = app.PillWindow(owner)
+        host = SimpleNamespace(pill=pill, no_pill=False, _quitting=False, _repair_at=0.0,
+                               log=owner.log, _log=owner.log)
+        try:
+            pill.show_pill_mode()
+            pill.render(app.PillModel("Transcribing…", "3.4 s of audio"))
+            settle()
+            assert pill.get_mapped(), "the pill did not map on the headless display"
+            assert not pill.lost(), "a mapped pill is reported lost"
+            assert "pill window mapped" in owner.logs, owner.logs
+            assert not pill.spinner.get_visible() and not pill.drain.get_visible(), \
+                "render's hidden children came back"
+
+            pill.get_window().hide()                 # out of band: the WM unmaps, the widget stays up
+            settle()
+            assert "pill window unmapped" in owner.logs, owner.logs
+            assert pill.get_visible() and pill.get_mapped(), \
+                "GTK stopped reporting the widget visible: the probe no longer covers the defect"
+            assert app.window_withdrawn(pill.get_window()), \
+                f"the GdkWindow is not withdrawn: {pill.get_window().get_state()}"
+            assert pill.lost(), "an out-of-band unmapped window is not reported lost"
+
+            assert app.DictateApp._repair_pill(host), "the app did not repair the lost window"
+            settle()
+            assert pill.get_mapped(), "reassert did not map the window again"
+            assert not app.window_withdrawn(pill.get_window()), pill.get_window().get_state()
+            assert not pill.lost(), "the re-mapped window is still reported lost"
+            assert not pill.spinner.get_visible() and not pill.drain.get_visible(), \
+                "the repair re-showed children render() had hidden"
+            assert owner.logs.count("pill window re-shown") == 1, owner.logs
+            assert app.DictateApp._repair_pill(host) is False, "a healthy window was repaired again"
+            assert owner.logs.count("pill window re-shown") == 1, owner.logs
+            pill.hide()                               # an intentional hide is not the defect
+            settle()
+            assert owner.logs.count("pill window unmapped") == 1, owner.logs
+        finally:
+            pill.destroy()
+            settle(10)
+
     def mode_sizes() -> None:
         pill = app.PillWindow(FakeWindowApp())
         try:
@@ -2097,6 +2665,7 @@ def gui_probe(display: str) -> int:
         ("transparent fallback (light)", lambda: fallback_contrast(False)),
         ("transparent fallback (dark)", lambda: fallback_contrast(True)),
         ("surface comes from the pill box", surface_source),
+        ("an out-of-band unmap is repaired once", window_recovery),
         ("each mode requests its own size", mode_sizes),
         ("zero silence survives the settings form", zero_silence),
         ("the scrollbar keeps clear of the settings form", settings_scroller),
@@ -2116,6 +2685,104 @@ def gui_probe(display: str) -> int:
     return 1 if failed else 0
 
 
+class _RecordingStdout:
+    """The pipe a fake broadwayd prints on; records that its "Listening" line was read."""
+
+    def __init__(self, process, file):
+        self.process = process
+        self.file = file
+
+    def fileno(self):
+        return self.file.fileno()
+
+    def readline(self):
+        line = self.file.readline()
+        self.process.said = True
+        return line
+
+    def close(self):
+        self.file.close()
+
+
+class FakeBroadwayProcess:
+    """A broadwayd stand-in: prints one "Listening" line, then dies or stays up."""
+
+    def __init__(self, line: str, stays_alive: bool):
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, line.encode())
+        os.close(write_fd)
+        self._file = os.fdopen(read_fd, "r")
+        self.stdout = _RecordingStdout(self, self._file)
+        self.stays_alive = stays_alive
+        self.said = False
+        self.alive = True
+
+    def poll(self):
+        if self.stays_alive:
+            return None if self.alive else 0
+        return 1 if self.said else None       # exited as soon as it had printed its line
+
+    def kill(self):
+        self.alive = False
+
+    terminate = kill
+
+    def wait(self, timeout=None):
+        self.alive = False
+        return 0
+
+
+class BroadwayHarnessTests(unittest.TestCase):
+    """The headless display picker: a busy or dying display must be skipped, never handed out."""
+
+    def test_a_busy_port_is_not_free(self):
+        numbers = broadway_display_numbers()
+        free = [number for number in numbers if broadway_port_free(number)]
+        self.assertGreaterEqual(len(free), 2, "not enough free candidate Broadway ports")
+        # A listener the harness meets must be seen as busy, and the next display is still usable.
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", BROADWAY_PORT_BASE + free[0]))
+        listener.listen(1)
+        self.assertFalse(broadway_port_free(free[0]))
+        self.assertTrue(broadway_port_free(free[1]))
+
+    def test_a_display_that_dies_before_binding_is_retried(self):
+        """broadwayd prints "Listening" for its socket and then exits on a taken TCP port."""
+        spawned = []
+
+        def fake_popen(argv, **_kwargs):
+            spawned.append(int(argv[1][1:]))
+            return FakeBroadwayProcess("Listening on 0.0.0.0\n", stays_alive=len(spawned) > 1)
+
+        module = sys.modules[__name__]
+        with mock.patch.object(module.shutil, "which", return_value="/usr/bin/broadwayd"), \
+                mock.patch.object(module, "broadway_port_free", return_value=True), \
+                mock.patch.object(module.subprocess, "Popen", side_effect=fake_popen):
+            process, display = start_broadway()
+        self.addCleanup(stop_broadway, process)
+        numbers = broadway_display_numbers()
+        self.assertEqual(spawned, numbers[:2])        # the dead one first, then the next display
+        self.assertEqual(display, f":{numbers[1]}")
+        self.assertIsNotNone(process)
+
+    def test_a_good_display_is_used_on_the_first_try(self):
+        spawned = []
+
+        def fake_popen(argv, **_kwargs):
+            spawned.append(int(argv[1][1:]))
+            return FakeBroadwayProcess("Listening on 0.0.0.0\n", stays_alive=True)
+
+        module = sys.modules[__name__]
+        with mock.patch.object(module.shutil, "which", return_value="/usr/bin/broadwayd"), \
+                mock.patch.object(module, "broadway_port_free", return_value=True), \
+                mock.patch.object(module.subprocess, "Popen", side_effect=fake_popen):
+            process, display = start_broadway()
+        self.addCleanup(stop_broadway, process)
+        self.assertEqual(spawned, broadway_display_numbers()[:1])
+        self.assertEqual(display, f":{broadway_display_numbers()[0]}")
+
+
 class GuiWindowProbeTests(SandboxCase):
     """The real GTK windows, drawn on a Broadway display in a child process (never the owner's :0).
 
@@ -2127,7 +2794,8 @@ class GuiWindowProbeTests(SandboxCase):
 
     CHECKS = ("bubble contrast (light)", "bubble contrast (dark)",
               "transparent fallback (light)", "transparent fallback (dark)",
-              "surface comes from the pill box", "each mode requests its own size",
+              "surface comes from the pill box", "an out-of-band unmap is repaired once",
+              "each mode requests its own size",
               "zero silence survives the settings form",
               "the scrollbar keeps clear of the settings form")
 

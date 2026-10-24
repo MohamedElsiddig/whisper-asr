@@ -249,6 +249,31 @@ async def test_app_url_comes_from_the_host_header(h, helper):
     assert "app_url" not in helper.request(r.json()["id"])                              # only enable carries it
 
 
+# ------------------------------------------------------------------ app_url: the scheme of the page (owner bug B)
+# The owner opens the console at https://app.local (Caddy terminates TLS and forwards to the container over plain
+# HTTP), so a hardcoded http:// wrote http://app.local into dictate.conf on the first Enable — the address Whisper
+# Dictate then showed in Settings and posted to.
+@pytest.mark.parametrize("headers,expected", [
+    ({"host": "app.local", "x-forwarded-proto": "https"}, "https://app.local"),            # the owner's Caddy
+    ({"host": "app.local", "x-forwarded-proto": "HTTPS"}, "https://app.local"),            # case-tolerated
+    ({"host": "app.local", "x-forwarded-proto": "https, http"}, "https://app.local"),      # proxy chain: first
+    ({"host": "app.local", "x-forwarded-proto": "http"}, "http://app.local"),
+    ({"host": "app.local"}, "http://app.local"),                                           # nothing to go on: http
+    ({"host": "192.168.1.50:8010", "x-forwarded-proto": "https"}, "https://192.168.1.50:8010"),
+    ({"host": "app.local", "origin": "http://app.local"}, "http://app.local"),             # an http page stays http
+    ({"host": "app.local", "x-forwarded-proto": "ftp"}, "http://app.local"),               # only http/https
+    ({"host": "app.local", "x-forwarded-proto": ""}, "http://app.local"),
+    ({"host": "bad_host!", "x-forwarded-proto": "https"}, "http://127.0.0.1:8010"),        # fallback unchanged
+    ({"host": "", "x-forwarded-proto": "https"}, "http://127.0.0.1:8010"),                 # no Host at all
+])
+async def test_app_url_keeps_the_scheme_of_the_page(h, helper, headers, expected):
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions", json={"action": "enable"}, headers=headers)
+    assert r.status_code == 202, r.text
+    assert helper.request(r.json()["id"])["app_url"] == expected
+    helper.pick_up()
+
+
 async def test_uninstall_keeps_the_settings_unless_asked(h, helper):
     helper.alive()
     r = await h.client.post("/api/dictate/actions", json={"action": "uninstall"})

@@ -1506,7 +1506,7 @@ paths are validated against fixed allowlists and written from fixed templates.
 
 | `action` | What the helper does | Payload |
 |---|---|---|
-| `enable` | first installs whatever the app needs from a fixed package table (only the missing components — see **System packages** below), then installs the app, the three menu entries (one visible, the two hidden chord entries) and the autostart entry, registers the chords, seeds the config **only if it does not exist** (with `APP_URL` from the page that installed it; an existing config — `PASSWORD`, `MODEL`, `LANGUAGE`, `MAX_SECONDS`, `TRANSLATE_TARGET`, `AUTO_STOP_SILENCE`, `SILENCE_SEC`, `SILENCE_RMS`, `SHOW_MIC_BUBBLE` — is never overwritten), then starts the app | `shortcuts?`, `autostart?` (**default `true`** — decision 42i-d) |
+| `enable` | first installs whatever the app needs from a fixed package table (only the missing components — see **System packages** below), then installs the app, the three menu entries (one visible, the two hidden chord entries) and the autostart entry, registers the chords, seeds the config **only if it does not exist** (with `APP_URL` from the page that installed it, scheme included — see **`app_url`** below; an existing config — `PASSWORD`, `MODEL`, `LANGUAGE`, `MAX_SECONDS`, `TRANSLATE_TARGET`, `AUTO_STOP_SILENCE`, `SILENCE_SEC`, `SILENCE_RMS`, `SHOW_MIC_BUBBLE` — is never overwritten), then starts the app | `shortcuts?`, `autostart?` (**default `true`** — decision 42i-d) |
 | `turn_off` | stops the app, deletes the two hidden chord entries (`whisper-dictate-dictate.desktop`, `whisper-dictate-translate.desktop`) and leaves the visible entry without a chord; the app and the visible entry stay installed, so re-enabling is instant | — |
 | `uninstall` | stops the app, removes app + shared files, all three entries, the autostart entry; the config is **kept** unless `remove_settings: true` | `remove_settings?` |
 | `set_shortcuts` | rewrites all three entries with the new chords (the visible one stays chordless) + refreshes the KDE menu cache | `shortcuts` (**required**) |
@@ -1514,6 +1514,16 @@ paths are validated against fixed allowlists and written from fixed templates.
 | `open` | starts the installed app with `--settings` (a note only when it already runs) | — |
 | `open_settings` | opens KDE's own keyboard-shortcut editor, detached; returns as soon as it is spawned. Fails with `Couldn't open the shortcut settings — systemsettings isn't installed.` when no editor exists | — |
 
+- **`app_url`** (only `enable` carries it): the address the dictation app will POST to. It comes from the page that
+  sent the request **including its scheme** — `X-Forwarded-Proto` first (a TLS-terminating proxy such as the owner's
+  Caddy sends `https`; only `http`/`https` are accepted, and the first value of a comma list), else this connection's
+  own scheme, else `http`. The host still comes from the `Host` header and must match
+  `^https?://[A-Za-z0-9.:-]{3,80}$`, so no other header can add an address; anything else falls back to
+  `http://127.0.0.1:8010`. The installer seeds it into `dictate.conf` only when that file has no `APP_URL`, and both
+  the install record (`~/.local/state/whisper-asr/installed.json`) and `GET /api/dictate` prefer the config's
+  address over the request's, so a later Enable from a plain-http page cannot downgrade an `https://…` address the
+  owner uses. (`GET /api/dictate` reports a config edited by hand within ~5 s: the helper re-runs the status script at
+  most that often, forces it after every action, and leaves the last file in place while the helper is offline.)
 - **Payload rules** (all `422`, before anything is queued): `shortcuts` is only for `enable`/`set_shortcuts`
   (`"shortcuts is only for enable or set_shortcuts"`), `autostart` only for `enable`/`set_autostart`
   (`"autostart is only for enable or set_autostart"`), `remove_settings` only for `uninstall`

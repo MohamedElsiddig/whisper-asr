@@ -1,4 +1,4 @@
-# Handoff: Whisper ASR console (state as of 2026-10-24)
+# Handoff: Whisper ASR console (state as of 2026-10-25)
 
 > **Status (24 Oct, P8 Linux half shipped; Mac half still to come).** Four stages built and verified in
 > this tree — design changes **#42 (Whisper Dictate app), #42i (dictation setup card), #43 (clear all
@@ -62,7 +62,7 @@
 > else passwordless `sudo -n`, else the exact copyable command. Enable no longer fills in default chords, so an
 > installed chord is kept or migrated. Details: `docs/API-CONTRACT.md` → "System packages",
 > `dictate/linux/README.md`.
-> **Verified numbers (this batch):** app pytest **831 passed, 1 skipped, 1 failed** — the failure is the known
+> **Verified numbers (24 Oct batch, `9d62065`):** app pytest **831 passed, 1 skipped, 1 failed** — the failure is the known
 > environmental `tests/test_mcp.py::test_document_instructions_and_save`; `sh worker/test_host_helper.sh` →
 > host-helper **49** + dictate-install **154** checks, 0 failed;
 > `python3 -I dictate/linux/test_whisper_dictate.py` → **133 tests OK**, `--self-test` → **62 passed**,
@@ -119,7 +119,7 @@
 > dictate shortcut only launched the app, because the installed visible `.desktop` entry carried the
 > chord with `Exec=whisper-dictate` (no `--toggle`). The installer now writes a hidden dictate entry
 > with `Exec=… --toggle` + the chord, keeps the visible entry chordless, and migrates the old layout on
-> **Enable dictation**; `worker/test_dictate_install.sh` covers it (154 checks now, the chord migration included).
+> **Enable dictation**; `worker/test_dictate_install.sh` covers it (162 checks now, the chord migration included).
 > **Your next steps:** rebuild (`make up`), open **System → This machine** and press **Enable dictation** (the card
 > lists what gets installed, system packages first — only the missing ones; the shortcuts default to `Meta+Alt+D` /
 > `Meta+Alt+T`, an installed two-entry install keeps its chord, and both can be re-recorded). Then open
@@ -127,6 +127,71 @@
 > look at **Dictation → Stop after silence** and **Pill → Mic bubble**. Put the cursor in any app: hold the round
 > mic bubble while you speak and let go, or press `Meta+Alt+D`, speak, press it again; `Meta+Alt+T` types the
 > translation into that target.
+
+> **Follow-up batch, 2026-10-25 — four owner reports.** The Settings scrollbar fix is **committed as `b9fb00e`**; the
+> other three are in the working tree (uncommitted when this was written; the commit follows).
+> **Settings scrollbar (`b9fb00e`, your screenshot):** the Settings form's scroller no longer overlays the Model /
+> Language / Translate target controls. The form scroller has `set_overlay_scrolling(False)` so the bar gets its own
+> width, plus a 12 px gutter on the form, and the **Stop after silence** units label is now two lines
+> (`seconds of quiet` / `(0 = never)`, same words) because one line no longer fits beside the bar at that width. The
+> window is now exactly the approved **500 px** wide — it was silently **512**, because that row's 472 px minimum
+> overrode the requested size. Verified with a headless Broadway geometry check that measures the actual clearance
+> (the scrollbar's origin minus the form's allocation), not just the properties, and both mutations (gutter dropped,
+> overlay scrolling re-enabled) fail it. Not verified: your real KWin/Plasma look at your font size and a real click
+> on the arrow — needs the reinstall below.
+> **Pill stopped showing (owner, this tree):** the pill window could be destroyed out of band and
+> `pill_destroyed()` left `self.pill = None` with **no recreation path**, so takes still recorded, transcribed and
+> typed, but no pill ever appeared again — the only feedback left was the "Listening… press the shortcut again to
+> stop" notification, which is exactly what you saw. Now: one `_ensure_pill()` rebuild path used by every show,
+> collapse and tick; a `lost()` check on the **actual screen state**, not the widget flags: hidden, a window the
+> compositor unmapped while GTK still calls it visible and mapped (`unmap-event` / GDK `WITHDRAWN`), or one sitting
+> outside every monitor's work area (a first map still pending is *not* lost, so nothing flickers); a repair that
+> re-shows or re-places it, at most once every 2 s so an unrecoverable window cannot spin or flood the log; and a
+> 2 s idle health watch that exists only while a bubble is wanted — never the 10 Hz ticker. A window destroyed at
+> once again is left to that watch instead of a create/destroy loop, and a destroy during Quit is expected and
+> silent. One log line each in `~/.local/state/whisper-asr/dictate.log`: `pill window mapped` / `unmapped` /
+> `destroyed` / `recreated` / `re-shown` / `moved back on screen`. **24 new tests** (suite 133 → 157, green three
+> runs in a row), all failing on the pre-fix build; the Broadway harness now probes a free TCP port (8080+display)
+> and drops a daemon that dies after printing "Listening", which removes the ~1-in-20 probe skip that used to
+> mask a real failure.
+> **The exact trigger of the destroy is not proven** (a WM/compositor `GdkWindow` reconfigure is the suspect); the
+> new log lines will catch it next time, and your real-session confirmation is still owed.
+> **`https://app.local` came back as `http://` (owner, this tree):** `app_url()` in
+> `app/src/whisper_app/dictate_api.py` built the install address as `http://{Host}` with the scheme **hardcoded**, so
+> a first **Enable dictation** from your Caddy page seeded `http://app.local` into `dictate.conf` and the install
+> record. The scheme now comes from `X-Forwarded-Proto` (only `http`/`https`, first value of a comma list), else
+> from the connection's own scheme, else `http`; the host still comes from the `Host` header and must match
+> `APP_URL_RE`, so no other header can put an address there (`Forwarded:` is deliberately not trusted).
+> `worker/dictate-install.sh` needed **no change** — it already preferred the config over the request — and that is
+> now proven by 8 new installer checks (fresh https seed, a later http Enable keeps https, `set_shortcuts` /
+> `set_autostart` untouched, a Settings save reported by `status` at once and by `dictate.json` within one poll);
+> 11 new parametrised cases cover the scheme mapping. Remaining edges: an install record written **before** this fix
+> still says `http://` until the next Enable (only visible if the config is missing, because `status` prefers the
+> config), a proxy that sends no `X-Forwarded-Proto` falls back to the connection scheme (plain http behind TLS
+> termination), and a client that reaches `:8010` directly can spoof the header on a first seed (the host is still
+> validated, so the result is unusable but harmless).
+> **Models rows clipped on System → Worker → Models (owner, this tree):** the four-column grid in
+> `web/src/styles.css` had 200/160/200 px floors plus `white-space: nowrap` tags, which pushed the `installed` pill
+> and the `Live` / `Final` tags past the card edge at 1440/1280 CSS px and at 150 % zoom. Now the model and detail
+> columns have zero floors (the status column keeps a 200 px minimum so the pill and tags still fit), every grid
+> item is `min-width: 0`, `.mst` / `.mdl` may wrap, and the two-line row layout applies up to **1900 px** instead of
+> 1180 px — the Worker card is only about half the viewport minus ~145 px, so four columns need a ~1900 px window
+> (2560 full-screen). New `web/e2e-models.cjs` (Playwright against the mock UI in the
+> `whisper-asr-tools` image) asserts no clipped tag and no horizontal overflow for three row states at 2560, 1920,
+> 1901, 1706, 1440, 1280, 960, 853 and 701 CSS px — and that each row really renders its status (`installed`,
+> `Final transcripts` / `Live`, `Download`, `Cancel`), so a broken fixture cannot make the layout checks pass
+> silently (a bogus expected label fails all 27 combinations). The visual design is unchanged. Not verified: the VRAM-row
+> variant (there is no mock state for it) and your real Mac viewport/browser zoom.
+> **Verified numbers (this batch):** app pytest **842 passed, 1 skipped, 1 failed** — the failure
+> is the same known environmental `tests/test_mcp.py::test_document_instructions_and_save`; GTK
+> `python3 -I dictate/linux/test_whisper_dictate.py` → **157 tests OK** (three runs), `--self-test` → **62 passed**,
+> `sh dictate/linux/test_dictate.sh` → **101 passed**; `sh worker/test_dictate_install.sh` → **162** checks and
+> `sh worker/test_host_helper.sh` → **49**, 0 failed; web **496 tests** + `tsc -b --noEmit` clean, and the Playwright
+> models check PASS at all nine widths.
+> **Still owed before any of this is live:** the running `:8010` app and the installed Whisper Dictate are still the
+> **`9d62065`** build, so the scrollbar fix, the pill fix and the HTTPS fix all need the coordinator's rebuild
+> (`make up`) and reinstall (**Enable dictation** on the card) after this commit — until then your desktop still
+> shows the old behaviour.
 
 > **Deploy (23 Oct, Mac):** laptop work pulled from GitHub (fa6bde4..06d3644, local d8b8299) and deployed on the Mac with `make up` (app only rebuilt; worker <pid>/<pid> not restarted). Access password is **not set** (open, localhost-only as before). Jobs 7, final_model large-v3. Stopped; next on the Mac is P3.8 when the owner says continue.
 

@@ -110,6 +110,8 @@ for _namespace in ("AyatanaAppIndicator3", "AppIndicator3"):
 PILL_WIDTH, PILL_HEIGHT = 300, 56
 BUBBLE_SIZE = 56                  # the idle hold-to-dictate bubble, a circle at the bottom
 SIZE_CHECK_MS = 300               # one post-map size check per mode change
+IDLE_WATCH_MS = 2000              # the idle bubble's health watch: ~0.5 Hz, never the 100 ms ticker
+REPAIR_BACKOFF = 2.0              # a repair that keeps failing retries this slowly, never at 10 Hz
 PILL_GAP = 72
 DONE_HIDE = 5.0
 ERROR_HIDE = 8.0
@@ -377,6 +379,33 @@ def headless_argv(verbs) -> list[str]:
 
 
 # --------------------------------------------------------------------------- pill window
+def pill_lost(visible, mapped, ever_mapped, screen_gone=False) -> bool:
+    """Whether a window that should be on screen is not.
+
+    `get_visible()` and `get_mapped()` are Gtk's own widget flags, set by `show()`/`hide()` — they do
+    not say that anything is on the screen. A window the WM unmapped keeps both flags (measured on
+    Broadway: visible True, mapped True, GdkWindow WITHDRAWN), so the screen state has to be part of
+    the question. A hidden window is lost; a window whose *first* map is merely still pending is not,
+    which is what `ever_mapped` is for — the repair must never fight a map it asked for itself.
+    """
+    if not visible:
+        return True
+    if not ever_mapped:
+        return False
+    return bool(screen_gone) or not mapped
+
+
+def window_withdrawn(window) -> bool:
+    """Whether a GdkWindow reports itself withdrawn: unmapped at the screen level, not by Gtk."""
+    if window is None:
+        return False
+    try:
+        state = window.get_state()
+    except (AttributeError, TypeError):
+        return False
+    return bool(int(state) & int(Gdk.WindowState.WITHDRAWN))
+
+
 class PillWindow(Gtk.Window):
     """The pill (300 × 56) and the idle mic bubble (56 × 56), one window, always on top, no focus.
 
@@ -397,6 +426,10 @@ class PillWindow(Gtk.Window):
         self._bars_visible = True
         self._drain_fraction = 0.0
         self._drain_visible = False
+        self._ever_mapped = False             # a first map still pending is not a lost window
+        self._screen_gone = False             # an unmap the widget did not ask for (the WM one)
+        self._map_logged = False
+        self._unmap_logged = False
 
         self.set_decorated(False)
         # Resizable on purpose: GTK pins min == max size hints on a non-resizable mapped window,
@@ -489,12 +522,14 @@ class PillWindow(Gtk.Window):
 
         self.connect("enter-notify-event", self._on_enter)
         self.connect("leave-notify-event", self._on_leave)
+        self.connect("map-event", self._on_map_event)
+        self.connect("unmap-event", self._on_unmap_event)
         self.connect("destroy", self._on_destroy)
 
-        self.show_all()
+        # No show_all() here: nothing is on screen until a mode is applied, so the first map in the log
+        # is a real one (an idle start or a take), not the constructor's own realize-and-hide pair.
         self.spinner.hide()
         self.drain.hide()
-        self.hide()
 
     # -- placement / modes -------------------------------------------------------
     @staticmethod
@@ -520,6 +555,65 @@ class PillWindow(Gtk.Window):
         width, height = self.window_size(self.mode)
         self.move(*core.pill_position((work.x, work.y, work.width, work.height),
                                       width, height, PILL_GAP))
+
+    def lost(self) -> bool:
+        """True when the window should be on screen but is not (see `pill_lost`).
+
+        Both screen-level signs are used: an unmap-event arriving while the widget is still visible
+        (the WM unmapped it) and a GdkWindow that reports WITHDRAWN. Gtk's own `get_mapped()` can
+        stay True through both, which is the defect the 2026-10-25 report exposed.
+        """
+        return pill_lost(self.get_visible(), self.get_mapped(), self._ever_mapped,
+                         self._screen_gone or window_withdrawn(self.get_window()))
+
+    def off_screen(self) -> bool:
+        """True when the window's top-left is outside every monitor's work area."""
+        display = Gdk.Display.get_default()
+        window = self.get_window()
+        if display is None or window is None:
+            return False
+        ok, x, y = window.get_origin()
+        if not ok:
+            return False
+        known = False
+        for index in range(display.get_n_monitors()):
+            monitor = display.get_monitor(index)
+            if monitor is None:
+                continue
+            work = monitor.get_workarea()
+            if work.width <= 0 or work.height <= 0:
+                continue                              # a display that reports no work area
+            known = True
+            if (work.x <= x < work.x + work.width
+                    and work.y <= y < work.y + work.height):
+                return False
+        return known                                  # unknown geometry is never "off screen"
+
+    def reassert(self) -> None:
+        """Put the window back on screen: re-apply the mode, show it, force a map and re-place it.
+
+        A window that is merely hidden comes back with `show()`. A window that is still visible while
+        its screen state is gone (a WM unmap, a WITHDRAWN GdkWindow) is *not* remapped by `show()` —
+        Gtk considers it shown already — so it takes a fresh hide/show pair. Accept-focus and
+        focus-on-map stay off, so this never takes focus away from the text field being dictated into.
+
+        Only the container is shown in pill mode: `outer.show_all()` would re-show the spinner and the
+        drain bar that `render()` hid, flashing them through the middle of a take.
+        """
+        visible_before = self.get_visible()
+        screen_gone = self._screen_gone or window_withdrawn(self.get_window())
+        remap_needed = screen_gone or not self.get_mapped()
+        if self.mode == "bubble":
+            self.outer.hide()
+            self.surface.show()
+        else:
+            self.outer.show()
+        self._apply_mode(self.mode)               # size, placement and the post-map size retry
+        self.show()
+        if visible_before and remap_needed:
+            self.hide()                           # drop the stale map state ...
+            self.show()                           # ... and ask the screen for a fresh map
+            self.place()                          # a fresh map can be repositioned by the WM
 
     def _apply_mode(self, mode: str) -> None:
         self.mode = mode
@@ -767,6 +861,33 @@ class PillWindow(Gtk.Window):
 
     def _on_action(self, *_args):
         self.app.pill_action()
+
+    def _log(self, message: str) -> None:
+        logger = getattr(self.app, "log", None)
+        if logger is not None:
+            logger(message)
+
+    def _on_map_event(self, *_args):
+        """First map is worth one line; a remap after a recovery is explained by the app's log."""
+        self._ever_mapped = True
+        self._screen_gone = False                 # a map is the answer to every unmap seen so far
+        if not self._map_logged:
+            self._map_logged = True
+            self._log("pill window mapped")
+        return False
+
+    def _on_unmap_event(self, *_args):
+        """One line for the first unmap the app did not ask for (the 2026-10-25 defect).
+
+        An unmap while the widget is still visible did not come from this app (it only unmaps through
+        `hide()`), so it is the screen state to repair against — `get_mapped()` does not report it.
+        """
+        if self.get_visible():
+            self._screen_gone = True
+            if not self._unmap_logged:
+                self._unmap_logged = True
+                self._log("pill window unmapped")
+        return False
 
     def _on_destroy(self, *_args):
         if self._size_check_source is not None:
@@ -1206,6 +1327,9 @@ class DictateApp(Gtk.Application):
         self.server: core.CommandServer | None = None
         self._menu_items = {}
         self._ticker = None
+        self._idle_watch = None
+        self._pill_born_at = 0.0
+        self._repair_at = 0.0                   # last repair attempt (see REPAIR_BACKOFF)
         self._hide_at = 0.0
         self._hide_total = 0.0
         self._paused = False
@@ -1223,6 +1347,10 @@ class DictateApp(Gtk.Application):
     # -- bootstrap ---------------------------------------------------------------
     def _log(self, message, secret=None, **_kw):
         core.log(message, secret=secret or self.config.password)
+
+    def log(self, message, **_kw):
+        """A window's own diagnostics (map/unmap/destroy) land in the same log, without a secret."""
+        self._log(message)
 
     def _load_config(self):
         try:
@@ -1253,6 +1381,7 @@ class DictateApp(Gtk.Application):
         self._start_server()
         if not self.no_pill:
             self.pill = PillWindow(self)
+            self._pill_born_at = time.monotonic()
         self._refresh_tray()
         GLib.idle_add(self._first_actions)
 
@@ -1281,6 +1410,7 @@ class DictateApp(Gtk.Application):
         if self._cleaned:
             return
         self._cleaned = True
+        self._stop_idle_watch()
         if self.server is not None:
             self.server.close()
             self.server = None
@@ -1626,19 +1756,90 @@ class DictateApp(Gtk.Application):
                           translate_target=target)
 
     def _pill_visible(self) -> bool:
-        return self.pill is not None and self.pill.get_visible()
+        return bool(self.pill is not None and not self.pill.lost())
+
+    def _ensure_pill(self):
+        """The one place a missing window is rebuilt; None when no window may exist.
+
+        A GtkWindow can go away out of band — destroyed by a WM/reconfigure, or without ever being
+        mapped — and the old code then left `self.pill` as None for the rest of the run, which is the
+        owner's 2026-10-25 bug: takes kept recording and typing, but no pill ever came back.
+        """
+        if self.pill is not None:
+            return self.pill
+        if self.no_pill or self._quitting:
+            return None
+        try:
+            window = PillWindow(self)
+        except Exception as exc:                  # a lost display: report it, keep dictating
+            self._log(f"cannot recreate the pill window: {exc.__class__.__name__}: {exc}")
+            return None
+        self.pill = window
+        self._pill_born_at = time.monotonic()
+        self._repair_at = 0.0                     # a fresh window is repaired at once if it needs it
+        self._log("pill window recreated")
+        return window
+
+    def _repair_pill(self, placement: bool = True) -> bool:
+        """Re-show/re-place the window when it is lost. True when a repair was made.
+
+        One line per repair attempt, at most every `REPAIR_BACKOFF` seconds. A window that cannot be
+        recovered at all would otherwise be re-shown (and logged) twice per 100 ms take tick, and the
+        log has no rotation; a window that is unmapped again right after a repair is the same flap,
+        so the floor applies to every attempt, not just the failing ones. The first repair of a new
+        window is always immediate (`_ensure_pill` clears the clock), and a loss more than 2 s after
+        the previous attempt is repaired at once.
+        """
+        pill = self.pill
+        if pill is None or self.no_pill or self._quitting:
+            return False
+        if pill.lost():
+            now = time.monotonic()
+            if now - self._repair_at < REPAIR_BACKOFF:
+                return False
+            self._repair_at = now
+            pill.reassert()
+            self._log("pill window re-shown")
+            return True
+        if placement and pill.off_screen():
+            pill.place()                          # a monitor change left it outside every work area
+            self._log("pill window moved back on screen")
+            return True
+        return False
+
+    def _keep_pill(self, placement: bool = True) -> bool:
+        """Rebuild or re-show the window when it is missing or lost. True when it recovered.
+
+        A fresh window is returned hidden: the caller applies the mode it wants (bubble or pill) and
+        shows it, so an idle recovery never flashes the pill before collapsing to the bubble.
+        """
+        if self.no_pill or self._quitting:
+            return False
+        if self.pill is None:
+            return self._ensure_pill() is not None
+        return self._repair_pill(placement=placement)
 
     def _show_pill(self):
         """Show/refresh the window and (re)start the 100 ms ticker.
 
         The ticker starts even with no window (`--no-pill`): it is the only place the `MAX_SECONDS`
-        limit and the silence auto-stop are polled, so those must never depend on a window.
+        limit and the silence auto-stop are polled, so those must never depend on a window. A window
+        that is missing, hidden or unmapped is rebuilt/re-shown here instead of silently skipped.
         """
-        self._start_ticker()
-        if self.pill is None:
+        if self._quitting:
             return
-        self.pill.show_pill_mode()
-        self.pill.render(self.pill_model())
+        self._start_ticker()
+        self._stop_idle_watch()
+        if self.no_pill or self._quitting:
+            return
+        pill = self._ensure_pill()
+        if pill is None:
+            return
+        visible = pill.get_visible()
+        pill.show_pill_mode()
+        pill.render(self.pill_model())
+        if visible:
+            self._repair_pill()                   # visible but the WM unmapped it: force the map
 
     def _refresh_pill(self):
         if self.pill is not None:
@@ -1646,14 +1847,17 @@ class DictateApp(Gtk.Application):
 
     def bubble_wanted(self) -> bool:
         """True when an idle app should sit as the mic bubble rather than be hidden."""
-        return (self.pill is not None
-                and self._bubble_enabled(self.no_pill, self.config.show_mic_bubble))
+        return self._bubble_enabled(self.no_pill, self.config.show_mic_bubble)
 
     def _collapse_to_bubble(self) -> bool:
         if not self.bubble_wanted():
             return False
-        self.pill.show_bubble_mode()
+        pill = self._ensure_pill()
+        if pill is None:
+            return False
+        pill.show_bubble_mode()
         self._stop_ticker()
+        self._start_idle_watch()
         self._hide_at = 0.0
         self._hide_total = 0.0
         return True
@@ -1677,6 +1881,7 @@ class DictateApp(Gtk.Application):
         if self.pill is not None:
             self.pill.hide()
         self._stop_ticker()
+        self._stop_idle_watch()
         self._hide_at = 0.0
         self._hide_total = 0.0
         self._pinned = False
@@ -1701,12 +1906,38 @@ class DictateApp(Gtk.Application):
             source, self._ticker = self._ticker, None
             GLib.source_remove(source)
 
+    def _start_idle_watch(self):
+        """A 2 s health watch for the bubble at rest — never the 100 ms ticker.
+
+        The ticker is for live takes only; an idle bubble needs a slow check that the window is still
+        there, because a destroy/unmap at rest would otherwise go unnoticed until the next take.
+        """
+        if (self._idle_watch is None and not self.no_pill and not self._quitting
+                and self.bubble_wanted()):
+            self._idle_watch = GLib.timeout_add(IDLE_WATCH_MS, self._watch_pill)
+
+    def _stop_idle_watch(self):
+        if self._idle_watch is not None:
+            source, self._idle_watch = self._idle_watch, None
+            GLib.source_remove(source)
+
+    def _watch_pill(self):
+        """At rest: rebuild/re-show a lost bubble, or do nothing at all when it is healthy."""
+        if self._quitting or self.state in LIVE_STATES or not self.bubble_wanted():
+            self._idle_watch = None               # returning False removes this source
+            return False
+        if self._keep_pill():
+            self.pill.show_bubble_mode()          # a recovered window must come back as the bubble
+        return True
+
     def _tick(self):
         """100 ms while a take is live: draw the window when there is one, always watch the take.
 
         `--no-pill` builds no window at all, so every window call here is guarded. The `MAX_SECONDS`
         limit and the silence auto-stop still fire (tray + notification); they only draw nothing.
         """
+        if self._keep_pill(placement=False):      # the window went away mid-take: put it back
+            self._show_pill()
         pill = self.pill if self.pill is not None and self.pill.get_visible() else None
         now = time.monotonic()
         if pill is not None and self._hold:
@@ -1846,10 +2077,41 @@ class DictateApp(Gtk.Application):
         self.settings = None
 
     # -- shutdown ----------------------------------------------------------------
+    def _restore_pill(self):
+        """Rebuild the window after an out-of-band destroy, in the mode the current state wants."""
+        if self._quitting:
+            return False
+        if self.state == "idle":
+            self.show_idle_bubble()               # False when the bubble is off: no window is right
+            return False
+        self._show_pill()
+        model = self.pill_model()
+        if model.drain:
+            self._arm_hide(model.drain)           # a rebuilt Done/error message still drains away
+        return False
+
     def pill_destroyed(self):
+        """The window went away (WM close, compositor/GdkWindow destroy). Never stay windowless.
+
+        Recreating it here, inside the GTK destroy signal, risks re-entrancy, so the rebuild is queued
+        as an idle callback; if the new window is destroyed at once too, the slow idle watch retries
+        instead of a create/destroy busy loop. A destroy during Quit is expected and not logged.
+        """
         self.pill = None
-        self._stop_ticker()
         self._hide_at = 0.0
+        self._hide_total = 0.0
+        if self._quitting:
+            self._stop_idle_watch()
+            return
+        self._log("pill window destroyed")
+        if self.no_pill:
+            self._stop_idle_watch()
+            return
+        if time.monotonic() - self._pill_born_at < 1.0:
+            self._log("the new pill window was destroyed at once; leaving it to the idle watch")
+            self._start_idle_watch()
+            return
+        GLib.idle_add(self._restore_pill)
 
     def quit_app(self):
         if self._quitting:

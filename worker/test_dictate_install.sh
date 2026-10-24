@@ -689,6 +689,47 @@ check "app_url: falls back to the install record when the config is gone" 'st | 
 rm -f "$HOME/.local/state/whisper-asr/installed.json"
 check "app_url: null when neither exists" 'st | grep -q "\"app_url\": null"' "$(st)"
 
+# =========================================================== app_url: an https address is never downgraded (bug B)
+# The owner runs the console at https://app.local (Caddy terminates TLS and forwards over plain HTTP), so the app
+# sends app_url=https://app.local. That address is seeded into dictate.conf on a first Enable and must then survive
+# every later action and every status poll — it is what Whisper Dictate posts to and what Settings shows.
+fresh_home
+act dictate-tls01 dictate_enable ',"app_url":"https://app.local","shortcuts":{"dictate":"Meta+Alt+D","translate":"Meta+Alt+T"},"autostart":true'
+wait_for 15 done_any dictate-tls01
+check "app_url: a fresh enable on an https page seeds https" \
+  'status_is dictate-tls01 done && has "$CONF" "^APP_URL=https://app.local$" && has "$HOME/.local/state/whisper-asr/installed.json" "\"app_url\": \"https://app.local\"" && has "$H/dictate.json" "\"app_url\": \"https://app.local\""' \
+  "$(cat "$CONF" 2>/dev/null) $(cat "$H/dictate.json" 2>/dev/null)"
+# A later Enable from a plain-http page (the Docker bridge address) is the downgrade path: it must keep the config.
+act dictate-tls02 dictate_enable ',"app_url":"http://192.168.1.50:8010","shortcuts":{"dictate":"Meta+Alt+D","translate":"Meta+Alt+T"},"autostart":true'
+wait_for 15 done_any dictate-tls02
+check "app_url: a second enable from an http page keeps the https config" \
+  'status_is dictate-tls02 done && has "$CONF" "^APP_URL=https://app.local$"' "$(cat "$CONF" 2>/dev/null)"
+check "app_url: the install record takes the config's scheme, not the request's" \
+  'has "$HOME/.local/state/whisper-asr/installed.json" "\"app_url\": \"https://app.local\""' \
+  "$(cat "$HOME/.local/state/whisper-asr/installed.json" 2>/dev/null)"
+check "app_url: status and dictate.json still report https (the config wins)" \
+  'st | grep -q "\"app_url\": \"https://app.local\"" && has "$H/dictate.json" "\"app_url\": \"https://app.local\""' \
+  "$(st)"
+check "app_url: the second enable's log names the address it kept" \
+  'has "$H/logs/dictate-tls02.log" "the app keeps posting to https://app.local" && has "$H/logs/dictate-tls02.log" "192.168.1.50:8010"' \
+  "$(cat "$H/logs/dictate-tls02.log" 2>/dev/null)"
+# set_shortcuts / set_autostart rewrite the desktop entries only: the address is not theirs to change
+act dictate-tls03 dictate_shortcuts ',"shortcuts":{"dictate":"Meta+Ctrl+D","translate":"Meta+Alt+Y"}'
+wait_for 15 done_any dictate-tls03
+act dictate-tls04 dictate_autostart ',"autostart":false'
+wait_for 15 done_any dictate-tls04
+check "app_url: set_shortcuts and set_autostart leave https in the config and the record" \
+  'status_is dictate-tls03 done && status_is dictate-tls04 done && has "$CONF" "^APP_URL=https://app.local$" && has "$HOME/.local/state/whisper-asr/installed.json" "\"app_url\": \"https://app.local\""' \
+  "$(cat "$CONF" 2>/dev/null) $(cat "$HOME/.local/state/whisper-asr/installed.json" 2>/dev/null)"
+# the owner types a new address in Whisper Dictate → Settings (a config edit): the card must follow the config,
+# never the address an earlier Enable recorded
+grep -v '^APP_URL=' "$CONF" > "$CONF.tmp" && printf 'APP_URL=https://stt.example:8443\n' >> "$CONF.tmp" && mv "$CONF.tmp" "$CONF"
+check "app_url: a saved address is reported immediately, scheme and all" \
+  'st | grep -q "\"app_url\": \"https://stt.example:8443\""' "$(st)"
+wait_for 12 has "$H/dictate.json" '"app_url": "https://stt.example:8443"'
+check "app_url: dictate.json follows a Settings save without an action" \
+  'has "$H/dictate.json" "\"app_url\": \"https://stt.example:8443\""' "$(cat "$H/dictate.json" 2>/dev/null)"
+
 # =========================================================== upgrading a pre-fix install (chord on the visible entry)
 # Before this fix the dictate chord lived on the visible entry, whose Exec has no verb — so an existing install has
 # to migrate: the chord moves to the hidden dictate entry and the visible entry loses it, without losing the chord.
