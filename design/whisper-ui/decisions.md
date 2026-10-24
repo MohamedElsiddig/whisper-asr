@@ -338,3 +338,17 @@ a similarity percentage on a hit.
    come from (the app image, or a first-run fetch)?
 
 Answers are recorded here, one change at a time, and the approved ones move to `../decisions.md`.
+
+## P8 · Linux dictation — #42, #42i, #43 — approved 2026-10-24
+
+Detail and measured evidence: `mockups/p42-dictate-decisions.md` (42a–42h) and
+`mockups/p42i-p43-decisions.md` (42i-a–f, 43-a–c).
+
+| # | Change | Decision | Owner's note |
+|---|---|---|---|
+| 42 | **Whisper Dictate** Linux app: 300×56 floating pill bottom-centre (8 states: listening, translate, transcribing, done, nothing heard, app unreachable, record failed, first run), tray icon + menu (AyatanaAppIndicator3), GTK3 settings window writing the existing `0600` config, one instance via `$XDG_RUNTIME_DIR/whisper-asr/dictate.sock`, KDE shortcuts `--toggle` / `--translate`, documented X11 keep-above fallback to tray/notification. | **approved** | |
+| 42i | Setup card in **System → This machine**: one-click `Enable dictation` installs app + menu entry + two shortcuts + start (step-by-step failure with exact path + Retry); shortcut recorders (defaults `Meta+Alt+D` / `Meta+Alt+T`, written as `X-KDE-Shortcuts` + `kbuildsycoca6`); manual `Copy command` / `Open Keyboard Settings`; autostart on by default; `Turn off` stops and removes autostart/shortcuts but keeps it installed; **`Remove dictation…`** uninstalls app/entry/shortcuts/autostart, keeps config unless `Also delete my settings` is ticked (default off). | **approved** | keep config + checkbox |
+| 43 | **Clear all history** at the end of Storage & access → Settings: deletes all jobs, audio, transcripts, documents and both indexes; keeps workers, settings, vocabulary, providers; confirm dialog, progress + counts, green result, partial-failure report; disabled while jobs run; worker SQLite out of scope; add `.btn.ghost.danger:disabled`. | **approved** | |
+
+Owner rule also applied: card/window actions never sit flush on the bottom edge — actions top-right, real
+bottom padding.

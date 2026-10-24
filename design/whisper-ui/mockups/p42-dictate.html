@@ -1,0 +1,683 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#42 Whisper Dictate — floating pill, tray, settings (proposal)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+Arabic:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* ---------------------------------------------------------------- page chrome
+   The sheet itself uses the console's shipped tokens (web/src/styles.css). The
+   app windows below use GTK/Adwaita-ish tokens, because the app is a GTK3 app
+   and inherits the desktop theme; only the accent is pinned to #2563eb. */
+:root{
+  --bg:#f6f7f9;--surface:#fff;--inset:#f1f3f6;--border:#e3e6ec;--row:#e3e6ec;--border-strong:#d3d8e2;
+  --text:#0e1626;--text-2:#131b2b;--muted:#667085;--faint:#5f6b7e;
+  --primary:#2563eb;--on-primary:#fff;--primary-soft:#eef4ff;
+  --green:#12855b;--green-soft:#e7f7f0;--red:#c4320a;--red-soft:#fef3f2;--amber:#b54708;--amber-soft:#fffaeb;
+  --r-card:10px;--r-ctl:8px;--r-chip:6px;--r-pill:999px;
+  --shadow:0 1px 2px rgba(16,24,40,.05),0 3px 10px rgba(16,24,40,.045);
+  --sans:"Inter","Noto Sans Arabic","Geeza Pro",system-ui,sans-serif;
+  --arabic:"Noto Sans Arabic","Inter","Geeza Pro",system-ui,sans-serif;
+  --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace;
+  color-scheme:light;
+}
+[data-theme=dark]{
+  --bg:#0d1117;--surface:#121722;--inset:#171d2a;--border:#232a38;--row:#1b212e;--border-strong:#2e3647;
+  --text:#e8edf6;--text-2:#d5dbe6;--muted:#a3adbf;--faint:#8b95a7;
+  --primary:#7aa7ff;--on-primary:#0b1220;--primary-soft:#16233c;
+  --green:#34d399;--green-soft:#10261f;--red:#f87171;--red-soft:#2a1518;--amber:#fbbf24;--amber-soft:#2a2112;
+  --shadow:none;color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:400 13px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+.wrap{max-width:1180px;margin:0 auto;padding:28px 26px 80px}
+h1{font-size:22px;font-weight:700;margin:0 0 6px;letter-spacing:-.012em}
+h2{font-size:15px;font-weight:600;margin:36px 0 4px;letter-spacing:-.005em}
+h3{font-size:11px;font-weight:600;margin:0 0 8px;text-transform:uppercase;letter-spacing:.05em;color:var(--faint)}
+p{margin:0 0 10px;color:var(--muted);max-width:84ch}
+p b,li b,td b{color:var(--text);font-weight:600}
+code,.mono{font:12px var(--mono);font-feature-settings:normal;color:var(--text-2)}
+.lead{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:10px}
+.tag{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:var(--r-pill);background:var(--amber-soft);color:var(--amber);font-size:11px;font-weight:600}
+.tag.b{background:var(--primary-soft);color:var(--primary)}
+.sub{font-size:12px;color:var(--faint);margin:2px 0 0}
+table{width:100%;border-collapse:collapse;font-size:12.5px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);overflow:hidden;margin:8px 0 4px}
+th{text-align:left;font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint);padding:9px 12px;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:8px 12px;border-bottom:1px solid var(--row);vertical-align:top}
+tr:last-child td{border-bottom:0}
+td.num{white-space:nowrap;font-variant-numeric:tabular-nums}
+ul{margin:0 0 10px;padding-left:18px;color:var(--muted)}
+li{margin:3px 0}
+.cap{font-size:11.5px;color:var(--faint);margin:7px 0 0;max-width:80ch}
+.toggle{position:fixed;top:14px;right:14px;z-index:9;display:flex;gap:6px}
+.toggle button{height:28px;padding:0 11px;border-radius:7px;border:1px solid var(--border-strong);background:var(--surface);color:var(--text);font-size:12px;font-weight:600;cursor:pointer;box-shadow:var(--shadow)}
+.toggle button[aria-pressed=true]{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.note{display:flex;gap:9px;padding:10px 12px;border:1px solid var(--border);border-left:3px solid var(--primary);border-radius:8px;background:var(--surface);color:var(--muted);font-size:12.5px;margin:10px 0}
+.note b{color:var(--text)}
+
+/* ================================================================= GTK window
+   GTK3 + Adwaita-ish values: window 12px radius on the frame, headerbar 46,
+   control radius 6-8, body text 14. Stock widgets; the only pinned colour is
+   the accent (via @define-color theme_selected_bg_color #2563eb). */
+.win{
+  --win:#f6f5f4;--hdr:#ebebeb;--card:#fff;--inset:#efedec;--hair:#dfdeda;--hair2:#bdbab6;
+  --tx:#241f31;--tx2:#3d3846;--mut:#5e5c64;--faint:#6b6a6f;
+  --acc:#2563eb;--acc-h:#1d4ed8;--onacc:#fff;--acc-soft:#e8f0fe;
+  --grn:#0f7a52;--grn-soft:#e4f6ee;--red:#c4320a;--red-soft:#fdecea;--amb:#a8530a;--amb-soft:#fff3df;
+  --sw-off:#b3b1ae;--rec:#e5484d;
+  --f:"Inter","Noto Sans Arabic",system-ui,sans-serif;
+}
+[data-theme=dark] .win{
+  --win:#242424;--hdr:#303030;--card:#2b2b2b;--inset:#333;--hair:#3d3d3d;--hair2:#4f4f4f;
+  --tx:#f6f6f6;--tx2:#deddda;--mut:#b0b0b0;--faint:#9a9a9a;
+  --acc:#2563eb;--acc-h:#1d4ed8;--onacc:#fff;--acc-soft:#1c2a45;
+  --grn:#4ade80;--grn-soft:#12311f;--red:#f87171;--red-soft:#36161a;--amb:#fbbf24;--amb-soft:#33260f;
+  --sw-off:#5e5e5e;--rec:#ff6b6b;
+  --f:"Inter","Noto Sans Arabic",system-ui,sans-serif;
+}
+.win{width:500px;border-radius:12px;background:var(--win);border:1px solid var(--hair2);box-shadow:0 18px 44px rgba(10,14,24,.26),0 2px 6px rgba(10,14,24,.14);color:var(--tx);font-family:var(--f);overflow:hidden}
+.hb{display:flex;align-items:center;height:46px;padding:0 6px 0 8px;background:var(--hdr);border-bottom:1px solid var(--hair);gap:6px}
+.hb-t{flex:1 1 auto;text-align:center;font-size:13.5px;font-weight:600;letter-spacing:-.005em}
+.hb-s{width:34px;display:flex;gap:2px;justify-content:flex-end}
+.ib{width:34px;height:34px;display:grid;place-items:center;border:0;border-radius:7px;background:none;color:var(--tx2)}
+.ib svg{width:16px;height:16px}
+.wb{padding:14px 16px 12px;display:flex;flex-direction:column;gap:12px}
+.sec{font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--faint);margin:0 0 -4px}
+.group{border:1px solid var(--hair);border-radius:9px;background:var(--card);overflow:hidden}
+.row{display:flex;align-items:center;gap:12px;padding:9px 12px;min-height:44px}
+.row + .row{border-top:1px solid var(--hair)}
+.row-t{font-size:13.5px;font-weight:500;color:var(--tx);line-height:1.25}
+.row-s{font-size:11.5px;color:var(--mut);margin-top:2px;line-height:1.35}
+.row-main{flex:1 1 auto;min-width:0}
+.ent{height:31px;border:1px solid var(--hair2);border-radius:7px;background:var(--win);color:var(--tx);font:13px var(--f);padding:0 9px;min-width:0}
+.ent.w-200{width:200px}
+.ent.w-120{width:120px}
+.ent.mask{letter-spacing:.14em;font-size:12px}
+.combo{display:flex;align-items:center;gap:6px;height:31px;padding:0 8px 0 10px;border:1px solid var(--hair2);border-radius:7px;background:var(--win);font:13px var(--f);color:var(--tx)}
+.combo svg{width:12px;height:12px;color:var(--mut)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:31px;padding:0 12px;border:1px solid var(--hair2);border-radius:7px;background:var(--win);color:var(--tx);font:600 12.5px var(--f);box-shadow:0 1px 1px rgba(16,24,40,.04);white-space:nowrap}
+.btn.sug{background:var(--acc);border-color:var(--acc);color:var(--onacc)}
+.btn.flat{background:none;border-color:transparent;box-shadow:none;color:var(--mut)}
+.btn.sm{height:26px;padding:0 9px;font-size:12px}
+.btn svg{width:14px;height:14px}
+.sw{position:relative;flex:none;width:46px;height:26px;border-radius:13px;background:var(--sw-off)}
+.sw:after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+.sw.on{background:var(--acc)}
+.sw.on:after{left:23px}
+.mono-in{font-family:var(--mono);font-size:11.5px;background:var(--inset);border-radius:6px;padding:3px 7px;color:var(--tx2);white-space:nowrap}
+.foot{display:flex;align-items:center;gap:9px;padding:10px 16px;border-top:1px solid var(--hair);background:var(--hdr);font-size:12px;color:var(--mut);margin:0 -16px -12px}
+.foot .sp{flex:1 1 auto}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--faint);flex:none}
+.dot.ok{background:var(--grn)}.dot.bad{background:var(--red)}.dot.warn{background:var(--amb)}.dot.live{background:var(--rec)}
+.testline{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--mut)}
+.testline.ok{color:var(--grn)}.testline.bad{color:var(--red)}
+.banner{display:flex;align-items:center;gap:9px;padding:8px 11px;border-radius:8px;background:var(--acc-soft);color:var(--acc);font-size:12.5px;font-weight:500}
+
+/* ==================================================================== the pill
+   300 x 56, radius 28. The centrepiece: appears only while a take is live or
+   just finished. Follows the desktop theme; only --rec and the accent are ours. */
+.pill{
+  --pill:#fff;--pill-bd:#dbdfe6;--pill-tx:#0f1622;--pill-mut:#59636f;--pill-btn:#eceff4;--pill-hair:#e6e9ee;
+  --acc:#2563eb;--rec:#e5484d;--grn:#0f7a52;--amb:#a8530a;
+  --f:"Inter","Noto Sans Arabic",system-ui,sans-serif;
+  position:relative;display:flex;align-items:center;gap:10px;width:300px;height:56px;padding:0 10px 0 12px;
+  border-radius:28px;background:var(--pill);border:1px solid var(--pill-bd);color:var(--pill-tx);
+  box-shadow:0 12px 32px rgba(9,13,22,.26),0 2px 7px rgba(9,13,22,.16);overflow:hidden;font-family:var(--f);
+}
+[data-theme=dark] .pill{
+  --pill:#1c1f26;--pill-bd:#333a46;--pill-tx:#f2f5fa;--pill-mut:#a8b1c0;--pill-btn:#2a303b;--pill-hair:#2b313c;
+  --acc:#7aa7ff;--rec:#ff6b6b;--grn:#4ade80;--amb:#fbbf24;
+}
+.pill .lvl{display:flex;align-items:flex-end;justify-content:center;gap:3px;width:34px;height:24px;flex:none}
+.pill .lvl i{display:block;width:3px;height:calc(var(--h,8) * 1px);border-radius:2px;background:var(--rec)}
+.pill .glyph{width:34px;height:34px;flex:none;display:grid;place-items:center;border-radius:50%;background:var(--pill-btn)}
+.pill .glyph svg{width:17px;height:17px}
+.pill .glyph.ok{background:var(--pill-btn);color:var(--grn)}
+.pill .glyph.bad{background:var(--pill-btn);color:var(--rec)}
+.pill .glyph.cfg{background:var(--pill-btn);color:var(--pill-tx)}
+.pill .txt{flex:1 1 auto;min-width:0}
+.pill .t1{font-size:14.5px;font-weight:600;line-height:1.15;letter-spacing:-.008em;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pill .t2{font-size:11.5px;line-height:1.3;color:var(--pill-mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px;max-width:172px}
+.pill .pb{flex:none;height:36px;min-width:36px;border-radius:18px;display:grid;place-items:center;border:0;background:var(--pill-btn);color:var(--pill-tx)}
+.pill .pb svg{width:15px;height:15px}
+.pill .pb.stop{background:#e5484d;color:#fff} /* 3.9:1 with the white square in both themes; #ff6b6b would be 2.8 */
+.pill .pb.stop svg{width:12px;height:12px}
+.pill .pb.txt-btn{min-width:52px;padding:0 11px;font:600 12px var(--f);background:transparent;border:1px solid var(--pill-bd)}
+.pill .drain{position:absolute;left:0;bottom:0;height:2px;background:var(--acc)}
+.pill .drain.bad{background:var(--rec)}
+.pill .spin{width:18px;height:18px;border-radius:50%;border:2px solid var(--pill-hair);border-top-color:var(--acc);transform:rotate(-40deg)}
+.pill[data-state=transcribing] .glyph{background:transparent}
+.pill .caret{display:inline-block;width:1px;height:12px;background:var(--pill-tx);vertical-align:-2px;margin-left:1px;opacity:.5}
+
+/* wallpaper swatches the pill is judged on */
+.wall{position:relative;border-radius:12px;overflow:hidden;display:grid;place-items:center;padding:26px 0}
+.wall.a{background:radial-gradient(120% 90% at 20% 0%,#25406b 0%,#0d1a2e 55%,#080f1c 100%)}
+.wall.b{background:radial-gradient(120% 90% at 80% 0%,#e8ecf3 0%,#cdd5e2 55%,#b9c3d3 100%)}
+.wall.c{background:
+  linear-gradient(#fbfcfe 0 30%,#f2f5f9 30% 100%)}
+.wall.c:before{content:"";position:absolute;inset:14px;border-radius:8px;background:repeating-linear-gradient(180deg,#eef1f6 0 14px,transparent 14px 30px)}
+.wall .doc{position:relative;width:74%;font-size:12px;color:#5b6472;line-height:2.15}
+.wall .doc b{color:#20293a;font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:start}
+.cell{min-width:0}
+.cell .lab{display:flex;align-items:baseline;gap:8px;margin-bottom:7px;padding-right:3px;font-size:12px;font-weight:600;color:var(--text);flex-wrap:wrap}
+.cell .lab .k{font-size:10.5px;font-weight:600;color:var(--faint);letter-spacing:.04em;text-transform:uppercase}
+.cell .lab .why{margin-left:auto;font-size:11px;font-weight:400;color:var(--faint);white-space:nowrap}
+
+/* ======================================================================= tray */
+.panel{display:flex;align-items:center;gap:14px;height:44px;padding:0 12px;border-radius:10px;font-family:var(--f,"Inter",sans-serif);font-size:12px}
+.panel.l{background:#eff0f1;color:#232629;border:1px solid #d6d8da}
+.panel.d{background:#1b1e23;color:#eff0f1;border:1px solid #2c3038}
+.panel .sp{flex:1 1 auto}
+.panel .app{width:26px;height:26px;border-radius:6px;display:grid;place-items:center;font-size:11px;font-weight:700}
+.panel .clock{font-variant-numeric:tabular-nums;font-weight:600}
+.trayicon{width:22px;height:22px;display:grid;place-items:center}
+.trayicon svg{width:20px;height:20px}
+.panel.l .trayicon svg{color:#31363b}
+.panel.d .trayicon svg{color:#eff0f1}
+.menu{--mbg:#fcfcfc;--mbd:#d8dade;--mtx:#232629;--mmut:#6b7076;--mhl:#2563eb;font-family:var(--f,"Inter",sans-serif);
+  width:268px;border-radius:9px;background:var(--mbg);border:1px solid var(--mbd);box-shadow:0 16px 40px rgba(0,0,0,.32);padding:5px;color:var(--mtx)}
+[data-theme=dark] .menu{--mbg:#23262c;--mbd:#363b44;--mtx:#eff0f1;--mmut:#a2a9b4;--mhl:#2563eb}
+.mhead{display:flex;align-items:baseline;gap:7px;padding:7px 9px 6px;font-size:11.5px;color:var(--mmut)}
+.mhead b{color:var(--mtx);font-weight:600}
+.mi{display:flex;align-items:center;gap:8px;height:29px;padding:0 9px;border-radius:5px;font-size:12.5px}
+.mi svg{width:14px;height:14px;color:var(--mmut)}
+.mi .k{margin-left:auto;font-size:10.5px;color:var(--mmut);font-family:var(--mono)}
+.mi.hl{background:var(--mhl);color:#fff}
+.mi.hl svg,.mi.hl .k{color:#fff}
+.mi.off{opacity:.45}
+.msep{height:1px;background:var(--mbd);margin:5px 7px}
+.mi .check{margin-left:auto}
+.iconrow{display:flex;gap:10px;flex-wrap:wrap}
+.icell{display:flex;flex-direction:column;align-items:center;gap:6px;width:100px}
+.ptile{width:44px;height:44px;border-radius:9px;display:grid;place-items:center;background:#1b1e23;color:#eff0f1;border:1px solid #2c3038}
+.ptile svg{width:20px;height:20px}
+.izoom{width:92px;height:92px;border-radius:12px;display:grid;place-items:center;background:#1b1e23;color:#eff0f1;border:1px solid #2c3038}
+.izoom svg{width:68px;height:68px}
+.ilab{font-size:10.5px;color:var(--faint);font-weight:600;text-align:center;line-height:1.3}
+.ck{width:14px;text-align:center;font-size:12px;font-weight:700;flex:none}
+
+/* =================================================================== coexist */
+.flow{display:grid;grid-template-columns:1fr 34px 1fr;gap:0;align-items:center}
+.fbox{border:1px solid var(--border);background:var(--surface);border-radius:9px;padding:9px 11px;font-size:12px;color:var(--muted)}
+.fbox b{display:block;color:var(--text);font-size:12.5px;font-weight:600;margin-bottom:2px}
+.fbox code{font-size:11px}
+.farrow{display:grid;place-items:center;color:var(--faint);font-size:15px}
+.stack{display:flex;flex-direction:column;gap:8px}
+pre{margin:0;background:var(--surface);border:1px solid var(--border);border-radius:9px;padding:11px 13px;overflow:auto;font:11.5px/1.6 var(--mono);color:var(--text-2)}
+pre .c{color:var(--faint)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}
+@media (max-width:900px){.grid,.two{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 3.2a2.9 2.9 0 0 0-2.9 2.9v5.4a2.9 2.9 0 0 0 5.8 0V6.1A2.9 2.9 0 0 0 12 3.2Z" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M5.6 11.2a6.4 6.4 0 0 0 12.8 0M12 17.9v2.9M8.7 20.8h6.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+  <symbol id="i-mic-fill" viewBox="0 0 24 24"><path d="M12 3.2a2.9 2.9 0 0 0-2.9 2.9v5.4a2.9 2.9 0 0 0 5.8 0V6.1A2.9 2.9 0 0 0 12 3.2Z" fill="currentColor"/><path d="M5.6 11.2a6.4 6.4 0 0 0 12.8 0M12 17.9v2.9M8.7 20.8h6.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.4" fill="currentColor"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.6l4.4 4.4L19 7.4" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 4.6 21 20H3L12 4.6Z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path d="M12 10.2v4.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="17.1" r="1.15" fill="currentColor"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.1" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M12 3.6v2.1M12 18.3v2.1M20.4 12h-2.1M5.7 12H3.6M17.9 6.1l-1.5 1.5M7.6 16.4l-1.5 1.5M17.9 17.9l-1.5-1.5M7.6 7.6 6.1 6.1" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.8 6.8l10.4 10.4M17.2 6.8 6.8 17.2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="10.5" height="10.5" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15.4 6.4H6.6A2.2 2.2 0 0 0 4.4 8.6v8.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-retry" viewBox="0 0 24 24"><path d="M19.2 12a7.2 7.2 0 1 1-2.2-5.2M19.4 4.6v4.2h-4.2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="currentColor"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M4 9.5a12 12 0 0 1 16 0M7 13a8 8 0 0 1 10 0M10 16.4a3.6 3.6 0 0 1 4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="19.3" r="1.3" fill="currentColor"/></symbol>
+  <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.6h3.4L12 5.6v12.8L7.4 14.4H4z" fill="currentColor"/><path d="M15.6 9a4.2 4.2 0 0 1 0 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-mic-busy" viewBox="0 0 24 24"><path d="M12 3.2a2.9 2.9 0 0 0-2.9 2.9v5.4a2.9 2.9 0 0 0 5.8 0V6.1A2.9 2.9 0 0 0 12 3.2Z" fill="currentColor"/><path d="M5.6 11.2a6.4 6.4 0 0 0 12.8 0M12 17.9v2.9M9.7 20.8h4.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="18.7" cy="5.3" r="2.5" fill="currentColor"/></symbol>
+  <symbol id="i-mic-error" viewBox="0 0 24 24"><path d="M12 3.2a2.9 2.9 0 0 0-2.9 2.9v5.4a2.9 2.9 0 0 0 5.8 0V6.1A2.9 2.9 0 0 0 12 3.2Z" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M5.6 11.2a6.4 6.4 0 0 0 12.8 0M12 17.9v2.9M9.7 20.8h4.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path fill-rule="evenodd" d="M18.7 1.3a4.1 4.1 0 1 0 0 8.2 4.1 4.1 0 0 0 0-8.2Zm-.85 1.75h1.7v3.1h-1.7Zm0 4.05h1.7v1.7h-1.7Z" fill="currentColor"/></symbol>
+</defs></svg>
+
+<div class="toggle">
+  <button id="tl" aria-pressed="true" onclick="setTheme('light')">Light</button>
+  <button id="td" aria-pressed="false" onclick="setTheme('dark')">Dark</button>
+</div>
+
+<div class="wrap">
+  <div class="lead"><span class="tag">proposal</span><span class="tag b">#42</span><span class="sub">P8 · Linux half · design only — nothing built, `dictate/` untouched</span></div>
+  <h1>Whisper Dictate — a floating dictation pill, a tray icon, one settings window</h1>
+  <p><b>Today:</b> a shortcut runs <code>dictate.sh</code>, a toast says <code>Listening…</code>, and text appears at the cursor. No window, no timer, no history, no way to see it is working. <b>Proposed:</b> a small always-on-top pill at the bottom of the screen while a take is live, a tray icon for the rest of the time, and one settings window. Same script engine, same config file, same two shortcuts.</p>
+  <p class="cap">Sample data throughout: every transcript, timestamp and recording is invented. The pill and menu are GTK3/Plasma approximations — Plasma draws its own tray menu, and the app inherits the desktop's GTK theme, so exact radii and greys will move a pixel or two.</p>
+
+  <!-- ============================================================ pill states -->
+  <h2>1 · The pill — every state</h2>
+  <p style="margin-bottom:12px">300 × 56 at 1:1, radius 28, bottom-centre of the screen with the pointer, 72 px above the panel. It never takes focus (<code>set_accept_focus(False)</code>), so typing still lands in the window you were in. Shown on both a dark and a light wallpaper because it floats over anything.</p>
+
+  <div class="grid" id="pill-states">
+    <div class="cell">
+      <div class="lab"><span class="k">Listening</span><span class="why">stop is live</span></div>
+      <div class="wall a">
+        <div class="pill" data-state="listening">
+          <div class="lvl"><i style="--h:7"></i><i style="--h:16"></i><i style="--h:22"></i><i style="--h:12"></i><i style="--h:6"></i></div>
+          <div class="txt"><div class="t1">00:12</div><div class="t2">Dictate · Arabic detected</div></div>
+          <button class="pb stop" aria-label="Stop and transcribe"><svg><use href="#i-stop"/></svg></button>
+        </div>
+      </div>
+      <p class="cap">Bars follow the mic level (5 bars, 3 px, RMS from the WAV being written). Timer counts up; language appears once Whisper has one.</p>
+    </div>
+
+    <div class="cell">
+      <div class="lab"><span class="k">Listening · translate</span><span class="why">2nd shortcut</span></div>
+      <div class="wall b">
+        <div class="pill" data-state="listening">
+          <div class="lvl"><i style="--h:6"></i><i style="--h:11"></i><i style="--h:18"></i><i style="--h:9"></i><i style="--h:5"></i></div>
+          <div class="txt"><div class="t1">00:07</div><div class="t2">Translate → English</div></div>
+          <button class="pb stop" aria-label="Stop and translate"><svg><use href="#i-stop"/></svg></button>
+        </div>
+      </div>
+      <p class="cap">Same shape, different second line. The mode is decided when the take starts and cannot change mid-take.</p>
+    </div>
+
+    <div class="cell">
+      <div class="lab"><span class="k">Transcribing</span><span class="why">no cancel</span></div>
+      <div class="wall a">
+        <div class="pill" data-state="transcribing">
+          <div class="glyph"><div class="spin"></div></div>
+          <div class="txt"><div class="t1">Transcribing…</div><div class="t2">7.8 s of audio · large-v3-turbo</div></div>
+          <span style="width:36px"></span>
+        </div>
+      </div>
+      <p class="cap">After 20 s the second line becomes <code>still waiting — the app is busy</code>. Nothing is clickable; cancelling would lose the audio.</p>
+    </div>
+
+    <div class="cell">
+      <div class="lab"><span class="k">Done</span><span class="why">auto-hides 5 s</span></div>
+      <div class="wall b">
+        <div class="pill" data-state="done">
+          <div class="glyph ok"><svg><use href="#i-check"/></svg></div>
+          <div class="txt"><div class="t1">Done · typed</div><div class="t2">“Tomorrow morning we have a meeting with the platform team at ten…”</div></div>
+          <button class="pb txt-btn">Copy</button>
+          <div class="drain" style="width:64%"></div>
+        </div>
+      </div>
+      <p class="cap">The 2 px bar at the bottom is the auto-hide timer; hovering the pill pauses it and clicking Copy pins it. With no <code>wtype</code> it says <code>Copied · press Ctrl+V</code>.</p>
+    </div>
+
+    <div class="cell">
+      <div class="lab"><span class="k">App unreachable</span><span class="why">then a notification</span></div>
+      <div class="wall c">
+        <div class="pill" data-state="error">
+          <div class="glyph bad"><svg><use href="#i-warn"/></svg></div>
+          <div class="txt"><div class="t1">Can't reach the app</div><div class="t2">127.0.0.1:8010</div></div>
+          <button class="pb txt-btn">Retry</button>
+          <div class="drain bad" style="width:38%"></div>
+        </div>
+      </div>
+      <p class="cap">The take is kept as <code>failed.wav</code> and the notification carries the address. Retry re-posts the same audio — nothing is re-recorded.</p>
+    </div>
+
+    <div class="cell">
+      <div class="lab"><span class="k">Couldn't record</span><span class="why">mic / PipeWire</span></div>
+      <div class="wall c">
+        <div class="pill" data-state="error">
+          <div class="glyph bad"><svg><use href="#i-warn"/></svg></div>
+          <div class="txt"><div class="t1">Couldn't record</div><div class="t2">pw-record didn't start</div></div>
+          <button class="pb txt-btn">Retry</button>
+          <div class="drain bad" style="width:52%"></div>
+        </div>
+      </div>
+      <p class="cap">Exit code 2 from the engine, shown as-is. Retry starts a fresh recording.</p>
+    </div>
+
+    <div class="cell">
+      <div class="lab"><span class="k">First run</span><span class="why">no config</span></div>
+      <div class="wall a">
+        <div class="pill" data-state="setup">
+          <div class="glyph cfg"><svg><use href="#i-gear"/></svg></div>
+          <div class="txt"><div class="t1">Set up Whisper Dictate</div><div class="t2">No config yet — two fields</div></div>
+          <button class="pb txt-btn">Open</button>
+        </div>
+      </div>
+      <p class="cap">The first <code>--toggle</code> with no <code>dictate.conf</code> shows this instead of recording, then opens Settings. After Save it never appears again.</p>
+    </div>
+
+    <div class="cell">
+      <div class="lab"><span class="k">Nothing heard</span><span class="why">empty</span></div>
+      <div class="wall b">
+        <div class="pill" data-state="done">
+          <div class="glyph"><svg><use href="#i-mic"/></svg></div>
+          <div class="txt"><div class="t1">Nothing heard</div><div class="t2">0.4 s of audio — try again</div></div>
+          <button class="pb txt-btn">Retry</button>
+          <div class="drain" style="width:78%"></div>
+        </div>
+      </div>
+      <p class="cap">The app's <code>4 · nothing heard</code>, not an error: neutral glyph, no red, nothing typed.</p>
+    </div>
+  </div>
+
+  <!-- ============================================================ pill anatomy -->
+  <h2>2 · The pill at 1:1, with the numbers</h2>
+  <div class="two">
+    <div>
+      <div class="wall a" style="padding:44px 0">
+        <div class="pill" data-state="listening" style="box-shadow:0 0 0 1px rgba(122,167,255,.55),0 12px 32px rgba(9,13,22,.26)">
+          <div class="lvl"><i style="--h:7"></i><i style="--h:16"></i><i style="--h:22"></i><i style="--h:12"></i><i style="--h:6"></i></div>
+          <div class="txt"><div class="t1">00:12</div><div class="t2">Dictate</div></div>
+          <button class="pb stop" aria-label="Stop"><svg><use href="#i-stop"/></svg></button>
+        </div>
+      </div>
+      <p class="cap">Outline = the pill's box, drawn so the radius and padding are readable.</p>
+    </div>
+    <div>
+      <table>
+        <tr><th>Part</th><th>Size</th><th>Rule</th></tr>
+        <tr><td>Pill</td><td class="num">300 × 56 · r 28</td><td>fixed for every state, so it never jumps</td></tr>
+        <tr><td>Padding</td><td class="num">12 left · 10 right</td><td>level/glyph 34 · gap 10 · text · button 36</td></tr>
+        <tr><td>Level</td><td class="num">34 × 24</td><td>5 bars × 3 px, gap 3, 6–22 px tall</td></tr>
+        <tr><td>Timer</td><td class="num">14.5 / 600</td><td>tabular numerals, <code>mm:ss</code></td></tr>
+        <tr><td>Second line</td><td class="num">11.5 / 400</td><td>one line, ellipsis at 172 px</td></tr>
+        <tr><td>Stop</td><td class="num">36 × 36 · r 18</td><td>red fill, white square; 3 px from the edge</td></tr>
+        <tr><td>Drain bar</td><td class="num">2 px</td><td>only when the pill will auto-hide</td></tr>
+        <tr><td>Contrast</td><td class="num">light 6.4 · dark 7.7</td><td>second line on the pill (AA at 11.5 px)</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <!-- ==================================================================== tray -->
+  <h2>3 · The tray icon and its menu</h2>
+  <p>Everything that is not a take lives here: start/stop, the translate mode, the last transcript and Settings. The icon is <b>monochrome and symbolic</b>, so Plasma recolours it for a light or dark panel — the state has to be a <b>shape</b>, never a colour.</p>
+
+  <div class="two" id="tray">
+    <div class="stack">
+      <h3 style="margin:0">Four states · 20 px on the panel, 68 px zoomed</h3>
+      <div class="iconrow">
+        <div class="icell"><div class="ptile"><svg><use href="#i-mic"/></svg></div><div class="izoom"><svg><use href="#i-mic"/></svg></div><div class="ilab">Idle</div></div>
+        <div class="icell"><div class="ptile"><svg><use href="#i-mic-fill"/></svg></div><div class="izoom"><svg><use href="#i-mic-fill"/></svg></div><div class="ilab">Listening</div></div>
+        <div class="icell"><div class="ptile"><svg><use href="#i-mic-busy"/></svg></div><div class="izoom"><svg><use href="#i-mic-busy"/></svg></div><div class="ilab">Transcribing</div></div>
+        <div class="icell"><div class="ptile"><svg><use href="#i-mic-error"/></svg></div><div class="izoom"><svg><use href="#i-mic-error"/></svg></div><div class="ilab">Error</div></div>
+      </div>
+      <div class="panel d" style="height:44px">
+        <span class="sp"></span>
+        <span class="trayicon"><svg><use href="#i-wifi"/></svg></span>
+        <span class="trayicon"><svg><use href="#i-vol"/></svg></span>
+        <span class="trayicon"><svg><use href="#i-mic-fill"/></svg></span>
+        <span class="clock">12:04</span>
+      </div>
+      <div class="panel l" style="height:44px">
+        <span class="sp"></span>
+        <span class="trayicon"><svg><use href="#i-wifi"/></svg></span>
+        <span class="trayicon"><svg><use href="#i-vol"/></svg></span>
+        <span class="trayicon"><svg><use href="#i-mic-fill"/></svg></span>
+        <span class="clock">12:04</span>
+      </div>
+      <p class="cap">In place, on a dark and a light panel. The filled/outline pair reads instantly at 20 px; the busy dot and the error badge are the two that need judging — at 20 px the badge is 7 px wide, which is why open question 4 offers to merge <b>transcribing</b> into <b>listening</b>.</p>
+
+      <table>
+        <tr><th>State</th><th>Shape (24 grid)</th></tr>
+        <tr><td>Idle</td><td>mic outline, 1.9 stroke</td></tr>
+        <tr><td>Listening</td><td>same mic, capsule filled</td></tr>
+        <tr><td>Transcribing</td><td>filled + 5 px dot, top-right</td></tr>
+        <tr><td>Error</td><td>outline + 8 px badge, <b>!</b> knocked out of it</td></tr>
+      </table>
+    </div>
+
+    <div class="stack">
+      <h3 style="margin:0">Menu · idle, and while recording</h3>
+      <div class="menu">
+        <div class="mhead"><b>Whisper Dictate</b> · Idle</div>
+        <div class="mi hl"><svg><use href="#i-mic"/></svg>Start dictation<span class="k">Ctrl+Alt+D</span></div>
+        <div class="mi"><span class="ck">✓</span>Translate into English</div>
+        <div class="msep"></div>
+        <div class="mi"><svg><use href="#i-copy"/></svg>Copy last transcript</div>
+        <div class="mi"><svg><use href="#i-gear"/></svg>Settings…</div>
+        <div class="msep"></div>
+        <div class="mi"><svg><use href="#i-x"/></svg>Quit</div>
+      </div>
+      <div class="menu">
+        <div class="mhead"><b>Whisper Dictate</b> · Listening 00:12</div>
+        <div class="mi hl"><svg><use href="#i-stop"/></svg>Stop and transcribe<span class="k">Ctrl+Alt+D</span></div>
+        <div class="mi"><span class="ck">✓</span>Translate into English</div>
+        <div class="msep"></div>
+        <div class="mi off"><svg><use href="#i-copy"/></svg>Copy last transcript</div>
+        <div class="mi"><svg><use href="#i-gear"/></svg>Settings…</div>
+        <div class="msep"></div>
+        <div class="mi"><svg><use href="#i-x"/></svg>Quit</div>
+      </div>
+      <p class="cap">One item changes with the state; nothing else moves. The checkmark sits in the icon column, as Breeze draws it. The shortcut text is what you bound in KDE — shown for reference, because the app cannot read or set it. <code>Copy last transcript</code> is greyed until there is one.</p>
+    </div>
+  </div>
+
+  <!-- ================================================================ settings -->
+  <h2>4 · Settings — one window, four states</h2>
+  <p style="margin-bottom:12px">Opened from the tray, the pill's first run, or <code>whisper-dictate --settings</code>. Writes the same <code>~/.config/whisper-asr/dictate.conf</code> the script reads (kept <code>0600</code>), so the two can never disagree.</p>
+
+  <div class="grid" id="settings">
+    <div class="cell">
+      <div class="lab"><span class="k">A · Settings</span><span class="why">first run</span></div>
+      <div class="win">
+        <div class="hb"><div class="hb-s"></div><div class="hb-t">Whisper Dictate — Settings</div><div class="hb-s"><button class="ib"><svg><use href="#i-x"/></svg></button></div></div>
+        <div class="wb">
+          <div class="banner"><svg style="width:14px;height:14px"><use href="#i-gear"/></svg>First run — check the address, then press Save.</div>
+          <div class="sec">Connection</div>
+          <div class="group">
+            <div class="row"><div class="row-main"><div class="row-t">App URL</div><div class="row-s">Where Whisper ASR runs.</div></div><input class="ent w-200" value="http://127.0.0.1:8010"></div>
+            <div class="row"><div class="row-main"><div class="row-t">Password</div><div class="row-s">Only if the app has one. Stored 0600.</div></div><input class="ent w-200 mask" value="••••••••"></div>
+          </div>
+          <div class="sec">Dictation</div>
+          <div class="group">
+            <div class="row"><div class="row-main"><div class="row-t">Model</div><div class="row-s">Used for every take.</div></div><span class="combo">large-v3-turbo<svg><use href="#i-chev"/></svg></span></div>
+            <div class="row"><div class="row-main"><div class="row-t">Language</div><div class="row-s">Auto detects each take.</div></div><span class="combo">Auto<svg><use href="#i-chev"/></svg></span></div>
+            <div class="row"><div class="row-main"><div class="row-t">Max seconds</div><div class="row-s">Stops and transcribes at the limit. 0 = no limit.</div></div><input class="ent w-120" value="300" style="text-align:right"></div>
+          </div>
+          <div class="sec">Shortcut</div>
+          <div class="group">
+            <div class="row"><div class="row-main"><div class="row-t">Dictate</div></div><span class="mono-in">whisper-dictate --toggle</span><button class="btn sm"><svg><use href="#i-copy"/></svg>Copy</button></div>
+            <div class="row"><div class="row-main"><div class="row-t">Translate</div></div><span class="mono-in">whisper-dictate --translate</span><button class="btn sm"><svg><use href="#i-copy"/></svg>Copy</button></div>
+          </div>
+          <p class="row-s" style="margin:0">KDE: System Settings → Shortcuts → Add Command. Press once to start, again to stop.</p>
+          <div class="testline"><span class="dot"></span>Test the connection before saving.</div>
+        </div>
+        <div class="foot"><button class="btn">Test connection</button><span class="sp"></span><button class="btn">Cancel</button><button class="btn sug">Save</button></div>
+      </div>
+    </div>
+
+    <div class="cell">
+      <div class="lab"><span class="k">B · Test passed</span><span class="why">test passed</span></div>
+      <div class="win">
+        <div class="hb"><div class="hb-s"></div><div class="hb-t">Whisper Dictate — Settings</div><div class="hb-s"><button class="ib"><svg><use href="#i-x"/></svg></button></div></div>
+        <div class="wb">
+          <div class="sec">Connection</div>
+          <div class="group">
+            <div class="row"><div class="row-main"><div class="row-t">App URL</div><div class="row-s">Where Whisper ASR runs.</div></div><input class="ent w-200" value="http://127.0.0.1:8010"></div>
+            <div class="row"><div class="row-main"><div class="row-t">Password</div><div class="row-s">Only if the app has one. Stored 0600.</div></div><input class="ent w-200 mask" value="••••••••"></div>
+          </div>
+          <div class="sec">Dictation</div>
+          <div class="group">
+            <div class="row"><div class="row-main"><div class="row-t">Model</div><div class="row-s">Used for every take.</div></div><span class="combo">large-v3-turbo<svg><use href="#i-chev"/></svg></span></div>
+            <div class="row"><div class="row-main"><div class="row-t">Language</div><div class="row-s">Auto detects each take.</div></div><span class="combo">Auto<svg><use href="#i-chev"/></svg></span></div>
+            <div class="row"><div class="row-main"><div class="row-t">Max seconds</div><div class="row-s">Stops and transcribes at the limit. 0 = no limit.</div></div><input class="ent w-120" value="300" style="text-align:right"></div>
+          </div>
+          <div class="sec">Shortcut</div>
+          <div class="group">
+            <div class="row"><div class="row-main"><div class="row-t">Dictate</div></div><span class="mono-in">whisper-dictate --toggle</span><button class="btn sm"><svg><use href="#i-copy"/></svg>Copy</button></div>
+            <div class="row"><div class="row-main"><div class="row-t">Translate</div></div><span class="mono-in">whisper-dictate --translate</span><button class="btn sm"><svg><use href="#i-copy"/></svg>Copy</button></div>
+          </div>
+          <div class="testline ok"><span class="dot ok"></span>Connected · large-v3-turbo · 96 ms</div>
+        </div>
+        <div class="foot"><button class="btn">Test connection</button><span class="sp"></span><button class="btn">Cancel</button><button class="btn sug">Save</button></div>
+      </div>
+    </div>
+
+    <div class="cell">
+      <div class="lab"><span class="k">C · Test failed</span><span class="why">wrong password</span></div>
+      <div class="win">
+        <div class="hb"><div class="hb-s"></div><div class="hb-t">Whisper Dictate — Settings</div><div class="hb-s"><button class="ib"><svg><use href="#i-x"/></svg></button></div></div>
+        <div class="wb">
+          <div class="sec">Connection</div>
+          <div class="group">
+            <div class="row"><div class="row-main"><div class="row-t">App URL</div><div class="row-s">Where Whisper ASR runs.</div></div><input class="ent w-200" value="http://127.0.0.1:8010"></div>
+            <div class="row"><div class="row-main"><div class="row-t">Password</div><div class="row-s">Only if the app has one. Stored 0600.</div></div><input class="ent w-200 mask" value="••••••••"></div>
+          </div>
+          <div class="sec">Dictation</div>
+          <div class="group">
+            <div class="row"><div class="row-main"><div class="row-t">Model</div><div class="row-s">Used for every take.</div></div><span class="combo">large-v3-turbo<svg><use href="#i-chev"/></svg></span></div>
+            <div class="row"><div class="row-main"><div class="row-t">Language</div><div class="row-s">Auto detects each take.</div></div><span class="combo">Auto<svg><use href="#i-chev"/></svg></span></div>
+            <div class="row"><div class="row-main"><div class="row-t">Max seconds</div><div class="row-s">Stops and transcribes at the limit. 0 = no limit.</div></div><input class="ent w-120" value="300" style="text-align:right"></div>
+          </div>
+          <div class="sec">Shortcut</div>
+          <div class="group">
+            <div class="row"><div class="row-main"><div class="row-t">Dictate</div></div><span class="mono-in">whisper-dictate --toggle</span><button class="btn sm"><svg><use href="#i-copy"/></svg>Copy</button></div>
+            <div class="row"><div class="row-main"><div class="row-t">Translate</div></div><span class="mono-in">whisper-dictate --translate</span><button class="btn sm"><svg><use href="#i-copy"/></svg>Copy</button></div>
+          </div>
+          <div class="testline bad"><span class="dot bad"></span>Wrong password — the app answered 401.</div>
+        </div>
+        <div class="foot"><button class="btn">Test connection</button><span class="sp"></span><button class="btn">Cancel</button><button class="btn sug">Save</button></div>
+      </div>
+    </div>
+
+    <div class="cell">
+      <div class="lab"><span class="k">D · Saved</span><span class="why">saved</span></div>
+      <div class="win" style="height:auto">
+        <div class="hb"><div class="hb-s"></div><div class="hb-t">Whisper Dictate — Settings</div><div class="hb-s"><button class="ib"><svg><use href="#i-x"/></svg></button></div></div>
+        <div class="wb">
+          <div class="banner" style="background:var(--grn-soft);color:var(--grn)"><svg style="width:14px;height:14px"><use href="#i-check"/></svg>Saved — takes now go to 127.0.0.1:8010.</div>
+          <div class="sec">Connection</div>
+          <div class="group">
+            <div class="row"><div class="row-main"><div class="row-t">App URL</div><div class="row-s">Where Whisper ASR runs.</div></div><input class="ent w-200" value="http://127.0.0.1:8010"></div>
+            <div class="row"><div class="row-main"><div class="row-t">Password</div><div class="row-s">Only if the app has one. Stored 0600.</div></div><input class="ent w-200 mask" value="••••••••"></div>
+          </div>
+          <p class="row-s" style="margin:0">Written to <code>~/.config/whisper-asr/dictate.conf</code> · <code>0600</code>. The shortcuts pick it up on the next press.</p>
+        </div>
+        <div class="foot"><button class="btn">Test connection</button><span class="sp"></span><button class="btn">Close</button></div>
+      </div>
+      <p class="cap">Auto-closes after 1.5 s; the pill shows <code>Done · saved</code> for 2 s if it was reachable from the pill.</p>
+    </div>
+  </div>
+
+  <!-- ================================================================= coexist -->
+  <h2>5 · How the app, the shortcuts and the script fit together</h2>
+  <div id="coexist">
+    <div class="flow" style="margin:10px 0 14px">
+      <div class="stack">
+        <div class="fbox"><b>KDE shortcut</b><code>whisper-dictate --toggle</code></div>
+        <div class="fbox"><b>KDE shortcut</b><code>whisper-dictate --translate</code></div>
+        <div class="fbox"><b>Tray menu / pill</b>start · stop · settings</div>
+        <div class="fbox"><b>App launcher</b><code>whisper-dictate --settings</code></div>
+      </div>
+      <div class="farrow">→</div>
+      <div class="stack">
+        <div class="fbox"><b>One instance, one socket</b><code>$XDG_RUNTIME_DIR/whisper-asr/dictate.sock</code> · the take lock the script already uses. A second press reaches the running app instead of starting a second recorder.</div>
+        <div class="fbox"><b>Not running?</b>the command starts the app (tray + pill), then begins the take. If GTK or Python can't start, it falls back to <code>dictate.sh</code>'s headless take — nothing is lost.</div>
+        <div class="fbox"><b>Engine</b>same <code>pw-record</code> → <code>POST /v1/audio/transcriptions|translations</code> → <code>wtype</code> · same <code>~/.config/whisper-asr/dictate.conf</code> (0600) · same log</div>
+      </div>
+    </div>
+
+    <div class="two">
+      <div>
+        <h3>.desktop entry (application menu)</h3>
+<pre>[Desktop Entry]
+Type=Application
+<b>Name=Whisper Dictate</b>
+Comment=Dictate anywhere with your own Whisper model
+Exec=/home/<span class="c">you</span>/Documents/whisper-asr/dictate/linux/whisper-dictate
+Icon=audio-input-microphone
+Terminal=false
+Categories=Utility;AudioVideo;
+Keywords=dictation;speech;transcribe;whisper;
+StartupWMClass=whisper-dictate
+Actions=Settings;
+
+[Desktop Action Settings]
+Name=Settings
+Exec=/home/<span class="c">you</span>/Documents/whisper-asr/dictate/linux/whisper-dictate --settings</pre>
+        <p class="cap">Install to <code>~/.local/share/applications/</code>. One entry, one optional action; the menu icon is the stock mic, so nothing new is installed.</p>
+      </div>
+      <div>
+        <h3>What stays exactly as it is today</h3>
+        <ul>
+          <li><b>The config file</b> — <code>~/.config/whisper-asr/dictate.conf</code>, <code>0600</code>, same five keys. Settings writes it; the script reads it.</li>
+          <li><b>The log</b> — <code>~/.local/state/whisper-asr/dictate.log</code>, still no transcript and no password.</li>
+          <li><b>Notifications</b> — same <code>Dictation</code> text (<code>Listening…</code>, <code>Done</code>, <code>Copied — press Ctrl+V to paste</code>, <code>Failed: …</code>) so the old muscle memory holds.</li>
+          <li><b>The API contract</b> — <code>/v1/audio/transcriptions</code>, <code>/v1/audio/translations</code>, vocabulary prompt, <code>Authorization: Bearer</code>.</li>
+          <li><b>Exit codes</b> 0/1/2/3/4 — the pill's messages are mapped from them, not invented.</li>
+        </ul>
+        <div class="note"><svg style="width:15px;height:15px;flex:none;color:var(--primary)"><use href="#i-warn"/></svg><div><b>One caveat to accept:</b> KDE's shortcut is set by you in System Settings. The app cannot register or verify it, so the hint in the pill and menu shows the command you bound — it is documentation, not a live binding.</div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================= options -->
+  <h2>6 · The three options</h2>
+  <div class="grid" id="options" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+    <div class="cell">
+      <div class="lab"><span class="k">A · pill + tray + settings</span><span class="why">recommended</span></div>
+      <div class="wall a" style="padding:22px 0 26px">
+        <div class="pill" data-state="listening" style="transform:scale(.86)">
+          <div class="lvl"><i style="--h:8"></i><i style="--h:17"></i><i style="--h:21"></i><i style="--h:11"></i><i style="--h:6"></i></div>
+          <div class="txt"><div class="t1">00:12</div><div class="t2">Dictate</div></div>
+          <button class="pb stop"><svg><use href="#i-stop"/></svg></button>
+        </div>
+      </div>
+      <p class="cap"><b>What Wispr Flow / OpenWhispr feel like.</b> Pill while a take is live, tray for the rest, one window for the three settings that need typing. Effort <b>L</b> (one Python file ~700 lines + 4 SVG icons + .desktop). No installs.</p>
+    </div>
+    <div class="cell">
+      <div class="lab"><span class="k">B · tray + pill, no settings</span><span class="why">lighter</span></div>
+      <div class="wall a" style="padding:22px 0 26px">
+        <div class="pill" data-state="setup" style="transform:scale(.86)">
+          <div class="glyph cfg"><svg><use href="#i-gear"/></svg></div>
+          <div class="txt"><div class="t1">Edit dictate.conf</div><div class="t2">open the file by hand</div></div>
+        </div>
+      </div>
+      <p class="cap">The pill can start/stop and show the last take, but App URL, password and model mean hand-editing a 0600 shell file. Effort <b>M</b>. Cheaper, but the first thing a new machine needs is exactly the thing it lacks.</p>
+    </div>
+    <div class="cell">
+      <div class="lab"><span class="k">C · one normal window</span><span class="why">no floating</span></div>
+      <div class="wall a" style="padding:14px 0">
+        <div class="win" style="width:264px;transform:scale(.9);border-radius:10px">
+          <div class="hb" style="height:34px"><div class="hb-s"></div><div class="hb-t" style="font-size:11.5px">Whisper Dictate</div><div class="hb-s" style="width:26px"><button class="ib" style="width:26px;height:26px"><svg><use href="#i-x"/></svg></button></div></div>
+          <div class="wb" style="padding:10px;gap:8px">
+            <div style="display:flex;align-items:center;gap:7px;font-size:11.5px"><span class="dot live"></span>Listening 00:12</div>
+            <div style="height:30px;border-radius:7px;background:var(--rec);color:#fff;display:grid;place-items:center;font:600 11.5px var(--f)">Stop and transcribe</div>
+            <div style="font-size:10.5px;color:var(--mut);line-height:1.4">“Tomorrow morning we have a meeting with the platform team at ten…”</div>
+          </div>
+        </div>
+      </div>
+      <p class="cap">A 264 × 150 window you must keep in front — and clicking it steals focus, so the text lands in the wrong place unless the app re-focuses the target. Effort <b>M</b>. It is the pill, with the two hard parts (keep-above, no focus) taken away.</p>
+    </div>
+  </div>
+
+  <!-- ==================================================================== copy -->
+  <h2>7 · Exact copy</h2>
+  <table id="copy">
+    <tr><th>Where</th><th>Copy</th></tr>
+    <tr><td>Pill · listening</td><td><code>00:12</code> / <code>Dictate</code> · <code>Translate → English</code> · stop button label <code>Stop and transcribe</code></td></tr>
+    <tr><td>Pill · transcribing</td><td><code>Transcribing…</code> / <code>7.8 s of audio · large-v3-turbo</code>; after 20 s: <code>still waiting — the app is busy</code></td></tr>
+    <tr><td>Pill · done</td><td><code>Done · typed</code> / the first 60 characters in quotes; button <code>Copy</code>; no <code>wtype</code>: <code>Copied</code> / <code>press Ctrl+V to paste</code></td></tr>
+    <tr><td>Pill · errors</td><td><code>Can't reach the app</code> / <code>127.0.0.1:8010</code> · <code>Couldn't record</code> / <code>pw-record didn't start</code> · <code>Nothing heard</code> / <code>0.4 s of audio — try again</code></td></tr>
+    <tr><td>Pill · first run</td><td><code>Set up Whisper Dictate</code> / <code>No config yet — two fields</code> · button <code>Open</code></td></tr>
+    <tr><td>Tray header</td><td><code>Whisper Dictate</code> · <code>Idle</code> / <code>Listening 00:12</code> / <code>Transcribing…</code> / <code>Can't reach the app</code></td></tr>
+    <tr><td>Tray items</td><td><code>Start dictation</code> → <code>Stop and transcribe</code> → <code>Transcribing…</code> (disabled) · <code>Translate into English</code> · <code>Copy last transcript</code> · <code>Settings…</code> · <code>Quit</code></td></tr>
+    <tr><td>Settings</td><td><code>Whisper Dictate — Settings</code> · <code>App URL</code> <code>Where Whisper ASR runs.</code> · <code>Password</code> <code>Only if the app has one. Stored 0600.</code> · <code>Model</code> <code>Used for every take.</code> · <code>Language</code> <code>Auto detects each take.</code> · <code>Max seconds</code> <code>Stops and transcribes at the limit. 0 = no limit.</code> · <code>Shortcut</code> · <code>Test connection</code> <code>Cancel</code> <code>Save</code></td></tr>
+    <tr><td>Settings · test</td><td><code>Connected · large-v3-turbo · 96 ms</code> / <code>Can't reach http://127.0.0.1:8010</code> / <code>Wrong password — the app answered 401.</code></td></tr>
+    <tr><td>Settings · first run</td><td><code>First run — check the address, then press Save.</code></td></tr>
+    <tr><td>Settings · saved</td><td><code>Saved — takes now go to 127.0.0.1:8010.</code></td></tr>
+    <tr><td>Notification</td><td><code>Listening… press the shortcut again to stop</code> · <code>Done</code> · <code>Can't reach http://127.0.0.1:8010 — is the app running?</code> · <code>Failed: …</code></td></tr>
+  </table>
+
+  <h2>8 · Accessibility &amp; platform notes</h2>
+  <ul>
+    <li><b>Contrast:</b> pill second line 6.4:1 light / 7.7:1 dark; timer and title 15:1+; stop button 3.8:1 as an icon (needs 3:1). Error red is never the only signal — every error also has a word and a glyph.</li>
+    <li><b>Focus:</b> the pill sets <code>accept_focus(False)</code> + <code>focus_on_map(False)</code> + <code>skip_taskbar_hint</code>; it must be reachable by mouse only. Its buttons are 36 px — pointer targets, not touch, but not tiny.</li>
+    <li><b>Screen readers:</b> the pill's text is real GTK labels (readable); the tray menu is a real <code>Gtk.Menu</code>; the status line in Settings is a label, not a colour swatch.</li>
+    <li><b>Keyboard:</b> Enter/Space on the pill's focused button stops a take; Esc in Settings closes without saving. The pill itself never grabs a global key.</li>
+    <li><b>Scaling:</b> sizes are GTK units, so 125 %/150 % scale with the session; nothing assumes a pixel grid. The pill is 300 GTK px = 375 physical px at 125 %.</li>
+    <li><b>XWayland:</b> the pill needs <code>GDK_BACKEND=x11</code> for <code>set_keep_above(True)</code> and <code>move()</code>; under Wayland native those are silently ignored. If the pill can't stay above (fullscreen window, KWin rule), the tray icon still shows Listening and the notification carries Stop.</li>
+  </ul>
+</div>
+
+<script>
+function setTheme(t){
+  document.documentElement.dataset.theme=t;
+  document.getElementById('tl').setAttribute('aria-pressed',t==='light');
+  document.getElementById('td').setAttribute('aria-pressed',t==='dark');
+}
+const q=new URLSearchParams(location.search).get('theme');
+if(q)setTheme(q);
+</script>
+</body>
+</html>
