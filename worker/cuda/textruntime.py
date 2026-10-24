@@ -1,18 +1,18 @@
-"""The built-in text model's runtime (llama.cpp via `llama-cpp-python`) — stage-1 skeleton.
+"""The built-in text model's runtime (llama.cpp via `llama-cpp-python`).
 
 Design #44, owner decision 2026-10-24: the runtime lives **inside the CUDA worker image** (the pinned
 prebuilt CUDA wheel in `Dockerfile.api`), never on the host. Weights are GGUF files under
 `TEXT_MODELS_DIR` (`/models/text` = `worker/cuda/models/text`, a volume).
 
-What exists here (stage 1): capability probe, lazy load/unload hooks, the idle unload, and the one GPU
-lock the text model shares with faster-whisper — so the two can never be running at the same time. There
-are **no routes** yet: `POST /text/generate` (and the download routes) are stage 2, which is why
-`WIRED` is False and `/health` reports `text_model.supported: false` even when the wheel is installed.
-Flipping `WIRED` without the route would make the app offer Built-in and then fail, so it is a one-line
-change made together with the route, never on its own.
+Capability probe, lazy load/unload, one-shot chat generation, the idle unload, and the one GPU lock this
+shares with faster-whisper — so Whisper and the text model are never *running* at the same time. The
+routes (`POST /text/generate`, `/text/unload`, `/text/download*`) are registered in `server.py`, which is
+why `WIRED` is True: it is flipped exactly when those routes exist, so nothing offers Built-in before it
+can answer.
 """
 import gc
 import logging
+import os
 import threading
 import time
 
@@ -23,8 +23,78 @@ log = logging.getLogger("asr-api.textruntime")
 PACKAGE = "llama-cpp-python"
 RUNTIME_NAME = "llama.cpp"
 
-# Stage 2 flips this when `POST /text/generate` (and the download routes) are registered on the app.
-WIRED = False
+# True once `server.py` registers `/text/generate` and the `/text/download*` routes: `supported` in
+# `/health` is the wheel + GPU offload + this flag, so a client is never offered a dead Built-in button.
+WIRED = True
+
+# Sampling for a clean-up: deterministic. The prompt carries the "only fix names/punctuation" instruction,
+# so temperature 0 keeps a re-run from inventing different words — and the seed is pinned too, because
+# llama.cpp's default (-1 = random) still let two runs of the same 6 000-character Arabic batch answer
+# differently (one kept every `[n]` line, one dropped the numbers after fifteen lines).
+TEMPERATURE = 0.0
+SEED = 0
+
+# The context a loaded GGUF gets. Owner decision 2026-10-24: one of 8K / 16K / 32K (`textmodels.CTX_OPTIONS`),
+# **16K by default** via `TEXT_N_CTX` — never a hard-coded one-off. 4096 could not round-trip the app's own
+# batches: it sends up to `MAX_BATCH_CHARS = 6000` characters and asks for `1024 + len // 2` tokens
+# (cleanup.py), and Arabic is ~2 characters per token, so the reply was silently clamped to `n_ctx - prompt`,
+# stopped mid-line and the batch was counted failed. The routes derive their 413 bounds and the `max_tokens`
+# ceiling from the **active** context, so the two can never drift apart; oversized input is refused, never
+# truncated. The KV cache is the only context-dependent part of the footprint (`textmodels.context_options`).
+DEFAULT_N_CTX = textmodels.DEFAULT_N_CTX
+CTX_OPTIONS = textmodels.CTX_OPTIONS
+CTX_MARGIN_TOKENS = 256      # the chat template's own tokens, plus room for llama.cpp's own accounting
+CHARS_PER_TOKEN = 2          # the worst case we plan for (Arabic/CJK ~2, English ~4): never optimistic
+MIN_REPLY_TOKENS = 256       # a prompt that leaves less than this for the answer is not worth sending
+MAX_SYSTEM_CHARS = 8000      # the instruction block stays small; the app's own is ~400 characters
+SAFE_REPLY_TOKENS = 1024     # the app asks for `1024 + len // 2` back (cleanup.max_tokens_for)
+
+_warned_ctx: set[str] = set()
+
+
+def configured_n_ctx() -> int:
+    """The context from `TEXT_N_CTX`: one of the offered options, else 16K with one warning (never raises)."""
+    raw = os.environ.get("TEXT_N_CTX")
+    if raw is None or not raw.strip():
+        return DEFAULT_N_CTX
+    try:
+        value = int(float(raw))
+    except (TypeError, ValueError):
+        value = None
+    if value not in CTX_OPTIONS:
+        if raw not in _warned_ctx:
+            _warned_ctx.add(raw)
+            log.warning("TEXT_N_CTX=%r is not one of %s; using %d", raw, list(CTX_OPTIONS), DEFAULT_N_CTX)
+        return DEFAULT_N_CTX
+    return value
+
+
+def prompt_tokens(system: str, user: str) -> int:
+    """A conservative token count for one request: 2 characters per token, plus the template's own."""
+    return (len(system) + len(user) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN + CTX_MARGIN_TOKENS
+
+
+def max_reply_tokens(system: str, user: str, n_ctx: int = DEFAULT_N_CTX) -> int:
+    """The largest `max_tokens` this prompt can ask for and still keep the whole reply in `n_ctx`."""
+    return max(0, int(n_ctx) - prompt_tokens(system, user))
+
+
+def max_user_chars(system: str = "", n_ctx: int = DEFAULT_N_CTX) -> int:
+    """The longest `user` accepted next to `system`: the context minus a minimal but usable reply."""
+    available = int(n_ctx) - prompt_tokens(system, "") - MIN_REPLY_TOKENS
+    return max(0, available) * CHARS_PER_TOKEN
+
+
+def safe_input_chars(system: str = "", n_ctx: int = DEFAULT_N_CTX) -> int:
+    """The longest `user` that still leaves the reply the app asks for (`1024 + len // 2`).
+
+    One user character costs one unit of `len + system / 2 + 1280 <= n_ctx`, so this is a character count
+    directly, and a non-empty `system` lowers it by half its length. It is **smaller** than the hard bound
+    (`max_user_chars`, which answers 413): a batch sized to that bound would be refused for its `max_tokens`
+    because only `MIN_REPLY_TOKENS` would be left. This is the figure the console batches to.
+    """
+    head = CTX_MARGIN_TOKENS + (len(system) + 1) // 2 + SAFE_REPLY_TOKENS
+    return max(0, int(n_ctx) - head)
 
 
 class TextRuntime:
@@ -34,9 +104,14 @@ class TextRuntime:
     `/health` stays answerable while a model loads (same split as `modelcache.ModelCache`).
     """
 
-    def __init__(self, gpu_lock: threading.Lock, idle_unload_min: float = 5.0, loader=None):
+    def __init__(self, gpu_lock: threading.Lock, idle_unload_min: float = 5.0, loader=None,
+                 generator=None, n_ctx: int | None = None):
         self.gpu = gpu_lock
         self.idle_unload_min = float(idle_unload_min)
+        # The active context: `TEXT_N_CTX` when nothing is passed. Everything context-dependent (the 413
+        # bounds, the `max_tokens` ceiling, the VRAM pre-flight, the published `n_ctx`/KV costs) reads this,
+        # so a per-model setting only has to set it — there is no second copy of the numbers.
+        self.n_ctx = int(n_ctx or configured_n_ctx())
         self._meta = threading.Lock()
         self._model = None
         self._model_id: str | None = None
@@ -45,7 +120,8 @@ class TextRuntime:
         self._caps: dict | None = None
         self._caps_lock = threading.Lock()
         self._loader = loader or self._load
-        self.evicted_whisper = False        # set by stage 2 when a request had to release Whisper
+        self._generator = generator or self._generate
+        self.evicted_whisper = False        # set per request that had to release Whisper (also in /health)
 
     # ---------------------------------------------------------------- capabilities
     def _probe(self) -> dict:
@@ -83,6 +159,11 @@ class TextRuntime:
             "installed": bool(caps.get("installed")),
             "gpu_offload": caps.get("gpu_offload"),
             "wired": WIRED,
+            "n_ctx": self.n_ctx,
+            "n_ctx_options": list(CTX_OPTIONS),
+            "n_ctx_default": DEFAULT_N_CTX,
+            "max_input_chars": max_user_chars("", self.n_ctx),
+            "safe_batch_chars": safe_input_chars("", self.n_ctx),
             "error": caps.get("error"),
         }
 
@@ -92,7 +173,7 @@ class TextRuntime:
         from llama_cpp import Llama
         path = textmodels.path(model_id)
         t0 = time.time()
-        model = Llama(model_path=str(path), n_gpu_layers=-1, n_ctx=4096, verbose=False)
+        model = Llama(model_path=str(path), n_gpu_layers=-1, n_ctx=self.n_ctx, verbose=False)
         log.info("text model %s loaded from %s in %.1fs", model_id, path, time.time() - t0)
         return model
 
@@ -137,6 +218,37 @@ class TextRuntime:
         log.info("text model %s unloaded (%s)", model_id, reason)
         return True
 
+    # ---------------------------------------------------------------- generation
+    def _generate(self, model, messages, max_tokens: int) -> str:
+        """One chat completion. Blocking (the GPU runs it); caller holds `self.gpu`."""
+        out = model.create_chat_completion(
+            messages=messages, max_tokens=max_tokens, temperature=TEMPERATURE, seed=SEED,
+        )
+        try:
+            return str(out["choices"][0]["message"]["content"] or "")
+        except (KeyError, IndexError, TypeError) as exc:
+            raise RuntimeError(f"unexpected llama.cpp response: {str(out)[:200]}") from exc
+
+    def generate(self, model_id: str, system: str, user: str, max_tokens: int = 1024) -> tuple[str, float]:
+        """Load if needed, then answer one clean-up batch. Caller must hold `self.gpu`.
+
+        Returns `(text, seconds)`. Raises `FileNotFoundError` (503), whatever the loader/generator raised
+        (500, or 507 for a CUDA failure — the server maps that).
+        """
+        t0 = time.time()
+        model = self.load(model_id)
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        try:
+            text = self._generator(model, messages, max_tokens)
+        except Exception as exc:  # noqa: BLE001 - recorded for /health, then reported to the caller
+            with self._meta:
+                self._error = f"{type(exc).__name__}: {exc}"[:300]
+            raise
+        with self._meta:
+            self._used = time.time()
+            self._error = None
+        return text, round(time.time() - t0, 3)
+
     def maybe_idle_unload(self) -> bool:
         """Unload after `idle_unload_min` without a generation; skipped while a request holds the GPU."""
         if self.idle_unload_min <= 0:
@@ -176,7 +288,7 @@ class TextRuntime:
             "model": model_id,
             "idle_unload_min": self.idle_unload_min,
             "last_used_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(used)) if used else None,
-            # stage 2 owns this flag's lifecycle: it is set per request that had to release Whisper
+            # set by the /text/generate path when that request had to release Whisper
             "evicted_whisper": bool(self.evicted_whisper),
             "error": error,
         }

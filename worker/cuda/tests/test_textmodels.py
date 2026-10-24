@@ -192,7 +192,7 @@ class RegistryTest(unittest.TestCase):
             self.assertEqual(three["size_bytes"], 2_104_932_768)
             self.assertEqual(three["download"]["status"], "idle")
             self.assertEqual(set(three), {
-                "id", "label", "quant", "repo", "size_bytes", "peak_mb", "need_mb",
+                "id", "label", "quant", "repo", "size_bytes", "peak_mb", "need_mb", "kv_mb",
                 "min_total_mb", "licence", "runtime", "installed", "verified", "checksum_checked",
                 "loaded", "default", "allowed", "path", "download"})
             known = textmodels.get("text-qwen2.5-3b-q4")
@@ -290,15 +290,16 @@ class RuntimeSkeletonTest(unittest.TestCase):
         self.assertFalse(info["installed"])
 
     def test_supported_needs_the_route_not_only_the_wheel(self):
-        """Installed + offload is not enough: until stage 2 registers /text/generate, nothing may offer it."""
+        """Installed + offload is not enough: `WIRED` is the flag that says the routes exist (stage 2)."""
         rt = self.runtime()
         with patch.object(rt, "_probe", return_value={"installed": True, "version": "0.3.36",
                                                       "gpu_offload": True}):
             caps = rt.capabilities(refresh=True)
             self.assertTrue(caps["gpu_offload"])
-            self.assertFalse(rt.ready())
-            with patch.object(textruntime, "WIRED", True):
-                self.assertTrue(rt.ready())
+            self.assertTrue(textruntime.WIRED, "stage 2 registers /text/generate, so it must be wired")
+            self.assertTrue(rt.ready())
+            with patch.object(textruntime, "WIRED", False):
+                self.assertFalse(rt.ready())
 
 
 class HealthBlockTest(unittest.TestCase):
@@ -359,7 +360,8 @@ class HealthBlockTest(unittest.TestCase):
         block = health["text_model"]
         self.assertEqual(set(block), {
             "supported", "band", "reason", "mem_kind", "gpu_name", "total_mb", "free_mb", "used_mb",
-            "min_total_mb", "tight_total_mb", "large_total_mb", "headroom_mb", "need_mb",
+            "min_total_mb", "tight_total_mb", "large_total_mb", "headroom_mb", "need_mb", "n_ctx",
+            "max_input_chars", "safe_batch_chars", "context_options",
             "whisper_mb", "whisper_worst_mb", "whisper_need_mb", "runtime", "model", "models",
             "models_root", "download", "loaded", "evicted_whisper", "unload_whisper",
             "unload_default"})
@@ -380,10 +382,14 @@ class HealthBlockTest(unittest.TestCase):
         self.assertIsNone(block["whisper_mb"])                   # nothing resident
         self.assertEqual(block["models_root"], self.text_root)
 
-    def test_supported_is_false_until_stage_2_wires_the_route(self):
+    def test_supported_follows_the_wired_flag(self):
         health, _system = self.block()
         self.assertTrue(health["text_model"]["runtime"]["installed"])
         self.assertTrue(health["text_model"]["runtime"]["gpu_offload"])
+        self.assertTrue(health["text_model"]["runtime"]["wired"])       # stage 2: the route exists
+        self.assertIs(health["text_model"]["supported"], True)
+        with patch.object(textruntime, "WIRED", False):
+            health, _system = self.block()
         self.assertFalse(health["text_model"]["runtime"]["wired"])
         self.assertIs(health["text_model"]["supported"], False)
 
@@ -489,6 +495,101 @@ class HealthBlockTest(unittest.TestCase):
                                     "downloadable"})           # the Whisper rows did not change
         self.assertIn("text_model", system)
         self.assertEqual(system["model"], "large-v3-turbo")
+
+
+class ContextTest(unittest.TestCase):
+    """`TEXT_N_CTX` (8K / 16K / 32K, 16K default) and the KV-cache cost the console shows (#44 C1).
+
+    Owner decision 2026-10-24: the context is a choice, not a constant, and it is **not** hard-coded: the
+    runtime reads it, the routes derive their limits from it, and `/health` publishes it with the cost of
+    every option (LM-Studio-style `16K · +0.6 GB`).
+    """
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="text-models-")
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        patcher = patch.dict(os.environ, {"TEXT_MODELS_DIR": self.root})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_offered_contexts_and_the_default(self):
+        self.assertEqual(textmodels.CTX_OPTIONS, (8192, 16384, 32768))
+        self.assertEqual(textmodels.DEFAULT_N_CTX, 16384)          # not 8192: the app's Arabic batches
+        self.assertEqual(textruntime.configured_n_ctx(), 16384)    # need room for the whole reply
+
+    def test_env_picks_one_of_the_options_and_ignores_anything_else(self):
+        for value in ("8192", "16384", "32768"):
+            with patch.dict(os.environ, {"TEXT_N_CTX": value}):
+                self.assertEqual(textruntime.configured_n_ctx(), int(value))
+        textruntime._warned_ctx.clear()
+        for bad in ("4096", "64000", "lots"):
+            with patch.dict(os.environ, {"TEXT_N_CTX": bad}):
+                with self.assertLogs("asr-api.textruntime", level="WARNING"):
+                    self.assertEqual(textruntime.configured_n_ctx(), 16384)
+        with patch.dict(os.environ, {"TEXT_N_CTX": "  "}):     # unset/blank: the default, no warning
+            self.assertEqual(textruntime.configured_n_ctx(), 16384)
+        textruntime._warned_ctx.clear()
+
+    def test_the_runtime_reads_the_configured_context(self):
+        with patch.dict(os.environ, {"TEXT_N_CTX": "32768"}):
+            rt = textruntime.TextRuntime(threading.Lock())
+        self.assertEqual(rt.n_ctx, 32768)
+        info = rt.info()
+        self.assertEqual((info["n_ctx"], info["n_ctx_default"], info["n_ctx_options"]),
+                         (32768, 16384, [8192, 16384, 32768]))
+        self.assertEqual(info["max_input_chars"], textruntime.max_user_chars("", 32768))
+        self.assertEqual(info["safe_batch_chars"], textruntime.safe_input_chars("", 32768))
+        # an explicit value wins (the per-model setting will pass one)
+        self.assertEqual(textruntime.TextRuntime(threading.Lock(), n_ctx=8192).n_ctx, 8192)
+
+    def test_kv_cache_and_footprint_per_context(self):
+        """Measured on the real 3B GGUF: 2623 / 3171 / 4291 MB above the idle card (8K / 16K / 32K).
+
+        The published peaks are those numbers rounded up, so a pre-flight never under-estimates.
+        """
+        three = textmodels.get("text-qwen2.5-3b-q4")
+        seven = textmodels.get("text-qwen2.5-7b-q4")
+        self.assertEqual([three.kv_mb(n) for n in textmodels.CTX_OPTIONS], [576, 1152, 2304])
+        self.assertEqual([seven.kv_mb(n) for n in textmodels.CTX_OPTIONS], [896, 1792, 3584])
+        self.assertEqual([three.peak_mb(n) for n in textmodels.CTX_OPTIONS], [2636, 3212, 4364])
+        self.assertEqual([seven.peak_mb(n) for n in textmodels.CTX_OPTIONS], [5978, 6874, 8666])
+        for n_ctx, measured in zip(textmodels.CTX_OPTIONS, (2623, 3171, 4291)):
+            self.assertGreaterEqual(three.peak_mb(n_ctx), measured, n_ctx)   # never optimistic
+        # the VRAM a load needs = peak + the runtime reserve, and it follows the context
+        self.assertEqual(textmodels.need_mb("text-qwen2.5-3b-q4", 8192), 2636 + 1700)
+        self.assertEqual(textmodels.need_mb("text-qwen2.5-3b-q4"), 3212 + 1700)     # the 16K default
+        self.assertEqual(textmodels.policy(8188, n_ctx=8192)["need_mb"], 4336)
+        self.assertEqual(textmodels.policy(8188, n_ctx=8192)["n_ctx"], 8192)
+
+    def test_context_options_are_published_with_their_cost(self):
+        options = textmodels.context_options("text-qwen2.5-3b-q4", 16384)
+        self.assertEqual([o["n_ctx"] for o in options], [8192, 16384, 32768])
+        self.assertEqual([o["kv_mb"] for o in options], [576, 1152, 2304])
+        self.assertEqual([o["total_mb"] for o in options], [2636, 3212, 4364])
+        self.assertEqual([o["default"] for o in options], [False, True, False])
+        self.assertEqual([o["active"] for o in options], [False, True, False])
+        self.assertEqual(set(options[0]), {"n_ctx", "kv_mb", "total_mb", "default", "active"})
+
+    def test_health_publishes_the_active_context_and_the_input_ceiling(self):
+        gpu = {"gpu": "NVIDIA GeForce RTX 4070 Laptop GPU", "vram_total_mb": 8188,
+               "vram_free_mb": 7788, "vram_used_mb": 400, "util_pct": 3, "temp_c": 48}
+        rt = textruntime.TextRuntime(threading.Lock(), n_ctx=32768)
+        with patch.object(server, "TEXT_RUNTIME", rt):
+            with patch.object(server, "_sys", lambda: dict(gpu)):
+                with patch.object(rt, "_probe", return_value={"installed": True, "version": "0.3.16",
+                                                              "gpu_offload": True}):
+                    rt.capabilities(refresh=True)
+                    block = server.health()["text_model"]
+        self.assertEqual(block["n_ctx"], 32768)
+        self.assertEqual(block["runtime"]["n_ctx"], 32768)
+        self.assertEqual(block["max_input_chars"], textruntime.max_user_chars("", 32768))
+        self.assertEqual(block["safe_batch_chars"], textruntime.safe_input_chars("", 32768))
+        self.assertEqual([o["kv_mb"] for o in block["context_options"]], [576, 1152, 2304])
+        self.assertEqual([o["active"] for o in block["context_options"]], [False, False, True])
+        # the row and the block agree: one context, one set of numbers
+        row = next(m for m in block["models"] if m["id"] == "text-qwen2.5-3b-q4")
+        self.assertEqual(row["peak_mb"], 4364)
+        self.assertEqual(block["need_mb"], 4364 + 1700)
 
 
 if __name__ == "__main__":

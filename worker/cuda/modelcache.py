@@ -69,6 +69,10 @@ def _is_cuda_error(exc: Exception) -> bool:
     return any(marker in text for marker in _CUDA_MARKERS)
 
 
+# Public name for callers outside this module (the text-model path in server.py maps a CUDA failure to 507).
+is_cuda_error = _is_cuda_error
+
+
 class ModelCache:
     """Up to `max_loaded` models stay loaded (LRU), each unloaded after `idle_unload_min` idle minutes."""
 

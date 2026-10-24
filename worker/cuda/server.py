@@ -12,11 +12,20 @@ Model management (this worker's own, at the origin):
   POST /download/cancel             -> stop it and remove the partial files
   POST /config                      -> {"idle_unload_min": n}
 
-Built-in text model (#44, stage 1): the decision lives in the additive `text_model` block of `/health`
-and `/api/system` (band `off|swap|room|unknown`, the card's exact `reason`, the thresholds, the runtime
-probe and the model rows). `textmodels.policy()` owns the bands; the app only renders them. Loading and
-`POST /text/generate` are stage 2 (`textruntime.py` has the hooks; its `WIRED` flag keeps
-`text_model.supported` false until the route exists).
+Built-in text model (#44): the decision lives in the additive `text_model` block of `/health` and
+`/api/system` (band `off|swap|room|unknown`, the card's exact `reason`, the thresholds, the runtime probe
+and the model rows). `textmodels.policy()` owns the bands; the app only renders them. Its own routes:
+
+  POST   /text/generate            {"system","user","max_tokens"?,"model"?,"unload_whisper"?}
+  POST   /text/unload              -> {"ok", "loaded": false, "freed_mb"}
+  POST   /text/download            {"model_id"?} -> the text download state
+  POST   /text/download/cancel     -> the text download state
+  DELETE /text/model               {"model_id"?} -> {"ok", "removed"}
+
+`/text/generate` runs on a worker thread and takes the same `_model_lock` as a transcription, so Whisper
+and the text model are never running together. On a `swap` card it releases Whisper first (that is what
+makes an 8 GB card usable); with `unload_whisper:false` it does not, and answers `risk:true` so the app can
+show the confirm copy.
 
 Dashboard surface:
   GET    /                          -> dashboard (static/index.html)
@@ -55,6 +64,7 @@ from fastapi.staticfiles import StaticFiles
 
 import modelcache
 import models
+import textdownloader
 import textmodels
 import textruntime
 from downloader import DownloadBusy, DownloadNotAllowed, Downloader
@@ -72,6 +82,12 @@ MAX_LOADED = int(os.environ.get("WHISPER_MAX_LOADED", "1"))   # 1 = never two CU
                                                              # opt-in and needs the free VRAM for both
 IDLE_UNLOAD_MIN = float(os.environ.get("WHISPER_IDLE_UNLOAD_MIN", "5"))
 TEXT_IDLE_UNLOAD_MIN = float(os.environ.get("TEXT_IDLE_UNLOAD_MIN", "5"))
+# How long /text/generate waits for the GPU before answering 409 (`busy: a transcription is running`):
+# a clean-up runs during a gap between jobs, so waiting one short request is fine, a whole transcription is not.
+TEXT_WAIT_S = float(os.environ.get("TEXT_WAIT_S", "20"))
+# A model-file DELETE only needs the lock long enough to re-check "is it loaded" and unlink the folder, so it
+# must not sit behind a transcription: a couple of seconds, then 409 and the console retries.
+TEXT_DELETE_WAIT_S = 2.0
 PORT = int(os.environ.get("PORT", "9000"))
 VAD = os.environ.get("WHISPER_VAD", "1") != "0"
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "200"))
@@ -88,6 +104,7 @@ CACHE = ModelCache(_model_lock, DEVICE, COMPUTE, max_loaded=MAX_LOADED, idle_unl
 DOWNLOAD = Downloader()
 # Built-in clean-up model (#44): shares `_model_lock` with Whisper, so the two are never running at once.
 TEXT_RUNTIME = textruntime.TextRuntime(_model_lock, idle_unload_min=TEXT_IDLE_UNLOAD_MIN)
+TEXT_DOWNLOAD = textdownloader.TextDownloader(card_total=lambda: _card(_sys())[0])
 
 # ---------------------------------------------------------------- job store
 
@@ -385,15 +402,37 @@ def _whisper_sizes() -> tuple[int | None, int | None, int | None]:
 # Last card we could read, so a single timed-out `nvidia-smi` (it has a 4 s timeout and the worker polls
 # /health while the GPU is busy) cannot flip the band to "unknown" and disable Built-in mid-session.
 _last_card: dict = {"total_mb": None, "gpu_name": None}
+# The same for the free figure: a busy card makes `nvidia-smi` time out, and loading a GGUF blind can abort
+# the process (a ggml allocation failure is not a catchable exception), so a `swap` card refuses instead.
+_last_free: dict = {"free_mb": None}
 
 
 def _card(info: dict) -> tuple[int | None, str | None]:
     """This card's total memory (MB) and name, falling back to the last value that was readable."""
+    free = info.get("vram_free_mb")
+    if free is not None:
+        _last_free["free_mb"] = int(free)
     total = info.get("vram_total_mb")
     if total:
         _last_card.update(total_mb=int(total), gpu_name=info.get("gpu"))
         return int(total), info.get("gpu")
     return _last_card["total_mb"], _last_card["gpu_name"] or info.get("gpu")
+
+
+def _free_vram(tight: bool) -> int | None:
+    """Free VRAM in MB: `nvidia-smi` now, else the last readable figure (`None` when it never was).
+
+    `tight` means only a card with room may use the remembered figure: an `off`/`swap`/`unknown` card may
+    not load blind, because a ggml allocation failure is `abort()`, not a catchable exception, so the
+    worker would die instead of answering 507.
+    """
+    fresh = modelcache.free_vram_mb()
+    if fresh is not None:
+        _last_free["free_mb"] = int(fresh)
+        return int(fresh)
+    if tight:
+        return None
+    return _last_free["free_mb"]
 
 
 def _text_model() -> dict:
@@ -407,7 +446,9 @@ def _text_model() -> dict:
     total, gpu_name = _card(info)
     resident_mb, worst_mb, worst_need = _whisper_sizes()
     stats = TEXT_RUNTIME.stats()
-    p = textmodels.policy(total, worst_mb, mem_kind="vram")
+    n_ctx = TEXT_RUNTIME.n_ctx
+    p = textmodels.policy(total, worst_mb, mem_kind="vram", n_ctx=n_ctx)
+    download = TEXT_DOWNLOAD.snapshot()          # status/bytes/total/error, live bytes while running
     return {
         "supported": TEXT_RUNTIME.ready(),
         "band": p["band"],
@@ -422,15 +463,24 @@ def _text_model() -> dict:
         "large_total_mb": p["large_total_mb"],
         "headroom_mb": p["headroom_mb"],
         "need_mb": p["need_mb"],
+        "n_ctx": n_ctx,
+        # The longest `user` this worker accepts at the active context with an empty system prompt (the
+        # hard bound: past it is 413) and the smaller figure the console should batch to, which still
+        # leaves the `1024 + len // 2` reply the app asks for. Both shrink by half a character per
+        # character of `system`.
+        "max_input_chars": textruntime.max_user_chars("", n_ctx),
+        "safe_batch_chars": textruntime.safe_input_chars("", n_ctx),
+        # The context choices with their KV-cache cost, so the card can show "16K · +0.6 GB".
+        "context_options": textmodels.context_options(textmodels.default_id(), n_ctx),
         "whisper_mb": resident_mb,               # what a swap releases right now
         "whisper_worst_mb": p["whisper_worst_mb"],   # what the band was decided from (largest installed)
         "whisper_need_mb": worst_need,
         "runtime": TEXT_RUNTIME.info(),
         "model": textmodels.default_id(),
         "models": textmodels.models_info(total, [stats["model"]] if stats["model"] else [],
-                                         None, worst_mb),
+                                         download, worst_mb, n_ctx),
         "models_root": str(textmodels.root()),
-        "download": dict(textmodels.IDLE_DOWNLOAD),      # the text downloader is stage 2
+        "download": download,
         "loaded": stats["model"],
         "evicted_whisper": stats["evicted_whisper"],
         # what a clean-up would do right now; the saved setting belongs to the app and arrives per
@@ -740,6 +790,280 @@ def set_config(body: dict | None = Body(default=None)):
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     return {"ok": True, "idle_unload_min": idle, **CACHE.stats()}
+
+
+# ---------------------------------------------------------------- text model: generate + downloads (#44)
+
+
+class TextBusy(RuntimeError):
+    """The GPU stayed busy longer than `TEXT_WAIT_S` (HTTP 409)."""
+
+
+class TextModelMissing(RuntimeError):
+    """The GGUF is not on disk (HTTP 503 `text_model_not_found`)."""
+
+
+# #44d copy: the card's own words, with this card's numbers.
+VRAM_TITLE = "Not enough VRAM to load the clean-up model."
+
+
+def _text_holders() -> list[dict]:
+    """What is holding VRAM right now: the Whisper models plus the text model, largest first."""
+    holders = list(CACHE.holders())
+    stats = TEXT_RUNTIME.stats()
+    if stats["model"]:
+        holders.append({"name": stats["model"], "mb": textmodels.need_mb(stats["model"], TEXT_RUNTIME.n_ctx)})
+    return sorted(holders, key=lambda h: -h["mb"])
+
+
+def _text_vram_copy(need_mb: int, free_mb) -> str:
+    """The two sentences from #44d, with this card's real numbers."""
+    total, _name = _card(_sys())
+    resident, _worst, _need = _whisper_sizes()
+    if free_mb is None:
+        # nvidia-smi timed out (a GPU-busy card): say that, rather than print a "?" as if it were a number.
+        second = "The card's free memory could not be read right now; try again when the GPU is idle."
+    elif resident and total:
+        second = f"Whisper holds {resident / 1024:.1f} GB of this card's {total / 1024:.1f} GB."
+    elif total:
+        second = (f"This card has {int(total) / 1024:.1f} GB VRAM; the model needs "
+                  f"{need_mb / 1024:.1f} GB free.")
+    else:
+        second = f"The model needs {need_mb} MB free and {free_mb} MB is free."
+    return f"{VRAM_TITLE} {second}"
+
+
+def _text_vram_insufficient(exc: VRAMInsufficient) -> JSONResponse:
+    body = exc.payload()
+    body["message"] = _text_vram_copy(exc.need_mb, exc.free_mb)
+    return JSONResponse(body, status_code=507)
+
+
+def _text_generate(system: str, user: str, max_tokens: int, model_id: str,
+                   unload_whisper: bool | None) -> dict:
+    """The blocking half of `POST /text/generate`: GPU lock, Whisper's VRAM, load, generate.
+
+    Runs on a worker thread, so `/health` keeps answering while the model loads (the polled path never
+    takes `_model_lock`). `unload_whisper=None` means "the band's default": a `swap` card releases Whisper
+    (that is what makes an 8 GB card work), a `room` card leaves it alone. An explicit `false` on a `swap`
+    card is honoured and reported as `risk: true`, so the app can show the "may fail with Not enough VRAM"
+    line instead of the worker quietly doing what it was told not to.
+    """
+    global _waiting
+    info = _sys()
+    total, _name = _card(info)
+    resident_mb, worst_mb, _need = _whisper_sizes()
+    n_ctx = TEXT_RUNTIME.n_ctx
+    band = textmodels.policy(total, worst_mb, model_id=model_id, n_ctx=n_ctx)["band"]
+    release = (band == "swap") if unload_whisper is None else bool(unload_whisper)
+    risk = band == "swap" and not release
+    need = textmodels.need_mb(model_id, n_ctx)
+
+    _waiting += 1
+    acquired = _model_lock.acquire(timeout=max(0.0, TEXT_WAIT_S))
+    if not acquired:
+        _waiting -= 1
+        raise TextBusy("busy: the GPU is transcribing right now; clean up when the job finishes")
+    evicted = False
+    try:
+        _waiting -= 1
+        TEXT_RUNTIME.evicted_whisper = False      # /health describes the last request that reached the GPU
+        stats = TEXT_RUNTIME.stats()
+        if stats["model"] and stats["model"] != model_id:
+            TEXT_RUNTIME.unload(f"switching to {model_id}")       # never two GGUFs resident
+        if release and CACHE.stats()["loaded_models"]:
+            evicted = CACHE.unload(None, "text model (#44 unload_whisper)")
+            # Set as soon as Whisper is really gone, so even a 507 after this still tells the truth in
+            # /health: the next transcription pays a reload whether or not the clean-up succeeded.
+            TEXT_RUNTIME.evicted_whisper = evicted
+        if not TEXT_RUNTIME.loaded:
+            # A load on a tight card must not go blind: a ggml allocation failure is `abort()`, not an
+            # exception, so the worker would die instead of answering 507. Only a `room` card falls back
+            # to the last readable figure.
+            free = _free_vram(tight=band != "room")
+            if free is not None and free < need:
+                raise VRAMInsufficient(need, free, _text_holders())
+            if free is None:
+                raise VRAMInsufficient(need, None, _text_holders(),
+                                       detail="the card's free memory could not be read (nvidia-smi timed out)")
+        try:
+            text, sec = TEXT_RUNTIME.generate(model_id, system, user, max_tokens)
+        except FileNotFoundError as exc:
+            raise TextModelMissing(str(exc)) from exc
+        except VRAMInsufficient:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a CUDA failure is 507, anything else is 500
+            if modelcache.is_cuda_error(exc):
+                free = modelcache.free_vram_mb()
+                raise VRAMInsufficient(need, free, _text_holders(),
+                                       detail=f"{type(exc).__name__}: {exc}"[:300]) from exc
+            raise
+    finally:
+        _model_lock.release()
+
+    log.info("text model %s answered %d chars in %.1fs (band=%s, evicted=%s, risk=%s, whisper=%s MB)",
+             model_id, len(text), sec, band, evicted, risk, resident_mb)
+    return {"text": text, "model": model_id, "sec": sec,
+            "evicted_whisper": evicted, "risk": risk}
+
+
+@app.post("/text/generate")
+def text_generate(body: dict | None = Body(default=None)):
+    """One clean-up batch: {"system","user","max_tokens"?,"model"?,"unload_whisper"?} -> {text,model,sec}.
+
+    400 a malformed body, 409 `busy: ...` when the GPU stayed busy, 503 `text_model_not_found`, 507 with
+    `need_mb`/`free_mb`/`holders`/`message` when the VRAM does not fit or cannot be read on a tight card,
+    500 on a generation error. `413` (never a silent truncation) when the body does not fit the active
+    `n_ctx`: a longer `user`, or a `max_tokens` that leaves no room for the reply.
+    """
+    if not isinstance(body, dict):
+        return JSONResponse({"error": 'expected {"system", "user", "max_tokens"}'}, status_code=400)
+    system = body.get("system", "")
+    user = body.get("user", "")
+    if not isinstance(system, str) or not isinstance(user, str) or not user.strip():
+        return JSONResponse({"error": "system and user must be strings, and user must not be empty"},
+                            status_code=400)
+    # The bounds come from the **active** context (`TEXT_N_CTX`), never from a constant: a body that cannot
+    # round-trip inside `n_ctx` is refused here (413) instead of being silently truncated by llama.cpp.
+    n_ctx = TEXT_RUNTIME.n_ctx
+    max_user = textruntime.max_user_chars(system, n_ctx)
+    if len(system) > textruntime.MAX_SYSTEM_CHARS or len(user) > max_user:
+        return JSONResponse({"error": f"system/user is too long for this model's {n_ctx}-token context: at "
+                                      f"most {textruntime.MAX_SYSTEM_CHARS} system and {max_user} user "
+                                      f"characters"}, status_code=413)
+
+    max_tokens = body.get("max_tokens", 1024)
+    if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
+        return JSONResponse({"error": "max_tokens must be a positive integer"}, status_code=400)
+    ceiling = textruntime.max_reply_tokens(system, user, n_ctx)
+    if max_tokens > ceiling:
+        return JSONResponse({"error": f"max_tokens {max_tokens} does not fit: this model's {n_ctx}-token "
+                                      f"context leaves {ceiling} tokens for the reply after a "
+                                      f"{len(system) + len(user)}-character prompt"}, status_code=413)
+
+    unload = body.get("unload_whisper", None)
+    if unload is not None and not isinstance(unload, bool):
+        return JSONResponse({"error": "unload_whisper must be true, false or null"}, status_code=400)
+
+    raw = body.get("model")
+    if raw in (None, ""):
+        model_id = textmodels.default_id()
+    else:
+        model_id = textmodels.resolve(raw) or (raw.strip() if isinstance(raw, str) else None)
+        if model_id not in textmodels.MODELS:
+            return JSONResponse({"error": f"unknown text model: {raw!r}; known: "
+                                          f"{', '.join(textmodels.MODELS)}"}, status_code=400)
+
+    try:
+        return _text_generate(system, user, max_tokens, model_id, unload)
+    except TextBusy as exc:
+        return JSONResponse({"error": str(exc), "busy": True}, status_code=409)
+    except TextModelMissing as exc:
+        log.warning("text model not on disk: %s", exc)
+        message = str(exc)
+        if not message.startswith("text_model_not_found"):
+            message = f"text_model_not_found: {message}"
+        return JSONResponse({"error": message}, status_code=503)
+    except VRAMInsufficient as exc:
+        log.warning("text model refused: %s", exc)
+        return _text_vram_insufficient(exc)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("text generation failed")
+        return JSONResponse({"error": f"{type(exc).__name__}: {exc}"[:500]}, status_code=500)
+
+
+@app.post("/text/unload")
+def text_unload():
+    """Drop the loaded GGUF and hand its VRAM back. Idempotent: `loaded:false` either way."""
+    acquired = _model_lock.acquire(timeout=max(0.0, TEXT_WAIT_S))
+    if not acquired:
+        return JSONResponse({"error": "busy: the GPU is transcribing right now", "busy": True},
+                            status_code=409)
+    try:
+        before = modelcache.free_vram_mb()
+        was_loaded = TEXT_RUNTIME.loaded
+        TEXT_RUNTIME.unload("requested (POST /text/unload)")
+        after = modelcache.free_vram_mb()
+        freed = (after - before) if (was_loaded and before is not None and after is not None) else 0
+    finally:
+        _model_lock.release()
+    return {"ok": True, "loaded": False, "freed_mb": max(0, freed), "was_loaded": was_loaded}
+
+
+def _text_model_arg(body: dict | None) -> str | None:
+    """`model_id` (or `model`) from a body: None = the default, else the resolved id or None when unknown."""
+    raw = (body or {}).get("model_id") or (body or {}).get("model")
+    if raw in (None, ""):
+        return textmodels.default_id()
+    resolved = textmodels.resolve(raw) or (raw.strip() if isinstance(raw, str) else None)
+    return resolved if resolved in textmodels.MODELS else None
+
+
+@app.post("/text/download")
+def text_download(body: dict | None = Body(default=None)):
+    """Start (or report) a verified GGUF download.
+
+    202 when a download started, **200** when the model was already installed (nothing to fetch), 400 an
+    unknown model, 409 while another download runs or on a card that can never run this one.
+    """
+    if body is not None and not isinstance(body, dict):
+        return JSONResponse({"error": 'expected {"model_id": "text-qwen2.5-3b-q4"}'}, status_code=400)
+    model_id = _text_model_arg(body)
+    if model_id is None:
+        raw = (body or {}).get("model_id") or (body or {}).get("model")
+        return JSONResponse({"error": f"unknown text model: {raw!r}; known: "
+                                      f"{', '.join(textmodels.MODELS)}"}, status_code=400)
+    try:
+        state = TEXT_DOWNLOAD.start(model_id)
+    except textmodels.UnknownTextModel as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except textdownloader.TextDownloadRefused as exc:
+        return JSONResponse({"error": str(exc), "refused": True}, status_code=409)
+    except textdownloader.TextDownloadBusy as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return JSONResponse({"download": state}, status_code=200 if state["status"] == "done" else 202)
+
+
+@app.post("/text/download/cancel")
+def text_download_cancel():
+    try:
+        return {"download": TEXT_DOWNLOAD.cancel()}
+    except textdownloader.TextDownloadBusy as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+
+
+@app.delete("/text/model")
+def text_model_delete(body: dict | None = Body(default=None)):
+    """Delete an installed GGUF (and its checksum marker). 409 while loaded or downloading.
+
+    Takes the GPU lock, because the "is it loaded?" re-check and the `rmtree` must be atomic against a load
+    that is starting: unlinking the file under llama.cpp's mmap would leave a resident model with no weights.
+    The wait is short (`TEXT_DELETE_WAIT_S`, 2 s), then 409 — a DELETE must not sit behind a transcription.
+    """
+    if body is not None and not isinstance(body, dict):
+        return JSONResponse({"error": 'expected {"model_id": "text-qwen2.5-3b-q4"}'}, status_code=400)
+    model_id = _text_model_arg(body)
+    if model_id is None:
+        raw = (body or {}).get("model_id") or (body or {}).get("model")
+        return JSONResponse({"error": f"unknown text model: {raw!r}; known: "
+                                      f"{', '.join(textmodels.MODELS)}"}, status_code=400)
+    if not _model_lock.acquire(timeout=max(0.0, TEXT_DELETE_WAIT_S)):
+        return JSONResponse({"error": "busy: the GPU is transcribing right now", "busy": True},
+                            status_code=409)
+    try:
+        loaded = TEXT_RUNTIME.stats()["model"] == model_id
+        return TEXT_DOWNLOAD.remove(model_id, loaded=loaded)
+    except textmodels.UnknownTextModel as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except textdownloader.TextDownloadBusy as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    except FileNotFoundError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    except OSError as exc:                    # read-only volume, permissions: say so, never fake success
+        log.warning("could not remove a text model: %s", exc)
+        return JSONResponse({"error": str(exc)}, status_code=500)
+    finally:
+        _model_lock.release()
 
 
 @app.post("/v1/audio/transcriptions")

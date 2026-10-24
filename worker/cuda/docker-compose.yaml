@@ -45,6 +45,9 @@ services:
       JOBS_MAX: ${JOBS_MAX:-500}
       PORT: "9000"
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-200}
+      # Context for the built-in clean-up model: 8192, 16384 (default) or 32768. Any other value is ignored
+      # with one warning, and the active value + its KV-cache cost are published in /health.
+      TEXT_N_CTX: ${TEXT_N_CTX:-16384}
 
     volumes:
       # Every module is mounted, so the running worker always matches the tree (the image also COPYs them for
@@ -55,6 +58,7 @@ services:
       - ./downloader.py:/work/downloader.py:ro
       - ./textmodels.py:/work/textmodels.py:ro
       - ./textruntime.py:/work/textruntime.py:ro
+      - ./textdownloader.py:/work/textdownloader.py:ro
       - ./static:/work/static:ro
       - ${MODELS_DIR:-./models}:/models
       - ${DATA_DIR:-./data}:/data
