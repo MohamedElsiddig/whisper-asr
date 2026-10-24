@@ -39,7 +39,7 @@ init:  ## create .env (with a random WORKER_TOKEN), run/ and ~/Downloads/whisper
 
 up: init  ## build + start the app and the native worker; MODE=app-only = no local worker (decision 27)
 	@d=$$(MODE="$(MODE)" sh worker/setup.sh up) || exit $$?; \
-	  sh worker/host-helper.sh start || exit $$?; \
+	  sh scripts/install-helper-service.sh || exit $$?; \
 	  $(UP_APP) || exit $$?; \
 	  case "$$d" in \
 	    start) $(MAKE) --no-print-directory worker-start ;; \
@@ -77,14 +77,14 @@ worker-start:  ## start the worker under worker/supervisor.sh (restarts it when 
 worker-stop:
 	@sh worker/setup.sh worker-stop
 
-helper-start:  ## the host helper (decision 29): lets the app set up / start / stop the local worker
-	@sh worker/host-helper.sh start
+helper-start:  ## the host helper (decision 29): enabled as a user service so it survives a reboot
+	@sh scripts/install-helper-service.sh
 
 helper-stop:
-	@sh worker/host-helper.sh stop
+	@sh scripts/install-helper-service.sh --stop
 
-down:  ## stop the host helper, the app container and the worker
-	@sh worker/host-helper.sh stop
+down:  ## stop the host helper, the app container and the worker (the helper stays enabled for next login)
+	@sh scripts/install-helper-service.sh --stop
 	-docker compose --profile dev --profile tls down
 	@$(MAKE) --no-print-directory worker-stop
 

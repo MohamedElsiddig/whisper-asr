@@ -647,3 +647,15 @@ container has all module mounts and is healthy (`large-v3-turbo` loaded). The im
 `whisper-asr-api:local` (3.93 GB, **no llama wheel**), so `/health` reports `text_model.supported: false`;
 the #44 runtime remains undeployed until the owner says continue. Then tag `whisper-asr-api:textstage2`
 as `:local` (or rebuild), recreate again, and verify the `swap` band + text model.
+
+## Ops note — the host helper does not survive a reboot (2026-10-24)
+
+After the laptop reboot the container returned but `worker/host-helper.sh` did not, so `/api/dictate`
+reported `helper.online: false` and every card action (including **Apply**) could not run.
+
+**Fixed 2026-10-24:** `scripts/install-helper-service.sh` installs and enables a **systemd user service**
+`whisper-asr-helper.service` (no sudo, no system-wide install), and `make up`/`make helper-start` run it.
+The service starts the helper at login, restarts it on failure, and `make down`/`make helper-stop` stop it
+without disabling it for the next login. On a machine without user systemd it writes an XDG autostart
+entry instead. Verified live: `enabled`, `active`, `/api/dictate → helper.online:true`, survives a service
+restart.
