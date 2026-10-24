@@ -61,6 +61,10 @@
 > reliably. `Gtk.ComboBoxText` in `dictate/linux/whisper-dictate` (`SettingsWindow`); replace with a
 > MenuButton + scrollable Popover (or dialog) and verify on Plasma/X11. Recorded in memory as
 > `dictate-translate-target-dropdown-bug`; do **not** fix before the owner says continue #44.
+> **Known issue 2 (owner, 2026-10-24, same deferral):** in the **web Dictation card**, recording a
+> shortcut and pressing **Apply** does not save it (`applyRec` → `POST /api/dictate/actions`
+> `set_shortcuts`; check the POST result, helper step and the refreshed `GET /api/dictate`). Recorded as
+> `dictate-shortcut-apply-does-not-save`; fix with #44, then verify a real key press.
 > **Your next steps:** rebuild (`make up`), open **System → This machine** and press **Enable dictation**
 > (the card lists what gets installed; the shortcuts default to `Meta+Alt+D` / `Meta+Alt+T` and can be
 > re-recorded). Then open **Whisper Dictate → Settings** from the tray and pick a **Translate target**
