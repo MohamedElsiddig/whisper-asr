@@ -352,3 +352,17 @@ Detail and measured evidence: `mockups/p42-dictate-decisions.md` (42a–42h) and
 
 Owner rule also applied: card/window actions never sit flush on the bottom edge — actions top-right, real
 bottom padding.
+
+## #44 — Built-in text model decided by the card's VRAM — approved 2026-10-24
+
+Detail: `mockups/p44-textmodel-decisions.md` (44a–e + owner answers). Owner explicitly requires the runtime
+to **run in Docker** (inside the CUDA worker image), never as scattered host installs; weights in
+`worker/cuda/models/text/` (volume).
+
+| # | Change | Decision | Owner's note |
+|---|---|---|---|
+| 44a | Built-in availability is worker-owned, by VRAM: **off < 6.0 GB**, **swap 6.0–11.5 GB** (fits only by unloading Whisper), **room ≥ 11.5 GB**, **7B ≥ 16 GB**, plus `total − Whisper < 4.5 GB → off`. Real numbers + `Use LM Studio` / `Use Ollama` when too small; Mac uses the same rule on unified memory. | **approved** | |
+| 44b | Model row: 3B default (1.9 GB on disk / 2.8 GB loaded), 7B listed but disabled below 16 GB with the reason; Download/Cancel/Retry at the Model row’s right, checksum and progress named. | **approved** | |
+| 44c | **“Unload Whisper while cleaning up”** switch: on by default on swap cards with the ~4 s reload cost; shown off+disabled (`Not needed`) on room cards; turning it off asks first and leaves an amber `Turn it back on`. | **approved** | |
+| 44d | Errors name the fix: `Not enough VRAM` + who holds what + `Turn on Unload Whisper`; GPU-busy disables Test with the reason; download/checksum/no-memory lines. | **approved** | |
+| 44e | Phone layout: stacked rows, 40 px select, 44 px switch row, split footer, no horizontal scroll. `Test`/`Refresh` move to the card header top-right. | **approved** | |
