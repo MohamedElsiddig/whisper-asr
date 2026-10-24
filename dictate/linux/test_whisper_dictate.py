@@ -13,6 +13,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import select
 import shutil
 import socket
 import stat
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -207,6 +209,81 @@ class ConfigTests(SandboxCase):
         self.assertEqual(core.translate_target_name("ar"), "Arabic")
         self.assertEqual(core.translate_target_name("not-a-code"), "English")
 
+    def test_auto_stop_and_mic_bubble_round_trip(self):
+        """The four new keys survive save/load with their types, mode 0600 and on/off spelling."""
+        self.make_config("http://127.0.0.1:8010", auto_stop_silence=False, silence_sec=1.5,
+                         silence_rms=0.02, show_mic_bubble=False)
+        loaded = core.Config.load()
+        self.assertFalse(loaded.auto_stop_silence)
+        self.assertEqual(loaded.silence_sec, 1.5)
+        self.assertEqual(loaded.silence_rms, 0.02)
+        self.assertFalse(loaded.show_mic_bubble)
+        self.assertEqual(stat.S_IMODE(os.stat(core.config_path()).st_mode), 0o600)
+        raw = self.read(core.config_path())
+        for line in ("AUTO_STOP_SILENCE=off", "SILENCE_SEC=1.5", "SILENCE_RMS=0.02",
+                     "SHOW_MIC_BUBBLE=off"):
+            self.assertIn(line, raw)
+        loaded.auto_stop_silence = True
+        loaded.show_mic_bubble = True
+        loaded.save()
+        self.assertTrue(core.Config.load().auto_stop_silence)
+        self.assertIn("AUTO_STOP_SILENCE=on", self.read(core.config_path()))
+
+    def test_new_settings_default_on_without_the_keys(self):
+        """A config from before this build keeps dictation working, with the defaults on."""
+        os.makedirs(os.path.dirname(core.config_path()), exist_ok=True)
+        with open(core.config_path(), "w", encoding="utf-8") as f:
+            f.write("APP_URL=http://127.0.0.1:8010\nPASSWORD=\nMODEL=large-v3-turbo\n"
+                    "LANGUAGE=auto\nMAX_SECONDS=300\nTRANSLATE_TARGET=en\n")
+        os.chmod(core.config_path(), 0o600)
+        loaded = core.Config.load()
+        self.assertTrue(loaded.auto_stop_silence)
+        self.assertEqual(loaded.silence_sec, core.DEFAULT_SILENCE_SEC)
+        self.assertEqual(loaded.silence_rms, core.DEFAULT_SILENCE_RMS)
+        self.assertTrue(loaded.show_mic_bubble)
+        loaded.save()                                   # the missing keys are appended, not lost
+        raw = self.read(core.config_path())
+        self.assertIn("AUTO_STOP_SILENCE=on", raw)
+        self.assertIn("SHOW_MIC_BUBBLE=on", raw)
+        self.assertIn("SILENCE_SEC=2.5", raw)
+
+    def test_zero_silence_means_never_stop_and_survives_a_save(self):
+        """W5: SILENCE_SEC=0 is "never stop"; a save must not rewrite it to 0.5."""
+        self.make_config("http://127.0.0.1:8010", silence_sec=0)
+        loaded = core.Config.load()
+        self.assertEqual(loaded.silence_sec, 0.0)
+        self.assertIn("SILENCE_SEC=0\n", self.read(core.config_path()))
+        loaded.save()
+        self.assertEqual(core.Config.load().silence_sec, 0.0)
+        self.assertIn("SILENCE_SEC=0\n", self.read(core.config_path()))
+
+    def test_silence_values_are_validated(self):
+        cases = [
+            ({"silence_sec": "soon"}, "SILENCE_SEC"),
+            ({"silence_sec": -1}, "SILENCE_SEC"),
+            ({"silence_rms": "loud"}, "SILENCE_RMS"),
+            ({"silence_rms": 0}, "SILENCE_RMS"),
+            ({"silence_rms": 2.0}, "SILENCE_RMS"),
+        ]
+        for overrides, needle in cases:
+            values = {"app_url": "http://127.0.0.1:8010", "max_seconds": 300}
+            values.update(overrides)
+            with self.assertRaises(core.ConfigError, msg=str(overrides)) as caught:
+                core.Config(**values).validate()
+            self.assertIn(needle, str(caught.exception), str(overrides))
+
+    def test_parse_bool_and_its_spelling(self):
+        for raw in ("on", "ON", "1", "true", "yes", "enabled", " y "):
+            self.assertTrue(core.parse_bool(raw), raw)
+        for raw in ("off", "0", "false", "no", "disabled", "n"):
+            self.assertFalse(core.parse_bool(raw), raw)
+        self.assertTrue(core.parse_bool("", True))
+        self.assertFalse(core.parse_bool("", False))
+        self.assertTrue(core.parse_bool("nonsense", True))
+        self.assertFalse(core.parse_bool("nonsense", False))
+        self.assertEqual(core.bool_value(True), "on")
+        self.assertEqual(core.bool_value(False), "off")
+
 
 # --------------------------------------------------------------------------- shortcuts
 class ChordTests(unittest.TestCase):
@@ -371,9 +448,68 @@ class LevelTests(SandboxCase):
         self.assertEqual(core.bar_height(1.0), core.MAX_BAR)
         self.assertLess(core.bar_height(0.01), core.bar_height(0.2))
 
+    def test_wav_meter_returns_the_bars_and_the_rms(self):
+        quiet = os.path.join(self.box.root, "quiet.wav")
+        _write_wav(quiet, [0] * 4800)
+        levels, rms = core.wav_meter(quiet)
+        self.assertEqual(levels, [core.MIN_BAR] * 5)
+        self.assertEqual(rms, 0.0)
+        loud = os.path.join(self.box.root, "tone.wav")
+        _write_wav(loud, [30000, -30000] * 2400)
+        levels, rms = core.wav_meter(loud)
+        self.assertEqual(levels, [core.MAX_BAR] * 5)
+        self.assertGreater(rms, 0.5)
+        missing = os.path.join(self.box.root, "gone.wav")
+        self.assertEqual(core.wav_meter(missing), ([core.MIN_BAR] * 5, 0.0))
+
+    def test_rms_from_samples(self):
+        self.assertEqual(core.rms_from_samples([]), 0.0)
+        self.assertEqual(core.rms_from_samples([0, 0, 0]), 0.0)
+        self.assertAlmostEqual(core.rms_from_samples([16384, -16384]), 0.5, places=4)
+        self.assertAlmostEqual(core.rms_from_samples([32767]), 32767 / 32768.0, places=4)
+
     def test_pill_geometry(self):
         self.assertEqual(core.pill_position((0, 0, 2560, 1440)), (1130, 1312))
         self.assertEqual(core.pill_position((100, 50, 1280, 800)), (590, 722))
+
+
+# --------------------------------------------------------------------------- bubble colours
+class BubblePaletteTests(unittest.TestCase):
+    """W1: the disc and the glyph must never end up the same colour (no GTK needed)."""
+
+    def test_a_themed_surface_is_used_as_it_is(self):
+        for background, foreground in (((0.98, 0.98, 0.98, 1.0), (0.16, 0.18, 0.19, 1.0)),
+                                       ((0.14, 0.14, 0.15, 1.0), (0.93, 0.94, 0.96, 1.0))):
+            disc, glyph = core.bubble_palette(background, foreground)
+            self.assertEqual(disc, (background[0], background[1], background[2], 1.0))
+            self.assertEqual(glyph[:3], foreground[:3])
+            self.assertGreaterEqual(core.contrast_ratio(disc, glyph), 4.5, (background, foreground))
+
+    def test_a_transparent_theme_falls_back_to_a_dark_disc_and_a_light_glyph(self):
+        for foreground in ((0.16, 0.18, 0.19, 1.0),      # a light theme's near-black text
+                           (0.93, 0.94, 0.96, 1.0)):     # a dark theme's near-white text
+            disc, glyph = core.bubble_palette((0.0, 0.0, 0.0, 0.0), foreground)
+            self.assertEqual(disc, (*core.BUBBLE_FALLBACK_DISC, 1.0))
+            self.assertEqual(glyph, (*core.BUBBLE_FALLBACK_GLYPH, 0.95))
+            self.assertGreaterEqual(core.contrast_ratio(disc, glyph), 4.5, foreground)
+
+    def test_a_theme_pair_that_is_not_readable_falls_back_too(self):
+        """Grey on grey: the theme has a surface, but the mic would be invisible on it."""
+        disc, glyph = core.bubble_palette((0.45, 0.45, 0.45, 1.0), (0.5, 0.5, 0.5, 1.0))
+        self.assertEqual(disc, (*core.BUBBLE_FALLBACK_DISC, 1.0))
+        self.assertEqual(glyph, (*core.BUBBLE_FALLBACK_GLYPH, 0.95))
+
+    def test_the_alpha_threshold_is_the_surface_test(self):
+        low = core.bubble_palette((0.98, 0.98, 0.98, 0.49), (0.16, 0.18, 0.19, 1.0))
+        high = core.bubble_palette((0.98, 0.98, 0.98, core.BUBBLE_SURFACE_MIN_ALPHA),
+                                   (0.16, 0.18, 0.19, 1.0))
+        self.assertEqual(low[0], (*core.BUBBLE_FALLBACK_DISC, 1.0))
+        self.assertEqual(high[0], (0.98, 0.98, 0.98, 1.0))
+
+    def test_contrast_ratio_matches_the_wcag_extremes(self):
+        self.assertAlmostEqual(core.contrast_ratio((0.0, 0.0, 0.0), (1.0, 1.0, 1.0)), 21.0,
+                               places=2)
+        self.assertAlmostEqual(core.contrast_ratio((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)), 1.0, places=4)
 
     def test_durations(self):
         self.assertEqual(core.mmss(12), "00:12")
@@ -382,6 +518,59 @@ class LevelTests(SandboxCase):
         self.assertEqual(core.human_duration(7.8), "7.8 s")
         self.assertEqual(core.human_duration(12.0), "12 s")
         self.assertEqual(core.human_duration(300), "5:00")
+
+
+# --------------------------------------------------------------------------- silence auto-stop
+class SilenceTests(unittest.TestCase):
+    """The auto-stop watch, driven by a hand-stepped clock: no audio and no GUI."""
+
+    def test_never_fires_before_speech(self):
+        tracker = core.SilenceTracker(threshold=0.01, seconds=2.5)
+        for tick in range(1000):                       # 100 s of a silent room
+            self.assertFalse(tracker.update(tick / 10.0, 0.0), tick)
+        self.assertFalse(tracker.speech_started)
+
+    def test_fires_after_the_configured_silence(self):
+        tracker = core.SilenceTracker(threshold=0.01, seconds=2.5)
+        self.assertFalse(tracker.update(0.0, 0.2))     # speech
+        self.assertFalse(tracker.update(1.0, 0.0))     # the quiet starts here
+        self.assertFalse(tracker.update(3.4, 0.0))     # 2.4 s: not yet
+        self.assertTrue(tracker.update(3.5, 0.0))      # 2.5 s: stop
+        self.assertTrue(tracker.speech_started)
+
+    def test_a_new_word_restarts_the_wait(self):
+        tracker = core.SilenceTracker(threshold=0.01, seconds=2.5)
+        tracker.update(0.0, 0.3)
+        tracker.update(1.0, 0.0)                       # the quiet starts at 1.0
+        self.assertFalse(tracker.update(2.0, 0.4))     # speech again
+        self.assertFalse(tracker.update(3.0, 0.0))     # the quiet restarts at 3.0
+        self.assertFalse(tracker.update(5.4, 0.0))     # 2.4 s after the word: not yet
+        self.assertTrue(tracker.update(5.5, 0.0))      # 2.5 s after it
+
+    def test_fires_only_once(self):
+        tracker = core.SilenceTracker(threshold=0.01, seconds=1.0)
+        tracker.update(0.0, 0.5)                       # speech
+        tracker.update(1.0, 0.0)                       # the quiet starts
+        self.assertTrue(tracker.update(2.5, 0.0))      # 1.5 s
+        self.assertFalse(tracker.update(9.0, 0.0))
+        tracker.reset()
+        self.assertFalse(tracker.fired)
+        self.assertFalse(tracker.speech_started)
+
+    def test_zero_seconds_never_fires(self):
+        tracker = core.SilenceTracker(threshold=0.01, seconds=0)
+        tracker.update(0.0, 0.5)
+        self.assertFalse(tracker.update(99.0, 0.0))
+
+    def test_a_level_at_the_threshold_is_speech(self):
+        tracker = core.SilenceTracker(threshold=0.05, seconds=1.0)
+        self.assertFalse(tracker.update(0.0, 0.049))   # below: still nothing heard
+        self.assertFalse(tracker.speech_started)
+        tracker.update(1.0, 0.05)                      # exactly at the threshold: speech
+        self.assertTrue(tracker.speech_started)
+        self.assertFalse(tracker.update(2.0, 0.0))     # the quiet starts
+        self.assertFalse(tracker.update(2.9, 0.0))     # 0.9 s
+        self.assertTrue(tracker.update(3.0, 0.0))      # 1.0 s
 
 
 # --------------------------------------------------------------------------- takes
@@ -915,6 +1104,146 @@ def load_app_module():
     return module
 
 
+class HoldHost:
+    """The DictateApp attributes bubble_pressed/bubble_released touch, with no GTK at all."""
+
+    def __init__(self, state: str = "idle", start_state: str = "listening"):
+        self.state = state
+        self.start_state = start_state
+        self.started = []
+        self.stopped = 0
+        self._hold = False
+
+    def _take_mode(self) -> str:
+        return "dictate"
+
+    def start_take(self, mode: str = "dictate"):
+        self.started.append(mode)
+        self.state = self.start_state
+
+    def stop_take(self):
+        self.stopped += 1
+        self.state = "transcribing"
+
+
+class FakePill:
+    """Records which mode the app asked the window for: bubble, pill, or really hidden."""
+
+    def __init__(self):
+        self.mode = None
+
+    def show_bubble_mode(self):
+        self.mode = "bubble"
+
+    def show_pill_mode(self):
+        self.mode = "pill"
+
+    def hide(self):
+        self.mode = "hidden"
+
+    def get_visible(self):
+        return self.mode not in (None, "hidden")
+
+
+class FakeEngine:
+    """A take engine as the 100 ms ticker sees it: the limit poll, the elapsed time and the WAV tail."""
+
+    def __init__(self, limit: bool = False, elapsed: float = 3.4):
+        self.limit = limit
+        self._elapsed = elapsed
+        self.wav_path = "/nonexistent/take.wav"       # wav_meter treats a missing file as silence
+        self.limit_polls = 0
+
+    def limit_hit(self) -> bool:
+        self.limit_polls += 1
+        return self.limit
+
+    def elapsed(self) -> float:
+        return self._elapsed
+
+
+class FakeSilence:
+    """Stands in for core.SilenceTracker (which has its own tests): fires on the first feed."""
+
+    def __init__(self, fires: bool = True):
+        self.fires = fires
+        self.feeds = 0
+
+    def update(self, now: float, rms: float) -> bool:
+        self.feeds += 1
+        return self.fires
+
+
+class FakeWindow:
+    """The PillWindow calls a tick makes: visibility, levels, timer, drain, pointer state."""
+
+    def __init__(self, visible: bool = True, held=None):
+        self.visible = visible
+        self.held = held
+        self.levels = None
+        self.timer = None
+        self.drain = None
+
+    def get_visible(self):
+        return self.visible
+
+    def pointer_held(self):
+        return self.held
+
+    def set_levels(self, levels):
+        self.levels = levels
+
+    def set_timer(self, text):
+        self.timer = text
+
+    def set_drain_fraction(self, fraction):
+        self.drain = fraction
+
+
+def tick_host(app, pill=None, engine=None, silence=None, state: str = "listening"):
+    """A DictateApp stand-in for the ticker: the real _tick/_on_limit/_on_auto_stop, fakes elsewhere."""
+    host = SimpleNamespace(
+        pill=pill, no_pill=pill is None, state=state, engine=engine,
+        config=core.Config(app_url="http://127.0.0.1:8010", max_seconds=300, silence_sec=2.5),
+        _hold=False, _silence=silence, _ticker=0xBEEF, _hide_at=0.0, _hide_total=0.0,
+        _paused=False, _pinned=False, _auto_stopped=False,
+        _transcribe_started=time.monotonic(), _last_tray_second=-1, _last_transcribe_second=-1,
+        stops=[], notes=[], tray=[])
+    host._tick = lambda: app.DictateApp._tick(host)
+    host._start_ticker = lambda: app.DictateApp._start_ticker(host)
+    host._on_limit = lambda: app.DictateApp._on_limit(host)
+    host._on_auto_stop = lambda: app.DictateApp._on_auto_stop(host)
+    host._refresh_tray = lambda: host.tray.append(host.state)
+    host._refresh_pill = lambda: None
+    host.pill_model = lambda: app.PillModel("00:03", "Dictate", "Stop", bars=True)
+    host._log = lambda message, **_kw: host.notes.append(message)
+    host._notify = lambda message, *_args, **_kw: host.notes.append(message)
+
+    def stop_take(limit: bool = False):
+        host.stops.append(limit)
+        host.state = "limit-reached" if limit else "transcribing"
+
+    host.stop_take = stop_take
+    return host
+
+
+def bubble_host(app, show_mic_bubble: bool = True, no_pill: bool = False, state: str = "idle"):
+    """A DictateApp stand-in for the bubble decisions: the real helpers, a fake pill window."""
+    pill = FakePill()
+    host = SimpleNamespace(pill=pill, no_pill=no_pill, state=state, _ticker=None,
+                           _hide_at=0.0, _hide_total=0.0, _pinned=False,
+                           config=core.Config(app_url="http://127.0.0.1:8010",
+                                              show_mic_bubble=show_mic_bubble))
+    host._bubble_enabled = app.DictateApp._bubble_enabled
+    host.bubble_wanted = lambda: app.DictateApp.bubble_wanted(host)
+    host._collapse_to_bubble = lambda: app.DictateApp._collapse_to_bubble(host)
+    host._stop_ticker = lambda: setattr(host, "_ticker", None)
+    host.hide_pill = lambda: pill.hide()
+    host._refresh_tray = lambda: None
+    host.show_idle_bubble = lambda: app.DictateApp.show_idle_bubble(host)
+    return host, pill
+
+
 class AppModuleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1125,6 +1454,320 @@ class AppModuleTests(unittest.TestCase):
         self.assertEqual(app.headless_argv(["cancel"]), ["--cancel"])
         self.assertTrue(app.find_headless_script(APP_FILE).endswith("dictate.sh"))
 
+    # -- the idle mic bubble (hold to dictate) -----------------------------------
+    def test_bubble_press_starts_and_release_stops(self):
+        """Hold-to-dictate: the press starts a take, the release stops the take that hold started."""
+        app = self.app
+        host = HoldHost()
+        app.DictateApp.bubble_pressed(host)
+        self.assertEqual(host.started, ["dictate"])
+        self.assertTrue(host._hold)
+        self.assertEqual(host.state, "listening")
+        app.DictateApp.bubble_released(host)
+        self.assertEqual(host.stopped, 1)
+        self.assertFalse(host._hold)
+        app.DictateApp.bubble_released(host)          # a second release changes nothing
+        self.assertEqual(host.stopped, 1)
+
+    def test_bubble_press_uses_the_translate_mode(self):
+        app = self.app
+        host = HoldHost()
+        host._take_mode = lambda: "translate"
+        app.DictateApp.bubble_pressed(host)
+        self.assertEqual(host.started, ["translate"])
+
+    def test_release_after_auto_stop_is_a_no_op(self):
+        """Silence can stop the take before the mouse is released: the release must do nothing."""
+        app = self.app
+        host = HoldHost()
+        app.DictateApp.bubble_pressed(host)
+        host.state = "transcribing"                   # auto-stop (or the max limit) finished it
+        app.DictateApp.bubble_released(host)
+        self.assertEqual(host.stopped, 0)
+        self.assertFalse(host._hold)
+
+    def test_bubble_press_is_ignored_during_a_take(self):
+        app = self.app
+        for state in ("listening", "transcribing", "limit-reached"):
+            host = HoldHost(state=state)
+            app.DictateApp.bubble_pressed(host)
+            self.assertEqual(host.started, [], state)
+            self.assertFalse(host._hold, state)
+
+    def test_a_failed_start_makes_the_release_a_no_op(self):
+        app = self.app
+        host = HoldHost(start_state="config-error")
+        app.DictateApp.bubble_pressed(host)
+        self.assertEqual(host.started, ["dictate"])
+        self.assertFalse(host._hold)
+        app.DictateApp.bubble_released(host)
+        self.assertEqual(host.stopped, 0)
+
+    def test_manual_stop_still_works(self):
+        """The pill's Stop button still stops a take and does not depend on the hold."""
+        app = self.app
+        host = HoldHost(state="listening")
+        host.pill_model = lambda: app.PillModel("00:03", "Dictate", "Stop", bars=True)
+        app.DictateApp.pill_action(host)
+        self.assertEqual(host.stopped, 1)
+        self.assertEqual(host.state, "transcribing")
+
+    def test_the_silence_watch_follows_the_config(self):
+        app = self.app
+        host = SimpleNamespace(config=core.Config(app_url="http://127.0.0.1:8010",
+                                                  auto_stop_silence=False))
+        self.assertIsNone(app.DictateApp._new_silence_tracker(host))
+        host.config = core.Config(app_url="http://127.0.0.1:8010", silence_sec=0)
+        self.assertIsNone(app.DictateApp._new_silence_tracker(host))
+        host.config = core.Config(app_url="http://127.0.0.1:8010", silence_sec=3.0,
+                                  silence_rms=0.02)
+        tracker = app.DictateApp._new_silence_tracker(host)
+        self.assertEqual((tracker.seconds, tracker.threshold), (3.0, 0.02))
+
+    # -- the 100 ms ticker, with and without a window (--no-pill) -----------------
+    def test_a_no_pill_take_still_enforces_the_max_seconds_limit(self):
+        """`--no-pill` builds no window, but MAX_SECONDS is a safety stop and must still fire."""
+        app = self.app
+        engine = FakeEngine()
+        host = tick_host(app, engine=engine)
+        self.assertTrue(app.DictateApp._tick(host))          # nothing to stop yet: the ticker stays alive
+        self.assertIsNotNone(host._ticker)
+        self.assertEqual(engine.limit_polls, 1)
+        engine.limit = True                                  # the take reached the limit
+        self.assertTrue(app.DictateApp._tick(host))
+        self.assertEqual(host.stops, [True])                 # stopped by the limit path, not by the user
+        self.assertEqual(host.state, "limit-reached")
+        self.assertTrue(any("max duration" in note for note in host.notes), host.notes)
+
+    def test_a_no_pill_take_still_auto_stops_on_silence_and_transcribes(self):
+        app = self.app
+        silence = FakeSilence()
+        host = tick_host(app, engine=FakeEngine(), silence=silence)
+        self.assertTrue(app.DictateApp._tick(host))
+        self.assertEqual(silence.feeds, 1)                   # the tracker is fed without a window
+        self.assertEqual(host.stops, [False])                # a normal stop: it transcribes
+        self.assertTrue(host._auto_stopped)
+        self.assertEqual(host.state, "transcribing")
+
+    def test_the_ticker_stops_when_there_is_nothing_to_watch(self):
+        """No engine, or a finished take: the source must go, or the app would tick 10x/s forever."""
+        app = self.app
+        host = tick_host(app, engine=None)                   # listening, but no take engine
+        self.assertFalse(app.DictateApp._tick(host))
+        self.assertIsNone(host._ticker)
+        host = tick_host(app, engine=FakeEngine(), state="done-typed")
+        self.assertFalse(app.DictateApp._tick(host))
+        self.assertIsNone(host._ticker)
+
+    def test_a_no_pill_tick_never_touches_the_window(self):
+        """Every window call is guarded: a windowless tick must not raise, and still counts the tray."""
+        app = self.app
+        host = tick_host(app, engine=FakeEngine(elapsed=3.4), silence=FakeSilence(fires=False))
+        self.assertIsNone(host.pill)
+        self.assertTrue(app.DictateApp._tick(host))
+        self.assertEqual(host.tray, ["listening"])
+        host.state = "transcribing"                          # the "still waiting" refresh is windowless too
+        self.assertTrue(app.DictateApp._tick(host))
+
+    def test_a_no_pill_take_starts_the_ticker_without_a_window(self):
+        """The ticker is what watches the take: a take start must start it even with no window."""
+        app = self.app
+        from gi.repository import GLib
+        host = tick_host(app, engine=FakeEngine(), state="idle")
+        host._ticker = None
+        app.DictateApp._show_pill(host)                      # no window: only the ticker must start
+        self.assertIsNotNone(host._ticker)
+        GLib.source_remove(host._ticker)
+
+    def test_a_visible_pill_is_still_drawn_by_the_ticker(self):
+        """Default install: the same tick still draws the levels and the timer."""
+        app = self.app
+        pill = FakeWindow()
+        host = tick_host(app, pill=pill, engine=FakeEngine(elapsed=12.0))
+        self.assertTrue(app.DictateApp._tick(host))
+        self.assertEqual(pill.timer, "00:12")
+        self.assertEqual(len(pill.levels), 5)
+
+    def test_take_mode_follows_the_tray_translate_item(self):
+        app = self.app
+
+        class Item:
+            def __init__(self, active):
+                self.active = active
+
+            def get_active(self):
+                return self.active
+
+        for active, expected in ((True, "translate"), (False, "dictate")):
+            host = SimpleNamespace(_menu_items={"translate": Item(active)})
+            self.assertEqual(app.DictateApp._take_mode(host), expected)
+        self.assertEqual(app.DictateApp._take_mode(SimpleNamespace(_menu_items={})), "dictate")
+
+    def test_idle_bubble_maps_expands_and_collapses_back(self):
+        app = self.app
+        host, pill = bubble_host(app)
+        self.assertTrue(app.DictateApp.show_idle_bubble(host))
+        self.assertEqual(pill.mode, "bubble")
+        self.assertIsNone(host._ticker)               # at rest nothing needs a 100 ms tick
+        pill.show_pill_mode()                         # a take expands the same window
+        self.assertEqual(pill.mode, "pill")
+        host.state = "done-typed"                     # the Done drain has run out
+        app.DictateApp.collapse_pill(host)
+        self.assertEqual(pill.mode, "bubble")         # collapse back, do not vanish
+
+    def test_bubble_stays_hidden_when_the_setting_is_off(self):
+        app = self.app
+        host, pill = bubble_host(app, show_mic_bubble=False)
+        self.assertFalse(app.DictateApp.show_idle_bubble(host))
+        self.assertIsNone(pill.mode)                  # today's behaviour: nothing at rest
+        app.DictateApp.collapse_pill(host)
+        self.assertEqual(pill.mode, "hidden")
+        self.assertFalse(app.DictateApp._bubble_enabled(False, False))
+        self.assertTrue(app.DictateApp._bubble_enabled(False, True))
+        self.assertFalse(app.DictateApp._bubble_enabled(True, True))     # --no-pill wins
+
+    def test_turning_the_bubble_off_and_on_applies_without_a_restart(self):
+        app = self.app
+        host, pill = bubble_host(app)
+        app.DictateApp.show_idle_bubble(host)
+        self.assertEqual(pill.mode, "bubble")
+        off = core.Config(app_url="http://127.0.0.1:8010", show_mic_bubble=False)
+        app.DictateApp.apply_config(host, off)
+        self.assertEqual(pill.mode, "hidden")
+        on = core.Config(app_url="http://127.0.0.1:8010", show_mic_bubble=True)
+        app.DictateApp.apply_config(host, on)
+        self.assertEqual(pill.mode, "bubble")
+
+    def test_saving_the_first_run_config_swaps_the_setup_pill_for_the_bubble(self):
+        app = self.app
+        host, pill = bubble_host(app, state="first-run")
+        pill.show_pill_mode()
+        app.DictateApp.apply_config(
+            host, core.Config(app_url="http://127.0.0.1:8010", exists=True))
+        self.assertEqual(host.state, "idle")
+        self.assertEqual(pill.mode, "bubble")
+
+    def test_no_bubble_while_a_take_is_live(self):
+        app = self.app
+        host, pill = bubble_host(app, state="transcribing")
+        self.assertFalse(app.DictateApp.show_idle_bubble(host))
+        self.assertIsNone(pill.mode)
+        app.DictateApp.collapse_pill(host)
+        self.assertIsNone(pill.mode)                  # a live take is never collapsed away
+
+    def test_bubble_and_pill_geometry(self):
+        app = self.app
+        self.assertEqual(app.BUBBLE_SIZE, 56)
+        self.assertEqual(app.PillWindow.window_size("bubble"), (56, 56))
+        self.assertEqual(app.PillWindow.window_size("pill"), (app.PILL_WIDTH, app.PILL_HEIGHT))
+        # the bubble sits where the pill does: bottom-centre of the work area, same gap
+        self.assertEqual(core.pill_position((0, 0, 2560, 1440), 56, 56, app.PILL_GAP),
+                         (1252, 1312))
+
+    def test_one_window_collapses_and_expands(self):
+        """The bubble is the pill window resized (not a second window), and a press is grabbed."""
+        import inspect
+        app = self.app
+        compact = inspect.getsource(app.PillWindow.show_bubble_mode)
+        self.assertIn("self.outer.hide()", compact)
+        self.assertIn('self._apply_mode("bubble")', compact)
+        expanded = inspect.getsource(app.PillWindow.show_pill_mode)
+        self.assertIn('self._apply_mode("pill")', expanded)
+        self.assertIn("show_all", expanded)
+        # W2: the child is shown before the size is applied, so its 300 x 56 request drives the map
+        self.assertLess(expanded.index("self.outer.show_all()"),
+                        expanded.index('self._apply_mode("pill")'))
+        press = inspect.getsource(app.PillWindow._on_bubble_press)
+        self.assertIn("grab_add", press)
+        self.assertIn("bubble_pressed", press)
+        self.assertIn("self.mode != \"bubble\"", press)
+        release = inspect.getsource(app.PillWindow._on_bubble_release)
+        self.assertIn("bubble_released", release)
+        self.assertIn("Hold to dictate", inspect.getsource(app.PillWindow._apply_mode))
+        apply_mode = inspect.getsource(app.PillWindow._apply_mode)
+        for expected in ("resize(", "place()", "window_size(", "set_default_size("):
+            self.assertIn(expected, apply_mode)
+        # a non-resizable mapped window ignores resize(), which is what kept the pill at 56 x 56
+        self.assertIn("set_resizable(True)", inspect.getsource(app.PillWindow.__init__))
+        # W1: the disc colour is read from the pill box, never from the (transparent) EventBox
+        self.assertIn("self.outer.get_style_context()",
+                      inspect.getsource(app.PillWindow.bubble_background))
+        self.assertIn("bubble_background()", inspect.getsource(app.PillWindow._draw_bubble))
+
+    def test_a_late_size_mismatch_is_corrected_once(self):
+        """W2 fallback: if the WM left the window at the bubble's size, one check fixes it."""
+        app = self.app
+        calls = []
+        stub = SimpleNamespace(mode="pill", _size_check_source=7,
+                               get_visible=lambda: True,
+                               get_allocation=lambda: SimpleNamespace(width=56, height=56),
+                               resize=lambda width, height: calls.append((width, height)),
+                               window_size=app.PillWindow.window_size)
+        self.assertFalse(app.PillWindow._ensure_mode_size(stub))
+        self.assertEqual(calls, [(app.PILL_WIDTH, app.PILL_HEIGHT)])
+        self.assertIsNone(stub._size_check_source)
+        calls.clear()
+        stub.get_allocation = lambda: SimpleNamespace(width=app.PILL_WIDTH,
+                                                      height=app.PILL_HEIGHT)
+        self.assertFalse(app.PillWindow._ensure_mode_size(stub))
+        self.assertEqual(calls, [])
+        stub.mode = "bubble"
+        stub._size_check_source = 8
+        stub.get_allocation = lambda: SimpleNamespace(width=300, height=56)
+        self.assertFalse(app.PillWindow._ensure_mode_size(stub))
+        self.assertEqual(calls, [(app.BUBBLE_SIZE, app.BUBBLE_SIZE)])
+
+    def test_a_hidden_window_is_never_resized(self):
+        app = self.app
+        calls = []
+        stub = SimpleNamespace(mode="pill", _size_check_source=9,
+                               get_visible=lambda: False,
+                               get_allocation=lambda: SimpleNamespace(width=0, height=0),
+                               resize=lambda width, height: calls.append((width, height)),
+                               window_size=app.PillWindow.window_size)
+        self.assertFalse(app.PillWindow._ensure_mode_size(stub))
+        self.assertEqual(calls, [])
+        self.assertIsNone(stub._size_check_source)
+
+    def test_the_size_check_is_scheduled_once_per_mode(self):
+        app = self.app
+        scheduled = []
+        stub = SimpleNamespace(_size_check_source=None,
+                               _ensure_mode_size=app.PillWindow._ensure_mode_size)
+        with mock.patch.object(app.GLib, "timeout_add",
+                               side_effect=lambda ms, fn: scheduled.append((ms, fn)) or 42):
+            app.PillWindow._schedule_size_check(stub)
+            app.PillWindow._schedule_size_check(stub)          # already pending: not doubled
+        self.assertEqual(scheduled, [(app.SIZE_CHECK_MS, app.PillWindow._ensure_mode_size)])
+        self.assertEqual(stub._size_check_source, 42)
+
+    def test_primary_button_state(self):
+        app = self.app
+        self.assertTrue(app.PillWindow.button_held(app.Gdk.ModifierType.BUTTON1_MASK))
+        self.assertFalse(app.PillWindow.button_held(app.Gdk.ModifierType(0)))
+        self.assertIsNone(app.PillWindow.button_held(None))
+
+    # -- auto-stop copy / settings ----------------------------------------------
+    def test_auto_stopped_copy_never_says_done(self):
+        app = self.app
+        stopped = app.pill_model("transcribing", duration=3.2, auto_stopped=True)
+        self.assertEqual(stopped.line1, "Transcribing…")
+        self.assertEqual(stopped.line2, "Auto-stopped · 3.2 s of audio")
+        self.assertIsNone(stopped.action)
+        normal = app.pill_model("transcribing", duration=3.2)
+        self.assertEqual(normal.line2, "3.2 s of audio · large-v3-turbo")
+
+    def test_settings_form_carries_the_new_settings(self):
+        import inspect
+        app = self.app
+        source = inspect.getsource(app.SettingsWindow.read_form)
+        for expected in ("auto_stop_silence=self.auto_stop.get_active()",
+                         "silence_sec=float(self.silence_sec.get_value())",
+                         "show_mic_bubble=self.mic_bubble.get_active()",
+                         "silence_rms=self.app.config.silence_rms"):
+            self.assertIn(expected, source)
+        self.assertIn("_on_auto_stop_toggled", inspect.getsource(app.SettingsWindow.__init__))
+
 
 # --------------------------------------------------------------------------- subprocess paths
 class CommandLineTests(SandboxCase):
@@ -1174,5 +1817,295 @@ class CommandLineTests(SandboxCase):
         self.assertIn("Arabic target transcribes then translates", output)
 
 
+# --------------------------------------------------------------------------- GTK on Broadway
+def start_broadway():
+    """A private headless Broadway display, so real GTK windows can be drawn without X or Wayland."""
+    binary = shutil.which("broadwayd")
+    if binary is None:
+        return None, None
+    number = 40 + (os.getpid() % 20)
+    process = subprocess.Popen([binary, f":{number}"], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True)
+    line = ""
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        if select.select([process.stdout], [], [], 0.1)[0]:
+            line = process.stdout.readline()
+            if "Listening" in line:
+                return process, f":{number}"
+        if process.poll() is not None:
+            break
+    process.kill()
+    process.wait(timeout=5)
+    if process.stdout is not None:
+        process.stdout.close()
+    return None, None
+
+
+def stop_broadway(process) -> None:
+    if process is None:
+        return
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+    if process.stdout is not None:
+        process.stdout.close()
+
+
+class FakeWindowApp:
+    """The DictateApp attributes a lone PillWindow or SettingsWindow touches, with no engine."""
+
+    def __init__(self, config=None):
+        self.config = config or core.Config(app_url="http://127.0.0.1:8010")
+        self.applied = []
+
+    def set_pill_paused(self, value):
+        pass
+
+    def bubble_pressed(self):
+        pass
+
+    def bubble_released(self):
+        pass
+
+    def pill_action(self):
+        pass
+
+    def pill_destroyed(self):
+        pass
+
+    def settings_closed(self):
+        pass
+
+    def log(self, *args):
+        pass
+
+    def apply_config(self, config):
+        self.config = config
+        self.applied.append(config)
+
+
+def gui_probe(display: str) -> int:
+    """The GTK window checks, run in a child process on a Broadway display.
+
+    Only a broadway display is ever opened here: the child is started with `GDK_BACKEND=broadway`
+    and without DISPLAY/WAYLAND_DISPLAY, and this function draws nothing if GTK opens anything
+    else — the suite must never put a window on the owner's live session.
+    """
+    if os.environ.get("GDK_BACKEND") != "broadway":
+        print(f"FAIL environment: GDK_BACKEND is {os.environ.get('GDK_BACKEND')!r}, not 'broadway'")
+        return 2
+    try:
+        import cairo
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
+        from gi.repository import Gdk, Gtk
+    except (ImportError, ValueError) as exc:
+        print(f"SKIP PyGObject/GTK3 is not usable ({exc})")
+        return 3
+    ready, _argv = Gtk.init_check([sys.argv[0]])
+    shown = Gdk.Display.get_default()
+    kind = type(shown).__name__ if shown is not None else None
+    if not ready or "Broadway" not in (kind or ""):
+        print(f"FAIL display: GTK opened {kind} instead of Broadway")
+        return 2
+    print(f"display: {kind} {display}")
+    app = load_app_module()
+    provider = Gtk.CssProvider()
+    provider.load_from_data(app.APP_CSS.encode("utf-8"))
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider,
+                                             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def settle(rounds: int = 60) -> None:
+        for _ in range(rounds):
+            while Gtk.events_pending():
+                Gtk.main_iteration()
+        Gdk.Display.get_default().sync()
+
+    def set_theme(dark: bool) -> None:
+        settings = Gtk.Settings.get_default()
+        settings.set_property("gtk-theme-name", "Adwaita")
+        settings.set_property("gtk-application-prefer-dark-theme", dark)
+        settle()
+
+    def make_pill():
+        pill = app.PillWindow(FakeWindowApp())
+        pill.show_bubble_mode()
+        settle()
+        return pill
+
+    def pixel(image, x: int, y: int):
+        """(r, g, b, a) of one pixel; ARGB32 is stored as B, G, R, A bytes on little-endian."""
+        offset = y * image.get_stride() + x * 4
+        blue, green, red, alpha = bytes(image.get_data())[offset:offset + 4]
+        return (red / 255.0, green / 255.0, blue / 255.0, alpha / 255.0)
+
+    def disc_and_glyph(pill):
+        """The disc colour (away from the mic) and the glyph colour (inside the capsule)."""
+        allocation = pill.surface.get_allocation()
+        image = cairo.ImageSurface(cairo.FORMAT_ARGB32, allocation.width, allocation.height)
+        pill.surface.draw(cairo.Context(image))
+        image.flush()
+        cx, cy = allocation.width // 2, allocation.height // 2
+        return pixel(image, cx - 16, cy - 16), pixel(image, cx, cy - 6)
+
+    def bubble_contrast(dark: bool) -> None:
+        pill = make_pill()
+        try:
+            set_theme(dark)
+            pill.surface.queue_draw()
+            settle()
+            background = pill.bubble_background()
+            assert background[3] > 0.5, f"the theme gave the bubble no surface: {background}"
+            disc, glyph = disc_and_glyph(pill)
+            assert disc[3] == 1.0, f"the disc is not opaque: {disc}"
+            assert core.contrast_ratio(disc, glyph) >= 4.5, f"disc {disc} against glyph {glyph}"
+        finally:
+            pill.destroy()
+            settle(10)
+
+    def fallback_contrast(dark: bool) -> None:
+        """The old defect: a transparent surface forced to alpha 1 came out black."""
+        pill = make_pill()
+        try:
+            pill.bubble_background = lambda: (0.0, 0.0, 0.0, 0.0)
+            set_theme(dark)
+            pill.surface.queue_draw()
+            settle()
+            disc, glyph = disc_and_glyph(pill)
+            assert abs(disc[0] - core.BUBBLE_FALLBACK_DISC[0]) < 0.01, f"not the dark disc: {disc}"
+            assert disc[0] > 0.05, f"the disc is pure black: {disc}"
+            assert core.contrast_ratio(disc, glyph) >= 4.5, f"disc {disc} against glyph {glyph}"
+        finally:
+            pill.destroy()
+            settle(10)
+
+    def surface_source() -> None:
+        """The surface is read from the pill box: a background on the box would cover the mic."""
+        pill = make_pill()
+        try:
+            context = pill.surface.get_style_context()
+            alpha = context.get_background_color(Gtk.StateFlags.NORMAL).alpha
+            assert alpha <= 0.01, f"the EventBox has a background ({alpha}); it covers the mic"
+            assert pill.bubble_background()[3] > 0.5, "the pill box gave no surface colour"
+        finally:
+            pill.destroy()
+            settle(10)
+
+    def mode_sizes() -> None:
+        pill = app.PillWindow(FakeWindowApp())
+        try:
+            pill.show_bubble_mode()
+            settle()
+            assert tuple(pill.get_size_request()) == (app.BUBBLE_SIZE, app.BUBBLE_SIZE), \
+                pill.get_size_request()
+            assert pill.get_resizable(), "GTK ignores resize() on a non-resizable window"
+            assert (pill.get_default_size().width, pill.get_default_size().height) \
+                == (app.BUBBLE_SIZE, app.BUBBLE_SIZE), pill.get_default_size()
+            pill.show_pill_mode()
+            assert pill._size_check_source is not None, "no post-map size check was armed"
+            assert tuple(pill.get_size_request()) == (app.PILL_WIDTH, app.PILL_HEIGHT), \
+                pill.get_size_request()
+            assert (pill.get_default_size().width, pill.get_default_size().height) \
+                == (app.PILL_WIDTH, app.PILL_HEIGHT), pill.get_default_size()
+            settle()
+            pill.show_bubble_mode()                 # collapse ...
+            settle()
+            pill.show_pill_mode()                   # ... and a later take asks for the pill again
+            assert pill.mode == "pill"
+            assert tuple(pill.get_size_request()) == (app.PILL_WIDTH, app.PILL_HEIGHT), \
+                pill.get_size_request()
+            settle()
+        finally:
+            pill.destroy()
+            settle(10)
+
+    def zero_silence() -> None:
+        config = core.Config(app_url="http://127.0.0.1:8010", silence_sec=0, exists=True)
+        window = app.SettingsWindow(FakeWindowApp(config))
+        try:
+            assert window.silence_sec.get_adjustment().get_lower() == 0.0, "0 is not in the range"
+            assert window.silence_sec.get_value() == 0.0, window.silence_sec.get_value()
+            window.auto_stop.set_active(False)       # toggling must not rewrite the seconds
+            window.auto_stop.set_active(True)
+            assert window.silence_sec.get_value() == 0.0
+            form = window.read_form()
+            assert form.silence_sec == 0.0, form.silence_sec
+            form.save()
+            assert core.Config.load().silence_sec == 0.0, "a save rewrote SILENCE_SEC=0"
+            with open(core.config_path(), encoding="utf-8") as handle:
+                assert "SILENCE_SEC=0\n" in handle.read(), "SILENCE_SEC=0 was not written"
+        finally:
+            window.destroy()
+            settle(10)
+
+    checks = (
+        ("bubble contrast (light)", lambda: bubble_contrast(False)),
+        ("bubble contrast (dark)", lambda: bubble_contrast(True)),
+        ("transparent fallback (light)", lambda: fallback_contrast(False)),
+        ("transparent fallback (dark)", lambda: fallback_contrast(True)),
+        ("surface comes from the pill box", surface_source),
+        ("each mode requests its own size", mode_sizes),
+        ("zero silence survives the settings form", zero_silence),
+    )
+    failed = 0
+    for name, check in checks:
+        try:
+            check()
+        except AssertionError as exc:
+            failed += 1
+            print(f"FAIL {name}: {exc}")
+        except Exception as exc:                    # the parent needs the reason, not a traceback
+            failed += 1
+            print(f"FAIL {name}: {type(exc).__name__}: {exc}")
+        else:
+            print(f"PASS {name}")
+    return 1 if failed else 0
+
+
+class GuiWindowProbeTests(SandboxCase):
+    """The real GTK windows, drawn on a Broadway display in a child process (never the owner's :0).
+
+    What a headless display can settle is covered here: the widget-level drawing (W1), the size each
+    mode requests plus the post-map retry (W2) and the settings form round-trip (W5). The real KWin
+    geometry and the look under the owner's Plasma theme still need the owner's session.
+    """
+
+    CHECKS = ("bubble contrast (light)", "bubble contrast (dark)",
+              "transparent fallback (light)", "transparent fallback (dark)",
+              "surface comes from the pill box", "each mode requests its own size",
+              "zero silence survives the settings form")
+
+    def test_the_windows_on_a_headless_broadway_display(self):
+        # Broadway's socket lives in XDG_RUNTIME_DIR, so it is started here, inside the sandbox
+        # the child process then inherits (a class-level display would use another runtime dir).
+        broadway, display = start_broadway()
+        if broadway is None:
+            self.skipTest("broadwayd is not installed — no headless GTK display")
+        self.addCleanup(stop_broadway, broadway)
+        env = os.environ.copy()
+        env["GDK_BACKEND"] = "broadway"
+        env["BROADWAY_DISPLAY"] = display
+        env.pop("DISPLAY", None)
+        env.pop("WAYLAND_DISPLAY", None)
+        done = subprocess.run([sys.executable, "-I", os.path.abspath(__file__),
+                               "--gui-probe", display],
+                              env=env, capture_output=True, text=True, timeout=180)
+        output = done.stdout + done.stderr
+        self.assertEqual(done.returncode, 0, output)
+        self.assertIn("display: GdkBroadwayDisplay", done.stdout, output)
+        for name in self.CHECKS:
+            self.assertIn(f"PASS {name}", output)
+        self.assertNotIn("FAIL ", output)
+
+
 if __name__ == "__main__":
+    if "--gui-probe" in sys.argv:
+        _index = sys.argv.index("--gui-probe")
+        raise SystemExit(gui_probe(sys.argv[_index + 1] if len(sys.argv) > _index + 1 else ""))
     unittest.main(verbosity=2)

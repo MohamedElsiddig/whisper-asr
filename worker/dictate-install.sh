@@ -8,6 +8,8 @@
 #   sh worker/dictate-install.sh stop                 stop it
 #   sh worker/dictate-install.sh layout               print the paths (debugging)
 # Modes: enable | turn_off | uninstall | set_shortcuts | set_autostart | open | open_settings.
+# Steps: packages app menu_entry shortcuts autostart start | stop | shortcuts | autostart | settings | open |
+# open_settings (packages runs first, only for enable: the app needs its runtime components to start).
 # Every step is idempotent and nothing already installed is rolled back when a step fails: the helper marks
 # that step failed, leaves the later ones pending and shows the path in the action's error. Retry re-runs
 # the whole action.
@@ -24,7 +26,11 @@
 # the owner's ~/.local, ~/.config and ~/.local/state untouched); DICTATE_SRC (default <repo>/dictate/linux) is
 # what gets installed; DICTATE_KBUILDSYCOCA (default kbuildsycoca6) is the KDE menu cache refresher — always
 # stub it in tests, never run the real one against a throwaway HOME; DICTATE_UMASK_PROBE=<path> (test)
-# records the mode of each temp file while it is being written.
+# records the mode of each temp file while it is being written; DICTATE_PKG (package manager),
+# DICTATE_PYTHON (the interpreter that must import gi/Gtk), DICTATE_PKEXEC (the graphical elevator) and
+# DICTATE_PKG_DRY_RUN=1 (print the install command instead of running it) are the system-packages step's hooks —
+# tests always stub the package manager and never run a real one. DICTATE_PKG and DICTATE_PKEXEC must each be a
+# single word (no arguments in the value): the elevator is word-split when the install command is built (S6).
 set -u
 LC_ALL=C   # this shell only (paths and chord comparisons; the app keeps the user locale)
 
@@ -50,6 +56,11 @@ RECORD="$STATE/installed.json"
 PIDF="$STATE/dictate.pid"
 LOGF="$STATE/dictate.log"
 KDESYCO="${DICTATE_KBUILDSYCOCA:-kbuildsycoca6}"
+PYTHON="${DICTATE_PYTHON:-python3}"          # test hook: the interpreter that must import gi/Gtk (a stub in tests)
+PKGCMD="${DICTATE_PKG:-}"                    # test hook: the package manager to use. ONE word (a name or a path):
+                                             # the install command is word-split, so "apt-get -y" would silently
+                                             # become two separate arguments (S6)
+PKG_DRY_RUN="${DICTATE_PKG_DRY_RUN:-0}"      # test hook: 1 -> print the install command, run nothing
 
 CHORD_D=${DICTATE_CHORD_DICTATE:-}
 CHORD_T=${DICTATE_CHORD_TRANSLATE:-}
@@ -384,6 +395,332 @@ EOF
   printf '%s' "$_found"
 }
 
+# --- system packages (Enable dictation: install only what is missing) ---
+# The owner asked for one click and no terminal, so Enable first checks every component the app needs and installs
+# the missing ones with the distribution's own package manager, elevated by pkexec (graphical: it draws its own
+# password window) or by passwordless sudo — never by prompting on a terminal. The package names come from the
+# FIXED table below; no request content, no environment text and no user input ever reaches the command. A component
+# is only installed when its check actually fails: a machine that has everything runs no package manager at all.
+# The components are split (W3). Required — the app cannot record, draw or type without them: a recorder, a typing
+# path (wtype or xdotool, at least one), GTK 3 and an AppIndicator typelib; if one of those cannot be installed the
+# step FAILS with the exact command to run. Optional — notifications, the second typing path and KDE's menu-cache
+# refresher: installing them is still attempted, but they never fail Enable. When only optional ones stay missing
+# the step notes them and succeeds, so the later steps install the app, its menu entry, the shortcuts and Start.
+PKG_COMPONENTS="recorder wtype xdotool notify gtk indicator kservice"
+
+pkg_component_name() {  # component -> the owner-facing words used in errors
+  case "$1" in
+    recorder) printf 'recording (pw-record)' ;;
+    wtype) printf 'typing (wtype)' ;;
+    xdotool) printf 'typing fallback (xdotool)' ;;
+    notify) printf 'notifications (notify-send)' ;;
+    gtk) printf 'GTK 3 (python3-gobject)' ;;
+    indicator) printf 'tray icon (AppIndicator)' ;;
+    kservice) printf 'KDE menu cache (kbuildsycoca6)' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+pkg_component_names() {  # components... -> "a, b, c"
+  _pn=""
+  for _pnc in "$@"; do _pn="$_pn${_pn:+, }$(pkg_component_name "$_pnc")"; done
+  printf '%s' "$_pn"
+}
+
+pkg_component_kind() {  # component -> required | optional (depends on what else is installed)
+  # A typing PATH is required, not one specific tool: wtype (Wayland) or xdotool (X11/XWayland). When only one of
+  # them is installed the other is still installed when it can be, but it never fails Enable (W3).
+  case "$1" in
+    wtype) if have_cmd xdotool; then printf optional; else printf required; fi ;;
+    xdotool) if have_cmd wtype; then printf optional; else printf required; fi ;;
+    notify|kservice) printf optional ;;
+    *) printf required ;;      # recorder, gtk, indicator: no recording, no window and no tray icon without them
+  esac
+}
+
+pkg_is_required() { [ "$(pkg_component_kind "$1")" = required ]; }
+
+indicator_ok() {  # an AppIndicator typelib the app can import (the app tries Ayatana first, so does this check)
+  "$PYTHON" - >/dev/null 2>&1 <<'PYEOF'
+import gi
+for ns in ("AyatanaAppIndicator3", "AppIndicator3"):
+    try:
+        gi.require_version(ns, "0.1")
+        getattr(__import__("gi.repository", fromlist=[ns]), ns)
+    except Exception:
+        continue
+    raise SystemExit(0)
+raise SystemExit(1)
+PYEOF
+}
+
+component_missing() {  # component -> 0 when it is NOT there (checked, never assumed)
+  case "$1" in
+    recorder) ! have_cmd pw-record ;;
+    wtype) ! have_cmd wtype ;;
+    xdotool) ! have_cmd xdotool ;;
+    notify) ! have_cmd notify-send ;;
+    gtk) ! "$PYTHON" -c 'import gi; gi.require_version("Gtk", "3.0")' >/dev/null 2>&1 ;;
+    indicator) ! indicator_ok ;;
+    kservice) [ "$(desktop_family)" = kde ] || return 1; ! have_cmd kbuildsycoca6 ;;
+    *) return 1 ;;
+  esac
+}
+
+desktop_family() {  # kde | other: only KDE adds a component (kbuildsycoca6 refreshes its menu cache)
+  _df=${XDG_CURRENT_DESKTOP:-${XDG_SESSION_DESKTOP:-${DESKTOP_SESSION:-}}}
+  _df=$(printf '%s' "$_df" | tr 'A-Z' 'a-z')
+  case "$_df" in
+    *kde*|*plasma*) printf kde ;;
+    *) printf other ;;
+  esac
+}
+
+pkg_missing_split() {  # -> PKG_REQ_MISSING, PKG_OPT_MISSING: the missing components, space separated, in table order
+  PKG_REQ_MISSING=""; PKG_OPT_MISSING=""
+  for _pms in $PKG_COMPONENTS; do
+    component_missing "$_pms" || continue
+    if pkg_is_required "$_pms"; then
+      PKG_REQ_MISSING="${PKG_REQ_MISSING}${PKG_REQ_MISSING:+ }$_pms"
+    else
+      PKG_OPT_MISSING="${PKG_OPT_MISSING}${PKG_OPT_MISSING:+ }$_pms"
+    fi
+  done
+  return 0
+}
+
+pkg_optional_note() {  # line: what optional components stay missing — never a reason to fail Enable (W3)
+  note "system packages: optional extras not installed: $(pkg_component_names $PKG_OPT_MISSING)"
+  note "system packages: Enable continues — the app, its menu entry, the shortcuts and Start don't need them"
+  if [ -n "${1:-}" ]; then note "system packages: to add them later, run: $1"; fi
+  return 0
+}
+
+os_release_field() {  # KEY -> its value in /etc/os-release (quotes stripped); empty when unknown
+  [ -r /etc/os-release ] || return 0
+  sed -n "s/^$1=//p" /etc/os-release 2>/dev/null | head -n 1 | tr -d '"'
+}
+
+pkg_manager() {  # -> the package manager to use; 1 when none of the supported ones exists
+  if [ -n "$PKGCMD" ]; then
+    # The hook may be a name or a path; the rest of this file matches on the manager's name (pacman, apt-get…).
+    if have_cmd "$PKGCMD"; then printf '%s' "${PKGCMD##*/}"; return 0; fi
+    return 1
+  fi
+  # The distribution names itself in /etc/os-release; only a family that is really this machine's is preferred,
+  # and a hinted manager that is not installed falls through to whatever is.
+  _want=""
+  for _oid in $(os_release_field ID) $(os_release_field ID_LIKE); do
+    case "$_oid" in
+      arch|archlinux|cachyos|endeavouros|manjaro|garuda|artix|arcolinux) _want=pacman ;;
+      debian|ubuntu|linuxmint|mint|pop|elementary|raspbian|kali|neon|zorin|parrot|devuan|deepin) _want=apt-get ;;
+      fedora|rhel|centos|rocky|almalinux|nobara|bazzite|ultramarine) _want=dnf ;;
+      opensuse*|suse*|sles|slowroll|microos|tumbleweed) _want=zypper ;;
+      *) continue ;;
+    esac
+    break
+  done
+  if [ -n "$_want" ] && have_cmd "$_want"; then printf '%s' "$_want"; return 0; fi
+  for _want in pacman apt-get dnf zypper; do
+    if have_cmd "$_want"; then printf '%s' "$_want"; return 0; fi
+  done
+  return 1
+}
+
+pkg_name() {  # component manager -> the distribution's package name(s): a fixed table, never an argument
+  case "$1" in
+    recorder) case "$2" in
+        pacman) printf 'pipewire' ;; apt-get) printf 'pipewire-bin' ;;
+        dnf) printf 'pipewire-utils' ;; zypper) printf 'pipewire-tools' ;;
+      esac ;;
+    wtype) printf 'wtype' ;;
+    xdotool) printf 'xdotool' ;;
+    notify) case "$2" in
+        pacman) printf 'libnotify' ;; apt-get) printf 'libnotify-bin' ;;
+        dnf) printf 'libnotify' ;; zypper) printf 'libnotify-tools' ;;
+      esac ;;
+    gtk) case "$2" in
+        pacman) printf 'gtk3 python-gobject' ;; apt-get) printf 'gir1.2-gtk-3.0 python3-gi' ;;
+        dnf) printf 'gtk3 python3-gobject' ;; zypper) printf 'gtk3 python3-gobject' ;;
+      esac ;;
+    indicator) case "$2" in
+        pacman) printf 'libayatana-appindicator' ;; apt-get) printf 'gir1.2-ayatanaappindicator3-0.1' ;;
+        dnf) printf 'libayatana-appindicator-gtk3' ;; zypper) printf 'libayatana-appindicator3-1' ;;
+      esac ;;
+    kservice) case "$2" in
+        pacman) printf 'kservice' ;; apt-get) printf 'kservice' ;;
+        dnf) printf 'kf6-kservice' ;; zypper) printf 'kservice' ;;
+      esac ;;
+  esac
+}
+
+pkg_line() {  # manager packages... -> the command exactly as the owner can copy it (always with sudo)
+  _plm=$1; shift
+  case "$_plm" in
+    pacman) printf 'sudo pacman -S --needed --noconfirm %s' "$*" ;;
+    apt-get) printf 'sudo apt-get install -y %s' "$*" ;;
+    dnf) printf 'sudo dnf install -y %s' "$*" ;;
+    zypper) printf 'sudo zypper --non-interactive install %s' "$*" ;;
+    *) printf 'sudo %s install %s' "$_plm" "$*" ;;
+  esac
+}
+
+pkg_graphical_session() {  # 0 when a pkexec password window can plausibly open from here
+  [ -n "${DISPLAY:-}" ] && return 0
+  [ -n "${WAYLAND_DISPLAY:-}" ] && return 0
+  # A systemd user service does not always carry DISPLAY/WAYLAND_DISPLAY, but it does carry the session type (W4).
+  case "$(printf '%s' "${XDG_SESSION_TYPE:-}" | tr 'A-Z' 'a-z')" in
+    x11|wayland) return 0 ;;
+  esac
+  return 1
+}
+
+pkg_have_tty() {  # 0 when this process has a terminal someone could answer a password prompt on
+  [ -t 0 ] || [ -t 1 ] || [ -t 2 ]
+}
+
+pkg_elevator_candidates() {  # -> PKG_ELEV_CANDIDATES: the ways to run the install as root, in the order to try
+  # pkexec is preferred: it draws its own password window. It is used when a graphical session is visible, and also
+  # when there is no terminal at all (the helper runs under nohup with /dev/null): there pkexec fails fast instead
+  # of waiting for an answer that cannot come, and the next candidate is tried (W4). `sudo -n` is only added when
+  # it can succeed without asking; a terminal prompt is never attempted. Empty: nothing can elevate.
+  # DICTATE_PKEXEC is ONE word: it is word-split into the command (S6).
+  PKG_ELEV_CANDIDATES=""
+  if [ "$(id -u 2>/dev/null)" = 0 ]; then PKG_ELEV_CANDIDATES=root; return 0; fi
+  _pec=${DICTATE_PKEXEC-pkexec}
+  if [ -n "$_pec" ] && have_cmd "$_pec"; then
+    if pkg_graphical_session || ! pkg_have_tty; then PKG_ELEV_CANDIDATES=pkexec; fi
+  fi
+  if have_cmd sudo && sudo -n true >/dev/null 2>&1; then
+    PKG_ELEV_CANDIDATES="${PKG_ELEV_CANDIDATES}${PKG_ELEV_CANDIDATES:+ }sudo-n"
+  fi
+  [ -n "$PKG_ELEV_CANDIDATES" ]
+}
+
+pkg_elevator_words() {  # candidate -> the words that run the install as root (nothing when already root)
+  case "$1" in
+    pkexec) printf '%s' "${DICTATE_PKEXEC-pkexec}" ;;
+    sudo-n) printf 'sudo -n' ;;
+    *) : ;;
+  esac
+}
+
+pkg_elevator_label() {  # candidate -> the words the step log uses for the path it chose
+  case "$1" in
+    root) printf 'root (this process is already root)' ;;
+    pkexec) if pkg_graphical_session; then printf 'pkexec (graphical session)'
+            else printf 'pkexec (no display or terminal; tried anyway)'; fi ;;
+    sudo-n) printf 'sudo -n (passwordless)' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+pkg_elevator_name() {  # candidate -> the short name used when an attempt fails
+  case "$1" in
+    root) printf 'root' ;;
+    pkexec) printf 'pkexec' ;;
+    sudo-n) printf 'sudo -n' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+pkg_install() {  # elevator manager packages...: run the fixed install command, output in $PKG_OUT
+  _ie=$1; _im=$2; shift 2
+  PKG_OUT="${TMPDIR:-/tmp}/dictate-packages.$$"
+  # $_ie is deliberately unquoted: "sudo -n" has to split into two words, and an empty elevator (already root)
+  # must add nothing. Every other word is a fixed literal or a name from pkg_name(). This is also why the
+  # DICTATE_PKEXEC / DICTATE_PKG hooks are single words: a value with a space would split into extra arguments (S6).
+  case "$_im" in
+    pacman) set -- $_ie pacman -S --needed --noconfirm "$@" ;;
+    apt-get) set -- $_ie apt-get install -y "$@" ;;
+    dnf) set -- $_ie dnf install -y "$@" ;;
+    zypper) set -- $_ie zypper --non-interactive install "$@" ;;
+    *) return 1 ;;
+  esac
+  if have_cmd timeout; then
+    timeout 300 "$@" >"$PKG_OUT" 2>&1
+  else
+    "$@" >"$PKG_OUT" 2>&1
+  fi
+}
+
+step_packages() {
+  if [ "$MODE" != enable ]; then die "wrong step: packages is not part of $MODE"; fi
+  pkg_missing_split
+  if [ -z "$PKG_REQ_MISSING" ] && [ -z "$PKG_OPT_MISSING" ]; then
+    note "system packages: everything already installed"
+    return 0
+  fi
+  _mgr=$(pkg_manager)
+  if [ -z "$_mgr" ]; then
+    if [ -z "$PKG_REQ_MISSING" ]; then    # only extras: no package manager is not a reason to fail Enable
+      note "system packages: no supported package manager (pacman, apt-get, dnf, zypper) was found"
+      pkg_optional_note ""
+      return 0
+    fi
+    die "Couldn't install what Whisper Dictate needs — no supported package manager (pacman, apt-get, dnf, zypper) was found. These are missing: $(pkg_component_names $PKG_REQ_MISSING)."
+  fi
+  # One fixed command for everything that is missing, in the table's order. A component with no known package name
+  # is only fatal when it is required.
+  _pkgs=""
+  for _c in $PKG_COMPONENTS; do
+    case " $PKG_REQ_MISSING $PKG_OPT_MISSING " in *" $_c "*) ;; *) continue ;; esac
+    _names=$(pkg_name "$_c" "$_mgr")
+    if [ -z "$_names" ]; then
+      pkg_is_required "$_c" && die "Couldn't install what Whisper Dictate needs — no package name is known for $(pkg_component_names "$_c") on $_mgr."
+      note "system packages: no $_mgr package is known for $(pkg_component_names "$_c"); leaving it out"
+      continue
+    fi
+    for _p in $_names; do
+      case " $_pkgs " in *" $_p "*) ;; *) _pkgs="$_pkgs${_pkgs:+ }$_p" ;; esac
+    done
+  done
+  if [ -z "$_pkgs" ]; then               # nothing installable is left (all of it optional): Enable continues
+    pkg_optional_note ""
+    return 0
+  fi
+  _line=$(pkg_line "$_mgr" $_pkgs)
+  if [ "$PKG_DRY_RUN" = 1 ]; then
+    note "system packages: would run: $_line"
+    return 0
+  fi
+  if ! pkg_elevator_candidates; then
+    if [ -z "$PKG_REQ_MISSING" ]; then pkg_optional_note "$_line"; return 0; fi
+    die "Couldn't install what Whisper Dictate needs — neither pkexec nor passwordless sudo can run the install without a password prompt. Missing: $(pkg_component_names $PKG_REQ_MISSING). Run this in a terminal: $_line"
+  fi
+  _ok=0; _rc=0
+  for _cand in $PKG_ELEV_CANDIDATES; do
+    _elev=$(pkg_elevator_words "$_cand")
+    note "system packages: installing $_pkgs with $(pkg_elevator_label "$_cand")"
+    if pkg_install "$_elev" "$_mgr" $_pkgs; then
+      _ok=1
+      rm -f "$PKG_OUT" 2>/dev/null || true
+      break
+    else
+      _rc=$?
+    fi
+    _tail=$(tail -n 12 "$PKG_OUT" 2>/dev/null)
+    rm -f "$PKG_OUT" 2>/dev/null || true
+    if [ -n "$_tail" ]; then printf '%s\n' "$_tail"; fi   # the package manager's own stderr lands in the step log
+    note "system packages: the install through $(pkg_elevator_name "$_cand") failed (exit $_rc)"
+  done
+  if [ "$_ok" != 1 ]; then
+    if [ -z "$PKG_REQ_MISSING" ]; then pkg_optional_note "$_line"; return 0; fi
+    die "Couldn't install what Whisper Dictate needs ($(pkg_component_names $PKG_REQ_MISSING)) — the installer exited with $_rc. Run this in a terminal: $_line"
+  fi
+  CMD_SEEN=""      # the checks above remembered "not found"; forget that before asking the same question again
+  pkg_missing_split
+  if [ -n "$PKG_REQ_MISSING" ]; then
+    die "The packages were installed, but these are still missing: $(pkg_component_names $PKG_REQ_MISSING). Run this in a terminal: $_line"
+  fi
+  if [ -n "$PKG_OPT_MISSING" ]; then
+    pkg_optional_note "$_line"
+  else
+    note "system packages: installed $_pkgs"
+  fi
+  return 0
+}
+
 # --- steps ---
 write_record() {
   ensure_dir "$STATE"
@@ -662,6 +999,7 @@ case "${1:-}" in
     case "$MODE" in enable|turn_off|uninstall|set_shortcuts|set_autostart|open|open_settings) ;;
       *) echo "unknown mode: $MODE" >&2; exit 2 ;; esac
     case "$STEP" in
+      packages) step_packages ;;
       app) step_app ;;
       menu_entry) step_menu_entry ;;
       shortcuts) step_shortcuts ;;

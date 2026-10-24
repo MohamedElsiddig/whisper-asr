@@ -504,6 +504,15 @@ expect "max duration types the text" "$(cat "$T/typed.txt")" "hello from dictati
 files_left "max duration cleans up"
 recorder_gone "max duration stops the recorder"
 
+echo "== dictate.conf.example stays sourceable and documents the new keys"
+(
+  # shellcheck disable=SC1090,SC1091
+  . "$HERE/dictate.conf.example"
+  printf '%s|%s|%s|%s\n' "$AUTO_STOP_SILENCE" "$SILENCE_SEC" "$SILENCE_RMS" "$SHOW_MIC_BUBBLE"
+) >"$T/example.env" 2>"$T/example.err" && example_rc=0 || example_rc=$?
+expect "the example config sources cleanly" "$example_rc" "0"
+expect "the example carries the new defaults" "$(cat "$T/example.env")" "on|2.5|0.01|on"
+
 echo
 echo "== $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1

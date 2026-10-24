@@ -21,3 +21,15 @@ MAX_SECONDS=300
 # Where the second shortcut translates into. en = fast (Whisper's own translate); any other code
 # transcribes first, then translates with the text model.
 TRANSLATE_TARGET=en
+
+# Stop and transcribe by itself once you have spoken and then gone quiet. on/off.
+# SILENCE_SEC is how long the quiet has to last (0 = never stop by itself); SILENCE_RMS is the level
+# that counts as speech (0.01 is about -40 dBFS — lower it for a very quiet microphone, raise it for
+# a noisy room).
+AUTO_STOP_SILENCE=on
+SILENCE_SEC=2.5
+SILENCE_RMS=0.01
+
+# The round microphone bubble at the bottom of the screen while the app is idle. Hold it with the
+# mouse to dictate, release to stop. off = the pill only appears while a take is running.
+SHOW_MIC_BUBBLE=on

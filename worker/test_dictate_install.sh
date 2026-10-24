@@ -79,6 +79,34 @@ export FAKE_APP_LOG="$T/app.log" FAKE_APP_PIDF="$T/app.pid" FAKE_SYCOCA_CALLS="$
 unset RUN_DIR
 : > "$FAKE_APP_LOG"; : > "$FAKE_SYCOCA_CALLS"
 
+# --- nothing here may ever install a package ---
+# Enable now starts with the system-packages step. Every package manager is a recorder stub that is FIRST on PATH
+# (a real one is never reachable by name), and the step is dry-run for the whole file, so the helper-driven cases
+# print the command instead of running it. Cases that do exercise a real run point the step at their own stub
+# manager/elevator and set DICTATE_PKG_DRY_RUN=0 for that one call.
+export DICTATE_PKG_DRY_RUN=1
+mkdir -p "$T/pkg"
+cat > "$T/pkg/manager" <<'EOF'
+#!/bin/sh
+echo "${0##*/} $*" >> "${FAKE_PKG_CALLS:?}"
+exit "${FAKE_PKG_RC:-0}"
+EOF
+chmod +x "$T/pkg/manager"
+for m in pacman apt-get dnf zypper; do cp "$T/pkg/manager" "$T/pkg/$m"; done
+chmod +x "$T/pkg/pacman" "$T/pkg/apt-get" "$T/pkg/dnf" "$T/pkg/zypper"
+export FAKE_PKG_CALLS="$T/pkg.calls"
+: > "$FAKE_PKG_CALLS"
+export PATH="$T/pkg:$BASEPATH"
+check "package managers: every one resolves to the stub (a real one can never be run by this file)" \
+  'for m in pacman apt-get dnf zypper; do [ "$(command -v "$m")" = "$T/pkg/$m" ] || exit 1; done' \
+  "pacman=$(command -v pacman) apt-get=$(command -v apt-get) dnf=$(command -v dnf) zypper=$(command -v zypper)"
+# a PATH of the shell tools the installer needs, so a component can be made absent without hiding /bin
+mkdir -p "$T/tools"
+for u in sh sed tr head cat cut date mkdir chmod mv cp rm ls sleep id wc grep tail uname dirname basename \
+         timeout ps kill sort; do
+  p=$(command -v "$u" 2>/dev/null) && ln -sf "$p" "$T/tools/$u"
+done
+
 cat > "$T/langcheck.py" <<'PYEOF'
 """The five dictation language lists must not drift (change 42i): same 26 codes, same English names."""
 import ast
@@ -158,10 +186,13 @@ check "dictate.json exists at helper start" '[ -s "$H/dictate.json" ] && has "$H
 act dictate-en01 dictate_enable ',"app_url":"http://127.0.0.1:8010","shortcuts":{"dictate":"Meta+Alt+D","translate":"Meta+Alt+T"},"autostart":true'
 wait_for 15 done_any dictate-en01
 check "enable: done" 'status_is dictate-en01 done' "$(cat "$H/status/dictate-en01.json" 2>/dev/null)"
-check "enable: the five steps, in order, with the card's labels" \
-  '[ "$(grep -o "\"key\": \"[a-z_]*\"" "$H/status/dictate-en01.json" | sed "s/\"key\": \"//; s/\"//" | tr "\n" " ")" = "app menu_entry shortcuts autostart start " ]' \
+check "enable: the six steps, in order, with the card's labels" \
+  '[ "$(grep -o "\"key\": \"[a-z_]*\"" "$H/status/dictate-en01.json" | sed "s/\"key\": \"//; s/\"//" | tr "\n" " ")" = "packages app menu_entry shortcuts autostart start " ]' \
   "$(cat "$H/status/dictate-en01.json")"
-check "enable: labels are the approved copy" 'has "$H/status/dictate-en01.json" "\"key\": \"app\", \"label\": \"Whisper Dictate app\"" && has "$H/status/dictate-en01.json" "\"key\": \"menu_entry\", \"label\": \"Application menu entry\""'
+check "enable: labels are the approved copy" 'has "$H/status/dictate-en01.json" "\"key\": \"packages\", \"label\": \"System packages\"" && has "$H/status/dictate-en01.json" "\"key\": \"app\", \"label\": \"Whisper Dictate app\"" && has "$H/status/dictate-en01.json" "\"key\": \"menu_entry\", \"label\": \"Application menu entry\""'
+check "enable: the system-packages step ran (dry run here) and installed nothing" \
+  'has "$H/logs/dictate-en01.log" "system packages: " && [ ! -s "$FAKE_PKG_CALLS" ]' \
+  "log: $(sed -n "/system packages/p" "$H/logs/dictate-en01.log" 2>/dev/null); calls: $(cat "$FAKE_PKG_CALLS" 2>/dev/null)"
 check "enable: app installed 0755 in ~/.local/bin" '[ -x "$APP_BIN" ] && [ -f "$SHARE/dictate_core.py" ] && [ -f "$SHARE/icons/whisper-dictate-idle-symbolic.svg" ]'
 check "enable: dictate.sh installed next to the app (the no-display fallback looks there)" '[ -x "$HOME/.local/bin/dictate.sh" ]' "$(ls -l "$HOME/.local/bin" 2>/dev/null)"
 check "enable: three menu entries were written" '[ -f "$ENTRY" ] && [ -f "$DENTRY" ] && [ -f "$TENTRY" ]' "$(ls "$APPS" 2>/dev/null)"
@@ -346,6 +377,260 @@ check "read-only applications: the app step's work is not rolled back" '[ -x "$A
 check "read-only applications: nothing was started, no autostart written" '[ ! -e "$AUTOSTART" ] && [ -z "$(pgrep -f -- "$APP_BIN")" ]'
 chmod 700 "$APPS"
 
+# =========================================================== system packages: Enable installs only what is missing
+# The owner asked for one click and no terminal, so Enable first checks each component the app needs and installs
+# the missing ones. Every case below runs the installer directly with a PATH of the shell tools plus exactly the
+# stub components named, so a component is missing because nothing provides it — never because of what this machine
+# happens to have. The package managers and the elevators (pkexec, sudo) are recorders: nothing is installed.
+# The components are split (W3): a required one (recorder, a typing path — wtype or xdotool —, GTK 3, AppIndicator)
+# that cannot be installed fails the step; an optional one (notifications, the second typing path, KDE's
+# kbuildsycoca6) is noted and never fails Enable, so the later steps still install the app and its shortcuts.
+cat > "$T/pkg/py" <<'EOF'
+#!/bin/sh
+# fake python3: `-c` is the Gtk3 check, `-` (stdin) is the AppIndicator typelib check
+case "${1:-}" in
+  -c) exit "${FAKE_PY_GTK:-0}" ;;
+  -) cat >/dev/null; exit "${FAKE_PY_IND:-0}" ;;
+esac
+exit 0
+EOF
+cat > "$T/pkg/mgr" <<'EOF'
+#!/bin/sh
+echo "${0##*/} $*" >> "${FAKE_PKG_CALLS:?}"
+if [ -n "${FAKE_PKG_CREATE:-}" ]; then            # pretend the package installed something: create a command
+  printf '#!/bin/sh\nexit 0\n' > "$FAKE_PKG_CREATE"
+  chmod +x "$FAKE_PKG_CREATE"
+fi
+exit "${FAKE_PKG_RC:-0}"
+EOF
+cat > "$T/pkg/pkexec" <<'EOF'
+#!/bin/sh
+echo "pkexec $*" >> "${FAKE_ELEV_CALLS:?}"
+exec "$@"
+EOF
+cat > "$T/pkg/sudo" <<'EOF'
+#!/bin/sh
+echo "sudo $*" >> "${FAKE_ELEV_CALLS:?}"
+if [ "${1:-}" = -n ] && [ "${2:-}" = true ]; then exit "${FAKE_SUDO_RC:-1}"; fi
+[ "${1:-}" = -n ] && shift
+exec "$@"
+EOF
+chmod +x "$T/pkg/py" "$T/pkg/mgr" "$T/pkg/pkexec" "$T/pkg/sudo"
+: > "$FAKE_PKG_CALLS"; : > "$T/elev.calls"
+
+pkg_case() {  # component...: a fresh stub PATH holding python3 and exactly these commands
+  rm -rf "$T/stubs"; mkdir -p "$T/stubs"
+  cp "$T/pkg/py" "$T/stubs/python3"
+  for _c in "$@"; do printf '#!/bin/sh\nexit 0\n' > "$T/stubs/$_c"; done
+  chmod +x "$T/stubs"/* 2>/dev/null
+}
+pkg_mgr() {  # manager: make that package manager available (a recorder)
+  cp "$T/pkg/mgr" "$T/stubs/$1"
+  chmod +x "$T/stubs/$1"
+}
+run_pkg_step() {  # env assignments... -> PKG_TEXT, PKG_RC (the packages step, in its own PATH and HOME)
+  # stdin is /dev/null and the output a pipe, so the step never sees a terminal: which elevator it picks (W4) is
+  # the same whether this file is run from a terminal or from a log, and a case that says "no elevator" really has
+  # none (nothing that can elevate is on the restricted PATH).
+  PKG_RC=0
+  PKG_TEXT=$(env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_CURRENT_DESKTOP -u XDG_SESSION_DESKTOP \
+    -u DESKTOP_SESSION -u XDG_SESSION_TYPE \
+    PATH="$T/stubs:$T/tools" HOME="$T/home" DICTATE_SRC="$T/src" \
+    DICTATE_KBUILDSYCOCA="$T/bin/kbuildsycoca6" DICTATE_PYTHON="$T/stubs/python3" \
+    "$@" /bin/sh "$T/repo/worker/dictate-install.sh" step enable packages 2>&1 < /dev/null) || PKG_RC=$?
+}
+dry_line() { printf '%s\n' "$PKG_TEXT" | sed -n 's/^system packages: would run: //p'; }
+
+pkg_case pw-record wtype xdotool notify-send kbuildsycoca6
+run_pkg_step
+check "packages: a machine that has everything installs nothing (no package manager needed at all)" \
+  '[ "$PKG_RC" = 0 ] && [ "$PKG_TEXT" = "system packages: everything already installed" ]' "$PKG_TEXT"
+
+pkg_case pw-record xdotool notify-send
+pkg_mgr pacman
+: > "$FAKE_PKG_CALLS"
+run_pkg_step DICTATE_PKG=pacman DICTATE_PKG_DRY_RUN=1
+check "packages: only the missing component's package is named" \
+  '[ "$PKG_RC" = 0 ] && [ "$(dry_line)" = "sudo pacman -S --needed --noconfirm wtype" ]' "$PKG_TEXT"
+check "packages: the dry run runs nothing" '[ ! -s "$FAKE_PKG_CALLS" ]' "$(cat "$FAKE_PKG_CALLS")"
+
+pkg_case pw-record wtype xdotool notify-send
+pkg_mgr pacman
+run_pkg_step DICTATE_PKG=pacman FAKE_PY_GTK=1
+check "packages: missing PyGObject/GTK3 -> gtk3 python-gobject" \
+  '[ "$(dry_line)" = "sudo pacman -S --needed --noconfirm gtk3 python-gobject" ]' "$PKG_TEXT"
+run_pkg_step DICTATE_PKG=pacman FAKE_PY_IND=1
+check "packages: missing AppIndicator typelib -> libayatana-appindicator" \
+  '[ "$(dry_line)" = "sudo pacman -S --needed --noconfirm libayatana-appindicator" ]' "$PKG_TEXT"
+
+pkg_case pw-record wtype xdotool
+pkg_mgr apt-get
+run_pkg_step DICTATE_PKG=apt-get
+check "packages: apt names (notify-send -> libnotify-bin)" \
+  '[ "$(dry_line)" = "sudo apt-get install -y libnotify-bin" ]' "$PKG_TEXT"
+pkg_case wtype xdotool
+pkg_mgr dnf
+run_pkg_step DICTATE_PKG=dnf
+check "packages: dnf names, two packages in one command" \
+  '[ "$(dry_line)" = "sudo dnf install -y pipewire-utils libnotify" ]' "$PKG_TEXT"
+pkg_case pw-record wtype notify-send
+pkg_mgr zypper
+run_pkg_step DICTATE_PKG=zypper
+check "packages: zypper names" '[ "$(dry_line)" = "sudo zypper --non-interactive install xdotool" ]' "$PKG_TEXT"
+pkg_case pw-record notify-send                 # neither typing tool: the typing PATH itself is required
+pkg_mgr dnf
+run_pkg_step DICTATE_PKG=dnf
+check "packages: no typing tool at all -> both are installed (the typing path is required)" \
+  '[ "$(dry_line)" = "sudo dnf install -y wtype xdotool" ]' "$PKG_TEXT"
+
+pkg_case pw-record wtype xdotool notify-send
+pkg_mgr pacman
+run_pkg_step DICTATE_PKG=pacman XDG_CURRENT_DESKTOP=KDE
+check "packages: on KDE, a missing kbuildsycoca6 adds kservice" \
+  '[ "$(dry_line)" = "sudo pacman -S --needed --noconfirm kservice" ]' "$PKG_TEXT"
+run_pkg_step DICTATE_PKG=pacman XDG_CURRENT_DESKTOP=GNOME
+check "packages: another desktop never installs kservice" \
+  '[ "$PKG_TEXT" = "system packages: everything already installed" ]' "$PKG_TEXT"
+pkg_case pw-record wtype xdotool notify-send kbuildsycoca6
+run_pkg_step DICTATE_PKG=pacman XDG_CURRENT_DESKTOP=KDE
+check "packages: KDE with kbuildsycoca6 installed installs nothing" \
+  '[ "$PKG_TEXT" = "system packages: everything already installed" ]' "$PKG_TEXT"
+
+# a real run, with the package manager and pkexec both stubs: the manager "installs" wtype by creating it
+pkg_case pw-record xdotool notify-send
+pkg_mgr pacman
+cp "$T/pkg/pkexec" "$T/stubs/pkexec"
+: > "$FAKE_PKG_CALLS"; : > "$T/elev.calls"
+run_pkg_step DICTATE_PKG=pacman DICTATE_PKG_DRY_RUN=0 DISPLAY=:99 DICTATE_PKEXEC="$T/stubs/pkexec" \
+  FAKE_ELEV_CALLS="$T/elev.calls" FAKE_PKG_CREATE="$T/stubs/wtype"
+check "packages: from a graphical session it installs through pkexec, then re-checks" \
+  '[ "$PKG_RC" = 0 ] && [ "$(cat "$FAKE_PKG_CALLS")" = "pacman -S --needed --noconfirm wtype" ] && has "$T/elev.calls" "^pkexec pacman -S --needed --noconfirm wtype$" && printf "%s\n" "$PKG_TEXT" | grep -qx "system packages: installed wtype"' \
+  "calls: $(cat "$FAKE_PKG_CALLS" 2>/dev/null); elev: $(cat "$T/elev.calls" 2>/dev/null); out: $PKG_TEXT"
+
+# W4: the host helper runs under nohup with /dev/null, so it has no DISPLAY/WAYLAND_DISPLAY *and* no terminal.
+# pkexec must still be tried (it fails fast there instead of hanging) rather than falling straight through to
+# sudo or the manual command.
+pkg_case pw-record xdotool notify-send
+pkg_mgr pacman
+cp "$T/pkg/pkexec" "$T/stubs/pkexec"
+: > "$T/elev.calls"
+run_pkg_step DICTATE_PKG=pacman DICTATE_PKG_DRY_RUN=0 DICTATE_PKEXEC="$T/stubs/pkexec" \
+  FAKE_ELEV_CALLS="$T/elev.calls" FAKE_PKG_CREATE="$T/stubs/wtype"
+check "packages: no display and no terminal -> pkexec is tried anyway (W4)" \
+  '[ "$PKG_RC" = 0 ] && has "$T/elev.calls" "^pkexec pacman -S --needed --noconfirm wtype$" && printf "%s\n" "$PKG_TEXT" | grep -q "with pkexec (no display or terminal; tried anyway)"' \
+  "elev: $(cat "$T/elev.calls" 2>/dev/null); out: $PKG_TEXT"
+
+# and when that pkexec attempt fails (nothing to draw its window with), the step falls back to passwordless sudo
+cat > "$T/pkg/pkexec-fail" <<'EOF'
+#!/bin/sh
+echo "pkexec $*" >> "${FAKE_ELEV_CALLS:?}"
+exit 1
+EOF
+chmod +x "$T/pkg/pkexec-fail"
+pkg_case pw-record xdotool notify-send
+pkg_mgr pacman
+cp "$T/pkg/sudo" "$T/stubs/sudo"
+cp "$T/pkg/pkexec-fail" "$T/stubs/pkexec-fail"
+: > "$T/elev.calls"
+run_pkg_step DICTATE_PKG=pacman DICTATE_PKG_DRY_RUN=0 DICTATE_PKEXEC="$T/stubs/pkexec-fail" \
+  FAKE_ELEV_CALLS="$T/elev.calls" FAKE_SUDO_RC=0 FAKE_PKG_CREATE="$T/stubs/wtype"
+check "packages: a pkexec attempt that fails falls back to sudo -n (W4)" \
+  '[ "$PKG_RC" = 0 ] && has "$T/elev.calls" "^pkexec pacman" && has "$T/elev.calls" "^sudo -n pacman -S --needed --noconfirm wtype$" && printf "%s\n" "$PKG_TEXT" | grep -q "the install through pkexec failed (exit 1)" && printf "%s\n" "$PKG_TEXT" | grep -qx "system packages: installed wtype"' \
+  "elev: $(cat "$T/elev.calls" 2>/dev/null); out: $PKG_TEXT"
+
+# a service may carry the session type but not DISPLAY: that alone is enough to prefer the graphical elevator
+pkg_case pw-record xdotool notify-send
+pkg_mgr pacman
+cp "$T/pkg/pkexec" "$T/stubs/pkexec"
+: > "$T/elev.calls"
+run_pkg_step DICTATE_PKG=pacman DICTATE_PKG_DRY_RUN=0 XDG_SESSION_TYPE=wayland DICTATE_PKEXEC="$T/stubs/pkexec" \
+  FAKE_ELEV_CALLS="$T/elev.calls" FAKE_PKG_CREATE="$T/stubs/wtype"
+check "packages: XDG_SESSION_TYPE alone selects pkexec (a user service without DISPLAY) (W4)" \
+  '[ "$PKG_RC" = 0 ] && printf "%s\n" "$PKG_TEXT" | grep -q "with pkexec (graphical session)"' "$PKG_TEXT"
+
+# the re-check is honest: a REQUIRED component still missing after the manager "succeeded" fails the step
+pkg_case xdotool notify-send                   # no pw-record: recording is required
+pkg_mgr pacman
+cp "$T/pkg/pkexec" "$T/stubs/pkexec"
+run_pkg_step DICTATE_PKG=pacman DICTATE_PKG_DRY_RUN=0 DISPLAY=:99 DICTATE_PKEXEC="$T/stubs/pkexec" \
+  FAKE_ELEV_CALLS="$T/elev.calls"               # the manager exits 0 but creates nothing
+check "packages: a required component still missing after the install -> failed, with it named" \
+  '[ "$PKG_RC" != 0 ] && printf "%s\n" "$PKG_TEXT" | grep -q "still missing: recording (pw-record)"' "$PKG_TEXT"
+
+# the package manager's own stderr reaches the step log (the helper shows it in the action's log)
+cp "$T/pkg/pkexec" "$T/stubs/pkexec"
+run_pkg_step DICTATE_PKG=pacman DICTATE_PKG_DRY_RUN=0 DISPLAY=:99 DICTATE_PKEXEC="$T/stubs/pkexec" \
+  FAKE_ELEV_CALLS="$T/elev.calls" FAKE_PKG_RC=1
+check "packages: a failing installer is reported with its exit code and the copyable command" \
+  '[ "$PKG_RC" != 0 ] && printf "%s\n" "$PKG_TEXT" | grep -q "the installer exited with 1" && printf "%s\n" "$PKG_TEXT" | grep -q "Run this in a terminal: sudo pacman -S --needed --noconfirm pipewire"' \
+  "$PKG_TEXT"
+
+# W3: optional components never fail Enable, whatever happens to their install. xdotool is optional here because
+# wtype provides the typing path.
+pkg_case pw-record wtype notify-send
+pkg_mgr pacman
+cp "$T/pkg/pkexec" "$T/stubs/pkexec"
+run_pkg_step DICTATE_PKG=pacman DICTATE_PKG_DRY_RUN=0 DISPLAY=:99 DICTATE_PKEXEC="$T/stubs/pkexec" \
+  FAKE_ELEV_CALLS="$T/elev.calls" FAKE_PKG_RC=1
+check "packages: an optional install that fails -> noted, the step still succeeds (Enable continues)" \
+  '[ "$PKG_RC" = 0 ] && printf "%s\n" "$PKG_TEXT" | grep -q "the install through pkexec failed (exit 1)" && printf "%s\n" "$PKG_TEXT" | grep -q "optional extras not installed: typing fallback (xdotool)"' \
+  "$PKG_TEXT"
+run_pkg_step DICTATE_PKG=pacman DICTATE_PKG_DRY_RUN=0 DISPLAY=:99 DICTATE_PKEXEC="$T/stubs/pkexec" \
+  FAKE_ELEV_CALLS="$T/elev.calls"               # succeeds, but the optional component is still absent
+check "packages: an optional extra still missing after a successful install -> done, not failed" \
+  '[ "$PKG_RC" = 0 ] && printf "%s\n" "$PKG_TEXT" | grep -q "optional extras not installed: typing fallback (xdotool)" && ! printf "%s\n" "$PKG_TEXT" | grep -q "still missing:"' \
+  "$PKG_TEXT"
+
+# no display: passwordless sudo is used, and sudo is never allowed to prompt
+pkg_case pw-record xdotool notify-send
+pkg_mgr pacman
+cp "$T/pkg/sudo" "$T/stubs/sudo"
+: > "$T/elev.calls"
+run_pkg_step DICTATE_PKG=pacman DICTATE_PKG_DRY_RUN=0 DICTATE_PKEXEC= FAKE_SUDO_RC=0 \
+  FAKE_ELEV_CALLS="$T/elev.calls" FAKE_PKG_CREATE="$T/stubs/wtype"
+check "packages: without a display it uses sudo -n (never an interactive prompt)" \
+  '[ "$PKG_RC" = 0 ] && has "$T/elev.calls" "^sudo -n true$" && has "$T/elev.calls" "^sudo -n pacman -S --needed --noconfirm wtype$"' \
+  "$(cat "$T/elev.calls" 2>/dev/null)"
+
+# and when a REQUIRED component is missing and nothing can elevate without a prompt, the owner gets the exact
+# command instead of a hang
+pkg_case xdotool notify-send                  # no pw-record: recording is required
+pkg_mgr pacman
+cp "$T/pkg/sudo" "$T/stubs/sudo"
+: > "$T/elev.calls"
+run_pkg_step DICTATE_PKG=pacman DICTATE_PKG_DRY_RUN=0 DICTATE_PKEXEC= FAKE_SUDO_RC=1 \
+  FAKE_ELEV_CALLS="$T/elev.calls"
+check "packages: a required component missing and nothing can elevate -> failed with the exact command to run" \
+  '[ "$PKG_RC" != 0 ] && printf "%s\n" "$PKG_TEXT" | grep -q "Run this in a terminal: sudo pacman -S --needed --noconfirm pipewire" && ! printf "%s\n" "$PKG_TEXT" | grep -q "system packages: installing"' \
+  "$PKG_TEXT"
+
+# W3: when only optional components are missing, nothing can elevate is not a failure — the step notes them and
+# succeeds, so the helper goes on to install the app, its menu entry, the shortcuts and Start.
+pkg_case pw-record wtype notify-send          # xdotool (the second typing path) is optional
+pkg_mgr pacman
+: > "$FAKE_PKG_CALLS"
+run_pkg_step DICTATE_PKG=pacman DICTATE_PKG_DRY_RUN=0 DICTATE_PKEXEC=
+check "packages: only optional components missing and nothing can elevate -> succeeds with a note (Enable continues)" \
+  '[ "$PKG_RC" = 0 ] && printf "%s\n" "$PKG_TEXT" | grep -q "optional extras not installed: typing fallback (xdotool)" && printf "%s\n" "$PKG_TEXT" | grep -q "to add them later, run: sudo pacman -S --needed --noconfirm xdotool" && [ ! -s "$FAKE_PKG_CALLS" ]' \
+  "out: $PKG_TEXT; calls: $(cat "$FAKE_PKG_CALLS" 2>/dev/null)"
+
+# the same when there is no supported package manager at all: still not a failure for optional extras
+pkg_case pw-record wtype notify-send
+run_pkg_step DICTATE_PKG=no-such-manager
+check "packages: only optional components missing and no package manager -> succeeds with a note" \
+  '[ "$PKG_RC" = 0 ] && printf "%s\n" "$PKG_TEXT" | grep -q "optional extras not installed: typing fallback (xdotool)"' "$PKG_TEXT"
+
+pkg_case pw-record wtype xdotool notify-send
+run_pkg_step DICTATE_PKG=no-such-manager FAKE_PY_GTK=1
+check "packages: no supported package manager -> fails honestly and names the components" \
+  '[ "$PKG_RC" != 0 ] && printf "%s\n" "$PKG_TEXT" | grep -q "no supported package manager" && printf "%s\n" "$PKG_TEXT" | grep -q "GTK 3"' \
+  "$PKG_TEXT"
+
+check "packages: the step exists only for enable (turn_off refuses it)" \
+  '! HOME="$T/home" PATH="$T/stubs:$T/tools" DICTATE_PYTHON="$T/stubs/python3" /bin/sh "$T/repo/worker/dictate-install.sh" step turn_off packages' \
+  "$(HOME="$T/home" PATH="$T/stubs:$T/tools" /bin/sh "$T/repo/worker/dictate-install.sh" step turn_off packages 2>&1)"
+
+
 # =========================================================== TRANSLATE_TARGET (read-only state, change 42i)
 # The second dictate key's target language lives in the owner's config; the card shows the name for this code.
 fresh_home
@@ -439,10 +724,17 @@ cp "$T/kde/systemsettings" "$T/bin/systemsettings"
 cp "$T/kde/systemsettings" "$T/bin6/kcmshell6"
 cp "$T/kde/systemsettings" "$T/bin5/systemsettings5"
 chmod +x "$T/bin/systemsettings" "$T/bin6/kcmshell6" "$T/bin5/systemsettings5"
+# The fallback cases run with a PATH holding ONLY one stub dir. dirname must be in it too: the installer resolves
+# its own repo root with `dirname "$0"`, so without it ROOT silently becomes "/" and a missing DICTATE_SRC would
+# point at the wrong source tree (S1).
+for _kd in "$T/bin6" "$T/bin5"; do ln -sf "$(command -v dirname)" "$_kd/dirname"; done
 : > "$T/kde.calls"
 export PATH="$T/bin:$BASEPATH"
 check "open_settings: the stub shadows the real systemsettings" \
   '[ "$(command -v systemsettings)" = "$T/bin/systemsettings" ]' "$(command -v systemsettings)"
+check "open_settings: the restricted PATH still resolves the installer's repo root (dirname is there) (S1)" \
+  '[ "$(env -u DICTATE_SRC HOME="$T/home" PATH="$T/bin6" /bin/sh "$T/repo/worker/dictate-install.sh" layout | sed -n "s/^source=//p")" = "$T/repo/dictate/linux" ]' \
+  "$(env -u DICTATE_SRC HOME="$T/home" PATH="$T/bin6" /bin/sh "$T/repo/worker/dictate-install.sh" layout 2>&1)"
 fresh_home
 act dictate-kde01 dictate_open_settings
 wait_for 15 done_any dictate-kde01

@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api/client";
 import { setStateForTests } from "../api/store";
-import { DICTATE_PENDING_TIMEOUT_MS, DICTATE_SAVED_MAX_READS, DICTATE_SAVED_RETRY_MS, DictationCard } from "../components/DictationCard";
+import { DICTATE_PENDING_TIMEOUT_MS, DICTATE_SAVED_MAX_READS, DICTATE_SAVED_RETRY_MS, DICTATE_STATE_MAX_READS, DICTATE_STATE_RETRY_MS, DictationCard } from "../components/DictationCard";
 import { chordFromKey, languageName } from "../lib/dictate";
 import type { DictateAction, DictateInfo, DictateStep, HostInfo } from "../api/types";
 
@@ -54,6 +54,13 @@ function mount(o: { seq?: DictateInfo[]; platform?: string } = {}) {
 const flush = async (n = 4) => {
   for (let i = 0; i < n; i++) await act(async () => { await Promise.resolve(); });
 };
+
+/** A promise the test settles by hand — a POST that has not answered yet. */
+function defer<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((res) => { resolve = res; });
+  return { promise, resolve };
+}
 
 beforeEach(() => {
   act(() => setStateForTests({ host: ({ platform: "linux" } as unknown) as HostInfo }));
@@ -109,6 +116,17 @@ describe("Dictation card (42i)", () => {
     expect(screen.getByText("with the session")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Hide" }));
     expect(screen.queryByText("~/.local/bin")).toBeNull();
+  });
+
+  it("What gets installed names the system packages line, and says it is only installed if missing", async () => {
+    mount({ seq: [NOT_SET] });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "What gets installed" }));
+
+    const line = screen.getByText("System packages").closest("li");
+    expect(line).not.toBeNull();
+    expect(line).toHaveTextContent("System packages");
+    expect(line).toHaveTextContent("only if missing");
   });
 
   it("Enable: posts enable, polls, the steps advance, then Ready appears and polling stops", async () => {
@@ -711,5 +729,270 @@ describe("Dictation card (42i)", () => {
     await act(async () => { vi.advanceTimersByTime(6000); });
     await flush();
     expect(get.mock.calls.length).toBe(settled); // gives up instead of polling for ever
+  });
+
+  it("a stale read after Remove never brings Ready back: Not set up at once, then confirmed by a re-read", async () => {
+    vi.useFakeTimers();
+    // The read carrying the terminal action was taken before the helper republished its state, so it still
+    // reports the app as installed and running.
+    const staleDone = info({
+      installed: true,
+      running: true,
+      action: actv({ action: "dictate_uninstall", status: "done", steps: [step("app", "Whisper Dictate app", "done")] }),
+    });
+    const { get } = mount({
+      seq: [
+        info(),
+        info({ action: actv({ action: "dictate_uninstall", steps: [step("stop", "Stop", "running")] }) }),
+        staleDone,
+      ],
+    });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Remove dictation…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await flush();
+    expect(screen.getByText("Removing…")).toBeInTheDocument();
+
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    await flush();
+
+    // the card does not wait for dictate.json: it claims what the action did and never shows the old rows
+    expect(screen.getByText("Not set up")).toBeInTheDocument();
+    expect(screen.getByText("Removed")).toBeInTheDocument();
+    expect(screen.queryByText("Ready")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Turn off" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove dictation…" })).toBeNull();
+    const enable = screen.getByRole("button", { name: "Enable dictation" });
+    expect(enable).toHaveFocus();
+
+    // the read taken at finish is stale too, so it asks again instead of settling on it
+    const reads = get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(DICTATE_STATE_RETRY_MS); });
+    await flush();
+    expect(get.mock.calls.length).toBe(reads + 1);
+    expect(screen.getByText("Not set up")).toBeInTheDocument();
+
+    // the helper republishes: the read now says the app is gone, and the card stops asking
+    get.mockResolvedValue(info({
+      installed: false, version: null, running: false, autostart: false,
+      shortcuts: { dictate: null, translate: null }, app_url: null,
+    }));
+    await act(async () => { vi.advanceTimersByTime(DICTATE_STATE_RETRY_MS); });
+    await flush();
+    expect(screen.getByText("Not set up")).toBeInTheDocument();
+    expect(screen.queryByText("Reload to see the updated state.")).toBeNull();
+
+    const settled = get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    await flush();
+    expect(get.mock.calls.length).toBe(settled);
+  });
+
+  it("a stale read after Turn off says Off, and a re-read that agrees stops the asking", async () => {
+    vi.useFakeTimers();
+    const { get } = mount({
+      seq: [
+        info(),
+        info({ action: actv({ action: "dictate_turn_off", steps: [step("stop", "Stop", "running")] }) }),
+        // done, but the read still has the app running
+        info({ running: true, action: actv({ action: "dictate_turn_off", status: "done" }) }),
+      ],
+    });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
+    await flush();
+
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    await flush();
+    expect(screen.getByText("Off", { selector: "span.pill" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Enable dictation" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Turn off" })).toBeNull();
+    // the footer speaks for the action's state too, not for the stale read
+    expect(screen.getByText("installed, not running", { exact: false })).toBeInTheDocument();
+
+    // it asks again rather than trusting the read that carried the action
+    const reads = get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(DICTATE_STATE_RETRY_MS); });
+    await flush();
+    expect(get.mock.calls.length).toBe(reads + 1);
+    expect(screen.getByText("Off", { selector: "span.pill" })).toBeInTheDocument();
+
+    // a read that agrees (still installed, no longer running) settles it
+    get.mockResolvedValue(info({ running: false }));
+    await act(async () => { vi.advanceTimersByTime(DICTATE_STATE_RETRY_MS); });
+    await flush();
+    expect(screen.getByText("Off", { selector: "span.pill" })).toBeInTheDocument();
+    expect(screen.queryByText("Reload to see the updated state.")).toBeNull();
+
+    const settled = get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    await flush();
+    expect(get.mock.calls.length).toBe(settled);
+  });
+
+  it("Remove whose re-reads all fail: the reload note, never the stale Ready rows", async () => {
+    vi.useFakeTimers();
+    const { get } = mount({
+      seq: [
+        info(),
+        info({ action: actv({ action: "dictate_uninstall", steps: [step("stop", "Stop", "running")] }) }),
+        info({ action: actv({ action: "dictate_uninstall", status: "done" }) }),
+      ],
+    });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Remove dictation…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await flush();
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    await flush();
+    expect(screen.getByText("Not set up")).toBeInTheDocument();
+
+    // every confirmation read rejects: the card retries on its own schedule, not driven by `info`
+    get.mockRejectedValue(new Error("network"));
+    for (let i = 0; i < DICTATE_STATE_MAX_READS; i++) {
+      await act(async () => { vi.advanceTimersByTime(DICTATE_STATE_RETRY_MS); });
+      await flush();
+    }
+    expect(screen.getByText("Reload to see the updated state.")).toBeInTheDocument();
+    expect(screen.queryByText("Ready")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Turn off" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Enable dictation" })).toBeInTheDocument();
+
+    const settled = get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    await flush();
+    expect(get.mock.calls.length).toBe(settled); // an unconfirmed state is not polled for ever
+  });
+
+  it("Enable shows Installing… and a step list on the click, before the POST answers", async () => {
+    vi.useFakeTimers();
+    const { get, post } = mount({ seq: [NOT_SET] });
+    await flush();
+    const d = defer<{ id: string }>();
+    post.mockImplementation(() => d.promise);
+
+    fireEvent.click(screen.getByRole("button", { name: "Enable dictation" }));
+    await flush();
+
+    // the click itself flips the card — no waiting for the request, no static plan in its place
+    expect(screen.getByText("Installing…")).toBeInTheDocument();
+    expect(screen.queryByText("Not set up")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Enable dictation" })).toBeNull();
+    expect(screen.getByText("Installing for this desktop. This takes a few seconds.")).toBeInTheDocument();
+    // the helper's own first step is under way in the local list
+    expect(screen.getByText("System packages")).toBeInTheDocument();
+    expect(screen.getByText("Whisper Dictate app")).toBeInTheDocument();
+    expect(screen.getByText("Start")).toBeInTheDocument();
+    expect(screen.getByText("Keep this tab open until it finishes.")).toBeInTheDocument();
+
+    // it reads and polls for the real steps while the request is still open
+    const reads = get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    await flush();
+    expect(get.mock.calls.length).toBe(reads + 1);
+    expect(screen.getByText("Installing…")).toBeInTheDocument();
+
+    // the request lands: the queued action's own steps replace the stand-in list
+    get.mockResolvedValue(info({
+      installed: false, running: false,
+      action: actv({
+        steps: [step("packages", "System packages", "done"), step("app", "Whisper Dictate app", "running")],
+      }),
+    }));
+    await act(async () => { d.resolve({ id: "a1" }); });
+    await flush();
+    expect(screen.getByText("copying…")).toBeInTheDocument();
+    expect(screen.queryByText("Autostart")).toBeNull(); // the mocked action has no such step
+    expect(screen.queryByText("Start")).toBeNull();
+  });
+
+  it("a POST that fails drops Installing… at once and shows the reason", async () => {
+    const { post } = mount({ seq: [NOT_SET] });
+    await flush();
+    post.mockRejectedValueOnce(new ApiError(503, "offline"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Enable dictation" }));
+    await flush();
+
+    // not stuck on Installing…: the card is back to what it knows, with the host's reason
+    expect(screen.getByText("Not set up")).toBeInTheDocument();
+    expect(screen.queryByText("Installing…")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("The host helper is offline — run make up to start it.");
+    expect(screen.getByRole("button", { name: "Enable dictation" })).toBeEnabled();
+  });
+
+  it("the step list follows the action's own status, live", async () => {
+    vi.useFakeTimers();
+    const { get } = mount({ seq: [NOT_SET] });
+    await flush();
+    get.mockResolvedValue(info({
+      installed: false, running: false,
+      action: actv({
+        steps: [step("packages", "System packages", "done"), step("app", "Whisper Dictate app", "running")],
+      }),
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "Enable dictation" }));
+    await flush();
+    expect(screen.getByText("copying…")).toBeInTheDocument();
+
+    get.mockResolvedValue(info({
+      installed: false, running: false,
+      action: actv({
+        steps: [
+          step("packages", "System packages", "done"),
+          step("app", "Whisper Dictate app", "done"),
+          step("menu_entry", "Application menu entry", "running"),
+        ],
+      }),
+    }));
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    await flush();
+    expect(screen.getByText("installed")).toBeInTheDocument(); // the app step finished
+    expect(screen.getByText("writing…")).toBeInTheDocument(); // the menu entry is being written
+    expect(screen.queryByText("copying…")).toBeNull();
+  });
+
+  it("the System packages step says installing… while it runs and ready once it is done", async () => {
+    vi.useFakeTimers();
+    const { get } = mount({ seq: [NOT_SET] });
+    await flush();
+    get.mockResolvedValue(info({
+      installed: false, running: false,
+      action: actv({ steps: [step("packages", "System packages", "running")] }),
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "Enable dictation" }));
+    await flush();
+    expect(screen.getByText("installing…")).toBeInTheDocument();
+
+    get.mockResolvedValue(info({
+      installed: false, running: false,
+      action: actv({ steps: [step("packages", "System packages", "done")] }),
+    }));
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    await flush();
+    expect(screen.getByText("ready")).toBeInTheDocument();
+    expect(screen.queryByText("installing…")).toBeNull();
+  });
+
+  it("Remove switches to Removing… on the click, with the removing steps", async () => {
+    const { post } = mount({ seq: [info()] });
+    await flush();
+    const d = defer<{ id: string }>();
+    post.mockImplementation(() => d.promise);
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove dictation…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await flush();
+
+    expect(screen.getByText("Removing…")).toBeInTheDocument();
+    expect(screen.getByText("Removing it from this desktop. This takes a few seconds.")).toBeInTheDocument();
+    expect(screen.getByText("Stop")).toBeInTheDocument();
+    expect(screen.getByText("Settings")).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove dictation…" })).toBeNull();
+
+    await act(async () => { d.resolve({ id: "a1" }); });
+    await flush();
+    expect(screen.getByText("Removing…")).toBeInTheDocument();
   });
 });

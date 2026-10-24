@@ -1,8 +1,9 @@
 # Whisper Dictate — Linux (Wayland)
 
-Press a shortcut once, speak, press it again: the text is typed at your cursor by your own Whisper
-model. Wayland has no hold-to-talk, so it is a toggle. Nothing is installed by this script and nothing
-runs in Docker — it talks to the app you already run.
+Press a shortcut once, speak, press it again — or hold the round mic bubble — and the text is typed at
+your cursor by your own Whisper model. Wayland has no hold-to-talk on a shortcut (KDE delivers only
+the key press), so the shortcut is a toggle and holding lives on the on-screen bubble. Nothing is
+installed by this script and nothing runs in Docker — it talks to the app you already run.
 
 Two entry points share one engine (`dictate_core.py`), one config file, one log and one set of exit
 codes:
@@ -14,21 +15,23 @@ codes:
 
 ## The app — `whisper-dictate`
 
-A floating **300 × 56 pill** appears over whatever you are doing while a take runs (mic level, timer,
-`Dictate` / `Translate → Arabic`, `Stop`), then shows `Done · typed` with a 60-character preview and a
-`Copy` button; failures say `Can't reach the app`, `Couldn't record`, `Nothing heard`,
-`Couldn't translate` or `Limit reached`. It never takes focus, so the text still lands in the window you
-were in. A **tray icon** carries the state when the pill is hidden and offers Start/Stop,
-`Translate into <target>`, `Copy last transcript`, `Settings…` and `Quit`. The **settings window**
-(500 px, one column) edits the same `~/.config/whisper-asr/dictate.conf` (atomically, 0600, unknown keys
-kept) with a `Test connection` button and a `Translate target` picker in the Dictation section — a
-button that opens a scrollable list of the 26 targets (it stays open while you click; Up/Down + Enter to
-pick, Escape to close).
+At rest it is a **56 × 56 round mic bubble** at the bottom of the screen: hold it with the mouse to
+dictate, release to stop and transcribe. While a take runs it expands into a floating **300 × 56
+pill** (mic level, timer, `Dictate` / `Translate → Arabic`, `Stop`), then shows `Done · typed` with a
+60-character preview and a `Copy` button, and after the 5 s drain it collapses back to the bubble;
+failures say `Can't reach the app`, `Couldn't record`, `Nothing heard`, `Couldn't translate` or `Limit
+reached`. Neither the bubble nor the pill takes focus, so the text still lands in the window you were
+in. A **tray icon** carries the state and offers Start/Stop, `Translate into <target>`, `Copy last
+transcript`, `Settings…` and `Quit`. The **settings window** (500 px, one column) edits the same
+`~/.config/whisper-asr/dictate.conf` (atomically, 0600, unknown keys kept) with a `Test connection`
+button, a `Translate target` picker in the Dictation section — a button that opens a scrollable list of
+the 26 targets (it stays open while you click; Up/Down + Enter to pick, Escape to close) — plus
+`Stop after silence` and the `Mic bubble` switch.
 
 Run it from the repo:
 
 ```sh
-dictate/linux/whisper-dictate              # tray only (the pill stays hidden at rest)
+dictate/linux/whisper-dictate              # tray + the idle mic bubble
 dictate/linux/whisper-dictate --toggle     # what the shortcut calls
 dictate/linux/whisper-dictate --translate  # into the target chosen in Settings
 dictate/linux/whisper-dictate --settings   # the settings window
@@ -40,9 +43,26 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
 `--version`.
 
 - **No focus, always on top.** GTK3 toplevel launched with `GDK_BACKEND=x11` (the Wayland session runs
-  XWayland): undecorated, keep-above, `set_accept_focus(False)`, `UTILITY` hint, placed on the pointer's
-  monitor 72 px above its work area. If KWin refuses to keep it above, the tray icon still carries the
-  state and errors are also notifications.
+  XWayland): undecorated, keep-above, `set_accept_focus(False)`, `UTILITY` hint, no taskbar/pager entry,
+  placed on the pointer's monitor 72 px above its work area. If KWin refuses to keep it above, the tray
+  icon still carries the state and errors are also notifications.
+- **Hold to dictate (the mic bubble).** One window in two shapes: at rest the 56 × 56 bubble, during a
+  take the 300 × 56 pill, and back to the bubble when the Done drain runs out (it never vanishes). A
+  KDE `.desktop` shortcut only reports the key *press*, so holding the shortcut cannot work; the bubble
+  is the hold-to-talk surface instead. Press starts a take (in the tray's translate mode when that is
+  on), release stops and transcribes; if the take already ended (silence auto-stop, the 300 s limit,
+  cancel) the release does nothing. Tooltip `Hold to dictate`. `SHOW_MIC_BUBBLE=off` (Settings →
+  Pill) keeps the old behaviour for the idle state: no window until a take starts. `--no-pill` is
+  tray-and-notifications only — no window at all, but the take is still watched: the `MAX_SECONDS`
+  limit and the silence auto-stop run as usual (tray state, notification, then it transcribes), they
+  only have nothing to draw.
+- **Auto-stop after silence.** Once speech has been heard, `SILENCE_SEC` (default 2.5 s) below
+  `SILENCE_RMS` (default 0.01, about −40 dBFS) stops and transcribes the take by itself; it never
+  triggers before the first speech, and any sound restarts the wait. Settings → Dictation →
+  `Stop after silence` (on/off + seconds, and `0` = never stop by itself, kept as-is on Save). The pill
+  reads `Auto-stopped · 3.2 s of audio` while it transcribes — it never claims `Done` before the
+  POST — and the log records it. The manual Stop, the shortcut and the 300 s `MAX_SECONDS` watchdog all
+  still work.
 - **One instance.** The Gio app id plus `$XDG_RUNTIME_DIR/whisper-asr/dictate.sock` (0600, verbs
   `toggle|translate|cancel|status`). A second `whisper-dictate` press, and `dictate.sh` itself, forward
   the verb and exit 0. A stale socket is taken over. The pid file is
@@ -86,24 +106,37 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   **translate** (`Exec=… --translate`). KDE launches the entry whose `X-KDE-Shortcuts` matches, so the
   chord must sit on an entry that actually performs the verb. An older two-entry install is migrated on
   the next **Enable dictation** (the existing dictate chord moves to the hidden entry).
-- **Not verified yet:** the real KDE shortcut, a real microphone take through the pill, the real
-  `/v1/text/translate` endpoint and text model (built in parallel against the same contract), and the
-  visual look on the KDE panel/desktop — all of that needs the owner's desktop.
+- **Not verified yet:** the real KDE shortcut, a real microphone take through the pill, holding the
+  bubble on the real session (its press/release and the collapse back; the sizes it asks for and the
+  post-map retry are covered headlessly, the actual KWin geometry is not), the silence auto-stop on real
+  speech and room noise, the real `/v1/text/translate` endpoint and text model, and the visual look on
+  the KDE panel/desktop — all of that needs the owner's desktop.
 - **Tests:** `python3 -I dictate/linux/test_whisper_dictate.py` — no display, mic, app or Docker (temp
   HOME/XDG, fake `pw-record`/`wtype`/`notify-send`, a fake HTTP app on 127.0.0.1). It covers the config
-  round-trip (including `TRANSLATE_TARGET` defaults and fallback), shortcuts, both translate paths
-  (English = Whisper only; other = transcript + `POST /v1/text/translate`), translation failures
-  (409/502/422/refused) with retry-without-recording, every pill state and exit-code mapping, the socket
-  verbs (including stale-socket takeover and second-instance forwarding), the installed-layout resolver,
-  the icon fallback, log hygiene and the typing chain (`wtype` → `xdotool` → clipboard/Ctrl+V, with fake
-  helpers and `DISPLAY` cleared). `whisper-dictate --self-test` runs the same fake-driven sequence
-  from the app itself.
+  round-trip (`TRANSLATE_TARGET`, `AUTO_STOP_SILENCE`, `SILENCE_SEC`, `SILENCE_RMS`, `SHOW_MIC_BUBBLE`,
+  including defaults for an older config and `SILENCE_SEC=0` = never stop), shortcuts, both translate
+  paths (English = Whisper only; other = transcript + `POST /v1/text/translate`), translation failures
+  (409/502/422/refused) with retry-without-recording, every pill state and exit-code mapping, the
+  silence watch (never before speech, the configured quiet stretch, a new word restarting it, one-shot),
+  the bubble/hold decisions (press starts, release stops, release after an auto-stop is a no-op, hidden
+  when the setting is off), the socket verbs (including stale-socket takeover and second-instance
+  forwarding), the installed-layout resolver, the icon fallback, log hygiene and the typing chain
+  (`wtype` → `xdotool` → clipboard/Ctrl+V, with fake helpers and `DISPLAY` cleared).
+  The GTK windows are constructed in a **headless Broadway child process** (`broadwayd`, no X/Wayland,
+  the child refuses to draw if GTK opens anything but Broadway): it checks that the bubble's disc and
+  mic glyph keep their contrast in a light and a dark theme (and fall back to a dark disc with a light
+  glyph when the theme has no surface), that each mode asks for its own size with a post-map retry,
+  and that a `SILENCE_SEC=0` form round-trip survives Save. The real KWin geometry and the look under
+  the owner's Plasma theme still need the desktop session; `whisper-dictate --self-test` additionally
+  runs the fake-driven engine sequence from the app itself.
 
 ## Setup (4 steps)
 
 1. **Dependencies:** `pw-record` (PipeWire), `curl`, `python3`, `wtype` (already installed), and
    `notify-send` if you want the toasts. `xdotool` is the fallback on KDE Wayland (where `wtype` has no
-   protocol); `wl-copy` is used only if both fail and the GTK clipboard is unavailable.
+   protocol); `wl-copy` is used only if both fail and the GTK clipboard is unavailable. **One-click path:
+   System → This machine → Enable dictation** installs whichever of these (plus GTK 3, an AppIndicator
+   typelib, `kbuildsycoca6` on KDE) are missing, so this list is only for a manual setup.
 2. **Config:** `mkdir -p ~/.config/whisper-asr && cp dictate/linux/dictate.conf.example ~/.config/whisper-asr/dictate.conf && chmod 600 ~/.config/whisper-asr/dictate.conf`, then set `APP_URL` (laptop: `http://127.0.0.1:8010`) and `PASSWORD` if the app's access password is set.
 3. **Shortcut 1 (dictate):** KDE → System Settings → Shortcuts → Add → Command:
    `~/Documents/whisper-asr/dictate/linux/dictate.sh` (full path — KDE does not expand `~`, so use
@@ -116,7 +149,9 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
 - **Press to start, press to stop.** The first press starts recording (`pw-record`, 16 kHz mono WAV in
   `$XDG_RUNTIME_DIR/whisper-asr-dictate/`); the second press stops it, posts it, types the text and
   deletes the take. The mode is fixed when the recording starts, so the second press is always the
-  plain command — even when the take started with `--translate`.
+  plain command — even when the take started with `--translate`. In the app, holding the mic bubble is
+  the same pair with the mouse, and `Stop after silence` can end the take on its own (the app only:
+  the headless script is unchanged).
 - **`--cancel`** (a third shortcut, optional) throws the current take away: no request, nothing typed.
 - **Max duration:** 300 s by default (`MAX_SECONDS` in the config; `0` = no limit). At the limit the
   take stops and is transcribed like a normal second press, and the toast says why.

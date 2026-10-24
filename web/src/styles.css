@@ -2104,6 +2104,7 @@ table.dt td.muted { color: var(--muted); }
 .dict .boot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 13px 14px; }
 .dict .boot .bad { color: var(--red); font-size: 12px; font-weight: 500; }
 .dict .fbar { margin: 0 13px 12px; }
+.dict .fbar .msg.warn { color: var(--amber); font-weight: 600; }
 @media (max-width: 700px) {
   .dict .drow { padding: 10px 12px; }
   .dict .dsteps { padding: 2px 12px 6px; }

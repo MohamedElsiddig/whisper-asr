@@ -132,19 +132,24 @@ Tools: `transcribe`, `get_transcript`, `list_jobs`, `generate_documents`, `get_d
 
 ## Dictation (Linux)
 
-Press a shortcut, speak, press it again: the text is typed at your cursor by your own Whisper model
-(P8; KDE Plasma/X11 and Wayland, including XWayland).
+Press a shortcut, speak, press it again — or hold the round microphone bubble at the bottom of the screen —
+and the text is typed at your cursor by your own Whisper model (P8; KDE Plasma/X11 and Wayland, including
+XWayland). A take also ends by itself once you have spoken and then gone quiet for 2.5 s.
 
-**Requirements** (already present on the CachyOS/Plasma laptop): GTK 3 + PyGObject, an AppIndicator
-typelib (`AyatanaAppIndicator3` or `AppIndicator3`), PipeWire's `pw-record`, `wtype` and/or `xdotool` for
-typing, and `kbuildsycoca6` on KDE. The app installs nothing system-wide: it lives in `~/.local`, and the
-only host service is the app's own host helper (below). The Mac equivalent is the separate Swift
-menu-bar app.
+**Requirements:** one recorder (PipeWire's `pw-record`), GTK 3 + PyGObject, an AppIndicator typelib
+(`AyatanaAppIndicator3` or `AppIndicator3`) and one typing tool (`wtype` or `xdotool`) — the app cannot record,
+draw or type without those. Optional extras: `notify-send` for the toasts, the second typing tool, and
+`kbuildsycoca6` on KDE for the menu cache. You do not install these yourself: **Enable dictation** checks each one
+and installs only the missing ones with your distribution's package manager (pacman, apt, dnf or zypper), asking
+for your password in one graphical prompt (pkexec) — or telling you the exact command if it cannot. A missing
+extra never stops the install; a missing required piece does, with that command. Nothing else is installed
+system-wide: the app lives in `~/.local`, and the only host service is the app's own host helper (below). The Mac
+equivalent is the separate Swift menu-bar app.
 
-**One-click setup:** **System → This machine → Enable dictation** installs the app, its desktop entries,
-autostart and a config file — no terminal, nothing to edit by hand. The card also shows what is installed,
-lets you re-record both shortcuts, turn dictation off, or remove it (your settings are kept unless you tick
-**Also delete my settings**).
+**One-click setup:** **System → This machine → Enable dictation** checks/installs the system packages, then
+installs the app, its desktop entries, autostart and a config file — no terminal, nothing to edit by hand. The card
+also shows what is installed, lets you re-record both shortcuts, turn dictation off, or remove it (your settings are
+kept unless you tick **Also delete my settings**). Re-running it never overwrites a shortcut you recorded.
 
 - **`Meta+Alt+D`** dictates in the language you speak (Auto detection by default; Arabic/English can be
   forced in **Whisper Dictate → Settings → Language**).
@@ -152,10 +157,16 @@ lets you re-record both shortcuts, turn dictation off, or remove it (your settin
   (English by default). English uses Whisper's own translate task; **any other language needs a text
   model** — choose one in **Settings → Wording** (LM Studio, Ollama, built-in or cloud). A failed
   translation types nothing and keeps the transcript for **Retry**.
-- **Pill and tray:** the floating 300×56 pill appears only while a take runs (press the shortcut again to
-  stop). The tray icon carries the same state and has **Start/Stop**, **Translate**, **Copy last
-  transcript**, **Settings…** and **Quit**. Starting from the tray is fine; the shortcut is the better
-  path because it keeps the focus in your current text field.
+- **Mic bubble and pill:** at rest the app is a round **56×56 mic bubble** at the bottom of the screen — hold it
+  with the mouse to dictate and let go to stop. During a take it expands into the floating 300×56 **pill** (mic
+  level, timer, **Stop**), and 5 s after `Done · typed` it collapses back to the bubble instead of vanishing. The
+  tray icon carries the same state and has **Start/Stop**, **Translate**, **Copy last transcript**, **Settings…**
+  and **Quit**. Starting from the tray is fine; the shortcut is the better path because it keeps the focus in
+  your current text field.
+- **Stop after silence:** once a take has heard speech, 2.5 s of quiet ends it and transcribes it (the pill reads
+  `Auto-stopped · 3.2 s of audio` meanwhile). It never stops a take that has not heard anything. **Whisper
+  Dictate → Settings → Dictation → Stop after silence** turns it off or changes the seconds; `0` means never
+  stop by itself. **Settings → Pill → Mic bubble** hides the bubble, so nothing is on screen until a take runs.
 - **Three desktop entries** are installed by the installer: the visible **Whisper Dictate** app entry
   (opens the tray/settings, no shortcut chord), a hidden **dictate** entry whose `Exec` is
   `whisper-dictate --toggle` and carries the first chord, and a hidden **translate** entry
@@ -164,14 +175,15 @@ lets you re-record both shortcuts, turn dictation off, or remove it (your settin
   a take.
 - **Typing:** `wtype` is tried first. KWin (Plasma 6) does not implement the virtual-keyboard protocol, so
   on KDE/Wayland the app falls back to `xdotool` for XWayland-focused windows, then to the GTK clipboard
-  (`Copied — press Ctrl+V to paste`). Native Wayland windows may still need the manual paste; that is a
-  compositor limitation, not a missing transcript.
+  (the pill reads `Done · copied` and a toast asks for Ctrl+V). Native Wayland windows may still need that
+  manual paste; the fix (KDE's Remote Desktop portal, nothing to install) is a follow-up, with `ydotool` as an
+  optional fallback.
 - **Host helper:** the web app runs in Docker and cannot write `~/.local`; a small host helper
   (`worker/host-helper.sh`) does the install/actions. `make up` installs it as a **systemd user service**
   (`whisper-asr-helper.service`) so it starts at login; check with
   `systemctl --user status whisper-asr-helper`. `make down` stops it but leaves it enabled for the next
   login. Without user systemd an XDG autostart entry is written instead.
-- The app itself is `dictate/linux/whisper-dictate` (GTK3 pill, tray icon, settings window, single
+- The app itself is `dictate/linux/whisper-dictate` (GTK3 mic bubble + pill, tray icon, settings window, single
   instance; `--self-test`). A headless `dictate.sh` fallback is installed alongside for SSH/no-display
   use. Config: `~/.config/whisper-asr/dictate.conf` (0600); log:
   `~/.local/state/whisper-asr/dictate.log` (never the transcript or the password).

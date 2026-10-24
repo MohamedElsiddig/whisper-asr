@@ -1,4 +1,4 @@
-# Handoff: Whisper ASR console (state as of 2026-10-21)
+# Handoff: Whisper ASR console (state as of 2026-10-24)
 
 > **Status (24 Oct, P8 Linux half shipped; Mac half still to come).** Four stages built and verified in
 > this tree — design changes **#42 (Whisper Dictate app), #42i (dictation setup card), #43 (clear all
@@ -22,9 +22,10 @@
 > adds autostart and seeds a 0600 config. Uninstall keeps the config unless `remove_settings: true`; the
 > container never writes host files. API: `GET /api/dictate`, `POST /api/dictate/actions`,
 > `GET /api/dictate/actions/{id}`.
-> **S3 Whisper Dictate app (#42):** native GTK3 `dictate/linux/whisper-dictate` — a 300×56 pill with eight
-> states that never takes focus, a tray icon, a settings window, a single-instance socket, `--self-test`,
-> and the headless `dictate.sh` fallback installed alongside; `dictate_core.py` plus four symbolic icons.
+> **S3 Whisper Dictate app (#42):** native GTK3 `dictate/linux/whisper-dictate` — one always-on-top window that
+> never takes focus, in two shapes (the idle 56×56 mic bubble and the 300×56 pill) with eight pill states, a tray
+> icon, a settings window, a single-instance socket, `--self-test`, and the headless `dictate.sh` fallback
+> installed alongside; `dictate_core.py` plus four symbolic icons.
 > **Owner's late scope: the second dictation key translates into a language you choose.** English keeps
 > `/v1/audio/translations` (Whisper's own translate task); any of the **25 other target languages**
 > transcribes with the normal fields and then calls `POST /v1/text/translate` (also
@@ -36,19 +37,56 @@
 > `Enable dictation` top-right, `What gets installed` disclosure, two shortcut recorders with Apply/Cancel,
 > autostart, `Turn off`, `Remove dictation…` with `Also delete my settings` off by default, `Open app`,
 > `Open Keyboard Settings` / `Copy command`). Linux-only; hidden on macOS.
-> **Verified numbers:** app pytest **830 passed, 1 skipped, 1 failed** — the failure is the known
-> environmental `tests/test_mcp.py::test_document_instructions_and_save`; `sh worker/test_host_helper.sh`
-> → host-helper **49** + dictate-install **111** checks, 0 failed;
-> `python3 -I dictate/linux/test_whisper_dictate.py` → **72 tests OK**, `--self-test` → **47 passed**,
-> `sh dictate/linux/test_dictate.sh` → **99 passed**; web **477 tests**, lint clean, build OK (37 files).
-> On the rebuilt laptop app `:8010` the new endpoints answer, and a real local LM Studio model answered
-> `/v1/text/translate` in Arabic.
-> **Not verified:** the real KDE shortcut firing (compositor → app), a real microphone take typed into a
-> focused window, the KDE panel/tray look and the pill's shadow on your Plasma theme, whether KDE honours
-> the quoted `Exec` and re-reads a changed `.desktop` comment, and real KDE shortcut-conflict detection
-> (not implemented — only the manual fallback links). The Mac Swift menu-bar half is **not built in this
-> tree**; it can consume the documented contract. A full browser click-through of the setup card against
-> a live host helper is also untested (the web tests mock the API; the helper path was proven headless).
+> **Bug-fix batch, 2026-10-24 (working tree, uncommitted when this was written).** The three owner reports
+> (Translate target picker, Apply not saving, shortcut only launching the app) plus the two late asks
+> (hold-to-talk with auto-stop, and Enable installing its own system packages).
+> **Card:** a click now shows Installing… / Removing… at once, with a live step list (`packages` first for Enable)
+> that the helper's own steps replace as soon as it reports the action, instead of an idle card while the POST is in
+> flight; a finished `turn_off`/`uninstall` holds the state it produced and re-reads up to 7 × 1.5 s, so a stale
+> `dictate.json` can no longer bring back Ready/Turn off over a removed app (it says "Reload to see the updated
+> state." when the reads never agree); every mutation is locked while the helper is offline; Apply keeps the
+> recorded chord on a refused POST.
+> **App:** at rest a round **56×56 mic bubble**, hold it to dictate and release to stop (a release the window
+> never received is caught by polling the pointer, so a take cannot run to the limit with the button up); during
+> a take it expands into the 300×56 pill and collapses back when the 5 s `Done · typed` drain ends, instead of
+> vanishing. **Auto-stop:** once speech has been heard, `SILENCE_SEC` (2.5 s) below `SILENCE_RMS` (0.01) ends the
+> take and transcribes it — never before the first speech, any sound restarts the wait, `0` = never; the pill
+> reads `Auto-stopped · N s of audio` while it posts. New config keys `AUTO_STOP_SILENCE`, `SILENCE_SEC`,
+> `SILENCE_RMS`, `SHOW_MIC_BUBBLE` (an older config keeps the defaults; booleans are written `on`/`off`) with
+> Settings rows **Stop after silence** (Dictation) and **Mic bubble** (Pill); `SILENCE_SEC=0` survives Save. A windowless `--no-pill` run (tray and notifications only) still enforces
+> the `MAX_SECONDS` limit and the silence auto-stop instead of ignoring both (found by QA, fixed in this batch).
+> **Enable dictation** starts with the `packages` **System packages** step: it checks each component and installs
+> only the missing ones from a fixed table (pacman/apt-get/dnf/zypper, the distribution read from
+> `/etc/os-release`), fails only on a required one (recorder, GTK 3, an AppIndicator typelib, one typing path) and
+> merely notes a missing optional one; root through pkexec (also tried with no terminal, where it fails fast),
+> else passwordless `sudo -n`, else the exact copyable command. Enable no longer fills in default chords, so an
+> installed chord is kept or migrated. Details: `docs/API-CONTRACT.md` → "System packages",
+> `dictate/linux/README.md`.
+> **Verified numbers (this batch):** app pytest **831 passed, 1 skipped, 1 failed** — the failure is the known
+> environmental `tests/test_mcp.py::test_document_instructions_and_save`; `sh worker/test_host_helper.sh` →
+> host-helper **49** + dictate-install **154** checks, 0 failed;
+> `python3 -I dictate/linux/test_whisper_dictate.py` → **133 tests OK**, `--self-test` → **62 passed**,
+> `sh dictate/linux/test_dictate.sh` → **101 passed**; web **496 tests**, lint clean, build OK.
+> From the earlier S1–S4 build, on the laptop app `:8010` the new endpoints answer and a real local LM Studio model
+> answered `/v1/text/translate` in Arabic. The live `:8010` app was **not rebuilt for this batch** when this was
+> written, so the new card states and the mic bubble are not on it yet.
+> **Not verified (needs your desktop):** the real KDE shortcut firing (compositor → app), a real microphone take
+> typed into a focused window, **holding the mic bubble and releasing it** on the real KWin session (its press/
+> release, the 56→300 px growth and the collapse back; the sizes it asks for are only checked headlessly),
+> **auto-stop on real speech and room noise**, and pasting into a **native Wayland** window (`wtype` is still
+> blocked by KWin — today the app falls back to the clipboard + `xdotool` Ctrl+V; the planned fix is KDE's **Remote
+> Desktop portal**, not implemented, with `ydotool` as an optional fallback), the **pkexec password window** during
+> the packages step, the KDE panel/tray look and the pill's shadow on your Plasma theme, whether KDE honours the
+> quoted `Exec` and re-reads a changed `.desktop` comment, and real KDE shortcut-conflict detection (not
+> implemented — only the manual fallback links). The Mac Swift menu-bar half is **not built in this tree**; it can
+> consume the documented contract. A full browser click-through of the setup card against a live host helper is
+> also untested (the web tests mock the API; the helper path was proven headless).
+> **Open decision (security, found in the final review):** `enable` can now install system packages as root, and
+> `POST /api/dictate/actions` accepts a request with no `Origin` (curl) from the LAN — the access password is
+> optional and unset here. Before this batch the same surface could only write into `~/.local`; today a LAN
+> client can raise the polkit password window on your desktop, or install packages without a prompt on a
+> passwordless-sudo machine. Not changed in this commit (it needs your call: require the access password for
+> `dictate_*` mutations, restrict them to loopback, or accept it on a trusted LAN). Recorded for the next batch.
 > **Archive cleared by the owner — confirmed 2026-10-24:** at **12:27:03Z** the owner used the
 > **Clear history** action in the web UI themselves. 37 recordings and their 37 transcripts (74 items,
 > **48,108,741 bytes**) were deleted on purpose; no backup existed and the audio is unrecoverable.
@@ -66,9 +104,9 @@
 > (26 rows, 360 px cap) in `dictate/linux/whisper-dictate` (`SettingsWindow._build_target_picker`).
 > Clicking a row picks the target, closes the popover and updates the button label + hint; Up/Down +
 > Enter and Escape work; `TRANSLATE_TARGET` is still the source of truth and the same 26-code allowlist
-> applies. Verified headless: 76 unit tests, `--self-test` 47/0, plus a GDK broadway widget check (click
-> picks, Enter/Escape close, scroll uses the viewport adjustment, the window's preferred size is unchanged
-> vs the pre-fix build). **Not verified:** a real click on your Plasma/X11 session — that needs the
+> applies. Verified headless: the app's unit tests and `--self-test` (133 / 62 in this batch), plus a GDK broadway
+> widget check (click picks, Enter/Escape close, scroll uses the viewport adjustment, the window's preferred size is
+> unchanged vs the pre-fix build). **Not verified:** a real click on your Plasma/X11 session — that needs the
 > installed app rebuilt and your test. Recorded in memory as `dictate-translate-target-dropdown-bug`.
 > **Known issue 2 (owner, 2026-10-24) — fixed in the working tree, pending install/test:** in the **web
 > Dictation card**, recording a shortcut and pressing **Apply** did not save it. The card now keeps the
@@ -79,12 +117,14 @@
 > dictate shortcut only launched the app, because the installed visible `.desktop` entry carried the
 > chord with `Exec=whisper-dictate` (no `--toggle`). The installer now writes a hidden dictate entry
 > with `Exec=… --toggle` + the chord, keeps the visible entry chordless, and migrates the old layout on
-> **Enable dictation**; `worker/test_dictate_install.sh` covers it (125 checks).
-> **Your next steps:** rebuild (`make up`), open **System → This machine** and press **Enable dictation**
-> (the card lists what gets installed; the shortcuts default to `Meta+Alt+D` / `Meta+Alt+T` and can be
-> re-recorded). Then open **Whisper Dictate → Settings** from the tray and pick a **Translate target**
-> (leave `en` to use Whisper alone). Put the cursor in any app, press `Meta+Alt+D`, speak, press it again;
-> `Meta+Alt+T` types the translation into that target.
+> **Enable dictation**; `worker/test_dictate_install.sh` covers it (154 checks now, the chord migration included).
+> **Your next steps:** rebuild (`make up`), open **System → This machine** and press **Enable dictation** (the card
+> lists what gets installed, system packages first — only the missing ones; the shortcuts default to `Meta+Alt+D` /
+> `Meta+Alt+T`, an installed two-entry install keeps its chord, and both can be re-recorded). Then open
+> **Whisper Dictate → Settings** from the tray, pick a **Translate target** (leave `en` to use Whisper alone) and
+> look at **Dictation → Stop after silence** and **Pill → Mic bubble**. Put the cursor in any app: hold the round
+> mic bubble while you speak and let go, or press `Meta+Alt+D`, speak, press it again; `Meta+Alt+T` types the
+> translation into that target.
 
 > **Deploy (23 Oct, Mac):** laptop work pulled from GitHub (fa6bde4..06d3644, local d8b8299) and deployed on the Mac with `make up` (app only rebuilt; worker <pid>/<pid> not restarted). Access password is **not set** (open, localhost-only as before). Jobs 7, final_model large-v3. Stopped; next on the Mac is P3.8 when the owner says continue.
 
@@ -96,8 +136,8 @@
 - **P8 changed (owner, 23 Oct): build our own dictation app, not OpenWhispr.** `Whisper Dictate`: a small Swift menu-bar app in the repo (e.g. `dictate/`), compiled on the Mac with the existing Command Line Tools `swiftc` (no new installs; `make dictate`, ad-hoc signed, output inside the app folder, git-ignored). Hold-to-talk or double-tap hotkey (Fn via event tap = Input Monitoring permission, or a custom combo), floating listening pill, records with AVFoundation using the mic chosen in the app's picker, POSTs to `http://localhost:9000/v1/audio/transcriptions` (Turbo default for dictation), pastes via Accessibility (clipboard fallback). Second hotkey: Arabic speech → English text via new `/v1/audio/translations`. Uses the P3.8 saved vocabulary as the prompt; optional Clean up via local LM Studio. Host helper gets `dictate_start`/`dictate_stop`; This machine card gets a Dictation on/off. Mockups first (pill, menu, settings). Order unchanged: after P6. The OpenWhispr notes below are background only.
 - **Text model for Clean up + translation (owner, 23 Oct; P3.8, reused by P8):** a selectable "Text model" with four sources: (1) **LM Studio** (OpenAI-compatible, auto-detect `localhost:1234` via host.docker.internal), (2) **Ollama** (OpenAI-compatible `:11434/v1`, auto-detect), (3) **Built-in**: the app downloads a small instruct model (e.g. Qwen ~3–8B, 4-bit) and runs it on the GPU worker — MLX (`mlx-lm`) in the native Mac worker env, CUDA in the laptop worker; never on CPU in Docker; lazy load + idle unload like Whisper; needs the owner's OK for the extra package in the worker env, (4) **Cloud**: the existing document providers (Claude/OpenAI/OpenCode/custom), opt-in, never in tests. Model list per source with search (reuse the provider model picker). Mockup first.
 - **P8 keys (owner, 23 Oct):** Key 1 = dictation, language auto-detected (output = spoken language). Key 2 = translate, with a **target-language picker** (default English). English target: Whisper `translate` task (`/v1/audio/translations`), fast. Any other target (e.g. Arabic, French): Whisper transcribes (auto-detect), then the text is translated by the owner's **local LM Studio model** (OpenAI-compatible, free; a paid provider only if the owner picks one), keeping the saved vocabulary terms as-is. Same on Mac and Linux. Settings: target language, key 2 on/off.
-- **P8 split (owner, 23 Oct):** this Linux/laptop session owns the **Linux/Wayland half** of P8 (`dictate/linux/dictate.sh`, `pw-record`, `wtype`, the password config file); **another agent/session owns the Mac half** (the Swift `Whisper Dictate` menu-bar app). Coordinate on the shared contract (`/v1/audio/transcriptions`, `/v1/audio/translations`, vocabulary prompt, optional clean-up) rather than editing each other's tree. `wtype` is already installed on this laptop.
-- **P8 Linux dictation (owner, 23 Oct; laptop session builds it):** the laptop runs **Wayland** (CachyOS). Script `dictate/linux/dictate.sh` bound to a KDE/GNOME custom shortcut: toggle (press = start, press again = stop; no hold-to-talk on Wayland), records with `pw-record`, POSTs to the laptop app `:8010/v1/audio/transcriptions` (or `/translations` with `--translate` on a second shortcut), uses the saved vocabulary as `prompt`, then **auto-types with `wtype`** (owner chose option A; ask before `sudo pacman -S wtype`), `wl-copy` as fallback, `notify-send` for Listening/Done. If the access password is set, send it from a 0600 config file. ~2–3 h. → **Built and shipped 24 Oct:** the script is now the headless fallback behind the GTK app (`whisper-dictate`), with one-click install from the app; see the status block at the top of this file.
+- **P8 split (owner, 23 Oct):** this Linux/laptop session owns the **Linux/Wayland half** of P8 (`dictate/linux/dictate.sh`, `pw-record`, `wtype`, the password config file); **another agent/session owns the Mac half** (the Swift `Whisper Dictate` menu-bar app). Coordinate on the shared contract (`/v1/audio/transcriptions`, `/v1/audio/translations`, vocabulary prompt, optional clean-up) rather than editing each other's tree. `wtype` is already installed on this laptop — but KWin does not implement its protocol, so it is the clipboard path that types on KDE Wayland (see the status block at the top).
+- **P8 Linux dictation (owner, 23 Oct; laptop session builds it):** the laptop runs **Wayland** (CachyOS). Script `dictate/linux/dictate.sh` bound to a KDE/GNOME custom shortcut: toggle (press = start, press again = stop; no hold-to-talk on Wayland), records with `pw-record`, POSTs to the laptop app `:8010/v1/audio/transcriptions` (or `/translations` with `--translate` on a second shortcut), uses the saved vocabulary as `prompt`, then **auto-types with `wtype`** (owner chose option A; ask before `sudo pacman -S wtype`), `wl-copy` as fallback, `notify-send` for Listening/Done. If the access password is set, send it from a 0600 config file. ~2–3 h. → **Built and shipped 24 Oct:** the script is now the headless fallback behind the GTK app (`whisper-dictate`), with one-click install from the app; see the status block at the top of this file. **Owner's later ask (24 Oct):** hold-to-talk plus an auto-stop — a KDE chord only reports the key *press*, so holding lives on an on-screen **mic bubble** and the chord stays a toggle; a take also ends after 2.5 s of silence once speech was heard. Built; the real KWin hold/release and the auto-stop on real speech are still unverified.
 - **More plan additions (owner, 22 Oct, from OpenWhispr, github.com/OpenWhispr/openwhispr, MIT):** P8 = use OpenWhispr's Self-Hosted mode against `http://localhost:9000/v1` (it POSTs multipart to `{url}/audio/transcriptions`, no auth, reads `{text}`, sends `prompt` from its dictionary; plain http OK on localhost); verify WebM input, add `/v1/audio/translations` (Whisper translate task), a "Use with OpenWhispr" card + README. Own dictation app only as fallback (owner said "add them all"; option A assumed, confirm). P3.8 += search across transcripts (full-text + semantic), import from YouTube/audio URL (yt-dlp in Docker). P4 += voice fingerprints (sherpa-onnx speaker embeddings; renames persist). P5 += ICS calendar link first (no admin), call auto-detect prompt; Integrations page laid out like OpenWhispr's (Meetings / Assistant / Developer groups, one card per integration).
 - **P3.8 += Clean up transcript (owner yes, 22 Oct):** optional button or auto step; sends the transcript + saved vocabulary to the owner's local LM Studio model (OpenAI-compatible, no cost) or a chosen provider; fixes names, terms and punctuation only, never meaning; non-destructive (original kept, Original / Cleaned switch, like the filler filter). Paid providers only with explicit opt-in. Mockup first.
 
@@ -137,7 +177,7 @@ Read this first when continuing in a new session. Then read `design/whisper-ui/d
 > takeover; stale state/pid discard (zombie-aware); config refused unless mode 0600; log at
 > `~/.local/state/whisper-asr/dictate.log` (never the text or the password); a failed take is copied to
 > `failed.wav`.
-> **Verified:** `sh dictate/linux/test_dictate.sh` — 92 checks green, no mic/app/Docker (fake
+> **Verified:** `sh dictate/linux/test_dictate.sh` — 92 checks green then (101 now), no mic/app/Docker (fake
 > `pw-record`/`wtype`/`wl-copy`/`curl`/`notify-send` on PATH; covers toggle, endpoint, fields, vocabulary
 > on/off/failure, password header, stale state, cancel, lock, escalation, max duration, config perms, and
 > that nothing is typed on 401/000/empty). The same suite is green under **real dash** (`python:3.13-slim`,
@@ -297,7 +337,7 @@ Still open: your own test on real recordings. Hardware QA was dropped: the VRAM 
 
 **System page tabs (#32, approved and built 23 Oct):** four tabs — **This machine · Workers & models · Documents · Storage & access** — with count chips, `#/system?tab=…` deep links (legacy `?providers` → Documents, remembered last tab, full keyboard/ARIA). "Download … first" and Compare links open the Workers & models tab. Cards only moved; the recording bar now offsets the sticky tab strip so it can't cover it.
 
-**P8 Linux half built (24 Oct):** `dictate/linux/dictate.sh` (toggle, `pw-record`, POST to `/v1/audio/transcriptions` or `--translate`, vocabulary prompt, `wtype`/`wl-copy`, `notify-send`, 0600 config, 92 tests) — live take typed; `/v1/audio/translations` added and verified (Arabic audio → English, `task: translate`). The **Linux mini app** that followed is now built (`dictate/linux/whisper-dictate`, GTK3: pill, tray, settings, single instance) together with the **one-click install card** (System → This machine, host helper + `worker/dictate-install.sh`) and the **translate target** (English via Whisper, 26 other languages via `/v1/text/translate`), plus **clear all history** — see the status block at the top. The owner still owes the real KDE shortcut and microphone test. `wl-copy` is missing on this laptop (`wtype` and `notify-send` are present). Mac half is the other agent's.
+**P8 Linux half built (24 Oct):** `dictate/linux/dictate.sh` (toggle, `pw-record`, POST to `/v1/audio/transcriptions` or `--translate`, vocabulary prompt, `wtype`/`wl-copy`, `notify-send`, 0600 config, 92 tests then, 101 now) — live take typed; `/v1/audio/translations` added and verified (Arabic audio → English, `task: translate`). The **Linux mini app** that followed is now built (`dictate/linux/whisper-dictate`, GTK3: mic bubble + pill, tray, settings, single instance) together with the **one-click install card** (System → This machine, host helper + `worker/dictate-install.sh`, system packages first) and the **translate target** (English via Whisper, 26 other languages via `/v1/text/translate`), plus **clear all history** and hold-to-talk/auto-stop — see the status block at the top. The owner still owes the real KDE shortcut and microphone test, and the hold/release on the real KWin session. `wl-copy` is missing on this laptop (`wtype` and `notify-send` are present). Mac half is the other agent's.
 
 **P3.8 complete (24 Oct):** S1 vocabulary, S2 quiet speech, S3 word search, S4 link import, S5 clean up + text model, S6 line editing/learning, S7 meaning search — all built, reviewed and committed. See the stage lines below.
 

@@ -36,6 +36,15 @@ export const DICTATE_SAVED_RETRY_MS = 1500;
 /** How many reads a just-saved chord gets (7 × 1.5 s = 10.5 s) — comfortably past the helper's 5 s throttle. */
 export const DICTATE_SAVED_MAX_READS = 7;
 
+/**
+ * An action that removed or turned the app off ends, but the read carrying that terminal action was often taken
+ * before the helper republished its state (`publish_dictate` is throttled), so it still says installed/running.
+ * The card shows the state the action produced and re-reads until a read agrees — this is how long it keeps asking.
+ */
+export const DICTATE_STATE_RETRY_MS = 1500;
+/** How many reads the post-action state gets (7 × 1.5 s ≈ 10.5 s), then the card admits it could not confirm. */
+export const DICTATE_STATE_MAX_READS = 7;
+
 /** One sentence for "the helper isn't running": the note at the top of the card, and a 503 from POST. */
 export const HELPER_OFFLINE = "The host helper is offline — run make up to start it.";
 
@@ -44,6 +53,33 @@ const COMMAND = "whisper-dictate --toggle";
 
 /** Actions that own the whole card while they run (Installing… / Removing…), and the Error state after. */
 const MAJOR = new Set(["enable", "turn_off", "uninstall"]);
+
+/**
+ * The helper's own step lists (host-helper.sh `steps_for` dictate_enable / dictate_uninstall) and their labels.
+ * Until it reports the action we just queued, the card draws these — so a click shows a live step list at once
+ * instead of an empty card or the static "What gets installed" plan.
+ */
+const PLAN_STEPS: Record<"enable" | "uninstall", string[]> = {
+  enable: ["packages", "app", "menu_entry", "shortcuts", "autostart", "start"],
+  uninstall: ["stop", "app", "menu_entry", "shortcuts", "autostart", "settings"],
+};
+const PLAN_LABELS: Record<string, string> = {
+  packages: "System packages",
+  app: "Whisper Dictate app",
+  menu_entry: "Application menu entry",
+  shortcuts: "Shortcuts",
+  autostart: "Autostart",
+  start: "Start",
+  stop: "Stop",
+  settings: "Settings",
+};
+/** All waiting, the first one running — the shape the helper publishes while its first step works. */
+const planSteps = (kind: "enable" | "uninstall"): DictateStep[] =>
+  PLAN_STEPS[kind].map((key, i) => ({
+    key,
+    label: PLAN_LABELS[key] ?? key,
+    status: i === 0 ? "running" : "pending",
+  }));
 
 type ShortcutKey = "dictate" | "translate";
 type Edit = { key: ShortcutKey; step: "recording" | "apply" | "conflict"; chord: string };
@@ -55,6 +91,12 @@ type SavedChord = { chord: string; stale: boolean };
  * the first read catches up), and the other row's chord is what the next Apply has to send.
  */
 type Saved = Partial<Record<ShortcutKey, SavedChord>>;
+/**
+ * The state a finished action produced (uninstall → nothing installed; turn_off → installed but not running),
+ * held until a read confirms it. Kept separately from `info` so a stale read can never resurrect the Ready rows
+ * of an app that has just been removed.
+ */
+type Settle = { installed: boolean; running: boolean; reads: number; stale: boolean };
 
 /** The helper stores "dictate_enable"; the card compares the plain verb. */
 const kindOf = (a: string | null | undefined) => (a ?? "").replace(/^dictate_/, "");
@@ -89,6 +131,7 @@ function stepValue(
   if (s.key === "stop") return now ? "stopping…" : "stopped";
   if (s.key === "shortcuts") return now ? "registering…" : chords;
   if (s.key === "open") return now ? "opening…" : "opened";
+  if (s.key === "packages") return now ? "installing…" : "ready";
   if (s.key === "app") return now ? "copying…" : "installed";
   if (s.key === "menu_entry" || s.key === "autostart") return now ? "writing…" : "installed";
   return "";
@@ -146,6 +189,9 @@ export function DictationCard() {
   /** Why the last Apply failed, kept beside the row so the chord the owner pressed is still there to retry. */
   const [editErr, setEditErr] = useState("");
   const [saved, setSaved] = useState<Saved>({});
+  const [settle, setSettle] = useState<Settle | null>(null);
+  /** The action kind whose POST is in flight: the card switches to Installing…/Removing… on the click itself. */
+  const [starting, setStarting] = useState<DictateActionInput["action"] | null>(null);
 
   const trigger = useRef<HTMLButtonElement>(null); // the primary (Enable dictation)
   const rmBtn = useRef<HTMLButtonElement>(null);
@@ -176,16 +222,22 @@ export function DictationCard() {
   }, [linux, load]);
 
   const action = info?.action ?? null;
-  const busyKind = pending?.kind ?? (action?.status === "running" ? (kindOf(action.action) as DictateActionInput["action"]) : null);
+  // A click flips the card before the request is answered: `starting` is the kind being queued, `pending` the
+  // one the helper accepted, and the running action is a run this card did not start (another tab).
+  const busyKind = starting
+    ?? pending?.kind
+    ?? (action?.status === "running" ? (kindOf(action.action) as DictateActionInput["action"]) : null);
   const busy = busyKind != null;
 
   // Poll while anything is installing/removing; stop as soon as the action is terminal or the card goes.
+  // Once the request is answered, read at once so the helper's own steps replace the local stand-in list; then
+  // keep polling, so the steps and counts advance without a refresh.
   useEffect(() => {
     if (!linux || !busy) return;
-    void load(); // read at once, then every 1.5 s
+    if (pending) void load();
     const t = setInterval(() => void load(), DICTATE_POLL_MS);
     return () => clearInterval(t);
-  }, [linux, busy, load]);
+  }, [linux, busy, pending, load]);
 
   const flash = useCallback((text: string) => {
     setNotice(text);
@@ -229,6 +281,9 @@ export function DictationCard() {
     if (!pending || !a || a.id !== pending.id || a.status === "running") return;
     const kind = pending.kind;
     const chord = edit && edit.step !== "recording" ? edit.chord : null;
+    // The action has ended, so the poll that carried this read is already stopping: ask for the host's own state
+    // now instead of trusting dictate.json, which the helper republishes on its own 5 s throttle.
+    void load();
     if (a.status === "failed") {
       if (kind === "set_shortcuts" && edit && chord) {
         // Keep the chord the owner pressed on the row: a clash is retried, anything else can be cancelled.
@@ -241,25 +296,48 @@ export function DictationCard() {
         if (!MAJOR.has(kindOf(a.action))) setErr(a.error ?? "The action didn't finish.");
       }
     } else {
-      if (kind === "set_shortcuts") {
-        void load(); // dictate.json is republished at finish: read it now, not on the next poll
-        if (edit && chord) {
-          // Show what was saved — the read taken before the action ran still carries the old pair. The other
-          // row's saved chord is kept: applying it next must not fall back to the stale `info` pair.
-          savedReads.current = 0;
-          setSaved((cur) => ({ ...cur, [edit.key]: { chord, stale: false } }));
-          setEditErr("");
-        }
+      if (kind === "set_shortcuts" && edit && chord) {
+        // Show what was saved — the read taken before the action ran still carries the old pair. The other
+        // row's saved chord is kept: applying it next must not fall back to the stale `info` pair.
+        savedReads.current = 0;
+        setSaved((cur) => ({ ...cur, [edit.key]: { chord, stale: false } }));
+        setEditErr("");
       }
       setEdit(null);
     }
     if (kind === "set_autostart") setAutoDraft(null);
+    // The host has removed the app — but this read was taken before it republished that, so it may still say
+    // "installed". Claim the new state at once (Removing… must never fall back to Ready/Turn off) and confirm it.
     if (a.status === "done" && kind === "uninstall") {
+      setSettle({ installed: false, running: false, reads: 0, stale: false });
       flash("Removed");
       wantFocus.current = true; // the Remove row is gone: the Enable button is focused once it renders
     }
+    if (a.status === "done" && kind === "turn_off") {
+      setSettle({ installed: !!info?.installed, running: false, reads: 0, stale: false });
+    }
     setPending(null);
   }, [info, pending, edit, flash, load]);
+
+  // Hold the state the action produced until a read agrees, then hand the card back to the host's own truth.
+  // Driven by `settle` itself (each retry replaces it), so a read that rejects still re-arms the chain.
+  useEffect(() => {
+    if (!settle) return;
+    const now = { installed: !!info?.installed, running: !!info?.running };
+    if (now.installed === settle.installed && now.running === settle.running) {
+      setSettle(null);
+      return;
+    }
+    if (settle.reads >= DICTATE_STATE_MAX_READS) {
+      if (!settle.stale) setSettle({ ...settle, stale: true });
+      return;
+    }
+    const t = setTimeout(() => {
+      setSettle((cur) => (cur ? { ...cur, reads: cur.reads + 1 } : cur));
+      void load();
+    }, DICTATE_STATE_RETRY_MS);
+    return () => clearTimeout(t);
+  }, [settle, info, load]);
 
   // Until a fresh read carries a saved chord, keep the pressed one on its row and ask again (a few times).
   // The retry is driven by its own tick, not only by `info`: a read that rejects leaves `info` untouched, and
@@ -302,7 +380,11 @@ export function DictationCard() {
   const post = useCallback(async (body: DictateActionInput, keepRow = false): Promise<boolean> => {
     setErr("");
     setEditErr("");
+    // A new action decides the host's state from here on; a pending confirmation must not mask it.
+    setSettle(null);
     seenRef.current = false;
+    // Installing…/Removing… starts at the click: the request can take a moment, and the card must not look idle.
+    if (MAJOR.has(body.action)) setStarting(body.action);
     try {
       const { id } = await api.dictateAction(body);
       setPending({ id, kind: body.action });
@@ -316,6 +398,9 @@ export function DictationCard() {
         setErr(message);
       }
       return false;
+    } finally {
+      // the queued action (or the failure above) owns the card from here on
+      setStarting(null);
     }
   }, []);
 
@@ -339,6 +424,10 @@ export function DictationCard() {
 
   const installed = !!info.installed;
   const runningApp = !!info.running;
+  // Until a read confirms what the last action did, the card speaks for the action, not for the stale read:
+  // that is what keeps Ready/Turn off from reappearing over an app that has just been removed.
+  const shownInstalled = settle ? settle.installed : installed;
+  const shownRunning = settle ? settle.running : runningApp;
   const actionKind = kindOf(action?.action);
   const majorFail = action?.status === "failed" && MAJOR.has(actionKind);
   const offline = !info.helper.online;
@@ -353,9 +442,17 @@ export function DictationCard() {
     busyKind === "enable" ? "installing"
       : busyKind === "uninstall" ? "removing"
         : !busy && majorFail ? "error"
-          : !installed ? "notset"
-            : !runningApp ? "off"
+          : !shownInstalled ? "notset"
+            : !shownRunning ? "off"
               : "ready";
+
+  // The steps of the action we are watching: ours by id, or a run this card did not start. Until it is in a
+  // read, the local plan stands in — never an empty list and never the previous action's steps.
+  const liveSteps = action && action.steps.length
+    && (pending ? action.id === pending.id : action.status === "running")
+    ? action.steps
+    : null;
+  const shownSteps = liveSteps ?? planSteps(busyKind === "uninstall" ? "uninstall" : "enable");
 
   const locked = offline || busy;
   // A pre-fix install kept the dictate chord on the visible menu entry, so the API reports null while the chord
@@ -646,6 +743,14 @@ export function DictationCard() {
 
   const errLine = err && <div className="perr flat" role="alert">{err}</div>;
 
+  // The card could not confirm what the finished action did after ~10 s of reads: say so, never fall back to
+  // claiming the app is still there.
+  const staleNote = settle?.stale ? (
+    <div className="fbar" role="status">
+      <span className="msg warn">Reload to see the updated state.</span>
+    </div>
+  ) : null;
+
   return (
     <section
       className="card dict"
@@ -668,6 +773,7 @@ export function DictationCard() {
           {row("Whisper Dictate", "Dictate anywhere on this desktop — press a shortcut, speak, the text is typed where you are.")}
           {reveal && (
             <ol className="dsteps plan">
+              <li className="step off"><span className="g" aria-hidden="true"><Circle /></span>System packages<span className="val">only if missing</span></li>
               <li className="step off"><span className="g" aria-hidden="true"><Circle /></span>Whisper Dictate app<span className="val">~/.local/bin</span></li>
               <li className="step off"><span className="g" aria-hidden="true"><Circle /></span>Application menu entry<span className="val">whisper-dictate.desktop</span></li>
               <li className="step off"><span className="g" aria-hidden="true"><Circle /></span>Shortcuts<span className="val">{chords}</span></li>
@@ -675,6 +781,7 @@ export function DictationCard() {
             </ol>
           )}
           {notice && <div className="fbar" role="status"><span className="msg ok">{notice}</span></div>}
+          {staleNote}
           {errLine}
           {footer(
             "Nothing is downloaded — the app ships with Whisper ASR.",
@@ -688,7 +795,7 @@ export function DictationCard() {
       {view === "installing" && (
         <>
           {row("Whisper Dictate", "Installing for this desktop. This takes a few seconds.")}
-          {steps(action?.steps ?? [])}
+          {steps(shownSteps)}
           {footer("Keep this tab open until it finishes.")}
         </>
       )}
@@ -696,7 +803,7 @@ export function DictationCard() {
       {view === "removing" && (
         <>
           {row("Whisper Dictate", "Removing it from this desktop. This takes a few seconds.")}
-          {steps(action?.steps ?? [], true)}
+          {steps(shownSteps, true)}
           {footer("Keep this tab open until it finishes.")}
         </>
       )}
@@ -777,8 +884,9 @@ export function DictationCard() {
           )}
 
           {errLine}
+          {staleNote}
           {footer(
-            [info.version ? `Whisper Dictate ${info.version}` : "Whisper Dictate", runningApp ? "running" : "installed, not running", site ?? ""]
+            [info.version ? `Whisper Dictate ${info.version}` : "Whisper Dictate", shownRunning ? "running" : "installed, not running", site ?? ""]
               .filter(Boolean)
               .join(" · "),
             links,

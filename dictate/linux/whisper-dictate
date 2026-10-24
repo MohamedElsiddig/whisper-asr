@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Whisper Dictate — the native Linux app from design #42 (P8 · Linux half).
 
-A floating pill that appears while you dictate, a tray icon that is always there, and one settings
-window. It reuses the engine the headless `dictate.sh` already proved: the same recorder, POST, `wtype`,
-config file (0600), log and exit codes.
+A round mic bubble when idle (hold it to dictate), a pill that expands while a take runs, a tray icon
+that is always there, and one settings window. It reuses the engine the headless `dictate.sh` already
+proved: the same recorder, POST, `wtype`, config file (0600), log and exit codes.
 
 Entry points
-    whisper-dictate              start the app (tray only, pill hidden at rest)
+    whisper-dictate              start the app (tray + the idle mic bubble)
     whisper-dictate --toggle     start / stop a take (the shortcut)
     whisper-dictate --translate  start / stop a take into English
     whisper-dictate --cancel     throw the current take away
     whisper-dictate --settings   open the settings window
     whisper-dictate --quit       stop the running app
-    whisper-dictate --no-pill    no floating pill (tray + notifications only)
+    whisper-dictate --no-pill    no floating window (tray + notifications only)
     whisper-dictate --self-test  fake-driven engine + socket test, no display needed
     whisper-dictate --version
 
@@ -108,11 +108,16 @@ for _namespace in ("AyatanaAppIndicator3", "AppIndicator3"):
         INDICATOR_ERROR = f"{_namespace}: {exc}"
 
 PILL_WIDTH, PILL_HEIGHT = 300, 56
+BUBBLE_SIZE = 56                  # the idle hold-to-dictate bubble, a circle at the bottom
+SIZE_CHECK_MS = 300               # one post-map size check per mode change
 PILL_GAP = 72
 DONE_HIDE = 5.0
 ERROR_HIDE = 8.0
 WAITING_AFTER = 20.0
 QUOTE_CHARS = 60
+LINE_CAP_ROUND = 1                # cairo.LINE_CAP_ROUND, without importing pycairo for one constant
+FORM_MAX_HEIGHT = 600             # the settings form scrolls past this instead of clipping
+LIVE_STATES = ("listening", "transcribing", "limit-reached")
 
 LANGUAGE_NAMES = {"ar": "Arabic", "en": "English"}
 
@@ -170,13 +175,13 @@ window.pill-window { background-color: transparent; }
 USAGE = """usage: whisper-dictate [--toggle|--translate|--cancel|--settings|--quit]
                        [--no-pill] [--self-test] [--version]
 
-  (no option)   start the app: tray icon only, the pill stays hidden
+  (no option)   start the app: tray icon + the mic bubble while idle
   --toggle      start recording; run it again to stop, transcribe and type at the cursor
   --translate   the same, but into the target chosen in Settings (English uses Whisper's translate)
   --cancel      discard the current recording without sending it
   --settings    open the settings window
   --quit        stop the running app
-  --no-pill     no floating pill (tray + notifications only)
+  --no-pill     no floating window (tray + notifications only)
   --self-test   run the fake-driven engine and socket checks
   --version     print the version
 """
@@ -292,7 +297,7 @@ def target_button_label(code) -> str:
 def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
                model: str = "large-v3-turbo", language: str = "auto", text: str = "",
                duration: float = 0.0, message: str = "", app_url: str = "",
-               waiting: bool = False,
+               waiting: bool = False, auto_stopped: bool = False,
                translate_target: str = core.DEFAULT_TRANSLATE_TARGET) -> PillModel:
     """The eight drawn states plus the failure states, with the §7 copy."""
     if state == "listening":
@@ -302,8 +307,12 @@ def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
             second += f" · {LANGUAGE_NAMES[language]}"
         return PillModel(core.mmss(elapsed), second, "Stop", bars=True)
     if state == "transcribing":
-        second = ("still waiting — the app is busy" if waiting
-                  else f"{core.human_duration(duration)} of audio · {model}")
+        if auto_stopped:
+            second = f"Auto-stopped · {core.human_duration(duration)} of audio"
+        elif waiting:
+            second = "still waiting — the app is busy"
+        else:
+            second = f"{core.human_duration(duration)} of audio · {model}"
         return PillModel("Transcribing…", second, None, spinner=True)
     if state == "limit-reached":
         return PillModel("Limit reached", f"Transcribing {core.human_duration(duration)} of audio",
@@ -367,18 +376,32 @@ def headless_argv(verbs) -> list[str]:
 
 # --------------------------------------------------------------------------- pill window
 class PillWindow(Gtk.Window):
-    """300 × 56, always on top, never focused, placed from the pointer's monitor work area."""
+    """The pill (300 × 56) and the idle mic bubble (56 × 56), one window, always on top, no focus.
+
+    The window is placed from the pointer's monitor work area. At rest it is the round bubble; a
+    take expands it to the pill and it collapses back afterwards. The press/release pair for
+    hold-to-dictate is taken by the surface EventBox, whose own GdkWindow survives the resize, and
+    the widget is grabbed until the release, so a hold can never be lost halfway.
+    """
 
     def __init__(self, app):
         super().__init__(type=Gtk.WindowType.TOPLEVEL)
         self.app = app
+        self.mode = "pill"
+        self._pressed = False
+        self._grabbed = False
+        self._size_check_source = None
         self._levels = [core.MIN_BAR] * 5
         self._bars_visible = True
         self._drain_fraction = 0.0
         self._drain_visible = False
 
         self.set_decorated(False)
-        self.set_resizable(False)
+        # Resizable on purpose: GTK pins min == max size hints on a non-resizable mapped window,
+        # and gtk_window_resize() then has no effect — the window stayed 56 x 56 through a whole
+        # take. It has no decorations and no resize grip, so nothing invites a drag, and every mode
+        # change re-applies the size itself.
+        self.set_resizable(True)
         self.set_skip_taskbar_hint(True)
         self.set_skip_pager_hint(True)
         self.set_keep_above(True)
@@ -447,7 +470,20 @@ class PillWindow(Gtk.Window):
 
         outer.pack_start(content, True, True, 0)
         outer.pack_start(self.drain, False, False, 0)
-        self.add(outer)
+
+        # The bubble's press/release target: this widget's own GdkWindow stays mapped while the
+        # window grows into the pill, so the release of a hold is always delivered.
+        self.surface = Gtk.EventBox()
+        self.surface.set_visible_window(True)
+        self.surface.set_can_focus(False)        # a click must never move the caret out of your editor
+        self.surface.add_events(Gdk.EventMask.BUTTON_PRESS_MASK
+                                | Gdk.EventMask.BUTTON_RELEASE_MASK)
+        self.surface.connect("draw", self._draw_bubble)
+        self.surface.connect("button-press-event", self._on_bubble_press)
+        self.surface.connect("button-release-event", self._on_bubble_release)
+        self.surface.add(outer)
+        self.add(self.surface)
+        self.outer = outer
 
         self.connect("enter-notify-event", self._on_enter)
         self.connect("leave-notify-event", self._on_leave)
@@ -458,7 +494,12 @@ class PillWindow(Gtk.Window):
         self.drain.hide()
         self.hide()
 
-    # -- placement ---------------------------------------------------------------
+    # -- placement / modes -------------------------------------------------------
+    @staticmethod
+    def window_size(mode: str) -> tuple[int, int]:
+        """The window's size for a mode: the compact bubble at rest, the full pill during a take."""
+        return (BUBBLE_SIZE, BUBBLE_SIZE) if mode == "bubble" else (PILL_WIDTH, PILL_HEIGHT)
+
     def place(self) -> None:
         display = Gdk.Display.get_default()
         if display is None:
@@ -474,8 +515,49 @@ class PillWindow(Gtk.Window):
         if monitor is None:
             return
         work = monitor.get_workarea()
+        width, height = self.window_size(self.mode)
         self.move(*core.pill_position((work.x, work.y, work.width, work.height),
-                                      PILL_WIDTH, PILL_HEIGHT, PILL_GAP))
+                                      width, height, PILL_GAP))
+
+    def _apply_mode(self, mode: str) -> None:
+        self.mode = mode
+        width, height = self.window_size(mode)
+        self.surface.set_tooltip_text("Hold to dictate" if mode == "bubble" else None)
+        self.set_size_request(width, height)      # the size a not-yet-mapped window maps at
+        self.set_default_size(width, height)      # ... and the size the WM is asked to keep
+        self.resize(width, height)                # a mapped window changes here (see set_resizable)
+        self.place()
+        self.surface.queue_draw()
+        self._schedule_size_check()
+
+    def _schedule_size_check(self) -> None:
+        """One check after the mode change: a WM can apply the first size request a frame late."""
+        if self._size_check_source is None:
+            self._size_check_source = GLib.timeout_add(SIZE_CHECK_MS, self._ensure_mode_size)
+
+    def _ensure_mode_size(self) -> bool:
+        """Last resort: a take must never stay clipped inside the 56 px bubble (one shot only)."""
+        self._size_check_source = None
+        if not self.get_visible():
+            return False
+        width, height = self.window_size(self.mode)
+        allocation = self.get_allocation()
+        if (allocation.width, allocation.height) != (width, height):
+            self.resize(width, height)
+        return False
+
+    def show_bubble_mode(self) -> None:
+        """Idle: collapse to the round mic bubble (does nothing when there is no display)."""
+        self.outer.hide()
+        self.surface.show()
+        self._apply_mode("bubble")
+        self.show()
+
+    def show_pill_mode(self) -> None:
+        """A take (or a message): expand to the 300 × 56 pill."""
+        self.outer.show_all()                     # the child first, so its request drives the size
+        self._apply_mode("pill")
+        self.show_all()
 
     # -- rendering ---------------------------------------------------------------
     def render(self, model: PillModel) -> None:
@@ -530,6 +612,19 @@ class PillWindow(Gtk.Window):
         self.drain.queue_draw()
 
     # -- drawing -----------------------------------------------------------------
+    def bubble_background(self) -> tuple[float, float, float, float]:
+        """The theme's surface colour for the bubble disc, as RGBA.
+
+        A `Gtk.EventBox` has no background of its own — the theme hands back full transparency, and
+        forcing that to alpha 1 painted a black disc. A CSS background on the box is no good either:
+        a windowed widget's own background is painted *after* its "draw" handler, so it covered the
+        mic glyph completely. The pill box beside it already carries `background-color:
+        @theme_bg_color` (APP_CSS), which is the surface the bubble should match.
+        """
+        context = self.outer.get_style_context()
+        color = context.get_background_color(Gtk.StateFlags.NORMAL)
+        return (color.red, color.green, color.blue, color.alpha)
+
     @staticmethod
     def _rounded_rect(cr, x, y, width, height, radius) -> None:
         radius = min(radius, width / 2, height / 2)
@@ -567,7 +662,99 @@ class PillWindow(Gtk.Window):
         cr.fill()
         return False
 
+    def _draw_bubble(self, widget, cr):
+        """The round bubble and its mic glyph, drawn on the window's transparent surface."""
+        if self.mode != "bubble":
+            return False
+        width = widget.get_allocated_width()
+        height = widget.get_allocated_height()
+        if width < 8 or height < 8:
+            return False
+        context = widget.get_style_context()
+        state = context.get_state()
+        # The glyph keeps the normal foreground: a hover/backdrop foreground is chosen to sit on the
+        # window, not on our disc, and could vanish on it. The state only drives the hover lift.
+        fore = context.get_color(Gtk.StateFlags.NORMAL)
+        disc, glyph = core.bubble_palette(self.bubble_background(),
+                                          (fore.red, fore.green, fore.blue, fore.alpha))
+        radius = min(width, height) / 2.0 - 1.0
+        cx, cy = width / 2.0, height / 2.0
+
+        cr.set_source_rgba(*disc)                                     # the disc
+        cr.arc(cx, cy, radius, 0.0, 6.2832)
+        cr.fill()
+        if state & Gtk.StateFlags.PRELIGHT:                           # a quiet hover lift
+            cr.set_source_rgba(glyph[0], glyph[1], glyph[2], 0.06)
+            cr.arc(cx, cy, radius, 0.0, 6.2832)
+            cr.fill()
+        cr.set_source_rgba(glyph[0], glyph[1], glyph[2], 0.16)        # the rim
+        cr.set_line_width(1.5)
+        cr.arc(cx, cy, radius, 0.0, 6.2832)
+        cr.stroke()
+
+        cr.set_source_rgba(glyph[0], glyph[1], glyph[2],
+                           1.0 if state & Gtk.StateFlags.PRELIGHT else glyph[3])
+        cr.set_line_width(1.8)
+        cr.set_line_cap(LINE_CAP_ROUND)
+        self._rounded_rect(cr, cx - 5.5, cy - 12.0, 11.0, 18.0, 5.5)   # the capsule
+        cr.fill()
+        cr.arc(cx, cy + 1.0, 9.5, 0.0, 3.1416)                        # the cradle (lower half)
+        cr.stroke()
+        cr.move_to(cx, cy + 11.0)                                     # the stem
+        cr.line_to(cx, cy + 15.0)
+        cr.stroke()
+        cr.move_to(cx - 5.0, cy + 15.0)                               # the base
+        cr.line_to(cx + 5.0, cy + 15.0)
+        cr.stroke()
+        return False
+
     # -- interaction -------------------------------------------------------------
+    @staticmethod
+    def button_held(state) -> bool | None:
+        """Is the primary button down, from a Gdk.ModifierType? None when it cannot be read."""
+        if state is None:
+            return None
+        return bool(int(state) & int(Gdk.ModifierType.BUTTON1_MASK))
+
+    def pointer_held(self) -> bool | None:
+        """The primary button right now, so a lost release can never leave a take running."""
+        window = self.surface.get_window()
+        display = Gdk.Display.get_default()
+        if window is None or display is None:
+            return None
+        seat = display.get_default_seat()
+        pointer = seat.get_pointer() if seat is not None else None
+        if pointer is None:
+            return None
+        try:
+            _window, _x, _y, state = window.get_device_position(pointer)
+        except (TypeError, ValueError):
+            return None
+        return self.button_held(state)
+
+    def _on_bubble_press(self, _widget, event):
+        if self.mode != "bubble" or event.button != 1:
+            return False
+        self._pressed = True
+        if not self._grabbed:
+            self.surface.grab_add()
+            self._grabbed = True
+        self.app.bubble_pressed()
+        return True
+
+    def _on_bubble_release(self, _widget, event):
+        if event.button != 1 or not self._pressed:
+            return False
+        self._pressed = False
+        self._release_grab()
+        self.app.bubble_released()
+        return True
+
+    def _release_grab(self) -> None:
+        if self._grabbed:
+            self._grabbed = False
+            self.surface.grab_remove()
+
     def _on_enter(self, *_args):
         self.app.set_pill_paused(True)
         return False
@@ -580,6 +767,10 @@ class PillWindow(Gtk.Window):
         self.app.pill_action()
 
     def _on_destroy(self, *_args):
+        if self._size_check_source is not None:
+            GLib.source_remove(self._size_check_source)
+            self._size_check_source = None
+        self._release_grab()
         self.app.pill_destroyed()
 
 
@@ -610,7 +801,14 @@ class SettingsWindow(Gtk.Window):
         self.banner_box.hide()
 
         form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        outer.pack_start(form, True, True, 0)
+        # Two settings were added after design #42: the form scrolls instead of clipping them on a
+        # small screen, and the footer stays visible.
+        self.form_scroll = Gtk.ScrolledWindow()
+        self.form_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.form_scroll.set_propagate_natural_height(True)
+        self.form_scroll.set_max_content_height(FORM_MAX_HEIGHT)
+        self.form_scroll.add(form)
+        outer.pack_start(self.form_scroll, True, True, 0)
 
         form.pack_start(self._section("Connection"), False, False, 0)
         self.url = Gtk.Entry()
@@ -648,6 +846,32 @@ class SettingsWindow(Gtk.Window):
         self.target_hint = self._row(form, "Translate target",
                                      self._target_hint(self.translate_target_code),
                                      self.translate_target)
+
+        self.auto_stop = Gtk.CheckButton(label="On")
+        self.auto_stop.set_active(config.auto_stop_silence)
+        self.auto_stop.connect("toggled", self._on_auto_stop_toggled)
+        # 0 is allowed and means "never stop": a spin that started at 0.5 rewrote a SILENCE_SEC=0
+        # config to 0.5 on every Save, which turned the feature back on behind the owner's back.
+        self.silence_sec = Gtk.SpinButton.new_with_range(0.0, 30.0, 0.5)
+        self.silence_sec.set_numeric(True)
+        self.silence_sec.set_value(float(config.silence_sec))
+        self.silence_sec.set_sensitive(config.auto_stop_silence)
+        silence_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        silence_box.pack_start(self.auto_stop, False, False, 0)
+        silence_box.pack_start(self.silence_sec, False, False, 0)
+        silence_units = Gtk.Label(xalign=0.0, label="seconds of quiet (0 = never)")
+        silence_units.get_style_context().add_class("settings-hint")
+        silence_box.pack_start(silence_units, False, False, 0)
+        self._row(form, "Stop after silence",
+                  "Stops and transcribes by itself once you have spoken and then gone quiet.",
+                  silence_box)
+
+        form.pack_start(self._section("Pill"), False, False, 0)
+        self.mic_bubble = Gtk.CheckButton(label="Show the mic bubble when idle")
+        self.mic_bubble.set_active(config.show_mic_bubble)
+        self._row(form, "Mic bubble",
+                  "Hold the round bubble at the bottom of the screen to dictate, release to stop.",
+                  self.mic_bubble)
 
         form.pack_start(self._section("Shortcut"), False, False, 0)
         self._shortcut_row(form, "Dictate", "whisper-dictate --toggle")
@@ -833,6 +1057,10 @@ class SettingsWindow(Gtk.Window):
         self.translate_target.set_label(target_button_label(self.translate_target_code))
         self.target_hint.set_text(self._target_hint(self.translate_target_code))
 
+    def _on_auto_stop_toggled(self, item) -> None:
+        """The seconds only mean something while the checkbox is on."""
+        self.silence_sec.set_sensitive(item.get_active())
+
     def _shortcut_row(self, container: Gtk.Box, title: str, command: str) -> None:
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         label = Gtk.Label(xalign=0.0, label=title)
@@ -883,6 +1111,10 @@ class SettingsWindow(Gtk.Window):
             language=self.language.get_active_id() or "auto",
             max_seconds=int(self.max_seconds.get_value()),
             translate_target=normalise_target(self.translate_target_code),
+            auto_stop_silence=self.auto_stop.get_active(),
+            silence_sec=float(self.silence_sec.get_value()),
+            silence_rms=self.app.config.silence_rms,   # a level, not a form field: config only
+            show_mic_bubble=self.mic_bubble.get_active(),
             exists=True,
         )
         return config.validate()
@@ -963,6 +1195,9 @@ class DictateApp(Gtk.Application):
         self._hide_total = 0.0
         self._paused = False
         self._pinned = False
+        self._hold = False                       # a bubble press started the take (release stops it)
+        self._silence = None                     # core.SilenceTracker while an auto-stop take runs
+        self._auto_stopped = False
         self._transcribe_started = 0.0
         self._last_tray_second = -1
         self._last_transcribe_second = -1
@@ -1179,8 +1414,35 @@ class DictateApp(Gtk.Application):
         elif self.state in ("transcribing", "limit-reached"):
             return
         else:
-            item = self._menu_items.get("translate")
-            self.start_take("translate" if item is not None and item.get_active() else "dictate")
+            self.start_take(self._take_mode())
+
+    def _take_mode(self) -> str:
+        """The mode a tap or a hold uses: the tray's checkable item decides translate vs dictate."""
+        item = self._menu_items.get("translate")
+        return "translate" if item is not None and item.get_active() else "dictate"
+
+    # -- hold-to-dictate (the idle mic bubble) -----------------------------------
+    def bubble_pressed(self):
+        """Holding the bubble starts a take; `bubble_released` stops it."""
+        if self.state in ("listening", "transcribing", "limit-reached"):
+            return
+        self._hold = True
+        self.start_take(self._take_mode())
+        # A start that failed (config, recorder) leaves nothing to release: the release is a no-op.
+        self._hold = self.state == "listening"
+
+    def bubble_released(self):
+        """Releasing the bubble stops the take the hold started, unless it already ended."""
+        if not self._hold:
+            return
+        self._hold = False
+        if self.state == "listening":
+            self.stop_take()
+
+    @staticmethod
+    def _bubble_enabled(no_pill: bool, show_mic_bubble: bool) -> bool:
+        """The bubble needs a pill window and the setting; `--no-pill` always wins."""
+        return bool(show_mic_bubble) and not no_pill
 
     # -- first run ---------------------------------------------------------------
     def _first_actions(self):
@@ -1191,6 +1453,8 @@ class DictateApp(Gtk.Application):
             self._show_first_run()
         for verb in verbs:
             self._dispatch(verb)
+        if self.state == "idle":
+            self.show_idle_bubble()
         return False
 
     def _show_first_run(self):
@@ -1226,11 +1490,20 @@ class DictateApp(Gtk.Application):
         self._pinned = False
         self._hide_at = 0.0
         self._last_tray_second = -1
+        self._auto_stopped = False
+        self._silence = self._new_silence_tracker()
         self._show_pill()
         self._refresh_tray()
         if not self._pill_visible():
             self._notify("Listening… press the shortcut again to stop")
         self._log(f"take started (mode {mode})")
+
+    def _new_silence_tracker(self):
+        """The take's auto-stop watch, or None when it is switched off (or set to 0 seconds)."""
+        if not self.config.auto_stop_silence or self.config.silence_sec <= 0:
+            return None
+        return core.SilenceTracker(threshold=self.config.silence_rms,
+                                   seconds=self.config.silence_sec)
 
     def stop_take(self, limit: bool = False):
         if self.state != "listening" or self.engine is None:
@@ -1240,6 +1513,8 @@ class DictateApp(Gtk.Application):
             self.state = "limit-reached"
         else:
             self.state = "transcribing"
+        self._silence = None
+        self._hold = False
         self._duration = self.engine.elapsed()
         self._transcribe_started = time.monotonic()
         self._last_transcribe_second = -1
@@ -1269,11 +1544,14 @@ class DictateApp(Gtk.Application):
         self.engine.cancel()
         self.engine = None
         self.state = "idle"
-        self.hide_pill()
+        self._hold = False
+        self._silence = None
+        self.collapse_pill()
         self._refresh_tray()
 
     def _apply_result(self, result: core.Result):
         self.state = result.outcome if result.outcome != "text" else "transcribing"
+        self._auto_stopped = False
         self._message = result.message
         self._duration = result.duration
         if result.outcome in ("done-typed", "done-pasted", "done-copied"):
@@ -1329,29 +1607,63 @@ class DictateApp(Gtk.Application):
                           language=self.config.language, text=self.last_text,
                           duration=self._duration, message=self._message,
                           app_url=self.config.app_url, waiting=waiting,
+                          auto_stopped=self._auto_stopped,
                           translate_target=target)
 
     def _pill_visible(self) -> bool:
         return self.pill is not None and self.pill.get_visible()
 
     def _show_pill(self):
+        """Show/refresh the window and (re)start the 100 ms ticker.
+
+        The ticker starts even with no window (`--no-pill`): it is the only place the `MAX_SECONDS`
+        limit and the silence auto-stop are polled, so those must never depend on a window.
+        """
+        self._start_ticker()
         if self.pill is None:
             return
-        self.pill.place()
-        self.pill.show_all()
+        self.pill.show_pill_mode()
         self.pill.render(self.pill_model())
-        self._start_ticker()
 
     def _refresh_pill(self):
         if self.pill is not None:
             self.pill.render(self.pill_model())
 
+    def bubble_wanted(self) -> bool:
+        """True when an idle app should sit as the mic bubble rather than be hidden."""
+        return (self.pill is not None
+                and self._bubble_enabled(self.no_pill, self.config.show_mic_bubble))
+
+    def _collapse_to_bubble(self) -> bool:
+        if not self.bubble_wanted():
+            return False
+        self.pill.show_bubble_mode()
+        self._stop_ticker()
+        self._hide_at = 0.0
+        self._hide_total = 0.0
+        return True
+
+    def show_idle_bubble(self):
+        """At rest: collapse to the bubble. False when idle display is off (or a take is live)."""
+        if self.state != "idle" or not self._collapse_to_bubble():
+            return False
+        self._pinned = False
+        return True
+
+    def collapse_pill(self):
+        """The pill's time is up: back to the bubble, or really hidden when the bubble is off."""
+        if self.state in LIVE_STATES:
+            return
+        if not self._collapse_to_bubble():
+            self.hide_pill()
+        self._pinned = False
+
     def hide_pill(self):
         if self.pill is not None:
             self.pill.hide()
+        self._stop_ticker()
         self._hide_at = 0.0
         self._hide_total = 0.0
-        self._ticker = None
         self._pinned = False
 
     def _arm_hide(self, seconds: float):
@@ -1368,18 +1680,37 @@ class DictateApp(Gtk.Application):
         if self._ticker is None:
             self._ticker = GLib.timeout_add(100, self._tick)
 
+    def _stop_ticker(self):
+        """Drop the 100 ms source (not just the id), so a later take never runs two of them."""
+        if self._ticker is not None:
+            source, self._ticker = self._ticker, None
+            GLib.source_remove(source)
+
     def _tick(self):
-        if self.pill is None or not self.pill.get_visible():
-            self._ticker = None
-            return False
+        """100 ms while a take is live: draw the window when there is one, always watch the take.
+
+        `--no-pill` builds no window at all, so every window call here is guarded. The `MAX_SECONDS`
+        limit and the silence auto-stop still fire (tray + notification); they only draw nothing.
+        """
+        pill = self.pill if self.pill is not None and self.pill.get_visible() else None
         now = time.monotonic()
+        if pill is not None and self._hold:
+            held = pill.pointer_held()
+            if held is False:                  # a release we never received must not run to the max
+                self.bubble_released()
         if self.state == "listening" and self.engine is not None:
             if self.engine.limit_hit():
                 self._on_limit()
                 return True
-            self.pill.set_levels(core.wav_levels(self.engine.wav_path))
+            levels, rms = core.wav_meter(self.engine.wav_path)
+            if pill is not None:
+                pill.set_levels(levels)
+            if self._silence is not None and self._silence.update(now, rms):
+                self._on_auto_stop()
+                return True
             elapsed = self.engine.elapsed()
-            self.pill.set_timer(core.mmss(elapsed))
+            if pill is not None:
+                pill.set_timer(core.mmss(elapsed))
             second = int(elapsed)
             if second != self._last_tray_second:
                 self._last_tray_second = second
@@ -1389,23 +1720,30 @@ class DictateApp(Gtk.Application):
             if second != self._last_transcribe_second:
                 self._last_transcribe_second = second
                 self._refresh_pill()           # picks up "still waiting" after 20 s
-        if self._hide_at:
+        if pill is not None and self._hide_at:
             if self._paused:
                 self._hide_at += 0.1
             remaining = self._hide_at - now
             fraction = remaining / self._hide_total if self._hide_total else 0.0
-            self.pill.set_drain_fraction(fraction)
+            pill.set_drain_fraction(fraction)
             if remaining <= 0:
-                self.hide_pill()
+                self._ticker = None            # returning False removes this source
+                self.collapse_pill()
                 return False
-        elif self.state not in ("listening", "transcribing"):
-            self._ticker = None                # a static pill (first run, error) needs no ticker
+        elif not (self.state in LIVE_STATES and self.engine is not None):
+            self._ticker = None                # nothing left to watch: a static bubble needs no ticker
             return False
         return True
 
     def _on_limit(self):
         self._log(f"max duration reached ({self.config.max_seconds}s); stopping")
         self.stop_take(limit=True)
+
+    def _on_auto_stop(self):
+        """Silence ended the take: it still transcribes, so the pill must not claim `Done` yet."""
+        self._log(f"auto-stop after {self.config.silence_sec:g}s of silence; transcribing")
+        self._auto_stopped = True
+        self.stop_take()
 
     def pill_action(self):
         action = self.pill_model().action
@@ -1471,6 +1809,15 @@ class DictateApp(Gtk.Application):
         self.config = config
         self.config_error = ""
         self._refresh_tray()
+        if self.state == "first-run":
+            self.state = "idle"                  # the setup pill has done its job; show the bubble
+        # The bubble setting is live: drop it or show it without a restart (a message on the pill
+        # keeps showing — only the idle bubble is affected).
+        if self.state == "idle":
+            if not self.show_idle_bubble():
+                self.hide_pill()
+        elif self.pill is not None and self.pill.mode == "bubble" and not self.bubble_wanted():
+            self.hide_pill()
 
     def open_settings(self):
         if self.settings is not None:
@@ -1486,7 +1833,7 @@ class DictateApp(Gtk.Application):
     # -- shutdown ----------------------------------------------------------------
     def pill_destroyed(self):
         self.pill = None
-        self._ticker = None
+        self._stop_ticker()
         self._hide_at = 0.0
 
     def quit_app(self):

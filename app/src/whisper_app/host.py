@@ -71,7 +71,7 @@ STEPS = {
     "start": ("start_worker",), "stop": ("stop_worker",), "uninstall": ("stop_worker", "remove_env"),
     "detect": ("detect",), "start_gpu": ("start_gpu",),
     # change 42i: dictation setup card — keys and labels are what the card renders, verbatim
-    "dictate_enable": ("app", "menu_entry", "shortcuts", "autostart", "start"),
+    "dictate_enable": ("packages", "app", "menu_entry", "shortcuts", "autostart", "start"),
     "dictate_turn_off": ("stop", "shortcuts", "autostart"),
     "dictate_uninstall": ("stop", "app", "menu_entry", "shortcuts", "autostart", "settings"),
     "dictate_shortcuts": ("shortcuts",), "dictate_autostart": ("autostart",), "dictate_open": ("open_app",),
@@ -80,6 +80,7 @@ STEPS = {
 LABELS = {"check_python": "Checking Python", "create_env": "Creating environment", "install": "Installing mlx-whisper",
           "start_worker": "Starting worker", "stop_worker": "Stopping worker", "remove_env": "Removing environment",
           "detect": "Detecting this machine", "start_gpu": "Starting GPU worker",
+          "packages": "System packages",
           "app": "Whisper Dictate app", "menu_entry": "Application menu entry", "shortcuts": "Shortcuts",
           "autostart": "Autostart", "start": "Start", "stop": "Stop", "settings": "Settings",
           "open": "Keyboard settings", "open_app": "Open app"}
@@ -225,9 +226,15 @@ class HostHelper:
             raise HostError(409, f"another action is running ({running['action']})")
         aid = ulid().lower()
         body: dict = {"id": aid, "action": action}
-        if action in ("dictate_enable", "dictate_shortcuts"):
+        # `set_shortcuts` always carries the pair (the API refuses it without). `enable` carries shortcuts only when
+        # the caller sent them: sending the defaults here overwrote an installed chord (the installer then never
+        # reached its own migration), so with no shortcuts the request leaves the key out and the installer keeps
+        # the installed chord — hidden entry, else a pre-fix visible entry, else the default.
+        if action == "dictate_shortcuts":
             chords = shortcuts or DICTATE_DEFAULT_SHORTCUTS
             body["shortcuts"] = {"dictate": chords["dictate"], "translate": chords["translate"]}
+        elif action == "dictate_enable" and shortcuts:
+            body["shortcuts"] = {"dictate": shortcuts["dictate"], "translate": shortcuts["translate"]}
         if action in ("dictate_enable", "dictate_autostart"):
             body["autostart"] = True if autostart is None else bool(autostart)
         if action == "dictate_uninstall":

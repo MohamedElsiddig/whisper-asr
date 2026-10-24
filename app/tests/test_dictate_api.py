@@ -205,22 +205,35 @@ async def test_enable_request(h, helper):
                                    "shortcuts": CHORDS, "autostart": True}
     a = (await h.client.get(f"/api/dictate/actions/{aid}")).json()          # queued, not picked up yet
     assert a["status"] == "queued" and a["action"] == "dictate_enable"
-    assert [s["key"] for s in a["steps"]] == ["app", "menu_entry", "shortcuts", "autostart", "start"]
-    assert [s["label"] for s in a["steps"]] == ["Whisper Dictate app", "Application menu entry", "Shortcuts",
-                                                "Autostart", "Start"]
-    assert [s["status"] for s in a["steps"]] == ["pending"] * 5 and a["error"] is None
+    assert [s["key"] for s in a["steps"]] == ["packages", "app", "menu_entry", "shortcuts", "autostart", "start"]
+    assert [s["label"] for s in a["steps"]] == ["System packages", "Whisper Dictate app", "Application menu entry",
+                                                "Shortcuts", "Autostart", "Start"]
+    assert [s["status"] for s in a["steps"]] == ["pending"] * 6 and a["error"] is None
     body = (await h.client.get("/api/dictate")).json()
     assert body["action"] == {"id": aid, "action": "dictate_enable", "status": "queued", "error": None,
                               "steps": a["steps"]}
 
 
-async def test_enable_fills_the_defaults(h, helper):
+async def test_enable_without_shortcuts_keeps_the_installed_ones(h, helper):
+    """Enable never sends the default chords: the installer keeps the owner's own (it migrates a pre-fix install).
+
+    Sending the defaults here silently overwrote a recorded chord (live repro: the visible entry had Meta+Ctrl+D,
+    Enable posted Meta+Alt+D and the installer never reached its migration).
+    """
     helper.alive()
     r = await h.client.post("/api/dictate/actions", json={"action": "enable"})
     assert r.status_code == 202
     body = helper.request(r.json()["id"])
-    assert body["shortcuts"] == {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}   # decision 42i-c
-    assert body["autostart"] is True                                                   # decision 42i-d
+    assert "shortcuts" not in body                 # the installer decides: installed chord, then the default
+    assert body["autostart"] is True                                                            # decision 42i-d
+
+
+async def test_enable_keeps_the_shortcuts_it_was_given(h, helper):
+    """The card sends the pair on a repair (both chords known); those values are what the installer receives."""
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions", json={"action": "enable", "shortcuts": {
+        "dictate": "Meta+Ctrl+D", "translate": "Meta+Alt+Y"}})
+    assert helper.request(r.json()["id"])["shortcuts"] == {"dictate": "Meta+Ctrl+D", "translate": "Meta+Alt+Y"}
 
 
 async def test_app_url_comes_from_the_host_header(h, helper):
@@ -277,13 +290,15 @@ async def test_shortcut_and_autostart_requests(h, helper):
 async def test_a_failed_action_is_reported_with_its_step(h, helper):
     helper.alive()
     helper.status("01eeeeeeeeeeeeeeeeeeeeeeee", "dictate_enable", "failed",
-                  {"app": "done", "menu_entry": "failed", "shortcuts": "pending", "autostart": "pending",
-                   "start": "pending"},
+                  {"packages": "done", "app": "done", "menu_entry": "failed", "shortcuts": "pending",
+                   "autostart": "pending", "start": "pending"},
                   error="Application menu entry failed: Couldn't write ~/.local/share/applications — the folder "
                         "is read-only. Nothing else was changed.")
     body = (await h.client.get("/api/dictate")).json()
     assert body["action"]["status"] == "failed" and body["action"]["action"] == "dictate_enable"
-    assert body["action"]["steps"][1] == {"key": "menu_entry", "label": "Application menu entry", "status": "failed"}
+    steps = {s["key"]: s for s in body["action"]["steps"]}          # by key: a new step must not shift this
+    assert steps["menu_entry"] == {"key": "menu_entry", "label": "Application menu entry", "status": "failed"}
+    assert steps["packages"]["status"] == "done" and steps["shortcuts"]["status"] == "pending"
     assert body["action"]["error"].startswith("Application menu entry failed")
 
 

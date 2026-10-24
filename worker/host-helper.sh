@@ -200,6 +200,7 @@ label() {
     stop_worker) echo "Stopping worker" ;; remove_env) echo "Removing environment" ;;
     detect) echo "Detecting this machine" ;; start_gpu) echo "Starting GPU worker" ;;
     # change 42i (dictation setup card): these labels are what the card renders, verbatim
+    packages) echo "System packages" ;;
     app) echo "Whisper Dictate app" ;; menu_entry) echo "Application menu entry" ;;
     shortcuts) echo "Shortcuts" ;; autostart) echo "Autostart" ;;
     start) echo "Start" ;; stop) echo "Stop" ;; settings) echo "Settings" ;;
@@ -213,7 +214,7 @@ steps_for() {
     setup) echo "check_python create_env install start_worker" ;;
     start) echo "start_worker" ;; stop) echo "stop_worker" ;; uninstall) echo "stop_worker remove_env" ;;
     detect) echo "detect" ;; start_gpu) echo "start_gpu" ;;
-    dictate_enable) echo "app menu_entry shortcuts autostart start" ;;
+    dictate_enable) echo "packages app menu_entry shortcuts autostart start" ;;
     dictate_turn_off) echo "stop shortcuts autostart" ;;
     dictate_uninstall) echo "stop app menu_entry shortcuts autostart settings" ;;
     dictate_shortcuts) echo "shortcuts" ;; dictate_autostart) echo "autostart" ;;

@@ -48,12 +48,25 @@ DEFAULTS = {
     "LANGUAGE": "auto",
     "MAX_SECONDS": 300,
     "TRANSLATE_TARGET": "en",
+    "AUTO_STOP_SILENCE": "on",
+    "SILENCE_SEC": "2.5",
+    "SILENCE_RMS": "0.01",
+    "SHOW_MIC_BUBBLE": "on",
 }
 KNOWN_KEYS = tuple(DEFAULTS)
 REQUEST_TIMEOUT = 180          # the app waits for the job, so this covers a whole transcription
 VOCAB_TIMEOUT = 10
 HEALTH_TIMEOUT = 5
 MIN_WAV_BYTES = 3200           # below this the take is "too short", as in dictate.sh
+DEFAULT_SILENCE_SEC = 2.5      # quiet this long, after speech, stops and transcribes the take
+DEFAULT_SILENCE_RMS = 0.01     # 16-bit RMS below this counts as silence (~-40 dBFS)
+
+# The idle mic bubble. A theme that gives the box no surface (transparent background) gets a fixed
+# dark disc with a light glyph, so the mic stays readable on a light and on a dark theme.
+BUBBLE_FALLBACK_DISC = (0.11, 0.11, 0.12)
+BUBBLE_FALLBACK_GLYPH = (0.97, 0.97, 0.98)
+BUBBLE_SURFACE_MIN_ALPHA = 0.5
+BUBBLE_MIN_CONTRAST = 3.0      # below this the theme's surface/glyph pair is not readable
 
 # The target the second shortcut translates into. This tuple must stay identical to the server's
 # allowlist (P8 translate targets); English names are carried locally so the picker needs no network.
@@ -251,6 +264,25 @@ def read_config_lines(path: str) -> list[str]:
         raise ConfigError(f"cannot read {path}: {exc.strerror or exc}") from exc
 
 
+_TRUE_WORDS = {"1", "true", "yes", "on", "y", "enabled"}
+_FALSE_WORDS = {"0", "false", "no", "off", "n", "disabled"}
+
+
+def parse_bool(raw, default: bool = True) -> bool:
+    """`on`/`1`/`true`/`yes` → True, `off`/`0`/`false`/`no` → False, empty/unknown → default."""
+    text = str(raw if raw is not None else "").strip().lower()
+    if text in _TRUE_WORDS:
+        return True
+    if text in _FALSE_WORDS:
+        return False
+    return default
+
+
+def bool_value(flag: bool) -> str:
+    """What a boolean is written as in dictate.conf: `on` / `off`."""
+    return "on" if flag else "off"
+
+
 @dataclasses.dataclass
 class Config:
     app_url: str = DEFAULTS["APP_URL"]
@@ -259,6 +291,10 @@ class Config:
     language: str = DEFAULTS["LANGUAGE"]
     max_seconds: int = DEFAULTS["MAX_SECONDS"]
     translate_target: str = DEFAULT_TRANSLATE_TARGET
+    auto_stop_silence: bool = True         # stop once speech has been followed by `silence_sec` quiet
+    silence_sec: float = DEFAULT_SILENCE_SEC
+    silence_rms: float = DEFAULT_SILENCE_RMS
+    show_mic_bubble: bool = True           # the idle hold-to-dictate bubble at the bottom
     exists: bool = False
 
     # -- reading -----------------------------------------------------------------
@@ -281,7 +317,10 @@ class Config:
                 values[match.group(1)] = shell_value(match.group(2))
         cfg = cls(app_url=values["APP_URL"], password=values["PASSWORD"], model=values["MODEL"],
                   language=values["LANGUAGE"], max_seconds=values["MAX_SECONDS"],
-                  translate_target=values["TRANSLATE_TARGET"], exists=True)
+                  translate_target=values["TRANSLATE_TARGET"],
+                  auto_stop_silence=parse_bool(values["AUTO_STOP_SILENCE"], True),
+                  silence_sec=values["SILENCE_SEC"], silence_rms=values["SILENCE_RMS"],
+                  show_mic_bubble=parse_bool(values["SHOW_MIC_BUBBLE"], True), exists=True)
         cfg.validate()
         return cfg
 
@@ -312,6 +351,22 @@ class Config:
                 f"{DEFAULT_TRANSLATE_TARGET}")
             raw_target = DEFAULT_TRANSLATE_TARGET
         self.translate_target = raw_target or DEFAULT_TRANSLATE_TARGET
+        self.auto_stop_silence = parse_bool(self.auto_stop_silence, True)
+        self.show_mic_bubble = parse_bool(self.show_mic_bubble, True)
+        try:
+            self.silence_sec = float(self.silence_sec)
+        except (TypeError, ValueError):
+            raise ConfigError(
+                f"SILENCE_SEC in {config_path()} must be a number of seconds (0 = never stop)") from None
+        if self.silence_sec < 0:
+            raise ConfigError(f"SILENCE_SEC in {config_path()} must not be negative")
+        try:
+            self.silence_rms = float(self.silence_rms)
+        except (TypeError, ValueError):
+            raise ConfigError(
+                f"SILENCE_RMS in {config_path()} must be a level between 0 and 1") from None
+        if not 0 < self.silence_rms <= 1:
+            raise ConfigError(f"SILENCE_RMS in {config_path()} must be above 0 and at most 1")
         return self
 
     def endpoint(self, mode: str = "dictate") -> str:
@@ -333,6 +388,10 @@ class Config:
             "LANGUAGE": self.language,
             "MAX_SECONDS": str(int(self.max_seconds)),
             "TRANSLATE_TARGET": self.translate_target,
+            "AUTO_STOP_SILENCE": bool_value(self.auto_stop_silence),
+            "SILENCE_SEC": f"{float(self.silence_sec):g}",
+            "SILENCE_RMS": f"{float(self.silence_rms):g}",
+            "SHOW_MIC_BUBBLE": bool_value(self.show_mic_bubble),
         }
         lines = read_config_lines(path)
         if not lines:
@@ -679,17 +738,67 @@ def heights_from_samples(samples, bars: int = 5) -> list[int]:
     heights = []
     for i in range(bars):
         part = samples[i * chunk:(i + 1) * chunk]
-        if not part:
-            heights.append(MIN_BAR)
-            continue
-        rms = (sum(float(s) * float(s) for s in part) / len(part)) ** 0.5 / 32768.0
-        heights.append(bar_height(rms))
+        heights.append(bar_height(rms_from_samples(part)))
     return heights
+
+
+def rms_from_samples(samples) -> float:
+    """The 0..1 RMS level of 16-bit samples (0.0 when there are none)."""
+    if not samples:
+        return 0.0
+    return (sum(float(s) * float(s) for s in samples) / len(samples)) ** 0.5 / 32768.0
 
 
 def wav_levels(path: str, bars: int = 5, window: int = 960) -> list[int]:
     """Five bar heights from the WAV tail; safe on a half-written file."""
     return heights_from_samples(_read_wav_tail(path, window), bars)
+
+
+def wav_meter(path: str, bars: int = 5, window: int = 960) -> tuple[list[int], float]:
+    """(bar heights, RMS 0..1) from one read of the WAV tail — the feed the auto-stop uses too."""
+    samples = _read_wav_tail(path, window)
+    return heights_from_samples(samples, bars), rms_from_samples(samples)
+
+
+# --------------------------------------------------------------------------- silence auto-stop
+class SilenceTracker:
+    """Decides when a take has been quiet long enough to stop and transcribe.
+
+    Nothing is decided before speech has been heard once: a silent room, a muted microphone or a
+    take started by mistake must never end by itself. Once speech has been heard, `seconds` of
+    levels below `threshold` stop the take; any level at or above it restarts the wait. The caller
+    owns the clock (`now` is a monotonic reading in seconds), so the sequence is easy to test.
+    """
+
+    def __init__(self, threshold: float = DEFAULT_SILENCE_RMS, seconds: float = DEFAULT_SILENCE_SEC):
+        self.threshold = float(threshold)
+        self.seconds = float(seconds)
+        self.speech_started = False
+        self.fired = False
+        self._quiet_since: float | None = None
+
+    def reset(self) -> None:
+        self.speech_started = False
+        self.fired = False
+        self._quiet_since = None
+
+    def update(self, now: float, rms: float) -> bool:
+        """Feed one level reading; True the first time the take has been quiet long enough."""
+        if self.fired or self.seconds <= 0:
+            return False
+        if float(rms or 0.0) >= self.threshold:
+            self.speech_started = True
+            self._quiet_since = None
+            return False
+        if not self.speech_started:
+            return False
+        if self._quiet_since is None:
+            self._quiet_since = float(now)
+            return False
+        if float(now) - self._quiet_since < self.seconds:
+            return False
+        self.fired = True
+        return True
 
 
 # --------------------------------------------------------------------------- HTTP
@@ -1579,6 +1688,39 @@ def pill_position(workarea, width: int = 300, height: int = 56, gap: int = 72) -
     return int(x + (wa_width - width) // 2), int(y + wa_height - height - gap)
 
 
+def relative_luminance(rgb) -> float:
+    """WCAG relative luminance of an RGB(A) triple, so two colours can be compared like the eye."""
+    def channel(value):
+        value = max(0.0, min(1.0, float(value)))
+        return value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (channel(value) for value in rgb[:3])
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def contrast_ratio(first, second) -> float:
+    """WCAG contrast between two RGB(A) colours (1.0 = the same colour, 21.0 = black on white)."""
+    lighter, darker = sorted((relative_luminance(first), relative_luminance(second)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def bubble_palette(background, foreground):
+    """The disc and glyph colours (RGBA) for the idle mic bubble.
+
+    A `Gtk.EventBox` has no background of its own, so the theme reports full transparency for it.
+    Forcing that colour to alpha 1 painted a black disc, and on a light theme the glyph is dark too,
+    so the mic was nearly invisible. So: paint the theme's own surface when it has one, and a fixed
+    dark disc with a light glyph when it has none (or when its own pair would not be readable).
+    """
+    themed = (len(background) >= 4 and background[3] >= BUBBLE_SURFACE_MIN_ALPHA
+              and len(foreground) >= 3
+              and contrast_ratio(background, foreground) >= BUBBLE_MIN_CONTRAST)
+    if themed:
+        return ((background[0], background[1], background[2], 1.0),
+                (foreground[0], foreground[1], foreground[2], 0.92))
+    return ((*BUBBLE_FALLBACK_DISC, 1.0), (*BUBBLE_FALLBACK_GLYPH, 0.95))
+
+
 # --------------------------------------------------------------------------- test support
 class FakeApp:
     """A tiny stand-in for the FastAPI app, for `--self-test` and the unit tests.
@@ -1818,9 +1960,14 @@ def sandbox():
 
 def _write_config(app_url: str, *, password: str = "", model: str = "large-v3-turbo",
                   language: str = "auto", max_seconds: int = 300,
-                  translate_target: str = DEFAULT_TRANSLATE_TARGET) -> Config:
+                  translate_target: str = DEFAULT_TRANSLATE_TARGET,
+                  auto_stop_silence: bool = True, silence_sec: float = DEFAULT_SILENCE_SEC,
+                  silence_rms: float = DEFAULT_SILENCE_RMS,
+                  show_mic_bubble: bool = True) -> Config:
     config = Config(app_url=app_url, password=password, model=model, language=language,
-                    max_seconds=max_seconds, translate_target=translate_target)
+                    max_seconds=max_seconds, translate_target=translate_target,
+                    auto_stop_silence=auto_stop_silence, silence_sec=silence_sec,
+                    silence_rms=silence_rms, show_mic_bubble=show_mic_bubble)
     config.save()
     return config
 
@@ -1846,15 +1993,28 @@ def selftest(app_file: str | None = None, stream=None) -> int:
     # ---- config, shortcuts, layout, icons, socket (no recorder) ----------------
     with sandbox() as box:
         config = _write_config("http://127.0.0.1:8010", password="s3cret", model="large-v3",
-                               language="ar", max_seconds=60, translate_target="ar")
+                               language="ar", max_seconds=60, translate_target="ar",
+                               auto_stop_silence=False, silence_sec=1.5, silence_rms=0.02,
+                               show_mic_bubble=False)
         path = config_path()
         mode = stat.S_IMODE(os.stat(path).st_mode)
         check("config is written 0600", mode == 0o600, oct(mode))
         loaded = Config.load()
-        check("config round-trip (all six keys)",
+        check("config round-trip (all ten keys)",
               (loaded.app_url, loaded.password, loaded.model, loaded.language, loaded.max_seconds,
-               loaded.translate_target)
-              == ("http://127.0.0.1:8010", "s3cret", "large-v3", "ar", 60, "ar"))
+               loaded.translate_target, loaded.auto_stop_silence, loaded.silence_sec,
+               loaded.silence_rms, loaded.show_mic_bubble)
+              == ("http://127.0.0.1:8010", "s3cret", "large-v3", "ar", 60, "ar", False, 1.5, 0.02,
+                  False))
+        with open(path, encoding="utf-8") as handle:
+            saved = handle.read()
+        check("booleans are written as on/off", "AUTO_STOP_SILENCE=off" in saved)
+        check("a config without the new keys keeps the defaults",
+              Config(app_url="http://127.0.0.1:8010").validate().auto_stop_silence is True)
+        check("parse_bool reads on/off/1/0 and falls back",
+              parse_bool("on") and not parse_bool("off") and parse_bool("1")
+              and not parse_bool("0") and parse_bool("nonsense")
+              and not parse_bool("nonsense", False))
         leftovers = [name for name in os.listdir(os.path.dirname(path)) if name.endswith(".tmp")]
         check("atomic replace leaves no temp file", not leftovers, leftovers)
         with open(path, "a", encoding="utf-8") as f:
@@ -1877,6 +2037,44 @@ def selftest(app_file: str | None = None, stream=None) -> int:
         check("a bare key is rejected", not validate_chord("D"))
         check("modifiers without a key are rejected", not validate_chord("Meta+Alt"))
         check("an unknown modifier is rejected", not validate_chord("Hyper+D"))
+
+        # auto-stop: nothing before speech, then the configured quiet stretch, once
+        tracker = SilenceTracker(threshold=0.01, seconds=2.5)
+        quiet = [tracker.update(now / 10.0, 0.0) for now in range(100)]
+        check("auto-stop never fires before speech", not any(quiet))
+        tracker.update(0.0, 0.2)                    # speech
+        early = tracker.update(1.0, 0.0) and tracker.update(3.4, 0.0)
+        check("auto-stop waits for the quiet stretch", not early)
+        check("auto-stop fires after the quiet stretch", tracker.update(3.5, 0.0))
+        check("auto-stop fires only once", not tracker.update(9.0, 0.0))
+        speech_again = SilenceTracker(threshold=0.01, seconds=2.5)
+        speech_again.update(0.0, 0.3)
+        speech_again.update(1.0, 0.0)
+        speech_again.update(2.0, 0.3)               # speech restarts the quiet wait
+        check("a new word restarts the quiet wait", not speech_again.update(4.0, 0.0))
+
+        wav = os.path.join(box.run, "levels.wav")
+        with open(wav, "wb") as handle:
+            handle.write(b"RIFF" + b"\0" * 40)
+        levels, level_rms = wav_meter(wav)
+        check("the level feed reads a WAV tail", len(levels) == 5 and level_rms == 0.0,
+              (levels, level_rms))
+        check("the level feed is quiet on a missing file", wav_meter(wav + ".gone")[1] == 0.0)
+
+        # the idle bubble: a themed surface when there is one, else a dark disc with a light glyph
+        themed_disc, themed_glyph = bubble_palette((0.98, 0.98, 0.98, 1.0), (0.16, 0.18, 0.19, 1.0))
+        check("the bubble paints the theme's own surface", themed_disc == (0.98, 0.98, 0.98, 1.0),
+              themed_disc)
+        check("a themed bubble keeps its glyph readable",
+              contrast_ratio(themed_disc, themed_glyph) >= 4.5,
+              contrast_ratio(themed_disc, themed_glyph))
+        clear_disc, clear_glyph = bubble_palette((0.0, 0.0, 0.0, 0.0), (0.16, 0.18, 0.19, 1.0))
+        check("a transparent theme gets a dark disc, not a black one",
+              clear_disc == (*BUBBLE_FALLBACK_DISC, 1.0), clear_disc)
+        check("a transparent theme gets a light glyph",
+              clear_glyph[:3] == BUBBLE_FALLBACK_GLYPH and clear_glyph[3] > 0.9, clear_glyph)
+        fallback_ratio = contrast_ratio(clear_disc, clear_glyph)
+        check("the fallback bubble is readable", fallback_ratio >= 4.5, fallback_ratio)
 
         icons = resolve_icons_dir(app_file)
         check("the tray icons resolve", icons is not None)

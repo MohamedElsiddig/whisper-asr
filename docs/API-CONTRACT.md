@@ -1506,7 +1506,7 @@ paths are validated against fixed allowlists and written from fixed templates.
 
 | `action` | What the helper does | Payload |
 |---|---|---|
-| `enable` | installs the app, the three menu entries (one visible, the two hidden chord entries) and the autostart entry, registers the chords, seeds the config **only if it does not exist** (with `APP_URL` from the page that installed it; an existing config — `PASSWORD`, `MODEL`, `LANGUAGE`, `MAX_SECONDS`, `TRANSLATE_TARGET` — is never overwritten), then starts the app | `shortcuts?`, `autostart?` (**default `true`** — decision 42i-d) |
+| `enable` | first installs whatever the app needs from a fixed package table (only the missing components — see **System packages** below), then installs the app, the three menu entries (one visible, the two hidden chord entries) and the autostart entry, registers the chords, seeds the config **only if it does not exist** (with `APP_URL` from the page that installed it; an existing config — `PASSWORD`, `MODEL`, `LANGUAGE`, `MAX_SECONDS`, `TRANSLATE_TARGET`, `AUTO_STOP_SILENCE`, `SILENCE_SEC`, `SILENCE_RMS`, `SHOW_MIC_BUBBLE` — is never overwritten), then starts the app | `shortcuts?`, `autostart?` (**default `true`** — decision 42i-d) |
 | `turn_off` | stops the app, deletes the two hidden chord entries (`whisper-dictate-dictate.desktop`, `whisper-dictate-translate.desktop`) and leaves the visible entry without a chord; the app and the visible entry stay installed, so re-enabling is instant | — |
 | `uninstall` | stops the app, removes app + shared files, all three entries, the autostart entry; the config is **kept** unless `remove_settings: true` | `remove_settings?` |
 | `set_shortcuts` | rewrites all three entries with the new chords (the visible one stays chordless) + refreshes the KDE menu cache | `shortcuts` (**required**) |
@@ -1530,7 +1530,7 @@ paths are validated against fixed allowlists and written from fixed templates.
 
 | `action` | Steps (key → label) |
 |---|---|
-| `enable` | `app` Whisper Dictate app → `menu_entry` Application menu entry → `shortcuts` Shortcuts → `autostart` Autostart → `start` Start |
+| `enable` | `packages` System packages → `app` Whisper Dictate app → `menu_entry` Application menu entry → `shortcuts` Shortcuts → `autostart` Autostart → `start` Start |
 | `turn_off` | `stop` Stop → `shortcuts` Shortcuts → `autostart` Autostart |
 | `uninstall` | `stop` Stop → `app` Whisper Dictate app → `menu_entry` Application menu entry → `shortcuts` Shortcuts → `autostart` Autostart → `settings` Settings |
 | `set_shortcuts` | `shortcuts` Shortcuts |
@@ -1538,6 +1538,48 @@ paths are validated against fixed allowlists and written from fixed templates.
 | `open` | `open_app` Open app |
 | `open_settings` | `open` Keyboard settings |
 
+- **System packages** (the first `enable` step; owner request 2026-10-24: no terminal, no manual install). It checks
+  what the app actually needs rather than assuming, and installs **only** the missing parts:
+  `pw-record`, `wtype`, `xdotool`, `notify-send`, PyGObject + GTK 3 (`python3 -c 'import gi;
+  gi.require_version("Gtk", "3.0")'`) and an AppIndicator typelib (`AyatanaAppIndicator3`, else `AppIndicator3`);
+  on KDE only, `kbuildsycoca6`. The distribution family comes from `/etc/os-release` (`ID`/`ID_LIKE`): that
+  family's manager is used when it is installed, otherwise the first of `pacman`, `apt-get`, `dnf`, `zypper`. Names come from a **fixed**
+  table — no request content, no user input and no arbitrary package name ever reaches the command:
+
+  | component | pacman | apt-get | dnf | zypper |
+  |---|---|---|---|---|
+  | `pw-record` | `pipewire` | `pipewire-bin` | `pipewire-utils` | `pipewire-tools` |
+  | `wtype` / `xdotool` | `wtype` / `xdotool` | `wtype` / `xdotool` | `wtype` / `xdotool` | `wtype` / `xdotool` |
+  | `notify-send` | `libnotify` | `libnotify-bin` | `libnotify` | `libnotify-tools` |
+  | GTK 3 + PyGObject | `gtk3 python-gobject` | `gir1.2-gtk-3.0 python3-gi` | `gtk3 python3-gobject` | `gtk3 python3-gobject` |
+  | AppIndicator | `libayatana-appindicator` | `gir1.2-ayatanaappindicator3-0.1` | `libayatana-appindicator-gtk3` | `libayatana-appindicator3-1` |
+  | `kbuildsycoca6` (KDE) | `kservice` | `kservice` | `kf6-kservice` | `kservice` |
+
+  Nothing missing → the step succeeds immediately (`system packages: everything already installed`) and no package
+  manager runs at all. The components are split into **required** — a recorder, GTK 3, an AppIndicator typelib and
+  one typing path (`wtype` or `xdotool`, either one) — and **optional** — `notify-send`, the second typing tool and
+  `kbuildsycoca6` on KDE. A required piece that cannot be installed fails the step with the exact command to run;
+  a missing extra only logs `system packages: optional extras not installed: …` and Enable carries on to the app,
+  the menu entry, the shortcuts and Start (no package manager, no elevator, a non-zero exit or a still-missing
+  extra are all tolerated for extras).
+  Otherwise it installs as root through, in this order: the process itself when it already is root; `pkexec` when
+  it exists and either a graphical session is visible (`DISPLAY`, `WAYLAND_DISPLAY`, or `XDG_SESSION_TYPE` x11 /
+  wayland) **or** there is no terminal at all — the helper runs detached, where pkexec fails fast instead of waiting
+  for an answer that cannot come; then `sudo -n`, only after `sudo -n true` proved passwordless sudo works. A
+  password prompt on a terminal is never attempted. The step log names the path used (`pkexec (graphical
+  session)`, `pkexec (no display or terminal; tried anyway)`, `sudo -n (passwordless)`), a failed attempt falls
+  through to the next, and when every one fails the step fails with the exact command to run by hand. The command
+  is a fixed template (`sudo pacman -S --needed --noconfirm …`, `sudo apt-get install -y …`, `sudo dnf install -y …`,
+  `sudo zypper --non-interactive install …`) under a 300 s timeout; the manager's exit code and its last 12 lines go
+  into the action's log, and the step then re-checks and fails naming what is still missing rather than claiming
+  success. Environment hooks (test-only): `DICTATE_PKG` (the package manager — one word), `DICTATE_PYTHON` (the
+  interpreter that must import `gi`), `DICTATE_PKEXEC` (the graphical elevator — one word), `DICTATE_PKG_DRY_RUN=1`
+  (print the command, run nothing). A value with a space in `DICTATE_PKG`/`DICTATE_PKEXEC` would word-split into
+  extra arguments, which is why both are documented as one word.
+- **Chord migration on `enable`.** A request without `shortcuts` sends no `shortcuts` key at all: the installer then
+  keeps the installed chord (hidden dictate entry → a pre-fix install's visible entry → the default). The app never
+  fills in default chords for `enable` — doing so overwrote an installed chord (fixed 2026-10-24). `set_shortcuts`
+  always carries both chords, so `enable` with `shortcuts` is only the card's repair path.
 - **Action state:** `status` is `queued` | `running` | `done` | `failed` | `cancelled`; on a failed step `error`
   is `"<step label> failed[: <the installer's ERROR line>]"`. Every step is idempotent and a failure never rolls
   back what already worked — Retry re-runs the whole action.
@@ -1569,7 +1611,8 @@ paths are validated against fixed allowlists and written from fixed templates.
   - `~/.config/autostart/whisper-dictate.desktop`;
   - `~/.config/whisper-asr/dictate.conf` (**0600**, seeded once from `dictate/linux/dictate.conf.example`,
     never rewritten by the installer — it holds `APP_URL`, `PASSWORD`, `MODEL`, `LANGUAGE`, `MAX_SECONDS`,
-    `TRANSLATE_TARGET`; the app's own Settings writes it);
+    `TRANSLATE_TARGET`, `AUTO_STOP_SILENCE`, `SILENCE_SEC`, `SILENCE_RMS` and `SHOW_MIC_BUBBLE`; the app's own
+    Settings writes it);
   - `~/.local/state/whisper-asr/` — `installed.json` (version/app_url), `dictate.pid`, `dictate.log`.
   - `uninstall` removes all of the above **except** `dictate.conf` and that state folder, which stay unless
     `remove_settings: true` (owner decision 2026-10-24: keep the user's settings by default).
