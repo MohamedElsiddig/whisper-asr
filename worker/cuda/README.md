@@ -84,13 +84,46 @@ Model cache lives in `./models` (3.1 GB, gitignored) so recreates don't re-downl
 - **Uploads cap at 200 MB** (`MAX_UPLOAD_MB`), roughly 27 minutes of 16 kHz mono.
   Longer recordings: chunk first, or run `transcribe.py` directly.
 - **CUDA libs need the loader path.** The derived image sets
-  `LD_LIBRARY_PATH` to the venv's `nvidia/cublas/lib` and `nvidia/cudnn/lib`;
-  without it the base image's whisper fails at import.
+  `LD_LIBRARY_PATH` to the venv's `nvidia/cublas/lib`, `nvidia/cudnn/lib` and `nvidia/cuda_runtime/lib`;
+  without it the base image's whisper (or llama.cpp) fails at import.
 - **No diarization** — no speaker labels, regardless of provider.
+
+## Built-in text model (#44, stage 1 of 2)
+
+The clean-up / translation model (Qwen2.5-3B-Instruct Q4_K_M by default, 7B only on a ≥ 16 GB card) runs
+**inside this image** with llama.cpp (`llama-cpp-python==0.3.16`, pinned prebuilt CUDA wheel) — nothing is
+installed on the host. Weights are GGUF files under `./models/text` (= `/models/text`, `TEXT_MODELS_DIR`),
+so a rebuild never re-downloads them.
+
+`GET /health` and `GET /api/system` carry an additive `text_model` block: `band`
+(`off|swap|room|unknown`), the exact `reason` sentence the console shows, the card's
+`total_mb/free_mb/used_mb`, the thresholds (`min_total_mb` 6000, `tight_total_mb` 11500,
+`large_total_mb` 16000, `headroom_mb` 4500 — all overridable with `TEXT_*_MB`), `whisper_mb` (the resident
+Whisper's weights: what a swap gives back right now), `whisper_worst_mb` (the largest installed one — the
+band is decided from this so it never flickers with `large-v3` installed), `whisper_need_mb` (+ its CUDA
+context), `runtime`, `models[]` (`installed`/`verified` = size matches; `checksum_checked` stays false
+until a download hashes the file) and `unload_whisper`/`unload_default`. **The worker owns the bands; the
+app only renders them.** The last readable card is remembered, so one timed-out `nvidia-smi` cannot flip a
+polled `/health` to `unknown`.
+
+Stage 1 ships the decision and the runtime, not the routes: `supported` stays `false` until stage 2
+registers `POST /text/generate` (`textruntime.WIRED`), so no client is offered a button that cannot answer.
+`textruntime.py` already holds the lazy load/unload, the 5-minute idle unload and the GPU lock it shares
+with Whisper — two models are never *running* at once.
+
+```bash
+# worker tests (no GPU, no network): a throwaway container, never `docker compose up`
+cd worker/cuda
+docker build -f Dockerfile.api -t whisper-asr-api:local .
+docker run --rm -v "$PWD:/work" -w /work --entrypoint /usr/src/.venv/bin/python3 \
+  whisper-asr-api:local -m unittest discover -s tests -v
+```
 
 ## Files
 
 - `docker-compose.yaml` — service definition (GPU, port 9000, healthcheck)
-- `Dockerfile.api` — derived image: base `whisper-asr:cuda` + fastapi/uvicorn
+- `Dockerfile.api` — derived image: base `whisper-asr:cuda` + fastapi/uvicorn + the llama.cpp wheel
 - `server.py` — the API (bind-mounted read-only into the container)
+- `models.py`, `modelcache.py`, `downloader.py` — Whisper models: registry, LRU cache + VRAM pre-flight, downloads
+- `textmodels.py`, `textruntime.py` — text-model registry, VRAM policy and runtime hook (stage 1, #44)
 - `transcribe.py` — manual CLI fallback for long or one-off recordings

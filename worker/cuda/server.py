@@ -12,6 +12,12 @@ Model management (this worker's own, at the origin):
   POST /download/cancel             -> stop it and remove the partial files
   POST /config                      -> {"idle_unload_min": n}
 
+Built-in text model (#44, stage 1): the decision lives in the additive `text_model` block of `/health`
+and `/api/system` (band `off|swap|room|unknown`, the card's exact `reason`, the thresholds, the runtime
+probe and the model rows). `textmodels.policy()` owns the bands; the app only renders them. Loading and
+`POST /text/generate` are stage 2 (`textruntime.py` has the hooks; its `WIRED` flag keeps
+`text_model.supported` false until the route exists).
+
 Dashboard surface:
   GET    /                          -> dashboard (static/index.html)
   POST   /api/jobs                  -> upload a recording, queue a transcription
@@ -49,6 +55,8 @@ from fastapi.staticfiles import StaticFiles
 
 import modelcache
 import models
+import textmodels
+import textruntime
 from downloader import DownloadBusy, DownloadNotAllowed, Downloader
 from modelcache import ModelCache, VRAMInsufficient
 
@@ -63,6 +71,7 @@ PRELOAD = os.environ.get("WHISPER_PRELOAD", "1") != "0"
 MAX_LOADED = int(os.environ.get("WHISPER_MAX_LOADED", "1"))   # 1 = never two CUDA models resident; >=2 is
                                                              # opt-in and needs the free VRAM for both
 IDLE_UNLOAD_MIN = float(os.environ.get("WHISPER_IDLE_UNLOAD_MIN", "5"))
+TEXT_IDLE_UNLOAD_MIN = float(os.environ.get("TEXT_IDLE_UNLOAD_MIN", "5"))
 PORT = int(os.environ.get("PORT", "9000"))
 VAD = os.environ.get("WHISPER_VAD", "1") != "0"
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "200"))
@@ -77,6 +86,8 @@ app = FastAPI(title="local-whisper-api", version="1.2")
 _model_lock = threading.Lock()      # one GPU, so loads and transcriptions serialise
 CACHE = ModelCache(_model_lock, DEVICE, COMPUTE, max_loaded=MAX_LOADED, idle_unload_min=IDLE_UNLOAD_MIN)
 DOWNLOAD = Downloader()
+# Built-in clean-up model (#44): shares `_model_lock` with Whisper, so the two are never running at once.
+TEXT_RUNTIME = textruntime.TextRuntime(_model_lock, idle_unload_min=TEXT_IDLE_UNLOAD_MIN)
 
 # ---------------------------------------------------------------- job store
 
@@ -348,6 +359,87 @@ def _sys() -> dict:
     return _sys_cache["data"] or _gpu()
 
 
+# ---------------------------------------------------------------- built-in text model (#44)
+
+
+def _whisper_sizes() -> tuple[int | None, int | None, int | None]:
+    """(resident MB, worst installed MB, worst need MB) for Whisper, or Nones when nothing is installed.
+
+    - `resident`: the weights of the model that is loaded **right now** — what a swap would give back at
+      this moment (the card's "Whisper gives back 1.5 GB" sentence).
+    - `worst`: the weights of the **largest installed** model. The band is decided from this one so the
+      card does not flip between bands depending on which model happens to be resident (owner: no
+      flicker), and `large-v3` being installed can never make the owner's 8 GB card say "Not available".
+    - `need`: the largest model's `ModelCache.need_mb()` (weights + CUDA context), the 507 pre-flight
+      figure, not what a swap releases.
+    """
+    installed = [mid for mid in models.ids() if models.present(mid)]
+    if not installed:
+        return None, None, None
+    worst = max(installed, key=lambda mid: models.weights_bytes(mid) or 0)
+    live = [mid for mid in CACHE.stats()["loaded_models"] if models.present(mid)]
+    resident = max((int((models.weights_bytes(mid) or 0) / textmodels.MB) for mid in live), default=None)
+    return resident, int((models.weights_bytes(worst) or 0) / textmodels.MB), CACHE.need_mb(worst)
+
+
+# Last card we could read, so a single timed-out `nvidia-smi` (it has a 4 s timeout and the worker polls
+# /health while the GPU is busy) cannot flip the band to "unknown" and disable Built-in mid-session.
+_last_card: dict = {"total_mb": None, "gpu_name": None}
+
+
+def _card(info: dict) -> tuple[int | None, str | None]:
+    """This card's total memory (MB) and name, falling back to the last value that was readable."""
+    total = info.get("vram_total_mb")
+    if total:
+        _last_card.update(total_mb=int(total), gpu_name=info.get("gpu"))
+        return int(total), info.get("gpu")
+    return _last_card["total_mb"], _last_card["gpu_name"] or info.get("gpu")
+
+
+def _text_model() -> dict:
+    """The additive `text_model` block in /health and /api/system (design #44a–c).
+
+    The **worker** owns the thresholds; the app only renders `band`/`reason`, so two copies of the
+    numbers can never disagree. `supported` stays false until stage 2 registers `POST /text/generate`
+    (`textruntime.WIRED`), because offering Built-in before it can answer would be a dead button.
+    """
+    info = _sys()
+    total, gpu_name = _card(info)
+    resident_mb, worst_mb, worst_need = _whisper_sizes()
+    stats = TEXT_RUNTIME.stats()
+    p = textmodels.policy(total, worst_mb, mem_kind="vram")
+    return {
+        "supported": TEXT_RUNTIME.ready(),
+        "band": p["band"],
+        "reason": p["reason"],
+        "mem_kind": p["mem_kind"],
+        "gpu_name": gpu_name,
+        "total_mb": p["total_mb"],
+        "free_mb": info.get("vram_free_mb"),
+        "used_mb": info.get("vram_used_mb"),
+        "min_total_mb": p["min_total_mb"],
+        "tight_total_mb": p["tight_total_mb"],
+        "large_total_mb": p["large_total_mb"],
+        "headroom_mb": p["headroom_mb"],
+        "need_mb": p["need_mb"],
+        "whisper_mb": resident_mb,               # what a swap releases right now
+        "whisper_worst_mb": p["whisper_worst_mb"],   # what the band was decided from (largest installed)
+        "whisper_need_mb": worst_need,
+        "runtime": TEXT_RUNTIME.info(),
+        "model": textmodels.default_id(),
+        "models": textmodels.models_info(total, [stats["model"]] if stats["model"] else [],
+                                         None, worst_mb),
+        "models_root": str(textmodels.root()),
+        "download": dict(textmodels.IDLE_DOWNLOAD),      # the text downloader is stage 2
+        "loaded": stats["model"],
+        "evicted_whisper": stats["evicted_whisper"],
+        # what a clean-up would do right now; the saved setting belongs to the app and arrives per
+        # request in stage 2, so until then the band's default is the effective value
+        "unload_whisper": p["unload_default"],
+        "unload_default": p["unload_default"],
+    }
+
+
 @app.get("/api/system")
 def api_system():
     stats = CACHE.stats()
@@ -371,6 +463,7 @@ def api_system():
         "idle_unload_min": stats["idle_unload_min"],
         "models_root": models.MODELS_ROOT,
         "download": DOWNLOAD.snapshot(),
+        "text_model": _text_model(),        # #44: additive; every existing key above is unchanged
         **_sys(),
     }
 
@@ -593,6 +686,8 @@ def health():
         "models_root": models.MODELS_ROOT,
         "download": DOWNLOAD.snapshot(),
         "vram_free_mb": _sys().get("vram_free_mb"),
+        # #44: the built-in clean-up model's VRAM verdict (additive; existing keys unchanged)
+        "text_model": _text_model(),
     }
 
 
@@ -800,11 +895,32 @@ def _idle_loop() -> None:
                 log.info("idle unload: %s", ", ".join(dropped))
         except Exception:  # noqa: BLE001 - never let the loop die
             log.exception("idle check failed")
+        try:
+            if TEXT_RUNTIME.maybe_idle_unload():
+                log.info("idle unload: text model")
+        except Exception:  # noqa: BLE001 - never let the loop die
+            log.exception("text idle check failed")
+
+
+def _text_probe() -> None:
+    """Probe the runtime before the server accepts requests: the first `import llama_cpp` costs ~1 s.
+
+    Called from the startup event (not from `/health`): the app probes the worker with a 3 s timeout, and
+    a wheel that cannot import must show up as `runtime.installed: false` rather than as a slow worker.
+    """
+    try:
+        caps = TEXT_RUNTIME.capabilities()
+        log.info("built-in text model: runtime=%s installed=%s gpu_offload=%s wired=%s",
+                 textruntime.PACKAGE, caps.get("installed"), caps.get("gpu_offload"),
+                 textruntime.WIRED)
+    except Exception:  # noqa: BLE001 - a broken wheel must not stop the worker
+        log.exception("text runtime probe failed")
 
 
 @app.on_event("startup")
 def _startup() -> None:
     threading.Thread(target=_idle_loop, daemon=True, name="idle-unload").start()
+    _text_probe()
     if PRELOAD:
         threading.Thread(target=_preload, daemon=True, name="preload").start()
     if models.resolve(DEFAULT_MODEL) is None:

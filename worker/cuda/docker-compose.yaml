@@ -8,6 +8,9 @@
 #   DATA_DIR      jobs.jsonl + uploads (default ./data — git-ignored, holds real transcripts)
 #   WORKER_NAME   container name (default whisper-asr-api)
 #
+# The built-in clean-up / translation model (#44) keeps its GGUF weights in $MODELS_DIR/text, so they
+# survive an image rebuild; the runtime (llama.cpp) is inside the image, never on the host.
+#
 # Accepted risk (2026-10-23): WORKER_PORT is published on all interfaces, so the management routes
 # (POST /download, /download/cancel, /config) are reachable from the LAN without authentication. The
 # app-level LAN password is being designed separately (design change 31); until then run this on a trusted
@@ -50,6 +53,8 @@ services:
       - ./models.py:/work/models.py:ro
       - ./modelcache.py:/work/modelcache.py:ro
       - ./downloader.py:/work/downloader.py:ro
+      - ./textmodels.py:/work/textmodels.py:ro
+      - ./textruntime.py:/work/textruntime.py:ro
       - ./static:/work/static:ro
       - ${MODELS_DIR:-./models}:/models
       - ${DATA_DIR:-./data}:/data
