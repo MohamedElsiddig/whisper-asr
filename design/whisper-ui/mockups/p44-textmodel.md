@@ -37,7 +37,7 @@ Who uses it: the owner, on the laptop (8 GB RTX 4070) and occasionally on the ph
 
 | | Value | Meaning |
 |---|---|---|
-| Need | **4.5 GB** | the model's own 2.8 GB peak + ~1.7 GB for the runtime and the desktop's reserve |
+| Need | **4.5 GB** | the model's own 3.2 GB peak + ~1.7 GB for the runtime and the desktop's reserve |
 | `room` | total **≥ 11.5 GB** | Whisper and the clean-up model both stay resident; no swap |
 | `swap` | **6.0–11.5 GB** | available **only** with *Unload Whisper while cleaning up*; Whisper's VRAM is released, the model loads, runs, is released, and the next transcription reloads Whisper (~4 s) |
 | `off` | total **< 6.0 GB**, or `total − Whisper < 4.5 GB` | not available on this card; LM Studio / Ollama are the way out |
@@ -55,7 +55,7 @@ same bands apply (`24.0 GB unified memory · both models fit`).
 │ This card   NVIDIA GeForce RTX 4070 Laptop GPU                                            │
 │             8.0 GB VRAM · fits if Whisper is unloaded                                     │
 │ Model       [qwen2.5-3b-instruct ⌄]                      ○ Not loaded        [ Download ] │
-│             1.9 GB on disk · 2.8 GB when loaded · llama.cpp                               │
+│             2.0 GB on disk · 3.2 GB when loaded · llama.cpp                               │
 │ ┌───────────────────────────────────────────────────────────────────────────────────────┐ │
 │ │ (●—)  Unload Whisper while cleaning up                                                │ │
 │ │       Whisper gives back 1.5 GB while the clean-up runs; the next transcription       │ │
@@ -71,7 +71,7 @@ same bands apply (`24.0 GB unified memory · both models fit`).
 | Header | `Text model` · note · **status pill** | Pill = can it work: `Ready` · `Ready · loaded` · `Downloading 42%` · `Not downloaded` · `Download failed` · `Not available` · `Not enough VRAM` |
 | Seg | four sources, unchanged | Built-in's dot turns ● when the card is `swap`/`room` (today it is ⊘ everywhere on CUDA) |
 | `This card` row | GPU name; `8.0 GB VRAM · <verdict>` | The verdict is three plain phrases — `both models fit` · `fits if Whisper is unloaded` · `too small for the clean-up model`. Real numbers, no bar, no chart |
-| `Model` row | select (3B / 7B) · facts line · status or action | Facts: `1.9 GB on disk · 2.8 GB when loaded · llama.cpp` (Mac: `MLX`). Right slot is **either** a status (`Loaded` / `Not loaded`) **or** the one action (`Download` / `Cancel` / `Retry download`) — never both |
+| `Model` row | select (3B / 7B) · facts line · status or action | Facts: `2.0 GB on disk · 3.2 GB when loaded · llama.cpp` (Mac: `MLX`). Right slot is **either** a status (`Loaded` / `Not loaded`) **or** the one action (`Download` / `Cancel` / `Retry download`) — never both |
 | Swap block | switch + one sentence | Only on `swap` and `room`. On `room` it is shown **off and disabled** with `Not needed — this card holds both models.` |
 | Footer | result + `Test` + `Refresh` | Unchanged from #37: the card's own action row, right-aligned, followed by the footnote and 10 px of padding |
 | Footnote | what is loaded and what leaves | `Loaded when a clean-up starts and unloaded after 5 minutes idle. Nothing leaves this machine.` |
@@ -95,11 +95,11 @@ never at the card's bottom edge; the card always closes with the footnote and 10
 | This card · value | the GPU name (`NVIDIA GeForce RTX 4070 Laptop GPU`), `Apple M4 Pro`, or `—` when unknown |
 | This card · verdict | `8.0 GB VRAM · fits if Whisper is unloaded` · `12.0 GB VRAM · both models fit` · `4.0 GB VRAM · too small for the clean-up model` · `24.0 GB unified memory · both models fit` |
 | This card · unknown | `The GPU worker does not report its memory.` |
-| Model facts | `1.9 GB on disk · 2.8 GB when loaded · llama.cpp` (`· MLX` on a Mac) |
+| Model facts | `2.0 GB on disk · 3.2 GB when loaded · llama.cpp` (`· MLX` on a Mac) |
 | Model status | `Loaded` · `Not loaded` |
 | Model disabled | `7B needs 16 GB VRAM — this card has 12.0 GB.` |
 | Buttons | `Download` · `Cancel` · `Retry download` · `Test` · `Refresh` |
-| Download | `42% · 0.8 / 1.9 GB` (the app's existing download line) · `Download failed — the file didn't match its checksum.` |
+| Download | `42% · 0.8 / 2.0 GB` (the app's existing download line) · `Download failed — the file didn't match its checksum.` |
 | Tick | `Unload Whisper while cleaning up` |
 | Tick · on | `Whisper gives back 1.5 GB while the clean-up runs; the next transcription reloads it (about 4 s).` |
 | Tick · not needed | `Not needed — this card holds both models.` |
@@ -118,7 +118,7 @@ never at the card's bottom edge; the card always closes with the footnote and 10
 | # | State | What is drawn |
 |---|---|---|
 | 1 | **Ready, no model downloaded** (8 GB) | pill `Not downloaded` (amber); `Download` at the right of the Model row; tick already on |
-| 2 | **Downloading** | pill `Downloading 42%`; `Cancel`; `42% · 0.8 / 1.9 GB` + the app's `.pbar`; `Test` disabled |
+| 2 | **Downloading** | pill `Downloading 42%`; `Cancel`; `42% · 0.8 / 2.0 GB` + the app's `.pbar`; `Test` disabled |
 | 3 | **Download failed** | pill `Download failed`; `Retry download`; red `Download failed — the file didn't match its checksum.` |
 | 4 | **Installed, not loaded** | pill `Ready`; `○ Not loaded`; tick on with the cost line; `Test` enabled |
 | 5 | **Loaded** | pill `Ready · loaded`; `● Loaded`; `✓ Works · 1.2 s` |
@@ -246,3 +246,14 @@ never at the card's bottom edge; the card always closes with the footnote and 10
 7. **Test / Refresh** — stay in the footer (**recommended**), or move up next to Download?
 8. **Mac** — same bands on unified memory (**recommended**, `24.0 GB unified memory · both models fit`), or keep
    today's Mac-specific wording?
+
+## Measured context costs (2026-10-24, real 3B GGUF)
+
+| Context | Loaded VRAM | KV cost | Safe batch | Max input |
+|---|---|---|---|---|
+| 8K | 2.6 GB | 0.58 GB | 6,912 chars | 15,360 |
+| **16K (default)** | **3.2 GB** | **1.15 GB** | 15,104 chars | 31,744 |
+| 32K | 4.3 GB | 2.30 GB | 31,488 chars | 64,512 |
+
+llama.cpp allocates ~1.9× the textbook f16 KV (≈71 KB/token at 3B); the published numbers are the measured
+slope, not the theoretical one. 7B estimates: 6.0 / 6.9 / 8.7 GB total at 8K/16K/32K.
