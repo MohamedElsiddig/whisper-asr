@@ -90,7 +90,7 @@ Order (owner, 23 Oct): P3.8 Vocabulary, quiet speech, search, import, Clean up (
 | Name the real speakers on transcripts using the meeting's own transcript, while keeping local Whisper quality | ⬜ P5 |
 | Documents list the actual attendees, meeting title and date, with action items owned by named people | ⬜ P5 |
 | A handoff note so another session can continue | ✅ |
-| Personal vocabulary: names and terms remembered for every job, learning from my corrections (from Wispr Flow) | 🟡 P3.8 — core done (saved list sent to final jobs + Live, Wording tab, budget, import/export, soft delete/undo); learning from edits is S6 |
+| Personal vocabulary: names and terms remembered for every job, learning from my corrections (from Wispr Flow) | ✅ P3.8 — saved list sent to final jobs + Live, Wording tab, budget, import/export, learning from edits (suggestions, never auto-added) |
 | Boost quiet or whispered speech before transcribing (from Wispr Flow) | ✅ P3.8 — auto/off/always, per-lane gain, Live lock, job chip, recorder hint |
 | Dictate into any app with a hotkey, using the local model (our own Whisper Dictate app) | ⬜ P8 |
 | Same dictation on the Linux laptop (Wayland): keyboard shortcut, auto-type at the cursor | ⬜ P8 (laptop) |
@@ -106,4 +106,4 @@ Order (owner, 23 Oct): P3.8 Vocabulary, quiet speech, search, import, Clean up (
 | Offer "Record this call?" when a Teams, Meet or Slack call starts (from OpenWhispr) | ⬜ P5 |
 | OpenCode Go works from this app (it needs a session header and its own app name) | ✅ |
 
-**Score:** 54 done · 1 partly · 16 not yet (71 items)
+**Score:** 55 done · 0 partly · 16 not yet (71 items)
