@@ -1,10 +1,33 @@
+import { useEffect, useState } from "react";
+
+import type { Job } from "../api/types";
 import { useStore } from "../api/store";
 import { plural } from "../lib/format";
 
 const W = 300, H = 86, TOP = 14, BOT = 78;
 
+/** Live throughput of the running job: audio covered so far ÷ wall-clock time so far.
+ *  `progress` is 0–1 of the audio, so this is the same ×realtime unit as the finished jobs.
+ *  Returns null until the first progress tick (or when the clock is unusable). */
+export function liveSpeed(job: Job | undefined, now: number): number | null {
+  if (!job || job.status !== "running" || !job.started_at || !job.audio_sec || job.progress <= 0) return null;
+  const elapsed = (now - Date.parse(job.started_at)) / 1000;
+  if (!Number.isFinite(elapsed) || elapsed < 0.5) return null;
+  return (job.progress * job.audio_sec) / elapsed;
+}
+
 export function SpeedChart() {
   const stats = useStore((s) => s.stats);
+  const jobs = useStore((s) => s.jobs);
+  const running = jobs.find((j) => j.status === "running");
+  const runningId = running?.id;
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!runningId) return;
+    const id = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [runningId]);
+  const live = liveSpeed(running, Date.now());
   const pts = stats?.speed_series ?? [];
   const vals = pts.map((p) => p.speed_x);
   const max = Math.max(1, ...vals);
@@ -19,7 +42,16 @@ export function SpeedChart() {
       {!stats ? (
         <div className="chart-empty" aria-busy="true">Loading…</div>
       ) : pts.length === 0 ? (
-        <div className="chart-empty"><span>No finished jobs yet.<br />Speed shows here after the first transcript.</span></div>
+        <div className="chart-empty">
+          {running ? (
+            <span><span style={{ color: "var(--green)" }}>●</span>{" "}
+              {live ? `${live.toFixed(1)}× live` : "Transcribing…"}<br />
+              Live rate while the first job runs.
+            </span>
+          ) : (
+            <span>No finished jobs yet.<br />Speed shows here after the first transcript.</span>
+          )}
+        </div>
       ) : (
         <>
           <div className="chart">
@@ -40,8 +72,15 @@ export function SpeedChart() {
             </div>
           </div>
           <div className="legend">
-            <span><span className="sq" />{last.toFixed(1)}× now</span>
-            <span>peak {max.toFixed(1)}× · last {plural(pts.length, "job")}</span>
+            {running ? (
+              <span title={`${running.filename} · ${Math.round(running.progress * 100)}%`}>
+                <span style={{ color: "var(--green)" }}>●</span>{" "}
+                {live ? `${live.toFixed(1)}× live` : "live · starting…"}
+              </span>
+            ) : (
+              <span><span className="sq" />{last.toFixed(1)}× latest</span>
+            )}
+            <span>peak {max.toFixed(1)}× · last {plural(pts.length, "finished job")}</span>
           </div>
         </>
       )}
