@@ -634,3 +634,16 @@ Node.js security release of 2026-10-21 (CVE-2026-111497 Brotli RCE, -106069, -10
 - Whisper's end-of-chunk credit hallucination ("ترجمة نانسي قنقر") may appear at chunk ends. QA measures it. Filtering is a possible follow-up.
 - Generated documents are copied to `~/Downloads/whisper-asr/`. Retention never deletes there.
 - The owner's preferred update format: "whats running / whats pending" means a short table of running, done, pending and needed-from-you.
+
+## Ops note — worker restart after a laptop reboot (2026-10-24)
+
+`server.py` now imports `textdownloader`/`textmodels`/`textruntime`, but the live container had been
+created **before** those bind mounts existed. A reboot restarted the old container with its old mount set,
+so `server.py` (bind-mounted from the tree) crash-looped with `ModuleNotFoundError: No module named
+'textdownloader'` and STT was down.
+
+Fix applied: `cd worker/cuda && docker compose up -d --force-recreate --no-build` — the recreated
+container has all module mounts and is healthy (`large-v3-turbo` loaded). The image is still
+`whisper-asr-api:local` (3.93 GB, **no llama wheel**), so `/health` reports `text_model.supported: false`;
+the #44 runtime remains undeployed until the owner says continue. Then tag `whisper-asr-api:textstage2`
+as `:local` (or rebuild), recreate again, and verify the `swap` band + text model.
