@@ -28,6 +28,7 @@ done
 
 cleanup() {
   kill_recordings
+  [ -n "${FWD:-}" ] && kill "$FWD" 2>/dev/null
   if [ "${KEEP:-0}" = 1 ]; then echo "sandbox kept: $T"; else rm -rf "$T"; fi
 }
 trap cleanup 0 1 2 15
@@ -430,6 +431,50 @@ printf '999999\n' >"$T/run/whisper-asr-dictate/lock/pid"
 dictate
 expect "a stale lock is broken" "$RC" "0"
 expect "recording starts after a stale lock" "$(recstate mode)" "dictate"
+
+echo "== a press is forwarded to the running app"
+reset
+mkdir -p "$T/run/whisper-asr"
+cat >"$T/fakesock.py" <<'PY'
+import os, socket, sys
+path, log = sys.argv[1], sys.argv[2]
+try:
+    os.unlink(path)
+except FileNotFoundError:
+    pass
+open(log, "a").close()
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(path)
+srv.listen(8)
+while True:
+    conn, _ = srv.accept()
+    with conn:
+        verb = conn.makefile("rb").readline().decode().strip()
+        with open(log, "a") as f:
+            f.write(verb + "\n")
+        conn.sendall(b"ok\n")
+PY
+python3 "$T/fakesock.py" "$T/run/whisper-asr/dictate.sock" "$T/fwd.txt" &
+FWD=$!
+i=0
+while [ ! -S "$T/run/whisper-asr/dictate.sock" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+dictate
+expect "a forwarded press exits 0" "$RC" "0"
+expect "the toggle verb reached the app" "$(cat "$T/fwd.txt" 2>/dev/null)" "toggle"
+if [ -f "$T/run/whisper-asr-dictate/rec.state" ]; then bad "the script recorded anyway"; else ok "no second recorder started"; fi
+dictate --translate
+expect "translate is forwarded too" "$(tail -n 1 "$T/fwd.txt" 2>/dev/null)" "translate"
+mkdir -p "$T/run/whisper-asr-dictate/lock"
+printf '%s\n' "$$" >"$T/run/whisper-asr-dictate/lock/pid"
+dictate
+expect "a press reaches the app even while the take lock is held" "$RC" "0"
+expect_count "the app got a third press" "$T/fwd.txt" "toggle" "2"
+expect_count "a forwarded press never says Already running" "$T/notify.txt" "Already running" "0"
+rm -rf "$T/run/whisper-asr-dictate/lock"
+kill "$FWD" 2>/dev/null
+wait "$FWD" 2>/dev/null
+FWD=
+rm -f "$T/run/whisper-asr/dictate.sock"
 
 echo "== a recorder that ignores SIGINT is escalated and the take still posts"
 reset

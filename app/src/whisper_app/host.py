@@ -22,6 +22,41 @@ from .models import DISPLAY, MODELS, SIZES
 log = logging.getLogger(__name__)
 
 ACTIONS = ("detect", "setup", "start", "stop", "uninstall", "start_gpu")     # POST /api/host/actions
+# change 42i (P8 · dictation setup card): the host-side installer for Whisper Dictate. These are helper actions
+# too, but they are NOT exposed through POST /api/host/actions — the card talks to /api/dictate, and `info()`
+# keeps reporting the worker action only.
+DICTATE_ACTIONS = ("dictate_enable", "dictate_turn_off", "dictate_uninstall", "dictate_shortcuts",
+                   "dictate_autostart", "dictate_open", "dictate_open_settings")
+DICTATE_FROM_API = {"enable": "dictate_enable", "turn_off": "dictate_turn_off", "uninstall": "dictate_uninstall",
+                    "set_shortcuts": "dictate_shortcuts", "set_autostart": "dictate_autostart", "open": "dictate_open",
+                    "open_settings": "dictate_open_settings"}
+DICTATE_DEFAULT_SHORTCUTS = {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}
+# The languages the second dictate key may translate into: the owner's dictate.conf TRANSLATE_TARGET (read by
+# worker/dictate-install.sh) — one allowlist, mirrored there and in dictate/linux. Unknown -> "en".
+TRANSLATE_TARGETS = ("en", "ar", "fr", "es", "de", "it", "pt", "nl", "tr", "ru", "uk", "pl", "fa", "ur", "hi",
+                     "zh", "ja", "ko", "he", "sv", "id", "cs", "ro", "el", "vi", "th")
+DEFAULT_TRANSLATE_TARGET = "en"
+APP_URL_RE = re.compile(r"^https?://[A-Za-z0-9.:\-]{3,80}$")
+CHORD_MODS = ("Meta", "Ctrl", "Alt", "Shift")
+CHORD_KEY_RE = re.compile(r"[A-Za-z0-9]|F(?:[1-9]|1[0-9]|2[0-4])")
+
+
+def valid_chord(value: object) -> bool:
+    """1-4 modifiers from a fixed set, no duplicates, then exactly one final key; at most 40 characters.
+
+    Mirrors worker/dictate-install.sh, which validates again before writing a .desktop file.
+    """
+    if not isinstance(value, str) or not value or len(value) > 40:
+        return False
+    parts = value.split("+")
+    if not 2 <= len(parts) <= 5:
+        return False
+    mods, key = parts[:-1], parts[-1]
+    if len(set(mods)) != len(mods) or any(m not in CHORD_MODS for m in mods):
+        return False
+    return CHORD_KEY_RE.fullmatch(key) is not None
+
+
 # P7: the CUDA worker is reached from the app container over the Docker host gateway.
 GPU_NAME = "GPU worker (this machine)"
 GPU_URL = os.environ.get("GPU_WORKER_URL", "http://host.docker.internal:9000/v1").rstrip("/")
@@ -35,10 +70,20 @@ STEPS = {
     "setup": ("check_python", "create_env", "install", "start_worker"),
     "start": ("start_worker",), "stop": ("stop_worker",), "uninstall": ("stop_worker", "remove_env"),
     "detect": ("detect",), "start_gpu": ("start_gpu",),
+    # change 42i: dictation setup card — keys and labels are what the card renders, verbatim
+    "dictate_enable": ("app", "menu_entry", "shortcuts", "autostart", "start"),
+    "dictate_turn_off": ("stop", "shortcuts", "autostart"),
+    "dictate_uninstall": ("stop", "app", "menu_entry", "shortcuts", "autostart", "settings"),
+    "dictate_shortcuts": ("shortcuts",), "dictate_autostart": ("autostart",), "dictate_open": ("open_app",),
+    "dictate_open_settings": ("open",),
 }
 LABELS = {"check_python": "Checking Python", "create_env": "Creating environment", "install": "Installing mlx-whisper",
           "start_worker": "Starting worker", "stop_worker": "Stopping worker", "remove_env": "Removing environment",
-          "detect": "Detecting this machine", "start_gpu": "Starting GPU worker"}
+          "detect": "Detecting this machine", "start_gpu": "Starting GPU worker",
+          "app": "Whisper Dictate app", "menu_entry": "Application menu entry", "shortcuts": "Shortcuts",
+          "autostart": "Autostart", "start": "Start", "stop": "Stop", "settings": "Settings",
+          "open": "Keyboard settings", "open_app": "Open app"}
+KNOWN = ACTIONS + DICTATE_ACTIONS
 APPLIED_KEY = "host_applied_actions"
 APPLIED_KEEP = 50
 
@@ -105,7 +150,7 @@ class HostHelper:
     def _queued(self, aid: str) -> dict | None:
         """A request the helper hasn't picked up yet."""
         req = _read_json(os.path.join(self.req_dir, f"{aid}.json"))
-        if not req or req.get("action") not in ACTIONS:
+        if not req or req.get("action") not in KNOWN:
             return None
         return {"id": aid, "action": req["action"], "status": "queued",
                 "steps": [{"key": k, "label": LABELS[k], "status": "pending"} for k in STEPS[req["action"]]],
@@ -133,6 +178,10 @@ class HostHelper:
     def latest(self) -> dict | None:
         return next((a for a in self._all() if a.get("action") in ACTIONS and a["action"] != "detect"), None)
 
+    def latest_dictate(self) -> dict | None:
+        """The newest dictation action (running or finished), for the setup card's Installing…/Error/Retry."""
+        return next((a for a in self._all() if a.get("action") in DICTATE_ACTIONS), None)
+
     def busy(self) -> dict | None:
         return next((a for a in self._all() if a.get("status") in ACTIVE), None)
 
@@ -158,6 +207,35 @@ class HostHelper:
             body["reuse_env"] = bool(reuse_env)
         self._write_request(body)
         log.info("host action %s: %s%s", aid, action, " (reuse_env)" if body.get("reuse_env") else "")
+        return aid
+
+    def start_dictate(self, action: str, *, shortcuts: dict | None = None, autostart: bool | None = None,
+                      remove_settings: bool = False, app_url: str | None = None) -> str:
+        """change 42i: queue one dictation installer action. Only the fields the helper understands are written.
+
+        The payload is built here, field by field: nothing from the request is passed through by name, so a
+        caller can never widen what the helper receives.
+        """
+        if action not in DICTATE_ACTIONS:
+            raise HostError(422, f"action must be one of {', '.join(DICTATE_FROM_API)}")
+        if not self.online():
+            raise HostError(503, "the host helper is offline (it starts with make up)")
+        running = self.busy()
+        if running:
+            raise HostError(409, f"another action is running ({running['action']})")
+        aid = ulid().lower()
+        body: dict = {"id": aid, "action": action}
+        if action in ("dictate_enable", "dictate_shortcuts"):
+            chords = shortcuts or DICTATE_DEFAULT_SHORTCUTS
+            body["shortcuts"] = {"dictate": chords["dictate"], "translate": chords["translate"]}
+        if action in ("dictate_enable", "dictate_autostart"):
+            body["autostart"] = True if autostart is None else bool(autostart)
+        if action == "dictate_uninstall":
+            body["remove_settings"] = bool(remove_settings)     # default: keep the settings
+        if action == "dictate_enable" and app_url:
+            body["app_url"] = app_url
+        self._write_request(body)
+        log.info("dictation action %s: %s", aid, action)
         return aid
 
     def action(self, aid: str) -> dict | None:
@@ -194,6 +272,42 @@ class HostHelper:
         self._write_request({"id": ulid().lower(), "action": "cancel", "target": aid})
         log.info("host action %s: cancel requested", aid)
         return a
+
+    # --- change 42i: the dictation setup card ---
+    def dictate_file(self) -> dict:
+        """run/helper/dictate.json, written by the helper from the host's own files (entry = source of truth)."""
+        return _read_json(os.path.join(self.dir, "dictate.json")) or {}
+
+    def dictate_state(self) -> dict:
+        d = self.dictate_file()
+        sc = d.get("shortcuts") if isinstance(d.get("shortcuts"), dict) else {}
+
+        def s(v):
+            return v if isinstance(v, str) and v else None
+
+        target = d.get("translate_target")
+        if not isinstance(target, str) or target not in TRANSLATE_TARGETS:
+            target = DEFAULT_TRANSLATE_TARGET
+        return {"installed": bool(d.get("installed")), "version": s(d.get("version")),
+                "running": bool(d.get("running")), "autostart": bool(d.get("autostart")),
+                "shortcuts": {"dictate": s(sc.get("dictate")), "translate": s(sc.get("translate"))},
+                "kde_ok": bool(d.get("kde_ok")), "kde_settings": bool(d.get("kde_settings")),
+                "app_url": s(d.get("app_url")), "translate_target": target}
+
+    def _action_view(self, a: dict) -> dict:
+        """The compact action shape the card polls (no log tail)."""
+        steps = [{"key": str(s.get("key")), "label": str(s.get("label")), "status": s.get("status")}
+                 for s in a.get("steps") or [] if isinstance(s, dict)]
+        return {"id": a["id"], "action": a.get("action"), "status": a.get("status"), "steps": steps,
+                "error": a.get("error")}
+
+    async def dictate(self) -> dict:
+        """GET /api/dictate: the state of the local dictation app plus the latest installer action."""
+        platform = self.host_file().get("platform")
+        act = self.latest_dictate()
+        return {"platform": platform if platform in ("darwin", "linux") else "unknown",
+                "helper": {"online": self.online()}, **self.dictate_state(),
+                "action": self._action_view(act) if act else None}
 
     # --- the "This machine" card ---
     def mode(self) -> str:

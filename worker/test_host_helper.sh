@@ -221,5 +221,12 @@ out=$(helper stop)
 check "stop" 'echo "$out" | grep -q "host helper stopped" && [ ! -e "$T/repo/run/helper.pid" ] && [ ! -e "$H/alive" ]'
 check "stop when stopped" 'helper stop | grep -q "not running"'
 
+# --- change 42i (dictation setup card): worker/dictate-install.sh, driven by this helper in its own temp HOME ---
+# Its own script so the installer cases stay readable; it exits non-zero when anything fails.
+if ! sh "$(dirname "$SRC")/test_dictate_install.sh"; then
+  echo "dictate-install: FAILED (see above)"
+  exit 1
+fi
+
 echo "host-helper: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

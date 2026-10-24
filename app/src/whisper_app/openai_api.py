@@ -19,6 +19,7 @@ from .exports import to_flat_text, to_srt, to_vtt
 from .jobs import TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, remove_file
 from .models import lenient
 from .services import IngestError, Services
+from .translate import TranslateRequest, translate
 
 log = logging.getLogger(__name__)
 MODEL_ID = "large-v3-turbo"
@@ -136,6 +137,21 @@ def build_router(prefix: str) -> APIRouter:
     async def translations(request: Request):
         """Whisper translate task: any spoken language -> English text (P8 dictation, second key)."""
         return await _audio(request, TASK_TRANSLATE)
+
+    @r.post("/text/translate")
+    async def text_translate(request: Request, body: TranslateRequest):
+        """P8 (2026-10-24, owner request): translate a text into a chosen target language.
+
+        Whisper only translates *into English*; every other target is this route: transcribe first, then the
+        selected text model (see docs/API-CONTRACT.md, "Dictation translation").
+
+        The `API_KEY` check is the audio routes' own (code review W1): without it a LAN client could spend the
+        owner's provider key on a cloud text model whenever `API_KEY` (and no access password) gates /v1.
+        """
+        svc = request.app.state.services
+        if not _authorized(request, svc.settings.api_key):
+            return oai_error(401, "invalid API key", code="invalid_api_key")
+        return await translate(request, body)
 
     return r
 

@@ -7,13 +7,21 @@
 #   sh worker/host-helper.sh run      the loop itself (foreground)
 # Protocol (files under run/helper/; the app writes requests/ through its only writable bind mount):
 #   requests/<id>.json  {"id": "<id>", "action": "<action>", "reuse_env": true|false, "target": "<id>"}
+#                       and, for the dictation actions (change 42i): "app_url", "shortcuts": {"dictate",
+#                       "translate"}, "autostart", "remove_settings"
 #   status/<id>.json    {id, action, status, steps: [{key, label, status}], error, started_at, finished_at}
 #   logs/<id>.log       the action's output (the app shows its tail)
 #   host.json           the detect result (at start and after every action);  alive: heartbeat, epoch seconds
-# Only the allowlisted actions run: detect setup start stop uninstall cancel start_gpu. Ids match
-# ^[a-z0-9-]{8,40}$ and must equal the file name. Request content is only matched against fixed patterns, never
-# evaluated. One action runs at a time. The real work is done by worker/setup.sh (shared with the Makefile).
-# Test hooks: RUN_DIR, HELPER_SETUP_SH (a stub setup.sh), HELPER_POLL_SEC, SETUP_UNAME_S, HOME.
+#   dictate.json        change 42i: the installed/running/chords/autostart state of Whisper Dictate (at start,
+#                       after every action and on every poll) — worker/dictate-install.sh derives it
+# Only the allowlisted actions run: detect setup start stop uninstall cancel start_gpu and the seven dictation
+# actions dictate_enable dictate_turn_off dictate_uninstall dictate_shortcuts dictate_autostart dictate_open
+# dictate_open_settings (the card's Open Keyboard Settings fallback).
+# Ids match ^[a-z0-9-]{8,40}$ and must equal the file name. Request content is only matched against fixed
+# patterns, never evaluated. One action runs at a time. The real work is done by worker/setup.sh (shared with
+# the Makefile) and, for dictation, worker/dictate-install.sh (the container can never write ~/.local itself).
+# Test hooks: RUN_DIR, HELPER_SETUP_SH (a stub setup.sh), HELPER_DICTATE_SH (a stub installer), HELPER_POLL_SEC,
+# SETUP_UNAME_S, HOME (plus whatever worker/dictate-install.sh reads: DICTATE_SRC, DICTATE_KBUILDSYCOCA).
 set -u
 LC_ALL=C   # this shell only (not exported: the worker keeps the user locale)
 
@@ -27,6 +35,7 @@ ST="$H/status"
 LOGS="$H/logs"
 PIDF="$RUN/helper.pid"
 SETUP="${HELPER_SETUP_SH:-$ROOT/worker/setup.sh}"
+DICTATE="${HELPER_DICTATE_SH:-$ROOT/worker/dictate-install.sh}"
 POLL="${HELPER_POLL_SEC:-1}"
 KEEP=30
 MAX_REQ_BYTES=4096
@@ -55,13 +64,52 @@ valid_id() {
 }
 
 allowed() {
-  case "$1" in detect|setup|start|stop|uninstall|cancel|start_gpu) return 0 ;; *) return 1 ;; esac
+  case "$1" in
+    detect|setup|start|stop|uninstall|cancel|start_gpu) return 0 ;;
+    dictate_enable|dictate_turn_off|dictate_uninstall|dictate_shortcuts|dictate_autostart|dictate_open) return 0 ;;
+    dictate_open_settings) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+dictate_mode() {  # action -> the mode worker/dictate-install.sh understands (empty: not a dictation action)
+  case "$1" in
+    dictate_enable) echo enable ;; dictate_turn_off) echo turn_off ;; dictate_uninstall) echo uninstall ;;
+    dictate_shortcuts) echo set_shortcuts ;; dictate_autostart) echo set_autostart ;; dictate_open) echo open ;;
+    dictate_open_settings) echo open_settings ;;
+  esac
 }
 
 heartbeat() {  # alive = epoch seconds; worker.state = whether run/worker.pid is a live process (cheap, every poll)
   put "$H/alive" "$(date +%s)"
   _wp=$(cat "$RUN/worker.pid" 2>/dev/null)
   if [ -n "$_wp" ] && kill -0 "$_wp" 2>/dev/null; then put "$H/worker.state" running; else put "$H/worker.state" stopped; fi
+}
+
+publish_dictate() {  # change 42i: run/helper/dictate.json — the only channel the app has for the app's own state
+  [ -f "$DICTATE" ] || return 0
+  # The status script is a fresh process (pgrep/ps, command lookups, sed/tr/date), so the poll refreshes the file
+  # at most every 5 s: the card re-fetches after every action and `finish` forces an immediate refresh, so 5 s is
+  # only the "config edited by hand" latency. Without this the helper forked ~20 processes every second, forever.
+  _now=$(date +%s)
+  [ $((_now - ${_DICTATE_SEC:-0})) -lt 5 ] && return 0
+  _DICTATE_SEC=$_now
+  _json=$(sh "$DICTATE" status 2>/dev/null)
+  case "$_json" in
+    "{"*"}") ;;
+    *) log "dictate state unreadable; dictate.json left as it was"; return 0 ;;
+  esac
+  # The second dictate key's target language is read from the owner's config by the installer. Older state (or a
+  # status without that field) still publishes a default, so the card always has something to show.
+  case "$_json" in
+    *'"translate_target"'*) ;;
+    *) _json="${_json%?}, \"translate_target\": \"en\"}" ;;   # %? drops the closing brace
+  esac
+  case "$_json" in
+    *'"kde_settings"'*) ;;
+    *) _json="${_json%?}, \"kde_settings\": false}" ;;         # absent: the card disables the link
+  esac
+  put "$H/dictate.json" "$_json"
 }
 
 interrupted() {  # at start: actions a previous helper left running are failed (their runner is gone)
@@ -150,7 +198,13 @@ label() {
     check_python) echo "Checking Python" ;; create_env) echo "Creating environment" ;;
     install) echo "Installing mlx-whisper" ;; start_worker) echo "Starting worker" ;;
     stop_worker) echo "Stopping worker" ;; remove_env) echo "Removing environment" ;;
-    detect) echo "Detecting this machine" ;; start_gpu) echo "Starting GPU worker" ;; *) echo "$1" ;;
+    detect) echo "Detecting this machine" ;; start_gpu) echo "Starting GPU worker" ;;
+    # change 42i (dictation setup card): these labels are what the card renders, verbatim
+    app) echo "Whisper Dictate app" ;; menu_entry) echo "Application menu entry" ;;
+    shortcuts) echo "Shortcuts" ;; autostart) echo "Autostart" ;;
+    start) echo "Start" ;; stop) echo "Stop" ;; settings) echo "Settings" ;;
+    open) echo "Keyboard settings" ;; open_app) echo "Open app" ;;
+    *) echo "$1" ;;
   esac
 }
 
@@ -159,6 +213,11 @@ steps_for() {
     setup) echo "check_python create_env install start_worker" ;;
     start) echo "start_worker" ;; stop) echo "stop_worker" ;; uninstall) echo "stop_worker remove_env" ;;
     detect) echo "detect" ;; start_gpu) echo "start_gpu" ;;
+    dictate_enable) echo "app menu_entry shortcuts autostart start" ;;
+    dictate_turn_off) echo "stop shortcuts autostart" ;;
+    dictate_uninstall) echo "stop app menu_entry shortcuts autostart settings" ;;
+    dictate_shortcuts) echo "shortcuts" ;; dictate_autostart) echo "autostart" ;;
+    dictate_open) echo "open_app" ;; dictate_open_settings) echo "open" ;;
   esac
 }
 
@@ -182,6 +241,13 @@ set_step() {  # key status
 }
 
 step_cmd() {  # step reuse
+  _dm=$(dictate_mode "$A_ACTION")                 # change 42i: dictation steps live in their own installer
+  if [ -n "$_dm" ]; then
+    DICTATE_APP_URL="$D_APP_URL" DICTATE_CHORD_DICTATE="$D_CHORD_D" DICTATE_CHORD_TRANSLATE="$D_CHORD_T" \
+      DICTATE_AUTOSTART="$D_AUTOSTART" DICTATE_REMOVE_SETTINGS="$D_REMOVE_SETTINGS" \
+      sh "$DICTATE" step "$_dm" "$1"
+    return $?
+  fi
   case "$1" in
     check_python) REUSE_ENV=$2 sh "$SETUP" check-python ;;
     create_env) if [ "$2" = 1 ]; then echo "reusing the existing env"; else REUSE_ENV=0 sh "$SETUP" create-env; fi ;;
@@ -198,6 +264,8 @@ step_cmd() {  # step reuse
 finish() {  # status [error]
   A_STATUS=$1; A_ERROR=${2:-}
   detect >> "$LOG" 2>&1 || true            # host.json is fresh when the app sees the final status
+  _DICTATE_SEC=""                          # force a refresh after a dictation action
+  publish_dictate > /dev/null 2>&1 || true
   A_FINISHED=$(now_iso)
   write_action
 }
@@ -244,6 +312,8 @@ cleanup() {  # created: remove a .worker-env/ that this setup created (cancel or
 
 # --- requests ---
 CUR_PID=""; CUR_ID=""
+# change 42i: the dictation payload of the action this process runs (set in the _action branch)
+D_APP_URL=""; D_CHORD_D=""; D_CHORD_T=""; D_AUTOSTART=1; D_REMOVE_SETTINGS=0
 
 reject() {  # id action error
   A_ID=$1; A_ACTION=$2; A_STATUS=failed; A_ERROR=$3; A_STEPS=""; A_STARTED=$(now_iso); A_FINISHED=$A_STARTED
@@ -259,6 +329,11 @@ handle() {  # file pass(cancel|other)
   if [ "$size" -gt "$MAX_REQ_BYTES" ]; then rm -f "$f"; reject "$id" "" "rejected: request too large"; return; fi
   body=$(tr -d '\n\r' < "$f")
   field() { printf '%s' "$body" | sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([a-z0-9_-]*\)".*/\1/p' | head -n 1; }
+  # change 42i: a dictation request carries a few free-form values. They are read out of the JSON and passed
+  # to worker/dictate-install.sh as environment variables (never into a command line); that script validates
+  # every one of them against a fixed whitelist before it writes a file.
+  vfield() { printf '%s' "$body" | sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1; }
+  tfield() { printf '%s' "$body" | grep -q '"'"$1"'"[[:space:]]*:[[:space:]]*true' && echo 1 || echo 0; }
   action=$(field action); bid=$(field id)
   if [ "$2" = cancel ] && [ "$action" != cancel ]; then return; fi
   if [ "$2" = other ] && [ "$action" = cancel ]; then return; fi
@@ -285,10 +360,18 @@ handle() {  # file pass(cancel|other)
   if [ -n "$CUR_ID" ]; then reject "$id" "$action" "another action is running"; return; fi
   reuse=0
   printf '%s' "$body" | grep -q '"reuse_env"[[:space:]]*:[[:space:]]*true' && reuse=1
+  d_app=""; d_chord_d=""; d_chord_t=""; d_auto=1; d_remove=0
+  if [ -n "$(dictate_mode "$action")" ]; then
+    d_app=$(vfield app_url)
+    d_chord_d=$(vfield dictate)
+    d_chord_t=$(vfield translate)
+    if printf '%s' "$body" | grep -q '"autostart"'; then d_auto=$(tfield autostart); fi
+    d_remove=$(tfield remove_settings)
+  fi
   A_ID=$id; A_ACTION=$action; A_STATUS=running; A_ERROR=""; A_STARTED=$(now_iso); A_FINISHED=""; A_STEPS=""
   for k in $(steps_for "$action"); do A_STEPS="$A_STEPS $k=pending"; done
   write_action
-  sh "$SELF" _action "$id" "$action" "$reuse" &
+  sh "$SELF" _action "$id" "$action" "$reuse" "$d_app" "$d_chord_d" "$d_chord_t" "$d_auto" "$d_remove" &
   CUR_PID=$!; CUR_ID=$id
   log "started $id: $action (pid $CUR_PID)"
 }
@@ -327,8 +410,10 @@ loop() {
   interrupted
   heartbeat
   detect > /dev/null 2>&1 &
+  publish_dictate
   while :; do
     heartbeat
+    publish_dictate
     reap
     for f in "$REQ"/*.json; do [ -e "$f" ] || [ -L "$f" ] && handle "$f" cancel; done
     for f in "$REQ"/*.json; do [ -e "$f" ] || [ -L "$f" ] && handle "$f" other; done
@@ -369,6 +454,7 @@ case "${1:-}" in
     loop ;;
   _action)
     valid_id "${2:-}" && allowed "${3:-}" || exit 2
+    D_APP_URL=${5:-}; D_CHORD_D=${6:-}; D_CHORD_T=${7:-}; D_AUTOSTART=${8:-1}; D_REMOVE_SETTINGS=${9:-0}
     run_action "$2" "$3" "${4:-0}" ;;
   *)
     echo "usage: $0 start|stop|status|run"; exit 2 ;;

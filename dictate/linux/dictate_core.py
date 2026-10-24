@@ -1,0 +1,1966 @@
+"""Whisper Dictate (Linux) — the shared engine behind the floating app and the headless script.
+
+Deliberately **no PyGObject import here**: `--self-test`, the unit tests and the headless fallback must
+run without a display, and `dictate.sh` shares the same config file, log and exit codes.
+
+Every path is derived from the environment at call time (`HOME`, `XDG_*`), so tests can point the whole
+engine at a sandbox without guesswork. Nothing in this module installs packages, records without a
+recorder binary on `PATH`, or writes the transcript or the password to the log.
+
+Exit codes (unchanged from `dictate.sh`):
+0 ok · 1 usage/config/dependency · 2 recording · 3 app/HTTP · 4 nothing heard.
+"""
+from __future__ import annotations
+
+import array
+import contextlib
+import dataclasses
+import http.client
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+APP_NAME = "Whisper Dictate"
+VERSION = "1.0.0"
+
+EXIT_OK = 0
+EXIT_USAGE = 1
+EXIT_RECORDING = 2
+EXIT_APP = 3
+EXIT_NOTHING = 4
+
+DEFAULTS = {
+    "APP_URL": "http://127.0.0.1:8010",
+    "PASSWORD": "",
+    "MODEL": "large-v3-turbo",
+    "LANGUAGE": "auto",
+    "MAX_SECONDS": 300,
+    "TRANSLATE_TARGET": "en",
+}
+KNOWN_KEYS = tuple(DEFAULTS)
+REQUEST_TIMEOUT = 180          # the app waits for the job, so this covers a whole transcription
+VOCAB_TIMEOUT = 10
+HEALTH_TIMEOUT = 5
+MIN_WAV_BYTES = 3200           # below this the take is "too short", as in dictate.sh
+
+# The target the second shortcut translates into. This tuple must stay identical to the server's
+# allowlist (P8 translate targets); English names are carried locally so the picker needs no network.
+TRANSLATE_TARGETS = ("en", "ar", "fr", "es", "de", "it", "pt", "nl", "tr", "ru", "uk", "pl", "fa",
+                     "ur", "hi", "zh", "ja", "ko", "he", "sv", "id", "cs", "ro", "el", "vi", "th")
+TRANSLATE_TARGET_NAMES = {
+    "en": "English", "ar": "Arabic", "fr": "French", "es": "Spanish", "de": "German",
+    "it": "Italian", "pt": "Portuguese", "nl": "Dutch", "tr": "Turkish", "ru": "Russian",
+    "uk": "Ukrainian", "pl": "Polish", "fa": "Persian", "ur": "Urdu", "hi": "Hindi",
+    "zh": "Chinese", "ja": "Japanese", "ko": "Korean", "he": "Hebrew", "sv": "Swedish",
+    "id": "Indonesian", "cs": "Czech", "ro": "Romanian", "el": "Greek", "vi": "Vietnamese",
+    "th": "Thai",
+}
+DEFAULT_TRANSLATE_TARGET = "en"
+
+
+def translate_target_name(code: str) -> str:
+    """The English name of a target code; unknown codes read as English (never crash)."""
+    return TRANSLATE_TARGET_NAMES.get(str(code or "").strip().lower(),
+                                      TRANSLATE_TARGET_NAMES[DEFAULT_TRANSLATE_TARGET])
+
+
+def translate_targets_ordered() -> list[tuple[str, str]]:
+    """(code, English name) for the picker: English first, then alphabetical."""
+    rest = sorted(((code, name) for code, name in TRANSLATE_TARGET_NAMES.items()
+                   if code != DEFAULT_TRANSLATE_TARGET), key=lambda pair: pair[1])
+    return [(DEFAULT_TRANSLATE_TARGET, TRANSLATE_TARGET_NAMES[DEFAULT_TRANSLATE_TARGET])] + rest
+
+CONFIG_HEADER = (
+    "# Whisper Dictate — Linux. Read by both the app and dictate.sh.\n"
+    "# Keep the mode 0600: it may hold the app's access password.\n"
+    "\n"
+    "# Where the app listens (no trailing slash).\n"
+)
+
+
+# --------------------------------------------------------------------------- paths
+def _home() -> str:
+    return os.environ.get("HOME") or os.path.expanduser("~") or "/tmp"
+
+
+def _xdg(var: str, default: str) -> str:
+    value = os.environ.get(var)
+    return value if value else os.path.join(_home(), default)
+
+
+def config_path() -> str:
+    return os.path.join(_xdg("XDG_CONFIG_HOME", ".config"), "whisper-asr", "dictate.conf")
+
+
+def runtime_dir() -> str:
+    """The take directory dictate.sh already uses (WAV, recorder output, take lock)."""
+    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return os.path.join(base, "whisper-asr-dictate")
+
+
+def app_runtime_dir() -> str:
+    """The app's own runtime dir: command socket + pid file (shared by every entry point)."""
+    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return os.path.join(base, "whisper-asr")
+
+
+def state_dir() -> str:
+    return os.path.join(_xdg("XDG_STATE_HOME", ".local/state"), "whisper-asr")
+
+
+def log_path() -> str:
+    return os.path.join(state_dir(), "dictate.log")
+
+
+def failed_wav_path() -> str:
+    return os.path.join(state_dir(), "failed.wav")
+
+
+def data_dir() -> str:
+    """Where the installer puts the app's siblings: dictate_core.py, icons/."""
+    base = os.environ.get("XDG_DATA_HOME") or os.path.join(_home(), ".local", "share")
+    return os.path.join(base, "whisper-dictate")
+
+
+def socket_path() -> str:
+    return os.path.join(app_runtime_dir(), "dictate.sock")
+
+
+def pid_path() -> str:
+    return os.path.join(app_runtime_dir(), "dictate.pid")
+
+
+def _ensure_dir(path: str, mode: int = 0o700) -> None:
+    if path:
+        os.makedirs(path, mode=mode, exist_ok=True)
+
+
+# --------------------------------------------------------------------------- log / notifications
+def log(message: str, *, secret: str | None = None, path: str | None = None) -> None:
+    """Append one diagnostics line. Never called with a transcript; `secret` is scrubbed anyway."""
+    text = str(message).replace("\n", " ")
+    if secret:
+        text = text.replace(secret, "***")
+    target = path or log_path()
+    try:
+        _ensure_dir(os.path.dirname(target))
+        with open(target, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}\n")
+    except OSError:
+        pass
+
+
+def notifications_available() -> bool:
+    return shutil.which("notify-send") is not None
+
+
+def notify(body: str, timeout_ms: int = 3000, *, title: str = "Dictation",
+           logger=log) -> bool:
+    """The script's toast shape: `notify-send -a "Whisper Dictate" -t N "Dictation" <body>`."""
+    exe = shutil.which("notify-send")
+    if not exe:
+        logger("notify-send missing; notification skipped")
+        return False
+    try:
+        subprocess.run([exe, "-a", APP_NAME, "-t", str(int(timeout_ms)), title, str(body)],
+                       timeout=10, capture_output=True, check=False)
+        return True
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger(f"notify-send failed: {exc.__class__.__name__}")
+        return False
+
+
+# --------------------------------------------------------------------------- config
+class ConfigError(Exception):
+    """A config that must stop the take (exit code 1), with the script's wording."""
+
+    exit_code = EXIT_USAGE
+
+
+_ASSIGN_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+_SAFE_VALUE_RE = re.compile(r"^[A-Za-z0-9_@%+=:,./-]*$")
+
+
+def shell_quote(value: str) -> str:
+    text = "" if value is None else str(value)
+    if _SAFE_VALUE_RE.match(text):
+        return text
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def _strip_shell_comment(raw: str) -> str:
+    """Drop a `#` comment only where the shell would: at the start of a word, outside quotes."""
+    quote = None
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+        elif char == "#" and (index == 0 or raw[index - 1] in " \t"):
+            return raw[:index]
+        index += 1
+    return raw
+
+
+def shell_value(raw: str) -> str:
+    """Read a shell assignment's value the way `dictate.sh` sourcing the file would."""
+    text = _strip_shell_comment(raw).strip()
+    if not text:
+        return ""
+    try:
+        parts = shlex.split(text)
+    except ValueError:
+        return text
+    return " ".join(parts)
+
+
+def read_config_lines(path: str) -> list[str]:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().splitlines()
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise ConfigError(f"cannot read {path}: {exc.strerror or exc}") from exc
+
+
+@dataclasses.dataclass
+class Config:
+    app_url: str = DEFAULTS["APP_URL"]
+    password: str = DEFAULTS["PASSWORD"]
+    model: str = DEFAULTS["MODEL"]
+    language: str = DEFAULTS["LANGUAGE"]
+    max_seconds: int = DEFAULTS["MAX_SECONDS"]
+    translate_target: str = DEFAULT_TRANSLATE_TARGET
+    exists: bool = False
+
+    # -- reading -----------------------------------------------------------------
+    @classmethod
+    def load(cls, path: str | None = None) -> "Config":
+        path = path or config_path()
+        if not os.path.exists(path):
+            return cls(exists=False)
+        try:
+            mode = stat.S_IMODE(os.stat(path).st_mode)
+        except OSError as exc:
+            raise ConfigError(f"cannot read the mode of {path} (stat failed): {exc.strerror}") from exc
+        if mode & 0o077:
+            raise ConfigError(
+                f"config {path} is group/world accessible (mode {mode:o}) — run: chmod 600 {path}")
+        values = dict(DEFAULTS)
+        for line in read_config_lines(path):
+            match = _ASSIGN_RE.match(line)
+            if match and match.group(1) in values:
+                values[match.group(1)] = shell_value(match.group(2))
+        cfg = cls(app_url=values["APP_URL"], password=values["PASSWORD"], model=values["MODEL"],
+                  language=values["LANGUAGE"], max_seconds=values["MAX_SECONDS"],
+                  translate_target=values["TRANSLATE_TARGET"], exists=True)
+        cfg.validate()
+        return cfg
+
+    # -- validation --------------------------------------------------------------
+    def validate(self) -> "Config":
+        self.app_url = str(self.app_url or "").strip()
+        if not self.app_url.startswith(("http://", "https://")):
+            raise ConfigError(f"APP_URL in {config_path()} must start with http:// or https://")
+        self.app_url = self.app_url.rstrip("/")
+        self.password = str(self.password or "")
+        self.model = str(self.model or "").strip()
+        if not self.model:
+            raise ConfigError(f"MODEL in {config_path()} must not be empty")
+        self.language = str(self.language or "auto").strip().lower()
+        if not re.fullmatch(r"[a-z]+", self.language or ""):
+            raise ConfigError(f"LANGUAGE in {config_path()} must be a language code or auto")
+        try:
+            self.max_seconds = int(self.max_seconds)
+        except (TypeError, ValueError):
+            raise ConfigError(
+                f"MAX_SECONDS in {config_path()} must be a number of seconds (0 = no limit)") from None
+        if self.max_seconds < 0:
+            raise ConfigError(f"MAX_SECONDS in {config_path()} must not be negative")
+        raw_target = str(self.translate_target or "").strip().lower()
+        if raw_target and raw_target not in TRANSLATE_TARGET_NAMES:
+            # A config from another build (or a typo) must never block dictation: fall back, say so.
+            log(f"TRANSLATE_TARGET {self.translate_target!r} is not supported; using "
+                f"{DEFAULT_TRANSLATE_TARGET}")
+            raw_target = DEFAULT_TRANSLATE_TARGET
+        self.translate_target = raw_target or DEFAULT_TRANSLATE_TARGET
+        return self
+
+    def endpoint(self, mode: str = "dictate") -> str:
+        return "/v1/audio/translations" if mode == "translate" else "/v1/audio/transcriptions"
+
+    def host_port(self) -> str:
+        return self.app_url.split("://", 1)[-1]
+
+    # -- writing -----------------------------------------------------------------
+    def save(self, path: str | None = None) -> None:
+        """Atomic write (same dir + os.replace), mode 0600, unknown keys and comments kept."""
+        path = path or config_path()
+        directory = os.path.dirname(path) or "."
+        _ensure_dir(directory)
+        values = {
+            "APP_URL": self.app_url,
+            "PASSWORD": self.password,
+            "MODEL": self.model,
+            "LANGUAGE": self.language,
+            "MAX_SECONDS": str(int(self.max_seconds)),
+            "TRANSLATE_TARGET": self.translate_target,
+        }
+        lines = read_config_lines(path)
+        if not lines:
+            lines = CONFIG_HEADER.splitlines()
+        out: list[str] = []
+        seen: set[str] = set()
+        for line in lines:
+            match = _ASSIGN_RE.match(line)
+            if match and match.group(1) in values:
+                key = match.group(1)
+                seen.add(key)
+                out.append(f"{key}={shell_quote(values[key])}")
+            else:
+                out.append(line)
+        missing = [key for key in KNOWN_KEYS if key not in seen]
+        if missing:
+            if out and out[-1].strip():
+                out.append("")
+            out.extend(f"{key}={shell_quote(values[key])}" for key in missing)
+        text = "\n".join(out).rstrip("\n") + "\n"
+
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".dictate.conf.", suffix=".tmp")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+        with contextlib.suppress(OSError):
+            dir_fd = os.open(directory, os.O_DIRECTORY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        self.exists = True
+
+
+# --------------------------------------------------------------------------- shortcuts
+_MODIFIERS = {"meta": "Meta", "super": "Meta", "win": "Meta", "ctrl": "Ctrl", "control": "Ctrl",
+              "alt": "Alt", "shift": "Shift"}
+_NAMED_KEYS = {
+    "space", "tab", "escape", "esc", "enter", "return", "backspace", "delete", "insert", "home", "end",
+    "pageup", "pagedown", "up", "down", "left", "right", "print", "pause", "menu", "capslock",
+    "mediaplay", "medianext", "mediaprev", "mediastop", "volumeup", "volumedown", "mute",
+}
+_KEY_ALIASES = {"esc": "Escape", "return": "Enter", "pageup": "PageUp", "pagedown": "PageDown",
+                "space": "Space", "up": "Up", "down": "Down", "left": "Left", "right": "Right",
+                "tab": "Tab", "backspace": "Backspace", "delete": "Delete", "insert": "Insert",
+                "home": "Home", "end": "End", "print": "Print", "pause": "Pause", "menu": "Menu",
+                "capslock": "CapsLock", "enter": "Enter", "escape": "Escape"}
+_FN_KEY_RE = re.compile(r"^F([1-9]|1\d|2\d|3[0-5])$", re.IGNORECASE)
+
+
+def parse_chord(text: str) -> tuple[str, ...]:
+    """Validate `Meta+Alt+D`: one or more modifiers and exactly one key. Raises ValueError."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("a shortcut needs a modifier and a key")
+    parts = [part.strip() for part in text.split("+")]
+    if any(not part for part in parts):
+        raise ValueError(f"not a shortcut: {text!r}")
+    mods: list[str] = []
+    key: str | None = None
+    for part in parts:
+        low = part.lower()
+        if low in _MODIFIERS:
+            mod = _MODIFIERS[low]
+            if mod not in mods:
+                mods.append(mod)
+            continue
+        if key is not None:
+            raise ValueError(f"not a shortcut: {text!r} (one key only)")
+        if len(part) == 1 and part.isprintable():
+            key = part.upper() if part.isalpha() else part
+        elif low in _NAMED_KEYS:
+            key = _KEY_ALIASES.get(low, part[:1].upper() + part[1:].lower())
+        elif _FN_KEY_RE.match(part):
+            key = part.upper()
+        else:
+            raise ValueError(f"not a shortcut: {text!r} (unknown modifier or key {part!r})")
+    if not mods:
+        raise ValueError(f"not a shortcut: {text!r} (needs Meta, Ctrl, Alt or Shift)")
+    if key is None:
+        raise ValueError(f"not a shortcut: {text!r} (needs a key)")
+    return tuple(mods + [key])
+
+
+def validate_chord(text: str) -> bool:
+    try:
+        parse_chord(text)
+    except ValueError:
+        return False
+    return True
+
+
+def format_chord(chord) -> str:
+    return "+".join(chord)
+
+
+# --------------------------------------------------------------------------- processes / lock
+def pid_alive(pid) -> bool:
+    """A zombie counts as dead: its parent may never reap it."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0 or not os.path.isdir(f"/proc/{pid}"):
+        return False
+    try:
+        with open(f"/proc/{pid}/status", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("State:"):
+                    return "Z" not in line.split()[1:2]
+    except OSError:
+        return True
+    return True
+
+
+def read_pid(path: str | None = None) -> int | None:
+    try:
+        with open(path or pid_path(), encoding="utf-8") as f:
+            return int(f.read().strip() or 0) or None
+    except (OSError, ValueError):
+        return None
+
+
+def write_pid(path: str | None = None) -> None:
+    target = path or pid_path()
+    directory = os.path.dirname(target)
+    _ensure_dir(directory)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".dictate.pid.", suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(f"{os.getpid()}\n")
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def remove_pid(path: str | None = None) -> None:
+    with contextlib.suppress(OSError):
+        os.unlink(path or pid_path())
+
+
+class TakeLock:
+    """The lock dictate.sh already uses, so a script and the app can never record at once."""
+
+    def __init__(self, path: str | None = None, logger=log):
+        self.path = path or os.path.join(runtime_dir(), "lock")
+        self._logger = logger
+        self._held = False
+
+    @property
+    def held(self) -> bool:
+        return self._held
+
+    def _create(self) -> bool:
+        try:
+            os.mkdir(self.path, 0o700)
+        except FileExistsError:
+            return False
+        except OSError as exc:
+            self._logger(f"cannot take the lock {self.path}: {exc.strerror}")
+            return False
+        try:
+            with open(os.path.join(self.path, "pid"), "w", encoding="utf-8") as f:
+                f.write(f"{os.getpid()}\n")
+        except OSError:
+            return False
+        self._held = True
+        return True
+
+    def acquire(self) -> bool:
+        _ensure_dir(os.path.dirname(self.path))
+        if self._create():
+            return True
+        holder = None
+        for _ in range(20):                      # a just-taken lock may not have its pid yet
+            holder = read_pid(os.path.join(self.path, "pid"))
+            if holder:
+                break
+            time.sleep(0.1)
+        if holder and pid_alive(holder):
+            self._logger(f"busy (lock held by pid {holder}); ignoring this press")
+            return False
+        self._logger(f"removing a stale lock (pid {holder or 'unknown'})")
+        shutil.rmtree(self.path, ignore_errors=True)
+        return self._create()
+
+    def release(self) -> None:
+        if self._held:
+            shutil.rmtree(self.path, ignore_errors=True)
+        self._held = False
+
+
+# --------------------------------------------------------------------------- recording
+class MissingTool(Exception):
+    """A dependency is absent: exit code 1."""
+
+
+class RecorderError(Exception):
+    """pw-record could not record: exit code 2."""
+
+
+class Recorder:
+    def __init__(self, wav: str | None = None, logger=log):
+        self.logger = logger
+        self.wav_path = wav or os.path.join(runtime_dir(), "rec.wav")
+        self._proc: subprocess.Popen | None = None
+        self._out = None
+        self._out_path = os.path.join(os.path.dirname(self.wav_path), "rec.out")
+        self.started_mono = 0.0
+        self.started_wall = 0
+
+    def start(self) -> None:
+        exe = shutil.which("pw-record")
+        if not exe:
+            raise MissingTool("missing pw-record — it comes with PipeWire")
+        _ensure_dir(os.path.dirname(self.wav_path))
+        with contextlib.suppress(OSError):
+            os.unlink(self.wav_path)
+        try:
+            self._out = open(self._out_path, "wb")
+            self._proc = subprocess.Popen(
+                [exe, "--format=s16", "--rate=16000", "--channels=1", self.wav_path],
+                stdout=self._out, stderr=subprocess.STDOUT)
+        except OSError as exc:
+            self._close_out()
+            raise RecorderError(f"pw-record could not start: {exc.strerror or exc}") from exc
+        time.sleep(0.3)                          # give it a moment to fail (no PipeWire / no mic)
+        if self._proc.poll() is not None:
+            detail = self._output_tail()
+            with contextlib.suppress(OSError):
+                os.unlink(self.wav_path)
+            self._close_out()
+            raise RecorderError("pw-record didn't start" + (f": {detail}" if detail else ""))
+        self.started_mono = time.monotonic()
+        self.started_wall = int(time.time())
+        self.logger(f"recording started (pid {self._proc.pid}, {os.path.basename(self.wav_path)})")
+
+    def _output_tail(self) -> str:
+        try:
+            with open(self._out_path, "rb") as f:
+                lines = f.read().decode("utf-8", "replace").strip().splitlines()
+            return lines[-1] if lines else ""
+        except OSError:
+            return ""
+
+    def _close_out(self) -> None:
+        if self._out is not None:
+            with contextlib.suppress(OSError):
+                self._out.close()
+        self._out = None
+
+    def elapsed(self) -> float:
+        if not self.started_mono:
+            return 0.0
+        return max(0.0, time.monotonic() - self.started_mono)
+
+    def _wait(self, seconds: float, proc: subprocess.Popen | None = None) -> bool:
+        proc = proc if proc is not None else self._proc
+        if proc is None:
+            return True
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                return True
+            time.sleep(0.1)
+        return proc.poll() is not None
+
+    def stop(self) -> None:
+        """SIGINT (pw-record flushes the WAV), then TERM, then KILL — as dictate.sh does."""
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.send_signal(2)              # SIGINT
+            if not self._wait(2.0, proc):
+                self.logger("pw-record ignored SIGINT; sending TERM")
+                with contextlib.suppress(OSError):
+                    proc.terminate()
+                if not self._wait(0.5, proc):
+                    self.logger("pw-record ignored TERM; killing it (the WAV header may be incomplete)")
+                    with contextlib.suppress(OSError):
+                        proc.kill()
+                    self._wait(0.5, proc)
+        self._close_out()
+
+    @property
+    def running(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+
+# --------------------------------------------------------------------------- level meter
+MIN_BAR = 6
+MAX_BAR = 22
+_LEVEL_GAIN = 6.0
+
+
+def _read_wav_tail(path: str, samples: int) -> array.array:
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return array.array("h")
+    if size <= 44:
+        return array.array("h")
+    start = max(44, size - max(1, int(samples)) * 2)
+    if start % 2:
+        start += 1
+    try:
+        with open(path, "rb") as f:
+            f.seek(start)
+            raw = f.read(size - start)
+    except OSError:
+        return array.array("h")
+    if len(raw) % 2:
+        raw = raw[:-1]
+    data = array.array("h")
+    data.frombytes(raw)
+    if sys.byteorder == "big":
+        data.byteswap()
+    return data
+
+
+def bar_height(rms: float) -> int:
+    """A 16-bit RMS value (0..1) -> a bar height between 6 and 22 px."""
+    value = min(1.0, max(0.0, float(rms)) * _LEVEL_GAIN)
+    return MIN_BAR + int(round((MAX_BAR - MIN_BAR) * value))
+
+
+def heights_from_samples(samples, bars: int = 5) -> list[int]:
+    if not samples:
+        return [MIN_BAR] * bars
+    chunk = max(1, len(samples) // bars)
+    heights = []
+    for i in range(bars):
+        part = samples[i * chunk:(i + 1) * chunk]
+        if not part:
+            heights.append(MIN_BAR)
+            continue
+        rms = (sum(float(s) * float(s) for s in part) / len(part)) ** 0.5 / 32768.0
+        heights.append(bar_height(rms))
+    return heights
+
+
+def wav_levels(path: str, bars: int = 5, window: int = 960) -> list[int]:
+    """Five bar heights from the WAV tail; safe on a half-written file."""
+    return heights_from_samples(_read_wav_tail(path, window), bars)
+
+
+# --------------------------------------------------------------------------- HTTP
+@dataclasses.dataclass
+class PostResult:
+    status: str                  # ok | empty | no_text | unauthorized | http_error | unreachable | local_error
+    reason: str = ""             # ok | empty | no-text | unauthorized | worker-offline | no-endpoint | http-error | unreachable | local
+    code: int | None = None
+    text: str = ""
+    message: str = ""
+
+
+def _error_message(payload: bytes) -> str:
+    try:
+        data = json.loads(payload.decode("utf-8", "replace"))
+    except (ValueError, UnicodeDecodeError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    err = data.get("error")
+    if isinstance(err, dict):
+        return str(err.get("message") or err.get("code") or "").strip()
+    if isinstance(err, str):
+        return err.strip()
+    detail = data.get("detail")
+    return detail.strip() if isinstance(detail, str) else ""
+
+
+def _multipart(fields: list[tuple[str, str]], filename: str, audio: bytes) -> tuple[str, bytes]:
+    boundary = "----whisperdictate" + uuid.uuid4().hex
+    body = bytearray()
+    for name, value in fields:
+        body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n"
+                 f"{value}\r\n").encode("utf-8")
+    body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+             f"filename=\"{filename}\"\r\nContent-Type: audio/wav\r\n\r\n").encode("utf-8")
+    body += audio
+    body += f"\r\n--{boundary}--\r\n".encode("utf-8")
+    return boundary, bytes(body)
+
+
+def _unauthorized_message() -> str:
+    return f"the app rejected the password — set PASSWORD in {config_path()} (chmod 600)"
+
+
+def post_audio(config: Config, wav_path: str, mode: str = "dictate", prompt: str = "",
+               timeout: int = REQUEST_TIMEOUT) -> PostResult:
+    """POST the WAV the way dictate.sh does (urllib only): multipart, Bearer only when set."""
+    endpoint = config.endpoint(mode)
+    url = config.app_url + endpoint
+    try:
+        with open(wav_path, "rb") as f:
+            audio = f.read()
+    except OSError as exc:
+        return PostResult("local_error", "local", None, "",
+                          f"the recording could not be read: {exc.strerror or exc}")
+    fields = [("model", config.model), ("response_format", "json")]
+    if config.language and config.language != "auto":
+        fields.append(("language", config.language))
+    if prompt:
+        fields.append(("prompt", prompt))
+    boundary, body = _multipart(fields, os.path.basename(wav_path), audio)
+    request = urllib.request.Request(url, data=body, method="POST")
+    request.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
+    request.add_header("Accept", "application/json")
+    if config.password:
+        request.add_header("Authorization", f"Bearer {config.password}")
+
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = int(getattr(response, "status", 200))
+            payload = response.read(4 * 1024 * 1024)
+    except urllib.error.HTTPError as exc:
+        status = int(exc.code)
+        try:
+            payload = exc.read(1024 * 1024)
+        except Exception:                        # the body is optional detail, never a blocker
+            payload = b""
+        finally:
+            with contextlib.suppress(Exception):
+                exc.close()
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
+        reason = getattr(exc, "reason", None) or exc
+        detail = str(reason).strip()
+        message = f"cannot reach the app at {config.app_url}"
+        if detail:
+            message += f" ({detail})"
+        message += " — is it running? (make status)"
+        return PostResult("unreachable", "unreachable", None, "", message)
+
+    if status == 200:
+        try:
+            data = json.loads(payload.decode("utf-8", "replace"))
+        except (ValueError, UnicodeDecodeError):
+            data = None
+        text = data.get("text") if isinstance(data, dict) else None
+        if not isinstance(text, str):
+            return PostResult("no_text", "no-text", status, "",
+                              "the app's reply had no text (unexpected response)")
+        text = " ".join(text.split())
+        if not text:
+            return PostResult("empty", "empty", status, "",
+                              "nothing was heard — press the key, speak, then press it again")
+        return PostResult("ok", "ok", status, text, "")
+
+    message = _error_message(payload)
+    if status == 401:
+        return PostResult("unauthorized", "unauthorized", status, "", _unauthorized_message())
+    if status == 503:
+        text = "the app has no transcription worker online"
+        if message:
+            text += f" ({message})"
+        text += " — is the GPU worker up? (make status)"
+        return PostResult("http_error", "worker-offline", status, "", text)
+    if status in (404, 405) and mode == "translate" and message in (
+            "", "Method Not Allowed", "Not Found", "Not Found."):
+        return PostResult("http_error", "no-endpoint", status, "",
+                          "this app build has no /v1/audio/translations yet — use the plain "
+                          "dictation key for now")
+    text = f"the app returned HTTP {status}"
+    if message:
+        text += f": {message}"
+    return PostResult("http_error", "http-error", status, "", text)
+
+
+def fetch_vocabulary_prompt(config: Config, timeout: int = VOCAB_TIMEOUT) -> str:
+    """The saved terms in the shape the app itself sends (`Names and terms: …`), capped by budget."""
+    url = config.app_url + "/api/vocabulary"
+    request = urllib.request.Request(url)
+    if config.password:
+        request.add_header("Authorization", f"Bearer {config.password}")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            if int(getattr(response, "status", 200)) != 200:
+                return ""
+            data = json.loads(response.read(1024 * 1024).decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        with contextlib.suppress(Exception):
+            exc.close()
+        log(f"vocabulary unavailable (HTTP {exc.code}); sending no prompt")
+        return ""
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TimeoutError):
+        log("vocabulary unavailable; sending no prompt")
+        return ""
+    if not isinstance(data, dict) or not data.get("on", True):
+        return ""
+    budget = data.get("budget")
+    if not isinstance(budget, int) or budget <= 0:
+        budget = 550
+    block = ""
+    for term in data.get("terms") or []:
+        if not isinstance(term, dict) or not term.get("enabled", True):
+            continue
+        text = " ".join(str(term.get("term") or "").split())
+        if not text:
+            continue
+        separator = ", " if block else "Names and terms: "
+        if len(block) + len(separator) + len(text) > budget:
+            break
+        block += separator + text
+    return block
+
+
+TEXT_TRANSLATE_PATH = "/v1/text/translate"
+
+
+@dataclasses.dataclass
+class TranslateResult:
+    ok: bool
+    text: str = ""
+    code: int | None = None
+    error: str = ""              # the server's own message, or a short local explanation
+
+
+def translate_text(config: Config, text: str, target: str, source: str | None = None,
+                   timeout: int = REQUEST_TIMEOUT) -> TranslateResult:
+    """POST /v1/text/translate — used when the target is not English (the server has the terms)."""
+    body = json.dumps({"text": text, "target": target, "source": source}).encode("utf-8")
+    request = urllib.request.Request(config.app_url + TEXT_TRANSLATE_PATH, data=body, method="POST")
+    request.add_header("Content-Type", "application/json")
+    request.add_header("Accept", "application/json")
+    if config.password:
+        request.add_header("Authorization", f"Bearer {config.password}")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = int(getattr(response, "status", 200))
+            payload = response.read(1024 * 1024)
+    except urllib.error.HTTPError as exc:
+        status = int(exc.code)
+        try:
+            payload = exc.read(1024 * 1024)
+        except Exception:
+            payload = b""
+        finally:
+            with contextlib.suppress(Exception):
+                exc.close()
+        message = _error_message(payload)
+        return TranslateResult(False, code=status,
+                               error=message or f"the app answered HTTP {status}")
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError):
+        return TranslateResult(False, error="the app didn't answer")
+    if status != 200:
+        return TranslateResult(False, code=status,
+                               error=_error_message(payload) or f"the app answered HTTP {status}")
+    try:
+        data = json.loads(payload.decode("utf-8", "replace"))
+    except (ValueError, UnicodeDecodeError):
+        data = None
+    translated = data.get("text") if isinstance(data, dict) else None
+    if not isinstance(translated, str) or not translated.strip():
+        return TranslateResult(False, code=status, error="the app returned no text")
+    return TranslateResult(True, text=" ".join(translated.split()), code=status)
+
+
+def translate_error_message(error: str) -> str:
+    """The owner-facing copy: `Couldn't translate — <server reason>` (never doubled)."""
+    detail = " ".join(str(error or "").split()) or "the app didn't answer"
+    if detail.lower().startswith("couldn't translate"):
+        return detail
+    return f"Couldn't translate — {detail}"
+
+
+def test_connection(config: Config, timeout: int = HEALTH_TIMEOUT) -> dict:
+    """The Settings window's Test: `Connected · model · 96 ms`, wrong password, or unreachable."""
+    url = config.app_url + "/api/health"
+    request = urllib.request.Request(url)
+    request.add_header("Accept", "application/json")
+    if config.password:
+        request.add_header("Authorization", f"Bearer {config.password}")
+    started = time.monotonic()
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = response.read(1024 * 1024)
+    except urllib.error.HTTPError as exc:
+        with contextlib.suppress(Exception):
+            exc.close()
+        if int(exc.code) == 401:
+            return {"ok": False, "reason": "password",
+                    "message": "Wrong password — the app answered 401."}
+        return {"ok": False, "reason": "http", "message": f"The app answered HTTP {exc.code}."}
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError):
+        return {"ok": False, "reason": "unreachable", "message": f"Can't reach {config.app_url}"}
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    try:
+        data = json.loads(payload.decode("utf-8", "replace"))
+    except (ValueError, UnicodeDecodeError):
+        data = {}
+    worker = data.get("worker") if isinstance(data, dict) else None
+    model = None
+    if isinstance(worker, dict):
+        model = worker.get("loaded_model") or worker.get("model")
+    return {"ok": True, "reason": "ok", "model": model or config.model, "ms": elapsed_ms,
+            "message": ""}
+
+
+# --------------------------------------------------------------------------- typing
+def type_text(text: str, clipboard=None, logger=log) -> str | None:
+    """`wtype` first, then the GUI clipboard (or wl-copy). Returns 'typed', 'copied' or None."""
+    if not text:
+        return None
+    exe = shutil.which("wtype")
+    if exe:
+        try:
+            done = subprocess.run([exe, "-"], input=text.encode("utf-8"), timeout=30,
+                                  capture_output=True, check=False)
+            if done.returncode == 0:
+                return "typed"
+        except (OSError, subprocess.SubprocessError):
+            pass
+        logger("wtype failed; falling back to the clipboard")
+    if clipboard is not None:
+        try:
+            if clipboard(text):
+                logger("typed via the clipboard (Gtk)")
+                return "copied"
+        except Exception:                        # a broken clipboard must never lose the take
+            logger("the Gtk clipboard fallback failed")
+    wl_copy = shutil.which("wl-copy")
+    if wl_copy:
+        try:
+            done = subprocess.run([wl_copy], input=text.encode("utf-8"), timeout=30,
+                                  capture_output=True, check=False)
+            if done.returncode == 0:
+                logger("typed via the clipboard (wl-copy)")
+                return "copied"
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
+
+
+def keep_failed_audio(wav_path: str | None) -> str | None:
+    """Keep the take for a manual retry; never overwrite with an empty file."""
+    if not wav_path:
+        return None
+    try:
+        if os.path.getsize(wav_path) <= 0:
+            return None
+    except OSError:
+        return None
+    target = failed_wav_path()
+    if os.path.abspath(wav_path) == os.path.abspath(target):
+        return target
+    try:
+        _ensure_dir(os.path.dirname(target))
+        shutil.copyfile(wav_path, target)
+        log(f"saved the failed take to {target}")
+        return target
+    except OSError:
+        return None
+
+
+# --------------------------------------------------------------------------- take engine
+@dataclasses.dataclass
+class Result:
+    outcome: str
+    exit_code: int = EXIT_OK
+    message: str = ""
+    text: str = ""
+    transcript: str = ""         # the original transcript, kept when only the translation failed
+    typed_via: str = ""
+    duration: float = 0.0
+    kept_wav: str | None = None
+    post: PostResult | None = None
+
+
+_ERROR_OUTCOMES = {
+    "unreachable": "app-unreachable",
+    "unauthorized": "wrong-password",
+    "worker-offline": "worker-offline",
+    "no-endpoint": "no-translate",
+    "http-error": "http-error",
+    "no-text": "http-error",
+    "local": "recorder-failed",
+}
+
+
+class TakeEngine:
+    """One take: start -> listening -> finish (POST) -> deliver (type). Synchronous on purpose.
+
+    The GUI drives it from a worker thread for `finish` and the main loop for `deliver`; the tests and
+    `--self-test` drive it directly. `history` is the state sequence, which is what the tests assert.
+    """
+
+    def __init__(self, config: Config, *, mode: str = "dictate", logger=log, notifier=notify,
+                 clipboard=None, wav: str | None = None, lock: TakeLock | None = None):
+        self.config = config
+        self.mode = "translate" if mode == "translate" else "dictate"
+        self.log = logger
+        self.notify = notifier
+        self.clipboard = clipboard
+        self.state = "idle"
+        self.history: list[str] = []
+        self._recorder: Recorder | None = None
+        self._lock = lock or TakeLock(logger=logger)
+        self._wav = wav
+        self._frozen = 0.0
+        self._last_mode = self.mode
+        self.target = config.translate_target     # frozen when the take starts, like the mode
+        self.last_transcript = ""                 # kept so a failed translation can be retried
+
+    # -- introspection -----------------------------------------------------------
+    @property
+    def wav_path(self) -> str:
+        return self._wav or os.path.join(runtime_dir(), "rec.wav")
+
+    def elapsed(self) -> float:
+        if self.state == "listening" and self._recorder is not None:
+            return self._recorder.elapsed()
+        return self._frozen
+
+    def limit_hit(self) -> bool:
+        return (self.state == "listening" and self.config.max_seconds > 0
+                and self.elapsed() >= self.config.max_seconds)
+
+    # -- state -------------------------------------------------------------------
+    def _transition(self, name: str) -> None:
+        self.history.append(name)
+        self.state = "idle" if name == "cancelled" else name
+
+    def _cleanup(self) -> None:
+        for path in (self.wav_path, os.path.join(runtime_dir(), "rec.out")):
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+
+    def _release(self) -> None:
+        self._lock.release()
+
+    # -- recording ---------------------------------------------------------------
+    def start(self, mode: str | None = None) -> Result | None:
+        if mode:
+            self.mode = "translate" if mode == "translate" else "dictate"
+        if self.state == "listening":
+            return Result("busy", EXIT_OK, "already listening")
+        self.history = []
+        self._last_mode = self.mode
+        self._frozen = 0.0
+        self.target = self.config.translate_target
+        self.last_transcript = ""
+        if not self._lock.acquire():
+            self._transition("busy")
+            self.notify("Already running")
+            return Result("busy", EXIT_OK, "another dictation is already running")
+        recorder = Recorder(self._wav, logger=self.log)
+        try:
+            recorder.start()
+        except MissingTool as exc:
+            self._release()
+            self._transition("config-error")
+            self.log(f"error(1): {exc}")
+            return Result("config-error", EXIT_USAGE, str(exc))
+        except RecorderError as exc:
+            self._release()
+            self._transition("recorder-failed")
+            self.log(f"error(2): {exc}")
+            return Result("recorder-failed", EXIT_RECORDING, str(exc))
+        self._recorder = recorder
+        self._transition("listening")
+        return None
+
+    def cancel(self) -> bool:
+        if self.state != "listening":
+            return False
+        self._stop_recorder()
+        self._cleanup()
+        self._release()
+        self._transition("cancelled")
+        self.notify("Recording discarded")
+        self.log("cancelled")
+        return True
+
+    def _stop_recorder(self) -> None:
+        recorder, self._recorder = self._recorder, None
+        if recorder is not None:
+            self._frozen = recorder.elapsed()
+            recorder.stop()
+
+    # -- finish / deliver --------------------------------------------------------
+    def _complete(self, outcome: str, exit_code: int, message: str, *, keep: bool = False,
+                  duration: float | None = None, post: PostResult | None = None) -> Result:
+        kept = keep_failed_audio(self.wav_path) if keep else None
+        self._cleanup()
+        self._release()
+        self._transition(outcome)
+        self.log(f"error({exit_code}): {message}", secret=self.config.password)
+        return Result(outcome, exit_code, message=message, duration=duration if duration is not None
+                      else self._frozen, kept_wav=kept, post=post)
+
+    def finish(self, *, limit: bool = False) -> Result:
+        """Stop the recorder and POST. Returns outcome 'text' (then call deliver) or a failure."""
+        if self.state != "listening" or self._recorder is None:
+            return Result("idle", EXIT_OK, "nothing is recording")
+        if limit:
+            self._transition("limit-reached")
+        duration = self.elapsed()
+        self._transition("transcribing")
+        self._stop_recorder()
+        self._frozen = duration
+        self.log(f"recording stopped after {duration:.1f}s (mode {self._last_mode})")
+        wav = self.wav_path
+        try:
+            size = os.path.getsize(wav)
+        except OSError:
+            size = 0
+        if size <= 0:
+            return self._complete("recorder-failed", EXIT_RECORDING,
+                                  "no audio was recorded (is the microphone available?)",
+                                  duration=duration)
+        if size < MIN_WAV_BYTES:
+            return self._complete("nothing-heard", EXIT_NOTHING,
+                                  "that was too short — press the key, speak, then press it again",
+                                  duration=duration)
+        if self._last_mode == "translate" and self.target != DEFAULT_TRANSLATE_TARGET:
+            return self._transcribe_and_translate(wav, duration)
+        return self._send(wav, duration, self._last_mode)
+
+    def _post_failure(self, post: PostResult, duration: float, *, wav: str | None = None,
+                      delete_on_success: bool = False) -> Result:
+        if post.status == "empty":
+            if delete_on_success:
+                with contextlib.suppress(OSError):
+                    os.unlink(wav or self.wav_path)
+            return self._complete("nothing-heard", EXIT_NOTHING, post.message, duration=duration,
+                                  post=post)
+        outcome = _ERROR_OUTCOMES.get(post.reason, "http-error")
+        return self._complete(outcome, EXIT_APP, post.message, keep=True, duration=duration,
+                              post=post)
+
+    def _send(self, wav: str, duration: float, mode: str, *, delete_on_success: bool = False) -> Result:
+        prompt = fetch_vocabulary_prompt(self.config)
+        post = post_audio(self.config, wav, mode, prompt=prompt)
+        code = post.code if post.code is not None else "000"
+        try:
+            size = os.path.getsize(wav)
+        except OSError:
+            size = 0
+        self.log(f"POST {self.config.endpoint(mode)} -> HTTP {code} ({duration:.1f}s, {size} bytes, "
+                 f"mode {mode})")
+        if post.status == "ok":
+            self._transition("typing")
+            if delete_on_success:
+                with contextlib.suppress(OSError):
+                    os.unlink(wav)
+            return Result("text", EXIT_OK, text=post.text, duration=duration, post=post)
+        return self._post_failure(post, duration, wav=wav, delete_on_success=delete_on_success)
+    def _transcribe_and_translate(self, wav: str, duration: float, *,
+                                  delete_on_success: bool = False) -> Result:
+        """A non-English target: transcribe with the normal take's fields, then translate the text."""
+        prompt = fetch_vocabulary_prompt(self.config)
+        post = post_audio(self.config, wav, "dictate", prompt=prompt)
+        code = post.code if post.code is not None else "000"
+        self.log(f"POST /v1/audio/transcriptions -> HTTP {code} ({duration:.1f}s, target "
+                 f"{self.target}, translate)")
+        if post.status != "ok":
+            return self._post_failure(post, duration, wav=wav,
+                                      delete_on_success=delete_on_success)
+        self.last_transcript = post.text
+        return self._translate_pending(duration, wav=wav, delete_on_success=delete_on_success)
+
+    def _translate_pending(self, duration: float, *, wav: str | None = None,
+                           delete_on_success: bool = False) -> Result:
+        """Translate the kept transcript. A failure keeps it for the pill's Retry (no re-record)."""
+        source = None if self.config.language == "auto" else self.config.language
+        translated = translate_text(self.config, self.last_transcript, self.target, source)
+        code = translated.code if translated.code is not None else "000"
+        self.log(f"POST {TEXT_TRANSLATE_PATH} -> HTTP {code} ({len(self.last_transcript)} chars, "
+                 f"target {self.target}, source {source or 'auto'})")
+        if translated.ok:
+            self._transition("typing")
+            if delete_on_success:
+                with contextlib.suppress(OSError):
+                    os.unlink(wav or self.wav_path)
+            return Result("text", EXIT_OK, text=translated.text, transcript=self.last_transcript,
+                          duration=duration)
+        message = translate_error_message(translated.error)
+        self._cleanup()
+        self._release()
+        self._transition("translate-failed")
+        self.log(f"error({EXIT_APP}): {message}", secret=self.config.password)
+        return Result("translate-failed", EXIT_APP, message=message,
+                      transcript=self.last_transcript, duration=duration)
+
+    def deliver(self, result: Result) -> Result:
+        """Type (or copy) the text. Runs on the GUI's main thread so Gtk.Clipboard is safe."""
+        if result.outcome != "text" or not result.text:
+            return result
+        via = type_text(result.text, clipboard=self.clipboard, logger=self.log)
+        if via == "typed":
+            self._transition("done-typed")
+            self.log(f"typed {len(result.text)} characters", secret=self.config.password)
+            self._cleanup()
+            self._release()
+            return dataclasses.replace(result, outcome="done-typed", typed_via="typed", exit_code=0)
+        if via == "copied":
+            self._transition("done-copied")
+            self.notify("Copied — press Ctrl+V to paste")
+            self.log(f"copied {len(result.text)} characters", secret=self.config.password)
+            self._cleanup()
+            self._release()
+            return dataclasses.replace(result, outcome="done-copied", typed_via="copied", exit_code=0)
+        message = ("could not type the text (no wtype, and the clipboard failed) — the take is in "
+                   f"{failed_wav_path()}")
+        if os.path.exists(self.wav_path):
+            keep_failed_audio(self.wav_path)
+            self._cleanup()
+            self._release()
+            self._transition("typing-failed")
+            self.log(f"error({EXIT_APP}): {message}")
+            return dataclasses.replace(result, outcome="typing-failed", exit_code=EXIT_APP,
+                                       message=message)
+        return self._complete("typing-failed", EXIT_APP, message)
+
+    def retry(self, mode: str | None = None) -> Result | None:
+        """Re-send the kept failed take, as the pill's Retry does."""
+        wav = failed_wav_path()
+        try:
+            if os.path.getsize(wav) <= 0:
+                return None
+        except OSError:
+            return None
+        self.history = []
+        self._frozen = 0.0
+        self._transition("transcribing")
+        if (mode or self._last_mode) == "translate" and self.target != DEFAULT_TRANSLATE_TARGET:
+            return self._transcribe_and_translate(wav, 0.0, delete_on_success=True)
+        return self._send(wav, 0.0, mode or self._last_mode, delete_on_success=True)
+
+    def retry_translate(self) -> Result | None:
+        """Re-run only the translation step with the transcript we already have (never re-records)."""
+        if not self.last_transcript:
+            return None
+        self.history = []
+        self._frozen = 0.0
+        self._transition("transcribing")
+        return self._translate_pending(0.0)
+
+
+def run_take(config: Config, *, mode: str = "dictate", clipboard=None, logger=log,
+             notifier=notify) -> Result:
+    """A blocking take, used by `--self-test` and any headless caller of the engine."""
+    engine = TakeEngine(config, mode=mode, logger=logger, notifier=notifier, clipboard=clipboard)
+    started = engine.start()
+    if started is not None:
+        return started
+    return engine.deliver(engine.finish())
+
+
+# --------------------------------------------------------------------------- command socket
+VERBS = ("toggle", "translate", "cancel", "status", "settings", "quit")
+
+
+class SocketBusy(Exception):
+    """A live app already owns the command socket."""
+
+
+def _connect(path: str, timeout: float) -> socket.socket:
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(path)
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+def send_verb(verb: str, path: str | None = None, timeout: float = 2.0) -> str | None:
+    """Send one verb to the running app. None means "nobody answered"."""
+    target = path or socket_path()
+    if not os.path.lexists(target):
+        return None
+    try:
+        with _connect(target, timeout) as sock:
+            sock.sendall((verb + "\n").encode("utf-8"))
+            data = sock.recv(4096)
+    except OSError:
+        return None
+    if not data:
+        return None
+    return data.decode("utf-8", "replace").strip()
+
+
+def bind_command_socket(path: str | None = None, logger=log) -> tuple[socket.socket, str]:
+    """Bind the 0600 command socket, taking over a stale one. Raises SocketBusy when live."""
+    target = path or socket_path()
+    _ensure_dir(os.path.dirname(target))
+    taken_over = False
+    if os.path.lexists(target):
+        try:
+            probe = _connect(target, 0.3)
+        except OSError:
+            logger(f"removing a stale socket {target}")
+            with contextlib.suppress(OSError):
+                os.unlink(target)
+            taken_over = True
+        else:
+            probe.close()
+            raise SocketBusy(target)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.bind(target)
+        os.chmod(target, 0o600)
+        sock.listen(8)
+    except OSError:
+        sock.close()
+        raise
+    return sock, "taken-over" if taken_over else "fresh"
+
+
+class CommandServer:
+    """A small threaded Unix-socket server: verbs from shortcuts and from dictate.sh."""
+
+    def __init__(self, handler, path: str | None = None, logger=log):
+        self.handler = handler
+        self.path = path or socket_path()
+        self.logger = logger
+        self.sock: socket.socket | None = None
+        self.how = "fresh"
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> str:
+        self.sock, self.how = bind_command_socket(self.path, logger=self.logger)
+        self._thread = threading.Thread(target=self._serve, name="dictate-socket", daemon=True)
+        self._thread.start()
+        return self.how
+
+    def _serve(self) -> None:
+        assert self.sock is not None
+        self.sock.settimeout(0.5)
+        while not self._stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn: socket.socket) -> None:
+        try:
+            conn.settimeout(2.0)
+            data = b""
+            while b"\n" not in data and len(data) < 256:
+                chunk = conn.recv(256)
+                if not chunk:
+                    break
+                data += chunk
+            verb = data.decode("utf-8", "replace").strip().splitlines()[0].strip() if data else ""
+            if verb not in VERBS:
+                reply = f"error: unknown verb {verb!r}"
+            else:
+                try:
+                    reply = self.handler(verb) or "ok"
+                except Exception as exc:        # a handler bug must not kill the server
+                    self.logger(f"socket handler failed: {exc.__class__.__name__}")
+                    reply = "error: handler failed"
+            conn.sendall((str(reply).rstrip("\n") + "\n").encode("utf-8"))
+        except OSError:
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                conn.close()
+
+    def close(self) -> None:
+        self._stop.set()
+        if self.sock is not None:
+            with contextlib.suppress(OSError):
+                self.sock.close()
+            self.sock = None
+        if self._thread is not None:
+            self._thread.join(timeout=1.5)
+            self._thread = None
+        # Do not unlink a socket another instance has already taken over.
+        try:
+            probe = _connect(self.path, 0.2)
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.unlink(self.path)
+        else:
+            probe.close()
+
+
+# --------------------------------------------------------------------------- installed layout
+def _candidate_dirs(app_file: str | None = None) -> list[str]:
+    here = os.path.dirname(os.path.abspath(app_file or __file__))
+    candidates = [here, data_dir()]
+    env_home = os.environ.get("WHISPER_DICTATE_HOME")
+    if env_home:
+        candidates.append(os.path.abspath(os.path.expanduser(env_home)))
+    unique: list[str] = []
+    for path in candidates:
+        if path not in unique:
+            unique.append(path)
+    return unique
+
+
+def resolve_core_dir(app_file: str | None = None) -> str | None:
+    for directory in _candidate_dirs(app_file):
+        if os.path.isfile(os.path.join(directory, "dictate_core.py")):
+            return directory
+    return None
+
+
+TRAY_ICONS = {
+    "idle": "whisper-dictate-idle-symbolic",
+    "listening": "whisper-dictate-listening-symbolic",
+    "transcribing": "whisper-dictate-busy-symbolic",
+    "error": "whisper-dictate-error-symbolic",
+}
+STOCK_TRAY_ICON = "audio-input-microphone"
+
+
+def icon_path(name: str, icons_dir: str | None = None) -> str | None:
+    if not icons_dir:
+        return None
+    path = os.path.join(icons_dir, f"{name}.svg")
+    return path if os.path.isfile(path) else None
+
+
+def resolve_icons_dir(app_file: str | None = None) -> str | None:
+    for directory in _candidate_dirs(app_file):
+        icons = os.path.join(directory, "icons")
+        if icon_path(TRAY_ICONS["idle"], icons):
+            return icons
+    return None
+
+
+def tray_icon(state: str, icons_dir: str | None = None) -> dict:
+    """The icon name for a tray state, plus a stock fallback when the SVG is missing."""
+    name = TRAY_ICONS.get(state, TRAY_ICONS["idle"])
+    path = icon_path(name, icons_dir)
+    if path:
+        return {"kind": "file", "name": name, "path": path}
+    return {"kind": "stock", "name": STOCK_TRAY_ICON, "missing": name}
+
+
+# --------------------------------------------------------------------------- time formatting
+def mmss(seconds: float) -> str:
+    total = max(0, int(seconds))
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def human_duration(seconds: float) -> str:
+    value = max(0.0, float(seconds))
+    if value < 10:
+        return f"{value:.1f} s"
+    if value < 60:
+        return f"{int(round(value))} s"
+    minutes, secs = divmod(int(round(value)), 60)
+    return f"{minutes}:{secs:02d}"
+
+
+def pill_position(workarea, width: int = 300, height: int = 56, gap: int = 72) -> tuple[int, int]:
+    """Bottom-centre of a monitor work area, `gap` px above its bottom edge."""
+    x, y, wa_width, wa_height = workarea
+    return int(x + (wa_width - width) // 2), int(y + wa_height - height - gap)
+
+
+# --------------------------------------------------------------------------- test support
+class FakeApp:
+    """A tiny stand-in for the FastAPI app, for `--self-test` and the unit tests.
+
+    It serves `/api/vocabulary`, the two transcription endpoints and `/v1/text/translate`, records
+    every request, and can be switched between 200 / 401 / 503 / empty / no-text / 409 / 502 without
+    touching a real app, a text model or a provider key.
+    """
+
+    def __init__(self, *, text: str = "hello from dictation", code: int = 200,
+                 payload: dict | None = None, vocabulary: dict | None = None,
+                 vocab_code: int = 200, translated: str | None = None,
+                 translate_code: int = 200, translate_payload: dict | None = None,
+                 translate_drop: bool = False):
+        self.text = text
+        self.code = code
+        self.payload = payload
+        self.vocab_code = vocab_code
+        self.translated = translated
+        self.translate_code = translate_code
+        self.translate_payload = translate_payload
+        self.translate_drop = translate_drop
+        self.vocabulary = vocabulary if vocabulary is not None else {
+            "on": True, "budget": 550,
+            "terms": [{"term": "Zubeida", "enabled": True}, {"term": "hidden", "enabled": False}],
+        }
+        self.requests: list[dict] = []
+        self._server = None
+        self._thread = None
+        self.url = ""
+
+    def start(self) -> str:
+        import http.server
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_args):     # keep the test output clean
+                pass
+
+            def _record(self, body: bytes = b"") -> None:
+                outer.requests.append({
+                    "method": self.command,
+                    "path": self.path,
+                    "headers": {k.lower(): v for k, v in self.headers.items()},
+                    "body": body,
+                })
+
+            def _reply(self, code: int, payload: dict | str) -> None:
+                raw = (json.dumps(payload) if not isinstance(payload, str) else payload).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):                  # noqa: N802
+                self._record()
+                if self.path == "/api/vocabulary":
+                    self._reply(outer.vocab_code, outer.vocabulary)
+                elif self.path == "/api/health":
+                    self._reply(200, {"status": "healthy",
+                                      "worker": {"online": True, "model": "large-v3-turbo",
+                                                 "loaded_model": "large-v3-turbo"}})
+                else:
+                    self._reply(404, {"error": "not found"})
+
+            def do_POST(self):                 # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length)
+                self._record(body)
+                if self.path.endswith("/text/translate"):
+                    if outer.translate_drop:
+                        self.close_connection = True
+                        return
+                    if outer.translate_code != 200:
+                        self._reply(outer.translate_code,
+                                    outer.translate_payload or {"error": "translation failed"})
+                        return
+                    try:
+                        data = json.loads(body.decode("utf-8", "replace"))
+                    except (ValueError, UnicodeDecodeError):
+                        data = {}
+                    source_text = data.get("text") if isinstance(data, dict) else ""
+                    translated = outer.translated
+                    if translated is None:
+                        translated = f"[translated] {source_text}"
+                    self._reply(200, {"text": translated, "target": data.get("target"),
+                                      "source": data.get("source"), "model": "fake",
+                                      "engine": "local", "skipped": False})
+                    return
+                if outer.code != 200:
+                    self._reply(outer.code, outer.payload or {"error": {"message": "fake failure"}})
+                    return
+                if outer.payload is not None:
+                    self._reply(200, outer.payload)
+                    return
+                self._reply(200, {"text": outer.text})
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server.daemon_threads = True
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        port = self._server.server_address[1]
+        self.url = f"http://127.0.0.1:{port}"
+        return self.url
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+
+    def __enter__(self) -> "FakeApp":
+        self.start()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.stop()
+
+    @property
+    def last_request(self) -> dict | None:
+        return self.requests[-1] if self.requests else None
+
+
+def closed_port_url() -> str:
+    """A URL nothing listens on, for the 'can't reach the app' tests."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    return f"http://127.0.0.1:{port}"
+
+
+# --------------------------------------------------------------------------- sandbox + self-test
+_STUB_PW_RECORD = """#!/usr/bin/env python3
+import signal, struct, sys, time
+out = [a for a in sys.argv[1:] if not a.startswith("-")][-1]
+rate, channels, width = 16000, 1, 2
+frames = bytearray()
+for i in range(rate // 5):                      # 0.2 s of an alternating tone
+    frames += struct.pack("<h", 8000 if i % 2 else -8000)
+header = (b"RIFF" + struct.pack("<I", 36 + len(frames)) + b"WAVEfmt " +
+          struct.pack("<IHHIIHH", 16, 1, channels, rate, rate * channels * width,
+                      channels * width, width * 8) + b"data" + struct.pack("<I", len(frames)))
+with open(out, "wb") as f:
+    f.write(header + frames)
+    f.flush()
+signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+while True:
+    time.sleep(0.05)
+"""
+
+_STUB_WTYPE = """#!/bin/sh
+D="$(dirname "$0")/.."
+cat >> "$D/typed.txt"
+"""
+
+_STUB_NOTIFY = """#!/bin/sh
+D="$(dirname "$0")/.."
+printf '%s\\n' "$*" >> "$D/notify.txt"
+"""
+
+_STUB_SHORT_RECORD = """#!/usr/bin/env python3
+import signal, sys, time
+out = [a for a in sys.argv[1:] if not a.startswith("-")][-1]
+with open(out, "wb") as f:
+    f.write(b"RIFF" + b"WAVE" * 20)
+signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+while True:
+    time.sleep(0.05)
+"""
+
+_ENV_KEYS = ("HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME",
+             "WHISPER_DICTATE_HOME", "PATH")
+
+
+@dataclasses.dataclass
+class Sandbox:
+    root: str
+    home: str
+    run: str
+    bin: str
+    typed: str
+    notify: str
+
+
+@contextlib.contextmanager
+def sandbox():
+    """Temp HOME/XDG + fake binaries on PATH, so a self-test can never touch the owner's setup."""
+    root = tempfile.mkdtemp(prefix="whisper-dictate-selftest.")
+    old = {key: os.environ.get(key) for key in _ENV_KEYS}
+    home = os.path.join(root, "home")
+    run = os.path.join(root, "run")
+    stubs = os.path.join(root, "bin")
+    for path in (home, run, stubs):
+        os.makedirs(path, exist_ok=True)
+    os.chmod(run, 0o700)
+    for name, content in (("pw-record", _STUB_PW_RECORD), ("wtype", _STUB_WTYPE),
+                          ("notify-send", _STUB_NOTIFY)):
+        path = os.path.join(stubs, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.chmod(path, 0o755)
+    os.environ.update({
+        "HOME": home,
+        "XDG_RUNTIME_DIR": run,
+        "XDG_CONFIG_HOME": os.path.join(root, "config"),
+        "XDG_STATE_HOME": os.path.join(root, "state"),
+        "XDG_DATA_HOME": os.path.join(root, "data"),
+        "PATH": stubs + os.pathsep + (old.get("PATH") or ""),
+    })
+    os.environ.pop("WHISPER_DICTATE_HOME", None)
+    box = Sandbox(root=root, home=home, run=run, bin=stubs,
+                  typed=os.path.join(root, "typed.txt"), notify=os.path.join(root, "notify.txt"))
+    open(box.typed, "w").close()
+    open(box.notify, "w").close()
+    try:
+        yield box
+    finally:
+        for key, value in old.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _write_config(app_url: str, *, password: str = "", model: str = "large-v3-turbo",
+                  language: str = "auto", max_seconds: int = 300,
+                  translate_target: str = DEFAULT_TRANSLATE_TARGET) -> Config:
+    config = Config(app_url=app_url, password=password, model=model, language=language,
+                    max_seconds=max_seconds, translate_target=translate_target)
+    config.save()
+    return config
+
+
+def selftest(app_file: str | None = None, stream=None) -> int:
+    """`whisper-dictate --self-test`: the fake-driven sequence, no display, mic or real app."""
+    out = stream or sys.stdout
+    passed = 0
+    failed = 0
+
+    def check(label: str, condition: bool, detail: object = "") -> None:
+        nonlocal passed, failed
+        if condition:
+            passed += 1
+            print(f"PASS  {label}", file=out)
+        else:
+            failed += 1
+            suffix = f" ({detail})" if detail != "" else ""
+            print(f"FAIL  {label}{suffix}", file=out)
+
+    print(f"whisper-dictate self-test {VERSION}", file=out)
+
+    # ---- config, shortcuts, layout, icons, socket (no recorder) ----------------
+    with sandbox() as box:
+        config = _write_config("http://127.0.0.1:8010", password="s3cret", model="large-v3",
+                               language="ar", max_seconds=60, translate_target="ar")
+        path = config_path()
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+        check("config is written 0600", mode == 0o600, oct(mode))
+        loaded = Config.load()
+        check("config round-trip (all six keys)",
+              (loaded.app_url, loaded.password, loaded.model, loaded.language, loaded.max_seconds,
+               loaded.translate_target)
+              == ("http://127.0.0.1:8010", "s3cret", "large-v3", "ar", 60, "ar"))
+        leftovers = [name for name in os.listdir(os.path.dirname(path)) if name.endswith(".tmp")]
+        check("atomic replace leaves no temp file", not leftovers, leftovers)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("# keep me\nSOMETHING_ELSE=1\n")
+        loaded.save()
+        with open(path, encoding="utf-8") as handle:
+            raw = handle.read()
+        check("unknown keys and comments are kept",
+              "# keep me" in raw and "SOMETHING_ELSE=1" in raw)
+        os.chmod(path, 0o644)
+        try:
+            Config.load()
+            check("a group/world-readable config is refused", False)
+        except ConfigError:
+            check("a group/world-readable config is refused", True)
+        config.save()
+
+        check("chord Meta+Alt+D is valid", validate_chord("Meta+Alt+D"))
+        check("chord Ctrl+Shift+Space is valid", validate_chord("Ctrl+Shift+Space"))
+        check("a bare key is rejected", not validate_chord("D"))
+        check("modifiers without a key are rejected", not validate_chord("Meta+Alt"))
+        check("an unknown modifier is rejected", not validate_chord("Hyper+D"))
+
+        icons = resolve_icons_dir(app_file)
+        check("the tray icons resolve", icons is not None)
+        if icons:
+            resolved = tray_icon("listening", icons)
+            check("a state maps to its symbolic SVG",
+                  resolved["kind"] == "file"
+                  and resolved["path"].endswith("whisper-dictate-listening-symbolic.svg"),
+                  resolved)
+        fallback = tray_icon("listening", os.path.join(box.root, "no-icons"))
+        check("a missing icon falls back to a stock name",
+              fallback["kind"] == "stock" and fallback["name"] == STOCK_TRAY_ICON, fallback)
+
+        app_dir = os.path.join(box.root, "app")
+        os.makedirs(app_dir, exist_ok=True)
+        fake_app = os.path.join(app_dir, "whisper-dictate")
+        open(os.path.join(app_dir, "dictate_core.py"), "w").close()
+        check("the core resolves next to the app", resolve_core_dir(fake_app) == app_dir)
+        os.unlink(os.path.join(app_dir, "dictate_core.py"))
+        share = data_dir()
+        os.makedirs(share, exist_ok=True)
+        open(os.path.join(share, "dictate_core.py"), "w").close()
+        check("the core falls back to ~/.local/share/whisper-dictate", resolve_core_dir(fake_app) == share)
+        os.unlink(os.path.join(share, "dictate_core.py"))
+        env_home = os.path.join(box.root, "env-home")
+        os.makedirs(env_home, exist_ok=True)
+        open(os.path.join(env_home, "dictate_core.py"), "w").close()
+        os.environ["WHISPER_DICTATE_HOME"] = env_home
+        check("WHISPER_DICTATE_HOME is the last resort", resolve_core_dir(fake_app) == env_home)
+        os.environ.pop("WHISPER_DICTATE_HOME", None)
+
+        # socket: verbs, 0600, stale takeover, single owner
+        seen: list[str] = []
+        server = CommandServer(lambda verb: seen.append(verb) or f"ok:{verb}")
+        server.start()
+        sock_mode = stat.S_IMODE(os.stat(socket_path()).st_mode)
+        check("the command socket is 0600", sock_mode == 0o600, oct(sock_mode))
+        check("a status verb answers", send_verb("status") == "ok:status")
+        check("the verb reaches the handler", seen == ["status"], seen)
+        write_pid()
+        check("the pid file is written", read_pid() == os.getpid())
+        write_pid()
+        server.close()
+        check("closing removes the socket", not os.path.lexists(socket_path()))
+        remove_pid()
+        check("the pid file is removed", not os.path.exists(pid_path()))
+
+        stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        stale.bind(socket_path())
+        stale.listen(1)
+        stale.close()                              # leaves the file, nothing listening
+        takeover = CommandServer(lambda verb: "ok")
+        how = takeover.start()
+        check("a stale socket is taken over", how == "taken-over", how)
+        check("the taken-over socket answers", send_verb("status") == "ok")
+        try:
+            CommandServer(lambda verb: "ok").start()
+            check("a live app is never replaced", False)
+        except SocketBusy:
+            check("a live app is never replaced", True)
+        takeover.close()
+
+    # ---- takes against a fake app ---------------------------------------------
+    with sandbox() as box:
+        fake = FakeApp()
+        fake.start()
+        try:
+            config = _write_config(fake.url, password="s3cret")
+            engine = TakeEngine(config, logger=lambda msg, **_kw: log(msg))
+            started = engine.start()
+            check("start begins listening", started is None and engine.state == "listening")
+            result = engine.finish()
+            check("finish hands back text for typing", result.outcome == "text" and bool(result.text),
+                  result.outcome)
+            result = engine.deliver(result)
+            check("listening → transcribing → typing → done-typed",
+                  engine.history == ["listening", "transcribing", "typing", "done-typed"],
+                  engine.history)
+            with open(box.typed, encoding="utf-8") as handle:
+                typed = handle.read()
+            check("the transcript is typed", typed == "hello from dictation")
+            last = fake.last_request or {}
+            check("the Bearer header carries the password",
+                  last.get("headers", {}).get("authorization") == "Bearer s3cret")
+            body = last.get("body") or b""
+            check("the model and response_format fields are sent",
+                  b'name="model"' in body and b"large-v3-turbo" in body
+                  and b'name="response_format"' in body)
+            vocabulary = [r for r in fake.requests if r["path"] == "/api/vocabulary"]
+            check("the vocabulary is fetched for the prompt", bool(vocabulary))
+            check("the prompt is sent when terms exist", b'name="prompt"' in body
+                  and b"Zubeida" in body)
+            with open(log_path(), encoding="utf-8") as handle:
+                log_text = handle.read()
+            check("the transcript never reaches the log", "hello from dictation" not in log_text)
+            check("the password never reaches the log", "s3cret" not in log_text)
+            check("the take is cleaned up",
+                  not os.path.exists(os.path.join(runtime_dir(), "rec.wav")))
+
+            # English target: unchanged, Whisper's own translate task.
+            open(box.typed, "w", encoding="utf-8").close()
+            start_index = len(fake.requests)
+            english = _write_config(fake.url, translate_target="en")
+            engine = TakeEngine(english, mode="translate", logger=lambda msg, **_kw: log(msg))
+            engine.start()
+            result = engine.deliver(engine.finish())
+            posts = [r["path"] for r in fake.requests[start_index:] if r["method"] == "POST"]
+            check("English target posts to /audio/translations only",
+                  posts == ["/v1/audio/translations"], posts)
+            with open(box.typed, encoding="utf-8") as handle:
+                check("English target types the Whisper text",
+                      result.outcome == "done-typed" and handle.read() == "hello from dictation")
+
+            # Arabic target: transcribe with the normal fields, then translate the text server-side.
+            open(box.typed, "w", encoding="utf-8").close()
+            fake.translated = "مرحبا من الاختبار"
+            start_index = len(fake.requests)
+            arabic = _write_config(fake.url, translate_target="ar")
+            engine = TakeEngine(arabic, mode="translate", logger=lambda msg, **_kw: log(msg))
+            engine.start()
+            result = engine.deliver(engine.finish())
+            posts = [r for r in fake.requests[start_index:] if r["method"] == "POST"]
+            check("Arabic target transcribes then translates",
+                  [r["path"] for r in posts] == ["/v1/audio/transcriptions", "/v1/text/translate"],
+                  [r["path"] for r in posts])
+            payload = json.loads(posts[-1]["body"].decode("utf-8", "replace"))
+            check("the translate request carries the transcript, target and auto source",
+                  payload == {"text": "hello from dictation", "target": "ar", "source": None},
+                  payload)
+            with open(box.typed, encoding="utf-8") as handle:
+                check("the translated text is typed",
+                      result.outcome == "done-typed" and handle.read() == "مرحبا من الاختبار")
+            fake.translated = None
+
+            fake.code, fake.text = 401, ""
+            engine = TakeEngine(config, logger=lambda msg, **_kw: log(msg))
+            engine.start()
+            result = engine.finish()
+            check("401 → wrong-password, exit 3",
+                  result.outcome == "wrong-password" and result.exit_code == EXIT_APP, result.outcome)
+            check("the failed take is kept", os.path.exists(failed_wav_path()))
+
+            fake.code = 200
+            unreachable = _write_config(closed_port_url())
+            engine = TakeEngine(unreachable, logger=lambda msg, **_kw: log(msg))
+            engine.start()
+            result = engine.finish()
+            check("connection refused → app-unreachable, exit 3",
+                  result.outcome == "app-unreachable" and result.exit_code == EXIT_APP,
+                  result.outcome)
+
+            fake.text = "   "
+            engine = TakeEngine(config, logger=lambda msg, **_kw: log(msg))
+            engine.start()
+            result = engine.finish()
+            check("an empty reply → nothing-heard, exit 4",
+                  result.outcome == "nothing-heard" and result.exit_code == EXIT_NOTHING,
+                  result.outcome)
+
+            fake.text = "hello from dictation"
+            limited = _write_config(fake.url, max_seconds=1)
+            engine = TakeEngine(limited, logger=lambda msg, **_kw: log(msg))
+            engine.start()
+            time.sleep(1.1)
+            check("MAX_SECONDS is detected while listening", engine.limit_hit())
+            result = engine.deliver(engine.finish(limit=True))
+            check("the limit take records limit-reached",
+                  "limit-reached" in engine.history and result.outcome == "done-typed",
+                  engine.history)
+        finally:
+            fake.stop()
+
+    print(f"\n{passed} passed, {failed} failed", file=out)
+    return 0 if failed == 0 else 1

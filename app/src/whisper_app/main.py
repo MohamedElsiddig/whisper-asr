@@ -10,8 +10,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import (__version__, api, cleanup, edits, host_api, imports, openai_api, search_api, textmodel_api,
-               vocabulary_api, workers_api)
+from . import (__version__, api, cleanup, dictate_api, edits, host_api, imports, openai_api, search_api,
+               textmodel_api, vocabulary_api, workers_api)
 from .auth import AccessAuthMiddleware, is_loopback
 from .config import Settings
 from .mcp_tools import LocalBackend, build_mcp
@@ -64,6 +64,7 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     app.state.mcp = mcp
     app.include_router(workers_api.build_router())   # before /api/* catch-alls
     app.include_router(host_api.build_router())
+    app.include_router(dictate_api.build_router())     # change 42i: /api/dictate (dictation setup card)
     app.include_router(vocabulary_api.build_router())
     app.include_router(search_api.build_router())
     app.include_router(search_api.build_console_router())   # P3.8 S7: /api/index/* (the Search page's strip)

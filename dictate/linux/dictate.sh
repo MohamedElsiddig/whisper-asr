@@ -466,6 +466,35 @@ for arg in "$@"; do
 done
 
 mkdir -p "$RUNDIR" 2>/dev/null || fail 1 "cannot create $RUNDIR"
+
+# The GUI app (whisper-dictate) owns the take when it is running: forward the press to its socket
+# instead of starting a second recorder. When nobody answers, everything below is unchanged.
+APPSOCK=${XDG_RUNTIME_DIR:-/tmp}/whisper-asr/dictate.sock
+forward_to_app() {  # $1 verb; 0 when the running app answered
+  [ -S "$APPSOCK" ] || return 1
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$APPSOCK" "$1" <<'PY' >/dev/null 2>&1
+import socket, sys
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.settimeout(2.0)
+sock.connect(sys.argv[1])
+sock.sendall((sys.argv[2] + "\n").encode())
+sys.exit(0 if sock.recv(512) else 1)
+PY
+}
+
+if [ "$AUTO" = 0 ]; then
+  case $CANCEL:$MODE in
+    1:*) verb=cancel ;;
+    *:translate) verb=translate ;;
+    *) verb=toggle ;;
+  esac
+  if forward_to_app "$verb"; then
+    log "forwarded the press ($verb) to the running app"
+    exit 0
+  fi
+fi
+
 take_lock
 load_config
 

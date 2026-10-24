@@ -17,3 +17,7 @@ LANGUAGE=auto
 
 # Safety stop: a recording is transcribed automatically after this many seconds. 0 = no limit.
 MAX_SECONDS=300
+
+# Where the second shortcut translates into. en = fast (Whisper's own translate); any other code
+# transcribes first, then translates with the text model.
+TRANSLATE_TARGET=en

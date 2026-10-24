@@ -1,0 +1,107 @@
+"""change 42i (P8 · dictation setup card): /api/dictate — one click installs the native Linux dictation app.
+
+The web UI runs in the app container, so it can never write the host's `~/.local`, `~/.config/autostart` or the
+KDE application menu. Everything here is a request to the host helper (worker/host-helper.sh →
+worker/dictate-install.sh), which does the work on the host and publishes the result through run/helper/.
+
+  GET  /api/dictate                 state + the latest installer action (so Reload shows Installing…/Error/Retry)
+                                    state also carries `translate_target` (the second dictate key's language,
+                                    from the owner's dictate.conf, default "en") and `kde_settings` (is KDE's
+                                    shortcut editor installed — the card disables Open Keyboard Settings when not)
+  POST /api/dictate/actions         enable | turn_off | uninstall | set_shortcuts | set_autostart | open |
+                                    open_settings → 202 {id}
+  GET  /api/dictate/actions/{aid}    one action's steps (GET /api/host/actions/{aid} answers the same shape)
+
+The actions are deliberately NOT reachable through POST /api/host/actions: that endpoint is the worker install.
+"""
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, StrictBool
+
+from .host import APP_URL_RE, DICTATE_ACTIONS, DICTATE_FROM_API, HostError, valid_chord
+from .host_api import check_origin
+from .services import Services
+
+FALLBACK_APP_URL = "http://127.0.0.1:8010"
+
+
+class Shortcuts(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dictate: str
+    translate: str
+
+
+class ActionBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: str
+    shortcuts: Shortcuts | None = None
+    autostart: bool | None = None
+    # Strict: the only destructive flag in this API must not be coerced from "yes"/"1"/"on". Only the JSON
+    # literal true/false (or absence) is accepted, as on /api/history/clear.
+    remove_settings: StrictBool | None = None
+
+
+def _svc(request: Request) -> Services:
+    return request.app.state.services
+
+
+def _err(status: int, message: str) -> JSONResponse:
+    return JSONResponse({"error": message, "detail": message}, status_code=status)
+
+
+def app_url(request: Request) -> str:
+    """The address the dictation app should POST to: the page that installed it, else the local default."""
+    host = (request.headers.get("host") or "").strip()
+    url = f"http://{host}" if host else ""
+    return url if APP_URL_RE.fullmatch(url) else FALLBACK_APP_URL
+
+
+def build_router() -> APIRouter:
+    r = APIRouter(prefix="/api/dictate")
+
+    @r.get("")
+    async def dictate_info(request: Request):
+        return await _svc(request).host.dictate()
+
+    @r.post("/actions", status_code=202)
+    async def start_action(request: Request, body: ActionBody):
+        check_origin(request)
+        if body.action not in DICTATE_FROM_API:
+            return _err(422, f"action must be one of {', '.join(DICTATE_FROM_API)}")
+        if body.remove_settings is not None and body.action != "uninstall":
+            return _err(422, "remove_settings is only for uninstall")
+        if body.shortcuts is not None and body.action not in ("enable", "set_shortcuts"):
+            return _err(422, "shortcuts is only for enable or set_shortcuts")
+        if body.autostart is not None and body.action not in ("enable", "set_autostart"):
+            return _err(422, "autostart is only for enable or set_autostart")
+        if body.action == "set_shortcuts" and body.shortcuts is None:
+            return _err(422, "set_shortcuts needs both shortcuts (dictate and translate)")
+        if body.action == "set_autostart" and body.autostart is None:
+            return _err(422, "set_autostart needs autostart")
+        shortcuts = None
+        if body.shortcuts is not None or body.action == "set_shortcuts":
+            shortcuts = {"dictate": body.shortcuts.dictate, "translate": body.shortcuts.translate}
+            for key, chord in shortcuts.items():
+                if not valid_chord(chord):
+                    return _err(422, f"invalid shortcut: {chord}")
+        autostart = body.autostart
+        if body.action == "enable" and autostart is None:
+            autostart = True                                   # decision 42i-d: on by default
+        if body.action == "open":
+            autostart = None
+        try:
+            aid = _svc(request).host.start_dictate(
+                DICTATE_FROM_API[body.action], shortcuts=shortcuts, autostart=autostart,
+                remove_settings=bool(body.remove_settings), app_url=app_url(request))
+        except HostError as e:
+            return _err(e.status, str(e))
+        return JSONResponse({"id": aid}, status_code=202)
+
+    @r.get("/actions/{aid}")
+    async def get_action(request: Request, aid: str):
+        a = _svc(request).host.action(aid)
+        if a is None or a.get("action") not in DICTATE_ACTIONS:
+            raise HTTPException(404, "action not found")
+        return a
+
+    return r

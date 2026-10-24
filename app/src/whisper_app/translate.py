@@ -1,0 +1,229 @@
+"""P8 (2026-10-24, owner request): translate into a chosen target language.
+
+Whisper's own translate task only writes **English** (`/v1/audio/translations`). A dictation client that wants
+Arabic→French (or any other pair) transcribes first and then asks the **selected text model** (P3.8 S5, System →
+Wording) to translate the text: `POST /v1/text/translate` and `POST /openai/v1/text/translate`, one handler on
+both prefixes. English targets keep using `/v1/audio/translations`; this route is for every other target.
+
+The contract is shared with the Mac menu-bar app, so it lives in docs/API-CONTRACT.md ("Dictation translation")
+and the shapes here must not drift:
+
+  200  {text, target, source, model, engine, skipped: false}   translated
+  200  {text, target, source, model, engine, skipped: true}    source == target: the text comes back untouched
+  409  {error: "No text model is configured — pick one in Settings → Wording", detail: <reason>}
+  413  {error: "text is too long (max 20000 characters)", detail: …}
+  422  {error: "text is required" | "unsupported target language: xx", detail: …}
+  502  {error: "Couldn't translate — <reason>", detail: <reason>}
+
+Auth is the audio routes' own: the app-wide password middleware, **plus** the same `API_KEY` check
+`/audio/transcriptions` makes (applied in the route wrapper in `openai_api.build_router`). With `API_KEY` set and
+no access password, /v1 is gated by that check alone, so leaving it out would let any LAN client spend the owner's
+provider key on a cloud text model.
+
+Prompt: a fixed translator instruction naming the target, plus one line pinning the owner's vocabulary terms
+when the vocabulary is on (whole terms only, bounded by the vocabulary budget like `vocabulary.plan`). The text
+the owner speaks is the user message; nothing else is sent. The answer is cleaned of whitespace, a single code
+fence and a fully-quoted wrapper — never of anything inside it — and an empty answer is a 502, never empty text.
+
+Tests replace `TextModelService.generate`, so no test reaches LM Studio, Ollama, the Mac or a paid provider.
+"""
+import logging
+import re
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
+
+from .text_models import TextModelError
+
+log = logging.getLogger(__name__)
+
+# The fixed target allowlist (design/whisper-ui decisions, docs/API-CONTRACT.md "Dictation translation"). The
+# order is the picker's order in the clients; `NAMES` is the English name the prompt and the UI show.
+NAMES = {
+    "en": "English", "ar": "Arabic", "fr": "French", "es": "Spanish", "de": "German", "it": "Italian",
+    "pt": "Portuguese", "nl": "Dutch", "tr": "Turkish", "ru": "Russian", "uk": "Ukrainian", "pl": "Polish",
+    "fa": "Persian", "ur": "Urdu", "hi": "Hindi", "zh": "Chinese", "ja": "Japanese", "ko": "Korean",
+    "he": "Hebrew", "sv": "Swedish", "id": "Indonesian", "cs": "Czech", "ro": "Romanian", "el": "Greek",
+    "vi": "Vietnamese", "th": "Thai",
+}
+MAX_TEXT_CHARS = 20000           # one long dictation; the clients split anything longer
+MAX_TERMS = 50                   # hard count bound on top of the character budget (never dump 500 terms)
+TERM_BUDGET_CHARS = 550          # the vocabulary's own default budget (vocabulary.BUDGET_CHARS)
+TERM_PREFIX = "Keep these terms exactly as written and do not translate them: "
+BASE_TOKENS, MAX_TOKENS = 512, 8192
+TIMEOUT_SEC = 120.0
+NO_MODEL_MESSAGE = "No text model is configured — pick one in Settings → Wording"
+_FAILED = "Couldn't translate — "
+# The text model's own source -> the contract's `engine` value (two local servers, one engine kind).
+ENGINE = {"lmstudio": "local", "ollama": "local", "builtin": "builtin", "cloud": "cloud"}
+_FENCE = re.compile(r"\A```[A-Za-z0-9_+-]*[ \t]*\n?(.*?)\n?```\Z", re.S)
+_QUOTE = {'"': '"', "'": "'", "«": "»", "“": "”", "‘": "’", "„": "“"}
+_CREDS = re.compile(r"//[^/\s@]+@")
+
+
+class TranslateError(Exception):
+    """A user-facing validation failure: the status plus the fixed `error` and its `detail`."""
+
+    def __init__(self, status: int, message: str, detail: str | None = None):
+        super().__init__(message)
+        self.status = status
+        self.detail = detail or message
+
+
+class TranslateRequest(BaseModel):
+    """`source` is the client's hint (null / "auto" when it does not know); it is echoed and used for the
+    same-language shortcut, never to force Whisper's job."""
+    model_config = ConfigDict(extra="forbid")
+
+    text: str
+    target: str
+    source: str | None = None
+
+
+def _err(status: int, message: str, detail: str | None = None) -> JSONResponse:
+    return JSONResponse({"error": message, "detail": detail or message}, status_code=status)
+
+
+def _code(value, field: str) -> str:
+    """A lowercase ISO 639-1 code from the allowlist, else 422 `unsupported <field> language: <x>`."""
+    v = " ".join(str(value or "").split()).lower()
+    if v not in NAMES:
+        raise TranslateError(422, f"unsupported {field} language: {v}",
+                             f"{field} must be one of: {', '.join(NAMES)}")
+    return v
+
+
+def check(text, target, source) -> tuple[str, str, str | None]:
+    """(the text to translate, the target code, the source code or None). Raises TranslateError.
+
+    The text is stripped. `source` may be null, "" or "auto" (all mean "the client does not know"), or any code
+    from the same allowlist. Target and source are case-insensitive here; the response always carries lowercase.
+    """
+    body = text.strip() if isinstance(text, str) else ""
+    if not body:
+        raise TranslateError(422, "text is required", "text must not be empty")
+    if len(body) > MAX_TEXT_CHARS:
+        raise TranslateError(413, f"text is too long (max {MAX_TEXT_CHARS} characters)",
+                             f"text must be at most {MAX_TEXT_CHARS} characters")
+    tgt = _code(target, "target")
+    if source is None or not str(source).strip() or str(source).strip().lower() == "auto":
+        return body, tgt, None
+    return body, tgt, _code(source, "source")
+
+
+def terms_line(terms, budget: int = TERM_BUDGET_CHARS) -> str:
+    """The system-prompt line that pins the vocabulary, or "" when there is nothing to pin.
+
+    Whole terms only, in prompt order, while the block (prefix included) fits `budget`; the first term that does
+    not fit and every term after it are dropped — the same rule as vocabulary.plan(), so the list never grows
+    into the model's context. `MAX_TERMS` bounds the count as well.
+    """
+    block, count = "", 0
+    for term in terms or []:
+        t = " ".join(str(term or "").split())
+        if not t:
+            continue
+        sep = ", " if block else TERM_PREFIX
+        if count >= MAX_TERMS or len(block) + len(sep) + len(t) > budget:
+            break
+        block += sep + t
+        count += 1
+    return block
+
+
+def system_prompt(target: str, terms=None) -> str:
+    """The locked translator instruction for one target, plus the vocabulary line when there are terms."""
+    head = (f"Translate the user's text into {NAMES[target]} ({target}). "
+            f"Reply with the translation only — no notes, no quotes, no preamble. "
+            f"Keep names, numbers and technical terms as they are.")
+    block = terms_line(terms or [])
+    return f"{head}\n{block}" if block else head
+
+
+def max_tokens_for(text: str) -> int:
+    """Room for the answer: a translation is about the source's length (Arabic ~2 characters per token),
+    bounded so a long dictation can never ask for an unbounded completion."""
+    return min(MAX_TOKENS, BASE_TOKENS + len(text or "") // 2)
+
+
+def clean_reply(reply) -> str:
+    """The model's answer without outer whitespace, a single surrounding ``` fence and one fully-quoted wrapper.
+    Nothing inside the text is touched — a quote that only appears at one end stays."""
+    if not isinstance(reply, str):
+        return ""
+    text = reply.strip()
+    m = _FENCE.match(text)
+    if m:
+        text = m.group(1).strip()
+    if len(text) >= 2 and text[0] in _QUOTE and text[-1] == _QUOTE[text[0]]:
+        text = text[1:-1].strip()
+    return text
+
+
+def _reason(error: Exception) -> str:
+    """The model's own reason, one line and without credentials (a Base URL could carry user:pass)."""
+    text = _CREDS.sub("//", " ".join(str(error).split()))
+    return text[:300] or "the text model failed"
+
+
+def _engine(config: dict) -> str | None:
+    """The contract's `engine` for an already-read text-model config (`config()` is read once per request)."""
+    return ENGINE.get(config["source"])
+
+
+def _model(text_models, config: dict) -> str | None:
+    """The saved model name; for Built-in (which has no saved name) the model the worker reports running."""
+    if config["model"]:
+        return config["model"]
+    if config["source"] == "builtin":
+        try:
+            return (text_models.builtin_info_fn() or {}).get("model")
+        except Exception:                  # a broken health snapshot must never fail the translation
+            log.warning("built-in text model info unavailable", exc_info=True)
+    return None
+
+
+def _terms(vocabulary) -> list[str]:
+    """The enabled vocabulary terms in prompt order ([] while the vocabulary is off)."""
+    if not vocabulary.enabled():
+        return []
+    return [r["term"] for r in vocabulary.store.prompt_rows()]
+
+
+async def translate(request: Request, body: TranslateRequest):
+    """POST /v1/text/translate and /openai/v1/text/translate (one handler, both prefixes).
+
+    English targets do not need this route — the dictation clients use /v1/audio/translations for those, because
+    Whisper's own translate task is better and needs no text model.
+    """
+    svc = request.app.state.services
+    try:
+        text, target, source = check(body.text, body.target, body.source)
+    except TranslateError as e:
+        return _err(e.status, str(e), e.detail)
+    text_models = svc.text_models
+    config = text_models.config()          # one read per request: no source/health lookup repeated per field
+    if source is not None and source == target:
+        # Nothing to translate: the client asked for the language it already has. No model call, no model needed.
+        return {"text": text, "target": target, "source": source, "model": _model(text_models, config),
+                "engine": _engine(config), "skipped": True}
+    ready, reason = text_models.ready()
+    if not ready:
+        return _err(409, NO_MODEL_MESSAGE, reason)
+    system = system_prompt(target, _terms(svc.vocabulary))
+    try:
+        reply = await text_models.generate(system, text, max_tokens=max_tokens_for(text), timeout=TIMEOUT_SEC)
+    except TextModelError as e:
+        why = _reason(e)
+        log.warning("text translation into %s failed (%s): %s", target, e.status, why)
+        return _err(502, _FAILED + why, why)
+    except Exception as e:                 # never a 500 with a traceback: the dictation client shows the error
+        log.exception("text translation into %s crashed", target)
+        why = f"the text model failed ({type(e).__name__})"
+        return _err(502, _FAILED + why, why)
+    out = clean_reply(reply)
+    if not out:
+        return _err(502, _FAILED + "the model returned no text", "the model returned no text")
+    return {"text": out, "target": target, "source": source, "model": _model(text_models, config),
+            "engine": _engine(config), "skipped": False}

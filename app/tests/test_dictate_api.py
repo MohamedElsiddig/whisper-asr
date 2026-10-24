@@ -1,0 +1,349 @@
+"""change 42i (P8 · dictation setup card): /api/dictate with fake helper files — no real helper, nothing is
+installed and the host's ~/.local, ~/.config or KDE menu are never touched."""
+import json
+import os
+import time
+
+import pytest
+
+
+class FakeHost:
+    """Writes what worker/host-helper.sh + worker/dictate-install.sh write into the helper dirs."""
+
+    def __init__(self, settings):
+        self.dir, self.req = settings.helper_dir, settings.helper_requests_dir
+        for d in (self.dir, self.req, os.path.join(self.dir, "status"), os.path.join(self.dir, "logs")):
+            os.makedirs(d, exist_ok=True)
+
+    def alive(self, age=0.0):
+        with open(os.path.join(self.dir, "alive"), "w") as f:
+            f.write(str(int(time.time() - age)))
+
+    def host(self, **over):
+        data = {"platform": "linux", "os": "Ubuntu 24.04.1 LTS", "chip": "AMD Ryzen 9", "memory_bytes": 1,
+                "lmstudio": {"found": False, "path": None}, "models_root": "/m", "models_present": [],
+                "existing_env": None, "app_env": {"path": "/app/.worker-env", "exists": False, "ok": False},
+                "env": "", "mode": "app-only", "worker_running": False, "apple_silicon": False, "gpu": None,
+                "detected_at": "2026-10-24T14:00:00Z", **over}
+        with open(os.path.join(self.dir, "host.json"), "w") as f:
+            json.dump(data, f)
+
+    def dictate(self, **state):
+        data = {"installed": False, "version": None, "running": False, "autostart": False,
+                "shortcuts": {"dictate": None, "translate": None}, "kde_ok": True, "app_url": None,
+                "detected_at": "2026-10-24T14:00:00Z", **state}
+        with open(os.path.join(self.dir, "dictate.json"), "w") as f:
+            json.dump(data, f)
+
+    def status(self, aid, action, status, steps=None, error=None):
+        from whisper_app.host import LABELS, STEPS
+        keys = STEPS[action]
+        steps = steps or {k: "done" if status == "done" else "pending" for k in keys}
+        with open(os.path.join(self.dir, "status", f"{aid}.json"), "w") as f:
+            json.dump({"id": aid, "action": action, "status": status,
+                       "steps": [{"key": k, "label": LABELS[k], "status": s} for k, s in steps.items()],
+                       "error": error, "started_at": "2026-10-24T14:00:00Z", "finished_at": None}, f)
+
+    def requests(self):
+        return sorted(n for n in os.listdir(self.req) if n.endswith(".json"))
+
+    def request(self, aid):
+        with open(os.path.join(self.req, f"{aid}.json")) as f:
+            return json.load(f)
+
+    def pick_up(self, status="done"):
+        """Like the helper's poll: every request becomes a finished status file (frees the one-action lock)."""
+        for n in self.requests():
+            body = self.request(n[:-5])
+            os.remove(os.path.join(self.req, n))
+            self.status(body["id"], body["action"], status)
+
+
+@pytest.fixture
+def helper(settings):
+    return FakeHost(settings)
+
+
+CHORDS = {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}
+
+
+# ------------------------------------------------------------------ GET /api/dictate
+async def test_dictate_state_without_a_helper(h):
+    r = await h.client.get("/api/dictate")
+    assert r.status_code == 200
+    assert r.json() == {"platform": "unknown", "helper": {"online": False}, "installed": False, "version": None,
+                        "running": False, "autostart": False,
+                        "shortcuts": {"dictate": None, "translate": None}, "kde_ok": False, "kde_settings": False,
+                        "app_url": None, "translate_target": "en", "action": None}
+
+
+async def test_dictate_state_from_the_helper_files(h, helper):
+    helper.alive()
+    helper.host(platform="linux")
+    helper.dictate(installed=True, version="1.2", running=True, autostart=True, shortcuts=CHORDS,
+                   kde_ok=True, kde_settings=True, app_url="http://127.0.0.1:8010")
+    body = (await h.client.get("/api/dictate")).json()
+    assert body["platform"] == "linux" and body["helper"] == {"online": True}
+    assert (body["installed"], body["version"], body["running"], body["autostart"], body["kde_ok"]) == (
+        True, "1.2", True, True, True)
+    assert body["kde_settings"] is True                     # KDE's shortcut editor is installed (Open Keyboard Settings)
+    assert body["shortcuts"] == CHORDS and body["app_url"] == "http://127.0.0.1:8010"
+    assert body["translate_target"] == "en"                              # no TRANSLATE_TARGET yet: the default
+    assert body["action"] is None
+    helper.host(platform="darwin")
+    assert (await h.client.get("/api/dictate")).json()["platform"] == "darwin"
+    helper.alive(age=6)                                                 # stale heartbeat
+    assert (await h.client.get("/api/dictate")).json()["helper"] == {"online": False}
+
+
+@pytest.mark.parametrize("published,expected", [("ar", "ar"), ("zh", "zh"), ("en", "en"),
+                                                  ("xx", "en"), ("AR", "en"), ("", "en"), (7, "en"), (None, "en")])
+async def test_translate_target_is_published_and_validated(h, helper, published, expected):
+    """change 42i: the second dictate key's target language (dictate.conf TRANSLATE_TARGET) reaches the card."""
+    helper.alive()
+    helper.dictate(installed=True, translate_target=published)
+    assert (await h.client.get("/api/dictate")).json()["translate_target"] == expected
+
+
+async def test_dictate_state_tolerates_an_empty_or_odd_dictate_json(h, helper):
+    helper.alive()
+    with open(os.path.join(helper.dir, "dictate.json"), "w") as f:
+        f.write('{"installed": true, "shortcuts": "Meta+Alt+D"}')        # wrong shape: normalized, never 500
+    body = (await h.client.get("/api/dictate")).json()
+    assert body["installed"] is True
+    assert body["shortcuts"] == {"dictate": None, "translate": None}
+    assert body["translate_target"] == "en"                              # wrong type: the default, never a 500
+    assert body["kde_settings"] is False                                  # absent: the link is disabled
+
+
+# ------------------------------------------------------------------ POST validation
+@pytest.mark.parametrize("body", [
+    {"action": "install"},
+    {"action": "enable", "x": 1},
+    {},
+    {"action": ["enable"]},
+    {"action": "set_shortcuts"},                                                     # both chords are required
+    {"action": "set_shortcuts", "shortcuts": {"dictate": "Meta+Alt+D"}},              # translate missing
+    {"action": "set_autostart"},                                                      # the flag is required
+    {"action": "set_autostart", "autostart": "maybe"},
+    {"action": "enable", "remove_settings": True},                                   # only for uninstall
+    {"action": "turn_off", "remove_settings": False},
+    {"action": "turn_off", "shortcuts": CHORDS},                                     # only enable/set_shortcuts
+    {"action": "uninstall", "autostart": True},                                      # only enable/set_autostart
+    {"action": "open_settings", "remove_settings": True},                            # no payload at all
+    {"action": "open_settings", "shortcuts": CHORDS},
+    {"action": "open_settings", "autostart": False},
+    # W5: remove_settings is strict — no string/number coercion on a destructive flag
+    {"action": "uninstall", "remove_settings": "yes"},
+    {"action": "uninstall", "remove_settings": "true"},
+    {"action": "uninstall", "remove_settings": "false"},
+    {"action": "uninstall", "remove_settings": "1"},
+    {"action": "uninstall", "remove_settings": "on"},
+    {"action": "uninstall", "remove_settings": 1},
+    {"action": "uninstall", "remove_settings": 0},
+    {"action": "enable", "shortcuts": {"dictate": "Super+Q", "translate": "Meta+Alt+T"}},
+    {"action": "enable", "shortcuts": {"dictate": "Meta+Meta+A", "translate": "Meta+Alt+T"}},
+    {"action": "set_shortcuts", "shortcuts": {"dictate": "Meta++", "translate": "Meta+Alt+T"}},
+    {"action": "set_shortcuts", "shortcuts": {"dictate": "", "translate": "Meta+Alt+T"}},
+    {"action": "set_shortcuts", "shortcuts": {"dictate": "Meta+A;rm -rf /", "translate": "Meta+Alt+T"}},
+    {"action": "set_shortcuts", "shortcuts": {"dictate": "Meta+F25", "translate": "Meta+Alt+T"}},
+    {"action": "set_shortcuts", "shortcuts": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T", "third": "A"}},
+])
+async def test_action_validation(h, helper, body):
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions", json=body)
+    assert r.status_code == 422, r.text
+    assert helper.requests() == []
+
+
+async def test_chords_the_helper_would_refuse(h, helper):
+    helper.alive()
+    for chord in ("Meta+Alt+D", "Ctrl+Shift+T", "Meta+F12", "Shift+F24", "Ctrl+9"):
+        r = await h.client.post("/api/dictate/actions",
+                                json={"action": "set_shortcuts", "shortcuts": {"dictate": chord, "translate": "Meta+Alt+T"}})
+        assert r.status_code == 202, (chord, r.text)
+        (req,) = helper.requests()
+        os.remove(os.path.join(helper.req, req))
+
+
+async def test_offline_helper(h, helper):
+    r = await h.client.post("/api/dictate/actions", json={"action": "enable"})
+    assert r.status_code == 503 and "offline" in r.json()["error"]
+    assert helper.requests() == []
+
+
+async def test_one_action_at_a_time(h, helper):
+    helper.alive()
+    helper.status("01cccccccccccccccccccccccc", "dictate_enable", "running")
+    r = await h.client.post("/api/dictate/actions", json={"action": "open"})
+    assert r.status_code == 409 and "another action is running" in r.json()["error"]
+    assert (await h.client.post("/api/host/actions", json={"action": "start"})).status_code == 409   # shared lock
+    # a dictate request the helper has not picked up yet also counts as busy
+    helper.alive()
+    os.remove(os.path.join(helper.dir, "status", "01cccccccccccccccccccccccc.json"))
+    os.makedirs(helper.req, exist_ok=True)
+    with open(os.path.join(helper.req, "01dddddddddddddddddddddddd.json"), "w") as f:
+        json.dump({"id": "01dddddddddddddddddddddddd", "action": "dictate_uninstall"}, f)
+    assert (await h.client.post("/api/dictate/actions", json={"action": "enable"})).status_code == 409
+
+
+@pytest.mark.parametrize("origin", ["http://evil.example", "null"])
+async def test_csrf_origin(h, helper, origin):
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions", json={"action": "enable"}, headers={"Origin": origin})
+    assert r.status_code == 403 and helper.requests() == []
+
+
+# ------------------------------------------------------------------ POST → the exact request the helper reads
+async def test_enable_request(h, helper):
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions", json={"action": "enable", "shortcuts": CHORDS})
+    assert r.status_code == 202, r.text
+    aid = r.json()["id"]
+    assert helper.requests() == [f"{aid}.json"]
+    assert helper.request(aid) == {"id": aid, "action": "dictate_enable", "app_url": "http://127.0.0.1:9000",
+                                   "shortcuts": CHORDS, "autostart": True}
+    a = (await h.client.get(f"/api/dictate/actions/{aid}")).json()          # queued, not picked up yet
+    assert a["status"] == "queued" and a["action"] == "dictate_enable"
+    assert [s["key"] for s in a["steps"]] == ["app", "menu_entry", "shortcuts", "autostart", "start"]
+    assert [s["label"] for s in a["steps"]] == ["Whisper Dictate app", "Application menu entry", "Shortcuts",
+                                                "Autostart", "Start"]
+    assert [s["status"] for s in a["steps"]] == ["pending"] * 5 and a["error"] is None
+    body = (await h.client.get("/api/dictate")).json()
+    assert body["action"] == {"id": aid, "action": "dictate_enable", "status": "queued", "error": None,
+                              "steps": a["steps"]}
+
+
+async def test_enable_fills_the_defaults(h, helper):
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions", json={"action": "enable"})
+    assert r.status_code == 202
+    body = helper.request(r.json()["id"])
+    assert body["shortcuts"] == {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}   # decision 42i-c
+    assert body["autostart"] is True                                                   # decision 42i-d
+
+
+async def test_app_url_comes_from_the_host_header(h, helper):
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions", json={"action": "enable"},
+                            headers={"host": "192.168.1.50:8010"})
+    assert helper.request(r.json()["id"])["app_url"] == "http://192.168.1.50:8010"
+    helper.pick_up()
+    r = await h.client.post("/api/dictate/actions", json={"action": "enable"}, headers={"host": "bad_host!"})
+    assert helper.request(r.json()["id"])["app_url"] == "http://127.0.0.1:8010"         # fallback
+    helper.pick_up()
+    r = await h.client.post("/api/dictate/actions", json={"action": "open"}, headers={"host": "bad_host!"})
+    assert "app_url" not in helper.request(r.json()["id"])                              # only enable carries it
+
+
+async def test_uninstall_keeps_the_settings_unless_asked(h, helper):
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions", json={"action": "uninstall"})
+    assert r.status_code == 202
+    aid = r.json()["id"]
+    assert helper.request(aid) == {"id": aid, "action": "dictate_uninstall", "remove_settings": False}
+    helper.pick_up()
+    helper.status(aid, "dictate_uninstall", "done", {"stop": "done", "app": "done", "menu_entry": "done",
+                                                    "shortcuts": "done", "autostart": "done", "settings": "done"})
+    r = await h.client.post("/api/dictate/actions", json={"action": "uninstall", "remove_settings": True})
+    assert helper.request(r.json()["id"]) == {"id": r.json()["id"], "action": "dictate_uninstall",
+                                              "remove_settings": True}
+    assert (await h.client.get(f"/api/dictate/actions/{aid}")).json()["status"] == "done"
+    assert [s["key"] for s in (await h.client.get(f"/api/dictate/actions/{aid}")).json()["steps"]] == [
+        "stop", "app", "menu_entry", "shortcuts", "autostart", "settings"]
+
+
+async def test_shortcut_and_autostart_requests(h, helper):
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions", json={"action": "set_shortcuts", "shortcuts": {
+        "dictate": "Ctrl+Alt+F5", "translate": "Ctrl+Shift+T"}})
+    aid = r.json()["id"]
+    assert helper.request(aid) == {"id": aid, "action": "dictate_shortcuts",
+                                   "shortcuts": {"dictate": "Ctrl+Alt+F5", "translate": "Ctrl+Shift+T"}}
+    helper.pick_up()
+    helper.status(aid, "dictate_shortcuts", "done")
+    r = await h.client.post("/api/dictate/actions", json={"action": "set_autostart", "autostart": False})
+    aid = r.json()["id"]
+    assert helper.request(aid) == {"id": aid, "action": "dictate_autostart", "autostart": False}
+    helper.pick_up()
+    helper.status(aid, "dictate_autostart", "done")
+    r = await h.client.post("/api/dictate/actions", json={"action": "turn_off"})
+    assert helper.request(r.json()["id"]) == {"id": r.json()["id"], "action": "dictate_turn_off"}
+    helper.pick_up()
+    r = await h.client.post("/api/dictate/actions", json={"action": "open"})
+    assert helper.request(r.json()["id"]) == {"id": r.json()["id"], "action": "dictate_open"}
+
+
+async def test_a_failed_action_is_reported_with_its_step(h, helper):
+    helper.alive()
+    helper.status("01eeeeeeeeeeeeeeeeeeeeeeee", "dictate_enable", "failed",
+                  {"app": "done", "menu_entry": "failed", "shortcuts": "pending", "autostart": "pending",
+                   "start": "pending"},
+                  error="Application menu entry failed: Couldn't write ~/.local/share/applications — the folder "
+                        "is read-only. Nothing else was changed.")
+    body = (await h.client.get("/api/dictate")).json()
+    assert body["action"]["status"] == "failed" and body["action"]["action"] == "dictate_enable"
+    assert body["action"]["steps"][1] == {"key": "menu_entry", "label": "Application menu entry", "status": "failed"}
+    assert body["action"]["error"].startswith("Application menu entry failed")
+
+
+async def test_open_settings_request(h, helper):
+    """change 42i: the card's Open Keyboard Settings fallback — no payload, one host action."""
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions", json={"action": "open_settings"})
+    assert r.status_code == 202, r.text
+    aid = r.json()["id"]
+    assert helper.request(aid) == {"id": aid, "action": "dictate_open_settings"}
+    helper.pick_up()
+    a = (await h.client.get(f"/api/dictate/actions/{aid}")).json()
+    assert [s["key"] for s in a["steps"]] == ["open"]
+    assert a["steps"][0]["label"] == "Keyboard settings"
+
+
+async def test_open_app_step(h, helper):
+    """change 42i: Open app is its own step ('Open app'), so the card never shows Start failed for that button."""
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions", json={"action": "open"})
+    assert r.status_code == 202
+    a = (await h.client.get(f"/api/dictate/actions/{r.json()['id']}")).json()
+    assert [(s["key"], s["label"]) for s in a["steps"]] == [("open_app", "Open app")]
+
+
+@pytest.mark.parametrize("published,expected", [(True, True), (False, False), (None, False)])
+async def test_kde_settings_is_published(h, helper, published, expected):
+    """The card disables Open Keyboard Settings when the host has no KDE shortcut editor."""
+    helper.alive()
+    helper.dictate(installed=True, kde_settings=published)
+    assert (await h.client.get("/api/dictate")).json()["kde_settings"] is expected
+
+
+async def test_action_lookup(h, helper):
+    helper.alive()
+    helper.status("01ffffffffffffffffffffffff", "dictate_turn_off", "done", {"stop": "done",
+                                                                          "shortcuts": "done", "autostart": "done"})
+    a = (await h.client.get("/api/dictate/actions/01ffffffffffffffffffffffff")).json()
+    assert a["status"] == "done" and a["action"] == "dictate_turn_off"
+    assert [s["key"] for s in a["steps"]] == ["stop", "shortcuts", "autostart"]
+    assert (await h.client.get("/api/dictate/actions/nosuchaction1")).status_code == 404
+    assert (await h.client.get("/api/dictate/actions/..%2F..%2Fhost")).status_code == 404
+    helper.status("01gggggggggggggggggggggggg", "setup", "done")        # a worker action is not a dictate action
+    assert (await h.client.get("/api/dictate/actions/01gggggggggggggggggggggggg")).status_code == 404
+
+
+# ------------------------------------------------------------------ the worker endpoint is untouched
+async def test_host_actions_still_rejects_dictate_actions(h, helper):
+    helper.alive()
+    for action in ("dictate_enable", "dictate_uninstall", "enable"):
+        r = await h.client.post("/api/host/actions", json={"action": action})
+        assert r.status_code == 422, r.text
+    assert helper.requests() == []
+
+
+async def test_the_this_machine_card_ignores_dictate_actions(h, helper):
+    helper.alive()
+    helper.host(platform="linux")
+    helper.status("01hhhhhhhhhhhhhhhhhhhhhhhh", "dictate_enable", "running")
+    info = (await h.client.get("/api/host")).json()
+    assert info["action"] is None                                       # only worker actions reach this card
+    helper.status("01iiiiiiiiiiiiiiiiiiiiiiii", "start_gpu", "done")
+    assert (await h.client.get("/api/host")).json()["action"]["action"] == "start_gpu"

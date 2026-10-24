@@ -1007,8 +1007,9 @@ documents follow the Original/Cleaned switch).
 
 - **Four sources, one at a time** (D1 = A): **LM Studio** (`lmstudio`, `http://host.docker.internal:1234/v1`,
   key `lm-studio`), **Ollama** (`ollama`, `http://host.docker.internal:11434/v1`, no key), **Built-in**
-  (`builtin`, the native **Mac** worker's `POST /text/generate`, mlx-lm — **not** on the CUDA worker: Whisper
-  already uses its VRAM) and **Cloud** (`cloud`, a saved providers row, opt-in twice — D3).
+  (`builtin`, the worker's `POST /text/generate`: mlx-lm on the Mac, llama.cpp on the CUDA worker, where the
+  card's VRAM decides and Whisper can step aside — design **#44**, superseding "Mac only") and **Cloud**
+  (`cloud`, a saved providers row, opt-in twice — D3).
 - **Detection is on demand only.** `GET /api/textmodel` never calls a model or a local server; only
   `GET /api/textmodel/models?source=` and `POST /api/textmodel/test` do (local detection is cached 60 s,
   `refresh=1` bypasses the cache). `test` is the only call that costs anything.
@@ -1124,15 +1125,79 @@ interface CleanedSegment {        // JobDetail.segments_cleaned, aligned with se
   and `TextModelProbe.base_url` report. A custom prefix that already ends in `/v1` (`…/api/v1`) is kept, never
   doubled. The probe and generation call `<base_url>/models` / `<base_url>/chat/completions`, so a URL pasted
   exactly as LM Studio shows it still lists its models.
-- **Built-in worker route** (native Mac worker only; the mlx-lm path is exercised on the Mac and **untested on
-  Linux**): `POST /text/generate` `{system, user, max_tokens}` → `{text, model, sec}`; 409
+- **Built-in worker route** — the native Mac worker (mlx-lm) serves the original form; the CUDA worker serves
+  the same `POST /text/generate` contract with llama.cpp and its own lifecycle (below). Mac:
+  `POST /text/generate` `{system, user, max_tokens}` → `{text, model, sec}`; 409
   `busy: a transcription is running` while Whisper holds the GPU (the text model is outside `WORKER_MAX_LOADED`,
   so the two never run together), 503 `text_model_not_found` when the model folder is missing, 500 on a
   load/generation error. `/health` carries
   `text_models: {available, installed, model, path, loaded, size_bytes, idle_unload_min, runtime, error}`.
-  Availability is the model folder only (no download route); the model is loaded on the first call and
+  Availability is the model folder only; the model is loaded on the first call and
   unloaded after `TEXT_IDLE_UNLOAD_MIN` (5) idle minutes; `TEXT_MODEL_ID` defaults to
   `mlx-community/Qwen2.5-3B-Instruct-4bit`.
+
+### CUDA worker: built-in text model routes (#44, stage 2 built 2026-10-24, C1 context fix 2026-10-24)
+
+The same `POST /text/generate`, plus the lifecycle and download routes the CUDA worker owns. The **worker**
+decides the band from the card's memory (see the `text_model` block in `/health`); the app only renders it.
+Weights are GGUF files under `TEXT_MODELS_DIR` (`/models/text` in the image = `worker/cuda/models/text`, a
+volume), never the Hugging Face cache.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| POST | `/text/generate` | `{system, user, max_tokens?, model?, unload_whisper?}` | `{text, model, sec, evicted_whisper, risk}` |
+| POST | `/text/unload` | — | `{ok, loaded: false, freed_mb, was_loaded}` (idempotent) |
+| POST | `/text/download` | `{model_id?}` (`model` accepted) | 202 `{download: {status, model_id, bytes, total, error, started_at, finished_at}}`; **200** when it was already installed (nothing fetched) |
+| POST | `/text/download/cancel` | — | `{download: …}`; 409 when nothing is running |
+| DELETE | `/text/model` | `{model_id?}` | `{ok, removed}`; 404 when the folder is not there (a folder holding only a `.part` is removed, 200), 409 while loaded/downloading or when the GPU stays busy for 2 s |
+
+- **`/text/generate`** runs on a worker thread, takes the **same `_model_lock` as a transcription** and waits at
+  most `TEXT_WAIT_S` (default **20 s**) for it: the model is never loaded or run next to a running transcription.
+  `unload_whisper` defaults to the band's default (`true` on a `swap` card — Whisper's VRAM is released first,
+  which is what makes an 8 GB card work; `false` on `room`). An explicit `false` on a `swap` card is **honoured**
+  and answers `risk: true`; `evicted_whisper` says whether this request released Whisper (the next transcription
+  then pays its ~4 s reload). One GGUF is resident at a time: asking for another unloads the first.
+- **Context (`TEXT_N_CTX` 8192 / 16384 / 32768, default 16384; worker setting, per-model later).** It is the
+  llama.cpp context of the loaded GGUF and the single source of every derived limit — the longest accepted
+  `user` and the reply ceiling. `/health` publishes `text_model.n_ctx`, `text_model.max_input_chars` (the hard
+  413 bound with an empty system: 15 360 / 31 744 / 64 512 characters), `text_model.safe_batch_chars` (what
+  the console batches to so the `1024 + len // 2` reply still fits: 6 912 / 15 104 / 31 488 — both figures
+  shrink by half a character per character of `system`), `text_model.context_options:
+  [{n_ctx, kv_mb, total_mb, default, active}]` and `text_model.runtime.n_ctx`/`n_ctx_options`, so the console
+  renders `16K · +0.6 GB` from the worker's numbers. KV costs are **measured** on the real 3B GGUF
+  (2623 / 3171 / 4291 MB loaded at 8K / 16K / 32K, ~71 KB per token — llama.cpp's real allocation is about
+  twice the naive f16 two-tensor figure, and the 507 pre-flight uses the measured number): 3B `kv_mb`
+  576 / 1152 / 2304, peak `base_mb + kv_mb` 2636 / 3212 / 4364 MB; the 7B is an estimate at the same
+  per-KV-element cost, 896 / 1792 / 3584 MB. A request that does not fit the active context is **413, never
+  truncated**, and the app splits its batches to `max_input_chars`.
+- **Errors:** `400` malformed body / unknown model / `max_tokens` not a positive integer, `413` `system` over
+  8 000 characters, `user` over the active context's budget, or a `max_tokens` that leaves no room for the
+  reply (the message names the real limits), `409` `{"error": "busy: the GPU is transcribing right now; clean up
+  when the job finishes", "busy": true}` after the wait, `503` `text_model_not_found: <path>`, `500` on a
+  generation error, and **`507`** when the VRAM does not fit: `{error: "vram_insufficient", need_mb, free_mb,
+  holders: [{name, mb}], message, detail?}` where `message` is the card's #44d copy (`Not enough VRAM to load
+  the clean-up model. Whisper holds 1.5 GB of this card's 8.0 GB.`). On a `swap` card whose free VRAM cannot be
+  read (`nvidia-smi` timed out, a ggml allocation failure would abort the process) it is also 507, with
+  `free_mb: null` and copy saying the free memory could not be read; a `room` card falls back to the last
+  readable figure. A CUDA failure at load time is likewise 507, not 500.
+- **Download** is file-by-file from the repo's `resolve/main/<file>` into `TEXT_MODELS_DIR/<model_id>/`: a
+  `.part` file streamed with a live `bytes` progress (`total` is the pinned size, never read from the network),
+  **sha256 checked before the rename**, then a `.verified.json` marker — `checksum_checked` in `/health` is true
+  only after that real hash. The stream is cut at the pinned size (an endless body cannot fill the volume), and
+  **any** way out except the rename — cancel, a network error, a full disk, a short or over-long body, a
+  checksum mismatch — deletes the `.part`: no gigabytes left behind. A mismatch, a short file or a missing file
+  leaves no marker and reports `failed`; `cancel` closes the stream and reports `cancelled`. One download at a
+  time; a retry skips the shards this process already fetched and verified (the 7B has two).
+- **Refusals:** the 7B is refused below 16 000 MB total with `409 {"error": "7B needs 16 GB VRAM — this card has
+  12.0 GB.", "refused": true}` (the card's own wording); a card whose memory cannot be read is not refused.
+  `DELETE` holds the GPU lock for its loaded-re-check plus `rmtree` (at most `TEXT_DELETE_WAIT_S`, 2 s, then
+  409) so it cannot pull a GGUF out from under a load; it answers 409 while the model is loaded (`unload it
+  first`) or downloading, and 500 (never a fake `ok`) when the volume is read-only. Removing a model resets the
+  download row to `idle`.
+- **Storage:** `TEXT_MODELS_DIR` (default `/models/text`); `TEXT_MODEL` picks the default row (3B by default);
+  `TEXT_N_CTX` the context (8192/16384/32768, anything else is ignored with one warning and 16384 is used);
+  `TEXT_MIN_TOTAL_MB`/`TEXT_TIGHT_TOTAL_MB`/`TEXT_LARGE_TOTAL_MB`/`TEXT_HEADROOM_MB`/`TEXT_RUNTIME_RESERVE_MB`
+  override the bands; `TEXT_IDLE_UNLOAD_MIN` (5) the idle unload.
 
 ## Line editing + suggestions (P3.8 S6, backend built 2026-10-23; UI = design changes 39/40)
 One transcript line can be corrected in place. **Only a finished job's original transcript is editable**:
@@ -1222,7 +1287,9 @@ interface Suggestion {            // the design spec calls it a "suggestion"; th
 ## Dictation translation (P8, built 2026-10-24)
 
 Whisper's second task, used by the P8 dictation clients (Linux/Wayland `dictate/linux/dictate.sh --translate`
-and the Mac menu-bar app): speak Arabic (or any language), get **English** text typed at the cursor.
+and the Mac menu-bar app): speak Arabic (or any language), get **English** text typed at the cursor. A target
+other than English goes through `/audio/transcriptions` and then the text model — see "A chosen target language"
+below.
 
 - **Endpoint:** `POST /v1/audio/translations` and `POST /openai/v1/audio/translations` — the transcription
   contract (same fields, formats, queue, auth, error shapes), with `task=translate`. See
@@ -1238,6 +1305,274 @@ and the Mac menu-bar app): speak Arabic (or any language), get **English** text 
   `mlx_whisper.transcribe(task="translate")`; `openai_compatible` → `POST {url}/audio/translations` with
   `task=translate` (our CUDA worker: `server.py`, `_run`/`_infer` `task=translate`). A transcription's request is
   unchanged (no `task` key), so existing clients see byte-identical traffic.
-- **Only English as the target.** Any other target (Arabic→French, …) is out of scope here: the P8 plan handles
-  those by transcribing first and translating the text with the local LM Studio model (the P3.8 S5 text model),
-  which keeps the saved vocabulary.
+- **English target stays on Whisper's task.** `/audio/translations` is what the dictation clients use when the
+  target is English: one call, no text model, and better at speech→English than a text model. Every **other**
+  target is the section below.
+- **Mid-clear `503`.** A dictate call can land while the owner is clearing the history; the app then answers `503`
+  `history is being cleared — try again in a moment` (see "Clear all history"). The client should say "the app is
+  clearing its history — try again in a moment" and offer a retry, **not** blame the worker: the worker is fine,
+  the take was simply not queued.
+
+### A chosen target language (added 2026-10-24, owner request)
+
+`POST /v1/text/translate` and `POST /openai/v1/text/translate` (one handler on both prefixes) translate a piece
+of **text** with the selected text model (System → Wording, P3.8 S5). The dictation clients transcribe first
+(`/audio/transcriptions`, language auto-detected) and send the transcript here; the Mac menu-bar app consumes the
+same contract.
+
+```jsonc
+// request — unknown fields are refused (422); `source` may be a code, or null / "auto"
+{ "text": "Good morning, the budget is ready.", "target": "ar", "source": "en" }
+// 200 — translated
+{ "text": "صباح الخير، الميزانية جاهزة.", "target": "ar", "source": "en",
+  "model": "qwen2.5-7b-instruct", "engine": "local", "skipped": false }
+// 200 — source == target: the text comes back untouched, the model is never called
+{ "text": "مرحبا", "target": "ar", "source": "ar",
+  "model": "qwen2.5-7b-instruct", "engine": "local", "skipped": true }
+```
+
+- `model` is the saved model name (for Built-in, the model the Mac worker reports); `null` when none is set.
+- `engine` is the source the text model is configured for: `local` (LM Studio or Ollama), `builtin` (the Mac's
+  MLX model) or `cloud`.
+- `skipped: true` only when `source == target` (both non-null): the stripped text is returned and no model is
+  needed, so this works even with no text model configured at all.
+- **Target languages** — lowercase ISO 639-1 codes from a fixed allowlist (`translate.py`): `en` English, `ar`
+  Arabic, `fr` French, `es` Spanish, `de` German, `it` Italian, `pt` Portuguese, `nl` Dutch, `tr` Turkish, `ru`
+  Russian, `uk` Ukrainian, `pl` Polish, `fa` Persian, `ur` Urdu, `hi` Hindi, `zh` Chinese, `ja` Japanese, `ko`
+  Korean, `he` Hebrew, `sv` Swedish, `id` Indonesian, `cs` Czech, `ro` Romanian, `el` Greek, `vi` Vietnamese,
+  `th` Thai. `source` takes the same list (null or `"auto"` = the client does not know). Both are
+  case-insensitive; the response always echoes the lowercase code.
+- `text` is stripped; one request carries at most **20 000 characters** (the client splits a longer dictation).
+- **Errors** (the dictation clients show `error` verbatim):
+  - `422` `{"error": "text is required", "detail": "text must not be empty"}`.
+  - `413` `{"error": "text is too long (max 20000 characters)", "detail": …}`.
+  - `422` `{"error": "unsupported target language: xx", "detail": "target must be one of: en, ar, …"}`; an
+    unknown `source` answers `{"error": "unsupported source language: xx", …}`.
+  - `409` `{"error": "No text model is configured — pick one in Settings → Wording", "detail": "<the text
+    model's own reason>"}` — no model selected, Built-in unavailable, cloud switched off.
+  - `502` `{"error": "Couldn't translate — <reason>", "detail": "<reason>"}` — the model failed, timed out or
+    returned nothing. `error` keeps that exact prefix (the client does not double it), and user:pass in a Base
+    URL is scrubbed from the reason.
+- **Vocabulary is server-side.** The client sends only the text: when the vocabulary is on, the app appends one
+  line to the translator instruction — `Keep these terms exactly as written and do not translate them: …` — built
+  from the saved terms (whole terms only, capped by the vocabulary budget and at 50 terms).
+- **Auth is the audio routes' own.** The optional access password covers both paths like every other route, and
+  when `API_KEY` is set the request must also carry it (`Authorization: Bearer <API_KEY>`) — checked before the
+  model is called, so a LAN client can never spend the owner's provider key on a cloud text model. The access
+  password is accepted as a credential too (Basic or Bearer), so with both set either one works. A missing or
+  wrong key is `401 {"error": {"message": "invalid API key", "type": "authentication_error", "code":
+  "invalid_api_key"}}`, the same shape as `/audio/*`; with no `API_KEY` the route is open as before.
+
+## Clear all history (P8 · S1, built 2026-10-24; UI = design change 43)
+"Start over" in one action: delete every recording, transcript, generated document and both search indexes, so a
+machine can be handed on, reset after a bad import or shown empty. It is **not** retention (which deletes by age)
+and it only ever removes the app's own data. It is the one destructive call in the app, so it needs an explicit
+confirm and a same-origin check, and it can never run over live work.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/api/history/summary` | | `{jobs, recordings, transcripts, documents, bytes}` — what a clear would delete right now |
+| POST | `/api/history/clear` | `{"confirm": true}` | `202 {started: true, summary}`; `400`, `403`, `409`, `422` (below) |
+| GET | `/api/history/clear` | | the running or last clear's progress (below) — safe to poll, never 500s |
+
+```jsonc
+// GET /api/history/summary
+{ "jobs": 1500, "recordings": 402, "transcripts": 1498, "documents": 37, "bytes": 19327352832 }
+// POST /api/history/clear → 202 (the summary counted just before the run starts)
+{ "started": true, "summary": { /* the shape above */ } }
+// GET /api/history/clear
+{ "state": "running", "done": 812, "total": 1937,
+  "per_kind": { "recordings": 200, "transcripts": 600, "documents": 12 },
+  "bytes_freed": 4294967296, "error": null,
+  "started_at": "2026-10-24T09:12:03Z", "finished_at": null }
+```
+
+- **Summary fields** (cheap: `COUNT` queries plus two directory walks, run in a worker thread, no rows read):
+  - `jobs` — every row in `jobs`, whatever its status (done, failed, cancelled).
+  - `recordings` — jobs whose audio is still on disk (`audio_available = 1` and an `audio_path`): the audio files
+    a clear would unlink. This is the number the card calls *recordings*.
+  - `transcripts` — jobs that still have at least one stored segment (distinct `job_id` in `segments`).
+  - `documents` — files under `DATA_DIR/docs` (one per generated document, in whatever format).
+  - `bytes` — the audio files under `uploads/` plus those documents. Not the database: `app.db`, the schema and
+    `DATA_DIR` itself always stay.
+- **Confirm is a strict boolean.** Only the JSON literal `true` starts a clear: `"yes"`, `"true"`, `1` and every
+  other value are a `422` validation error, and an unknown field is `422` too (`extra="forbid"`). A missing body,
+  `{}` or `{"confirm": false}` is `400 {"error": "confirm must be true: clearing the history cannot be undone"}`.
+- **`409` — nothing runs while the app is busy.** While a job is `queued`, `running` or `fetching` (a link import
+  has a live yt-dlp child and a row that must not vanish), the answer is
+  `{"error": "N job(s) are queued, running or fetching; clear the history once they finish", "detail": …,
+  "running_jobs": N}`. Finish or cancel them first. A second POST while a clear is already running answers
+  `409 {"error": "a clear is already running"}`. Checks run in this order: confirm → already running → active
+  jobs → summary → start (the "already running" check and the start happen without an `await` in between, so two
+  POSTs can never both start one).
+- **CSRF:** a browser POST from another site carries its `Origin` and is refused with
+  `403 {"error": "cross-origin request refused"}`. No `Origin` (curl, server-side clients, tests) and the Vite dev
+  origins are allowed. Auth is the app-wide access password, like every other `/api` route.
+- **Idempotent:** a second clear after one finished is accepted, not a `409`, and reports `total: 0`, `done: 0`,
+  `bytes_freed: 0` — there is nothing left to delete.
+- **`503` — no new job while a clear runs.** While `GET /api/history/clear` reports `state: "running"`, the ingest
+  paths answer `503` with the message `history is being cleared — try again in a moment` — `{"error":
+  "history is being cleared — try again in a moment", "detail": …}` on `/api`, the OpenAI error shape with the same
+  message on `/v1` and `/openai/v1`: `POST /api/jobs`, `POST /api/jobs/from-url`, `POST /api/jobs/{id}/retry`,
+  `/v1` + `/openai/v1` `audio/transcriptions` and `audio/translations`, and the MCP `transcribe` tool. Retry once
+  `state` is no longer `running`; an open Live session keeps working (it creates no job).
+- **Progress (`GET /api/history/clear`)** — read in-memory state under a lock, so polling is free and never
+  touches the disk; the delete itself runs in a worker thread, so `/api/health`, SSE and Live keep answering.
+  - `state` — `idle` (nothing ran since boot) | `running` | `done` | `failed`.
+  - `done` / `total` — the **sum across the three kinds**, not the recording count; `total` is measured when the
+    run starts. `per_kind` is `{recordings, transcripts, documents}` (audio files unlinked, jobs whose segments
+    were removed, document files removed) and is where the per-kind numbers live.
+  - Counts only move forward. While the run is in its last phase and the word or meaning index still has rows,
+    the reported counters are held one unit short of `total`, so the bar never reads 100 % before **both**
+    indexes are empty (the stored counters are untouched, only the reported value waits).
+  - `bytes_freed` — every byte actually unlinked (audio, documents, leftovers). It can exceed `summary.bytes`,
+    which counts audio and documents only.
+  - `error` — one sentence naming what stopped the run (`"could not delete <path>: <reason>"`,
+    `"could not read <path>: <reason>"`, `"the app stopped while the history was being cleared"`,
+    `"N job(s) were accepted while the history was being cleared; it stopped before deleting the job rows"`). A
+    failure keeps the counts it managed, stops at the first problem and never reports success.
+  - `started_at` / `finished_at` — ISO strings, `null` before they exist. The last result stays until the next
+    clear starts, so the card can report what was freed.
+  - SSE: one `history` event is published when the run ends (payload = the same status object, followed by a
+    refreshed `health` snapshot). Informational — the console's own block polls `GET /api/history/clear`.
+- **Deleted, in this order** (batches of 200, the counters advance after each batch):
+  1. **documents** — every file under `DATA_DIR/docs`, then its per-job folders;
+  2. **transcripts** — the job's `segments`, its `segment_edits` and the `vocab_candidates` learned from it;
+  3. **audio** — the file each job's `audio_path` names;
+  4. **jobs** — every `jobs` row (segments, edits, candidates, clean-ups and variants go with it by cascade);
+  5. **word index** — `segments_fts` (`SearchIndex.delete_all`);
+  6. **meaning index** — the paragraph vectors (`EmbeddingIndex.delete_all`; the downloaded model cache stays);
+  7. **leftovers** — whatever is left in `docs/`, `uploads/`, `tmp/` and `imports/`. An open Live session's PCM
+     (`tmp/live-*.f32`) and an upload streaming right now (`uploads/.upload-*.part`) are skipped on purpose.
+- **Active jobs are never touched.** A `queued`, `running` or `fetching` job keeps going; if one is accepted
+  during a clear the run stops before the job rows and reports `failed` with the counts it already made (retry
+  once the job finishes).
+- **Kept:** workers and their settings, every app setting (the access password included), the vocabulary terms
+  themselves, the providers and their keys, document prompts and their versions, the embedding model cache,
+  `app.db` and the schema. (Vocabulary *suggestions* learned from a cleared recording go with it, step 2 above.)
+- **Never touched:** `OUTPUT_DIR` (`~/Downloads/whisper-asr`, the owner's own folder), source paths of MCP
+  documents, and the worker's own history/volume. The **entry** being removed must lie inside `DATA_DIR` (only
+  its parent directory is resolved): a path whose entry is outside it is logged and left alone. A symlink is
+  unlinked as the link it is — its target is never followed, deleted or counted — and the app container cannot see
+  the worker's files anyway.
+
+## Dictation setup (P8 · S2, built 2026-10-24; UI = design change 42i)
+One click installs and wires up **Whisper Dictate** — the native Linux tray/pill app in `dictate/linux/` — on the
+host. The web UI runs in a container and can never write `~/.local`, `~/.config/autostart` or the KDE menu, so
+every action is a request to the **host helper** (`worker/host-helper.sh` → `worker/dictate-install.sh`), which
+does the work and publishes the result. The app writes only a request file under `run/helper/requests/` (a mounted
+helper folder); the helper writes the host files. Nothing here opens a shell from request content: chords and
+paths are validated against fixed allowlists and written from fixed templates.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/api/dictate` | | state of the installed app + the latest installer action (below) |
+| POST | `/api/dictate/actions` | `{action, shortcuts?, autostart?, remove_settings?}` | `202 {id}`; `403`, `409`, `422`, `503` |
+| GET | `/api/dictate/actions/{id}` | | one action's `{id, action, status, steps, error, log_tail}`; `404` (`GET /api/host/actions/{id}` answers the same) |
+
+```jsonc
+// GET /api/dictate
+{ "platform": "linux",                      // "linux" | "darwin" | "unknown" (host.json, else unknown)
+  "helper": { "online": true },             // run/helper/alive is under 5 s old
+  "installed": true, "version": "0.1.0",
+  "running": true, "autostart": true,
+  "shortcuts": { "dictate": "Meta+Alt+D", "translate": "Meta+Alt+T" },   // null when blank / absent
+  "kde_ok": true,                           // kbuildsycoca6 is installed (the menu cache refresher)
+  "kde_settings": true,                     // a KDE shortcut editor is installed
+  "app_url": "http://127.0.0.1:8010",       // the installed dictate.conf's APP_URL
+  "translate_target": "en",                 // the second key's language (allowlist, default "en")
+  "action": { "id": "01j…", "action": "dictate_enable", "status": "done",
+              "steps": [{ "key": "app", "label": "Whisper Dictate app", "status": "done" }, /* … */],
+              "error": null } }
+```
+
+- **Where each field comes from** — the helper writes `run/helper/dictate.json` on every poll (it calls
+  `worker/dictate-install.sh status`, which reads the host's own files; the files are the source of truth, not the
+  last request). `platform` comes from `run/helper/host.json`, `helper.online` from `run/helper/alive`, and
+  `action` from the newest status file under `run/helper/status/` (plus a still-queued request, which reads
+  `status: "queued"`). `installed` = the binary is executable **and** the visible `.desktop` entry exists;
+  `version` = the install record (`~/.local/state/whisper-asr/installed.json`), empty unless installed;
+  `running` = the pidfile or a live process of `~/.local/bin/whisper-dictate`; `autostart` = the autostart entry
+  exists; `shortcuts` = each entry's `X-KDE-Shortcuts` value; `kde_ok` = `kbuildsycoca6` is on `PATH`;
+  `kde_settings` = at least one of `systemsettings`, `kcmshell6` or `systemsettings5` is installed.
+  `app_url` and `translate_target`
+  are read from the installed app's own config, `~/.config/whisper-asr/dictate.conf` (the install record's
+  `app_url` is only the fallback), so the card shows the address and language the app actually uses. An unknown
+  `translate_target` reports `"en"`. The API never writes a host file and makes no request to the host on this
+  GET, so polling it is free.
+- **Actions** (`POST /api/dictate/actions`, `extra="forbid"`, one at a time):
+
+| `action` | What the helper does | Payload |
+|---|---|---|
+| `enable` | installs the app, both menu entries and the autostart entry, registers the chords, seeds the config **only if it does not exist** (with `APP_URL` from the page that installed it; an existing config — `PASSWORD`, `MODEL`, `LANGUAGE`, `MAX_SECONDS`, `TRANSLATE_TARGET` — is never overwritten), then starts the app | `shortcuts?`, `autostart?` (**default `true`** — decision 42i-d) |
+| `turn_off` | stops the app, blanks the visible entry's chord and deletes the hidden translate entry; the app and the visible entry stay installed, so re-enabling is instant | — |
+| `uninstall` | stops the app, removes app + shared files, both entries, the autostart entry; the config is **kept** unless `remove_settings: true` | `remove_settings?` |
+| `set_shortcuts` | rewrites both entries with the new chords + refreshes the KDE menu cache | `shortcuts` (**required**) |
+| `set_autostart` | writes or removes `~/.config/autostart/whisper-dictate.desktop` | `autostart` (**required**) |
+| `open` | starts the installed app with `--settings` (a note only when it already runs) | — |
+| `open_settings` | opens KDE's own keyboard-shortcut editor, detached; returns as soon as it is spawned. Fails with `Couldn't open the shortcut settings — systemsettings isn't installed.` when no editor exists | — |
+
+- **Payload rules** (all `422`, before anything is queued): `shortcuts` is only for `enable`/`set_shortcuts`
+  (`"shortcuts is only for enable or set_shortcuts"`), `autostart` only for `enable`/`set_autostart`
+  (`"autostart is only for enable or set_autostart"`), `remove_settings` only for `uninstall`
+  (`"remove_settings is only for uninstall"`), `set_shortcuts` needs both chords
+  (`"set_shortcuts needs both shortcuts (dictate and translate)"`), `set_autostart` needs the flag
+  (`"set_autostart needs autostart"`). An unknown `action` is `422 "action must be one of enable, turn_off,
+  uninstall, set_shortcuts, set_autostart, open, open_settings"`.
+- **Chord grammar:** 1–4 modifiers from `Meta`, `Ctrl`, `Alt`, `Shift` (no duplicates), then exactly one final key
+  — `A–Z`, `0–9` or `F1–F24` — joined with `+`, at most 40 characters. Defaults `Meta+Alt+D` (dictate) and
+  `Meta+Alt+T` (translate). Anything else is refused with `422 {"error": "invalid shortcut: <the chord>",
+  "detail": …}`; the installer validates again before writing a file and reports the same sentence as its step
+  error. A request value is never interpolated into a command.
+- **Steps** (each `steps[].status` is `pending` | `running` | `done` | `failed`; labels are rendered verbatim):
+
+| `action` | Steps (key → label) |
+|---|---|
+| `enable` | `app` Whisper Dictate app → `menu_entry` Application menu entry → `shortcuts` Shortcuts → `autostart` Autostart → `start` Start |
+| `turn_off` | `stop` Stop → `shortcuts` Shortcuts → `autostart` Autostart |
+| `uninstall` | `stop` Stop → `app` Whisper Dictate app → `menu_entry` Application menu entry → `shortcuts` Shortcuts → `autostart` Autostart → `settings` Settings |
+| `set_shortcuts` | `shortcuts` Shortcuts |
+| `set_autostart` | `autostart` Autostart |
+| `open` | `open_app` Open app |
+| `open_settings` | `open` Keyboard settings |
+
+- **Action state:** `status` is `queued` | `running` | `done` | `failed` | `cancelled`; on a failed step `error`
+  is `"<step label> failed[: <the installer's ERROR line>]"`. Every step is idempotent and a failure never rolls
+  back what already worked — Retry re-runs the whole action.
+- **Errors:** `409 {"error": "another action is running (<action>)"}` (one host action at a time, the worker setup
+  included); `503 {"error": "the host helper is offline (it starts with make up)"}`; `403` cross-origin (same
+  `Origin` rule as the host actions); `404` for an unknown action id.
+- **How the shortcuts are registered:** the helper writes the chord into the entry's `X-KDE-Shortcuts=` line and
+  runs `kbuildsycoca6` to refresh the KDE menu cache — no `kwriteconfig`, no D-Bus, no session restart. If
+  `kbuildsycoca6` is missing the entries are still written and the step succeeds with a note; if it fails the
+  step fails with `Couldn't register the shortcuts — kbuildsycoca6 failed. The entries are written.`
+- **KDE conflict detection is not implemented.** `kde_ok` only says `kbuildsycoca6` exists, and KWin's binding
+  table cannot be read without session/D-Bus access, so the API never claims a chord is free. The fallback is the
+  card's manual path: **Open Keyboard Settings** (`open_settings`) to settle a clash in KDE, or its **Copy
+  command** button (`whisper-dictate --toggle`) to bind a chord by hand.
+- **Installed paths** (every one honours `HOME`/`XDG_DATA_HOME`/`XDG_CONFIG_HOME`/`XDG_STATE_HOME`):
+  - `~/.local/bin/whisper-dictate` (0755, the app) and `~/.local/share/whisper-dictate/`
+    (`dictate_core.py`, `icons/`);
+  - `~/.local/share/applications/whisper-dictate.desktop` — the visible menu entry (dictate chord, a `Settings…`
+    action) and `whisper-dictate-translate.desktop` — `NoDisplay=true`, `Exec=… --translate`, the translate chord
+    (KDE needs one entry per chord);
+  - `~/.config/autostart/whisper-dictate.desktop`;
+  - `~/.config/whisper-asr/dictate.conf` (**0600**, seeded once from `dictate/linux/dictate.conf.example`,
+    never rewritten by the installer — it holds `APP_URL`, `PASSWORD`, `MODEL`, `LANGUAGE`, `MAX_SECONDS`,
+    `TRANSLATE_TARGET`; the app's own Settings writes it);
+  - `~/.local/state/whisper-asr/` — `installed.json` (version/app_url), `dictate.pid`, `dictate.log`.
+  - `uninstall` removes all of the above **except** `dictate.conf` and that state folder, which stay unless
+    `remove_settings: true` (owner decision 2026-10-24: keep the user's settings by default).
+- **The second dictate key and translation:** a `translate_target` of `en` uses Whisper's own task —
+  `POST /v1/audio/translations` — while any other target transcribes first
+  (`POST /v1/audio/transcriptions` with the configured model/language/vocabulary prompt) and then posts the text
+  to `POST /v1/text/translate` ("A chosen target language" above). The target is a config value, not an app
+  setting: changing it means editing `~/.config/whisper-asr/dictate.conf` (the app's own Settings → Translate
+  target does that for you). Installing again never rewrites the config; the card only reports the value.
+- **Rule: the container never writes host files.** `worker/host-helper.sh` is the single writer, and it only runs
+  its allowlisted actions (`POST /api/dictate/actions` maps to seven of them; they are deliberately not reachable
+  through `POST /api/host/actions`, which stays the worker installer). The app's side of the contract is one JSON
+  request file in a shared folder and a JSON status file back — no shell, no path, no chord is ever interpolated
+  into a command.
+
+
