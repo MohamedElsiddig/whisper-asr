@@ -37,7 +37,7 @@
 > `Enable dictation` top-right, `What gets installed` disclosure, two shortcut recorders with Apply/Cancel,
 > autostart, `Turn off`, `Remove dictation…` with `Also delete my settings` off by default, `Open app`,
 > `Open Keyboard Settings` / `Copy command`). Linux-only; hidden on macOS.
-> **Bug-fix batch, 2026-10-24 (working tree, uncommitted when this was written).** The three owner reports
+> **Bug-fix batch, 2026-10-24 — committed as `9d62065` and pushed.** The three owner reports
 > (Translate target picker, Apply not saving, shortcut only launching the app) plus the two late asks
 > (hold-to-talk with auto-stop, and Enable installing its own system packages).
 > **Card:** a click now shows Installing… / Removing… at once, with a live step list (`packages` first for Enable)
@@ -68,8 +68,10 @@
 > `python3 -I dictate/linux/test_whisper_dictate.py` → **133 tests OK**, `--self-test` → **62 passed**,
 > `sh dictate/linux/test_dictate.sh` → **101 passed**; web **496 tests**, lint clean, build OK.
 > From the earlier S1–S4 build, on the laptop app `:8010` the new endpoints answer and a real local LM Studio model
-> answered `/v1/text/translate` in Arabic. The live `:8010` app was **not rebuilt for this batch** when this was
-> written, so the new card states and the mic bubble are not on it yet.
+> answered `/v1/text/translate` in Arabic. The live `:8010` app was rebuilt for this batch (healthy) and Whisper
+> Dictate was reinstalled through the card's own `enable` (all six steps done; `packages` reported everything
+> installed; the chords `Meta+Alt+D` / `Meta+Alt+T` were kept; the app restarted on the new code), so the card's
+> new states and the mic bubble are live and waiting for your test.
 > **Not verified (needs your desktop):** the real KDE shortcut firing (compositor → app), a real microphone take
 > typed into a focused window, **holding the mic bubble and releasing it** on the real KWin session (its press/
 > release, the 56→300 px growth and the collapse back; the sizes it asks for are only checked headlessly),
