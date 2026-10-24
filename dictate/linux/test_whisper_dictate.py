@@ -20,6 +20,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP_FILE = os.path.join(HERE, "whisper-dictate")
@@ -739,6 +740,172 @@ class EngineTests(SandboxCase):
             self.assertNotIn(b'name="prompt"', fake.last_request["body"])
 
 
+# --------------------------------------------------------------------------- typing fallback
+_XDOTOOL_STUB = """#!/bin/sh
+D="$(dirname "$0")/.."
+printf '%s\\n' "$*" >> "$D/xdotool.txt"
+if [ "$1" = "type" ] && [ -n "$XDOTOOL_TYPE_FAILS" ]; then
+  echo "fake xdotool: cannot type" >&2
+  exit 1
+fi
+if [ "$1" = "key" ] && [ -n "$XDOTOOL_KEY_FAILS" ]; then
+  echo "fake xdotool: cannot press the key" >&2
+  exit 1
+fi
+exit 0
+"""
+
+# KWin has no zwp_virtual_keyboard_v1, so wtype always answers exactly like this (owner's log).
+_WTYPE_NO_PROTOCOL = """#!/bin/sh
+echo "Compositor does not support the virtual keyboard protocol" >&2
+exit 1
+"""
+
+_WL_COPY_FAILS = """#!/bin/sh
+echo "fake wl-copy: no compositor" >&2
+exit 1
+"""
+
+
+class TypingTests(SandboxCase):
+    """Typing on KDE Wayland: wtype fails, xdotool reaches an XWayland window, else the clipboard."""
+
+    def stub(self, name: str, body: str) -> None:
+        directory = os.path.join(self.box.root, "bin-" + name)
+        os.makedirs(directory, exist_ok=True)
+        path = os.path.join(directory, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(body)
+        os.chmod(path, 0o755)
+        self.prepend_path(directory)
+
+    def failing_wtype(self) -> None:
+        self.stub("wtype", _WTYPE_NO_PROTOCOL)
+
+    def fake_xdotool(self) -> None:
+        self.stub("xdotool", _XDOTOOL_STUB)
+
+    def xdotool_calls(self) -> list[str]:
+        try:
+            return self.read(os.path.join(self.box.root, "xdotool.txt")).splitlines()
+        except FileNotFoundError:
+            return []
+
+    def test_wtype_failure_types_with_xdotool(self):
+        """The owner's live case: wtype says "no virtual keyboard protocol"; xdotool types it."""
+        self.failing_wtype()
+        self.fake_xdotool()
+        os.environ["DISPLAY"] = ":99"
+        copied = []
+        self.assertEqual(core.type_text("hello from dictation",
+                                        clipboard=lambda text: copied.append(text) or True),
+                         "typed")
+        self.assertEqual(self.xdotool_calls(),
+                         ["type --clearmodifiers --delay 1 -- hello from dictation"])
+        self.assertEqual(copied, [])                 # typed, so the clipboard is untouched
+        log_text = self.read(core.log_path())
+        self.assertIn("Compositor does not support the virtual keyboard protocol", log_text)
+        self.assertIn("typed via xdotool", log_text)
+        self.assertNotIn("hello from dictation", log_text)   # never the text
+
+    def test_non_ascii_skips_xdotool_type_but_tries_paste(self):
+        """xdotool types keysyms: Arabic would be mangled, so it goes to the clipboard + Ctrl+V."""
+        self.failing_wtype()
+        self.fake_xdotool()
+        os.environ["DISPLAY"] = ":99"
+        copied = []
+        self.assertEqual(core.type_text("مرحبا من الاختبار",
+                                        clipboard=lambda text: copied.append(text) or True),
+                         "pasted")
+        self.assertEqual(copied, ["مرحبا من الاختبار"])
+        self.assertEqual(self.xdotool_calls(), ["key --clearmodifiers ctrl+v"])
+        self.assertIn("not Latin", self.read(core.log_path()))
+
+    def test_failed_paste_keeps_the_copy_fallback(self):
+        self.failing_wtype()
+        self.fake_xdotool()
+        os.environ["DISPLAY"] = ":99"
+        os.environ["XDOTOOL_KEY_FAILS"] = "1"
+        self.addCleanup(os.environ.pop, "XDOTOOL_KEY_FAILS", None)
+        copied = []
+        self.assertEqual(core.type_text("مرحبا",
+                                        clipboard=lambda text: copied.append(text) or True),
+                         "copied")
+        self.assertEqual(copied, ["مرحبا"])
+        self.assertEqual(self.xdotool_calls(), ["key --clearmodifiers ctrl+v"])
+        log_text = self.read(core.log_path())
+        self.assertIn("ctrl+v failed", log_text)
+        self.assertIn("cannot press the key", log_text)
+
+    def test_xdotool_type_failure_still_pastes(self):
+        self.failing_wtype()
+        self.fake_xdotool()
+        os.environ["DISPLAY"] = ":99"
+        os.environ["XDOTOOL_TYPE_FAILS"] = "1"
+        self.addCleanup(os.environ.pop, "XDOTOOL_TYPE_FAILS", None)
+        self.assertEqual(core.type_text("hello", clipboard=lambda text: True), "pasted")
+        self.assertEqual(self.xdotool_calls(),
+                         ["type --clearmodifiers --delay 1 -- hello",
+                          "key --clearmodifiers ctrl+v"])
+        self.assertIn("xdotool type failed", self.read(core.log_path()))
+
+    def test_without_a_display_only_the_clipboard_is_used(self):
+        """No DISPLAY: a native Wayland target, where xdotool must not even be tried."""
+        self.failing_wtype()
+        self.fake_xdotool()
+        os.environ.pop("DISPLAY", None)
+        copied = []
+        self.assertEqual(core.type_text("hello",
+                                        clipboard=lambda text: copied.append(text) or True),
+                         "copied")
+        self.assertEqual(copied, ["hello"])
+        self.assertEqual(self.xdotool_calls(), [])
+        self.assertIn("copied via the clipboard (Gtk)", self.read(core.log_path()))
+
+    def test_wl_copy_when_the_gtk_clipboard_fails(self):
+        self.failing_wtype()
+        self.stub("wl-copy", """#!/bin/sh
+D="$(dirname "$0")/.."
+cat > "$D/wl-copy.txt"
+""")
+        os.environ.pop("DISPLAY", None)
+        self.assertEqual(core.type_text("hello", clipboard=lambda text: False), "copied")
+        self.assertEqual(self.read(os.path.join(self.box.root, "wl-copy.txt")), "hello")
+
+    def test_nothing_available_returns_none(self):
+        self.failing_wtype()
+        self.stub("wl-copy", _WL_COPY_FAILS)
+        self.fake_xdotool()
+        os.environ.pop("DISPLAY", None)
+        self.assertIsNone(core.type_text("hello"))
+        self.assertIsNone(core.type_text(""))
+        self.assertEqual(self.xdotool_calls(), [])
+
+    def test_engine_reports_done_pasted(self):
+        self.failing_wtype()
+        self.fake_xdotool()
+        os.environ["DISPLAY"] = ":99"
+        with core.FakeApp() as fake:
+            fake.text = "مرحبا من الاختبار"       # not ASCII: xdotool can't type it, so it pastes
+            config = self.make_config(fake.url)
+            engine = core.TakeEngine(config, clipboard=lambda text: True,
+                                     logger=lambda msg, **_kw: core.log(msg))
+            self.assertIsNone(engine.start())
+            result = engine.deliver(engine.finish())
+        self.assertEqual(result.outcome, "done-pasted")
+        self.assertEqual(result.typed_via, "pasted")
+        self.assertEqual(result.exit_code, core.EXIT_OK)
+        self.assertEqual(engine.history[-1], "done-pasted")
+        self.assertEqual(self.read(self.box.typed), "")   # xdotool, not wtype, put the text in
+        self.assertEqual(self.xdotool_calls(), ["key --clearmodifiers ctrl+v"])
+
+    def test_is_latin_text(self):
+        self.assertTrue(core.is_latin_text("hello, world 123"))
+        self.assertFalse(core.is_latin_text("مرحبا"))
+        self.assertFalse(core.is_latin_text("日本語"))
+        self.assertFalse(core.is_latin_text("café"))      # Latin, but still not ASCII
+
+
 # --------------------------------------------------------------------------- app module
 def load_app_module():
     loader = importlib.machinery.SourceFileLoader("whisper_dictate_app", APP_FILE)
@@ -787,6 +954,9 @@ class AppModuleTests(unittest.TestCase):
         self.assertEqual((done.line1, done.action, done.drain), ("Done · typed", "Copy", 5.0))
         copied = app.pill_model("done-copied", text="hello")
         self.assertEqual((copied.line1, copied.line2), ("Done · copied", "press Ctrl+V to paste"))
+        pasted = app.pill_model("done-pasted", text="hello")
+        self.assertEqual((pasted.line1, pasted.line2, pasted.action, pasted.drain),
+                         ("Done · pasted", "“hello”", "Copy", 5.0))
         heard = app.pill_model("nothing-heard", duration=0.4)
         self.assertEqual((heard.line1, heard.line2),
                          ("Nothing heard", "0.4 s of audio — try again"))
@@ -818,6 +988,111 @@ class AppModuleTests(unittest.TestCase):
         self.assertEqual(app.translate_item_label("ar"), "Translate into Arabic")
         self.assertEqual(app.translate_item_label("en"), "Translate into English")
         self.assertEqual(app.pill_model("listening", mode="dictate").line2, "Dictate")
+
+    def test_target_menu_rows_are_the_allowlist(self):
+        """The picker offers exactly the 26 allowlisted targets, English first and A–Z after it."""
+        app = self.app
+        rows = app.target_menu_items()
+        self.assertEqual(len(rows), len(core.TRANSLATE_TARGETS))
+        self.assertEqual(rows, core.translate_targets_ordered())
+        self.assertEqual(rows[0], ("en", "English"))
+        self.assertEqual([code for code, _ in rows[1:]],
+                         sorted((code for code in core.TRANSLATE_TARGETS if code != "en"),
+                                key=lambda code: core.TRANSLATE_TARGET_NAMES[code]))
+        self.assertTrue(all(name and code in core.TRANSLATE_TARGETS for code, name in rows))
+        self.assertEqual(len({code for code, _ in rows}), len(rows))
+
+    def test_target_codes_are_normalised_to_the_allowlist(self):
+        """Whatever the config or a row carries, only an allowlisted code is ever stored or saved."""
+        app = self.app
+        self.assertEqual(app.normalise_target("ar"), "ar")
+        self.assertEqual(app.normalise_target("  AR "), "ar")
+        self.assertEqual(app.normalise_target(None), "en")
+        self.assertEqual(app.normalise_target(""), "en")
+        self.assertEqual(app.normalise_target("klingon"), "en")
+        self.assertEqual(app.target_button_label("ar"), "Arabic")
+        self.assertEqual(app.target_button_label("klingon"), "English")
+        # The popover scrolls past 360 px rather than growing the 500×740 window's popup.
+        self.assertGreater(len(app.target_menu_items()) * 20, app.TARGET_MENU_HEIGHT)
+        self.assertLessEqual(app.TARGET_MENU_HEIGHT, 360)
+
+    def test_target_rows_survive_a_code_without_a_name(self):
+        """Review W4: rows come from the allowlist, so a code with no English name never KeyErrors."""
+        app = self.app
+        targets = tuple(core.TRANSLATE_TARGETS) + ("xx",)
+        names = {code: name for code, name in core.TRANSLATE_TARGET_NAMES.items() if code != "th"}
+        with mock.patch.object(core, "TRANSLATE_TARGETS", targets), \
+                mock.patch.object(core, "TRANSLATE_TARGET_NAMES", names):
+            rows = app.target_menu_items()
+            labels = dict(rows)
+            self.assertEqual(len(rows), len(targets))
+            self.assertEqual(rows[0], ("en", "English"))
+            self.assertEqual(labels["th"], "TH")        # no name row: the code is the label
+            self.assertEqual(labels["xx"], "XX")
+            self.assertEqual(len({code for code, _ in rows}), len(rows))
+            ordered = core.translate_targets_ordered()
+            self.assertEqual({code for code, _ in ordered}, set(targets))
+            self.assertEqual(len(ordered), len(targets))
+            self.assertEqual(ordered[0], ("en", "English"))
+            self.assertTrue(all(name for _code, name in ordered))
+
+    def test_target_row_lookup_falls_back_to_english(self):
+        """Review W4: the two `target_rows[...]` lookups must degrade to English, not raise."""
+        app = self.app
+        sentinel = object()
+        stub = type("Stub", (), {"target_rows": {"en": sentinel}})()
+        self.assertIs(app.SettingsWindow._target_row(stub, "ar"), sentinel)
+        self.assertIs(app.SettingsWindow._target_row(stub, "klingon"), sentinel)
+        self.assertIs(app.SettingsWindow._target_row(stub, None), sentinel)
+        self.assertIsNone(app.SettingsWindow._target_row(
+            type("Empty", (), {"target_rows": {}})(), "ar"))
+
+    def test_target_selection_updates_button_and_hint(self):
+        """`_set_translate_target` is the one selection path: button text, hint and stored code."""
+        app = self.app
+
+        class Stub:
+            def __init__(self):
+                self.value = None
+
+            def set_label(self, text):
+                self.value = text
+
+            def set_text(self, text):
+                self.value = text
+
+        window = type("Window", (), {})()
+        window._target_hint = app.SettingsWindow._target_hint      # the real hint copy
+        window.translate_target_code = "en"
+        window.translate_target = Stub()
+        window.target_hint = Stub()
+        app.SettingsWindow._set_translate_target(window, "ar")
+        self.assertEqual(window.translate_target_code, "ar")
+        self.assertEqual(window.translate_target.value, "Arabic")
+        self.assertIn("Code: ar", window.target_hint.value)
+        self.assertIn("text model", window.target_hint.value)
+        app.SettingsWindow._set_translate_target(window, "klingon")
+        self.assertEqual(window.translate_target_code, "en")
+        self.assertEqual(window.translate_target.value, "English")
+        self.assertIn("Whisper's own translate", window.target_hint.value)
+
+    def test_translate_target_control_is_a_popover_not_a_combo(self):
+        """Regression guard for the owner's 2026-10-24 bug: the combo's popup closed on the click.
+
+        The picker must stay a MenuButton + scroll-capped Popover of ListBox rows, and the form must
+        read the stored code (a ComboBoxText has no `translate_target_code`).
+        """
+        import inspect
+        app = self.app
+        picker = inspect.getsource(app.SettingsWindow._build_target_picker)
+        for expected in ("Gtk.MenuButton", "Gtk.Popover", "Gtk.ListBox", "Gtk.ScrolledWindow",
+                         "set_max_content_height", "TARGET_MENU_HEIGHT", "row-activated",
+                         "key-press-event"):
+            self.assertIn(expected, picker)
+        self.assertNotIn("ComboBoxText", picker)
+        self.assertIn("normalise_target(self.translate_target_code)",
+                      inspect.getsource(app.SettingsWindow.read_form))
+        self.assertFalse(hasattr(app.SettingsWindow, "_on_target_changed"))
 
     def test_quote_preview(self):
         self.assertEqual(self.app.quote_preview("  hello   world "), "“hello world”")

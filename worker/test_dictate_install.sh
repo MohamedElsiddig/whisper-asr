@@ -133,6 +133,7 @@ APP_BIN="$HOME/.local/bin/whisper-dictate"
 SHARE="$HOME/.local/share/whisper-dictate"
 APPS="$HOME/.local/share/applications"
 ENTRY="$APPS/whisper-dictate.desktop"
+DENTRY="$APPS/whisper-dictate-dictate.desktop"
 TENTRY="$APPS/whisper-dictate-translate.desktop"
 AUTOSTART="$HOME/.config/autostart/whisper-dictate.desktop"
 CONF="$HOME/.config/whisper-asr/dictate.conf"
@@ -163,13 +164,21 @@ check "enable: the five steps, in order, with the card's labels" \
 check "enable: labels are the approved copy" 'has "$H/status/dictate-en01.json" "\"key\": \"app\", \"label\": \"Whisper Dictate app\"" && has "$H/status/dictate-en01.json" "\"key\": \"menu_entry\", \"label\": \"Application menu entry\""'
 check "enable: app installed 0755 in ~/.local/bin" '[ -x "$APP_BIN" ] && [ -f "$SHARE/dictate_core.py" ] && [ -f "$SHARE/icons/whisper-dictate-idle-symbolic.svg" ]'
 check "enable: dictate.sh installed next to the app (the no-display fallback looks there)" '[ -x "$HOME/.local/bin/dictate.sh" ]' "$(ls -l "$HOME/.local/bin" 2>/dev/null)"
-check "enable: visible menu entry carries the dictate chord" 'has "$ENTRY" "^X-KDE-Shortcuts=Meta+Alt+D$" && has "$ENTRY" "^Exec=\"$APP_BIN\"$"'
+check "enable: three menu entries were written" '[ -f "$ENTRY" ] && [ -f "$DENTRY" ] && [ -f "$TENTRY" ]' "$(ls "$APPS" 2>/dev/null)"
+check "enable: the visible entry opens the app and carries NO chord (a chord here launched the app with no verb)" \
+  'has "$ENTRY" "^Exec=\"$APP_BIN\"$" && ! has "$ENTRY" "X-KDE-Shortcuts="' "$(cat "$ENTRY")"
+check "enable: the hidden dictate entry runs --toggle and carries the dictate chord" \
+  'has "$DENTRY" "^Exec=\"$APP_BIN\" --toggle$" && has "$DENTRY" "^X-KDE-Shortcuts=Meta+Alt+D$" && has "$DENTRY" "^NoDisplay=true$" && has "$DENTRY" "^StartupWMClass=whisper-dictate$"' \
+  "$(cat "$DENTRY" 2>/dev/null)"
 check "enable: the hidden translate entry carries the translate chord" \
   'has "$TENTRY" "^X-KDE-Shortcuts=Meta+Alt+T$" && has "$TENTRY" "^Exec=\"$APP_BIN\" --translate$" && has "$TENTRY" "^NoDisplay=true$"'
 check "enable: the visible entry is not hidden" '! has "$ENTRY" "NoDisplay=true"'
+check "enable: the hidden dictate entry has its own neutral comment" \
+  'has "$DENTRY" "^Comment=Start or stop dictation and type the text where you are$"' "$(cat "$DENTRY" 2>/dev/null)"
 check "enable: the hidden translate entry has a neutral comment (the target is configurable)" \
   'has "$TENTRY" "^Comment=Dictate and type the translated text$" && ! has "$TENTRY" "English"' "$(cat "$TENTRY")"
-check "enable: menu entries are 0644" '[ "$(ls -l "$ENTRY" | cut -c1-10)" = "-rw-r--r--" ]'
+check "enable: all three menu entries are 0644" \
+  '[ "$(ls -l "$ENTRY" | cut -c1-10)" = "-rw-r--r--" ] && [ "$(ls -l "$DENTRY" | cut -c1-10)" = "-rw-r--r--" ] && [ "$(ls -l "$TENTRY" | cut -c1-10)" = "-rw-r--r--" ]'
 check "enable: the Settings action is a well-formed group" \
   'has "$ENTRY" "^\[Desktop Action Settings\]$" && has "$ENTRY" "^Name=Settings…$" && has "$ENTRY" "^Exec=\"$APP_BIN\" --settings$" && [ "$(grep -c "^$" "$ENTRY")" = 1 ]' \
   "$(cat "$ENTRY")"
@@ -183,14 +192,30 @@ check "enable: dictate.json reflects it" \
   'has "$H/dictate.json" "\"installed\": true" && has "$H/dictate.json" "\"running\": true" && has "$H/dictate.json" "\"autostart\": true" && has "$H/dictate.json" "\"version\": \"1.2\"" && has "$H/dictate.json" "\"app_url\": \"http://127.0.0.1:8010\"" && has "$H/dictate.json" "\"kde_ok\": true"' \
   "$(cat "$H/dictate.json" 2>/dev/null)"
 check "enable: dictate.json carries both chords" 'has "$H/dictate.json" "\"shortcuts\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}"'
+# Regression (owner-reported bug, 2026-10-24): pressing the dictate chord showed the pill but typed nothing,
+# because the chord sat on the visible entry whose Exec has no verb — the running app logged "already running;
+# no verb requested" and never started a take.
+check "shortcut regression: the visible entry has no X-KDE-Shortcuts while the hidden dictate entry has one" \
+  '! has "$ENTRY" "^X-KDE-Shortcuts=" && has "$DENTRY" "^X-KDE-Shortcuts=Meta+Alt+D$"' \
+  "visible: $(grep "^X-KDE-Shortcuts=" "$ENTRY" 2>/dev/null); hidden: $(grep "^X-KDE-Shortcuts=" "$DENTRY" 2>/dev/null)"
+check "shortcut regression: the chorded entry's Exec starts a take (--toggle), not the bare app" \
+  '[ "$(grep "^Exec=" "$DENTRY" | head -n 1)" = "Exec=\"$APP_BIN\" --toggle" ]' \
+  "$(grep "^Exec=" "$DENTRY" 2>/dev/null)"
+check "shortcut regression: only one entry carries each chord" \
+  '[ "$(grep -l "^X-KDE-Shortcuts=Meta+Alt+D$" "$ENTRY" "$DENTRY" "$TENTRY" 2>/dev/null | wc -l | tr -d " ")" = 1 ]' \
+  "$(grep -l "^X-KDE-Shortcuts=" "$ENTRY" "$DENTRY" "$TENTRY" 2>/dev/null)"
 
 # =========================================================== enable again: idempotent, config untouched
 printf 'PASSWORD=hunter2\n' >> "$CONF"
 chmod 600 "$CONF"
+entries_sum=$(cksum "$ENTRY" "$DENTRY" "$TENTRY" 2>/dev/null | tr -d ' \n')
 act dictate-en02 dictate_enable ',"app_url":"http://127.0.0.1:8020","shortcuts":{"dictate":"Meta+Alt+D","translate":"Meta+Alt+T"},"autostart":true'
 wait_for 15 done_any dictate-en02
 check "enable again: done (idempotent)" 'status_is dictate-en02 done' "$(cat "$H/status/dictate-en02.json")"
 check "enable again: the existing config is not overwritten" 'has "$CONF" "^PASSWORD=hunter2$" && has "$CONF" "^APP_URL=http://127.0.0.1:8010$"'
+check "enable again: the three entries are identical to the first run (idempotent re-apply)" \
+  '[ "$(cksum "$ENTRY" "$DENTRY" "$TENTRY" 2>/dev/null | tr -d " \n")" = "$entries_sum" ]' \
+  "$(grep "^X-KDE-Shortcuts=" "$ENTRY" "$DENTRY" "$TENTRY" 2>/dev/null)"
 check "enable again: the config stays 0600" '[ "$(ls -l "$CONF" | cut -c1-10)" = "-rw-------" ]'
 check "enable again: the app is not started twice" '[ "$(pgrep -f -- "$APP_BIN" | wc -l | tr -d " ")" = 1 ]' "$(pgrep -f -- "$APP_BIN")"
 check "enable again: the second start found it running" 'has "$H/logs/dictate-en02.log" "already running"'
@@ -208,11 +233,12 @@ act dictate-sc01 dictate_shortcuts ',"shortcuts":{"dictate":"Meta+Ctrl+9","trans
 wait_for 15 done_any dictate-sc01
 check "set_shortcuts: done" 'status_is dictate-sc01 done' "$(cat "$H/status/dictate-sc01.json")"
 check "set_shortcuts: one step only" '[ "$(grep -o "\"key\": \"[a-z_]*\"" "$H/status/dictate-sc01.json" | wc -l | tr -d " ")" = 1 ]'
-check "set_shortcuts: both entries rewritten" 'has "$ENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+9$" && has "$TENTRY" "^X-KDE-Shortcuts=Ctrl+Shift+F5$"'
+check "set_shortcuts: all three entries rewritten, the visible one without a chord" \
+  'has "$DENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+9$" && has "$TENTRY" "^X-KDE-Shortcuts=Ctrl+Shift+F5$" && ! has "$ENTRY" "X-KDE-Shortcuts=" && has "$DENTRY" "^Exec=\"$APP_BIN\" --toggle$"'
 check "set_shortcuts: dictate.json follows" 'has "$H/dictate.json" "\"dictate\": \"Meta+Ctrl+9\"" && has "$H/dictate.json" "\"translate\": \"Ctrl+Shift+F5\""'
 
 # =========================================================== invalid chords never reach a file
-check "invalid chords: the entry still holds the last good chord" 'has "$ENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+9$"'
+check "invalid chords: the entries still hold the last good chords" 'has "$DENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+9$" && ! has "$ENTRY" "X-KDE-Shortcuts="'
 i=0
 for ch in 'Super+Q' 'Meta+Meta+A' 'Meta++' 'Meta+A;rm -rf '"$T"'/pwned' 'Meta+F25'; do
   i=$((i + 1))
@@ -226,7 +252,7 @@ act dictate-bad6 dictate_shortcuts ',"shortcuts":{"dictate":"","translate":"Meta
 wait_for 15 done_any dictate-bad6
 check "invalid chord refused: empty" 'status_is dictate-bad6 failed && has "$H/status/dictate-bad6.json" "\"error\": \"Shortcuts failed: invalid shortcut: \""' "$(cat "$H/status/dictate-bad6.json")"
 check "invalid chords: nothing was executed and no file was rewritten" \
-  '[ ! -e "$T/pwned" ] && has "$ENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+9$" && has "$TENTRY" "^X-KDE-Shortcuts=Ctrl+Shift+F5$"'
+  '[ ! -e "$T/pwned" ] && has "$DENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+9$" && has "$TENTRY" "^X-KDE-Shortcuts=Ctrl+Shift+F5$"'
 
 # =========================================================== turn off: app + menu entry stay, chords and autostart go
 act dictate-to01 dictate_turn_off
@@ -237,7 +263,8 @@ check "turn_off: stop, shortcuts, autostart" \
 check "turn_off: the app is stopped" '[ -z "$(pgrep -f -- "$APP_BIN")" ]'
 check "turn_off: the app and its visible entry stay installed" '[ -x "$APP_BIN" ] && [ -f "$ENTRY" ]'
 check "turn_off: the visible entry no longer carries a chord" '! has "$ENTRY" "X-KDE-Shortcuts="'
-check "turn_off: the hidden translate entry is gone" '[ ! -e "$TENTRY" ]'
+check "turn_off: both hidden entries are gone (no chord can launch a verbless app)" '[ ! -e "$DENTRY" ] && [ ! -e "$TENTRY" ]'
+check "turn_off: the visible entry still opens the app" 'has "$ENTRY" "^Exec=\"$APP_BIN\"$"' "$(cat "$ENTRY")"
 check "turn_off: autostart is gone" '[ ! -e "$AUTOSTART" ]'
 check "turn_off: dictate.json says stopped, no chords, no autostart" \
   'has "$H/dictate.json" "\"installed\": true" && has "$H/dictate.json" "\"running\": false" && has "$H/dictate.json" "\"autostart\": false" && has "$H/dictate.json" "\"shortcuts\": {\"dictate\": null, \"translate\": null}"' \
@@ -265,8 +292,10 @@ act dictate-un01 dictate_uninstall ',"remove_settings":false'
 wait_for 15 done_any dictate-un01
 check "uninstall: done" 'status_is dictate-un01 done' "$(cat "$H/status/dictate-un01.json")"
 check "uninstall: six steps" '[ "$(grep -o "\"key\": \"[a-z_]*\"" "$H/status/dictate-un01.json" | wc -l | tr -d " ")" = 6 ]'
-check "uninstall: app, dictate.sh, share dir and entries are gone" '[ ! -e "$APP_BIN" ] && [ ! -e "$HOME/.local/bin/dictate.sh" ] && [ ! -e "$SHARE" ] && [ ! -e "$ENTRY" ] && [ ! -e "$TENTRY" ]'
-check "uninstall: the menu entry step removed the entries" 'has "$H/logs/dictate-un01.log" "removed ~/.local/share/applications/whisper-dictate.desktop"' "$(cat "$H/logs/dictate-un01.log")"
+check "uninstall: app, dictate.sh, share dir and entries are gone" '[ ! -e "$APP_BIN" ] && [ ! -e "$HOME/.local/bin/dictate.sh" ] && [ ! -e "$SHARE" ] && [ ! -e "$ENTRY" ] && [ ! -e "$DENTRY" ] && [ ! -e "$TENTRY" ]'
+check "uninstall: the menu entry step removed all three entries" \
+  'has "$H/logs/dictate-un01.log" "removed ~/.local/share/applications/whisper-dictate.desktop" && has "$H/logs/dictate-un01.log" "whisper-dictate-dictate.desktop" && has "$H/logs/dictate-un01.log" "whisper-dictate-translate.desktop"' \
+  "$(cat "$H/logs/dictate-un01.log")"
 check "uninstall: autostart gone and the app stopped" '[ ! -e "$AUTOSTART" ] && [ -z "$(pgrep -f -- "$APP_BIN")" ]'
 check "uninstall: the config is kept by default" '[ -f "$CONF" ] && has "$CONF" "^PASSWORD=hunter2$"'
 check "uninstall: the settings step says so" 'has "$H/logs/dictate-un01.log" "settings kept"'
@@ -374,6 +403,27 @@ mv "$CONF" "$CONF.moved"
 check "app_url: falls back to the install record when the config is gone" 'st | grep -q "\"app_url\": \"http://192.168.1.50:8011\""' "$(st)"
 rm -f "$HOME/.local/state/whisper-asr/installed.json"
 check "app_url: null when neither exists" 'st | grep -q "\"app_url\": null"' "$(st)"
+
+# =========================================================== upgrading a pre-fix install (chord on the visible entry)
+# Before this fix the dictate chord lived on the visible entry, whose Exec has no verb — so an existing install has
+# to migrate: the chord moves to the hidden dictate entry and the visible entry loses it, without losing the chord.
+fresh_home
+mkdir -p "$APPS"
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Whisper Dictate' "Exec=\"$APP_BIN\"" \
+  'X-KDE-Shortcuts=Meta+Ctrl+D' 'Actions=Settings;' > "$ENTRY"
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Whisper Dictate — Translate' \
+  "Exec=\"$APP_BIN\" --translate" 'NoDisplay=true' 'X-KDE-Shortcuts=Meta+Alt+T' > "$TENTRY"
+check "upgrade: status does not present the visible entry's chord as a working dictate chord" \
+  'st | grep -q "\"shortcuts\": {\"dictate\": null, \"translate\": \"Meta+Alt+T\"}"' "$(st)"
+act dictate-up01 dictate_enable ',"app_url":"http://127.0.0.1:8010"'
+wait_for 15 done_any dictate-up01
+check "upgrade: enable on a pre-fix install is done" 'status_is dictate-up01 done' "$(cat "$H/status/dictate-up01.json")"
+check "upgrade: the owner's chord moved to the hidden dictate entry, the visible entry lost it" \
+  'has "$DENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+D$" && ! has "$ENTRY" "X-KDE-Shortcuts="' "$(cat "$ENTRY" 2>/dev/null)"
+check "upgrade: the translate chord and its entry are kept" 'has "$TENTRY" "^X-KDE-Shortcuts=Meta+Alt+T$"'
+check "upgrade: status now reports the dictate chord the shortcut actually runs" \
+  'st | grep -q "\"shortcuts\": {\"dictate\": \"Meta+Ctrl+D\", \"translate\": \"Meta+Alt+T\"}"' "$(st)"
+check "upgrade: the app was installed and started by the same action" '[ -x "$APP_BIN" ] && [ -n "$(pgrep -f -- "$APP_BIN")" ]'
 
 # =========================================================== Open Keyboard Settings (kde_settings, change 42i)
 # The card's manual fallback opens KDE's shortcut editor. Never the owner's real systemsettings: stubs on PATH

@@ -133,23 +133,51 @@ Tools: `transcribe`, `get_transcript`, `list_jobs`, `generate_documents`, `get_d
 ## Dictation (Linux)
 
 Press a shortcut, speak, press it again: the text is typed at your cursor by your own Whisper model
-(P8, Wayland and X11).
+(P8; KDE Plasma/X11 and Wayland, including XWayland).
 
-**One-click setup:** **System → This machine → Enable dictation** installs the app, two shortcut entries,
+**Requirements** (already present on the CachyOS/Plasma laptop): GTK 3 + PyGObject, an AppIndicator
+typelib (`AyatanaAppIndicator3` or `AppIndicator3`), PipeWire's `pw-record`, `wtype` and/or `xdotool` for
+typing, and `kbuildsycoca6` on KDE. The app installs nothing system-wide: it lives in `~/.local`, and the
+only host service is the app's own host helper (below). The Mac equivalent is the separate Swift
+menu-bar app.
+
+**One-click setup:** **System → This machine → Enable dictation** installs the app, its desktop entries,
 autostart and a config file — no terminal, nothing to edit by hand. The card also shows what is installed,
 lets you re-record both shortcuts, turn dictation off, or remove it (your settings are kept unless you tick
 **Also delete my settings**).
 
-- **`Meta+Alt+D`** dictates in the language you speak.
+- **`Meta+Alt+D`** dictates in the language you speak (Auto detection by default; Arabic/English can be
+  forced in **Whisper Dictate → Settings → Language**).
 - **`Meta+Alt+T`** translates into the target picked in **Whisper Dictate → Settings → Translate target**
   (English by default). English uses Whisper's own translate task; **any other language needs a text
-  model** — choose one in **Settings → Wording** (LM Studio, Ollama, built-in or cloud).
-- The app is `dictate/linux/whisper-dictate` (GTK3 pill, tray icon, settings window, single instance); a
-  headless `dictate.sh` fallback is installed alongside. Config: `~/.config/whisper-asr/dictate.conf`
-  (0600); log: `~/.local/state/whisper-asr/dictate.log` (never the text or the password).
+  model** — choose one in **Settings → Wording** (LM Studio, Ollama, built-in or cloud). A failed
+  translation types nothing and keeps the transcript for **Retry**.
+- **Pill and tray:** the floating 300×56 pill appears only while a take runs (press the shortcut again to
+  stop). The tray icon carries the same state and has **Start/Stop**, **Translate**, **Copy last
+  transcript**, **Settings…** and **Quit**. Starting from the tray is fine; the shortcut is the better
+  path because it keeps the focus in your current text field.
+- **Three desktop entries** are installed by the installer: the visible **Whisper Dictate** app entry
+  (opens the tray/settings, no shortcut chord), a hidden **dictate** entry whose `Exec` is
+  `whisper-dictate --toggle` and carries the first chord, and a hidden **translate** entry
+  (`--translate`) carrying the second. KDE reads `X-KDE-Shortcuts` from them; after a change the helper
+  runs `kbuildsycoca6`. The chord is on the entry KDE actually launches, which is why the shortcut starts
+  a take.
+- **Typing:** `wtype` is tried first. KWin (Plasma 6) does not implement the virtual-keyboard protocol, so
+  on KDE/Wayland the app falls back to `xdotool` for XWayland-focused windows, then to the GTK clipboard
+  (`Copied — press Ctrl+V to paste`). Native Wayland windows may still need the manual paste; that is a
+  compositor limitation, not a missing transcript.
+- **Host helper:** the web app runs in Docker and cannot write `~/.local`; a small host helper
+  (`worker/host-helper.sh`) does the install/actions. `make up` installs it as a **systemd user service**
+  (`whisper-asr-helper.service`) so it starts at login; check with
+  `systemctl --user status whisper-asr-helper`. `make down` stops it but leaves it enabled for the next
+  login. Without user systemd an XDG autostart entry is written instead.
+- The app itself is `dictate/linux/whisper-dictate` (GTK3 pill, tray icon, settings window, single
+  instance; `--self-test`). A headless `dictate.sh` fallback is installed alongside for SSH/no-display
+  use. Config: `~/.config/whisper-asr/dictate.conf` (0600); log:
+  `~/.local/state/whisper-asr/dictate.log` (never the transcript or the password).
 
 More: `dictate/linux/README.md`; tests: `python3 -I dictate/linux/test_whisper_dictate.py`,
-`sh dictate/linux/test_dictate.sh`.
+`sh dictate/linux/test_dictate.sh`, `sh worker/test_dictate_install.sh`.
 
 ## Repository layout
 

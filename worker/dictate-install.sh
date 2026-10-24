@@ -13,6 +13,11 @@
 # the whole action.
 # The shortcuts are registered by writing X-KDE-Shortcuts into the .desktop entries and running
 # kbuildsycoca6 (the mechanism the owner verified) — no kwriteconfig, no D-Bus, no session restart.
+# KDE runs an entry's Exec line verbatim when its chord is pressed, so each chord needs its own entry:
+# the dictate chord lives on the HIDDEN whisper-dictate-dictate.desktop whose Exec is `--toggle`, the translate
+# chord on whisper-dictate-translate.desktop (`--translate`). The visible entry has no chord and no argument —
+# it only opens/starts the tray app. (Before this, a pressed chord launched the app with no verb, so an instance
+# that was already running logged "already running; no verb requested" and never started a take.)
 # The chords are validated against a strict whitelist here and written from a fixed template; request
 # content is never interpolated into a command.
 # Test hooks: HOME / XDG_DATA_HOME / XDG_CONFIG_HOME / XDG_STATE_HOME isolate every write (a temp HOME keeps
@@ -34,8 +39,9 @@ CONF_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
 SHARE="$DATA_HOME/whisper-dictate"
 APPS="$DATA_HOME/applications"
-ENTRY="$APPS/whisper-dictate.desktop"
-TENTRY="$APPS/whisper-dictate-translate.desktop"
+ENTRY="$APPS/whisper-dictate.desktop"                      # visible: opens the tray app, carries no chord
+DENTRY="$APPS/whisper-dictate-dictate.desktop"             # hidden: the dictate chord -> --toggle
+TENTRY="$APPS/whisper-dictate-translate.desktop"           # hidden: the translate chord -> --translate
 AUTOSTART="$CONF_HOME/autostart/whisper-dictate.desktop"
 CONF="$CONF_HOME/whisper-asr/dictate.conf"
 CONF_EXAMPLE="$SRC/dictate.conf.example"
@@ -219,10 +225,18 @@ existing_chord() {  # entry: its X-KDE-Shortcuts value, empty when there is none
   sed -n 's/^X-KDE-Shortcuts=\(.*\)$/\1/p' "$1" 2>/dev/null | head -n 1
 }
 
-chord_or() {  # requested existing default -> the first usable chord
+existing_dictate_chord() {  # -> the installed dictate chord; the hidden dictate entry is the truth
+  # An install from before the hidden dictate entry carried the chord on the visible entry (which launched the app
+  # with no verb, so a pressed shortcut typed nothing). Reading the visible entry second lets an upgrade keep the
+  # owner's chord once, right before that entry is rewritten without one.
+  _edc=$(existing_chord "$DENTRY")
+  if valid_chord "$_edc"; then printf '%s' "$_edc"; return 0; fi
+  existing_chord "$ENTRY"
+}
+
+chord_or() {  # requested existing-chord default -> the first usable chord
   if valid_chord "${1:-}"; then printf '%s' "$1"; return 0; fi
-  _e=$(existing_chord "$2")
-  if valid_chord "$_e"; then printf '%s' "$_e"; return 0; fi
+  if valid_chord "${2:-}"; then printf '%s' "$2"; return 0; fi
   printf '%s' "$3"
 }
 
@@ -274,8 +288,8 @@ refresh_menu() {
   fi
 }
 
-# --- the two menu entries (a fixed template; the chord is validated first) ---
-entry_app() {  # chord
+# --- the three menu entries (fixed templates; chords are validated first) ---
+entry_app() {  # the visible entry: opens/starts the tray app. No chord: KDE would run this Exec verbatim.
   printf '%s\n' \
     '[Desktop Entry]' \
     'Type=Application' \
@@ -287,9 +301,22 @@ entry_app() {  # chord
     'Categories=Utility;AudioVideo;' \
     'StartupWMClass=whisper-dictate' \
     'Actions=Settings;'
-  if [ -n "${1:-}" ]; then printf 'X-KDE-Shortcuts=%s\n' "$1"; fi   # one chord per entry: this carries dictate
   printf '\n'
   printf '%s\n' '[Desktop Action Settings]' 'Name=Settings…' "Exec=\"$BIN\" --settings"
+}
+
+entry_dictate() {  # chord (hidden: KDE needs its own entry per chord, and pressing it must start a take)
+  printf '%s\n' \
+    '[Desktop Entry]' \
+    'Type=Application' \
+    'Name=Whisper Dictate — Dictate' \
+    'Comment=Start or stop dictation and type the text where you are' \
+    "Exec=\"$BIN\" --toggle" \
+    'Icon=audio-input-microphone' \
+    'Terminal=false' \
+    'NoDisplay=true' \
+    'StartupWMClass=whisper-dictate'
+  if [ -n "${1:-}" ]; then printf 'X-KDE-Shortcuts=%s\n' "$1"; fi
 }
 
 entry_translate() {  # chord (hidden entry: KDE needs its own entry for the second chord)
@@ -408,16 +435,20 @@ step_app() {
 
 step_menu_entry() {
   if [ "$MODE" = uninstall ]; then
-    if ! rm -f "$ENTRY" "$TENTRY" 2>/dev/null; then
+    if ! rm -f "$ENTRY" "$DENTRY" "$TENTRY" 2>/dev/null; then
       die "Couldn't remove the menu entries in $(pretty "$APPS") — the folder is read-only. Nothing else was changed."
     fi
-    note "removed $(pretty "$ENTRY") and $(pretty "$TENTRY")"
+    note "removed $(pretty "$ENTRY"), $(pretty "$DENTRY") and $(pretty "$TENTRY")"
     return 0
   fi
   ensure_dir "$APPS"
-  write_text "$ENTRY" 0644 "$(entry_app "$(chord_or "$CHORD_D" "$ENTRY" "$DEFAULT_D")")"
-  write_text "$TENTRY" 0644 "$(entry_translate "$(chord_or "$CHORD_T" "$TENTRY" "$DEFAULT_T")")"
-  note "wrote $(pretty "$ENTRY") and $(pretty "$TENTRY")"
+  # Read the installed chords BEFORE the visible entry is rewritten: a pre-fix install kept the dictate chord there.
+  _mcd=$(chord_or "$CHORD_D" "$(existing_dictate_chord)" "$DEFAULT_D")
+  _mct=$(chord_or "$CHORD_T" "$(existing_chord "$TENTRY")" "$DEFAULT_T")
+  write_text "$ENTRY" 0644 "$(entry_app)"
+  write_text "$DENTRY" 0644 "$(entry_dictate "$_mcd")"
+  write_text "$TENTRY" 0644 "$(entry_translate "$_mct")"
+  note "wrote $(pretty "$ENTRY"), $(pretty "$DENTRY") and $(pretty "$TENTRY")"
 }
 
 step_shortcuts() {
@@ -426,7 +457,7 @@ step_shortcuts() {
       _cd=$CHORD_D
       _ct=$CHORD_T
       if [ "$MODE" = enable ]; then                       # re-enable keeps whatever is installed
-        [ -n "$_cd" ] || _cd=$(existing_chord "$ENTRY")
+        [ -n "$_cd" ] || _cd=$(existing_dictate_chord)
         [ -n "$_ct" ] || _ct=$(existing_chord "$TENTRY")
         [ -n "$_cd" ] || _cd=$DEFAULT_D
         [ -n "$_ct" ] || _ct=$DEFAULT_T
@@ -434,20 +465,21 @@ step_shortcuts() {
       valid_chord "$_cd" || die "invalid shortcut: $_cd"
       valid_chord "$_ct" || die "invalid shortcut: $_ct"
       ensure_dir "$APPS"
-      write_text "$ENTRY" 0644 "$(entry_app "$_cd")"
+      write_text "$ENTRY" 0644 "$(entry_app)"            # the visible entry never carries a chord
+      write_text "$DENTRY" 0644 "$(entry_dictate "$_cd")"
       write_text "$TENTRY" 0644 "$(entry_translate "$_ct")"
       refresh_menu
       note "shortcuts: $_cd · $_ct" ;;
     turn_off)
       ensure_dir "$APPS"
-      write_text "$ENTRY" 0644 "$(entry_app "")"          # the app and its menu entry stay installed
-      if ! rm -f "$TENTRY" 2>/dev/null; then
-        die "Couldn't remove $(pretty "$TENTRY") — the folder is read-only. Nothing else was changed."
+      write_text "$ENTRY" 0644 "$(entry_app)"             # the app and its menu entry stay installed
+      if ! rm -f "$DENTRY" "$TENTRY" 2>/dev/null; then
+        die "Couldn't remove $(pretty "$DENTRY") or $(pretty "$TENTRY") — the folder is read-only. Nothing else was changed."
       fi
       refresh_menu
-      note "chords cleared; the hidden translate entry was removed" ;;
+      note "chords cleared; the hidden dictate and translate entries were removed" ;;
     uninstall)
-      if ! (rm -f "$ENTRY" "$TENTRY") 2>/dev/null; then
+      if ! (rm -f "$ENTRY" "$DENTRY" "$TENTRY") 2>/dev/null; then
         die "Couldn't remove the menu entries in $(pretty "$APPS") — the folder is read-only."
       fi
       refresh_menu
@@ -614,7 +646,7 @@ status_json() {
   read_app_url                         # config truth: the address the running app actually posts to
   printf '{"installed": %s, "version": %s, "running": %s, "autostart": %s, "shortcuts": {"dictate": %s, "translate": %s}, "kde_ok": %s, "app_url": %s, "detected_at": "%s", "translate_target": "%s", "kde_settings": %s}\n' \
     "$(jbool $_inst)" "$(jstr "$_ver")" "$(jbool $_run)" "$(jbool $_auto)" \
-    "$(jstr "$(existing_chord "$ENTRY")")" "$(jstr "$(existing_chord "$TENTRY")")" "$(jbool $_kde)" \
+    "$(jstr "$(existing_chord "$DENTRY")")" "$(jstr "$(existing_chord "$TENTRY")")" "$(jbool $_kde)" \
     "$(jstr "$APP_URL_EFFECTIVE")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TRANSLATE_TARGET" "$(jbool $_kdeset)"
 }
 
@@ -646,8 +678,8 @@ case "${1:-}" in
   start) if [ "${2:-}" = --settings ]; then start_app settings; else start_app ""; fi ;;
   stop) step_stop ;;
   layout)
-    printf '%s\n' "bin=$BIN" "share=$SHARE" "entry=$ENTRY" "translate_entry=$TENTRY" "autostart=$AUTOSTART" \
-      "config=$CONF" "state=$STATE" "source=$SRC" "kbuildsycoca6=$KDESYCO" ;;
+    printf '%s\n' "bin=$BIN" "share=$SHARE" "entry=$ENTRY" "dictate_entry=$DENTRY" "translate_entry=$TENTRY" \
+      "autostart=$AUTOSTART" "config=$CONF" "state=$STATE" "source=$SRC" "kbuildsycoca6=$KDESYCO" ;;
   *)
     echo "usage: $0 step <mode> <step> | status | start [--settings] | stop | layout" >&2; exit 2 ;;
 esac

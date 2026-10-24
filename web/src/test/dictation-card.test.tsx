@@ -1,8 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import { setStateForTests } from "../api/store";
-import { DICTATE_PENDING_TIMEOUT_MS, DictationCard } from "../components/DictationCard";
+import { DICTATE_PENDING_TIMEOUT_MS, DICTATE_SAVED_MAX_READS, DICTATE_SAVED_RETRY_MS, DictationCard } from "../components/DictationCard";
 import { chordFromKey, languageName } from "../lib/dictate";
 import type { DictateAction, DictateInfo, DictateStep, HostInfo } from "../api/types";
 
@@ -390,11 +390,326 @@ describe("Dictation card (42i)", () => {
     await waitFor(() => expect(post).toHaveBeenCalledWith({ action: "open_settings" }));
   });
 
-  it("helper offline: the note and a disabled primary", async () => {
-    mount({ seq: [info({ installed: false, running: false, shortcuts: { dictate: null, translate: null }, helper: { online: false } })] });
+  it("helper offline: the card says so in its own status line, and no action can be sent", async () => {
+    const { post } = mount({ seq: [info({ helper: { online: false } })] });
+    await flush();
+    const note = screen.getByText("Host helper offline").parentElement!;
+    expect(note).toHaveTextContent("The host helper is offline — run make up to start it.");
+    expect(screen.getByRole("region", { name: "Dictation" })).toHaveAttribute("aria-describedby", "dict-offline");
+    // the card stays readable: the state, the chords and the facts are all still shown
+    expect(screen.getByText("Ready")).toBeInTheDocument();
+    expect(screen.getByText("Meta+Alt+D")).toBeInTheDocument();
+    // every mutating control is out
+    expect(screen.getByRole("button", { name: "Open app" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Turn off" })).toBeDisabled();
+    for (const b of screen.getAllByRole("button", { name: "Change" })) expect(b).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "Autostart" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Remove dictation…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Open Keyboard Settings" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Open app" }));
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("helper offline: the not-set-up primary is disabled and the reason is on the card", async () => {
+    mount({
+      seq: [info({
+        installed: false, running: false, shortcuts: { dictate: null, translate: null }, helper: { online: false },
+      })],
+    });
     await flush();
     expect(screen.getByText("Host helper offline")).toBeInTheDocument();
-    expect(screen.getByText(/Run/)).toHaveTextContent("Run make up to enable installing dictation from here.");
+    expect(screen.getByText("Host helper offline").parentElement).toHaveTextContent(
+      "The host helper is offline — run make up to start it.",
+    );
     expect(screen.getByRole("button", { name: "Enable dictation" })).toBeDisabled();
+  });
+
+  it("a refused Apply keeps the typed chord and the Apply/Cancel row, with the reason beside it", async () => {
+    const { post } = mount({ seq: [info()] });
+    await flush();
+    fireEvent.click(screen.getAllByRole("button", { name: "Change" })[0]);
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Dictate shortcut/ }), { key: "k", metaKey: true, altKey: true });
+    post.mockRejectedValueOnce(new ApiError(503, "offline"));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+
+    // nothing was silently dropped: the chord, both buttons and the reason are all on the row
+    expect(screen.getByText("Meta+Alt+K")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("The host helper is offline — run make up to start it.");
+
+    // applying again is possible, and Cancel leaves the saved chord alone
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post).toHaveBeenLastCalledWith({
+      action: "set_shortcuts",
+      shortcuts: { dictate: "Meta+Alt+K", translate: "Meta+Alt+T" },
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a rejected Apply keeps the row too (422 from bad input)", async () => {
+    const { post } = mount({ seq: [info()] });
+    await flush();
+    fireEvent.click(screen.getAllByRole("button", { name: "Change" })[1]); // Translate
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Translate/ }), { key: "j", metaKey: true, altKey: true });
+    post.mockRejectedValueOnce(new ApiError(422, "That shortcut is not valid."));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+    expect(screen.getByText("Meta+Alt+J")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("That shortcut is not valid.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText("Meta+Alt+T")).toBeInTheDocument(); // the stored chord, not the attempted one
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("applying the other row while a saved chord is refreshing sends the new chord, never the stale one", async () => {
+    vi.useFakeTimers();
+    const { get, post } = mount({ seq: [info()] });
+    await flush();
+    fireEvent.click(screen.getAllByRole("button", { name: "Change" })[0]); // Dictate
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Dictate shortcut/ }), { key: "k", metaKey: true, altKey: true });
+
+    // the action finishes, but dictate.json is throttled: every read after it still carries the old pair
+    let n = 0;
+    get.mockImplementation(async () => {
+      n += 1;
+      if (n === 1) return info({ action: actv({ action: "dictate_shortcuts", steps: [step("shortcuts", "Shortcuts", "running")] }) });
+      if (n === 2) return info({ action: actv({ action: "dictate_shortcuts", status: "done", steps: [step("shortcuts", "Shortcuts", "done")] }) });
+      return info();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    await flush();
+
+    // the row shows what was saved, not the stale pair the last read carries
+    expect(screen.getByText("Meta+Alt+K")).toBeInTheDocument();
+    expect(screen.getByText("Saved — refreshing…")).toBeInTheDocument();
+
+    // ... and now Translate, before that read catches up: the Apply must carry Meta+Alt+K, not Meta+Alt+D
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Translate/ }), { key: "j", metaKey: true, altKey: true });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+    expect(post).toHaveBeenLastCalledWith({
+      action: "set_shortcuts",
+      shortcuts: { dictate: "Meta+Alt+K", translate: "Meta+Alt+J" },
+    });
+  });
+
+  it("waits past the helper's 5 s publish throttle before it tells the owner to reload", async () => {
+    vi.useFakeTimers();
+    const { get } = mount({ seq: [info()] });
+    await flush();
+    fireEvent.click(screen.getAllByRole("button", { name: "Change" })[0]);
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Dictate shortcut/ }), { key: "k", metaKey: true, altKey: true });
+
+    // the action is done but the helper has not republished dictate.json yet: every read still carries the old pair
+    let n = 0;
+    let published = false;
+    get.mockImplementation(async () => {
+      n += 1;
+      if (n === 1) return info({ action: actv({ action: "dictate_shortcuts", steps: [step("shortcuts", "Shortcuts", "running")] }) });
+      if (n === 2) return info({ action: actv({ action: "dictate_shortcuts", status: "done" }) });
+      return published
+        ? info({ shortcuts: { dictate: "Meta+Alt+K", translate: "Meta+Alt+T" } })
+        : info();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    await flush();
+
+    // 4.5 s of stale reads — past the old 3.6 s budget — is a normal throttle, not a reason to give up
+    for (let i = 0; i < 9; i++) {
+      await act(async () => { vi.advanceTimersByTime(500); });
+      await flush();
+    }
+    expect(screen.queryByText("Saved on this machine — reload the page to see it here.")).toBeNull();
+    expect(screen.getByText("Saved — refreshing…")).toBeInTheDocument();
+    expect(screen.getByText("Meta+Alt+K")).toBeInTheDocument();
+
+    // the helper republishes: the next read catches it
+    published = true;
+    await act(async () => { vi.advanceTimersByTime(DICTATE_SAVED_RETRY_MS); });
+    await flush();
+    expect(screen.getByText("Meta+Alt+K")).toBeInTheDocument();
+    expect(screen.queryByText("Saved — refreshing…")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Change" })).toHaveLength(2);
+  });
+
+  it("a read that fails while a saved chord is refreshing does not freeze the row", async () => {
+    vi.useFakeTimers();
+    const { get } = mount({ seq: [info()] });
+    await flush();
+    fireEvent.click(screen.getAllByRole("button", { name: "Change" })[0]);
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Dictate shortcut/ }), { key: "k", metaKey: true, altKey: true });
+
+    // the first retry read throws (helper hiccup); `info` never changes, so only a tick can re-arm the chain
+    let n = 0;
+    get.mockImplementation(async () => {
+      n += 1;
+      if (n === 1) return info({ action: actv({ action: "dictate_shortcuts", steps: [step("shortcuts", "Shortcuts", "running")] }) });
+      if (n === 2) return info({ action: actv({ action: "dictate_shortcuts", status: "done" }) });
+      if (n === 4) throw new Error("network");
+      if (n === 6) return info({ shortcuts: { dictate: "Meta+Alt+K", translate: "Meta+Alt+T" } });
+      return info();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    await flush();
+
+    const before = get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(DICTATE_SAVED_RETRY_MS); }); // this one rejects
+    await flush();
+    expect(get.mock.calls.length).toBe(before + 1);
+    expect(screen.getByText("Saved — refreshing…")).toBeInTheDocument();
+
+    // it asks again instead of staying stuck on "refreshing…" with no Change
+    await act(async () => { vi.advanceTimersByTime(DICTATE_SAVED_RETRY_MS); });
+    await flush();
+    expect(get.mock.calls.length).toBe(before + 2);
+
+    await act(async () => { vi.advanceTimersByTime(DICTATE_SAVED_RETRY_MS); });
+    await flush();
+    expect(screen.queryByText("Saved — refreshing…")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Change" })).toHaveLength(2);
+  });
+
+  it("a pre-fix install asks for Enable dictation and cannot post a default over the bound chord", async () => {
+    vi.useFakeTimers();
+    const pre = info({ shortcuts: { dictate: null, translate: "Meta+Alt+T" } });
+    const { post } = mount({
+      seq: [
+        pre,
+        info({
+          shortcuts: { dictate: null, translate: "Meta+Alt+T" },
+          action: actv({ action: "dictate_enable", steps: [step("menu_entry", "Application menu entry", "running")] }),
+        }),
+        info({
+          shortcuts: { dictate: "Meta+Alt+D", translate: "Meta+Alt+T" },
+          action: actv({ action: "dictate_enable", status: "done", steps: [step("menu_entry", "Application menu entry", "done")] }),
+        }),
+      ],
+    });
+    await flush();
+
+    // the chord is still bound to the visible menu entry; the API just cannot see it yet
+    expect(screen.getByText("Press Enable dictation to finish the upgrade")).toBeInTheDocument();
+    const change = screen.getAllByRole("button", { name: "Change" });
+    expect(change).toHaveLength(1); // only Translate: Dictate is the upgrade row
+    expect(change[0]).toBeDisabled();
+    expect(change[0]).toHaveAttribute("aria-describedby", "dict-upgrade");
+
+    // Enable is the migration action, and it sends no chords: the installer reads the existing ones
+    fireEvent.click(screen.getByRole("button", { name: "Enable dictation" }));
+    await flush();
+    expect(post).toHaveBeenCalledWith({ action: "enable" });
+
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    await flush();
+    expect(screen.queryByText("Press Enable dictation to finish the upgrade")).toBeNull();
+    expect(screen.getByText("Meta+Alt+D")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Change" })).toHaveLength(2);
+  });
+
+  it("a turned-off install is not an upgrade: both rows stay editable and the other chord is the default", async () => {
+    const { post } = mount({
+      seq: [info({ running: false, autostart: false, shortcuts: { dictate: null, translate: null } })],
+    });
+    await flush();
+    expect(screen.getByText("Off", { selector: "span.pill" })).toBeInTheDocument();
+    expect(screen.queryByText("Press Enable dictation to finish the upgrade")).toBeNull();
+    const change = screen.getAllByRole("button", { name: "Change" });
+    expect(change).toHaveLength(2);
+    for (const b of change) expect(b).toBeEnabled();
+    expect(screen.getAllByText("Not set")).toHaveLength(2);
+
+    fireEvent.click(change[1]); // Translate
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Translate/ }), { key: "j", metaKey: true, altKey: true });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+    // nothing is installed to lose: the untouched row takes the default, as before
+    expect(post).toHaveBeenCalledWith({ action: "set_shortcuts", shortcuts: { dictate: "Meta+Alt+D", translate: "Meta+Alt+J" } });
+  });
+
+  it("a successful Apply reloads once the action ends and shows the saved chord, never the old one", async () => {
+    vi.useFakeTimers();
+    const { get } = mount({ seq: [info()] });
+    await flush();
+    fireEvent.click(screen.getAllByRole("button", { name: "Change" })[0]);
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Dictate shortcut/ }), { key: "k", metaKey: true, altKey: true });
+
+    // reads after Apply: running, done with the old pair (dictate.json not republished yet), then the pair saved
+    let n = 0;
+    get.mockImplementation(async () => {
+      n += 1;
+      if (n === 1) return info({ action: actv({ action: "dictate_shortcuts", steps: [step("shortcuts", "Shortcuts", "running")] }) });
+      if (n === 2) return info({ action: actv({ action: "dictate_shortcuts", status: "done", steps: [step("shortcuts", "Shortcuts", "done")] }) });
+      if (n === 3) return info(); // stale: the old pair is still in dictate.json
+      return info({ shortcuts: { dictate: "Meta+Alt+K", translate: "Meta+Alt+T" } });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+    await act(async () => { vi.advanceTimersByTime(1500); }); // the poll that sees the action finish
+    await flush();
+
+    // the action ended: the typed chord stays on the row while the stale read catches up
+    expect(get.mock.calls.length).toBeGreaterThanOrEqual(3); // the forced read is not the poll
+    expect(screen.getByText("Meta+Alt+K")).toBeInTheDocument();
+    expect(screen.queryByText("Meta+Alt+D")).toBeNull();
+    expect(screen.getByText("Saved — refreshing…")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
+
+    // the next read carries it: the row settles on the stored chord and Change is back
+    await act(async () => { vi.advanceTimersByTime(DICTATE_SAVED_RETRY_MS); });
+    await flush();
+    expect(screen.getByText("Meta+Alt+K")).toBeInTheDocument();
+    expect(screen.queryByText("Saved — refreshing…")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Change" })).toHaveLength(2);
+
+    // and it stops asking
+    const settled = get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    await flush();
+    expect(get.mock.calls.length).toBe(settled);
+  });
+
+  it("a saved chord the card never sees settle says so instead of claiming it silently", async () => {
+    vi.useFakeTimers();
+    const { get } = mount({ seq: [info()] });
+    await flush();
+    fireEvent.click(screen.getAllByRole("button", { name: "Change" })[0]);
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Dictate shortcut/ }), { key: "k", metaKey: true, altKey: true });
+    let n = 0;
+    get.mockImplementation(async () => {
+      n += 1;
+      if (n === 1) return info({ action: actv({ action: "dictate_shortcuts", steps: [step("shortcuts", "Shortcuts", "running")] }) });
+      if (n === 2) return info({ action: actv({ action: "dictate_shortcuts", status: "done" }) });
+      return info(); // the card never sees the new pair
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    await flush();
+    for (let i = 0; i < DICTATE_SAVED_MAX_READS; i++) {
+      await act(async () => { vi.advanceTimersByTime(DICTATE_SAVED_RETRY_MS); });
+      await flush();
+    }
+    expect(screen.getByText("Saved on this machine — reload the page to see it here.")).toBeInTheDocument();
+    expect(screen.getByText("Meta+Alt+K")).toBeInTheDocument();
+    // not a dead end: the row can still be changed again
+    expect(screen.getAllByRole("button", { name: "Change" })).toHaveLength(2);
+
+    const settled = get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    await flush();
+    expect(get.mock.calls.length).toBe(settled); // gives up instead of polling for ever
   });
 });

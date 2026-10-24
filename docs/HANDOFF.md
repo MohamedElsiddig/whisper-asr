@@ -14,7 +14,11 @@
 > **S2 Dictation setup (#42i):** seven host-helper actions (`dictate_enable`, `dictate_turn_off`,
 > `dictate_uninstall`, `dictate_shortcuts`, `dictate_autostart`, `dictate_open`, `dictate_open_settings`)
 > plus `worker/dictate-install.sh`, which installs to `~/.local/bin` and `~/.local/share/whisper-dictate/`,
-> writes two `.desktop` entries with `X-KDE-Shortcuts`, refreshes the menu cache with `kbuildsycoca6`,
+> writes three `.desktop` entries (the visible app entry with no chord, the hidden dictate entry
+> `Exec=… --toggle`, the hidden translate entry `Exec=… --translate` — KDE runs an entry's Exec verbatim for
+> its chord, so a chord on the verbless visible entry typed nothing; fixed 2026-10-24 — an existing install
+> migrates on the next **Enable dictation** and keeps its chord), refreshes the menu
+> cache with `kbuildsycoca6`,
 > adds autostart and seeds a 0600 config. Uninstall keeps the config unless `remove_settings: true`; the
 > container never writes host files. API: `GET /api/dictate`, `POST /api/dictate/actions`,
 > `GET /api/dictate/actions/{id}`.
@@ -56,15 +60,26 @@
 > Two real guardrail breaches remain on record: agents briefly opened a real `systemsettings` KCM and
 > briefly started the real GTK app on your session during tests — both were closed immediately and wrote
 > nothing to your real home.
-> **Known issue (owner, 2026-10-24, defer to the #44 continuation):** in Whisper Dictate → Settings the
-> **Translate target** dropdown opens but closes instantly when clicked, so a target cannot be picked
-> reliably. `Gtk.ComboBoxText` in `dictate/linux/whisper-dictate` (`SettingsWindow`); replace with a
-> MenuButton + scrollable Popover (or dialog) and verify on Plasma/X11. Recorded in memory as
-> `dictate-translate-target-dropdown-bug`; do **not** fix before the owner says continue #44.
-> **Known issue 2 (owner, 2026-10-24, same deferral):** in the **web Dictation card**, recording a
-> shortcut and pressing **Apply** does not save it (`applyRec` → `POST /api/dictate/actions`
-> `set_shortcuts`; check the POST result, helper step and the refreshed `GET /api/dictate`). Recorded as
-> `dictate-shortcut-apply-does-not-save`; fix with #44, then verify a real key press.
+> **Fixed in the working tree, 2026-10-24 (uncommitted):** the known issue "in Whisper Dictate →
+> Settings the **Translate target** dropdown opens but closes instantly when clicked, so a target cannot
+> be picked" was fixed by replacing `Gtk.ComboBoxText` with a `Gtk.MenuButton` + scrollable `Gtk.Popover`
+> (26 rows, 360 px cap) in `dictate/linux/whisper-dictate` (`SettingsWindow._build_target_picker`).
+> Clicking a row picks the target, closes the popover and updates the button label + hint; Up/Down +
+> Enter and Escape work; `TRANSLATE_TARGET` is still the source of truth and the same 26-code allowlist
+> applies. Verified headless: 76 unit tests, `--self-test` 47/0, plus a GDK broadway widget check (click
+> picks, Enter/Escape close, scroll uses the viewport adjustment, the window's preferred size is unchanged
+> vs the pre-fix build). **Not verified:** a real click on your Plasma/X11 session — that needs the
+> installed app rebuilt and your test. Recorded in memory as `dictate-translate-target-dropdown-bug`.
+> **Known issue 2 (owner, 2026-10-24) — fixed in the working tree, pending install/test:** in the **web
+> Dictation card**, recording a shortcut and pressing **Apply** did not save it. The card now keeps the
+> row/error on a refused POST, disables mutations while the helper is offline, force-refreshes until the
+> saved chord appears (C1/W1/W2/W3 from the review fixed), and shows an upgrade prompt on a pre-fix
+> install. Recorded as `dictate-shortcut-apply-does-not-save`.
+> **Known issue 3 (owner, 2026-10-24) — fixed in the working tree, pending install:** pressing the
+> dictate shortcut only launched the app, because the installed visible `.desktop` entry carried the
+> chord with `Exec=whisper-dictate` (no `--toggle`). The installer now writes a hidden dictate entry
+> with `Exec=… --toggle` + the chord, keeps the visible entry chordless, and migrates the old layout on
+> **Enable dictation**; `worker/test_dictate_install.sh` covers it (125 checks).
 > **Your next steps:** rebuild (`make up`), open **System → This machine** and press **Enable dictation**
 > (the card lists what gets installed; the shortcuts default to `Meta+Alt+D` / `Meta+Alt+T` and can be
 > re-recorded). Then open **Whisper Dictate → Settings** from the tray and pick a **Translate target**

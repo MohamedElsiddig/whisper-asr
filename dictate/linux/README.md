@@ -21,7 +21,9 @@ A floating **300 × 56 pill** appears over whatever you are doing while a take r
 were in. A **tray icon** carries the state when the pill is hidden and offers Start/Stop,
 `Translate into <target>`, `Copy last transcript`, `Settings…` and `Quit`. The **settings window**
 (500 px, one column) edits the same `~/.config/whisper-asr/dictate.conf` (atomically, 0600, unknown keys
-kept) with a `Test connection` button and a `Translate target` picker in the Dictation section.
+kept) with a `Test connection` button and a `Translate target` picker in the Dictation section — a
+button that opens a scrollable list of the 26 targets (it stays open while you click; Up/Down + Enter to
+pick, Escape to close).
 
 Run it from the repo:
 
@@ -69,14 +71,21 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
     in `Copy last transcript`, and `Retry` re-runs only the translation (it never re-records). A
     translation failure maps to exit code **3** (app/HTTP) and is never retried automatically.
   - English is always the safe choice: it needs no text model and is the fastest.
-- **Typing:** `wtype` with the text on stdin; if that fails the text goes to the GTK clipboard and the
-  pill says `Done · copied` / `press Ctrl+V to paste`.
+- **Typing:** `wtype` with the text on stdin. KWin has no virtual-keyboard protocol, so on KDE Wayland
+  it fails (`Compositor does not support the virtual keyboard protocol`) and the app tries `xdotool`:
+  `xdotool type` for Latin/ASCII text when `DISPLAY` is set (an XWayland target), else the GTK clipboard
+  plus an `xdotool key ctrl+v`. Only when that paste fails does it fall back to `Done · copied` /
+  `press Ctrl+V to paste`; the fallbacks are logged with their reason, never the text.
 - **Icons:** `icons/whisper-dictate-{idle,listening,busy,error}-symbolic.svg`, 24-grid symbolic shapes so
   Plasma recolours them for a light or dark panel.
 - **Install layout** the app resolves at startup: `dictate_core.py` and `icons/` either next to the app,
   or in `~/.local/share/whisper-dictate/` (what the installer uses), or under `$WHISPER_DICTATE_HOME`.
-  The two menu entries are **written by the installer itself** (`worker/dictate-install.sh`), not from a
-  file in this folder: they carry this checkout's absolute path and the recorded shortcut chords.
+  The **three** menu entries are written by the installer itself (`worker/dictate-install.sh`), not from
+  a file in this folder: the visible **Whisper Dictate** entry (opens the tray/settings, **no** shortcut
+  chord), and two hidden entries that carry the chords — **dictate** (`Exec=… --toggle`) and
+  **translate** (`Exec=… --translate`). KDE launches the entry whose `X-KDE-Shortcuts` matches, so the
+  chord must sit on an entry that actually performs the verb. An older two-entry install is migrated on
+  the next **Enable dictation** (the existing dictate chord moves to the hidden entry).
 - **Not verified yet:** the real KDE shortcut, a real microphone take through the pill, the real
   `/v1/text/translate` endpoint and text model (built in parallel against the same contract), and the
   visual look on the KDE panel/desktop — all of that needs the owner's desktop.
@@ -86,13 +95,15 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   (English = Whisper only; other = transcript + `POST /v1/text/translate`), translation failures
   (409/502/422/refused) with retry-without-recording, every pill state and exit-code mapping, the socket
   verbs (including stale-socket takeover and second-instance forwarding), the installed-layout resolver,
-  the icon fallback and log hygiene. `whisper-dictate --self-test` runs the same fake-driven sequence
+  the icon fallback, log hygiene and the typing chain (`wtype` → `xdotool` → clipboard/Ctrl+V, with fake
+  helpers and `DISPLAY` cleared). `whisper-dictate --self-test` runs the same fake-driven sequence
   from the app itself.
 
 ## Setup (4 steps)
 
 1. **Dependencies:** `pw-record` (PipeWire), `curl`, `python3`, `wtype` (already installed), and
-   `notify-send` if you want the toasts. `wl-copy` is used only if `wtype` is missing or fails.
+   `notify-send` if you want the toasts. `xdotool` is the fallback on KDE Wayland (where `wtype` has no
+   protocol); `wl-copy` is used only if both fail and the GTK clipboard is unavailable.
 2. **Config:** `mkdir -p ~/.config/whisper-asr && cp dictate/linux/dictate.conf.example ~/.config/whisper-asr/dictate.conf && chmod 600 ~/.config/whisper-asr/dictate.conf`, then set `APP_URL` (laptop: `http://127.0.0.1:8010`) and `PASSWORD` if the app's access password is set.
 3. **Shortcut 1 (dictate):** KDE → System Settings → Shortcuts → Add → Command:
    `~/Documents/whisper-asr/dictate/linux/dictate.sh` (full path — KDE does not expand `~`, so use
@@ -109,8 +120,10 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
 - **`--cancel`** (a third shortcut, optional) throws the current take away: no request, nothing typed.
 - **Max duration:** 300 s by default (`MAX_SECONDS` in the config; `0` = no limit). At the limit the
   take stops and is transcribed like a normal second press, and the toast says why.
-- **Text goes in at the cursor** with `wtype`. If `wtype` is missing or fails, the text is copied with
-  `wl-copy` and a toast asks you to press Ctrl+V. Nothing is typed when the transcription fails.
+- **Text goes in at the cursor**: `wtype` first, then `xdotool` (`type` for Latin text, or a Ctrl+V after
+  the clipboard took it), then the clipboard alone with a toast asking you to press Ctrl+V. A native
+  Wayland window can ignore the synthetic Ctrl+V — the pill keeps `Copy` next to `Done · pasted` for
+  that. Nothing is typed when the transcription fails.
 - **Vocabulary:** the saved terms from the app (Wording) are sent as the Whisper `prompt` in the same
   `Names and terms: …` shape the app itself uses, capped at the app's budget. If the app can't be asked,
   the take is still transcribed, just without the terms.

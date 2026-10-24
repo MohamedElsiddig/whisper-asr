@@ -28,6 +28,17 @@ export const DICTATE_POLL_MS = 1500;
 /** A queued action the helper never reports back is given up on after this long (~60 s). */
 export const DICTATE_PENDING_TIMEOUT_MS = 60000;
 
+/**
+ * The helper republishes dictate.json when an action finishes, but throttled to at most once every 5 s
+ * (`publish_dictate`), so a read taken right after Apply still carries the old pair. Re-read this often.
+ */
+export const DICTATE_SAVED_RETRY_MS = 1500;
+/** How many reads a just-saved chord gets (7 × 1.5 s = 10.5 s) — comfortably past the helper's 5 s throttle. */
+export const DICTATE_SAVED_MAX_READS = 7;
+
+/** One sentence for "the helper isn't running": the note at the top of the card, and a 503 from POST. */
+export const HELPER_OFFLINE = "The host helper is offline — run make up to start it.";
+
 /** The command the shortcut can also be bound to by hand. */
 const COMMAND = "whisper-dictate --toggle";
 
@@ -37,13 +48,20 @@ const MAJOR = new Set(["enable", "turn_off", "uninstall"]);
 type ShortcutKey = "dictate" | "translate";
 type Edit = { key: ShortcutKey; step: "recording" | "apply" | "conflict"; chord: string };
 type Pending = { id: string; kind: DictateActionInput["action"] };
+/** A chord the helper accepted, shown until a fresh read confirms it (dictate.json is rewritten at finish). */
+type SavedChord = { chord: string; stale: boolean };
+/**
+ * Chords the helper accepted, per row. Both rows can be pending at once (apply Dictate, then Translate before
+ * the first read catches up), and the other row's chord is what the next Apply has to send.
+ */
+type Saved = Partial<Record<ShortcutKey, SavedChord>>;
 
 /** The helper stores "dictate_enable"; the card compares the plain verb. */
 const kindOf = (a: string | null | undefined) => (a ?? "").replace(/^dictate_/, "");
 
 function actionError(e: unknown): string {
   if (e instanceof ApiError && e.status === 409) return "Another action is already running on this machine.";
-  if (e instanceof ApiError && e.status === 503) return "The host helper is offline. Run make up to enable it.";
+  if (e instanceof ApiError && e.status === 503) return HELPER_OFFLINE;
   return e instanceof Error ? e.message : String(e);
 }
 
@@ -125,6 +143,9 @@ export function DictationCard() {
   const [rmSettings, setRmSettings] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  /** Why the last Apply failed, kept beside the row so the chord the owner pressed is still there to retry. */
+  const [editErr, setEditErr] = useState("");
+  const [saved, setSaved] = useState<Saved>({});
 
   const trigger = useRef<HTMLButtonElement>(null); // the primary (Enable dictation)
   const rmBtn = useRef<HTMLButtonElement>(null);
@@ -135,6 +156,10 @@ export function DictationCard() {
   const seenRef = useRef(false);
   /** Focus the primary once it exists — after a removal the Enable button is only rendered a render later. */
   const wantFocus = useRef(false);
+  /** Extra reads already spent waiting for the helper to publish a just-saved chord. */
+  const savedReads = useRef(0);
+  /** Bumped by every saved-chord retry, so the chain re-arms even when a read fails and `info` never changes. */
+  const [savedTick, setSavedTick] = useState(0);
 
   const load = useCallback(async () => {
     try {
@@ -203,13 +228,29 @@ export function DictationCard() {
     const a = info?.action;
     if (!pending || !a || a.id !== pending.id || a.status === "running") return;
     const kind = pending.kind;
+    const chord = edit && edit.step !== "recording" ? edit.chord : null;
     if (a.status === "failed") {
-      if (kind === "set_shortcuts" && edit && isShortcutConflict(a.error)) setEdit({ ...edit, step: "conflict" });
-      else {
+      if (kind === "set_shortcuts" && edit && chord) {
+        // Keep the chord the owner pressed on the row: a clash is retried, anything else can be cancelled.
+        const clash = isShortcutConflict(a.error);
+        setEdit({ key: edit.key, step: clash ? "conflict" : "apply", chord });
+        setEditErr(clash ? "" : a.error ?? "The action didn't finish.");
+      } else {
         setEdit(null);
+        setEditErr("");
         if (!MAJOR.has(kindOf(a.action))) setErr(a.error ?? "The action didn't finish.");
       }
     } else {
+      if (kind === "set_shortcuts") {
+        void load(); // dictate.json is republished at finish: read it now, not on the next poll
+        if (edit && chord) {
+          // Show what was saved — the read taken before the action ran still carries the old pair. The other
+          // row's saved chord is kept: applying it next must not fall back to the stale `info` pair.
+          savedReads.current = 0;
+          setSaved((cur) => ({ ...cur, [edit.key]: { chord, stale: false } }));
+          setEditErr("");
+        }
+      }
       setEdit(null);
     }
     if (kind === "set_autostart") setAutoDraft(null);
@@ -218,10 +259,49 @@ export function DictationCard() {
       wantFocus.current = true; // the Remove row is gone: the Enable button is focused once it renders
     }
     setPending(null);
-  }, [info, pending, edit, flash]);
+  }, [info, pending, edit, flash, load]);
 
-  const post = useCallback(async (body: DictateActionInput): Promise<boolean> => {
+  // Until a fresh read carries a saved chord, keep the pressed one on its row and ask again (a few times).
+  // The retry is driven by its own tick, not only by `info`: a read that rejects leaves `info` untouched, and
+  // an identity-driven chain would then freeze the row on "refreshing…" with no way to change it.
+  useEffect(() => {
+    const keys = Object.keys(saved) as ShortcutKey[];
+    if (!keys.length) return;
+    const open = keys.filter((k) => info?.shortcuts[k] !== saved[k]!.chord);
+    if (open.length < keys.length) {
+      // A fresh read carries them: drop the confirmed rows and leave the rest waiting.
+      setSaved((cur) => {
+        const next = { ...cur };
+        keys.forEach((k) => { if (!open.includes(k)) delete next[k]; });
+        return next;
+      });
+      return;
+    }
+    if (savedReads.current >= DICTATE_SAVED_MAX_READS) {
+      if (keys.some((k) => !saved[k]!.stale)) {
+        setSaved((cur) => {
+          const next = { ...cur };
+          keys.forEach((k) => { next[k] = { chord: next[k]!.chord, stale: true }; });
+          return next;
+        });
+      }
+      return;
+    }
+    const t = setTimeout(() => {
+      savedReads.current += 1;
+      setSavedTick((n) => n + 1);
+      void load();
+    }, DICTATE_SAVED_RETRY_MS);
+    return () => clearTimeout(t);
+  }, [saved, info, savedTick, load]);
+
+  /**
+   * POST one action. `keepRow` is for a shortcut Apply: the typed chord and the Apply/Cancel row stay put so
+   * the owner can retry or cancel, with the reason shown beside the row rather than the edit vanishing.
+   */
+  const post = useCallback(async (body: DictateActionInput, keepRow = false): Promise<boolean> => {
     setErr("");
+    setEditErr("");
     seenRef.current = false;
     try {
       const { id } = await api.dictateAction(body);
@@ -229,8 +309,12 @@ export function DictationCard() {
       return true;
     } catch (e) {
       setPending(null);
-      setEdit(null);
-      setErr(actionError(e));
+      const message = actionError(e);
+      if (keepRow) setEditErr(message);
+      else {
+        setEdit(null);
+        setErr(message);
+      }
       return false;
     }
   }, []);
@@ -274,6 +358,12 @@ export function DictationCard() {
               : "ready";
 
   const locked = offline || busy;
+  // A pre-fix install kept the dictate chord on the visible menu entry, so the API reports null while the chord
+  // is still bound (the translate entry is still there, so it reads non-null). Editing either row would then
+  // post a default over it; Enable re-registers the existing pair (the installer reads the visible entry), so it
+  // is the migration action. Both chords null is Turn off, not an upgrade: the rows stay editable as before.
+  const upgrade = installed && !info.shortcuts.dictate && !!info.shortcuts.translate;
+  const chordsLocked = locked || upgrade;
   // The host helper reports whether KDE's shortcut editor exists; without it the link would be a dead
   // end, so it is disabled and says why instead of sending open_settings.
   const kdeOff = info.kde_settings === false;
@@ -314,23 +404,34 @@ export function DictationCard() {
 
   const startRec = (key: ShortcutKey) => {
     setErr("");
+    setEditErr("");
+    // `saved` is deliberately kept: the other row's unconfirmed chord is what the next Apply must send.
     setEdit({ key, step: "recording", chord: "" });
   };
 
   const cancelRec = () => {
     const key = edit?.key;
     setEdit(null);
+    setEditErr("");
     if (key) chgBtns.current[key]?.focus();
   };
 
   const applyRec = async () => {
     if (!edit || edit.step !== "apply") return;
     const other: ShortcutKey = edit.key === "dictate" ? "translate" : "dictate";
-    const otherChord = info.shortcuts[other] ?? DEFAULT_CHORDS[other];
+    // A chord the helper just accepted is not in `info` yet (dictate.json is republished at finish, throttled to
+    // 5 s): sending the stale one here would silently revert the chord that was just applied on the other row.
+    // A default is only safe when there is nothing to migrate (Turn off cleared both, or a first-time record);
+    // during the upgrade it would overwrite the chord still bound to the visible menu entry.
+    const otherChord = saved[other]?.chord ?? info.shortcuts[other] ?? (upgrade ? null : DEFAULT_CHORDS[other]);
+    if (!otherChord) {
+      setEditErr("Enable dictation first — it registers both shortcuts and keeps your chords.");
+      return;
+    }
     const pair = edit.key === "dictate"
       ? { dictate: edit.chord, translate: otherChord }
       : { dictate: otherChord, translate: edit.chord };
-    await post({ action: "set_shortcuts", shortcuts: pair });
+    await post({ action: "set_shortcuts", shortcuts: pair }, true);
   };
 
   const onRecKey = (ev: React.KeyboardEvent) => {
@@ -432,6 +533,7 @@ export function DictationCard() {
   const chordRow = (key: ShortcutKey, label: string) => {
     const stored = info.shortcuts[key];
     const e = edit?.key === key ? edit : null;
+    const s = saved[key] ?? null;
     // A conflict keeps the chord the owner just pressed on the row, so Change can be tried again.
     const shown = e && e.step !== "recording" ? e.chord : stored;
     return (
@@ -458,9 +560,36 @@ export function DictationCard() {
           ) : e?.step === "apply" ? (
             <>
               <span className="pill model acc">{e.chord}</span>
-              <button type="button" className="btn sm primary" disabled={locked} onClick={() => void applyRec()}>Apply</button>
+              <button type="button" className="btn sm primary" disabled={chordsLocked} onClick={() => void applyRec()}>Apply</button>
               <button type="button" className="btn sm" onClick={cancelRec}>Cancel</button>
-              <span className="rowhint">Press Apply to save it for this app.</span>
+              {editErr ? (
+                <span className="errline" role="alert">{editErr}</span>
+              ) : (
+                <span className="rowhint">Press Apply to save it for this app.</span>
+              )}
+            </>
+          ) : upgrade && key === "dictate" ? (
+            <>
+              <span className="pill warn">Needs upgrade</span>
+              <span className="rowhint" id="dict-upgrade">Press Enable dictation to finish the upgrade</span>
+            </>
+          ) : s ? (
+            <>
+              <span className="pill model acc">{s.chord}</span>
+              {s.stale && (
+                <button
+                  type="button"
+                  className="btn sm"
+                  ref={(el) => { chgBtns.current[key] = el; }}
+                  disabled={chordsLocked}
+                  onClick={() => startRec(key)}
+                >
+                  Change
+                </button>
+              )}
+              <span className="rowhint">
+                {s.stale ? "Saved on this machine — reload the page to see it here." : "Saved — refreshing…"}
+              </span>
             </>
           ) : (
             <>
@@ -469,7 +598,8 @@ export function DictationCard() {
                 type="button"
                 className="btn sm"
                 ref={(el) => { chgBtns.current[key] = el; }}
-                disabled={locked}
+                disabled={chordsLocked}
+                aria-describedby={upgrade ? "dict-upgrade" : undefined}
                 onClick={() => startRec(key)}
               >
                 Change
@@ -498,7 +628,7 @@ export function DictationCard() {
 
   const headActions =
     view === "installing" || view === "removing" ? null
-      : view === "ready" ? (
+      : view === "ready" && !upgrade ? (
         <>
           <button type="button" className="btn sm primary" disabled={locked} onClick={() => void post({ action: "open" })}>Open app</button>
           <button type="button" className="btn sm ghost danger" disabled={locked} onClick={() => void post({ action: "turn_off" })}>Turn off</button>
@@ -508,16 +638,21 @@ export function DictationCard() {
       ) : enableBtn;
 
   const offlineNote = offline && (
-    <div className="offline" role="status">
+    <div className="offline" id="dict-offline" role="status">
       <span className="pill neutral">Host helper offline</span>
-      <span className="sub">Run <code>make up</code> to enable installing dictation from here.</span>
+      <span className="sub">The host helper is offline — run <code>make up</code> to start it.</span>
     </div>
   );
 
   const errLine = err && <div className="perr flat" role="alert">{err}</div>;
 
   return (
-    <section className="card dict" aria-labelledby="h-dict" aria-busy={busy || undefined}>
+    <section
+      className="card dict"
+      aria-labelledby="h-dict"
+      aria-describedby={offline ? "dict-offline" : undefined}
+      aria-busy={busy || undefined}
+    >
       <div className="ch">
         <h2 id="h-dict">Dictation</h2>
         <span className="end">
@@ -634,7 +769,7 @@ export function DictationCard() {
               </div>
               <div className="cbtns">
                 <button type="button" className="btn sm" autoFocus onClick={cancel}>Cancel</button>
-                <button type="button" className="btn sm dangerfill" disabled={busy} onClick={() => void remove()}>
+                <button type="button" className="btn sm dangerfill" disabled={locked} onClick={() => void remove()}>
                   {busy ? "Removing…" : "Remove"}
                 </button>
               </div>

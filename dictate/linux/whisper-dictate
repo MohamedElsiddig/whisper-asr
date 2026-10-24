@@ -264,6 +264,31 @@ def translate_item_label(target: str) -> str:
     return f"Translate into {core.translate_target_name(target)}"
 
 
+TARGET_MENU_HEIGHT = 360          # the target popover's scroll cap, px (26 rows need ~880)
+
+
+def normalise_target(code) -> str:
+    """A code that is really in the allowlist, else English — the same fallback Config.load() uses."""
+    code = str(code or "").strip().lower()
+    return code if code in core.TRANSLATE_TARGETS else core.DEFAULT_TRANSLATE_TARGET
+
+
+def target_menu_items() -> "list[tuple[str, str]]":
+    """The picker's rows: every allowlist code, English first then A–Z.
+
+    The rows come from `TRANSLATE_TARGETS` (via `core.translate_targets_ordered`), so a code with
+    no English name row is labelled with the code itself instead of raising KeyError (review W4).
+    """
+    rows = core.translate_targets_ordered()
+    seen = {code for code, _name in rows}
+    return rows + [(code, code.upper()) for code in core.TRANSLATE_TARGETS if code not in seen]
+
+
+def target_button_label(code) -> str:
+    """What the closed picker button reads: `Arabic`, never a blank button."""
+    return core.translate_target_name(normalise_target(code))
+
+
 def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
                model: str = "large-v3-turbo", language: str = "auto", text: str = "",
                duration: float = 0.0, message: str = "", app_url: str = "",
@@ -285,6 +310,10 @@ def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
                          None, spinner=True)
     if state == "done-typed":
         return PillModel("Done · typed", quote_preview(text), "Copy", drain=DONE_HIDE)
+    if state == "done-pasted":
+        # The clipboard got it and an xdotool Ctrl+V was sent: a native Wayland window may ignore
+        # that keystroke, so the quote + Copy action stay, exactly as in the typed state.
+        return PillModel("Done · pasted", quote_preview(text), "Copy", drain=DONE_HIDE)
     if state == "done-copied":
         return PillModel("Done · copied", "press Ctrl+V to paste", "Copy", drain=DONE_HIDE)
     if state == "nothing-heard":
@@ -614,17 +643,11 @@ class SettingsWindow(Gtk.Window):
         self.max_seconds.set_value(int(config.max_seconds))
         self._row(form, "Max seconds", "Stops and transcribes at the limit. 0 = no limit.",
                   self.max_seconds)
-        self.translate_target = Gtk.ComboBoxText()
-        for code, name in core.translate_targets_ordered():
-            self.translate_target.append(code, name)
-        self.translate_target.set_active_id(config.translate_target
-                                            if config.translate_target in core.TRANSLATE_TARGETS
-                                            else core.DEFAULT_TRANSLATE_TARGET)
-        self.translate_target.set_hexpand(True)
+        self.translate_target_code = normalise_target(config.translate_target)
+        self.translate_target = self._build_target_picker()
         self.target_hint = self._row(form, "Translate target",
-                                     self._target_hint(config.translate_target),
+                                     self._target_hint(self.translate_target_code),
                                      self.translate_target)
-        self.translate_target.connect("changed", self._on_target_changed)
 
         form.pack_start(self._section("Shortcut"), False, False, 0)
         self._shortcut_row(form, "Dictate", "whisper-dictate --toggle")
@@ -698,10 +721,117 @@ class SettingsWindow(Gtk.Window):
         # Two short lines keep the approved 500 px settings width (a long single line widened it).
         return f"Where the second shortcut translates into.\nCode: {code} — {tail}"
 
-    def _on_target_changed(self, combo):
-        code = combo.get_active_id() or core.DEFAULT_TRANSLATE_TARGET
-        if self.target_hint is not None:
-            self.target_hint.set_text(self._target_hint(code))
+    # -- translate target picker -------------------------------------------------
+    # The old Gtk.ComboBoxText popup closed on the first click on the owner's Plasma/X11 session
+    # (owner, 2026-10-24), so no target could be picked. A popover stays open while a row is
+    # clicked and closes only on a pick, Escape or a click outside.
+    def _build_target_picker(self) -> Gtk.MenuButton:
+        button = Gtk.MenuButton()
+        button.set_label(target_button_label(self.translate_target_code))
+        button.set_alignment(0.0, 0.5)
+        button.set_hexpand(True)
+        button.set_tooltip_text("What the second shortcut translates into")
+
+        self.target_list = Gtk.ListBox()
+        self.target_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.target_list.set_activate_on_single_click(True)
+        self.target_rows = {}
+        for code, name in target_menu_items():
+            row = Gtk.ListBoxRow()
+            row.target_code = code
+            label = Gtk.Label(xalign=0.0, label=name)
+            label.set_margin_start(10)
+            label.set_margin_end(10)
+            label.set_margin_top(6)
+            label.set_margin_bottom(6)
+            row.add(label)
+            self.target_list.add(row)
+            self.target_rows[code] = row
+        selected = self._target_row(self.translate_target_code)
+        if selected is not None:
+            self.target_list.select_row(selected)
+        self.target_list.connect("row-activated", self._on_target_row_activated)
+        self.target_list.connect("key-press-event", self._on_target_key_press)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_min_content_width(240)
+        scroll.add(self.target_list)
+        self.target_scroll = scroll                            # a viewport wraps the non-scrollable list
+        scroll.set_propagate_natural_height(True)              # grow to the rows, cap at 360, then scroll
+        scroll.set_max_content_height(TARGET_MENU_HEIGHT)
+        scroll.set_propagate_natural_width(True)
+        scroll.show_all()                                     # rows are built here, not via the window
+
+        popover = Gtk.Popover()
+        popover.add(scroll)
+        popover.connect("show", self._on_target_popover_shown)
+        button.set_popover(popover)
+        return button
+
+    def _on_target_popover_shown(self, _popover) -> None:
+        """Opening the popover focuses the current row, so Up/Down/Enter work immediately."""
+        selected = self._target_row(self.translate_target_code)
+        if selected is None:
+            return
+        self.target_list.select_row(selected)
+        self.target_list.grab_focus()
+        GLib.idle_add(self._focus_target_row, selected)
+
+    def _target_row(self, code):
+        """The row for a code, English when it has none — never a KeyError on a stale config."""
+        wanted = normalise_target(code)
+        row = self.target_rows.get(wanted)
+        if row is None:
+            row = self.target_rows.get(core.DEFAULT_TRANSLATE_TARGET)
+        return row
+
+    def _focus_target_row(self, row) -> bool:
+        """After the popover is mapped: keep that row keyboard-focused and scrolled into view."""
+        self.target_list.grab_focus()
+        self._scroll_target_into_view(row)
+        return False
+
+    def _on_target_row_activated(self, _list, row) -> None:
+        self._set_translate_target(getattr(row, "target_code", core.DEFAULT_TRANSLATE_TARGET))
+        popover = self.translate_target.get_popover()
+        if popover is not None:
+            popover.popdown()
+
+    def _on_target_key_press(self, _list, event) -> bool:
+        key = event.keyval
+        if key == Gdk.KEY_Escape:
+            popover = self.translate_target.get_popover()
+            if popover is not None:
+                popover.popdown()
+            return True
+        if key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+            row = self.target_list.get_selected_row()
+            if row is not None:
+                self._on_target_row_activated(self.target_list, row)
+            return True
+        return False                                       # Up/Down/Home/End: Gtk.ListBox's own
+
+    def _scroll_target_into_view(self, row) -> None:
+        """Keep the focused row inside the 360 px cap (no-op until GTK has allocated the rows)."""
+        adjustment = self.target_scroll.get_vadjustment()   # the viewport's, not the list's
+        allocation = row.get_allocation()
+        if adjustment is None or allocation.height <= 0:
+            return
+        top = allocation.y
+        bottom = allocation.y + allocation.height
+        value = adjustment.get_value()
+        page = adjustment.get_page_size()
+        if top < value:
+            adjustment.set_value(top)
+        elif bottom > value + page:
+            adjustment.set_value(bottom - page)
+
+    def _set_translate_target(self, code) -> None:
+        """The single place the selection changes: button label, hint and stored code."""
+        self.translate_target_code = normalise_target(code)
+        self.translate_target.set_label(target_button_label(self.translate_target_code))
+        self.target_hint.set_text(self._target_hint(self.translate_target_code))
 
     def _shortcut_row(self, container: Gtk.Box, title: str, command: str) -> None:
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -752,8 +882,7 @@ class SettingsWindow(Gtk.Window):
             model=self.model.get_child().get_text().strip(),
             language=self.language.get_active_id() or "auto",
             max_seconds=int(self.max_seconds.get_value()),
-            translate_target=self.translate_target.get_active_id()
-            or core.DEFAULT_TRANSLATE_TARGET,
+            translate_target=normalise_target(self.translate_target_code),
             exists=True,
         )
         return config.validate()
@@ -1147,7 +1276,7 @@ class DictateApp(Gtk.Application):
         self.state = result.outcome if result.outcome != "text" else "transcribing"
         self._message = result.message
         self._duration = result.duration
-        if result.outcome in ("done-typed", "done-copied"):
+        if result.outcome in ("done-typed", "done-pasted", "done-copied"):
             self.last_text = result.text or self.last_text
         elif result.outcome == "translate-failed" and result.transcript:
             # Only the translation failed: the original transcript stays copyable and retryable.
@@ -1164,7 +1293,7 @@ class DictateApp(Gtk.Application):
 
     def _announce(self, result: core.Result):
         outcome = result.outcome
-        if outcome == "done-typed":
+        if outcome in ("done-typed", "done-pasted"):
             if self.no_pill:
                 self._notify("Done")
         elif outcome == "done-copied":

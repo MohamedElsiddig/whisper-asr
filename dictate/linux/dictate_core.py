@@ -76,11 +76,23 @@ def translate_target_name(code: str) -> str:
                                       TRANSLATE_TARGET_NAMES[DEFAULT_TRANSLATE_TARGET])
 
 
+def translate_target_display_name(code: str) -> str:
+    """The row label for a code: its English name, else the code itself (never a KeyError)."""
+    code = str(code or "").strip().lower()
+    return (TRANSLATE_TARGET_NAMES.get(code) or code.upper()
+            or TRANSLATE_TARGET_NAMES[DEFAULT_TRANSLATE_TARGET])
+
+
 def translate_targets_ordered() -> list[tuple[str, str]]:
-    """(code, English name) for the picker: English first, then alphabetical."""
-    rest = sorted(((code, name) for code, name in TRANSLATE_TARGET_NAMES.items()
+    """(code, English name) for the picker: every allowlist code, English first then alphabetical.
+
+    Built from `TRANSLATE_TARGETS`, not from the names table, so a code added without its English
+    name still gets a row instead of raising KeyError in the picker (review W4).
+    """
+    rest = sorted(((code, translate_target_display_name(code)) for code in TRANSLATE_TARGETS
                    if code != DEFAULT_TRANSLATE_TARGET), key=lambda pair: pair[1])
-    return [(DEFAULT_TRANSLATE_TARGET, TRANSLATE_TARGET_NAMES[DEFAULT_TRANSLATE_TARGET])] + rest
+    return [(DEFAULT_TRANSLATE_TARGET,
+             translate_target_display_name(DEFAULT_TRANSLATE_TARGET))] + rest
 
 CONFIG_HEADER = (
     "# Whisper Dictate — Linux. Read by both the app and dictate.sh.\n"
@@ -294,7 +306,7 @@ class Config:
         if self.max_seconds < 0:
             raise ConfigError(f"MAX_SECONDS in {config_path()} must not be negative")
         raw_target = str(self.translate_target or "").strip().lower()
-        if raw_target and raw_target not in TRANSLATE_TARGET_NAMES:
+        if raw_target and raw_target not in TRANSLATE_TARGETS:
             # A config from another build (or a typo) must never block dictation: fall back, say so.
             log(f"TRANSLATE_TARGET {self.translate_target!r} is not supported; using "
                 f"{DEFAULT_TRANSLATE_TARGET}")
@@ -934,38 +946,102 @@ def test_connection(config: Config, timeout: int = HEALTH_TIMEOUT) -> dict:
 
 
 # --------------------------------------------------------------------------- typing
-def type_text(text: str, clipboard=None, logger=log) -> str | None:
-    """`wtype` first, then the GUI clipboard (or wl-copy). Returns 'typed', 'copied' or None."""
-    if not text:
+TYPING_TIMEOUT = 30              # wtype / wl-copy: one take's text is small
+XDOTOOL_TIMEOUT = 60             # xdotool types at `--delay 1`, so a long take needs longer
+
+
+def is_latin_text(text: str) -> bool:
+    """True for ASCII/Latin text. xdotool types X11 keysyms, so Arabic/CJK would come out mangled."""
+    return str(text or "").isascii()
+
+
+def _run_typer(argv: list[str], *, text: str | None = None,
+               timeout: int = TYPING_TIMEOUT) -> tuple[bool, str]:
+    """Run one typing helper: (ok, why not — its first stderr line, or the exit status)."""
+    kwargs: dict = {"timeout": timeout, "capture_output": True, "check": False}
+    if text is None:
+        kwargs["stdin"] = subprocess.DEVNULL        # never let a helper wait on our stdin
+    else:
+        kwargs["input"] = text.encode("utf-8")
+    try:
+        done = subprocess.run(argv, **kwargs)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, exc.__class__.__name__
+    if done.returncode == 0:
+        return True, ""
+    lines = (done.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+    return False, (lines[0].strip()[:120] if lines else f"exit {done.returncode}")
+
+
+def _xdotool() -> str | None:
+    """xdotool needs an X11 display: it reaches an XWayland window, never a native Wayland one."""
+    if not os.environ.get("DISPLAY"):
         return None
-    exe = shutil.which("wtype")
-    if exe:
-        try:
-            done = subprocess.run([exe, "-"], input=text.encode("utf-8"), timeout=30,
-                                  capture_output=True, check=False)
-            if done.returncode == 0:
-                return "typed"
-        except (OSError, subprocess.SubprocessError):
-            pass
-        logger("wtype failed; falling back to the clipboard")
+    return shutil.which("xdotool")
+
+
+def _set_clipboard(text: str, clipboard, logger) -> str:
+    """Put the text on the clipboard: the app's GTK one first, then wl-copy. '' when both failed."""
     if clipboard is not None:
         try:
             if clipboard(text):
-                logger("typed via the clipboard (Gtk)")
-                return "copied"
+                return "Gtk"
         except Exception:                        # a broken clipboard must never lose the take
             logger("the Gtk clipboard fallback failed")
     wl_copy = shutil.which("wl-copy")
     if wl_copy:
-        try:
-            done = subprocess.run([wl_copy], input=text.encode("utf-8"), timeout=30,
-                                  capture_output=True, check=False)
-            if done.returncode == 0:
-                logger("typed via the clipboard (wl-copy)")
-                return "copied"
-        except (OSError, subprocess.SubprocessError):
-            pass
-    return None
+        ok, why = _run_typer([wl_copy], text=text)
+        if ok:
+            return "wl-copy"
+        logger(f"wl-copy failed ({why})", secret=text)
+    return ""
+
+
+def type_text(text: str, clipboard=None, logger=log) -> str | None:
+    """Put the text at the cursor: `wtype`, then `xdotool`, then the clipboard (+ an xdotool Ctrl+V).
+
+    KWin does not implement `zwp_virtual_keyboard_v1`, so `wtype` fails on KDE Wayland with
+    "Compositor does not support the virtual keyboard protocol" (owner's log, 24 Oct). Then:
+    `xdotool type` for ASCII when `DISPLAY` is set (an XWayland target accepts it), else the
+    clipboard and an `xdotool key ctrl+v`, else the clipboard alone for a manual paste.
+
+    Returns 'typed' (wtype or xdotool typed it), 'pasted' (on the clipboard and Ctrl+V was sent),
+    'copied' (only on the clipboard) or None when nothing worked. Never logs the text.
+    """
+    if not text:
+        return None
+
+    wtype = shutil.which("wtype")
+    if wtype:
+        ok, why = _run_typer([wtype, "-"], text=text)
+        if ok:
+            return "typed"
+        logger(f"wtype failed ({why}); trying xdotool", secret=text)
+    else:
+        logger("wtype is not installed; trying xdotool")
+
+    xdotool = _xdotool()
+    if xdotool and is_latin_text(text):
+        ok, why = _run_typer([xdotool, "type", "--clearmodifiers", "--delay", "1", "--", text],
+                             timeout=XDOTOOL_TIMEOUT)
+        if ok:
+            logger("typed via xdotool")
+            return "typed"
+        logger(f"xdotool type failed ({why}); trying the clipboard", secret=text)
+    elif xdotool:
+        logger("the text is not Latin — xdotool can't type it; trying the clipboard")
+
+    source = _set_clipboard(text, clipboard, logger)
+    if not source:
+        return None
+    if xdotool:
+        ok, why = _run_typer([xdotool, "key", "--clearmodifiers", "ctrl+v"])
+        if ok:
+            logger(f"pasted via the clipboard ({source}) with an xdotool Ctrl+V")
+            return "pasted"
+        logger(f"xdotool ctrl+v failed ({why}); the text stays on the clipboard", secret=text)
+    logger(f"copied via the clipboard ({source})")
+    return "copied"
 
 
 def keep_failed_audio(wav_path: str | None) -> str | None:
@@ -1230,6 +1306,13 @@ class TakeEngine:
             self._cleanup()
             self._release()
             return dataclasses.replace(result, outcome="done-typed", typed_via="typed", exit_code=0)
+        if via == "pasted":
+            self._transition("done-pasted")
+            self.log(f"pasted {len(result.text)} characters (Ctrl+V)", secret=self.config.password)
+            self._cleanup()
+            self._release()
+            return dataclasses.replace(result, outcome="done-pasted", typed_via="pasted",
+                                       exit_code=0)
         if via == "copied":
             self._transition("done-copied")
             self.notify("Copied — press Ctrl+V to paste")
@@ -1237,8 +1320,8 @@ class TakeEngine:
             self._cleanup()
             self._release()
             return dataclasses.replace(result, outcome="done-copied", typed_via="copied", exit_code=0)
-        message = ("could not type the text (no wtype, and the clipboard failed) — the take is in "
-                   f"{failed_wav_path()}")
+        message = ("could not type the text (wtype and xdotool failed, and the clipboard did not "
+                   f"take it) — the take is in {failed_wav_path()}")
         if os.path.exists(self.wav_path):
             keep_failed_audio(self.wav_path)
             self._cleanup()
@@ -1675,7 +1758,7 @@ while True:
 """
 
 _ENV_KEYS = ("HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME",
-             "WHISPER_DICTATE_HOME", "PATH")
+             "WHISPER_DICTATE_HOME", "PATH", "DISPLAY", "WAYLAND_DISPLAY")
 
 
 @dataclasses.dataclass
@@ -1714,6 +1797,10 @@ def sandbox():
         "PATH": stubs + os.pathsep + (old.get("PATH") or ""),
     })
     os.environ.pop("WHISPER_DICTATE_HOME", None)
+    # No display: a self-test must never type into (or open a window on) the owner's live session,
+    # which is also what keeps a real xdotool from running when a test fakes a failing wtype.
+    for key in ("DISPLAY", "WAYLAND_DISPLAY"):
+        os.environ.pop(key, None)
     box = Sandbox(root=root, home=home, run=run, bin=stubs,
                   typed=os.path.join(root, "typed.txt"), notify=os.path.join(root, "notify.txt"))
     open(box.typed, "w").close()

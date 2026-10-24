@@ -1493,7 +1493,9 @@ paths are validated against fixed allowlists and written from fixed templates.
   `status: "queued"`). `installed` = the binary is executable **and** the visible `.desktop` entry exists;
   `version` = the install record (`~/.local/state/whisper-asr/installed.json`), empty unless installed;
   `running` = the pidfile or a live process of `~/.local/bin/whisper-dictate`; `autostart` = the autostart entry
-  exists; `shortcuts` = each entry's `X-KDE-Shortcuts` value; `kde_ok` = `kbuildsycoca6` is on `PATH`;
+  exists; `shortcuts` = the `X-KDE-Shortcuts` values of the two hidden chord entries (dictate from
+  `whisper-dictate-dictate.desktop`, translate from `whisper-dictate-translate.desktop`); `kde_ok` =
+  `kbuildsycoca6` is on `PATH`;
   `kde_settings` = at least one of `systemsettings`, `kcmshell6` or `systemsettings5` is installed.
   `app_url` and `translate_target`
   are read from the installed app's own config, `~/.config/whisper-asr/dictate.conf` (the install record's
@@ -1504,10 +1506,10 @@ paths are validated against fixed allowlists and written from fixed templates.
 
 | `action` | What the helper does | Payload |
 |---|---|---|
-| `enable` | installs the app, both menu entries and the autostart entry, registers the chords, seeds the config **only if it does not exist** (with `APP_URL` from the page that installed it; an existing config — `PASSWORD`, `MODEL`, `LANGUAGE`, `MAX_SECONDS`, `TRANSLATE_TARGET` — is never overwritten), then starts the app | `shortcuts?`, `autostart?` (**default `true`** — decision 42i-d) |
-| `turn_off` | stops the app, blanks the visible entry's chord and deletes the hidden translate entry; the app and the visible entry stay installed, so re-enabling is instant | — |
-| `uninstall` | stops the app, removes app + shared files, both entries, the autostart entry; the config is **kept** unless `remove_settings: true` | `remove_settings?` |
-| `set_shortcuts` | rewrites both entries with the new chords + refreshes the KDE menu cache | `shortcuts` (**required**) |
+| `enable` | installs the app, the three menu entries (one visible, the two hidden chord entries) and the autostart entry, registers the chords, seeds the config **only if it does not exist** (with `APP_URL` from the page that installed it; an existing config — `PASSWORD`, `MODEL`, `LANGUAGE`, `MAX_SECONDS`, `TRANSLATE_TARGET` — is never overwritten), then starts the app | `shortcuts?`, `autostart?` (**default `true`** — decision 42i-d) |
+| `turn_off` | stops the app, deletes the two hidden chord entries (`whisper-dictate-dictate.desktop`, `whisper-dictate-translate.desktop`) and leaves the visible entry without a chord; the app and the visible entry stay installed, so re-enabling is instant | — |
+| `uninstall` | stops the app, removes app + shared files, all three entries, the autostart entry; the config is **kept** unless `remove_settings: true` | `remove_settings?` |
+| `set_shortcuts` | rewrites all three entries with the new chords (the visible one stays chordless) + refreshes the KDE menu cache | `shortcuts` (**required**) |
 | `set_autostart` | writes or removes `~/.config/autostart/whisper-dictate.desktop` | `autostart` (**required**) |
 | `open` | starts the installed app with `--settings` (a note only when it already runs) | — |
 | `open_settings` | opens KDE's own keyboard-shortcut editor, detached; returns as soon as it is spawned. Fails with `Couldn't open the shortcut settings — systemsettings isn't installed.` when no editor exists | — |
@@ -1542,10 +1544,17 @@ paths are validated against fixed allowlists and written from fixed templates.
 - **Errors:** `409 {"error": "another action is running (<action>)"}` (one host action at a time, the worker setup
   included); `503 {"error": "the host helper is offline (it starts with make up)"}`; `403` cross-origin (same
   `Origin` rule as the host actions); `404` for an unknown action id.
-- **How the shortcuts are registered:** the helper writes the chord into the entry's `X-KDE-Shortcuts=` line and
-  runs `kbuildsycoca6` to refresh the KDE menu cache — no `kwriteconfig`, no D-Bus, no session restart. If
-  `kbuildsycoca6` is missing the entries are still written and the step succeeds with a note; if it fails the
-  step fails with `Couldn't register the shortcuts — kbuildsycoca6 failed. The entries are written.`
+- **How the shortcuts are registered:** KDE runs an entry's `Exec` line **verbatim** when its chord is pressed, so
+  each chord gets its own entry and the entry's `Exec` carries the verb. The dictate chord lives on the hidden
+  `whisper-dictate-dictate.desktop` (`Exec=… --toggle`, `NoDisplay=true`), the translate chord on
+  `whisper-dictate-translate.desktop` (`Exec=… --translate`), and the helper writes the chord into that entry's
+  `X-KDE-Shortcuts=` line before running `kbuildsycoca6` to refresh the KDE menu cache — no `kwriteconfig`, no
+  D-Bus, no session restart. The visible entry deliberately carries **no** chord: a chord there launched the app
+  with no verb, so an instance that was already running logged `already running; no verb requested` and pressing
+  the shortcut typed nothing (fixed 2026-10-24; `enable`/`set_shortcuts` migrate a pre-fix install by moving its
+  visible entry's chord to the hidden dictate entry). If `kbuildsycoca6` is missing the entries are still written
+  and the step succeeds with a note; if it fails the step fails with
+  `Couldn't register the shortcuts — kbuildsycoca6 failed. The entries are written.`
 - **KDE conflict detection is not implemented.** `kde_ok` only says `kbuildsycoca6` exists, and KWin's binding
   table cannot be read without session/D-Bus access, so the API never claims a chord is free. The fallback is the
   card's manual path: **Open Keyboard Settings** (`open_settings`) to settle a clash in KDE, or its **Copy
@@ -1553,9 +1562,10 @@ paths are validated against fixed allowlists and written from fixed templates.
 - **Installed paths** (every one honours `HOME`/`XDG_DATA_HOME`/`XDG_CONFIG_HOME`/`XDG_STATE_HOME`):
   - `~/.local/bin/whisper-dictate` (0755, the app) and `~/.local/share/whisper-dictate/`
     (`dictate_core.py`, `icons/`);
-  - `~/.local/share/applications/whisper-dictate.desktop` — the visible menu entry (dictate chord, a `Settings…`
-    action) and `whisper-dictate-translate.desktop` — `NoDisplay=true`, `Exec=… --translate`, the translate chord
-    (KDE needs one entry per chord);
+  - `~/.local/share/applications/whisper-dictate.desktop` — the visible menu entry (`Exec` without an argument, a
+    `Settings…` action, **no** chord), `whisper-dictate-dictate.desktop` — `NoDisplay=true`,
+    `Exec=… --toggle`, the dictate chord, and `whisper-dictate-translate.desktop` — `NoDisplay=true`,
+    `Exec=… --translate`, the translate chord (KDE needs one entry per chord);
   - `~/.config/autostart/whisper-dictate.desktop`;
   - `~/.config/whisper-asr/dictate.conf` (**0600**, seeded once from `dictate/linux/dictate.conf.example`,
     never rewritten by the installer — it holds `APP_URL`, `PASSWORD`, `MODEL`, `LANGUAGE`, `MAX_SECONDS`,
