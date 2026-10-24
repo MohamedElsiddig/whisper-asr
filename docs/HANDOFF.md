@@ -188,10 +188,14 @@
 > `sh dictate/linux/test_dictate.sh` → **101 passed**; `sh worker/test_dictate_install.sh` → **162** checks and
 > `sh worker/test_host_helper.sh` → **49**, 0 failed; web **496 tests** + `tsc -b --noEmit` clean, and the Playwright
 > models check PASS at all nine widths.
-> **Still owed before any of this is live:** the running `:8010` app and the installed Whisper Dictate are still the
-> **`9d62065`** build, so the scrollbar fix, the pill fix and the HTTPS fix all need the coordinator's rebuild
-> (`make up`) and reinstall (**Enable dictation** on the card) after this commit — until then your desktop still
-> shows the old behaviour.
+> **Committed and installed 2026-10-25 (`1265534`, pushed):** the app was rebuilt (`:8010` healthy, the new CSS is in
+> the bundle) and Whisper Dictate was reinstalled through the card's own `enable` (all six steps done; `packages`
+> reported everything installed; the chords `Meta+Ctrl+D` / `Meta+Alt+T` and your config — `APP_URL`
+> `http://127.0.0.1:8010`, `SILENCE_SEC=0` — were kept). Verified live on the desktop: the request carried
+> `https://app.local` while the saved address was kept (the HTTPS fix end to end), and destroying the bubble
+> window out of band (`xdotool windowclose`) was logged as `unmapped` / `destroyed` / `recreated` / `mapped` and the
+> 56×56 bubble was back at its place within one second. Your real shortcut, a real mic take through the pill and
+> the KWin look are still yours to test.
 
 > **Deploy (23 Oct, Mac):** laptop work pulled from GitHub (fa6bde4..06d3644, local d8b8299) and deployed on the Mac with `make up` (app only rebuilt; worker <pid>/<pid> not restarted). Access password is **not set** (open, localhost-only as before). Jobs 7, final_model large-v3. Stopped; next on the Mac is P3.8 when the owner says continue.
 
