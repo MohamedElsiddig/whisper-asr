@@ -52,8 +52,16 @@ DEFAULTS = {
     "SILENCE_SEC": "2.5",
     "SILENCE_RMS": "0.01",
     "SHOW_MIC_BUBBLE": "on",
+    "PASTE_PORTAL": "auto",
+    "PASTE_CHORD": "ctrl+v",
 }
 KNOWN_KEYS = tuple(DEFAULTS)
+# The KDE paste (design #45, P8): whether the RemoteDesktop portal may paste for us, and the chord it
+# presses. Both are config values, so an older config simply keeps the defaults.
+PASTE_PORTALS = ("auto", "off")
+PASTE_CHORDS = ("ctrl+v", "shift+insert")
+DEFAULT_PASTE_PORTAL = "auto"
+DEFAULT_PASTE_CHORD = "ctrl+v"
 REQUEST_TIMEOUT = 180          # the app waits for the job, so this covers a whole transcription
 VOCAB_TIMEOUT = 10
 HEALTH_TIMEOUT = 5
@@ -283,6 +291,33 @@ def bool_value(flag: bool) -> str:
     return "on" if flag else "off"
 
 
+def normalise_paste_portal(raw) -> str:
+    """`auto`/`off`, with the usual spellings folded in. Anything else means auto, and never raises.
+
+    A config written by another build (or a typo) must not stop dictation: the KDE paste is an
+    improvement to *how* the text arrives, not a dependency of a take.
+    """
+    text = str(raw if raw is not None else "").strip().lower()
+    if text in PASTE_PORTALS:
+        return text
+    if text in _FALSE_WORDS:
+        return "off"
+    if text and text not in _TRUE_WORDS:
+        log(f"PASTE_PORTAL {raw!r} is not auto or off; using {DEFAULT_PASTE_PORTAL}")
+    return DEFAULT_PASTE_PORTAL
+
+
+def normalise_paste_chord(raw) -> str:
+    """`ctrl+v` or `shift+insert`; anything else logs and falls back to Ctrl+V (never a ConfigError)."""
+    text = str(raw if raw is not None else "").strip().lower().replace(" ", "")
+    if text in PASTE_CHORDS:
+        return text
+    if text:
+        log(f"PASTE_CHORD {raw!r} is not one of {', '.join(PASTE_CHORDS)}; using "
+            f"{DEFAULT_PASTE_CHORD}")
+    return DEFAULT_PASTE_CHORD
+
+
 @dataclasses.dataclass
 class Config:
     app_url: str = DEFAULTS["APP_URL"]
@@ -295,6 +330,8 @@ class Config:
     silence_sec: float = DEFAULT_SILENCE_SEC
     silence_rms: float = DEFAULT_SILENCE_RMS
     show_mic_bubble: bool = True           # the idle hold-to-dictate bubble at the bottom
+    paste_portal: str = DEFAULT_PASTE_PORTAL   # auto | off: may the KDE portal paste for us?
+    paste_chord: str = DEFAULT_PASTE_CHORD     # ctrl+v | shift+insert
     exists: bool = False
 
     # -- reading -----------------------------------------------------------------
@@ -320,7 +357,9 @@ class Config:
                   translate_target=values["TRANSLATE_TARGET"],
                   auto_stop_silence=parse_bool(values["AUTO_STOP_SILENCE"], True),
                   silence_sec=values["SILENCE_SEC"], silence_rms=values["SILENCE_RMS"],
-                  show_mic_bubble=parse_bool(values["SHOW_MIC_BUBBLE"], True), exists=True)
+                  show_mic_bubble=parse_bool(values["SHOW_MIC_BUBBLE"], True),
+                  paste_portal=values["PASTE_PORTAL"], paste_chord=values["PASTE_CHORD"],
+                  exists=True)
         cfg.validate()
         return cfg
 
@@ -353,6 +392,8 @@ class Config:
         self.translate_target = raw_target or DEFAULT_TRANSLATE_TARGET
         self.auto_stop_silence = parse_bool(self.auto_stop_silence, True)
         self.show_mic_bubble = parse_bool(self.show_mic_bubble, True)
+        self.paste_portal = normalise_paste_portal(self.paste_portal)
+        self.paste_chord = normalise_paste_chord(self.paste_chord)
         try:
             self.silence_sec = float(self.silence_sec)
         except (TypeError, ValueError):
@@ -392,6 +433,8 @@ class Config:
             "SILENCE_SEC": f"{float(self.silence_sec):g}",
             "SILENCE_RMS": f"{float(self.silence_rms):g}",
             "SHOW_MIC_BUBBLE": bool_value(self.show_mic_bubble),
+            "PASTE_PORTAL": self.paste_portal,
+            "PASTE_CHORD": self.paste_chord,
         }
         lines = read_config_lines(path)
         if not lines:
@@ -1117,6 +1160,28 @@ def _set_clipboard(text: str, clipboard, logger) -> str:
     return ""
 
 
+def set_clipboard(text: str, clipboard=None, logger=log) -> str:
+    """The clipboard half of a delivery, on its own: `Gtk`, `wl-copy` or "".
+
+    Public because the KDE portal path needs it in a specific order: the text goes on the clipboard
+    on the GTK thread (D2: it stays there), and only then does a worker thread press the chord.
+    """
+    return _set_clipboard(text, clipboard, logger)
+
+
+def _paste_tail(text: str, source: str, logger) -> str:
+    """The clipboard tail of the chain: an xdotool Ctrl+V when it can reach the window, else `copied`."""
+    xdotool = _xdotool()
+    if xdotool:
+        ok, why = _run_typer([xdotool, "key", "--clearmodifiers", "ctrl+v"])
+        if ok:
+            logger(f"pasted via the clipboard ({source}) with an xdotool Ctrl+V")
+            return "pasted"
+        logger(f"xdotool ctrl+v failed ({why}); the text stays on the clipboard", secret=text)
+    logger(f"copied via the clipboard ({source})")
+    return "copied"
+
+
 def type_text(text: str, clipboard=None, logger=log) -> str | None:
     """Put the text at the cursor: `wtype`, then `xdotool`, then the clipboard (+ an xdotool Ctrl+V).
 
@@ -1127,6 +1192,9 @@ def type_text(text: str, clipboard=None, logger=log) -> str | None:
 
     Returns 'typed' (wtype or xdotool typed it), 'pasted' (on the clipboard and Ctrl+V was sent),
     'copied' (only on the clipboard) or None when nothing worked. Never logs the text.
+
+    This is the chain without the Remote Desktop portal; `portal_deliver` puts the portal in front of
+    it, which is what a KDE Wayland session uses (a native Wayland window ignores the X11 Ctrl+V).
     """
     if not text:
         return None
@@ -1154,14 +1222,51 @@ def type_text(text: str, clipboard=None, logger=log) -> str | None:
     source = _set_clipboard(text, clipboard, logger)
     if not source:
         return None
-    if xdotool:
-        ok, why = _run_typer([xdotool, "key", "--clearmodifiers", "ctrl+v"])
-        if ok:
-            logger(f"pasted via the clipboard ({source}) with an xdotool Ctrl+V")
-            return "pasted"
-        logger(f"xdotool ctrl+v failed ({why}); the text stays on the clipboard", secret=text)
-    logger(f"copied via the clipboard ({source})")
-    return "copied"
+    return _paste_tail(text, source, logger)
+
+
+def portal_deliver(text: str, press, *, copied: str = "", clipboard=None,
+                   pattern: str = DEFAULT_PASTE_CHORD, settle: float = 0.0,
+                   logger=log) -> str | None:
+    """The KDE portal delivery: clipboard first, then only the chord through the portal.
+
+    `press(pattern)` presses one chord (`pasted`/`denied`/`lost`/`unavailable`/`timeout`) and never
+    types the text: the transcript is never synthesized as keysyms, so Arabic and CJK arrive intact.
+    `copied` is where an earlier `set_clipboard()` put the text (the GUI does that on the GTK thread);
+    without it the text is put on the clipboard here (wl-copy).
+
+    Returns 'portal-pasted', 'portal-denied' (the dialog said no — the text is on the clipboard), or
+    the ordinary chain's 'pasted'/'copied', or None when nothing could hold the text. A lost, timed-out
+    or unavailable portal falls back to the clipboard chain, so a take is never lost to the portal.
+
+    Blocking by design (the chord budget is 5 s): a GUI calls this on a worker thread, never on the
+    GTK main loop.
+    """
+    if not text:
+        return None
+    source = copied or set_clipboard(text, clipboard, logger)
+    if not source:
+        logger("portal paste skipped: the text could not be put on the clipboard")
+        return None
+    name = normalise_paste_chord(pattern)
+    if settle and settle > 0:
+        # A consent dialog just closed: give the compositor a moment to focus the target field again.
+        logger(f"portal: waiting {settle:.1f} s for the focus to settle after the consent dialog")
+        time.sleep(float(settle))
+    try:
+        outcome = press(name)
+    except Exception as exc:                     # a broken worker must never lose the take
+        logger(f"portal paste failed ({exc.__class__.__name__}); falling back to the clipboard")
+        outcome = "unavailable"
+    if outcome == "pasted":
+        logger(f"pasted {len(text)} characters via the KDE portal ({name})", secret=text)
+        return "portal-pasted"
+    if outcome == "denied":
+        logger(f"the portal denied the paste ({name}); {len(text)} characters stayed on the "
+               "clipboard", secret=text)
+        return "portal-denied"
+    logger(f"portal paste {outcome or 'failed'}; falling back to the clipboard chain", secret=text)
+    return _paste_tail(text, source, logger)
 
 
 def keep_failed_audio(wav_path: str | None) -> str | None:
@@ -1416,22 +1521,51 @@ class TakeEngine:
                       transcript=self.last_transcript, duration=duration)
 
     def deliver(self, result: Result) -> Result:
-        """Type (or copy) the text. Runs on the GUI's main thread so Gtk.Clipboard is safe."""
+        """Type (or copy) the text. Runs on the GUI's main thread so Gtk.Clipboard is safe.
+
+        This is the chain without the KDE portal; the GUI puts `portal_deliver` in front of it and
+        then calls `complete_delivery` with that outcome, so a portal paste that has to run on a
+        worker thread still books the same states, log lines and cleanup as this one.
+        """
         if result.outcome != "text" or not result.text:
             return result
-        via = type_text(result.text, clipboard=self.clipboard, logger=self.log)
+        return self.complete_delivery(result, type_text(result.text, clipboard=self.clipboard,
+                                                        logger=self.log))
+
+    def complete_delivery(self, result: Result, via: str | None) -> Result:
+        """Book one delivery: the state, the notification, the log, the cleanup and the lock.
+
+        `via` is `typed`/`pasted`/`copied` from the chain, `portal-pasted` (the KDE portal pressed the
+        chord) or `portal-denied` (the dialog said no; the text is on the clipboard), or None when
+        nothing could hold the text.
+        """
+        if result.outcome != "text" or not result.text:
+            return result
         if via == "typed":
             self._transition("done-typed")
             self.log(f"typed {len(result.text)} characters", secret=self.config.password)
             self._cleanup()
             self._release()
             return dataclasses.replace(result, outcome="done-typed", typed_via="typed", exit_code=0)
-        if via == "pasted":
+        if via in ("pasted", "portal-pasted"):
             self._transition("done-pasted")
-            self.log(f"pasted {len(result.text)} characters (Ctrl+V)", secret=self.config.password)
+            how = "via the KDE portal" if via == "portal-pasted" else "with Ctrl+V"
+            self.log(f"pasted {len(result.text)} characters ({how})", secret=self.config.password)
             self._cleanup()
             self._release()
-            return dataclasses.replace(result, outcome="done-pasted", typed_via="pasted",
+            return dataclasses.replace(result, outcome="done-pasted",
+                                       typed_via="portal" if via == "portal-pasted" else "pasted",
+                                       exit_code=0)
+        if via == "portal-denied":
+            # The text is already on the clipboard (D2), so this is a failure coped with, not a lost
+            # take: the pill says "Not allowed to paste / Copied instead — press Ctrl+V" (8 s).
+            self._transition("paste-denied")
+            self.notify("Not allowed to paste — press Ctrl+V")
+            self.log(f"the portal denied the paste; {len(result.text)} characters stayed on the "
+                     "clipboard", secret=self.config.password)
+            self._cleanup()
+            self._release()
+            return dataclasses.replace(result, outcome="paste-denied", typed_via="copied",
                                        exit_code=0)
         if via == "copied":
             self._transition("done-copied")

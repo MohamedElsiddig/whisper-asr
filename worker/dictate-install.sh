@@ -736,8 +736,23 @@ write_record() {
   write_text "$RECORD" 0644 "{\"version\": $(jstr "$_v"), \"app_url\": $(jstr "$_u"), \"installed_at\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
 }
 
+kde_wayland_session() {  # 0 when this looks like KDE-on-Wayland, where the paste portal is the way in
+  case "$(printf '%s' "${XDG_CURRENT_DESKTOP:-}" | tr 'A-Z' 'a-z')" in *kde*) ;; *) return 1 ;; esac
+  [ -n "${WAYLAND_DISPLAY:-}" ] && return 0
+  case "$(printf '%s' "${XDG_SESSION_TYPE:-}" | tr 'A-Z' 'a-z')" in wayland) return 0 ;; esac
+  return 1
+}
+
 step_app() {
   if [ "$MODE" = uninstall ]; then
+    # The KDE paste grant (design #45 45f) is a permission, not a setting: uninstall always drops the
+    # token, even while dictate.conf stays (owner decision D8). KDE has no page for the grant, so the
+    # exact command that revokes its own record is printed here.
+    _token=0
+    [ -e "$STATE/portal-token" ] && _token=1
+    if [ "$_token" = 1 ] && ! rm -f "$STATE/portal-token" 2>/dev/null; then
+      die "Couldn't remove $(pretty "$STATE/portal-token") — the folder is read-only. Nothing else was changed."
+    fi
     if ! rm -f "$BIN" "$BIN_DIR/dictate.sh" 2>/dev/null; then
       die "Couldn't remove $(pretty "$BIN") — the folder is read-only. Nothing else was changed."
     fi
@@ -745,6 +760,8 @@ step_app() {
       die "Couldn't remove $(pretty "$SHARE") — the folder is read-only. Nothing else was changed."
     fi
     note "removed the app"
+    [ "$_token" = 1 ] && note "removed the KDE paste token from $(pretty "$STATE")"
+    note "to revoke KDE's own record of the paste grant too: flatpak permission-remove remote-desktop \"\""
     return 0
   fi
   if [ ! -f "$SRC/whisper-dictate" ]; then
@@ -762,7 +779,7 @@ step_app() {
     install_file "$SRC/dictate_core.py" "$SHARE/dictate_core.py" 0644 \
       || die "Couldn't write $(pretty "$SHARE/dictate_core.py") — the folder is read-only. Nothing else was changed."
   fi
-  if [ -f "$SRC/paste_portal.py" ]; then   # the KDE paste spike (--portal-test); optional
+  if [ -f "$SRC/paste_portal.py" ]; then   # the KDE paste backend + `--portal-test`; optional, app degrades
     install_file "$SRC/paste_portal.py" "$SHARE/paste_portal.py" 0644 \
       || die "Couldn't write $(pretty "$SHARE/paste_portal.py") — the folder is read-only. Nothing else was changed."
   fi
@@ -776,6 +793,11 @@ step_app() {
   fi
   write_record
   note "installed $(pretty "$BIN")"
+  if [ -f "$SRC/paste_portal.py" ] && kde_wayland_session; then
+    # Nothing to install: xdg-desktop-portal-kde ships with Plasma and KWin drives its own virtual
+    # keyboard, so the paste needs no package and no /dev/uinput access.
+    note "KDE paste: nothing to install (the Remote Desktop portal comes with Plasma)"
+  fi
 }
 
 step_menu_entry() {

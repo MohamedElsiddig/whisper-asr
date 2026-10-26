@@ -27,9 +27,10 @@ transcript`, `Settings…` and `Quit`. The **settings window** (500 px, one colu
 `~/.config/whisper-asr/dictate.conf` (atomically, 0600, unknown keys kept) with a `Test connection`
 button, a `Translate target` picker in the Dictation section — a button that opens a scrollable list of
 the 26 targets (it stays open while you click; Up/Down + Enter to pick, Escape to close) — plus
-`Stop after silence` and the `Mic bubble` switch (one section, `Dictation`; there is no `Pill`
-section). The window is **500 × min(768, screen − 120)** — 768 shows every row with no scroll, a
-shorter screen scrolls the form — and the picker carries a chevron so it does not read as an entry.
+`Stop after silence`, the `Mic bubble` switch, and (on KDE Wayland) `Paste at the cursor` with its
+`Allow now` / `Revoke` button and the `When to paste` chord picker (one section, `Dictation`; there is
+no `Pill` section). The window is **500 × min(768, screen − 120)** — 768 shows every row with no scroll,
+a shorter screen scrolls the form — and the picker carries a chevron so it does not read as an entry.
 
 Run it from the repo:
 
@@ -130,7 +131,8 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
 - **Tests:** `python3 -I dictate/linux/test_whisper_dictate.py` — no display, mic, app or Docker (temp
   HOME/XDG, fake `pw-record`/`wtype`/`notify-send`, a fake HTTP app on 127.0.0.1). It covers the config
   round-trip (`TRANSLATE_TARGET`, `AUTO_STOP_SILENCE`, `SILENCE_SEC`, `SILENCE_RMS`, `SHOW_MIC_BUBBLE`,
-  including defaults for an older config and `SILENCE_SEC=0` = never stop), shortcuts, both translate
+  `PASTE_PORTAL`, `PASTE_CHORD`, including defaults for an older config and `SILENCE_SEC=0` = never
+  stop), shortcuts, both translate
   paths (English = Whisper only; other = transcript + `POST /v1/text/translate`), translation failures
   (409/502/422/refused) with retry-without-recording, every pill state and exit-code mapping, the
   silence watch (never before speech, the configured quiet stretch, a new word restarting it, one-shot),
@@ -150,13 +152,41 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   the owner's Plasma theme still need the desktop session; `whisper-dictate --self-test` additionally
   runs the fake-driven engine sequence from the app itself.
 
-## Pasting on KDE Wayland — S0 spike
+## Pasting on KDE Wayland (the Remote Desktop portal)
 
 KWin has no `zwp_virtual_keyboard_v1`, so `wtype` fails there, and a native Wayland window ignores the
-synthetic `xdotool` Ctrl+V. The approved fix (`docs/KDE-WAYLAND-PASTE-PLAN.md`) is KDE's **Remote
-Desktop portal**, keyboard only: the transcript stays on the clipboard (Arabic stays correct) and the
-portal presses only the chord. **Nothing of that is built yet** — no portal path in `type_text`, no
-Settings row. S0 is the gate: one command that asks KDE for keyboard control, pastes a marker twice and
+synthetic `xdotool` Ctrl+V. The fix (`docs/KDE-WAYLAND-PASTE-PLAN.md`) is KDE's **Remote Desktop
+portal**, keyboard only: the transcript still goes on the clipboard (Arabic stays correct) and the
+portal presses **only the chord** — the transcript is never synthesized as keystrokes.
+
+**In the app (S1–S4).** On a KDE Wayland session with `PASTE_PORTAL=auto` (the default) the app asks
+KDE for a keyboard-only grant **once**, at app start or from **Settings → Dictation → Paste at the
+cursor → Allow now**, never during a take. Tick KDE's "… in the future" box and the grant is
+remembered: the restore token lives in `~/.local/state/whisper-asr/portal-token` (JSON, 0600) and later
+starts open the session with **no dialog**. Then:
+
+- A take whose transcript is ready puts the text on the clipboard and a worker thread presses one
+  chord; the app stays busy until the paste returns. `PASTE_CHORD=ctrl+v` (default) or `shift+insert`,
+  picked under **Settings → Dictation → When to paste**.
+- While KDE's dialog is open the pill reads `Waiting for permission…` (`Still waiting — look behind
+  this window` after 12 s), with `Copy` only when there is a transcript. A refused dialog gives
+  `Not allowed to paste / Copied instead — press Ctrl+V` (8 s, `Copy`), and the text is still on the
+  clipboard.
+- If the portal is missing, not v2, has no keyboard bit, the session is lost, or the chord times out,
+  the take falls back to today's chain (`wtype` → `xdotool` → clipboard) and the app re-arms the
+  session at rest. Nothing is ever lost to the portal.
+- **Settings → Paste at the cursor** shows `Ready` / `Not allowed yet` / `Not available` / `Off`, with
+  `Allow now` or `Revoke`. Revoke closes the session, deletes the token and writes `PASTE_PORTAL=off`
+  (takes then stop at the clipboard). When the portal is unavailable the row explains why and adds the
+  `ydotool` hint: if `ydotool` is installed typing still works; the app **never installs it**.
+- Quit closes the session (`Session.Close()`); the log names the outcome (`portal: ready`, `portal:
+  pasted with ctrl+v`, `portal: lost — …`) and never the transcript or the token.
+- **Uninstall** deletes the token but keeps `dictate.conf` (D8), and prints KDE's own revoke command,
+  because Plasma has no page for the grant: `flatpak permission-remove remote-desktop ""`.
+
+The S0 spike below is still the diagnostic when the app's own path says `Not available` or a chord
+never lands; its verdict is what decides D7 (it passed on 2026-10-26: keyboard only, no screen). It
+talks to the same portal: one command that asks KDE for keyboard control, pastes a marker twice and
 prints what the portal stored.
 
 ```sh
@@ -165,6 +195,11 @@ dictate/linux/whisper-dictate --portal-test --restore   # after the first run: n
 dictate/linux/whisper-dictate --portal-test --no-paste  # only the dialog and the grant, no chords
 PASTE_DELAY_SEC=8 dictate/linux/whisper-dictate --portal-test   # a longer focus countdown
 ```
+
+The spike waits 5 s after Enter on purpose: pressing Enter pulls the focus back to the terminal, so
+only a countdown lets you click into the target first. A **take** needs no such wait — you are already
+in the field; only a paste within a few seconds of a consent dialog waits 0.6 s for the focus to
+settle.
 
 Run it from this folder (or refresh the installed copy with **Enable dictation** first): the
 `whisper-dictate` on `PATH` is the copy installed under `~/.local/share/whisper-dictate`, and an older
@@ -224,10 +259,11 @@ native Wayland window. A `KEYBOARD-ONLY=no` `WARN` is a finding to report, not a
 The grant lives in the portal permission store, not in `dictate.conf`: the restore token is
 `~/.local/state/whisper-asr/portal-token` (JSON, 0600, a wrong mode is repaired and logged). The spike
 prints the revoke command (`flatpak permission-remove remote-desktop <app-id>`) because KDE ships no
-remote-desktop KCM. The uninstaller does not delete the token yet — that is S4. The store is read from
-both places it can live: the INI table at `~/.config/xdg-desktop-portal/remote-desktop` (a fallback
-store; often absent) and `flatpak permissions`. When only the flatpak store has rows, the app id is
-usually empty or a KDE name, so a row is only `OURS` when its name contains `whisper`/`dictate`.
+remote-desktop KCM; Settings → Revoke and the uninstaller do the same work in the app (the uninstaller
+deletes the token and keeps `dictate.conf`). The store is read from both places it can live: the INI
+table at `~/.config/xdg-desktop-portal/remote-desktop` (a fallback store; often absent) and `flatpak
+permissions`. When only the flatpak store has rows, the app id is usually empty or a KDE name, so a row
+is only `OURS` when its name contains `whisper`/`dictate`.
 
 Tests: `python3 -I dictate/linux/test_portal_bus.py` — it re-executes itself inside `dbus-run-session`,
 so it never uses your session bus — plus the portal section of `test_whisper_dictate.py` (probe gates,
@@ -235,11 +271,15 @@ token round-trip, option shapes, response codes, timeouts, both chords **and the
 the focus countdown and its `PASTE_DELAY_SEC` clamping, the TTY refusal, the `OUR-GRANT`/`KEYBOARD-ONLY`
 lines, store attribution with its informational `not found` path and empty-app-id hint, an
 `InvalidArgs` refusal naming itself in the verdict, the paste question's `y`/`n`/Enter/EOF/no-TTY
-answers, the verdict block and its exit codes). The private-bus file drives a fake portal service that
-declares the portal's own introspection: request-path arithmetic, subscribe-before-call, and GDBus
-rejecting a wrong `NotifyKeyboardKeysym` signature the way the real portal does. **Not verified yet:**
-the real dialog, the real grant, and the chord reaching a native Wayland window — that is exactly what
-the owner's run decides.
+answers, the verdict block and its exit codes — and, for the app, `portal_deliver`'s clipboard-first
+order, `complete_delivery`'s `done-pasted`/`paste-denied` booking, the app's deferred `Start()`, the
+worker-thread + `idle_add` hand-off, the pill/tray/settings words and the token's uninstall). The
+private-bus file drives a fake portal service that declares the portal's own introspection:
+request-path arithmetic, subscribe-before-call, and GDBus rejecting a wrong `NotifyKeyboardKeysym`
+signature the way the real portal does. **Verified on the owner's session (S0, 2026-10-26):** the real
+dialog granted keyboard only (no screen), `--restore` opened **no** dialog, and both chords pasted the
+marker. **Not verified yet:** the in-app paste after a real take (the paste happens on the installed app,
+which only the owner can drive).
 
 ## Setup (4 steps)
 
@@ -266,11 +306,13 @@ the owner's run decides.
 - **`--cancel`** (a third shortcut, optional) throws the current take away: no request, nothing typed.
 - **Max duration:** 300 s by default (`MAX_SECONDS` in the config; `0` = no limit). At the limit the
   take stops and is transcribed like a normal second press, and the toast says why.
-- **Text goes in at the cursor**: `wtype` first, then `xdotool` (`type` for Latin text, or a Ctrl+V after
-  the clipboard took it), then the clipboard alone with a toast asking you to press Ctrl+V. A native
-  Wayland window can ignore the synthetic Ctrl+V — the pill keeps `Copy` next to `Done · pasted` for
-  8 s, with the tooltip `Pasted with Ctrl+V — if nothing appeared, press Copy.` Nothing is typed when
-  the transcription fails.
+- **Text goes in at the cursor**: on KDE Wayland, once the portal grant is in place (see *Pasting on KDE
+  Wayland*), a take goes on the clipboard and the app presses one chord through KDE — the text survives
+  Arabic and reaches native Wayland windows. Elsewhere (or when the portal is off/unavailable): `wtype`
+  first, then `xdotool` (`type` for Latin text, or a Ctrl+V after the clipboard took it), then the
+  clipboard alone with a toast asking you to press Ctrl+V. An X11 `Ctrl+V` cannot reach a native Wayland
+  window — the pill keeps `Copy` next to `Done · pasted` for 8 s, with the tooltip `Pasted with Ctrl+V —
+  if nothing appeared, press Copy.` Nothing is typed when the transcription fails.
 - **Vocabulary:** the saved terms from the app (Wording) are sent as the Whisper `prompt` in the same
   `Names and terms: …` shape the app itself uses, capped at the app's budget. If the app can't be asked,
   the take is still transcribed, just without the terms.

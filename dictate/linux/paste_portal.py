@@ -1,19 +1,27 @@
-"""KDE Wayland paste through the Remote Desktop portal — the **S0 spike** only.
+"""KDE Wayland paste through the Remote Desktop portal — the app's paste backend.
 
-`docs/KDE-WAYLAND-PASTE-PLAN.md` §1.3 (the D-Bus contract) and §2 (S0) are the spec for this file.
+`docs/KDE-WAYLAND-PASTE-PLAN.md` §1.3 (the D-Bus contract), §2 (the S0 spike) and §3 (S1–S4) are the
+spec for this file.
 
 Three rules this module is built on:
 
-* **Gio/GLib only.** No GTK import and no third-party package: `whisper-dictate` imports this lazily
-  for `--portal-test`, and `dictate_core` / `dictate.sh` never import it at all.
-* **Owner-run only.** `selftest()` opens a real KDE consent dialog and presses keys into the owner's
-  session. An agent must never run `whisper-dictate --portal-test`; the owner runs it (§2). `selftest()`
-  therefore refuses to start unless stdin is a TTY and the operator types `yes`, and `Start` is called
-  from nowhere else in the codebase.
-* **Nothing here is in the live typing path yet.** S1 adds the async client (`open`, `chord`, `revoke`)
-  and S2 wires it into `type_text`; this file only proves that KDE grants a keyboard-only session.
+* **Gio/GLib only.** No GTK import and no third-party package: `whisper-dictate` imports this lazily,
+  and `dictate_core` / `dictate.sh` never import it at all.
+* **The spike stays owner-run only.** `selftest()` opens a real KDE consent dialog and presses keys
+  into the owner's session. An agent must never run `whisper-dictate --portal-test`; the owner runs it
+  (§2). `selftest()` therefore refuses to start unless stdin is a TTY and the operator types `yes`.
+  `PortalPaste.open()` (the app's own path) does open a real dialog too, but only from the app the
+  owner started, at app start or from Settings → Allow now — never from a test: the tests inject a
+  fake connection and `dictate_core.sandbox()` drops the session bus.
+* **Only the chord is synthesized, never the transcript.** `PortalPaste.chord()` presses Ctrl+V or
+  Shift+Insert; the transcript itself goes on the clipboard, so Arabic survives.
 
-The transcript never passes through this module: S0 pastes a timestamp marker, S1 pastes the clipboard.
+Threading: every call here blocks (the chord budget is 5 s, the consent dialog longer), so the app runs
+them on one `PortalWorker` thread and the GTK loop never waits on the portal. The bus connection is
+Gio's shared session connection, so the portal's `Response`/`Closed` signals are dispatched by whichever
+main loop iterates that context — in the app, the GTK loop — and the worker's own wait loop drains it
+too; both callbacks only set a field and quit the worker's loop, so either thread may run them. Results
+come back to the GTK loop through `GLib.idle_add`.
 
 The paste step is two-stage on purpose: the marker goes on the clipboard **first**, then Enter only
 *starts* a countdown — so the owner can refocus the target window while the countdown runs and the chord
@@ -26,13 +34,16 @@ exits 0 only for `PASS`, so the owner's run is readable from the output alone.
 from __future__ import annotations
 
 import dataclasses
+import io
 import json
 import os
+import queue
 import re
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import gi
@@ -86,6 +97,31 @@ CHORD_GAP_SEC = 0.015
 
 PASTE_DELAY_SEC = 5                 # countdown between Enter and the first chord: time to refocus
 PASTE_DELAY_MAX_SEC = 60
+
+# A consent dialog hands the focus back when it closes, so the first chord after one waits for the
+# compositor to give the target field its focus again (see `PortalPaste.settle_delay`). A normal take
+# needs no delay at all: the owner is already in the field when the take ends.
+PASTE_SETTLE_SEC = 0.6
+PASTE_SETTLE_WINDOW_SEC = 10.0
+
+# The states the app and Settings show. `open()` and `chord()` only ever return one of these.
+STATUS_OFF = "off"                   # PASTE_PORTAL=off, or the grant was revoked in Settings
+STATUS_UNAVAILABLE = "unavailable"   # no portal / version < 2 / no keyboard bit / no session bus
+STATUS_UNKNOWN = "unknown"           # never tried (X11, or the app just started)
+STATUS_WAITING = "waiting"           # the consent dialog is open
+STATUS_READY = "ready"               # a keyboard-only session is open, the chord can be pressed
+STATUS_DENIED = "denied"             # the dialog was refused (Deny and Esc look the same on the wire)
+STATUS_TIMEOUT = "timeout"           # the dialog was never answered
+STATUS_LOST = "lost"                 # the session we held is gone
+STATUS_CANCELLED = "cancelled"       # we abandoned our own dialog (quit / revoke)
+STATUSES = (STATUS_OFF, STATUS_UNAVAILABLE, STATUS_UNKNOWN, STATUS_WAITING, STATUS_READY,
+            STATUS_DENIED, STATUS_TIMEOUT, STATUS_LOST, STATUS_CANCELLED)
+
+# How a failed `NotifyKeyboardKeysym` is read back: a refusal is the portal saying no, a timeout is the
+# bus not answering, and everything else ("no such object", `InvalidArgs`, a closed session) means the
+# session we held is gone — never a reason to keep retrying.
+CHORD_DENIED_HINTS = ("denied", "notallowed", "not allowed", "permission")
+CHORD_TIMEOUT_HINTS = ("timeout", "timed out", "noreply", "no reply")
 
 
 class PortalError(RuntimeError):
@@ -596,6 +632,320 @@ def _notify_keysym(connection, session: str, keysym: int, state: int, timeout_ms
                              GLib.VariantType("()"), NO_AUTO_START, timeout_ms, None)
     except GLib.Error as exc:
         raise PortalError(f"NotifyKeyboardKeysym -> {describe_error(exc)}") from exc
+
+
+def classify_chord_error(text: str) -> str:
+    """Read a failed chord back: `denied` (refused), `lost` (session gone) or `timeout`.
+
+    The portal's refusals are named on the wire, and the session ones say so ("no such object").
+    Anything unrecognised counts as `lost`, so the caller falls back to the clipboard instead of
+    looping: a paste that cannot be proven must never lose the take.
+    """
+    lowered = str(text or "").lower()
+    if any(hint in lowered for hint in CHORD_DENIED_HINTS):
+        return STATUS_DENIED
+    if any(hint in lowered for hint in CHORD_TIMEOUT_HINTS):
+        return STATUS_TIMEOUT
+    return STATUS_LOST
+
+
+def chord_pattern(name: str) -> str:
+    """`ctrl+v` / `shift+insert`, otherwise `ctrl+v` with a log line (never a bad config error)."""
+    text = str(name or "").strip().lower().replace(" ", "")
+    if text in CHORDS:
+        return text
+    core.log(f"PASTE_CHORD {name!r} is not a paste chord; using ctrl+v")
+    return "ctrl+v"
+
+
+# --------------------------------------------------------------------------- the app's client (S1)
+class PortalPaste:
+    """One portal session for the app: probe, open, chord, close, revoke — synchronous, no GTK.
+
+    Every method blocks, so the app calls them from its `PortalWorker` thread and never from the GTK
+    main loop. `open()` is the **only** place `Start()` is called outside the S0 spike, and the app
+    calls it at app start or from Settings → Allow now, never during a take (D6).
+
+    `status` is the one word the app and Settings show; `detail` is a short, safe sentence (never the
+    transcript, never the token).
+    """
+
+    def __init__(self, connection=None, *, connect=None, clock=time.monotonic, logger=core.log,
+                 start_timeout: float = START_TIMEOUT_SEC, token_base: str = TOKEN_BASE):
+        self._connection = connection
+        self._connect = connect or session_bus
+        self.clock = clock
+        self.log = logger
+        self.start_timeout = start_timeout
+        self.token_base = token_base
+        self.session = ""
+        self.status = STATUS_UNKNOWN
+        self.detail = ""
+        self.restore_token = ""
+        self.token_rotated = False
+        self.dialog_shown = False
+        self._consent_closed_at: float | None = None
+        self._lost = False
+        self._cancelled = False
+        self._portal: Portal | None = None
+        self._closed_subscription = None
+
+    # -- plumbing -------------------------------------------------------------------------
+    def connection(self):
+        """The bus connection (injected, else this thread's session bus). Raises `PortalError`."""
+        if self._connection is not None:
+            return self._connection
+        self._connection = self._connect()
+        return self._connection
+
+    def _portal_or_new(self) -> Portal:
+        if self._portal is None:
+            self._portal = Portal(self.connection(), out=io.StringIO(),
+                                  start_timeout=self.start_timeout)
+        return self._portal
+
+    def _set(self, status: str, detail: str = "") -> str:
+        self.status = status
+        self.detail = detail
+        return status
+
+    def describe(self) -> str:
+        """`ready (devices=1)` — the Settings row's short evidence, safe to show and log."""
+        return f"{self.status} ({self.detail})" if self.detail else self.status
+
+    # -- probe / open ---------------------------------------------------------------------
+    def probe(self) -> Probe:
+        try:
+            connection = self.connection()
+        except PortalError as exc:
+            return Probe(available=False, reason=str(exc))
+        return probe(connection)
+
+    def cancel(self, reason: str = "cancelled") -> None:
+        """Abandon our own dialog (quit, Revoke): the wait ends and no chord is ever pressed."""
+        self._cancelled = True
+        self._set(STATUS_CANCELLED, reason)
+
+    def open(self) -> str:
+        """Create → Select (keyboard only, persistent) → Start. Returns the status word.
+
+        A stored token is passed as `restore_token`, so a remembered consent opens the session with no
+        dialog (D1). A rotated token is written back 0600. Deny and Esc are both Response 1 on the
+        wire, so both read as `denied`.
+        """
+        if self.status == STATUS_READY and self.session and not self._lost:
+            return self.status
+        if self._cancelled:
+            return STATUS_CANCELLED
+        found = self.probe()
+        if not found.available:
+            return self._log_set(STATUS_UNAVAILABLE, found.reason or "the portal is not usable")
+        token = read_token()
+        has_token = bool(token)
+        self._set(STATUS_WAITING, "the consent dialog is open")
+        self.log("portal: asking KDE for a keyboard-only session"
+                 f"{' (remembered consent)' if has_token else ' (the dialog comes now)'}")
+        try:
+            opened = self._portal_or_new().open((token or {}).get("restore_token", ""),
+                                                token_base=self.token_base)
+        except PortalError as exc:
+            return self._log_set(STATUS_UNAVAILABLE, str(exc))
+        if opened.response == RESPONSE_OK:
+            self._consent_closed_at = self.clock()
+            # No token means a dialog certainly came; a stored one that still took its time did too.
+            self.dialog_shown = (not has_token) or opened.seconds >= RESTORE_FAST_SEC
+        if self._cancelled:
+            return self._log_set(STATUS_CANCELLED, "the app stopped while the dialog was open")
+        if opened.error == "timeout":
+            return self._log_set(STATUS_TIMEOUT, "the consent dialog was not answered")
+        if opened.response != RESPONSE_OK:
+            self._portal_or_new().close()
+            return self._log_set(STATUS_DENIED,
+                                 "the consent dialog was refused (Deny and Esc look the same)")
+        if not opened.keyboard:
+            self._portal_or_new().close()
+            return self._log_set(STATUS_UNAVAILABLE,
+                                 f"the grant (devices={opened.devices}) has no keyboard bit")
+        self.session = opened.session
+        self.restore_token = opened.restore_token
+        self._lost = False
+        self._watch_session()
+        if opened.restore_token and opened.restore_token != (token or {}).get("restore_token"):
+            self.token_rotated = write_token(opened.restore_token)
+            if self.token_rotated:
+                self.log("portal: the restore token was rotated and saved 0600")
+        self.log(f"portal: granted (keyboard only, device mask {opened.devices}"
+                 f"{', no dialog' if not self.dialog_shown else ''})")
+        return self._set(STATUS_READY, f"devices={opened.devices}")
+
+    def _log_set(self, status: str, detail: str) -> str:
+        self.log(f"portal: {status} — {detail}")
+        return self._set(status, detail)
+
+    # -- the chord ------------------------------------------------------------------------
+    def chord(self, pattern: str = "ctrl+v") -> str:
+        """Press one chord into the focused window: `pasted` | `denied` | `lost` | `unavailable` | `timeout`.
+
+        Only the chord is synthesized. A failure never closes the session: a `lost` one is marked so
+        the app re-arms at rest, and the caller falls back to the clipboard with the take intact.
+        """
+        if self._lost:
+            return STATUS_LOST
+        if self.status != STATUS_READY or not self.session:
+            return STATUS_UNAVAILABLE
+        name = chord_pattern(pattern)
+        try:
+            error = send_chord(self.connection(), self.session, name)
+        except PortalError as exc:
+            error = str(exc)
+        if not error:
+            self.log(f"portal: pasted with {name}")
+            return "pasted"
+        outcome = classify_chord_error(error)
+        self.log(f"portal: {outcome} ({error})")
+        if outcome == STATUS_LOST:
+            self._lost = True
+            self._log_set(STATUS_LOST, error)
+        return outcome
+
+    # -- session lifetime -----------------------------------------------------------------
+    def _watch_session(self) -> None:
+        """Subscribe to `Closed` on the session path: that signal means the grant is gone."""
+        if self._closed_subscription is not None or not self.session:
+            return
+        try:
+            self._closed_subscription = self.connection().signal_subscribe(
+                PORTAL_BUS, SESSION_IFACE, "Closed", self.session, None,
+                Gio.DBusSignalFlags.NONE, self._on_closed)
+        except Exception as exc:                            # noqa: BLE001 — a fake may not implement it
+            self.log(f"portal: could not watch the session ({exc.__class__.__name__})")
+
+    def _on_closed(self, *_args) -> None:
+        self._lost = True
+        self._log_set(STATUS_LOST, "the session was closed by the portal")
+
+    def _unwatch_session(self) -> None:
+        if self._closed_subscription is None:
+            return
+        try:
+            self.connection().signal_unsubscribe(self._closed_subscription)
+        except Exception:                                   # noqa: BLE001
+            pass
+        self._closed_subscription = None
+
+    def close(self) -> None:
+        """`Session.Close()`: release a session we opened (quit, revoke). Never raises."""
+        self._unwatch_session()
+        if self._portal is not None and (self.session or self._portal.session):
+            self._portal.close()
+            self.log("portal: session closed")
+        self.session = ""
+        self._lost = False
+
+    def revoke(self) -> bool:
+        """Drop the grant: close the session and delete the token (D8/Settings → Revoke)."""
+        self.close()
+        removed = delete_token()
+        self.restore_token = ""
+        self.dialog_shown = False
+        self._consent_closed_at = None
+        self._log_set(STATUS_OFF, "the grant was revoked" + ("" if removed else " (no token)"))
+        return removed
+
+    # -- focus settle ---------------------------------------------------------------------
+    def settle_delay(self, window: float = PASTE_SETTLE_WINDOW_SEC,
+                     delay: float = PASTE_SETTLE_SEC) -> float:
+        """Seconds to wait before the first chord, 0.0 for a normal take.
+
+        A take needs no delay: the owner is already in the target field when it ends. A consent dialog
+        does hand the focus back when it closes, so for a few seconds after one the app waits
+        `delay` before pressing the chord — long enough for the compositor to focus the field again,
+        and far shorter than the spike's human-paced countdown.
+        """
+        if not self.dialog_shown or self._consent_closed_at is None:
+            return 0.0
+        if self.clock() - self._consent_closed_at > float(window):
+            return 0.0
+        return max(0.0, float(delay))
+
+
+# --------------------------------------------------------------------------- the worker thread
+def _post_idle(callback, result) -> None:
+    """Default result delivery: on the GUI's main loop, never on the portal thread."""
+    GLib.idle_add(callback, result)
+
+
+class PortalWorker:
+    """The one thread that runs the portal calls in order and reports back on the GTK loop.
+
+    A session belongs to the unique bus name of the connection that created it, and Gio caches one
+    session-bus connection per process — so CreateSession, the chord and Close all run here on one
+    thread with that same connection, and the GUI only ever submits a job. Every result comes back
+    through `post` (`GLib.idle_add` by default), never on the portal thread.
+    """
+
+    def __init__(self, *, connect=None, post=None, logger=core.log,
+                 name: str = "whisper-dictate-portal"):
+        self._connect = connect or session_bus
+        self._post = post or _post_idle
+        self.log = logger
+        self._queue: queue.Queue = queue.Queue()
+        self._connection = None
+        self._lock = threading.Lock()
+        self._stopped = False
+        self._thread = threading.Thread(target=self._run, name=name, daemon=True)
+        self._thread.start()
+
+    def connection(self):
+        """This thread's session bus (Gio's shared connection), created once; `PortalPaste` gets this."""
+        with self._lock:
+            if self._connection is None:
+                self._connection = self._connect()
+            return self._connection
+
+    def submit(self, label: str, job, callback=None) -> bool:
+        """Queue one job. False when the worker has stopped (quit is in progress)."""
+        if self._stopped:
+            return False
+        self._queue.put((label, job, callback))
+        return True
+
+    def _run(self) -> None:
+        while True:
+            item = self._queue.get()
+            if item is None:
+                return
+            label, job, callback = item
+            try:
+                result = job()
+            except Exception as exc:                        # noqa: BLE001 — one bad job must not stop it
+                self.log(f"portal job {label} failed: {exc.__class__.__name__}: {exc}")
+                result = None
+            if callback is not None:
+                try:
+                    self._post(callback, result)
+                except Exception as exc:                    # noqa: BLE001
+                    self.log(f"portal job {label}: result delivery failed "
+                             f"({exc.__class__.__name__})")
+
+    @property
+    def alive(self) -> bool:
+        return self._thread.is_alive()
+
+    def stop(self, timeout: float = 2.0) -> None:
+        """Let the queued jobs finish (a `Close` is one of them), then end the thread."""
+        if self._stopped:
+            return
+        self._stopped = True
+        self._queue.put(None)
+        self._thread.join(timeout)
+        if self._thread.is_alive():
+            self.log("portal: the worker thread did not stop in time (a daemon; it dies with us)")
+
+    def wait(self, timeout: float = 5.0) -> bool:
+        """Block until the queue is drained (tests and quit). True when the thread ended."""
+        self._thread.join(timeout)
+        return not self._thread.is_alive()
 
 
 # --------------------------------------------------------------------------- permission evidence

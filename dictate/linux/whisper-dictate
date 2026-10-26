@@ -21,6 +21,11 @@ Entry points
 Single instance: the Gio app id plus $XDG_RUNTIME_DIR/whisper-asr/dictate.sock. A second invocation (or
 `dictate.sh`) forwards its verb and exits 0. With no display the app degrades to `dictate.sh`'s headless
 take, so a shortcut still works over SSH.
+
+On KDE Wayland the app pastes through KDE's Remote Desktop portal (`paste_portal.py`, design #45 45f):
+at app start, or from Settings → Allow now, it asks for a keyboard-only grant once and remembers it, and
+after a take it puts the transcript on the clipboard and presses one chord — it never types the text, so
+Arabic arrives intact. `PASTE_PORTAL=off` (Settings → Revoke) turns that off and leaves today's chain.
 """
 import os
 import sys
@@ -146,6 +151,7 @@ TEXT_INSET = 16                   # 45b: where the text starts once the empty sl
 SETTINGS_WIDTH, SETTINGS_HEIGHT_CAP = 500, 768
 SETTINGS_SCREEN_MARGIN = 120      # 45h: 500 × min(768, screen − 120)
 PASTED_TOOLTIP = "Pasted with Ctrl+V — if nothing appeared, press Copy."
+PASTE_WAITING_SLOW_SEC = 12.0     # the KDE dialog may open behind the window: say so after this long
 LIVE_STATES = ("listening", "transcribing", "limit-reached")
 
 LANGUAGE_NAMES = {"ar": "Arabic", "en": "English"}
@@ -161,6 +167,7 @@ ERROR_HEADERS = {
     "typing-failed": "Couldn't type",
     "config-error": "Setup problem",
     "busy": "Busy",
+    "paste-denied": "Not allowed to paste",
 }
 ERROR_STATES = set(ERROR_HEADERS)
 
@@ -305,8 +312,8 @@ def host_port(url: str) -> str:
 def tray_status(state: str) -> str:
     if state == "listening":
         return "listening"
-    if state in ("transcribing", "limit-reached"):
-        return "transcribing"
+    if state in ("transcribing", "limit-reached", "paste-waiting"):
+        return "transcribing"                  # the same busy icon: the app is waiting on something
     if state in ERROR_STATES:
         return "error"
     return "idle"
@@ -316,6 +323,9 @@ def tray_labels(state: str, elapsed: float = 0.0) -> dict:
     if state == "listening":
         return {"header": f"Whisper Dictate · Listening {core.mmss(elapsed)}",
                 "action": "Stop and transcribe", "action_enabled": True}
+    if state == "paste-waiting":
+        return {"header": "Whisper Dictate · Waiting for permission…",
+                "action": "Paste permission", "action_enabled": False}
     if state in ("transcribing", "limit-reached"):
         return {"header": "Whisper Dictate · Transcribing…", "action": "Transcribing…",
                 "action_enabled": False}
@@ -360,6 +370,7 @@ def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
                model: str = "large-v3-turbo", language: str = "auto", text: str = "",
                duration: float = 0.0, message: str = "", app_url: str = "",
                waiting: bool = False, auto_stopped: bool = False, quiet: float | None = None,
+               paste_slow: bool = False,
                translate_target: str = core.DEFAULT_TRANSLATE_TARGET) -> PillModel:
     """The drawn states plus the failure states, with the §7 copy."""
     if state == "listening":
@@ -396,8 +407,17 @@ def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
         # that keystroke, so the quote, Copy and the 8 s error dwell (with the tooltip) stay.
         return PillModel("Done · pasted", quote_preview(text), "Copy", drain=PASTE_HIDE,
                          tooltip=PASTED_TOOLTIP)
-    # 45f (the KDE portal paste) adds `paste-waiting` / `paste-denied` here, when the portal path
-    # lands: they need no new fields — spinner, action, tone, tooltip and drain are already carried.
+    # 45f: the KDE portal asks for its grant while the app sits at rest. `Copy` only appears when
+    # there is a transcript to copy, and the copy explains itself when the dialog opened behind us.
+    if state == "paste-waiting":
+        second = ("Still waiting — look behind this window" if paste_slow
+                  else "Allow Whisper Dictate to paste")
+        return PillModel("Waiting for permission…", second,
+                         "Copy" if text else None, spinner=True, tone="muted")
+    if state == "paste-denied":
+        # The transcript is on the clipboard (D2), so nothing is lost: say what to do instead.
+        return PillModel("Not allowed to paste", "Copied instead — press Ctrl+V",
+                         "Copy" if text else None, tone="error", drain=PASTE_HIDE)
     if state == "done-copied":
         # 45g: line 1 names the one thing left to do, and 5 s is too short for a manual paste.
         return PillModel("Copied", "Press Ctrl+V to paste", "Copy", tone="muted", drain=PASTE_HIDE)
@@ -431,6 +451,58 @@ def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
     action = "Open" if state == "config-error" else "Retry"
     return PillModel("Failed", detail or "something went wrong", action, tone="error",
                      drain=ERROR_HIDE)
+
+
+def portal_wanted(portal: str, environ=None) -> tuple[bool, str]:
+    """(wanted, why-not) for the KDE paste: `auto` on a Wayland/KDE session is the only yes.
+
+    The portal exists to reach a native Wayland window (`wtype` is blocked by KWin and an X11
+    Ctrl+V does not reach it), so X11 keeps today's chain and never asks for a grant.
+    """
+    env = os.environ if environ is None else environ
+    if str(portal or "").strip().lower() == "off":
+        return False, "PASTE_PORTAL is off"
+    if not env.get("WAYLAND_DISPLAY"):
+        return False, "this is not a Wayland session"
+    desktop = str(env.get("XDG_CURRENT_DESKTOP") or "").lower()
+    if "kde" not in desktop:
+        return False, "only the KDE portal is supported"
+    return True, ""
+
+
+PASTE_HINT_YDOTOOL_YES = " ydotool is installed, so typing at the cursor still works."
+PASTE_HINT_YDOTOOL_NO = (" Install ydotool to type at the cursor instead — the app never installs "
+                         "it for you.")
+
+
+def paste_status(state: str, *, portal: str = core.DEFAULT_PASTE_PORTAL, detail: str = "",
+                 ydotool: bool = False, waiting_long: bool = False) -> dict:
+    """The Settings → Dictation `Paste at the cursor` row: value, hint and the button's label.
+
+    Pure, so every sentence and button state is testable without a display. `state` is the app's
+    portal state (`paste_portal.STATUS_*`); `portal` is the saved config value.
+    """
+    if str(portal or "").strip().lower() == "off" or state == "off":
+        return {"value": "Off", "state": "off", "button": "Allow now", "enabled": True,
+                "hint": "Takes stop at the clipboard — press Ctrl+V yourself."}
+    if state == "ready":
+        return {"value": "Ready", "state": "ready", "button": "Revoke", "enabled": True,
+                "hint": "Pastes the transcript at the cursor (Ctrl+V or Shift+Insert)."}
+    if state == "waiting":
+        return {"value": "Not allowed yet", "state": "waiting", "button": "Allow now",
+                "enabled": False,
+                "hint": "Allow Whisper Dictate to paste in the KDE dialog"
+                        + (" — look behind this window." if waiting_long else ".")}
+    if state == "unavailable":
+        why = (detail or "").strip() or "This session can't paste by itself."
+        if not why.endswith((".", "!", "?")):
+            why += "."
+        return {"value": "Not available", "state": "unavailable", "button": "Allow now",
+                "enabled": True,
+                "hint": why + (PASTE_HINT_YDOTOOL_YES if ydotool else PASTE_HINT_YDOTOOL_NO)}
+    return {"value": "Not allowed yet", "state": state or "unknown", "button": "Allow now",
+            "enabled": True,
+            "hint": "KDE hasn't allowed the paste yet — press Allow now to ask again."}
 
 
 def find_headless_script(app_file: str = APP_FILE) -> str | None:
@@ -1053,6 +1125,7 @@ class SettingsWindow(Gtk.Window):
     def __init__(self, app):
         super().__init__(title="Whisper Dictate — Settings")
         self.app = app
+        self._paste_poll = None
         config = app.config
         self.set_default_size(*settings_size(screen_height()))
         self.set_resizable(False)
@@ -1151,6 +1224,26 @@ class SettingsWindow(Gtk.Window):
         self.mic_bubble.set_active(config.show_mic_bubble)
         self._row(form, "Mic bubble", "Hold it to dictate; release to stop.", self.mic_bubble)
 
+        # 45f: the KDE paste. The row is read-only until its button is pressed: `Allow now` opens the
+        # portal session on the app's worker thread, `Revoke` closes it and deletes the token. A 500 ms
+        # poll keeps the row honest while the dialog is open — the window never waits on the portal.
+        paste_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.paste_value = Gtk.Label(xalign=0.0)
+        self.paste_value.set_hexpand(True)
+        self.paste_value.set_ellipsize(Pango.EllipsizeMode.END)
+        self.paste_button = Gtk.Button(label="Allow now")
+        self.paste_button.connect("clicked", self._on_paste_button)
+        paste_box.pack_start(self.paste_value, True, True, 0)
+        paste_box.pack_start(self.paste_button, False, False, 0)
+        self.paste_hint = self._row(form, "Paste at the cursor", "", paste_box)
+        self.paste_chord = Gtk.ComboBoxText()
+        self.paste_chord.append(core.DEFAULT_PASTE_CHORD, "Ctrl+V")
+        self.paste_chord.append("shift+insert", "Shift+Insert")
+        self.paste_chord.set_active_id(config.paste_chord if config.paste_chord in
+                                       core.PASTE_CHORDS else core.DEFAULT_PASTE_CHORD)
+        self.paste_chord.set_hexpand(True)
+        self._row(form, "When to paste", "The chord the app presses for you.", self.paste_chord)
+
         form.pack_start(self._section("Shortcut"), False, False, 0)
         self._shortcut_row(form, "Dictate", "whisper-dictate --toggle")
         self._shortcut_row(form, "Translate", "whisper-dictate --translate")
@@ -1188,6 +1281,8 @@ class SettingsWindow(Gtk.Window):
         self.show_all()
         self.banner_box.set_visible(config.exists is False)
         self.test_line.set_text("")
+        self._paste_poll = GLib.timeout_add(500, self._refresh_paste_row)
+        self._refresh_paste_row()
 
     # -- building blocks ---------------------------------------------------------
     @staticmethod
@@ -1342,6 +1437,32 @@ class SettingsWindow(Gtk.Window):
         """The seconds only mean something while the checkbox is on."""
         self.silence_sec.set_sensitive(item.get_active())
 
+    # -- the KDE paste row -------------------------------------------------------
+    def _refresh_paste_row(self):
+        """Follow the app's portal state without ever blocking on it (a 500 ms poll)."""
+        app = self.app
+        if app.paste_state == "unknown" and str(app.config.paste_portal).lower() == "auto" \
+                and app.paste_controllable() and not app._paste_busy:
+            app.paste_probe_async()               # Settings asked: is the portal usable at all?
+        row = app.paste_row()
+        self.paste_value.set_text(row["value"])
+        self.paste_hint.set_text(row["hint"])
+        self.paste_button.set_label(row["button"])
+        self.paste_button.set_sensitive(bool(row["enabled"]) and app.paste_controllable())
+        return True
+
+    def _on_paste_button(self, *_args):
+        app = self.app
+        if app.paste_state == "ready":
+            message = app.paste_revoke()
+            self.set_test(message or "Revoked — takes stop at the clipboard.", "error" if message
+                          else "ok")
+        else:
+            message = app.paste_allow()
+            self.set_test(message or "Waiting for permission — look for the KDE dialog.",
+                          "error" if message else "")
+        self._refresh_paste_row()
+
     def _shortcut_row(self, container: Gtk.Box, title: str, command: str) -> None:
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         label = Gtk.Label(xalign=0.0, label=title)
@@ -1396,6 +1517,10 @@ class SettingsWindow(Gtk.Window):
             silence_sec=float(self.silence_sec.get_value()),
             silence_rms=self.app.config.silence_rms,   # a level, not a form field: config only
             show_mic_bubble=self.mic_bubble.get_active(),
+            # The paste rows: `PASTE_PORTAL` belongs to the Allow now/Revoke button (a live action),
+            # so Save carries whatever that button last wrote; the chord is this form's own field.
+            paste_portal=self.app.config.paste_portal,
+            paste_chord=self.paste_chord.get_active_id() or core.DEFAULT_PASTE_CHORD,
             exists=True,
         )
         return config.validate()
@@ -1444,6 +1569,9 @@ class SettingsWindow(Gtk.Window):
         return False
 
     def _on_destroy(self, *_args):
+        if self._paste_poll is not None:
+            source, self._paste_poll = self._paste_poll, None
+            GLib.source_remove(source)
         self.app.settings_closed()
 
 
@@ -1488,6 +1616,18 @@ class DictateApp(Gtk.Application):
         self._quitting = False
         self._cleaned = False
         self._activated = False
+        # The KDE paste portal (#45 45f): one worker thread, one session, one word of state.
+        self.paste = None                        # paste_portal.PortalPaste
+        self._paste_worker = None                # paste_portal.PortalWorker
+        self._paste_module = None
+        self._paste_import_failed = False
+        self.paste_state = "unknown"
+        self.paste_detail = ""
+        self._paste_busy = False                 # a job is queued or running on the worker
+        self._paste_probed = False               # Settings asked once; do not poll the portal again
+        self._paste_deferred = False             # the dialog was asked for during a take
+        self._paste_wait_since = 0.0
+        self._paste_slow_source = None
 
     # -- bootstrap ---------------------------------------------------------------
     def _log(self, message, secret=None, **_kw):
@@ -1556,6 +1696,7 @@ class DictateApp(Gtk.Application):
             return
         self._cleaned = True
         self._stop_idle_watch()
+        self._close_paste_session()
         if self.server is not None:
             self.server.close()
             self.server = None
@@ -1745,6 +1886,10 @@ class DictateApp(Gtk.Application):
             self._dispatch(verb)
         if self.state == "idle":
             self.show_idle_bubble()
+        if self.config.exists and not self.config_error:
+            # D6: the one consent moment, at rest. Called even when the verb that started us began a
+            # take: `_paste_open_async` defers its own Start() until the take is over.
+            self._paste_open_async("app start")
         return False
 
     def _show_first_run(self):
@@ -1820,10 +1965,17 @@ class DictateApp(Gtk.Application):
         threading.Thread(target=work, daemon=True, name="dictate-post").start()
 
     def _finish_idle(self, result):
-        if result.outcome == "text":
-            self._apply_result(self.engine.deliver(result))
-        else:
+        """The take's text is in: deliver it (through the portal when a session is ready)."""
+        if result.outcome != "text" or self.engine is None:
             self._apply_result(result)
+            return False
+        if self._portal_can_paste():
+            # The clipboard first, on this thread (Gtk.Clipboard), then only the chord on the worker.
+            source = core.set_clipboard(result.text, self._clipboard_set, self._log)
+            if source and self._start_portal_paste(self.engine, result, source):
+                return False
+            self._log("portal: the clipboard could not take the text; using the plain chain")
+        self._apply_result(self.engine.deliver(result))
         return False
 
     def cancel_take(self):
@@ -1844,7 +1996,7 @@ class DictateApp(Gtk.Application):
         self._auto_stopped = False
         self._message = result.message
         self._duration = result.duration
-        if result.outcome in ("done-typed", "done-pasted", "done-copied"):
+        if result.outcome in ("done-typed", "done-pasted", "done-copied", "paste-denied"):
             self.last_text = result.text or self.last_text
         elif result.outcome == "translate-failed" and result.transcript:
             # Only the translation failed: the original transcript stays copyable and retryable.
@@ -1858,14 +2010,15 @@ class DictateApp(Gtk.Application):
         self._refresh_pill()
         if model.drain:
             self._arm_hide(model.drain)
+        self._paste_rearm()
 
     def _announce(self, result: core.Result):
         outcome = result.outcome
         if outcome in ("done-typed", "done-pasted"):
             if self.no_pill:
                 self._notify("Done")
-        elif outcome == "done-copied":
-            pass                                  # the engine already said "Copied — press Ctrl+V…"
+        elif outcome in ("done-copied", "paste-denied"):
+            pass                                  # the engine already said "press Ctrl+V"
         elif outcome == "nothing-heard":
             self._notify(f"Failed: {result.message}", 6000)
         elif outcome == "app-unreachable":
@@ -1898,6 +2051,7 @@ class DictateApp(Gtk.Application):
                           duration=self._duration, message=self._message,
                           app_url=self.config.app_url, waiting=waiting,
                           auto_stopped=self._auto_stopped, quiet=quiet,
+                          paste_slow=self.paste_waiting_long(),
                           translate_target=target)
 
     def _pill_visible(self) -> bool:
@@ -2005,6 +2159,7 @@ class DictateApp(Gtk.Application):
         self._start_idle_watch()
         self._hide_at = 0.0
         self._hide_total = 0.0
+        self._paste_rearm()                      # a consent dialog waits for exactly this moment
         return True
 
     def show_idle_bubble(self):
@@ -2030,6 +2185,7 @@ class DictateApp(Gtk.Application):
         self._hide_at = 0.0
         self._hide_total = 0.0
         self._pinned = False
+        self._paste_rearm()                      # hidden is at rest too (bubble off, `--no-pill`)
 
     def _arm_hide(self, seconds: float):
         if self._pill_visible():
@@ -2177,13 +2333,14 @@ class DictateApp(Gtk.Application):
         self._deliver_or_apply(result)
 
     def _deliver_or_apply(self, result: core.Result):
+        """A retried take's text is delivered like a fresh one (portal when ready, else the chain)."""
         if result.outcome == "text":
             self.state = "transcribing"
             self._refresh_pill()
             self._refresh_tray()
-            self._apply_result(self.engine.deliver(result))
-        else:
-            self._apply_result(result)
+            self._finish_idle(result)
+            return
+        self._apply_result(result)
 
     # -- clipboard ---------------------------------------------------------------
     def _clipboard_set(self, text: str) -> bool:
@@ -2201,11 +2358,280 @@ class DictateApp(Gtk.Application):
     def _notify(self, body: str, timeout_ms: int = 3000, **_kw):
         return core.notify(body, timeout_ms, logger=self._log)
 
+    # -- KDE paste portal (design #45 45f, plan S2–S3) ----------------------------
+    def portal_module(self):
+        """`paste_portal`, or None when this install has no module (an install from before #45).
+
+        Imported lazily: the app is a Gio/GTK program, `paste_portal` needs Gio only, and an install
+        without it must still dictate (the clipboard chain is untouched).
+        """
+        if self._paste_module is None and not self._paste_import_failed:
+            try:
+                import paste_portal as module
+            except ImportError as exc:                   # pragma: no cover — install drift
+                self._paste_import_failed = True
+                self._log(f"portal: paste_portal.py is not installed ({exc}); paste falls back "
+                          "to the clipboard")
+            else:
+                self._paste_module = module
+        return self._paste_module
+
+    def paste_wanted(self) -> tuple[bool, str]:
+        """(wanted, why-not): `auto` on Wayland/KDE, and the module present."""
+        wanted, why = portal_wanted(self.config.paste_portal, os.environ)
+        if wanted and self.portal_module() is None:
+            return False, "paste_portal.py is not installed"
+        return wanted, why
+
+    def paste_controllable(self) -> bool:
+        """Whether the Settings button can act: Revoke always can, Allow now only where it helps."""
+        if self.portal_module() is None:
+            return False
+        if self.paste_state == "ready":
+            return True
+        _wanted, why = portal_wanted("auto", os.environ)   # would the portal work on this session?
+        return not why
+
+    def _set_paste_state(self, state: str, detail: str = "") -> str:
+        self.paste_state = state
+        self.paste_detail = detail
+        return state
+
+    def _paste_setup(self):
+        """Build the client and its worker thread once; None when the module is missing."""
+        module = self.portal_module()
+        if module is None:
+            return None
+        if self._paste_worker is None:
+            self._paste_worker = module.PortalWorker(logger=self._log)
+            self.paste = module.PortalPaste(connect=self._paste_worker.connection,
+                                            logger=self._log)
+        return self.paste
+
+    def paste_waiting_long(self, seconds: float = PASTE_WAITING_SLOW_SEC) -> bool:
+        """True once the consent dialog has been open long enough to hide behind another window."""
+        return (self.state == "paste-waiting" and self._paste_wait_since > 0
+                and time.monotonic() - self._paste_wait_since >= seconds)
+
+    def _paste_open_async(self, reason: str = "start") -> bool:
+        """Ask KDE for the keyboard-only grant, on the worker thread (D6: at rest, never mid-take)."""
+        if self._quitting or self._paste_busy:
+            return False
+        wanted, why = self.paste_wanted()
+        if not wanted:
+            self._set_paste_state("off" if str(self.config.paste_portal).lower() == "off"
+                                  else "unavailable", why)
+            return False
+        if self.state in LIVE_STATES:
+            # D6: Start() opens a dialog, and a dialog must never appear in the middle of a take.
+            self._paste_deferred = True
+            self._log("portal: the consent dialog waits until the take is over")
+            return False
+        paste = self._paste_setup()
+        if paste is None or self._paste_worker is None:
+            return False
+        self._paste_busy = True
+        previously = paste.status
+        self._log(f"portal: opening the paste session ({reason}"
+                  f"{', previously ' + previously if previously != 'unknown' else ''})")
+        if not self.no_pill and self.state == "idle":
+            self._show_paste_waiting()
+        else:
+            self._set_paste_state("waiting", "the consent dialog is open")
+            self._refresh_tray()
+        if not self._paste_worker.submit("open", paste.open, self._paste_open_done):
+            self._paste_busy = False
+            return False
+        return True
+
+    def _paste_open_done(self, status):
+        """The worker answered: remember the state and put the app back at rest."""
+        self._paste_busy = False
+        self._paste_deferred = False
+        paste = self.paste
+        if status is None:                               # the job raised; the worker logged it
+            status = "unavailable"
+        self._set_paste_state(status, getattr(paste, "detail", "") if paste else "")
+        if status == "ready":
+            self._log("portal: ready — the chord will paste at the cursor")
+        if self.state == "paste-waiting":
+            self._stop_paste_slow()
+            self.state = "idle"
+            if not self.show_idle_bubble():
+                self.hide_pill()
+        # Always: a tray-only app (`--no-pill`) has no pill that could clear the waiting header.
+        self._refresh_tray()
+        return False
+
+    def paste_probe_async(self) -> bool:
+        """Settings asked whether the portal is usable here at all. Never opens a dialog."""
+        if (self._quitting or self._paste_busy or self._paste_probed
+                or self.paste_state in ("ready", "off")):
+            return False
+        paste = self._paste_setup()
+        if paste is None or self._paste_worker is None:
+            self._set_paste_state("unavailable", "paste_portal.py is not installed")
+            return False
+        self._paste_busy = True
+
+        def job():
+            found = paste.probe()
+            return ("unavailable", found.reason) if not found.available else ("unknown", "")
+
+        if not self._paste_worker.submit("probe", job, self._paste_probe_done):
+            self._paste_busy = False
+            return False
+        return True
+
+    def _paste_probe_done(self, result):
+        self._paste_busy = False
+        self._paste_probed = True          # one probe per run: the Settings poll must not repeat it
+        if isinstance(result, tuple):
+            self._set_paste_state(*result)
+        return False
+
+    def _show_paste_waiting(self):
+        """The pill while the KDE dialog is open: `Waiting for permission…` (D5)."""
+        self._set_paste_state("waiting", "the consent dialog is open")
+        self.state = "paste-waiting"
+        self._paste_wait_since = time.monotonic()
+        self._show_pill()
+        self._refresh_pill()
+        self._refresh_tray()
+        self._stop_paste_slow()
+        self._paste_slow_source = GLib.timeout_add(
+            int(PASTE_WAITING_SLOW_SEC * 1000), self._paste_slow_tick)
+
+    def _paste_slow_tick(self):
+        """After 12 s the dialog is probably behind the window: say where to look."""
+        self._paste_slow_source = None
+        if self.state == "paste-waiting":
+            self._refresh_pill()
+            self._refresh_tray()
+        return False
+
+    def _stop_paste_slow(self):
+        if self._paste_slow_source is not None:
+            source, self._paste_slow_source = self._paste_slow_source, None
+            GLib.source_remove(source)
+
+    def _portal_can_paste(self) -> bool:
+        """The cached answer only: asking the portal would block the GTK thread (R9)."""
+        paste = self.paste
+        return bool(paste is not None and self._paste_worker is not None
+                    and paste.status == "ready"
+                    and str(self.config.paste_portal).lower() == "auto")
+
+    def _start_portal_paste(self, engine, result, source: str) -> bool:
+        """Clipboard (already set, D2) → one chord on the worker thread → `_paste_done`."""
+        paste, worker = self.paste, self._paste_worker
+        if paste is None or worker is None:
+            return False
+        pattern = core.normalise_paste_chord(self.config.paste_chord)
+        settle = paste.settle_delay()
+        self._log(f"portal: pasting {len(result.text)} characters ({pattern}"
+                  f"{'; the focus settles first' if settle else ''})")
+
+        def job():
+            return core.portal_deliver(result.text, paste.chord, copied=source,
+                                       pattern=pattern, settle=settle, logger=self._log)
+
+        if not worker.submit("paste", job, lambda via: self._paste_done(engine, result, via)):
+            return False
+        return True
+
+    def _paste_done(self, engine, result, via):
+        """The worker's answer, on the main loop: book the delivery exactly as `deliver` would."""
+        if via is None:                                  # the job raised; the text is on the clipboard
+            via = "copied"
+        if self.paste is not None and self.paste.status == "lost":
+            self._set_paste_state("lost", self.paste.detail)
+        self._apply_result(engine.complete_delivery(result, via))
+        return False
+
+    def _paste_rearm(self):
+        """At rest only: no take, and no result still draining on the pill (D6: never Start over it)."""
+        if self._quitting or self._paste_busy or self.state in LIVE_STATES or self._hide_at:
+            return
+        lost = self.paste is not None and self.paste.status == "lost"
+        if self._paste_deferred or lost:
+            self._paste_deferred = False
+            GLib.idle_add(self._paste_open_async, "at rest")
+
+    def paste_allow(self) -> str:
+        """Settings → Allow now: remember `auto`, then ask KDE on the worker thread.
+
+        Returns "" when it started, else the one sentence to show.
+        """
+        message = self.set_paste_portal(core.DEFAULT_PASTE_PORTAL)
+        if message:
+            return message
+        if not self.paste_wanted()[0]:
+            why = self.paste_wanted()[1]
+            return f"The portal can't paste here: {why}." if why else "The portal can't paste here."
+        if self._paste_busy:
+            return "Already asking KDE — look for the dialog."
+        if not self._paste_open_async("Allow now"):
+            return "Couldn't ask KDE for the paste permission; see the log."
+        return ""
+
+    def paste_revoke(self) -> str:
+        """Settings → Revoke: close the session, delete the token and write `PASTE_PORTAL=off`."""
+        message = self.set_paste_portal("off")
+        if message:
+            return message
+        self._set_paste_state("off", "revoked in Settings")
+        paste, worker = self.paste, self._paste_worker
+        if paste is not None and worker is not None:
+            worker.submit("revoke", paste.revoke, None)
+        self._stop_paste_slow()
+        if self.state == "paste-waiting":
+            self.state = "idle"
+            if not self.show_idle_bubble():
+                self.hide_pill()
+        self._refresh_tray()
+        return ""
+
+    def set_paste_portal(self, value: str) -> str:
+        """Write PASTE_PORTAL on its own (the button is a live action, not the form's Save)."""
+        if not self.config.exists:
+            return "Save the settings first, then press this."
+        self.config.paste_portal = core.normalise_paste_portal(value)
+        try:
+            self.config.save()
+        except OSError as exc:
+            return f"Could not write {core.config_path()}: {exc.strerror or exc}"
+        self._log(f"PASTE_PORTAL={self.config.paste_portal}")
+        return ""
+
+    def paste_row(self) -> dict:
+        """What Settings shows for the paste row right now."""
+        return paste_status(self.paste_state, portal=self.config.paste_portal,
+                            detail=self.paste_detail,
+                            ydotool=shutil.which("ydotool") is not None,
+                            waiting_long=self.paste_waiting_long())
+
+    def _close_paste_session(self):
+        """Quit: close the session on its own thread, then end the thread (never the GTK thread)."""
+        worker = self._paste_worker
+        if worker is None:
+            return
+        paste = self.paste
+        if paste is not None and (paste.session or paste.status == "ready"):
+            worker.submit("close", paste.close, None)
+        self._stop_paste_slow()
+        worker.stop()
+
     # -- settings ----------------------------------------------------------------
     def apply_config(self, config: core.Config):
         self.config = config
         self.config_error = ""
         self._refresh_tray()
+        # Off means off: a live session is released (the token stays, so Allow now re-opens silently).
+        if (str(config.paste_portal).lower() == "off" and self._paste_worker is not None
+                and self.paste is not None and self.paste.status == "ready"):
+            self._paste_worker.submit("close", self.paste.close, None)
+            self._set_paste_state("off", "PASTE_PORTAL is off")
         if self.state == "first-run":
             self.state = "idle"                  # the setup pill has done its job; show the bubble
         # The bubble setting is live: drop it or show it without a restart (a message on the pill

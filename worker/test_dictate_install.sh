@@ -317,6 +317,23 @@ check "invalid chord refused: empty" 'status_is dictate-bad6 failed && has "$H/s
 check "invalid chords: nothing was executed and no file was rewritten" \
   '[ ! -e "$T/pwned" ] && has "$DENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+9$" && has "$TENTRY" "^X-KDE-Shortcuts=Ctrl+Shift+F5$"'
 
+# =========================================================== the KDE paste needs no package (S4/#45)
+# On KDE Wayland the Remote Desktop portal ships with Plasma and KWin drives its own virtual keyboard, so the
+# Enable card's app step says so instead of leaving the owner wondering what to install. Plain X11/GNOME stays quiet.
+XDG_CURRENT_DESKTOP=KDE WAYLAND_DISPLAY=wayland-1 sh "$T/repo/worker/dictate-install.sh" step enable app \
+  > "$T/kde-note.txt" 2>&1
+check "KDE Wayland: the app step says the paste needs no package" \
+  'has "$T/kde-note.txt" "KDE paste: nothing to install"' "$(cat "$T/kde-note.txt")"
+XDG_CURRENT_DESKTOP=GNOME sh "$T/repo/worker/dictate-install.sh" step enable app > "$T/gnome-note.txt" 2>&1
+check "other desktops: no KDE note" '! has "$T/gnome-note.txt" "KDE paste"'
+
+# =========================================================== the KDE paste token survives a turn-off
+# Design #45 45f / owner decision D8: the grant is a permission in ~/.local/state/whisper-asr/portal-token
+# (0600). Turning the feature off must not throw it away — only uninstall does.
+mkdir -p "$HOME/.local/state/whisper-asr"
+printf '{"version": 2, "restore_token": "fake", "persist_mode": 2}\n' > "$HOME/.local/state/whisper-asr/portal-token"
+chmod 600 "$HOME/.local/state/whisper-asr/portal-token"
+
 # =========================================================== turn off: app + menu entry stay, chords and autostart go
 act dictate-to01 dictate_turn_off
 wait_for 15 done_any dictate-to01
@@ -329,6 +346,8 @@ check "turn_off: the visible entry no longer carries a chord" '! has "$ENTRY" "X
 check "turn_off: both hidden entries are gone (no chord can launch a verbless app)" '[ ! -e "$DENTRY" ] && [ ! -e "$TENTRY" ]'
 check "turn_off: the visible entry still opens the app" 'has "$ENTRY" "^Exec=\"$APP_BIN\"$"' "$(cat "$ENTRY")"
 check "turn_off: autostart is gone" '[ ! -e "$AUTOSTART" ]'
+check "turn_off: the KDE paste token is kept (it is not a setting)" \
+  '[ -f "$HOME/.local/state/whisper-asr/portal-token" ]'
 check "turn_off: dictate.json says stopped, no chords, no autostart" \
   'has "$H/dictate.json" "\"installed\": true" && has "$H/dictate.json" "\"running\": false" && has "$H/dictate.json" "\"autostart\": false" && has "$H/dictate.json" "\"shortcuts\": {\"dictate\": null, \"translate\": null}"' \
   "$(cat "$H/dictate.json")"
@@ -361,8 +380,20 @@ check "uninstall: the menu entry step removed all three entries" \
   "$(cat "$H/logs/dictate-un01.log")"
 check "uninstall: autostart gone and the app stopped" '[ ! -e "$AUTOSTART" ] && [ -z "$(pgrep -f -- "$APP_BIN")" ]'
 check "uninstall: the config is kept by default" '[ -f "$CONF" ] && has "$CONF" "^PASSWORD=hunter2$"'
+check "uninstall: the KDE paste token is gone" '[ ! -e "$HOME/.local/state/whisper-asr/portal-token" ]'
+check "uninstall: the exact revoke command is printed" \
+  'has "$H/logs/dictate-un01.log" "flatpak permission-remove remote-desktop"'
+check "uninstall: dictate.json says the app is gone while the state folder stays" \
+  '[ -d "$HOME/.local/state/whisper-asr" ] && [ -f "$HOME/.local/state/whisper-asr/dictate.log" ]'
 check "uninstall: the settings step says so" 'has "$H/logs/dictate-un01.log" "settings kept"'
 check "uninstall: dictate.json says not installed, with no version" 'has "$H/dictate.json" "\"installed\": false" && has "$H/dictate.json" "\"version\": null" && has "$H/dictate.json" "\"running\": false"'
+
+# The token note is earned, not decorative: with no token the step must not claim it removed one, and
+# the revoke command (the only way to drop KDE's own record) is still printed.
+sh "$T/repo/worker/dictate-install.sh" step uninstall app > "$T/uninstall-no-token.txt" 2>&1
+check "uninstall without a token: no false removal note, the revoke command stays" \
+  '! has "$T/uninstall-no-token.txt" "KDE paste token" && has "$T/uninstall-no-token.txt" "flatpak permission-remove remote-desktop"' \
+  "$(cat "$T/uninstall-no-token.txt")"
 
 # =========================================================== uninstall with remove_settings
 act dictate-en03 dictate_enable ',"app_url":"http://127.0.0.1:8010","shortcuts":{"dictate":"Meta+Alt+D","translate":"Meta+Alt+T"},"autostart":true'

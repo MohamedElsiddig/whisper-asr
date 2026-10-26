@@ -33,3 +33,13 @@ SILENCE_RMS=0.01
 # The round microphone bubble at the bottom of the screen while the app is idle. Hold it with the
 # mouse to dictate, release to stop. off = the pill only appears while a take is running.
 SHOW_MIC_BUBBLE=on
+
+# Paste at the cursor on KDE Wayland. auto = the app asks KDE's Remote Desktop portal for a
+# keyboard-only grant once (tick "in the future" in the dialog) and then presses one paste chord for
+# you; off = it never asks, and a take stops at the clipboard. The grant is a file in
+# ~/.local/state/whisper-asr/portal-token (0600), never in this config; Settings → Revoke deletes it.
+PASTE_PORTAL=auto
+
+# The chord the app presses (it never types the transcript itself — that is what keeps Arabic
+# intact): ctrl+v (most apps) or shift+insert (some terminals and older toolkits).
+PASTE_CHORD=ctrl+v

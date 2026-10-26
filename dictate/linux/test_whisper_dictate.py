@@ -20,6 +20,7 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -1374,6 +1375,7 @@ def tick_host(app, pill=None, engine=None, silence=None, state: str = "listening
     host._on_auto_stop = lambda: app.DictateApp._on_auto_stop(host)
     host._refresh_tray = lambda: host.tray.append(host.state)
     host._refresh_pill = lambda: None
+    host._paste_rearm = lambda: None
     host.pill_model = lambda **kw: app.PillModel("00:03", "Dictate", "Stop", bars=True)
     host._log = lambda message, **_kw: host.notes.append(message)
     host._notify = lambda message, *_args, **_kw: host.notes.append(message)
@@ -1406,6 +1408,7 @@ def bubble_host(app, show_mic_bubble: bool = True, no_pill: bool = False, state:
     host._restore_pill = lambda: app.DictateApp._restore_pill(host)
     host._arm_hide = lambda seconds: setattr(host, "_hide_at", seconds)
     host._collapse_to_bubble = lambda: app.DictateApp._collapse_to_bubble(host)
+    host._paste_rearm = lambda: None
     host._watch_pill = lambda: app.DictateApp._watch_pill(host)
     host._start_ticker = lambda: setattr(host, "_ticker", 1)
     host._stop_ticker = lambda: setattr(host, "_ticker", None)
@@ -3245,7 +3248,825 @@ class SandboxEnvironmentTests(unittest.TestCase):
                     os.environ[key] = value
 
 
-# --------------------------------------------------------------------------- subprocess paths
+# --------------------------------------------------------------------------- KDE paste (S1–S4)
+class FakeClock:
+    """A monotonic clock the test moves by hand (the focus settle and the token backoff)."""
+
+    def __init__(self, now: float = 1000.0):
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class LogLines:
+    """A `core.log` stand-in that keeps the lines in memory (the portal never writes the text)."""
+
+    def __init__(self):
+        self.lines: list[str] = []
+
+    def __call__(self, message, **_kw):
+        self.lines.append(str(message))
+
+    def text(self) -> str:
+        return "\n".join(self.lines)
+
+
+def fake_paster(connection=None, **kwargs):
+    """A `PortalPaste` on a fake connection: no bus, no dialog, no key ever pressed."""
+    logger = kwargs.pop("logger", None) or LogLines()
+    paste = PORTAL.PortalPaste(connection or FakePortalConnection(), logger=logger, **kwargs)
+    return paste, logger
+
+
+@unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal needs it")
+class PasteConfigTests(SandboxCase):
+    """PASTE_PORTAL / PASTE_CHORD: defaults, migration, normalisation, never a ConfigError."""
+
+    def test_defaults_and_round_trip(self):
+        self.assertEqual(core.Config().paste_portal, "auto")
+        self.assertEqual(core.Config().paste_chord, "ctrl+v")
+        self.make_config("http://127.0.0.1:8010", paste_portal="off", paste_chord="shift+insert")
+        loaded = core.Config.load()
+        self.assertEqual((loaded.paste_portal, loaded.paste_chord), ("off", "shift+insert"))
+        raw = self.read(core.config_path())
+        self.assertIn("PASTE_PORTAL=off", raw)
+        self.assertIn("PASTE_CHORD=shift+insert", raw)
+        self.assertEqual(stat.S_IMODE(os.stat(core.config_path()).st_mode), 0o600)
+
+    def test_an_older_config_keeps_the_defaults_and_save_appends_both(self):
+        os.makedirs(os.path.dirname(core.config_path()), exist_ok=True)
+        with open(core.config_path(), "w", encoding="utf-8") as f:
+            f.write("APP_URL=http://127.0.0.1:8010\nPASSWORD=\nMODEL=large-v3-turbo\n"
+                    "LANGUAGE=auto\nMAX_SECONDS=300\n")
+        os.chmod(core.config_path(), 0o600)
+        loaded = core.Config.load()
+        self.assertEqual((loaded.paste_portal, loaded.paste_chord), ("auto", "ctrl+v"))
+        loaded.save()
+        raw = self.read(core.config_path())
+        self.assertIn("PASTE_PORTAL=auto", raw)
+        self.assertIn("PASTE_CHORD=ctrl+v", raw)
+
+    def test_a_bad_chord_logs_and_normalises(self):
+        loaded = core.Config(app_url="http://127.0.0.1:8010", paste_chord="ctrl+shift+x").validate()
+        self.assertEqual(loaded.paste_chord, "ctrl+v")
+        self.assertIn("PASTE_CHORD 'ctrl+shift+x'", self.read(core.log_path()))
+        self.assertEqual(core.Config(paste_chord="Shift+Insert").validate().paste_chord,
+                         "shift+insert")
+        self.assertEqual(core.Config(paste_chord="").validate().paste_chord, "ctrl+v")
+
+    def test_a_bad_portal_value_is_auto(self):
+        for raw in ("yes", "on", "banana"):
+            self.assertEqual(core.Config(paste_portal=raw).validate().paste_portal, "auto", raw)
+        for raw in ("no", "0", "false", "OFF"):
+            self.assertEqual(core.Config(paste_portal=raw).validate().paste_portal, "off", raw)
+        self.assertIn("PASTE_PORTAL 'banana'", self.read(core.log_path()))
+
+    def test_the_chord_names_match_the_portal(self):
+        self.assertEqual(set(core.PASTE_CHORDS), set(PORTAL.CHORDS))
+        self.assertEqual(core.DEFAULT_PASTE_CHORD, "ctrl+v")
+
+
+@unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal needs it")
+class PortalPasteTests(SandboxCase):
+    """The app's client: consent, token, the six open outcomes and the chord."""
+
+    def test_first_grant_shows_a_dialog_and_saves_the_token(self):
+        connection = FakePortalConnection(restore_token="fresh-token")
+        paste, logs = fake_paster(connection)
+        self.assertEqual(paste.open(), "ready")
+        self.assertTrue(paste.dialog_shown)
+        self.assertEqual(connection.counts.get("Start"), 1)
+        self.assertFalse(PORTAL.read_token()["restore_token"] != "fresh-token")
+        self.assertEqual(stat.S_IMODE(os.stat(PORTAL.token_path()).st_mode), 0o600)
+        self.assertTrue(paste.token_rotated)
+        self.assertIn("granted", logs.text())
+        self.assertNotIn("fresh-token", logs.text())     # the token is never logged
+
+    def test_a_remembered_consent_opens_without_a_dialog_and_rotates_the_token(self):
+        PORTAL.write_token("old-token")
+        connection = FakePortalConnection(restore_token="rotated-token")
+        paste, _logs = fake_paster(connection)
+        self.assertEqual(paste.open(), "ready")
+        self.assertFalse(paste.dialog_shown)
+        select = [call for call in connection.calls if call.method == "SelectDevices"][0]
+        self.assertEqual(select.params[1]["restore_token"], "old-token")
+        self.assertEqual(PORTAL.read_token()["restore_token"], "rotated-token")
+        self.assertEqual(paste.settle_delay(), 0.0)      # no dialog, so no focus to settle
+
+    def test_denied_cancelled_timeout_no_keyboard_and_unavailable(self):
+        paste, logs = fake_paster(FakePortalConnection(responses={"Start": (1, {})}))
+        self.assertEqual(paste.open(), "denied")
+        self.assertEqual(paste.session, "")              # nothing to paste with
+        self.assertIn("denied", logs.text())
+        closes = [call for call in paste.connection().calls if call.method == "Close"]
+        self.assertTrue(closes, "a refused dialog must not leave a session behind")
+
+        paste, logs = fake_paster()
+        paste.cancel("quit")
+        self.assertEqual(paste.open(), "cancelled")
+        self.assertNotIn("CreateSession", [call.method for call in paste.connection().calls])
+
+        paste, logs = fake_paster(FakePortalConnection(responses={"Start": "silent"}),
+                                  start_timeout=0.2)
+        self.assertEqual(paste.open(), "timeout")
+        self.assertIn("timeout", logs.text())
+
+        paste, logs = fake_paster(FakePortalConnection(devices=2))
+        self.assertEqual(paste.open(), "unavailable")
+        self.assertIn("no keyboard bit", paste.detail)
+
+        paste, logs = fake_paster(FakePortalConnection(owned=False))
+        self.assertEqual(paste.open(), "unavailable")
+        self.assertEqual([call.method for call in paste.connection().calls], ["NameHasOwner"])
+
+        paste, logs = fake_paster(FakePortalConnection(version=1))
+        self.assertEqual(paste.open(), "unavailable")
+
+    def test_no_session_bus_is_unavailable_not_an_exception(self):
+        def no_bus():
+            raise PORTAL.PortalError("no session bus (DBUS_SESSION_BUS_ADDRESS is not set)")
+        paste = PORTAL.PortalPaste(connect=no_bus, logger=LogLines())
+        self.assertEqual(paste.open(), "unavailable")
+        self.assertIn("no session bus", paste.detail)
+
+    def test_the_open_is_idempotent(self):
+        paste, _logs = fake_paster()
+        self.assertEqual(paste.open(), "ready")
+        self.assertTrue(paste.describe().startswith("ready (devices="), paste.describe())
+        calls = len(paste.connection().calls)
+        self.assertEqual(paste.open(), "ready")
+        self.assertEqual(len(paste.connection().calls), calls)
+
+    def test_both_chords_press_their_own_keysyms(self):
+        for name in ("ctrl+v", "shift+insert"):
+            paste, _logs = fake_paster()
+            self.assertEqual(paste.open(), "ready")
+            self.assertEqual(paste.chord(name), "pasted")
+            self.assertEqual(paste.connection().keysyms(), list(PORTAL.CHORDS[name]))
+
+    def test_a_bad_chord_pattern_falls_back_to_ctrl_v(self):
+        paste, _logs = fake_paster()
+        paste.open()
+        self.assertEqual(paste.chord("ctrl+shift+p"), "pasted")
+        self.assertEqual(paste.connection().keysyms(), list(PORTAL.CHORDS["ctrl+v"]))
+
+    def test_a_chord_error_is_classified(self):
+        for name, expected in (("org.freedesktop.portal.Error.NotAllowed", "denied"),
+                               ("org.freedesktop.DBus.Error.InvalidArgs", "lost"),
+                               ("org.freedesktop.DBus.Error.NoReply", "timeout"),
+                               ("org.freedesktop.DBus.Error.UnknownObject", "lost"),
+                               ("something new", "lost")):
+            paste, logs = fake_paster(FakePortalConnection(
+                errors={"NotifyKeyboardKeysym": (name, "refused")}))
+            paste.open()
+            self.assertEqual(paste.chord("ctrl+v"), expected, name)
+            self.assertIn(expected, logs.text())
+
+    def test_a_lost_session_sends_no_keysym_and_is_marked_lost(self):
+        connection = FakePortalConnection()
+        paste, logs = fake_paster(connection)
+        paste.open()
+        session = paste.session
+        self.assertIsNotNone(paste._closed_subscription, "the Closed signal must be watched")
+        connection.emit(session, 0, {})
+        self.assertEqual(paste.chord("ctrl+v"), "lost")
+        self.assertEqual(connection.keysyms(), [])
+        self.assertEqual(paste.status, "lost")
+        self.assertIn("session was closed", logs.text())
+
+    def test_revoke_closes_deletes_and_says_off(self):
+        PORTAL.write_token("tok")
+        paste, logs = fake_paster()
+        paste.open()
+        session = paste.session
+        self.assertTrue(paste.revoke())
+        self.assertFalse(os.path.exists(PORTAL.token_path()))
+        self.assertEqual(paste.status, "off")
+        self.assertEqual(paste.session, "")
+        self.assertIn(session, [call.path for call in paste.connection().calls
+                                if call.method == "Close"])
+        self.assertIn("revoked", logs.text())
+
+    def test_the_focus_settles_only_after_a_consent_dialog(self):
+        clock = FakeClock()
+        paste, _logs = fake_paster(clock=clock)
+        paste.open()                                     # a first grant: the dialog closed now
+        self.assertAlmostEqual(paste.settle_delay(), PORTAL.PASTE_SETTLE_SEC)
+        clock.now += PORTAL.PASTE_SETTLE_WINDOW_SEC + 1
+        self.assertEqual(paste.settle_delay(), 0.0)
+        self.assertEqual(paste.settle_delay(window=0.0), 0.0)
+        # A remembered consent shows no dialog, so there is nothing to settle even at once.
+        PORTAL.write_token("tok")
+        remembered, _ = fake_paster(clock=clock)
+        remembered.open()
+        self.assertEqual(remembered.settle_delay(), 0.0)
+
+    def test_error_text_and_pattern_helpers(self):
+        self.assertEqual(PORTAL.chord_pattern("Shift+Insert"), "shift+insert")
+        self.assertEqual(PORTAL.chord_pattern("nonsense"), "ctrl+v")
+        self.assertEqual(PORTAL.classify_chord_error("... Error.NotAllowed: no"), "denied")
+        self.assertEqual(PORTAL.classify_chord_error("Timeout was reached"), "timeout")
+
+
+@unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal needs it")
+class PortalWorkerTests(SandboxCase):
+    """One thread owns the connection and runs the jobs in order."""
+
+    def test_jobs_run_in_order_on_one_thread_with_one_connection(self):
+        connection = FakePortalConnection()
+        connects = []
+        results = []
+        worker = PORTAL.PortalWorker(
+            connect=lambda: connects.append(1) or connection,
+            post=lambda callback, result: results.append(callback(result)))
+        threads = []
+
+        def job(number):
+            def run():
+                threads.append(threading.current_thread().name)
+                return number
+            return run
+
+        for number in (1, 2, 3):
+            self.assertTrue(worker.submit(f"job{number}", job(number), lambda value: value))
+        worker.wait(5.0)
+        self.assertEqual(results, [1, 2, 3])
+        self.assertEqual(len(set(threads)), 1, threads)
+        self.assertNotEqual(threads[0], threading.current_thread().name)
+        self.assertEqual(len(connects), 0, "the connection is only made when a job asks for it")
+        self.assertIs(worker.connection(), connection)
+        self.assertEqual(len(connects), 1)
+        worker.stop()
+
+    def test_a_failing_job_is_logged_and_still_answers(self):
+        logs = LogLines()
+        results = []
+        worker = PORTAL.PortalWorker(connect=FakePortalConnection, logger=logs,
+                                     post=lambda callback, result: results.append(result))
+
+        def boom():
+            raise RuntimeError("no")
+
+        worker.submit("boom", boom, lambda value: value)
+        worker.wait(5.0)
+        self.assertEqual(results, [None])
+        self.assertIn("portal job boom failed", logs.text())
+        worker.stop()
+
+    def test_stop_finishes_the_queued_job_first(self):
+        done = []
+        worker = PORTAL.PortalWorker(connect=FakePortalConnection,
+                                     post=lambda callback, result: callback(result))
+        worker.submit("late", lambda: done.append("ran") or "ok", lambda value: value)
+        worker.stop()
+        self.assertEqual(done, ["ran"])
+        self.assertFalse(worker.submit("after", lambda: None))
+        self.assertFalse(worker.alive)
+
+    def test_the_paste_client_uses_the_worker_threads_connection(self):
+        connection = FakePortalConnection()
+        seen = []
+        worker = PORTAL.PortalWorker(
+            connect=lambda: seen.append(threading.current_thread().name) or connection,
+            post=lambda callback, result: callback(result))
+        paste = PORTAL.PortalPaste(connect=worker.connection, logger=LogLines())
+        states = []
+        worker.submit("open", paste.open, states.append)
+        worker.wait(5.0)
+        self.assertEqual(states, ["ready"])
+        self.assertEqual(len(seen), 1)
+        self.assertNotEqual(seen[0], threading.current_thread().name)
+        worker.stop()
+
+
+@unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal needs it")
+class PortalDeliveryTests(SandboxCase):
+    """`core.portal_deliver`: the clipboard keeps the text, the portal only presses the chord."""
+
+    stub = TypingTests.stub
+    failing_wtype = TypingTests.failing_wtype
+    fake_xdotool = TypingTests.fake_xdotool
+    xdotool_calls = TypingTests.xdotool_calls
+
+    def test_arabic_is_never_sent_as_keysyms(self):
+        """The structural rule: `press` only ever sees a chord name, never the transcript."""
+        self.failing_wtype()
+        self.fake_xdotool()
+        os.environ["DISPLAY"] = ":99"
+        copied = []
+        pressed = []
+
+        def press(pattern):
+            pressed.append(pattern)
+            return "pasted"
+
+        via = core.portal_deliver("مرحبا من الاختبار", press,
+                                  clipboard=lambda text: copied.append(text) or True)
+        self.assertEqual(via, "portal-pasted")
+        self.assertEqual(copied, ["مرحبا من الاختبار"])
+        self.assertEqual(pressed, ["ctrl+v"])
+        self.assertEqual(self.xdotool_calls(), [])       # nothing typed, no Ctrl+V from xdotool
+        log_text = self.read(core.log_path())
+        self.assertIn("characters via the KDE portal", log_text)
+        self.assertNotIn("مرحبا", log_text)              # the text never reaches the log
+
+    def test_the_chosen_chord_is_the_one_pressed(self):
+        pressed = []
+        core.portal_deliver("hi", lambda pattern: pressed.append(pattern) or "pasted",
+                            copied="Gtk")
+        self.assertEqual(pressed, ["ctrl+v"])
+        core.portal_deliver("hi", lambda pattern: pressed.append(pattern) or "pasted",
+                            copied="Gtk", pattern="Shift+Insert")
+        self.assertEqual(pressed, ["ctrl+v", "shift+insert"])
+
+    def test_denied_keeps_the_take_on_the_clipboard(self):
+        copied = []
+        via = core.portal_deliver("hello", lambda pattern: "denied",
+                                  clipboard=lambda text: copied.append(text) or True)
+        self.assertEqual(via, "portal-denied")
+        self.assertEqual(copied, ["hello"])
+        self.assertIn("denied the paste", self.read(core.log_path()))
+
+    def test_a_lost_or_timed_out_portal_falls_back_to_the_chain(self):
+        self.failing_wtype()
+        self.fake_xdotool()
+        os.environ["DISPLAY"] = ":99"
+        for outcome in ("lost", "timeout", "unavailable", None):
+            with open(os.path.join(self.box.root, "xdotool.txt"), "w"):
+                pass
+            via = core.portal_deliver("hello", lambda pattern, o=outcome: o,
+                                      clipboard=lambda text: True)
+            self.assertEqual(via, "pasted", outcome)
+            self.assertEqual(self.xdotool_calls(), ["key --clearmodifiers ctrl+v"], outcome)
+            self.assertIn("falling back to the clipboard chain", self.read(core.log_path()))
+
+    def test_a_raising_press_never_loses_the_take(self):
+        self.failing_wtype()
+        self.fake_xdotool()
+        os.environ.pop("DISPLAY", None)
+        def press(pattern):
+            raise RuntimeError("the worker broke")
+        via = core.portal_deliver("hello", press, clipboard=lambda text: True)
+        self.assertEqual(via, "copied")
+        self.assertIn("portal paste failed (RuntimeError)", self.read(core.log_path()))
+
+    def test_nothing_on_the_clipboard_means_no_chord(self):
+        self.failing_wtype()
+        self.stub("wl-copy", _WL_COPY_FAILS)
+        pressed = []
+        via = core.portal_deliver("hello", lambda pattern: pressed.append(pattern),
+                                  clipboard=lambda text: False)
+        self.assertIsNone(via)
+        self.assertEqual(pressed, [])                    # the chord would paste the *old* clipboard
+        self.assertIsNone(core.portal_deliver("", lambda pattern: "pasted"))
+
+    def test_the_settle_wait_is_taken_before_the_chord(self):
+        order = []
+        with mock.patch.object(core.time, "sleep", lambda seconds: order.append(seconds)):
+            core.portal_deliver("hello", lambda pattern: order.append("press") or "pasted",
+                                copied="Gtk", settle=0.6)
+        self.assertEqual(order, [0.6, "press"])
+        self.assertIn("focus to settle", self.read(core.log_path()))
+
+
+@unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal needs it")
+class PortalEngineTests(SandboxCase):
+    """`complete_delivery` books a portal paste exactly like the chain's own deliveries."""
+
+    def engine(self, fake, **kwargs):
+        # Never :8010: a developer's live app listens there and would answer the fake take itself.
+        config = self.make_config(fake.url)
+        return core.TakeEngine(config, logger=lambda msg, **_kw: core.log(msg), **kwargs)
+
+    def take(self, engine) -> core.Result:
+        self.assertIsNone(engine.start())
+        result = engine.finish()
+        self.assertEqual(result.outcome, "text", result.message)   # the take's own text
+        return result
+
+    def test_portal_pasted_is_done_pasted(self):
+        with core.FakeApp() as fake:
+            engine = self.engine(fake, clipboard=lambda text: True)
+            result = self.take(engine)
+            done = engine.complete_delivery(result, "portal-pasted")
+        self.assertEqual(done.outcome, "done-pasted")
+        self.assertEqual(done.typed_via, "portal")
+        self.assertEqual(engine.state, "done-pasted")
+        self.assertIn("via the KDE portal", self.read(core.log_path()))
+        self.assertFalse(os.path.exists(os.path.join(core.runtime_dir(), "rec.wav")))
+
+    def test_portal_denied_keeps_the_text_and_the_take(self):
+        notes = []
+        with core.FakeApp() as fake:
+            engine = self.engine(fake, clipboard=lambda text: True, notifier=notes.append)
+            result = self.take(engine)
+            done = engine.complete_delivery(result, "portal-denied")
+        self.assertEqual(done.outcome, "paste-denied")
+        self.assertEqual(done.exit_code, core.EXIT_OK)
+        self.assertEqual(done.text, result.text)         # still copyable
+        self.assertEqual(engine.state, "paste-denied")
+        self.assertIn("Not allowed to paste — press Ctrl+V", notes)
+        self.assertFalse(engine._lock.held, "the take lock is released")
+
+    def test_deliver_still_uses_the_chain(self):
+        with core.FakeApp() as fake:
+            engine = self.engine(fake, clipboard=lambda text: True)
+            self.assertIsNone(engine.start())
+            done = engine.deliver(engine.finish())       # the chain, not the portal (the app chooses)
+        self.assertIn(done.outcome, ("done-typed", "done-pasted", "done-copied"))
+        self.assertNotEqual(done.typed_via, "portal")
+
+
+@unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal needs it")
+class PasteAppTests(unittest.TestCase):
+    """The app's portal wiring, driven on a real DictateApp with a fake worker (no display)."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import gi                                    # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("PyGObject is not installed — the app module needs GTK3")
+        cls.app = app_module()
+
+    def setUp(self):
+        self._sandbox = core.sandbox()
+        self.box = self._sandbox.__enter__()
+        self.applied = []
+
+    def tearDown(self):
+        self._sandbox.__exit__(None, None, None)
+
+    def make_app(self, state: str = "idle", portal: str = "auto"):
+        instance = self.app.DictateApp([])
+        instance.config = core.Config(app_url="http://127.0.0.1:8010", paste_portal=portal,
+                                      exists=True)
+        instance.config.save()
+        instance.state = state
+        instance.no_pill = True
+        instance.paste = FakePaste()
+        instance._paste_worker = FakeWorker()
+        instance._apply_result = lambda result: self.applied.append(result)
+        return instance
+
+    def kde_wayland(self):
+        os.environ["WAYLAND_DISPLAY"] = "wayland-1"
+        os.environ["XDG_CURRENT_DESKTOP"] = "KDE"
+        self.addCleanup(os.environ.pop, "WAYLAND_DISPLAY", None)
+        self.addCleanup(os.environ.pop, "XDG_CURRENT_DESKTOP", None)
+
+    # -- the state machine -------------------------------------------------------
+    def pump(self, rounds: int = 20):
+        """Run the idle callbacks the app queued (`GLib.idle_add`) — no main loop, no window."""
+        context = GLib.MainContext.default()
+        for _ in range(rounds):
+            if not context.pending():
+                break
+            context.iteration(False)
+
+    def test_the_dialog_is_deferred_out_of_a_take(self):
+        app = self.make_app(state="listening")
+        self.kde_wayland()
+        self.assertFalse(app._paste_open_async("start"))
+        self.assertTrue(app._paste_deferred)
+        self.assertEqual(app._paste_worker.jobs, [], "Start() must never run during a take")
+        app.state = "idle"
+        app._paste_rearm()
+        self.pump()
+        self.assertFalse(app._paste_deferred)
+        self.assertIn("open", [label for label, _job, _cb in app._paste_worker.jobs])
+
+    def test_a_shortcut_that_starts_a_take_still_asks_when_it_ends(self):
+        """`whisper-dictate --toggle` starts the app straight into a take: ask once it is over."""
+        app = self.make_app(state="listening")
+        self.kde_wayland()
+        app.initial_verbs = ["--toggle"]
+        app._dispatch = lambda verb: None
+        app._first_actions()
+        self.assertTrue(app._paste_deferred)
+        self.assertEqual(app._paste_worker.jobs, [])
+        app.state = "idle"
+        app._paste_rearm()
+        self.pump()
+        self.assertEqual([label for label, _j, _c in app._paste_worker.jobs], ["open"])
+
+    def test_a_ready_session_is_the_only_one_that_pastes(self):
+        app = self.make_app()
+        app.paste.status = "ready"
+        self.assertTrue(app._portal_can_paste())
+        app.paste.status = "denied"
+        self.assertFalse(app._portal_can_paste())
+        app.paste.status = "ready"
+        app.config.paste_portal = "off"
+        self.assertFalse(app._portal_can_paste())
+
+    def test_open_done_returns_the_app_to_rest(self):
+        app = self.make_app(state="paste-waiting")
+        app._paste_open_done("ready")
+        self.assertEqual(app.paste_state, "ready")
+        self.assertEqual(app.state, "idle")
+
+    def test_open_without_a_pill_sets_waiting(self):
+        app = self.make_app()
+        self.kde_wayland()
+        self.assertTrue(app._paste_open_async("start"))
+        self.assertEqual(app.paste_state, "waiting")
+        self.assertEqual([label for label, _j, _c in app._paste_worker.jobs], ["open"])
+
+    def test_off_and_unavailable_never_open(self):
+        app = self.make_app(portal="off")
+        self.kde_wayland()
+        self.assertFalse(app._paste_open_async("start"))
+        self.assertEqual(app.paste_state, "off")
+        self.assertEqual(app._paste_worker.jobs, [])
+        app = self.make_app()                            # auto, but an X11 session
+        os.environ.pop("WAYLAND_DISPLAY", None)
+        os.environ["XDG_CURRENT_DESKTOP"] = "KDE"
+        self.addCleanup(os.environ.pop, "XDG_CURRENT_DESKTOP", None)
+        self.assertFalse(app._paste_open_async("start"))
+        self.assertEqual(app.paste_state, "unavailable")
+
+    def test_paste_done_books_the_delivery(self):
+        app = self.make_app(state="transcribing")
+        engine = FakeEngineDelivery()
+        app.paste.status = "lost"
+        app._paste_done(engine, core.Result("text", text="hello"), "portal-pasted")
+        self.assertEqual(engine.delivered, ["portal-pasted"])
+        self.assertEqual(self.applied[0].outcome, "done-pasted")
+        self.assertEqual(app.paste_state, "lost")     # a lost session re-arms at idle
+
+    def test_paste_done_without_a_result_stays_on_the_clipboard(self):
+        app = self.make_app(state="transcribing")
+        engine = FakeEngineDelivery()
+        app._paste_done(engine, core.Result("text", text="hello"), None)
+        self.assertEqual(engine.delivered, ["copied"])
+
+    # -- the delivery wiring -----------------------------------------------------
+    def test_finish_idle_pastes_through_the_portal(self):
+        """S2: the clipboard first, then only the chord — the chain never runs when it is ready."""
+        app = self.make_app(state="transcribing")
+        engine = FakeEngineDelivery()
+        app.engine = engine
+        app.paste.status = "ready"
+        copied = []
+        app._clipboard_set = lambda text: copied.append(text) or True
+        app._finish_idle(core.Result("text", text="hello"))
+        self.assertEqual(copied, ["hello"])
+        self.assertEqual(engine.chain, [], "wtype/xdotool must not run when the portal can paste")
+        self.assertEqual([label for label, _j, _c in app._paste_worker.jobs], ["paste"])
+        _label, _job, callback = app._paste_worker.jobs[0]
+        callback("portal-pasted")                        # the worker's answer, on the main loop
+        self.assertEqual(engine.delivered, ["portal-pasted"])
+        self.assertEqual(self.applied[-1].outcome, "done-pasted")
+
+    def test_finish_idle_uses_the_chain_without_a_ready_portal(self):
+        app = self.make_app(state="transcribing")
+        engine = FakeEngineDelivery()
+        app.engine = engine
+        app.paste.status = "denied"                      # not ready: today's chain, unchanged
+        app._clipboard_set = lambda text: True
+        app._finish_idle(core.Result("text", text="hello"))
+        self.assertEqual(engine.chain, ["hello"])
+        self.assertEqual(app._paste_worker.jobs, [], "no chord without a session")
+        self.assertEqual(self.applied[-1].outcome, "done-typed")
+
+    def test_a_retry_is_delivered_through_the_portal_too(self):
+        app = self.make_app(state="done-copied")
+        engine = FakeEngineDelivery()
+        app.engine = engine
+        app.paste.status = "ready"
+        app._clipboard_set = lambda text: True
+        app._deliver_or_apply(core.Result("text", text="again"))
+        self.assertEqual([label for label, _j, _c in app._paste_worker.jobs], ["paste"])
+        self.assertEqual(engine.chain, [])
+        self.assertEqual(app.state, "transcribing", "the take stays busy until the paste returns")
+
+    def test_a_denied_dialog_returns_the_app_to_rest(self):
+        app = self.make_app(state="paste-waiting")
+        app._paste_open_done("denied")
+        self.assertEqual(app.paste_state, "denied")
+        self.assertEqual(app.state, "idle")
+
+    def test_a_tray_only_app_leaves_the_waiting_header(self):
+        app = self.make_app()                            # `--no-pill`: nothing but the tray to say it
+        app.tray_refreshes = []
+        app._refresh_tray = lambda: app.tray_refreshes.append(app.paste_state)
+        self.kde_wayland()
+        self.assertTrue(app._paste_open_async("start"))
+        self.assertEqual(app.paste_state, "waiting")
+        self.assertEqual(app.state, "idle", "no pill is opened without a window")
+        app._paste_open_done("ready")
+        self.assertEqual(app.paste_state, "ready")
+        self.assertEqual(len(app.tray_refreshes), 2, "the tray must not stay on Waiting")
+
+    def test_settings_probes_the_portal_once_not_every_poll(self):
+        app = self.make_app()
+        self.kde_wayland()
+        self.assertTrue(app.paste_probe_async())
+        self.assertFalse(app.paste_probe_async(), "busy: one probe at a time")
+        app._paste_worker.jobs[0][2](("unknown", ""))     # the answer: the portal is usable
+        self.assertFalse(app.paste_probe_async(), "the 500 ms poll must not ask again")
+        self.assertEqual([label for label, _j, _c in app._paste_worker.jobs], ["probe"])
+
+    def test_a_lost_session_re_arms_once_the_result_has_drained(self):
+        app = self.make_app(state="done-pasted")
+        app.paste.status = "lost"
+        self.kde_wayland()
+        app._hide_at = time.monotonic() + 8           # the `Done · pasted` drain is still running
+        app._paste_rearm()
+        self.pump()
+        self.assertEqual(app._paste_worker.jobs, [], "no consent dialog over a draining result")
+        app._hide_at = 0.0                            # the drain ran out: the app is at rest
+        app._paste_rearm()
+        self.pump()
+        self.assertIn("open", [label for label, _j, _c in app._paste_worker.jobs])
+        self.assertEqual(app.paste_state, "waiting")
+
+    # -- Settings ----------------------------------------------------------------
+    def test_allow_now_remembers_the_choice_and_asks(self):
+        app = self.make_app(portal="off")
+        self.kde_wayland()
+        self.assertEqual(app.paste_allow(), "")
+        self.assertEqual(core.Config.load().paste_portal, "auto")
+        self.assertEqual([label for label, _j, _c in app._paste_worker.jobs], ["open"])
+        app._paste_worker.jobs[0][2]("ready")            # the worker's answer, on the main loop
+        self.assertEqual(app.paste_state, "ready")
+        self.assertEqual(app.state, "idle")
+
+    def test_allow_now_outside_kde_says_why(self):
+        app = self.make_app(portal="off")
+        os.environ.pop("WAYLAND_DISPLAY", None)
+        message = app.paste_allow()
+        self.assertIn("can't paste here", message)
+        self.assertEqual(app._paste_worker.jobs, [])
+
+    def test_revoke_writes_off_and_drops_the_grant(self):
+        app = self.make_app()
+        app.paste.status = "ready"
+        self.assertEqual(app.paste_revoke(), "")
+        self.assertEqual(core.Config.load().paste_portal, "off")
+        self.assertEqual(app.paste_state, "off")
+        self.assertEqual([label for label, _j, _c in app._paste_worker.jobs], ["revoke"])
+
+    def test_allow_now_needs_a_saved_config(self):
+        app = self.make_app()
+        app.config.exists = False
+        self.assertIn("Save the settings first", app.paste_allow())
+
+    def test_quit_closes_the_session_and_stops_the_worker(self):
+        app = self.make_app()
+        app.paste.status = "ready"
+        app.paste.session = "/org/freedesktop/portal/desktop/session/1_42/x"
+        app._close_paste_session()
+        self.assertEqual([label for label, _j, _c in app._paste_worker.jobs], ["close"])
+        self.assertTrue(app._paste_worker.stopped)
+
+
+class FakePaste:
+    """The paste client's surface as the app uses it (no D-Bus)."""
+
+    def __init__(self, status: str = "unknown"):
+        self.status = status
+        self.detail = ""
+        self.session = ""
+        self.opened = 0
+        self.chords = []
+        self.revoked = 0
+
+    def open(self):
+        self.opened += 1
+        self.status = "ready"
+        return self.status
+
+    def chord(self, pattern):
+        self.chords.append(pattern)
+        return "pasted"
+
+    def close(self):
+        self.session = ""
+
+    def revoke(self):
+        self.revoked += 1
+        self.status = "off"
+        return True
+
+    def settle_delay(self, *_args, **_kw):
+        return 0.0
+
+
+class FakeWorker:
+    def __init__(self):
+        self.jobs = []
+        self.stopped = False
+
+    def submit(self, label, job, callback=None):
+        self.jobs.append((label, job, callback))
+        return True
+
+    def stop(self, timeout: float = 2.0):
+        self.stopped = True
+
+    def connection(self):
+        return FakePortalConnection()
+
+
+class FakeEngineDelivery:
+    """`TakeEngine`'s two delivery entries: the chain (`deliver`) and the booking (`complete_delivery`)."""
+
+    def __init__(self):
+        self.delivered = []
+        self.chain = []
+
+    def deliver(self, result):
+        self.chain.append(result.text)
+        return core.Result("done-typed", text=result.text, typed_via="typed")
+
+    def complete_delivery(self, result, via):
+        self.delivered.append(via)
+        return core.Result("done-pasted" if via == "portal-pasted" else via, text=result.text)
+
+
+class PasteCopyTests(unittest.TestCase):
+    """The words the pill, the tray and Settings show (pure, no display)."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import gi                                    # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("PyGObject is not installed — the app module needs GTK3")
+        cls.app = app_module()
+
+    def test_the_waiting_pill(self):
+        model = self.app.pill_model("paste-waiting")
+        self.assertEqual((model.line1, model.line2), ("Waiting for permission…",
+                                                      "Allow Whisper Dictate to paste"))
+        self.assertIsNone(model.action, "no transcript yet, so no Copy")
+        self.assertTrue(model.spinner)
+        self.assertIsNone(model.drain, "a dialog does not time out the pill")
+        with_text = self.app.pill_model("paste-waiting", text="hello")
+        self.assertEqual(with_text.action, "Copy")
+        slow = self.app.pill_model("paste-waiting", text="hello", paste_slow=True)
+        self.assertEqual(slow.line2, "Still waiting — look behind this window")
+
+    def test_the_denied_pill(self):
+        model = self.app.pill_model("paste-denied", text="hello")
+        self.assertEqual((model.line1, model.line2), ("Not allowed to paste",
+                                                      "Copied instead — press Ctrl+V"))
+        self.assertEqual(model.action, "Copy")
+        self.assertEqual(model.tone, "error")
+        self.assertEqual(model.drain, self.app.PASTE_HIDE)
+        self.assertIsNone(self.app.pill_model("paste-denied").action)
+
+    def test_the_tray_follows_both_states(self):
+        self.assertEqual(self.app.tray_status("paste-waiting"), "transcribing")
+        self.assertEqual(self.app.tray_labels("paste-waiting")["header"],
+                         "Whisper Dictate · Waiting for permission…")
+        self.assertFalse(self.app.tray_labels("paste-waiting")["action_enabled"])
+        self.assertEqual(self.app.tray_status("paste-denied"), "error")
+        self.assertEqual(self.app.tray_labels("paste-denied")["header"],
+                         "Whisper Dictate · Not allowed to paste")
+
+    def test_the_settings_row(self):
+        ready = self.app.paste_status("ready")
+        self.assertEqual((ready["value"], ready["button"]), ("Ready", "Revoke"))
+        waiting = self.app.paste_status("waiting")
+        self.assertEqual((waiting["value"], waiting["enabled"]), ("Not allowed yet", False))
+        self.assertIn("behind this window", self.app.paste_status("waiting",
+                                                                  waiting_long=True)["hint"])
+        denied = self.app.paste_status("denied")
+        self.assertEqual((denied["value"], denied["button"]), ("Not allowed yet", "Allow now"))
+        off = self.app.paste_status("off")
+        self.assertEqual(off["value"], "Off")
+        self.assertEqual(self.app.paste_status("unknown", portal="off")["value"], "Off")
+        unavailable = self.app.paste_status("unavailable", detail="no keyboard bit")
+        self.assertEqual(unavailable["value"], "Not available")
+        self.assertIn("no keyboard bit. Install ydotool", unavailable["hint"],
+                      "the detail sentence needs its full stop before the ydotool hint")
+        self.assertIn("Install ydotool", unavailable["hint"])
+        self.assertIn("ydotool is installed", self.app.paste_status("unavailable",
+                                                                    ydotool=True)["hint"])
+
+    def test_where_the_portal_is_wanted(self):
+        kde = {"WAYLAND_DISPLAY": "wayland-1", "XDG_CURRENT_DESKTOP": "KDE"}
+        self.assertEqual(self.app.portal_wanted("auto", kde), (True, ""))
+        self.assertEqual(self.app.portal_wanted("off", kde)[0], False)
+        self.assertIn("not a Wayland session",
+                      self.app.portal_wanted("auto", {"XDG_CURRENT_DESKTOP": "KDE"})[1])
+        self.assertIn("only the KDE portal",
+                      self.app.portal_wanted("auto", {"WAYLAND_DISPLAY": "wayland-1",
+                                                      "XDG_CURRENT_DESKTOP": "GNOME"})[1])
+        self.assertEqual(self.app.portal_wanted("auto", {})[0], False)
+
+    def test_paste_waiting_long_needs_the_waiting_state(self):
+        instance = SimpleNamespace(state="paste-waiting", _paste_wait_since=time.monotonic() - 20)
+        instance.paste_waiting_long = lambda: self.app.DictateApp.paste_waiting_long(instance)
+        self.assertTrue(instance.paste_waiting_long())
+        instance.state = "idle"
+        self.assertFalse(instance.paste_waiting_long())
+
+
 class CommandLineTests(SandboxCase):
     def test_version_without_a_display(self):
         env = os.environ.copy()
@@ -3404,6 +4225,32 @@ class FakeWindowApp:
         self.config = config or core.Config(app_url="http://127.0.0.1:8010")
         self.applied = []
         self.logs = []
+        # the KDE paste row: a Settings window reads these, and nothing here talks to a portal
+        self.paste_state = "unknown"
+        self.paste_detail = ""
+        self._paste_busy = False
+        self.paste_actions = []
+
+    def paste_waiting_long(self, seconds: float = 12.0):
+        return False
+
+    def paste_row(self):
+        return app_module().paste_status(self.paste_state, portal=self.config.paste_portal)
+
+    def paste_controllable(self):
+        return True
+
+    def paste_probe_async(self):
+        self.paste_actions.append("probe")
+        return False
+
+    def paste_allow(self):
+        self.paste_actions.append("allow")
+        return ""
+
+    def paste_revoke(self):
+        self.paste_actions.append("revoke")
+        return ""
 
     def set_pill_paused(self, value):
         pass
@@ -3912,7 +4759,13 @@ def gui_probe(display: str) -> int:
                         rows.append(first.get_text())
             assert rows == ["App URL", "Password", "Model", "Language", "Max seconds",
                             "Translate target", "Stop after silence", "Mic bubble",
-                            "Dictate", "Translate"], rows
+                            "Paste at the cursor", "When to paste", "Dictate", "Translate"], rows
+            # 45f: the paste row starts as "ask KDE", and the chord defaults to Ctrl+V.
+            assert window.paste_value.get_text() == "Not allowed yet", window.paste_value.get_text()
+            assert window.paste_button.get_label() == "Allow now", window.paste_button.get_label()
+            assert "Allow now" in window.paste_hint.get_text(), window.paste_hint.get_text()
+            assert window.paste_chord.get_active_id() == "ctrl+v", window.paste_chord.get_active_id()
+            assert size.width == 500, (size.width, "the paste rows must not widen the window")
             assert window.auto_stop.get_label() == "On", window.auto_stop.get_label()
             assert window.mic_bubble.get_label() == "On", window.mic_bubble.get_label()
 
