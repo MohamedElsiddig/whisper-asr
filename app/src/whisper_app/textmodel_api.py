@@ -1,39 +1,61 @@
-"""P3.8 S5: the text model card (/api/textmodel, docs/API-CONTRACT.md).
+"""P3.8 S5 + #44 stage 3: the text model card (/api/textmodel, docs/API-CONTRACT.md).
 
 Saves on change (no Save button): a `PUT` stores the choice and answers with the same state the `GET` does.
 Detection is **on demand only** — `GET /api/textmodel/models?source=` and `POST /api/textmodel/test` are the
 only routes that can reach LM Studio/Ollama/a provider; opening the Wording tab (`GET /api/textmodel`) never
 does, and a test is the only call that costs anything.
+
+The **built-in** (#44) is the worker's: `GET`'s `builtin` object forwards the default worker's `/health`
+`text_model` block (band, figures, models, context). The four `/builtin/*` routes are the only ones that ask
+the worker to download, unload or delete — each answers with the post-action state, and the worker's own
+status and numbers are passed through (409 busy/downloading, 507 VRAM, 404 absent).
 """
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from .services import Services
 from .text_models import MAX_BASE_URL_CHARS, MAX_MODEL_CHARS, TextModelError
 
 
 class TextModelPatch(BaseModel):
-    """Partial: only what the card changed. `provider_id: ""` clears the chosen cloud provider."""
+    """Partial: only what the card changed. `provider_id: ""` clears the chosen cloud provider.
+
+    #44: `builtin_model` `"3b"|"7b"|null` (null = the worker's default), `unload_whisper` `true|false|null`
+    (null = the band's default) and `builtin_n_ctx` `8192|16384|32768|null`. Nulls clear a setting."""
     source: str | None = None
     base_url: str | None = Field(None, max_length=MAX_BASE_URL_CHARS)
     model: str | None = Field(None, max_length=MAX_MODEL_CHARS)
     provider_id: str | None = Field(None, max_length=64)
     cloud_allowed: bool | None = None
     cleanup_auto: bool | None = None
+    builtin_model: str | None = Field(None, max_length=8)
+    # Strict: `"no"` is not `false` at this boundary — the worker switch must be a real boolean.
+    unload_whisper: StrictBool | None = None
+    builtin_n_ctx: StrictInt | None = None
 
 
 class TextModelTest(BaseModel):
-    """`confirm_cloud` is the per-action confirm (D3) for a cloud test: it costs money and leaves the machine."""
+    """`confirm_cloud` is the per-action confirm (D3) for a cloud test: it costs money and leaves the machine.
+    `source` tests that panel without saving it (the card's Test button is per source; #44)."""
     confirm_cloud: bool = False
+    source: str | None = Field(None, max_length=16)
+
+
+class BuiltinDownload(BaseModel):
+    """`model` is the card key `"3b"|"7b"`; absent = the saved choice (or the worker's default)."""
+    model: str | None = Field(None, max_length=8)
 
 
 def _svc(request: Request) -> Services:
     return request.app.state.services
 
 
-def _err(status: int, message: str) -> JSONResponse:
-    return JSONResponse({"error": message, "detail": message}, status_code=status)
+def _err(status: int, message: str, payload: dict | None = None) -> JSONResponse:
+    """An error the card renders: the message under both keys the API has used, plus the worker's numbers
+    (#44d: a 507 carries `need_mb`/`free_mb`/`holders` so the red block can name them)."""
+    body = {**(payload or {}), "error": message, "detail": message}
+    return JSONResponse(body, status_code=status)
 
 
 def build_router() -> APIRouter:
@@ -41,15 +63,18 @@ def build_router() -> APIRouter:
 
     @r.get("")
     async def get_text_model(request: Request):
-        """The saved choice, whether it can work, and the four sources. No request is made to any model."""
+        """The saved choice, whether it can work, the four sources and the built-in block. No request is made
+        to any model: the built-in comes from the default worker's last /health."""
         return _svc(request).text_models.state()
 
     @r.put("")
     async def put_text_model(request: Request, body: TextModelPatch):
+        """Save on change. `builtin_n_ctx` is pushed to the worker first (#44f), so a refusal (409 busy, 507)
+        leaves nothing saved; an unreachable worker still saves it and the state says `context_pending`."""
         try:
-            return _svc(request).text_models.update(body.model_dump(exclude_unset=True))
+            return await _svc(request).text_models.save(body.model_dump(exclude_unset=True))
         except TextModelError as e:
-            return _err(e.status, str(e))
+            return _err(e.status, str(e), e.payload)
 
     @r.get("/models")
     async def text_model_models(request: Request, source: str = Query(..., max_length=32), refresh: int = 0):
@@ -58,16 +83,55 @@ def build_router() -> APIRouter:
         try:
             return await _svc(request).text_models.probe(source, refresh=bool(refresh))
         except TextModelError as e:
-            return _err(e.status, str(e))
+            return _err(e.status, str(e), e.payload)
 
     @r.post("/test")
     async def test_text_model(request: Request, body: TextModelTest | None = None):
-        """One tiny call to the configured source. `{ok, source, model, sec, error}` — a failure is a result
-        here (the card shows it), not an HTTP error, except when the source is not allowed at all (cloud off, or
-        no `confirm_cloud` for a cloud test: it is billed and leaves the machine)."""
+        """One tiny call to the configured source (`{source}` = that panel, without saving it). `{ok, source,
+        model, sec, error}` — a failure is a result here (the card shows it), not an HTTP error, except when the
+        source is not allowed at all (cloud off, or no `confirm_cloud` for a cloud test: it is billed and leaves
+        the machine) or the source is unknown (422)."""
         try:
-            return await _svc(request).text_models.test(confirm_cloud=bool(body and body.confirm_cloud))
+            return await _svc(request).text_models.test(
+                confirm_cloud=bool(body and body.confirm_cloud), source=(body.source if body else None))
         except TextModelError as e:
-            return _err(e.status, str(e))
+            return _err(e.status, str(e), e.payload)
+
+    # --- the built-in's worker routes (#44 stage 3): each answers with the post-action state ---
+    @r.post("/builtin/download")
+    async def builtin_download(request: Request, body: BuiltinDownload | None = None):
+        """Start (or report) the GGUF download. 202 with the state whether it started or was already installed
+        (the state's `download.status` says which); 409 busy/downloading, 422 an unknown model."""
+        try:
+            state = await _svc(request).text_models.builtin_action(
+                "download", (body.model if body else None))
+        except TextModelError as e:
+            return _err(e.status, str(e), e.payload)
+        return JSONResponse(state, status_code=202)
+
+    @r.post("/builtin/download/cancel")
+    async def builtin_download_cancel(request: Request):
+        """Stop a running download; 409 when nothing is running (the worker's own code)."""
+        try:
+            return await _svc(request).text_models.builtin_action("cancel")
+        except TextModelError as e:
+            return _err(e.status, str(e), e.payload)
+
+    @r.post("/builtin/unload")
+    async def builtin_unload(request: Request):
+        """Release the GGUF and its VRAM (idempotent on the worker); 409 when the GPU stays busy."""
+        try:
+            return await _svc(request).text_models.builtin_action("unload")
+        except TextModelError as e:
+            return _err(e.status, str(e), e.payload)
+
+    @r.delete("/builtin/model")
+    async def builtin_delete(request: Request, model: str | None = Query(None, max_length=8)):
+        """Delete an installed GGUF (the saved choice unless `?model=3b|7b`). 409 while it is loaded or
+        downloading, 404 when it is not there — the worker's code, passed through."""
+        try:
+            return await _svc(request).text_models.builtin_action("delete", model)
+        except TextModelError as e:
+            return _err(e.status, str(e), e.payload)
 
     return r

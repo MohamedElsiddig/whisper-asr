@@ -248,6 +248,25 @@ class NoWorker:
     async def cancel_download(self, *a, **kw) -> dict:
         raise WorkerOffline(self.reason)
 
+    # #44 stage 3: the built-in text model's worker routes
+    async def text_context(self, *a, **kw) -> dict:
+        raise WorkerOffline(self.reason)
+
+    async def text_generate(self, *a, **kw) -> str:
+        raise WorkerOffline(self.reason)
+
+    async def text_download(self, *a, **kw) -> dict:
+        raise WorkerOffline(self.reason)
+
+    async def text_cancel_download(self, *a, **kw) -> dict:
+        raise WorkerOffline(self.reason)
+
+    async def text_unload(self, *a, **kw) -> dict:
+        raise WorkerOffline(self.reason)
+
+    async def text_delete(self, *a, **kw) -> dict:
+        raise WorkerOffline(self.reason)
+
     async def aclose(self) -> None:
         pass
 
@@ -360,6 +379,11 @@ class WorkerPool:
         if row is None or not model_id:
             return None
         probe = await self.probe(row)
+        if probe.get("status") in ("offline", "auth_failed"):
+            # The worker cannot say what it has, so the job queues and the worker decides when it comes back.
+            # (Answering "not downloaded" here rejected every upload during a worker restart, and a 50 ms
+            # probe-cache hit could flip the same upload between 409 and 201.)
+            return None
         h = probe.get("health") or {}
         listed = probe.get("models") or h.get("models") or []
         for m in listed:

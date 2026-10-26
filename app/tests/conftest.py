@@ -45,6 +45,16 @@ class FakeWorker:
         self.text_reply = "OK"
         self.text_installed = True
         self.text_model = "mlx-community/Qwen2.5-3B-Instruct-4bit"
+        # #44 stage 3: the worker's `text_model` block (None = the default one below; {} = a worker that does
+        # not publish it) and its lifecycle routes
+        self.text_block: dict | None = None
+        self.text_download_calls: list[str | None] = []
+        self.text_delete_calls: list[str | None] = []
+        self.text_unloads = 0
+        self.text_route_error: Exception | None = None   # raise it from any /text/* lifecycle route
+        self.text_context_calls: list[int] = []          # #44f: the Context selector's push
+        self.text_context_error: Exception | None = None
+        self.text_download_state = {"status": "idle", "model_id": None, "bytes": 0, "total": None, "error": None}
         # P3.7: repo ids of the models downloaded on this fake worker
         self.installed = {"mlx-community/whisper-large-v3-turbo", "mlx-community/whisper-large-v3-mlx"}
         self.legacy = False      # a worker from before P3.7: /health has no `models` (ignores X-Options model)
@@ -84,13 +94,76 @@ class FakeWorker:
                 # P3.8 S5: the built-in clean-up model (Mac only)
                 "text_models": {"available": True, "installed": self.text_installed, "model": self.text_model,
                                 "loaded": False, "size_bytes": 2_100_000_000, "runtime": "metal · mlx-lm",
-                                "idle_unload_min": 5, "error": None}}
+                                "idle_unload_min": 5, "error": None},
+                # #44: the block the app forwards (band, figures, models, context) — worker-owned thresholds
+                "text_model": self._text_block()}
 
-    async def text_generate(self, system, user, max_tokens=1024, timeout=120.0):
-        self.text_calls.append({"system": system, "user": user, "max_tokens": max_tokens, "timeout": timeout})
+    def _text_block(self) -> dict:
+        """The default `text_model` block: a 24 GB Mac on unified memory (`room`), one installed 3B model.
+        Tests that need another card replace `text_block` with a full block (helper in test_text_models)."""
+        if self.text_block is not None:
+            return self.text_block
+        return {
+            "supported": True, "band": "room", "reason": "24.0 GB unified memory · both models fit",
+            "mem_kind": "unified", "gpu_name": None, "total_mb": 24576, "free_mb": 20_000, "need_mb": 3212,
+            "min_total_mb": 6000, "tight_total_mb": 11500, "large_total_mb": 16000, "headroom_mb": 4500,
+            "whisper_mb": 1500, "whisper_worst_mb": 2944, "n_ctx": None, "max_input_chars": None,
+            "safe_batch_chars": None, "context_options": [],
+            "runtime": {"name": "mlx-lm", "installed": True, "error": None, "n_ctx": None, "n_ctx_options": []},
+            "model": self.text_model, "loaded": None, "evicted_whisper": False,
+            "unload_whisper": False, "unload_default": False,
+            "models": [{"id": self.text_model, "label": "qwen2.5-3b-instruct", "quant": "4bit",
+                        "size_bytes": 2_100_000_000, "peak_mb": 2100, "need_mb": 3212, "kv_mb": None,
+                        "min_total_mb": 6000, "installed": self.text_installed, "default": True,
+                        "allowed": True, "download": dict(self.text_download_state)}]}
+
+    async def text_generate(self, system, user, max_tokens=1024, timeout=120.0, model=None,
+                            unload_whisper=None):
+        self.text_calls.append({"system": system, "user": user, "max_tokens": max_tokens, "timeout": timeout,
+                                "model": model, "unload_whisper": unload_whisper})
         if self.text_fail:
             raise WorkerError(self.text_fail)
         return self.text_reply
+
+    def _text_route(self):
+        if self.text_route_error is not None:
+            raise self.text_route_error
+
+    async def text_download(self, model_id=None):
+        self.text_download_calls.append(model_id)
+        self._text_route()
+        self.text_download_state = {"status": "running", "model_id": model_id, "bytes": 0,
+                                    "total": 2_104_932_768, "error": None}
+        return {"download": dict(self.text_download_state)}
+
+    async def text_cancel_download(self):
+        self._text_route()
+        self.text_download_state = {"status": "cancelled",
+                                    "model_id": self.text_download_state.get("model_id"),
+                                    "bytes": 0, "total": 2_104_932_768, "error": None}
+        return {"download": dict(self.text_download_state)}
+
+    async def text_unload(self):
+        self.text_unloads += 1
+        self._text_route()
+        return {"ok": True, "loaded": False, "freed_mb": 3212, "was_loaded": True}
+
+    async def text_context(self, n_ctx):
+        """#44f: the worker really switches (its block's `n_ctx` is what a clean-up runs with)."""
+        self.text_context_calls.append(n_ctx)
+        if self.text_context_error is not None:
+            raise self.text_context_error
+        block = self._text_block()
+        previous = block.get("n_ctx")
+        block["n_ctx"] = n_ctx
+        self.text_block = block
+        return {"ok": True, "n_ctx": n_ctx, "previous_n_ctx": previous, "unloaded": False,
+                "evicted_whisper": False, "text_model": dict(block)}
+
+    async def text_delete(self, model_id=None):
+        self.text_delete_calls.append(model_id)
+        self._text_route()
+        return {"ok": True, "removed": model_id}
 
     async def set_config(self, idle):
         self.config_calls.append(idle)

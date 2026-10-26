@@ -28,7 +28,7 @@ from .variants import VariantService
 from .providers import ProviderClients, ProviderStore
 from .runner import JobRunner
 from .search import SearchIndex
-from .text_models import BUILTIN_OFFLINE, BUILTIN_UNAVAILABLE, TextModelService
+from .text_models import BUILTIN_NO_BLOCK, BUILTIN_OFFLINE, TextModelService
 from .uploads import ParsedUpload, UploadError, check_free_space, receive_upload
 from .vocabulary import BUDGET_CHARS, Vocabulary, VocabularyStore
 from .worker_client import TranscriptionWorker, WorkerBusy, WorkerError
@@ -107,13 +107,17 @@ class Services:
         self.providers.seed_from_env(settings)
         # One credential-free clients object for cloud generation and model lists (tests inject fakes).
         self.provider_clients = provider_clients or ProviderClients()
-        # P3.8 S5: the selectable text model (LM Studio / Ollama / the Mac's built-in / cloud) and clean up.
+        # P3.8 S5 + #44: the selectable text model (LM Studio / Ollama / the worker's built-in / cloud) and
+        # clean up. The built-in's band and numbers are the worker's (`/health` `text_model`); the app only
+        # forwards them and adds the owner's saved choice.
         self.text_models = TextModelService(
             self.runtime_settings, self.providers, self.provider_clients,
             write_setting=lambda k, v: self.db.set_setting(k, v),
             read_setting=lambda k, d=None: self.db.get_setting(k, d),
             builtin_fn=self._builtin_text_generate, builtin_state=self._builtin_text_state,
-            builtin_info=lambda: (self.health.last or {}).get("text_models"))
+            builtin_info=self._builtin_text_info, builtin_block=self._builtin_text_block,
+            builtin_action=self._builtin_text_action, builtin_context=self._builtin_text_context,
+            builtin_refresh=self._refresh_worker_health)
         self.cleanup = CleanupService(self.db, self.store, self.text_models, self.runner.publish)
         self.store.cleanup = self.cleanup
         # P3.8 S6: saved line edits — the stored text, the search index, learning and the clean-up's stale mark.
@@ -274,6 +278,9 @@ class Services:
                      # the owner allows it (D3); clean up stays manual unless `cleanup_auto` is turned on (D8).
                      text_model_source="lmstudio", text_model_base_url="", text_model_name="",
                      text_model_provider_id=None, text_model_cloud_allowed=False, cleanup_auto=False,
+                     # #44: the built-in's saved choice (None = the worker's default row), the switch (None =
+                     # the band's default) and the context preference (None = the worker's TEXT_N_CTX)
+                     builtin_model=None, unload_whisper=None, builtin_n_ctx=None,
                      # P3.8 S7: meaning search is opt-in and off by default (owner decision D2); enabling it
                      # does not start a 4-minute build — the Search page's `Build index` does (design #41d).
                      search_semantic=False, search_embed_model=EMBED_MODEL)
@@ -319,34 +326,69 @@ class Services:
                    text_model_provider_id=self.db.get_setting("text_model_provider_id"),
                    text_model_cloud_allowed=bool(self.db.get_setting("text_model_cloud_allowed", False)),
                    cleanup_auto=bool(self.db.get_setting("cleanup_auto", False)),
+                   # #44 the built-in's saved choice (validated by TextModelService.update / the API models)
+                   builtin_model=self.db.get_setting("builtin_model"),
+                   unload_whisper=self.db.get_setting("unload_whisper"),
+                   builtin_n_ctx=self.db.get_setting("builtin_n_ctx"),
                    # P3.8 S7 meaning search (validated by EmbeddingIndex.model / PUT /api/settings)
                    search_semantic=bool(self.db.get_setting("search_semantic", False)),
                    search_embed_model=self.db.get_setting("search_embed_model", EMBED_MODEL),
                    access_password_set=self.auth.password_set)
         return out
 
-    # --- built-in text model (P3.8 S5; Mac only — owner decision D1) ---
+    # --- built-in text model (#44: decided by the card the worker runs on, never by the platform) ---
+    def _builtin_text_block(self) -> dict | None:
+        """The default worker's `/health` `text_model` block — the only source of the band and its numbers.
+        None when the worker is offline or does not publish one (the card then says why, honestly)."""
+        if not self.health.online:
+            return None
+        block = (self.health.last or {}).get("text_model")
+        return block if isinstance(block, dict) else None
+
     def _builtin_text_state(self) -> tuple[bool, str | None]:
-        """(can this machine run the built-in text model, why not). Requires a **positive MLX signal** from the
-        default worker: a native row whose /health says `backend="mlx"` (or lists `text_models`). The CUDA
-        worker's /health carries no `backend` key on older builds, so "not cuda" is never read as "MLX": a GPU
-        worker (or a plain OpenAI-compatible server) must not be offered a second model next to Whisper (D1)."""
-        row = self.workers.default()
-        if row is None or row["kind"] != "native" or not row["enabled"]:
-            return False, BUILTIN_UNAVAILABLE
-        last = self.health.last if self.health.online else {}
-        if last.get("backend") == "cuda" or str(last.get("device") or "").strip().lower() == "cuda":
-            return False, BUILTIN_UNAVAILABLE
-        if last.get("backend") != "mlx" and not isinstance(last.get("text_models"), dict):
-            return False, BUILTIN_OFFLINE          # a native row that is not answering (yet)
+        """The coarse fallback for `TextModelService` when there is no block at all. The band, the model rows
+        and every threshold come from the worker's own block; this only names *why* it is missing."""
+        if not self.health.online:
+            return False, BUILTIN_OFFLINE
+        if self._builtin_text_block() is None:
+            return False, BUILTIN_NO_BLOCK
         return True, None
 
-    def _builtin_text_available(self) -> bool:
-        return self._builtin_text_state()[0]
+    def _builtin_text_info(self) -> dict | None:
+        """The selected built-in model, for the clean-up row and a translation's `model` label (display only)."""
+        b = self.text_models.builtin()
+        row = self.text_models.builtin_row(b)
+        return {"installed": bool((row or {}).get("installed")), "model": (row or {}).get("label") or b.get("model"),
+                "loaded": b.get("loaded")}
 
-    async def _builtin_text_generate(self, system: str, user: str, max_tokens: int, timeout: float) -> str:
-        return await self.pool.default_client().text_generate(system, user, max_tokens=max_tokens,
-                                                             timeout=timeout)
+    async def _builtin_text_generate(self, system: str, user: str, max_tokens: int, timeout: float,
+                                     model: str | None = None, unload_whisper: bool | None = None) -> str:
+        return await self.pool.default_client().text_generate(
+            system, user, max_tokens=max_tokens, timeout=timeout, model=model, unload_whisper=unload_whisper)
+
+    async def _builtin_text_action(self, action: str, model_id: str | None = None) -> dict:
+        """One built-in worker route (#44 stage 3). The client's own exceptions carry the worker's status and
+        numbers (`WorkerStatusError`), which `TextModelService.builtin_action` passes through."""
+        client = self.pool.default_client()
+        if action == "download":
+            return await client.text_download(model_id)
+        if action == "cancel":
+            return await client.text_cancel_download()
+        if action == "unload":
+            return await client.text_unload()
+        if action == "delete":
+            return await client.text_delete(model_id)
+        raise ValueError(f"unknown built-in text model action: {action}")
+
+    async def _builtin_text_context(self, n_ctx: int) -> dict:
+        """#44f: push the built-in's context to the default worker (it drops a resident model, so the next
+        clean-up loads at the new size). `TextModelService.push_context` maps the worker's refusals."""
+        return await self.pool.default_client().text_context(n_ctx)
+
+    async def _refresh_worker_health(self) -> None:
+        """Re-read the default worker's /health after a built-in action, so the route answers with the
+        post-action state (a download that just started, a model that just went)."""
+        await self.health.refresh()
 
     def sweep_now(self) -> dict[str, list[str]]:
         return retention.sweep(self.store, self.runtime_settings(), data_dir=self.settings.data_dir,

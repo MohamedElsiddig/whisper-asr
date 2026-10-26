@@ -1013,21 +1013,30 @@ documents follow the Original/Cleaned switch).
 - **Detection is on demand only.** `GET /api/textmodel` never calls a model or a local server; only
   `GET /api/textmodel/models?source=` and `POST /api/textmodel/test` do (local detection is cached 60 s,
   `refresh=1` bypasses the cache). `test` is the only call that costs anything.
-- **The built-in is Mac-only:** on the CUDA/Linux app the source is still listed with `available: false` and
-  the VRAM reason; the app must select it only when `available` is true. The backend decides this from a
-  **positive MLX signal** — the default worker is a native row whose `/health` says `backend: "mlx"` (or lists
-  `text_models`) — never from "not cuda": a GPU worker that omits `backend` (our CUDA worker did, before this
-  stage) and a plain OpenAI-compatible server both stay unavailable. A native row that is not answering says
-  "The Mac's worker is not answering…" instead of the VRAM copy. `/api/health` →
-  `features.builtin_text_model` carries the same answer, and the CUDA worker's `/health` now sends
-  `backend: "cuda"` explicitly.
+- **The built-in is decided by the card, not the platform (#44, supersedes "Built-in runs on the Mac").** The
+  default worker's `/health` carries a `text_model` block; `GET /api/textmodel`'s `builtin` object forwards it
+  (`band` `off|swap|room|unknown`, `reason`, the memory figures, the model rows, the context options) and the
+  **app never recomputes a band or a threshold**. `available` is the app's own answer — the block exists and the
+  worker says `swap` or `room`; a card with no room (`off`), unreadable memory (`unknown`), an offline worker
+  ("The worker is not answering…") or a worker that publishes no block ("This worker does not report a built-in
+  text model…") is `available: false` with that reason. A model still to download, or a runtime that cannot load
+  it yet, keeps `available: true` (`sources[].available`) but makes `ready: false` with its own reason, so the
+  card can offer `Download`. `/api/health` → `features.builtin_text_model` means *a clean-up can run right now*
+  (eligible card, a working runtime, the selected model installed). The Mac publishes the **same** block
+  (`mem_kind: "unified"`, `band: "room"`, the same bands — owner decision 8), so Built-in works there too; a
+  worker that publishes **no** block at all (an app/worker pair from before this change) counts as *not
+  publishing* it, so Built-in stays unavailable with that reason rather than a platform guess.
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| GET | `/api/textmodel` | | `TextModelState` — the saved choice, `ready`/`reason`, the four sources. No request |
-| PUT | `/api/textmodel` | partial `{source?, base_url?, model?, provider_id?, cloud_allowed?, cleanup_auto?}` | `TextModelState` (saves on change, no Save button). 422 bad source/URL/model/provider, non-bool switch |
+| GET | `/api/textmodel` | | `TextModelState` — the saved choice, `ready`/`reason`, the four sources, the `builtin` block. No request |
+| PUT | `/api/textmodel` | partial `{source?, base_url?, model?, provider_id?, cloud_allowed?, cleanup_auto?, builtin_model?, unload_whisper?, builtin_n_ctx?}` | `TextModelState` (saves on change, no Save button). 422 bad source/URL/model/provider, non-bool switch, an unknown built-in key or context; **409** a `7b` on a card under 16 GB (the card's sentence); for `builtin_n_ctx` the **worker's** status: 409 busy, 507 not enough VRAM (with its numbers), 502 an unexpected failure — and then nothing was saved |
 | GET | `/api/textmodel/models?source=lmstudio\|ollama\|builtin\|cloud` | `refresh=1` | `TextModelProbe` (detection + model list). 422 unknown source; 409 for cloud without a key |
-| POST | `/api/textmodel/test` | optional `{confirm_cloud: true}` | `{ok, source, model, sec, error}` — a failed test is a result (200), not an HTTP error; 409 when the cloud is off **or** `confirm_cloud` is missing for a cloud test |
+| POST | `/api/textmodel/test` | optional `{confirm_cloud?: true, source?: "lmstudio"\|"ollama"\|"builtin"\|"cloud"}` | `{ok, source, model, sec, error}` — a failed test is a result (200), not an HTTP error; 409 when the cloud is off **or** `confirm_cloud` is missing for a cloud test; 422 an unknown `source`. `source` tests that panel **without saving it** (the card's Test is per source); `source="builtin"` → the worker's `POST /text/generate` (a tiny prompt) |
+| POST | `/api/textmodel/builtin/download` | `{model?: "3b"\|"7b"}` (absent = the saved choice) | **202** `TextModelState`. 409 the worker's refusal (busy, already downloading, a 7B under 16 GB), 507 VRAM with its numbers, 422 an unknown key |
+| POST | `/api/textmodel/builtin/download/cancel` | — | `TextModelState`; 409 when nothing is running (the worker's own code) |
+| POST | `/api/textmodel/builtin/unload` | — | `TextModelState`; 409 when the GPU stays busy |
+| DELETE | `/api/textmodel/builtin/model` | `?model=3b\|7b` (absent = the saved choice) | `TextModelState`; 409 while it is loaded/downloading or the GPU stays busy, 404 not installed — the worker's code, passed through |
 | POST | `/api/jobs/{id}/cleanup` | optional `{confirm_cloud: true}` | `Job` (202). 404 unknown job/A-B run; 409 not finished, already running, no text model, or the cloud needs its switch + confirm |
 | GET | `/api/jobs/{id}/cleanup` | | `Cleanup` (polling; the job payload and SSE `job` events carry the same object). 404 unknown job or no clean-up |
 | DELETE | `/api/jobs/{id}/cleanup` | | 204 — removes only the cleaned copy (a running run is cancelled); 404 when there is none |
@@ -1037,19 +1046,57 @@ documents follow the Original/Cleaned switch).
 interface TextModelState {
   source: "lmstudio" | "ollama" | "builtin" | "cloud";
   base_url: string | null;      // the local source's URL; null for builtin/cloud
-  model: string;                // "" = not chosen yet
+  model: string;                // "" = not chosen yet (the Built-in's model is `builtin.model`)
   provider_id: string | null; cloud_allowed: boolean; cleanup_auto: boolean;
   ready: boolean;               // can a clean-up run with this configuration right now (no request)
-  reason: string | null;        // "No model selected." / the cloud-off copy / the Built-in VRAM reason
+  reason: string | null;        // "No model selected." / the cloud-off copy / the Built-in reason
   sources: { id: string; label: string; available: boolean; reason: string | null }[];
+  builtin: BuiltinTextModel;    // #44: the worker's own block, forwarded
+}
+interface BuiltinTextModel {    // every number is the worker's; the app adds available/model/unload/risk
+  available: boolean;           // the card is eligible (band swap|room) and a block exists
+  supported: boolean;           // the worker's runtime is wired (llama.cpp / mlx-lm)
+  band: "off" | "swap" | "room" | "unknown";
+  reason: string | null;        // the worker's verdict, e.g. "8.0 GB VRAM · fits if Whisper is unloaded"
+  mem_kind: "vram" | "unified" | null; gpu_name: string | null;
+  total_mb: number | null; free_mb: number | null; need_mb: number | null;
+  whisper_mb: number | null;    // what a swap releases right now
+  whisper_worst_mb: number | null; headroom_mb: number | null;
+  runtime: { name: string | null; installed: boolean; error: string | null; n_ctx: number | null;
+             n_ctx_options: number[]; max_input_chars: number | null; safe_batch_chars: number | null };
+  n_ctx: number | null;         // what the worker actually runs (TEXT_N_CTX on the CUDA worker; the Mac's
+                                // /text/context budget, 16K by default)
+  n_ctx_saved: 8192 | 16384 | 32768 | null;   // the app's saved preference (null = the worker's default)
+  context_pending: boolean;     // the saved preference is not what the worker runs (refused while away, or the
+                                // worker restarted): saved, not applied
+  download_supported: boolean;  // false on a worker with no download route (the Mac): the card must not offer one
+  context_options: { n_ctx: number; kv_mb: number | null; total_mb: number | null;
+                     default: boolean; active: boolean }[];
+  models: { id: string; label: string; key: "3b" | "7b" | string; default: boolean;
+            quant: string | null; size_bytes: number | null; peak_mb: number | null; need_mb: number | null;
+            kv_mb: number | null; min_total_mb: number | null; installed: boolean;
+            download: { status: "idle" | "running" | "done" | "failed" | "cancelled";
+                        bytes: number; total: number | null; error: string | null };
+            disabled_reason?: string }[];
+  model: "3b" | "7b" | null;    // the saved (or the worker's default) choice; `models[].id` is the worker's id
+  loaded: string | null;        // the resident GGUF's id
+  evicted_whisper: boolean;     // the last generate released Whisper (the next transcription reloads it)
+  unload_whisper: boolean | null;   // the effective switch: the saved value, else the band's default
+  unload_default: boolean | null;   // the band's default, from the worker
+  risk: boolean;                // band === "swap" && unload_whisper === false: accepted, but it can fail
+  error: string | null;         // the last built-in clean-up failure (e.g. the VRAM-short copy)
+  error_detail: { code: string | null; message: string; need_mb: number | null; free_mb: number | null;
+                  holders: { name: string; mb: number }[] } | null;
 }
 interface TextModelProbe {
   source: string; available: boolean; running: boolean;
-  models: { id: string; name: string; context_tokens: number | null; loaded: boolean | null }[];
+  models: { id: string; name: string; context_tokens: number | null; loaded: boolean | null;
+            key?: string; installed?: boolean }[];   // key/installed only for source=builtin (#44)
   detail: string | null;        // "No answer from host.docker.internal:1234 — is the local server on?",
                                 // or "<host> is running, but <url>/models answered 404 — check the Base URL…"
                                 // when the server answers at its root but not at /v1/models (models: [])
   cached: boolean; fetched_at: string; source_kind: "local" | "worker" | "provider";
+  band?: "off" | "swap" | "room" | "unknown";   // source=builtin: the worker's band, as in `builtin.band`
   base_url?: string; info?: object; provider_id?: string; provider_label?: string;
 }
 interface Cleanup {
@@ -1119,6 +1166,25 @@ interface CleanedSegment {        // JobDetail.segments_cleaned, aligned with se
   **written only** through `PUT /api/textmodel` (which validates them); `PUT /api/settings` ignores them. The
   per-source base URLs are kept in an internal `text_model_base_urls` map, so switching LM Studio ↔ Ollama and
   back restores a custom URL; `base_url: ""` restores the selected source's default.
+- **The built-in's own three settings (#44)** follow the same rule: `builtin_model` (`"3b"|"7b"|null`),
+  `unload_whisper` (`true|false|null`) and `builtin_n_ctx` (`8192|16384|32768|null`) are read through
+  `GET /api/settings` and written only through `PUT /api/textmodel`; `null` clears each back to the worker's
+  default. **A context choice is pushed, not just saved** (44f): `PUT {builtin_n_ctx: n}` calls the default
+  worker's `POST /text/context` **first** — the worker drops a resident model, so the next clean-up really loads
+  at the new size ("Changing the context reloads the model") — then stores it and answers with the state read
+  from the worker. A worker refusal (409 busy, 507 with `need_mb`/`free_mb`, 502) is passed through and
+  **nothing is saved**; a worker that cannot be reached — or one from before this route, which answers 404 — is
+  not an error: the preference is saved and `builtin.context_pending` is `true` while `builtin.n_ctx` stays what
+  the worker runs. `builtin_n_ctx: null` pushes nothing (the worker keeps the context it has).
+- **Built-in guards and errors (#44).** `builtin_model: "7b"` on a card whose `total_mb` is under the model
+  row's `min_total_mb` (16 000 MB) is refused **409** with exactly
+  `7B needs 16 GB VRAM — this card has 12.0 GB.` (`unified memory` on a Mac, never `VRAM`). An unreadable card
+  (`total_mb: null`) is not refused — the worker decides at load time. `unload_whisper: false` on a `swap` card
+  is **accepted** and reported as `risk: true` (the card shows the amber "may fail" line). A worker **507**
+  (`vram_insufficient`) keeps its status and passes `need_mb`/`free_mb`/`holders`/`message` through in the error
+  body; a background clean-up that hit one is remembered and re-published as `builtin.error` +
+  `error_detail`, cleared by a successful generate or by turning `unload_whisper` on. A worker **409** (busy,
+  loaded, downloading) and **404** (not installed) are passed through with the worker's own code.
 - **A local base URL always ends in `/v1`** (LM Studio and Ollama serve their OpenAI-compatible API there).
   `http://host:1234`, `http://host:1234/` and `http://host:1234/v1/` are all normalised to
   `http://host:1234/v1` — at save and when read — and the normalised value is what `TextModelState.base_url`
@@ -1129,12 +1195,31 @@ interface CleanedSegment {        // JobDetail.segments_cleaned, aligned with se
   the same `POST /text/generate` contract with llama.cpp and its own lifecycle (below). Mac:
   `POST /text/generate` `{system, user, max_tokens}` → `{text, model, sec}`; 409
   `busy: a transcription is running` while Whisper holds the GPU (the text model is outside `WORKER_MAX_LOADED`,
-  so the two never run together), 503 `text_model_not_found` when the model folder is missing, 500 on a
-  load/generation error. `/health` carries
-  `text_models: {available, installed, model, path, loaded, size_bytes, idle_unload_min, runtime, error}`.
-  Availability is the model folder only; the model is loaded on the first call and
-  unloaded after `TEXT_IDLE_UNLOAD_MIN` (5) idle minutes; `TEXT_MODEL_ID` defaults to
-  `mlx-community/Qwen2.5-3B-Instruct-4bit`.
+  so the two never run together), 413 a `system`/`user`/`max_tokens` that does not fit the active context (see
+  below; never a silent truncation), 503 `text_model_not_found` when the model folder is missing, 500 on a
+  load/generation error. `/health` carries the same **`text_model`** block the CUDA worker publishes (C1), with
+  what a Mac can honestly answer:
+  `{supported, band: "room", reason, mem_kind: "unified", gpu_name, total_mb (unified memory), free_mb,
+  min_total_mb/headroom_mb/need_mb/whisper_mb/whisper_worst_mb: null, n_ctx, max_input_chars, safe_batch_chars,
+  context_options: [], runtime: {name: "mlx-lm", installed, version, n_ctx, n_ctx_options, error}, model,
+  models: [{id, label, quant, size_bytes, installed, default, allowed, download}], download_supported: false,
+  download, loaded, evicted_whisper: false, unload_whisper: false, unload_default: false, error}`.
+  `band` is always `room`: on unified memory the ~2 GB model sits next to Whisper, so nothing has to be unloaded
+  and no threshold applies (owner decision 8). `supported` is the runtime probe (mlx-lm importable), so a Mac
+  that lacks it reports a Built-in that cannot load rather than an unavailable one. `download_supported` is
+  `false`: the native worker has **no** download route — the folder must already be there, and the app answers
+  409 with "copy it into the worker's models folder" instead of sending the card at a 404.
+  The older `text_models: {available, installed, model, path, loaded, idle_unload_min, n_ctx, size_bytes,
+  runtime, error}` object stays for apps that predate the block. Availability is the model folder only; the
+  model is loaded on the first call and unloaded after `TEXT_IDLE_UNLOAD_MIN` (5) idle minutes; `TEXT_MODEL_ID`
+  defaults to `mlx-community/Qwen2.5-3B-Instruct-4bit`.
+- **Context on the Mac** (`POST /text/context` `{n_ctx}` → `{ok, n_ctx, previous_n_ctx, unloaded,
+  evicted_whisper: false, text_model}`; 400 an unknown value, 409 while a transcription runs, 503 before the
+  state exists). mlx-lm fixes a model's context when it is built, so the choice is the **request budget**:
+  `text/generate` is measured against it (413 past it, never truncated) and `max_input_chars` /
+  `safe_batch_chars` are derived from it (15 360 / 31 744 / 64 512 and 6 912 / 15 104 / 31 488 characters, the
+  same figures as the CUDA worker). A resident model is dropped on a change so the next clean-up starts at the
+  new budget; Whisper is never released (unified memory), so `evicted_whisper` is always false.
 
 ### CUDA worker: built-in text model routes (#44, stage 2 built 2026-10-24, C1 context fix 2026-10-24)
 
@@ -1146,6 +1231,7 @@ volume), never the Hugging Face cache.
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | POST | `/text/generate` | `{system, user, max_tokens?, model?, unload_whisper?}` | `{text, model, sec, evicted_whisper, risk}` |
+| POST | `/text/context` | `{n_ctx: 8192\|16384\|32768}` | `{ok, n_ctx, previous_n_ctx, unloaded, evicted_whisper: false, text_model}`; 400 an unknown value, 409 busy |
 | POST | `/text/unload` | — | `{ok, loaded: false, freed_mb, was_loaded}` (idempotent) |
 | POST | `/text/download` | `{model_id?}` (`model` accepted) | 202 `{download: {status, model_id, bytes, total, error, started_at, finished_at}}`; **200** when it was already installed (nothing fetched) |
 | POST | `/text/download/cancel` | — | `{download: …}`; 409 when nothing is running |
@@ -1157,7 +1243,7 @@ volume), never the Hugging Face cache.
   which is what makes an 8 GB card work; `false` on `room`). An explicit `false` on a `swap` card is **honoured**
   and answers `risk: true`; `evicted_whisper` says whether this request released Whisper (the next transcription
   then pays its ~4 s reload). One GGUF is resident at a time: asking for another unloads the first.
-- **Context (`TEXT_N_CTX` 8192 / 16384 / 32768, default 16384; worker setting, per-model later).** It is the
+- **Context (`TEXT_N_CTX` 8192 / 16384 / 32768, default 16384; `POST /text/context` sets it).** It is the
   llama.cpp context of the loaded GGUF and the single source of every derived limit — the longest accepted
   `user` and the reply ceiling. `/health` publishes `text_model.n_ctx`, `text_model.max_input_chars` (the hard
   413 bound with an empty system: 15 360 / 31 744 / 64 512 characters), `text_model.safe_batch_chars` (what
@@ -1170,6 +1256,13 @@ volume), never the Hugging Face cache.
   576 / 1152 / 2304, peak `base_mb + kv_mb` 2636 / 3212 / 4364 MB; the 7B is an estimate at the same
   per-KV-element cost, 896 / 1792 / 3584 MB. A request that does not fit the active context is **413, never
   truncated**, and the app splits its batches to `max_input_chars`.
+  `POST /text/context` is what the console's Context selector pushes (44f): it takes the same `_model_lock` as
+  a transcription (409 `busy: the GPU is transcribing right now; change the context when the job finishes`),
+  **unloads a resident GGUF** — llama.cpp fixes its context at load time, so the next clean-up really loads at
+  the new size — sets `n_ctx` and answers the fresh `text_model` block with `previous_n_ctx` and
+  `unloaded`. It never releases Whisper (`evicted_whisper: false`): nothing is loaded by a context change, and
+  the next `/text/generate` decides that. `TEXT_N_CTX` is only the startup default; the pushed value lives in
+  the process and is lost on a restart (the app then reports `context_pending`).
 - **Errors:** `400` malformed body / unknown model / `max_tokens` not a positive integer, `413` `system` over
   8 000 characters, `user` over the active context's budget, or a `max_tokens` that leaves no room for the
   reply (the message names the real limits), `409` `{"error": "busy: the GPU is transcribing right now; clean up

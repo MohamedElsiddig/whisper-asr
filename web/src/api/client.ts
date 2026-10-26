@@ -280,6 +280,14 @@ export const api = {
   /** The cloud test is billed and leaves the machine: it needs the same per-action confirm as a clean-up. */
   testTextModel: (confirmCloud = false) =>
     req<TextModelTest>("/api/textmodel/test", confirmCloud ? json("POST", { confirm_cloud: true }) : { method: "POST" }),
+  // Change 44 (review S8): the Built-in panel's three writes belong to the same card, so they go through
+  // `req` too — a 401 must raise the app's "Reload to sign in" banner like every other call. The bodies are
+  // read by lib/vram.ts (`builtinFromResponse`) and lib/builtin.ts (`normaliseTest`).
+  textModelBuiltinDownload: (model?: string) =>
+    req<unknown>("/api/textmodel/builtin/download", json("POST", model ? { model } : {})),
+  textModelBuiltinCancelDownload: () =>
+    req<unknown>("/api/textmodel/builtin/download/cancel", json("POST", {})),
+  textModelBuiltinTest: () => req<unknown>("/api/textmodel/test", json("POST", { source: "builtin" })),
   // P3.8 · S5 (change 38): clean up a finished transcript, read its state, drop the cleaned copy, and say
   // which copy the exports/documents use. 409 when no text model is set up; cloud needs confirm_cloud.
   cleanup: (id: string, confirmCloud = false) =>

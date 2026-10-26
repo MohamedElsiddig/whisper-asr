@@ -45,6 +45,18 @@ class WorkerModelNotInstalled(WorkerError):
     fails with a clear message; the worker and other jobs are unaffected."""
 
 
+class WorkerStatusError(WorkerError):
+    """A built-in text model call (#44) failed with a status the card must see, and usually numbers too:
+    507 `vram_insufficient` carries `need_mb`/`free_mb`/`holders`/`message`, 503 `text_model_not_found`,
+    413 a prompt too long for the context, 500 a generation error. `WorkerBusy`, `WorkerOffline` and
+    `WorkerAuthError` keep their own meaning."""
+
+    def __init__(self, message: str, status: int, body: dict | None = None):
+        super().__init__(message)
+        self.status = status
+        self.body = body or {}
+
+
 class TranscriptionWorker(Protocol):
     async def health(self) -> dict: ...
     async def set_config(self, idle_unload_min: float) -> dict: ...
@@ -54,7 +66,13 @@ class TranscriptionWorker(Protocol):
                          task: str = "transcribe") -> dict: ...
     async def detect(self, pcm_path: str, start_byte: int, length: int, model: str | None = None) -> dict: ...
     async def text_generate(self, system: str, user: str, max_tokens: int = 1024,
-                            timeout: float = 120.0) -> str: ...
+                            timeout: float = 120.0, model: str | None = None,
+                            unload_whisper: bool | None = None) -> str: ...
+    async def text_download(self, model_id: str | None = None) -> dict: ...
+    async def text_cancel_download(self) -> dict: ...
+    async def text_unload(self) -> dict: ...
+    async def text_context(self, n_ctx: int) -> dict: ...
+    async def text_delete(self, model_id: str | None = None) -> dict: ...
     async def aclose(self) -> None: ...
 
 
@@ -154,16 +172,80 @@ class WorkerClient:
                                    headers=headers)
 
     async def text_generate(self, system: str, user: str, max_tokens: int = 1024,
-                            timeout: float = 120.0) -> str:
-        """The native Mac worker's built-in text model (P3.8 S5): mlx-lm, loaded on demand, unloaded when idle.
-        A CUDA worker does not implement it (owner decision D1), so callers check availability first."""
-        body = await self._request("POST", "/text/generate",
-                                   json={"system": system, "user": user, "max_tokens": max_tokens},
-                                   timeout=httpx.Timeout(timeout, connect=5.0))
-        text = body.get("text") if isinstance(body, dict) else None
+                            timeout: float = 120.0, model: str | None = None,
+                            unload_whisper: bool | None = None) -> str:
+        """The worker's built-in text model (P3.8 S5, #44 stage 3): mlx-lm on the Mac, llama.cpp on the CUDA
+        worker. `model` picks the GGUF (None = the worker's default); `unload_whisper=None` keeps the worker's
+        band default. A VRAM refusal (507) keeps its numbers in `WorkerStatusError.body` for the card."""
+        payload = {"system": system, "user": user, "max_tokens": max_tokens}
+        if model:
+            payload["model"] = model
+        if unload_whisper is not None:
+            payload["unload_whisper"] = bool(unload_whisper)
+        status, body = await self._text_request("POST", "/text/generate", json=payload,
+                                                timeout=httpx.Timeout(timeout, connect=5.0))
+        body = self._text_or_raise(status, body)
+        text = body.get("text")
         if not isinstance(text, str) or not text.strip():
             raise WorkerError("the built-in text model returned no text")
         return text
+
+    async def text_download(self, model_id: str | None = None) -> dict:
+        status, body = await self._text_request("POST", "/text/download",
+                                                json={"model_id": model_id} if model_id else {},
+                                                timeout=httpx.Timeout(15.0))
+        return self._text_or_raise(status, body)
+
+    async def text_cancel_download(self) -> dict:
+        status, body = await self._text_request("POST", "/text/download/cancel", content=b"",
+                                                timeout=httpx.Timeout(15.0))
+        return self._text_or_raise(status, body)
+
+    async def text_unload(self) -> dict:
+        status, body = await self._text_request("POST", "/text/unload", content=b"",
+                                                timeout=httpx.Timeout(30.0))
+        return self._text_or_raise(status, body)
+
+    async def text_context(self, n_ctx: int) -> dict:
+        """#44f: the built-in's context (8192/16384/32768). The worker drops a resident model so the next
+        clean-up loads at the new size, and answers `{ok, n_ctx, previous_n_ctx, unloaded, evicted_whisper,
+        text_model}`. 400 an unknown value, 409 while a transcription holds the GPU."""
+        status, body = await self._text_request("POST", "/text/context", json={"n_ctx": int(n_ctx)},
+                                                timeout=httpx.Timeout(30.0))
+        return self._text_or_raise(status, body)
+
+    async def text_delete(self, model_id: str | None = None) -> dict:
+        status, body = await self._text_request("DELETE", "/text/model",
+                                                json={"model_id": model_id} if model_id else {},
+                                                timeout=httpx.Timeout(15.0))
+        return self._text_or_raise(status, body)
+
+    async def _text_request(self, method: str, path: str, **kw) -> tuple[int, dict]:
+        """Return (status, body) instead of raising on >=400, so the caller can pass the worker's own code and
+        numbers through (507 `vram_insufficient`, 413 a prompt over the context, 409 busy/downloading)."""
+        try:
+            r = await self._client.request(method, path, **kw)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            raise WorkerOffline(f"worker unreachable at {self.base_url}: {type(e).__name__}") from e
+        except httpx.ReadTimeout as e:
+            raise WorkerTimeout(f"worker call timed out at {self.base_url}{path}") from e
+        except httpx.TransportError as e:
+            raise WorkerOffline(f"worker connection lost: {type(e).__name__}: {e}") from e
+        if r.status_code == 401:
+            raise WorkerAuthError("worker rejected X-Worker-Token (check WORKER_TOKEN in .env, then make restart)")
+        try:
+            body = r.json()
+        except ValueError:
+            body = {"error": r.text[:300]}
+        return r.status_code, body if isinstance(body, dict) else {"error": str(body)[:300]}
+
+    @staticmethod
+    def _text_or_raise(status: int, body: dict) -> dict:
+        if status == 409:                      # busy / already downloading: retry later, not a failure
+            raise WorkerBusy(body.get("error") or "worker busy")
+        if status >= 400:
+            raise WorkerStatusError(f"worker {status}: {body.get('error', '')}", status, body)
+        return body
 
 
 # ---------------------------------------------------------------- OpenAI-compatible STT servers
@@ -263,6 +345,10 @@ class OpenAICompatWorker:
         for key in ("download", "loaded_models", "models_root", "idle_unload_min", "max_loaded", "vram_free_mb"):
             if key in info and info[key] is not None:
                 out[key] = info[key]
+        # #44: the built-in text model block (`/health` and `/api/system` both carry it). Forwarded whole: the
+        # worker owns the band and its numbers, the app never recomputes them.
+        if isinstance(info.get("text_model"), dict):
+            out["text_model"] = info["text_model"]
         for key, dst in (("model", "default_model"), ("compute_type", "compute_type")):
             v = info.get(key)
             if isinstance(v, str) and v.strip():
@@ -342,7 +428,7 @@ class OpenAICompatWorker:
         # reports `models_root` (or `max_loaded`). Without that marker a plain server keeps its configured model,
         # is never sent `large-v3-turbo`/`large-v3` per job, and is never posted to /download.
         if not out.get("models_root") and out.get("max_loaded") is None:
-            for key in ("model_info", "loaded_models", "download", "idle_unload_min", "max_loaded"):
+            for key in ("model_info", "loaded_models", "download", "idle_unload_min", "max_loaded", "text_model"):
                 out.pop(key, None)
         out["models_capable"] = bool(out.get("model_info"))
         return out
@@ -388,6 +474,8 @@ class OpenAICompatWorker:
         for key in ("max_loaded", "vram_free_mb"):
             if p.get(key) is not None:
                 h[key] = p[key]
+        if isinstance(p.get("text_model"), dict):
+            h["text_model"] = p["text_model"]   # #44: the built-in text model block, forwarded whole
         return h
 
     async def set_config(self, idle_unload_min: float) -> dict:
@@ -426,6 +514,69 @@ class OpenAICompatWorker:
         r = await self._send("POST", self._origin() + "/download/cancel", content=b"", auth=False,
                              timeout=httpx.Timeout(15.0))
         return self._download_result(r)
+
+    # --- built-in text model (#44 stage 3) — our CUDA worker's routes, never a plain server's ---
+    @staticmethod
+    def _text_result(r: httpx.Response) -> dict:
+        """The text routes' body, or the worker's own status/numbers (507 vram_insufficient, 409 busy,
+        413 prompt too long, 503 not downloaded) in a `WorkerStatusError` for the card."""
+        try:
+            body = r.json()
+        except ValueError:
+            body = {"error": r.text[:300]}
+        if not isinstance(body, dict):
+            body = {"error": str(body)[:300]}
+        if r.status_code == 409:
+            raise WorkerBusy(body.get("error") or "worker busy")
+        if r.status_code >= 400:
+            raise WorkerStatusError(f"worker {r.status_code}: {body.get('error', '')}", r.status_code, body)
+        return body
+
+    async def text_generate(self, system: str, user: str, max_tokens: int = 1024,
+                            timeout: float = 120.0, model: str | None = None,
+                            unload_whisper: bool | None = None) -> str:
+        payload = {"system": system, "user": user, "max_tokens": max_tokens}
+        if model:
+            payload["model"] = model
+        if unload_whisper is not None:
+            payload["unload_whisper"] = bool(unload_whisper)
+        r = await self._send("POST", self._origin() + "/text/generate", json=payload, auth=False,
+                             timeout=httpx.Timeout(timeout, connect=5.0))
+        body = self._text_result(r)
+        text = body.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise WorkerError("the built-in text model returned no text")
+        return text
+
+    async def text_download(self, model_id: str | None = None) -> dict:
+        r = await self._send("POST", self._origin() + "/text/download",
+                             json={"model_id": model_id} if model_id else {}, auth=False,
+                             timeout=httpx.Timeout(15.0))
+        return self._text_result(r)
+
+    async def text_cancel_download(self) -> dict:
+        r = await self._send("POST", self._origin() + "/text/download/cancel", content=b"", auth=False,
+                             timeout=httpx.Timeout(15.0))
+        return self._text_result(r)
+
+    async def text_unload(self) -> dict:
+        r = await self._send("POST", self._origin() + "/text/unload", content=b"", auth=False,
+                             timeout=httpx.Timeout(30.0))
+        return self._text_result(r)
+
+    async def text_context(self, n_ctx: int) -> dict:
+        """#44f: push the built-in's context (8192/16384/32768) — the worker drops a resident GGUF, so the next
+        clean-up really loads at the new size, and answers with its fresh `text_model` block. 400 an unknown
+        value, 409 while a transcription holds the GPU, 503 a runtime that was never initialised."""
+        r = await self._send("POST", self._origin() + "/text/context", json={"n_ctx": int(n_ctx)}, auth=False,
+                             timeout=httpx.Timeout(30.0))
+        return self._text_result(r)
+
+    async def text_delete(self, model_id: str | None = None) -> dict:
+        r = await self._send("DELETE", self._origin() + "/text/model",
+                             json={"model_id": model_id} if model_id else {}, auth=False,
+                             timeout=httpx.Timeout(15.0))
+        return self._text_result(r)
 
     async def detect(self, pcm_path: str, start_byte: int, length: int, model: str | None = None) -> dict:
         """Transcribe the window with verbose_json and no prompt, and read `language` (no probability)."""

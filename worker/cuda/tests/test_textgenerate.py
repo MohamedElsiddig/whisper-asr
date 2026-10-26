@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for `POST /text/generate` and `POST /text/unload` (#44 stage 2) on the CUDA worker.
+"""Tests for `POST /text/generate`, `POST /text/context` and `POST /text/unload` (#44 stage 2, context 44f).
 
     cd worker/cuda
     docker run --rm -v "$PWD:/work" -w /work --entrypoint /usr/src/.venv/bin/python3 \
@@ -64,7 +64,9 @@ class FakeCache:
         return False
 
 
-class GenerateTest(unittest.TestCase):
+class TextModelTestBase(unittest.TestCase):
+    """Shared fixture for the `/text/*` routes: a fake runtime, GPU lock, cache and card. No test methods."""
+
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="text-models-")
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
@@ -121,6 +123,10 @@ class GenerateTest(unittest.TestCase):
         if hasattr(res, "body"):
             return res.status_code, json.loads(res.body)
         return 200, res
+
+
+class GenerateTest(TextModelTestBase):
+    """`POST /text/generate` and `POST /text/unload`."""
 
     # ---------------------------------------------------------------- happy paths
     def test_generate_defaults_to_the_band_and_reports_the_eviction(self):
@@ -453,6 +459,82 @@ class GenerateTest(unittest.TestCase):
         self.assertIs(block["evicted_whisper"], True)
         self.assertEqual(block["loaded"], MODEL)
         self.assertIs(block["supported"], True)
+
+
+class ContextTest(TextModelTestBase):
+    """`POST /text/context` (#44f): the console's Context selector, end to end on the worker.
+
+    Changing it must really change what the next clean-up runs with — the card promises "Changing the context
+    reloads the model" — and it must never be ignored silently or accepted mid-transcription.
+    """
+
+    def post_ctx(self, body):
+        res = server.text_context(body)
+        if hasattr(res, "body"):
+            return res.status_code, json.loads(res.body)
+        return 200, res
+
+    def test_the_new_context_is_set_and_published(self):
+        status, body = self.post_ctx({"n_ctx": 8192})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["n_ctx"], 8192)
+        self.assertEqual(body["previous_n_ctx"], textruntime.DEFAULT_N_CTX)
+        self.assertIs(body["ok"], True)
+        self.assertIs(body["unloaded"], False)              # nothing was loaded: nothing to drop
+        self.assertEqual(self.runtime.n_ctx, 8192)
+        block = body["text_model"]
+        self.assertEqual(block["n_ctx"], 8192)
+        self.assertEqual(block["runtime"]["n_ctx"], 8192)
+        self.assertEqual(block["max_input_chars"], textruntime.max_user_chars("", 8192))
+        self.assertEqual(block["safe_batch_chars"], textruntime.safe_input_chars("", 8192))
+        active = [o for o in block["context_options"] if o["active"]]
+        self.assertEqual([o["n_ctx"] for o in active], [8192])
+        self.assertEqual(block["need_mb"], textmodels.need_mb(MODEL, 8192))
+
+    def test_a_resident_model_is_dropped_so_the_next_run_really_reloads(self):
+        self.install()
+        status, _body = self.call({"system": "s", "user": "u"})
+        self.assertEqual(status, 200)
+        self.assertTrue(self.runtime.loaded)
+        self.events.clear()
+        status, body = self.post_ctx({"n_ctx": 32768})
+        self.assertEqual(status, 200, body)
+        self.assertIs(body["unloaded"], True)
+        self.assertFalse(self.runtime.loaded)
+        # the next clean-up loads again — at 32K, which is what the block now says
+        status, _body = self.call({"system": "s", "user": "u"})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.events[0], ("load", MODEL))
+        self.assertEqual(self.runtime.n_ctx, 32768)
+
+    def test_the_same_context_does_not_drop_a_loaded_model(self):
+        self.install()
+        self.call({"system": "s", "user": "u"})
+        self.assertTrue(self.runtime.loaded)
+        status, body = self.post_ctx({"n_ctx": textruntime.DEFAULT_N_CTX})
+        self.assertEqual(status, 200)
+        self.assertIs(body["unloaded"], False)
+        self.assertTrue(self.runtime.loaded)
+
+    def test_an_unknown_context_is_400_and_changes_nothing(self):
+        for body in ({"n_ctx": 4096}, {"n_ctx": 16385}, {"n_ctx": "16384"}, {"n_ctx": True}, {}):
+            status, out = self.post_ctx(body)
+            self.assertEqual(status, 400, body)
+            self.assertIn("n_ctx must be one of", out["error"])
+        self.assertEqual(self.post_ctx(None)[0], 400)        # no body at all
+        self.assertEqual(self.runtime.n_ctx, textruntime.DEFAULT_N_CTX)
+
+    def test_a_running_transcription_is_409_and_changes_nothing(self):
+        with patch.object(server, "TEXT_WAIT_S", 0.1):
+            self.gpu.acquire()
+            try:
+                status, body = self.post_ctx({"n_ctx": 8192})
+            finally:
+                self.gpu.release()
+        self.assertEqual(status, 409)
+        self.assertIs(body["busy"], True)
+        self.assertIn("busy", body["error"])
+        self.assertEqual(self.runtime.n_ctx, textruntime.DEFAULT_N_CTX)
 
 
 if __name__ == "__main__":

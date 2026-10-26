@@ -4,10 +4,9 @@ import { getState, loadSettings, setSettings, useStore } from "../api/store";
 import type { TextModelPatch, TextModelProbe, TextModelSource, TextModelState, TextModelTest } from "../api/types";
 import { Icon } from "./Icons";
 import { ModelCombo, type ComboData } from "./ModelPicker";
-import { fmtGB, relTime } from "../lib/format";
+import { relTime } from "../lib/format";
 import { useHostPlatform } from "../lib/platform";
 import {
-  BUILTIN_REASON,
   DOT_WORD,
   SOURCE_IDS,
   contextLabel,
@@ -23,7 +22,37 @@ import {
   secLabel,
   sourceDot,
   sourceInfo,
+  type TextModelFull,
 } from "../lib/textmodel";
+import {
+  BUILTIN_PATCH_KEYS,
+  activeContext,
+  builtinFromResponse,
+  canDownload,
+  contextChoices,
+  contextNote,
+  ctxOptionLabel,
+  disabledModelReason,
+  downloadFailure,
+  downloadLine,
+  downloadPercent,
+  downloadPhase,
+  downloadUnavailableNote,
+  gpuLabel,
+  isVramShort,
+  looksLikeTextState,
+  modelDisabledReason,
+  modelFacts,
+  primaryModel,
+  runningContext,
+  runtimeErrorText,
+  unavailableReason,
+  verdictLine,
+  whisperLine,
+  type BuiltinPatch,
+  type BuiltinState,
+} from "../lib/vram";
+import { builtinCancelDownload, builtinDownload, builtinTest, normaliseTest } from "../lib/builtin";
 
 /**
  * Design change 37 (approved): the **Text model** card on System → Wording. One source at a time
@@ -89,14 +118,12 @@ function syncSettings(s: TextModelState) {
   }
 }
 
-/** "metal · mlx-lm" → "MLX" (the one word the card shows). */
-const runtimeLabel = (runtime: string | null | undefined) => (runtime && /mlx/i.test(runtime) ? "MLX" : runtime || "MLX");
-
 export function TextModelCard() {
   const settings = useStore((s) => s.settings);
   const providers = useStore((s) => s.providers);
+  const health = useStore((s) => s.health);
   const platform = useHostPlatform();
-  const [state, setState] = useState<TextModelState | null>(null);
+  const [state, setState] = useState<TextModelFull | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [reload, setReload] = useState(0);
   const [probes, setProbes] = useState<Partial<Record<TextModelSource, TextModelProbe>>>({});
@@ -127,6 +154,8 @@ export function TextModelCard() {
   /** The stale-model clear is attempted once per (source, model, URL, probe); a failure waits for a Refresh. */
   const modelClears = useRef<string>("");
   const [saveErr, setSaveErr] = useState<{ patch: TextModelPatch; text: string } | null>(null);
+  /** The last save's own sentence, so the Built-in panel can show `quiet` failures in its own row. */
+  const lastSaveError = useRef<string | null>(null);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -161,10 +190,10 @@ export function TextModelCard() {
         const next = normaliseState(raw, settings, platform);
         setState(next);
         setStatus("ready");
-        // The two local dots (localhost only, cached 60 s on the server), plus the built-in when selected.
+        // The two local dots (localhost only, cached 60 s on the server). Built-in needs no probe: change 44
+        // puts its whole card state in `builtin`, so opening the tab still makes one request.
         void probe("lmstudio");
         void probe("ollama");
-        if (next.source === "builtin") void probe("builtin");
       })
       .catch(() => live && setStatus("error"));
     return () => {
@@ -181,20 +210,31 @@ export function TextModelCard() {
    * Save on change: `PUT /api/textmodel` answers with the whole state, so it replaces the local one.
    * Resolves `true` only when the server took the patch. Saves are serialised through `saveChain`, so the
    * call order is the request order no matter how slow each answer is.
+   *
+   * Change 44: the Built-in panel's fields ride the same PUT. They live inside `builtin`, so the rollback
+   * snapshot is the whole block; `quiet` keeps the card's own error line (the panel shows the sentence,
+   * e.g. the 7B 409) instead of the generic "Couldn't save the text model." bar.
    */
-  function save(patch: TextModelPatch, optimistic?: Partial<TextModelState>): Promise<boolean> {
+  function save(
+    patch: TextModelPatch & BuiltinPatch,
+    optimistic?: Partial<TextModelFull>,
+    quiet = false,
+  ): Promise<boolean> {
     if (!state) return Promise.resolve(false);
     const prevSource = state.source;
     // What this patch replaces, captured before the optimistic update: a failed save puts back only its own
     // fields, so an older save that already succeeded is never reverted by a newer one that failed.
-    const before: Partial<TextModelState> = {};
+    const before: Partial<TextModelFull> = {};
+    if (BUILTIN_PATCH_KEYS.some((k) => k in patch)) before.builtin = state.builtin;
     for (const key of Object.keys(patch)) {
+      if (BUILTIN_PATCH_KEYS.some((k) => k === key)) continue;
       (before as Record<string, unknown>)[key] = (state as unknown as Record<string, unknown>)[key];
     }
     const ticket = ++saveTicket.current;
     saveLatest.current = ticket;
     if (optimistic) setState((cur) => (cur ? { ...cur, ...optimistic } : cur));
     setSaveErr(null);
+    lastSaveError.current = null;
     setTested(null);
     setBusy(true);
     const run = saveChain.current.then(async (): Promise<boolean> => {
@@ -206,16 +246,14 @@ export function TextModelCard() {
         setState(st);
         syncSettings(st);
         // The new source has its own URL: detection must follow it, not the previous source's probe.
-        if (st.source !== prevSource) {
-          if (st.source === "builtin") void probe("builtin", true);
-          else if (st.source !== "cloud") void probe(st.source, true);
-        }
+        if (st.source !== prevSource && st.source !== "cloud" && st.source !== "builtin") void probe(st.source, true);
         return true;
       } catch (e) {
         if (!alive.current) return false;
+        lastSaveError.current = errText(e);
         // A superseded save never puts its old value back: the newer answer is what the card shows.
         if (ticket === saveLatest.current) setState((cur) => (cur ? { ...cur, ...before } : cur));
-        setSaveErr({ patch, text: `Couldn't save the text model. ${errText(e)}` });
+        if (!quiet) setSaveErr({ patch, text: `Couldn't save the text model. ${lastSaveError.current}` });
         return false;
       } finally {
         if (alive.current && ticket === saveLatest.current) setBusy(false);
@@ -224,6 +262,62 @@ export function TextModelCard() {
     saveChain.current = run.catch(() => false);
     inFlight.current = saveChain.current;
     return run;
+  }
+
+  /** A Built-in change → the same serialised PUT; resolves the sentence to show when it was refused. */
+  async function saveBuiltin(patch: BuiltinPatch, optimistic?: Partial<BuiltinState>): Promise<string | null> {
+    const b = state?.builtin;
+    if (!b) return "The built-in model is not available on this card.";
+    const ok = await save(patch, optimistic ? { builtin: { ...b, ...optimistic } } : undefined, true);
+    return ok ? null : (lastSaveError.current ?? "Couldn't save the built-in model.");
+  }
+
+  /** Re-read the card's own state, without the loading state or a probe (Refresh / download progress). */
+  const refreshState = useCallback(async () => {
+    try {
+      const raw = await api.textModel();
+      if (!alive.current) return;
+      const st = normaliseState(raw, null, platform);
+      setState(st);
+      syncSettings(st);
+    } catch {
+      /* keep the last good state: Refresh is a re-read, not a reset */
+    }
+  }, [platform]);
+
+  /**
+   * Download / cancel: the route answers with the state or the block; otherwise the card re-reads. A failure
+   * resolves its sentence (the panel shows it on its own line, never a generic banner).
+   */
+  async function runBuiltinAction(run: () => Promise<unknown>): Promise<string | null> {
+    try {
+      const raw = await run();
+      if (!alive.current) return null;
+      if (looksLikeTextState(raw)) {
+        const st = normaliseState(raw, null, platform);
+        setState(st);
+        syncSettings(st);
+      } else {
+        // A route may answer with the `builtin` block alone: merge it, never replace the card's source.
+        const b = builtinFromResponse(raw);
+        if (b) setState((cur) => (cur ? { ...cur, builtin: b } : cur));
+        else await refreshState();
+      }
+      return null;
+    } catch (e) {
+      return errText(e);
+    }
+  }
+
+  /** Refresh in the card header: Built-in re-reads its block, the local sources re-detect their address. */
+  function refreshNow() {
+    setTested(null);
+    if (source === "builtin") {
+      void refreshState();
+      return;
+    }
+    setReload((n) => n + 1);
+    void probe(source, true);
   }
 
   /** True while the Base URL holds an edit that differs from what is saved. */
@@ -300,7 +394,11 @@ export function TextModelCard() {
     setTesting(true);
     setTested(null);
     try {
-      const r = await api.testTextModel(confirmCloud);
+      // Change 44: a Built-in test names its source and never asks for cloud consent.
+      const r =
+        state.source === "builtin"
+          ? normaliseTest(await builtinTest(), state.source, state.model)
+          : await api.testTextModel(confirmCloud);
       if (alive.current) setTested(r);
     } catch (e) {
       if (!alive.current) return;
@@ -317,9 +415,16 @@ export function TextModelCard() {
 
   const pill = state ? pillFor(state, probes, tested) : null;
   const currentTest = tested && state && tested.source === state.source ? tested : null;
-  const builtinAvailable = !!state && sourceInfo(state, "builtin").available;
-  const builtinInfo = probes.builtin?.info;
-  const builtinInstalled = !!builtinInfo?.installed;
+  const builtin = state?.builtin ?? null;
+  const builtinModel = builtin ? primaryModel(builtin) : null;
+  const builtinEligible = !!builtin && (builtin.band === "swap" || builtin.band === "room");
+  const builtinInstalled = !!builtinModel?.installed;
+  // A worker that cannot download (`download_supported: false`, the Mac) can never be downloading: never poll
+  // it at 1 Hz for a progress stream that does not exist.
+  const builtinDownloading =
+    !!builtinModel && (!builtin || canDownload(builtin)) && downloadPhase(builtinModel) === "downloading";
+  // The GPU is transcribing: a Built-in Test would queue behind it, so the card says so and disables it.
+  const gpuBusy = !!health && (!!health.worker?.busy || (health.queue?.running ?? 0) > 0);
   const localRunning = probeNow?.running === true;
   const localModels = probeModels(probeNow);
   const cloudAvailable = !!state && sourceInfo(state, "cloud").available;
@@ -350,16 +455,25 @@ export function TextModelCard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source, state?.model, state?.base_url, probeNow?.running, probeNow?.cached, probeNow?.models.length, probeNow?.fetched_at]);
 
+  // Change 44: while a download runs, the card re-reads its state once a second (the worker streams progress
+  // through `GET /api/textmodel`). Nothing else is polled, and opening the tab still makes one request.
+  useEffect(() => {
+    if (!builtinDownloading) return;
+    const t = setTimeout(() => void refreshState(), 1000);
+    return () => clearTimeout(t);
+  }, [builtinDownloading, state, refreshState]);
+
   const canTest =
     !!state &&
     !busy &&
     !testing &&
     (source === "builtin"
-      ? builtinAvailable && builtinInstalled
+      ? builtinEligible && builtinInstalled && !gpuBusy
       : source === "cloud"
         ? state.cloud_allowed && cloudAvailable && !!state.model
         : localRunning && !!modelShown);
-  const canRefresh = !!state && !(source === "builtin" && !builtinAvailable);
+  // Refresh is always a safe re-read (change 44: it is how a card whose worker reported no memory recovers).
+  const canRefresh = !!state;
 
   const footMessage = (() => {
     if (!state) return null;
@@ -383,8 +497,9 @@ export function TextModelCard() {
       return null;
     }
     if (source === "builtin") {
-      if (!builtinAvailable) return null;
-      if (!builtinInstalled) return null;
+      // Change 44: the footer keeps the result and the reason Test is off; the buttons live in the header.
+      if (!builtinEligible) return null;
+      if (gpuBusy) return <span className="msg">The GPU is transcribing right now — clean up when the job finishes.</span>;
       return null;
     }
     if (!localRunning) return <span className="msg">No text model found.</span>;
@@ -398,9 +513,8 @@ export function TextModelCard() {
       return cloudAvailable ? "Your provider key is used. Nothing is sent until you allow it here and confirm each clean-up." : "";
     }
     if (source === "builtin") {
-      if (!builtinAvailable) return "";
-      const idle = builtinInfo?.idle_unload_min;
-      return `Loaded when a clean-up starts and unloaded after ${idle ?? 5} minutes idle, so it doesn't hold memory.`;
+      if (!builtinEligible) return "";
+      return "Loaded when a clean-up starts and unloaded after 5 minutes idle. Nothing leaves this machine.";
     }
     if (probeNow && !probeNow.running) return "";
     return "Clean up sends the transcript lines to this model. Nothing else leaves this machine.";
@@ -432,6 +546,20 @@ export function TextModelCard() {
               {pill.tone === "ok" && <Dot state="ok" />}
               {pill.text}
             </span>
+          )}
+          {/* Change 44 (owner answer 7): Test / Refresh at the card header's top-right, never flush with the
+              bottom edge. Built-in only — the other sources keep #37's footer row. */}
+          {source === "builtin" && state && (
+            <>
+              {builtinEligible && (
+                <button type="button" className="btn sm" disabled={!canTest} onClick={() => void runTest()}>
+                  {testing ? "Testing…" : "Test"}
+                </button>
+              )}
+              <button type="button" className="btn sm ghost" disabled={busy} onClick={refreshNow}>
+                Refresh
+              </button>
+            </>
           )}
         </span>
       </div>
@@ -535,7 +663,8 @@ export function TextModelCard() {
               )}
               {probes.lmstudio && probes.ollama && !probes.lmstudio.running && !probes.ollama.running && (
                 <Note title="Nothing is running on this machine">
-                  Start LM Studio or Ollama — Whisper ASR looks for both automatically. The built-in model runs on the Mac only.
+                  Start LM Studio or Ollama — Whisper ASR looks for both automatically. The built-in model needs
+                  no server of its own: pick Built-in above.
                 </Note>
               )}
               {probeErr[source] && (
@@ -549,50 +678,16 @@ export function TextModelCard() {
             </>
           )}
 
-          {/* Built-in: Mac only (D1 = A) */}
+          {/* Built-in: this card's own memory decides (change 44, 44a–f) */}
           {source === "builtin" && (
-            <>
-              {!builtinAvailable ? (
-                <Note
-                  title="Built-in runs on the Mac"
-                  links={
-                    <>
-                      <button type="button" className="link" onClick={() => pickSource("lmstudio")}>Use LM Studio</button>
-                      <button type="button" className="link" onClick={() => pickSource("ollama")}>Use Ollama</button>
-                    </>
-                  }
-                >
-                  {BUILTIN_REASON.replace(/^Built-in runs on the Mac\.\s*/, "")}
-                </Note>
-              ) : (
-                <>
-                  <dl className="kv tm">
-                    <dt>Model</dt>
-                    <dd>
-                      <span className="pid tmid">{builtinInfo?.model ?? "mlx-community/Qwen2.5-3B-Instruct-4bit"}</span>
-                      <span className="sub">
-                        {[builtinInstalled ? "installed" : "not installed", builtinInfo?.size_bytes ? `${fmtGB(builtinInfo.size_bytes)} GB` : "", runtimeLabel(builtinInfo?.runtime)]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </span>
-                    </dd>
-                    <dt>Runs on</dt>
-                    <dd>
-                      <span className="sub">
-                        this Mac{builtinInfo?.loaded ? " · loaded now" : " · loaded when needed"}
-                      </span>
-                    </dd>
-                  </dl>
-                  {probes.builtin && !builtinInstalled && (
-                    <Note title="Not downloaded yet">
-                      The built-in model is not on this Mac yet. It has to be on the worker before a clean-up can
-                      use it, then Refresh.
-                      {builtinInfo?.path && <div className="tm-path"><code>{builtinInfo.path}</code></div>}
-                    </Note>
-                  )}
-                </>
-              )}
-            </>
+            <BuiltinPanel
+              builtin={state.builtin}
+              testError={currentTest && !currentTest.ok ? currentTest.error : null}
+              busy={busy}
+              onPatch={saveBuiltin}
+              onAction={runBuiltinAction}
+              onPickSource={(id) => void pickSource(id)}
+            />
           )}
 
           {/* Cloud: opt-in, and asked again on every clean-up (D3) */}
@@ -688,37 +783,36 @@ export function TextModelCard() {
             </div>
           )}
 
-          {(footMessage || canTest || canRefresh) && (
-            <div className="fbar">
-              {footMessage}
-              <span className="cbtns">
-                {canTest && (
-                  <button
-                    type="button"
-                    className="btn sm"
-                    disabled={testing}
-                    onClick={() => (source === "cloud" ? setTestConfirm(true) : void runTest())}
-                  >
-                    {testing ? "Testing…" : "Test"}
-                  </button>
-                )}
-                {canRefresh && (
-                  <button
-                    type="button"
-                    className="btn sm ghost"
-                    disabled={busy || !!probing[source]}
-                    onClick={() => {
-                      setTested(null);
-                      setReload((n) => n + 1);
-                      void probe(source, true);
-                    }}
-                  >
-                    Refresh
-                  </button>
-                )}
-              </span>
-            </div>
-          )}
+          {/* Change 44: Built-in's Test/Refresh are in the header; the footer keeps the result and the reason. */}
+          {source === "builtin"
+            ? footMessage && <div className="fbar">{footMessage}</div>
+            : (footMessage || canTest || canRefresh) && (
+                <div className="fbar">
+                  {footMessage}
+                  <span className="cbtns">
+                    {canTest && (
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={testing}
+                        onClick={() => (source === "cloud" ? setTestConfirm(true) : void runTest())}
+                      >
+                        {testing ? "Testing…" : "Test"}
+                      </button>
+                    )}
+                    {canRefresh && (
+                      <button
+                        type="button"
+                        className="btn sm ghost"
+                        disabled={busy || !!probing[source]}
+                        onClick={refreshNow}
+                      >
+                        Refresh
+                      </button>
+                    )}
+                  </span>
+                </div>
+              )}
 
           {saveErr && (
             <div className="fbar" role="alert">
@@ -733,6 +827,366 @@ export function TextModelCard() {
         </>
       )}
     </section>
+  );
+}
+
+// ---------------------------------------------------------------------------------------- Built-in panel
+
+interface BuiltinPanelProps {
+  builtin: BuiltinState | null;
+  /** The last Test's sentence when it failed: a worker 507 is the card's red block, not only the footer ✗. */
+  testError: string | null;
+  busy: boolean;
+  onPatch: (patch: BuiltinPatch, optimistic?: Partial<BuiltinState>) => Promise<string | null>;
+  onAction: (run: () => Promise<unknown>) => Promise<string | null>;
+  onPickSource: (id: TextModelSource) => void;
+}
+
+function SourceLinks({ onPick }: { onPick: (id: TextModelSource) => void }) {
+  return (
+    <>
+      <button type="button" className="link" onClick={() => onPick("lmstudio")}>Use LM Studio</button>
+      <button type="button" className="link" onClick={() => onPick("ollama")}>Use Ollama</button>
+    </>
+  );
+}
+
+/** What an open "unload Whisper" confirm is asking about: the values that make its sentence true. */
+const confirmSubject = (b: BuiltinState) => `${b.band}|${b.model}|${b.unloadWhisper}`;
+
+/**
+ * Change 44 (approved 44a–f): the Built-in source panel of the **Text model** card.
+ *
+ * The worker decides the band and every number; this panel only renders them. One action at a time sits at
+ * the right of the Model row (Download → Cancel → Retry download, or Loaded / Not loaded), the swap switch
+ * is a real checkbox that asks before it is turned off, and the Context options carry the worker's measured
+ * KV cost. Nothing here costs anything until Download or the header's Test is pressed.
+ */
+function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSource }: BuiltinPanelProps) {
+  const [confirmOff, setConfirmOff] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [acting, setActing] = useState<"download" | "cancel" | null>(null);
+  /** The `confirmSubject` the question was asked against; null when nothing is open. */
+  const confirmAsked = useRef<string | null>(null);
+  const confirmNow = builtin ? confirmSubject(builtin) : null;
+
+  /**
+   * A Refresh, a download poll, a save's answer or another tab can replace `builtin` under an open confirm:
+   * close it only when what it asks about actually moved, never merely because a new answer arrived. Closing
+   * on every new state object reverted the owner's click itself — the question appeared and vanished (or
+   * never appeared) when a poll landed right after it, so a late flush of this effect could undo the tick.
+   */
+  useEffect(() => {
+    if (!confirmOff) return;
+    if (confirmNow !== null && confirmNow === confirmAsked.current) return;
+    confirmAsked.current = null;
+    setConfirmOff(false);
+  }, [confirmOff, confirmNow]);
+
+  function askOff() {
+    confirmAsked.current = confirmNow;
+    setConfirmOff(true);
+  }
+
+  function closeConfirm() {
+    confirmAsked.current = null;
+    setConfirmOff(false);
+  }
+
+  if (!builtin) {
+    return (
+      <Note title="Not available here" links={<SourceLinks onPick={onPickSource} />}>
+        This GPU worker does not report its memory, so the clean-up model can&apos;t be sized.
+      </Note>
+    );
+  }
+
+  const eligible = builtin.band === "swap" || builtin.band === "room";
+  const room = builtin.band === "room";
+  const gpu = gpuLabel(builtin);
+  const verdict = verdictLine(builtin);
+  const model = primaryModel(builtin);
+  const phase = model ? downloadPhase(model) : "idle";
+  const pct = model ? downloadPercent(model.download) : null;
+  /**
+   * The native Mac worker has no `/text/download`: the app says so in `builtin.download_supported`. When it
+   * is `false` the card never offers Download/Retry (it could only 404) and says why in one line instead.
+   */
+  const downloadable = canDownload(builtin);
+  const downloadNote = downloadable ? null : downloadUnavailableNote(builtin);
+  const isLoaded = !!builtin.loaded;
+  const sevenb = disabledModelReason(builtin);
+  const facts = model ? modelFacts(model, builtin) : "";
+  const choices = contextChoices(builtin);
+  const ctxNow = activeContext(builtin);
+  /**
+   * W2: while the saved choice is pending, the select shows what the worker **runs** (the honest value the
+   * owner sees), and picking the saved option again re-sends it — that is how a refused push is retried.
+   */
+  const ctxRunning = runningContext(builtin);
+  const ctxShown =
+    builtin.contextPending && ctxRunning != null && choices.some((o) => o.nCtx === ctxRunning) ? ctxRunning : ctxNow;
+  /** W2: the saved context the worker has not applied is said in words, never shown as if it were running. */
+  const ctxNote = contextNote(builtin);
+  /** S1: a Python traceback becomes the owner's sentence, with the raw text kept as the tooltip. */
+  const runtimeAlert = runtimeErrorText(builtin.runtime?.error);
+  const effectiveOn = builtin.unloadWhisper ?? builtin.unloadDefault ?? !room;
+  const tickOn = room ? false : effectiveOn && !confirmOff;
+  const showWarn = !room && !effectiveOn;
+  const vramShort = isVramShort(testError) || isVramShort(builtin.error);
+  const plainError = vramShort ? null : builtin.error;
+
+  async function apply(patch: BuiltinPatch, optimistic?: Partial<BuiltinState>) {
+    setSaveError(null);
+    const err = await onPatch(patch, optimistic);
+    if (err) setSaveError(err);
+  }
+
+  function turnOn() {
+    closeConfirm();
+    void apply({ unload_whisper: true }, { unloadWhisper: true, risk: false });
+  }
+
+  async function download() {
+    if (!model) return;
+    setActionError(null);
+    setActing("download");
+    const err = await onAction(() => builtinDownload(model.key));
+    setActionError(err);
+    setActing(null);
+  }
+
+  async function cancel() {
+    setActionError(null);
+    setActing("cancel");
+    const err = await onAction(() => builtinCancelDownload());
+    setActionError(err);
+    setActing(null);
+  }
+
+  const why = room
+    ? "Not needed — this card holds both models."
+    : whisperLine(builtin, effectiveOn ? "unload" : "keep");
+  /** The red block's second line; empty when the worker reports no Whisper figure at all. */
+  const holdsLine = vramShort ? whisperLine(builtin, "holds") : "";
+
+  const slot = model ? (
+    !downloadable ? (
+      // No route on this worker: the row keeps its normal state word and the note below says why.
+      <span className={`tmst${isLoaded ? "" : " off"}`}>
+        <Dot state={isLoaded ? "ok" : "off"} />
+        {isLoaded ? "Loaded" : model.installed ? "Not loaded" : "Not downloaded"}
+      </span>
+    ) : phase === "downloading" ? (
+      <button type="button" className="btn sm" disabled={acting === "cancel"} onClick={() => void cancel()}>
+        {acting === "cancel" ? "Cancelling…" : "Cancel"}
+      </button>
+    ) : phase === "failed" ? (
+      <button type="button" className="btn sm" disabled={acting === "download" || busy} onClick={() => void download()}>
+        Retry download
+      </button>
+    ) : !model.installed ? (
+      <button type="button" className="btn sm" disabled={acting === "download" || busy} onClick={() => void download()}>
+        {acting === "download" ? "Starting…" : "Download"}
+      </button>
+    ) : (
+      <span className={`tmst${isLoaded ? "" : " off"}`}>
+        <Dot state={isLoaded ? "ok" : "off"} />
+        {isLoaded ? "Loaded" : "Not loaded"}
+      </span>
+    )
+  ) : null;
+
+  return (
+    <>
+      <dl className="kv tm">
+        <dt>This card</dt>
+        <dd>
+          <span className="p44gpu" title={gpu}>{gpu}</span>
+          <span className="sub tmsub">{verdict ?? "The GPU worker does not report its memory."}</span>
+        </dd>
+
+        {eligible && (
+          <>
+            <dt><label htmlFor="tm-bi-model">Model</label></dt>
+            <dd>
+              {model && (
+                <select
+                  id="tm-bi-model"
+                  className="sel"
+                  value={model.key}
+                  disabled={busy}
+                  onChange={(e) => {
+                    const key = e.target.value;
+                    if (key !== model.key) void apply({ builtin_model: key }, { model: key });
+                  }}
+                >
+                  {builtin.models.map((m) => {
+                    const reason = modelDisabledReason(m);
+                    return (
+                      <option key={m.key} value={m.key} disabled={!!reason} title={reason ?? undefined}>
+                        {m.label}
+                      </option>
+                    );
+                  })}
+                </select>
+              )}
+              {slot}
+              {facts && <span className="sub tmsub">{facts}</span>}
+              {sevenb && <span className="sub tmsub">{sevenb}</span>}
+              {model && downloadNote && !model.installed && (
+                <span className="sub tmsub">{downloadNote}</span>
+              )}
+              {model && downloadable && phase === "downloading" && (
+                <span className="p44prog">
+                  {pct == null ? (
+                    // Review S7: the worker did not say how big the file is. An indeterminate bar (no
+                    // `aria-valuenow`) with the same 6 px geometry as the determinate one, so the row does
+                    // not jump when the size arrives; the line below says how much has landed.
+                    <span className="pbar" role="progressbar" aria-label="Built-in model download" aria-valuetext="Size unknown">
+                      <i style={{ width: "100%", opacity: 0.4 }} />
+                    </span>
+                  ) : (
+                    <span
+                      className="pbar"
+                      role="progressbar"
+                      aria-label="Built-in model download"
+                      aria-valuenow={pct}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                    >
+                      <i style={{ width: `${pct}%` }} />
+                    </span>
+                  )}
+                  <span className="sub">{downloadLine(model.download)}</span>
+                </span>
+              )}
+              {model && downloadable && phase === "cancelled" && <span className="sub tmsub">Download cancelled.</span>}
+              {model && phase === "failed" && (
+                <span className="merr" role="alert">{downloadFailure(model.download)}</span>
+              )}
+              {runtimeAlert && (
+                <span className="merr" role="alert" title={runtimeAlert.raw}>
+                  {runtimeAlert.message}
+                </span>
+              )}
+              {saveError && <span className="merr" role="alert">{saveError}</span>}
+              {actionError && <span className="merr" role="alert">{actionError}</span>}
+            </dd>
+
+            {choices.length > 0 && (
+              <>
+                <dt><label htmlFor="tm-bi-ctx">Context</label></dt>
+                <dd>
+                  <select
+                    id="tm-bi-ctx"
+                    className="sel"
+                    value={ctxShown ?? ""}
+                    aria-describedby="tm-bi-ctx-note"
+                    disabled={busy}
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
+                      // The saved preference is what changes (`nCtx` is the worker's running value); compared
+                      // with what the row shows, so a pending choice can be re-sent (W2).
+                      if (n && n !== ctxShown) void apply({ builtin_n_ctx: n }, { nCtxSaved: n });
+                    }}
+                  >
+                    {choices.map((o) => (
+                      <option key={o.nCtx} value={o.nCtx}>{ctxOptionLabel(o)}</option>
+                    ))}
+                  </select>
+                  <span id="tm-bi-ctx-note" className="sub tmsub">{ctxNote}</span>
+                </dd>
+              </>
+            )}
+          </>
+        )}
+      </dl>
+
+      {eligible && (
+        <>
+          <div className={`p44tick${room ? " na" : ""}`}>
+            <label>
+              <span className="sw2">
+                <input
+                  type="checkbox"
+                  checked={tickOn}
+                  disabled={room || busy}
+                  aria-label="Unload Whisper while cleaning up"
+                  onChange={(e) => {
+                    if (e.target.checked) turnOn();
+                    else askOff();
+                  }}
+                />
+                <i aria-hidden="true" />
+              </span>
+              <span>Unload Whisper while cleaning up</span>
+            </label>
+            <p className="p44why">{why}</p>
+          </div>
+
+          {confirmOff && (
+            <div
+              className="confirm"
+              role="alertdialog"
+              aria-labelledby="tm-bi-confirm"
+              onKeyDown={(e) => {
+                if (e.key === "Escape") closeConfirm();
+              }}
+            >
+              <p id="tm-bi-confirm">{whisperLine(builtin, "confirm")}</p>
+              <div className="cbtns">
+                <button type="button" className="btn sm" autoFocus onClick={closeConfirm}>Cancel</button>
+                <button
+                  type="button"
+                  className="btn sm primary"
+                  onClick={() => {
+                    closeConfirm();
+                    void apply({ unload_whisper: false }, { unloadWhisper: false, risk: true });
+                  }}
+                >
+                  Use anyway
+                </button>
+              </div>
+            </div>
+          )}
+
+          {showWarn && (
+            <div className="p44warn" role="status">
+              <Icon name="alert" />
+              <span>Whisper will not be unloaded. A clean-up may fail with &quot;Not enough VRAM&quot;.</span>
+              <button type="button" className="link" onClick={turnOn}>Turn it back on</button>
+            </div>
+          )}
+
+          {(vramShort || plainError) && (
+            <div className="p44fix" role="alert">
+              <Icon name="alert" />
+              <div>
+                <b>{vramShort ? "Not enough VRAM to load the clean-up model." : plainError}</b>
+                {vramShort && holdsLine && <span>{holdsLine}</span>}
+              </div>
+              {vramShort && !room && !effectiveOn && (
+                <button type="button" className="btn sm primary" disabled={busy} onClick={turnOn}>
+                  Turn on Unload Whisper
+                </button>
+              )}
+            </div>
+          )}
+        </>
+      )}
+
+      {!eligible && (
+        <Note
+          title={builtin.band === "off" ? "Not available on this card" : "Not available here"}
+          links={<SourceLinks onPick={onPickSource} />}
+        >
+          {/* S2: the backend's own reason (it names the fix), never a cause the card guessed. */}
+          {unavailableReason(builtin)}
+        </Note>
+      )}
+    </>
   );
 }
 

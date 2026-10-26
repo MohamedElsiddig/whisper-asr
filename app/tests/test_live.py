@@ -234,7 +234,14 @@ async def test_live_slice_goes_before_the_next_batch_chunk(lh):
     tb = asyncio.create_task(batch())
     await asyncio.sleep(0.01)                                  # batch is waiting first
     tl = asyncio.create_task(send(lh, sid, 0, pcm(0, 4)))
-    await asyncio.sleep(0.05)
+    # Wait until the live slice is really queued on the gate, not a fixed 50 ms: under a full-suite load the
+    # request had sometimes not reached the gate yet when it was released, so the batch ran first (a flake, not
+    # a priority failure). `live_waiting` is exactly "a live slice is waiting for the worker".
+    for _ in range(400):
+        if gate.live_waiting:
+            break
+        await asyncio.sleep(0.005)
+    assert gate.live_waiting == 1, "the live request never reached the gate"
     gate.release()
     _, r = await asyncio.gather(tb, tl)
     assert r.status_code == 200 and order == [("batch", 1)]

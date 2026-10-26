@@ -17,10 +17,15 @@ Built-in text model (#44): the decision lives in the additive `text_model` block
 and the model rows). `textmodels.policy()` owns the bands; the app only renders them. Its own routes:
 
   POST   /text/generate            {"system","user","max_tokens"?,"model"?,"unload_whisper"?}
+  POST   /text/context             {"n_ctx": 8192|16384|32768} -> the fresh `text_model` block
   POST   /text/unload              -> {"ok", "loaded": false, "freed_mb"}
   POST   /text/download            {"model_id"?} -> the text download state
   POST   /text/download/cancel     -> the text download state
   DELETE /text/model               {"model_id"?} -> {"ok", "removed"}
+
+`/text/context` (#44f) is what the console's Context selector pushes: it validates the choice against
+`textmodels.CTX_OPTIONS`, drops a resident GGUF (so the next clean-up really loads at the new size) and answers
+the new block. `/text/generate` takes the same `_model_lock`, so the change is refused (409) mid-transcription.
 
 `/text/generate` runs on a worker thread and takes the same `_model_lock` as a transcription, so Whisper
 and the text model are never running together. On a `swap` card it releases Whisper first (that is what
@@ -970,6 +975,45 @@ def text_generate(body: dict | None = Body(default=None)):
     except Exception as exc:  # noqa: BLE001
         log.exception("text generation failed")
         return JSONResponse({"error": f"{type(exc).__name__}: {exc}"[:500]}, status_code=500)
+
+
+@app.post("/text/context")
+def text_context(body: dict | None = Body(default=None)):
+    """Set the built-in's context (#44f) — what the console's Context selector pushes.
+
+    `{"n_ctx": 8192|16384|32768}`; anything else is 400 (never silently ignored). A resident GGUF is dropped,
+    because llama.cpp's context is fixed at load time: the next clean-up then really loads at the new size
+    (that is the card's "Changing the context reloads the model"). Refused 409 while a transcription holds the
+    GPU — the same lock — and 503 when the runtime was never initialised.
+    """
+    if not isinstance(body, dict):
+        return JSONResponse({"error": 'expected {"n_ctx": 8192|16384|32768}'}, status_code=400)
+    n_ctx = body.get("n_ctx")
+    if isinstance(n_ctx, bool) or not isinstance(n_ctx, int) or n_ctx not in textmodels.CTX_OPTIONS:
+        return JSONResponse({"error": f"n_ctx must be one of "
+                                      f"{', '.join(str(n) for n in textmodels.CTX_OPTIONS)}"}, status_code=400)
+    acquired = _model_lock.acquire(timeout=max(0.0, TEXT_WAIT_S))
+    if not acquired:
+        return JSONResponse({"error": "busy: the GPU is transcribing right now; change the context when the "
+                                      "job finishes", "busy": True}, status_code=409)
+    try:
+        previous = TEXT_RUNTIME.n_ctx
+        was_loaded = TEXT_RUNTIME.loaded
+        unloaded = False
+        if previous != n_ctx:
+            # Drop the GGUF before changing n_ctx: llama.cpp fixes its context at load time, so keeping the
+            # resident model would leave the published block describing a model that is not the one running.
+            # Whisper is *not* released: nothing is loaded here, and the next /text/generate decides that.
+            if was_loaded:
+                unloaded = TEXT_RUNTIME.unload(f"context change {previous} -> {n_ctx}")
+            TEXT_RUNTIME.n_ctx = n_ctx
+    finally:
+        _model_lock.release()
+    log.info("text model context %s -> %s (n_ctx=%s, %s)", previous, n_ctx, TEXT_RUNTIME.n_ctx,
+             "model dropped" if unloaded else "nothing loaded")
+    # `evicted_whisper` is always false here: a context change never needs Whisper's VRAM (nothing loads).
+    return {"ok": True, "n_ctx": TEXT_RUNTIME.n_ctx, "previous_n_ctx": previous, "unloaded": unloaded,
+            "evicted_whisper": False, "text_model": _text_model()}
 
 
 @app.post("/text/unload")

@@ -32,7 +32,7 @@ const QWEN_3B = { id: "qwen2.5-3b-instruct", name: "Qwen2.5 3B Instruct", contex
 const sources = (o: Partial<Record<TextModelSource, boolean>> = {}): TextModelState["sources"] => [
   { id: "lmstudio", label: "LM Studio", available: true, reason: null },
   { id: "ollama", label: "Ollama", available: true, reason: null },
-  { id: "builtin", label: "Built-in", available: o.builtin ?? false, reason: o.builtin ? null : "Built-in runs on the Mac." },
+  { id: "builtin", label: "Built-in", available: o.builtin ?? false, reason: o.builtin ? null : "Not available here." },
   { id: "cloud", label: "Cloud", available: o.cloud ?? true, reason: o.cloud === false ? "No cloud provider with an API key is saved (System → Providers)." : null },
 ];
 
@@ -424,51 +424,81 @@ describe("change 37: Text model card", () => {
     expect(screen.queryByRole("button", { name: "Test" })).toBeNull();
   });
 
-  it("Built-in on Linux: Not available here, the VRAM reason, and a way out", async () => {
+  it("Built-in without a memory report: Not available here and a way out", async () => {
     const f = stub({
       ...localProbes({ running: false }, { running: true }),
       "GET /api/textmodel": () => json(state({ source: "builtin", model: "", ready: false, sources: sources({ builtin: false }) })),
-      "GET /api/textmodel/models?source=builtin": () => json(probe("builtin", { available: false, running: false, detail: "Built-in runs on the Mac." })),
       "PUT /api/textmodel": () => json(state({ source: "ollama" })),
     });
     render(<TextModelCard />);
-    expect(await screen.findByText("Not available here")).toBeInTheDocument();
-    expect(screen.getByText("Built-in runs on the Mac")).toBeInTheDocument();
-    expect(screen.getByText(/Whisper already uses its VRAM/)).toBeInTheDocument();
+    expect(await screen.findByText("Not available here", { selector: ".pill" })).toBeInTheDocument();
+    expect(
+      screen.getByText("This GPU worker does not report its memory, so the clean-up model can't be sized."),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Use Ollama" }));
     await waitFor(() =>
       expect(body(f.mock.calls.find(([u, i]) => String(u) === "/api/textmodel" && (i?.method ?? "") === "PUT")![1])).toEqual({ source: "ollama" }),
     );
   });
 
-  it("Built-in on the Mac: installed, its own footnote, Test enabled", async () => {
+  it("Built-in on the Mac: the same bands on unified memory, MLX, the approved footnote", async () => {
+    const macBuiltin = {
+      available: true,
+      band: "room",
+      mem_kind: "unified",
+      gpu_name: "Apple M4 Pro",
+      total_mb: 24576,
+      need_mb: 4608,
+      whisper_mb: 1536,
+      runtime: { name: "mlx-lm", installed: true, n_ctx: 16384, n_ctx_options: [16384] },
+      n_ctx: 16384,
+      context_options: [{ n_ctx: 16384, kv_mb: 600, total_mb: 3276, default: true, active: true }],
+      models: [{ key: "3b", id: "3b", label: "qwen2.5-3b-instruct", size_bytes: 2.1 * 1024 ** 3, peak_mb: 3276, installed: true, download: { status: "idle", bytes: 0, total: 0, error: null } }],
+      model: "3b",
+      loaded: null,
+      unload_whisper: false,
+      unload_default: false,
+    };
     stub({
       ...localProbes({ running: false }, { running: false }),
-      "GET /api/textmodel": () => json(state({ source: "builtin", model: "", sources: sources({ builtin: true }) })),
-      "GET /api/textmodel/models?source=builtin": () =>
-        json(probe("builtin", { running: true, models: [{ id: "mlx-community/Qwen2.5-3B-Instruct-4bit", name: "Qwen2.5 3B", context_tokens: null, loaded: false }], info: { installed: true, model: "mlx-community/Qwen2.5-3B-Instruct-4bit", size_bytes: 2.1 * 1024 ** 3, runtime: "metal · mlx-lm", idle_unload_min: 5 } })),
+      "GET /api/textmodel": () => json({ ...state({ source: "builtin", model: "", sources: sources({ builtin: true }) }), builtin: macBuiltin }),
     });
     render(<TextModelCard />);
-    expect(await screen.findByText("Ready")).toBeInTheDocument();
-    expect(screen.getByText("mlx-community/Qwen2.5-3B-Instruct-4bit")).toBeInTheDocument();
-    expect(screen.getByText("installed · 2.1 GB · MLX")).toBeInTheDocument();
-    expect(screen.getByText("this Mac · loaded when needed")).toBeInTheDocument();
-    expect(screen.getByText("Loaded when a clean-up starts and unloaded after 5 minutes idle, so it doesn't hold memory.")).toBeInTheDocument();
+    expect(await screen.findByText("Apple M4 Pro")).toBeInTheDocument();
+    expect(screen.getByText("24.0 GB unified memory · both models fit")).toBeInTheDocument();
+    expect(screen.getByText("2.1 GB on disk · 3.2 GB when loaded · MLX")).toBeInTheDocument();
+    expect(screen.getByText("Not needed — this card holds both models.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Loaded when a clean-up starts and unloaded after 5 minutes idle. Nothing leaves this machine."),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Test" })).toBeInTheDocument();
   });
 
-  it("Built-in not downloaded: Not downloaded, and no dead Download button", async () => {
+  it("Built-in not downloaded: Not downloaded, and Download sits at the right of the Model row", async () => {
+    const swapBuiltin = {
+      available: true,
+      band: "swap",
+      mem_kind: "vram",
+      gpu_name: "NVIDIA GeForce RTX 4070 Laptop GPU",
+      total_mb: 8192,
+      need_mb: 4608,
+      whisper_mb: 1536,
+      runtime: { name: "llama.cpp", installed: true, n_ctx: 16384, n_ctx_options: [16384] },
+      n_ctx: 16384,
+      context_options: [{ n_ctx: 16384, kv_mb: 600, total_mb: 3276, default: true, active: true }],
+      models: [{ key: "3b", id: "3b", label: "qwen2.5-3b-instruct", size_bytes: 2 * 1024 ** 3, peak_mb: 3276, installed: false, download: { status: "idle", bytes: 0, total: 0, error: null } }],
+      model: "3b",
+      loaded: null,
+      unload_whisper: true,
+      unload_default: true,
+    };
     stub({
       ...localProbes({ running: false }, { running: false }),
-      "GET /api/textmodel": () => json(state({ source: "builtin", model: "", sources: sources({ builtin: true }) })),
-      "GET /api/textmodel/models?source=builtin": () =>
-        json(probe("builtin", { available: true, running: false, models: [], info: { installed: false, model: "mlx-community/Qwen2.5-3B-Instruct-4bit", path: "/Users/x/models/qwen" } })),
+      "GET /api/textmodel": () => json({ ...state({ source: "builtin", model: "", sources: sources({ builtin: true }) }), builtin: swapBuiltin }),
     });
     render(<TextModelCard />);
-    expect(await screen.findByText("Not downloaded")).toBeInTheDocument();
-    expect(screen.getByText("Not downloaded yet")).toBeInTheDocument();
-    expect(screen.getByText(/not on this Mac yet/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
+    expect(await screen.findByText("Not downloaded", { selector: ".pill" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument();
   });
 
@@ -537,7 +567,11 @@ describe("change 37: Text model card", () => {
     render(<TextModelCard />);
     fireEvent.click(await screen.findByRole("button", { name: "Test" }));
     fireEvent.click(await screen.findByRole("button", { name: "Test anyway" }));
-    expect(await screen.findByRole("alertdialog")).toHaveTextContent("Send a test line to OpenAI · gpt-4o-mini?");
+    // The dialog is a commit, not a request, but under a starved CPU one `getByRole` pass over this card can
+    // outlast Testing Library's 1 s default — same explicit budget as `CONFIRM_WAIT` in the Built-in tests.
+    expect(await screen.findByRole("alertdialog", {}, { timeout: 3000 })).toHaveTextContent(
+      "Send a test line to OpenAI · gpt-4o-mini?",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Test anyway" }));
     expect(await screen.findByText("✓ Works · 1.2 s")).toBeInTheDocument();
     // every attempt asks with consent (the backend still re-asked on the first one)

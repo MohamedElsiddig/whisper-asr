@@ -236,7 +236,17 @@ class HealthMonitor:
 
     @property
     def downloading(self) -> bool:
-        return (self.last.get("download") or {}).get("status") == "running"
+        """A Whisper download **or** a built-in text model download (#44) is running: poll /health every second
+        so both progress bars move (the worker reports `text_model.download` in the same snapshot).
+
+        An offline worker is never "downloading": `mark_offline()` keeps the last snapshot (so the card can still
+        show what it last saw), and without this guard a download that was running when the worker went away left
+        `run_forever()` refreshing and publishing at 1 Hz for as long as the worker stayed down."""
+        if not self.online:
+            return False
+        if (self.last.get("download") or {}).get("status") == "running":
+            return True
+        return ((self.last.get("text_model") or {}).get("download") or {}).get("status") == "running"
 
     async def tick(self) -> None:
         was = self.online

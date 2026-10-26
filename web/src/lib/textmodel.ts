@@ -9,6 +9,7 @@
  */
 import type { Provider, ProviderModel, Settings, TextModelProbe, TextModelSource, TextModelState, TextModelSourceInfo, TextModelTest } from "../api/types";
 import type { HostPlatform } from "./platform";
+import { downloadPercent, downloadPhase, isVramShort, normaliseBuiltin, primaryModel, type BuiltinState } from "./vram";
 
 export const SOURCE_IDS: TextModelSource[] = ["lmstudio", "ollama", "builtin", "cloud"];
 export const SOURCE_LABEL: Record<TextModelSource, string> = {
@@ -17,9 +18,12 @@ export const SOURCE_LABEL: Record<TextModelSource, string> = {
   builtin: "Built-in",
   cloud: "Cloud",
 };
-/** The backend's own sentence for a machine that cannot run the built-in (Mac only, D1 = A). */
+/**
+ * The fallback reason for a backend that does not list the Built-in source at all (change 44 superseded
+ * "Built-in runs on the Mac": the card's own memory now decides, and the worker publishes the block).
+ */
 export const BUILTIN_REASON =
-  "Built-in runs on the Mac. This machine transcribes on the GPU worker, and Whisper already uses its VRAM — a text model there would push Whisper out.";
+  "This app did not receive this card's memory report, so the built-in model can't be sized.";
 
 export type SourceDot = "ok" | "off" | "na";
 export const DOT_WORD: Record<SourceDot, string> = {
@@ -36,7 +40,7 @@ export const isTextSource = (v: unknown): v is TextModelSource =>
   typeof v === "string" && (SOURCE_IDS as string[]).includes(v);
 
 /** `GET /api/textmodel`, with Settings (`text_model_*`) as the fallback for an older backend. */
-export function normaliseState(raw: unknown, settings?: Settings | null, platform: HostPlatform = "unknown"): TextModelState {
+export function normaliseState(raw: unknown, settings?: Settings | null, platform: HostPlatform = "unknown"): TextModelFull {
   const r = isObj(raw) ? raw : {};
   const source = isTextSource(r.source) ? r.source : isTextSource(settings?.text_model_source) ? settings!.text_model_source! : "lmstudio";
   const listed = Array.isArray(r.sources) ? r.sources.filter(isObj) : [];
@@ -74,8 +78,12 @@ export function normaliseState(raw: unknown, settings?: Settings | null, platfor
     ready: bool(r.ready),
     reason: str(r.reason),
     sources,
+    builtin: normaliseBuiltin(r.builtin),
   };
 }
+
+/** The card's state plus the Built-in block (change 44). `builtin` is null on a backend without it. */
+export type TextModelFull = TextModelState & { builtin: BuiltinState | null };
 
 export const sourceInfo = (s: TextModelState, id: TextModelSource): TextModelSourceInfo =>
   s.sources.find((x) => x.id === id) ?? { id, label: SOURCE_LABEL[id], available: false, reason: null };
@@ -110,9 +118,14 @@ export function normaliseProbe(raw: unknown): TextModelProbe | null {
  * The dot beside a source name. LM Studio/Ollama need their own probe; Built-in is available-in-the-app
  * plus downloaded; Cloud is "a saved provider with a key and a model" (no request).
  */
-export function sourceDot(s: TextModelState, probes: Partial<Record<TextModelSource, TextModelProbe>>, id: TextModelSource): SourceDot {
+export function sourceDot(s: TextModelState & { builtin?: BuiltinState | null }, probes: Partial<Record<TextModelSource, TextModelProbe>>, id: TextModelSource): SourceDot {
   const info = sourceInfo(s, id);
   if (id === "builtin") {
+    // Change 44: the card's own memory decides, not a platform check and not an extra probe.
+    if (s.builtin) {
+      if (s.builtin.band !== "swap" && s.builtin.band !== "room") return "na";
+      return primaryModel(s.builtin)?.installed ? "ok" : "off";
+    }
     if (!info.available) return "na";
     const probe = probes.builtin;
     return probe ? (probe.info?.installed ? "ok" : "off") : "off";
@@ -129,13 +142,32 @@ export interface TextPill {
 }
 
 /** The at-a-glance answer; `tested` is the last Test for the **current** source. */
-export function pillFor(s: TextModelState, probes: Partial<Record<TextModelSource, TextModelProbe>>, tested?: TextModelTest | null): TextPill {
-  if (tested && !tested.ok && tested.source === s.source) return { text: "Test failed", tone: "bad" };
+export function pillFor(
+  s: TextModelState & { builtin?: BuiltinState | null },
+  probes: Partial<Record<TextModelSource, TextModelProbe>>,
+  tested?: TextModelTest | null,
+): TextPill {
+  if (tested && !tested.ok && tested.source === s.source) {
+    // Change 44: a worker 507 is the card's own state, not a generic "Test failed".
+    if (s.source === "builtin" && isVramShort(tested.error)) return { text: "Not enough VRAM", tone: "bad" };
+    return { text: "Test failed", tone: "bad" };
+  }
   if (s.source === "builtin") {
-    if (!sourceInfo(s, "builtin").available) return { text: "Not available here", tone: "neutral" };
-    const probe = probes.builtin;
-    if (probe && !probe.info?.installed) return { text: "Not downloaded", tone: "neutral" };
-    return { text: "Ready", tone: "ok" };
+    const b = s.builtin ?? null;
+    if (!b) return { text: "Not available here", tone: "neutral" };
+    if (b.band === "off" || b.band === "unknown") return { text: "Not available", tone: "neutral" };
+    if (isVramShort(b.error)) return { text: "Not enough VRAM", tone: "bad" };
+    const m = primaryModel(b);
+    if (!m) return { text: "Not downloaded", tone: "warn" };
+    const phase = downloadPhase(m);
+    if (phase === "downloading") {
+      // Review S7: an unknown size has no percentage — say "Downloading…" rather than a fabricated 0 %.
+      const pct = downloadPercent(m.download);
+      return { text: pct == null ? "Downloading…" : `Downloading ${pct}%`, tone: "warn" };
+    }
+    if (phase === "failed") return { text: "Download failed", tone: "bad" };
+    if (!m.installed) return { text: "Not downloaded", tone: "warn" };
+    return b.loaded ? { text: "Ready · loaded", tone: "ok" } : { text: "Ready", tone: "ok" };
   }
   if (s.source === "cloud") {
     if (!s.cloud_allowed) return { text: "Off", tone: "neutral" };

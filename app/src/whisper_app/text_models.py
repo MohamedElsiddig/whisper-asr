@@ -22,6 +22,7 @@ user-initiated. Tests replace `http_transport` / `builtin_fn` and the provider c
 network or a paid API.
 """
 import logging
+import re
 import time
 from urllib.parse import urlparse, urlunparse
 
@@ -29,7 +30,7 @@ import httpx
 
 from .ids import now_iso
 from .providers import ProviderError, ProviderNeedsKey, ProviderStore
-from .worker_client import WorkerBusy, WorkerError
+from .worker_client import WorkerBusy, WorkerError, WorkerStatusError
 
 log = logging.getLogger(__name__)
 
@@ -45,20 +46,30 @@ DETECT_TIMEOUT_SEC = 4.0
 TEST_TIMEOUT_SEC = 30.0
 MAX_BASE_URL_CHARS = 500
 MAX_MODEL_CHARS = 200
-BUILTIN_UNAVAILABLE = ("Built-in runs on the Mac. This machine transcribes on the GPU worker, and Whisper "
-                       "already uses its VRAM — a text model there would push Whisper out.")
-BUILTIN_OFFLINE = "The Mac's worker is not answering, so Built-in has nothing to run on."
+BUILTIN_OFFLINE = "The worker is not answering, so Built-in has nothing to run on."
+BUILTIN_NO_BLOCK = ("This worker does not report a built-in text model — update the worker to enable Built-in.")
+BUILTIN_DOWNLOAD_FIRST = "Download the built-in clean-up model first (System → Wording)."
+BUILTIN_NO_DOWNLOAD = ("This worker can't download the built-in model — copy it into the worker's models folder "
+                       "and restart the worker.")
+BUILTIN_RUNTIME = "The worker cannot run a built-in clean-up model right now (its runtime is not installed)."
+# #44: the two models the card offers, and the context choices it may save (owner decision 44f).
+BUILTIN_SIZES = ("3b", "7b")
+BUILTIN_CTX = (8192, 16384, 32768)
+BUILTIN_BANDS = ("off", "swap", "room", "unknown")
+_SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*b(?![a-z0-9])", re.IGNORECASE)
 NO_MODEL = "No model selected."
 NO_PROVIDER = "No cloud provider with an API key is saved (System → Providers)."
 CLOUD_TEST_CONFIRM = "Confirm sending a test request to the cloud provider first."
 
 
 class TextModelError(Exception):
-    """A user-facing failure with an HTTP status: 409 not configured/not allowed, 502 the model failed."""
+    """A user-facing failure with an HTTP status: 409 not configured/not allowed, 502 the model failed, and
+    for the built-in (#44) the worker's own status — 507 with the VRAM numbers in `payload`."""
 
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, payload: dict | None = None):
         super().__init__(message)
         self.status = status
+        self.payload = payload or {}
 
 
 def _netloc(url: str) -> str:
@@ -112,6 +123,44 @@ def _check_model(model) -> str:
     return model
 
 
+def _num(v):
+    """A real number (never a bool, never a numeric string): the worker's figures are forwarded or dropped."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _int_or_none(v):
+    n = _num(v)
+    return int(n) if n is not None else None
+
+
+def _text_or_none(v):
+    return (v.strip() or None) if isinstance(v, str) else None
+
+
+def _builtin_key(row: dict) -> str:
+    """The card's name for a worker model row: `3b` / `7b` (the value `PUT /api/textmodel` accepts).
+    Read from the worker's own id/label (`text-qwen2.5-3b-q4`, `qwen2.5-7b-instruct`), never guessed."""
+    m = _SIZE_RE.search(f"{row.get('id') or ''} {row.get('label') or ''}")
+    return f"{m.group(1).lower()}b" if m else str(row.get("id") or "")
+
+
+def _needs_sentence(key: str, min_total_mb, total_mb, mem_kind) -> str:
+    """The #44b copy, exactly: `7B needs 16 GB VRAM — this card has 12.0 GB.` (a Mac says unified memory)."""
+    kind = "unified memory" if mem_kind == "unified" else "VRAM"
+    needed = f"{round(min_total_mb / 1024)} GB" if min_total_mb else "more memory"
+    has = f"{total_mb / 1024:.1f} GB" if _num(total_mb) else "an unknown amount"
+    return f"{key.upper()} needs {needed} {kind} — this card has {has}."
+
+
+def _error_payload(body: dict) -> dict:
+    """The worker's numbers for a failed built-in call, so the card can show its red block (#44d)."""
+    out = {}
+    for k in ("need_mb", "free_mb", "holders", "message", "detail"):
+        if body.get(k) is not None:
+            out[k] = body[k]
+    return out
+
+
 def _models_from_payload(data) -> list[dict]:
     """OpenAI-format `{data: [{id, ...}]}` (LM Studio, Ollama) -> [{id, name, context_tokens, loaded}]."""
     items = data.get("data", data.get("models", [])) if isinstance(data, dict) else data
@@ -131,22 +180,35 @@ def _models_from_payload(data) -> list[dict]:
 
 class TextModelService:
     def __init__(self, settings_fn, providers: ProviderStore, clients, *, write_setting, read_setting=None,
-                 builtin_fn=None, builtin_state=None, builtin_info=None, http_transport=None,
+                 builtin_fn=None, builtin_state=None, builtin_info=None, builtin_block=None,
+                 builtin_action=None, builtin_context=None, builtin_refresh=None, http_transport=None,
                  clock=time.monotonic):
         """`settings_fn` -> the runtime settings dict; `write_setting(key, value)` / `read_setting(key, default)`
         persist/read one setting (the per-source base URLs live under `text_model_base_urls`);
-        `clients` = ProviderClients (cloud only). `builtin_fn(system, user, max_tokens, timeout)` -> text from
-        the native Mac worker; `builtin_state()` -> (available, reason); `builtin_info()` -> the worker's
-        /health `text_models` (or None). `http_transport` is the httpx transport for the local sources (tests
-        inject a mock)."""
+        `clients` = ProviderClients (cloud only).
+
+        The built-in (#44) is **worker-owned**: `builtin_block()` -> the worker's /health `text_model` block
+        (or None); the app forwards `band`/`reason`/the numbers and never recomputes a threshold.
+        `builtin_fn(system, user, max_tokens, timeout, model=, unload_whisper=)` -> text;
+        `builtin_action(action, model_id)` runs one worker route (`download`/`cancel`/`unload`/`delete`);
+        `builtin_context(n_ctx)` pushes the context (#44f: the worker drops a resident model, so the next
+        clean-up really runs at the new size) and `builtin_refresh()` re-reads /health so a route answers with
+        the post-action state.
+        `builtin_state()` -> (available, reason) for when there is **no block at all** (worker offline, or a
+        worker that predates the block); `builtin_info()` -> the selected model, for the clean-up's display
+        row. `http_transport` is the httpx transport for the local sources (tests inject a mock)."""
         self.settings_fn = settings_fn
         self.write_setting = write_setting
         self.read_setting = read_setting
         self.providers = providers
         self.clients = clients
         self.builtin_fn = builtin_fn
-        self.builtin_state_fn = builtin_state or (lambda: (False, BUILTIN_UNAVAILABLE))
+        self.builtin_state_fn = builtin_state or (lambda: (False, BUILTIN_OFFLINE))
         self.builtin_info_fn = builtin_info or (lambda: None)
+        self.builtin_block_fn = builtin_block or (lambda: None)
+        self.builtin_action_fn = builtin_action
+        self.builtin_context_fn = builtin_context
+        self.builtin_refresh = builtin_refresh
         self.http_transport = http_transport
         self.clock = clock
         self._cache: dict[tuple, tuple[float, dict]] = {}
@@ -161,11 +223,12 @@ class TextModelService:
         return {k: _normalise_base_url(v) for k, v in raw.items()
                 if k in LOCAL and isinstance(v, str) and v.strip()}
 
-    def config(self) -> dict:
-        """The stored choice (no request). `base_url` is only reported for the two local sources."""
+    def config(self, source: str | None = None) -> dict:
+        """The stored choice (no request). `base_url` is only reported for the two local sources.
+        `source` tests/answers for another source without changing the saved one (`POST /test {source}`)."""
         s = self.settings_fn() or {}
-        source = s.get("text_model_source")
-        source = source if source in SOURCES else "lmstudio"
+        chosen = s.get("text_model_source")
+        source = source if source in SOURCES else (chosen if chosen in SOURCES else "lmstudio")
         urls = self._urls()
         stored = _normalise_base_url(s.get("text_model_base_url") or "")  # written by earlier builds
         base_url = (urls.get(source) or stored or DEFAULT_BASE_URL.get(source, "")) if source in LOCAL else ""
@@ -178,20 +241,255 @@ class TextModelService:
             "cleanup_auto": bool(s.get("cleanup_auto", False)),
         }
 
-    def builtin_state(self) -> tuple[bool, str | None]:
+    # ---------------------------------------------------------------- the built-in (#44: worker-owned bands)
+    def _coarse_state(self) -> tuple[bool, str | None]:
+        """Why there is no block at all (the worker is offline, or it does not publish `text_model`). The band
+        and every number come from the worker's own block; this is only the honest fallback."""
         try:
             available, reason = self.builtin_state_fn()
         except Exception:                      # a broken health snapshot must not break the settings card
             log.warning("built-in text model availability check failed", exc_info=True)
-            return False, BUILTIN_UNAVAILABLE
-        return bool(available), (None if available else (reason or BUILTIN_UNAVAILABLE))
+            return False, BUILTIN_OFFLINE
+        return bool(available), (None if available else (reason or BUILTIN_OFFLINE))
+
+    def _block(self) -> dict | None:
+        if self.builtin_block_fn is None:
+            return None
+        try:
+            block = self.builtin_block_fn()
+        except Exception:
+            log.warning("the worker's built-in text model block is unavailable", exc_info=True)
+            return None
+        return block if isinstance(block, dict) else None
+
+    def _builtin_settings(self) -> dict:
+        """The app's own half of the built-in (#44): the saved model key, the switch (None = band default) and
+        the context preference. Never the band — that is the worker's."""
+        s = self.settings_fn() or {}
+        model = s.get("builtin_model")
+        model = model if model in BUILTIN_SIZES else None
+        unload = s.get("unload_whisper")
+        if isinstance(unload, int) and not isinstance(unload, bool) and unload in (0, 1):
+            unload = bool(unload)
+        unload = unload if isinstance(unload, bool) else None
+        n_ctx = s.get("builtin_n_ctx")
+        if isinstance(n_ctx, bool) or n_ctx not in BUILTIN_CTX:
+            n_ctx = None
+        return {"model": model, "unload": unload, "n_ctx": n_ctx}
+
+    def _builtin_error(self) -> dict | None:
+        raw = self.read_setting("builtin_last_error", None) if self.read_setting is not None else None
+        if not isinstance(raw, dict) or not raw.get("message"):
+            return None
+        return {"code": _text_or_none(raw.get("code")), "message": str(raw["message"])[:500],
+                "need_mb": _int_or_none(raw.get("need_mb")), "free_mb": _int_or_none(raw.get("free_mb")),
+                "holders": raw.get("holders") if isinstance(raw.get("holders"), list) else []}
+
+    def _set_builtin_error(self, error: dict | None) -> None:
+        """Remember (or clear) the last built-in failure, so the card can show #44d's red block after a
+        background clean-up that never reached the console."""
+        if self.write_setting is None:
+            return
+        self.write_setting("builtin_last_error", error)
+
+    @staticmethod
+    def builtin_row(builtin: dict, key: str | None = None) -> dict | None:
+        want = key or builtin.get("model")
+        return next((m for m in builtin["models"] if m["key"] == want), None)
+
+    def _builtin_from_block(self, block: dict, saved: dict) -> dict:
+        """The contract's `builtin` object: the worker's block, normalised, plus the four things the app owns
+        (`available`, the saved `model` key, the effective `unload_whisper`, and the `download_reason` sentence
+        for a worker with no download route). No threshold is recomputed."""
+        band = block.get("band") if block.get("band") in BUILTIN_BANDS else "unknown"
+        total = _int_or_none(block.get("total_mb"))
+        mem_kind = _text_or_none(block.get("mem_kind"))
+        models = []
+        for raw in block.get("models") or []:
+            if not isinstance(raw, dict) or not raw.get("id"):
+                continue
+            key = _builtin_key(raw)
+            min_total = _int_or_none(raw.get("min_total_mb"))
+            disabled = None
+            if key in BUILTIN_SIZES:
+                # `allowed` is the worker's own answer; only a block without it falls back to the row's floor.
+                if raw.get("allowed") is False or (raw.get("allowed") is None and min_total and total
+                                                    and total < min_total):
+                    disabled = _needs_sentence(key, min_total, total, mem_kind)
+            dl = raw.get("download") if isinstance(raw.get("download"), dict) else {}
+            models.append({
+                "id": raw["id"], "label": _text_or_none(raw.get("label")) or raw["id"],
+                "key": key, "default": bool(raw.get("default")),
+                "quant": _text_or_none(raw.get("quant")),
+                "size_bytes": _int_or_none(raw.get("size_bytes")),
+                "peak_mb": _int_or_none(raw.get("peak_mb")),
+                "need_mb": _int_or_none(raw.get("need_mb")),
+                "kv_mb": _int_or_none(raw.get("kv_mb")),
+                "min_total_mb": min_total,
+                "installed": bool(raw.get("installed")),
+                "download": {"status": _text_or_none(dl.get("status")) or "idle",
+                             "bytes": _int_or_none(dl.get("bytes")) or 0,
+                             "total": _int_or_none(dl.get("total")),
+                             "error": _text_or_none(dl.get("error"))},
+                **({"disabled_reason": disabled} if disabled else {}),
+            })
+        keys = {m["key"] for m in models}
+        default_key = next((m["key"] for m in models if m["default"]), models[0]["key"] if models else None)
+        chosen = saved["model"] if saved["model"] in keys else default_key
+        unload_default = block.get("unload_default")
+        unload_default = unload_default if isinstance(unload_default, bool) else None
+        unload = unload_default if saved["unload"] is None else saved["unload"]
+        runtime = block.get("runtime") if isinstance(block.get("runtime"), dict) else {}
+        available = band in ("swap", "room")
+        error = self._builtin_error()
+        # a native worker has no download route for the built-in model (absent = a worker that can fetch it)
+        download_supported = block.get("download_supported") is not False
+        n_ctx = _int_or_none(block.get("n_ctx"))
+        return {
+            "available": available,
+            "supported": bool(block.get("supported")),
+            "band": band,
+            "reason": _text_or_none(block.get("reason")),
+            "mem_kind": mem_kind,
+            "gpu_name": _text_or_none(block.get("gpu_name")),
+            "total_mb": total,
+            "free_mb": _int_or_none(block.get("free_mb")),
+            "need_mb": _int_or_none(block.get("need_mb")),
+            "whisper_mb": _int_or_none(block.get("whisper_mb")),
+            "whisper_worst_mb": _int_or_none(block.get("whisper_worst_mb")),
+            "headroom_mb": _int_or_none(block.get("headroom_mb")),
+            "runtime": {
+                "name": _text_or_none(runtime.get("name")),
+                "installed": bool(runtime.get("installed")),
+                "error": _text_or_none(runtime.get("error")),
+                "n_ctx": _int_or_none(runtime.get("n_ctx")),
+                "n_ctx_options": [int(x) for x in runtime.get("n_ctx_options") or []
+                                  if isinstance(x, int) and not isinstance(x, bool)],
+                "max_input_chars": _int_or_none(runtime.get("max_input_chars")),
+                "safe_batch_chars": _int_or_none(runtime.get("safe_batch_chars")),
+            },
+            "n_ctx": n_ctx,
+            "n_ctx_saved": saved["n_ctx"],      # the app's preference; `n_ctx` above is what the worker runs
+            # True when the saved preference is not what the worker runs (it was pushed and refused, the worker
+            # was away, or it restarted without the push): the card says the choice is saved but not applied.
+            # An unknown context (`n_ctx` null: a worker that does not publish one) proves nothing, so it is
+            # also "not applied" — never "applied" on a guess.
+            "context_pending": bool(saved["n_ctx"]) and (n_ctx is None or n_ctx != saved["n_ctx"]),
+            "context_options": [
+                {"n_ctx": _int_or_none(o.get("n_ctx")), "kv_mb": _int_or_none(o.get("kv_mb")),
+                 "total_mb": _int_or_none(o.get("total_mb")), "default": bool(o.get("default")),
+                 "active": bool(o.get("active"))}
+                for o in block.get("context_options") or [] if isinstance(o, dict)],
+            "models": models,
+            "model": chosen,
+            "loaded": _text_or_none(block.get("loaded")),
+            "evicted_whisper": bool(block.get("evicted_whisper")),
+            "unload_whisper": unload,
+            "unload_default": unload_default,
+            # a native worker has no download route for the built-in model (absent = a worker that can fetch it);
+            # `download_reason` is the app's own sentence for the card, so the web never writes that copy itself.
+            "download_supported": download_supported,
+            "download_reason": None if download_supported else BUILTIN_NO_DOWNLOAD,
+            # an explicit "off" on a swap card is allowed (the owner may insist) but it can fail: say so.
+            "risk": band == "swap" and unload is False,
+            "error": error["message"] if error else None,
+            "error_detail": error,
+        }
+
+    def _builtin_unavailable(self, reason: str | None, saved: dict) -> dict:
+        """No block: the worker is offline or does not publish one. Same shape, empty figures."""
+        reason = reason or BUILTIN_OFFLINE
+        return {
+            "available": False, "supported": False, "band": "unknown", "reason": reason,
+            "mem_kind": None, "gpu_name": None, "total_mb": None, "free_mb": None, "need_mb": None,
+            "whisper_mb": None, "whisper_worst_mb": None, "headroom_mb": None,
+            "runtime": {"name": None, "installed": False, "error": None, "n_ctx": None, "n_ctx_options": [],
+                        "max_input_chars": None, "safe_batch_chars": None},
+            "n_ctx": None, "n_ctx_saved": saved["n_ctx"], "context_options": [],
+            "models": [], "model": saved["model"], "loaded": None, "evicted_whisper": False,
+            "unload_whisper": saved["unload"], "unload_default": None, "risk": False,
+            "download_supported": True, "download_reason": None, "context_pending": bool(saved["n_ctx"]),
+            "error": None, "error_detail": None,
+        }
+
+    def builtin(self) -> dict:
+        """GET /api/textmodel's `builtin` object — the worker's block plus the app's saved choice. No request:
+        it reads the default worker's last /health, so opening the card never calls or downloads a model."""
+        saved = self._builtin_settings()
+        block = self._block()
+        if block is None:
+            _ok, reason = self._coarse_state()
+            return self._builtin_unavailable(reason, saved)
+        return self._builtin_from_block(block, saved)
+
+    def builtin_state(self) -> tuple[bool, str | None]:
+        """(can Built-in be chosen, why not): the worker's band decides, never a platform guess (#44a)."""
+        b = self.builtin()
+        return b["available"], (None if b["available"] else (b["reason"] or BUILTIN_OFFLINE))
+
+    def builtin_ready(self) -> tuple[bool, str | None]:
+        """(can a clean-up run on it right now, why not): eligible card, a runtime that can load it and the
+        selected model downloaded. A missing model is a Download (not an error), a missing runtime a rebuild."""
+        b = self.builtin()
+        if not b["available"]:
+            return False, b["reason"] or BUILTIN_OFFLINE
+        if not b["supported"]:
+            return False, BUILTIN_RUNTIME
+        row = self.builtin_row(b)
+        if row is None:
+            return False, BUILTIN_DOWNLOAD_FIRST
+        if row.get("disabled_reason"):
+            # a saved choice that this card cannot run (e.g. the worker moved to a smaller GPU): say that
+            return False, row["disabled_reason"]
+        if not row["installed"]:
+            return False, BUILTIN_DOWNLOAD_FIRST
+        return True, None
 
     def builtin_available(self) -> bool:
         return self.builtin_state()[0]
 
+    def builtin_model_id(self, key: str | None = None) -> str | None:
+        """The worker's model id for a card key (`3b`/`7b`; None = the saved choice). 422 for an unknown key."""
+        b = self.builtin()
+        keys = {m["key"] for m in b["models"]}
+        if key is not None and key not in keys:
+            raise TextModelError(422, f"unknown built-in model: {key!r}; this worker offers "
+                                      f"{', '.join(sorted(keys)) or 'none'}")
+        row = self.builtin_row(b, key)
+        return (row or {}).get("id")
+
+    async def builtin_action(self, action: str, model_key: str | None = None) -> dict:
+        """One worker route (`download`/`cancel`/`unload`/`delete`), then a fresh /health and the new state.
+        The worker's own status and numbers are passed through (409 busy/downloading, 507 VRAM, 404 absent)."""
+        if self.builtin_action_fn is None:
+            raise TextModelError(409, BUILTIN_OFFLINE)
+        model_id = self.builtin_model_id(model_key) if action in ("download", "delete") else None
+        if action == "download" and not self.builtin().get("download_supported", True):
+            # a native worker has no route to fetch the model: do not send the card at a 404
+            raise TextModelError(409, BUILTIN_NO_DOWNLOAD)
+        try:
+            await self.builtin_action_fn(action, model_id)
+        except WorkerBusy as e:
+            raise TextModelError(409, str(e)) from e
+        except WorkerStatusError as e:
+            status = e.status if e.status in (400, 404, 409, 413, 500, 503, 507) else 502
+            # the worker's own copy names the fix; only fall back to its raw text when it has none
+            message = e.body.get("message") or e.body.get("error") or str(e)
+            raise TextModelError(status, message, _error_payload(e.body)) from e
+        except WorkerError as e:
+            raise TextModelError(502, str(e)) from e
+        if action in ("unload", "delete"):
+            self._set_builtin_error(None)      # the fix was applied: the red block goes away
+        if self.builtin_refresh is not None:
+            try:
+                await self.builtin_refresh()
+            except Exception:                  # a stale snapshot is better than a failed action
+                log.warning("could not refresh the worker health after %s", action, exc_info=True)
+        return self.state()
+
     def sources(self) -> list[dict]:
         """The four source buttons with their at-a-glance state. No request: Built-in comes from the default
-        worker's last /health (a positive MLX signal), never from a probe."""
+        worker's last /health `text_model` block (the card's own band, #44a), never from a probe."""
         builtin, builtin_reason = self.builtin_state()
         cloud = self.cloud_provider() is not None
         return [
@@ -211,11 +509,12 @@ class TextModelService:
         usable = [r for r in rows if r["enabled"] and r["api_key"] and r["model"]]
         return next((r for r in usable if r["is_default"]), usable[0] if usable else None)
 
-    def ready(self) -> tuple[bool, str | None]:
-        """(is a clean-up possible right now, why not) — no request."""
-        cfg = self.config()
+    def ready(self, source: str | None = None) -> tuple[bool, str | None]:
+        """(is a clean-up possible right now, why not) — no request. `source` = ask about another source
+        without changing the saved choice (the card's Test button tests the panel it is on)."""
+        cfg = self.config(source)
         if cfg["source"] == "builtin":
-            return self.builtin_state()
+            return self.builtin_ready()
         if cfg["source"] == "cloud":
             if not cfg["cloud_allowed"]:
                 return False, "Cloud clean-up is off (turn it on in System → Wording)."
@@ -226,21 +525,25 @@ class TextModelService:
         return True, None
 
     def state(self) -> dict:
-        """GET /api/textmodel: the saved choice, whether it can work, and the four sources."""
+        """GET /api/textmodel: the saved choice, whether it can work, the four sources and the built-in block."""
         ready, reason = self.ready()
-        return {**self.config(), "ready": ready, "reason": reason, "sources": self.sources()}
+        return {**self.config(), "ready": ready, "reason": reason, "sources": self.sources(),
+                "builtin": self.builtin()}
 
     def features(self) -> dict:
         """The /api/health `features` block: what this machine can do, without any request."""
         cfg = self.config()
-        return {"builtin_text_model": self.builtin_available(),
+        return {"builtin_text_model": self.builtin_ready()[0],
                 "cloud_text_model": self.cloud_provider() is not None,
                 "text_model_source": cfg["source"]}
 
     def update(self, fields: dict) -> dict:
         """PUT /api/textmodel (partial): validate, store, return `state()`. Saves on change, no Save button.
         Each local source keeps its own last base URL (`text_model_base_urls`), so switching LM Studio ↔ Ollama
-        and back does not lose a custom URL; an explicit `""` restores that source's default."""
+        and back does not lose a custom URL; an explicit `""` restores that source's default.
+
+        The built-in's context is the one field with a **remote** half: `builtin_n_ctx` is pushed to the worker
+        by `save()` before it is stored, because the worker's `n_ctx` is what a clean-up actually runs at."""
         current = self.config()
         new = dict(current)
         urls = self._urls()
@@ -268,6 +571,39 @@ class TextModelService:
                 if not isinstance(fields[key], bool):
                     raise TextModelError(422, f"{key} must be true or false")
                 new[key] = fields[key]
+        # #44: the built-in's own three settings. `None` clears each back to the worker's default.
+        builtin = self._builtin_settings()
+        builtin_model, builtin_unload, builtin_ctx = builtin["model"], builtin["unload"], builtin["n_ctx"]
+        touched: dict = {}
+        if "builtin_model" in fields:
+            value = fields["builtin_model"]
+            if value is not None:
+                if value not in BUILTIN_SIZES:
+                    raise TextModelError(422, f"builtin_model must be one of {', '.join(BUILTIN_SIZES)} or null")
+                block = self._block()
+                if block is not None:
+                    card = self._builtin_from_block(block, builtin)
+                    row = self.builtin_row(card, value)
+                    if row is None:
+                        raise TextModelError(422, f"this worker does not offer a {value.upper()} model")
+                    if row.get("disabled_reason"):
+                        raise TextModelError(409, row["disabled_reason"])
+            builtin_model = value
+            touched["builtin_model"] = value
+        if "unload_whisper" in fields:
+            value = fields["unload_whisper"]
+            if value is not None and not isinstance(value, bool):
+                raise TextModelError(422, "unload_whisper must be true, false or null")
+            builtin_unload = value
+            touched["unload_whisper"] = value
+            if value is True:
+                self._set_builtin_error(None)   # the fix the red block asks for was just applied
+        if "builtin_n_ctx" in fields:
+            value = fields["builtin_n_ctx"]
+            if value is not None and (isinstance(value, bool) or value not in BUILTIN_CTX):
+                raise TextModelError(422, "builtin_n_ctx must be 8192, 16384, 32768 or null")
+            builtin_ctx = value
+            touched["builtin_n_ctx"] = value
         if new["source"] in LOCAL:
             if new["base_url"]:
                 urls[new["source"]] = new["base_url"]
@@ -287,7 +623,56 @@ class TextModelService:
         }
         for k, v in stored.items():
             self.write_setting(k, v)
+        for k, v in touched.items():
+            self.write_setting(k, v)
         return self.state()
+
+    async def save(self, fields: dict) -> dict:
+        """PUT /api/textmodel as the route uses it: the context is **pushed** first, then stored.
+
+        Pushing first is deliberate: a worker that refuses (409 busy, 507 not enough VRAM, 400 unknown) leaves
+        nothing saved, so `builtin_n_ctx` can never claim a context the worker is not running. An unreachable
+        worker is not an error — the preference is saved and the state's `builtin.context_pending` says it is
+        not applied yet."""
+        value = fields.get("builtin_n_ctx")
+        if value is not None:
+            self._check_context(value)
+            await self.push_context(value)
+        return self.update(fields)
+
+    @staticmethod
+    def _check_context(value) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value not in BUILTIN_CTX:
+            raise TextModelError(422, "builtin_n_ctx must be 8192, 16384, 32768 or null")
+        return value
+
+    async def push_context(self, n_ctx: int) -> dict | None:
+        """Ask the worker to run the built-in at `n_ctx` (#44f), then refresh /health so the state is the
+        worker's answer. Raises TextModelError with the worker's status when it refuses; a worker that cannot
+        be reached is logged and ignored (the saved preference is still the owner's choice)."""
+        if self.builtin_context_fn is None:
+            return None
+        try:
+            out = await self.builtin_context_fn(n_ctx)
+        except WorkerBusy as e:
+            raise TextModelError(409, str(e)) from e
+        except WorkerStatusError as e:
+            if e.status in (404, 405):
+                # a worker from before /text/context: keep the preference, apply it once the worker is updated
+                log.warning("this worker has no /text/context route; the context preference is saved only")
+                return None
+            status = e.status if e.status in (400, 409, 413, 500, 503, 507) else 502
+            message = e.body.get("message") or e.body.get("error") or str(e)
+            raise TextModelError(status, message, _error_payload(e.body)) from e
+        except WorkerError as e:
+            log.warning("could not push the built-in context %s to the worker: %s", n_ctx, e)
+            return None
+        if self.builtin_refresh is not None:
+            try:
+                await self.builtin_refresh()
+            except Exception:                  # a stale snapshot is better than a lost preference
+                log.warning("could not refresh the worker health after the context change", exc_info=True)
+        return out if isinstance(out, dict) else None
 
     # ---------------------------------------------------------------- detection (on demand)
     async def probe(self, source: str, refresh: bool = False) -> dict:
@@ -305,15 +690,15 @@ class TextModelService:
         return (await self.probe(source, refresh=refresh))["models"]
 
     def _probe_builtin(self) -> dict:
-        info = self.builtin_info_fn() or {}
-        available, reason = self.builtin_state()
-        installed = bool(info.get("installed"))
-        model = info.get("model")
-        models = [{"id": model, "name": model, "context_tokens": None, "loaded": bool(info.get("loaded"))}] \
-            if installed and model else []
-        return {"source": "builtin", "available": available, "running": available and installed, "cached": False,
-                "models": models, "info": info if available else {},
-                "detail": None if available else reason,
+        """No request and no download: the worker's own `text_model` block, as the card sees it."""
+        b = self.builtin()
+        models = [{"id": m["id"], "name": m["label"], "context_tokens": None,
+                   "loaded": bool(b["loaded"]) and m["id"] == b["loaded"],
+                   "key": m["key"], "installed": m["installed"]} for m in b["models"]]
+        return {"source": "builtin", "available": b["available"],
+                "running": b["available"] and b["supported"], "cached": False,
+                "models": models, "info": b if b["available"] else {},
+                "band": b["band"], "detail": None if b["available"] else b["reason"],
                 "fetched_at": now_iso(), "source_kind": "worker"}
 
     async def _probe_cloud(self) -> dict:
@@ -393,33 +778,49 @@ class TextModelService:
             return False
 
     # ---------------------------------------------------------------- generation
-    async def test(self, confirm_cloud: bool = False) -> dict:
-        """POST /api/textmodel/test: one tiny call to the configured source. The only call that costs anything,
-        and it only happens when the owner presses Test. The cloud needs the same per-action confirm as a
-        clean-up (D3) — nothing is sent to a provider without it."""
-        cfg = self.config()
+    async def test(self, confirm_cloud: bool = False, source: str | None = None) -> dict:
+        """POST /api/textmodel/test: one tiny call to the configured source (`source` = test that panel instead,
+        without saving it). The only call that costs anything, and it only happens when the owner presses Test.
+        The cloud needs the same per-action confirm as a clean-up (D3) — nothing is sent to a provider without it.
+        Built-in (#44) goes through the worker's `POST /text/generate` with a tiny prompt; its own model row names
+        the result."""
+        if source is not None and source not in SOURCES:
+            raise TextModelError(422, f"source must be one of {', '.join(SOURCES)}")
+        cfg = self.config(source)
         if cfg["source"] == "cloud" and not confirm_cloud:
             raise TextModelError(409, CLOUD_TEST_CONFIRM)
-        ready, reason = self.ready()
+        model = cfg["model"] or ((self._builtin_label() if cfg["source"] == "builtin" else "") or "")
+        ready, reason = self.ready(cfg["source"])
         if not ready:
-            return {"ok": False, "source": cfg["source"], "model": cfg["model"], "sec": 0.0, "error": reason}
+            return {"ok": False, "source": cfg["source"], "model": model, "sec": 0.0, "error": reason}
         t0 = self.clock()
         try:
+            # only an explicit override is passed, so the saved source's call keeps its old signature
+            extra = {"source": source} if source is not None else {}
             text = await self.generate("You are a connection test. Reply with the single word OK.",
-                                       "ping", max_tokens=8, timeout=TEST_TIMEOUT_SEC)
+                                       "ping", max_tokens=8, timeout=TEST_TIMEOUT_SEC, **extra)
         except TextModelError as e:
-            return {"ok": False, "source": cfg["source"], "model": cfg["model"],
-                    "sec": round(self.clock() - t0, 2), "error": str(e)}
-        return {"ok": bool(text.strip()), "source": cfg["source"], "model": cfg["model"],
+            return {"ok": False, "source": cfg["source"], "model": model,
+                    "sec": round(self.clock() - t0, 2), "error": str(e),
+                    **({"error_detail": e.payload} if e.payload else {})}
+        return {"ok": bool(text.strip()), "source": cfg["source"], "model": model,
                 "sec": round(self.clock() - t0, 2),
                 "error": None if text.strip() else "the model returned no text"}
 
-    async def generate(self, system: str, user: str, max_tokens: int = 1024, timeout: float = 120.0) -> str:
-        """One completion from the configured source. `max_tokens` applies to the local/built-in sources; the
-        cloud path reuses the provider's own generation settings (streaming, its own cap)."""
+    def _builtin_label(self) -> str | None:
+        """The selected built-in model's label (for the clean-up's display row and a test's `model`)."""
+        b = self.builtin()
+        row = self.builtin_row(b)
+        return (row or {}).get("label") or b.get("model")
+
+    async def generate(self, system: str, user: str, max_tokens: int = 1024, timeout: float = 120.0,
+                       source: str | None = None) -> str:
+        """One completion from the configured source (`source` = another source, used by the card's test).
+        `max_tokens` applies to the local/built-in sources; the cloud path reuses the provider's own
+        generation settings (streaming, its own cap)."""
         if not isinstance(system, str) or not isinstance(user, str):
             raise TextModelError(422, "system and user must be strings")
-        cfg = self.config()
+        cfg = self.config(source)
         if cfg["source"] == "builtin":
             return await self._generate_builtin(system, user, max_tokens, timeout)
         if cfg["source"] == "cloud":
@@ -427,21 +828,41 @@ class TextModelService:
         return await self._generate_local(system, user, cfg, max_tokens, timeout)
 
     async def _generate_builtin(self, system, user, max_tokens, timeout) -> str:
-        if not self.builtin_available():
-            raise TextModelError(409, self.builtin_state()[1] or BUILTIN_UNAVAILABLE)
+        """The worker's `POST /text/generate` (#44). The saved model and switch are sent with it; a 507 keeps
+        the worker's numbers (and is remembered for the card's red block), a 409 is "the GPU is busy"."""
+        ready, reason = self.builtin_ready()
+        if not ready:
+            raise TextModelError(409, reason or BUILTIN_OFFLINE)
         if self.builtin_fn is None:
             raise TextModelError(409, "the built-in text model is not reachable")
+        b = self.builtin()
+        row = self.builtin_row(b)
         try:
-            text = await self.builtin_fn(system, user, max_tokens, timeout)
-        except WorkerBusy as e:                  # the Mac is transcribing: two models would not fit
-            raise TextModelError(409, "The Mac is transcribing right now — try the clean-up again in a minute."
+            text = await self.builtin_fn(system, user, max_tokens, timeout,
+                                         model=(row or {}).get("id"),
+                                         unload_whisper=self._builtin_settings()["unload"])
+        except WorkerBusy as e:                  # the worker is transcribing: it never runs two models
+            raise TextModelError(409, "The worker is transcribing right now — try the clean-up again in a minute."
                                  ) from e
+        except WorkerStatusError as e:
+            if e.status == 507:
+                payload = _error_payload(e.body)
+                message = payload.get("message") or str(e)
+                self._set_builtin_error({"code": "vram_insufficient", "message": message,
+                                         "need_mb": payload.get("need_mb"),
+                                         "free_mb": payload.get("free_mb"),
+                                         "holders": payload.get("holders")})
+                raise TextModelError(507, message, payload) from e
+            if e.status == 503:
+                raise TextModelError(409, BUILTIN_DOWNLOAD_FIRST) from e
+            raise TextModelError(502, str(e)) from e
         except WorkerError as e:
             raise TextModelError(502, str(e)) from e
-        except AttributeError as e:              # the default worker is not a native MLX worker
-            raise TextModelError(409, BUILTIN_UNAVAILABLE) from e
+        except AttributeError as e:              # a worker that has no text route at all
+            raise TextModelError(409, BUILTIN_NO_BLOCK) from e
         if not isinstance(text, str) or not text.strip():
             raise TextModelError(502, "the built-in text model returned no text")
+        self._set_builtin_error(None)            # it worked: the red block (if any) is over
         return text
 
     async def _generate_cloud(self, system, user, cfg) -> str:

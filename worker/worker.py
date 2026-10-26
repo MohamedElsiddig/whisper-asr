@@ -14,6 +14,8 @@ Endpoints (see docs/API-CONTRACT.md, "Worker"):
   POST /detect      body = PCM, optional X-Options {"model"}
   POST /text/generate  {"system", "user", "max_tokens"} -> one clean-up batch from the built-in mlx-lm model
                        (P3.8 S5; 409 while a transcription runs; untested on Linux — no mlx there)
+  POST /text/context   {"n_ctx": 8192|16384|32768} -> the built-in's request budget and the fresh `text_model`
+                       block (#44f; drops a resident text model, so the next clean-up starts at the new size)
 
 Models (decision 24/26): X-Options `model` (repo id or short name, default MODEL_ID) picks the model per request;
 up to WORKER_MAX_LOADED (2) stay loaded, least recently used dropped first, and each is unloaded after
@@ -71,6 +73,22 @@ MAX_LOADED = int(os.environ.get("WORKER_MAX_LOADED", "2"))   # models kept in GP
 TEXT_MODEL_ID = os.environ.get("TEXT_MODEL_ID", "mlx-community/Qwen2.5-3B-Instruct-4bit")
 TEXT_MODEL_PATH = os.path.expanduser(os.environ.get("TEXT_MODEL_PATH", os.path.join(MODELS_ROOT, TEXT_MODEL_ID)))
 TEXT_IDLE_UNLOAD_MIN = float(os.environ.get("TEXT_IDLE_UNLOAD_MIN", "5"))
+# #44f: the built-in's context, the same three choices the CUDA worker offers, 16K by default. mlx-lm loads a
+# model with its own trained context, so this cannot shrink a KV cache the way llama.cpp's `n_ctx` does; here it
+# is the **request budget**: `POST /text/generate` refuses a batch that would not fit (413, never truncated), and
+# the `max_input_chars`/`safe_batch_chars` published in `/health` are derived from it. `POST /text/context`
+# switches it (dropping a resident model, so the next clean-up starts at the new budget).
+TEXT_N_CTX_OPTIONS = (8192, 16384, 32768)
+TEXT_N_CTX_DEFAULT = 16384
+TEXT_CTX_MARGIN_TOKENS = 256      # the chat template's own tokens, plus room for the runtime's accounting
+TEXT_CHARS_PER_TOKEN = 2          # the worst case we plan for (Arabic/CJK ~2, English ~4): never optimistic
+TEXT_MIN_REPLY_TOKENS = 256       # a prompt that leaves less than this for the answer is not worth sending
+TEXT_SAFE_REPLY_TOKENS = 1024     # the app asks for `1024 + len // 2` back (cleanup.max_tokens_for)
+TEXT_MAX_SYSTEM_CHARS = 8000      # the instruction block stays small; the app's own is ~400 characters
+# What `/health` `text_model.models[].download` says when nothing can be downloaded (the native worker has no
+# download route for the built-in model: it must already be in the models folder).
+IDLE_TEXT_DOWNLOAD = {"status": "idle", "model_id": None, "bytes": 0, "total": None, "error": None}
+
 # Test hook for the app's watchdog (never set for the default worker): the first /transcribe after start hangs,
 # once per marker file, so a supervised restart doesn't stall again.
 DEBUG_STALL_ONCE = os.environ.get("WORKER_DEBUG_STALL_ONCE") == "1"
@@ -254,6 +272,53 @@ def _parse_idle(value):
     if v < 0 or v > 24 * 60:
         raise ValueError("idle_unload_min must be between 0 and 1440")
     return v
+
+
+def _parse_text_n_ctx(value):
+    """`TEXT_N_CTX` -> one of TEXT_N_CTX_OPTIONS, else the 16K default (never raises)."""
+    try:
+        n_ctx = int(float(value))
+    except (TypeError, ValueError):
+        return TEXT_N_CTX_DEFAULT
+    return n_ctx if n_ctx in TEXT_N_CTX_OPTIONS else TEXT_N_CTX_DEFAULT
+
+
+def free_mem_mb():
+    """Free physical memory in MB (the Mac's unified memory is the whole machine's), None when unreadable.
+
+    macOS rejects `SC_AVPHYS_PAGES` (`sysconf` answers -1, or raises), so a figure that is not positive is
+    **unknown**, not a number: it must never reach the card as "free memory" (`W5`)."""
+    try:
+        mb = int(os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")) >> 20
+    except (AttributeError, OSError, ValueError):
+        return None
+    return mb if mb > 0 else None
+
+
+def text_prompt_tokens(system, user):
+    """A conservative token count for one request: 2 characters per token, plus the template's own."""
+    return (len(system) + len(user) + TEXT_CHARS_PER_TOKEN - 1) // TEXT_CHARS_PER_TOKEN + TEXT_CTX_MARGIN_TOKENS
+
+
+def text_max_user_chars(system="", n_ctx=TEXT_N_CTX_DEFAULT):
+    """The longest `user` accepted next to `system`: the context minus a minimal but usable reply."""
+    available = int(n_ctx) - text_prompt_tokens(system, "") - TEXT_MIN_REPLY_TOKENS
+    return max(0, available) * TEXT_CHARS_PER_TOKEN
+
+
+def text_safe_batch_chars(system="", n_ctx=TEXT_N_CTX_DEFAULT):
+    """The longest `user` that still leaves the reply the app asks for (`1024 + len // 2`).
+
+    One user character costs one unit of `len + system / 2 + 1280 <= n_ctx`, so this is a character count
+    directly. It is **smaller** than the hard bound (`text_max_user_chars`, which answers 413): a batch sized
+    to that bound would be refused for its `max_tokens`. This is the figure the console batches to."""
+    head = TEXT_CTX_MARGIN_TOKENS + (len(system) + 1) // 2 + TEXT_SAFE_REPLY_TOKENS
+    return max(0, int(n_ctx) - head)
+
+
+def text_max_reply_tokens(system, user, n_ctx=TEXT_N_CTX_DEFAULT):
+    """The largest `max_tokens` this prompt can ask for and still keep the whole reply in the context."""
+    return max(0, int(n_ctx) - text_prompt_tokens(system, user))
 
 
 class ModelState:
@@ -449,8 +514,11 @@ class ModelState:
                           "reason": f"{self.device}, {round(self.total_mem / 2**30)} GB unified memory: "
                                     "large-v3-turbo fp16 on MLX"},
             "download": DOWNLOADER.snapshot(),
-            # P3.8 S5: the built-in clean-up model (the app hides Built-in when this worker is absent/CUDA)
+            # P3.8 S5: the built-in clean-up model, in the shape apps before #44 read (kept for them)
             "text_models": text_model_info(),
+            # #44 C1: the same `text_model` block the CUDA worker publishes, with what a Mac can honestly
+            # answer (unified memory is always `room` — owner decision 8). The app's Built-in card reads this.
+            "text_model": text_model_block(),
         }
 
 
@@ -468,13 +536,15 @@ class TextModelState:
     exists on the native worker only (owner decision D1). The mlx-lm path is exercised by the Mac's test run
     only — there is no mlx on Linux, so it is untested there."""
 
-    def __init__(self, idle_unload_min):
+    def __init__(self, idle_unload_min, n_ctx=None):
         self.idle_unload_min = idle_unload_min
         self.lock = threading.Lock()
         self.model = None
         self.tokenizer = None
         self.used = None
         self.error = None
+        # #44f: the request budget `POST /text/generate` is measured against (TEXT_N_CTX or the 16K default).
+        self.n_ctx = int(n_ctx or _parse_text_n_ctx(os.environ.get("TEXT_N_CTX")))
 
     @property
     def loaded(self):
@@ -483,9 +553,21 @@ class TextModelState:
     def info(self):
         present = text_model_present()
         return {"available": True, "installed": present, "model": TEXT_MODEL_ID, "path": TEXT_MODEL_PATH,
-                "loaded": self.loaded, "idle_unload_min": self.idle_unload_min,
+                "loaded": self.loaded, "idle_unload_min": self.idle_unload_min, "n_ctx": self.n_ctx,
                 "size_bytes": _dir_bytes(TEXT_MODEL_PATH) if present else None,
                 "runtime": "metal · mlx-lm", "error": self.error}
+
+    def set_context(self, n_ctx):
+        """Switch the context (#44f). True when a resident model was dropped, so the caller can say so.
+
+        There is no KV cache to resize here: the next clean-up loads (or keeps using) the model and every
+        request is bounded by the new budget, so a resident model is dropped to make that unambiguous."""
+        if n_ctx not in TEXT_N_CTX_OPTIONS:
+            raise HttpError(400, f"n_ctx must be one of {', '.join(str(n) for n in TEXT_N_CTX_OPTIONS)}")
+        with self.lock:
+            was_loaded = self.unload(f"context change to {n_ctx}")
+            previous, self.n_ctx = self.n_ctx, int(n_ctx)
+        return was_loaded, previous
 
     def _load(self):
         from mlx_lm import load
@@ -549,8 +631,98 @@ def text_model_info():
     present = text_model_present()
     return {"available": True, "installed": present, "model": TEXT_MODEL_ID, "path": TEXT_MODEL_PATH,
             "loaded": bool(state and state.loaded), "idle_unload_min": TEXT_IDLE_UNLOAD_MIN,
+            "n_ctx": int(getattr(state, "n_ctx", None) or TEXT_N_CTX_DEFAULT),
             "size_bytes": _dir_bytes(TEXT_MODEL_PATH) if present else None,
             "runtime": "metal · mlx-lm", "error": getattr(state, "error", None)}
+
+
+# The runtime probe is cached: /health is polled, and importing mlx-lm costs a second the first time.
+_RUNTIME_PROBE = {"lock": threading.Lock(), "caps": None}
+
+
+def text_runtime_caps(refresh=False):
+    """Import mlx-lm once and report what it can do. Never raises and never loads a model.
+
+    `installed` is what `text_model.supported` becomes: offering Built-in on a machine whose env has no mlx-lm
+    would be a button that can only fail."""
+    with _RUNTIME_PROBE["lock"]:
+        if _RUNTIME_PROBE["caps"] is None or refresh:
+            try:
+                import mlx_lm
+                caps = {"installed": True, "version": getattr(mlx_lm, "__version__", None), "error": None}
+            except Exception as e:      # a missing or broken env is a state to report, never a crash
+                caps = {"installed": False, "version": None, "error": f"{type(e).__name__}: {e}"[:300]}
+            _RUNTIME_PROBE["caps"] = caps
+        return dict(_RUNTIME_PROBE["caps"])
+
+
+def _text_quant(model_id):
+    """`4bit` from the repo id (mlx-community's own naming), None when it does not say."""
+    tail = (model_id or "").rsplit("-", 1)[-1].lower()
+    return tail if tail.endswith("bit") else None
+
+
+def text_model_block():
+    """The `text_model` block in `/health` (#44 C1), in the shape the CUDA worker publishes.
+
+    A Mac has unified memory, so the card is always `room` (owner decision 8): the ~2 GB text model fits next to
+    Whisper without unloading it, and there is no VRAM threshold to compute. What a Mac cannot answer is left
+    null rather than guessed: `kv_mb`/`peak_mb`/`need_mb`/`min_total_mb` on the model row (mlx-lm allocates
+    lazily), and `whisper_mb`/`whisper_worst_mb` (nothing is released by unloading Whisper here).
+    `download_supported` is false: this worker has no route to fetch the model, it must be in the models folder.
+    `supported` is the runtime probe, so a Mac without mlx-lm reports a Built-in that cannot load rather than
+    one that is missing."""
+    state = TEXT_STATE
+    caps = text_runtime_caps()
+    present = text_model_present()
+    total_mb = int(getattr(STATE, "total_mem", 0) or 0) >> 20 or None
+    n_ctx = int(getattr(state, "n_ctx", None) or TEXT_N_CTX_DEFAULT)
+    device = getattr(STATE, "device", None)
+    return {
+        "supported": bool(caps["installed"]),
+        "band": "room",
+        "reason": (f"{total_mb / 1024:.1f} GB unified memory · both models fit"
+                   if total_mb else "unified memory · both models fit"),
+        "mem_kind": "unified",
+        "gpu_name": device,
+        "total_mb": total_mb,
+        "free_mb": free_mem_mb(),
+        "need_mb": None,
+        "min_total_mb": None,
+        "headroom_mb": None,
+        "whisper_mb": None,
+        "whisper_worst_mb": None,
+        "n_ctx": n_ctx,
+        "max_input_chars": text_max_user_chars("", n_ctx),
+        "safe_batch_chars": text_safe_batch_chars("", n_ctx),
+        # No per-context KV figure on the Mac (mlx-lm allocates lazily): the card shows the bare 8K/16K/32K.
+        "context_options": [],
+        "runtime": {
+            "name": "mlx-lm", "package": "mlx-lm", "version": caps["version"],
+            "installed": bool(caps["installed"]), "gpu_offload": None, "wired": True,
+            "n_ctx": n_ctx, "n_ctx_options": list(TEXT_N_CTX_OPTIONS), "n_ctx_default": TEXT_N_CTX_DEFAULT,
+            "max_input_chars": text_max_user_chars("", n_ctx),
+            "safe_batch_chars": text_safe_batch_chars("", n_ctx),
+            "error": caps["error"],
+        },
+        "model": TEXT_MODEL_ID,
+        "models": [{
+            "id": TEXT_MODEL_ID,
+            "label": TEXT_MODEL_ID.rsplit("/", 1)[-1],
+            "quant": _text_quant(TEXT_MODEL_ID),
+            "size_bytes": _dir_bytes(TEXT_MODEL_PATH) if present else None,
+            "peak_mb": None, "need_mb": None, "kv_mb": None, "min_total_mb": None,
+            "installed": present, "default": True, "allowed": True,
+            "download": dict(IDLE_TEXT_DOWNLOAD),
+        }],
+        "download_supported": False,
+        "download": dict(IDLE_TEXT_DOWNLOAD),
+        "loaded": TEXT_MODEL_ID if bool(state and state.loaded) else None,
+        "evicted_whisper": False,        # unified memory: a clean-up never asks Whisper to step aside
+        "unload_whisper": False,
+        "unload_default": False,
+        "error": getattr(state, "error", None),
+    }
 
 
 class HttpError(Exception):
@@ -627,7 +799,7 @@ class Handler(BaseHTTPRequestHandler):
         self._dispatch({"/transcribe": self._transcribe, "/unload": self._unload, "/config": self._config,
                         "/download": self._download, "/download/cancel": self._download_cancel,
                         "/detect": self._detect, "/shutdown": self._shutdown,
-                        "/text/generate": self._text_generate})
+                        "/text/generate": self._text_generate, "/text/context": self._text_context})
 
     # --- routes ---
     def _options(self):
@@ -721,7 +893,11 @@ class Handler(BaseHTTPRequestHandler):
         """P3.8 S5: one clean-up batch through the built-in mlx-lm model. {"system","user","max_tokens"}.
 
         Refused while a transcription is running (409): the text model is loaded outside `max_loaded`, and two
-        models resident on the same GPU is exactly the OOM the CUDA rule (D1) avoids on the worker side."""
+        models resident on the same GPU is exactly the OOM the CUDA rule (D1) avoids on the worker side.
+
+        #44f: the bounds come from the **active** context (`POST /text/context`), never from a constant. A body
+        that cannot round-trip inside it is 413 here — llama.cpp on the CUDA side truncates silently otherwise,
+        and mlx-lm would just stop mid-reply."""
         try:
             body = json.loads(self._read_body() or b"{}")
         except ValueError:
@@ -731,20 +907,55 @@ class Handler(BaseHTTPRequestHandler):
         system, user = body.get("system") or "", body.get("user") or ""
         if not isinstance(system, str) or not isinstance(user, str) or not user.strip():
             raise HttpError(400, "system and user must be strings, and user must not be empty")
-        if len(system) > 8000 or len(user) > 64000:
-            raise HttpError(413, "system/user is too long")
-        max_tokens = body.get("max_tokens", 1024)
-        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= 8192:
-            raise HttpError(400, "max_tokens must be an integer 1..8192")
         if STATE.busy.locked():
             raise HttpError(409, "busy: a transcription is running")
         if TEXT_STATE is None:
             raise HttpError(503, "the text model is not initialised")
+        n_ctx = int(TEXT_STATE.n_ctx)
+        max_user = text_max_user_chars(system, n_ctx)
+        if len(system) > TEXT_MAX_SYSTEM_CHARS or len(user) > max_user:
+            raise HttpError(413, f"system/user is too long for this model's {n_ctx}-token context: at most "
+                                 f"{TEXT_MAX_SYSTEM_CHARS} system and {max_user} user characters")
+        max_tokens = body.get("max_tokens", 1024)
+        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= 8192:
+            raise HttpError(400, "max_tokens must be an integer 1..8192")
+        ceiling = text_max_reply_tokens(system, user, n_ctx)
+        if max_tokens > ceiling:
+            raise HttpError(413, f"max_tokens {max_tokens} does not fit: this model's {n_ctx}-token context "
+                                 f"leaves {ceiling} tokens for the reply after a "
+                                 f"{len(system) + len(user)}-character prompt")
         out = TEXT_STATE.generate(system, user, max_tokens)
-        log.info("text model answered %d chars in %.1fs (max_tokens=%d)", len(out["text"]), out["sec"], max_tokens)
+        log.info("text model answered %d chars in %.1fs (max_tokens=%d, n_ctx=%d)", len(out["text"]), out["sec"],
+                 max_tokens, n_ctx)
         if TEXT_IDLE_UNLOAD_MIN == 0:
             TEXT_STATE.unload("idle_unload_min=0")
         return 200, out
+
+    def _text_context(self):
+        """#44f: the built-in's context. {"n_ctx": 8192|16384|32768} -> the fresh `text_model` block.
+
+        A resident text model is dropped so the next clean-up starts at the new budget (there is no KV cache to
+        resize on mlx-lm); Whisper is never asked to step aside on unified memory, so `evicted_whisper` is false.
+        """
+        try:
+            body = json.loads(self._read_body() or b"{}")
+        except ValueError:
+            raise HttpError(400, 'expected {"n_ctx": 8192|16384|32768}')
+        n_ctx = body.get("n_ctx") if isinstance(body, dict) else None
+        options = ", ".join(str(n) for n in TEXT_N_CTX_OPTIONS)
+        if isinstance(n_ctx, bool) or not isinstance(n_ctx, int) or n_ctx not in TEXT_N_CTX_OPTIONS:
+            raise HttpError(400, f"n_ctx must be one of {options}")
+        if TEXT_STATE is None:
+            raise HttpError(503, "the text model is not initialised")
+        if not STATE.busy.acquire(blocking=False):
+            raise HttpError(409, "busy: a transcription is running")
+        try:
+            unloaded, previous = TEXT_STATE.set_context(n_ctx)
+        finally:
+            STATE.busy.release()
+        log.info("text model context %s -> %s (%s)", previous, n_ctx, "model dropped" if unloaded else "not loaded")
+        return 200, {"ok": True, "n_ctx": n_ctx, "previous_n_ctx": previous, "unloaded": unloaded,
+                     "evicted_whisper": False, "text_model": text_model_block()}
 
     def _unload(self):
         """Unload every model, or one: {"model": id}."""
@@ -810,9 +1021,10 @@ def main():
     threading.Thread(target=_idle_loop, daemon=True, name="idle-unload").start()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.daemon_threads = True
-    log.info("worker on http://%s:%d device=%s model=%s models_root=%s (%s) idle_unload_min=%s text_model=%s",
+    log.info("worker on http://%s:%d device=%s model=%s models_root=%s (%s) idle_unload_min=%s text_model=%s "
+             "text_n_ctx=%s",
              HOST, PORT, STATE.device, MODEL_PATH, MODELS_ROOT, MODELS_ROOT_KIND, STATE.idle_unload_min,
-             TEXT_MODEL_ID)
+             TEXT_MODEL_ID, TEXT_STATE.n_ctx)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

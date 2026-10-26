@@ -112,6 +112,16 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("unified memory", h["suggested"]["reason"])
         self.assertEqual(h["download"]["status"], "idle")
 
+    def test_free_memory_is_unknown_when_the_platform_refuses_the_question(self):
+        """W5: macOS has no `SC_AVPHYS_PAGES` and `sysconf` answers -1 there — never a negative "free" figure."""
+        import unittest.mock as mock
+
+        def sysconf(name):
+            return -1 if name == "SC_AVPHYS_PAGES" else 4096
+
+        with mock.patch("os.sysconf", side_effect=sysconf):
+            self.assertIsNone(self.w.free_mem_mb())
+
     def test_allowlist(self):
         code, body = self.req("POST", "/download", {"model_id": "evil/repo"})
         self.assertEqual(code, 403)
@@ -312,12 +322,27 @@ class ModelRouteTests(unittest.TestCase):
 class FakeTextState:
     """Stands in for TextModelState: no mlx_lm, no model (the Linux-hosted suite has neither)."""
 
-    def __init__(self):
+    def __init__(self, n_ctx=None):
         self.calls = []
         self.loaded = False
+        self.error = None
+        self.n_ctx = int(n_ctx or 16384)
+        self.unloaded_for = []
 
     def maybe_idle_unload(self):
         return False
+
+    def set_context(self, n_ctx):
+        was_loaded = self.loaded
+        if was_loaded:
+            self.unload(f"context change to {n_ctx}")
+        previous, self.n_ctx = self.n_ctx, int(n_ctx)
+        return was_loaded, previous
+
+    def unload(self, reason):
+        self.unloaded_for.append(reason)
+        was_loaded, self.loaded = self.loaded, False
+        return was_loaded
 
     def generate(self, system, user, max_tokens=1024):
         self.calls.append({"system": system, "user": user, "max_tokens": max_tokens})
@@ -337,12 +362,131 @@ class TextModelRouteTests(unittest.TestCase):
     def tearDown(self):
         self.w.TEXT_STATE = None
 
+    def runtime(self, installed=True, error=None):
+        """Pretend this box has (or lacks) mlx-lm: the probe is cached, so set and restore it."""
+        caps = {"installed": installed, "version": "0.28.0" if installed else None,
+                "error": error if installed is False else None}
+        before = self.w._RUNTIME_PROBE["caps"]
+        self.w._RUNTIME_PROBE["caps"] = dict(caps)
+        self.addCleanup(self.w._RUNTIME_PROBE.__setitem__, "caps", before)
+
+    def text_model_files(self):
+        """A text model folder the worker accepts as installed (config.json + weights); removed afterwards."""
+        import shutil
+        self.addCleanup(shutil.rmtree, os.path.join(TMP, self.w.TEXT_MODEL_ID), True)
+        return _fake_model_dir(TMP, self.w.TEXT_MODEL_ID, "model.safetensors")
+
     def test_health_reports_the_builtin_text_model(self):
         code, h = self.req("GET", "/health")
         self.assertEqual(code, 200)
         self.assertEqual(h["text_models"]["model"], self.w.TEXT_MODEL_ID)
         self.assertFalse(h["text_models"]["installed"])      # the temp MODELS_ROOT has no text model
         self.assertFalse(h["text_models"]["loaded"])
+
+    def test_health_publishes_the_text_model_block_the_app_reads(self):
+        """C1: the app's Built-in card reads `text_model` (the CUDA worker's shape). Without it, Built-in on
+        the owner's Mac was `available:false` and every clean-up 409'd."""
+        self.runtime(installed=True)
+        code, h = self.req("GET", "/health")
+        self.assertEqual(code, 200)
+        b = h["text_model"]
+        self.assertIs(b["supported"], True)
+        self.assertEqual(b["band"], "room")                  # unified memory: nothing has to step aside
+        self.assertEqual(b["mem_kind"], "unified")
+        total_mb = self.w.STATE.total_mem >> 20              # this Mac's own unified memory, never a guess
+        self.assertTrue(total_mb, "the device reports no memory_size — the test host has no usable mlx")
+        self.assertEqual(b["total_mb"], total_mb)
+        self.assertEqual(b["reason"], f"{total_mb / 1024:.1f} GB unified memory · both models fit")
+        self.assertTrue(b["free_mb"] is None or b["free_mb"] > 0)   # never a negative "free" figure (W5)
+        self.assertEqual(b["n_ctx"], 16384)                  # 16K default (owner decision 44f)
+        self.assertEqual(b["runtime"]["name"], "mlx-lm")
+        self.assertEqual(b["runtime"]["n_ctx_options"], [8192, 16384, 32768])
+        self.assertEqual(b["max_input_chars"], 31744)        # the same figure the CUDA worker publishes
+        self.assertEqual(b["safe_batch_chars"], 15104)
+        self.assertEqual(b["models"][0]["id"], self.w.TEXT_MODEL_ID)
+        self.assertEqual(b["models"][0]["label"], "Qwen2.5-3B-Instruct-4bit")
+        self.assertNotIn("key", b["models"][0])              # the app derives the card's `3b` from the id
+        self.assertFalse(b["models"][0]["installed"])        # no folder in the temp models root
+        self.assertIs(b["models"][0]["allowed"], True)
+        self.assertIs(b["download_supported"], False)        # no download route on the native worker
+        self.assertIsNone(b["loaded"])
+        self.assertIs(b["unload_default"], False)            # `room`: the switch is not needed
+        # the older apps' object stays, with the context added
+        self.assertEqual(h["text_models"]["n_ctx"], 16384)
+
+    def test_an_installed_and_loaded_model_is_reported(self):
+        self.runtime(installed=True)
+        self.text_model_files()
+        self.fake.loaded = True
+        b = self.req("GET", "/health")[1]["text_model"]
+        self.assertIs(b["models"][0]["installed"], True)
+        self.assertEqual(b["models"][0]["size_bytes"], 20)   # two 10-byte files on disk
+        self.assertEqual(b["loaded"], self.w.TEXT_MODEL_ID)
+
+    def test_a_mac_without_mlx_lm_reports_a_runtime_that_cannot_load(self):
+        """Never offer a Built-in button that can only fail: the probe is what `supported` means."""
+        self.runtime(installed=False, error="ModuleNotFoundError: No module named 'mlx_lm'")
+        b = self.req("GET", "/health")[1]["text_model"]
+        self.assertIs(b["supported"], False)
+        self.assertIs(b["runtime"]["installed"], False)
+        self.assertIn("mlx_lm", b["runtime"]["error"])
+        self.assertEqual(b["band"], "room")                  # the card is still the right one
+
+    def test_the_context_push_changes_what_generate_is_measured_against(self):
+        """44f: the card's Context selector must really apply, not just be saved."""
+        code, body = self.req("POST", "/text/context", {"n_ctx": 8192})
+        self.assertEqual(code, 200, body)
+        self.assertEqual((body["n_ctx"], body["previous_n_ctx"], body["unloaded"]), (8192, 16384, False))
+        self.assertIs(body["evicted_whisper"], False)        # unified memory: Whisper never steps aside
+        self.assertEqual(body["text_model"]["n_ctx"], 8192)
+        self.assertEqual(body["text_model"]["max_input_chars"], 15360)
+        self.assertEqual(self.fake.n_ctx, 8192)
+        self.assertEqual(self.req("GET", "/health")[1]["text_model"]["n_ctx"], 8192)
+        # a batch that fit at 16K no longer does: 413 naming the active context, never a silent truncation
+        user = "x" * 20000
+        code, out = self.req("POST", "/text/generate", {"user": user, "max_tokens": 1024})
+        self.assertEqual(code, 413)
+        self.assertIn("8192-token context", out["error"])
+        self.assertEqual(self.fake.calls, [])               # nothing reached the model
+        code, out = self.req("POST", "/text/context", {"n_ctx": 32768})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(self.req("POST", "/text/generate", {"user": user, "max_tokens": 1024})[0], 200)
+
+    def test_the_context_push_drops_a_resident_model(self):
+        self.fake.loaded = True
+        code, body = self.req("POST", "/text/context", {"n_ctx": 32768})
+        self.assertEqual(code, 200, body)
+        self.assertIs(body["unloaded"], True)
+        self.assertEqual(self.fake.unloaded_for, ["context change to 32768"])
+
+    def test_an_unknown_context_or_a_busy_worker_is_refused(self):
+        for bad in ({"n_ctx": 4096}, {"n_ctx": "16384"}, {"n_ctx": True}, {"n_ctx": None}, {}):
+            self.assertEqual(self.req("POST", "/text/context", bad)[0], 400, bad)
+        self.assertEqual(self.fake.n_ctx, 16384)             # nothing changed
+        self.assertTrue(self.w.STATE.busy.acquire(blocking=False))
+        try:
+            code, body = self.req("POST", "/text/context", {"n_ctx": 8192})
+        finally:
+            self.w.STATE.busy.release()
+        self.assertEqual(code, 409)
+        self.assertIn("busy", body["error"])
+        self.assertEqual(self.fake.n_ctx, 16384)
+
+    def test_the_context_bounds_come_from_the_16k_default(self):
+        """The app's largest batch (6000 chars, `1024 + len // 2` back) fits; the old hard-coded 64 000 does
+        not survive as the user limit — the context decides."""
+        code, out = self.req("POST", "/text/generate", {"user": "x" * 64000})
+        self.assertEqual(code, 413)
+        self.assertIn("31744 user", out["error"])
+        self.assertEqual(self.req("POST", "/text/generate", {"system": "x" * 8001, "user": "u"})[0], 413)
+        self.assertEqual(self.req("POST", "/text/generate", {"user": "x" * 6000, "max_tokens": 4024})[0], 200)
+        # a reply that cannot fit the context is 413, not a silent clamp
+        code, out = self.req("POST", "/text/generate", {"user": "u", "max_tokens": 8192})
+        self.assertEqual(code, 200)
+        user = "x" * 20000
+        code, out = self.req("POST", "/text/generate", {"user": user, "max_tokens": 7000})
+        self.assertEqual(code, 413)
+        self.assertIn("leaves 6128 tokens", out["error"])
 
     def test_generate_validates_and_answers(self):
         code, body = self.req("POST", "/text/generate", {"system": "s", "user": "u", "max_tokens": 64})
