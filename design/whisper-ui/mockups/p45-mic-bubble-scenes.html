@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<title>#45 · scenes</title>
+<style>
+  :root { --sans: "DejaVu Sans", system-ui, sans-serif; }
+  html, body { margin: 0; }
+  body { position: relative; overflow: hidden; font-family: var(--sans); }
+  .wallpaper { position: absolute; inset: 0;
+    background:
+      radial-gradient(900px 620px at 16% 20%, #3a6a99 0%, transparent 60%),
+      radial-gradient(1200px 760px at 84% 82%, #7f5b88 0%, transparent 58%),
+      linear-gradient(160deg, #263c53 0%, #151d27 100%); }
+  .window { position: absolute; background: #fbfbfa; border-radius: 12px; box-shadow: 0 18px 60px rgba(0,0,0,.45); }
+  .winbar { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid #e6e6e4; color: #6b7280; }
+  .dot { border-radius: 50%; background: #d7d7d5; }
+  .lines { color: #3c4046; }
+  .lines b { color: #1d1f23; }
+  .caret { display: inline-block; background: #2563eb; vertical-align: -3px; }
+  .panel { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(18,22,28,.86);
+    display: flex; align-items: center; color: #dfe3e8; }
+  .panel .app { display: flex; gap: 6px; }
+  .panel .app span { border-radius: 4px; background: rgba(255,255,255,.14); }
+  .hud { position: absolute; left: 50%; transform: translateX(-50%); }
+  .hud img { display: block; }
+  .shadow { filter: drop-shadow(0 1px 2px rgba(0,0,0,.20)) drop-shadow(0 3px 9px rgba(0,0,0,.16)); }
+  .caption { position: absolute; left: 26px; top: 22px; color: #cfd6de; font-weight: 600; letter-spacing: .02em; }
+  .caption small { display: block; font-weight: 400; color: #94a1ae; margin-top: 5px; }
+  .badge { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 999px;
+    font: 700 11px/1.6 var(--sans); letter-spacing: .06em; }
+  .badge.cur { background: #3a4250; color: #cfd6de; }
+  .badge.new { background: #2563eb; color: #fff; }
+
+  /* 2560 × 1440 */
+  body.desktop .window { left: 380px; top: 150px; width: 1120px; height: 760px; }
+  body.desktop .winbar { height: 38px; padding: 0 14px; font-size: 13px; }
+  body.desktop .dot { width: 10px; height: 10px; }
+  body.desktop .lines { padding: 26px 32px; font-size: 17px; line-height: 2.0; max-width: 760px; }
+  body.desktop .caret { width: 2px; height: 18px; }
+  body.desktop .panel { height: 44px; padding: 0 18px; gap: 14px; font-size: 13px; }
+  body.desktop .panel .app span { width: 26px; height: 26px; }
+  body.desktop .hud { bottom: 116px; }
+  body.desktop .caption { font-size: 22px; max-width: 1180px; }
+  body.desktop .caption small { font-size: 15px; }
+
+  /* 390 × 844 */
+  body.phone .wallpaper { background: linear-gradient(160deg, #e9ebee 0%, #d2d6db 100%); }
+  body.phone .window { left: 14px; top: 96px; width: 362px; height: 470px; border-color: #e6e6e4; }
+  body.phone .winbar { height: 30px; padding: 0 10px; font-size: 11px; }
+  body.phone .dot { width: 7px; height: 7px; }
+  body.phone .lines { padding: 14px 16px; font-size: 12.5px; line-height: 1.85; }
+  body.phone .caret { width: 1.5px; height: 14px; }
+  body.phone .panel { height: 40px; padding: 0 12px; gap: 10px; font-size: 11px;
+    background: rgba(242,242,240,.97); border-top: 1px solid #cfd2d6; color: #4a4f57; }
+  body.phone .panel .app span { width: 20px; height: 20px; background: rgba(0,0,0,.12); }
+  body.phone .hud { bottom: 112px; }
+  body.phone .caption { font-size: 13px; color: #3c4046; width: 358px; }
+  body.phone .caption small { font-size: 11px; color: #6b7280; }
+</style>
+</head>
+<body>
+<script>
+  const q = new URLSearchParams(location.search);
+  const scene = q.get("s") || "desktop-bubble";
+  const side = q.get("side") || "current";
+  const theme = q.get("theme") === "dark" ? "dark" : "light";
+  const phone = scene === "phone";
+  document.body.className = phone ? "phone" : "desktop";
+  document.body.style.width = phone ? "390px" : "2560px";
+  document.body.style.height = phone ? "844px" : "1440px";
+
+  const G = "../review-out/p45-mic-bubble/gtk/";
+  const shadow = side === "new" ? "shadow" : "";
+  const bubble = `<img class="bub ${shadow}" style="width:56px;height:56px" src="${G}bubble-${theme}.png" alt="">`;
+  const pillW = 308, pillH = 59;
+  // listening (with bars) for the hold scene; done for the "after" scene
+  const pill = `<img class="${shadow}" style="width:${pillW}px;height:${pillH}px" src="${G}${scene === "desktop-done" ? (side === "new" ? "pill-copied-slot" : "pill-done-copied-cur") : "pill-listening"}-${theme}.png" alt="">`;
+
+  let hud, cap, sub;
+  if (scene === "desktop-hold") {
+    hud = pill;
+    cap = "During a hold — the pill";
+    sub = side === "new" ? "shadow · drain inside the shape · quote/slot rules applied" : "as shipped: no shadow, drain across the corners";
+  } else if (scene === "desktop-done") {
+    hud = pill;
+    cap = "After a take — clipboard fallback";
+    sub = side === "new" ? "`Copied` / `Press Ctrl+V to paste`, 8 s, slot collapsed" : "`Done · copied` / `press Ctrl+V to paste`, 5 s";
+  } else {
+    hud = bubble;
+    cap = "Idle — the mic bubble";
+    sub = side === "new" ? "shadow + 28 % rim: the hit area is visible on a pale wallpaper" : "as shipped: a 16 % rim and no shadow — the edge melts into a pale wallpaper";
+  }
+  const badge = side === "new" ? "NEW" : "CURRENT";
+
+  document.body.innerHTML = `
+    <div class="wallpaper"></div>
+    <div class="window">
+      <div class="winbar"><i class="dot"></i><i class="dot"></i><i class="dot"></i>
+        <span style="margin-left:8px">Weekly notes — draft.md</span></div>
+      <div class="lines">
+        <b>Thursday</b><br>
+        Rami took the afternoon shift so I could finish the review with Noura.<br>
+        The new numbers are on the shared drive, folder <b>2026-10</b> — the July set is
+        the one we agreed to keep as the baseline.<span class="caret"></span><br><br>
+        Next week we start the migration on Tuesday, not Monday, and the second pass runs
+        on the <b>staging</b> worker while the GPU box is free.
+      </div>
+    </div>
+    <div class="panel">
+      <span style="font-weight:600">Activities</span>
+      <div class="app"><span></span><span></span><span></span><span></span></div>
+      <span style="margin-left:auto">Whisper Dictate · Idle</span>
+      <span style="margin-left:18px">14:07 · Sat 24 Oct</span>
+    </div>
+    <div class="caption">${cap}<span class="badge ${side}">${badge}</span><small>${sub}</small></div>
+    <div class="hud">${hud}</div>`;
+</script>
+</body>
+</html>

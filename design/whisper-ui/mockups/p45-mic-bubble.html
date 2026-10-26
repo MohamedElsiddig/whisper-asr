@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<title>#45 · Mic bubble + pill states — review sheet</title>
+<style>
+  :root {
+    --doc: #f2f2f3; --card: #ffffff; --ink: #1d1f23; --ink-2: #4a4f57; --ink-3: #6b7280;
+    --line: #e2e3e6; --line-2: #c9cbd0; --accent: #2563eb; --ok: #1a7f37; --bad: #c01c28;
+    --sans: "DejaVu Sans", system-ui, sans-serif;
+  }
+  html[data-theme="dark"] {
+    --doc: #141517; --card: #1e1f22; --ink: #ececeb; --ink-2: #b9bcc1; --ink-3: #8d929a;
+    --line: #2e3035; --line-2: #43464c; --accent: #7aa2f7; --ok: #62b47a; --bad: #ff7b72;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--doc); color: var(--ink); font: 13px/1.45 var(--sans); }
+  .wrap { width: 1128px; margin: 0 auto; padding: 26px 0 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.2px; }
+  h2 { font-size: 15px; margin: 0 0 2px; }
+  p { margin: 0 0 8px; color: var(--ink-2); }
+  .sub { color: var(--ink-3); font-size: 12px; }
+  section { margin: 26px 0 0; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-top: 10px; }
+  .hd { display: flex; align-items: baseline; gap: 10px; margin: 22px 0 0; }
+  .tag { font: 700 11.5px/1 var(--sans); letter-spacing: .04em; color: var(--ink-3); }
+  .tag.new { color: var(--accent); }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
+  .col { padding: 0 16px; }
+  .col + .col { border-left: 1px solid var(--line); }
+  .lbl { font: 700 11px/1 var(--sans); letter-spacing: .05em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 8px; }
+  .lbl.new { color: var(--accent); }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--ink-3); font-weight: 700; }
+  code, .mono { font-family: "DejaVu Sans Mono", monospace; font-size: 11.5px; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
+  .num { font-variant-numeric: tabular-nums; }
+  .zoom { width: 616px; }           /* 2x of the real pill, from a 4x render */
+  .pill { width: 308px; height: 59px; display: block; }
+  .pill.shadow, .bub.shadow { filter: drop-shadow(0 1px 2px rgba(0,0,0,.20)) drop-shadow(0 3px 9px rgba(0,0,0,.16)); }
+  .bub { width: 56px; height: 56px; display: block; }
+  .wall { border-radius: 8px; padding: 14px; display: flex; align-items: center; gap: 14px; }
+  .walls { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+  .wall .cap { font-size: 10.5px; line-height: 1.3; }
+  .stack > * + * { margin-top: 10px; }
+  .row { display: flex; align-items: center; gap: 12px; }
+  .note { background: color-mix(in srgb, var(--accent) 7%, transparent); border-left: 3px solid var(--accent);
+          padding: 8px 10px; border-radius: 0 6px 6px 0; font-size: 12px; color: var(--ink-2); }
+  .warn { background: color-mix(in srgb, var(--bad) 8%, transparent); border-left: 3px solid var(--bad); }
+  .kbd { border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; font: 11px var(--mono, monospace); }
+  .tip { position: relative; display: inline-block; background: #2b2b2e; color: #f5f5f5; border-radius: 6px;
+         padding: 5px 8px; font-size: 11.5px; box-shadow: 0 2px 8px rgba(0,0,0,.3); }
+  .tip::after { content: ""; position: absolute; left: 16px; top: -4px; width: 8px; height: 8px; background: #2b2b2e; transform: rotate(45deg); }
+  .scroll-shot { height: 560px; overflow: hidden; position: relative; border-radius: 4px 4px 0 0; }
+  .scroll-shot.cur { border-bottom: 2px dashed var(--bad); }
+  .scroll-shot img { width: 460px; display: block; }
+  .foldline { position: relative; border-top: 2px dashed var(--bad); margin-top: -2px; }
+  .foldline span { position: absolute; right: 0; top: -18px; font-size: 10.5px; color: var(--bad); background: var(--card); padding: 0 4px; }
+  .fullshot { height: 728px; overflow: hidden; }
+  .fullshot img { width: 460px; display: block; }
+  .grid2 { display: grid; grid-template-columns: 460px 1fr; gap: 18px; align-items: start; }
+  .checks { font-size: 12px; color: var(--ink-2); }
+  .checks li { margin: 3px 0; }
+  /* ---- scene pages ---- */
+  body.scene { width: 2560px; height: 1440px; overflow: hidden; background: #1b2430; }
+  body.scene .wallpaper { position: absolute; inset: 0;
+    background:
+      radial-gradient(900px 600px at 18% 22%, #35618f 0%, transparent 62%),
+      radial-gradient(1100px 700px at 82% 78%, #7d5a86 0%, transparent 60%),
+      linear-gradient(160deg, #24384d 0%, #17202b 100%); }
+  body.scene .window { position: absolute; left: 300px; top: 120px; width: 1300px; height: 880px;
+    background: #fbfbfa; border-radius: 12px; box-shadow: 0 18px 60px rgba(0,0,0,.45); }
+  body.scene .winbar { height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 14px;
+    border-bottom: 1px solid #e6e6e4; color: #6b7280; font-size: 13px; }
+  body.scene .dot { width: 10px; height: 10px; border-radius: 50%; background: #d7d7d5; }
+  body.scene .lines { padding: 26px 30px; color: #3c4046; font-size: 15px; line-height: 2.05; }
+  body.scene .lines b { color: #1d1f23; }
+  body.scene .caret { display: inline-block; width: 2px; height: 18px; background: #2563eb; vertical-align: -3px; }
+  body.scene .panel { position: absolute; left: 0; right: 0; bottom: 0; height: 44px; background: rgba(18,22,28,.86);
+    display: flex; align-items: center; padding: 0 18px; gap: 14px; color: #dfe3e8; font-size: 13px; }
+  body.scene .hud { position: absolute; bottom: 116px; left: 50%; transform: translateX(-50%); }
+  body.scene .hud img { display: block; }
+  body.scene .caption { position: absolute; left: 26px; top: 22px; color: #cfd6de; font: 600 22px var(--sans); letter-spacing: .02em; }
+  body.scene .caption small { display: block; font: 400 15px var(--sans); color: #94a1ae; margin-top: 5px; }
+  body.phone { width: 390px; height: 844px; overflow: hidden; }
+  body.phone .wallpaper { position: absolute; inset: 0; background: linear-gradient(160deg, #e8eaec 0%, #d3d7dc 100%); }
+  body.phone .panel { position: absolute; left: 0; right: 0; bottom: 0; height: 40px; background: rgba(240,240,238,.96);
+    border-top: 1px solid #cfd2d6; display: flex; align-items: center; padding: 0 12px; gap: 10px; color: #4a4f57; font-size: 11px; }
+  body.phone .hud { position: absolute; left: 50%; transform: translateX(-50%); }
+  body.phone .settings { position: absolute; left: 8px; top: 40px; width: 374px; overflow: hidden; border-radius: 10px;
+    box-shadow: 0 10px 34px rgba(0,0,0,.28); background: #f6f5f4; }
+  body.phone .settings img { width: 500px; display: block; margin-left: -63px; }  /* the 500 window on a 390 screen */
+  body.phone .settings.fitted img { width: 374px; margin-left: 0; }
+</style>
+</head>
+<body>
+<div class="wrap" id="doc">
+
+  <h1>#45 · The mic bubble, the pill's new states, and the two settings rows</h1>
+  <p class="sub">Design review · 2026-10-24 · Linux dictation app (GTK 3). Every screenshot of the real
+  widget is rendered by the shipped code headlessly (Broadway, no X/Wayland); the proposals render the
+  same widgets with the proposed copy/layout. Sample data only.</p>
+
+  <!-- ============================================================ 45a -->
+  <section id="c45a">
+    <div class="hd"><span class="tag">45a</span><h2>Give the bubble and the pill the shadow #42 approved</h2></div>
+    <p>#42a promised “1 px border + a two-layer shadow”; the shipped code draws the 16 % rim and no shadow,
+    so on a pale wallpaper the disc is <b>1.03:1</b> against the wall and the edge disappears.</p>
+    <div class="card">
+      <div class="lbl">Current — rim only, no shadow</div>
+      <div class="walls" id="walls-cur"></div>
+      <div class="lbl new" style="margin-top:16px">New — same disc, plus the shadow (3 cairo rings, α .05/.07/.10) and a 28 % rim</div>
+      <div class="walls" id="walls-new"></div>
+      <table style="margin-top:14px">
+        <tr><th>Measured (light theme)</th><th>disc vs wall</th><th>rim vs wall</th><th>mic glyph on disc</th></tr>
+        <tr><td>near-white wall #f2f2f2</td><td class="num">1.03</td><td class="num">1.32 → <b>1.65</b></td><td class="num">11.61</td></tr>
+        <tr><td>light panel #dcdcdc</td><td class="num">1.26</td><td class="num">1.31 → <b>1.42</b></td><td class="num">11.61</td></tr>
+        <tr><td>dark theme disc #353535 on a dark wall</td><td class="num">1.31</td><td class="num">—</td><td class="num">10.42</td></tr>
+      </table>
+      <p class="sub" style="margin-top:8px">The disc is not meant to carry the contrast — the mic glyph does (11.6:1),
+      which is what WCAG 1.4.11 asks of a control's identifying content. The shadow is what makes the
+      <i>hit area</i> visible on a pale wallpaper.</p>
+    </div>
+  </section>
+
+  <!-- ============================================================ 45b -->
+  <section id="c45b">
+    <div class="hd"><span class="tag">45b</span><h2>Collapse the empty level slot in every non-listening state</h2></div>
+    <p>The left 34 px block plus its 12 px gap stay in the layout when there are no bars and no spinner, so
+    <code>Done · pasted</code> starts its text at x = 62 and the quote is cut at ~34 characters.</p>
+    <div class="card cols">
+      <div class="col">
+        <div class="lbl">Current — quote cut at 34 chars</div>
+        <img class="pill" src="../review-out/p45-mic-bubble/gtk/pill-done-pasted-light.png" alt="">
+        <div class="sub" style="margin-top:6px">text starts at 62 px · ~34 chars</div>
+      </div>
+      <div class="col">
+        <div class="lbl new">New — slot collapsed, text starts at 16 px</div>
+        <img class="pill" src="../review-out/p45-mic-bubble/gtk/pill-done-pasted-slot-light.png" alt="">
+        <div class="sub" style="margin-top:6px">~45 chars · no other change to the pill</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ 45c -->
+  <section id="c45c">
+    <div class="hd"><span class="tag">45c</span><h2>The drain bar escapes the rounded pill</h2></div>
+    <p>The 2 px auto-hide bar is a child of the pill box, and GTK does not clip children to its 28 px radius,
+    so the blue line runs across both bottom corners and pokes out of the shape.</p>
+    <div class="card cols">
+      <div class="col">
+        <div class="lbl">Current — bar 16…284 px at the very bottom</div>
+        <img class="zoom" src="../review-out/p45-mic-bubble/gtk/pill-done-typed-light.png" alt="">
+        <div class="sub" style="margin-top:6px">2× — the blue crosses both bottom corners</div>
+      </div>
+      <div class="col">
+        <div class="lbl new">New — bar 20…280 px, 2 px above the edge</div>
+        <img class="zoom" src="../review-out/p45-mic-bubble/gtk/pill-drainfix-light.png" alt="">
+        <div class="sub" style="margin-top:6px">stays inside the straight run</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ 45d -->
+  <section id="c45d">
+    <div class="hd"><span class="tag">45d</span><h2>Make the auto-stop visible before and after it fires</h2></div>
+    <p>While a hold is going quiet nothing says the silence timer is running; the user learns the limit
+    only after the take has ended. Proposed: the second line counts the quiet, and the transcribing state
+    says why it stopped.</p>
+    <div class="card stack">
+      <div>
+        <div class="lbl">1 · holding, speech heard</div>
+        <img class="pill" src="../review-out/p45-mic-bubble/gtk/pill-listening-light.png" alt="">
+      </div>
+      <div>
+        <div class="lbl new">2 · holding, gone quiet — proposed Dictate · quiet 1.2 s (counts to the limit)</div>
+        <img class="pill" src="../review-out/p45-mic-bubble/gtk/pill-quiet-light.png" alt="">
+      </div>
+      <div>
+        <div class="lbl">3 · shipped copy after the auto-stop</div>
+        <img class="pill" src="../review-out/p45-mic-bubble/gtk/pill-autostopped-cur-light.png" alt="">
+        <div class="sub">this is the owner's string — kept by default (option A)</div>
+      </div>
+      <div>
+        <div class="lbl">3b · option B, why it stopped instead of how much audio</div>
+        <img class="pill" src="../review-out/p45-mic-bubble/gtk/pill-autostopped-alt-light.png" alt="">
+        <div class="sub">loses the model name, gains the reason</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ 45e -->
+  <section id="c45e">
+    <div class="hd"><span class="tag">45e</span><h2>Done · pasted — give the paste a way back</h2></div>
+    <p>The app sends Ctrl+V through <code>xdotool</code>; a Wayland-native window may ignore it, so
+    “pasted” can be wrong and the pill is gone in 5 s. Keep the words, hold it 8 s, and put the recovery
+    in the tooltip of line 1.</p>
+    <div class="card cols">
+      <div class="col">
+        <div class="lbl">Current — 5 s, no explanation</div>
+        <img class="pill" src="../review-out/p45-mic-bubble/gtk/pill-done-pasted-light.png" alt="">
+      </div>
+      <div class="col">
+        <div class="lbl new">New — 8 s + tooltip · button stays Copy</div>
+        <img class="pill" src="../review-out/p45-mic-bubble/gtk/pill-done-pasted-slot-light.png" alt="">
+        <div style="margin-top:26px"><span class="tip">Pasted with Ctrl+V — if nothing appeared, press Copy.</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ 45f -->
+  <section id="c45f">
+    <div class="hd"><span class="tag">45f</span><h2>Waiting for permission… — the KDE portal paste (new state)</h2></div>
+    <p>When the paste goes through <code>org.freedesktop.portal.RemoteDesktop</code> KWin shows its own
+    dialog. The pill has to say what it is waiting for, survive a dialog that opened behind the window,
+    and recover when it is denied.</p>
+    <div class="card stack">
+      <div><div class="lbl new">waiting (0–12 s) · no action button — the dialog is the action</div>
+        <img class="pill" src="../review-out/p45-mic-bubble/gtk/pill-permission-light.png" alt=""></div>
+      <div><div class="lbl new">still waiting after 12 s — says where to look</div>
+        <img class="pill" src="../review-out/p45-mic-bubble/gtk/pill-permission-slow-light.png" alt=""></div>
+      <div><div class="lbl new">denied — the text is not lost, it is on the clipboard</div>
+        <img class="pill" src="../review-out/p45-mic-bubble/gtk/pill-permission-denied-light.png" alt=""></div>
+      <div><div class="lbl">allowed — the existing success state, unchanged</div>
+        <img class="pill" src="../review-out/p45-mic-bubble/gtk/pill-done-pasted-slot-light.png" alt=""></div>
+    </div>
+  </section>
+
+  <!-- ============================================================ 45g -->
+  <section id="c45g">
+    <div class="hd"><span class="tag">45g</span><h2>The clipboard fallback should name the one thing left to do</h2></div>
+    <p><code>Done · copied</code> says the take is over and copied; the user's only remaining job is Ctrl+V.
+    Line 1 becomes the instruction, sentence case like every other meta line, and it lasts 8 s.</p>
+    <div class="card cols">
+      <div class="col">
+        <div class="lbl">Current — Done · copied / press Ctrl+V to paste, 5 s</div>
+        <img class="pill" src="../review-out/p45-mic-bubble/gtk/pill-done-copied-cur-light.png" alt="">
+      </div>
+      <div class="col">
+        <div class="lbl new">New — Copied / Press Ctrl+V to paste, 8 s</div>
+        <img class="pill" src="../review-out/p45-mic-bubble/gtk/pill-copied-slot-light.png" alt="">
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ 45h -->
+  <section id="c45h">
+    <div class="hd"><span class="tag">45h</span><h2>Settings — the two new rows, and what the fold does to them</h2></div>
+    <p>Measured on the shipped window: minimum width <b>552 px</b> (approved 500), the form needs
+    <b>786 px</b> inside a <b>576 px</b> viewport, so the last row is never on screen and the horizontal
+    hint is clipped. Proposed: 500 wide again, one section fewer, tighter hints — the content drops to
+    <b>670 px</b>, which one 768-tall window shows in full.</p>
+    <div class="card grid2">
+      <div>
+        <div class="lbl">Current (real render)</div>
+        <div class="scroll-shot cur">
+          <img src="../review-out/p45-mic-bubble/gtk/settings-cur-light.png" alt="">
+        </div>
+        <div class="sub">Cut where the scroller ends: seconds of quiet (0 = never) is clipped at the right,
+        Pill shows with no row under it, and the Mic bubble row needs a scroll nobody knows about.</div>
+      </div>
+      <div>
+        <div class="lbl new">New (proposed layout, real widgets)</div>
+        <div class="fullshot new"><img src="../review-out/p45-mic-bubble/gtk/settings-new-light.png" alt=""></div>
+        <div class="sub">500 × 768 · Pill section gone, Mic bubble under Dictation · both switches On ·
+        one-line hints · everything visible, footer at the bottom.</div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:10px">
+      <table>
+        <tr><th>Row</th><th>Current copy</th><th>Proposed copy</th></tr>
+        <tr><td>Stop after silence</td><td>On + spin + seconds of quiet (0 = never) (clipped)</td><td>On + spin + seconds · hint Stops by itself after you stop speaking. 0 = never.</td></tr>
+        <tr><td>Mic bubble</td><td>section Pill → row Mic bubble → checkbox Show the mic bubble when idle</td><td>row Mic bubble → checkbox On · hint Hold it to dictate; release to stop.</td></tr>
+        <tr><td>Translate target</td><td>button with no chevron (reads as an entry) · 2-line hint</td><td>same button + chevron · hint Where the second shortcut translates into.</td></tr>
+        <tr><td>Window</td><td>500×740 asked, 552×829 forced; form 786 in a 576 viewport</td><td>500 × min(768, screen − 120); content 670 → no scroll above 730</td></tr>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============================================================ copy -->
+  <section id="copy">
+    <div class="hd"><span class="tag">Copy</span><h2>Every pill state, final strings</h2></div>
+    <div class="card">
+      <table>
+        <tr><th>State</th><th>Line 1</th><th>Line 2</th><th>Action</th><th>Dwell</th></tr>
+        <tr><td>listening</td><td>00:12</td><td>Dictate / Dictate · Arabic / Translate → English</td><td>Stop</td><td>—</td></tr>
+        <tr><td>listening, quiet</td><td>00:07</td><td>Dictate · quiet 1.2 s</td><td>Stop</td><td>—</td></tr>
+        <tr><td>transcribing</td><td>Transcribing…</td><td>7.8 s of audio · large-v3-turbo</td><td>—</td><td>—</td></tr>
+        <tr><td>transcribing, slow</td><td>Transcribing…</td><td>Still waiting — the app is busy</td><td>—</td><td>—</td></tr>
+        <tr><td>auto-stopped</td><td>Transcribing…</td><td>Auto-stopped · 4.2 s of audio</td><td>—</td><td>—</td></tr>
+        <tr><td>done, typed</td><td>Done · typed</td><td>“first 60, ellipsised to fit”</td><td>Copy</td><td>5 s</td></tr>
+        <tr><td>done, pasted</td><td>Done · pasted</td><td>“…”</td><td>Copy</td><td>8 s</td></tr>
+        <tr><td>copied</td><td>Copied</td><td>Press Ctrl+V to paste</td><td>Copy</td><td>8 s</td></tr>
+        <tr><td>waiting for permission</td><td>Waiting for permission…</td><td>Allow Whisper Dictate to paste</td><td>—</td><td>—</td></tr>
+        <tr><td>permission, slow</td><td>Waiting for permission…</td><td>Still waiting — look behind this window</td><td>—</td><td>—</td></tr>
+        <tr><td>permission denied</td><td>Not allowed to paste</td><td>Copied instead — press Ctrl+V</td><td>Copy</td><td>8 s</td></tr>
+        <tr><td>nothing heard</td><td>Nothing heard</td><td>0.4 s of audio — try again</td><td>Retry</td><td>8 s</td></tr>
+        <tr><td>app unreachable</td><td>Can't reach the app</td><td>127.0.0.1:8010</td><td>Retry</td><td>8 s</td></tr>
+        <tr><td>wrong password</td><td>Wrong password</td><td>Check Settings → Password</td><td>Open</td><td>8 s</td></tr>
+        <tr><td>couldn't record</td><td>Couldn't record</td><td>pw-record didn't start</td><td>Retry</td><td>8 s</td></tr>
+        <tr><td>limit reached</td><td>Limit reached</td><td>Transcribing 5:00 of audio</td><td>—</td><td>—</td></tr>
+        <tr><td>first run</td><td>Set up Whisper Dictate</td><td>No config yet — two fields</td><td>Open</td><td>—</td></tr>
+      </table>
+      <p class="sub" style="margin-top:8px">Tooltip on the idle bubble: <b>Hold to dictate</b>. Tray unchanged.</p>
+    </div>
+  </section>
+
+  <!-- ============================================================ deviations -->
+  <section id="deviations">
+    <div class="hd"><span class="tag">#42</span><h2>Deviations from approved #42</h2></div>
+    <div class="card">
+      <table>
+        <tr><th>#42 said</th><th>Shipped</th><th>Verdict</th></tr>
+        <tr><td>Hidden at rest — tray only (open question 2, recommended)</td><td>A persistent 56 px bubble by default</td><td>Owner asked for it; supersedes the answer. Settings switch added (45h).</td></tr>
+        <tr><td>300 × 56, radius 28</td><td>308 × 59 rendered; placement still centres on 300</td><td>Fix: 4 px off-centre. Either accept 308 in the spec or pin the size (45c/45h).</td></tr>
+        <tr><td>1 px border + a two-layer shadow</td><td>16 % rim, no shadow</td><td>45a</td></tr>
+        <tr><td>500 wide, no scroll</td><td>552 wide, form scrolls (576 of 786)</td><td>45h</td></tr>
+        <tr><td>Sections Connection · Dictation · Shortcut</td><td>+ Pill section with one row</td><td>45h: fold into Dictation</td></tr>
+        <tr><td>Done 5 s, errors 8 s</td><td>Paste/copy outcomes also 5 s</td><td>45e/45g: 8 s</td></tr>
+        <tr><td>60-character quote</td><td>Label ellipsises at ~34 characters</td><td>45b gets ~45; a longer quote needs a wider pill (question 4)</td></tr>
+      </table>
+    </div>
+  </section>
+
+  <section id="open">
+    <div class="hd"><span class="tag">Open</span><h2>What only the owner can answer</h2></div>
+    <div class="card">
+      <ol class="checks">
+        <li>Shadow on the bubble and the pill — yes / no (45a)</li>
+        <li>Collapse the empty slot in Done/error states — yes / keep the hole (45b)</li>
+        <li>Auto-stop: keep Auto-stopped · N s of audio (A) or · N s of quiet (B) (45d)</li>
+        <li>Pill width 300 (quote ~34 chars), 300 + slot fix (~45), or 340 (~58) (45b / question 4)</li>
+        <li>Done · pasted gets 8 s + tooltip — yes / leave 5 s (45e)</li>
+        <li>Copied / Press Ctrl+V to paste — yes / keep Done · copied (45g)</li>
+        <li>Settings: fold Mic bubble into Dictation and drop the Pill header — yes / keep the section (45h)</li>
+        <li>Settings height: 768 tall (everything visible) capped at the screen, min(768, screen − 120) — yes / keep 740 + scroll (45h)</li>
+      </ol>
+    </div>
+  </section>
+</div>
+
+<script>
+  // theme from ?theme=dark
+  const t = new URLSearchParams(location.search).get("theme");
+  if (t === "dark") document.documentElement.dataset.theme = "dark";
+
+  // the two wallpaper rows in 45a, built here so both use the same wall list
+  const WALLS = [
+    { bg: "#f2f2f2", cap: "near-white #f2f2f2<br>disc 1.03" },
+    { bg: "#dfe8dd", cap: "green tint #dfe8dd<br>disc 1.15" },
+    { bg: "#dcdcdc", cap: "light panel #dcdcdc<br>disc 1.26" },
+    { bg: "#8a8f98", cap: "slate #8a8f98<br>disc 2.98" },
+    { bg: "linear-gradient(150deg,#202124,#3b3f45)", cap: "photo dark<br>disc 14.8" },
+  ];
+  const dark = new URLSearchParams(location.search).get("theme") === "dark";
+  const suffix = dark ? "dark" : "light";
+  // every real capture exists per theme — swap the whole sheet at load
+  if (suffix === "dark") {
+    for (const img of document.querySelectorAll("img")) {
+      img.src = img.src.replace(/-light\.png$/, "-dark.png");
+    }
+  }
+  for (const [id, shadow] of [["walls-cur", false], ["walls-new", true]]) {
+    const host = document.getElementById(id);
+    if (!host) continue;
+    host.innerHTML = WALLS.map((w) => `
+      <div class="wall" style="background:${w.bg}">
+        <img class="bub ${shadow ? "shadow" : ""}" src="../review-out/p45-mic-bubble/gtk/bubble-${suffix}.png" alt="">
+        <div class="cap" style="color:${w.bg.startsWith("linear") ? "#dfe3e8" : "#3c4046"}">${w.cap}</div>
+      </div>`).join("");
+  }
+</script>
+</body>
+</html>
