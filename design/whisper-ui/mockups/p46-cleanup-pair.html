@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#46 · Cleaned vs original — review sheet</title>
+<style>
+  /* the sheet's own tokens; the diagrams reuse the app's token names so they flip with it */
+  :root {
+    --doc:#f6f7f9; --card:#ffffff; --ink:#0e1626; --ink-2:#131b2b; --muted:#667085; --faint:#5f6b7e;
+    --line:#e3e6ec; --line-2:#d3d8e2; --primary:#2563eb; --primary-soft:#eef4ff; --primary-soft-border:#c7dbff;
+    --on-primary:#ffffff; --inset:#f1f3f6; --green:#12855b; --green-soft:#e7f7f0; --green-ink:#0b7a53;
+    --amber:#b54708; --amber-soft:#fffaeb; --red:#c4320a; --red-soft:#fef3f2; --seg-track:#e9ecf1; --seg-text:#3b4556;
+    --btn-border:#838b9b; --accent:#2563eb; --code:#f1f3f6;
+    --sans: "DejaVu Sans", system-ui, -apple-system, sans-serif;
+    --mono: "DejaVu Sans Mono", ui-monospace, monospace;
+  }
+  html[data-theme="dark"] {
+    --doc:#0d1117; --card:#121722; --ink:#e8edf6; --ink-2:#d5dbe6; --muted:#a3adbf; --faint:#8b95a7;
+    --line:#232a38; --line-2:#2e3647; --primary:#7aa7ff; --primary-soft:#16233c; --primary-soft-border:#24395f;
+    --on-primary:#0b1220; --inset:#171d2a; --green:#34d399; --green-soft:#10261f; --green-ink:#34d399;
+    --amber:#fbbf24; --amber-soft:#2a2112; --red:#f87171; --red-soft:#2a1518; --seg-track:#1b2230; --seg-text:#c3cbd8;
+    --btn-border:#646e83; --accent:#7aa7ff; --code:#171d2a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:var(--doc); color:var(--ink); font:13px/1.5 var(--sans); }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 26px 22px 70px; }
+  h1 { font-size: 23px; margin: 0 0 4px; letter-spacing: -.2px; }
+  h2 { font-size: 17px; margin: 34px 0 2px; letter-spacing: -.1px; }
+  h2 .n { color: var(--accent); font-family: var(--mono); font-size: 14px; margin-right: 8px; }
+  h3 { font-size: 13.5px; margin: 18px 0 6px; }
+  p { margin: 0 0 10px; color: var(--ink-2); }
+  .sub { color: var(--muted); font-size: 12.5px; }
+  .tag { display:inline-flex; align-items:center; height:20px; padding:0 8px; border-radius:999px; background:var(--amber-soft);
+         color:var(--amber); font-weight:700; font-size:11px; letter-spacing:.03em; text-transform:uppercase; }
+  .tag.ok { background: var(--green-soft); color: var(--green-ink); }
+  .meta { display:flex; gap:18px; flex-wrap:wrap; border:1px solid var(--line); border-radius:10px; background:var(--card); padding:12px 14px; margin:14px 0 0; }
+  .meta div { font-size:12px; color:var(--muted); } .meta b { display:block; color:var(--ink); font-size:12.5px; }
+  .banner { border:1px solid var(--line); border-left:3px solid var(--accent); background:var(--card); border-radius:0 8px 8px 0; padding:10px 13px; margin:16px 0 0; font-size:12.5px; color:var(--ink-2); }
+  .banner.warn { border-left-color: var(--amber); }
+  table { border-collapse: collapse; width:100%; font-size:12.5px; margin:8px 0 4px; }
+  th, td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:11px; letter-spacing:.05em; text-transform:uppercase; color:var(--faint); font-weight:700; }
+  td.q { width:96px; color:var(--faint); font-weight:600; }
+  code, .mono { font-family:var(--mono); font-size:11.5px; }
+  code { background:var(--code); border-radius:4px; padding:1px 4px; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  .box { border:1px solid var(--line); border-radius:10px; background:var(--card); padding:12px 14px; }
+  .box .lbl { font-size:11px; letter-spacing:.05em; text-transform:uppercase; color:var(--faint); font-weight:700; margin-bottom:8px; }
+  .box .lbl.new { color: var(--accent); }
+  .q { border-top:1px solid var(--line); margin:12px 0 0; padding:10px 0 0; font-weight:600; font-size:13px; }
+  .q span { font-weight:400; color:var(--muted); }
+  figcaption { font-size:11.5px; color:var(--muted); margin:6px 0 0; }
+  .sw { position:relative; border:1px solid var(--line); border-radius:8px; background:var(--card); overflow:hidden; }
+  .sw svg { display:block; width:100%; height:auto; }
+  .toggle { position:fixed; right:16px; top:14px; z-index:9; }
+  .toggle button { height:30px; padding:0 11px; border-radius:8px; border:1px solid var(--line-2); background:var(--card);
+                   color:var(--ink); font:600 12px var(--sans); cursor:pointer; }
+  ul { margin:6px 0 10px 18px; padding:0; } li { margin:3px 0; color:var(--ink-2); }
+  .files td:first-child { font-family:var(--mono); font-size:11.5px; white-space:nowrap; }
+  .grid2 { display:grid; grid-template-columns:repeat(2,1fr); gap:12px; }
+  @media (max-width: 860px) { .two, .grid2 { grid-template-columns:1fr; } .wrap { padding:18px 14px 60px; } }
+  .small { font-size:11.5px; color:var(--muted); }
+  .mini { border:1px solid var(--line); border-radius:8px; background:var(--card); overflow:hidden; }
+  .mini .mch { display:flex; align-items:center; gap:10px; padding:8px 12px; border-bottom:1px solid var(--line); }
+  .mini .mch .back { width:26px; height:22px; display:grid; place-items:center; border:1px solid var(--btn-border); border-radius:5px; color:var(--muted); font-size:11px; }
+  .mini .mch b { font-size:12px; }
+  .mini .mch .facts { font-size:11px; color:var(--muted); }
+  .mini .mch .sp { flex:1; }
+  .mini .mlabel { font-size:9px; letter-spacing:.08em; color:var(--faint); }
+  .mini .cpick { display:inline-flex; align-items:center; gap:5px; height:22px; padding:0 7px; border:1px solid var(--btn-border); border-radius:5px; font-size:10px; background:var(--card); }
+  .mini .cpick .src { color:var(--muted); } .mini .cpick .nm { font-family:var(--mono); font-size:9.5px; }
+  .mini .mbtn { height:22px; padding:0 9px; border-radius:5px; background:var(--primary); color:var(--on-primary); font-size:10px; font-weight:600; display:grid; place-items:center; }
+  .mini .micon { height:22px; width:26px; border:1px solid var(--btn-border); border-radius:5px; display:grid; place-items:center; color:var(--muted); font-size:11px; }
+  .mini .mstrip { display:flex; align-items:center; gap:6px 12px; flex-wrap:wrap; padding:6px 12px; background:var(--primary-soft); border-bottom:1px solid var(--line); font-size:10.5px; color:var(--ink-2); }
+  .mini .mstrip b { color:var(--ink); }
+  .mini .mstrip a { color:var(--primary); text-decoration:underline; }
+  .mini .mtool { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:6px 12px; border-bottom:1px solid var(--line); font-size:10px; color:var(--muted); }
+  .mini .mseg { display:inline-flex; gap:3px; padding:3px; border-radius:7px; background:var(--seg-track); }
+  .mini .mseg span { height:18px; padding:0 9px; display:grid; place-items:center; border-radius:5px; font-size:9.5px; color:var(--seg-text); }
+  .mini .mseg span.on { background:var(--primary); color:var(--on-primary); font-weight:600; }
+  .mini .mtool .sp { flex:1; }
+  .mini .swatch { border-radius:3px; padding:0 3px; }
+  .mini .swatch.a { background:color-mix(in srgb, var(--red) 16%, transparent); text-decoration:line-through; }
+  .mini .swatch.b { background:color-mix(in srgb, var(--green) 20%, transparent); }
+  .mini .mact { display:inline-flex; align-items:center; gap:5px; }
+  .mini .mtag { display:inline-flex; align-items:center; height:15px; padding:0 6px; border-radius:99px; border:1px solid var(--btn-border); font-size:8.5px; letter-spacing:.04em; text-transform:uppercase; color:var(--faint); }
+  .mini .mbtn2 { height:18px; padding:0 6px; border:1px solid var(--btn-border); border-radius:4px; font-size:9px; display:grid; place-items:center; color:var(--ink); }
+  .mini .mgrid { font-size:11.5px; }
+  .mini .mgrid .hdr { display:grid; grid-template-columns:52px 1fr 1fr; background:var(--inset); font-size:9px; color:var(--faint); text-transform:uppercase; letter-spacing:.05em; }
+  .mini .mgrid .r { display:grid; grid-template-columns:52px 1fr 1fr; border-top:1px solid var(--line); color:var(--ink-2); }
+  .mini .mgrid .r > * { padding:5px 8px; min-width:0; }
+  .mini .mgrid .r > * + * { border-left:1px solid var(--line); }
+  .mini .mgrid .r.same { color:var(--muted); }
+  .mini .mgrid .t { color:var(--muted); font-size:9.5px; }
+  .mini .mgrid .hdr > * { padding:5px 8px; }
+  .mini .mfoot { padding:7px 12px; border-top:1px solid var(--line); font-size:10px; color:var(--muted); }
+  .mini .mpop { border:1px solid var(--line-2); border-radius:8px; background:var(--card); overflow:hidden; }
+  .mini .mpop-h { display:flex; align-items:center; padding:7px 10px; border-bottom:1px solid var(--line); font-size:11px; font-weight:700; }
+  .mini .mpop-s { display:flex; align-items:center; gap:6px; padding:6px 10px; border-bottom:1px solid var(--line); font-size:10px; color:var(--faint); }
+  .mini .mpop-g { display:flex; gap:8px; padding:6px 10px 2px; font-size:8px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--faint); }
+  .mini .mpop-g span { margin-left:auto; font-weight:500; letter-spacing:0; text-transform:none; color:var(--muted); }
+  .mini .mpop-row { display:flex; align-items:center; gap:7px; padding:3px 10px; font-size:10px; }
+  .mini .mpop-row .ck { width:10px; color:var(--primary); font-weight:700; }
+  .mini .mpop-row b { font-family:var(--mono); font-size:9.5px; font-weight:600; }
+  .mini .mpop-row i { font-style:normal; font-size:7.5px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; color:var(--primary); background:var(--primary-soft); border-radius:99px; padding:0 4px; }
+  .mini .mpop-row small { display:block; font-size:8.5px; color:var(--muted); }
+  .mini .mpop-row .m { margin-left:auto; font-family:var(--mono); font-size:8.5px; color:var(--faint); }
+  .mini .mpop-row.off { color:var(--faint); }
+  .mini .mpop-f { display:flex; align-items:center; gap:8px; padding:7px 10px; border-top:1px solid var(--line); font-size:9.5px; color:var(--ink-2); }
+  .mini .mnote { display:flex; gap:8px; align-items:center; padding:7px 12px; border-bottom:1px solid var(--line); font-size:10.5px; color:var(--ink-2); background:var(--inset); }
+</style>
+</head>
+<body>
+<div class="toggle"><button id="tt" type="button">Dark</button></div>
+<div class="wrap">
+
+<h1>#46 · Cleaned vs original — side by side, with a per-run text model</h1>
+<p class="sub">Design review sheet · 2026-10-26 · <span class="tag">proposed</span> · design only, nothing built</p>
+
+<div class="meta">
+  <div><b>Spec</b>p46-cleanup-pair.md</div>
+  <div><b>Decisions</b>p46-cleanup-pair-decisions.md (46a–46e, 10 questions)</div>
+  <div><b>Prototype</b>changes/46-cleanup-pair.js (16 states)</div>
+  <div><b>Captures</b>review-out/p46-cleanup-pair/ — 2×, light + dark</div>
+</div>
+
+<div class="banner warn">
+  <b>Sample data.</b> Every filename, name, time and number in the text is invented for this review; the app's
+  own job is a private recording. The machine is real: <code>NVIDIA GeForce RTX 4070 Laptop GPU</code>,
+  <code>8.0 GB VRAM</code>, built-in <code>Qwen3.5-2B</code> at 16k, cloud <code>OpenCode Go</code>.
+  CURRENT is always the real app on the real job; every clean-up mutation is intercepted in the browser and
+  answered with the job's own payload, so no capture can change the archive.
+</div>
+
+<div class="banner">
+  <b>Not a new screen style.</b> The page is Compare's, class for class: <code>main.page &gt; section.card.cmp</code>,
+  <code>.ch.cmph</code>, <code>.cstrip</code>, <code>.ctool</code>, <code>.cgrid / .crow / .ctag / .dw / .clab / .ts</code>,
+  <code>.foot</code>, <code>.cprog</code>, <code>.cstart</code>, <code>.cunote</code>, <code>.seg</code>, and the shipped
+  <code>.pkpop</code> picker. Seven things are new; the rest is furniture you already know.
+</div>
+
+<h2><span class="n">0</span>The page</h2>
+<div class="mini">
+  <div class="mch">
+    <span class="back">←</span><b>planning sync.m4a</b>
+    <span class="facts">1 min 12 s · 12 lines</span><span class="sp"></span>
+    <span class="mlabel">MODEL</span>
+    <span class="cpick"><span class="src">Built-in ·</span><span class="nm">Qwen3.5-2B</span><span style="color:var(--muted)">⌄</span></span>
+    <span class="mbtn">Clean up again</span><span class="micon">⋯</span>
+  </div>
+  <div class="mstrip">
+    <span><b>Cleaned by Built-in · Qwen3.5-2B</b> · 2.4 s · 26 Oct, 09:42</span>
+    <span><b>7</b> of 12 lines changed · <b>13</b> words</span>
+    <span>no line dropped</span>
+    <span>same transcript, two versions</span>
+    <span><a href="#">2 earlier runs</a></span>
+  </div>
+  <div class="mtool">
+    <span class="mseg"><span class="on">All lines</span><span>Only differences (7)</span></span>
+    <span><span class="swatch a">word</span> original only <span class="swatch b">word</span> cleaned only</span>
+    <span class="sp"></span>
+    <span class="mact"><span class="mtag">Original</span><span class="mbtn2">Copy</span><span class="mbtn2">Download</span></span>
+    <span class="mact"><span class="mtag">Cleaned</span><span class="mbtn2">Copy</span><span class="mbtn2">Download</span></span>
+  </div>
+  <div class="mgrid">
+    <div class="hdr"><span>Time</span><span>Original · large-v3</span><span>Cleaned · Qwen3.5-2B</span></div>
+    <div class="r"><span class="t">00:00</span><span>Okay, so, um — this is the Q3 planning session for the <del class="swatch a" style="color:var(--red)">Kimam</del> <del class="swatch a" style="color:var(--red)">platform.</del></span><span>Okay, so, um — this is the Q3 planning session for the <ins class="swatch b" style="color:var(--green-ink);text-decoration:none">Qimam Platform.</ins></span></div>
+    <div class="r"><span class="t">00:05</span><span>Nawaf is going to walk us through the budget</span><span>Nawaf <ins class="swatch b" style="color:var(--green-ink);text-decoration:none">Al-Harbi</ins> is going to walk us through</span></div>
+    <div class="r same"><span class="t">00:11</span><span>The Saudi data authority, S D A I A, needs the report</span><span>The Saudi Data &amp; AI Authority (SDAIA) needs the report</span></div>
+    <div class="r same"><span class="t">00:17</span><span>We're talking about three point two million…</span><span>We're talking about three point two million…</span></div>
+    <div class="r same"><span class="t">00:23</span><span>Maram said the Alinma Bank integration…</span><span>Maram Al-Otaibi said the Alinma Bank integration…</span></div>
+    <div class="r same"><span class="t">…</span><span>12 rows, one per transcript line (windowed above 250)</span><span></span></div>
+  </div>
+  <div class="mfoot">The original transcript is never changed — a clean-up is a second copy. Copy and Download above take the side you pick; exports on the transcript page follow the Original | Cleaned switch.</div>
+</div>
+<figcaption>Diagram, not a screenshot — proportions come from the measured view (§4). The captures are in
+<code>review-out/p46-cleanup-pair/</code>.</figcaption>
+
+<h2><span class="n">46a</span>Its own page, built like Compare</h2>
+<div class="two">
+  <div class="box">
+    <div class="lbl">CURRENT · the job page</div>
+    <svg viewBox="0 0 520 150" role="img" aria-label="Today: one column with an Original/Cleaned switch">
+      <rect x="0" y="0" width="520" height="150" fill="var(--card)"/>
+      <rect x="8" y="8" width="104" height="18" rx="6" fill="var(--seg-track)"/><rect x="10" y="10" width="48" height="14" rx="4" fill="var(--primary)"/>
+      <text x="34" y="21" font-size="8" text-anchor="middle" fill="var(--on-primary)" font-family="var(--sans)">Original</text>
+      <text x="82" y="21" font-size="8" text-anchor="middle" fill="var(--seg-text)" font-family="var(--sans)">Cleaned</text>
+      <rect x="120" y="8" width="28" height="18" rx="6" fill="var(--card)" stroke="var(--btn-border)"/><text x="134" y="21" font-size="9" text-anchor="middle" fill="var(--muted)" font-family="var(--sans)">⋯</text>
+      <text x="158" y="21" font-size="9" fill="var(--muted)" font-family="var(--sans)">TEXT</text>
+      <text x="190" y="21" font-size="9" fill="var(--faint)" font-family="var(--sans)">exactly one of the two is on screen</text>
+      <line x1="0" y1="32" x2="520" y2="32" stroke="var(--line)"/>
+      <rect x="8" y="40" width="504" height="22" rx="4" fill="var(--primary-soft)"/>
+      <text x="14" y="55" font-size="9" fill="var(--ink)" font-family="var(--sans)">✓ Cleaned text is ready · 1 line changed</text>
+      <text x="8" y="80" font-size="10" fill="var(--muted)" font-family="var(--sans)">00:00   okay okay so so that's mean I'm using the normal SSH just pointing the SSH to</text>
+      <text x="8" y="98" font-size="10" fill="var(--muted)" font-family="var(--sans)">00:09   the IP or the telnet IP in the host and I can SSH using my credential and</text>
+      <text x="8" y="116" font-size="10" fill="var(--muted)" font-family="var(--sans)">00:17   that's run SSH will authenticate automatically from the</text>
+      <text x="8" y="134" font-size="9" fill="var(--faint)" font-family="var(--sans)">the other copy is one click away, and a memory exercise</text>
+    </svg>
+  </div>
+  <div class="box">
+    <div class="lbl new">NEW · #/cleanup/{id}</div>
+    <svg viewBox="0 0 520 150" role="img" aria-label="New: one row holding both cells">
+      <rect x="0" y="0" width="520" height="150" fill="var(--card)"/>
+      <text x="8" y="16" font-size="10" font-weight="600" fill="var(--ink)" font-family="var(--sans)">← planning sync.m4a</text>
+      <rect x="326" y="6" width="104" height="18" rx="5" fill="var(--card)" stroke="var(--btn-border)"/>
+      <text x="332" y="19" font-size="9" fill="var(--ink)" font-family="var(--mono)">Qwen3.5-2B</text>
+      <rect x="434" y="6" width="78" height="18" rx="5" fill="var(--primary)"/>
+      <text x="473" y="19" font-size="8.5" text-anchor="middle" fill="var(--on-primary)" font-family="var(--sans)">Clean up again</text>
+      <rect x="0" y="30" width="520" height="18" fill="var(--primary-soft)"/>
+      <text x="6" y="43" font-size="9" fill="var(--ink)" font-family="var(--sans)">Cleaned by Built-in · Qwen3.5-2B · 2.4 s · 7 of 12 lines changed</text>
+      <line x1="0" y1="48" x2="520" y2="48" stroke="var(--line)"/>
+      <rect x="0" y="48" width="520" height="16" fill="var(--inset)"/>
+      <text x="6" y="60" font-size="8" fill="var(--faint)" font-family="var(--sans)">TIME</text>
+      <text x="60" y="60" font-size="8" fill="var(--ink)" font-family="var(--sans)">Original</text>
+      <text x="300" y="60" font-size="8" fill="var(--primary)" font-family="var(--sans)">Cleaned</text>
+      <line x1="52" y1="64" x2="52" y2="150" stroke="var(--line)"/><line x1="286" y1="64" x2="286" y2="150" stroke="var(--line)"/>
+      <text x="6" y="78" font-size="8.5" fill="var(--muted)" font-family="var(--sans)">00:00</text>
+      <text x="58" y="78" font-size="9" fill="var(--ink-2)" font-family="var(--sans)">… for the <tspan fill="var(--red)" text-decoration="line-through">Kimam</tspan> platform.</text>
+      <text x="292" y="78" font-size="9" fill="var(--ink-2)" font-family="var(--sans)">… for the <tspan fill="var(--green-ink)">Qimam Platform.</tspan></text>
+      <line x1="0" y1="86" x2="520" y2="86" stroke="var(--line)"/>
+      <text x="6" y="100" font-size="8.5" fill="var(--muted)" font-family="var(--sans)">00:05</text>
+      <text x="58" y="100" font-size="9" fill="var(--ink-2)" font-family="var(--sans)">Nawaf is going to walk us…</text>
+      <text x="292" y="100" font-size="9" fill="var(--ink-2)" font-family="var(--sans)">Nawaf <tspan fill="var(--green-ink)">Al-Harbi</tspan> is going to…</text>
+      <line x1="0" y1="108" x2="520" y2="108" stroke="var(--line)"/>
+      <text x="6" y="122" font-size="8.5" fill="var(--muted)" font-family="var(--sans)">00:11</text>
+      <text x="58" y="122" font-size="9" fill="var(--muted)" font-family="var(--sans)">The Saudi data authority…</text>
+      <text x="292" y="122" font-size="9" fill="var(--muted)" font-family="var(--sans)">The Saudi Data &amp; AI Authority…</text>
+      <line x1="0" y1="130" x2="520" y2="130" stroke="var(--line)"/>
+      <text x="58" y="144" font-size="8.5" fill="var(--faint)" font-family="var(--sans)">both cells, one row, paired by idx — nothing to keep in sync by hand</text>
+    </svg>
+  </div>
+</div>
+<table>
+  <tr><th></th><th>Current</th><th>New</th></tr>
+  <tr><td class="q">Where</td><td>inside the job card, under the toolbar</td><td>its own route <code>#/cleanup/{id}</code>, like <code>#/compare/{id}</code></td></tr>
+  <tr><td class="q">How many texts</td><td>one at a time (<code>Original | Cleaned</code>)</td><td>both, line by line</td></tr>
+  <tr><td class="q">Card</td><td>1930 × 577 at 2560</td><td>2284 × 751 (a page: no KPI tiles, no recorder card beside it)</td></tr>
+  <tr><td class="q">Phone</td><td>the switch sits ~1.3 screens down, after the KPI tiles and the recorder</td><td>the pair is the whole page; <code>scrollWidth = clientWidth = 390</code></td></tr>
+</table>
+<p class="q">Add 46a to the list? <span>(yes / no / modify)</span></p>
+
+<h2><span class="n">46b</span>A per-run text model, in the header</h2>
+<div class="two">
+  <div class="box">
+    <div class="lbl">CURRENT</div>
+    <p class="small" style="margin:0 0 8px">The model is a global setting in <code>System → Wording</code>. On a job you get no
+    choice at all: to try another model you leave the page, change the setting, come back and re-run — and the old
+    choice is gone.</p>
+    <svg viewBox="0 0 520 96" role="img" aria-label="Today the model appears only in the system settings">
+      <rect x="0" y="0" width="520" height="96" fill="var(--card)"/>
+      <text x="8" y="16" font-size="10" font-weight="600" fill="var(--ink)" font-family="var(--sans)">← planning sync.m4a</text>
+      <text x="404" y="16" font-size="9" fill="var(--faint)" font-family="var(--sans)">no model control</text>
+      <rect x="0" y="26" width="520" height="22" fill="var(--inset)"/>
+      <text x="8" y="41" font-size="9" fill="var(--muted)" font-family="var(--sans)">Text model lives in System → Wording (one saved choice for every clean-up)</text>
+      <text x="8" y="68" font-size="9" fill="var(--faint)" font-family="var(--sans)">…to try another model: leave, change the setting, come back, run again</text>
+    </svg>
+  </div>
+  <div class="box">
+    <div class="lbl new">NEW</div>
+    <p class="small" style="margin:0 0 8px">The trigger names the model the next run will use; the popover groups the four
+    sources exactly like the Text model card, says why a source cannot be used, and keeps the global setting behind
+    one explicit tick.</p>
+    <div class="mini" style="max-width:420px">
+      <div class="mch" style="justify-content:flex-end;border-bottom:0;padding-bottom:0">
+        <span class="cpick" style="border-color:var(--primary);box-shadow:0 0 0 2px var(--primary-soft)"><span class="src">Built-in ·</span><span class="nm">Qwen3.5-2B</span><span style="color:var(--muted)">⌄</span></span>
+      </div>
+      <div style="padding:0 10px 10px">
+        <div class="mpop">
+          <div class="mpop-h">Text model<span style="margin-left:auto;color:var(--muted)">✕</span></div>
+          <div class="mpop-s">⌕ Search models…<span style="margin-left:auto;font-size:8.5px;color:var(--faint);border:1px solid var(--line-2);border-radius:3px;padding:0 3px">↑↓ Enter Esc</span></div>
+          <div class="mpop-g">LM Studio<span>not running</span></div>
+          <div class="mpop-row off">⚠ Start LM Studio, then <b>↻ Refresh</b></div>
+          <div class="mpop-g">Ollama<span>not running</span></div>
+          <div class="mpop-row off">⚠ Start Ollama, then <b>↻ Refresh</b></div>
+          <div class="mpop-g">Built-in<span>8.0 GB VRAM · fits if Whisper is unloaded</span></div>
+          <div class="mpop-row"><span class="ck">✓</span><span><b>Qwen3.5-2B</b> <i>suggested</i><small>on this machine · 2.0 GB</small></span><span class="m">16k</span></div>
+          <div class="mpop-row off"><span class="ck" style="color:var(--faint)">✕</span><span><b>Qwen3.5-4B</b><small>not downloaded</small></span><span class="m">4.4 GB</span></div>
+          <div class="mpop-row"><span class="ck"></span><span><b>Qwen2.5-3B</b> <i>legacy</i><small>on this machine · 2.0 GB</small></span><span class="m">16k</span></div>
+          <div class="mpop-g">Cloud<span>asks before every clean-up</span></div>
+          <div class="mpop-row"><span class="ck"></span><span><b>deepseek-v4.1-flash</b><small>OpenCode Go · key saved</small></span><span class="m">leaves this machine</span></div>
+          <div class="mpop-f"><span>☐ Make it my default</span><span style="margin-left:auto;color:var(--primary)">↻ Refresh</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<table>
+  <tr><th></th><th>Current</th><th>New</th></tr>
+  <tr><td class="q">Choice</td><td>one global setting, changed in another page</td><td>per run, on the page you are reading</td></tr>
+  <tr><td class="q">Sources</td><td>—</td><td>LM Studio · Ollama · Built-in · Cloud, same order as the Text model card</td></tr>
+  <tr><td class="q">Disabled</td><td>—</td><td>listed with the reason in the row (<code>Start LM Studio, then ↻ Refresh</code>)</td></tr>
+  <tr><td class="q">The setting</td><td>changed by walking to Wording</td><td>changed only by <code>Make it my default</code></td></tr>
+  <tr><td class="q">API</td><td><code>POST …/cleanup</code> (no body fields)</td><td><code>{source?, model?, provider_id?, confirm_cloud?}</code>; <code>base_url</code> refused (422)</td></tr>
+</table>
+<p class="q">Add 46b to the list? <span>(yes / no / modify)</span></p>
+
+<h2><span class="n">46c</span>Who cleaned this — on screen, permanently</h2>
+<div class="two">
+  <div class="box">
+    <div class="lbl">CURRENT</div>
+    <svg viewBox="0 0 520 60" role="img" aria-label="Today the note says only that the cleaned text is ready">
+      <rect x="0" y="0" width="520" height="60" fill="var(--card)"/>
+      <rect x="8" y="10" width="504" height="22" rx="4" fill="var(--green-soft)"/>
+      <text x="14" y="25" font-size="9" fill="var(--green-ink)" font-family="var(--sans)">✓ Cleaned text is ready · 1 line changed</text>
+      <text x="400" y="25" font-size="8.5" fill="var(--muted)" font-family="var(--sans)">View cleaned   ✕</text>
+      <text x="8" y="48" font-size="9" fill="var(--faint)" font-family="var(--sans)">No model, no time, no history. Once dismissed, the provenance is gone.</text>
+    </svg>
+  </div>
+  <div class="box">
+    <div class="lbl new">NEW</div>
+    <svg viewBox="0 0 520 60" role="img" aria-label="New: the attribution strip">
+      <rect x="0" y="0" width="520" height="60" fill="var(--card)"/>
+      <rect x="8" y="10" width="504" height="24" fill="var(--primary-soft)"/>
+      <text x="14" y="26" font-size="9" font-weight="700" fill="var(--ink)" font-family="var(--sans)">Cleaned by Built-in · Qwen3.5-2B</text>
+      <text x="186" y="26" font-size="9" fill="var(--ink-2)" font-family="var(--sans)">· 2.4 s · 26 Oct, 09:42</text>
+      <text x="296" y="26" font-size="9" fill="var(--ink-2)" font-family="var(--sans)">7 of 12 lines changed · 13 words</text>
+      <text x="448" y="26" font-size="8" font-weight="600" fill="var(--primary)" text-decoration="underline" font-family="var(--sans)">2 earlier runs</text>
+      <text x="8" y="48" font-size="9" fill="var(--faint)" font-family="var(--sans)">The producer is stored with the copy — a later failed run cannot borrow its name.</text>
+    </svg>
+    <p class="small" style="margin:8px 0 0"><b>Run log</b> (opened from the strip): <code>26 Oct, 09:42 · Qwen3.5-2B · Built-in · kept · 7 lines</code> ·
+    <code>25 Oct, 21:10 · qwen2.5-7b · LM Studio · failed · no answer</code> · <code>24 Oct, 18:03 · Qwen2.5-3B · Built-in · replaced</code>.</p>
+  </div>
+</div>
+<table>
+  <tr><th></th><th>Current</th><th>New</th></tr>
+  <tr><td class="q">Attribution</td><td>none (the note only says it is ready)</td><td>model · source · time · duration on every view</td></tr>
+  <tr><td class="q">Counts</td><td><code>1 line changed</code>, once, dismissible</td><td><code>7 of 12 lines changed · 13 words · no line dropped</code>, permanent</td></tr>
+  <tr><td class="q">History</td><td>none</td><td><code>2 earlier runs</code> → a metadata log (no text kept)</td></tr>
+  <tr><td class="q">Re-run</td><td>silently replaces the copy</td><td>asks first; replaces only on success; the old copy stays visible meanwhile</td></tr>
+</table>
+<p class="q">Add 46c to the list? <span>(yes / no / modify)</span></p>
+
+<h2><span class="n">46d</span>Original is the editable side; three honest stale reasons</h2>
+<div class="two">
+  <div class="box">
+    <div class="lbl">CURRENT</div>
+    <svg viewBox="0 0 520 110" role="img" aria-label="Today the stale line is informational with no action">
+      <rect x="0" y="0" width="520" height="110" fill="var(--card)"/>
+      <rect x="8" y="10" width="504" height="22" fill="var(--inset)"/>
+      <text x="14" y="25" font-size="9" fill="var(--ink-2)" font-family="var(--sans)">ⓘ 3 lines edited since the clean-up.</text>
+      <text x="8" y="52" font-size="9" fill="var(--faint)" font-family="var(--sans)">No action, no explanation, and nothing shows which lines drifted.</text>
+      <text x="8" y="72" font-size="9" fill="var(--faint)" font-family="var(--sans)">A transcript swap (variants) leaves the copy marked “done”, still aligned by seat, not by idx.</text>
+      <text x="8" y="92" font-size="9" fill="var(--faint)" font-family="var(--sans)">A filter change is not detected at all.</text>
+    </svg>
+  </div>
+  <div class="box">
+    <div class="lbl new">NEW</div>
+    <svg viewBox="0 0 520 110" role="img" aria-label="New: the stale line explains and the edited rows are marked">
+      <rect x="0" y="0" width="520" height="110" fill="var(--card)"/>
+      <rect x="8" y="10" width="504" height="22" fill="var(--inset)"/>
+      <text x="14" y="25" font-size="9" fill="var(--ink-2)" font-family="var(--sans)">ⓘ <tspan font-weight="700">3 lines edited since this clean-up.</tspan> The original keeps your edits; this copy is out of date.</text>
+      <rect x="8" y="40" width="504" height="22" fill="none"/>
+      <text x="14" y="55" font-size="9" fill="var(--muted)" font-family="var(--sans)">00:05</text>
+      <text x="16" y="55" font-size="0" fill="var(--amber)"> </text>
+      <text x="52" y="55" font-size="9" fill="var(--ink-2)" font-family="var(--sans)">Nawaf is going to walk us through the budget</text>
+      <rect x="46" y="42" width="2" height="18" fill="var(--amber)"/>
+      <text x="52" y="66" font-size="8" fill="var(--amber)" font-family="var(--sans)">edited</text>
+      <text x="286" y="55" font-size="9" fill="var(--ink-2)" font-family="var(--sans)">Nawaf Al-Harbi is going to walk us…</text>
+      <line x1="8" y1="74" x2="512" y2="74" stroke="var(--line)"/>
+      <text x="14" y="90" font-size="8.5" fill="var(--faint)" font-family="var(--sans)">…and a swapped transcript replaces the grid with a banner:</text>
+      <text x="14" y="103" font-size="8.5" font-weight="700" fill="var(--ink)" font-family="var(--sans)">The transcript was replaced. <tspan font-weight="400" fill="var(--muted)">→ Clean up again</tspan></text>
+    </svg>
+  </div>
+</div>
+<table>
+  <tr><th></th><th>Current</th><th>New</th></tr>
+  <tr><td class="q">Editable side</td><td>both look editable; the note has no action</td><td>Original (the app's line editor), Cleaned read-only</td></tr>
+  <tr><td class="q">Reasons</td><td><code>stale</code> (edits only)</td><td><code>edits</code> · <code>filter</code> · <code>transcript</code>, each in words</td></tr>
+  <tr><td class="q">Marked rows</td><td>none</td><td>the word <code>edited</code> in the time cell + an amber rule (never colour alone)</td></tr>
+  <tr><td class="q">Swapped transcript</td><td>the copy still reads “done” (latent defect)</td><td>a banner replaces the grid; nothing pretends to line up</td></tr>
+</table>
+<p class="q">Add 46d to the list? <span>(yes / no / modify)</span></p>
+
+<h2><span class="n">46e</span>Per-side copy/download, and a stop that cannot cost the copy</h2>
+<div class="two">
+  <div class="box">
+    <div class="lbl">CURRENT</div>
+    <svg viewBox="0 0 520 86" role="img" aria-label="Today one Copy and one Download follow the switch; the only stop is a delete">
+      <rect x="0" y="0" width="520" height="86" fill="var(--card)"/>
+      <rect x="8" y="10" width="60" height="20" rx="5" fill="var(--card)" stroke="var(--btn-border)"/>
+      <text x="38" y="24" font-size="9" text-anchor="middle" fill="var(--ink)" font-family="var(--sans)">Copy ▾</text>
+      <rect x="74" y="10" width="80" height="20" rx="5" fill="var(--card)" stroke="var(--btn-border)"/>
+      <text x="114" y="24" font-size="9" text-anchor="middle" fill="var(--ink)" font-family="var(--sans)">Download ▾</text>
+      <text x="168" y="24" font-size="9" fill="var(--faint)" font-family="var(--sans)">whichever side Cleaned is on — no “just the original”</text>
+      <rect x="8" y="42" width="504" height="20" rx="4" fill="var(--primary-soft)"/>
+      <text x="14" y="56" font-size="9" fill="var(--ink-2)" font-family="var(--sans)">⟳ Cleaning up 3/7 — no stop button</text>
+      <text x="8" y="78" font-size="9" fill="var(--red)" font-family="var(--sans)">the only way to stop is DELETE …/cleanup, which also deletes the previous good copy</text>
+    </svg>
+  </div>
+  <div class="box">
+    <div class="lbl new">NEW</div>
+    <div class="mini">
+      <div class="mtool" style="padding:10px 12px">
+        <span class="sp"></span>
+        <span class="mact"><span class="mtag">Original</span><span class="mbtn2">Copy</span><span class="mbtn2">Download</span></span>
+        <span class="mact"><span class="mtag">Cleaned</span><span class="mbtn2">Copy</span><span class="mbtn2">Download</span></span>
+      </div>
+      <div class="mnote">
+        <span class="mseg"><span style="padding:0;background:none;height:18px;width:18px;display:grid;place-items:center">⟳</span></span>
+        <b>Cleaning up with LM Studio · qwen2.5-7b…</b>
+        <span class="mono" style="color:var(--muted)">43%</span>
+        <span style="color:var(--muted)">3 of 7 batches</span>
+        <span class="sp" style="flex:1"></span>
+        <span class="mbtn2" style="height:20px">◻ Stop</span>
+      </div>
+      <div style="height:6px;background:var(--inset)"><div style="width:43%;height:6px;background:var(--primary)"></div></div>
+      <div class="mfoot" style="color:var(--green-ink)">the previous copy keeps its own model and time until the new one succeeds</div>
+    </div>
+  </div>
+</div>
+<table>
+  <tr><th></th><th>Current</th><th>New</th></tr>
+  <tr><td class="q">Copy</td><td>follows the switch (one side at a time)</td><td>two buttons, labelled per side; aria labels say which</td></tr>
+  <tr><td class="q">Download</td><td>follows the switch; the menu is the only place</td><td>per side, <code>?cleaned=0|1</code>; the format menu stays on the job page</td></tr>
+  <tr><td class="q">Stop</td><td>none (deleting is the stop)</td><td><code>POST …/cleanup/cancel</code>, idempotent, never deletes the copy</td></tr>
+  <tr><td class="q">Sizes</td><td>31 / 40 buttons in one toolbar</td><td>26 px desktop, 34 px phone; <code>.ctool</code> 54 / 178 px</td></tr>
+</table>
+<p class="q">Add 46e to the list? <span>(yes / no / modify)</span></p>
+
+<h2><span class="n">§</span>States</h2>
+<p class="sub">All 16 drawn at 2560 (light + dark) in <code>46-states-1/2-2560-*.png</code>; six of them at 390 in
+<code>46-states-390-*.png</code>.</p>
+<div class="grid2">
+  <div class="box"><div class="lbl">done</div><p class="small">strip → toolbar → grid → foot. Header: picker + <code>Clean up again</code> + <code>⋯</code>.</p></div>
+  <div class="box"><div class="lbl">only differences (7)</div><p class="small">Unchanged rows hidden. A view state, not a second copy.</p></div>
+  <div class="box"><div class="lbl">no clean-up yet</div><p class="small"><code>.cstart</code>: what a clean-up does and that the original stays; header primary <code>Clean up transcript</code>.</p></div>
+  <div class="box"><div class="lbl">first run</div><p class="small"><code>.cprog</code>: <code>Cleaning up with Qwen3.5-2B… 43% · 3 of 7 batches</code> + <code>Stop</code>. Picker disabled, naming the running model.</p></div>
+  <div class="box"><div class="lbl">re-run</div><p class="small">Progress on top, the previous copy below with its own attribution.</p></div>
+  <div class="box"><div class="lbl">first run failed</div><p class="small">The model's reason, <code>Try again</code> + <code>Change model</code>. Nothing replaced.</p></div>
+  <div class="box"><div class="lbl">re-run failed</div><p class="small">Names both models: <code>The copy below is still from Built-in · Qwen3.5-2B.</code></p></div>
+  <div class="box"><div class="lbl">stale · edits</div><p class="small"><code>3 lines edited since this clean-up.</code> + rows marked <code>edited</code>.</p></div>
+  <div class="box"><div class="lbl">stale · hidden lines</div><p class="small"><code>2 hidden lines were shown after this clean-up.</code></p></div>
+  <div class="box"><div class="lbl">stale · swapped</div><p class="small">The banner replaces strip and grid; the header primary steps aside.</p></div>
+  <div class="box"><div class="lbl">confirm · re-clean</div><p class="small"><code>Clean up again with Qwen3.5-2B?</code> <code>The cleaned text is replaced. The original stays.</code></p></div>
+  <div class="box"><div class="lbl">confirm · cloud</div><p class="small">Names provider, model, lines, characters; <code>The text leaves this machine.</code></p></div>
+  <div class="box"><div class="lbl">model gone</div><p class="small"><code>Qwen2.5-3B isn't on this machine any more.</code> + <code>Choose a model</code>.</p></div>
+  <div class="box"><div class="lbl">run log</div><p class="small">Three rows: time · model · source · result.</p></div>
+  <div class="box"><div class="lbl">no transcript</div><p class="small">Nothing to clean up; no picker, no menu.</p></div>
+  <div class="box"><div class="lbl">job not found</div><p class="small">The shipped empty card + <code>Open History</code>.</p></div>
+</div>
+
+<h2><span class="n">§</span>Measurements</h2>
+<table>
+  <tr><th></th><th>Desktop 2560×1440</th><th>Phone 390×844</th></tr>
+  <tr><td class="q">Card</td><td>2284 × 751</td><td>358 × 3000 (12 lines)</td></tr>
+  <tr><td class="q">Header</td><td>2282 × 44</td><td>3 rows</td></tr>
+  <tr><td class="q">Model trigger</td><td>172 × 30</td><td>328 × 30</td></tr>
+  <tr><td class="q">Strip</td><td>2282 × 39</td><td>356 × 132</td></tr>
+  <tr><td class="q">Note</td><td>2282 × 37</td><td>356 × 80</td></tr>
+  <tr><td class="q">Toolbar</td><td>2282 × 54</td><td>356 × 178</td></tr>
+  <tr><td class="q">Grid</td><td>2282 × 573 (39 + 12 × 45)</td><td>358, stacked cells</td></tr>
+  <tr><td class="q">Columns</td><td>70 / 1106 / 1106</td><td>one</td></tr>
+  <tr><td class="q">Picker</td><td>460 × 401, right-aligned, 24 px under the trigger</td><td>bottom sheet 390 × 562</td></tr>
+  <tr><td class="q">Page scroll</td><td>none (2560 = 2560)</td><td>none (390 = 390)</td></tr>
+</table>
+
+<h2><span class="n">§</span>Accessibility</h2>
+<ul>
+  <li>Contrast from the shipped tokens: strip 15.6 (light) / 11.3 (dark); the runs link 4.68 / 6.57 (AA at 13 px);
+      <code>edited</code> 5.43 / 10.7; error note 5.07 / 6.23; ok note 4.83 / 8.28; transcript 17.2 / 12.9.</li>
+  <li>Never colour alone: changed words are <code>del</code>/<code>ins</code> in the text, edited lines carry the word
+      <code>edited</code>, every state line has an icon and words.</li>
+  <li>Roles: table/row/cell/columnheader on the grid, <code>role="status"</code> + <code>aria-live="polite"</code> on the
+      strip and progress, <code>role="alert"</code> on errors, <code>role="dialog"</code> on the popover and the run log,
+      <code>aria-selected</code> / <code>aria-disabled</code> on rows.</li>
+  <li>Targets: <code>⋯</code> 40 × 31 desktop / 44 × 44 phone; per-side buttons 26 / 34; primary 28 / 40.</li>
+  <li><code>dir="auto"</code> per cell, <code>lang="ar"</code> when the job is Arabic.</li>
+</ul>
+
+<h2><span class="n">§</span>Files</h2>
+<table class="files">
+  <tr><th>File</th><th>What</th></tr>
+  <tr><td>mockups/p46-cleanup-pair.md</td><td>spec: layout, states, copy, measurements, accessibility, checklist</td></tr>
+  <tr><td>mockups/p46-cleanup-pair-decisions.md</td><td>46a–46e (each with its alternative) + 10 open questions + the empty owner block</td></tr>
+  <tr><td>mockups/p46-cleanup-pair.html</td><td>this sheet</td></tr>
+  <tr><td>changes/46-cleanup-pair.js</td><td>the injected prototype, 16 states</td></tr>
+  <tr><td>tools/p46-review.cjs</td><td>CURRENT vs NEW pairs, the states sheets, the measurements</td></tr>
+  <tr><td>review-out/p46-cleanup-pair/46a…i-*.png</td><td>10 pairs × light/dark — 8468 px desktop, 1472 px phone, 2×</td></tr>
+  <tr><td>review-out/p46-cleanup-pair/46-states-1/2-2560-*.png</td><td>16 states, 4604 px wide, light + dark</td></tr>
+  <tr><td>review-out/p46-cleanup-pair/46-states-390-*.png</td><td>6 states at 390, 816 px wide, light + dark</td></tr>
+</table>
+
+<p class="small" style="margin-top:26px">Semantics note for the build: this page shares no file with #47 (built-in
+registry rows in <code>System → Wording</code>) or #48 (remove a Whisper model). It reads the registry for the
+picker's <code>Built-in</code> group; if #47 changes the row wording, the picker follows it — its shape does not move.</p>
+
+</div>
+<script>
+  (function () {
+    var root = document.documentElement;
+    var btn = document.getElementById("tt");
+    var set = function (t) {
+      root.dataset.theme = t;
+      btn.textContent = t === "dark" ? "Light" : "Dark";
+    };
+    var q = /[?&]theme=dark\b/.test(location.search);
+    set(q ? "dark" : "light");
+    btn.addEventListener("click", function () { set(root.dataset.theme === "dark" ? "light" : "dark"); });
+  })();
+</script>
+</body>
+</html>

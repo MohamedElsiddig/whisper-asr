@@ -366,3 +366,56 @@ to **run in Docker** (inside the CUDA worker image), never as scattered host ins
 | 44c | **“Unload Whisper while cleaning up”** switch: on by default on swap cards with the ~4 s reload cost; shown off+disabled (`Not needed`) on room cards; turning it off asks first and leaves an amber `Turn it back on`. | **approved** | |
 | 44d | Errors name the fix: `Not enough VRAM` + who holds what + `Turn on Unload Whisper`; GPU-busy disables Test with the reason; download/checksum/no-memory lines. | **approved** | |
 | 44e | Phone layout: stacked rows, 40 px select, 44 px switch row, split footer, no horizontal scroll. `Test`/`Refresh` move to the card header top-right. | **approved** | |
+
+## #46 — Cleaned vs Original · pair page + per-run model — approved 2026-10-26
+
+Detail, states and measured evidence: `mockups/p46-cleanup-pair-decisions.md` + `mockups/p46-cleanup-pair.md`
+(46a–46i). **Every recommendation approved as drawn**; design only, nothing built (the per-run override is not in
+the API yet). The architect's API-level recommendations are folded into these cells (route → 46a, override → 46c,
+one copy + run log → 46d, cancel → 46e, per-side export → 46b).
+
+| # | Change | Decision | Owner's note |
+|---|---|---|---|
+| 46a | Dedicated **`#/cleanup/{id}`** route (sibling of `#/compare/{id}`, Compare's card/grid): original left, cleaned right, rows paired by **`idx`**; no third `Both` state, no repeat of the `Original / Cleaned` switch. | **approved** | |
+| 46b | The pair itself: `TIME │ Original (large-v3) │ Cleaned (<model>)` with the word diff, `All lines` / `Only differences (n)`, legend, and **per-side** `Copy` / `Download` (`?cleaned=0` or `=1`, no combined file). | **approved** | |
+| 46c | **Per-run text model** in the card header via the shared picker (460 px popover / 390 × 562 sheet); one run only, never writes the global setting, `Make it my default` off by default; cloud confirmed on **every** run; trigger names the run's model while running. | **approved** | |
+| 46d | **Attribution strip** (`Cleaned by <source> · <model> · <sec> · <at>`, `n of N lines changed · m words`, `no line dropped`) frozen at run time + **three stale reasons** (edits / hidden lines shown / transcript swapped) + `n earlier runs` run log. | **approved** | |
+| 46e | **Watch and stop without losing the copy:** progress + `3 of 7 batches` + `Stop`, new non-destructive **`POST …/cleanup/cancel`**, re-run keeps the previous copy on screen, `Clean up again` always confirms. | **approved** | |
+| 46f | **A failed re-run never claims the previous copy:** the error names the failed run **and** the model that made the copy below; copy, strip and mode stay. Fixes the current misattribution defect. | **approved** | |
+| 46g | **A swapped transcript → banner, not a misaligned grid:** copy marked stale with reason `transcript`; `Clean up again` as the only action. Fixes the current silent-invalidation defect. | **approved** | |
+| 46h | **Phone:** stacked pairs (time · `Original` · text · `Cleaned` · text), full-width trigger, primary + `⋯` row, two side-action rows, page scrolls, 390 px wide in every state. | **approved** | |
+| 46i | **Phone picker** as a full-bleed bottom sheet (390 × 562), searchable, same groups and `Make it my default`. | **approved** | |
+
+Not covered by the approval (owner answer owed, recommendations in `mockups/p46-cleanup-pair-decisions.md`):
+the `⋯` menu contents; whether `/v1`/MCP read the original only (recommended yes); run-log retention; the
+partial-failure phrase on the strip; `2 earlier runs` vs the 3 rows the popover lists; phone target sizes (34/38 px
+drawn vs 44 px guideline); `Only differences` persistence; how the job page links to the new page.
+
+## #47 — Text model · built-in registry rows — approved 2026-10-26
+
+Detail, alternatives and measured evidence: `mockups/p47-registry-decisions.md` (47a–47f, Q1–Q5).
+**Every recommendation approved as drawn** (Q1–Q5 all option **A**); design only, nothing built.
+Extends #44 — 44a–44e stay exactly as approved. Not covered by this approval: the registry **contents**
+(Qwen3.5 model list, llama.cpp bump), still its own open proposal.
+
+| # | Change | Decision | Owner's note |
+|---|---|---|---|
+| 47a | Rows come from the worker registry (`key · short · group · status · suggested · supported · disk_mb`); the card renders the worker's order and never sorts, disables or hides a row itself; `Model` grows 2 → 5 rows. | **approved** | |
+| 47b | Tier without a second chooser: 22 px chip (`Suggested` / `Legacy`) for the **selected** row, `<optgroup>` `Current` / `Legacy` with the suggested row first, chip never a button. | **approved** | Q1 **A** — chip on the card |
+| 47c | Blocked rows stay listed and greyed, with **one sentence per cause** (card VRAM / too-old llama.cpp), never one line per row. | **approved** | Q4 **A** — short names |
+| 47d | **No nag** when a Legacy model is saved: chip + `Still works — kept for older installs.` only; the one-time “switch?” line (variant B) was rejected. | **approved (A)** | Q2 **A** — no prompt |
+| 47e | Phone: label above value, full-width 40 px select, chip on its own line, action 36 px at the right of the status line, reasons wrap, confirm spans the row, no horizontal scroll. | **approved** | |
+| 47f | **`Remove from disk`** on the built-in row: quiet destructive action, inline confirm quoting the worker's `disk_mb` (`Frees 2.0 GB. Your settings and the choice stay.`), result `Removed — 2.0 GB freed.`; loaded → slot becomes **`Unload`** (existing route), downloading → `Wait for the download to finish.` | **approved (variant A)** | Q3 **A** + Q5 **A** (keep `.btn.sm`) |
+
+## #48 — Whisper model rows · Remove from disk — approved 2026-10-26
+
+Detail: `mockups/p48-whisper-remove-decisions.md` (48a–48d, Q1–Q4). **Every recommendation approved as drawn**
+(Q1–Q4 all option **A**); design only, nothing built; #44 / #45 untouched. Same pattern as #47f on the other
+screen. Still open (not part of this approval): the CUDA worker's Whisper **delete route** itself.
+
+| # | Change | Decision | Owner's note |
+|---|---|---|---|
+| 48a | `Remove from disk` at the right end of each installed row (quiet at rest, red on hover/focus); inline confirm quotes the row's own size — `Frees 1.6 GB. Recordings and transcripts are not touched.` — `Cancel` / `Remove`; after success the row is `not downloaded` + `Download` and keeps `Removed — 1.6 GB freed.` | **approved** | Q4 **A** — removing the `Live` / `Final` model is allowed, the setting stays |
+| 48b | Blocked states say the real way out: in memory → action greyed + `In use — it unloads after 5 minutes idle.`; downloading → `Wait for the download to finish.`; a transcribing job → **one** line under the list (`The GPU is transcribing — models can't be removed until the job finishes.`) with both actions greyed. | **approved** | Q1 **A**; Q2 **A** — one line for the list |
+| 48c | **Mac**: no buttons; one muted line in the Models header, `Managed by LM Studio — remove it there.` — driven by backend `can_remove: false` + reason, not a platform check. | **approved** | |
+| 48d | Phone: action joins the status line (36 px, right), reason wraps to two lines, confirm spans the row with `Cancel` / `Remove` splitting the width; no horizontal scroll. | **approved** | Q3 **A** — keep `.btn.sm` |

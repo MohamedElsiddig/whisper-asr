@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>#48 — Whisper model rows · Remove from disk · design sheet</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --surface:#fff; --inset:#f1f3f6; --border:#e3e6ec; --row:#e3e6ec; --border-strong:#d3d8e2;
+    --text:#0e1626; --text-2:#131b2b; --muted:#667085; --faint:#5f6b7e;
+    --primary:#2563eb; --on-primary:#fff; --primary-soft:#eef4ff; --primary-soft-border:#c7dbff;
+    --green:#12855b; --green-soft:#e7f7f0; --green-ink:#0b7a53; --red:#c4320a; --red-soft:#fef3f2;
+    --amber:#b54708; --amber-soft:#fffaeb; --btn-border:#838b9b; --btn-text:#1f2937;
+    --shadow:0 1px 2px rgba(16,24,40,.05),0 3px 10px rgba(16,24,40,.045);
+    --r-card:10px; --r-ctl:8px; --r-pill:999px;
+    --sans:"Inter","Noto Sans Arabic","Segoe UI",system-ui,-apple-system,sans-serif;
+    --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace;
+  }
+  @media (prefers-color-scheme: dark){ :root{
+    --bg:#0d1117; --surface:#121722; --inset:#171d2a; --border:#232a38; --row:#1b212e; --border-strong:#2e3647;
+    --text:#e8edf6; --text-2:#d5dbe6; --muted:#a3adbf; --faint:#8b95a7;
+    --primary:#7aa7ff; --on-primary:#0b1220; --primary-soft:#16233c; --primary-soft-border:#24395f;
+    --green:#34d399; --green-soft:#10261f; --green-ink:#34d399; --red:#f87171; --red-soft:#2a1518;
+    --amber:#fbbf24; --amber-soft:#2a2112; --btn-border:#646e83; --btn-text:#e5e9f0; --shadow:none;
+  }}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:400 13px/1.45 var(--sans);-webkit-font-smoothing:antialiased;font-feature-settings:"tnum" 1,"cv11" 1}
+  .wrap{max-width:1240px;margin:0 auto;padding:28px 22px 60px}
+  h1{font-size:20px;font-weight:600;margin:0 0 4px}
+  h2{font-size:14px;font-weight:600;margin:34px 0 10px;padding-bottom:7px;border-bottom:1px solid var(--border)}
+  h3{font-size:13px;font-weight:600;margin:0 0 2px}
+  p{margin:0 0 8px;color:var(--text-2);max-width:80ch}
+  .lead{color:var(--muted);font-size:12.5px;max-width:92ch}
+  .micro{font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint)}
+  .badge{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:var(--r-pill);background:var(--primary-soft);color:var(--primary);border:1px solid var(--primary-soft-border);font-size:11px;font-weight:600}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow);padding:14px 16px}
+  .card h3{margin-bottom:6px}
+  .card .why{font-size:12px;color:var(--muted);margin:0 0 10px}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media (max-width:900px){ .two{grid-template-columns:1fr} }
+
+  /* the real Models block, reduced */
+  .models{border:1px solid var(--border);border-radius:var(--r-card);background:var(--surface);padding:12px 13px 14px}
+  .mh2{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+  .fold{font-size:12px;color:var(--muted)}
+  .mlist{list-style:none;margin:0;padding:0}
+  .mrow{display:grid;grid-template-columns:minmax(0,1.3fr) 70px minmax(0,1fr) minmax(200px,1.2fr);align-items:center;gap:12px;
+    padding:9px 10px;border:1px solid var(--border);border-radius:var(--r-ctl);margin-bottom:6px;background:var(--surface)}
+  .mrow > *{min-width:0}
+  .mid{display:flex;align-items:center;gap:8px}
+  .mid code{font:600 12px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mnm{font-size:11px;color:var(--faint)}
+  .msz{font:12px var(--mono);color:var(--text-2)}
+  .mspd{font-size:12px;color:var(--text-2)}
+  .mst{display:flex;align-items:center;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+  .wsdot{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;white-space:nowrap}
+  .wsdot.ok{color:var(--green)} .wsdot.off{color:var(--muted)}
+  .dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+  .wsdot.off .dot{background:transparent;border:1.5px solid currentColor;width:8px;height:8px;box-sizing:border-box}
+  .tag{display:inline-flex;align-items:center;height:18px;padding:0 7px;border-radius:var(--r-pill);background:var(--primary-soft);color:var(--primary);font-size:10.5px;font-weight:600}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:28px;padding:0 10px;border-radius:var(--r-ctl);border:1px solid var(--btn-border);background:var(--surface);font:600 12px var(--sans);color:var(--btn-text);box-shadow:var(--shadow);cursor:pointer;white-space:nowrap}
+  .btn.rmbtn{border-color:transparent;background:none;box-shadow:none;color:var(--text-2);padding:0 8px}
+  .btn.rmbtn:hover{background:var(--red-soft);border-color:color-mix(in srgb,var(--red) 35%,transparent);color:var(--red)}
+  .btn.rmbtn:disabled{background:var(--inset);border-color:var(--border);color:var(--faint);cursor:not-allowed}
+  .btn.dangerfill{background:var(--red);border-color:var(--red);color:#fff}
+  .rmline{grid-column:1/-1;font-size:11.5px;color:var(--muted)}
+  .rmline.done{color:var(--green-ink);font-weight:600}
+  .confirm{grid-column:1/-1;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:9px 12px;margin:2px 0 0;
+    border:1px solid color-mix(in srgb,var(--red) 35%,var(--border));background:var(--red-soft);border-radius:var(--r-ctl)}
+  .confirm p{margin:0;flex:1 1 260px;font-size:12.5px;color:var(--text)}
+  .confirm p b{display:block;font-weight:600}
+  .confirm p .sub{display:block;margin-top:2px;font-size:12px;color:var(--text-2)}
+  .confirm .cbtns{display:flex;gap:8px;margin-left:auto}
+  .rmblock{display:flex;align-items:center;gap:8px;margin:0 0 8px;padding:8px 10px;border-radius:var(--r-ctl);
+    background:var(--inset);border:1px solid var(--border);font-size:12px;color:var(--text-2)}
+  table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:12.5px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);overflow:hidden}
+  th,td{text-align:left;padding:8px 11px;border-bottom:1px solid var(--row);vertical-align:top;overflow-wrap:anywhere}
+  th{font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint);background:var(--inset)}
+  tr:last-child td{border-bottom:0}
+  code{font:11.5px var(--mono);font-feature-settings:normal;color:var(--text-2);overflow-wrap:anywhere}
+  .sheetok{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:var(--r-ctl);background:var(--primary-soft);border:1px solid var(--primary-soft-border);font-size:12.5px;color:var(--text-2);margin:14px 0 0}
+  .foot{margin-top:26px;font-size:11.5px;color:var(--faint)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <span class="badge">#48 · proposed</span>
+  <h1>Whisper model rows · Remove from disk</h1>
+  <p class="lead">System → Workers &amp; models → Worker card → Models. One quiet action per installed row, one inline
+  question, one result line, honest reasons while the worker is busy. Design only — the backend route does not
+  exist yet; nothing built, nothing committed.</p>
+
+  <div class="sheetok"><span>The two rows, <code>whisper-large-v3-turbo</code> 1.6 GB and <code>whisper-large-v3</code>
+    3.1 GB, the <code>Live</code> / <code>Final</code> tags and the worker cache line are the real machine.
+    <b>In VRAM</b>, <b>transcribing</b>, <b>downloading</b>, <b>removed</b> and the <b>Mac</b> line are simulated states
+    for this sheet.</span></div>
+
+  <h2>1 · Today and with #48</h2>
+  <div class="two" style="grid-template-columns:1fr">
+    <div class="card">
+      <h3>Today</h3>
+      <p class="why">A row ends at its status. There is no way to reclaim the disk from the console.</p>
+      <div class="models">
+        <div class="mh2"><span class="micro">Models</span><span class="fold">Worker cache: <code>worker/cuda/models</code> → <code>/models</code></span></div>
+        <ul class="mlist">
+          <li class="mrow"><div class="mid"><code>whisper-large-v3-turbo</code><span class="mnm">Turbo</span></div><span class="msz">1.6 GB</span><span class="mspd">fast · ~35–45× realtime</span><span class="mst"><span class="wsdot ok"><span class="dot"></span>installed</span><span class="tag">Live</span></span></li>
+          <li class="mrow"><div class="mid"><code>whisper-large-v3</code><span class="mnm">Large-v3</span></div><span class="msz">3.1 GB</span><span class="mspd">more accurate, slower · ~10–15×</span><span class="mst"><span class="wsdot ok"><span class="dot"></span>installed</span><span class="tag">Final</span></span></li>
+        </ul>
+      </div>
+    </div>
+    <div class="card">
+      <h3>With #48a — installed, idle</h3>
+      <p class="why">The action sits at the right end of the row, after the status and the tags: muted text at rest,
+      red on hover/focus.</p>
+      <div class="models">
+        <div class="mh2"><span class="micro">Models</span><span class="fold">Worker cache: <code>worker/cuda/models</code> → <code>/models</code></span></div>
+        <ul class="mlist">
+          <li class="mrow"><div class="mid"><code>whisper-large-v3-turbo</code><span class="mnm">Turbo</span></div><span class="msz">1.6 GB</span><span class="mspd">fast · ~35–45× realtime</span><span class="mst"><span class="wsdot ok"><span class="dot"></span>installed</span><span class="tag">Live</span><button class="btn rmbtn">Remove from disk</button></span></li>
+          <li class="mrow"><div class="mid"><code>whisper-large-v3</code><span class="mnm">Large-v3</span></div><span class="msz">3.1 GB</span><span class="mspd">more accurate, slower · ~10–15×</span><span class="mst"><span class="wsdot ok"><span class="dot"></span>installed</span><span class="tag">Final</span><button class="btn rmbtn">Remove from disk</button></span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <h2>2 · The four moments</h2>
+  <div class="two" style="grid-template-columns:1fr">
+    <div class="card">
+      <h3>48a · the question</h3>
+      <p class="why">Inline under its own row, quoting the row's own size; <code>Recordings and transcripts are not
+      touched.</code> is the part the number cannot say.</p>
+      <div class="models">
+        <div class="mh2"><span class="micro">Models</span><span class="fold">Worker cache: <code>worker/cuda/models</code> → <code>/models</code></span></div>
+        <ul class="mlist">
+          <li class="mrow"><div class="mid"><code>whisper-large-v3-turbo</code><span class="mnm">Turbo</span></div><span class="msz">1.6 GB</span><span class="mspd">fast · ~35–45× realtime</span><span class="mst"><span class="wsdot ok"><span class="dot"></span>installed</span><span class="tag">Live</span><button class="btn rmbtn">Remove from disk</button></span>
+            <div class="confirm"><p><b>Remove whisper-large-v3-turbo from disk?</b><span class="sub">Frees 1.6 GB. Recordings and transcripts are not touched.</span></p>
+              <div class="cbtns"><button class="btn">Cancel</button><button class="btn dangerfill">Remove</button></div></div>
+          </li>
+          <li class="mrow"><div class="mid"><code>whisper-large-v3</code><span class="mnm">Large-v3</span></div><span class="msz">3.1 GB</span><span class="mspd">more accurate, slower · ~10–15×</span><span class="mst"><span class="wsdot ok"><span class="dot"></span>installed</span><span class="tag">Final</span><button class="btn rmbtn">Remove from disk</button></span></li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>48b · blocked — in memory, and a job running</h3>
+      <p class="why">Per row when only that row is blocked; <b>one line for the whole list</b> when a job blocks
+      everything. The CUDA worker has no Whisper unload route, so the sentence names the real way out.</p>
+      <div class="models">
+        <div class="mh2"><span class="micro">Models</span><span class="fold">Worker cache: <code>worker/cuda/models</code> → <code>/models</code></span></div>
+        <ul class="mlist">
+          <li class="mrow"><div class="mid"><code>whisper-large-v3-turbo</code><span class="mnm">Turbo</span></div><span class="msz">1.6 GB</span><span class="mspd">fast · ~35–45× realtime</span><span class="mst"><span class="wsdot ok"><span class="dot"></span>installed</span><span class="tag">Live</span><button class="btn rmbtn" disabled>Remove from disk</button></span><span class="rmline">In use — it unloads after 5 minutes idle.</span></li>
+          <li class="mrow"><div class="mid"><code>whisper-large-v3</code><span class="mnm">Large-v3</span></div><span class="msz">3.1 GB</span><span class="mspd">more accurate, slower · ~10–15×</span><span class="mst"><span class="wsdot ok"><span class="dot"></span>installed</span><span class="tag">Final</span><button class="btn rmbtn" disabled>Remove from disk</button></span></li>
+        </ul>
+        <div class="rmblock">ⓘ&nbsp;<span>The GPU is transcribing — models can't be removed until the job finishes.</span></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>48c · Mac — no action at all</h3>
+      <p class="why">The native worker's models live in the LM Studio folder and it has no delete route. The line
+      comes from the backend (<code>can_remove: false</code> + reason), not from a platform check in the UI.</p>
+      <div class="models">
+        <div class="mh2"><span class="micro">Models</span><span class="fold">Saved to <code>~/.lmstudio/models</code></span><span class="fold">Managed by LM Studio — remove it there.</span></div>
+        <ul class="mlist">
+          <li class="mrow"><div class="mid"><code>whisper-large-v3-turbo</code><span class="mnm">Turbo</span></div><span class="msz">1.6 GB</span><span class="mspd">fast · ~35–45× realtime</span><span class="mst"><span class="wsdot ok"><span class="dot"></span>installed</span><span class="tag">Live</span></span></li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>48a · removed</h3>
+      <p class="why">The row drops to <code>not downloaded</code> + <code>Download</code>; the result stays until the
+      next state change. Nothing else on the card moves.</p>
+      <div class="models">
+        <div class="mh2"><span class="micro">Models</span><span class="fold">Worker cache: <code>worker/cuda/models</code> → <code>/models</code></span></div>
+        <ul class="mlist">
+          <li class="mrow"><div class="mid"><code>whisper-large-v3-turbo</code><span class="mnm">Turbo</span></div><span class="msz">1.6 GB</span><span class="mspd">fast · ~35–45× realtime</span><span class="mst"><span class="wsdot off"><span class="dot"></span>not downloaded</span><button class="btn">Download</button></span><span class="rmline done">Removed — 1.6 GB freed.</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <h2>3 · Copy (exact)</h2>
+  <table>
+    <tr><th style="width:30%">Where</th><th>Text</th></tr>
+    <tr><td>Action</td><td><code>Remove from disk</code></td></tr>
+    <tr><td>Confirm</td><td><code>Remove whisper-large-v3-turbo from disk?</code><br><code>Frees 1.6 GB. Recordings and transcripts are not touched.</code></td></tr>
+    <tr><td>Buttons</td><td><code>Cancel</code> · <code>Remove</code></td></tr>
+    <tr><td>Blocked — in memory</td><td><code>In use — it unloads after 5 minutes idle.</code></td></tr>
+    <tr><td>Blocked — a job is running</td><td><code>The GPU is transcribing — models can't be removed until the job finishes.</code></td></tr>
+    <tr><td>Blocked — its own download</td><td><code>Wait for the download to finish.</code></td></tr>
+    <tr><td>Result</td><td><code>Removed — 1.6 GB freed.</code></td></tr>
+    <tr><td>Mac</td><td><code>Managed by LM Studio — remove it there.</code></td></tr>
+  </table>
+
+  <h2>4 · Measurements</h2>
+  <table>
+    <tr><th></th><th>Desktop 2560</th><th>Phone 390</th></tr>
+    <tr><td>Models list</td><td>1133 × 216 → 236</td><td>356 × 426 → 462</td></tr>
+    <tr><td>Model row</td><td>1107 × 38 → 48</td><td>330 × 96 → 114</td></tr>
+    <tr><td>Action</td><td>123 × 28, right end of the status cell</td><td>131 × 36, on the status line</td></tr>
+    <tr><td>Row overflow</td><td>0 px (no clipping at 2560, unchanged ≤1900)</td><td>0 px (390 = 390)</td></tr>
+  </table>
+
+  <h2>5 · Questions</h2>
+  <table>
+    <tr><th style="width:8%">#</th><th>Question</th><th>Recommended</th></tr>
+    <tr><td>Q1</td><td>Model in memory — greyed with “it unloads after 5 minutes idle”, or add a Whisper Unload route?</td><td>the sentence (A)</td></tr>
+    <tr><td>Q2</td><td>A job is transcribing — one line under the list, or one per row?</td><td>one line (A)</td></tr>
+    <tr><td>Q3</td><td>Row action size</td><td>the app's <code>.btn.sm</code> (28 / 36)</td></tr>
+    <tr><td>Q4</td><td>Allow removing the model currently set as Live / Final?</td><td>yes (A)</td></tr>
+  </table>
+
+  <p class="foot">Sheet for #48 · prototype <code>changes/48-whisper-remove.js</code> · captures
+  <code>review-out/p48-whisper-remove/</code> · decisions <code>p48-whisper-remove-decisions.md</code>.
+  Companion: #47f on the Text model card.</p>
+</div>
+</body>
+</html>

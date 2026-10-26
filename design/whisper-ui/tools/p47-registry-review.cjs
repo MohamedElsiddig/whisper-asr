@@ -1,0 +1,359 @@
+/**
+ * #47 — Built-in model registry rows. CURRENT vs NEW on the real app + state sheets.
+ *
+ *   APP_PORT=8010 design/whisper-ui/tools/run.sh p47-registry-review.cjs
+ *   APP_PORT=8010 ONLY=states design/whisper-ui/tools/run.sh p47-registry-review.cjs
+ *
+ * CURRENT = the real System → Wording card (two rows: 3B / 7B).
+ * NEW     = the same page with changes/47-registry.js injected (five rows, groups, tier chip).
+ * 2x device pixels, light + dark; pairs and grids composed at the native pixel width (never downscaled).
+ */
+const { chromium } = require(process.env.PLAYWRIGHT || "playwright");
+const fs = require("fs");
+const path = require("path");
+
+const APP = process.env.APP_URL || `http://host.docker.internal:${process.env.APP_PORT || 8010}`;
+const ROOT = path.resolve(__dirname, "..");
+const OUT = path.join(ROOT, "review-out/p47-registry");
+const C47 = fs.readFileSync(path.join(ROOT, "changes/47-registry.js"), "utf8");
+fs.mkdirSync(OUT, { recursive: true });
+const ONLY = process.env.ONLY || "";
+const want = (g) => !ONLY || ONLY.split(",").includes(g);
+const wait = (p, ms) => p.waitForTimeout(ms);
+let b;
+
+async function open(theme, vp) {
+  const ctx = await b.newContext({ viewport: vp, deviceScaleFactor: 2, colorScheme: theme });
+  await ctx.addInitScript((t) => {
+    try {
+      localStorage.setItem("theme", t);
+    } catch (e) {}
+  }, theme);
+  const p = await ctx.newPage();
+  p.on("pageerror", (e) => console.log("   !! pageerror", e.message));
+  for (let i = 0; i < 5; i++) {
+    try {
+      await p.goto(APP + "/#/system?tab=text", { waitUntil: "load", timeout: 30000 });
+      break;
+    } catch (e) {
+      if (i === 4) throw e;
+      await wait(p, 2500);
+    }
+  }
+  await wait(p, 2400);
+  await p.evaluate((t) => {
+    document.documentElement.dataset.theme = t;
+  }, theme);
+  const sel = await p.evaluate(() => {
+    const btn = document.querySelector("#tmcard .seg button:nth-child(3)");
+    return btn ? btn.getAttribute("aria-pressed") : null;
+  });
+  if (sel !== "true") {
+    console.log("   · Built-in not selected, clicking it");
+    await p.click("#tmcard .seg button:nth-child(3)");
+    await wait(p, 1500);
+  }
+  return { ctx, p };
+}
+
+async function inject(p, state) {
+  await p.evaluate((s) => {
+    // The prototype is a plain script: re-injection needs a clean row, so reload between states.
+    window.__D47 = { state: s };
+  }, state);
+  await p.addScriptTag({ content: C47 });
+  await wait(p, 380);
+}
+
+/** Put the card's top edge near the top of the viewport — repeated, because the page settles after load. */
+async function scrollCardTop(p) {
+  for (let i = 0; i < 4; i++) {
+    const top = await p.evaluate(() => {
+      const card = document.querySelector("#tmcard");
+      if (!card) return null;
+      const t = card.getBoundingClientRect().top;
+      const off = 128; // clear the sticky topbar (60) + tab bar (57)
+      if (Math.abs(t - off) < 3) return null;
+      window.scrollTo(0, Math.max(0, t + window.scrollY - off));
+      return Math.round(t);
+    });
+    await wait(p, 350);
+    if (top === null) break;
+  }
+}
+
+const b64 = (f) => fs.readFileSync(f).toString("base64");
+
+async function shoot(c, file) {
+  await wait(c, 150);
+  const h = await c.evaluate(() => {
+    const kids = [...document.body.children].map((e) => e.getBoundingClientRect().bottom);
+    return Math.ceil(Math.max(0, ...kids) + parseFloat(getComputedStyle(document.body).paddingBottom) + 4);
+  });
+  await c.setViewportSize({ width: c.viewportSize().width, height: h });
+  await wait(c, 120);
+  await c.screenshot({ path: file });
+  await c.close();
+  console.log("  " + path.basename(file) + "  " + h + "px tall");
+}
+
+/** The PNG's pixel width, read from its IHDR — the sheet is composed 1:1, never downscaled. */
+function pngW(file) {
+  const b = fs.readFileSync(file);
+  return b.readUInt32BE(16);
+}
+
+async function pair(file, left, right, ll, rl, _ignored, note) {
+  const c = await b.newPage();
+  // 1:1: each cell is exactly the image's pixel width, so nothing is ever scaled down.
+  const imgw = Math.max(pngW(left), pngW(right));
+  const width = imgw * 2 + 26 * 2 + 26;
+  await c.setViewportSize({ width, height: 900 });
+  const pad = 26,
+    gap = 26,
+    cell = imgw;
+  await c.setContent(`<body style="margin:0;background:#0b1220;font-family:Inter,system-ui;color:#e6edf8;padding:${pad}px">
+    <div style="display:flex;gap:${gap}px;align-items:flex-start">
+      <div style="width:${cell}px"><div style="font:600 21px Inter,system-ui;margin-bottom:9px">${ll}</div>
+        <img style="width:100%;display:block;border-radius:9px" src="data:image/png;base64,${b64(left)}"></div>
+      <div style="width:${cell}px"><div style="font:600 21px Inter,system-ui;margin-bottom:9px;color:#93c5fd">${rl}</div>
+        <img style="width:100%;display:block;border-radius:9px" src="data:image/png;base64,${b64(right)}"></div>
+    </div>
+    ${note ? `<div style="font:400 14px Inter,system-ui;color:#8fa7c9;margin-top:13px">${note}</div>` : ""}
+  </body>`);
+  await shoot(c, file);
+}
+
+/** Grid of element shots, each labelled. */
+async function grid(file, width, cols, items, footer) {
+  const c = await b.newPage();
+  await c.setViewportSize({ width, height: 700 });
+  const cell = Math.floor((width - 20 * (cols + 1)) / cols);
+  await c.setContent(`<body style="margin:0;background:#0b1220;font-family:Inter,system-ui;color:#e6edf8;padding:20px">
+    <div style="display:grid;grid-template-columns:repeat(${cols},${cell}px);gap:20px 20px;align-items:start">
+    ${items
+      .map(
+        ([l, f, note]) =>
+          `<div><div style="font:600 16px Inter,system-ui;margin-bottom:3px">${l}</div>` +
+          (note ? `<div style="font:400 13px Inter,system-ui;color:#8fa7c9;margin-bottom:7px">${note}</div>` : '<div style="height:7px"></div>') +
+          `<img style="width:100%;display:block;border-radius:8px" src="data:image/png;base64,${b64(f)}"></div>`,
+      )
+      .join("")}
+    </div>
+    ${footer ? `<div style="font:400 13px Inter,system-ui;color:#8fa7c9;margin-top:16px;max-width:${width - 40}px">${footer}</div>` : ""}
+  </body>`);
+  await shoot(c, file);
+}
+
+/** Element shot. The phone's sticky top bar / tab strip overlap an element scrolled to y=0, so the bars are
+ *  un-stuck for the capture only — the card is what the sheet is about. */
+async function el(p, sel, file) {
+  await p.addStyleTag({ content: ".top, .mtabs, .stbar { position: static !important; }" }).catch(() => {});
+  const loc = p.locator(sel).first();
+  if (!(await loc.count())) {
+    console.log("   !! missing", sel);
+    return null;
+  }
+  await loc.screenshot({ path: file });
+  return file;
+}
+
+const DESKTOP = [
+  ["47a · saved: qwen3.5-4b, not downloaded", "new", "Suggested chip, one Download in #44b's slot"],
+  ["47b · saved: qwen2.5-3b (legacy, installed)", "legacy", "Legacy chip + the facts line + the footnote"],
+  ["47c · 12 GB card — two rows too big", "twelve", "the merge names both rows and this card's figure"],
+  ["47c · this 8 GB card — two rows too big", "legacy", "several rows merge into one line"],
+  ["47d · legacy saved, suggested installed", "nog", "nothing asks you to switch"],
+  ["47d-B · the rejected variant", "ask", "a one-time line + Use … (variant B)"],
+  ["47e · the worker's llama.cpp is too old", "old", "3.5 rows listed, greyed, one rebuild sentence"],
+  ["47a · downloading the suggested model", "dl", "Cancel replaces Download, progress under the row"],
+  ["47a · the suggested model, installed and loaded", "suggloaded", "chip + status + Remove on one row"],
+  ["47f · Remove from disk (installed, idle)", "rmidle", "the action sits at the row's right end"],
+  ["47f · confirm", "rmconfirm", "the row asks once; Cancel / Remove"],
+  ["47f-A · loaded (recommended): Unload in the slot", "rmunload", "one click unblocks Remove"],
+  ["47f-B · loaded: reason only", "rmlocked", "no action; it unloads 5 min after the last clean-up"],
+  ["47f · downloading the model itself", "rmdl", "blocked while the download runs"],
+  ["47f · removed", "rmdone", "Not downloaded + `Removed — 2.0 GB freed.` + Download"],
+];
+const PHONE = [
+  ["47a · suggested, not downloaded", "new", "chip under the 40 px select, Download right"],
+  ["47b · legacy saved (daily)", "legacy", "facts + footnote wrap, no sideways scroll"],
+  ["47e · runtime too old", "old", "the rebuild line wraps to two lines"],
+  ["47f-A · loaded: Unload unblocks Remove", "rmunload", "the slot holds the one action"],
+  ["47f · Remove from disk + confirm", "rmconfirm", "the confirm spans the row"],
+  ["47f · removed", "rmdone", "the way back is Download"],
+];
+
+(async () => {
+  b = await chromium.launch();
+  const BIG = { width: 2560, height: 1440 };
+  const PH = { width: 390, height: 844 };
+
+  for (const theme of ["light", "dark"]) {
+    // ---------------------------------------------------------------- desktop: full viewport pair
+    if (want("desk")) {
+      const { ctx, p } = await open(theme, BIG);
+      const cur = path.join(OUT, `tmp-d-${theme}.png`);
+      await p.screenshot({ path: cur });
+      const curCard = await el(p, "#tmcard", path.join(OUT, `tmp-dc-${theme}.png`));
+      await inject(p, "legacy");
+      const shotNew = path.join(OUT, `tmp-dn-${theme}.png`);
+      await p.screenshot({ path: shotNew });
+      await pair(
+        path.join(OUT, `47-rows-2560-${theme}.png`),
+        cur,
+        shotNew,
+        "CURRENT — two models, no groups, no tier",
+        "NEW — five registry rows, Current / Legacy, tier chip",
+        BIG.width * 4 + 52,
+        "Same page (System → Wording), same viewport 2560×1440, same card, same worker. LEFT: today's app — 3B / 7B only. RIGHT: change #47 with the worker's registry (Qwen3.5 rows are sample data; the Qwen2.5 rows, card, GPU and 8.0 GB are real). The NEW side is pinned to the 16K default so its five rows compare; the live card is on 32K. Nothing else on the page changes.",
+      );
+      const newCard = await el(p, "#tmcard", path.join(OUT, `tmp-dcn-${theme}.png`));
+      if (curCard && newCard) {
+        await pair(
+          path.join(OUT, `47-card-2560-${theme}.png`),
+          curCard,
+          newCard,
+          "CURRENT — Text model card",
+          "NEW — Text model card",
+          1135 * 4 + 52,
+          "The card alone, 2× pixels. The Built-in panel is the only part that changes. The NEW side quotes the loaded figures at the built-in model's 16K default so the five rows are comparable; the live card (CURRENT) is on 32K, which is why its 3B row reads 4.3 GB.",
+        );
+      }
+      const m = await p.evaluate(() => {
+        const r = (sel) => {
+          const e = document.querySelector(sel);
+          if (!e) return null;
+          const b = e.getBoundingClientRect();
+          return { w: Math.round(b.width), h: Math.round(b.height) };
+        };
+        const kv = document.querySelector("#tmcard dl.kv.tm");
+        return {
+          card: r("#tmcard"),
+          modelRow: kv ? Math.round(kv.children[3].getBoundingClientRect().height) : null,
+          select: r("#tm-bi-model"),
+          chip: r(".p47chip"),
+          facts: r(".tmodel .kv dd .tmsub"),
+          slot: r(".tmodel .kv dd > .btn, .tmodel .kv dd > .tmst"),
+          scroll: { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth },
+        };
+      });
+      console.log(`   measured ${theme} 2560:`, JSON.stringify(m));
+      await ctx.close();
+    }
+
+    // ---------------------------------------------------------------- phone pair
+    if (want("phone")) {
+      const { ctx, p } = await open(theme, PH);
+      // Full page from the top: un-stick the bars so no sticky copy is drawn mid-page, and no card is cut.
+      await p.addStyleTag({ content: ".top, .mtabs, .stbar { position: static !important; }" }).catch(() => {});
+      await scrollCardTop(p);
+      const cur = path.join(OUT, `tmp-p-${theme}.png`);
+      const curH = await p.evaluate(() => Math.round(document.querySelector("#tmcard").getBoundingClientRect().height));
+      await p.evaluate(() => window.scrollTo(0, 0));
+      await wait(p, 200);
+      await p.screenshot({ path: cur, fullPage: true });
+      await inject(p, "legacy");
+      await wait(p, 350);
+      await scrollCardTop(p);
+      const nw = path.join(OUT, `tmp-pn-${theme}.png`);
+      await p.evaluate(() => window.scrollTo(0, 0));
+      await wait(p, 200);
+      await p.screenshot({ path: nw, fullPage: true });
+      await pair(
+        path.join(OUT, `47-rows-390-${theme}.png`),
+        cur,
+        nw,
+        "CURRENT — 390 px",
+        "NEW — 390 px",
+        390 * 4 + 52,
+        "390×844, 2×, both sides scrolled so the card sits at the top. No horizontal scroll on either side (scrollWidth = clientWidth = 390).",
+      );
+      const m = await p.evaluate(() => {
+        const r = (sel) => {
+          const e = document.querySelector(sel);
+          if (!e) return null;
+          const b = e.getBoundingClientRect();
+          return { w: Math.round(b.width), h: Math.round(b.height) };
+        };
+        const kv = document.querySelector("#tmcard dl.kv.tm");
+        return {
+          card: r("#tmcard"),
+          modelRow: kv ? Math.round(kv.children[3].getBoundingClientRect().height) : null,
+          select: r("#tm-bi-model"),
+          chip: r(".p47chip"),
+          slot: r(".tmodel .kv dd > .btn, .tmodel .kv dd > .tmst"),
+          scroll: { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth },
+        };
+      });
+      console.log(`   measured ${theme} 390: current card ${curH}px,`, JSON.stringify(m));
+      await ctx.close();
+    }
+
+    // ---------------------------------------------------------------- state sheets
+    if (want("states")) {
+      const { ctx, p } = await open(theme, BIG);
+      const shots = [];
+      for (const [label, state, note] of DESKTOP) {
+        if (shots.length) {
+          await p.reload({ waitUntil: "load" });
+          await wait(p, 1800);
+          await p.evaluate((t) => {
+            document.documentElement.dataset.theme = t;
+          }, theme);
+          const sel = await p.evaluate(() => document.querySelector("#tmcard .seg button:nth-child(3)")?.getAttribute("aria-pressed"));
+          if (sel !== "true") {
+            await p.click("#tmcard .seg button:nth-child(3)");
+            await wait(p, 1200);
+          }
+        }
+        await inject(p, state);
+        const f = await el(p, "#tmcard", path.join(OUT, `tmp-s-${state}-${shots.length}-${theme}.png`));
+        if (f) shots.push([label, f, note]);
+      }
+      await grid(
+        path.join(OUT, `47-states-2560-${theme}.png`),
+        2270 * 2 + 60,
+        2,
+        shots,
+        "The card is the real one (real GPU, 8.0 GB, real Whisper figures, the app's own classes). Every Qwen3.5 row is SAMPLE DATA — sizes and loaded figures from the #47 proposal at the 16K default context; the two Qwen2.5 rows are the real registry. Cell 3 is a simulated 12 GB card (the merge quotes its own figure); the rest are this 8 GB machine.",
+      );
+      await ctx.close();
+    }
+
+    if (want("statesphone")) {
+      const { ctx, p } = await open(theme, PH);
+      // Full page from the top: un-stick the bars so no sticky copy is drawn mid-page, and no card is cut.
+      await p.addStyleTag({ content: ".top, .mtabs, .stbar { position: static !important; }" }).catch(() => {});
+      const shots = [];
+      for (const [label, state, note] of PHONE) {
+        if (shots.length) {
+          await p.reload({ waitUntil: "load" });
+          await wait(p, 1800);
+          await p.evaluate((t) => {
+            document.documentElement.dataset.theme = t;
+          }, theme);
+          const sel = await p.evaluate(() => document.querySelector("#tmcard .seg button:nth-child(3)")?.getAttribute("aria-pressed"));
+          if (sel !== "true") {
+            await p.click("#tmcard .seg button:nth-child(3)");
+            await wait(p, 1200);
+          }
+        }
+        await inject(p, state);
+        const f = await el(p, "#tmcard", path.join(OUT, `tmp-sp-${state}-${shots.length}-${theme}.png`));
+        if (f) shots.push([label, f, note]);
+      }
+      await grid(
+        path.join(OUT, `47-states-390-${theme}.png`),
+        716 * 2 + 60,
+        2,
+        shots,
+        "390 px, 2×, the real card. scrollWidth = clientWidth = 390 in every cell.",
+      );
+      await ctx.close();
+    }
+  }
+  await b.close();
+
+  if (!process.env.KEEP) for (const f of fs.readdirSync(OUT)) if (f.startsWith("tmp-")) fs.unlinkSync(path.join(OUT, f));
+})();
