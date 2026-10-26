@@ -3,6 +3,12 @@
 Separate file on purpose: `../decisions.md` is written by another designer for other stages.
 Mirrored into `../decisions.md` as short rows under “#47 — approved 2026-10-26”.
 
+## 47g added — 2026-10-26 (owner)
+
+The owner asked for a **custom Context value** after the #47 approval; it is recorded as **47g** and approved the
+same day. It **supersedes the fixed 44f list** (8K / 16K / 32K, nothing else selectable): the presets stay, and a
+fourth option `Custom…` uses the model's own maximum. Nothing else in #47 changes.
+
 ## Approved 2026-10-26
 
 **The owner approved every recommendation in this file.** No question was left open, nothing was “kept”, and no
@@ -31,6 +37,9 @@ item was modified:
 | 47c | **Blocked rows stay listed, one sentence per cause.** A row this card cannot hold (9B/7B on 8 GB) or this worker cannot load (`supported: false`) stays in the list as a greyed option, and the card prints **one line per cause**: one row → the backend's own sentence; several rows → `Not on this card: 9B and 7B need 16 GB VRAM — this card has 8.0 GB.` / `This worker's llama.cpp is too old for the Qwen3.5 models — rebuild the worker.` Never one line per row (that would be 3 identical sentences). | S | **yes** | Keeps #44b's rule (“disabled **and** the reason on the card”) while staying readable at 5 rows. |
 | 47d | **No nag when Legacy is saved.** The legacy row keeps the chip and the footnote `Still works — kept for older installs.`; nothing asks the owner to switch, ever. Variant B (a one-time line + `Use qwen3.5-4b`, drawn as cell 8) is the alternative. | XS | **A — no prompt** | The owner already has 2.5-3B installed and working; a “switch?” line on every visit is noise, and the suggestion is already visible as the first row of `Current`. |
 | 47e | **Phone.** Label above the value (free from `.kv` ≤ 700), select full width 40 px, chip 24 px on its own line under the select, action 36 px at the right of the status line, reasons wrap to two lines, confirm spans the row. Measured: card 709 → 757, `scrollWidth = clientWidth = 390`. | S | **yes** | Same geometry as #44e; nothing new to learn. |
+| 47g | **Context: presets + `Custom…` (native max).** The `Context` select keeps 8K / 16K / 32K and gains `Custom…`, which opens an inline panel in the same row: the app's own `.num-in` number field + `K`, the range (`8K to 256K — this model's own maximum`), an estimate costed from **this model's measured per-token slope** (`40K · +5.2 GB (estimated) · fits after Whisper is unloaded`), and `Cancel` / `Apply`. Over the card → `64K · +8.4 GB (estimated) · needs 10.0 GB — this card has 8.0 GB` with `Apply` off; out of range → `This model's maximum is 256K.`; the worker's 507 (`Not enough VRAM … at 46K. Whisper holds 1.5 GB of this card's 8.0 GB.`) keeps the previous context and offers `Turn on Unload Whisper` / `Use a smaller context`. **It never clamps** a typed value. Once this card has run at that value it is published as measured and the label drops `(estimated)`. | M | **approved** | The owner asked for it: the built-in models ship with 32K–256K windows and the fixed list threw that away. The cost is one select option, one inline panel and two worker fields (`native_ctx`, `kv_mb_per_1k`) — no new route, no modal. |
+| 47i | **Suggested moves to `qwen3.5-2b` (owner, 2026-10-26).** On this card the 4B cannot meet the 32K VRAM bar, so the `Suggested` chip goes to the **2B**, and the select's first row is the 2B. The **4B stays listed and selectable** — never Suggested — with one honest line when it is saved: `~4.2 GB at 16K · ~5.8 GB at 32K — too big to keep Whisper resident.` The migration target is the 2B for the same reason (`Downloading qwen3.5-2b… clean-ups still use qwen2.5-3b.`). | S | **approved** | the recommendation has to be the model that actually fits this card; the 4B is better prose and worse memory. |
+| 47h | **Registry refresh — Qwen2.5 dropped (owner, 2026-10-26).** No `Legacy` group, no 2.5 row anywhere; one `Current` list: `qwen3.5-4b` (**Suggested**), `qwen3.5-2b`, `qwen3.5-9b`, `qwen3.8-4b`, `qwen3.8-9b`. The 3.8 rows are community distills: option text `· English only`, card sub-line `Community distill · English only`, never `Suggested`; while thinking suppression is missing they are **blocked with one sentence** (`A reasoning model — it writes a thinking block before every line, so it is not usable for clean-up yet.`), and post-strip they are usable with an `experimental` tag. The merged 9B sentence becomes `Not on this card: 3.5-9B and 3.8-9B need at least 12 GB VRAM — this card has 8.0 GB.` A 2.5 install is migrated: new model selected, old file kept `until this one is ready`, removed after the gates. | M | **approved** | the 2.5 rows are two generations behind and the owner does not want them offered any more; the distills are worth listing but not worth trusting silently. |
 | 47f | **Remove from disk** (owner addition). A quiet destructive action at the right end of the row while the model is installed and not loaded/downloading; inline confirm `Remove qwen2.5-3b from disk?` · `Frees 2.0 GB. Your settings and the choice stay.` · `Cancel` / `Remove`; result `Removed — 2.0 GB freed.` and the slot back to `Download`. Blocked: loaded → `Unload` in the slot (variant A) or the reason `In memory — it unloads 5 minutes after the last clean-up.` (variant B); downloading → `Wait for the download to finish.`. Size from `disk_mb`, never a client estimate. | M | **yes, with variant A** | It is the same `.confirm` pattern as the swap tick, it never deletes settings, and variant A turns a 5-minute dead end into one click using a route that already exists (`POST /api/textmodel/builtin/unload`). |
 
 Suggested order: **47a + 47b together** (the select and its labels are one control), then **47c**, then **47f**,
@@ -92,3 +101,17 @@ its neighbours.
   choice) is allowed by the backend today; this design keeps the choice and offers `Download`, which is what the
   card shows. **Recorded as approved by the 2026-10-26 approval** (no change asked: removal is allowed and the
   saved choice + settings stay).
+
+## Owner answers — 2026-10-26 (registry follow-up)
+
+- **Q1** — the 4B cannot meet the 32K bar on this card: **`3.5-2b` is the `Suggested` row** (47i); `3.5-4b`
+  stays listed and selectable with its real cost, never Suggested **on this card**.
+- **Q2 = A** — an **explicitly picked un-gated model is selectable with a warning** (`Not tested on this card
+  yet — it may be slow or fail.`), not greyed out. Auto-run still refuses an un-gated target (a *migrated*
+  choice can never be un-gated).
+- **Q3 = `3.5-2b`** — `DEFAULT_ID` **and** the migration target for a saved 2.5 key; 1.2 GiB download, 2.5 GB
+  @16K, 3.3 GB @32K, co-resident with Whisper. `3.5-4b` remains available with its cost.
+- **Q4 = yes** — `suggested` stays **computed** (largest eligible Current row for the card): on a ≥12 GB card
+  `3.5-4b` can become Suggested, on this card it is `3.5-2b`.
+- **D1/D3/D4/D6 stand:** hard 507 on `peak_mb` with a warn on `need_mb`; 65 536 context cap; snap down to a
+  multiple of 256 with the message; 5 rows.

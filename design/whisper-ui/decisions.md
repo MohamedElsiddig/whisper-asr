@@ -415,6 +415,14 @@ Extends #44 — 44a–44e stay exactly as approved. Not covered by this approval
 | 47g | **Context: presets + `Custom…` (native max)** — owner addition, 2026-10-26; **supersedes the fixed 44f 8K/16K/32K list**. The `Context` select keeps the three presets and gains `Custom…`, which opens an inline panel (the app's `.num-in` + `K`, the model's own maximum, an estimate from the **measured per-token slope**, `Cancel` / `Apply`). Over the card → `64K · +8.4 GB (estimated) · needs 10.0 GB — this card has 8.0 GB`, `Apply` off; out of range → `This model's maximum is 256K.`; a worker 507 keeps the old context and offers `Turn on Unload Whisper` / `Use a smaller context`. **It never clamps.** Measured replaces `(estimated)` after the first real load. | **approved** | owner request |
 | 47f | **`Remove from disk`** on the built-in row: quiet destructive action, inline confirm quoting the worker's `disk_mb` (`Frees 2.0 GB. Your settings and the choice stay.`), result `Removed — 2.0 GB freed.`; loaded → slot becomes **`Unload`** (existing route), downloading → `Wait for the download to finish.` | **approved (variant A)** | Q3 **A** + Q5 **A** (keep `.btn.sm`) |
 
+**Owner answers 2026-10-26 (registry follow-up):** **Q1** `3.5-2b` is the `Suggested` row (the 4B cannot
+meet the 32K bar on this card; it stays listed/selectable with its real cost, never Suggested here);
+**Q2 = A** an explicitly picked un-gated model is selectable **with a warning**, not greyed out (auto-run
+still refuses an un-gated target, and a migrated choice can never be un-gated); **Q3 = `3.5-2b`** is
+`DEFAULT_ID` and the migration target for a saved 2.5 key; **Q4 = yes**, `suggested` stays computed, so
+`3.5-4b` can become Suggested on a bigger card. D1 (hard 507 on `peak_mb`, warn on `need_mb`), D3 (65 536
+cap), D4 (snap to 256 with a message) and D6 (5 rows) stand.
+
 ## #48 — Whisper model rows · Remove from disk — approved 2026-10-26
 
 Detail: `mockups/p48-whisper-remove-decisions.md` (48a–48d, Q1–Q4). **Every recommendation approved as drawn**
