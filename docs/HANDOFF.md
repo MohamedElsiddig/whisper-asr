@@ -194,8 +194,27 @@
 > `http://127.0.0.1:8010`, `SILENCE_SEC=0` — were kept). Verified live on the desktop: the request carried
 > `https://app.local` while the saved address was kept (the HTTPS fix end to end), and destroying the bubble
 > window out of band (`xdotool windowclose`) was logged as `unmapped` / `destroyed` / `recreated` / `mapped` and the
-> 56×56 bubble was back at its place within one second. Your real shortcut, a real mic take through the pill and
-> the KWin look are still yours to test.
+> 56×56 bubble was back at its place within one second.
+> **Re-verified and running 2026-10-26 (08:34 +04, after the reboot):** the tree is `9080393` / `1265534`; the app
+> image `c9d0bb6a7127` was built from that commit and the container was recreated — `:8010` healthy, and the served
+> `index-CxZGyvco.css` carries `minmax(0,1.3fr)` and the 1900 px block. **Live check on the running app**
+> (Playwright/Chromium, real data): System → Worker → Models shows 2 rows with **no clipping** at 2560 / 1706 /
+> 1440 / 1280 / 960 CSS px — `installed` plus `Live` / `Final` sit inside the card (at 1440 the card is 573 px and the
+> status column ends 11 px inside it), no row/container horizontal scroll. Whisper Dictate was reinstalled through
+> `enable` again (chords and config kept) and is **running** (pid 980957).
+> **Two honest gaps found today.** (1) After the reboot the app was **not running** (the log shows it stopped at
+> 19:15 on 25 Oct) and the helper's own Start step could not start it: the systemd user service has **no `DISPLAY` /
+> `WAYLAND_DISPLAY`** in its environment, so the step reported "no window yet (no display attached)". It was started
+> in the owner's session by hand; **open issue**: the helper should be able to launch the app on the logged-in
+> session (today that only happens at login via autostart or from the app menu). (2) The owner's config has
+> **`SHOW_MIC_BUBBLE=off`** (saved 25 Oct 19:13), so no idle bubble is expected right now — the pill still appears
+> during a take; the self-heal was re-proved on the real display with a throwaway instance in a temp HOME (owner's
+> instance untouched): destroying its 56×56 window logged `unmapped` / `destroyed` / `recreated` / `mapped` and a
+> new window was in place within one second. HTTPS was re-proved two ways: the live `enable` request carried
+> `https://app.local` while the saved address was kept, and a fresh seed in a temp HOME with
+> `DICTATE_APP_URL=https://app.local` wrote `APP_URL=https://app.local` into both `dictate.conf` and
+> `installed.json`. Your real shortcut, a real mic take through the pill, the KWin look, the browser path through
+> Caddy and the Mac viewport are still yours to test.
 
 > **Deploy (23 Oct, Mac):** laptop work pulled from GitHub (fa6bde4..06d3644, local d8b8299) and deployed on the Mac with `make up` (app only rebuilt; worker <pid>/<pid> not restarted). Access password is **not set** (open, localhost-only as before). Jobs 7, final_model large-v3. Stopped; next on the Mac is P3.8 when the owner says continue.
 
