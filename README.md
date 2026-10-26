@@ -177,7 +177,11 @@ kept unless you tick **Also delete my settings**). Re-running it never overwrite
   on KDE/Wayland the app falls back to `xdotool` for XWayland-focused windows, then to the GTK clipboard
   (the pill reads `Done · copied` and a toast asks for Ctrl+V). Native Wayland windows may still need that
   manual paste; the fix (KDE's Remote Desktop portal, nothing to install) is a follow-up, with `ydotool` as an
-  optional fallback.
+  optional fallback. A one-command spike that asks KDE for keyboard-only control is built and waiting to be
+  run on a real desktop session: `dictate/linux/whisper-dictate --portal-test`, then `--portal-test
+  --restore`. It stops with `ABORT-D7` if KDE's dialog asks for a screen or a window instead of the keyboard
+  alone, and the portal paste itself is only built after that answer — run it from the repo, not the installed
+  copy, until **Enable dictation** has refreshed it.
 - **Host helper:** the web app runs in Docker and cannot write `~/.local`; a small host helper
   (`worker/host-helper.sh`) does the install/actions. `make up` installs it as a **systemd user service**
   (`whisper-asr-helper.service`) so it starts at login; check with
@@ -197,7 +201,7 @@ More: `dictate/linux/README.md`; tests: `python3 -I dictate/linux/test_whisper_d
 |---|---|
 | `app/` | FastAPI backend, queue, chunking, filters, live sessions, MCP, document generation (+ tests) |
 | `worker/` | Native MLX worker, supervisor, setup script and host helper |
-| `worker/cuda/` | Linux/NVIDIA (CUDA) worker + its own dashboard, vendored from the homelab repo. Runs on the laptop with the app (P7 in progress): Turbo + Large-v3, one model resident, VRAM and model download from the console. See `docs/HANDOFF.md` → "P7 built" |
+| `worker/cuda/` | Linux/NVIDIA (CUDA) worker + its own dashboard, vendored from the homelab repo. Runs on the laptop with the app (P7 done 23 Oct): Turbo + Large-v3, one model resident, VRAM and model download from the console, and the built-in clean-up/translation text model (#44). See `docs/HANDOFF.md` → "P7 built" |
 | `web/` | React + Vite + TypeScript console (+ tests) |
 | `docs/` | Architecture, API contract, document prompts, handoff notes, progress checklist |
 | `deploy/` | nginx config for the optional HTTPS proxy (`make tls`); the certificate goes to `run/tls/` |

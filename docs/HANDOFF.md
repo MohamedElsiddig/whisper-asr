@@ -1,4 +1,147 @@
-# Handoff: Whisper ASR console (state as of 2026-10-25)
+# Handoff: Whisper ASR console (state as of 2026-10-26)
+
+> **Close-out, 2026-10-26 — #44 is finished at stage 4; the P8 Linux half is built and waits on your desktop
+> tests: one real dictation run and the KDE portal spike.**
+> **Commits since `e78b5f5`** (all pushed; `main` == `origin/main`, 0 ahead / 0 behind): `6248900` design **#45**
+> mic bubble / pill / settings (approved) · `c7ec3b1` KDE Wayland paste plan · `c962968` P8: the helper finds the
+> owner's session, so **Start works after a reboot** · `bcf4cb3` P8 **#45** pill, bubble and settings pass (shadow
+> + 28 % rim inside 66×66 / 310×66 toplevels, collapsed level slot, drain, quiet countdown) · `64cc75d` **#44 stage
+> 3**: app passthrough + web Wording panel + worker `text_model` and `POST /text/context` on **both** workers ·
+> `bf9a714` P8 **KDE portal S0 spike** (`--portal-test`, owner-run) · `d799adc` worker llama.cpp **0.3.36** so
+> Qwen3.5 (`qwen35`) can load (V0 registry spike).
+> **#44 stage 4 — deployed and verified (2026-10-26).** `whisper-asr-api:textstage2` was tagged
+> `whisper-asr-api:local` (same image id `sha256:62cc6318…`, 5.86 GB) and the worker container recreated; the
+> pre-#44 image is kept as `whisper-asr-api:pre44-backup` (3.93 GB). `/health` on this 8 GB card:
+> `text_model.supported:true`, `band:"swap"`, `reason "8.0 GB VRAM · fits if Whisper is unloaded"`,
+> `mem_kind:"vram"`, runtime `llama.cpp` **installed** (`llama-cpp-python` **0.3.16** — the live image predates
+> `d799adc`), default `n_ctx 16384`, and `context_options` 8K/16K/32K = 2636 / 3212 / 4364 MB total.
+> **Weights:** the 3B GGUF came down through the card itself — 2 104 932 768 B, checksum verified, download `done`
+> 08:22–08:23 Z, `installed:true`; the 7B row is `allowed:false` with `7B needs 16 GB VRAM — this card has 8.0 GB.`
+> **Real checks:** Arabic clean-up through `/text/generate` fixed the punctuation; Arabic → English through the
+> app's `POST /v1/text/translate` answered `engine:"builtin"` (re-run during this docs pass, 2026-10-26:
+> `Hello, how are you? Meeting in the main office at 10 AM tomorrow.`); the Context selector pushed 32768, the
+> worker reloaded the model and translated at 32K; the Whisper swap was proven (`evicted_whisper:true`, the next
+> 1 s transcription reloaded it, `whisper_mb 1542`); `features.builtin_text_model:true`; the live **Wording** card
+> was checked at 1440 and 390 (this card, `8.0 GB · fits if Whisper is unloaded`, `qwen2.5-3b-instruct`,
+> Context 16K +1.1 GB, the tick on with its cost sentence, 7B disabled with its sentence, no Download because
+> installed).
+> **State to know before touching #44:** `GET /api/textmodel` **today** answers `n_ctx_saved:32768`,
+> `context_pending:false` — the app is left on 32K (16384 is the default); set it back in the Wording card if you
+> want the default. `GET /api/settings` still carries `text_model_name:"qwen3.5-2b"` (a name left from the LM
+> Studio trial) while the Built-in path runs `qwen2.5-3b-instruct`, and `/v1/text/translate`'s `model` field
+> mirrors that saved name, so it does **not** name the GGUF that actually ran. Cosmetic; not changed here.
+> **Gates (this tree, run by the implementers / QA / reviewer):** app pytest **877 passed, 1 skipped, 1 failed** —
+> only the known environmental `tests/test_mcp.py::test_document_instructions_and_save`;
+> `tests/test_text_models.py` **68**; CUDA worker **124**; native worker **23** with a stand-in mlx (the real Mac
+> run is still owed); GTK **192** (the portal spike added 31), `--self-test` **62**, shell **101**; installer
+> **185**; host helper **58**; web **558** + `tsc -b --noEmit` clean; `test_portal_bus.py` **2/2** under
+> `dbus-run-session`.
+> **Owner-only (nothing an agent can prove):** the two KDE chords firing, a real microphone take typed into a
+> focused window, the hold/release of the bubble on the real KWin session, auto-stop on real speech and room
+> noise, a paste into a **native Wayland** window, and now the **portal spike run** (below).
+> **P8 KDE portal S0 spike (`bf9a714`) — built, never run.** `dictate/linux/paste_portal.py` plus
+> `whisper-dictate --portal-test [--restore] [--no-paste]`: it probes the Remote Desktop portal (`NameHasOwner`,
+> version ≥ 2, the keyboard device bit, no autostart), then `CreateSession → SelectDevices (types=1,
+> persist_mode=2) → Start`, pastes a clipboard **marker** with Ctrl+V and Shift+Insert, and prints what the
+> portal stored plus the exact revoke command. **Your command — the repo copy, because the installed copy
+> (`~/.local/bin/whisper-dictate` + `~/.local/share/whisper-dictate/`, both 12:20) predates this commit and does
+> not know the flag until Enable dictation refreshes it:** `dictate/linux/whisper-dictate --portal-test`, then
+> `--portal-test --restore`.
+> **What it proves:** whether KWin grants **keyboard only**, with no screen pick. If KDE's dialog asks for a
+> screen or a window, or the granted `devices` lack the keyboard bit, it exits **`ABORT-D7`** and the portal
+> route is dropped for the fallback (`ydotool`). `--restore` must then print `RESTORE no-dialog=true` (a
+> `Response` in under 5 s). **Token:** `~/.local/state/whisper-asr/portal-token` (JSON, 0600; a wrong mode is
+> repaired and logged, bad JSON ignored, never printed). **Revoke:** the command the spike prints,
+> `flatpak permission-remove remote-desktop <app-id>` (KDE ships no remote-desktop KCM).
+> **S1–S4 are not built** and wait on that evidence: no portal path in `type_text`, no Settings row, no
+> `PASTE_PORTAL` / `PASTE_CHORD` keys.
+> **Honest note on the build:** one early private-bus test inherited the real session bus and issued
+> `RequestName` for the portal's name with `DO_NOT_QUEUE`; it failed because the real portal already owns that
+> name (no dialog, no keysym sent). The file now always re-execs under `dbus-run-session`, and `dictate_core`'s
+> sandbox drops `DBUS_SESSION_BUS_ADDRESS` / `XDG_CURRENT_DESKTOP`.
+> **Queued — design only, no code:** **#46** Cleaned vs Original plus a per-run clean-up model (architect
+> analysis done, mockup in progress; the per-run override is **not** in the API yet); **#47** the built-in
+> registry rows, including **Remove from disk** for the built-in (mockup in progress); **#48** the same
+> **Remove from disk** on the Whisper rows (mockup in progress). Their untracked files under
+> `design/whisper-ui/` belong to the designer — leave them uncommitted. Numbering: **#45** the pill/bubble pass,
+> **#46** the cleanup pair, **#47** the registry, **#48** Whisper remove.
+> **#44 registry refresh (V0 spike, committed as `d799adc`; not deployed):** llama.cpp **0.3.36** is what Qwen3.5
+> (`qwen35`) needs — 0.3.16's vendored llama.cpp refuses it. Worker suite **124** OK; the 2.5-3B numbers are
+> unchanged (peak delta **2595 MiB** at 8K); Qwen3.5-2B loads (**1.9 GB** resident at 4K); thinking is **already
+> off** with the unsloth template (that corrects the earlier "needs suppression" note); the image goes **5.86 →
+> 10.5 GB** (**+4.64**, built as `whisper-asr-api:textq35`, **not** the running worker). **Not measured:** the 4B
+> at 16K and the `room` band. The registry proposal's **owner decisions Q1–Q7 are still open**, the default stays
+> `qwen2.5-3b`, and the new rows are not built.
+> **What is next.** P8 finishes with the Mac Swift half (the other session) and, on Linux, the portal stage
+> **S1–S4 only if your spike run says yes**. In between, **#46 → #47 → #48** are design-first (mockups, then
+> owner answers, then code). After P8 the owner's order is **P4 Speakers → P5 Meet + Teams → P6 Groq + OpenAI**
+> (checklist), and P4 also starts with a mockup.
+
+## For the Mac agent (2026-10-26)
+
+You own the Swift `Whisper Dictate` menu-bar app and everything that needs a real Mac. This is what the Linux
+session actually installed and verified, what you can build against, and what is Linux-only.
+
+### P8 on the Linux laptop — what is really installed
+- **Paths:** `~/.local/bin/whisper-dictate` with its support files in `~/.local/share/whisper-dictate/`
+  (`dictate_core.py`, `icons/`); the app is running from `~/.local/bin/whisper-dictate` (pid 2702970 at this
+  close-out). Config `~/.config/whisper-asr/dictate.conf` (0600, `APP_URL=http://127.0.0.1:8010`,
+  `MODEL=large-v3-turbo`, `TRANSLATE_TARGET=en`, `SILENCE_SEC=0`, `SHOW_MIC_BUBBLE=on`); log
+  `~/.local/state/whisper-asr/dictate.log`.
+- **Two chords**, installed as three `.desktop` entries in `~/.local/share/applications/`:
+  `whisper-dictate.desktop` (visible, no chord), `whisper-dictate-dictate.desktop`
+  (`Exec=… --toggle`, `X-KDE-Shortcuts=Meta+Ctrl+D`) and `whisper-dictate-translate.desktop`
+  (`Exec=… --translate`, `Meta+Alt+T`). KDE launches an entry's `Exec` verbatim for its chord, which is why the
+  chord sits on `--toggle` and not on the visible entry.
+- **Bubble/pill (#45):** a 56×56 mic bubble at rest, a 300×56 pill during a take, each inside a 66×66 / 310×66
+  toplevel (a toplevel cannot paint outside its allocation, so the cairo shadow and the 28 % rim live in that
+  margin). Hold the bubble to dictate, release to stop. **Auto-stop** ends a take after 2.5 s of quiet once
+  speech was heard (`SILENCE_SEC`, `0` = never — the owner's config has `0` today). Tray icon, settings window,
+  one instance over `$XDG_RUNTIME_DIR/whisper-asr/dictate.sock`, `--self-test`, `--portal-test`.
+- **One-click install** from System → This machine: system packages first (only the missing ones), then app,
+  entries, autostart and a 0600 config; a recorded chord is never overwritten. The helper now finds the owner's
+  session after a reboot (`c962968`), so **Start** works instead of launching into nothing.
+- **Verified here:** the headless suites in the close-out block, the live web card, and the install/Enable path
+  on this machine. **Owner-owed:** the real chords, a real mic take, hold/release on KWin, auto-stop on real
+  speech, a paste into a native Wayland window, and the portal spike run.
+
+### Contracts you can rely on
+- **Worker `/health` → `text_model`**, on **both** workers and in the same shape. The CUDA worker adds VRAM
+  numbers (`band` `off`/`swap`/`room`, `need_mb`, `whisper_mb`, `whisper_worst_mb`, …). The **native Mac worker
+  always reports `band:"room"`, `mem_kind:"unified"`**, leaves what it cannot know `null`
+  (`kv_mb`/`peak_mb`/`need_mb`/`min_total_mb`, `whisper_mb`), sends **`context_options: []`** (mlx-lm allocates
+  lazily, so the card shows the bare 8K/16K/32K without MB figures) and **`download_supported:false`** (no
+  download route: the MLX model must already be in the models folder; `supported` is the mlx-lm runtime probe).
+- **`POST /text/context {"n_ctx": 8192|16384|32768}`** on both workers → the fresh `text_model` block. The app
+  pushes the choice and stores it only when the worker accepts. `/text/generate` answers **413** for a payload
+  that cannot fit the context — it is refused, never truncated.
+- **`GET /api/textmodel`** → `builtin{band, reason, mem_kind, gpu_name, total_mb, free_mb, need_mb,
+  headroom_mb, whisper_mb, whisper_worst_mb, n_ctx, n_ctx_saved, context_options[], models[] (installed,
+  download, disabled_reason, allowed, default), runtime, loaded, evicted_whisper, unload_whisper,
+  unload_default, risk, error, error_detail, context_pending, download_supported, download_reason}`. The app
+  never recomputes a band — the worker owns it.
+- **`POST /v1/text/translate`** (and `/openai/v1/text/translate`): unchanged `{text, target, source?}`, saved
+  vocabulary applied server-side, no model field needed; **verified today ar → en with `engine:"builtin"`**.
+  English dictation still uses `/v1/audio/translations` (Whisper's own translate task).
+- **Clean up / export semantics:** the job keeps `cleanup_mode` (`original` | `cleaned`); exports take
+  `?cleaned=1|0` (absent = the job's stored switch), cleaned files are named `…_cleaned`, the JSON export
+  carries one copy and `exported:"cleaned"`, and document generation follows the stored mode unless the request
+  sends `cleaned`.
+- **Per-run clean-up model override: NOT in.** `POST /api/jobs` / `PATCH /api/jobs/{id}` have no such field
+  today; it ships only when **#46** lands. Do not build against it yet.
+- **Mac-side fix in this batch (`64cc75d`):** the native worker now **publishes `text_model`** (band `room`,
+  unified memory) so **Built-in stays available on the Mac**, and it serves `POST /text/context`. This **must be
+  verified on the real Mac**: `worker/test_worker.py` cannot run off-Mac (it needs mlx; this tree ran it with a
+  stand-in, 23 tests), so run `~/whisper-env/bin/python -I -B -m unittest discover -s worker` on the Mac and
+  check `/health` there reports `band:"room"` with `download_supported:false`. The Mac half is untested here.
+- **Linux-only — do not assume any of it on the Mac:** the host helper (`worker/host-helper.sh`, its systemd
+  user service, `/api/dictate`), `~/.config/whisper-asr/dictate.conf`, the three `.desktop` entries and their
+  `X-KDE-Shortcuts`, and `PASTE_PORTAL` / `PASTE_CHORD` when they land (**S1 — they do not exist yet**).
+- **Strictly Mac-only:** the Swift menu-bar app itself, its packaging and signing (ad-hoc `swiftc`, output
+  git-ignored), its own hold/dictate UX and mic picker, and its real-device tests.
+
+The dated blocks below are the running record of each stage, kept as written; where something has since
+changed, the correction is marked inline.
 
 > **Status (24 Oct, P8 Linux half shipped; Mac half still to come).** Four stages built and verified in
 > this tree — design changes **#42 (Whisper Dictate app), #42i (dictation setup card), #43 (clear all
@@ -206,7 +349,9 @@
 > 19:15 on 25 Oct) and the helper's own Start step could not start it: the systemd user service has **no `DISPLAY` /
 > `WAYLAND_DISPLAY`** in its environment, so the step reported "no window yet (no display attached)". It was started
 > in the owner's session by hand; **open issue**: the helper should be able to launch the app on the logged-in
-> session (today that only happens at login via autostart or from the app menu). (2) The owner's config has
+> session (today that only happens at login via autostart or from the app menu). — **fixed 2026-10-26 in
+> `c962968`**: the helper now discovers the owner's session (`DISPLAY`/`WAYLAND_DISPLAY`/`XAUTHORITY`), so
+> Start works after a reboot. (2) The owner's config has
 > **`SHOW_MIC_BUBBLE=off`** (saved 25 Oct 19:13), so no idle bubble is expected right now — the pill still appears
 > during a take; the self-heal was re-proved on the real display with a throwaway instance in a temp HOME (owner's
 > instance untouched): destroying its 56×56 window logged `unmapped` / `destroyed` / `recreated` / `mapped` and a
@@ -651,8 +796,11 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 5. Model auto-detect plan: new Mac without LM Studio downloads to `~/Library/Application Support/Whisper ASR/models`; Linux + NVIDIA runs everything in Docker and reuses the existing 1.6 GB `worker/cuda/models/` cache (no `whisper-models` volume — see "P7 merge audit").
 
 ## Who works on what
-- **This Mac (main session):** P3.5 QA, P3.7, then P4 Speakers, P5 Meet + Teams, P6 Groq + OpenAI.
-- **Home laptop (Linux, RTX 4070), separate Claude session:** **P7 only** (owner chose the recommendation, 2026-10-22): Linux + NVIDIA detection in `make up`, the model cache, the laptop as a worker for the Mac, and the "Start GPU worker" action of the host helper on Linux. **Start from "P7 merge audit" above — the audit is done, the code is not.**
+- **This Mac (main session):** P3.5 QA, P3.7, then P4 Speakers, P5 Meet + Teams, P6 Groq + OpenAI. **Since
+  2026-10-24:** the **Mac half of P8** — the Swift `Whisper Dictate` menu-bar app — plus the real-Mac checks
+  listed under **"For the Mac agent"** at the top of this file (the native worker's `text_model` block and
+  `POST /text/context` have never run on a real Mac).
+- **Home laptop (Linux, RTX 4070), separate Claude session:** **P7 only** (owner chose the recommendation, 2026-10-22): Linux + NVIDIA detection in `make up`, the model cache, the laptop as a worker for the Mac, and the "Start GPU worker" action of the host helper on Linux. **Start from "P7 merge audit" above — the audit is done, the code is not.** — **P7 is done (owner, 2026-10-23); the laptop session has since owned P8's Linux half and #44** (see the close-out block at the top).
   - **The CUDA worker is already built and running** (2026-10-22): container `whisper-asr-api`, image `whisper-asr-api:local`, `0.0.0.0:9000`, model `large-v3-turbo` cuda/fp16, keyless, `restart: unless-stopped`, healthy. Measured 14.5–27× realtime on Arabic; Hermes Agent already uses it as its STT. Source: **`worker/cuda/` in this repo** (verified byte-identical to the origin). **Do not write a second worker image.**
   - **The `homelab` copy is frozen**: `homelab/docker/whisper-asr-api` still holds the only uncommitted dashboard work, but everything is already here. Do not edit it, do not "sync" from it, and never copy it back — it is unsanitised (real hostname + IPs).
   - **P7 is therefore Linux app support, not worker work:** the base image (`whisper-asr:cuda`) must become buildable (C7), the app must build without buildx (C8/2b), portable `sed` + fail-loudly in `make init` (C1), a Linux branch in `worker/setup.sh up` (C4), `APP_HOST_PORT` (C3), a parameterised vendored compose (C5), and the real `start_gpu` (C6). Details: "P7 merge audit" and CONSOLIDATION §4/§7.
@@ -792,6 +940,10 @@ container has all module mounts and is healthy (`large-v3-turbo` loaded). The im
 `whisper-asr-api:local` (3.93 GB, **no llama wheel**), so `/health` reports `text_model.supported: false`;
 the #44 runtime remains undeployed until the owner says continue. Then tag `whisper-asr-api:textstage2`
 as `:local` (or rebuild), recreate again, and verify the `swap` band + text model.
+
+**Superseded 2026-10-26:** that is done — `textstage2` **is** `:local` (5.86 GB, llama.cpp 0.3.16), the
+container was recreated and `/health` reports `supported:true` / `swap`; see the close-out block at the top.
+The `0.3.36` image (`whisper-asr-api:textq35`, 10.5 GB) is built but **not** running.
 
 ## Ops note — the host helper does not survive a reboot (2026-10-24)
 
