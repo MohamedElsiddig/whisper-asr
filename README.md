@@ -1,6 +1,6 @@
 # Whisper ASR: local transcription console
 
-A self-hosted transcription app for meetings, calls and voice notes. It runs **Whisper large-v3-turbo (or large-v3) on your Mac's GPU** (Apple Silicon, MLX), keeps everything on your machine, and puts a web console, an OpenAI/Groq-compatible API and an MCP server on top.
+A self-hosted transcription app for meetings, calls and voice notes. It runs **Whisper large-v3-turbo (or large-v3) on your own GPU** — Apple Silicon with MLX on a Mac, or an NVIDIA GPU through the CUDA worker on Linux — keeps everything on your machine, and puts a web console, an OpenAI/Groq-compatible API and an MCP server on top.
 
 - **Fast and private:** about 30–45× realtime on an M-series Mac, so a 26-minute meeting takes about 40 s. No cloud is needed for transcription.
 - **Arabic + English (any language):** automatic language detection. A detect-first step stops Whisper from translating the opening of the recording.
@@ -24,7 +24,7 @@ Everything runs in Docker **except** the small GPU worker. Docker on macOS can't
 
 - macOS on Apple Silicon (M1 or later), and Docker Desktop
 - Python 3.10 or newer, only to create the worker's environment (`make setup-worker`). macOS's own `python3` is 3.9, which is too old for MLX. Install Python from python.org or with `brew install python`. If you already have `~/whisper-env` with `mlx-whisper`, it is reused.
-- A Whisper MLX model. Two are supported, and you can download both in **System → Models**:
+- A Whisper MLX model. Two are supported, and you can download both in **System → Workers & models**:
   - **Turbo** `mlx-community/whisper-large-v3-turbo` (1.6 GB): fast, the default
   - **Large-v3** `mlx-community/whisper-large-v3-mlx` (3.1 GB): slower, more accurate on names and terms
   Models go to `~/.lmstudio/models/` when LM Studio is installed, else to `~/Library/Application Support/Whisper ASR/models/`.
@@ -42,15 +42,15 @@ open http://localhost:9000
 
 When no worker environment is found, `make up` asks how you want to run it. Your choice is remembered in `.env` as `SETUP_MODE`:
 - **[1] App + local GPU worker:** it offers to run `make setup-worker` (Y/n), then starts both. If you say no, it prints the steps, and the app shows **Worker not set up** until you finish them.
-- **[2] App only:** no local worker. Add a remote worker (for example a laptop with a GPU) under **System → Workers**. This Mac shows "not set up (app-only mode)".
+- **[2] App only:** no local worker. Add a remote worker (for example a laptop with a GPU) under **System → Workers & models**. This Mac shows "not set up (app-only mode)".
 
-To skip the question, run `make up MODE=app-only` (or `MODE=full`). Running `make setup-worker` later switches to full. Then open **System → Models** and download Turbo (and Large-v3 if you want it). There is no CPU-only worker.
+To skip the question, run `make up MODE=app-only` (or `MODE=full`). Running `make setup-worker` later switches to full. Then open **System → Workers & models** and download Turbo (and Large-v3 if you want it). There is no CPU-only worker.
 
-**This machine (System → Workers):** `make up` also starts a small host helper (`worker/host-helper.sh`, plain `sh`, nothing installed; `make down` stops it). Through it the app's **This machine** card shows what it detected (OS, chip, memory, LM Studio and its models, the worker state) and can **Set up this Mac as a worker** (a Python env in `.worker-env/` in the app folder, ~2 min, or reuse an existing `~/whisper-env`), start or stop the worker, or **Remove worker from this machine** (removes `.worker-env/` only; models, recordings and jobs stay). The helper only accepts a fixed list of actions from the local app, through `run/helper/requests/`.
+**This machine:** `make up` also starts a small host helper (`worker/host-helper.sh`, plain `sh`, nothing installed; `make down` stops it). Through it the app's **This machine** card shows what it detected (OS, chip, memory, LM Studio and its models, the worker state) and can **Set up this Mac as a worker** (a Python env in `.worker-env/` in the app folder, ~2 min, or reuse an existing `~/whisper-env`), start or stop the worker, or **Remove worker from this machine** (removes `.worker-env/` only; models, recordings and jobs stay). The helper only accepts a fixed list of actions from the local app, through `run/helper/requests/`.
 
 **No speech on your mic:** for call recordings (2 channels) where your microphone picked up nothing real, the job says "No speech detected on your mic" instead of showing invented lines; the hidden lines can still be shown.
 
-**Choosing a model:** System → Models sets the default for final transcripts and for Live (both Turbo by default). You can also pick the model per upload or recording, next to Language and Worker. To compare, open a finished job and run it again with the other model (**Compare**). It shows the % of words that differ and the changed names. **Use Large-v3 transcript** (or Turbo) swaps the transcript and keeps the old one as a variant; the original is never deleted.
+**Choosing a model:** System → Workers & models sets the default for final transcripts and for Live (both Turbo by default). You can also pick the model per upload or recording, next to Language and Worker. A model that is resident can be freed without touching its files (**Unload** in the header pill, or on its row), and a model can be taken off the disk to reclaim the space (**Remove from disk** — recordings and transcripts are not touched); the built-in clean-up model has the same two actions on its Text model card. To compare, open a finished job and run it again with the other model (**Compare**). It shows the % of words that differ and the changed names. **Use Large-v3 transcript** (or Turbo) swaps the transcript and keeps the old one as a variant; the original is never deleted.
 
 | Command | What it does |
 |---|---|
@@ -151,7 +151,7 @@ installs the app, its desktop entries, autostart and a config file — no termin
 also shows what is installed, lets you re-record both shortcuts, turn dictation off, or remove it (your settings are
 kept unless you tick **Also delete my settings**). Re-running it never overwrites a shortcut you recorded.
 
-- **`Meta+Alt+D`** dictates in the language you speak (Auto detection by default; Arabic/English can be
+- **`Meta+Ctrl+D`** dictates in the language you speak (Auto detection by default; Arabic/English can be
   forced in **Whisper Dictate → Settings → Language**).
 - **`Meta+Alt+T`** translates into the target picked in **Whisper Dictate → Settings → Translate target**
   (English by default). English uses Whisper's own translate task; **any other language needs a text
@@ -177,11 +177,13 @@ kept unless you tick **Also delete my settings**). Re-running it never overwrite
   on KDE/Wayland the app falls back to `xdotool` for XWayland-focused windows, then to the GTK clipboard
   (the pill reads `Done · copied` and a toast asks for Ctrl+V). Native Wayland windows may still need that
   manual paste; the fix (KDE's Remote Desktop portal, nothing to install) is a follow-up, with `ydotool` as an
-  optional fallback. A one-command spike that asks KDE for keyboard-only control is built and waiting to be
-  run on a real desktop session: `dictate/linux/whisper-dictate --portal-test`, then `--portal-test
-  --restore`. It stops with `ABORT-D7` if KDE's dialog asks for a screen or a window instead of the keyboard
-  alone, and the portal paste itself is only built after that answer — run it from the repo, not the installed
-  copy, until **Enable dictation** has refreshed it.
+  optional fallback. The spike that asks KDE for keyboard-only control **passed on the owner's session**
+  (`KEYBOARD-ONLY=yes`, `RESTORE no-dialog=true`, both chords pasted the marker twice), and the app now **pastes
+  through the portal**: the transcript goes on the clipboard and the portal presses **Ctrl+V** (or `Shift+Insert`,
+  chosen in Settings) at the cursor, so native Wayland windows work. Consent is asked once and remembered; the
+  Settings **Paste at the cursor** row shows `Ready` / `Not allowed yet` / `Not available` / `Off` with
+  **Allow now** / **Revoke**. When the portal is unavailable the app keeps today's chain (wtype → xdotool →
+  clipboard). The one-command check is still available as `whisper-dictate --portal-test [--restore]`.
 - **Host helper:** the web app runs in Docker and cannot write `~/.local`; a small host helper
   (`worker/host-helper.sh`) does the install/actions. `make up` installs it as a **systemd user service**
   (`whisper-asr-helper.service`) so it starts at login; check with
