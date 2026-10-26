@@ -479,7 +479,7 @@ the only change in the card is what `Add worker` opens. #46–#49 untouched.
 (live steps, detail, log, elapsed, `● Live`, `Reconnecting…`); a **static/refresh-only progress card is
 rejected**. Implementation must be live, not frames.
 
-## #51 — System: split **Wording** into **Dictionary** + **Wording** — **proposed, awaiting owner**
+## #51 — System: split **Wording** into **Dictionary** + **Wording** — **approved 2026-10-26**
 
 Design only, 2026-10-26: no `web/`, `app/`, `worker/` or `docs/` change; nothing built, nothing committed. Six tabs:
 `This machine · Workers & models (n) · Documents · Storage & access · Dictionary (terms) · Wording`.

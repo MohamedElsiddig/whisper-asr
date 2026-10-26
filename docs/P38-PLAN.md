@@ -103,7 +103,8 @@ saved vocabulary survives. See `docs/API-CONTRACT.md` → "Dictation translation
 - D7: quiet boost default **auto**.
 - D8: Clean up is a **manual button**; the view stays on Original until flipped.
 - D9: exports and documents **follow** the Original/Cleaned switch (`_cleaned` in file names).
-- D10: new fifth System tab **Wording** (Vocabulary · Text model · Clean up).
+- D10: new fifth System tab **Wording** (Vocabulary · Text model · Clean up). **Superseded 2026-10-26 by #51:** the
+  Vocabulary part is its own **Dictionary** tab (`text` keeps the Wording id).
 
 Open questions, recommended answers: one vocabulary list for both languages; new Live terms apply
 to the next session; cleaned lines keep their marks; link import takes one item (no playlists).
