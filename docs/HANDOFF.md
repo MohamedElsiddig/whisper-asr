@@ -929,6 +929,9 @@ Node.js security release of 2026-10-21 (CVE-2026-111497 Brotli RCE, -106069, -10
 - **OpenAI SDK:** `base_url=http://localhost:9000/v1`, `api_key="x"`.
 
 ## Open items and notes
+- **Backup feature (requested 2026-10-26, not built):** if/when the app backs up its database and uploads, it must be
+  **optional and off by default**, and the owner must choose the **directory/path in Settings** — never a fixed folder.
+  Not part of any current stage.
 - Whisper's end-of-chunk credit hallucination ("ترجمة نانسي قنقر") may appear at chunk ends. QA measures it. Filtering is a possible follow-up.
 - Generated documents are copied to `~/Downloads/whisper-asr/`. Retention never deletes there.
 - The owner's preferred update format: "whats running / whats pending" means a short table of running, done, pending and needed-from-you.
