@@ -161,7 +161,13 @@ portal presses **only the chord** — the transcript is never synthesized as key
 
 **In the app (S1–S4).** On a KDE Wayland session with `PASTE_PORTAL=auto` (the default) the app asks
 KDE for a keyboard-only grant **once**, at app start or from **Settings → Dictation → Paste at the
-cursor → Allow now**, never during a take. Tick KDE's "… in the future" box and the grant is
+cursor → Allow now**, never during a take. "KDE" is read from `XDG_CURRENT_DESKTOP`,
+`XDG_SESSION_DESKTOP` or `DESKTOP_SESSION`; when a launcher exports none of them (the host helper's
+`systemd-run` does not), the app asks the session bus instead — read-only, `NameHasOwner` of
+`org.freedesktop.impl.portal.desktop.kde` — so a KDE session is still recognised, without starting a
+portal or a dialog. X11 and a non-KDE desktop keep the clipboard chain and never ask. When the portal
+is declined at start the log says why (`portal: not used (…)`) instead of staying silent. Tick
+KDE's "… in the future" box and the grant is
 remembered: the restore token lives in `~/.local/state/whisper-asr/portal-token` (JSON, 0600) and later
 starts open the session with **no dialog**. Then:
 
@@ -212,7 +218,8 @@ can reach the portal.
 
 What you should see, in order:
 
-1. `ENVIRONMENT` — `session=wayland`, `desktop=KDE`, your displays, `session_bus=present`.
+1. `ENVIRONMENT` — `session=wayland`, `desktop=KDE`, `session_desktop=`/`desktop_session=` (the other
+   two names the KDE check reads), your displays, `session_bus=present`.
 2. `PROBE available=true version=2 devices=7 keyboard=true`. `ABORT` here means no portal for this
    session (nothing is granted, nothing is changed).
 3. `TOKEN present|absent` — never the token itself.

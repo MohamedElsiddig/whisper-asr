@@ -453,21 +453,59 @@ def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
                      drain=ERROR_HIDE)
 
 
-def portal_wanted(portal: str, environ=None) -> tuple[bool, str]:
+DESKTOP_KEYS = ("XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION")
+# `KDE` and, when a launcher only exports it, Plasma's session name (e.g. `plasmawayland`).
+KDE_DESKTOP_HINTS = ("kde", "plasma")
+
+
+def desktop_names(environ=None) -> list[str]:
+    """The desktop names this session exports, in the order the KDE check reads them; unset ones gone."""
+    env = os.environ if environ is None else environ
+    names = []
+    for key in DESKTOP_KEYS:
+        value = str(env.get(key) or "").strip()
+        if value:
+            names.append(value)
+    return names
+
+
+def kde_backend_running() -> bool:
+    """Read-only bus check for xdg-desktop-portal-kde; False when `paste_portal` is not installed."""
+    try:
+        import paste_portal as module
+    except ImportError:                                  # an install from before #45
+        return False
+    return module.kde_backend_running()
+
+
+def portal_wanted(portal: str, environ=None, kde_backend=None) -> tuple[bool, str]:
     """(wanted, why-not) for the KDE paste: `auto` on a Wayland/KDE session is the only yes.
 
     The portal exists to reach a native Wayland window (`wtype` is blocked by KWin and an X11
     Ctrl+V does not reach it), so X11 keeps today's chain and never asks for a grant.
+
+    "KDE" is read from `XDG_CURRENT_DESKTOP`, `XDG_SESSION_DESKTOP` **or** `DESKTOP_SESSION`: a
+    launcher (the host helper's `systemd-run`) can export the Wayland display and none of the first
+    one, which silently disabled the portal on the owner's own session. When none of the three is set
+    at all, the session bus is asked instead — read-only, `NameHasOwner` of the KDE portal backend —
+    so a KDE desktop is still recognised without starting a portal or opening a dialog.
     """
     env = os.environ if environ is None else environ
     if str(portal or "").strip().lower() == "off":
         return False, "PASTE_PORTAL is off"
     if not env.get("WAYLAND_DISPLAY"):
         return False, "this is not a Wayland session"
-    desktop = str(env.get("XDG_CURRENT_DESKTOP") or "").lower()
-    if "kde" not in desktop:
+    names = desktop_names(env)
+    if any(hint in name.lower() for name in names for hint in KDE_DESKTOP_HINTS):
+        return True, ""
+    if names:
         return False, "only the KDE portal is supported"
-    return True, ""
+    if not env.get("DBUS_SESSION_BUS_ADDRESS"):
+        return False, "no desktop name is set and there is no session bus to ask"
+    check = kde_backend if kde_backend is not None else kde_backend_running
+    if check():
+        return True, ""
+    return False, "no desktop name is set and the KDE portal backend is not running"
 
 
 PASTE_HINT_YDOTOOL_YES = " ydotool is installed, so typing at the cursor still works."
@@ -2419,6 +2457,8 @@ class DictateApp(Gtk.Application):
             return False
         wanted, why = self.paste_wanted()
         if not wanted:
+            # Never silent: with no line here the owner could not tell "declined" from "never tried".
+            self._log(f"portal: not used ({why})")
             self._set_paste_state("off" if str(self.config.paste_portal).lower() == "off"
                                   else "unavailable", why)
             return False

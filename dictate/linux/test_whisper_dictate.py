@@ -2563,6 +2563,32 @@ class PortalProbeTests(SandboxCase):
         self.assertFalse(found.keyboard)
         self.assertIn("no keyboard bit", found.reason)
 
+    def test_the_kde_backend_check_is_a_read_only_name_query(self):
+        class FakeNames:
+            def __init__(self, owned):
+                self.owned = owned
+                self.calls = []
+
+            def call_sync(self, bus_name, path, interface, method, parameters, reply_type,
+                          flags, timeout, cancellable):
+                self.calls.append((interface, method, parameters.unpack(), flags))
+                return GLib.Variant("(b)", (self.owned,))
+
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/tmp/fake-bus"
+        self.addCleanup(os.environ.pop, "DBUS_SESSION_BUS_ADDRESS", None)
+        owned = FakeNames(True)
+        self.assertTrue(PORTAL.kde_backend_running(connect=lambda: owned))
+        self.assertEqual(owned.calls, [("org.freedesktop.DBus", "NameHasOwner",
+                                        (PORTAL.KDE_BACKEND_BUS,), PORTAL.NO_AUTO_START)])
+        self.assertFalse(PORTAL.kde_backend_running(connect=lambda: FakeNames(False)))
+
+    def test_the_kde_backend_check_never_starts_a_bus(self):
+        # No bus address: a connected call would autolaunch one, so none is made.
+        os.environ.pop("DBUS_SESSION_BUS_ADDRESS", None)
+        called = []
+        self.assertFalse(PORTAL.kde_backend_running(connect=lambda: called.append(True)))
+        self.assertEqual(called, [])
+
 
 @unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal spike needs it")
 class PortalTokenTests(SandboxCase):
@@ -3787,6 +3813,25 @@ class PasteAppTests(unittest.TestCase):
         self.assertFalse(app._paste_open_async("start"))
         self.assertEqual(app.paste_state, "unavailable")
 
+    def test_a_declined_portal_says_why_in_the_log(self):
+        """The installed app's silent decline: no portal line at all made this undiagnosable."""
+        app = self.make_app(state="listening")
+        os.environ["WAYLAND_DISPLAY"] = "wayland-1"
+        os.environ["XDG_CURRENT_DESKTOP"] = "GNOME"
+        self.addCleanup(os.environ.pop, "WAYLAND_DISPLAY", None)
+        self.addCleanup(os.environ.pop, "XDG_CURRENT_DESKTOP", None)
+        for key in ("XDG_SESSION_DESKTOP", "DESKTOP_SESSION"):
+            if key in os.environ:
+                value = os.environ.pop(key)
+                self.addCleanup(os.environ.__setitem__, key, value)
+        app.initial_verbs = ["--toggle"]
+        app._dispatch = lambda verb: None
+        app._first_actions()
+        self.assertEqual(app.paste_state, "unavailable")
+        with open(core.log_path(), encoding="utf-8") as handle:
+            self.assertIn("portal: not used (only the KDE portal is supported)", handle.read())
+        self.assertEqual(app._paste_worker.jobs, [], "a declined start opens no session")
+
     def test_paste_done_books_the_delivery(self):
         app = self.make_app(state="transcribing")
         engine = FakeEngineDelivery()
@@ -4058,6 +4103,35 @@ class PasteCopyTests(unittest.TestCase):
                       self.app.portal_wanted("auto", {"WAYLAND_DISPLAY": "wayland-1",
                                                       "XDG_CURRENT_DESKTOP": "GNOME"})[1])
         self.assertEqual(self.app.portal_wanted("auto", {})[0], False)
+
+    def test_any_of_the_three_desktop_names_says_kde(self):
+        """The host helper exported only the display and `XDG_SESSION_DESKTOP`; either name is enough."""
+        for key, value in (("XDG_SESSION_DESKTOP", "KDE"),
+                           ("DESKTOP_SESSION", "plasmawayland")):
+            env = {"WAYLAND_DISPLAY": "wayland-1", key: value}
+            self.assertEqual(self.app.portal_wanted("auto", env), (True, ""), key)
+        # An explicit non-KDE name always wins: the bus is never consulted for it.
+        def boom():
+            raise AssertionError("the bus must not be asked when a desktop name is set")
+        env = {"WAYLAND_DISPLAY": "wayland-1", "XDG_SESSION_DESKTOP": "GNOME"}
+        self.assertFalse(self.app.portal_wanted("auto", env, kde_backend=boom)[0])
+
+    def test_no_desktop_name_at_all_asks_the_bus_read_only(self):
+        env = {"WAYLAND_DISPLAY": "wayland-1", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/fake-bus"}
+        asked = []
+        self.assertEqual(self.app.portal_wanted(
+            "auto", env, kde_backend=lambda: asked.append(True) or True), (True, ""))
+        self.assertEqual(asked, [True])
+        wanted, why = self.app.portal_wanted("auto", env, kde_backend=lambda: False)
+        self.assertFalse(wanted)
+        self.assertIn("KDE portal backend is not running", why)
+        # No bus address: refuse without asking Gio (which could autolaunch a bus nobody started).
+        wanted, why = self.app.portal_wanted("auto", {"WAYLAND_DISPLAY": "wayland-1"},
+                                             kde_backend=lambda: True)
+        self.assertFalse(wanted)
+        self.assertIn("no session bus", why)
+        self.assertIn("PASTE_PORTAL is off",
+                      self.app.portal_wanted("off", env, kde_backend=lambda: True)[1])
 
     def test_paste_waiting_long_needs_the_waiting_state(self):
         instance = SimpleNamespace(state="paste-waiting", _paste_wait_since=time.monotonic() - 20)

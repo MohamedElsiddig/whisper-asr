@@ -59,6 +59,9 @@ except ImportError:                                                  # a bare ch
 
 # --------------------------------------------------------------------------- D-Bus contract (§1.3)
 PORTAL_BUS = "org.freedesktop.portal.Desktop"
+# xdg-desktop-portal-kde's own name. Owning it identifies a KDE session without going near the
+# frontend portal (which GNOME owns too) and without starting anything.
+KDE_BACKEND_BUS = "org.freedesktop.impl.portal.desktop.kde"
 PORTAL_PATH = "/org/freedesktop/portal/desktop"
 RD_IFACE = "org.freedesktop.portal.RemoteDesktop"
 REQUEST_IFACE = "org.freedesktop.portal.Request"
@@ -167,6 +170,10 @@ def environment_lines(environ: dict | None = None) -> list[str]:
     return [
         f"session={session}",
         f"desktop={env.get('XDG_CURRENT_DESKTOP') or '-'}",
+        # A launcher (the host helper's `systemd-run`) can drop `XDG_CURRENT_DESKTOP` and keep one of
+        # these, so they are the other two names the KDE check reads.
+        f"session_desktop={env.get('XDG_SESSION_DESKTOP') or '-'}",
+        f"desktop_session={env.get('DESKTOP_SESSION') or '-'}",
         f"wayland_display={env.get('WAYLAND_DISPLAY') or '-'}",
         f"display={env.get('DISPLAY') or '-'}",
         f"session_bus={'present' if env.get('DBUS_SESSION_BUS_ADDRESS') else 'missing'}",
@@ -269,6 +276,28 @@ def session_bus():
         return Gio.bus_get_sync(Gio.BusType.SESSION, None)
     except GLib.Error as exc:
         raise PortalError(f"no session bus: {exc.message}") from exc
+
+
+def kde_backend_running(connect=None, timeout_ms: int = 1000) -> bool:
+    """Read-only: is xdg-desktop-portal-kde owned on the session bus? Never a call to the portal.
+
+    `NameHasOwner` with `NO_AUTO_START` only asks the bus's name table, so this can neither launch a
+    service nor raise a consent dialog — safe at app start. A missing bus or a failed call is `False`,
+    never an exception: the caller only uses this to name a desktop that exports no name.
+    """
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        return False
+    try:
+        connection = (connect or session_bus)()
+    except PortalError:
+        return False
+    try:
+        reply = connection.call_sync(DBUS_IFACE, "/org/freedesktop/DBus", DBUS_IFACE, "NameHasOwner",
+                                     GLib.Variant("(s)", (KDE_BACKEND_BUS,)),
+                                     GLib.VariantType("(b)"), NO_AUTO_START, timeout_ms, None)
+        return bool(reply.unpack()[0])
+    except (GLib.Error, TypeError, ValueError):
+        return False
 
 
 def _get_property(connection, name: str, timeout_ms: int = int(CREATE_TIMEOUT_SEC * 1000)) -> int:
