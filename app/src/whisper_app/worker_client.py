@@ -515,6 +515,33 @@ class OpenAICompatWorker:
                              timeout=httpx.Timeout(15.0))
         return self._download_result(r)
 
+    @staticmethod
+    def _model_result(r: httpx.Response) -> dict:
+        """A model route's body, or the worker's own status (409 busy, 404 unknown id) in an exception.
+
+        Kept separate from `_download_result` because a model route's 404 is a real answer (`model_not_found`)
+        the console may show, not a transport failure.
+        """
+        try:
+            body = r.json()
+        except ValueError:
+            body = {"error": r.text[:300]}
+        if not isinstance(body, dict):
+            body = {"error": str(body)[:300]}
+        if r.status_code == 409:
+            raise WorkerBusy(body.get("error") or "worker busy")
+        if r.status_code >= 400:
+            raise WorkerStatusError(f"worker {r.status_code}: {body.get('error', '')}", r.status_code, body)
+        return body
+
+    async def unload_model(self, model_id: str) -> dict:
+        """`POST {origin}/models/{id}/unload` (our CUDA worker): drop one resident model from VRAM, keep the
+        files. The worker is idempotent (`200, was_loaded: false` when it was not resident), answers 409 while a
+        transcription holds the GPU and 404 for an unknown id."""
+        r = await self._send("POST", f"{self._origin()}/models/{model_id}/unload", content=b"", auth=False,
+                             timeout=httpx.Timeout(30.0))
+        return self._model_result(r)
+
     # --- built-in text model (#44 stage 3) — our CUDA worker's routes, never a plain server's ---
     @staticmethod
     def _text_result(r: httpx.Response) -> dict:

@@ -11,6 +11,8 @@ Model management (this worker's own, at the origin):
   POST /download                    -> {"model_id": id} start a Hugging Face snapshot download
   POST /download/cancel             -> stop it and remove the partial files
   POST /config                      -> {"idle_unload_min": n}
+  POST /models/{model_id}/unload    -> drop a resident model from VRAM (files untouched, 409 while busy)
+  DELETE /models/{model_id}         -> remove that model's own cache folder (#48; 409 in VRAM/downloading/busy)
 
 Built-in text model (#44): the decision lives in the additive `text_model` block of `/health` and
 `/api/system` (band `off|swap|room|unknown`, the card's exact `reason`, the thresholds, the runtime probe
@@ -30,7 +32,10 @@ the new block. `/text/generate` takes the same `_model_lock`, so the change is r
 `/text/generate` runs on a worker thread and takes the same `_model_lock` as a transcription, so Whisper
 and the text model are never running together. On a `swap` card it releases Whisper first (that is what
 makes an 8 GB card usable); with `unload_whisper:false` it does not, and answers `risk:true` so the app can
-show the confirm copy.
+show the confirm copy. The swap is **bidirectional** (2026-10-26): every transcription drops a resident text
+model before Whisper loads (`_acquire_whisper`, and `ModelCache`'s pre-flight as the fallback), so the
+clean-up model can never starve a transcription. `/health`'s `text_model.evicted_for_transcription` and the
+transcription response's `evicted_text_model` tell the app when that happened.
 
 Dashboard surface:
   GET    /                          -> dashboard (static/index.html)
@@ -61,6 +66,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from urllib.parse import unquote
 
 import uvicorn
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
@@ -93,6 +99,11 @@ TEXT_WAIT_S = float(os.environ.get("TEXT_WAIT_S", "20"))
 # A model-file DELETE only needs the lock long enough to re-check "is it loaded" and unlink the folder, so it
 # must not sit behind a transcription: a couple of seconds, then 409 and the console retries.
 TEXT_DELETE_WAIT_S = 2.0
+# The same for `DELETE /models/{model_id}` (#48): a re-check plus an rmtree, never a wait for a job.
+MODEL_DELETE_WAIT_S = 2.0
+# `POST /models/{model_id}/unload` only drops a resident model (no files), so it must not sit behind a
+# transcription either: a couple of seconds, then 409 and the console retries.
+MODEL_UNLOAD_WAIT_S = 2.0
 PORT = int(os.environ.get("PORT", "9000"))
 VAD = os.environ.get("WHISPER_VAD", "1") != "0"
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "200"))
@@ -105,10 +116,40 @@ STARTED_AT = time.time()
 
 app = FastAPI(title="local-whisper-api", version="1.2")
 _model_lock = threading.Lock()      # one GPU, so loads and transcriptions serialise
-CACHE = ModelCache(_model_lock, DEVICE, COMPUTE, max_loaded=MAX_LOADED, idle_unload_min=IDLE_UNLOAD_MIN)
-DOWNLOAD = Downloader()
+# Serialises "delete a model folder" against "start a download of it" (#48): the downloader writes into the
+# very folder a DELETE removes, and neither route should see the other's half-finished work.
+_models_fs_lock = threading.Lock()
 # Built-in clean-up model (#44): shares `_model_lock` with Whisper, so the two are never running at once.
 TEXT_RUNTIME = textruntime.TextRuntime(_model_lock, idle_unload_min=TEXT_IDLE_UNLOAD_MIN)
+
+
+def _evict_text_for_transcription() -> bool:
+    """Drop the built-in clean-up model so Whisper can have the card. Caller holds `_model_lock`.
+
+    This is the swap's other direction: `_text_generate` takes `_model_lock` and then drops Whisper, and this
+    takes the same lock and then drops the text model. Both only *hold* the lock and call `unload`, which
+    never acquires it again, so there is no cycle and no deadlock. Without this an 8 GB card whose clean-up
+    model is resident answers a transcription with `vram_insufficient` (2026-10-26 owner bug) even though the
+    model could simply step aside.
+
+    Returns True when a model was really released. A no-op (False) when nothing is loaded.
+    """
+    stats = TEXT_RUNTIME.stats()
+    model_id = stats.get("model")
+    if not model_id:
+        return False
+    if not TEXT_RUNTIME.unload("transcription needs the GPU (Whisper)"):
+        return False
+    TEXT_RUNTIME.evicted_for_transcription = True
+    TEXT_RUNTIME.evicted_for_transcription_at = _now()
+    TEXT_RUNTIME.evictions_for_transcription += 1
+    log.info("text model %s evicted (a transcription needs the GPU)", model_id)
+    return True
+
+
+CACHE = ModelCache(_model_lock, DEVICE, COMPUTE, max_loaded=MAX_LOADED, idle_unload_min=IDLE_UNLOAD_MIN,
+                   sibling_unload=_evict_text_for_transcription)
+DOWNLOAD = Downloader()
 TEXT_DOWNLOAD = textdownloader.TextDownloader(card_total=lambda: _card(_sys())[0])
 
 # ---------------------------------------------------------------- job store
@@ -212,22 +253,75 @@ def resolve_requested(requested: str) -> tuple[str, str | None]:
     return model_id, note
 
 
+def _transcribing() -> bool:
+    """Some GPU work holds the lock or is queued for it (`_waiting` is the counter /api/system reports).
+
+    Both halves are needed: `_waiting` is decremented the moment a request *acquires* the lock, so on its own
+    it says "nobody is transcribing" for the whole of a real transcription — `/health` then offered
+    `can_remove: true` mid-job (#48b's affordance lied). `Lock.locked()` is a non-blocking read of the OS
+    state, safe on this Python. Never call this while *holding* `_model_lock`: it would see our own lock.
+    """
+    return _model_lock.locked() or _waiting > 0
+
+
+def _remove_in_use_reason() -> str:
+    """#48b copy, with this worker's own idle window (the default 5 reads exactly like the sheet)."""
+    return f"In use — it unloads after {CACHE.idle_unload_min:g} minutes idle."
+
+
+# #48b/#48c copy: the app renders these sentences verbatim, so a platform difference is never UI logic.
+REMOVE_JOB_RUNNING = "The GPU is transcribing — models can't be removed until the job finishes."
+REMOVE_DOWNLOADING = "Wait for the download to finish."
+
+
+def _remove_state(model_id: str, on_disk: int | None, loaded: set[str]) -> tuple[bool, str | None, str | None]:
+    """`(can_remove, blocked code, the sentence to show)` for one model row (#48a–#48d).
+
+    A row with nothing on disk and nothing arriving has nothing to remove (the app offers `Download`), so it
+    carries no reason. The codes are the ones the design names — `in_use` / `transcribing` / `downloading` —
+    and the sentence is the approved copy, so the console never has to map a platform to an action.
+    `transcribing` wins over the row's own state: a running job greys the whole list with **one** line
+    (48b Q2), not a different sentence per row.
+
+    `on_disk` is the cache folder's bytes, **not** `present()`: a stale or partial `models--*` folder can hold
+    GBs without ever being loadable, and it must still be removable (it used to be a 404, #48 follow-up).
+    """
+    downloading = DOWNLOAD.busy_with(model_id)
+    if on_disk is None and not downloading:
+        return False, None, None
+    if _transcribing():
+        return False, "transcribing", REMOVE_JOB_RUNNING
+    if downloading:
+        return False, "downloading", REMOVE_DOWNLOADING
+    if model_id in loaded:
+        return False, "in_use", _remove_in_use_reason()
+    return True, None, None
+
+
 def _models_info(stats: dict | None = None) -> list[dict]:
-    """One row per known model for /health and /api/system (same shape as the native worker)."""
+    """One row per known model for /health and /api/system: the native worker's shape, plus #48's four
+    remove keys (`disk_mb`, `can_remove`, `remove_blocked_reason`, `remove_reason`)."""
     stats = stats or CACHE.stats()
     loaded = set(stats["loaded_models"])
     out = []
     for model_id in models.ids():
         present = models.present(model_id)
         expected = models.size_bytes(model_id)
+        on_disk = models.folder_bytes(model_id)          # the folder's real bytes, one walk, present or stale
+        can_remove, blocked, reason = _remove_state(model_id, on_disk, loaded)
         out.append({
             "id": model_id,
             "name": models.name(model_id),
             "present": present,
             "loaded": model_id in loaded,
-            "size_bytes": (models.installed_bytes(model_id) if present else expected) or expected,
+            "size_bytes": on_disk if present and on_disk else expected,
             "default": model_id == DEFAULT_MODEL,
             "downloadable": models.downloadable(model_id),
+            # #48: what a "Remove from disk" would delete, and why it may not right now
+            "disk_mb": int(round(on_disk / modelcache.MB)) if on_disk is not None else None,
+            "can_remove": can_remove,
+            "remove_blocked_reason": blocked,
+            "remove_reason": reason,
         })
     return out
 
@@ -238,6 +332,21 @@ def _model_not_installed(exc: models.NotInstalled) -> JSONResponse:
         {"error": {"message": str(exc), "type": "invalid_request_error", "code": "model_not_installed"}},
         status_code=404,
     )
+
+
+def _acquire_whisper(model_id: str) -> tuple[object, bool]:
+    """The loaded Whisper model for a transcription, releasing the clean-up model first. Caller holds `_model_lock`.
+
+    Proactive (the 2026-10-26 fix): the text model is evicted *before* the VRAM pre-flight reads free memory,
+    so a card whose clean-up model is resident is never told `vram_insufficient` — Whisper fits because the
+    sibling stepped aside. Defensive: `ModelCache`'s pre-flight holds the same callback, so an entry point that
+    forgot this call still cannot OOM because of the sibling. Returns `(model, evicted_text_model)`; the flag
+    is per request (the fallback inside `acquire` counts too) and rides along in the response.
+    """
+    before = TEXT_RUNTIME.evictions_for_transcription
+    _evict_text_for_transcription()
+    model = CACHE.acquire(model_id)
+    return model, TEXT_RUNTIME.evictions_for_transcription > before
 
 
 def _vram_insufficient(exc: VRAMInsufficient) -> JSONResponse:
@@ -288,7 +397,7 @@ def _run(job_id: str, path: str, language: str, task: str, prompt: str, temperat
             queued = False
             _update_job(job_id, status="running", started_at=_now())
             t0 = time.time()
-            wm = CACHE.acquire(DEFAULT_MODEL)
+            wm, evicted_text = _acquire_whisper(DEFAULT_MODEL)
             temp_kwargs = {"temperature": temp_val} if temp_val is not None else {}
             segments_iter, info = wm.transcribe(
                 path,
@@ -325,6 +434,7 @@ def _run(job_id: str, path: str, language: str, task: str, prompt: str, temperat
             segments=segments,
             text=text,
             segment_count=len(segments),
+            evicted_text_model=bool(evicted_text),
         )
         log.info(
             "job %s ok dur=%.1fs lang=%s segs=%d in %.1fs (%.1fx) model=%s",
@@ -488,6 +598,9 @@ def _text_model() -> dict:
         "download": download,
         "loaded": stats["model"],
         "evicted_whisper": stats["evicted_whisper"],
+        # the swap's other direction (2026-10-26): the last transcription dropped this model, and when
+        "evicted_for_transcription": stats["evicted_for_transcription"],
+        "evicted_for_transcription_at": stats["evicted_for_transcription_at"],
         # what a clean-up would do right now; the saved setting belongs to the app and arrives per
         # request in stage 2, so until then the band's default is the effective value
         "unload_whisper": p["unload_default"],
@@ -571,8 +684,8 @@ def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_v
     requests blocked on the GPU and `path` is removed here, so both still happen if the client
     disconnects and the awaiting request is cancelled.
 
-    Returns `(segments, info, elapsed_s)`; raises `VRAMInsufficient` (507), `models.NotInstalled`
-    (404) and anything the loader/transcriber raises.
+    Returns `(segments, info, elapsed_s, evicted_text_model)`; raises `VRAMInsufficient` (507),
+    `models.NotInstalled` (404) and anything the loader/transcriber raises.
     """
     global _waiting
     _waiting += 1
@@ -582,7 +695,7 @@ def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_v
         with _model_lock:
             _waiting -= 1
             queued = False
-            wm = CACHE.acquire(served)
+            wm, evicted_text = _acquire_whisper(served)
             temp_kwargs = {"temperature": temp_val} if temp_val is not None else {}
             segments_iter, info = wm.transcribe(
                 path,
@@ -609,7 +722,7 @@ def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_v
             os.unlink(path)
         except OSError:
             pass
-    return segments, info, elapsed
+    return segments, info, elapsed, evicted_text
 
 
 async def _fail_job(job_id: str, error: str) -> None:
@@ -767,7 +880,8 @@ def download_model(body: dict | None = Body(default=None)):
     if not isinstance(model_id, str) or not model_id.strip():
         return JSONResponse({"error": "model_id must be a non-empty string"}, status_code=400)
     try:
-        state = DOWNLOAD.start(model_id)
+        with _models_fs_lock:                 # a DELETE of the same folder must not interleave with this
+            state = DOWNLOAD.start(model_id)
     except models.UnknownModel as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except DownloadNotAllowed as exc:
@@ -797,8 +911,117 @@ def set_config(body: dict | None = Body(default=None)):
     return {"ok": True, "idle_unload_min": idle, **CACHE.stats()}
 
 
-# ---------------------------------------------------------------- text model: generate + downloads (#44)
+@app.delete("/models/{model_id:path}")
+def model_delete(model_id: str):
+    """Remove one Whisper model from disk (#48): its own HF cache folder, nothing else.
 
+    `model_id` takes the same identifier `POST /download` does (a short id or the repo id), so the console
+    can use the row's own `id`. A repo id is a plain `/`-separated path (`/models/Systran/faster-whisper-
+    large-v3`); a percent-encoded `%2F` is accepted too, because a client that URL-encodes the id would
+    otherwise get a confusing 404. Only `models--<org>--<name>` under `models_root` is deleted — never
+    `DATA_DIR`, uploads, jobs, transcripts, `models/text` or the saved Live/Final choice (approved Q4:
+    removing the model a setting names is allowed; the setting stays and the row turns into `Download`).
+
+    Guards, all `409` so nothing is guessed at (48b):
+      * `busy` — a transcription (or clean-up) holds the GPU past the short wait, **or** one is queued behind
+        another and would lose its model if this DELETE went through; retry when the job ends.
+      * `model_loaded` — this model is in VRAM: it is **not** silently unloaded; the sentence names the idle
+        unload, so the console can say "In use — it unloads after 5 minutes idle."
+      * `downloading` — this model's own download is running (or its cancelled child still writes).
+
+    `404 model_not_found` for an unknown id or a known model with **no folder at all** (there is no 422 to
+    hit: an id is only ever resolved through `models.resolve`, never joined to a path; a stale or partial
+    folder *is* removable, it holds the bytes either way), and `500` (never a fake `ok`) when the volume
+    refuses the unlink.
+    """
+    known = models.resolve(model_id) or models.resolve(unquote(model_id))
+    if known is None:
+        return JSONResponse({"error": f"model_not_found: {model_id}", "model_not_found": True,
+                             "model_id": model_id, "known": list(models.KNOWN)}, status_code=404)
+    if not _model_lock.acquire(timeout=max(0.0, MODEL_DELETE_WAIT_S)):
+        return JSONResponse({"error": "busy: the GPU is transcribing right now; remove models when the job "
+                                      "finishes", "busy": True, "reason": "transcribing",
+                             "message": REMOVE_JOB_RUNNING}, status_code=409)
+    try:
+        # A job that queued *behind* the lock while we waited for it is about to run and would lose its
+        # model. `_transcribing()` cannot answer here — we hold the lock, so its `.locked()` half is ours.
+        if _waiting > 0:
+            return JSONResponse({"error": "busy: the GPU has a transcription queued; remove models when the "
+                                          "job finishes", "busy": True, "reason": "transcribing",
+                                 "message": REMOVE_JOB_RUNNING}, status_code=409)
+        if known in CACHE.stats()["loaded_models"]:
+            return JSONResponse({"error": f"model_loaded: {known} is in VRAM; it unloads after "
+                                          f"{CACHE.idle_unload_min:g} minutes idle, then remove it",
+                                 "model_loaded": True, "model_id": known, "reason": "in_use",
+                                 "idle_unload_min": CACHE.idle_unload_min,
+                                 "message": _remove_in_use_reason()}, status_code=409)
+        with _models_fs_lock:                 # `POST /download` starts under the same lock: no half-written folder
+            if DOWNLOAD.busy_with(known):
+                return JSONResponse({"error": f"downloading: {known} is downloading; wait for the download to "
+                                              f"finish", "downloading": True, "model_id": known,
+                                     "reason": "downloading", "message": REMOVE_DOWNLOADING,
+                                     "download": DOWNLOAD.snapshot()}, status_code=409)
+            try:
+                freed = models.remove(known)
+            except models.NotInstalled:
+                return JSONResponse({"error": f"model_not_found: {known}", "model_not_found": True,
+                                     "model_id": known}, status_code=404)
+            except models.NotRemovable as exc:      # a layout we do not own: say so, delete nothing
+                log.error("refusing to remove a model folder: %s", exc)
+                return JSONResponse({"error": str(exc)}, status_code=500)
+            except OSError as exc:                  # read-only volume, permissions, a file in use
+                log.warning("could not remove model %s: %s", known, exc)
+                return JSONResponse({"error": f"could not remove {known}: {exc}"}, status_code=500)
+            DOWNLOAD.forget(known)                  # `done` would otherwise describe bytes that are gone
+    finally:
+        _model_lock.release()
+    freed_mb = int(round(freed / modelcache.MB))
+    log.info("removed model %s from disk (%d bytes, %s MB freed)", known, freed, freed_mb)
+    # Re-probe instead of patching a cached list: the next `/health`, `/api/system` and `text_model` block
+    # (`whisper_worst_mb`, and therefore the band) are all computed from `models.present()` on every call.
+    return {"ok": True, "removed": known, "freed_mb": freed_mb, "freed_bytes": freed,
+            "models": _models_info()}
+
+
+@app.post("/models/{model_id:path}/unload")
+def model_unload(model_id: str):
+    """Drop one Whisper model from VRAM — the console's Unload button. Files are never touched.
+
+    `model_id` takes the same identifier as `POST /download` / `DELETE /models/{id}` (a short id or the repo
+    id, percent-encoded `%2F` accepted), so the console can send the row's own `id`. This only calls
+    `CACHE.unload`; the weights stay on disk and the next job reloads them.
+
+    Statuses:
+      * `200 {ok, unloaded, was_loaded, freed_mb, models}` — **always** 200 when the GPU was reachable,
+        including when that model was not resident (`was_loaded: false`, `freed_mb: 0`). The requested end
+        state already holds, so it is idempotent, not an error: a second click on Unload must not fail.
+      * `409 busy` — a transcription (or clean-up) held the GPU past the short wait; retry when it finishes.
+        That is also what covers "this model is serving a request": the whole inference holds the lock.
+      * `404 model_not_found` — an unknown id (never joined to a path, so a traversal-ish id is a 404 too).
+    """
+    known = models.resolve(model_id) or models.resolve(unquote(model_id))
+    if known is None:
+        return JSONResponse({"error": f"model_not_found: {model_id}", "model_not_found": True,
+                             "model_id": model_id, "known": list(models.KNOWN)}, status_code=404)
+    if not _model_lock.acquire(timeout=max(0.0, MODEL_UNLOAD_WAIT_S)):
+        return JSONResponse({"error": "busy: the GPU is transcribing right now; unload it when the job "
+                                      "finishes", "busy": True, "reason": "transcribing",
+                             "model_id": known}, status_code=409)
+    try:
+        loaded = known in CACHE.stats()["loaded_models"]
+        before = modelcache.free_vram_mb()
+        if loaded:
+            CACHE.unload(known, "requested (POST /models/{id}/unload)")
+        after = modelcache.free_vram_mb()
+        freed = (after - before) if (loaded and before is not None and after is not None) else 0
+    finally:
+        _model_lock.release()
+    log.info("unload %s: %s (%d MB freed)", known, "released" if loaded else "was not resident", max(0, freed))
+    return {"ok": True, "unloaded": known, "was_loaded": loaded, "freed_mb": max(0, freed),
+            "models": _models_info()}
+
+
+# ---------------------------------------------------------------- text model: generate + downloads (#44)
 
 class TextBusy(RuntimeError):
     """The GPU stayed busy longer than `TEXT_WAIT_S` (HTTP 409)."""
@@ -1169,7 +1392,7 @@ async def transcribe(
     # Everything that touches the GPU (and the jsonl store) runs off the event loop: a model load takes
     # seconds, and a blocked loop is what made `/health` time out and the app mark this worker offline.
     try:
-        segments, info, elapsed = await asyncio.to_thread(
+        segments, info, elapsed, evicted_text = await asyncio.to_thread(
             _infer, served, tmp, language, task, prompt, temp_val
         )
     except VRAMInsufficient as exc:
@@ -1219,6 +1442,8 @@ async def transcribe(
         "duration": round(info.duration, 3),
         "processing_seconds": round(elapsed, 2),
         "model": served,
+        # additive (2026-10-26): a resident clean-up model was dropped so this transcription could fit
+        "evicted_text_model": bool(evicted_text),
     }
     if note:
         body["served_by_note"] = note

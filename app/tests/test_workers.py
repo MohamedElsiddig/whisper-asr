@@ -29,6 +29,8 @@ class FakeSTT:
         self.cancels = 0
         self.configs: list[float] = []
         self.requests: list[dict] = []
+        self.unloads: list[str] = []      # POST /models/{id}/unload (2026-10-26)
+        self.busy = False
 
     def _cuda_health(self) -> dict:
         health = {"status": "ok", "model": "large-v3-turbo", "device": self.device, "compute_type": "float16",
@@ -49,6 +51,19 @@ class FakeSTT:
         path = request.url.path
         if path.endswith("/models"):
             return httpx.Response(200, json={"data": [{"id": "Systran/faster-whisper-large-v3"}]})
+        if "/models/" in path and path.endswith("/unload"):
+            model_id = path.split("/models/", 1)[1].rsplit("/unload", 1)[0]
+            if model_id not in {m["id"] for m in self.models or []}:
+                return httpx.Response(404, json={"error": f"model_not_found: {model_id}",
+                                                 "model_not_found": True})
+            if self.busy:
+                return httpx.Response(409, json={"error": "busy: the GPU is transcribing right now; "
+                                                          "unload it when the job finishes", "busy": True})
+            self.unloads.append(model_id)
+            loaded = model_id in self.loaded_models
+            self.loaded_models = [m for m in self.loaded_models if m != model_id]
+            return httpx.Response(200, json={"ok": True, "unloaded": model_id, "was_loaded": loaded,
+                                             "freed_mb": 1234 if loaded else 0, "models": self.models})
         if path == "/health":
             if self.models is not None:
                 return httpx.Response(200, json=self._cuda_health())
@@ -743,6 +758,45 @@ async def test_cuda_idle_unload_setting_is_pushed(cw, cuda_stt):
     assert cuda_stt.configs[-1] == 5 and cuda_stt.idle == 5
     r = await cw.client.put("/api/settings", json={"model_idle_unload_min": 7})
     assert r.status_code == 200 and cuda_stt.configs[-1] == 7
+
+
+async def test_cuda_unload_model_passthrough(cw, cuda_stt):
+    """The owner's Unload button (2026-10-26): drop one resident model, keep the files."""
+    cuda_stt.loaded_models = ["large-v3-turbo"]
+    w = await add_remote(cw)
+    r = await cw.client.post(f"/api/workers/{w['id']}/models/large-v3-turbo/unload")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["unloaded"] == "large-v3-turbo" and body["was_loaded"] is True
+    assert body["freed_mb"] == 1234
+    assert cuda_stt.unloads == ["large-v3-turbo"] and cuda_stt.loaded_models == []
+
+
+async def test_cuda_unload_when_not_resident_is_200(cw, cuda_stt):
+    """A second click must not fail: the worker's end state already holds."""
+    w = await add_remote(cw)
+    r = await cw.client.post(f"/api/workers/{w['id']}/models/large-v3-turbo/unload")
+    assert r.status_code == 200 and r.json()["was_loaded"] is False
+
+
+async def test_cuda_unload_unknown_model_is_404(cw, cuda_stt):
+    w = await add_remote(cw)
+    r = await cw.client.post(f"/api/workers/{w['id']}/models/nope/unload")
+    assert r.status_code == 404 and "model_not_found" in r.json()["error"]
+
+
+async def test_cuda_unload_while_busy_is_409(cw, cuda_stt):
+    w = await add_remote(cw)
+    cuda_stt.busy = True
+    r = await cw.client.post(f"/api/workers/{w['id']}/models/large-v3-turbo/unload")
+    assert r.status_code == 409 and r.json()["detail"].startswith("busy:")
+
+
+async def test_unload_on_a_native_worker_is_409(hw):
+    """The native Mac worker has no per-model route: say so instead of pretending it unloaded."""
+    mac = (await hw.client.get("/api/workers")).json()["workers"][0]
+    r = await hw.client.post(f"/api/workers/{mac['id']}/models/large-v3-turbo/unload")
+    assert r.status_code == 409 and "one model at a time" in r.json()["error"]
 
 
 async def test_cuda_health_models_card_uses_worker_ids(cw, cuda_stt):

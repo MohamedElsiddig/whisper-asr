@@ -9,8 +9,12 @@ on the host), so a present model looks like:
 `present()` is the single source of truth for "can this be loaded": the snapshot has the three files
 faster-whisper needs and `model.bin` is within 2% of the size the Hub reports, which catches a partial
 or truncated download.
+
+`remove()` is the other direction (#48): `DELETE /models/{id}` deletes exactly one `models--<org>--<name>`
+folder and nothing else — never the cache root, never `models/text` beside it, never `DATA_DIR`.
 """
 import os
+import shutil
 from pathlib import Path
 
 MODELS_ROOT = (os.environ.get("WHISPER_MODELS_ROOT") or os.environ.get("WHISPER_MODEL_DIR")
@@ -51,6 +55,10 @@ class NotInstalled(LookupError):
     def __init__(self, model_id):
         super().__init__(f"model_not_installed: {model_id}")
         self.model_id = model_id
+
+
+class NotRemovable(RuntimeError):
+    """`remove()` was pointed at something that is not this model's own cache folder (HTTP 500)."""
 
 
 def default_id() -> str:
@@ -149,9 +157,38 @@ def present(model_id: str) -> bool:
     return snapshot(model_id) is not None
 
 
-def installed_bytes(model_id: str) -> int | None:
-    """Bytes on disk when present (else None), for the UI's size column."""
-    return bytes_on_disk(repo_dir(model_id)) if present(model_id) else None
+def folder_bytes(model_id: str) -> int | None:
+    """Bytes in this model's cache folder — present, partial or stale — or None when there is no folder.
+
+    `present()` answers "can it be loaded"; this answers "how much does it occupy", which is what the UI's
+    size column and a Remove button need: a half-written folder still holds GBs and must be removable
+    (#48 follow-up).
+    """
+    folder = repo_dir(model_id)
+    return bytes_on_disk(folder) if folder.is_dir() else None
+
+
+def remove(model_id: str) -> int:
+    """Delete this model's own Hugging Face cache folder and return the bytes freed (#48).
+
+    Only `models--<org>--<name>` directly under MODELS_ROOT is ever touched: the check runs on the
+    *resolved real* paths, so a crafted id, a symlinked cache or a future layout can never walk out of
+    the cache — and `models/text` (the built-in GGUF folder, which lives inside the same root) can
+    never be taken with it. **Any** such folder is removable, not only a loadable one: a stale or partial
+    folder (files missing, `model.bin` the wrong size) holds the same GBs, so denying it a DELETE left the
+    owner no way to reclaim the space; a model with no folder at all is still `NotInstalled`. `shutil.rmtree`
+    errors propagate (a read-only volume must not look like a success).
+    """
+    dest = repo_dir(model_id)
+    root = os.path.realpath(MODELS_ROOT)
+    real = os.path.realpath(dest)
+    if os.path.dirname(real) != root or not os.path.basename(real).startswith("models--"):
+        raise NotRemovable(f"refusing to delete {dest}: not a model folder directly in {MODELS_ROOT}")
+    if not os.path.isdir(real):
+        raise NotInstalled(model_id)
+    freed = bytes_on_disk(real)
+    shutil.rmtree(real)
+    return freed
 
 
 def download_allowlist() -> tuple[str, ...]:

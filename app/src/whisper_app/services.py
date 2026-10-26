@@ -31,7 +31,7 @@ from .search import SearchIndex
 from .text_models import BUILTIN_NO_BLOCK, BUILTIN_OFFLINE, TextModelService
 from .uploads import ParsedUpload, UploadError, check_free_space, receive_upload
 from .vocabulary import BUDGET_CHARS, Vocabulary, VocabularyStore
-from .worker_client import TranscriptionWorker, WorkerBusy, WorkerError
+from .worker_client import TranscriptionWorker, WorkerBusy, WorkerError, WorkerStatusError
 from .workers import WorkerPool, WorkerStore
 from . import boost, retention
 
@@ -737,6 +737,40 @@ class Services:
             msg = str(e)
             status = 403 if "worker 403" in msg else 409 if "worker 409" in msg else 502
             raise IngestError(status, msg) from e
+        self.pool.forget_probe(worker_id)
+        if r["is_default"]:
+            await self.health.refresh()
+            self.health.publish()
+        return res
+
+    async def unload_model(self, worker_id: str, model_id: str) -> dict:
+        """Drop one resident model on a worker — the console's Unload button. Files are never touched.
+
+        Only a worker that exposes the per-model route (`POST /models/{id}/unload`, our CUDA worker) is asked:
+        the native Mac worker has no per-model unload today, so it answers 409 rather than the app pretending
+        something was released. The worker's own answers pass through (404 an unknown id, 409 busy).
+        """
+        r = self.workers.row(worker_id)
+        if r is None:
+            raise IngestError(404, "worker not found")
+        if r["kind"] != "native" and not models_capable(r):
+            await self.pool.probe(r)                  # capability comes from the worker's /health `models`
+            r = self.workers.row(worker_id) or r
+            if not models_capable(r):
+                raise IngestError(409, "model unload is only available for workers that manage models "
+                                       "(our GPU worker)")
+        client = self.pool.client(r)
+        unload = getattr(client, "unload_model", None)
+        if unload is None:
+            raise IngestError(409, "this worker does not support unloading one model at a time")
+        try:
+            res = await unload(model_id)
+        except WorkerBusy as e:
+            raise IngestError(409, str(e)) from e
+        except WorkerStatusError as e:
+            raise IngestError(404 if e.status == 404 else 502, str(e)) from e
+        except WorkerError as e:
+            raise IngestError(502, str(e)) from e
         self.pool.forget_probe(worker_id)
         if r["is_default"]:
             await self.health.refresh()

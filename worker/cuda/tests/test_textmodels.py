@@ -364,7 +364,9 @@ class HealthBlockTest(unittest.TestCase):
             "max_input_chars", "safe_batch_chars", "context_options",
             "whisper_mb", "whisper_worst_mb", "whisper_need_mb", "runtime", "model", "models",
             "models_root", "download", "loaded", "evicted_whisper", "unload_whisper",
-            "unload_default"})
+            "unload_default",
+            # 2026-10-26: the swap's other direction (a transcription dropped the text model)
+            "evicted_for_transcription", "evicted_for_transcription_at"})
         self.assertEqual(system["text_model"], block)
         self.assertEqual(block["band"], "swap")
         self.assertEqual(block["reason"], "8.0 GB VRAM · fits if Whisper is unloaded")
@@ -379,6 +381,8 @@ class HealthBlockTest(unittest.TestCase):
         self.assertIsNone(block["loaded"])
         self.assertIs(block["unload_whisper"], True)             # swap band: on by default
         self.assertIs(block["evicted_whisper"], False)
+        self.assertIs(block["evicted_for_transcription"], False)
+        self.assertIsNone(block["evicted_for_transcription_at"])
         self.assertIsNone(block["whisper_mb"])                   # nothing resident
         self.assertEqual(block["models_root"], self.text_root)
 
@@ -492,7 +496,8 @@ class HealthBlockTest(unittest.TestCase):
         self.assertEqual(health["backend"], "cuda")
         row = next(m for m in health["models"] if m["id"] == "large-v3-turbo")
         self.assertEqual(set(row), {"id", "name", "present", "loaded", "size_bytes", "default",
-                                    "downloadable"})           # the Whisper rows did not change
+                                    "downloadable", "disk_mb", "can_remove",
+                                    "remove_blocked_reason", "remove_reason"})   # #48 added these four
         self.assertIn("text_model", system)
         self.assertEqual(system["model"], "large-v3-turbo")
 

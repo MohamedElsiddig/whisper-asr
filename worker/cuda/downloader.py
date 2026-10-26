@@ -74,6 +74,27 @@ class Downloader:
         return st
 
     # ---------------------------------------------------------------- control
+    def busy_with(self, model_id: str) -> bool:
+        """True while `model_id` is downloading, or while its cancelled child may still be writing.
+
+        A model DELETE checks this (a folder being written into must not be removed); `_cancel_requested`
+        covers the window between `cancel()` and the child really stopping, where `status` already reads
+        `cancelled` but files are still arriving.
+        """
+        with self._lock:
+            if self._state["model_id"] != model_id:
+                return False
+            return self._state["status"] == "running" or self._cancel_requested
+
+    def forget(self, model_id: str) -> None:
+        """Reset the state after this model's files were deleted, so `/health.download` stops describing
+        bytes that are gone (`done`/`failed`/`cancelled` only: a running download is refused by the caller)."""
+        with self._lock:
+            if self._state["model_id"] != model_id or self._state["status"] == "running":
+                return
+            self._state.update(status="idle", model_id=None, bytes=0, total=None, error=None,
+                               started_at=None, finished_at=None)
+
     def start(self, model_id: str) -> dict:
         known = models.resolve(model_id)
         if known is None:

@@ -186,4 +186,18 @@ def build_router() -> APIRouter:
         except IngestError as e:
             return _err(e.status, str(e))
 
+    @r.post("/{wid}/models/{model_id:path}/unload")
+    async def unload_model(request: Request, wid: str, model_id: str):
+        """Drop one resident model on a worker that supports it (the console's Unload button).
+
+        The worker's answer passes through: `200 {ok, unloaded, was_loaded, freed_mb, models}` (also when it
+        was not resident — a second click must not fail), `404` an unknown id, `409` while the GPU is busy.
+        A worker without the per-model route (the native Mac worker today) is 409.
+        """
+        svc = _svc(request)
+        try:
+            return await svc.unload_model(wid, model_id)
+        except IngestError as e:
+            return _err(e.status, str(e))
+
     return r

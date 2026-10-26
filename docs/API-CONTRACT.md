@@ -426,6 +426,7 @@ interface Routing { fallback: "wait" | "next_ready" }   // default next_ready
 | PUT | `/api/workers/routing` | `Routing` | `Routing` |
 | POST | `/api/workers/{id}/download` | `{model_id?}` (default: the worker's suggested model) | 202 `{download}`; 403 not in the allowlist, 409 already running / the worker does not manage models |
 | POST | `/api/workers/{id}/download/cancel` | | `{download}` with `status: "cancelled"` (partial files removed); 409 if nothing is running |
+| POST | `/api/workers/{id}/models/{model_id}/unload` | — | the worker's own `{ok, unloaded, was_loaded, freed_mb, models}`; 200 also when it was not resident, 404 unknown id, 409 busy (or the worker has no per-model unload, e.g. native) |
 
 Notes (as built): the builtin "This Mac" mirrors `WORKER_URL`/`WORKER_TOKEN` from `.env` on every boot, so its kind, url and token can't be
 edited (422); the default worker can't be disabled or removed (409). PATCH/POST validate `kind`, `url` (http/https) and `name` (1–80).
@@ -508,14 +509,31 @@ the worker's list by repo id for native, by short id for a model-managing server
   - `GET /health` and `GET /api/system` carry `models` (rows above), `loaded_models`, `max_loaded`, `idle_unload_min`, `models_root`,
     `download: {status, model_id, bytes, total, error}` and, on `/api/system`, the GPU block (`gpu`, `vram_used_mb`, `vram_total_mb`,
     `vram_free_mb`, `util_pct`, `temp_c`, `uptime_s`, `queue`). The app maps these onto `Health.worker` (`mem_kind: "vram"`, `gpu_name`).
+    #48 adds four keys to each row — `disk_mb`, `can_remove`, `remove_blocked_reason`, `remove_reason` — see the section below.
   - `POST /download {model_id?}` (default: the worker's default model) → 202 `{download}`; 400 unknown id; 403 not in
     `WHISPER_DOWNLOAD_ALLOWLIST`; 409 a download is already running (or a cancelled one is still finishing and its child may
     still write). Proxied unchanged by `POST /api/workers/{id}/download`; progress
     arrives over SSE `health` once a second. An already-present model answers `202 {download: {status: "done", …}}`.
   - `POST /download/cancel` → 200 `{download}` (partial files removed), 409 when nothing is running. Proxied by
     `POST /api/workers/{id}/download/cancel`; a plain server that does not manage models answers `409`.
+  - `POST /models/{model_id}/unload` → `{ok, unloaded, was_loaded, freed_mb, models}`: drop **that** resident model
+    from VRAM (files untouched) — the console's Unload button. **200 also when it was not resident**
+    (`was_loaded:false`, `freed_mb:0`) so a second click cannot fail; `409 busy` while a transcription (or
+    clean-up) holds the GPU past the 2 s wait; `404 model_not_found` for an unknown id (the same aliasing as
+    `DELETE /models/{id}`, repo id and percent-encoded `%2F` included). `/health` and `/api/system` reflect it
+    immediately (`loaded`/`loaded_models`). Proxied by `POST /api/workers/{id}/models/{model_id}/unload`; the
+    native Mac worker has no per-model route yet, so it answers `409` there.
   - `POST /config {idle_unload_min}` (0–1440 minutes, applied to every loaded model) → `{ok, idle_unload_min, …stats}`. The app
     pushes `model_idle_unload_min` on start and on change, and holds it at ≥ 3 min while a live session is open (native and CUDA).
+  - **Bidirectional swap (2026-10-26):** a transcription drops a resident built-in text model **before** Whisper
+    loads (`_acquire_whisper`, with `ModelCache`'s VRAM pre-flight as the fallback), so the clean-up model can never
+    starve a transcription on an 8 GB card. `/health`'s `text_model` adds `evicted_for_transcription` (bool) and
+    `evicted_for_transcription_at` (ISO timestamp, `null` when it never happened): the **current** absence — the
+    next load clears both, so the block never says "evicted for a transcription" while `loaded` names a model
+    (the cumulative count stays worker-internal). The transcription response (`/v1/audio/transcriptions`,
+    `/openai/v1/...`) adds `evicted_text_model: bool`. Both are additive: every existing key is unchanged.
+    The other direction is unchanged — a `swap`-band `/text/generate` releases Whisper and answers
+    `evicted_whisper: true`.
 - **Errors:** a known model whose files are missing → `404 model_not_installed: <id>` on `/v1/audio/transcriptions` and `/detect`
   (only that job fails — "large-v3 isn't downloaded on <worker>; download it in System → Models" — the worker stays ready). Not
   enough free VRAM for the load → `507 {error, need_mb, free_mb}` (job error "not enough GPU memory …"). Unknown names (Hermes
@@ -528,6 +546,80 @@ the worker's list by repo id for native, by short id for a model-managing server
 - **Accepted risk (2026-10-23):** the management routes are unauthenticated at the worker origin, and
   `worker/cuda/docker-compose.yaml` publishes the port on all interfaces. The app-level LAN password is being designed
   separately (design change 31); until it lands, run the CUDA worker on a trusted network only.
+
+### CUDA worker: `DELETE /models/{model_id}` — remove a model from disk (#48, worker half built 2026-10-26)
+
+Approved design #48a–#48d (`design/whisper-ui/mockups/p48-whisper-remove.md`). The worker deletes **that model's own
+Hugging Face cache folder** and nothing else. The app passthrough (`/api/workers/{id}/models/{model_id}`), the console
+row and the native Mac answer are **later stages** — this is the worker contract they build on.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| DELETE | `/models/{model_id}` | — | `{ok: true, removed, freed_mb, freed_bytes, models}` |
+
+- **`model_id`** is the same identifier `POST /download` takes: the short id the row publishes (`large-v3-turbo`,
+  `large-v3`) or the repo id (`/models/Systran/faster-whisper-large-v3`; a percent-encoded `%2F` is accepted too, so a
+  client that URL-encodes the id is not a 404). An id is only ever resolved through the alias table, never joined to a
+  path, so a traversal-ish id is a 404 and cannot delete anything.
+- **What is removed:** only `models--<org>--<name>` directly under `models_root` (its `refs/`, `snapshots/` and
+  `blobs/` — exactly what the loader and the downloader wrote). `DATA_DIR`, uploads, jobs, transcripts, `models/text`
+  (the built-in GGUFs, inside the same root) and the app's saved Live/Final choice are never touched: removing the model
+  a setting names is **allowed** (approved Q4) — the setting stays and the row becomes `not downloaded`. The guard is on
+  the resolved real path, so a folder that is not a model cache is refused with `500`, never deleted.
+- **`freed_mb`** is the folder's real byte count before the unlink (non-symlink files — the same figure the row's
+  `disk_mb`/`size_bytes` comes from); `freed_bytes` is the exact number. A `done` download row for that model is reset
+  to `idle`, and `/health`, `/api/system` and the `text_model` block (`whisper_worst_mb`, and therefore the band) are
+  computed from disk on every call, so the next poll already reflects the removal — no cached list to invalidate.
+- **Guards — all `409`, nothing is guessed at (48b):**
+  - `busy` — a transcription (or a clean-up) held the GPU past the 2 s wait, **or** one is queued for the GPU and
+    would lose its model if this DELETE went through:
+    `{error: "busy: the GPU is transcribing right now; remove models when the job finishes", busy: true,
+    reason: "transcribing", message: "The GPU is transcribing — models can't be removed until the job finishes."}`
+    (a job merely *queued* answers the same shape and message, with `error: "busy: the GPU has a transcription
+    queued; …"`)
+  - `model_loaded` — that model is in VRAM; it is **not** silently unloaded:
+    `{error: "model_loaded: large-v3-turbo is in VRAM; it unloads after 5 minutes idle, then remove it",
+    model_loaded: true, model_id, idle_unload_min, reason: "in_use", message: "In use — it unloads after 5 minutes
+    idle."}` (the sentence carries this worker's own `idle_unload_min`; the default 5 reads exactly as the sheet).
+  - `downloading` — that model's own download is running, or its cancelled child is still writing:
+    `{error: "downloading: …", downloading: true, model_id, reason: "downloading", download, message: "Wait for the
+    download to finish."}`. Another model can still be removed meanwhile.
+  - `404 model_not_found: <id>` — an unknown id, or a known model with **no folder at all** in the cache. A stale
+    or partial `models--*` folder (files missing, `model.bin` the wrong size) **is** removable: it holds the same
+    bytes without ever being loadable, so a DELETE used to leave the owner no way to reclaim the space.
+  - `500 {error}` — the volume refused the unlink (read-only, permissions), never a fake `ok`.
+- **Model rows gained four additive keys** (`/health` and `/api/system`, everything else unchanged): `disk_mb` (the
+  cache folder's real MB — present, partial or stale — `null` when there is no folder), `can_remove` (bool),
+  `remove_blocked_reason` (`in_use` / `transcribing` / `downloading`, else `null`) and `remove_reason` (the sentence
+  to render verbatim, else `null`). A row with nothing on disk **and** nothing downloading is `can_remove: false`
+  with no reason — the console shows `Download`; a row whose own download is running says `downloading`.
+  `transcribing` means the GPU lock is held or a job is queued for it (a running job never leaves `_waiting` at 0),
+  and it wins over `in_use` so a running job greys the whole list with **one** line (48b Q2). The console renders
+  these and never decides from the platform: on the Mac the native worker has no delete route, so its rows will
+  answer `can_remove: false` + `Managed by LM Studio — remove it there.` (that half is not built here).
+
+### CUDA worker: `POST /models/{model_id}/unload` — release a resident model (2026-10-26)
+
+Added for the owner's Unload button (owner bug 2026-10-26: a resident clean-up model left Whisper with
+`need 3844 MB, 3564 MB free`). It only calls `CACHE.unload`: the weights stay on disk, the folder is never
+touched, and the next job reloads the model.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| POST | `/models/{model_id}/unload` | — | `{ok: true, unloaded, was_loaded, freed_mb, models}` |
+
+- **`model_id`** takes the same identifier as `POST /download` and `DELETE /models/{id}` (row id or repo id,
+  percent-encoded `%2F` accepted). It is resolved through the alias table, never joined to a path.
+- **`200` includes "not resident"** (`was_loaded: false`, `freed_mb: 0`): the requested end state already holds,
+  so the route is idempotent and a second click on Unload does not error. `409 busy` means a transcription (or
+  clean-up) held the GPU past the 2 s wait — that also covers "this model is serving a request", because the
+  whole inference holds the lock. `404 model_not_found` for an unknown id.
+- **`freed_mb`** is `nvidia-smi`'s free figure after minus before (0 when the model was not resident or the
+  card's free memory could not be read). `models` is the usual row list, recomputed, so `loaded` flips at once.
+- **The other half of the swap:** every transcription unloads a resident built-in text model before Whisper
+  loads (and `ModelCache`'s VRAM pre-flight repeats it as a fallback if a path forgot). `/health`'s `text_model`
+  gains `evicted_for_transcription` / `evicted_for_transcription_at`, and a transcription response gains
+  `evicted_text_model`; both additive.
 
 ## Language detection (decision 2a)
 - With `language=auto` (also when omitted on `/v1`, `/openai/v1` and MCP), the app detects **once per job** before chunking. It uses ~30 s starting

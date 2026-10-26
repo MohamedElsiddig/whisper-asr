@@ -78,7 +78,7 @@ class ModelCache:
 
     def __init__(self, gpu_lock: threading.Lock, device: str, compute_type: str,
                  max_loaded: int = 1, idle_unload_min: float = 5.0,
-                 loader=None, free_mb=None):
+                 loader=None, free_mb=None, sibling_unload=None):
         self.gpu = gpu_lock
         self.device = device
         self.compute_type = compute_type
@@ -89,6 +89,10 @@ class ModelCache:
         self._used: dict[str, float] = {}
         self._loader = loader or self._load
         self._free_mb = free_mb or free_vram_mb
+        # A model outside this cache that also holds VRAM and may be dropped when Whisper does not fit (the
+        # built-in clean-up model, #44). It must **not** take `gpu`: the pre-flight already holds it, and a
+        # sibling that re-acquired the same lock would deadlock. Returns True when it really released a model.
+        self._sibling_unload = sibling_unload
         self.started = time.time()
 
     # ---------------------------------------------------------------- loading
@@ -131,8 +135,15 @@ class ModelCache:
             self.unload(victim, f"LRU (max {self.max_loaded} loaded, making room for {incoming})")
 
     def _make_room(self, model_id: str) -> None:
-        """Free-VRAM pre-flight: evict LRU models until `model_id` fits, or raise 507. Caller holds `gpu`."""
+        """Free-VRAM pre-flight: evict LRU models until `model_id` fits, or raise 507. Caller holds `gpu`.
+
+        When this cache has nothing left to drop, the optional `sibling_unload` gets **one** chance to free
+        the other model on the card (the built-in clean-up model). It is the defensive half of the swap: a
+        transcription path that forgot to release the sibling proactively still cannot OOM because of it.
+        A sibling that frees nothing (or raises) leaves the honest 507 in place.
+        """
         need = self.need_mb(model_id)
+        tried_sibling = False
         while True:
             free = self._free_mb()
             if free is None:                      # no nvidia-smi (CPU/dev): let the load decide
@@ -140,10 +151,22 @@ class ModelCache:
             if free >= need:
                 return
             victim = self._lru_victim(model_id)
-            if victim is None:
-                raise VRAMInsufficient(need, free, self.holders())
-            log.info("vram: %d MB free, %d MB needed for %s; unloading %s", free, need, model_id, victim)
-            self.unload(victim, "vram pre-flight")
+            if victim is not None:
+                log.info("vram: %d MB free, %d MB needed for %s; unloading %s", free, need, model_id, victim)
+                self.unload(victim, "vram pre-flight")
+                continue
+            if not tried_sibling and self._sibling_unload is not None:
+                tried_sibling = True
+                try:
+                    freed = self._sibling_unload()
+                except Exception:  # noqa: BLE001 - a broken sibling must not turn a 507 into a crash
+                    log.exception("vram pre-flight: the sibling unload failed")
+                    freed = False
+                if freed:
+                    log.info("vram: %d MB free, %d MB needed for %s; the sibling was unloaded",
+                             free, need, model_id)
+                    continue
+            raise VRAMInsufficient(need, free, self.holders())
 
     def acquire(self, model_id: str) -> WhisperModel:
         """The loaded model, loading it first if needed. Caller must hold `self.gpu`."""

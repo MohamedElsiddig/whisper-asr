@@ -122,6 +122,13 @@ class TextRuntime:
         self._loader = loader or self._load
         self._generator = generator or self._generate
         self.evicted_whisper = False        # set per request that had to release Whisper (also in /health)
+        # The other direction of the swap (2026-10-26): a transcription drops this model before Whisper
+        # loads. `evicted_for_transcription` describes the *current* absence — it is cleared by the next
+        # load, so `/health` can never say "evicted for a transcription" while `loaded` names a model. The
+        # counter keeps the history: the request path reads it to tell whether its own acquire caused one.
+        self.evicted_for_transcription = False
+        self.evicted_for_transcription_at: str | None = None
+        self.evictions_for_transcription = 0
 
     # ---------------------------------------------------------------- capabilities
     def _probe(self) -> dict:
@@ -177,11 +184,21 @@ class TextRuntime:
         log.info("text model %s loaded from %s in %.1fs", model_id, path, time.time() - t0)
         return model
 
+    def _note_resident(self) -> None:
+        """A model is resident: the eviction note ("it was dropped for a transcription") no longer applies.
+
+        Caller holds `_meta`. The cumulative `evictions_for_transcription` counter is untouched — it is
+        history, the two `evicted_for_transcription*` fields are current state.
+        """
+        self.evicted_for_transcription = False
+        self.evicted_for_transcription_at = None
+
     def load(self, model_id: str):
         """The loaded model, loading it first. Caller must hold `self.gpu`."""
         with self._meta:
             if self._model is not None and self._model_id == model_id:
                 self._used = time.time()
+                self._note_resident()
                 return self._model
             other = self._model_id if self._model is not None else None
         if other is not None:
@@ -198,6 +215,7 @@ class TextRuntime:
             raise
         with self._meta:
             self._model, self._model_id, self._used, self._error = model, model_id, time.time(), None
+            self._note_resident()
         return model
 
     def unload(self, reason: str = "requested") -> bool:
@@ -290,5 +308,8 @@ class TextRuntime:
             "last_used_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(used)) if used else None,
             # set by the /text/generate path when that request had to release Whisper
             "evicted_whisper": bool(self.evicted_whisper),
+            # set by a transcription that had to release this model (the swap's other direction)
+            "evicted_for_transcription": bool(self.evicted_for_transcription),
+            "evicted_for_transcription_at": self.evicted_for_transcription_at,
             "error": error,
         }

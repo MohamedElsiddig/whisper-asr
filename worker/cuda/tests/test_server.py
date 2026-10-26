@@ -204,7 +204,7 @@ class WorkerTest(unittest.TestCase):
             response_format=response_format, temperature="", task="transcribe",
         )
 
-    async def asgi_get(self, path):
+    async def asgi_request(self, method, path):
         """One real request through the ASGI app: what the app's worker probe does."""
         status = {}
         body = bytearray()
@@ -220,13 +220,16 @@ class WorkerTest(unittest.TestCase):
 
         scope = {
             "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
-            "http_version": "1.1", "method": "GET", "scheme": "http",
+            "http_version": "1.1", "method": method, "scheme": "http",
             "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
             "headers": [(b"host", b"worker")], "client": ("127.0.0.1", 4242),
             "server": ("worker", 9000), "app": server.app,
         }
         await server.app(scope, receive, send)
         return status.get("code"), bytes(body)
+
+    async def asgi_get(self, path):
+        return await self.asgi_request("GET", path)
 
     async def probe_during(self, mark, model=""):
         """Transcribe while probing /health and /api/system through the app.
@@ -362,8 +365,13 @@ class WorkerTest(unittest.TestCase):
         self.assertIs(health["loaded"], True)
         row = next(m for m in health["models"] if m["id"] == "large-v3-turbo")
         self.assertEqual(set(row), {"id", "name", "present", "loaded", "size_bytes", "default",
-                                    "downloadable"})
+                                    "downloadable", "disk_mb", "can_remove",
+                                    "remove_blocked_reason", "remove_reason"})
         self.assertTrue(row["present"] and row["loaded"] and row["default"])
+        # #48: a resident model can never be removed from under itself (no silent unload)
+        self.assertFalse(row["can_remove"])
+        self.assertEqual(row["remove_blocked_reason"], "in_use")
+        self.assertEqual(row["remove_reason"], "In use — it unloads after 5 minutes idle.")
 
         system = server.api_system()
         for key in ("loaded_models", "max_loaded", "idle_unload_min", "models_root", "download",
@@ -703,6 +711,276 @@ class WorkerTest(unittest.TestCase):
             self.assertEqual(dl.cancel()["status"], "cancelled")
             self.assertTrue(wait_for(lambda: all(p.terminated for p in spawned)))
         self.assertTrue(all(p.terminated for p in spawned) and not spawned[0].killed)
+
+    # ---------------------------------------------------------------- model removal (#48)
+    def test_remove_idle_model_deletes_only_its_folder(self):
+        """The happy path, and everything that must survive it: the other model, `models/text`, a recording."""
+        turbo = make_model(self.root, "large-v3-turbo")
+        large = make_model(self.root, "large-v3")
+        gguf = Path(self.root, "text", "text-qwen2.5-3b-q4", "model.gguf")
+        gguf.parent.mkdir(parents=True)
+        gguf.write_bytes(b"g" * 32)
+        recordings = tempfile.mkdtemp(prefix="recordings-")
+        self.addCleanup(shutil.rmtree, recordings, ignore_errors=True)
+        recording = Path(recordings, "call.wav")
+        recording.write_bytes(b"RIFF" + b"\0" * 16)
+        jobs_file = Path(recordings, "jobs.jsonl")
+        jobs_file.write_text('{"id": "keep-me"}\n')
+
+        with patch.object(server, "DATA_DIR", recordings), \
+                patch.object(server, "JOBS_FILE", str(jobs_file)):
+            freed = models.bytes_on_disk(models.repo_dir("large-v3-turbo"))
+            res = server.model_delete("large-v3-turbo")
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["removed"], "large-v3-turbo")
+        self.assertEqual(res["freed_bytes"], freed)         # the folder's real bytes, not the Hub's figure
+        self.assertEqual(res["freed_mb"], 0)                # a 44-byte "model": nothing to round up
+        self.assertEqual(res["models"][0]["id"], "large-v3-turbo")
+
+        self.assertFalse(turbo.parent.parent.exists())      # models--<org>--<name> is gone
+        self.assertTrue(large.exists())                     # the other model is untouched
+        self.assertTrue((gguf).exists())                    # models/text is never a delete target
+        self.assertTrue(recording.exists() and jobs_file.exists())
+
+        rows = {r["id"]: r for r in server.health()["models"]}
+        self.assertFalse(rows["large-v3-turbo"]["present"])
+        self.assertIsNone(rows["large-v3-turbo"]["disk_mb"])
+        self.assertFalse(rows["large-v3-turbo"]["can_remove"])   # nothing on disk: `Download` instead
+        self.assertIsNone(rows["large-v3-turbo"]["remove_reason"])
+        self.assertTrue(rows["large-v3"]["present"] and rows["large-v3"]["can_remove"])
+        self.assertEqual([m["id"] for m in server.models_list()["data"]], ["large-v3-turbo", "large-v3"])
+        self.assertFalse(server.models_list()["data"][0]["installed"])   # the default is still offered
+
+    def test_remove_a_resident_model_is_409_and_deletes_nothing(self):
+        make_model(self.root, "large-v3-turbo")
+        self.transcribe()                                   # loads turbo and leaves it resident (5 min idle)
+        self.assertEqual(server.CACHE.stats()["loaded_models"], ["large-v3-turbo"])
+
+        res = server.model_delete("large-v3-turbo")
+
+        self.assertEqual(res.status_code, 409)
+        body = self.body(res)
+        self.assertTrue(body["model_loaded"])
+        self.assertEqual(body["reason"], "in_use")
+        self.assertIn("large-v3-turbo", body["error"])
+        self.assertIn("5 minutes idle", body["error"])
+        self.assertEqual(body["message"], "In use — it unloads after 5 minutes idle.")
+        self.assertTrue(models.present("large-v3-turbo"))   # never a silent unload
+        self.assertEqual(server.CACHE.stats()["loaded_models"], ["large-v3-turbo"])
+
+    def test_remove_a_downloading_model_is_409_and_spares_the_others(self):
+        started, release = threading.Event(), threading.Event()
+
+        def runner(repo, root):
+            started.set()
+            release.wait(5)
+            return 0, ""
+
+        self.set_downloader(runner)
+        make_model(self.root, "large-v3-turbo")
+        with patch.object(downloader, "hub_total", return_value=1000):
+            self.assertEqual(server.download_model({"model_id": "large-v3"}).status_code, 202)
+            self.assertTrue(started.wait(2))
+
+            res = server.model_delete("large-v3")
+            self.assertEqual(res.status_code, 409)
+            body = self.body(res)
+            self.assertTrue(body["downloading"])
+            self.assertEqual(body["reason"], "downloading")
+            self.assertEqual(body["message"], "Wait for the download to finish.")
+            self.assertEqual(body["download"]["status"], "running")
+            self.assertEqual(server.DOWNLOAD.snapshot()["status"], "running")   # nothing was cancelled
+            row = next(r for r in server.health()["models"] if r["id"] == "large-v3")
+            self.assertFalse(row["can_remove"])                  # not on disk yet, and arriving
+            self.assertEqual(row["remove_blocked_reason"], "downloading")
+            self.assertEqual(row["remove_reason"], "Wait for the download to finish.")
+            # the guard is per model: another model can still go
+            self.assertEqual(server.model_delete("large-v3-turbo")["removed"], "large-v3-turbo")
+        release.set()
+        self.assertTrue(wait_for(lambda: server.DOWNLOAD.snapshot()["status"] != "running"))
+
+    def test_remove_while_the_gpu_is_busy_is_409(self):
+        make_model(self.root, "large-v3-turbo")
+        with patch.object(server, "MODEL_DELETE_WAIT_S", 0.05):
+            self.assertTrue(server._model_lock.acquire())
+            try:
+                res = server.model_delete("large-v3-turbo")
+            finally:
+                server._model_lock.release()
+
+        self.assertEqual(res.status_code, 409)
+        body = self.body(res)
+        self.assertTrue(body["busy"])
+        self.assertEqual(body["reason"], "transcribing")
+        self.assertEqual(body["message"],
+                         "The GPU is transcribing — models can't be removed until the job finishes.")
+        self.assertTrue(models.present("large-v3-turbo"))
+
+    def test_health_rows_say_transcribing_while_a_job_holds_the_lock(self):
+        """`_waiting` is back to 0 the moment the lock is taken, so only the lock itself still knows."""
+        make_model(self.root, "large-v3-turbo")
+        self.assertTrue(server._model_lock.acquire())
+        try:
+            self.assertEqual(server._waiting, 0)             # the counter alone would say "idle"
+            row = next(r for r in server.health()["models"] if r["id"] == "large-v3-turbo")
+        finally:
+            server._model_lock.release()
+
+        self.assertFalse(row["can_remove"])                  # #48b must not offer Remove mid-job
+        self.assertEqual(row["remove_blocked_reason"], "transcribing")
+        self.assertEqual(row["remove_reason"], server.REMOVE_JOB_RUNNING)
+
+    def test_remove_refuses_while_a_job_is_queued_for_the_gpu(self):
+        """A request blocked on the lock is about to run: a DELETE that slipped in first would break it."""
+        make_model(self.root, "large-v3-turbo")
+        server._waiting = 1                                  # a request is queued for the GPU
+        try:
+            res = server.model_delete("large-v3-turbo")
+        finally:
+            server._waiting = 0
+
+        self.assertEqual(res.status_code, 409)
+        body = self.body(res)
+        self.assertTrue(body["busy"])
+        self.assertEqual(body["reason"], "transcribing")
+        self.assertEqual(body["message"], server.REMOVE_JOB_RUNNING)
+        self.assertTrue(models.present("large-v3-turbo"))    # the queued job still has its model
+
+    def test_remove_a_stale_partial_folder_instead_of_a_404(self):
+        """A half-written folder holds the same GBs as a good one, and it is not loadable at all."""
+        repo = SMALL["large-v3"][0]
+        stale = Path(self.root) / f"models--{repo.replace('/', '--')}"
+        snap = stale / "snapshots" / "rev1"
+        snap.mkdir(parents=True)
+        (snap / "model.bin").write_bytes(b"x" * 7)           # truncated, and no config/tokenizer either
+        self.assertFalse(models.present("large-v3"))
+
+        row = next(r for r in server.health()["models"] if r["id"] == "large-v3")
+        self.assertFalse(row["present"])                     # it still cannot be loaded
+        self.assertIs(row["can_remove"], True)               # ... but it occupies the disk
+        self.assertEqual(row["disk_mb"], 0)                  # the folder's real size (7 bytes, rounded)
+        self.assertEqual(row["size_bytes"], SMALL["large-v3"][2])   # the Hub figure, not the folder's
+
+        res = server.model_delete("large-v3")
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["removed"], "large-v3")
+        self.assertEqual(res["freed_bytes"], 7)
+        self.assertFalse(stale.exists())
+
+    def test_remove_on_a_read_only_volume_is_500_not_a_fake_ok(self):
+        make_model(self.root, "large-v3-turbo")
+        with patch.object(models, "remove",
+                          side_effect=OSError("[Errno 30] Read-only file system")):
+            res = server.model_delete("large-v3-turbo")
+        self.assertEqual(res.status_code, 500)
+        self.assertIn("could not remove large-v3-turbo", self.body(res)["error"])
+        self.assertTrue(models.present("large-v3-turbo"))
+
+    def test_remove_unknown_or_traversing_ids_delete_nothing(self):
+        make_model(self.root, "large-v3-turbo")
+        outside = tempfile.mkdtemp(prefix="outside-")
+        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
+        victim = Path(outside, "keep.txt")
+        victim.write_bytes(b"keep")
+
+        for bad in ("whisper-1", "../../escape", "../keep.txt", "..", "/etc/passwd", "", "text/qwen"):
+            res = server.model_delete(bad)
+            self.assertEqual(res.status_code, 404, bad)
+            self.assertTrue(self.body(res)["model_not_found"], bad)
+
+        self.assertTrue(victim.exists())
+        self.assertTrue(models.present("large-v3-turbo"))
+
+    def test_remove_a_model_that_is_not_installed_is_404(self):
+        make_model(self.root, "large-v3-turbo")
+        res = server.model_delete("large-v3")                # known, nothing on disk
+        self.assertEqual(res.status_code, 404)
+        self.assertEqual(self.body(res)["error"], "model_not_found: large-v3")
+        self.assertTrue(models.present("large-v3-turbo"))
+
+    def test_remove_refuses_a_folder_that_is_not_a_model_cache(self):
+        """The guard is the path, not `resolve()`: the built-in GGUFs live inside the same root."""
+        text = Path(self.root, "text", "text-qwen2.5-3b-q4")
+        text.mkdir(parents=True)
+        (text / "model.gguf").write_bytes(b"g" * 8)
+        for target in (text, Path(self.root)):
+            with patch.object(models, "repo_dir", return_value=target):
+                with self.assertRaises(models.NotRemovable):
+                    models.remove("large-v3-turbo")
+            self.assertTrue((text / "model.gguf").exists())
+
+    def test_health_model_rows_say_whether_and_why(self):
+        make_model(self.root, "large-v3-turbo")
+        rows = {r["id"]: r for r in server.health()["models"]}
+        self.assertTrue(rows["large-v3-turbo"]["can_remove"])
+        self.assertIsNone(rows["large-v3-turbo"]["remove_blocked_reason"])
+        self.assertIsNone(rows["large-v3-turbo"]["remove_reason"])
+        self.assertEqual(rows["large-v3-turbo"]["disk_mb"], 0)      # the fake model is 44 bytes
+        self.assertIsNone(rows["large-v3"]["disk_mb"])              # not installed
+        self.assertFalse(rows["large-v3"]["can_remove"])
+
+        with patch.object(server, "_waiting", 1):                    # a job is queued or transcribing
+            rows = {r["id"]: r for r in server.health()["models"]}
+        self.assertFalse(rows["large-v3-turbo"]["can_remove"])
+        self.assertEqual(rows["large-v3-turbo"]["remove_blocked_reason"], "transcribing")
+        self.assertEqual(rows["large-v3-turbo"]["remove_reason"], server.REMOVE_JOB_RUNNING)
+
+        self.transcribe()                                            # now it really is resident
+        row = next(r for r in server.health()["models"] if r["id"] == "large-v3-turbo")
+        self.assertEqual(row["remove_blocked_reason"], "in_use")
+        self.assertEqual(row["remove_reason"], "In use — it unloads after 5 minutes idle.")
+
+    def test_removing_a_model_resets_the_download_row(self):
+        make_model(self.root, "large-v3")
+        self.set_downloader(lambda repo, root: (0, ""))
+        with patch.object(downloader, "hub_total"):
+            server.download_model({"model_id": "large-v3"})           # present: `done`, no network
+        self.assertEqual(server.health()["download"]["status"], "done")
+        self.assertEqual(server.health()["download"]["model_id"], "large-v3")
+
+        self.assertEqual(server.model_delete("large-v3")["removed"], "large-v3")
+
+        download = server.health()["download"]                        # never describes bytes that are gone
+        self.assertEqual(download["status"], "idle")
+        self.assertIsNone(download["model_id"])
+        self.assertEqual(download["bytes"], 0)
+
+    def test_removing_the_largest_model_updates_the_text_model_block(self):
+        """`whisper_worst_mb` (and so the band) is computed from disk on every call — no stale list."""
+        mib = 1024 * 1024
+        big = {**SMALL,
+               "large-v3-turbo": (SMALL["large-v3-turbo"][0], "large-v3-turbo", 2 * mib, 2 * mib),
+               "large-v3": (SMALL["large-v3"][0], "large-v3", 3 * mib, 3 * mib)}
+        with patch.object(models, "KNOWN", big):
+            make_model(self.root, "large-v3-turbo", known=big)
+            make_model(self.root, "large-v3", known=big)
+            self.assertEqual(server.health()["text_model"]["whisper_worst_mb"], 3)
+
+            self.assertEqual(server.model_delete("large-v3")["removed"], "large-v3")
+
+            block = server.health()["text_model"]
+        self.assertEqual(block["whisper_worst_mb"], 2)
+        self.assertEqual(block["whisper_need_mb"], 2 + modelcache.VRAM_OVERHEAD_MB)
+
+    def test_delete_route_takes_the_repo_id_like_download(self):
+        make_model(self.root, "large-v3")
+        for path in ("/models/Systran/faster-whisper-large-v3",
+                     "/models/Systran%2Ffaster-whisper-large-v3"):    # a URL-encoding client is not a 404
+            make_model(self.root, "large-v3")
+            status, payload = asyncio.run(self.asgi_request("DELETE", path))
+            self.assertEqual(status, 200, path)
+            self.assertEqual(json.loads(payload)["removed"], "large-v3", path)
+            self.assertFalse(models.present("large-v3"))
+
+        status, payload = asyncio.run(self.asgi_request("DELETE", "/models/nope"))
+        self.assertEqual(status, 404)
+        self.assertEqual(json.loads(payload)["error"], "model_not_found: nope")
+
+        status, payload = asyncio.run(self.asgi_request("DELETE", "/models/..%2F..%2Fetc%2Fpasswd"))
+        self.assertEqual(status, 404)
+        self.assertTrue(json.loads(payload)["model_not_found"])
 
 
 if __name__ == "__main__":
