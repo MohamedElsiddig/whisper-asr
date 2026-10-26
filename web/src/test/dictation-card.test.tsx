@@ -839,6 +839,213 @@ describe("Dictation card (42i)", () => {
     expect(get.mock.calls.length).toBe(settled);
   });
 
+  /**
+   * 26 Oct 2026, live: the helper answers POST with an id immediately but reports the action as `queued` for
+   * about a second. The card read that as a terminal status, dropped `pending` and went back to Ready — no
+   * Turning off…, no steps, and the poll stopped before the helper ever ran the action.
+   */
+  it("a queued action still owns the card: queued is not a finished action", async () => {
+    vi.useFakeTimers();
+    const terminal = actv({ action: "dictate_turn_off", status: "done" });
+    const { get } = mount({
+      seq: [
+        info(),
+        info({ action: actv({ action: "dictate_turn_off", status: "queued", steps: [
+          step("stop", "Stop", "pending"), step("shortcuts", "Shortcuts", "pending"), step("autostart", "Autostart", "pending"),
+        ] }) }),
+        info({ action: actv({ action: "dictate_turn_off", steps: [step("stop", "Stop", "running")] }) }),
+        // the read carrying the finished action was taken before dictate.json was republished: still running
+        info({ running: true, action: terminal }),
+      ],
+    });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
+    await flush();
+
+    // the first read is the helper's queue, not an ending
+    expect(screen.getByText("Turning off…")).toBeInTheDocument();
+    expect(screen.queryByText("Ready")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Turn off" })).toBeNull();
+    expect(screen.getByText("Stop")).toBeInTheDocument();
+
+    // polling continues, so the run is followed without a reload
+    const reads = get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(DICTATE_POLL_MS); });
+    await flush();
+    expect(get.mock.calls.length).toBe(reads + 1);
+    expect(screen.getByText("Turning off…")).toBeInTheDocument();
+    expect(screen.getByText("stopping…")).toBeInTheDocument();
+
+    // done → the card claims Off at once, then asks until the host agrees
+    await act(async () => { vi.advanceTimersByTime(DICTATE_POLL_MS); });
+    await flush();
+    expect(screen.getByText("Off", { selector: "span.pill" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Enable dictation" })).toBeInTheDocument();
+
+    get.mockResolvedValue(info({ running: false, action: terminal }));
+    await act(async () => { vi.advanceTimersByTime(DICTATE_STATE_RETRY_MS); });
+    await flush();
+    expect(screen.getByText("Off", { selector: "span.pill" })).toBeInTheDocument();
+    expect(screen.queryByText("Reload to see the updated state.")).toBeNull();
+
+    const settled = get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    await flush();
+    expect(get.mock.calls.length).toBe(settled);
+  });
+
+  it("an action the helper accepts but never starts still gets the 60 s give-up, and stops asking", async () => {
+    vi.useFakeTimers();
+    const { get } = mount({ seq: [info()] });
+    await flush();
+    // every read reports our request still sitting in the helper's queue
+    get.mockResolvedValue(info({
+      action: actv({ action: "dictate_turn_off", status: "queued", steps: [step("stop", "Stop", "pending")] }),
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
+    await flush();
+    expect(screen.getByText("Turning off…")).toBeInTheDocument();
+
+    await act(async () => { vi.advanceTimersByTime(DICTATE_PENDING_TIMEOUT_MS); });
+    await flush();
+    expect(
+      screen.getByText("The action didn't report back after 60 seconds. Reload to see what happened."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Turning off…")).toBeNull();
+    expect(screen.getByRole("button", { name: "Turn off" })).toBeEnabled();
+
+    const settled = get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    await flush();
+    expect(get.mock.calls.length).toBe(settled); // a queue the helper never drains is not polled for ever
+  });
+
+  /**
+   * 26 Oct 2026 (owner, live): Turn off → Enable left the card on Off + Enable dictation until a page reload. The
+   * finished enable's terminal read landed before the helper republished dictate.json (publish is throttled to
+   * 5 s), and with the action over nothing kept reading. These pin the generalised settle: Installing…/steps are
+   * held until a read says installed && running, and a host that never agrees is admitted, not silently ignored.
+   */
+  it("Enable keeps Installing… and the action's steps until a read says the app is running, then turns Ready", async () => {
+    vi.useFakeTimers();
+    const terminal = actv({
+      action: "dictate_enable", status: "done",
+      steps: [step("shortcuts", "Shortcuts", "done"), step("start", "Start", "done")],
+    });
+    const { get } = mount({
+      seq: [
+        info({ running: false }),                                           // Turn off left it installed, not running
+        info({ running: false, action: actv({ action: "dictate_enable", steps: [step("start", "Start", "running")] }) }),
+        // done, but the read still carries the old state: dictate.json is republished on a 5 s throttle
+        info({ running: false, action: terminal }),
+      ],
+    });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Enable dictation" }));
+    await flush();
+    expect(screen.getByText("Installing…")).toBeInTheDocument();
+
+    await act(async () => { vi.advanceTimersByTime(DICTATE_POLL_MS); });
+    await flush();
+
+    // held: not Off, not the Enable primary — and the finished action's own steps stay on screen
+    expect(screen.getByText("Installing…")).toBeInTheDocument();
+    expect(screen.queryByText("Off", { selector: "span.pill" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Enable dictation" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Turn off" })).toBeNull();
+    expect(screen.getByText("Start")).toBeInTheDocument();
+    expect(screen.getByText("running")).toBeInTheDocument(); // the Start step is done
+
+    // it keeps asking, on its own schedule, while the read disagrees
+    const reads = get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(DICTATE_STATE_RETRY_MS); });
+    await flush();
+    expect(get.mock.calls.length).toBe(reads + 1);
+    expect(screen.getByText("Installing…")).toBeInTheDocument();
+
+    // the helper republishes: installed && running agrees, and the card hands over to Ready
+    get.mockResolvedValue(info({ running: true, action: terminal }));
+    await act(async () => { vi.advanceTimersByTime(DICTATE_STATE_RETRY_MS); });
+    await flush();
+    expect(screen.getByText("Ready")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Turn off" })).toBeInTheDocument();
+    expect(screen.queryByText("Installing…")).toBeNull();
+    expect(screen.queryByText("Reload to see the updated state.")).toBeNull();
+
+    const settled = get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    await flush();
+    expect(get.mock.calls.length).toBe(settled); // confirmed: no polling left behind
+  });
+
+  it("an enable that finishes before the POST answers never flashes Off", async () => {
+    vi.useFakeTimers();
+    const terminal = actv({ action: "dictate_enable", status: "done", steps: [step("start", "Start", "done")] });
+    const { get, post } = mount({ seq: [info({ running: false })] });
+    await flush();
+    const d = defer<{ id: string }>();
+    post.mockImplementation(() => d.promise);
+
+    fireEvent.click(screen.getByRole("button", { name: "Enable dictation" }));
+    await flush();
+    expect(screen.getByText("Installing…")).toBeInTheDocument();
+
+    // the helper is already done, but its publish is throttled: the read says done + not running
+    get.mockResolvedValue(info({ running: false, action: terminal }));
+    await act(async () => { vi.advanceTimersByTime(DICTATE_POLL_MS); });
+    await flush();
+    expect(screen.getByText("Installing…")).toBeInTheDocument(); // still the request in flight
+
+    await act(async () => { d.resolve({ id: "a1" }); });
+    await flush();
+    expect(screen.getByText("Installing…")).toBeInTheDocument();
+    expect(screen.queryByText("Off", { selector: "span.pill" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Enable dictation" })).toBeNull();
+
+    get.mockResolvedValue(info({ running: true, action: terminal }));
+    await act(async () => { vi.advanceTimersByTime(DICTATE_STATE_RETRY_MS); });
+    await flush();
+    expect(screen.getByText("Ready")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Turn off" })).toBeInTheDocument();
+  });
+
+  it("an enable the host never confirms gives up on Installing… with the reload note, and stops asking", async () => {
+    vi.useFakeTimers();
+    const terminal = actv({
+      action: "dictate_enable", status: "done",
+      steps: [step("start", "Start", "done")],
+    });
+    const { get } = mount({
+      seq: [
+        info({ running: false }),
+        info({ running: false, action: actv({ action: "dictate_enable", steps: [step("start", "Start", "running")] }) }),
+        info({ running: false, action: terminal }),
+      ],
+    });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Enable dictation" }));
+    await flush();
+    await act(async () => { vi.advanceTimersByTime(DICTATE_POLL_MS); });
+    await flush();
+    expect(screen.getByText("Installing…")).toBeInTheDocument();
+
+    // every confirmation read still says not running
+    for (let i = 0; i < DICTATE_STATE_MAX_READS; i++) {
+      await act(async () => { vi.advanceTimersByTime(DICTATE_STATE_RETRY_MS); });
+      await flush();
+    }
+    expect(screen.getByText("Reload to see the updated state.")).toBeInTheDocument();
+    // the held outcome is shown, flagged — not a card stuck on Installing… and not a silent claim
+    expect(screen.getByText("Ready")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Turn off" })).toBeInTheDocument();
+    expect(screen.queryByText("Installing…")).toBeNull();
+
+    const settled = get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    await flush();
+    expect(get.mock.calls.length).toBe(settled); // an unconfirmed state is not polled for ever
+  });
+
   it("Remove whose re-reads all fail: the reload note, never the stale Ready rows", async () => {
     vi.useFakeTimers();
     const { get } = mount({

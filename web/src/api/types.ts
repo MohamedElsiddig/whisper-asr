@@ -916,7 +916,8 @@ export interface DictateStep {
   label: string;
   status: "pending" | "running" | "done" | "failed";
 }
-export type DictateActionStatus = "running" | "done" | "failed" | "cancelled";
+/** The helper's statuses: `queued` until its loop picks the request up (about a second), then running, then one of the terminal three. */
+export type DictateActionStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 /** The latest dictation action: what the card shows as Installing…/Removing… and, on failure, as Error. */
 export interface DictateAction {
   id: string;

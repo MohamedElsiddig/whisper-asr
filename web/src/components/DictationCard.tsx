@@ -20,7 +20,7 @@ import {
   isShortcutConflict,
   languageName,
 } from "../lib/dictate";
-import type { DictateActionInput, DictateAction, DictateInfo, DictateStep } from "../api/types";
+import type { DictateActionInput, DictateAction, DictateActionStatus, DictateInfo, DictateStep } from "../api/types";
 
 /** While an installer action runs, the card re-reads the state every 1.5 s (design 42i §8). */
 export const DICTATE_POLL_MS = 1500;
@@ -69,6 +69,13 @@ const COMMAND = "whisper-dictate --toggle";
 const MAJOR = new Set(["enable", "turn_off", "uninstall"]);
 
 /**
+ * Not finished yet. The helper accepts the request immediately but may leave it `queued` for about a second
+ * before its loop picks it up — 26 Oct 2026, live: the card treated `queued` as terminal, dropped the pending
+ * action on the first read and went straight back to the old state, so Installing…/the steps never showed.
+ */
+const ACTIVE_STATUS = new Set<DictateActionStatus>(["queued", "running"]);
+
+/**
  * The helper's own step lists (host-helper.sh `steps_for` dictate_*) and their labels. Until it reports the
  * action we just queued, the card draws these — so a click shows a live step list at once instead of an empty
  * card or the static "What gets installed" plan.
@@ -107,11 +114,24 @@ type SavedChord = { chord: string; stale: boolean };
  */
 type Saved = Partial<Record<ShortcutKey, SavedChord>>;
 /**
- * The state a finished action produced (uninstall → nothing installed; turn_off → installed but not running),
- * held until a read confirms it. Kept separately from `info` so a stale read can never resurrect the Ready rows
- * of an app that has just been removed.
+ * The state a finished action produced (uninstall → nothing installed; turn_off → installed but not running;
+ * enable → installed and running), held until a read confirms it. Kept separately from `info` so a stale read can
+ * never resurrect the Ready rows of an app that has just been removed — nor report Off over a just-enabled app.
  */
-type Settle = { installed: boolean; running: boolean; reads: number; stale: boolean };
+type Settle = {
+  /** The action whose outcome is held, so its own final step list can stay on screen while it confirms. */
+  id: string;
+  installed: boolean;
+  running: boolean;
+  reads: number;
+  stale: boolean;
+  /**
+   * Keep the busy view until a read agrees. `uninstall`/`turn_off` can show their end state at once (nothing is
+   * left to claim), but an enable must not drop from Installing… back to Off/Not set up: on 26 Oct 2026 the
+   * terminal read landed before the helper republished dictate.json (a ≤5 s throttle) and the card froze there.
+   */
+  hold: DictateActionInput["action"] | null;
+};
 
 /** The helper stores "dictate_enable"; the card compares the plain verb. */
 const kindOf = (a: string | null | undefined) => (a ?? "").replace(/^dictate_/, "");
@@ -255,21 +275,26 @@ export function DictationCard() {
 
   const action = info?.action ?? null;
   // A click flips the card before the request is answered: `starting` is the kind being queued, `pending` the
-  // one the helper accepted, and the running action is a run this card did not start (another tab).
-  const busyKind = starting
+  // one the helper accepted, and the running action is a run this card did not start (another tab). Our own
+  // request is busy from the click (see `pending`), so a queued action we did not start is not polled here —
+  // a helper that never picks it up must not keep this card asking for ever.
+  const runningKind = starting
     ?? pending?.kind
     ?? (action?.status === "running" ? (kindOf(action.action) as DictateActionInput["action"]) : null);
+  // While an enable's outcome is unconfirmed the card keeps drawing the busy view (see `Settle.hold`); the poll
+  // below is driven by `runningKind` so it never becomes a second, faster read of the same state.
+  const busyKind = runningKind ?? settle?.hold ?? null;
   const busy = busyKind != null;
 
   // Poll while anything is installing/removing; stop as soon as the action is terminal or the card goes.
   // Once the request is answered, read at once so the helper's own steps replace the local stand-in list; then
   // keep polling, so the steps and counts advance without a refresh.
   useEffect(() => {
-    if (!linux || !busy) return;
+    if (!linux || !runningKind) return;
     if (pending) void load();
     const t = setInterval(() => void load(), DICTATE_POLL_MS);
     return () => clearInterval(t);
-  }, [linux, busy, pending, load]);
+  }, [linux, runningKind, pending, load]);
 
   /**
    * The action we are watching: ours once the POST named it, or a run another tab started. Its own file is read
@@ -316,9 +341,11 @@ export function DictationCard() {
     [],
   );
 
-  // The helper naming our action id means it accepted it; only then may a run outlive the give-up window.
+  // The helper naming our action id means it accepted it; a run (or a terminal answer) may then outlive the
+  // give-up window. A request still sitting in the queue is not proof the helper is working, so a helper that
+  // accepts and then never starts it still gets the honest 60 s timeout.
   useEffect(() => {
-    if (pending && info?.action?.id === pending.id) seenRef.current = true;
+    if (pending && info?.action?.id === pending.id && info.action.status !== "queued") seenRef.current = true;
   }, [info, pending]);
 
   // An action that never shows up must not keep the card busy (and polling every 1.5 s) for ever.
@@ -342,7 +369,8 @@ export function DictationCard() {
   // A pending action that has ended: settle the row editor, the autostart draft and the "Removed" line.
   useEffect(() => {
     const a = info?.action;
-    if (!pending || !a || a.id !== pending.id || a.status === "running") return;
+    // `queued` is not a terminal status: dropping the pending action there is what froze the card on 26 Oct.
+    if (!pending || !a || a.id !== pending.id || ACTIVE_STATUS.has(a.status)) return;
     const kind = pending.kind;
     const chord = edit && edit.step !== "recording" ? edit.chord : null;
     // The action has ended, so the poll that carried this read is already stopping: ask for the host's own state
@@ -373,12 +401,19 @@ export function DictationCard() {
     // The host has removed the app — but this read was taken before it republished that, so it may still say
     // "installed". Claim the new state at once (Removing… must never fall back to Ready/Turn off) and confirm it.
     if (a.status === "done" && kind === "uninstall") {
-      setSettle({ installed: false, running: false, reads: 0, stale: false });
+      setSettle({ id: a.id, installed: false, running: false, reads: 0, stale: false, hold: null });
       flash("Removed");
       wantFocus.current = true; // the Remove row is gone: the Enable button is focused once it renders
     }
     if (a.status === "done" && kind === "turn_off") {
-      setSettle({ installed: !!info?.installed, running: false, reads: 0, stale: false });
+      setSettle({ id: a.id, installed: !!info?.installed, running: false, reads: 0, stale: false, hold: null });
+    }
+    if (a.status === "done" && kind === "enable") {
+      // 26 Oct 2026 (owner, live): a real enable finished in about a second, the read carrying the finished action
+      // still said "not installed / not running" (the helper publishes dictate.json on a ≤5 s throttle), and with
+      // nothing left to poll the card showed Off + Enable dictation until a page reload. Hold Installing… with the
+      // action's own final steps, claim the outcome, and re-read until the host's state agrees.
+      setSettle({ id: a.id, installed: true, running: true, reads: 0, stale: false, hold: "enable" });
     }
     setPending(null);
   }, [info, pending, edit, flash, load]);
@@ -393,7 +428,9 @@ export function DictationCard() {
       return;
     }
     if (settle.reads >= DICTATE_STATE_MAX_READS) {
-      if (!settle.stale) setSettle({ ...settle, stale: true });
+      // Give up honestly: stop holding the busy view (or the card would sit on Installing… for ever) and say the
+      // reads never agreed, instead of silently claiming the outcome.
+      if (!settle.stale) setSettle({ ...settle, stale: true, hold: null });
       return;
     }
     const t = setTimeout(() => {
@@ -515,13 +552,16 @@ export function DictationCard() {
                 : "ready";
 
   // The steps of the action we are watching: its own file first (freshest, and it comes with the log tail), then
-  // the card state, then the local plan — never an empty list and never the previous action's steps.
+  // the card state, then the local plan — never an empty list and never the previous action's steps. While an
+  // enable is being confirmed (`settle.hold`) the terminal action's own list is the one to keep on screen.
+  const held = settle?.hold && action && action.id === settle.id ? action : null;
   const stateSteps = action && action.steps.length
-    && (pending ? action.id === pending.id : action.status === "running")
+    && (pending ? action.id === pending.id : action.status === "running" || action.id === settle?.id)
     ? action.steps
     : null;
   const planKind = busyKind === "uninstall" ? "uninstall" : busyKind === "turn_off" ? "turn_off" : "enable";
-  const shownSteps = (busy ? (detail?.steps.length ? detail.steps : stateSteps) : null) ?? planSteps(planKind);
+  const busySteps = held && stateSteps ? stateSteps : detail?.steps.length ? detail.steps : stateSteps;
+  const shownSteps = (busy ? busySteps : null) ?? planSteps(planKind);
   /** The installer's last lines, only while an action runs (the tail is the "it is actually doing something"). */
   const busyTail = busy ? detail?.log_tail : null;
 
