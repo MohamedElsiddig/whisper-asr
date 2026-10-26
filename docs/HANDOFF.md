@@ -929,6 +929,9 @@ Node.js security release of 2026-10-21 (CVE-2026-111497 Brotli RCE, -106069, -10
 - **OpenAI SDK:** `base_url=http://localhost:9000/v1`, `api_key="x"`.
 
 ## Open items and notes
+- **Deployment is part of every stage (owner, 26 Oct):** after a stage is committed, rebuild/recreate the app, recreate the
+  CUDA worker when its code changed, reinstall the dictation app when it changed, and verify the live container creation time
+  against the commit, health and a smoke test. A commit that is not deployed is not done.
 - **Backup feature (requested 2026-10-26, not built):** if/when the app backs up its database and uploads, it must be
   **optional and off by default**, and the owner must choose the **directory/path in Settings** — never a fixed folder.
   Not part of any current stage.
