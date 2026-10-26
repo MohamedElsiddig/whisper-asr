@@ -2702,8 +2702,20 @@ class PortalSelftestTests(SandboxCase):
         stream = io.StringIO()
         code = PORTAL.selftest(stream=stream, restore=restore, paste=paste,
                                connection=connection, stdin=stdin, clipboard=clipboard,
-                               start_timeout=start_timeout, sleep=lambda _seconds: None)
+                               start_timeout=start_timeout, sleep=lambda _seconds: None,
+                               flatpak_text="")
         return code, stream.getvalue()
+
+    def assert_verdict(self, output, verdict, **fields):
+        """The spike must end with exactly one `S0 RESULT` block carrying the given fields."""
+        lines = [line for line in output.splitlines() if line.strip()]
+        starts = [i for i, line in enumerate(lines) if line.startswith("S0 RESULT ")]
+        self.assertEqual(len(starts), 1, f"exactly one verdict block:\n{output}")
+        self.assertEqual(lines[starts[0]], f"S0 RESULT {verdict}", output)
+        for key, value in fields.items():
+            self.assertIn(f"  {key}={value}", lines, output)
+        if verdict == "FAIL":
+            self.assertTrue(any(line.startswith("  reason: ") for line in lines), output)
 
     def test_without_a_session_bus_it_aborts_before_any_consent(self):
         """The sandbox pops the bus address, so this is also the 'no portal here' proof."""
@@ -2711,6 +2723,7 @@ class PortalSelftestTests(SandboxCase):
         self.assertEqual(code, core.EXIT_USAGE)
         self.assertIn("no session bus", output)
         self.assertNotIn("Type yes", output)
+        self.assert_verdict(output, "FAIL", **{"grant-keyboard": "no", "restore": "not-tested"})
 
     def test_it_refuses_when_stdin_is_not_a_tty(self):
         connection = FakePortalConnection()
@@ -2718,6 +2731,7 @@ class PortalSelftestTests(SandboxCase):
         self.assertEqual(code, core.EXIT_USAGE)
         self.assertIn("not a TTY", output)
         self.assertNotIn("Start", [call.method for call in connection.calls])
+        self.assert_verdict(output, "FAIL")
 
     def test_it_refuses_without_a_typed_yes(self):
         connection = FakePortalConnection()
@@ -2729,26 +2743,61 @@ class PortalSelftestTests(SandboxCase):
     def test_the_full_spike_pastes_the_marker_twice_and_closes_the_session(self):
         connection = FakePortalConnection()
         clipboard = []
-        code, output = self.run_spike(connection, stdin=FakeTTY("yes\n", "\n"),
+        code, output = self.run_spike(connection, stdin=FakeTTY("yes\n", "\n", "yes\n"),
                                       clipboard=clipboard.append)
         self.assertEqual(code, core.EXIT_OK, output)
         self.assertIn("PROBE available=true version=2 devices=7 keyboard=true", output)
         self.assertIn("START waiting…", output)
         self.assertIn("START response=0 devices=7 restore_token=absent", output)
+        self.assertIn("OUR-GRANT devices=7 keyboard=yes clipboard=false streams=0", output)
+        self.assertIn("KEYBOARD-ONLY=no", output)
+        self.assertIn("NOTE AvailableDeviceTypes=7 in PROBE is the portal's capability", output)
+        self.assertIn("MARKER WHISPER-DICTATE PORTAL TEST ", output)
+        self.assertIn("Did the marker appear twice in the focused window? [y/N]", output)
+        self.assertIn("PASTE-RESULT ok", output)
         self.assertIn("SESSION closed", output)
         self.assertNotIn("ABORT", output)
+        self.assert_verdict(output, "PASS", **{"grant-keyboard": "yes", "paste": "ok"})
         self.assertEqual(len(clipboard), 1)
         self.assertTrue(clipboard[0].startswith("WHISPER-DICTATE PORTAL TEST "))
         self.assertEqual(len(connection.keysyms()), 8)
         self.assertEqual(connection.counts["Start"], 1)
+
+    def test_the_verdict_block_is_the_last_thing_printed(self):
+        connection = FakePortalConnection()
+        _code, output = self.run_spike(connection, stdin=FakeTTY("yes\n", "\n", "y\n"),
+                                       clipboard=lambda _text: None)
+        self.assertEqual(output.strip().splitlines()[-1].strip(), "paste=ok")
+
+    def test_a_keys_only_grant_says_keyboard_only_yes(self):
+        connection = FakePortalConnection(
+            responses={"Start": (0, {"devices": PORTAL.DEVICE_KEYBOARD,
+                                     "clipboard_enabled": False, "streams": []})})
+        code, output = self.run_spike(connection, stdin=FakeTTY("yes\n", "\n", "y\n"),
+                                      clipboard=lambda _text: None)
+        self.assertEqual(code, core.EXIT_OK, output)
+        self.assertIn("OUR-GRANT devices=1 keyboard=yes clipboard=false streams=0", output)
+        self.assertIn("KEYBOARD-ONLY=yes", output)
+        self.assertNotIn("WARN  we asked types=1", output)
+        self.assert_verdict(output, "PASS", **{"grant-keyboard": "yes", "paste": "ok"})
+
+    def test_a_wider_grant_warns_but_still_has_the_keyboard(self):
+        connection = FakePortalConnection()                     # Start grants devices=7
+        code, output = self.run_spike(connection, stdin=FakeTTY("yes\n", "\n", "y\n"),
+                                      clipboard=lambda _text: None)
+        self.assertEqual(code, core.EXIT_OK, output)
+        self.assertIn("WARN  we asked types=1 (keys only) but the grant is devices=7", output)
+        self.assert_verdict(output, "PASS", **{"grant-keyboard": "yes"})
 
     def test_a_grant_without_the_keyboard_bit_is_the_d7_abort(self):
         connection = FakePortalConnection(responses={"Start": (0, {"devices": 6})})
         code, output = self.run_spike(connection, stdin=FakeTTY("yes\n"), paste=False)
         self.assertEqual(code, core.EXIT_USAGE)
         self.assertIn("ABORT-D7", output)
+        self.assertIn("KEYBOARD-ONLY=no", output)
         self.assertEqual(connection.keysyms(), [])
         self.assertIn("Close", [call.method for call in connection.calls])   # session released
+        self.assert_verdict(output, "FAIL", **{"grant-keyboard": "no"})
 
     def test_restore_proves_there_is_no_dialog_and_rotates_the_token(self):
         PORTAL.write_token("saved-token")
@@ -2758,6 +2807,16 @@ class PortalSelftestTests(SandboxCase):
         self.assertEqual(code, core.EXIT_OK, output)
         self.assertIn("RESTORE no-dialog=true", output)
         self.assertEqual(PORTAL.read_token()["restore_token"], "rotated-token")
+        self.assert_verdict(output, "PASS", restore="yes", paste="unconfirmed")
+
+    def test_a_restore_the_portal_refused_is_not_a_proven_restore(self):
+        PORTAL.write_token("saved-token")
+        connection = FakePortalConnection(responses={"Start": (PORTAL.RESPONSE_CANCELLED, {})})
+        code, output = self.run_spike(connection, restore=True, paste=False,
+                                      stdin=FakeTTY("yes\n"))
+        self.assertEqual(code, core.EXIT_USAGE)
+        self.assertIn("ABORT  Start response=1", output)
+        self.assert_verdict(output, "FAIL", restore="no")
 
     def test_restore_without_a_token_aborts_before_the_dialog(self):
         connection = FakePortalConnection()
@@ -2765,6 +2824,7 @@ class PortalSelftestTests(SandboxCase):
         self.assertEqual(code, core.EXIT_USAGE)
         self.assertIn("--restore needs a stored token", output)
         self.assertNotIn("Start", [call.method for call in connection.calls])
+        self.assert_verdict(output, "FAIL", restore="not-tested")
 
     def test_no_paste_still_opens_the_session_and_never_touches_the_clipboard(self):
         connection = FakePortalConnection()
@@ -2773,8 +2833,190 @@ class PortalSelftestTests(SandboxCase):
                                       clipboard=clipboard.append)
         self.assertEqual(code, core.EXIT_OK, output)
         self.assertIn("--no-paste", output)
+        self.assertIn("PASTE-RESULT unconfirmed (--no-paste", output)
+        self.assertIn("note: the paste was not confirmed", output)
         self.assertEqual(clipboard, [])
         self.assertEqual(connection.keysyms(), [])
+        self.assert_verdict(output, "PASS", paste="unconfirmed")
+
+    def test_a_no_answer_is_a_failed_s0(self):
+        connection = FakePortalConnection()
+        code, output = self.run_spike(connection, stdin=FakeTTY("yes\n", "\n", "n\n"),
+                                      clipboard=lambda _text: None)
+        self.assertEqual(code, core.EXIT_USAGE, output)
+        self.assertIn("PASTE-RESULT failed", output)
+        self.assert_verdict(output, "FAIL", paste="failed")
+        self.assertIn("reason: the marker did not appear twice", output)
+
+    def test_an_empty_answer_is_a_failed_s0(self):
+        connection = FakePortalConnection()
+        code, output = self.run_spike(connection, stdin=FakeTTY("yes\n", "\n", "\n"),
+                                      clipboard=lambda _text: None)
+        self.assertEqual(code, core.EXIT_USAGE, output)
+        self.assertIn("PASTE-RESULT failed", output)
+        self.assert_verdict(output, "FAIL", paste="failed")
+
+    def test_a_chord_failure_is_a_failed_s0(self):
+        connection = FakePortalConnection(fail={"NotifyKeyboardKeysym": 2})
+        code, output = self.run_spike(connection, stdin=FakeTTY("yes\n", "\n"),
+                                      clipboard=lambda _text: None)
+        self.assertEqual(code, core.EXIT_USAGE, output)
+        self.assertIn("PASTE ctrl+v failed", output)
+        self.assertIn("PASTE-RESULT failed", output)
+        self.assert_verdict(output, "FAIL", paste="failed")
+
+    def test_a_run_without_a_clipboard_is_unconfirmed_not_failed(self):
+        connection = FakePortalConnection()
+        code, output = self.run_spike(connection, stdin=FakeTTY("yes\n"))
+        self.assertEqual(code, core.EXIT_OK, output)
+        self.assertIn("PASTE skipped: no clipboard available", output)
+        self.assertIn("PASTE-RESULT unconfirmed (no clipboard", output)
+        self.assert_verdict(output, "PASS", paste="unconfirmed")
+
+
+@unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal spike needs it")
+class PortalPasteAnswerTests(SandboxCase):
+    """The paste question itself: only a TTY can be asked, and only `y` counts as proof."""
+
+    def ask(self, stdin):
+        lines = []
+        answer = PORTAL._ask_paste(stdin, lines.append)
+        return answer, "\n".join(lines)
+
+    def test_yes_and_y_are_ok(self):
+        for line in ("y\n", "yes\n", "Y\n"):
+            answer, output = self.ask(FakeTTY(line))
+            self.assertEqual(answer, "ok", line)
+            self.assertIn("PASTE-RESULT ok", output)
+
+    def test_no_enter_and_eof_are_failed(self):
+        for lines in (("n\n",), ("\n",), ()):
+            answer, output = self.ask(FakeTTY(*lines))
+            self.assertEqual(answer, "failed", lines)
+            self.assertIn("PASTE-RESULT failed", output)
+
+    def test_without_a_tty_the_prompt_is_skipped(self):
+        answer, output = self.ask(io.StringIO("y\n"))
+        self.assertEqual(answer, "unconfirmed")
+        self.assertIn("PASTE-RESULT unconfirmed", output)
+        self.assertNotIn("[y/N]", output)
+        self.assertEqual(self.ask(None)[0], "unconfirmed")
+
+
+@unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal spike needs it")
+class PortalOutcomeTests(SandboxCase):
+    def test_the_verdict_needs_the_keyboard_bit(self):
+        self.assertFalse(PORTAL.S0Outcome(restore="yes", paste="ok").passed)
+
+    def test_a_dialog_on_restore_fails(self):
+        outcome = PORTAL.S0Outcome(grant_keyboard=True, restore="no", paste="ok",
+                                   reason="a dialog appeared again")
+        self.assertFalse(outcome.passed)
+        self.assertEqual(outcome.report()[0], "S0 RESULT FAIL")
+        self.assertIn("  reason: a dialog appeared again", outcome.report())
+
+    def test_a_failed_paste_fails_and_unconfirmed_does_not(self):
+        self.assertFalse(PORTAL.S0Outcome(grant_keyboard=True, paste="failed").passed)
+        self.assertTrue(PORTAL.S0Outcome(grant_keyboard=True, paste="unconfirmed").passed)
+        self.assertTrue(PORTAL.S0Outcome(grant_keyboard=True, restore="yes", paste="ok").passed)
+
+
+# A real `('KDE', 1, <[byte …]>)` grant from this machine (org.kde.konsole, asked for keys only).
+KDE_GRANT_DATA = (
+    "('KDE', 1, <[byte 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x20, 0x00, 0x63, 0x00, 0x6c, "
+    "0x00, 0x69, 0x00, 0x70, 0x00, 0x62, 0x00, 0x6f, 0x00, 0x61, 0x00, 0x72, 0x00, 0x64, 0x00, "
+    "0x45, 0x00, 0x6e, 0x00, 0x61, 0x00, 0x62, 0x00, 0x6c, 0x00, 0x65, 0x00, 0x64, 0x00, 0x00, "
+    "0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0e, 0x00, 0x64, 0x00, 0x65, 0x00, 0x76, 0x00, "
+    "0x69, 0x00, 0x63, 0x00, 0x65, 0x00, 0x73, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, "
+    "0x01, 0x00, 0x00, 0x00, 0x24, 0x00, 0x73, 0x00, 0x63, 0x00, 0x72, 0x00, 0x65, 0x00, 0x65, "
+    "0x00, 0x6e, 0x00, 0x53, 0x00, 0x68, 0x00, 0x61, 0x00, 0x72, 0x00, 0x65, 0x00, 0x45, 0x00, "
+    "0x6e, 0x00, 0x61, 0x00, 0x62, 0x00, 0x6c, 0x00, 0x65, 0x00, 0x64, 0x00, 0x00, 0x00, 0x01, "
+    "0x00, 0x00]>)")
+
+
+@unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal spike needs it")
+class PortalStoreTests(SandboxCase):
+    def write_table(self, text):
+        path = PORTAL.permission_store_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def evidence(self, **kwargs):
+        lines = []
+        kwargs.setdefault("flatpak_text", "")
+        PORTAL.permission_evidence(lines.append, **kwargs)
+        return "\n".join(lines)
+
+    def test_a_real_kde_grant_is_decoded(self):
+        self.assertEqual(PORTAL.decode_kde_grant(KDE_GRANT_DATA),
+                         {"clipboardEnabled": False, "devices": 1,
+                          "screenShareEnabled": False})
+
+    def test_an_unknown_grant_shape_is_ignored(self):
+        for data in ("('KDE', 1, <[byte 0x01]>)", "not a grant", "", "('KDE', 1, <[]>)",
+                     "('KDE', 1, <[byte 0xff, 0xff, 0xff, 0xff]>)"):
+            self.assertEqual(PORTAL.decode_kde_grant(data), {}, data)
+
+    def test_the_table_row_that_names_us_is_ours(self):
+        self.write_table("[org.kde.krdpserver]\ndevices=7;\nclipboard=true;\nscreen=true;\n\n"
+                         "[whisper-dictate]\ndevices=1;\nclipboard=false;\nscreen=false;\n")
+        output = self.evidence()
+        self.assertIn("[other] app=org.kde.krdpserver devices=7 clipboard=true screen=true", output)
+        self.assertIn("[OURS] app=whisper-dictate devices=1 clipboard=false screen=false", output)
+        self.assertIn("OUR-GRANT-STORE app=whisper-dictate devices=1 clipboard=false screen=false",
+                      output)
+        self.assertIn("REVOKE flatpak permission-remove remote-desktop whisper-dictate", output)
+
+    def test_no_row_is_claimed_when_none_matches(self):
+        self.write_table("[org.kde.krdpserver]\ndevices=7;\nclipboard=true;\nscreen=true;\n")
+        output = self.evidence()
+        self.assertIn("[other] app=org.kde.krdpserver", output)
+        self.assertNotIn("[OURS]", output)
+        self.assertIn("OUR-GRANT-STORE not found (the dialog may name us differently)", output)
+        self.assertIn("REVOKE flatpak permission-remove remote-desktop <app-id>", output)
+
+    def test_an_empty_app_id_matching_the_grant_is_only_a_candidate(self):
+        self.write_table("[]\ndevices=1;\nclipboard=false;\nscreen=false;\n")
+        granted = PORTAL.Opened(devices=1, clipboard_enabled=False)
+        output = self.evidence(granted=granted)
+        self.assertIn("[ours?] app=(empty) devices=1 clipboard=false screen=false", output)
+        self.assertIn("OUR-GRANT-STORE candidate app=(empty) devices=1", output)
+        self.assertIn("not proven", output)
+        self.assertNotIn("[OURS]", output)
+
+    def test_an_empty_app_id_with_another_mask_is_not_a_candidate(self):
+        self.write_table("[]\ndevices=7;\nclipboard=true;\nscreen=true;\n")
+        granted = PORTAL.Opened(devices=1, clipboard_enabled=False)
+        output = self.evidence(granted=granted)
+        self.assertIn("[other] app=(empty) devices=7", output)
+        self.assertIn("OUR-GRANT-STORE not found", output)
+
+    def test_flatpak_rows_are_tagged_and_decoded(self):
+        row = "\t".join(["remote-desktop", "OBJ1", "org.kde.konsole", "yes", KDE_GRANT_DATA])
+        output = self.evidence(flatpak_text=row + "\n")
+        self.assertIn("STORE `flatpak permissions` remote-desktop rows=1", output)
+        self.assertIn("[other] object=OBJ1 app=org.kde.konsole devices=1 clipboard=false screen=false",
+                      output)
+
+    def test_a_flatpak_row_named_after_us_is_ours(self):
+        row = "\t".join(["remote-desktop", "OBJ2", "whisper-dictate", "yes", KDE_GRANT_DATA])
+        output = self.evidence(flatpak_text=row + "\n")
+        self.assertIn("[OURS] object=OBJ2 app=whisper-dictate devices=1", output)
+        self.assertIn("OUR-GRANT-STORE app=whisper-dictate devices=1 clipboard=false screen=false",
+                      output)
+
+    def test_the_spike_run_prints_the_store_evidence(self):
+        self.write_table("[whisper-dictate]\ndevices=1;\nclipboard=false;\nscreen=false;\n")
+        stream = io.StringIO()
+        code = PORTAL.selftest(stream=stream, connection=FakePortalConnection(),
+                               stdin=FakeTTY("yes\n", "\n", "y\n"),
+                               clipboard=lambda _text: None, start_timeout=2.0,
+                               sleep=lambda _seconds: None, flatpak_text="")
+        output = stream.getvalue()
+        self.assertEqual(code, core.EXIT_OK, output)
+        self.assertIn("OUR-GRANT-STORE app=whisper-dictate", output)
+        self.assertLess(output.index("OUR-GRANT-STORE"), output.index("S0 RESULT"))
 
 
 class SandboxEnvironmentTests(unittest.TestCase):

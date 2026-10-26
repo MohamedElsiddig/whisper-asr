@@ -14,12 +14,16 @@ Three rules this module is built on:
   and S2 wires it into `type_text`; this file only proves that KDE grants a keyboard-only session.
 
 The transcript never passes through this module: S0 pastes a timestamp marker, S1 pastes the clipboard.
+
+The spike ends with exactly one `S0 RESULT PASS|FAIL` block (`grant-keyboard`, `restore`, `paste`) and
+exits 0 only for `PASS`, so the owner's run is readable from the output alone.
 """
 from __future__ import annotations
 
 import dataclasses
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -521,35 +525,193 @@ def _notify_keysym(connection, session: str, keysym: int, state: int, timeout_ms
 
 
 # --------------------------------------------------------------------------- permission evidence
-def permission_evidence(say) -> None:
-    """Print what the portal stored and the exact command that revokes it (R10: no KDE KCM)."""
-    path = permission_store_path()
-    sections: list[str] = []
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            for line in handle:
-                stripped = line.strip()
-                if stripped.startswith("[") and stripped.endswith("]"):
-                    sections.append(stripped[1:-1])
-    except OSError:
-        say(f"STORE no permission table at {path} (nothing granted yet)")
-    else:
-        say(f"STORE {path} sections={','.join(sections) or '(none)'}")
+OURS_HINTS = ("whisper", "dictate")
+STORE_TABLE = "remote-desktop"
 
+
+@dataclasses.dataclass
+class StoreRow:
+    """One persisted grant. `None` means the source does not show that field (never a guess)."""
+
+    app: str = ""
+    obj: str = ""
+    devices: int | None = None
+    clipboard: bool | None = None
+    screen: bool | None = None
+
+
+def app_id_is_ours(app_id: str) -> bool:
+    """Only the name decides: `whisper`/`dictate` in the app id. A matching mask is a candidate."""
+    name = str(app_id or "").lower()
+    return any(hint in name for hint in OURS_HINTS)
+
+
+def _read_uint(raw: bytes, offset: int) -> int:
+    if offset + 4 > len(raw):
+        raise IndexError("short")
+    return int.from_bytes(raw[offset:offset + 4], "big")
+
+
+def decode_kde_grant(data: str) -> dict:
+    """Best-effort decode of KDE's `('KDE', 1, <[byte …]>)` grant, for the store evidence only.
+
+    `xdg-desktop-portal-kde` stores the SelectDevices options as a Qt `QDataStream` map: an entry
+    count, then per entry a UTF-16BE key, its variant type and the value (`1` bool, `3` uint), plus
+    Qt's one flag byte. Anything that does not parse exactly returns `{}` — this is evidence, never a
+    decision, so a shape change only costs the `devices=` field on those rows.
+    """
+    start, end = data.find("<["), data.find("]>")
+    if start < 0 or end <= start:
+        return {}
+    try:
+        raw = bytes(int(part, 16) for part in re.findall(r"0x([0-9a-fA-F]{2})", data[start:end]))
+        count = _read_uint(raw, 0)
+        if count > 32:
+            return {}
+        values: dict = {}
+        offset = 4
+        for _ in range(count):
+            size = _read_uint(raw, offset)
+            offset += 4
+            key = raw[offset:offset + size].decode("utf-16-be")
+            offset += size
+            kind = _read_uint(raw, offset)
+            offset += 5                          # skip that type id, then Qt's flag byte
+            if kind == 1:                        # bool
+                values[key] = bool(raw[offset])
+                offset += 1
+            elif kind == 3:                      # uint
+                values[key] = _read_uint(raw, offset)
+                offset += 4
+            else:
+                return {}
+    except (IndexError, UnicodeDecodeError, ValueError):
+        return {}
+    return values if offset <= len(raw) else {}
+
+
+def _row_from(values: dict, *, app: str, obj: str = "") -> StoreRow:
+    return StoreRow(app=str(app or ""), obj=obj,
+                    devices=values.get("devices"),
+                    clipboard=values.get("clipboardEnabled"),
+                    screen=values.get("screenShareEnabled"))
+
+
+def parse_table(text: str) -> list[StoreRow]:
+    """The fallback store's shape: `[app-id]`, then `devices=7;`, `clipboard=true;`, `screen=true;`."""
+    rows: list[StoreRow] = []
+    current: StoreRow | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current = StoreRow(app=stripped[1:-1])
+            rows.append(current)
+            continue
+        if current is None or "=" not in stripped:
+            continue
+        key, _, value = stripped.replace(";", "").partition("=")
+        key, value = key.strip().lower(), value.strip().lower()
+        if key == "devices" and value.isdigit():
+            current.devices = int(value)
+        elif key == "clipboard":
+            current.clipboard = value in ("1", "true", "yes")
+        elif key == "screen":
+            current.screen = value in ("1", "true", "yes")
+    return rows
+
+
+def parse_flatpak_rows(text: str) -> list[StoreRow]:
+    """The `remote-desktop` lines of `flatpak permissions`: table, object, app, permissions, data."""
+    rows: list[StoreRow] = []
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 5 or parts[0] != STORE_TABLE:
+            continue
+        rows.append(_row_from(decode_kde_grant(parts[-1]), app=parts[2], obj=parts[1]))
+    return rows
+
+
+def _flatpak_permissions(say) -> str | None:
+    """`flatpak permissions` output, or None when the command cannot run (never a portal call)."""
     try:
         done = subprocess.run(["flatpak", "permissions"], capture_output=True, text=True,
                               timeout=5)
     except (OSError, subprocess.SubprocessError) as exc:
         say(f"STORE `flatpak permissions` unavailable ({exc.__class__.__name__})")
-    else:
-        rows = [line.strip() for line in done.stdout.splitlines() if "remote-desktop" in line]
-        say(f"STORE `flatpak permissions` remote-desktop rows={len(rows)}")
-        for row in rows:
-            say(f"  {row}")
+        return None
+    return done.stdout
 
-    app_id = sections[0] if len(sections) == 1 else "<app-id>"
-    say(f"REVOKE flatpak permission-remove remote-desktop {app_id}")
-    say("REVOKE (the <app-id> is the section name above, or the app column of the flatpak row)")
+
+def _flag(value: bool | None) -> str:
+    return "?" if value is None else str(bool(value)).lower()
+
+
+def _mask(value: int | None) -> str:
+    return "?" if value is None else str(value)
+
+
+def _same_grant(row: StoreRow, granted: "Opened | None") -> bool:
+    """A row is only a *candidate* for us: same devices/clipboard as this run and no screen share."""
+    return bool(granted is not None and row.devices == granted.devices
+                and row.clipboard == granted.clipboard_enabled and row.screen is False)
+
+
+def permission_evidence(say, *, granted: "Opened | None" = None, table_path: str | None = None,
+                        flatpak_text: str | None = None) -> None:
+    """Tag every store row `OURS`/`other`, name our grant, print the exact revoke command (R10).
+
+    Attribution is by app id only (`OURS`), or by an empty app id whose mask equals this run's grant
+    (`ours?`, explicitly not proven). Nothing is ever labelled ours without one of those.
+    """
+    path = table_path or permission_store_path()
+    rows: list[StoreRow] = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            table_rows = parse_table(handle.read())
+    except OSError:
+        say(f"STORE no table at {path} (the grants may live in the flatpak store)")
+    else:
+        rows.extend(table_rows)
+        say(f"STORE {path} rows={len(table_rows)}")
+
+    if flatpak_text is None:
+        flatpak_text = _flatpak_permissions(say)
+    if flatpak_text is not None:
+        extra = parse_flatpak_rows(flatpak_text)
+        say(f"STORE `flatpak permissions` remote-desktop rows={len(extra)}")
+        rows.extend(extra)
+
+    ours: list[StoreRow] = []
+    candidates: list[StoreRow] = []
+    for row in rows:
+        tag = "other"
+        if app_id_is_ours(row.app):
+            tag = "OURS"
+            ours.append(row)
+        elif not row.app and _same_grant(row, granted):
+            tag = "ours?"
+            candidates.append(row)
+        where = f"object={row.obj} " if row.obj else ""
+        say(f"  [{tag}] {where}app={row.app or '(empty)'} devices={_mask(row.devices)} "
+            f"clipboard={_flag(row.clipboard)} screen={_flag(row.screen)}")
+
+    for row in ours:
+        say(f"OUR-GRANT-STORE app={row.app} devices={_mask(row.devices)} "
+            f"clipboard={_flag(row.clipboard)} screen={_flag(row.screen)}")
+    for row in candidates:
+        say(f"OUR-GRANT-STORE candidate app=(empty) devices={_mask(row.devices)} "
+            f"clipboard={_flag(row.clipboard)} screen={_flag(row.screen)} "
+            "— same mask as this run, but the app id is empty (not proven)")
+    if not ours and not candidates:
+        say("OUR-GRANT-STORE not found (the dialog may name us differently) — "
+            "rows above are the raw table")
+
+    app_id = ours[0].app if ours else "<app-id>"
+    say(f"REVOKE flatpak permission-remove {STORE_TABLE} {app_id}")
+    if ours:
+        say("REVOKE (that is the app id of the row tagged OURS above)")
+    else:
+        say("REVOKE (the <app-id> is the app column of our row above, or the table's section name)")
 
 
 # --------------------------------------------------------------------------- the spike
@@ -583,9 +745,146 @@ def _wait_for_enter(stdin, say) -> None:
         pass
 
 
+def _ask_paste(stdin, say) -> str:
+    """`ok` when the owner saw the marker twice, else `failed`; `unconfirmed` without a TTY.
+
+    An empty answer means "no", so a bare Enter (or a closed stdin) is a failed S0, never a pass.
+    """
+    try:
+        if stdin is None or not stdin.isatty():
+            say("PASTE-RESULT unconfirmed (stdin is not a TTY: nobody can look at the window)")
+            return "unconfirmed"
+        say("Did the marker appear twice in the focused window? [y/N]")
+        answer = (stdin.readline() or "").strip().lower()
+    except (OSError, ValueError):
+        say("PASTE-RESULT unconfirmed (stdin could not be read)")
+        return "unconfirmed"
+    if answer in ("y", "yes"):
+        say("PASTE-RESULT ok")
+        return "ok"
+    say("PASTE-RESULT failed")
+    return "failed"
+
+
+@dataclasses.dataclass
+class S0Outcome:
+    """The three S0 signals. `PASS` means none of them was disproved; `unconfirmed` is not `failed`."""
+
+    grant_keyboard: bool = False
+    restore: str = "not-tested"              # yes | no | not-tested
+    paste: str = "unconfirmed"               # ok | failed | unconfirmed
+    reason: str = ""
+
+    @property
+    def passed(self) -> bool:
+        return bool(self.grant_keyboard and self.restore != "no" and self.paste != "failed")
+
+    def report(self) -> list[str]:
+        lines = [f"S0 RESULT {'PASS' if self.passed else 'FAIL'}",
+                 f"  grant-keyboard={'yes' if self.grant_keyboard else 'no'}",
+                 f"  restore={self.restore}",
+                 f"  paste={self.paste}"]
+        if self.passed and self.paste == "unconfirmed":
+            lines.append("  note: the paste was not confirmed (--no-paste, no clipboard or no TTY) — "
+                         "prove it with a run that pastes")
+        if not self.passed:
+            lines.append(f"  reason: {self.reason or 'a signal above did not hold'}")
+        return lines
+
+
+def _finish(say, outcome: S0Outcome) -> int:
+    """Print the one verdict block last and return the exit code: 0 only for `PASS`."""
+    say("")
+    for line in outcome.report():
+        say(line)
+    return core.EXIT_OK if outcome.passed else core.EXIT_USAGE
+
+
+def _session_evidence(say, portal: "Portal", *, capability: int, token: dict | None,
+                      restore: bool, paste: bool, stdin, clipboard, sleep,
+                      flatpak_text: str | None = None) -> S0Outcome:
+    """Open the session, prove the grant, paste twice, confirm it. Always closes the session."""
+    outcome = S0Outcome()
+    say("CHECK the KDE dialog comes next: tick “in the future” if it is shown, and STOP (D7) "
+        "if it asks for a screen or a window selection.")
+    try:
+        opened = portal.open((token or {}).get("restore_token", ""))
+        if opened.error:
+            say(f"ABORT  {opened.error}")
+            outcome.reason = opened.error
+            if restore:
+                outcome.restore = "no"           # asked for a silent reopen and did not get one
+            return outcome
+        say(f"START response={opened.response} devices={opened.devices} "
+            f"restore_token={'present' if opened.restore_token else 'absent'} "
+            f"clipboard_enabled={str(opened.clipboard_enabled).lower()} streams={opened.streams}")
+        say(f"OUR-GRANT devices={opened.devices} "
+            f"keyboard={'yes' if opened.keyboard else 'no'} "
+            f"clipboard={_flag(opened.clipboard_enabled)} streams={opened.streams}")
+        keys_only = opened.devices == DEVICE_KEYBOARD
+        say(f"KEYBOARD-ONLY={'yes' if keys_only else 'no'}")
+        say(f"NOTE AvailableDeviceTypes={capability} in PROBE is the portal's capability, not our "
+            f"grant: our grant is devices={opened.devices}.")
+        if not keys_only:
+            say(f"WARN  we asked types={DEVICE_KEYBOARD} (keys only) but the grant is "
+                f"devices={opened.devices}: check the store row below before trusting it.")
+        if restore:
+            fast = opened.seconds < RESTORE_FAST_SEC
+            outcome.restore = "yes" if fast else "no"
+            say(f"RESTORE no-dialog={str(fast).lower()} ({opened.seconds:.2f} s)"
+                f"{'' if fast else ' — a dialog appeared again: the grant is not persisted'}")
+        if not opened.keyboard:
+            say(f"ABORT-D7  the portal granted devices={opened.devices} without the keyboard bit "
+                f"({DEVICE_KEYBOARD}). Do not build S1: ship the fallback (D7) and stop here.")
+            outcome.reason = f"the grant has no keyboard bit (devices={opened.devices})"
+            return outcome
+        outcome.grant_keyboard = True
+        if opened.restore_token:
+            saved = write_token(opened.restore_token, stream=portal.out)
+            say(f"TOKEN {'rewritten' if token else 'saved'} 0600"
+                f"{'' if saved else ' (write failed)'}")
+
+        if not paste:
+            say("CHECK --no-paste: only the dialog and the grant were tested.")
+            say("PASTE-RESULT unconfirmed (--no-paste: the chords were not sent)")
+        elif clipboard is None:
+            say("PASTE skipped: no clipboard available in this process")
+            say("PASTE-RESULT unconfirmed (no clipboard in this process)")
+        else:
+            marker = marker_text()
+            clipboard(marker)
+            say("PASTE marker on the clipboard")
+            say(f"MARKER {marker}")
+            _wait_for_enter(stdin, say)
+            chord_failed = False
+            for name in ("ctrl+v", "shift+insert"):
+                say(f"PASTE sending {name} …")
+                error = send_chord(portal.connection, opened.session, name, sleep=sleep)
+                if error:
+                    chord_failed = True
+                    say(f"PASTE {name} failed: {error}")
+                else:
+                    say(f"PASTE {name} sent")
+            say("CHECK the marker should now appear twice where the cursor was, once per chord;")
+            say("CHECK tick “in the future” in the dialog if it was shown, then run --restore.")
+            if chord_failed:
+                say("PASTE-RESULT failed")
+                outcome.paste = "failed"
+                outcome.reason = "a chord did not go out, so the paste is not proven"
+            else:
+                outcome.paste = _ask_paste(stdin, say)
+                if outcome.paste == "failed":
+                    outcome.reason = "the marker did not appear twice where the cursor was"
+
+        permission_evidence(say, granted=opened, flatpak_text=flatpak_text)
+        return outcome
+    finally:
+        portal.close()
+
+
 def selftest(stream=None, restore: bool = False, paste: bool = True, *, connection=None,
              clipboard=None, stdin=None, start_timeout: float = START_TIMEOUT_SEC,
-             sleep=time.sleep) -> int:
+             sleep=time.sleep, flatpak_text: str | None = None) -> int:
     """`whisper-dictate --portal-test`: §2's S0 spike. Owner-run only — it opens the real dialog."""
     out = stream if stream is not None else sys.stdout
 
@@ -593,6 +892,7 @@ def selftest(stream=None, restore: bool = False, paste: bool = True, *, connecti
         print(text, file=out, flush=True)
 
     operator_stdin = stdin if stdin is not None else sys.stdin
+    outcome = S0Outcome()
     say(f"whisper-dictate portal test (S0 spike) {core.VERSION}")
     say("OWNER-RUN ONLY: this opens a real KDE consent dialog and presses two chords. "
         "An agent must never run it.")
@@ -604,16 +904,19 @@ def selftest(stream=None, restore: bool = False, paste: bool = True, *, connecti
         bus = connection if connection is not None else session_bus()
     except PortalError as exc:
         say(f"ABORT  {exc}")
-        return core.EXIT_USAGE
+        outcome.reason = str(exc)
+        return _finish(say, outcome)
 
     found = probe(bus)
     say(found.describe())
     if not found.available:
         say(f"ABORT  {found.reason}")
-        return core.EXIT_USAGE
+        outcome.reason = found.reason
+        return _finish(say, outcome)
 
     if not _consent(operator_stdin, say):
-        return core.EXIT_USAGE
+        outcome.reason = "not confirmed at the terminal, so nothing was sent to the portal"
+        return _finish(say, outcome)
 
     token = read_token(stream=out)
     say(f"TOKEN {'present' if token else 'absent'} at {token_path()}"
@@ -621,58 +924,14 @@ def selftest(stream=None, restore: bool = False, paste: bool = True, *, connecti
     if restore and not token:
         say("ABORT  --restore needs a stored token: run once without --restore, "
             "tick “in the future” in the KDE dialog, then try --restore.")
-        return core.EXIT_USAGE
+        outcome.reason = "--restore was asked for without a stored token"
+        return _finish(say, outcome)
 
     portal = Portal(bus, out=out, start_timeout=start_timeout)
-    say("CHECK the KDE dialog comes next: tick “in the future” if it is shown, and STOP (D7) "
-        "if it asks for a screen or a window selection.")
-    try:
-        opened = portal.open((token or {}).get("restore_token", ""))
-        if opened.error:
-            say(f"ABORT  {opened.error}")
-            return core.EXIT_USAGE
-        say(f"START response={opened.response} devices={opened.devices} "
-            f"restore_token={'present' if opened.restore_token else 'absent'} "
-            f"clipboard_enabled={str(opened.clipboard_enabled).lower()} streams={opened.streams}")
-        if restore:
-            fast = opened.seconds < RESTORE_FAST_SEC
-            say(f"RESTORE no-dialog={str(fast).lower()} ({opened.seconds:.2f} s)"
-                f"{'' if fast else ' — a dialog appeared again: the grant is not persisted'}")
-        if not opened.keyboard:
-            say(f"ABORT-D7  the portal granted devices={opened.devices} without the keyboard bit "
-                f"({DEVICE_KEYBOARD}). Do not build S1: ship the fallback (D7) and stop here.")
-            return core.EXIT_USAGE
-        if opened.restore_token:
-            saved = write_token(opened.restore_token, stream=out)
-            say(f"TOKEN {'rewritten' if token else 'saved'} 0600"
-                f"{'' if saved else ' (write failed)'}")
-
-        failures = 0
-        if paste:
-            marker = marker_text()
-            if clipboard is None:
-                say("PASTE skipped: no clipboard available in this process")
-            else:
-                clipboard(marker)
-                say(f"PASTE marker on the clipboard: {marker}")
-                _wait_for_enter(operator_stdin, say)
-                for name in ("ctrl+v", "shift+insert"):
-                    say(f"PASTE sending {name} …")
-                    error = send_chord(bus, opened.session, name, sleep=sleep)
-                    if error:
-                        failures += 1
-                        say(f"PASTE {name} failed: {error}")
-                    else:
-                        say(f"PASTE {name} sent")
-                say("CHECK the marker should now appear twice where the cursor was, once per chord;")
-                say("CHECK tick “in the future” in the dialog if it was shown, then run --restore.")
-        else:
-            say("CHECK --no-paste: only the dialog and the grant were tested.")
-
-        permission_evidence(say)
-        return core.EXIT_USAGE if failures else core.EXIT_OK
-    finally:
-        portal.close()
+    outcome = _session_evidence(say, portal, capability=found.devices, token=token,
+                                restore=restore, paste=paste, stdin=operator_stdin,
+                                clipboard=clipboard, sleep=sleep, flatpak_text=flatpak_text)
+    return _finish(say, outcome)
 
 
 if __name__ == "__main__":                                     # pragma: no cover

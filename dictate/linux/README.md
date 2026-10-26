@@ -184,26 +184,44 @@ What you should see, in order:
    `START waiting…` and the KDE dialog: **"Allow … to gain remote control privileges?"** Tick the
    **"… in the future"** checkbox. The name may read *"An unidentifiable application"* — that is a
    finding to report, not an abort. **Stop (D7) if the dialog asks for a screen or a window.**
-5. `START response=0 devices=…` — the keyboard bit must be there, otherwise `ABORT-D7`.
-6. `PASTE marker on the clipboard: WHISPER-DICTATE PORTAL TEST <timestamp>` — focus a text editor, press
-   Enter, and the same marker should appear **twice** (Ctrl+V, then Shift+Insert). Then the permission-store
-   rows and the exact revoke command, and `SESSION closed`.
+5. `START response=0 devices=…`, then `OUR-GRANT devices=<u> keyboard=yes|no clipboard=true|false
+   streams=<n>` and `KEYBOARD-ONLY=yes|no` (`yes` only when `devices=1`). Remember that
+   `AvailableDeviceTypes=7` in `PROBE` is the portal's *capability*, not our grant. A grant without the
+   keyboard bit is `ABORT-D7`.
+6. `PASTE marker on the clipboard`, then the marker alone as `MARKER WHISPER-DICTATE PORTAL TEST
+   <timestamp>` — focus a text editor, press Enter, and the same marker should appear **twice**
+   (Ctrl+V, then Shift+Insert). Answer `Did the marker appear twice in the focused window? [y/N]`:
+   the spike prints `PASTE-RESULT ok|failed` (`unconfirmed` when nothing could be asked).
+7. Then the store rows, each tagged `OURS`/`other`/`ours?` (an empty app id with the same mask is only
+   a candidate), `OUR-GRANT-STORE …` or `OUR-GRANT-STORE not found`, the exact revoke command, and
+   `SESSION closed`.
 
-**Stop and ship the fallback only (D7) if:** the dialog asks for a screen or window selection, `devices`
-has no keyboard bit, a dialog appears again on `--restore`, or the chord never reaches a native Wayland
-window. Otherwise `--restore` must print `RESTORE no-dialog=true` (a `Response` in under 5 s).
+**One verdict, one exit code.** The last thing printed is a single block —
+`S0 RESULT PASS|FAIL` with `grant-keyboard=`, `restore=yes|no|not-tested` and
+`paste=ok|failed|unconfirmed`, plus `reason:` when it fails. `--restore` prints `restore=yes` only when
+the session opened with no dialog inside the 5 s window. The command exits **0 only for `PASS`**; a
+failed or unanswered paste, a dialog on `--restore`, or a missing keyboard bit exits 1.
+
+**Stop and ship the fallback only (D7) if:** the dialog asks for a screen or window selection,
+`OUR-GRANT` shows `keyboard=no`, a dialog appears again on `--restore`, or the chord never reaches a
+native Wayland window. A `KEYBOARD-ONLY=no` `WARN` is a finding to report, not a stop on its own.
 
 The grant lives in the portal permission store, not in `dictate.conf`: the restore token is
 `~/.local/state/whisper-asr/portal-token` (JSON, 0600, a wrong mode is repaired and logged). The spike
 prints the revoke command (`flatpak permission-remove remote-desktop <app-id>`) because KDE ships no
-remote-desktop KCM. The uninstaller does not delete the token yet — that is S4.
+remote-desktop KCM. The uninstaller does not delete the token yet — that is S4. The store is read from
+both places it can live: the INI table at `~/.config/xdg-desktop-portal/remote-desktop` (a fallback
+store; often absent) and `flatpak permissions`. When only the flatpak store has rows, the app id is
+usually empty or a KDE name, so a row is only `OURS` when its name contains `whisper`/`dictate`.
 
 Tests: `python3 -I dictate/linux/test_portal_bus.py` — it re-executes itself inside `dbus-run-session`,
 so it never uses your session bus — plus the portal section of `test_whisper_dictate.py` (probe gates,
-token round-trip, option shapes, response codes, timeouts, both chords, the TTY refusal). The private-bus
-file drives a fake portal service: request-path arithmetic and subscribe-before-call. **Not verified
-yet:** the real dialog, the real grant, and the chord reaching a native Wayland window — that is exactly
-what the owner's run decides.
+token round-trip, option shapes, response codes, timeouts, both chords, the TTY refusal, the
+`OUR-GRANT`/`KEYBOARD-ONLY` lines, store attribution and its `not found` path, the paste question's
+`y`/`n`/Enter/EOF/no-TTY answers, the verdict block and its exit codes). The private-bus file drives a
+fake portal service: request-path arithmetic and subscribe-before-call. **Not verified yet:** the real
+dialog, the real grant, and the chord reaching a native Wayland window — that is exactly what the
+owner's run decides.
 
 ## Setup (4 steps)
 

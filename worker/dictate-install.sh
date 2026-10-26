@@ -762,6 +762,10 @@ step_app() {
     install_file "$SRC/dictate_core.py" "$SHARE/dictate_core.py" 0644 \
       || die "Couldn't write $(pretty "$SHARE/dictate_core.py") — the folder is read-only. Nothing else was changed."
   fi
+  if [ -f "$SRC/paste_portal.py" ]; then   # the KDE paste spike (--portal-test); optional
+    install_file "$SRC/paste_portal.py" "$SHARE/paste_portal.py" 0644 \
+      || die "Couldn't write $(pretty "$SHARE/paste_portal.py") — the folder is read-only. Nothing else was changed."
+  fi
   if [ -d "$SRC/icons" ]; then
     ensure_dir "$SHARE/icons"
     for _f in "$SRC"/icons/*; do
