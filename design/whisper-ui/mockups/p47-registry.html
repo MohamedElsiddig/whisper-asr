@@ -55,6 +55,22 @@
   .sub.lim{color:var(--muted)}
   .sub.done{color:var(--green-ink);font-weight:600}
   .sub.ask{color:var(--text-2)}
+  /* 47g · Context: presets + Custom */
+  .pctx{flex-basis:100%;display:flex;flex-direction:column;gap:7px;margin-top:2px;padding:10px 11px;
+    border:1px solid var(--border);border-radius:var(--r-ctl);background:var(--inset)}
+  .pctx-row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+  .pctx-row label{font-size:11.5px;font-weight:600;color:var(--text-2)}
+  .pctx .num-in input{width:78px;height:30px;padding:0 8px;border:1px solid var(--btn-border);border-radius:var(--r-ctl);
+    background:var(--surface);font:600 13px var(--mono);text-align:right;color:var(--text)}
+  .pctx .num-in input.bad{border-color:var(--red)}
+  .pctx-k{font-size:11.5px;color:var(--muted)}
+  .pctx-max{font-size:11px;color:var(--muted)}
+  .pctx-est{font-size:11.5px;color:var(--text-2)}
+  .pctx-est.bad{color:var(--red);font-weight:600}
+  .pctx-acts{display:flex;gap:8px;justify-content:flex-end}
+  .pctx-meas{font-size:11.5px;color:var(--green-ink);font-weight:600}
+  .pctx-err{flex-basis:100%;display:flex;gap:8px;margin-top:6px;font-size:12px;color:var(--red);font-weight:600}
+  .pctx-fix{flex-basis:100%;display:flex;gap:8px;flex-wrap:wrap}
   .tmst{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--green-ink);white-space:nowrap;margin-left:auto}
   .tmst.off{color:var(--faint);font-weight:500}
   .dot{width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}
@@ -93,17 +109,20 @@
 <body>
 <div class="wrap">
 
-  <span class="badge">#47 · proposed</span>
-  <span class="badge warn">was #46 — renumbered</span>
+  <span class="badge">#47 · approved 2026-10-26</span>
+  <span class="badge warn">Qwen2.5 dropped — 2026-10-26</span>
   <h1>Text model · Built-in registry rows</h1>
   <p class="lead">System → Wording → Text model → Built-in. One row changes: <b>Model</b>. #44a–#44f stay as
-  approved; this only lets the row show a data-driven registry (Qwen3.5 + Qwen2.5) instead of two hard-coded
-  options. Design only — nothing built, nothing committed.</p>
+  approved; this only lets the row show a data-driven registry instead of two hard-coded options.
+  <b>Owner decision 2026-10-26: Qwen2.5 is gone</b> — no <code>Legacy</code> group, no 2.5 row anywhere. The list
+  is <code>qwen3.5-4b</code> (Suggested) · <code>qwen3.5-2b</code> · <code>qwen3.5-9b</code> · <code>qwen3.8-4b</code>
+  · <code>qwen3.8-9b</code>, the last two community distills (English only). Design only — nothing built.</p>
 
   <div class="sheetok">
-    <span>Qwen3.5 rows are <b>sample data</b> from the registry proposal (2.6 / 1.2 / 5.3 GB on disk, 3.7 / 2.3 / 6.6 GB
-    loaded at 16K). The card, the GPU, 8.0 GB VRAM and the two Qwen2.5 rows are the real machine. The live card is on
-    32K today, which is why it reads “4.3 GB when loaded”; this sheet pins 16K so rows compare.</span>
+    <span>Every row is <b>sample data</b> from the registry proposal (2.6 / 1.2 / 5.3 GB on disk, 3.7 / 2.3 / 6.6 GB
+    loaded at 16K), including the two 3.8 distills. The card, the GPU, 8.0 GB VRAM and Whisper's figures are the real
+    machine. The live card is on 32K today, which is why it reads “4.3 GB when loaded”; this sheet pins 16K so rows
+    compare. The old 2.5 rows are gone.</span>
   </div>
 
   <h2>1 · The row, today and with #47</h2>
@@ -114,43 +133,42 @@
       <div class="kv">
         <dt>Model</dt>
         <dd>
-          <select class="sel"><option>qwen2.5-3b-instruct</option></select>
+          <select class="sel"><option>qwen3.5-4b-instruct</option></select>
           <span class="tmst off"><span class="dot off"></span>Not loaded</span>
-          <span class="sub">2.0 GB on disk · 3.1 GB when loaded · llama.cpp</span>
+          <span class="sub">2.6 GB on disk · 3.7 GB when loaded · llama.cpp</span>
           <span class="sub lim">7B needs 16 GB VRAM — this card has 8.0 GB.</span>
         </dd>
       </div>
     </div>
     <div class="card">
-      <h3>#47 — five rows, two groups, one tier chip (47a + 47b)</h3>
-      <p class="why">Suggested first, legacy labelled, every blocked row still listed.</p>
+      <h3>Now — five rows, one group, Suggested on the 2B (47a + 47b + 47h + 47i)</h3>
+      <p class="why">Suggested first, the 4B listed with its honest cost, the two 9B rows and the two reasoning
+      distills still listed.</p>
       <div class="kv">
         <dt>Model</dt>
         <dd>
-          <select class="sel"><optgroup label="Current"><option>qwen3.5-4b-instruct</option></optgroup><optgroup label="Legacy"><option selected>qwen2.5-3b-instruct</option></optgroup></select>
-          <span class="chip leg">Legacy</span>
-          <span class="tmst off"><span class="dot off"></span>Not loaded</span>
-          <span class="sub">2.0 GB on disk · 3.1 GB when loaded · llama.cpp</span>
-          <span class="sub">Still works — kept for older installs.</span>
-          <span class="sub lim">Not on this card: 9B and 7B need 16 GB VRAM — this card has 8.0 GB.</span>
+          <select class="sel"><option selected>qwen3.5-2b-instruct</option><option>qwen3.5-4b-instruct</option><option>qwen3.5-9b-instruct</option><option>qwen3.8-4b-distill · English only</option><option>qwen3.8-9b-distill · English only</option></select>
+          <span class="chip sugg">Suggested</span>
+          <span class="tmst"><span class="dot"></span>Loaded</span>
+          <span class="sub">1.3 GB on disk · 2.3 GB when loaded · llama.cpp</span>
+          <span class="sub lim">Not on this card: 3.5-9B and 3.8-9B need at least 12 GB VRAM — this card has 8.0 GB.</span>
+          <span class="sub lim">A reasoning model — it writes a thinking block before every line, so it is not usable for clean-up yet.</span>
         </dd>
       </div>
     </div>
   </div>
 
   <h2>2 · The list itself (illustration)</h2>
-  <p class="lead">A native <code>&lt;select&gt;</code> popup cannot be captured, so it is drawn here. Two
-  <code>&lt;optgroup&gt;</code>s, the suggested row first, blocked rows greyed but present — their reasons are on
-  the card, never only in a tooltip.</p>
+  <p class="lead">A native <code>&lt;select&gt;</code> popup cannot be captured, so it is drawn here. One flat list,
+  the suggested row first, blocked rows greyed but present — their reasons are on the card, never only in a
+  tooltip. The two 3.8 rows are community distills and say so in the option text.</p>
   <div class="two">
     <div class="list" role="listbox" aria-label="Model list (illustration)">
-      <div class="grp">Current</div>
-      <div class="opt" role="option"><span class="n">qwen3.5-4b-instruct</span><span class="t">suggested</span></div>
-      <div class="opt" role="option"><span class="n">qwen3.5-2b-instruct</span><span class="t">1.2 GB</span></div>
-      <div class="opt off" role="option" aria-disabled="true"><span class="n">qwen3.5-9b-instruct</span><span class="t">needs 16 GB</span></div>
-      <div class="grp">Legacy</div>
-      <div class="opt sel" role="option" aria-selected="true"><span class="n">qwen2.5-3b-instruct</span><span class="t">saved</span></div>
-      <div class="opt off" role="option" aria-disabled="true"><span class="n">qwen2.5-7b-instruct</span><span class="t">needs 16 GB</span></div>
+      <div class="opt sel" role="option" aria-selected="true"><span class="n">qwen3.5-2b-instruct</span><span class="t">suggested · saved</span></div>
+      <div class="opt" role="option"><span class="n">qwen3.5-4b-instruct</span><span class="t">~5.8 GB at 32K</span></div>
+      <div class="opt off" role="option" aria-disabled="true"><span class="n">qwen3.5-9b-instruct</span><span class="t">needs 12 GB</span></div>
+      <div class="opt off" role="option" aria-disabled="true"><span class="n">qwen3.8-4b-distill · English only</span><span class="t">reasoning</span></div>
+      <div class="opt off" role="option" aria-disabled="true"><span class="n">qwen3.8-9b-distill · English only</span><span class="t">reasoning · 12 GB</span></div>
     </div>
     <div class="card">
       <h3>Why a chip and not a suffix in the option text</h3>
@@ -195,10 +213,10 @@
       <h3>47c · 12 GB card — two rows blocked</h3>
       <p class="why">The merge quotes this card's figure, not 8.0.</p>
       <div class="kv"><dt>Model</dt><dd>
-        <select class="sel"><option>qwen2.5-3b-instruct</option></select>
-        <span class="chip leg">Legacy</span>
+        <select class="sel"><option>qwen3.5-4b-instruct</option></select>
+        <span class="chip sugg">Suggested</span>
         <span class="tmst off"><span class="dot off"></span>Not loaded</span>
-        <span class="sub">2.0 GB on disk · 3.1 GB when loaded · llama.cpp</span>
+        <span class="sub">2.6 GB on disk · 3.7 GB when loaded · llama.cpp</span>
         <span class="sub lim">Not on this card: 9B and 7B need 16 GB VRAM — this card has 12.0 GB.</span>
       </dd></div>
     </div>
@@ -207,38 +225,83 @@
       <h3>47e · the worker's llama.cpp is too old</h3>
       <p class="why">The whole generation is listed and greyed; one sentence, not three.</p>
       <div class="kv"><dt>Model</dt><dd>
-        <select class="sel"><option>qwen2.5-3b-instruct</option></select>
-        <span class="chip leg">Legacy</span>
+        <select class="sel"><option>qwen3.5-4b-instruct</option></select>
+        <span class="chip sugg">Suggested</span>
         <span class="tmst off"><span class="dot off"></span>Not loaded</span>
-        <span class="sub">2.0 GB on disk · 3.1 GB when loaded · llama.cpp</span>
+        <span class="sub">2.6 GB on disk · 3.7 GB when loaded · llama.cpp</span>
         <span class="sub lim">7B needs 16 GB VRAM — this card has 8.0 GB.</span>
         <span class="sub lim">This worker's llama.cpp is too old for the Qwen3.5 models — rebuild the worker.</span>
       </dd></div>
     </div>
 
     <div class="card">
-      <h3>47d · legacy saved, suggested installed</h3>
-      <p class="why"><b>Nothing</b> asks you to switch. Recommended answer to Q2. (Variant B — a one-time
-      <span class="link">Use qwen3.5-4b</span> line — is drawn in the app captures, not recommended.)</p>
+      <h3>47h · the 3.8 rows while the strip is missing</h3>
+      <p class="why">Listed, greyed, one sentence for the cause — never silently absent, never one line per row.</p>
       <div class="kv"><dt>Model</dt><dd>
-        <select class="sel"><option>qwen2.5-3b-instruct</option></select>
-        <span class="chip leg">Legacy</span>
-        <span class="tmst off"><span class="dot off"></span>Not loaded</span>
-        <span class="sub">2.0 GB on disk · 3.1 GB when loaded · llama.cpp</span>
-        <span class="sub">Still works — kept for older installs.</span>
+        <select class="sel"><option selected>qwen3.5-4b-instruct</option><option>qwen3.5-2b-instruct</option><option>qwen3.5-9b-instruct</option><option>qwen3.8-4b-distill · English only</option><option>qwen3.8-9b-distill · English only</option></select>
+        <span class="chip sugg">Suggested</span>
+        <span class="tmst"><span class="dot"></span>Loaded</span>
+        <span class="sub">2.6 GB on disk · 3.7 GB when loaded · llama.cpp</span>
+        <span class="sub lim">Not on this card: 3.5-9B and 3.8-9B need at least 12 GB VRAM — this card has 8.0 GB.</span>
+        <span class="sub lim">A reasoning model — it writes a thinking block before every line, so it is not usable for clean-up yet.</span>
       </dd></div>
     </div>
 
     <div class="card">
-      <h3>47a · downloading the suggested model</h3>
-      <p class="why"><code>Cancel</code> replaces <code>Download</code>; progress and size under the row.</p>
+      <h3>47h · post-strip: the same rows are usable</h3>
+      <p class="why">Selectable, `experimental` when saved, and the card says what the tag means.</p>
       <div class="kv"><dt>Model</dt><dd>
-        <select class="sel"><option>qwen3.5-4b-instruct</option></select>
-        <span class="chip sugg">Suggested</span>
-        <button class="btn" style="margin-left:auto">Cancel</button>
+        <select class="sel"><option>qwen3.5-4b-instruct</option><option>qwen3.5-2b-instruct</option><option>qwen3.5-9b-instruct</option><option selected>qwen3.8-4b-distill · English only</option><option>qwen3.8-9b-distill · English only</option></select>
+        <span class="chip" style="background:var(--amber-soft);border:1px solid color-mix(in srgb,var(--amber) 35%,var(--border));color:var(--amber)">experimental</span>
+        <span class="tmst off"><span class="dot off"></span>Not loaded</span>
         <span class="sub">2.6 GB on disk · 3.7 GB when loaded · llama.cpp</span>
+        <span class="sub">Community distill · English only</span>
+        <span class="sub lim">Experimental — it may write a short reasoning block before a line; the clean-up drops it.</span>
+        <span class="sub lim">Not on this card: 3.5-9B and 3.8-9B need at least 12 GB VRAM — this card has 8.0 GB.</span>
+      </dd></div>
+    </div>
+
+    <div class="card">
+      <h3>47h · migration: the old 2.5 file is kept</h3>
+      <p class="why">The saved choice moved to the 4B; the old file stays until the new model is ready, then goes.</p>
+      <div class="kv"><dt>Model</dt><dd>
+        <select class="sel"><option selected>qwen3.5-4b-instruct</option><option>qwen3.5-2b-instruct</option><option>qwen3.5-9b-instruct</option></select>
+        <span class="chip sugg">Suggested</span>
+        <span class="tmst off"><span class="dot off"></span>Not loaded</span>
+        <button class="btn sm" style="margin-left:auto">Remove from disk</button>
+        <span class="sub">2.6 GB on disk · 3.7 GB when loaded · llama.cpp</span>
+        <span class="sub">Your old clean-up model (2.0 GB) is kept until this one is ready.</span>
+      </dd></div>
+    </div>
+
+    <div class="card">
+      <h3>47h · migration: downloading, done</h3>
+      <p class="why">While it downloads, clean-ups keep using the old model; after the gates the old file goes and
+      the row is the normal 4B row.</p>
+      <div class="kv"><dt>Model</dt><dd>
+        <select class="sel"><option selected>qwen3.5-4b-instruct</option></select>
+        <span class="chip sugg">Suggested</span>
+        <button class="btn sm" style="margin-left:auto">Cancel</button>
+        <span class="sub">2.6 GB on disk · 3.7 GB when loaded · llama.cpp</span>
+        <span class="sub">Downloading qwen3.5-4b… clean-ups still use qwen2.5-3b.</span>
+        <span class="pbar" style="flex-basis:100%"><i style="width:42%"></i></span>
         <span class="sub">42% · 1.1 / 2.6 GB</span>
-        <span class="sub lim">Not on this card: 9B and 7B need 16 GB VRAM — this card has 8.0 GB.</span>
+        <span class="sub done">Removed the old model — 2.0 GB freed.</span>
+      </dd></div>
+    </div>
+  </div>
+
+    <div class="card">
+      <h3>47i · the 4B stays listed, with its cost</h3>
+      <p class="why">Not Suggested — on this card it cannot hold a 32K window and Whisper at the same time. The line
+      is the whole argument, so the choice stays with the owner.</p>
+      <div class="kv"><dt>Model</dt><dd>
+        <select class="sel"><option>qwen3.5-2b-instruct</option><option selected>qwen3.5-4b-instruct</option><option>qwen3.5-9b-instruct</option><option>qwen3.8-4b-distill · English only</option><option>qwen3.8-9b-distill · English only</option></select>
+        <span class="tmst off"><span class="dot off"></span>Not loaded</span>
+        <span class="sub">2.6 GB on disk · 4.2 GB when loaded · llama.cpp</span>
+        <span class="sub" style="color:var(--amber);font-weight:600">~4.2 GB at 16K · ~5.8 GB at 32K — too big to keep Whisper resident.</span>
+        <span class="sub lim">Not on this card: 3.5-9B and 3.8-9B need at least 12 GB VRAM — this card has 8.0 GB.</span>
+        <span class="sub lim">A reasoning model — it writes a thinking block before every line, so it is not usable for clean-up yet.</span>
       </dd></div>
     </div>
   </div>
@@ -252,11 +315,11 @@
       <h3>Installed, idle — the action</h3>
       <p class="why">Quiet text at rest, red on hover/focus, after the status at the row's right end.</p>
       <div class="kv"><dt>Model</dt><dd>
-        <select class="sel"><option>qwen2.5-3b-instruct</option></select>
-        <span class="chip leg">Legacy</span>
+        <select class="sel"><option>qwen3.5-4b-instruct</option></select>
+        <span class="chip sugg">Suggested</span>
         <span class="tmst off"><span class="dot off"></span>Not loaded</span>
         <button class="btn rmbtn">Remove from disk</button>
-        <span class="sub">2.0 GB on disk · 3.1 GB when loaded · llama.cpp</span>
+        <span class="sub">2.6 GB on disk · 3.7 GB when loaded · llama.cpp</span>
       </dd></div>
     </div>
 
@@ -264,13 +327,13 @@
       <h3>Confirm — inline, once</h3>
       <p class="why">The size is the worker's <code>disk_mb</code>; the second sentence says what is <em>not</em> deleted.</p>
       <div class="kv"><dt>Model</dt><dd>
-        <select class="sel"><option>qwen2.5-3b-instruct</option></select>
-        <span class="chip leg">Legacy</span>
+        <select class="sel"><option>qwen3.5-4b-instruct</option></select>
+        <span class="chip sugg">Suggested</span>
         <span class="tmst off"><span class="dot off"></span>Not loaded</span>
         <button class="btn rmbtn">Remove from disk</button>
-        <span class="sub">2.0 GB on disk · 3.1 GB when loaded · llama.cpp</span>
-        <div class="confirm"><p><b>Remove qwen2.5-3b from disk?</b>
-          <span class="sub">Frees 2.0 GB. Your settings and the choice stay.</span></p>
+        <span class="sub">2.6 GB on disk · 3.7 GB when loaded · llama.cpp</span>
+        <div class="confirm"><p><b>Remove qwen3.5-4b from disk?</b>
+          <span class="sub">Frees 2.6 GB. Your settings and the choice stay.</span></p>
           <div class="cbtns"><button class="btn">Cancel</button><button class="btn dangerfill">Remove</button></div>
         </div>
       </dd></div>
@@ -281,11 +344,11 @@
       <p class="why"><code>Unload</code> uses the existing <code>POST /api/textmodel/builtin/unload</code>: one click,
       then Remove is live.</p>
       <div class="kv"><dt>Model</dt><dd>
-        <select class="sel"><option>qwen2.5-3b-instruct</option></select>
-        <span class="chip leg">Legacy</span>
+        <select class="sel"><option>qwen3.5-4b-instruct</option></select>
+        <span class="chip sugg">Suggested</span>
         <button class="btn" style="margin-left:auto">Unload</button>
         <button class="btn rmbtn" disabled>Remove from disk</button>
-        <span class="sub">2.0 GB on disk · 3.1 GB when loaded · llama.cpp</span>
+        <span class="sub">2.6 GB on disk · 3.7 GB when loaded · llama.cpp</span>
         <span class="sub lim">In memory — unload it to remove it.</span>
       </dd></div>
     </div>
@@ -294,11 +357,11 @@
       <h3>Loaded — variant B (no new action)</h3>
       <p class="why">The honest route out when nothing can unload it but time.</p>
       <div class="kv"><dt>Model</dt><dd>
-        <select class="sel"><option>qwen2.5-3b-instruct</option></select>
-        <span class="chip leg">Legacy</span>
+        <select class="sel"><option>qwen3.5-4b-instruct</option></select>
+        <span class="chip sugg">Suggested</span>
         <span class="tmst"><span class="dot"></span>Loaded</span>
         <button class="btn rmbtn" disabled>Remove from disk</button>
-        <span class="sub">2.0 GB on disk · 3.1 GB when loaded · llama.cpp</span>
+        <span class="sub">2.6 GB on disk · 3.7 GB when loaded · llama.cpp</span>
         <span class="sub lim">In memory — it unloads 5 minutes after the last clean-up.</span>
       </dd></div>
     </div>
@@ -321,39 +384,154 @@
       <p class="why">The row keeps its choice and offers the way back; <code>Test</code> is disabled because there
       is nothing on disk to test.</p>
       <div class="kv"><dt>Model</dt><dd>
-        <select class="sel"><option>qwen2.5-3b-instruct</option></select>
-        <span class="chip leg">Legacy</span>
+        <select class="sel"><option>qwen3.5-4b-instruct</option></select>
+        <span class="chip sugg">Suggested</span>
         <button class="btn" style="margin-left:auto">Download</button>
-        <span class="sub">2.0 GB on disk · 3.1 GB when loaded · llama.cpp</span>
-        <span class="sub done">Removed — 2.0 GB freed.</span>
+        <span class="sub">2.6 GB on disk · 3.7 GB when loaded · llama.cpp</span>
+        <span class="sub done">Removed — 2.6 GB freed.</span>
       </dd></div>
     </div>
   </div>
 
+  <h2>4b · 47g · Context — presets + Custom (native max) <span class="badge">approved 2026-10-26</span></h2>
+  <p class="lead">The Context row keeps the three presets and gains a fourth option, <code>Custom…</code>: a
+  number the owner types, costed from <b>this model's own measured per-token slope</b>, checked against free
+  VRAM <b>with Whisper unloaded</b>, and applied only after the owner has seen the figure. A value is never
+  silently clamped — the worker validates the range and its own sentence is what the card shows.
+  <b>This supersedes the fixed 44f list</b> (8K / 16K / 32K with nothing else selectable).</p>
+
+  <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:14px">
+    <div class="card">
+      <h3>The row — four options, nothing chosen yet</h3>
+      <p class="why">The presets are unchanged; <code>Custom…</code> is the last option and opens the panel in
+      place (no modal — it is one number).</p>
+      <div class="kv"><dt>Context</dt><dd>
+        <select class="sel"><option>8K · +1.0 GB</option><option>16K · +2.1 GB</option><option selected>32K · +4.2 GB</option><option>Custom…</option></select>
+        <span class="sub">Changing the context reloads the model.</span>
+      </dd></div>
+    </div>
+
+    <div class="card">
+      <h3>Custom… open — 40K fits after Whisper is unloaded</h3>
+      <p class="why">The estimate is the KV for this many tokens <i>plus</i> the model's measured base, and the
+      verdict is this card's own.</p>
+      <div class="kv"><dt>Context</dt><dd>
+        <select class="sel"><option>8K · +1.0 GB</option><option>16K · +2.1 GB</option><option>32K · +4.2 GB</option><option selected>Custom…</option></select>
+        <span class="pctx">
+          <span class="pctx-row"><label>Context size</label><span class="num-in"><input value="40"></span><span class="pctx-k">K</span><span class="pctx-max">8K to 256K — this model's own maximum</span></span>
+          <span class="pctx-est">40K · +5.2 GB (estimated) · fits after Whisper is unloaded</span>
+          <span class="pctx-acts"><button class="btn">Cancel</button><button class="btn primary">Apply</button></span>
+        </span>
+        <span class="sub">Changing the context reloads the model.</span>
+      </dd></div>
+    </div>
+
+    <div class="card">
+      <h3>64K — it does not fit, and Apply is off</h3>
+      <p class="why">The model would need <b>10.0 GB</b>; this card has 8.0. The number stays in the field (it is
+      not corrected behind the owner's back) and the sentence says why it cannot be applied.</p>
+      <div class="kv"><dt>Context</dt><dd>
+        <select class="sel"><option selected>Custom…</option></select>
+        <span class="pctx">
+          <span class="pctx-row"><label>Context size</label><span class="num-in"><input value="64"></span><span class="pctx-k">K</span><span class="pctx-max">8K to 256K — this model's own maximum</span></span>
+          <span class="pctx-est bad">64K · +8.4 GB (estimated) · needs 10.0 GB — this card has 8.0 GB</span>
+          <span class="pctx-acts"><button class="btn">Cancel</button><button class="btn primary" aria-disabled="true" style="opacity:1;color:var(--faint);background:var(--inset);border-color:var(--border)">Apply</button></span>
+        </span>
+        <span class="sub">Changing the context reloads the model.</span>
+      </dd></div>
+    </div>
+
+    <div class="card">
+      <h3>Past the model's maximum — 300K on a 256K model</h3>
+      <p class="why">Range is the worker's rule, not the browser's: a number outside it keeps its value, the field
+      is flagged and the sentence names the limit.</p>
+      <div class="kv"><dt>Context</dt><dd>
+        <select class="sel"><option selected>Custom…</option></select>
+        <span class="pctx">
+          <span class="pctx-row"><label>Context size</label><span class="num-in"><input class="bad" value="300"></span><span class="pctx-k">K</span><span class="pctx-max">8K to 256K — this model's own maximum</span></span>
+          <span class="pctx-est bad">This model's maximum is 256K.</span>
+          <span class="pctx-acts"><button class="btn">Cancel</button><button class="btn primary" aria-disabled="true" style="opacity:1;color:var(--faint);background:var(--inset);border-color:var(--border)">Apply</button></span>
+        </span>
+      </dd></div>
+    </div>
+
+    <div class="card">
+      <h3>Applied and measured</h3>
+      <p class="why">Once this card has run at that value the worker republishes it as measured: the option label
+      keeps <code>(custom)</code> but drops <code>(estimated)</code>, and a green line says where the number came
+      from.</p>
+      <div class="kv"><dt>Context</dt><dd>
+        <select class="sel"><option>8K · +1.0 GB</option><option>16K · +2.1 GB</option><option>32K · +4.2 GB</option><option selected>40K (custom) · +5.2 GB</option></select>
+        <span class="pctx-meas">40K · 5.2 GB measured on this card.</span>
+        <span class="sub">Changing the context reloads the model.</span>
+      </dd></div>
+    </div>
+
+    <div class="card">
+      <h3>The worker refused the reload (507)</h3>
+      <p class="why">The estimate assumed Whisper gone; the worker says it still holds 1.5 GB. The old context
+      stays, nothing is clamped, and there are two ways out.</p>
+      <div class="kv"><dt>Context</dt><dd>
+        <select class="sel"><option selected>Custom…</option></select>
+        <span class="pctx">
+          <span class="pctx-row"><label>Context size</label><span class="num-in"><input value="46"></span><span class="pctx-k">K</span><span class="pctx-max">8K to 256K — this model's own maximum</span></span>
+          <span class="pctx-est">46K · +6.0 GB (estimated) · fits after Whisper is unloaded</span>
+          <span class="pctx-acts"><button class="btn">Cancel</button><button class="btn primary">Apply</button></span>
+        </span>
+        <span class="pctx-err">⚠ Not enough VRAM to load the clean-up model at 46K. Whisper holds 1.5 GB of this card's 8.0 GB.</span>
+        <span class="pctx-fix"><button class="btn">Turn on Unload Whisper</button><button class="btn">Use a smaller context</button></span>
+        <span class="sub">Changing the context reloads the model.</span>
+      </dd></div>
+    </div>
+  </div>
+
+  <p class="lead" style="margin-top:14px"><b>What the card needs from the worker:</b> per model <code>native_ctx</code>
+  (the maximum) and <code>kv_mb_per_1k</code> (the measured slope); per context option <code>nCtx · kvMb ·
+  totalMb · measured|estimated</code>; and <code>ctx_min</code> / <code>ctx_max</code> for the saved model. The
+  card formats them and never computes a verdict of its own — the same rule as #47a. These cells run on the
+  <b>4B</b> (256K native, sample data) because that is the model a custom context is for; on a 32K model
+  <code>Custom…</code> would stop at 32K. Captures: <code>review-out/p47-registry/47-ctx-2560-*</code> and
+  <code>47-ctx-390-*</code>.</p>
+
   <h2>5 · Copy (exact)</h2>
   <table>
     <tr><th style="width:34%">Where</th><th>Text</th></tr>
-    <tr><td>Groups</td><td><code>Current</code> · <code>Legacy</code></td></tr>
-    <tr><td>Chips</td><td><code>Suggested</code> · <code>Legacy</code></td></tr>
-    <tr><td>Facts</td><td><code>2.0 GB on disk · 3.1 GB when loaded · llama.cpp</code> (<code>· MLX</code> on a Mac)</td></tr>
-    <tr><td>Legacy footnote</td><td><code>Still works — kept for older installs.</code></td></tr>
-    <tr><td>Too big, one row</td><td><code>9B needs 16 GB VRAM — this card has 12.0 GB.</code></td></tr>
-    <tr><td>Too big, 2+ rows</td><td><code>Not on this card: 9B and 7B need 16 GB VRAM — this card has 8.0 GB.</code></td></tr>
+    <tr><td>Groups</td><td>none — one flat list (the <code>Legacy</code> group is gone)</td></tr>
+    <tr><td>Chips</td><td><code>Suggested</code> · <code>experimental</code></td></tr>
+    <tr><td>Facts</td><td><code>2.6 GB on disk · 3.7 GB when loaded · llama.cpp</code> (<code>· MLX</code> on a Mac)</td></tr>
+
+    <tr><td>Too big, one row</td><td><code>Not on this card: 3.5-9B needs at least 12 GB VRAM — this card has 8.0 GB.</code></td></tr>
+    <tr><td>Too big, 2+ rows</td><td><code>Not on this card: 3.5-9B and 3.8-9B need at least 12 GB VRAM — this card has 8.0 GB.</code></td></tr>
+    <tr><td>Reasoning model, strip missing</td><td><code>A reasoning model — it writes a thinking block before every line, so it is not usable for clean-up yet.</code></td></tr>
+    <tr><td>Distill labels</td><td>option <code>qwen3.8-4b-distill · English only</code> · card <code>Community distill · English only</code> · post-strip note <code>Experimental — it may write a short reasoning block before a line; the clean-up drops it.</code></td></tr>
+    <tr><td>Migration</td><td><code>Your old clean-up model (2.0 GB) is kept until this one is ready.</code> · <code>Downloading qwen3.5-4b… clean-ups still use qwen2.5-3b.</code> · <code>Removed the old model — 2.0 GB freed.</code></td></tr>
     <tr><td>Runtime too old</td><td><code>This worker's llama.cpp is too old for the Qwen3.5 models — rebuild the worker.</code></td></tr>
     <tr><td>Remove action</td><td><code>Remove from disk</code></td></tr>
-    <tr><td>Remove confirm</td><td><code>Remove qwen2.5-3b from disk?</code> · <code>Frees 2.0 GB. Your settings and the choice stay.</code> · <code>Cancel</code> · <code>Remove</code></td></tr>
-    <tr><td>Removed</td><td><code>Removed — 2.0 GB freed.</code></td></tr>
+    <tr><td>Remove confirm</td><td><code>Remove qwen3.5-4b from disk?</code> · <code>Frees 2.6 GB. Your settings and the choice stay.</code> · <code>Cancel</code> · <code>Remove</code></td></tr>
+    <tr><td>Removed</td><td><code>Removed — 2.6 GB freed.</code></td></tr>
     <tr><td>Blocked</td><td><code>In memory — unload it to remove it.</code> · <code>Wait for the download to finish.</code></td></tr>
+    <tr><td>47g · option</td><td><code>Custom…</code> · an applied custom value reads <code>40K (custom) · +5.2 GB</code></td></tr>
+    <tr><td>47g · panel</td><td><code>Context size</code> · <code>K</code> · <code>8K to 256K — this model's own maximum</code> · <code>Cancel</code> · <code>Apply</code></td></tr>
+    <tr><td>47g · estimate fits</td><td><code>40K · +5.2 GB (estimated) · fits after Whisper is unloaded</code></td></tr>
+    <tr><td>47g · estimate fits (room band)</td><td><code>40K · +5.2 GB (estimated) · both models fit</code></td></tr>
+    <tr><td>47g · too big for the card</td><td><code>64K · +8.4 GB (estimated) · needs 10.0 GB — this card has 8.0 GB</code></td></tr>
+    <tr><td>47g · out of range</td><td><code>This model's maximum is 256K.</code> · <code>The smallest context is 8K.</code></td></tr>
+    <tr><td>47g · measured</td><td><code>40K · 5.2 GB measured on this card.</code></td></tr>
+    <tr><td>47g · worker refused (507)</td><td><code>Not enough VRAM to load the clean-up model at 46K. Whisper holds 1.5 GB of this card's 8.0 GB.</code> + <code>Turn on Unload Whisper</code> · <code>Use a smaller context</code></td></tr>
   </table>
 
   <h2>6 · Measurements</h2>
   <table>
     <tr><th></th><th>Desktop 2560</th><th>Phone 390</th></tr>
-    <tr><td>Card today → with #47</td><td>1135 × 478 → 1135 × 503</td><td>358 × 709 → 358 × 757</td></tr>
-    <tr><td>Model row</td><td>98 → 123 px</td><td>~128 → 176 px</td></tr>
+    <tr><td>Card today → now</td><td>1135 × 478 → **1135 × 503**</td><td>358 × 709 → **358 × 774**</td></tr>
+    <tr><td>Model row</td><td>98 → **123 px**</td><td>~128 → **192 px**</td></tr>
+    <tr><td>Select (new labels)</td><td>176 → **226 × 30**</td><td>**330 × 40**</td></tr>
     <tr><td>Select</td><td>176 × 30</td><td>330 × 40</td></tr>
     <tr><td>Chip</td><td>60 × 22</td><td>61 × 24</td></tr>
     <tr><td>Remove from disk</td><td>123 × 28 (<code>.btn.sm</code>)</td><td>131 × 36</td></tr>
+    <tr><td>47g · the panel</td><td>full value column (≈940 × 96)</td><td>≈330 × 150, input 40 px</td></tr>
+    <tr><td>47g · the number field</td><td>78 × 30 (<code>.num-in</code>, the app's own)</td><td>96 × 40</td></tr>
+    <tr><td>47g · Apply / Cancel</td><td>the app's <code>.btn.sm</code></td><td>36 px, split</td></tr>
     <tr><td>Horizontal scroll</td><td>none (2560 = 2560)</td><td>none (390 = 390)</td></tr>
   </table>
 
@@ -365,6 +543,8 @@
     <tr><td>Q3</td><td>Loaded model and you want to remove it — add <code>Unload</code>?</td><td>yes, variant A</td></tr>
     <tr><td>Q4</td><td>Blocked rows named <code>9B and 7B</code> or by full label?</td><td>short names</td></tr>
     <tr><td>Q5</td><td>Row action size</td><td>the app's <code>.btn.sm</code> (28 / 36)</td></tr>
+    <tr><td>47g-Q1</td><td>Custom… control — number input or slider?</td><td>the app's <code>.num-in</code>; no slider exists anywhere in this app</td></tr>
+    <tr><td>47g-Q2</td><td>When the estimate does not fit — disable Apply, or allow and let the worker 507?</td><td>disable Apply <b>and</b> keep the 507 path for the Whisper-held case</td></tr>
   </table>
 
   <p class="foot">Sheet for #47 · extends #44, supersedes nothing · prototype <code>changes/47-registry.js</code> ·

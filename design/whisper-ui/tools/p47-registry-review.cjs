@@ -59,7 +59,8 @@ async function open(theme, vp) {
 async function inject(p, state) {
   await p.evaluate((s) => {
     // The prototype is a plain script: re-injection needs a clean row, so reload between states.
-    window.__D47 = { state: s };
+    // 47g: the Context states drive the row themselves; the old "pin to 16K" helper must stay out.
+    window.__D47 = { state: s, ctx: !String(s).startsWith("ctx") };
   }, state);
   await p.addScriptTag({ content: C47 });
   await wait(p, 380);
@@ -159,29 +160,49 @@ async function el(p, sel, file) {
 }
 
 const DESKTOP = [
-  ["47a · saved: qwen3.5-4b, not downloaded", "new", "Suggested chip, one Download in #44b's slot"],
-  ["47b · saved: qwen2.5-3b (legacy, installed)", "legacy", "Legacy chip + the facts line + the footnote"],
-  ["47c · 12 GB card — two rows too big", "twelve", "the merge names both rows and this card's figure"],
-  ["47c · this 8 GB card — two rows too big", "legacy", "several rows merge into one line"],
-  ["47d · legacy saved, suggested installed", "nog", "nothing asks you to switch"],
-  ["47d-B · the rejected variant", "ask", "a one-time line + Use … (variant B)"],
-  ["47e · the worker's llama.cpp is too old", "old", "3.5 rows listed, greyed, one rebuild sentence"],
+  ["47a · five rows, no Legacy group", "pick5", "Suggested on 3.5-2B; the two 9B rows are blocked"],
+  ["47a · the 4B is listed, with its cost", "fourb", "not Suggested; ~4.2 GB at 16K, ~5.8 GB at 32K"],
+  ["47a · nothing downloaded yet", "new", "Suggested 2B, Download in the one action slot"],
   ["47a · downloading the suggested model", "dl", "Cancel replaces Download, progress under the row"],
-  ["47a · the suggested model, installed and loaded", "suggloaded", "chip + status + Remove on one row"],
-  ["47f · Remove from disk (installed, idle)", "rmidle", "the action sits at the row's right end"],
+  ["47a · installed and loaded", "suggloaded", "chip + status + Remove on one row"],
+  ["47c · two 9B rows are too big for this card", "pick5", "one merged sentence, the two 9B names, `at least 12 GB`"],
+  ["47c · a 12 GB card takes both 9B rows", "twelve", "nothing is blocked; the tick is off + why"],
+  ["47e · the worker's llama.cpp is too old", "old", "all five rows listed, greyed, one rebuild sentence"],
+  ["47f · installed, idle", "rmidle", "the action sits at the row's right end"],
   ["47f · confirm", "rmconfirm", "the row asks once; Cancel / Remove"],
   ["47f-A · loaded (recommended): Unload in the slot", "rmunload", "one click unblocks Remove"],
-  ["47f-B · loaded: reason only", "rmlocked", "no action; it unloads 5 min after the last clean-up"],
-  ["47f · downloading the model itself", "rmdl", "blocked while the download runs"],
   ["47f · removed", "rmdone", "Not downloaded + `Removed — 2.0 GB freed.` + Download"],
 ];
+// Owner decision 2026-10-26 (Qwen2.5 gone): the community distills and the migration off 2.5.
+const MIGRATE = [
+  ["3.8 rows blocked — no thinking suppression yet", "distill", "one sentence for the cause, the rows stay listed"],
+  ["post-strip: the same rows are available", "distill-ok", "`experimental` tag + what it may do"],
+  ["a 3.8 model saved", "distill-saved", "`Community distill · English only` under the facts"],
+  ["migration · the old model is kept", "migrate", "`…is kept until this one is ready.` + Remove once safe"],
+  ["migration · downloading the new model", "migrate-dl", "clean-ups still use the old model"],
+  ["migration · the old model removed", "migrate-done", "`Removed the old model — 2.0 GB freed.`"],
+];
+const CTX_DESKTOP = [
+  ["47g · the Context row, with `Custom…`", "ctx", "the presets stay; a fourth option opens the panel"],
+  ["47g · Custom… open — 40K fits", "ctxpanel", "estimate from the model's own slope, Apply on"],
+  ["47g · Custom… 64K — does not fit", "ctxbig", "+8.4 GB estimated, needs 10.0 GB of 8.0 → Apply off"],
+  ["47g · past the model's maximum", "ctxrange", "300K on a 256K model — never clamped, Apply off"],
+  ["47g · applied and measured", "ctxmeasured", "no (estimated) once this card has run it"],
+  ["47g · the worker refused the reload (507)", "ctx507", "the old context stays; two ways out"],
+];
+const CTX_PHONE = [
+  ["47g · Custom… open", "ctxpanel", "input 40 px, estimate wraps, buttons split"],
+  ["47g · does not fit", "ctxbig", "the reason is a sentence, Apply off"],
+  ["47g · applied (custom)", "ctxmeasured", "the option label says (custom)"],
+];
 const PHONE = [
-  ["47a · suggested, not downloaded", "new", "chip under the 40 px select, Download right"],
-  ["47b · legacy saved (daily)", "legacy", "facts + footnote wrap, no sideways scroll"],
+  ["47a · five rows, Suggested 2B", "pick5", "chip under the 40 px select, Download right"],
+  ["47a · the 4B, listed not suggested", "fourb", "its cost line wraps under the facts"],
+  ["47a · nothing downloaded", "new", "facts wrap, no sideways scroll"],
   ["47e · runtime too old", "old", "the rebuild line wraps to two lines"],
-  ["47f-A · loaded: Unload unblocks Remove", "rmunload", "the slot holds the one action"],
+  ["3.8 rows blocked", "distill", "the reasoning sentence wraps under the facts"],
+  ["migration · the old model kept", "migrate", "the keep line + Remove under the facts"],
   ["47f · Remove from disk + confirm", "rmconfirm", "the confirm spans the row"],
-  ["47f · removed", "rmdone", "the way back is Download"],
 ];
 
 (async () => {
@@ -321,6 +342,36 @@ const PHONE = [
       await ctx.close();
     }
 
+    if (want("migrate")) {
+      const { ctx, p } = await open(theme, BIG);
+      const shots = [];
+      for (const [label, state, note] of MIGRATE) {
+        if (shots.length) {
+          await p.reload({ waitUntil: "load" });
+          await wait(p, 1800);
+          await p.evaluate((t) => {
+            document.documentElement.dataset.theme = t;
+          }, theme);
+          const sel = await p.evaluate(() => document.querySelector("#tmcard .seg button:nth-child(3)")?.getAttribute("aria-pressed"));
+          if (sel !== "true") {
+            await p.click("#tmcard .seg button:nth-child(3)");
+            await wait(p, 1200);
+          }
+        }
+        await inject(p, state);
+        const f = await el(p, "#tmcard", path.join(OUT, `tmp-m-${state}-${theme}.png`));
+        if (f) shots.push([label, f, note]);
+      }
+      await grid(
+        path.join(OUT, `47-migrate-2560-${theme}.png`),
+        2270 * 2 + 60,
+        2,
+        shots,
+        "Owner decision 2026-10-26: Qwen2.5 is gone from the registry. The three 3.8 rows are community distills (English only); while thinking suppression is not shipped they are blocked with one sentence, and after it ships they are usable with an `experimental` tag. The migration cells show the old 2.5 file being kept until the new model is ready, then removed. Sizes and loaded figures are SAMPLE DATA at the 16K default; the card, GPU and 8.0 GB are the real machine.",
+      );
+      await ctx.close();
+    }
+
     if (want("statesphone")) {
       const { ctx, p } = await open(theme, PH);
       // Full page from the top: un-stick the bars so no sticky copy is drawn mid-page, and no card is cut.
@@ -349,6 +400,67 @@ const PHONE = [
         2,
         shots,
         "390 px, 2×, the real card. scrollWidth = clientWidth = 390 in every cell.",
+      );
+      await ctx.close();
+    }
+  }
+  for (const theme of ["light", "dark"]) {
+    if (want("ctx")) {
+      const { ctx, p } = await open(theme, BIG);
+      const shots = [];
+      for (const [label, state, note] of CTX_DESKTOP) {
+        if (shots.length) {
+          await p.reload({ waitUntil: "load" });
+          await wait(p, 1800);
+          await p.evaluate((t) => {
+            document.documentElement.dataset.theme = t;
+          }, theme);
+          const sel = await p.evaluate(() => document.querySelector("#tmcard .seg button:nth-child(3)")?.getAttribute("aria-pressed"));
+          if (sel !== "true") {
+            await p.click("#tmcard .seg button:nth-child(3)");
+            await wait(p, 1200);
+          }
+        }
+        await inject(p, state);
+        const f = await el(p, "#tmcard", path.join(OUT, `tmp-c-${state}-${theme}.png`));
+        if (f) shots.push([label, f, note]);
+      }
+      await grid(
+        path.join(OUT, `47-ctx-2560-${theme}.png`),
+        2270 * 2 + 60,
+        2,
+        shots,
+        "47g · Context: presets + Custom (native max), owner 2026-10-26 — supersedes the fixed 44f 8K/16K/32K list. The saved model in these cells is qwen3.5-4b (256K native, sample data), which is why the preset costs are higher than the 3B's in the other sheets. The slope, the cap and the free-VRAM figure are the worker's; the card only formats them.",
+      );
+      await ctx.close();
+    }
+    if (want("ctxphone")) {
+      const { ctx, p } = await open(theme, PH);
+      await p.addStyleTag({ content: ".top, .mtabs, .stbar { position: static !important; }" }).catch(() => {});
+      const shots = [];
+      for (const [label, state, note] of CTX_PHONE) {
+        if (shots.length) {
+          await p.reload({ waitUntil: "load" });
+          await wait(p, 1800);
+          await p.evaluate((t) => {
+            document.documentElement.dataset.theme = t;
+          }, theme);
+          const sel = await p.evaluate(() => document.querySelector("#tmcard .seg button:nth-child(3)")?.getAttribute("aria-pressed"));
+          if (sel !== "true") {
+            await p.click("#tmcard .seg button:nth-child(3)");
+            await wait(p, 1200);
+          }
+        }
+        await inject(p, state);
+        const f = await el(p, "#tmcard", path.join(OUT, `tmp-cp-${state}-${theme}.png`));
+        if (f) shots.push([label, f, note]);
+      }
+      await grid(
+        path.join(OUT, `47-ctx-390-${theme}.png`),
+        716 * 2 + 60,
+        2,
+        shots,
+        "47g at 390 px: the select is 40 px, the panel is full width, the input is 40 px with its K suffix, the estimate wraps to two lines and the buttons split the width. scrollWidth = clientWidth = 390.",
       );
       await ctx.close();
     }

@@ -478,3 +478,25 @@ the only change in the card is what `Add worker` opens. #46–#49 untouched.
 **Owner, 2026-10-26:** **#50i approved as mandatory** — the setup card polls every 1 s and patches in place
 (live steps, detail, log, elapsed, `● Live`, `Reconnecting…`); a **static/refresh-only progress card is
 rejected**. Implementation must be live, not frames.
+
+## #51 — System: split **Wording** into **Dictionary** + **Wording** — **proposed, awaiting owner**
+
+Design only, 2026-10-26: no `web/`, `app/`, `worker/` or `docs/` change; nothing built, nothing committed. Six tabs:
+`This machine · Workers & models (n) · Documents · Storage & access · Dictionary (terms) · Wording`.
+Spec `mockups/p51-system-tabs.md`, sheet `mockups/p51-system-tabs.html`, prototype `changes/51-system-tabs.js`,
+captures `review-out/p51-system-tabs/` (2×, 2560×1440 + 390×844, light + dark) and `measure.json` — every number below is
+measured on the real console at `:8010`. Terms and suggestions on screen are **sample data** (the owner's list is empty).
+
+| # | Change | Decision | Owner's note |
+|---|---|---|---|
+| 51a | **Phone 390 px layout = the shipped wrap (A), no CSS.** Measured: five tabs **already** take 3 rows / 138 px (Wording alone on row 3, 348 px wide), so six tabs are **also 3 rows / 138 px** — 2 + 2 + 2 at 172 px, **0 px of extra height**. Rejected with numbers: **B** 3 per row at 12.5 px → still 3 rows/138 px, ragged 2 + 3 + 1 (*Workers & models 1* needs ~130 px of a ~112 px third); **C** one scrolling row → 50 px tall but 707 px of tabs in a 356 px window, **351 px hidden**, Dictionary and Wording both off-screen. Pills 40 px, pitch 44, no horizontal page scroll (390 = 390); chip in the active pill **5.17:1** light / **7.84:1** dark (#33b holds), idle chip 4.56 / 5.28. | **proposed** | |
+| 51b | **Desktop 2560 px: six tabs in one row.** Bar 2328 px; strip **705 → 812 px** (+107, 35 % of the bar), still one row 46 px, page height unchanged. Pills 125 · 178 · 111 · 151 · **126 (*Dictionary 12*)** · 91; both chips stay inside their pill, 7 px after the label, mono 10.5 px. *Dictionary* inherits the chip slot *Wording* had. **Narrow desktop band (measured, `51-strip-1024-light.png`):** at a ≈950–1085 px window the strip needs a second row where five tabs fitted on one — 1024 px is 46 px/1 row today, **86 px/2 rows** after (+40), one row again from 1088 px; clipping or sideways scroll: none. Recommendation: accept, no CSS (a smaller pill padding would only move the band). | **proposed** | |
+| 51c | **The two panels.** **Dictionary** = the approved Vocabulary card as-is (list, add row, filter/import/export, budget meter, *Suggested from your edits*, footnote) at **half width**, as it renders today — a lone half-width card is the shipped Storage & access pattern, and a full-width row (2328 px) would strand each switch far from its term. **Wording** = Text model + Clean up **side by side** (1135 × 478 and 1135 × 83) instead of stacked in the right column with the left empty; stacked below 1181 px (709 then 124 at 390). Alternative for the empty right half: promote the card footnote into a short *Where terms are used* card (new content — needs its own yes). | **proposed** | |
+| 51d | **Copy.** Visible change = the tab label (`Wording 12` → `Dictionary 12`) plus the card heading: **B — heading becomes `Dictionary`** (recommended; tab and box agree, which is already how *This machine* reads), vs **A — keep `Vocabulary`** (as approved in #33, zero string change, two words for one box) vs **C — `Terms`**. The note *names and words Whisper gets wrong* stays either way; dropping the heading is not offered (every card has one, it is the panel's accessible name, the Filter/Import/Export row lives there). Nothing else the owner reads names the tab for vocabulary. Stays **Wording**: `CleanupPage` “download it in System → Wording” / “Open System → Wording”, `Cleanup` “Set one up in Wording…”, `app/cleanup.py` (cloud switch, base_url), `app/translate.py` (text model — says *Settings*, could become *System*), API-CONTRACT. Changes to comments/tests/docs only (`api/types.ts`, `store.ts`, `Vocabulary.tsx`, `styles.css` §33, vocabulary test, HANDOFF/P38-PLAN/checklist/README). | **proposed** | |
+| 51e | **Ids and deep links.** New id `dictionary` **before** `text`; **`text` is kept for Wording**, so `#/system?tab=text` and every in-app `systemTab("text")` link keep landing on the text model, and a remembered `system.tab="text"` needs no migration. `?tab=dictionary` → Dictionary; unknown → This machine as today; `?providers` → Documents; **no URL rewrite** in the UI. | **proposed** | |
+
+Not approved by this document. Answers recorded one change at a time.
+
+Open questions: (1) 51a A/B/C — A recommended and free; (2) the Dictionary card half or full width, or the *Where terms are used*
+card (51c); (3) heading `Dictionary` / `Vocabulary` / `Terms` (51d); (4) tab order Dictionary → Wording (drawn, follows the old card
+order) or the reverse; (5) phone targets stay 40 px (shipped) or move to 44 px for the whole strip.

@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#50 · Remote worker setup — review sheet</title>
+<style>
+  :root {
+    --doc:#f6f7f9; --card:#ffffff; --ink:#0e1626; --ink-2:#131b2b; --muted:#667085; --faint:#5f6b7e;
+    --line:#e3e6ec; --line-2:#d3d8e2; --primary:#2563eb; --primary-soft:#eef4ff; --primary-soft-border:#c7dbff;
+    --on-primary:#ffffff; --inset:#f1f3f6; --green:#12855b; --green-soft:#e7f7f0; --green-ink:#0b7a53;
+    --amber:#b54708; --amber-soft:#fffaeb; --red:#c4320a; --red-soft:#fef3f2; --seg-track:#e9ecf1; --seg-text:#3b4556;
+    --btn-border:#838b9b; --accent:#2563eb; --code:#f1f3f6;
+    --mono:"DejaVu Sans Mono", ui-monospace, monospace; --sans:"DejaVu Sans", system-ui, -apple-system, sans-serif;
+  }
+  html[data-theme="dark"] {
+    --doc:#0d1117; --card:#121722; --ink:#e8edf6; --ink-2:#d5dbe6; --muted:#a3adbf; --faint:#8b95a7;
+    --line:#232a38; --line-2:#2e3647; --primary:#7aa7ff; --primary-soft:#16233c; --primary-soft-border:#24395f;
+    --on-primary:#0b1220; --inset:#171d2a; --green:#34d399; --green-soft:#10261f; --green-ink:#34d399;
+    --amber:#fbbf24; --amber-soft:#2a2112; --red:#f87171; --red-soft:#2a1518; --seg-track:#1b2230; --seg-text:#c3cbd8;
+    --btn-border:#646e83; --accent:#7aa7ff; --code:#171d2a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:var(--doc); color:var(--ink); font:13px/1.5 var(--sans); }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 26px 22px 70px; }
+  h1 { font-size: 23px; margin: 0 0 4px; letter-spacing: -.2px; }
+  h2 { font-size: 17px; margin: 34px 0 2px; }
+  h2 .n { color: var(--accent); font-family: var(--mono); font-size: 14px; margin-right: 8px; }
+  h3 { font-size: 13.5px; margin: 16px 0 6px; }
+  p { margin: 0 0 10px; color: var(--ink-2); }
+  .sub { color: var(--muted); font-size: 12.5px; }
+  .tag { display:inline-flex; align-items:center; height:20px; padding:0 8px; border-radius:999px; background:var(--green-soft);
+         color:var(--green-ink); font-weight:700; font-size:11px; letter-spacing:.03em; text-transform:uppercase; }
+  .tag.warn { background: var(--amber-soft); color: var(--amber); }
+  .meta { display:flex; gap:18px; flex-wrap:wrap; border:1px solid var(--line); border-radius:10px; background:var(--card); padding:12px 14px; margin:14px 0 0; }
+  .meta div { font-size:12px; color:var(--muted); } .meta b { display:block; color:var(--ink); font-size:12.5px; }
+  .banner { border:1px solid var(--line); border-left:3px solid var(--accent); background:var(--card); border-radius:0 8px 8px 0; padding:10px 13px; margin:14px 0 0; font-size:12.5px; color:var(--ink-2); }
+  .banner.warn { border-left-color: var(--amber); }
+  table { border-collapse: collapse; width:100%; font-size:12.5px; margin:8px 0 4px; }
+  th, td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:11px; letter-spacing:.05em; text-transform:uppercase; color:var(--faint); font-weight:700; }
+  td.q { width:104px; color:var(--faint); font-weight:600; }
+  code { font-family:var(--mono); font-size:11.5px; background:var(--code); border-radius:4px; padding:1px 4px; }
+  .mono { font-family: var(--mono); font-size: 11.5px; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  .box { border:1px solid var(--line); border-radius:10px; background:var(--card); padding:12px 14px; }
+  .box .lbl { font-size:11px; letter-spacing:.05em; text-transform:uppercase; color:var(--faint); font-weight:700; margin-bottom:8px; }
+  .box .lbl.new { color: var(--accent); }
+  .q { border-top:1px solid var(--line); margin:12px 0 0; padding:10px 0 0; font-weight:600; font-size:13px; }
+  .q span { font-weight:400; color:var(--muted); }
+  .toggle { position:fixed; right:16px; top:14px; z-index:9; }
+  .toggle button { height:30px; padding:0 11px; border-radius:8px; border:1px solid var(--line-2); background:var(--card);
+                   color:var(--ink); font:600 12px var(--sans); cursor:pointer; }
+  ul { margin:6px 0 10px 18px; padding:0; } li { margin:3px 0; color:var(--ink-2); }
+  @media (max-width: 860px) { .two { grid-template-columns:1fr; } .wrap { padding:18px 14px 60px; } }
+
+  /* the dialog, at 1× */
+  .mdlg { width: 470px; border:1px solid var(--line); border-radius:11px; overflow:hidden; background:var(--card);
+          box-shadow:0 14px 34px rgba(16,24,40,.12); }
+  .mdlg.wide { width: 100%; max-width: 520px; }
+  .mdlg .h { display:flex; align-items:center; gap:8px; padding:9px 10px; border-bottom:1px solid var(--line); }
+  .mdlg .h b { font-size:12.5px; }
+  .mdlg .h .step { margin-left:auto; font-size:9.5px; font-weight:600; color:var(--muted); background:var(--inset);
+                   border:1px solid var(--line); border-radius:99px; padding:1px 7px; }
+  .mdlg .b { padding:11px 12px; }
+  .mdlg .f { display:flex; align-items:center; gap:8px; padding:9px 12px; border-top:1px solid var(--line); }
+  .mdlg .f .sp { flex:1; }
+  .mdlg h4 { margin:0 0 3px; font-size:12.5px; }
+  .mdlg .s { margin:0 0 10px; font-size:11px; color:var(--muted); }
+  .msrc { display:flex; gap:9px; align-items:flex-start; padding:9px 10px; border:1px solid var(--line); border-radius:7px; margin-bottom:7px; }
+  .msrc.on { border-color:var(--primary); background:var(--primary-soft); }
+  .msrc b { display:block; font-size:11.5px; } .msrc.on b { color:var(--primary); }
+  .msrc small { display:block; font-size:10.5px; color:var(--muted); line-height:1.4; }
+  .msrc .eta { margin-left:auto; flex:none; font-size:9.5px; color:var(--muted); text-align:right; }
+  .mlink { display:inline-flex; gap:5px; font-size:10.5px; font-weight:600; color:var(--primary); }
+  .mcmd { position:relative; margin:0 0 8px; padding:8px 10px; border-radius:6px; background:var(--inset);
+          border:1px solid var(--line); font:10.5px/1.5 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; }
+  .mcmd .cp { position:absolute; top:5px; right:5px; font-size:9.5px; font-weight:600; color:var(--muted);
+              border:1px solid var(--btn-border); border-radius:4px; padding:0 5px; background:var(--card); }
+  .mcode { display:flex; align-items:center; gap:6px; font-size:11px; color:var(--muted); margin:0 0 8px; }
+  .mcode b { font:700 12.5px var(--mono); letter-spacing:.05em; color:var(--ink); }
+  .mcode .exp { margin-left:auto; }
+  .mnote { display:flex; gap:7px; padding:8px 9px; border-radius:6px; background:var(--amber-soft);
+           border:1px solid color-mix(in srgb, var(--amber) 34%, var(--border)); font-size:10.5px; line-height:1.45; color:var(--ink-2); }
+  .mwait { display:flex; align-items:center; gap:7px; margin-top:9px; font-size:11px; color:var(--ink-2); }
+  .msteps { list-style:none; margin:0 0 9px; padding:0; }
+  .msteps li { display:flex; align-items:center; gap:8px; padding:3px 0; font-size:11px; color:var(--faint); }
+  .msteps li .g { width:13px; height:13px; border-radius:50%; border:1.5px solid var(--line-2); flex:none; display:grid; place-items:center; font-size:8px; }
+  .msteps li.done { color:var(--green-ink); } .msteps li.done .g { border-color:var(--green); background:var(--green-soft); }
+  .msteps li.now { color:var(--ink); font-weight:600; } .msteps li.now .g { border-color:var(--primary); border-top-color:transparent; }
+  .mlog { padding:8px 10px; border-radius:6px; background:var(--inset); border:1px solid var(--line);
+          font:10px/1.55 var(--mono); color:var(--ink-2); white-space:pre; overflow:hidden; }
+  .mlog .d { color:var(--faint); } .mlog .ok { color:var(--green-ink); }
+  .mdone { display:flex; align-items:center; gap:9px; padding:9px 10px; border:1px solid var(--line); border-radius:6px; background:var(--inset); margin-bottom:9px; }
+  .mdone .fic { width:26px; height:26px; border-radius:7px; display:grid; place-items:center; background:var(--green-soft); color:var(--green-ink); flex:none; }
+  .mdone b { display:block; font-size:11.5px; } .mdone .m { font-size:10.5px; color:var(--muted); font-family:var(--mono); }
+  .mdone .x { margin-left:auto; font:10.5px var(--mono); color:var(--muted); }
+  .mfail { display:flex; gap:9px; align-items:flex-start; }
+  .mfail .fic { width:24px; height:24px; border-radius:7px; display:grid; place-items:center; background:var(--red-soft); color:var(--red); flex:none; font-weight:700; }
+  .mfail h4 { margin:1px 0 2px; font-size:12px; } .mfail p { margin:0; font-size:11px; color:var(--ink-2); }
+  .mbtn { height:22px; padding:0 9px; border:1px solid var(--btn-border); border-radius:5px; font-size:10.5px; display:inline-flex; align-items:center; background:var(--card); }
+  .mbtn.pri { background:var(--primary); border-color:var(--primary); color:var(--on-primary); font-weight:600; }
+</style>
+</head>
+<body>
+<div class="toggle"><button id="tt" type="button">Dark</button></div>
+<div class="wrap">
+
+<h1>#50 · Remote worker setup</h1>
+<p class="sub">Design review sheet · 2026-10-26 · <span class="tag">approved 2026-10-26</span> · design only — nothing built</p>
+
+<div class="meta">
+  <div><b>Spec</b>p50-remote-worker.md</div>
+  <div><b>Decisions</b>p50-remote-worker-decisions.md (50a–50h + the five answers)</div>
+  <div><b>Prototype</b>changes/50-remote-worker.js (20 states)</div>
+  <div><b>Captures</b>review-out/p50-remote-worker/ — 2×, light + dark</div>
+</div>
+
+<div class="banner warn">
+  <b>Sample data.</b> <code>KITE-7M42</code>, <code>192.168.1.50:8010</code>, <code>192.168.1.60:9001</code>,
+  <code>whisper-gpu</code>, <code>RTX 3060 · 12 GB</code>, <code>23.8×</code>, <code>1.2 GB</code>, <code>29:41</code>
+  and every log line are <b>invented</b>. The card, the shipped worker row, the app shell and the shipped form are
+  real. <b>The fourteen failure sentences are written for this mockup</b> — the architect's copy wins.
+</div>
+
+<h2><span class="n">50a</span>The entry — one button becomes three ways in</h2>
+<div class="two">
+  <div class="box">
+    <div class="lbl">CURRENT · the card today</div>
+    <div class="mdlg wide" style="max-width:100%">
+      <div class="b" style="padding:12px">
+        <div style="display:flex;align-items:center;gap:8px;font-size:11.5px;margin-bottom:8px">
+          <b>Workers</b><span class="s" style="margin:0">which machine transcribes</span>
+        </div>
+        <div style="border:1px solid var(--line);border-radius:6px;padding:8px 9px;font-size:10.5px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <b>GPU worker (this machine)</b><span style="color:var(--muted)">OpenAI-compatible</span>
+          <span style="margin-left:auto;color:var(--green-ink);font-weight:600">● ready 44 ms</span>
+        </div>
+        <div style="margin-top:8px"><span class="mbtn">+ Add worker</span></div>
+        <p class="s" style="margin-top:8px">One button, one form: you need the URL and the token first.</p>
+      </div>
+    </div>
+  </div>
+  <div class="box">
+    <div class="lbl new">NEW · the chooser</div>
+    <div class="mdlg">
+      <div class="h"><b>Add a worker</b><span class="step" style="visibility:hidden">x</span><span style="margin-left:auto;color:var(--muted)">✕</span></div>
+      <div class="b">
+        <h4>How do you want to add a worker?</h4>
+        <p class="s">A worker is a machine that does the transcribing. It can be this one, or another one on your network.</p>
+        <label class="msrc on"><span style="color:var(--primary)">●</span><span><b>Set up automatically</b><small>We print one command; the other machine installs the worker and calls back here.</small></span><span class="eta">~10 min · PC GPU<br>~3 min · Mac</span></label>
+        <label class="msrc"><span style="color:var(--btn-border)">○</span><span><b>I already run a worker</b><small>Paste its URL and token — the same fields as today.</small></span></label>
+        <span class="mlink">Run this app on the worker machine itself → Set up this machine</span>
+      </div>
+      <div class="f"><span class="mbtn">Cancel</span><span class="sp"></span><span class="mbtn pri">Continue</span></div>
+    </div>
+  </div>
+</div>
+<p class="q">50a · chooser instead of a form <span>(approved)</span></p>
+
+<h2><span class="n">50b · 50c</span>The wizard — one command, six steps</h2>
+<div class="two">
+  <div class="box">
+    <div class="lbl new">Step 1 · the command and the code</div>
+    <div class="mdlg">
+      <div class="h"><b>Add a worker</b><span class="step">Step 1 of 6</span><span style="margin-left:2px;color:var(--muted)">✕</span></div>
+      <div class="b">
+        <h4>Run this on the other machine</h4>
+        <p class="s">Ubuntu 22.04 or newer with an NVIDIA GPU, or a Mac with Python 3.10+.</p>
+        <div class="mcmd"><span class="cp">Copy</span>curl -fsSL http://192.168.1.50:8010/api/worker/install.sh \
+  | sh -s -- --code KITE-7M42</div>
+        <div class="mcode"><span>Code</span><b>KITE-7M42</b><span class="exp">Expires in 29:41</span></div>
+        <div class="mnote"><span>⚠</span><span>Plain HTTP on your LAN: the code pairs that one machine with this app and expires in 30 minutes. Nothing leaves your network.</span></div>
+        <div class="mwait"><span>◌</span>Waiting for that machine…</div>
+      </div>
+      <div class="f"><span class="mbtn">Cancel</span></div>
+    </div>
+  </div>
+  <div class="box">
+    <div class="lbl new">Step 3 of 6 · progress</div>
+    <div class="mdlg">
+      <div class="h"><b>Add a worker</b><span class="step">Step 3 of 6</span><span style="margin-left:2px;color:var(--muted)">✕</span></div>
+      <div class="b">
+        <h4 style="display:flex;align-items:center;gap:8px">whisper-gpu
+          <span style="display:inline-flex;align-items:center;gap:5px;height:18px;padding:0 7px;border-radius:99px;background:var(--green-soft);color:var(--green-ink);font-size:9.5px;font-weight:700;letter-spacing:.04em">● LIVE</span></h4>
+        <p class="s">Setting it up — you can close this window; it carries on.</p>
+        <ul class="msteps">
+          <li class="done"><span class="g">✓</span>Checking the machine</li>
+          <li class="done"><span class="g">✓</span>Installing the worker</li>
+          <li class="now"><span class="g"></span>Starting the worker<span class="mono" style="margin-left:auto;font-weight:400">worker listening on 0.0.0.0:9001</span></li>
+          <li><span class="g"></span>Reaching it from this app</li>
+          <li><span class="g"></span>Downloading the model</li>
+          <li><span class="g"></span>Testing the connection</li>
+        </ul>
+        <div class="mlog"><span class="d">$ docker compose -f worker/docker-compose.yaml up -d</span>
+<span class="ok">✓ image pulled (1.2 GB)</span>
+<span class="ok">✓ container started</span>
+  worker listening on 0.0.0.0:9001
+  gpu: NVIDIA GeForce RTX 3060 · 12.0 GB</div>
+      </div>
+      <div class="f"><span class="mono" style="font-size:10px;color:var(--muted)">step 3 of 6 · 0:42</span><span class="sp"></span><span class="mbtn">▶ Play</span><span class="mbtn">Cancel</span></div>
+    </div>
+  </div>
+</div>
+<table>
+  <tr><th></th><th>Step 1</th><th>Step 2 (progress)</th><th>Step 3 (done)</th></tr>
+  <tr><td class="q">Question</td><td>can you run this one command?</td><td>what is it doing now?</td><td>is it usable?</td></tr>
+  <tr><td class="q">One action</td><td><code>Cancel</code> (the command is the action)</td><td><code>Cancel</code></td><td><code>Make it the default</code></td></tr>
+  <tr><td class="q">Waits on</td><td>the worker calling back with the code</td><td>six worker phases</td><td>a health read + a test transcription</td></tr>
+  <tr><td class="q">The code</td><td>shown, copyable, `Expires in 29:41`</td><td>not shown any more</td><td>never shown</td></tr>
+</table>
+<div class="two" style="margin-top:14px">
+  <div class="box">
+    <div class="lbl new">Polling dropped — the card is kept</div>
+    <div class="mdlg">
+      <div class="h"><b>Add a worker</b><span class="step">Step 2 of 6</span><span style="margin-left:2px;color:var(--muted)">✕</span></div>
+      <div class="b">
+        <h4 style="display:flex;align-items:center;gap:8px">whisper-gpu
+          <span style="display:inline-flex;align-items:center;gap:5px;height:18px;padding:0 7px;border-radius:99px;background:var(--amber-soft);color:var(--amber);font-size:9.5px;font-weight:700;letter-spacing:.04em">● RECONNECTING…</span></h4>
+        <p class="s">Setting it up — you can close this window; it carries on.</p>
+        <ul class="msteps">
+          <li class="done"><span class="g">✓</span>Checking the machine</li>
+          <li class="now"><span class="g"></span>Installing the worker<span class="mono" style="margin-left:auto;font-weight:400">62% · 0.8 / 1.2 GB</span></li>
+          <li><span class="g"></span>Starting the worker</li>
+          <li><span class="g"></span>Reaching it from this app</li>
+          <li><span class="g"></span>Downloading the model</li>
+          <li><span class="g"></span>Testing the connection</li>
+        </ul>
+        <p class="mnote" style="margin-top:8px"><span>⚠</span><span>Lost contact with the app — retrying every 2 s. The setup carries on; nothing is lost.</span></p>
+      </div>
+      <div class="f"><span class="mono" style="font-size:10px;color:var(--muted)">step 2 of 6 · 0:48</span><span class="sp"></span><span class="mbtn">Cancel</span></div>
+    </div>
+  </div>
+  <div class="box">
+    <div class="lbl">How it stays live (50i)</div>
+    <table style="margin:0">
+      <tr><td class="q">Transport</td><td><b>polling</b>, not SSE</td></tr>
+      <tr><td class="q">Interval</td><td><b>1 000 ms</b>; 2 000 ms after 3 failures</td></tr>
+      <tr><td class="q">Endpoint</td><td><code>GET /api/workers/setup/{id}</code></td></tr>
+      <tr><td class="q">Per tick</td><td>steps, the current step's detail, the log tail (append + scroll), the clock</td></tr>
+      <tr><td class="q">Stops</td><td>last step, Cancel, close, code expiry</td></tr>
+      <tr><td class="q">If it drops</td><td><code>Reconnecting…</code>, steps frozen, card kept</td></tr>
+    </table>
+  </div>
+</div>
+<p class="q">50b · printed command + expiring code · 50c · six steps + log tail · 50i · live progress <span>(approved)</span></p>
+
+<h2><span class="n">50d · 50e · 50f</span>Done, the manual path, this machine</h2>
+<div class="two">
+  <div class="box">
+    <div class="lbl new">Done — proposes, never imposes</div>
+    <div class="mdlg">
+      <div class="h"><b>Add a worker</b><span style="margin-left:auto;color:var(--muted)">✕</span></div>
+      <div class="b">
+        <h4>Worker ready</h4>
+        <p class="s">It is in your list and healthy — this app will use it when the default is set.</p>
+        <div class="mdone"><span class="fic">✓</span><span><b>whisper-gpu</b><span class="m">192.168.1.60:9001 · RTX 3060 · 12 GB</span></span><span class="x">23.8×</span></div>
+        <div class="mnote"><span>⚠</span><span>The worker answers over plain HTTP on your LAN. Keep it on a trusted network, or put it behind TLS.</span></div>
+      </div>
+      <div class="f"><span class="mbtn">Close</span><span class="sp"></span><span class="mbtn pri">Make it the default</span></div>
+    </div>
+  </div>
+  <div class="box">
+    <div class="lbl new">Manual path — the shipped form, unchanged</div>
+    <div class="mdlg">
+      <div class="h"><b>Add a worker</b><span class="step" style="visibility:hidden">x</span><span style="margin-left:auto;color:var(--muted)">✕</span></div>
+      <div class="b">
+        <h4>Connect to a worker that is already running</h4>
+        <p class="s">The worker's URL, plus its token if it has one.</p>
+        <div style="display:grid;grid-template-columns:88px 1fr;gap:6px 10px;font-size:11px;margin-bottom:9px">
+          <span style="color:var(--muted)">Name</span><span>Studio PC</span>
+          <span style="color:var(--muted)">Kind</span><span>Native worker · OpenAI-compatible</span>
+          <span style="color:var(--muted)">URL</span><span class="mono">http://192.168.1.60:9001</span>
+          <span style="color:var(--muted)">Worker token</span><span class="mono">saved 4f1c · leave empty to keep</span>
+        </div>
+        <div class="mnote" style="margin-top:9px"><span>⚠</span><span>The token travels in plain HTTP on your LAN unless the worker is behind TLS. Anyone on the network can read it.</span></div>
+      </div>
+      <div class="f"><span class="mbtn">Back</span><span class="sp"></span><span class="mbtn pri">Save worker</span></div>
+    </div>
+  </div>
+</div>
+<p class="q">50d · the done row + <code>Make it the default</code> · 50e · the manual fields · 50f · <code>Set up this machine</code> <span>(approved)</span></p>
+
+<h2><span class="n">§</span>Failures — one sentence, one action</h2>
+<div class="two">
+  <div class="box">
+    <div class="lbl new">A prerequisite is missing</div>
+    <div class="mdlg">
+      <div class="h"><b>Add a worker</b><span style="margin-left:auto;color:var(--muted)">✕</span></div>
+      <div class="b">
+        <div class="mfail"><span class="fic">!</span><div><h4>Docker isn't installed on that machine.</h4>
+          <p>The worker runs in Docker. Install Docker on it, then run the command again.</p></div></div>
+      </div>
+      <div class="f"><span class="mbtn">Close</span><span class="sp"></span><span class="mbtn pri">Copy the command</span></div>
+    </div>
+  </div>
+  <div class="box">
+    <div class="lbl new">The two ends cannot see each other</div>
+    <div class="mdlg">
+      <div class="h"><b>Add a worker</b><span style="margin-left:auto;color:var(--muted)">✕</span></div>
+      <div class="b">
+        <div class="mfail"><span class="fic">!</span><div><h4>The worker started, but this app can't reach it.</h4>
+          <p>Port 9001 is probably blocked: open it on that machine's firewall, or check that both machines are on the same network.</p></div></div>
+        <div class="mlog" style="margin-top:9px"><span class="d">$ curl -s 192.168.1.60:9001/health</span>
+<span class="d">curl: (7) Failed to connect</span></div>
+      </div>
+      <div class="f"><span class="mbtn">Close</span><span class="sp"></span><span class="mbtn pri">Try again</span></div>
+    </div>
+  </div>
+</div>
+<table>
+  <tr><th>State</th><th>Heading</th><th>Action</th></tr>
+  <tr><td class="q">fail-docker</td><td><code>Docker isn't installed on that machine.</code></td><td><code>Copy the command</code></td></tr>
+  <tr><td class="q">fail-compose</td><td><code>Docker is there, but the compose plugin isn't.</code></td><td><code>Copy the command</code></td></tr>
+  <tr><td class="q">fail-nvidia</td><td><code>No NVIDIA driver on that machine.</code></td><td><code>Copy the command</code></td></tr>
+  <tr><td class="q">fail-toolkit</td><td><code>The NVIDIA container toolkit is missing.</code></td><td><code>Copy the command</code></td></tr>
+  <tr><td class="q">fail-driver</td><td><code>That driver is too old.</code> (525.60.13 or newer; it reports 470.82)</td><td><code>Copy the command</code></td></tr>
+  <tr><td class="q">fail-port</td><td><code>Port 9001 is already in use on that machine.</code></td><td><code>Copy the command</code></td></tr>
+  <tr><td class="q">fail-disk</td><td><code>That machine has 1.8 GB free; the worker needs 6 GB.</code></td><td><code>Copy the command</code></td></tr>
+  <tr><td class="q">fail-firewall</td><td><code>The worker started, but this app can't reach it.</code></td><td><code>Try again</code></td></tr>
+  <tr><td class="q">fail-code</td><td><code>That code isn't valid any more.</code></td><td><code>Copy a new command</code></td></tr>
+  <tr><td class="q">fail-cancelled</td><td><code>Setup was cancelled on that machine.</code> (the installer rolls back)</td><td><code>Copy the command</code></td></tr>
+  <tr><td class="q">fail-lost</td><td><code>Lost contact with that machine.</code></td><td><code>Try again</code></td></tr>
+  <tr><td class="q">fail-mac-python</td><td><code>That Mac has Python 3.9.</code></td><td><code>Copy the command</code></td></tr>
+  <tr><td class="q">wait-mac-fw</td><td><code>Approve the prompt on that Mac.</code> (waiting, spinner)</td><td><code>Cancel</code></td></tr>
+  <tr><td class="q">fail-loopback</td><td><code>This app is only reachable on 127.0.0.1.</code></td><td><code>Copy the command</code></td></tr>
+</table>
+
+<h2><span class="n">§</span>Phone (390) and measurements</h2>
+<div class="two">
+  <div class="box">
+    <div class="lbl new">The bottom sheet</div>
+    <p class="sub" style="margin:0">The dialog becomes the app's sheet; the command wraps
+    (<code>overflow-wrap: anywhere</code>) and <code>Copy</code> moves under it, full width, 32 px. Buttons 40 px.
+    <code>scrollWidth = clientWidth = 390</code>.</p>
+  </div>
+  <div class="box">
+    <div class="lbl">Numbers</div>
+    <table style="margin:0">
+      <tr><td class="q">Dialog</td><td>520 wide · 382 (chooser) / 362 (code) / 453 (progress) / 310 (done) / 262 (failure)</td></tr>
+      <tr><td class="q">Command</td><td>486 × 58 desktop · 356 × 130 phone</td></tr>
+      <tr><td class="q">Steps / log</td><td>486 × 157 · 486 × 96</td></tr>
+      <tr><td class="q">Phone sheet</td><td>390 × 481 (step 1)</td></tr>
+    </table>
+  </div>
+</div>
+
+<h2><span class="n">§</span>Files</h2>
+<table>
+  <tr><th>File</th><th>What</th></tr>
+  <tr><td>mockups/p50-remote-worker.md</td><td>spec: entry, six steps, copy, 14 failures, measurements, checklist</td></tr>
+  <tr><td>mockups/p50-remote-worker-decisions.md</td><td>50a–50h + the five approved answers + what is invented</td></tr>
+  <tr><td>mockups/p50-remote-worker.html</td><td>this sheet</td></tr>
+  <tr><td>changes/50-remote-worker.js</td><td>the prototype, 20 states</td></tr>
+  <tr><td>tools/p50-review.cjs · p50-probe.cjs</td><td>pairs, state sheets, measurements · the live card probe</td></tr>
+  <tr><td>review-out/p50-remote-worker/</td><td>6 pairs + 20 states + 4 phone states, 2×, light + dark</td></tr>
+</table>
+
+<p class="sub" style="margin-top:26px">No file is shared with #46 / #47 / #48 / #49. The wizard is additive: the
+shipped form stays reachable through `I already run a worker`, and the only thing that changes in the card is what
+the `Add worker` button opens.</p>
+
+</div>
+<script>
+  (function () {
+    var root = document.documentElement, btn = document.getElementById("tt");
+    function set(t) { root.dataset.theme = t; btn.textContent = t === "dark" ? "Light" : "Dark"; }
+    set(/[?&]theme=dark\b/.test(location.search) ? "dark" : "light");
+    btn.addEventListener("click", function () { set(root.dataset.theme === "dark" ? "light" : "dark"); });
+  })();
+</script>
+</body>
+</html>

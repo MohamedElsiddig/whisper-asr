@@ -1,7 +1,17 @@
 # #47 Text model · Built-in registry rows — spec (approved 2026-10-26, design only)
 
 > **Approved 2026-10-26.** The owner approved every recommendation in `p47-registry-decisions.md` (47a–47f,
-> Q1–Q5 all option **A**). Design only: still no `web/`, `app/`, `worker/` or `dictate/` change.
+> Q1–Q5 all option **A**). **47g** (Context: presets + `Custom…`, owner addition, same day) is approved too and
+> **supersedes the fixed 44f 8K/16K/32K list**. Design only: still no `web/`, `app/`, `worker/` or `dictate/`
+> change.
+
+> **Registry decision, 2026-10-26 — Qwen2.5 is dropped.** No `Legacy` group and no 2.5 row anywhere (card,
+> picker, downloader). One flat `Current` list: **`qwen3.5-2b` (Suggested)**, `qwen3.5-4b`, `qwen3.5-9b`,
+> **`qwen3.8-4b`**, **`qwen3.8-9b`** (community distills, English only, never `Suggested`). The 3.8 rows are
+> blocked until thinking suppression ships, then usable with an `experimental` tag. Everything else from
+> #47/47g stands. Existing 2.5 installs are migrated (§10c) — the old file is kept until the new model is ready.
+> Captures: `47-states-2560/390-*` (the list, the chips, the reasons, 47f) and `47-migrate-2560-*` (the 3.8 rows
+> and the migration), light + dark, 2×.
 
 > **Renumbered.** This mockup was first drawn as **#46**. The owner assigned #46 to the *Cleaned vs Original
 > side-by-side view*, so everything here is **#47** (`p47-*`, `47a–47f`, `review-out/p47-registry/`). No image
@@ -49,15 +59,18 @@ kv_mb · min_total_mb · installed · download` stay):
 |---|---|---|
 | `key` | string | what `PUT /api/textmodel {builtin_model}` and the download route take (`"3b"`, `"3.5-4b"`). **Explicit** — the card never parses a label to find a family |
 | `short` | string | the name used in a merged reason line (`"9B"`, `"7B"`) |
-| `group` | `"current" \| "legacy"` | which `<optgroup>` it belongs to (`Current` = Qwen3.5, `Legacy` = Qwen2.5) |
-| `status` | `"suggested" \| "legacy" \| "available"` | drives the chip and the legacy footnote |
+| `group` | `"current"` | one group; the field is kept so an older worker cannot break the card, but **no `Legacy` exists** |
+| `status` | `"suggested" \| "available"` | drives the `Suggested` chip (the `Legacy` value is gone) |
+| `distill` | bool | a community distill: the card prints `Community distill · English only` and never marks it `Suggested` |
+| `reasoning` | bool | a thinking model: **blocked** until the strip is shipped, then usable with an `experimental` tag |
 | `suggested` | bool | **only ever `true` on a row that is `supported` and allowed on this card**; the worker picks it, the card never scores models |
 | `supported` | bool | this worker's llama.cpp can load this architecture |
 | `disabled_reason` | string \| null | the backend's own sentence for this row (already shipped for the 7B) |
 | `disk_mb` | number \| null | what `Remove from disk` frees (the file on disk, not the loaded peak) |
 
 **Ordering belongs to the worker**: `models[]` arrives in display order — the suggested row first, then the
-other usable rows by ascending size, then the blocked rows. The card renders that order and **never sorts**,
+other usable rows by ascending size, then the blocked rows (`3.5-9B`, `3.8-9B`, and the 3.8 rows while the strip
+is missing). The card renders that order and **never sorts**,
 just as it never compares `min_total_mb` with `total_mb`.
 
 **What the card must not do:** recompute a band, disable a row the backend allowed, hide a row the backend
@@ -70,10 +83,11 @@ listed, or invent a size. Every number on the row is a published field formatted
 │ [LM Studio ●][Ollama ○][Built-in ●][Cloud ●]                                              │
 │ This card   NVIDIA GeForce RTX 4070 Laptop GPU                                            │
 │             8.0 GB VRAM · fits if Whisper is unloaded                                     │
-│ Model       [qwen2.5-3b-instruct ⌄]  Legacy             ● Not loaded   [Remove from disk] │
-│             2.0 GB on disk · 3.1 GB when loaded · llama.cpp                               │
-│             Still works — kept for older installs.                                        │
-│             Not on this card: 9B and 7B need 16 GB VRAM — this card has 8.0 GB.            │
+│ Model       [qwen3.5-2b-instruct ⌄]  Suggested         ● Loaded       [Remove from disk] │
+│             1.3 GB on disk · 2.3 GB when loaded · llama.cpp                               │
+│             Not on this card: 3.5-9B and 3.8-9B need at least 12 GB VRAM — this card has 8.0 GB. │
+│             A reasoning model — it writes a thinking block before every line, so it is not  │
+│             usable for clean-up yet.                                                        │
 │ Context     [16K · +1.1 GB ⌄]                                                             │
 └──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -81,11 +95,11 @@ listed, or invent a size. Every number on the row is a published field formatted
 | Zone | Content | Notes |
 |---|---|---|
 | `Model` select | every row the backend listed, in its order, in two `<optgroup>`s | a blocked row is `<option disabled>` with its reason as `title` — **and** the reason on the card |
-| chip | `Suggested` · `Legacy` · nothing | describes the **selected** row only; 22 px (24 on phone); never a second action |
+| chip | `Suggested` · `experimental` · nothing | `experimental` only on a community distill that is actually usable (post-strip) |
 | right slot | `Download` / `Cancel` / `Retry download` / `● Loaded` / `● Not loaded` / `Remove from disk` | #44b's one-action rule unchanged; Remove is the only addition (47f) |
 | facts | `<disk> GB on disk · <loaded> GB when loaded · llama.cpp` | loaded figure at the worker's `n_ctx` |
-| legacy footnote | `Still works — kept for older installs.` | only while the saved row is `legacy` |
-| reasons | one line per **cause** (§4) | two causes at most: too big for this card, runtime too old |
+| distill footnote | `Community distill · English only` | only while the saved row is a distill |
+| reasons | one line per **cause** (§4) | three causes at most: too big for this card, a reasoning model without the strip, runtime too old |
 
 **Where the action sits.** Nothing moves: the action slot stays at the right end of the `Model` row, and
 `Remove from disk` is the last item on that line, quiet at rest (muted text, no border), red only on hover or
@@ -98,8 +112,9 @@ Five rows with two blocked models would mean two identical-looking sentences. Th
 
 | Rows blocked | Line on the card |
 |---|---|
-| 1 row too big | the backend's own sentence, verbatim: `9B needs 16 GB VRAM — this card has 12.0 GB.` |
-| 2+ rows too big | `Not on this card: 9B and 7B need 16 GB VRAM — this card has 12.0 GB.` (`short` names, `min_total_mb` / 1000, card = `total_mb`) |
+| 1 row too big | `Not on this card: 3.5-9B needs at least 12 GB VRAM — this card has 8.0 GB.` |
+| 2+ rows too big | `Not on this card: 3.5-9B and 3.8-9B need at least 12 GB VRAM — this card has 8.0 GB.` (`short` names, `min_total_mb` / 1000, card = `total_mb`) |
+| a 3.8 row while the strip is missing | `A reasoning model — it writes a thinking block before every line, so it is not usable for clean-up yet.` (once, whatever the number of rows) |
 | runtime too old, one row | that row's `disabled_reason` verbatim |
 | runtime too old, the whole Current group | `This worker's llama.cpp is too old for the Qwen3.5 models — rebuild the worker.` |
 | runtime too old, some rows | `This worker's llama.cpp is too old for 4B and 9B — rebuild the worker.` |
@@ -111,14 +126,20 @@ stays in the option's `title`, but it is **never the only place** it appears (th
 
 | Where | Text |
 |---|---|
-| Group labels | `Current` · `Legacy` |
-| Chips | `Suggested` · `Legacy` |
+| Group labels | none — one flat list (the `Legacy` group is gone) |
+| Chips | `Suggested` (on `qwen3.5-2b`) · `experimental` (a usable distill) |
+| The 4B, when selected | `~4.2 GB at 16K · ~5.8 GB at 32K — too big to keep Whisper resident.` |
 | Facts | `2.0 GB on disk · 3.1 GB when loaded · llama.cpp` (`· MLX` on a Mac) |
-| Legacy footnote | `Still works — kept for older installs.` |
-| Too big, 1 row | `9B needs 16 GB VRAM — this card has 12.0 GB.` |
-| Too big, 2+ rows | `Not on this card: 9B and 7B need 16 GB VRAM — this card has 8.0 GB.` |
+| Distill footnote | `Community distill · English only` |
+| Post-strip note | `Experimental — it may write a short reasoning block before a line; the clean-up drops it.` |
+| Too big, 1 row | `Not on this card: 3.5-9B needs at least 12 GB VRAM — this card has 8.0 GB.` |
+| Too big, 2+ rows | `Not on this card: 3.5-9B and 3.8-9B need at least 12 GB VRAM — this card has 8.0 GB.` |
+| Reasoning, blocked | `A reasoning model — it writes a thinking block before every line, so it is not usable for clean-up yet.` |
 | Runtime too old | `This worker's llama.cpp is too old for the Qwen3.5 models — rebuild the worker.` |
-| Variant B only (not recommended) | `A newer model is available for this card.` + `Use qwen3.5-4b` |
+| Option text (distill) | `qwen3.8-4b-distill · English only` |
+| Migration, kept | `Your old clean-up model (2.0 GB) is kept until this one is ready.` + `Remove from disk` |
+| Migration, downloading | `Downloading qwen3.5-4b… clean-ups still use qwen2.5-3b.` |
+| Migration, done | `Removed the old model — 2.0 GB freed.` |
 | Remove action (47f) | `Remove from disk` |
 | Remove confirm (47f) | `Remove qwen2.5-3b from disk?` · `Frees 2.0 GB. Your settings and the choice stay.` · `Cancel` · `Remove` |
 | Removed (47f) | `Removed — 2.0 GB freed.` + the slot becomes `Download` |
@@ -144,6 +165,21 @@ stays in the option's `title`, but it is **never the only place** it appears (th
 | 12 | **47f-B** loaded (alternative) | status `● Loaded`, Remove disabled, `In memory — it unloads 5 minutes after the last clean-up.` |
 | 13 | **47f** downloading the model | Remove disabled + `Wait for the download to finish.` |
 | 14 | **47f** removed | `Not downloaded` + `Download`, green `Removed — 2.0 GB freed.`, `Test` disabled |
+| 15 | **47g** the row with `Custom…` | select 32K, `Custom…` in the list (captures `47-ctx-*`) |
+| 16 | **47g** `Custom…` open, 40K | estimate fits, `Apply` on |
+| 17 | **47g** 64K | `needs 10.0 GB — this card has 8.0 GB`, `Apply` off, the 64 stays typed |
+| 18 | **47g** 300K on a 256K model | `This model's maximum is 256K.`, `Apply` off |
+| 19 | **47g** applied and measured | option `40K (custom) · +5.2 GB`, green measured line |
+| 20 | **47g** worker 507 | the old context stays, the worker's sentence + both ways out |
+| 21 | **registry** five rows, no `Legacy` | `Suggested` on `qwen3.5-4b`; the two 9B rows blocked (`47-states-2560-*`) |
+| 22 | **registry** the merged 9B sentence | `Not on this card: 3.5-9B and 3.8-9B need at least 12 GB VRAM — this card has 8.0 GB.` |
+| 23 | **registry** a 12 GB card | nothing is blocked except the 3.8 reasoning pair; the tick is off + why |
+| 24 | **3.8 blocked** | `A reasoning model — …` once, the rows listed and greyed (`47-migrate-2560-*`) |
+| 25 | **3.8 post-strip** | the same rows selectable, `experimental` chip + note when saved |
+| 26 | **3.8 saved** | `Community distill · English only` under the facts, option text `… · English only` |
+| 27 | **migration · kept** | `Your old clean-up model (2.0 GB) is kept until this one is ready.` + quiet `Remove from disk` |
+| 28 | **migration · downloading** | `Downloading qwen3.5-4b… clean-ups still use qwen2.5-3b.` + progress + `Cancel` |
+| 29 | **migration · done** | `Removed the old model — 2.0 GB freed.` |
 
 Phone cells: 47a, 47b, 47e, 47f-A, 47f confirm, 47f removed. Every phone cell: `scrollWidth = clientWidth = 390`.
 
@@ -166,12 +202,16 @@ Phone cells: 47a, 47b, 47e, 47f-A, 47f confirm, 47f removed. Every phone cell: `
 | | Desktop (2560) | Phone (390) |
 |---|---|---|
 | Card today (live, 32K) | 1135 × 478 | 358 × 709 |
-| Card with #47 (5 rows, 16K) | 1135 × 503 | 358 × 757 |
+| Card with #47 (5 rows, no Legacy) | 1135 × 503 | 358 × 774 |
+| Select / Model row (new registry) | 226 × 30 / 123 px | 330 × 40 / 192 px |
 | `Model` row | 98 → **123** px | ~128 → **176** px |
 | Select | 176 × 30 (was 164) | 330 × 40 |
 | Chip | 60 × 22 (`Suggested`) / 54 × 22 (`Legacy`) | 61 × 24 |
 | Row action (`Remove from disk`) | 123 × 28 (the app's `.btn.sm`) | 131 × 36, right-aligned on the status line |
 | Confirm strip (47f) | full row width, 1 line + buttons | full row width, sub wraps to 2 lines |
+| 47i · the 4B's cost line | one muted-amber line under the facts | wraps to two lines |
+| 47g · the Context panel | ≈940 × 96 (full value column) | ≈330 × 150 |
+| 47g · the number field | 78 × 30 (`.num-in`) | 96 × 40 |
 | Page horizontal scroll | none (`2560 = 2560`) | none (`390 = 390`) |
 
 `fmtGB` divides by 1024, so the 3B at 16K reads `3.1 GB when loaded` here while the #44 table says `3.2 GB`
@@ -207,6 +247,95 @@ The app and worker already delete (`DELETE /api/textmodel/builtin/model?model=<k
 - Copy decisions: **`Your settings and the choice stay.`** — the model stays the saved choice, so the row keeps
   its chip and offers `Download`; the card never silently switches to another model.
 
+## 10c · The registry change and the 2.5 migration (owner, 2026-10-26)
+
+**List.** One group, five rows, in the worker's order:
+
+| Row | Option text | Chip | On this 8 GB card |
+|---|---|---|---|
+| `3.5-2b` | `qwen3.5-2b-instruct` | **Suggested** | usable — the one that meets the 32K bar on this card |
+| `3.5-4b` | `qwen3.5-4b-instruct` | — (listed, selectable) | usable, but `~5.8 GB` at 32K — too big to keep Whisper resident |
+| `3.5-9b` | `qwen3.5-9b-instruct` | — | blocked: `needs at least 12 GB VRAM` |
+| `3.8-4b` | `qwen3.8-4b-distill · English only` | — (never Suggested) | **blocked while the strip is missing**; usable + `experimental` after it ships |
+| `3.8-9b` | `qwen3.8-9b-distill · English only` | — | blocked by both causes; the card prints both lines |
+
+**The 3.8 rows are honest about what they are.** A community distill is labelled `Community distill · English
+only` (a sub-line while it is the saved model, and in the option text so the list shows it). While thinking
+suppression is not shipped they are **blocked with one sentence**, listed not hidden:
+
+> `A reasoning model — it writes a thinking block before every line, so it is not usable for clean-up yet.`
+
+Post-strip the same rows are selectable, carry the `experimental` chip when saved, and the card adds
+`Experimental — it may write a short reasoning block before a line; the clean-up drops it.` The screens are drawn
+both ways (`47-migrate-2560-*`, cells 1–2) so the difference is visible.
+
+**Migration off 2.5.** The old model is *not* in the registry any more, so nothing can be "dead-selected":
+
+| Moment | What the card shows |
+|---|---|
+| the saved choice was 2.5 | `qwen3.5-4b (Suggested)` is selected, and one quiet line: `Your old clean-up model (2.0 GB) is kept until this one is ready.` — with a quiet `Remove from disk` once the new model is installed |
+| while the new model downloads | `Downloading qwen3.5-4b… clean-ups still use qwen2.5-3b.` + the progress line + `Cancel` |
+| after the gates | `Removed the old model — 2.0 GB freed.` (green), the row is the normal `qwen3.5-4b` row |
+
+| the saved model is the 4B | one amber line says what it costs at a full window: `~4.2 GB at 16K · ~5.8 GB at 32K — too big to keep Whisper resident.` — it stays selectable, it is just not what the card recommends |
+
+The order matters: **download → gate (Test) → remove**. The card never deletes the working model before a new
+one can replace it, and the choice never points at a row that no longer exists.
+
+## 10b · 47g · Context: presets + `Custom…` (owner addition, approved 2026-10-26)
+
+**Supersedes the fixed 44f list** (8K / 16K / 32K, nothing else selectable). The presets stay; a fourth option
+`Custom…` lets the owner use the model's own window.
+
+```
+Context   [32K · +4.2 GB ⌄]                      ← presets unchanged, then `Custom…`
+          Changing the context reloads the model.
+
+Context   [Custom… ⌄]
+          ┌──────────────────────────────────────────────────────────────────────────┐
+          │ Context size  [ 40 ] K   8K to 256K — this model's own maximum            │
+          │ 40K · +5.2 GB (estimated) · fits after Whisper is unloaded                │
+          │                                            [ Cancel ]  [ Apply ]          │
+          └──────────────────────────────────────────────────────────────────────────┘
+          Changing the context reloads the model.
+```
+
+| Zone | Content | Notes |
+|---|---|---|
+| Option | `Custom…` after the presets | the applied value becomes its own option: `40K (custom) · +5.2 GB` |
+| Panel | inline in the same `dd` — no modal | one number does not deserve a dialog |
+| Field | the app's `.num-in` + a `K` suffix | 78 × 30 desktop, 96 × 40 phone; **no slider** (the app has none) |
+| Range hint | `8K to 256K — this model's own maximum` | the worker's `ctx_min` / `native_ctx`, never the card's guess |
+| Estimate | `<k>K · +<kv> GB (estimated) · <verdict>` | KV from the measured slope × tokens, plus the model's measured base |
+| Verdict | `fits after Whisper is unloaded` · `both models fit` · `needs 10.0 GB — this card has 8.0 GB` | the same bands as 44b; free VRAM **with Whisper unloaded** |
+| Actions | `Cancel` · `Apply` | `Apply` disabled when out of range or over the card — the typed number is never corrected |
+| Measured | `40K · 5.2 GB measured on this card.` (green) | once the worker has really run at that value |
+
+**Copy (exact).**
+
+| Where | Text |
+|---|---|
+| Option | `Custom…` · `40K (custom) · +5.2 GB` |
+| Panel | `Context size` · `K` · `8K to 256K — this model's own maximum` |
+| Estimate · fits (swap band) | `40K · +5.2 GB (estimated) · fits after Whisper is unloaded` |
+| Estimate · fits (room band) | `40K · +5.2 GB (estimated) · both models fit` |
+| Estimate · too big | `64K · +8.4 GB (estimated) · needs 10.0 GB — this card has 8.0 GB` |
+| Out of range | `This model's maximum is 256K.` · `The smallest context is 8K.` |
+| Measured | `40K · 5.2 GB measured on this card.` |
+| Worker 507 | `Not enough VRAM to load the clean-up model at 46K. Whisper holds 1.5 GB of this card's 8.0 GB.` + `Turn on Unload Whisper` · `Use a smaller context` |
+| Buttons | `Cancel` · `Apply` |
+
+**Rules.**
+
+1. **Never clamp.** A number the worker refuses stays in the field; the card says why and leaves `Apply` off.
+   The one thing that changes *after* a refusal is the run, not the typed value.
+2. **The worker owns the arithmetic.** The card multiplies the published slope by tokens and formats it; it
+   never invents a KV cost, a maximum or a verdict.
+3. **Estimated vs measured is words, not colour.** `(estimated)` disappears only when the worker republishes
+   that value as measured, and a green line then says so.
+4. **Two ways out of a 507** — turn on `Unload Whisper` (the existing tick) or pick a smaller context.
+5. **The presets do not move.** 8K / 16K / 32K keep their measured costs and their order.
+
 ## 11 · Implementation checklist
 
 **Worker / app contract**
@@ -238,8 +367,33 @@ The app and worker already delete (`DELETE /api/textmodel/builtin/model?model=<k
 - [ ] Phone: chips 24 px, select 40 px, `Remove from disk` 36 px right-aligned on the status line, confirm spans
       the row; `scrollWidth = clientWidth = 390`.
 
+**47g — Context: presets + `Custom…`**
+
+- [ ] Worker `/health`: per model `native_ctx` (the model's own maximum) and `kv_mb_per_1k` (the **measured**
+      slope, the same number that already costs the presets); per context option `nCtx · kvMb · totalMb ·
+      measured|estimated`; and `ctx_min` / `ctx_max` for the saved model.
+- [ ] `PUT /api/textmodel {builtin_n_ctx}` accepts anything in `[ctx_min, ctx_max]`; outside → 422 with the
+      worker's own sentence (`This model's maximum is 256K.` / `The smallest context is 8K.`). **Never clamp.**
+- [ ] A reload that cannot fit returns the existing 507 with the numbers (`Not enough VRAM … at 46K. Whisper
+      holds 1.5 GB of this card's 8.0 GB.`); the saved value is **not** changed by the refusal.
+- [ ] `vram.ts`: `ctxCustomEstimate(b, model, k)` = `base_mb + k/1024 × kv_mb_per_1k`; `ctxFits(b, totalMb)` uses
+      free VRAM **with Whisper unloaded** (`total − whisper_worst`); `ctxRange(b)` from the worker's min/max.
+- [ ] `TextModel.tsx`: the `Context` `<select>` gains `Custom…`; the panel (`.p47ctx`) sits in the same `dd` with
+      `.num-in` + `K`, the estimate line, `Cancel` / `Apply`; `Apply` is `disabled` when out of range or over the
+      card; the applied custom value becomes its own option (`40K (custom) · +5.2 GB`) and drops `(estimated)`
+      once the worker publishes it as measured.
+- [ ] No slider (the app has none); no modal (it is one number); `Esc` cancels the panel, focus returns to the
+      select, `Enter` applies when valid.
+- [ ] Phone: select 40 px, panel full width, `.num-in` 96 × 40, estimate wraps, buttons 36 px split,
+      `scrollWidth = clientWidth = 390`.
+
 **Tests**
 
+- [ ] 47g: 40K on this 8 GB card → `fits after Whisper is unloaded`, Apply on; 64K → `needs 10.0 GB — this card
+      has 8.0 GB`, Apply off, and the typed 64 **stays in the field**.
+- [ ] 47g: 300K on a 256K model → `This model's maximum is 256K.`, Apply off.
+- [ ] 47g: a 507 on apply keeps the previous context and shows both ways out.
+- [ ] 47g: after one real load at the custom value the label loses `(estimated)` and the green line appears.
 - [ ] Group rendering: 5 rows → `Current` (3) + `Legacy` (2), order preserved exactly as published.
 - [ ] A row with `supported: false` renders `disabled` and the rebuild sentence appears once, not per row.
 - [ ] Two blocked rows → one merged line naming both `short` names and this card's GB.

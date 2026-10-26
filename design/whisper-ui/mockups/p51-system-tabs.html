@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<title>#51 · System tabs: Wording → Dictionary + Wording</title>
+<style>
+/* Tokens copied from web/src/styles.css (approval of changes 8 / 19 / 33 / 34d). */
+:root {
+  --bg: #f6f7f9; --surface: #ffffff; --inset: #f1f3f6; --border: #e3e6ec; --row: #e3e6ec; --border-strong: #d3d8e2;
+  --text: #0e1626; --text-2: #131b2b; --muted: #667085; --faint: #5f6b7e;
+  --primary: #2563eb; --primary-hover: #1d4ed8; --on-primary: #ffffff; --primary-soft: #eef4ff; --primary-soft-border: #c7dbff;
+  --green: #12855b; --green-soft: #e7f7f0; --green-ink: #0b7a53; --red: #c4320a; --red-soft: #fef3f2;
+  --amber: #b54708; --amber-soft: #fffaeb;
+  --green-ink-2: #0b7a53;
+  --shadow: 0 1px 2px rgba(16, 24, 40, .05), 0 3px 10px rgba(16, 24, 40, .045);
+  --r-card: 10px; --r-ctl: 8px; --r-chip: 6px; --r-pill: 999px;
+  --sans: "Inter", "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+  --seg-track: #e9ecf1; --seg-text: #3b4556; --seg-hover: rgba(16, 24, 40, .06); --seg-active-shadow: 0 1px 2px rgba(37, 99, 235, .35);
+  --btn-border: #838b9b; --btn-text: #1f2937;
+}
+[data-theme=dark] {
+  --bg: #0d1117; --surface: #121722; --inset: #171d2a; --border: #232a38; --row: #1b212e; --border-strong: #2e3647;
+  --text: #e8edf6; --text-2: #d5dbe6; --muted: #a3adbf; --faint: #8b95a7;
+  --primary: #7aa7ff; --primary-hover: #9bbcff; --on-primary: #0b1220; --primary-soft: #16233c; --primary-soft-border: #24395f;
+  --green: #34d399; --green-soft: #10261f; --green-ink: #34d399; --red: #f87171; --red-soft: #2a1518;
+  --amber: #fbbf24; --amber-soft: #2a2112;
+  --green-ink-2: #34d399;
+  --shadow: none;
+  --seg-track: #1b2230; --seg-text: #c3cbd8; --seg-hover: rgba(255, 255, 255, .06); --seg-active-shadow: 0 1px 2px rgba(0, 0, 0, .4);
+  --btn-border: #646e83; --btn-text: #e5e9f0;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 400 13px/1.45 var(--sans); -webkit-font-smoothing: antialiased; }
+.wrap { max-width: 1340px; margin: 0 auto; padding: 26px 24px 60px; }
+h1 { font-size: 21px; letter-spacing: -.01em; margin: 0 0 4px; }
+h2 { font-size: 14.5px; margin: 0 0 3px; letter-spacing: -.005em; }
+h3 { font-size: 12px; margin: 0 0 6px; color: var(--muted); font-weight: 600; }
+p { margin: 0 0 10px; color: var(--text-2); }
+.lede { color: var(--muted); margin: 0 0 18px; max-width: 980px; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 20px; }
+.tag { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: var(--r-pill); background: var(--inset); border: 1px solid var(--border); font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.tag.b { background: var(--primary-soft); border-color: var(--primary-soft-border); color: var(--primary); font-weight: 600; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card); box-shadow: var(--shadow); padding: 16px 18px 18px; margin-bottom: 16px; }
+.card > .ch { display: flex; align-items: baseline; gap: 10px; margin: 0 0 12px; flex-wrap: wrap; }
+.card > .ch .note { color: var(--muted); font-size: 12px; }
+.grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.micro { font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
+code, .mono { font-family: var(--mono); font-feature-settings: normal; font-size: 11.5px; }
+code { background: var(--inset); border: 1px solid var(--border); border-radius: 5px; padding: 1px 4px; }
+hr { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
+
+/* ---- the shipped tab strip, copied verbatim (change 32a) ---- */
+.sttabs { display: inline-flex; align-items: center; gap: 4px; padding: 4px; background: var(--seg-track);
+          border: 1px solid var(--border); border-radius: 10px; flex-wrap: wrap; }
+.sttabs [role=tab] { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 16px;
+          border: 0; border-radius: 8px; background: none; font-size: 14px; font-weight: 600; color: var(--seg-text);
+          white-space: nowrap; cursor: default; }
+.sttabs [role=tab][aria-selected=true] { background: var(--primary); color: var(--on-primary); box-shadow: var(--seg-active-shadow); }
+.stcnt { display: inline-flex; align-items: center; justify-content: center; min-width: 13px; height: 16px; padding: 0 2px;
+         border-radius: 5px; background: transparent; font: 600 10.5px var(--mono); color: var(--faint);
+         font-feature-settings: normal; letter-spacing: 0; }
+.sttabs [role=tab][aria-selected=true] .stcnt { color: var(--on-primary); }
+/* the phone rules, scoped to a 358 px box instead of a 700 px viewport */
+.phone .sttabs { display: flex; width: 100%; }
+.phone .sttabs [role=tab] { flex: 1 1 calc(50% - 4px); height: 40px; padding: 0 10px; font-size: 13.5px; justify-content: center; }
+.phone.c3 .sttabs [role=tab] { flex: 1 1 calc(33.333% - 4px); padding: 0 6px; font-size: 12.5px; }
+.phone.scroll .sttabs { flex-wrap: nowrap; overflow-x: auto; min-width: 0; }
+.phone.scroll .sttabs [role=tab] { flex: 0 0 auto; }
+.phonebox { width: 358px; border: 1px dashed var(--border-strong); border-radius: var(--r-card); padding: 10px; }
+.fade { position: relative; }
+.fade:after { content: ""; position: absolute; right: 10px; top: 10px; bottom: 10px; width: 46px;
+              background: linear-gradient(to right, transparent, var(--bg)); border-radius: 0 8px 8px 0; }
+
+/* annotations */
+.anno { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.anno span { font: 500 11px var(--mono); color: var(--muted); background: var(--inset); border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px; }
+.verdict { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; }
+.verdict.y { color: var(--green-ink-2); } .verdict.n { color: var(--red); }
+.opt { border: 1px solid var(--border); border-radius: var(--r-card); padding: 12px; background: var(--surface); min-width: 0; }
+.opts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.opt p { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+.opt .hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 9px; }
+.opt .hd b { font-size: 12.5px; }
+
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--row); vertical-align: top; }
+th { font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--faint); font-weight: 600; }
+td.mono, th.mono { font-family: var(--mono); font-feature-settings: normal; font-size: 11.5px; }
+tr:last-child td { border-bottom: 0; }
+.tnum { text-align: right; font-family: var(--mono); font-feature-settings: normal; }
+
+/* panel sketches */
+.sk { border: 1px solid var(--border); border-radius: var(--r-card); background: var(--surface); overflow: hidden; }
+.sk .skh { display: flex; align-items: center; gap: 8px; padding: 8px 11px; border-bottom: 1px solid var(--border); }
+.sk .skh b { font-size: 12.5px; }
+.sk .skh .note { font-size: 11px; color: var(--muted); }
+.sk .skh .end { margin-left: auto; display: flex; gap: 6px; }
+.sk .skb { padding: 10px 11px; }
+.sk .rowline { height: 26px; border-radius: 5px; background: var(--inset); border: 1px solid var(--border); margin-bottom: 6px; }
+.sk .rowline.s { height: 18px; }
+.sk .rowline.half { width: 62%; }
+.panelgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+.panelgrid .span2 { grid-column: 1 / -1; }
+.sk .foot { padding: 8px 11px; border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); }
+.wirephone { width: 300px; }
+.wirephone .sk { margin-bottom: 10px; }
+
+ul { margin: 0 0 10px; padding-left: 18px; }
+li { margin: 0 0 4px; color: var(--text-2); }
+.kv { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 6px 14px; font-size: 12px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; }
+.ok { color: var(--green-ink-2); font-weight: 600; }
+.bad { color: var(--red); font-weight: 600; }
+.toggle { position: fixed; right: 16px; top: 14px; z-index: 9; }
+.toggle button { font: 600 12px var(--sans); height: 32px; padding: 0 12px; border-radius: var(--r-ctl); border: 1px solid var(--btn-border); background: var(--surface); color: var(--btn-text); cursor: pointer; box-shadow: var(--shadow); }
+.sample { display: inline-block; font-size: 10.5px; font-weight: 600; color: var(--amber); background: var(--amber-soft); border-radius: 5px; padding: 1px 5px; }
+</style>
+</head>
+<body>
+<div class="toggle"><button id="tbtn" type="button">Dark</button></div>
+<div class="wrap">
+
+  <h1>#51 · System: split <em>Wording</em> into <em>Dictionary</em> + <em>Wording</em></h1>
+  <p class="lede">The System page grows from five tabs to six. The vocabulary moves out of <b>Wording</b> into its own tab, named
+  <b>Dictionary</b>, carrying the term count. <b>Wording</b> keeps the text model and clean-up. Nothing in either card is redesigned;
+  the only layout change is that the Wording panel's two remaining cards now sit side by side instead of stacked in the right column.</p>
+  <div class="meta">
+    <span class="tag b">design only · nothing built</span>
+    <span class="tag">2026-10-26</span>
+    <span class="tag">2560 × 1440 · 390 × 844</span>
+    <span class="tag">measured on the real console at :8010</span>
+    <span class="tag">terms + suggestions are sample data</span>
+  </div>
+
+  <!-- ============================================================ 1 · the six tabs -->
+  <div class="card">
+    <div class="ch"><h2>1 · The six tabs</h2><span class="note">order, ids, chips, panels</span></div>
+    <table>
+      <thead><tr><th style="width:34px">#</th><th>Label (as drawn)</th><th class="mono">tab id</th><th>Chip</th><th>Panel</th><th>Deep link</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>This machine</td><td class="mono">machine</td><td>—</td><td>This machine · Dictation setup · Containers</td><td class="mono">#/system</td></tr>
+        <tr><td>2</td><td>Workers &amp; models <span class="stcnt" style="background:var(--inset);border-radius:5px">1</span></td><td class="mono">workers</td><td>worker rows</td><td>Workers · Worker + Models</td><td class="mono">?tab=workers</td></tr>
+        <tr><td>3</td><td>Documents</td><td class="mono">docs</td><td>—</td><td>Document generation · Document prompts</td><td class="mono">?tab=docs</td></tr>
+        <tr><td>4</td><td>Storage &amp; access</td><td class="mono">storage</td><td>—</td><td>Settings (+ Access, Clear all history)</td><td class="mono">?tab=storage</td></tr>
+        <tr><td>5</td><td><b>Dictionary</b> <span class="stcnt" style="background:var(--inset);border-radius:5px">12</span></td><td class="mono"><b>dictionary</b> <span class="tag" style="height:17px;font-size:10px">new</span></td><td><b>saved terms</b>, hidden at 0</td><td>Vocabulary (+ Suggested from your edits). <b>Was the Wording tab's first card.</b></td><td class="mono">?tab=dictionary</td></tr>
+        <tr><td>6</td><td><b>Wording</b></td><td class="mono"><b>text</b> <span class="tag" style="height:17px;font-size:10px">kept</span></td><td>— (chip moves to Dictionary)</td><td>Text model · Clean up</td><td class="mono">?tab=text</td></tr>
+      </tbody>
+    </table>
+    <p style="margin:10px 0 0;font-size:12px;color:var(--muted)">The id <code>text</code> is kept for Wording on purpose: every existing
+    <code>?tab=text</code> bookmark and in-app link keeps landing on the text model instead of bouncing to This machine.</p>
+  </div>
+
+  <!-- ============================================================ 2 · desktop -->
+  <div class="card">
+    <div class="ch"><h2>2 · Desktop 2560 × 1440</h2><span class="note">six tabs, one row, no crowding</span></div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:12px">Drawn at 1:1 with the shipped <code>.sttabs</code> CSS and the real labels,
+    including both count chips. The bar is 2328 px wide inside the page; the strip grows 705 → <b>812 px</b> (+107) and stays one row.</p>
+
+    <div class="micro" style="margin-bottom:6px">CURRENT · five tabs · strip 705 × 46</div>
+    <div class="sttabs" role="tablist" style="margin-bottom:16px">
+      <button role="tab" aria-selected="false">This machine</button>
+      <button role="tab" aria-selected="false">Workers &amp; models <span class="stcnt">1</span></button>
+      <button role="tab" aria-selected="false">Documents</button>
+      <button role="tab" aria-selected="false">Storage &amp; access</button>
+      <button role="tab" aria-selected="true">Wording <span class="stcnt">12</span></button>
+    </div>
+
+    <div class="micro" style="margin-bottom:6px">NEW · six tabs · strip 812 × 46</div>
+    <div class="sttabs" role="tablist">
+      <button role="tab" aria-selected="false">This machine</button>
+      <button role="tab" aria-selected="false">Workers &amp; models <span class="stcnt">1</span></button>
+      <button role="tab" aria-selected="false">Documents</button>
+      <button role="tab" aria-selected="false">Storage &amp; access</button>
+      <button role="tab" aria-selected="true">Dictionary <span class="stcnt">12</span></button>
+      <button role="tab" aria-selected="false">Wording</button>
+    </div>
+    <div class="anno">
+      <span>This machine 125</span><span>Workers &amp; models 1 = 178</span><span>Documents 111</span><span>Storage &amp; access 151</span>
+      <span><b>Dictionary 12 = 126</b></span><span>Wording 91</span><span>gaps 4 · padding 4 · radius 10</span><span>strip = 35 % of the bar</span>
+    </div>
+    <p style="margin:12px 0 0;font-size:12px;color:var(--muted)">The chips sit inside their own pill, 7 px after the label, in the mono
+    face at 10.5 px — unchanged from today. <b>Dictionary</b> keeps the second chip slot that <em>Wording</em> had, so nothing new appears in the row;
+    the only visible difference is one more pill and a shorter last one.</p>
+    <p style="margin:10px 0 0;font-size:12px;color:var(--muted)"><b>One narrow band to know about (measured):</b> between a
+    <b>≈950 and ≈1085 px</b> window (sidebar still visible, above the 700 px phone rules) the six-tab strip needs a second row where
+    five tabs fitted on one. At 1024 px: 46 px / one row today, <b>86 px / two rows</b> after — nothing is clipped or scrolled, it simply
+    looks like the phone. Below ~950 px today's five tabs already take two rows. Recommendation: accept it (no CSS); shrinking the pill
+    padding below 1181 px only moves the band to ≈950–1010 px and makes the strip inconsistent.
+    Evidence <code>51-strip-1024-light.png</code>.</p>
+  </div>
+
+  <!-- ============================================================ 3 · phone -->
+  <div class="card">
+    <div class="ch"><h2>3 · Phone 390 × 844 — the three-row wrap is confirmed</h2><span class="note">measured on the real page, not estimated</span></div>
+    <div class="grid2">
+      <div>
+        <div class="phone" style="width:358px">
+          <div class="micro" style="margin-bottom:6px">CURRENT · five tabs</div>
+          <div class="sttabs" role="tablist">
+            <button role="tab" aria-selected="false">This machine</button>
+            <button role="tab" aria-selected="false">Workers &amp; models <span class="stcnt">1</span></button>
+            <button role="tab" aria-selected="false">Documents</button>
+            <button role="tab" aria-selected="false">Storage &amp; access</button>
+            <button role="tab" aria-selected="true" style="flex-basis:100%">Wording <span class="stcnt">12</span></button>
+          </div>
+          <div class="anno"><span>3 rows · 138 px</span><span>Wording alone on row 3 · 348 px</span><span>targets 40 px</span></div>
+        </div>
+      </div>
+      <div>
+        <div class="phone" style="width:358px">
+          <div class="micro" style="margin-bottom:6px">NEW · six tabs</div>
+          <div class="sttabs" role="tablist">
+            <button role="tab" aria-selected="false">This machine</button>
+            <button role="tab" aria-selected="false">Workers &amp; models <span class="stcnt">1</span></button>
+            <button role="tab" aria-selected="false">Documents</button>
+            <button role="tab" aria-selected="false">Storage &amp; access</button>
+            <button role="tab" aria-selected="true">Dictionary <span class="stcnt">12</span></button>
+            <button role="tab" aria-selected="false">Wording</button>
+          </div>
+          <div class="anno"><span><b>3 rows · 138 px</b></span><span>2 + 2 + 2 · 172 px each</span><span>targets 40 px</span></div>
+        </div>
+      </div>
+    </div>
+    <p style="margin:14px 0 0"><b>The surprising bit, measured:</b> five tabs already wrap to three rows on the phone — the fifth pill
+    (Wording) takes the whole third row. Six tabs therefore cost <b>zero extra height</b>: 138 px before, 138 px after. The row count does
+    not change; the last row simply stops stretching one tab across it. The page still does not scroll sideways
+    (<code>documentElement.scrollWidth 390 = clientWidth 390</code>), and the active pill still reads: the chip inside it is
+    <b>5.17:1</b> light / <b>7.84:1</b> dark (the #33b fix holds), the idle chip <b>4.56:1</b> / <b>5.28:1</b>.</p>
+  </div>
+
+  <!-- ============================================================ 4 · options -->
+  <div class="card">
+    <div class="ch"><h2>4 · The 390 px options, drawn and measured</h2><span class="note">A is recommended; B and C are rejected with numbers</span></div>
+    <div class="opts">
+      <div class="opt">
+        <div class="hd"><b>A · wrap, as shipped</b><span class="verdict y">✓ recommended</span></div>
+        <div class="phone" style="width:334px">
+          <div class="sttabs" role="tablist">
+            <button role="tab" aria-selected="false">This machine</button>
+            <button role="tab" aria-selected="false">Workers &amp; models <span class="stcnt">1</span></button>
+            <button role="tab" aria-selected="false">Documents</button>
+            <button role="tab" aria-selected="false">Storage &amp; access</button>
+            <button role="tab" aria-selected="true">Dictionary <span class="stcnt">12</span></button>
+            <button role="tab" aria-selected="false">Wording</button>
+          </div>
+        </div>
+        <p><b>3 rows · 138 px · 0 px of CSS.</b> Same height as today, every label at its shipped 13.5 px, each row full-width,
+        order preserved. The only cost: the strip is 138 px of a 844 px phone screen (16 %), the same as this morning.</p>
+      </div>
+      <div class="opt">
+        <div class="hd"><b>B · 3 per row at 12.5 px</b><span class="verdict n">✗ no saving</span></div>
+        <div class="phone c3" style="width:334px">
+          <div class="sttabs" role="tablist">
+            <button role="tab" aria-selected="false">This machine</button>
+            <button role="tab" aria-selected="false">Workers &amp; models <span class="stcnt">1</span></button>
+            <button role="tab" aria-selected="false">Documents</button>
+            <button role="tab" aria-selected="false">Storage &amp; access</button>
+            <button role="tab" aria-selected="true">Dictionary <span class="stcnt">12</span></button>
+            <button role="tab" aria-selected="false">Wording</button>
+          </div>
+        </div>
+        <p><b>Also 3 rows · 138 px</b>, and ragged 2 + 3 + 1. <em>Workers &amp; models 1</em> needs ~130 px at 12.5 px, a third of the
+        row is ~112 px — so it still forces a break, at a smaller type size than the rest of the app.</p>
+      </div>
+      <div class="opt">
+        <div class="hd"><b>C · one scrolling row</b><span class="verdict n">✗ hides the point</span></div>
+        <div class="phone scroll fade" style="width:334px">
+          <div class="sttabs" role="tablist">
+            <button role="tab" aria-selected="false">This machine</button>
+            <button role="tab" aria-selected="false">Workers &amp; models <span class="stcnt">1</span></button>
+            <button role="tab" aria-selected="false">Documents</button>
+            <button role="tab" aria-selected="false">Storage &amp; access</button>
+            <button role="tab" aria-selected="true">Dictionary <span class="stcnt">12</span></button>
+            <button role="tab" aria-selected="false">Wording</button>
+          </div>
+        </div>
+        <p><b>1 row · 50 px</b>, but 707 px of tabs in a 356 px window: <b>351 px hidden</b>. <em>Dictionary</em> and <em>Wording</em> are both
+        off-screen until you swipe, and the selected tab can be invisible. Saves 88 px, costs the tab you just created.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================ 5 · the panels -->
+  <div class="card">
+    <div class="ch"><h2>5 · The two panels</h2><span class="note">same cards, one column each — nothing redesigned</span></div>
+    <div class="panelgrid">
+      <div class="sk">
+        <div class="skh"><b>Vocabulary</b><span class="note">names and words Whisper gets wrong</span><span class="end"><span class="tag" style="height:20px">Filter</span><span class="tag" style="height:20px">Import</span><span class="tag" style="height:20px">Export ▾</span></span></div>
+        <div class="skb">
+          <div class="rowline"></div>
+          <div class="micro" style="margin:8px 0 5px">412 / 550 characters used for the Whisper prompt</div>
+          <div class="rowline s"></div><div class="rowline s"></div><div class="rowline s"></div><div class="rowline s"></div>
+          <div class="micro" style="margin:8px 0 5px">Suggested from your edits</div>
+          <div class="rowline s half"></div><div class="rowline s half"></div>
+        </div>
+        <div class="foot">Dictionary tab · <b>1135 × 699</b> at 2560 (half column, exactly as it renders inside Wording today) · <b>358 × 988</b> at 390</div>
+      </div>
+      <div>
+        <div class="sk" style="margin-bottom:10px">
+          <div class="skh"><b>Text model</b><span class="note">cleans up and translates a transcript</span><span class="end"><span class="tag" style="height:20px">Ready</span></span></div>
+          <div class="skb"><div class="rowline s"></div><div class="rowline"></div><div class="rowline"></div><div class="rowline half"></div></div>
+          <div class="foot">Wording tab · <b>1135 × 478</b> · column 1</div>
+        </div>
+        <div class="sk">
+          <div class="skh"><b>Clean up</b></div>
+          <div class="skb"><div class="rowline s half"></div></div>
+          <div class="foot">Wording tab · <b>1135 × 83</b> · column 2</div>
+        </div>
+      </div>
+    </div>
+    <p style="margin:14px 0 0;font-size:12px;color:var(--muted)">Today the Wording tab is <em>Vocabulary (left) + [Text model over Clean up] (right)</em>.
+    After the split each tab has one job: the Dictionary is one card, and Wording is two cards that now use both columns
+    (<code>.voc-side</code> becomes <code>display: contents</code>, and its cards get <code>align-self: start</code> so the short Clean up card does not
+    stretch to the text model's height). On the phone everything stacks in one column as before: 709 px then 124 px.</p>
+    <p style="margin:0;font-size:12px;color:var(--muted)"><b>Card width question (51c):</b> kept at half width, exactly as today — the Storage &amp;
+    access tab already ships a single half-width card, so this is the existing pattern, and a full-width term row (2328 px) would push
+    each switch and delete button a metre away from its term. If the empty right half bothers you, the alternative is to promote the card's
+    own footnote into a small <em>Where terms are used</em> card, not to stretch the list.</p>
+  </div>
+
+  <!-- ============================================================ 6 · copy -->
+  <div class="card">
+    <div class="ch"><h2>6 · Copy that names the tab</h2><span class="note">what must change, what must not</span></div>
+    <div class="grid2">
+      <div>
+        <h3>Changes — vocabulary means Dictionary</h3>
+        <table>
+          <thead><tr><th>Where</th><th>Now</th><th>After</th></tr></thead>
+          <tbody>
+            <tr><td>the tab itself</td><td class="mono">Wording 12</td><td class="mono">Dictionary 12</td></tr>
+            <tr><td><code>web/src/test/vocabulary.test.tsx</code></td><td class="mono">tab, name "Wording, 2"</td><td class="mono">tab, name "Dictionary, 2"</td></tr>
+            <tr><td><code>web/src/api/types.ts</code> · <code>store.ts</code></td><td class="mono">"the Wording tab's suggestions"</td><td class="mono">"the Dictionary tab's suggestions"</td></tr>
+            <tr><td><code>Vocabulary.tsx</code> · <code>styles.css</code> §33 comment</td><td class="mono">System → Text · Vocabulary</td><td class="mono">System → Dictionary</td></tr>
+            <tr><td>docs: HANDOFF, P38-PLAN, checklist, README</td><td class="mono">"Wording tab (vocabulary)"</td><td class="mono">"Dictionary tab"</td></tr>
+          </tbody>
+        </table>
+        <p style="margin:10px 0 0;font-size:12px;color:var(--muted)"><b>No user-facing sentence in the app names the tab for vocabulary.</b>
+        The card's own hints (“names and words Whisper gets wrong”, the budget line, the footnote, “Suggested from your edits”) never
+        mention Wording — so the visible copy change is the tab label, plus the heading decision below.</p>
+      </div>
+      <div>
+        <h3>Stays Wording — text model and clean-up</h3>
+        <table>
+          <thead><tr><th>Where</th><th>String</th></tr></thead>
+          <tbody>
+            <tr><td><code>CleanupPage.tsx</code></td><td>“Pick another model, or download it in <b>System → Wording</b>.”</td></tr>
+            <tr><td><code>CleanupPage.tsx</code></td><td>button “Open <b>System → Wording</b>” (href <code>?tab=text</code>)</td></tr>
+            <tr><td><code>Cleanup.tsx</code></td><td>“Set one up in <b>Wording</b> to clean up a transcript.”</td></tr>
+            <tr><td><code>app/cleanup.py</code></td><td>“Cloud clean-up is off. Turn it on in <b>System → Wording</b> first.”</td></tr>
+            <tr><td><code>app/cleanup.py</code></td><td>“base_url can't be changed for one run; change it in <b>System → Wording</b>”</td></tr>
+            <tr><td><code>app/translate.py</code></td><td>“No text model is configured — pick one in <b>Settings → Wording</b>” <span class="tag" style="height:17px;font-size:10px">says Settings; make it System for consistency</span></td></tr>
+            <tr><td><code>docs/API-CONTRACT.md</code></td><td>cloud switch · text model · <code>/v1/text/translate</code> — all Wording</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <hr>
+    <h3>The Vocabulary card's own heading — 51d</h3>
+    <table>
+      <thead><tr><th style="width:60px">Option</th><th>Heading</th><th>Reads as</th><th>Cost</th><th>Verdict</th></tr></thead>
+      <tbody>
+        <tr><td>A</td><td><b>Vocabulary</b> (as approved in #33)</td><td>tab <em>Dictionary</em> · card <em>Vocabulary</em> — two words for one box</td><td>0 · no string, no test</td><td>keep as fallback</td></tr>
+        <tr><td><b>B</b></td><td><b>Dictionary</b></td><td>tab <em>Dictionary</em> · card <em>Dictionary</em> — one name</td><td>1 string + 1 test</td><td class="ok">✓ recommended — this is already how <em>This machine</em> reads</td></tr>
+        <tr><td>C</td><td><b>Terms</b></td><td>tab <em>Dictionary</em> · card <em>Terms</em></td><td>1 string + 1 test</td><td>third word for the same thing · not recommended</td></tr>
+      </tbody>
+    </table>
+    <p style="margin:8px 0 0;font-size:12px;color:var(--muted)">The note next to the heading (<em>names and words Whisper gets wrong</em>) carries the
+    explanation either way and does not change. Dropping the heading entirely is not offered: every card in this app has one, it is the
+    panel's accessible name, and the Filter · Import · Export buttons live in that row.</p>
+  </div>
+
+  <!-- ============================================================ 7 · links -->
+  <div class="card">
+    <div class="ch"><h2>7 · Deep links and the remembered tab — 51e</h2><span class="note">no rewrite, no migration</span></div>
+    <table>
+      <thead><tr><th style="width:290px">URL / key</th><th>Today</th><th>After #51</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">#/system?tab=text</td><td>Wording (vocabulary + text model)</td><td><b>Wording</b> (text model + clean up) — the id is kept, old bookmarks keep working</td></tr>
+        <tr><td class="mono">#/system?tab=dictionary</td><td class="bad">unknown id → This machine, URL rewritten to <code>#/system</code></td><td><b>Dictionary</b></td></tr>
+        <tr><td class="mono">#/system?tab=&lt;anything else&gt;</td><td>This machine, URL normalised</td><td>unchanged</td></tr>
+        <tr><td class="mono">#/system</td><td>remembered tab, else This machine</td><td>unchanged</td></tr>
+        <tr><td class="mono">#/system?providers</td><td>Documents (legacy link)</td><td>unchanged</td></tr>
+        <tr><td class="mono">localStorage["system.tab"]</td><td><code>machine · workers · docs · storage · text</code></td><td>same key, plus <code>dictionary</code>. A stored <code>text</code> still means Wording → no migration</td></tr>
+        <tr><td class="mono">SYSTEM_TABS</td><td><code>[machine, workers, docs, storage, text]</code></td><td><code>[machine, workers, docs, storage, <b>dictionary</b>, text]</code> — one line</td></tr>
+        <tr><td>in-app links <code>systemTab("text")</code></td><td>text model / clean-up</td><td>unchanged (they all still mean Wording)</td></tr>
+      </tbody>
+    </table>
+    <p style="margin:10px 0 0;font-size:12px;color:var(--muted)">The UI should rewrite nothing: the existing hash handler already writes the
+    canonical URL for whichever tab is selected, and an unknown id keeps falling back to This machine. The prototype had to inject the id by hand,
+    which is itself the proof: with <code>dictionary</code> absent, <code>?tab=dictionary</code> lands on This machine.</p>
+  </div>
+
+  <!-- ============================================================ 8 · measurements -->
+  <div class="card">
+    <div class="ch"><h2>8 · Measurements</h2><span class="note">real console, deviceScaleFactor 2, both themes</span></div>
+    <table>
+      <thead><tr><th>What</th><th class="tnum">2560 × 1440</th><th class="tnum">390 × 844</th></tr></thead>
+      <tbody>
+        <tr><td>Tab strip — today (5 tabs)</td><td class="tnum">705 × 46 · 1 row</td><td class="tnum">358 × 138 · 3 rows</td></tr>
+        <tr><td>Tab strip — after (6 tabs)</td><td class="tnum"><b>812 × 46 · 1 row</b></td><td class="tnum"><b>358 × 138 · 3 rows</b></td></tr>
+        <tr><td>Strip row pitch / pill height</td><td class="tnum">— / 36</td><td class="tnum">44 / 40</td></tr>
+        <tr><td>Bar the strip sits in (sticky row)</td><td class="tnum">2328 × 69</td><td class="tnum">358 × 151</td></tr>
+        <tr><td>Pill widths, new order</td><td class="tnum">125 · 178 · 111 · 151 · <b>126</b> · 91</td><td class="tnum">172 × 6 (2 per row)</td></tr>
+        <tr><td>Vertical growth of the page</td><td class="tnum"><b>0 px</b></td><td class="tnum"><b>0 px</b></td></tr>
+        <tr><td>Narrow desktop window (1024 px, sidebar on)</td><td class="tnum" colspan="2">46 px / 1 row today → <b>86 px / 2 rows</b> (+40); the same at 980–1060 px, one row again from 1088 px</td></tr>
+        <tr><td>Horizontal page scroll</td><td class="tnum">none (2560 = 2560)</td><td class="tnum">none (390 = 390)</td></tr>
+        <tr><td>Chip inside the active pill</td><td class="tnum" colspan="2">5.17:1 light · 7.84:1 dark (10.5 px mono) <span class="ok">✓ #33b holds</span></td></tr>
+        <tr><td>Chip on an idle pill</td><td class="tnum" colspan="2">4.56:1 light · 5.28:1 dark <span class="ok">✓ ≥ 4.5</span></td></tr>
+        <tr><td>Hit target</td><td class="tnum">36 px</td><td class="tnum">40 px (shipped; 44 would be the mobile guideline — see below)</td></tr>
+        <tr><td>Dictionary card</td><td class="tnum">1135 × 699 (12 terms)</td><td class="tnum">358 × 988</td></tr>
+        <tr><td>Wording cards</td><td class="tnum">Text model 1135 × 478 · Clean up 1135 × 83</td><td class="tnum">709 then 124, stacked</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- ============================================================ 9 · accessibility, states -->
+  <div class="card">
+    <div class="ch"><h2>9 · Keyboard, states, accessibility</h2></div>
+    <div class="grid2">
+      <div>
+        <h3>Verified in the prototype</h3>
+        <ul>
+          <li><b>Roving tabindex kept:</b> with <em>Dictionary</em> selected, <b>ArrowRight</b> from <em>Storage &amp; access</em> lands on
+            <em>Dictionary</em>, focus ring <code>2 px var(--primary)</code>; <b>End</b> jumps to <em>Wording</em>; ← and Home wrap.</li>
+          <li><b>Counts are announced:</b> the visible chip is <code>aria-hidden</code> and the button carries
+            <code>aria-label="Dictionary, 12"</code> — the pattern already used for “Workers &amp; models, 1”.</li>
+          <li><b>0 terms:</b> the chip is not drawn (a 0 chip would read as a broken count); the tab stays “Dictionary”.</li>
+          <li><b>No colour-only signal:</b> the active tab still differs by fill, text colour and weight, not just hue.</li>
+          <li><b>Phone order:</b> reading and tab order stay 1→6; nothing moves position when the count changes, so the pill widths only
+            shift by a digit.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Open questions for you</h3>
+        <ul>
+          <li><b>40 or 44 px</b> at ≤700 px? 40 is shipped (#32a) and stays consistent with every other System tab; 44 is the mobile
+            guideline and would make the strip 150 px instead of 138. Recommendation: keep 40, revisit across the app at once.</li>
+          <li><b>Dictionary width</b> (51c) — half (recommended, as today) or full width, or promote the footnote to a “Where terms are used” card.</li>
+          <li><b>Heading</b> (51d) — Dictionary (recommended) / Vocabulary / Terms.</li>
+          <li><b>Tab order</b> — Dictionary then Wording (as drawn) or Wording then Dictionary? Drawn order follows the old card order.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================ 10 · not changed -->
+  <div class="card">
+    <div class="ch"><h2>10 · What does not change</h2></div>
+    <div class="kv">
+      <dt>Cards</dt><dd>Vocabulary (list, add row, filter/import/export, budget meter, suggestions, footnote), Text model (four sources, built-in, context, unload tick), Clean up — same markup, same copy, same states.</dd>
+      <dt>Strip styling</dt><dd><code>.stbar</code>, <code>.sttabs</code>, pill 36/40 px, radius 10, chip 10.5 px mono — untouched; no new CSS except the two panel rules.</dd>
+      <dt>Other tabs</dt><dd>This machine, Workers &amp; models, Documents, Storage &amp; access: identical, ids and chips unchanged.</dd>
+      <dt>Banners</dt><dd><code>SetupBanner</code> still sits above the strip on This machine.</dd>
+    </div>
+  </div>
+
+  <p style="color:var(--muted);font-size:12px;margin-top:18px">Terms, edit suggestions, “412 / 550” and every number in the card drawings are
+  <span class="sample">sample data</span> — the owner's vocabulary is empty. All strip geometry and contrast figures were measured on the real
+  console (Docker Playwright, deviceScaleFactor 2) and are in <code>review-out/p51-system-tabs/measure.json</code>.</p>
+</div>
+<script>
+  const q = new URLSearchParams(location.search);
+  const set = (t) => {
+    document.documentElement.dataset.theme = t;
+    document.getElementById("tbtn").textContent = t === "dark" ? "Light" : "Dark";
+  };
+  set(q.get("theme") === "dark" || (q.get("theme") == null && matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light");
+  document.getElementById("tbtn").addEventListener("click", () =>
+    set(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
+</script>
+</body>
+</html>

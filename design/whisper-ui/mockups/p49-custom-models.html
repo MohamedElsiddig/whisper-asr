@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#49 · Add a custom clean-up model — review sheet</title>
+<style>
+  :root {
+    --doc:#f6f7f9; --card:#ffffff; --ink:#0e1626; --ink-2:#131b2b; --muted:#667085; --faint:#5f6b7e;
+    --line:#e3e6ec; --line-2:#d3d8e2; --primary:#2563eb; --primary-soft:#eef4ff; --primary-soft-border:#c7dbff;
+    --on-primary:#ffffff; --inset:#f1f3f6; --green:#12855b; --green-soft:#e7f7f0; --green-ink:#0b7a53;
+    --amber:#b54708; --amber-soft:#fffaeb; --red:#c4320a; --red-soft:#fef3f2; --seg-track:#e9ecf1; --seg-text:#3b4556;
+    --btn-border:#838b9b; --accent:#2563eb; --code:#f1f3f6; --mono:"DejaVu Sans Mono", ui-monospace, monospace;
+    --sans:"DejaVu Sans", system-ui, -apple-system, sans-serif;
+  }
+  html[data-theme="dark"] {
+    --doc:#0d1117; --card:#121722; --ink:#e8edf6; --ink-2:#d5dbe6; --muted:#a3adbf; --faint:#8b95a7;
+    --line:#232a38; --line-2:#2e3647; --primary:#7aa7ff; --primary-soft:#16233c; --primary-soft-border:#24395f;
+    --on-primary:#0b1220; --inset:#171d2a; --green:#34d399; --green-soft:#10261f; --green-ink:#34d399;
+    --amber:#fbbf24; --amber-soft:#2a2112; --red:#f87171; --red-soft:#2a1518; --seg-track:#1b2230; --seg-text:#c3cbd8;
+    --btn-border:#646e83; --accent:#7aa7ff; --code:#171d2a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:var(--doc); color:var(--ink); font:13px/1.5 var(--sans); }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 26px 22px 70px; }
+  h1 { font-size: 23px; margin: 0 0 4px; letter-spacing: -.2px; }
+  h2 { font-size: 17px; margin: 34px 0 2px; letter-spacing: -.1px; }
+  h2 .n { color: var(--accent); font-family: var(--mono); font-size: 14px; margin-right: 8px; }
+  h3 { font-size: 13.5px; margin: 16px 0 6px; }
+  p { margin: 0 0 10px; color: var(--ink-2); }
+  .sub { color: var(--muted); font-size: 12.5px; }
+  .tag { display:inline-flex; align-items:center; height:20px; padding:0 8px; border-radius:999px; background:var(--amber-soft);
+         color:var(--amber); font-weight:700; font-size:11px; letter-spacing:.03em; text-transform:uppercase; }
+  .meta { display:flex; gap:18px; flex-wrap:wrap; border:1px solid var(--line); border-radius:10px; background:var(--card); padding:12px 14px; margin:14px 0 0; }
+  .meta div { font-size:12px; color:var(--muted); } .meta b { display:block; color:var(--ink); font-size:12.5px; }
+  .banner { border:1px solid var(--line); border-left:3px solid var(--accent); background:var(--card); border-radius:0 8px 8px 0; padding:10px 13px; margin:14px 0 0; font-size:12.5px; color:var(--ink-2); }
+  .banner.warn { border-left-color: var(--amber); }
+  .banner.bad { border-left-color: var(--red); }
+  table { border-collapse: collapse; width:100%; font-size:12.5px; margin:8px 0 4px; }
+  th, td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:11px; letter-spacing:.05em; text-transform:uppercase; color:var(--faint); font-weight:700; }
+  td.q { width:110px; color:var(--faint); font-weight:600; }
+  code { font-family:var(--mono); font-size:11.5px; background:var(--code); border-radius:4px; padding:1px 4px; }
+  .mono { font-family: var(--mono); font-size: 11.5px; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  .box { border:1px solid var(--line); border-radius:10px; background:var(--card); padding:12px 14px; }
+  .box .lbl { font-size:11px; letter-spacing:.05em; text-transform:uppercase; color:var(--faint); font-weight:700; margin-bottom:8px; }
+  .box .lbl.new { color: var(--accent); }
+  .q { border-top:1px solid var(--line); margin:12px 0 0; padding:10px 0 0; font-weight:600; font-size:13px; }
+  .q span { font-weight:400; color:var(--muted); }
+  .toggle { position:fixed; right:16px; top:14px; z-index:9; }
+  .toggle button { height:30px; padding:0 11px; border-radius:8px; border:1px solid var(--line-2); background:var(--card);
+                   color:var(--ink); font:600 12px var(--sans); cursor:pointer; }
+  ul { margin:6px 0 10px 18px; padding:0; } li { margin:3px 0; color:var(--ink-2); }
+  .files td:first-child { font-family:var(--mono); font-size:11.5px; white-space:nowrap; }
+  @media (max-width: 860px) { .two { grid-template-columns:1fr; } .wrap { padding:18px 14px 60px; } }
+
+  /* ---------- mini mocks: the card row and the dialog, at 1× ---------- */
+  .mini { border:1px solid var(--line); border-radius:9px; background:var(--card); overflow:hidden; }
+  .mini .mhead { display:flex; align-items:center; gap:8px; padding:9px 12px; border-bottom:1px solid var(--line); }
+  .mini .mhead b { font-size:12.5px; } .mini .mhead .note { font-size:11.5px; color:var(--muted); }
+  .mini .mhead .sp { flex:1; }
+  .mini .mseg { display:flex; gap:4px; padding:8px 12px; }
+  .mini .mseg span { height:24px; padding:0 10px; display:grid; place-items:center; border-radius:6px; background:var(--seg-track); font-size:11px; color:var(--seg-text); }
+  .mini .mseg span.on { background:var(--primary); color:var(--on-primary); font-weight:600; }
+  .mini .mrow { display:grid; grid-template-columns:120px 1fr; border-top:1px solid var(--line); }
+  .mini .mrow > .k { padding:9px 12px; font-size:11.5px; color:var(--muted); border-right:1px solid var(--line); }
+  .mini .mrow > .v { padding:9px 12px; display:flex; flex-wrap:wrap; gap:6px 8px; align-items:center; }
+  .mini .sel { height:24px; padding:0 22px 0 8px; border:1px solid var(--btn-border); border-radius:5px; font-size:11px; display:inline-flex; align-items:center; background:var(--card); }
+  .mini .chip { height:18px; padding:0 7px; border-radius:99px; font-size:10px; font-weight:700; display:inline-flex; align-items:center; }
+  .mini .chip.leg { background:var(--inset); border:1px solid var(--line); color:var(--ink-2); }
+  .mini .chip.cus { background:var(--primary-soft); border:1px solid var(--primary-soft-border); color:var(--primary); }
+  .mini .st { font-size:11px; color:var(--faint); margin-left:auto; }
+  .mini .facts { flex:1 1 100%; display:flex; gap:10px; align-items:baseline; font-size:11px; color:var(--muted); }
+  .mini .facts .add { margin-left:auto; color:var(--primary); font-weight:600; white-space:nowrap; }
+  .mini .lim { flex:1 1 100%; font-size:11px; color:var(--muted); }
+  .mini .prog { flex:1 1 100%; display:flex; align-items:center; gap:8px; font-size:11px; color:var(--muted); }
+  .mini .bar { flex:0 0 150px; height:6px; border-radius:6px; background:var(--inset); overflow:hidden; }
+  .mini .bar i { display:block; height:6px; background:var(--primary); }
+  .mini .btn { height:22px; padding:0 9px; border:1px solid var(--btn-border); border-radius:5px; font-size:10.5px; display:inline-flex; align-items:center; background:var(--card); }
+  .mini .btn.pri { background:var(--primary); border-color:var(--primary); color:var(--on-primary); font-weight:600; }
+  .mini .btn.off { color:var(--faint); background:var(--inset); border-color:var(--line); }
+  .mini .rm { color:var(--muted); font-size:10.5px; margin-left:auto; }
+  .mini .ok { color:var(--green-ink); font-weight:600; font-size:11px; flex:1 1 100%; }
+  .mini .bad { color:var(--red); font-weight:600; font-size:11px; flex:1 1 100%; }
+
+  /* dialog */
+  .mdlg { width: 430px; border:1px solid var(--line); border-radius:11px; overflow:hidden; background:var(--card);
+          box-shadow:0 14px 34px rgba(16,24,40,.14); }
+  html[data-theme="dark"] .mdlg { box-shadow:0 14px 34px rgba(0,0,0,.55); }
+  .mdlg .h { display:flex; align-items:center; gap:7px; padding:9px 10px; border-bottom:1px solid var(--line); }
+  .mdlg .h b { font-size:12.5px; }
+  .mdlg .h .step { margin-left:auto; font-size:9.5px; font-weight:600; color:var(--muted); background:var(--inset);
+                   border:1px solid var(--line); border-radius:99px; padding:1px 7px; }
+  .mdlg .h .x { color:var(--muted); font-size:12px; }
+  .mdlg .b { padding:11px 12px; }
+  .mdlg .b h4 { margin:0 0 3px; font-size:12.5px; }
+  .mdlg .b .s { margin:0 0 10px; font-size:11px; color:var(--muted); }
+  .mdlg .f { display:flex; align-items:center; gap:8px; padding:9px 12px; border-top:1px solid var(--line); }
+  .mdlg .f .sp { flex:1; }
+  .msrc { display:flex; gap:9px; align-items:flex-start; padding:9px 10px; border:1px solid var(--line); border-radius:7px; margin-bottom:7px; }
+  .msrc.on { border-color:var(--primary); background:var(--primary-soft); }
+  .msrc.off { background:var(--inset); }
+  .msrc .dot { width:12px; height:12px; border-radius:50%; border:1.5px solid var(--btn-border); flex:none; margin-top:2px; }
+  .msrc.on .dot { border-color:var(--primary); box-shadow:inset 0 0 0 3px var(--primary); }
+  .msrc b { display:block; font-size:11.5px; } .msrc.on b { color:var(--primary); }
+  .msrc small { display:block; font-size:10.5px; color:var(--muted); line-height:1.4; }
+  .msrc.off b, .msrc.off small { color:var(--faint); }
+  .soon { margin-left:auto; flex:none; font-size:8.5px; font-weight:700; letter-spacing:.05em; text-transform:uppercase;
+          color:var(--faint); background:var(--card); border:1px solid var(--line); border-radius:99px; padding:1px 6px; }
+  .mfld { display:flex; align-items:center; gap:7px; height:32px; padding:0 9px; border:1px solid var(--btn-border); border-radius:6px; font-size:11.5px; color:var(--faint); }
+  .mfld.bad { border-color:var(--red); }
+  .mfld .val { color:var(--ink); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .merr { display:flex; gap:7px; margin-top:9px; padding:8px 9px; border-radius:6px; background:var(--red-soft); color:var(--red); font-size:11px; line-height:1.45; }
+  .mhelp { margin:8px 0 0; font-size:10.5px; color:var(--faint); line-height:1.45; }
+  .mfile { display:flex; gap:8px; align-items:flex-start; padding:7px 9px; border:1px solid var(--line); border-radius:6px; margin-bottom:5px; }
+  .mfile.on { border-color:var(--primary); background:var(--primary-soft); }
+  .mfile.off { background:var(--inset); }
+  .mfile .dot { width:11px; height:11px; border-radius:50%; border:1.5px solid var(--btn-border); flex:none; margin-top:3px; }
+  .mfile.on .dot { border-color:var(--primary); box-shadow:inset 0 0 0 3px var(--primary); }
+  .mfile .nm { font:500 11px var(--mono); overflow-wrap:anywhere; }
+  .mfile .qs { font-size:10.5px; color:var(--muted); margin-left:auto; white-space:nowrap; }
+  .mfile .q { font-size:8.5px; font-weight:700; border:1px solid var(--line); border-radius:4px; padding:0 4px; color:var(--ink-2); margin-right:5px; }
+  .mfile small { display:block; font-size:10px; color:var(--muted); margin-top:1px; }
+  .mfile.off .nm, .mfile.off .qs, .mfile.off small { color:var(--faint); }
+  .mfile .why { color:var(--ink-2); font-weight:600; }
+  .mfile.off .why { color:var(--text-2); }
+  .mkv { display:grid; grid-template-columns:96px 1fr; gap:5px 10px; font-size:11px; }
+  .mkv dt { color:var(--muted); } .mkv dd { margin:0; color:var(--ink); }
+  .mtick { display:flex; gap:8px; align-items:center; margin-top:10px; padding:8px 9px; border:1px solid var(--line); border-radius:6px; font-size:11px; }
+  .mtick .box { width:12px; height:12px; border:1px solid var(--btn-border); border-radius:3px; flex:none; }
+  .mtick .box.on { background:var(--primary); border-color:var(--primary); color:#fff; font-size:9px; display:grid; place-items:center; }
+  .mstep { display:flex; gap:6px; align-items:center; font-size:10.5px; color:var(--muted); }
+</style>
+</head>
+<body>
+<div class="toggle"><button id="tt" type="button">Dark</button></div>
+<div class="wrap">
+
+<h1>#49 · Add a custom clean-up model from a registry</h1>
+<p class="sub">Design review sheet · 2026-10-26 · <span class="tag" style="background:var(--green-soft);color:var(--green-ink)">approved 2026-10-26</span> · design only — nothing built</p>
+
+<div class="meta">
+  <div><b>Spec</b>p49-custom-models.md</div>
+  <div><b>Decisions</b>p49-custom-models-decisions.md (49a–49g, 8 questions)</div>
+  <div><b>Prototype</b>changes/49-custom-models.js (19 states, on top of #47)</div>
+  <div><b>Captures</b>review-out/p49-custom-models/ — 2×, light + dark</div>
+</div>
+
+<div class="banner bad">
+  <b>Nothing here is built.</b> No route, no <code>custom.json</code>, no ModelScope. This is a design proposal
+  layered on the <b>approved #47</b> rows; the Qwen3.5/Qwen3.8 files, sizes and repos are <b>illustrative</b>
+  (real names where they exist), and ModelScope is shown disabled with <code>Coming soon</code>. The card, the
+  GPU, 8.0 GB VRAM, the band verdict and the Qwen2.5 rows are this machine.
+</div>
+
+<div class="banner">
+  <b>What is reused.</b> The dialog is the app's own modal (change 36: <code>.li-back .li-dlg .lh .lb .lf .li-fld
+  .li-help .li-err</code>), the rows are #47's (<code>.kv .sel .pill .p47chip .p47lim .rmbtn</code>), and the
+  destructive/blocked bits keep #47's <code>.confirm</code> look. New classes are <code>.cm-*</code> only.
+</div>
+
+<h2><span class="n">0</span>Where it lives (49g)</h2>
+<div class="mini">
+  <div class="mhead"><b>Text model</b><span class="note">cleans up and translates a transcript</span><span class="sp"></span>
+    <span class="chip" style="background:var(--green-soft);color:var(--green-ink)">● Ready</span>
+    <span class="btn">Test</span><span class="btn">Refresh</span></div>
+  <div class="mseg"><span>LM Studio ●</span><span>Ollama ○</span><span class="on">Built-in ●</span><span>Cloud ○</span></div>
+  <div class="mrow"><div class="k">This card</div><div class="v" style="display:block">
+    <div style="font-size:11.5px"><b>NVIDIA GeForce RTX 4070 Laptop GPU</b></div>
+    <div style="font-size:11px;color:var(--muted);margin-top:2px">8.0 GB VRAM · fits if Whisper is unloaded</div></div></div>
+  <div class="mrow"><div class="k">Model</div><div class="v">
+    <span class="sel">qwen2.5-3b-instruct ⌄</span><span class="chip leg">Legacy</span><span class="st">○ Not loaded</span>
+    <span class="facts"><span>2.0 GB on disk · 3.1 GB when loaded · llama.cpp</span>
+      <span class="add">Add model…</span><span style="color:var(--muted)">· 1.3 GB of 24 GB used</span></span>
+    <span class="lim">Still works — kept for older installs.</span>
+    <span class="lim">Not on this card: 9B and 7B need 16 GB VRAM — this card has 8.0 GB.</span>
+  </div></div>
+  <div class="mrow"><div class="k">Context</div><div class="v"><span class="sel">32K · +2.3 GB ⌄</span></div></div>
+</div>
+<p class="sub" style="margin-top:8px">Diagram at 1×, not a capture — the measured version is 1135 × 504 px at 2560.
+The link sits at the right end of the facts line, next to the number it changes.</p>
+<p class="q">Add 49g to the list? <span>(yes / no / modify)</span></p>
+
+<h2><span class="n">49a</span>Step 1 · Source — Hugging Face only, ModelScope visible</h2>
+<div class="two">
+  <div class="box">
+    <div class="lbl new">NEW · step 1 of 4</div>
+    <div class="mdlg">
+      <div class="h"><b>Add a model</b><span class="step">Step 1 of 4 · Source</span><span class="x">✕</span></div>
+      <div class="b">
+        <h4>Where does the model come from?</h4>
+        <p class="s">The worker downloads one GGUF file and keeps it beside the built-in models.</p>
+        <div class="msrc on"><span class="dot"></span><span><b>Hugging Face</b><small>Any public GGUF repo — unsloth, Qwen, lmstudio-community.</small></span></div>
+        <div class="msrc off"><span class="dot"></span><span><b>ModelScope</b><small>A second registry, with its own CDN and licence metadata.</small></span><span class="soon">Coming soon</span></div>
+        <p class="mhelp">Only public repositories. The worker has no account and no token, so a private or gated repo cannot be fetched.</p>
+      </div>
+      <div class="f"><span class="btn">Cancel</span><span class="sp"></span><span class="btn pri">Continue</span></div>
+    </div>
+  </div>
+  <div class="box">
+    <div class="lbl">Why not a select, and why show a disabled source</div>
+    <p class="sub" style="margin:0 0 8px">The source decides everything that follows — the field, the licence
+    reader, the CDN allowlist. Two cards make that a choice, not a hidden default, and let the one we cannot
+    support yet say so in words instead of simply missing.</p>
+    <table>
+      <tr><th></th><th>Card</th></tr>
+      <tr><td class="q">Height</td><td>63 px desktop · ~84 px phone</td></tr>
+      <tr><td class="q">Target</td><td>the whole card is the label (radio inside)</td></tr>
+      <tr><td class="q">Disabled</td><td><code>input disabled</code> + <code>aria-disabled</code> + the reason</td></tr>
+      <tr><td class="q">Selected</td><td>primary border + soft fill + the name in primary</td></tr>
+    </table>
+    <p class="sub" style="margin:8px 0 0">ModelScope is drawn as a real option because it is the obvious next
+    registry; hiding it would make the feature look complete when it is not.</p>
+  </div>
+</div>
+<p class="q">Add 49a to the list? <span>(yes / no / modify)</span></p>
+
+<h2><span class="n">49b</span>Step 2 · Repository — an id, never a file URL</h2>
+<div class="two">
+  <div class="box">
+    <div class="lbl new">NEW · step 2, the classic mistake</div>
+    <div class="mdlg">
+      <div class="h"><span style="color:var(--muted)">←</span><b>Add a model</b><span class="step">Step 2 of 4 · Repository</span><span class="x">✕</span></div>
+      <div class="b">
+        <h4>Which repository?</h4>
+        <p class="s">Paste the id from the model page URL — the part after <code>huggingface.co/</code>.</p>
+        <div class="mfld bad"><span class="val">https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf</span></div>
+        <div class="merr"><span>⚠</span><span>That isn't a repository id. Use owner/name, like unsloth/Qwen3.5-4B-GGUF.</span></div>
+        <p class="mhelp">Public GGUF repositories only. The repository's licence and files are read before anything is downloaded.</p>
+      </div>
+      <div class="f"><span class="btn">Cancel</span><span class="sp"></span><span class="btn pri">Continue</span></div>
+    </div>
+  </div>
+  <div class="box">
+    <div class="lbl new">NEW · step 2, clean</div>
+    <div class="mdlg">
+      <div class="h"><span style="color:var(--muted)">←</span><b>Add a model</b><span class="step">Step 2 of 4 · Repository</span><span class="x">✕</span></div>
+      <div class="b">
+        <h4>Which repository?</h4>
+        <p class="s">Paste the id from the model page URL — the part after <code>huggingface.co/</code>.</p>
+        <div class="mfld"><span class="val">unsloth/Qwen3.5-4B-GGUF</span></div>
+        <p class="mhelp">Public GGUF repositories only. The repository's licence and files are read before anything is downloaded.</p>
+        <div class="mstep" style="margin-top:8px"><span>◔</span><span>Reading the repository…</span></div>
+      </div>
+      <div class="f"><span class="btn">Cancel</span><span class="sp"></span><span class="btn pri">Checking…</span></div>
+    </div>
+  </div>
+</div>
+<table>
+  <tr><th></th><th>Before</th><th>After</th></tr>
+  <tr><td class="q">The field</td><td>accepts anything (a URL looks valid)</td><td><code>owner/name</code> only; the sentence names the fix</td></tr>
+  <tr><td class="q">What it costs</td><td>a fetch of an unknown URL, size and licence unknown</td><td>one API call that reads licence, revision, file list and GGUF arch</td></tr>
+  <tr><td class="q">Pinning</td><td>—</td><td><code>main</code> resolves to a commit sha here, once (49f)</td></tr>
+</table>
+<p class="q">Add 49b to the list? <span>(yes / no / modify)</span></p>
+
+<h2><span class="n">49c · 49d</span>Step 3 · the files, and step 4 · the licence</h2>
+<div class="two">
+  <div class="box">
+    <div class="lbl new">NEW · step 3, with the three block reasons</div>
+    <div class="mdlg">
+      <div class="h"><span style="color:var(--muted)">←</span><b>Add a model</b><span class="step">Step 3 of 4 · File</span><span class="x">✕</span></div>
+      <div class="b">
+        <h4>Which file?</h4>
+        <p class="s"><code>unsloth/Qwen3.5-4B-GGUF</code> · 6 GGUF files · sizes from Hugging Face</p>
+        <div class="mfile on"><span class="dot"></span><span style="min-width:0"><span class="nm">Qwen3.5-4B-Q4_K_M.gguf</span><small>qwen35 · 256K trained context</small></span><span class="qs"><span class="q">Q4_K_M</span>2.6 GB</span></div>
+        <div class="mfile"><span class="dot"></span><span style="min-width:0"><span class="nm">Qwen3.5-4B-Q8_0.gguf</span><small>qwen35 · 256K trained context</small></span><span class="qs"><span class="q">Q8_0</span>4.6 GB</span></div>
+        <div class="mfile off"><span class="dot"></span><span style="min-width:0"><span class="nm">Qwen3.5-9B-BF16.gguf</span><small class="why">Too big for one file — the limit is 12 GB.</small></span><span class="qs"><span class="q">BF16</span>17.9 GB</span></div>
+        <div class="mfile off"><span class="dot"></span><span style="min-width:0"><span class="nm">Qwen3.5-4B-Q4_K_M-00001-of-00002.gguf</span><small class="why">Split (multi-part) GGUFs aren't supported yet — pick a single-file quant.</small></span><span class="qs"><span class="q">Q4_K_M</span>2.1 GB</span></div>
+        <div class="mfile off"><span class="dot"></span><span style="min-width:0"><span class="nm">Qwen3.8-4B-Q4_K_M.gguf</span><small class="why">This worker's llama.cpp does not support qwen38 — update the worker.</small></span><span class="qs"><span class="q">Q4_K_M</span>2.6 GB</span></div>
+      </div>
+      <div class="f"><span class="btn">Back</span><span class="sp"></span><span class="btn pri">Continue</span></div>
+    </div>
+  </div>
+  <div class="box">
+    <div class="lbl new">NEW · step 4, ready to add</div>
+    <div class="mdlg">
+      <div class="h"><span style="color:var(--muted)">←</span><b>Add a model</b><span class="step">Step 4 of 4 · Licence</span><span class="x">✕</span></div>
+      <div class="b">
+        <h4>Licence and this card</h4>
+        <p class="s">Apache-2.0 · <code>unsloth/Qwen3.5-4B-GGUF</code> · Qwen3.5-4B-Q4_K_M.gguf</p>
+        <dl class="mkv">
+          <dt>Licence</dt><dd>Apache-2.0 · <span style="color:var(--primary);font-weight:600">View licence ↗</span></dd>
+          <dt>This card</dt><dd>8.0 GB VRAM · fits if Whisper is unloaded</dd>
+          <dt>Disk</dt><dd>2.6 GB on disk · needs a first load to size</dd>
+          <dt>Custom models</dt><dd>3.9 GB of 24 GB used after this model</dd>
+        </dl>
+        <p class="mhelp" style="margin-top:8px">Pinned to commit 7f3c1a2 — a later repo update won't change this model.</p>
+        <div class="mtick"><span class="box on">✓</span><span>I'll use this model under its licence.</span></div>
+        <p class="mhelp">The file is checked against Hugging Face's size and SHA-256 before it is used. It is kept on this machine and nothing is sent anywhere.</p>
+      </div>
+      <div class="f"><span class="btn">Back</span><span class="sp"></span><span class="btn pri">Add model</span></div>
+    </div>
+    <p class="sub" style="margin:10px 0 0">Blocked here (drawn in the state sheets): no licence named, this model
+    needs 16 GB, 24 GB of 24 GB used, 5 models already. Each one disables the tick <b>and</b> <code>Add model</code>
+    and says why — the primary never looks pressable when it cannot work.</p>
+  </div>
+</div>
+<table>
+  <tr><th></th><th>Current</th><th>New</th></tr>
+  <tr><td class="q">Model list</td><td>the registry only (2 rows today, 5 after #47)</td><td>+ a <code>Custom</code> group, added by the owner</td></tr>
+  <tr><td class="q">Blocked files</td><td>—</td><td>listed, greyed, the cap or the reason in words</td></tr>
+  <tr><td class="q">Licence</td><td>—</td><td>named, linked, one required tick</td></tr>
+  <tr><td class="q">VRAM honesty</td><td>measured/estimated per registry row</td><td><code>needs a first load to size</code> until it has run once</td></tr>
+  <tr><td class="q">Budget</td><td>—</td><td><code>&lt;n&gt; GB of 24 GB used</code> on the row and in step 4</td></tr>
+</table>
+<p class="q">Add 49c + 49d to the list? <span>(yes / no / modify)</span></p>
+
+<h2><span class="n">49e</span>Two removals, two meanings</h2>
+<div class="mini" style="margin-bottom:14px">
+  <div class="mrow" style="border-top:0"><div class="k">Model</div><div class="v">
+    <span class="sel">Qwen3.5-4B-Q4_K_M ⌄</span><span class="chip cus">Custom</span><span class="st">○ Not loaded</span>
+    <span class="rm">Remove from disk</span>
+    <span class="facts"><span>2.6 GB on disk · 3.7 GB when loaded (estimated) · llama.cpp · Apache-2.0</span>
+      <span class="add">Add model…</span><span style="color:var(--muted)">· 3.9 GB of 24 GB used</span></span>
+  </div></div>
+</div>
+<p class="sub" style="margin:-6px 0 18px"><b>On disk.</b> The file goes, the entry stays → the row offers <code>Download</code>.
+        Facts carry the licence because a community quant is not the registry's business.</p>
+
+<div class="mini" style="margin-bottom:14px">
+  <div class="mrow" style="border-top:0"><div class="k">Model</div><div class="v">
+    <span class="sel">Qwen3.5-4B-Q4_K_M ⌄</span><span class="chip cus">Custom</span>
+    <span class="btn">Download</span><span class="rm">Remove from list</span>
+    <span class="facts"><span>2.6 GB · not on disk yet · Apache-2.0</span>
+      <span class="add">Add model…</span><span style="color:var(--muted)">· 1.3 GB of 24 GB used</span></span>
+  </div></div>
+</div>
+<p class="sub" style="margin:-6px 0 10px"><b>In the list, not on disk.</b> Nothing to delete → the entry can go,
+        and the budget line drops back to 1.3 GB.</p>
+<p class="q">Add 49e to the list? <span>(yes / no / modify)</span></p>
+
+<h2><span class="n">49f</span>Revision pinning — invisible on purpose</h2>
+<p>The dialog resolves <code>main</code> to a commit sha at add time and stores it with the entry; the id becomes
+<code>custom-qwen35-4b-q4km-<b>ab12cd34</b></code> (the sha256 prefix). Step 4 says so in one line —
+<code>Pinned to commit 7f3c1a2 — a later repo update won't change this model.</code> (approved, Q2 = A) — because
+otherwise the only trace of the pin is an id. The alternative — following <code>main</code> — would let a repo
+push a different file under an existing row and make the checksum fail on a model that was never corrupt.</p>
+<p class="q">Add 49f to the list? <span>(yes / no / modify)</span></p>
+
+<h2><span class="n">§</span>After Add — the row downloads, named</h2>
+<div class="mini">
+  <div class="mrow" style="border-top:0"><div class="k">Model</div><div class="v">
+    <span class="sel">qwen2.5-3b-instruct ⌄</span><span class="chip leg">Legacy</span><span class="st">○ Not loaded</span>
+    <span class="facts"><span>2.0 GB on disk · 3.1 GB when loaded · llama.cpp</span>
+      <span class="add">Add model…</span><span style="color:var(--muted)">· 3.9 GB of 24 GB used</span></span>
+    <span class="lim">Still works — kept for older installs.</span>
+    <span class="prog"><b>Qwen3.5-4B-Q4_K_M</b><span class="bar"><i style="width:42%"></i></span><span>42% · 1.1 / 2.6 GB</span><span style="flex:1"></span><span class="btn">Cancel</span></span>
+    <span class="ok">Added — Qwen3.5-4B-Q4_K_M is ready to use.</span>
+  </div></div>
+</div>
+<p class="sub" style="margin-top:8px">The download is <b>named</b> because the row's facts describe the model that is
+<b>selected</b> — adding a model never switches to it. When it finishes the line turns green, the budget updates,
+and the row is selectable but not selected.</p>
+
+<h2><span class="n">§</span>Errors — each in the step where it can happen</h2>
+<table>
+  <tr><th>Step</th><th>What happened</th><th>What the dialog says</th></tr>
+  <tr><td class="q">2</td><td>not <code>owner/name</code> (incl. a pasted URL)</td><td><code>That isn't a repository id. Use owner/name, like unsloth/Qwen3.5-4B-GGUF.</code></td></tr>
+  <tr><td class="q">2</td><td>missing / private / gated (HF answers 401 for all three)</td><td><code>Hugging Face has no public &lt;repo&gt; — it may not exist, be private, or need signing in, which this worker doesn't do.</code></td></tr>
+  <tr><td class="q">2</td><td>the file left the revision</td><td><code>That file is not in the repository at this revision any more. Open the repository again.</code></td></tr>
+  <tr><td class="q">3</td><td>file too big / split / arch unsupported</td><td>the row is disabled with <code>Too big for one file — the limit is 12 GB.</code> · <code>Split (multi-part) GGUFs aren't supported yet — pick a single-file quant.</code> · <code>This worker's llama.cpp does not support &lt;arch&gt; — update the worker.</code></td></tr>
+  <tr><td class="q">4</td><td>no licence named</td><td><code>Hugging Face doesn't name a licence for this repository, so the model can't be added.</code></td></tr>
+  <tr><td class="q">4</td><td>does not fit this card</td><td><code>This model needs 16 GB VRAM — this card has 8.0 GB.</code> + <code>This card → too small for this model</code></td></tr>
+  <tr><td class="q">4</td><td>budget or model cap</td><td><code>Custom models are using 24 GB of 24 GB — remove one to add another.</code> · <code>You can add up to 5 custom models — remove one first.</code></td></tr>
+  <tr><td class="q">after</td><td>cancelled / checksum / disk write</td><td><code>Download cancelled.</code> · <code>Download failed — the file didn't match its checksum.</code> · <code>Couldn't write the file — &lt;reason&gt;.</code></td></tr>
+</table>
+
+<h2><span class="n">§</span>Measurements</h2>
+<table>
+  <tr><th></th><th>Desktop 2560×1440</th><th>Phone 390×844</th></tr>
+  <tr><td class="q">Card (#47 base)</td><td>1135 × 503</td><td>358 × 803</td></tr>
+  <tr><td class="q">Card with the entry</td><td>1135 × 504</td><td>358 × 803</td></tr>
+  <tr><td class="q">Model row</td><td>983 × 123</td><td>358, label above value</td></tr>
+  <tr><td class="q"><code>Add model…</code></td><td>70 × 18</td><td>70 × <b>44</b></td></tr>
+  <tr><td class="q">Dialog</td><td>520 wide · 359 / ~330 / 471 / 428 tall</td><td>390 wide, ≤92vh, body scrolls</td></tr>
+  <tr><td class="q">Source card</td><td>486 × 63</td><td>358 × ~84</td></tr>
+  <tr><td class="q">File row</td><td>486 × ~58 (3 lines when blocked)</td><td>358 × ~92</td></tr>
+  <tr><td class="q">Tick / footer buttons</td><td>486 × 42 · 84 × 31</td><td>358 × 52 · 40 px tall</td></tr>
+  <tr><td class="q">Page scroll</td><td>none (2560 = 2560)</td><td>none (390 = 390)</td></tr>
+</table>
+
+<h2><span class="n">§</span>Accessibility</h2>
+<ul>
+  <li>Radios are real <code>input type="radio"</code> inside <code>&lt;label&gt;</code> cards — the whole card is
+      the target, arrow keys work, a blocked one is <code>disabled</code> + <code>aria-disabled</code> + a reason.</li>
+  <li>The step is announced (<code>Step 2 of 4 · Repository</code>), the dialog is <code>role="dialog"
+      aria-modal="true"</code>, <code>Esc</code> closes, <code>Tab</code> stays inside, focus returns to
+      <code>Add model…</code>.</li>
+  <li>A wrong field keeps focus, sets <code>aria-invalid</code> and points <code>aria-describedby</code> at the
+      <code>role="alert"</code> sentence.</li>
+  <li>Contrast from the shipped tokens: help text 5.4 / 5.9 · error 5.07 / 6.23 · disabled card 4.8 / 5.3 ·
+      selected name on the soft fill 4.68 / 6.57 · the tick's label 16.3 / 14.3.</li>
+  <li>Targets: cards 63/84 px, buttons 31/40, <code>Add model…</code> 44 on a phone; the file row (not the radio)
+      is the target.</li>
+</ul>
+
+<h2><span class="n">§</span>Files</h2>
+<table class="files">
+  <tr><th>File</th><th>What</th></tr>
+  <tr><td>mockups/p49-custom-models.md</td><td>spec: layout, four steps, row states, copy, errors, contract, measurements, checklist</td></tr>
+  <tr><td>mockups/p49-custom-models-decisions.md</td><td>49a–49g with alternatives, 8 open questions, the empty owner block</td></tr>
+  <tr><td>mockups/p49-custom-models.html</td><td>this sheet</td></tr>
+  <tr><td>changes/49-custom-models.js</td><td>the prototype (layered on the approved 47-registry.js), 19 states</td></tr>
+  <tr><td>tools/p49-review.cjs · p49-probe.cjs</td><td>pairs, state sheets, measurements · the live card probe</td></tr>
+  <tr><td>review-out/p49-custom-models/49-now · 49a…49h</td><td>9 pairs × light/dark, 2× (4580 px desktop · 1600 px phone)</td></tr>
+  <tr><td>review-out/p49-custom-models/49-dialog-1/2 · 49-rows</td><td>12 dialog states + 7 row states, native width, light + dark</td></tr>
+  <tr><td>review-out/p49-custom-models/49-states-390</td><td>4 phone states</td></tr>
+</table>
+
+<p class="sub" style="margin-top:26px">No file is shared with #46 (cleaned vs original), #47 (registry rows) or
+#48 (remove a Whisper model). #49 reads #47's row and adds to it; where the two disagree, #47 wins.</p>
+
+</div>
+<script>
+  (function () {
+    var root = document.documentElement, btn = document.getElementById("tt");
+    function set(t) { root.dataset.theme = t; btn.textContent = t === "dark" ? "Light" : "Dark"; }
+    set(/[?&]theme=dark\b/.test(location.search) ? "dark" : "light");
+    btn.addEventListener("click", function () { set(root.dataset.theme === "dark" ? "light" : "dark"); });
+  })();
+</script>
+</body>
+</html>
