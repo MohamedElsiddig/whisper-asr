@@ -1,4 +1,5 @@
-"""/api/workers (design change 11): list with live status, CRUD, test, models, routing, model download."""
+"""/api/workers (design change 11): list with live status, CRUD, test, models, routing, model download,
+model unload and model removal."""
 import time
 from typing import Literal
 
@@ -197,6 +198,21 @@ def build_router() -> APIRouter:
         svc = _svc(request)
         try:
             return await svc.unload_model(wid, model_id)
+        except IngestError as e:
+            return _err(e.status, str(e))
+
+    @r.delete("/{wid}/models/{model_id:path}")
+    async def delete_model(request: Request, wid: str, model_id: str):
+        """Remove one model's own cache folder on a worker that supports it (#48, the console's Remove button).
+
+        The worker's answer passes through untouched: `200 {ok, removed, freed_mb, freed_bytes, models}`,
+        `409` (`busy` mid-transcription, `model_loaded`, or `downloading`), `404 model_not_found`, `500` when
+        the volume refuses the unlink. A worker without the route (the native Mac worker today) is 409, so the
+        console never shows a removal that did not happen.
+        """
+        svc = _svc(request)
+        try:
+            return await svc.delete_model(wid, model_id)
         except IngestError as e:
             return _err(e.status, str(e))
 

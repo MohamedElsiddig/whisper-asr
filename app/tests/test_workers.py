@@ -1,7 +1,8 @@
 """Workers (change 11): CRUD + token masking, routing/fallback, the openai_compatible client against a fake
-STT server, model download proxy (mocked native worker), job worker label, and detect-first (decision 2a)."""
+STT server, model download/removal proxy (mocked native worker), job worker label, and detect-first (decision 2a)."""
 import asyncio
 import json
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -14,8 +15,9 @@ class FakeSTT:
     """An OpenAI-compatible STT server. mode: verbose | json | 401 | offline | not_installed | vram.
     system: what /api/system answers — a dict (a CUDA worker), "text" (not JSON), "timeout", or None (404).
     `models`: when set, the server speaks our CUDA worker's dual-model dialect (/health and /api/system carry a
-    `models` list, and /download, /download/cancel and /config exist). `markers=False` drops `models_root` and
-    `max_loaded`, i.e. a foreign server that happens to list models but is not our worker."""
+    `models` list, and /download, /download/cancel, /config, `DELETE /models/{id}` and `POST /models/{id}/unload`
+    exist). `markers=False` drops `models_root` and `max_loaded`, i.e. a foreign server that happens to list models
+    but is not our worker."""
 
     def __init__(self, mode="verbose", language="arabic", device="NVIDIA GeForce RTX 4070 Laptop GPU", system=None,
                  models=None, loaded_models=None, markers=True):
@@ -30,6 +32,9 @@ class FakeSTT:
         self.configs: list[float] = []
         self.requests: list[dict] = []
         self.unloads: list[str] = []      # POST /models/{id}/unload (2026-10-26)
+        self.deletes: list[str] = []      # DELETE /models/{id} (#48)
+        self.delete_block: str | None = None   # "busy" | "model_loaded" | "downloading" -> that 409
+        self.delete_fails = False              # a read-only volume: 500, never a fake ok
         self.busy = False
 
     def _cuda_health(self) -> dict:
@@ -51,6 +56,29 @@ class FakeSTT:
         path = request.url.path
         if path.endswith("/models"):
             return httpx.Response(200, json={"data": [{"id": "Systran/faster-whisper-large-v3"}]})
+        if request.method == "DELETE" and "/models/" in path:
+            model_id = unquote(path.split("/models/", 1)[1])
+            row = next((m for m in self.models or [] if m["id"] == model_id), None)
+            if row is None or not row.get("present"):     # unknown id, or a known model with no folder
+                return httpx.Response(404, json={"error": f"model_not_found: {model_id}",
+                                                 "model_not_found": True, "model_id": model_id})
+            if self.busy or self.delete_block == "busy":
+                return httpx.Response(409, json={"error": "busy: the GPU is transcribing right now; remove models "
+                                                          "when the job finishes", "busy": True})
+            if self.delete_block == "model_loaded":
+                return httpx.Response(409, json={"error": f"model_loaded: {model_id} is in VRAM; it unloads after "
+                                                          f"{self.idle:g} minutes idle, then remove it",
+                                                 "model_loaded": True, "model_id": model_id})
+            if self.delete_block == "downloading":
+                return httpx.Response(409, json={"error": f"downloading: {model_id} is downloading; wait for the "
+                                                          "download to finish", "downloading": True})
+            if self.delete_fails:
+                return httpx.Response(500, json={"error": f"could not remove {model_id}: "
+                                                          "[Errno 30] Read-only file system"})
+            row["present"] = False
+            self.deletes.append(model_id)
+            return httpx.Response(200, json={"ok": True, "removed": model_id, "freed_mb": 1546,
+                                             "freed_bytes": 1_621_668_947, "models": self.models})
         if "/models/" in path and path.endswith("/unload"):
             model_id = path.split("/models/", 1)[1].rsplit("/unload", 1)[0]
             if model_id not in {m["id"] for m in self.models or []}:
@@ -799,6 +827,73 @@ async def test_unload_on_a_native_worker_is_409(hw):
     assert r.status_code == 409 and "one model at a time" in r.json()["error"]
 
 
+# ------------------------------------------------------------------ #48: remove a model from disk
+async def test_cuda_delete_model_passthrough(cw, cuda_stt):
+    """The worker's own answer (`removed`, `freed_bytes`, the re-listed models) comes back untouched."""
+    w = await add_remote(cw)
+    r = await cw.client.delete(f"/api/workers/{w['id']}/models/large-v3-turbo")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is True and body["removed"] == "large-v3-turbo"
+    assert body["freed_mb"] == 1546 and body["freed_bytes"] == 1_621_668_947
+    assert cuda_stt.deletes == ["large-v3-turbo"] and cuda_stt.models[0]["present"] is False
+    assert [m["id"] for m in body["models"] if m["present"]] == []      # large-v3 was never downloaded
+
+
+async def test_cuda_delete_accepts_a_repo_id_path(cw, cuda_stt):
+    """The route is `{model_id:path}`, so a repo id (a `/`-separated id) reaches the worker whole."""
+    cuda_stt.models.append({"id": "Systran/faster-whisper-large-v3", "name": "large-v3", "present": True,
+                            "loaded": False, "size_bytes": 1, "default": False, "downloadable": True})
+    w = await add_remote(cw)
+    r = await cw.client.delete(f"/api/workers/{w['id']}/models/Systran/faster-whisper-large-v3")
+    assert r.status_code == 200, r.text
+    assert r.json()["removed"] == "Systran/faster-whisper-large-v3"
+    assert cuda_stt.deletes == ["Systran/faster-whisper-large-v3"]
+
+
+@pytest.mark.parametrize("reason", ["busy", "model_loaded", "downloading"])
+async def test_cuda_delete_409_reasons_pass_through(cw, cuda_stt, reason):
+    """All three refusals are 409 with the worker's own sentence: the console names the real reason."""
+    w = await add_remote(cw)
+    cuda_stt.delete_block = reason
+    r = await cw.client.delete(f"/api/workers/{w['id']}/models/large-v3-turbo")
+    assert r.status_code == 409
+    assert r.json()["error"].startswith(f"{reason}:")
+    assert cuda_stt.deletes == []                                       # nothing was removed
+
+
+@pytest.mark.parametrize("model_id", ["nope", "large-v3"])              # unknown id / known, no folder
+async def test_cuda_delete_404_passes_through(cw, cuda_stt, model_id):
+    w = await add_remote(cw)
+    r = await cw.client.delete(f"/api/workers/{w['id']}/models/{model_id}")
+    assert r.status_code == 404 and "model_not_found" in r.json()["error"]
+    assert cuda_stt.deletes == []
+
+
+async def test_cuda_delete_500_read_only_volume_is_not_hidden_as_502(cw, cuda_stt):
+    """A volume that refuses the unlink is the worker's own 500 with its text, never a generic gateway error."""
+    w = await add_remote(cw)
+    cuda_stt.delete_fails = True
+    r = await cw.client.delete(f"/api/workers/{w['id']}/models/large-v3-turbo")
+    assert r.status_code == 500 and "Read-only file system" in r.json()["error"]
+    assert cuda_stt.deletes == []
+
+
+async def test_delete_on_a_native_worker_is_409(hw):
+    """The native Mac worker has no DELETE route (LM Studio owns those folders): say so, remove nothing."""
+    mac = (await hw.client.get("/api/workers")).json()["workers"][0]
+    r = await hw.client.delete(f"/api/workers/{mac['id']}/models/large-v3-turbo")
+    assert r.status_code == 409 and "no route for removing a model" in r.json()["error"]
+    assert (await hw.client.delete("/api/workers/nope/models/large-v3-turbo")).status_code == 404
+
+
+async def test_delete_on_a_plain_openai_worker_is_409(hw):
+    """A plain OpenAI-compatible server does not manage models: refuse instead of sending it a strange DELETE."""
+    w = await add_remote(hw)
+    r = await hw.client.delete(f"/api/workers/{w['id']}/models/large-v3-turbo")
+    assert r.status_code == 409 and "manage models" in r.json()["error"]
+
+
 async def test_cuda_health_models_card_uses_worker_ids(cw, cuda_stt):
     w = await add_remote(cw)
     await cw.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
@@ -830,6 +925,64 @@ async def test_cuda_health_with_nothing_loaded_reports_null(cw):
     h = (await cw.client.get("/api/health")).json()["worker"]
     assert h["loaded_model"] is None and h["model_loaded"] is False
     assert h["model"] == "large-v3-turbo"
+
+
+# ------------------------------------------------------------------ #48: the remove state in both payloads
+# The worker sends these four keys per model; the app forwards them verbatim (it never recomputes them).
+REMOVABLE_ROWS = [
+    {"id": "large-v3-turbo", "name": "large-v3-turbo", "present": True, "loaded": True,
+     "size_bytes": 1_621_668_947, "default": True, "downloadable": True,
+     "disk_mb": 1546, "can_remove": False, "remove_blocked_reason": "in_use",
+     "remove_reason": "In use — it unloads after 5 minutes idle."},
+    {"id": "large-v3", "name": "large-v3", "present": True, "loaded": False,
+     "size_bytes": 3_090_839_273, "default": False, "downloadable": True,
+     "disk_mb": 2948, "can_remove": True, "remove_blocked_reason": None, "remove_reason": None},
+]
+REMOVE_KEYS = ("disk_mb", "can_remove", "remove_blocked_reason", "remove_reason")
+
+
+@pytest.fixture
+def removable_stt():
+    return FakeSTT(device="cuda", models=[dict(m) for m in REMOVABLE_ROWS])
+
+
+async def test_remove_state_is_forwarded_to_the_workers_payload(make_harness, removable_stt):
+    """`GET /api/workers` → `models[]`: the console's Remove button reads `can_remove` here."""
+    h = await make_harness(worker_transport=httpx.MockTransport(removable_stt))
+    w = await add_remote(h)
+    row = _worker_row((await h.client.get("/api/workers")).json(), w["id"])
+    assert row["models_capable"] is True                       # the extra keys never hide the capability
+    rows = {m["id"]: m for m in row["models"]}
+    assert {k: rows["large-v3"][k] for k in REMOVE_KEYS} == {k: REMOVABLE_ROWS[1][k] for k in REMOVE_KEYS}
+    assert {k: rows["large-v3-turbo"][k] for k in REMOVE_KEYS} == {
+        "disk_mb": 1546, "can_remove": False, "remove_blocked_reason": "in_use",
+        "remove_reason": "In use — it unloads after 5 minutes idle."}
+
+
+async def test_remove_state_is_forwarded_to_health_models(make_harness, removable_stt):
+    """`GET /api/health` → `worker.models[]` (keyed by app key) carries the same numbers and sentences."""
+    h = await make_harness(worker_transport=httpx.MockTransport(removable_stt))
+    w = await add_remote(h)
+    await h.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
+    await h.svc.health.refresh()
+    models = {m["key"]: m for m in (await h.client.get("/api/health")).json()["worker"]["models"]}
+    assert models["large-v3"]["can_remove"] is True and models["large-v3"]["disk_mb"] == 2948
+    assert models["large-v3"]["remove_blocked_reason"] is None and models["large-v3"]["remove_reason"] is None
+    assert models["turbo"]["can_remove"] is False and models["turbo"]["disk_mb"] == 1546
+    assert models["turbo"]["remove_blocked_reason"] == "in_use"
+    assert models["turbo"]["remove_reason"] == "In use — it unloads after 5 minutes idle."
+
+
+async def test_a_worker_from_before_48_has_no_remove_keys(cw):
+    """CUDA_MODELS sends none of the four: both payloads stay exactly as before — no invented affordance."""
+    w = await add_remote(cw)
+    await cw.client.patch(f"/api/workers/{w['id']}", json={"is_default": True})
+    await cw.svc.health.refresh()
+    row = _worker_row((await cw.client.get("/api/workers")).json(), w["id"])
+    assert row["models_capable"] is True and row["models"]
+    assert all(k not in m for m in row["models"] for k in REMOVE_KEYS)
+    models = (await cw.client.get("/api/health")).json()["worker"]["models"]
+    assert all(k not in m for m in models for k in REMOVE_KEYS)
 
 
 # ------------------------------------------------------------------ P7: no native MLX worker on Linux

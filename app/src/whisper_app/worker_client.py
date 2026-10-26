@@ -57,6 +57,11 @@ class WorkerStatusError(WorkerError):
         self.body = body or {}
 
 
+# #48: the four additive keys a model row may carry (`/health`, `/api/system`). Forwarded verbatim — never
+# recomputed here — and only when the worker sent them, so a worker from before #48 keeps its plain row.
+MODEL_REMOVE_FIELDS = ("disk_mb", "can_remove", "remove_blocked_reason", "remove_reason")
+
+
 class TranscriptionWorker(Protocol):
     async def health(self) -> dict: ...
     async def set_config(self, idle_unload_min: float) -> dict: ...
@@ -336,10 +341,16 @@ class OpenAICompatWorker:
             for m in models:
                 if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not m["id"]:
                     continue
-                rows.append({"id": m["id"], "name": m.get("name") or m["id"],
-                             "present": bool(m.get("present")), "loaded": bool(m.get("loaded")),
-                             "size_bytes": m.get("size_bytes"), "default": bool(m.get("default")),
-                             "downloadable": bool(m.get("downloadable"))})
+                row = {"id": m["id"], "name": m.get("name") or m["id"],
+                       "present": bool(m.get("present")), "loaded": bool(m.get("loaded")),
+                       "size_bytes": m.get("size_bytes"), "default": bool(m.get("default")),
+                       "downloadable": bool(m.get("downloadable"))}
+                # #48: the worker's own remove state, verbatim. A key it did not send stays absent (an older
+                # worker), so the console keeps its plain Download row instead of a made-up affordance.
+                for key in MODEL_REMOVE_FIELDS:
+                    if key in m:
+                        row[key] = m[key]
+                rows.append(row)
             if rows:
                 out["model_info"] = rows
         for key in ("download", "loaded_models", "models_root", "idle_unload_min", "max_loaded", "vram_free_mb"):
@@ -517,7 +528,8 @@ class OpenAICompatWorker:
 
     @staticmethod
     def _model_result(r: httpx.Response) -> dict:
-        """A model route's body, or the worker's own status (409 busy, 404 unknown id) in an exception.
+        """A model route's body, or the worker's own status (409 busy, 404 unknown id, 500 a read-only volume) in
+        an exception.
 
         Kept separate from `_download_result` because a model route's 404 is a real answer (`model_not_found`)
         the console may show, not a transport failure.
@@ -539,6 +551,18 @@ class OpenAICompatWorker:
         files. The worker is idempotent (`200, was_loaded: false` when it was not resident), answers 409 while a
         transcription holds the GPU and 404 for an unknown id."""
         r = await self._send("POST", f"{self._origin()}/models/{model_id}/unload", content=b"", auth=False,
+                             timeout=httpx.Timeout(30.0))
+        return self._model_result(r)
+
+    async def delete_model(self, model_id: str) -> dict:
+        """`DELETE {origin}/models/{id}` (our CUDA worker, #48): remove that model's own cache folder.
+
+        The worker's own answer passes through: `200 {ok, removed, freed_mb, freed_bytes, models}`, `409` while
+        the GPU is transcribing (`busy`), while that model is resident (`model_loaded`) or while it is
+        downloading, `404 model_not_found` for an unknown id or a known model with no folder, `500` when the
+        volume refuses the unlink — a real answer the console must show, never a fake success.
+        """
+        r = await self._send("DELETE", f"{self._origin()}/models/{model_id}", auth=False,
                              timeout=httpx.Timeout(30.0))
         return self._model_result(r)
 

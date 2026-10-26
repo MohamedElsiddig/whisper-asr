@@ -427,6 +427,7 @@ interface Routing { fallback: "wait" | "next_ready" }   // default next_ready
 | POST | `/api/workers/{id}/download` | `{model_id?}` (default: the worker's suggested model) | 202 `{download}`; 403 not in the allowlist, 409 already running / the worker does not manage models |
 | POST | `/api/workers/{id}/download/cancel` | | `{download}` with `status: "cancelled"` (partial files removed); 409 if nothing is running |
 | POST | `/api/workers/{id}/models/{model_id}/unload` | — | the worker's own `{ok, unloaded, was_loaded, freed_mb, models}`; 200 also when it was not resident, 404 unknown id, 409 busy (or the worker has no per-model unload, e.g. native) |
+| DELETE | `/api/workers/{id}/models/{model_id}` | — | the worker's own `{ok, removed, freed_mb, freed_bytes, models}`; 409 `busy` / `model_loaded` / `downloading` (or the worker has no such route: native, or a plain OpenAI-compatible server), 404 `model_not_found`, 500 the volume refused the unlink |
 
 Notes (as built): the builtin "This Mac" mirrors `WORKER_URL`/`WORKER_TOKEN` from `.env` on every boot, so its kind, url and token can't be
 edited (422); the default worker can't be disabled or removed (409). PATCH/POST validate `kind`, `url` (http/https) and `name` (1–80).
@@ -484,12 +485,17 @@ exposes:
 ```ts
 models_capable: boolean;
 models: { id: string; name: string; present: boolean; loaded: boolean;
-          size_bytes: number | null; default: boolean; downloadable: boolean }[] | null;
+          size_bytes: number | null; default: boolean; downloadable: boolean;
+          // #48: forwarded verbatim from the worker, and only when it sends them (an older worker has neither)
+          disk_mb?: number | null; can_remove?: boolean;
+          remove_blocked_reason?: "in_use" | "transcribing" | "downloading" | null;
+          remove_reason?: string | null }[] | null;
 ```
 
 `GET /api/health` → `worker.models[]` (`{key, model_id, name, size_bytes, installed, loaded, download, live_delay_sec}`) matches
 the worker's list by repo id for native, by short id for a model-managing server; `live_delay_sec` stays per model key and is
-`null` until a live window ran with that model since app start.
+`null` until a live window ran with that model since app start. The same four #48 keys ride through per row, under their own
+names, when the worker reported them (`disk_mb`, `can_remove`, `remove_blocked_reason`, `remove_reason`).
 
 - **Request `model`:** `POST /api/jobs` field `model`, `POST /api/jobs/{id}/variants {model}`, `POST /api/live/sessions {model}`,
   `/v1` `model`, MCP `transcribe(model:)` all take the app key (`turbo` / `large-v3`, or the model name / repo id). The app maps it
@@ -509,7 +515,9 @@ the worker's list by repo id for native, by short id for a model-managing server
   - `GET /health` and `GET /api/system` carry `models` (rows above), `loaded_models`, `max_loaded`, `idle_unload_min`, `models_root`,
     `download: {status, model_id, bytes, total, error}` and, on `/api/system`, the GPU block (`gpu`, `vram_used_mb`, `vram_total_mb`,
     `vram_free_mb`, `util_pct`, `temp_c`, `uptime_s`, `queue`). The app maps these onto `Health.worker` (`mem_kind: "vram"`, `gpu_name`).
-    #48 adds four keys to each row — `disk_mb`, `can_remove`, `remove_blocked_reason`, `remove_reason` — see the section below.
+    #48 adds four keys to each row — `disk_mb`, `can_remove`, `remove_blocked_reason`, `remove_reason` — and the app
+    forwards them unchanged in both payloads (`/api/workers` → `models[]` and `/api/health` → `worker.models[]`); a
+    worker that does not send them leaves the rows exactly as before. See the section below.
   - `POST /download {model_id?}` (default: the worker's default model) → 202 `{download}`; 400 unknown id; 403 not in
     `WHISPER_DOWNLOAD_ALLOWLIST`; 409 a download is already running (or a cancelled one is still finishing and its child may
     still write). Proxied unchanged by `POST /api/workers/{id}/download`; progress
@@ -547,11 +555,11 @@ the worker's list by repo id for native, by short id for a model-managing server
   `worker/cuda/docker-compose.yaml` publishes the port on all interfaces. The app-level LAN password is being designed
   separately (design change 31); until it lands, run the CUDA worker on a trusted network only.
 
-### CUDA worker: `DELETE /models/{model_id}` — remove a model from disk (#48, worker half built 2026-10-26)
+### CUDA worker: `DELETE /models/{model_id}` — remove a model from disk (#48, worker + app passthrough built 2026-10-26)
 
 Approved design #48a–#48d (`design/whisper-ui/mockups/p48-whisper-remove.md`). The worker deletes **that model's own
-Hugging Face cache folder** and nothing else. The app passthrough (`/api/workers/{id}/models/{model_id}`), the console
-row and the native Mac answer are **later stages** — this is the worker contract they build on.
+Hugging Face cache folder** and nothing else. The app passthrough (`DELETE /api/workers/{id}/models/{model_id}`) is
+built (2026-10-26, see the workers table above); the console row is a later stage.
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
@@ -588,6 +596,12 @@ row and the native Mac answer are **later stages** — this is the worker contra
     or partial `models--*` folder (files missing, `model.bin` the wrong size) **is** removable: it holds the same
     bytes without ever being loadable, so a DELETE used to leave the owner no way to reclaim the space.
   - `500 {error}` — the volume refused the unlink (read-only, permissions), never a fake `ok`.
+- **App passthrough (built 2026-10-26)** `DELETE /api/workers/{id}/models/{model_id}`: a thin proxy — the worker's
+  status and body pass through untouched (200 `{ok, removed, freed_mb, freed_bytes, models}`, 409
+  `busy`/`model_loaded`/`downloading` with the worker's own sentence in `error`/`detail`, 404 `model_not_found`,
+  500 the volume's text). Only a worker that reports the `models` list (`models_capable`, our CUDA worker) is asked;
+  the native Mac worker and a plain OpenAI-compatible server answer the app's own **409** (`no route for removing a
+  model from disk` / `manage models`), so the console never shows a removal that did not happen.
 - **Model rows gained four additive keys** (`/health` and `/api/system`, everything else unchanged): `disk_mb` (the
   cache folder's real MB — present, partial or stale — `null` when there is no folder), `can_remove` (bool),
   `remove_blocked_reason` (`in_use` / `transcribing` / `downloading`, else `null`) and `remove_reason` (the sentence
@@ -597,6 +611,11 @@ row and the native Mac answer are **later stages** — this is the worker contra
   and it wins over `in_use` so a running job greys the whole list with **one** line (48b Q2). The console renders
   these and never decides from the platform: on the Mac the native worker has no delete route, so its rows will
   answer `can_remove: false` + `Managed by LM Studio — remove it there.` (that half is not built here).
+- **App flow-through (built 2026-10-26)** `worker_client._model_fields` keeps all four keys per row (no rename), so
+  `GET /api/workers` → `models[]` and `GET /api/health` → `worker.models[]` expose the worker's own `disk_mb`,
+  `can_remove`, `remove_blocked_reason` and `remove_reason`. A worker that does not send a key leaves it out of the
+  row — the console then keeps its plain Download state, never an estimate. `models_capable` is unchanged
+  (`bool(model_info)`), so the extra keys never change capability detection.
 
 ### CUDA worker: `POST /models/{model_id}/unload` — release a resident model (2026-10-26)
 

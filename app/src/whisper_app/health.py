@@ -11,7 +11,7 @@ from .db import Database
 from .events import Broker
 from .ids import now_iso
 from .models import DISPLAY, MODELS, SIZES, WORKER_IDS
-from .worker_client import TranscriptionWorker, WorkerAuthError, WorkerError
+from .worker_client import MODEL_REMOVE_FIELDS, TranscriptionWorker, WorkerAuthError, WorkerError
 
 log = logging.getLogger(__name__)
 POLL_SEC = 10.0
@@ -139,12 +139,18 @@ class HealthMonitor:
                      "loaded": w.get("model_loaded")}
             installed = bool(m and m.get("present"))
             model_id = (m or {}).get("id") or repo
-            out.append({"key": key, "model_id": model_id, "name": DISPLAY[key],
-                        "size_bytes": (m or {}).get("size_bytes") or SIZES[key], "installed": installed,
-                        "loaded": bool((m or {}).get("loaded")),
-                        "download": dl if dl.get("model_id") in (repo, worker_id)
-                        and dl.get("status") not in (None, "idle") else None,
-                        "live_delay_sec": self.live_delay_fn(key) if self.live_delay_fn and installed else None})
+            entry = {"key": key, "model_id": model_id, "name": DISPLAY[key],
+                     "size_bytes": (m or {}).get("size_bytes") or SIZES[key], "installed": installed,
+                     "loaded": bool((m or {}).get("loaded")),
+                     "download": dl if dl.get("model_id") in (repo, worker_id)
+                     and dl.get("status") not in (None, "idle") else None,
+                     "live_delay_sec": self.live_delay_fn(key) if self.live_delay_fn and installed else None}
+            # #48: the worker's own remove state rides through verbatim (`disk_mb`, `can_remove` and the
+            # `in_use`/`transcribing`/`downloading` sentence). Absent on a worker from before #48.
+            for k in MODEL_REMOVE_FIELDS:
+                if k in (m or {}):
+                    entry[k] = m[k]
+            out.append(entry)
         return out
 
     @staticmethod

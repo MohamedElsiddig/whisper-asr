@@ -780,3 +780,38 @@ class Services:
             await self.health.refresh()
             self.health.publish()
         return res
+
+    async def delete_model(self, worker_id: str, model_id: str) -> dict:
+        """Remove one model from the worker's disk (#48) — the console's Remove button.
+
+        Only a worker that exposes the route (`DELETE /models/{id}`, our CUDA worker) is asked: the native Mac
+        worker's models are managed by LM Studio, so it answers 409 rather than the app pretending a folder was
+        removed. The worker's own status passes through, because each one is a real answer the console renders:
+        409 `busy` / `model_loaded` / `downloading`, 404 `model_not_found`, 500 a volume that refuses the unlink.
+        """
+        r = self.workers.row(worker_id)
+        if r is None:
+            raise IngestError(404, "worker not found")
+        if r["kind"] != "native" and not models_capable(r):
+            await self.pool.probe(r)                  # capability comes from the worker's /health `models`
+            r = self.workers.row(worker_id) or r
+            if not models_capable(r):
+                raise IngestError(409, "model removal is only available for workers that manage models "
+                                       "(our GPU worker)")
+        client = self.pool.client(r)
+        delete = getattr(client, "delete_model", None)
+        if delete is None:
+            raise IngestError(409, "this worker has no route for removing a model from disk")
+        try:
+            res = await delete(model_id)
+        except WorkerBusy as e:                       # 409: transcribing, in VRAM, or downloading
+            raise IngestError(409, str(e)) from e
+        except WorkerStatusError as e:                # 404 model_not_found, 500 a volume that refused
+            raise IngestError(e.status if e.status in (404, 409, 500) else 502, str(e)) from e
+        except WorkerError as e:
+            raise IngestError(502, str(e)) from e
+        self.pool.forget_probe(worker_id)             # the model list changed: re-probe on the next listing
+        if r["is_default"]:
+            await self.health.refresh()
+            self.health.publish()
+        return res

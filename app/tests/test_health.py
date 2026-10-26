@@ -52,3 +52,21 @@ def test_an_offline_worker_never_polls_fast(monitor, snapshot):
     # the stale snapshot is kept on purpose: it is what the guard has to ignore
     assert monitor.last == snapshot
     assert monitor.downloading is False
+
+
+REMOVE_KEYS = ("disk_mb", "can_remove", "remove_blocked_reason", "remove_reason")
+
+
+def test_remove_state_rides_through_health_models(monitor):
+    """#48: the worker owns the remove state; `models()` forwards it verbatim and adds nothing of its own."""
+    online(monitor, models=[
+        {"id": "large-v3-turbo", "present": True, "loaded": False, "size_bytes": 1_614_000_000},
+        {"id": "large-v3", "present": True, "loaded": True, "size_bytes": 3_090_000_000,
+         "disk_mb": 2948, "can_remove": False, "remove_blocked_reason": "in_use",
+         "remove_reason": "In use — it unloads after 5 minutes idle."}])
+    rows = {m["key"]: m for m in monitor.models()}
+    assert rows["large-v3"]["disk_mb"] == 2948 and rows["large-v3"]["can_remove"] is False
+    assert rows["large-v3"]["remove_blocked_reason"] == "in_use"
+    assert rows["large-v3"]["remove_reason"] == "In use — it unloads after 5 minutes idle."
+    # a worker from before #48 sends none of them: no key appears (the console keeps its plain row)
+    assert all(k not in rows["turbo"] for k in REMOVE_KEYS)
