@@ -1400,7 +1400,9 @@ table.dt td.muted { color: var(--muted); }
 /* screen-reader text in a sideways scroller (toolbar) must not widen the page */
 .sr { left: 0; top: 0; }
 
-/* ===================== CHANGE 33: System → Text · Vocabulary (approved) ===================== */
+/* ===================== CHANGE 33: System → Dictionary · Vocabulary (approved) ===================== */
+/* Change 51: the card now fills the Dictionary panel; the Wording panel holds Text model + Clean up
+   as plain grid children (no `.voc-side` wrapper), so they sit side by side at ≥1181 px. */
 /* Layout for the new card only; every colour, radius and size is an existing token. */
 .voc .ch { flex-wrap: wrap; row-gap: 8px; padding: 9px 13px; }
 .voc .ch .end { gap: 6px; flex-wrap: wrap; }
@@ -1464,8 +1466,6 @@ table.dt td.muted { color: var(--muted); }
 .voc-undo { border-top: 1px solid var(--border); }
 .deck { border-style: dashed; background: transparent; box-shadow: none; }
 .deck .hint { font-size: 12px; }
-.voc-side { display: grid; gap: 14px; align-content: start; }
-@media (min-width: 1181px) { .voc-side { grid-column: 2; grid-row: 1; } }
 @media (max-width: 700px) {
   .voc .ch { padding: 10px 13px; }
   .voc .ch .end { width: 100%; margin-left: 0; gap: 8px; }

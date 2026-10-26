@@ -571,7 +571,7 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
   // Count chip: the worker rows the Workers card actually lists. `shownWorkers` is that card's own filter,
   // and the number selector keeps the page still when host/worker refreshes arrive.
   const workerCount = useStore((s) => shownWorkers(s.workers, s.host?.platform === "linux").length);
-  // Change 33: the Text tab's chip counts every saved vocabulary term (the card reports its own list).
+  // Change 33: the Dictionary tab's chip counts every saved vocabulary term (the card reports its own list).
   const [vocabCount, setVocabCount] = useState(0);
   const [active, setActive] = useState<SystemTab>(() => resolveSystemTab(tab));
 
@@ -607,12 +607,15 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
     setActive(id);
   };
 
+  // Change 51 (approved): six sections — `dictionary` holds the vocabulary card, `text` keeps the text
+  // model and clean-up cards (its id stays "text", so `?tab=text` and the Cleanup page's link still work).
   const tabs: SectionTab<SystemTab>[] = [
     { id: "machine", label: "This machine" },
     { id: "workers", label: "Workers & models", count: workerCount },
     { id: "docs", label: "Documents" },
     { id: "storage", label: "Storage & access" },
-    { id: "text", label: "Wording", count: vocabCount },
+    { id: "dictionary", label: "Dictionary", count: vocabCount },
+    { id: "text", label: "Wording" },
   ];
 
   return (
@@ -640,13 +643,15 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
       <div className="stpanel sysgrid" role="tabpanel" id="stpanel-storage" aria-labelledby="sttab-storage" tabIndex={0} hidden={active !== "storage"}>
         <SettingsCard />
       </div>
-      <div className="stpanel sysgrid" role="tabpanel" id="stpanel-text" aria-labelledby="sttab-text" tabIndex={0} hidden={active !== "text"}>
-        {/* Design change 33 (approved): the owner's Vocabulary; change 37 (approved): the Text model card */}
+      <div className="stpanel sysgrid" role="tabpanel" id="stpanel-dictionary" aria-labelledby="sttab-dictionary" tabIndex={0} hidden={active !== "dictionary"}>
+        {/* Design change 33 (approved): the owner's Dictionary card, incl. change 40's suggestions from their edits */}
         <VocabularyCard onCount={setVocabCount} />
-        <div className="voc-side">
-          <TextModelCard />
-          <CleanUpCard />
-        </div>
+      </div>
+      <div className="stpanel sysgrid" role="tabpanel" id="stpanel-text" aria-labelledby="sttab-text" tabIndex={0} hidden={active !== "text"}>
+        {/* Design change 37 (approved): the Text model card; change 51: it shares the Wording panel with Clean up,
+            side by side on desktop and stacked below 1181 px (no wrapper: both are direct grid children). */}
+        <TextModelCard />
+        <CleanUpCard />
       </div>
     </main>
   );

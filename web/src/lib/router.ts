@@ -3,8 +3,12 @@ import { parseSearchFilters, searchHref, type SearchFilters } from "./search";
 
 export type Page = "transcribe" | "history" | "search" | "system" | "api" | "compare" | "cleanup";
 
-/** Design change 32a: the System page's sections (`#/system?tab=<id>`); #33 appended `text` last. */
-export const SYSTEM_TABS = ["machine", "workers", "docs", "storage", "text"] as const;
+/**
+ * Design change 32a: the System page's sections (`#/system?tab=<id>`); #33 appended `text`.
+ * Change 51 (approved): `dictionary` splits the vocabulary out of `text` — it is inserted **before**
+ * `text`, whose id stays "text" so old `?tab=text` bookmarks and in-app links still open Wording.
+ */
+export const SYSTEM_TABS = ["machine", "workers", "docs", "storage", "dictionary", "text"] as const;
 export type SystemTab = (typeof SYSTEM_TABS)[number];
 export const isSystemTab = (v: string | null | undefined): v is SystemTab =>
   v != null && (SYSTEM_TABS as readonly string[]).includes(v);

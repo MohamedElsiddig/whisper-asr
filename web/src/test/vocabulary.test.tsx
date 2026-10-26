@@ -80,7 +80,7 @@ describe("Vocabulary card states (change 33)", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Couldn't load the vocabulary.");
     // the rest of the page is untouched: the header still exists
-    expect(screen.getByRole("heading", { name: "Vocabulary" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Dictionary" })).toBeInTheDocument();
     fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Nawaf Al-Harbi")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -448,18 +448,43 @@ describe("prompt budget (550 characters)", () => {
   });
 });
 
-describe("Text tab (change 33)", () => {
-  it("counts saved terms on the chip and opens from ?tab=text", async () => {
+describe("Dictionary tab (change 33, split out by change 51)", () => {
+  it("counts saved terms on the Dictionary chip and opens from ?tab=dictionary", async () => {
+    stub({ "GET /api/vocabulary": list([A, B]) });
+    window.history.replaceState(null, "", "#/system?tab=dictionary");
+    render(<SystemPage />);
+    const tab = await screen.findByRole("tab", { name: "Dictionary, 2" });
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    expect(within(tab).getByText("2")).toHaveClass("stcnt");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("id", "stpanel-dictionary");
+    // the whole card moved here, including change 40's suggestions panel
+    const panelEl = document.getElementById("stpanel-dictionary")!;
+    expect(within(panelEl).getByRole("heading", { name: "Dictionary" })).toBeInTheDocument();
+    expect(await within(panelEl).findByRole("region", { name: /Suggested from your edits/ })).toBeInTheDocument();
+    // …and Wording is not the visible panel, so its cards are not exposed
+    expect(screen.queryByRole("heading", { name: "Text model" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Clean up" })).toBeNull();
+    expect(window.location.hash).toBe("#/system?tab=dictionary");
+    expect(localStorage.getItem("system.tab")).toBe("dictionary");
+  });
+
+  it("keeps ?tab=text on Wording (text model + clean up) with no Dictionary chip", async () => {
     stub({ "GET /api/vocabulary": list([A, B]) });
     window.history.replaceState(null, "", "#/system?tab=text");
     render(<SystemPage />);
-    const tab = await screen.findByRole("tab", { name: "Wording, 2" });
-    expect(tab).toHaveAttribute("aria-selected", "true");
-    expect(within(tab).getByText("2")).toHaveClass("stcnt");
+    // the count moved with the card: Wording carries no chip even though two terms exist
+    const wtab = await screen.findByRole("tab", { name: "Wording" });
+    expect(wtab).toHaveAttribute("aria-selected", "true");
+    expect(wtab.querySelector(".stcnt")).toBeNull();
     expect(screen.getByRole("tabpanel")).toHaveAttribute("id", "stpanel-text");
-    expect(screen.getByRole("heading", { name: "Vocabulary" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Text model" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Clean up" })).toBeInTheDocument();
+    // the Wording panel is Text model + Clean up side by side — the grid's own children, no wrapper
+    const wpanel = document.getElementById("stpanel-text")!;
+    expect(within(wpanel).getByRole("heading", { name: "Text model" })).toBeInTheDocument();
+    expect(within(wpanel).getByRole("heading", { name: "Clean up" })).toBeInTheDocument();
+    expect(wpanel.querySelector("#h-voc")).toBeNull();
+    expect(wpanel.querySelector(".voc")).toBeNull();
+    expect(wpanel.querySelector(".voc-side")).toBeNull();
+    expect(wpanel.children).toHaveLength(2);
     // B4: the Wording "Clean up" card is informational — no hardcoded "Ready" status
     const clean = screen.getByRole("heading", { name: "Clean up" }).closest("section")!;
     expect(clean.querySelector(".pill")).toBeNull();
@@ -467,20 +492,19 @@ describe("Text tab (change 33)", () => {
     // changes 37/38: both cards are real now; no "Next stage" placeholder remains.
     expect(screen.getByRole("group", { name: "Text model source" })).toBeInTheDocument();
     expect(screen.queryByText("Next stage")).not.toBeInTheDocument();
-    expect(screen.getByText(/Clean up transcript/)).toBeInTheDocument();
     expect(window.location.hash).toBe("#/system?tab=text");
     expect(localStorage.getItem("system.tab")).toBe("text");
   });
 
   it("hides the chip when there are no terms and remembers the tab", async () => {
     stub();
-    localStorage.setItem("system.tab", "text");
+    localStorage.setItem("system.tab", "dictionary");
     render(<SystemPage />);
-    expect(await screen.findByRole("tabpanel")).toHaveAttribute("id", "stpanel-text");
+    expect(await screen.findByRole("tabpanel")).toHaveAttribute("id", "stpanel-dictionary");
     const tab = screen.getByRole("tab", { selected: true });
-    expect(tab).toHaveTextContent("Wording");
+    expect(tab).toHaveTextContent("Dictionary");
     expect(tab.querySelector(".stcnt")).toBeNull();
-    expect(window.location.hash).toBe("#/system?tab=text");
+    expect(window.location.hash).toBe("#/system?tab=dictionary");
   });
 
   // Source guard only: it proves the class/token pair that shipped, not the rendered contrast.

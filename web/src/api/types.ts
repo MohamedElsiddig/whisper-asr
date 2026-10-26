@@ -111,8 +111,9 @@ export interface SegmentEdit {
 }
 
 /**
- * P3.8 · S6 (change 40): a term Whisper got wrong that the owner fixed by hand, waiting in the Wording
- * tab. Nothing is added until the owner presses Add (`status=pending`).
+ * P3.8 · S6 (change 40): a term Whisper got wrong that the owner fixed by hand, waiting in the
+ * Dictionary tab (change 51 split it out of Wording). Nothing is added until the owner presses Add
+ * (`status=pending`).
  */
 export interface VocabCandidate {
   id: string;

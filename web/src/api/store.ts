@@ -231,7 +231,7 @@ export function replaceSegments(jobId: string, segs: Segment[], chunks?: { chunk
 export const deletedListeners = new Set<(id: string) => void>();
 
 /**
- * Change 40: anything derived from edits (the Wording tab's suggestions) re-reads when a job or its
+ * Change 40: anything derived from edits (the Dictionary tab's suggestions) re-reads when a job or its
  * segments change — a saved line edit is what produces a suggestion, in this tab or another one.
  */
 export const jobEventListeners = new Set<(kind: "job" | "segments", id: string) => void>();

@@ -13,10 +13,10 @@ import {
 } from "../lib/vocabulary";
 
 /**
- * Design change 33 (approved): the System page's **Text** tab and its first card, the owner's
- * Vocabulary (P3.8 · S1). Terms are sent as the Whisper prompt with every final transcript and the
- * next Live session; `/v1` clients keep their own prompt. The meter counts the **term block only** —
- * the owner's own prompt is never part of the budget.
+ * Design change 33 (approved): the owner's Vocabulary (P3.8 · S1), change 51: the whole of the System
+ * page's **Dictionary** tab (it used to be the first card inside Wording). Terms are sent as the Whisper
+ * prompt with every final transcript and the next Live session; `/v1` clients keep their own prompt.
+ * The meter counts the **term block only** — the owner's own prompt is never part of the budget.
  *
  * All card state is local: filter, import panel, export menu, the undo stack, busy/error.
  */
@@ -87,7 +87,7 @@ function TermRow({ t, notSent, onToggle, onDelete }: {
   );
 }
 
-/** The tab's later stage (change 38 is now on the job view); the Wording card stays a placeholder. */
+/** Change 51: the Dictionary tab's card — the later stage (change 38) lives on the job view. */
 export function VocabularyCard({ onCount }: { onCount?: (n: number) => void }) {
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [terms, setTerms] = useState<VocabularyTerm[]>([]);
@@ -342,7 +342,7 @@ export function VocabularyCard({ onCount }: { onCount?: (n: number) => void }) {
   return (
     <section className="card voc" aria-labelledby="h-voc">
       <div className="ch">
-        <h2 id="h-voc">Vocabulary</h2>
+        <h2 id="h-voc">Dictionary</h2>
         <span className="note left">names and words Whisper gets wrong</span>
         <span className="end">
           {filteredHeader}

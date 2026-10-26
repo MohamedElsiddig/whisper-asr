@@ -42,6 +42,7 @@ describe("router ?tab=", () => {
     expect(parseHash("#/system?tab=workers").tab).toBe("workers");
     expect(parseHash("#/system?tab=docs")).toMatchObject({ page: "system", jobId: null, tab: "docs" });
     expect(parseHash("#/system?tab=storage").tab).toBe("storage");
+    expect(parseHash("#/system?tab=dictionary").tab).toBe("dictionary");
     expect(parseHash("#/system?tab=text").tab).toBe("text");
     expect(parseHash("#/system?tab=machine").tab).toBe("machine");
     expect(parseHash("#/system?tab=nope").tab).toBeUndefined();
@@ -54,11 +55,13 @@ describe("router ?tab=", () => {
   it("builds one deep link per section and keeps the bare page link", () => {
     expect(hrefFor.system).toBe("#/system");
     expect(hrefFor.systemTab("workers")).toBe("#/system?tab=workers");
+    // change 51: Dictionary sits before Wording, which keeps the id "text"
     expect(SYSTEM_TABS.map((t) => hrefFor.systemTab(t))).toEqual([
       "#/system?tab=machine",
       "#/system?tab=workers",
       "#/system?tab=docs",
       "#/system?tab=storage",
+      "#/system?tab=dictionary",
       "#/system?tab=text",
     ]);
   });
@@ -90,8 +93,8 @@ describe("System tab precedence", () => {
   });
 });
 
-describe("System page sections (change 32a)", () => {
-  it("renders the five approved tabs, one exposed panel and one Tab stop", () => {
+describe("System page sections (change 32a, six tabs since change 51)", () => {
+  it("renders the six approved tabs, one exposed panel and one Tab stop", () => {
     act(() =>
       setStateForTests({
         settings: { audio_retention_days: 7, transcript_retention_days: null, document_retention_days: null, model_idle_unload_min: 5, default_language: "auto" as const },
@@ -103,8 +106,10 @@ describe("System page sections (change 32a)", () => {
       "Workers & models",
       "Documents",
       "Storage & access",
+      "Dictionary",
       "Wording",
     ]);
+    expect(SYSTEM_TABS).toEqual(["machine", "workers", "docs", "storage", "dictionary", "text"]);
     expect(selected()).toHaveTextContent("This machine");
     expect(selected()).toHaveAttribute("tabindex", "0");
     expect(screen.getAllByRole("tab").filter((t) => t.getAttribute("tabindex") === "0")).toHaveLength(1);
@@ -119,9 +124,20 @@ describe("System page sections (change 32a)", () => {
     expect(document.getElementById("stpanel-docs")).toContainElement(document.querySelector("#prompts"));
     expect(document.querySelector("#stpanel-storage #h-set")).not.toBeNull();
     expect(document.querySelector("#stpanel-storage .access")).not.toBeNull();
-    expect(document.querySelector("#stpanel-text #h-voc")).not.toBeNull();
+    // change 51: the vocabulary card is the Dictionary panel; Wording is the text model + clean up
+    expect(document.querySelector("#stpanel-dictionary #h-voc")).not.toBeNull();
+    expect(document.querySelector("#stpanel-text #h-voc")).toBeNull();
     expect(document.querySelector("#stpanel-text #h-tmodel")).not.toBeNull();
     expect(document.querySelector("#stpanel-text #h-clean")).not.toBeNull();
+    // every tab's aria-controls resolves to a panel in the same order
+    expect(screen.getAllByRole("tab").map((t) => t.getAttribute("aria-controls"))).toEqual([
+      "stpanel-machine",
+      "stpanel-workers",
+      "stpanel-docs",
+      "stpanel-storage",
+      "stpanel-dictionary",
+      "stpanel-text",
+    ]);
   });
 
   it("clicking a tab shows its panel and rewrites the URL without re-rendering through the router", () => {
@@ -161,6 +177,37 @@ describe("System page sections (change 32a)", () => {
     render(<SystemPage />);
     expect(panel()).toHaveAttribute("id", "stpanel-workers");
     expect(window.location.hash).toBe("#/system?tab=workers");
+  });
+
+  it("opens Dictionary from its new deep link and remembers it", () => {
+    go(hrefFor.systemTab("dictionary"));
+    render(<SystemPage />);
+    expect(panel()).toHaveAttribute("id", "stpanel-dictionary");
+    expect(panel()).toHaveAccessibleName("Dictionary");
+    expect(selected()).toHaveTextContent("Dictionary");
+    expect(window.location.hash).toBe("#/system?tab=dictionary");
+    expect(localStorage.getItem("system.tab")).toBe("dictionary");
+  });
+
+  it("keeps #/system?tab=text on Wording, so old bookmarks still reach the text model", () => {
+    go("#/system?tab=text");
+    render(<SystemPage />);
+    expect(panel()).toHaveAttribute("id", "stpanel-text");
+    expect(panel()).toHaveAccessibleName("Wording");
+    expect(selected()).toHaveTextContent("Wording");
+    // a valid id, so the URL is left exactly as it was (no rewrite, no "This machine" fallback)
+    expect(window.location.hash).toBe("#/system?tab=text");
+    expect(localStorage.getItem("system.tab")).toBe("text");
+  });
+
+  it("follows a Dictionary deep link while the page is already open", async () => {
+    render(<SystemPage />);
+    expect(panel()).toHaveAttribute("id", "stpanel-machine");
+    await act(async () => {
+      window.location.hash = "#/system?tab=dictionary";
+    });
+    await waitFor(() => expect(panel()).toHaveAttribute("id", "stpanel-dictionary"));
+    expect(localStorage.getItem("system.tab")).toBe("dictionary");
   });
 
   it("follows a System link followed while the page is already open", async () => {
@@ -240,6 +287,12 @@ describe("System page sections (change 32a)", () => {
     fireEvent.keyDown(document.activeElement!, { key: "End" });
     expect(selected()).toHaveTextContent("Wording");
     expect(panel()).toHaveAttribute("id", "stpanel-text");
+
+    // change 51: the new Dictionary pill sits just before Wording in the roving order
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
+    expect(selected()).toHaveTextContent("Dictionary");
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: /^Dictionary/ }));
+    expect(panel()).toHaveAttribute("id", "stpanel-dictionary");
   });
 
   it("shows the worker-row count on the Workers & models chip", () => {
