@@ -21,8 +21,10 @@ RUN /usr/src/.venv/bin/pip install --no-cache-dir \
 #     only ships cuBLAS/cuDNN (found by the stage-1 spike: "libcudart.so.12: cannot open shared object").
 #     Installed from PyPI in its own step, so the third-party wheel URL below can never supply it.
 #   - `libgomp1`: libllama.so links the OpenMP runtime (0.3.36 bundles it; 0.3.16 does not).
-# 0.3.16 (+~1.9 GB) is used instead of 0.3.36 (+~6.6 GB): both were verified to offload, generate and
-# release VRAM on the RTX 4070, and the smaller wheel keeps the worker image near 6 GB on a laptop.
+# 0.3.36 rather than 0.3.16 (V0 spike 2026-10-26, #44 registry refresh): the vendored llama.cpp in 0.3.16
+# predates the `qwen35` architecture, so a Qwen3.5 GGUF cannot be loaded at all. 0.3.36 is the smallest
+# release whose llama.cpp knows `qwen35` and it is still a prebuilt cu124 CUDA wheel; the cost is image size
+# (~+6.6 GB unpacked), which is why the registry decides the model list, not the wheel.
 # Weights are NOT baked in: they live in TEXT_MODELS_DIR (/models/text = worker/cuda/models/text, a volume).
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/*
@@ -31,7 +33,7 @@ RUN /usr/src/.venv/bin/pip install --no-cache-dir nvidia-cuda-runtime-cu12==12.9
 
 # Pinned by URL as well as by version: one artefact from the project's own release page, nothing else.
 RUN /usr/src/.venv/bin/pip install --no-cache-dir \
-      https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.16-cu124/llama_cpp_python-0.3.16-cp311-cp311-linux_x86_64.whl
+      https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.36-cu124/llama_cpp_python-0.3.36-py3-none-manylinux_2_35_x86_64.whl
 
 ENV LD_LIBRARY_PATH=/usr/src/.venv/lib/python3.11/site-packages/nvidia/cuda_runtime/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/cublas/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/cudnn/lib:$LD_LIBRARY_PATH
 
