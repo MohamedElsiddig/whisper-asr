@@ -341,7 +341,14 @@ def translate_item_label(target: str) -> str:
     return f"Translate into {core.translate_target_name(target)}"
 
 
-TARGET_MENU_HEIGHT = 360          # the target popover's scroll cap, px (26 rows need ~880)
+TARGET_MENU_HEIGHT = 360          # every menu popover's scroll cap, px (26 target rows need ~880)
+# The other three dropdowns. Gtk.ComboBoxText's popup closed on the first click on the owner's
+# Plasma/X11 session, so Model, Language and When to paste are the same MenuButton + Popover +
+# ListBox as the target picker (owner, 2026-10-27). `value` is what the config stores, `label` is
+# what the row and the closed button read.
+MODEL_PRESETS = ("large-v3-turbo", "large-v3")     # any other name can still be typed
+LANGUAGE_ITEMS = (("auto", "Auto"), ("ar", "Arabic"), ("en", "English"))
+PASTE_CHORD_ITEMS = ((core.DEFAULT_PASTE_CHORD, "Ctrl+V"), ("shift+insert", "Shift+Insert"))
 
 
 def normalise_target(code) -> str:
@@ -1164,6 +1171,7 @@ class SettingsWindow(Gtk.Window):
         super().__init__(title="Whisper Dictate — Settings")
         self.app = app
         self._paste_poll = None
+        self.pickers = {}                  # name -> a menu picker's widgets and value
         config = app.config
         self.set_default_size(*settings_size(screen_height()))
         self.set_resizable(False)
@@ -1213,18 +1221,14 @@ class SettingsWindow(Gtk.Window):
         self._row(form, "Password", "Only if the app has one. Stored 0600.", self.password)
 
         form.pack_start(self._section("Dictation"), False, False, 0)
-        self.model = Gtk.ComboBoxText.new_with_entry()
-        for name in ("large-v3-turbo", "large-v3"):
-            self.model.append_text(name)
-        self.model.get_child().set_text(config.model)
-        self.model.set_hexpand(True)
+        # The owner's KDE bug (2026-10-27): a ComboBoxText popup closed on its first click, so
+        # Model, Language and When to paste use the approved menu picker (see `_menu_picker`).
+        self.model = self._menu_picker("model", [(name, name) for name in MODEL_PRESETS],
+                                       config.model, entry=True)
         self._row(form, "Model", "Used for every take.", self.model)
-        self.language = Gtk.ComboBoxText()
-        for ident, label in (("auto", "Auto"), ("ar", "Arabic"), ("en", "English")):
-            self.language.append(ident, label)
-        self.language.set_active_id(config.language if config.language in ("auto", "ar", "en")
-                                    else "auto")
-        self.language.set_hexpand(True)
+        self.language = self._menu_picker(
+            "language", LANGUAGE_ITEMS,
+            config.language if config.language in dict(LANGUAGE_ITEMS) else "auto")
         self._row(form, "Language", "Auto detects each take.", self.language)
         self.max_seconds = Gtk.SpinButton.new_with_range(0, 3600, 30)
         self.max_seconds.set_numeric(True)
@@ -1274,12 +1278,10 @@ class SettingsWindow(Gtk.Window):
         paste_box.pack_start(self.paste_value, True, True, 0)
         paste_box.pack_start(self.paste_button, False, False, 0)
         self.paste_hint = self._row(form, "Paste at the cursor", "", paste_box)
-        self.paste_chord = Gtk.ComboBoxText()
-        self.paste_chord.append(core.DEFAULT_PASTE_CHORD, "Ctrl+V")
-        self.paste_chord.append("shift+insert", "Shift+Insert")
-        self.paste_chord.set_active_id(config.paste_chord if config.paste_chord in
-                                       core.PASTE_CHORDS else core.DEFAULT_PASTE_CHORD)
-        self.paste_chord.set_hexpand(True)
+        self.paste_chord = self._menu_picker(
+            "paste_chord", PASTE_CHORD_ITEMS,
+            config.paste_chord if config.paste_chord in core.PASTE_CHORDS
+            else core.DEFAULT_PASTE_CHORD)
         self._row(form, "When to paste", "The chord the app presses for you.", self.paste_chord)
 
         form.pack_start(self._section("Shortcut"), False, False, 0)
@@ -1471,6 +1473,155 @@ class SettingsWindow(Gtk.Window):
         self.translate_target.set_label(target_button_label(self.translate_target_code))
         self.target_hint.set_text(self._target_hint())
 
+    # -- the menu pickers (the KDE ComboBoxText popup bug) -----------------------
+    # Gtk.ComboBoxText's popup closed on the first click on the owner's Plasma/X11 session: first
+    # Translate target (2026-10-24), then Model, Language and When to paste (2026-10-27). A popover
+    # stays open while a row is clicked and closes only on a pick, Escape or a click outside, so
+    # Model, Language and When to paste share this helper (the target picker keeps its own build:
+    # 26 rows and the hint that follows the code).
+    def _menu_picker(self, name: str, items, current, on_pick=None, *, entry: bool = False):
+        """Build one picker, return its button and keep its value in `self.pickers[name]`.
+
+        `items` is `((value, label), ...)` and `current` the stored value. With `entry=True` a
+        Gtk.Entry sits above the rows and its text is the value, so a model name that is not a
+        preset can still be typed (`_picker_value` reads it back). Opening selects, focuses and
+        scrolls to the current row; Up/Down/Home/End stay Gtk.ListBox's own.
+        """
+        current = str(current or "")
+        labels = dict(items)
+        label = Gtk.Label(xalign=0.0, label=labels.get(current, current))
+        label.set_ellipsize(Pango.EllipsizeMode.END)   # a long custom model must not widen the 500
+        content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        content.pack_start(label, True, True, 0)
+        # 45h: without an arrow the button read as an entry; the chevron says "this opens a list".
+        content.pack_end(Gtk.Image.new_from_icon_name("pan-down-symbolic", Gtk.IconSize.BUTTON),
+                         False, False, 0)
+        button = Gtk.MenuButton()
+        button.set_alignment(0.0, 0.5)
+        button.set_hexpand(True)
+        button.add(content)
+
+        listing = Gtk.ListBox()
+        listing.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        listing.set_activate_on_single_click(True)
+        rows = {}
+        for value, text in items:
+            row = Gtk.ListBoxRow()
+            row.picker_value = value
+            row_label = Gtk.Label(xalign=0.0, label=text)
+            row_label.set_margin_start(10)
+            row_label.set_margin_end(10)
+            row_label.set_margin_top(6)
+            row_label.set_margin_bottom(6)
+            row.add(row_label)
+            listing.add(row)
+            rows[value] = row
+        if current in rows:
+            listing.select_row(rows[current])       # the popover opens on it; the closed list keeps it
+
+        entry_widget = None
+        body = listing
+        if entry:
+            entry_widget = Gtk.Entry()
+            entry_widget.set_text(current)
+            entry_widget.set_hexpand(True)
+            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            body.pack_start(entry_widget, False, False, 0)
+            body.pack_start(listing, True, True, 0)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_min_content_width(240)
+        scroll.add(body)
+        scroll.set_propagate_natural_height(True)      # grow to the rows, cap, then scroll
+        scroll.set_max_content_height(TARGET_MENU_HEIGHT)
+        scroll.set_propagate_natural_width(True)
+        scroll.show_all()                              # rows are built here, not via the window
+
+        popover = Gtk.Popover()
+        popover.add(scroll)
+        popover.connect("show", self._on_picker_shown, name)
+        button.set_popover(popover)
+
+        self.pickers[name] = {"button": button, "label": label, "list": listing,
+                              "scroll": scroll, "rows": rows, "entry": entry_widget,
+                              "popover": popover, "value": current, "labels": labels,
+                              "on_pick": on_pick}
+        if entry_widget is not None:
+            entry_widget.connect("changed", self._on_picker_entry_changed, name)
+        listing.connect("row-activated", self._on_picker_row_activated, name)
+        listing.connect("key-press-event", self._on_picker_key_press, name)
+        return button
+
+    def _picker_value(self, name: str) -> str:
+        """What the form reads: a typed entry's text, else the picked value."""
+        state = self.pickers[name]
+        if state["entry"] is not None:
+            return state["entry"].get_text().strip()
+        return state["value"]
+
+    def _set_picker_value(self, name: str, value: str, *, sync_entry: bool = True) -> None:
+        """The single place a picker's value and button label change."""
+        state = self.pickers[name]
+        state["value"] = value
+        state["label"].set_text(state["labels"].get(value, value))
+        if sync_entry and state["entry"] is not None and state["entry"].get_text() != value:
+            state["entry"].set_text(value)     # a row pick fills the entry; typing never rewrites it
+        if state["on_pick"] is not None:
+            state["on_pick"](value)
+
+    def _on_picker_entry_changed(self, entry, name: str) -> None:
+        self._set_picker_value(name, entry.get_text().strip(), sync_entry=False)
+
+    def _on_picker_row_activated(self, _listing, row, name: str) -> None:
+        self._set_picker_value(name, getattr(row, "picker_value", self.pickers[name]["value"]))
+        self.pickers[name]["popover"].popdown()
+
+    def _on_picker_key_press(self, _listing, event, name: str) -> bool:
+        if event.keyval == Gdk.KEY_Escape:
+            self.pickers[name]["popover"].popdown()
+            return True
+        if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+            row = self.pickers[name]["list"].get_selected_row()
+            if row is not None:
+                self._on_picker_row_activated(None, row, name)
+            return True
+        return False                                       # Up/Down/Home/End: Gtk.ListBox's own
+
+    def _on_picker_shown(self, _popover, name: str) -> None:
+        """Opening focuses the current row, so Up/Down/Enter work immediately."""
+        state = self.pickers[name]
+        row = state["rows"].get(state["value"])
+        if row is None:
+            return
+        state["list"].select_row(row)
+        # The row, not the list: a GtkListBox is not focusable itself (get_can_focus() is False),
+        # so grabbing the list is a no-op and the popover's own choice (its scrolled window, or
+        # the entry) would win — and Up/Down only move while the focus is on a row.
+        row.grab_focus()
+        GLib.idle_add(self._focus_picker_row, name, row)
+
+    def _focus_picker_row(self, name: str, row) -> bool:
+        """After the popover is mapped: keep that row keyboard-focused and scrolled into view."""
+        row.grab_focus()
+        self._scroll_picker_into_view(name, row)
+        return False
+
+    def _scroll_picker_into_view(self, name: str, row) -> None:
+        """Keep the focused row inside the cap (no-op until GTK has allocated the rows)."""
+        adjustment = self.pickers[name]["scroll"].get_vadjustment()   # the viewport's, not the list's
+        allocation = row.get_allocation()
+        if adjustment is None or allocation.height <= 0:
+            return
+        top = allocation.y
+        bottom = allocation.y + allocation.height
+        value = adjustment.get_value()
+        page = adjustment.get_page_size()
+        if top < value:
+            adjustment.set_value(top)
+        elif bottom > value + page:
+            adjustment.set_value(bottom - page)
+
     def _on_auto_stop_toggled(self, item) -> None:
         """The seconds only mean something while the checkbox is on."""
         self.silence_sec.set_sensitive(item.get_active())
@@ -1547,8 +1698,8 @@ class SettingsWindow(Gtk.Window):
         config = core.Config(
             app_url=self.url.get_text().strip(),
             password=self.password.get_text(),
-            model=self.model.get_child().get_text().strip(),
-            language=self.language.get_active_id() or "auto",
+            model=self._picker_value("model"),
+            language=self._picker_value("language") or "auto",
             max_seconds=int(self.max_seconds.get_value()),
             translate_target=normalise_target(self.translate_target_code),
             auto_stop_silence=self.auto_stop.get_active(),
@@ -1558,7 +1709,7 @@ class SettingsWindow(Gtk.Window):
             # The paste rows: `PASTE_PORTAL` belongs to the Allow now/Revoke button (a live action),
             # so Save carries whatever that button last wrote; the chord is this form's own field.
             paste_portal=self.app.config.paste_portal,
-            paste_chord=self.paste_chord.get_active_id() or core.DEFAULT_PASTE_CHORD,
+            paste_chord=self._picker_value("paste_chord") or core.DEFAULT_PASTE_CHORD,
             exists=True,
         )
         return config.validate()

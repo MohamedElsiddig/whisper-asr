@@ -29,8 +29,12 @@ button, a `Translate target` picker in the Dictation section — a button that o
 the 26 targets (it stays open while you click; Up/Down + Enter to pick, Escape to close) — plus
 `Stop after silence`, the `Mic bubble` switch, and (on KDE Wayland) `Paste at the cursor` with its
 `Allow now` / `Revoke` button and the `When to paste` chord picker (one section, `Dictation`; there is
-no `Pill` section). The window is **500 × min(768, screen − 120)** — 768 shows every row with no scroll,
-a shorter screen scrolls the form — and the picker carries a chevron so it does not read as an entry.
+no `Pill` section). **Model**, **Language**, **Translate target** and **When to paste** all open the
+same way — a menu button with a chevron and a popover list, because a Gtk.ComboBoxText's popup closed
+on its first click on KDE (owner, 2026-10-24 and 2026-10-27) — and `Model` also takes a typed name for
+a model that is not one of its two presets. The window is **500 × min(768, screen −
+120)** — 768 shows every row with no scroll, a shorter screen scrolls the form — and every picker
+carries a chevron so it does not read as an entry.
 
 Run it from the repo:
 
@@ -122,7 +126,14 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   chord), and two hidden entries that carry the chords — **dictate** (`Exec=… --toggle`) and
   **translate** (`Exec=… --translate`). KDE launches the entry whose `X-KDE-Shortcuts` matches, so the
   chord must sit on an entry that actually performs the verb. An older two-entry install is migrated on
-  the next **Enable dictation** (the existing dictate chord moves to the hidden entry).
+  the next **Enable dictation** (the existing dictate chord moves to the hidden entry). A chord is 1–4
+  modifiers plus a key (`Meta+Alt+D`), or a **single safe key** with none: `F1`–`F24`, `Print`, `Pause`
+  or `ScrollLock` — a bare letter or digit would type into the window the owner is in, so those (and
+  `Space`, `Enter`, `Tab`, the modifiers themselves) still need one. Changing a chord applies **at once**:
+  after `kbuildsycoca6`, the installer pushes the pair through KGlobalAccel's D-Bus API
+  (`setShortcut`, flags `6` = `SetPresent|NoAutoloading`), which updates the live grab and
+  `~/.config/kglobalshortcutsrc`; without `dbus-send` or a session bus it only notes that the chord
+  applies at the next sign-in (2026-10-27, owner-reported: a new chord used to need a restart).
 - **Not verified yet:** the real KDE shortcut, a real microphone take through the pill, holding the
   bubble on the real session (its press/release and the collapse back; the sizes it asks for and the
   post-map retry are covered headlessly, the actual KWin geometry is not), the silence auto-stop on real

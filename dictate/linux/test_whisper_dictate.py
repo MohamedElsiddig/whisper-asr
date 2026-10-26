@@ -291,9 +291,23 @@ class ConfigTests(SandboxCase):
 class ChordTests(unittest.TestCase):
     def test_accepts(self):
         for chord in ("Meta+Alt+D", "Ctrl+Shift+Space", "Alt+F12", "Meta+Alt+Shift+T",
-                      "ctrl+alt+d"):
+                      "ctrl+alt+d", "Ctrl+F8", "Meta+Ctrl+D", "Ctrl+Shift+F5"):
             self.assertTrue(core.validate_chord(chord), chord)
         self.assertEqual(core.parse_chord("ctrl+alt+d"), ("Ctrl", "Alt", "D"))
+
+    def test_accepts_a_safe_key_alone(self):
+        # Owner, 2026-10-27: a single F-key (or Print/Pause/ScrollLock) is a whole shortcut. These keys never
+        # type a character, so a solo press cannot leak text into the app the owner is in.
+        for chord in ("F1", "F8", "F24", "Print", "Pause", "ScrollLock", "f8", "print"):
+            self.assertTrue(core.validate_chord(chord), chord)
+        self.assertEqual(core.parse_chord("F8"), ("F8",))
+        self.assertEqual(core.parse_chord("f8"), ("F8",))
+        self.assertEqual(core.parse_chord("scrolllock"), ("ScrollLock",))
+
+    def test_rejects_a_key_that_would_type_alone(self):
+        for chord in ("A", "a", "1", "0", "Space", "Enter", "Tab", "Escape", "Ctrl", "Meta",
+                      "Shift", "F25", "F35", "MediaPlay"):
+            self.assertFalse(core.validate_chord(chord), chord)
 
     def test_rejects(self):
         for chord in ("", "D", "Meta", "Meta+Alt", "Hyper+D", "Meta+D+E", "Meta++D", "Ctrl+F36",
@@ -1651,6 +1665,127 @@ class AppModuleTests(unittest.TestCase):
         self.assertIn("normalise_target(self.translate_target_code)",
                       inspect.getsource(app.SettingsWindow.read_form))
         self.assertFalse(hasattr(app.SettingsWindow, "_on_target_changed"))
+
+    def test_model_language_and_paste_are_popovers_not_combos(self):
+        """Regression guard for the owner's 2026-10-27 bug: `When to paste` (and `Language`, and
+        `Model`) closed on the first click on KDE. One helper builds all three, and the settings
+        window holds no ComboBoxText at all (the target picker dropped its own on 2026-10-24)."""
+        import inspect
+        app = self.app
+        with open(APP_FILE, encoding="utf-8") as handle:
+            self.assertNotIn("Gtk.ComboBoxText(", handle.read(),
+                             "a dropdown is still a ComboBoxText (its popup closes on KDE)")
+        picker = inspect.getsource(app.SettingsWindow._menu_picker)
+        for expected in ("Gtk.MenuButton", "Gtk.Popover", "Gtk.ListBox", "Gtk.ScrolledWindow",
+                         "set_max_content_height", "TARGET_MENU_HEIGHT", "row-activated",
+                         "key-press-event", "Gtk.Entry"):
+            self.assertIn(expected, picker)
+        # The three dropdowns are built by the one helper, and the form reads the stored value.
+        builder = inspect.getsource(app.SettingsWindow.__init__)
+        for name in ("model", "language", "paste_chord"):
+            self.assertIn(f"self.{name} = self._menu_picker(", builder)
+        self.assertEqual(builder.count("_menu_picker("), 3)
+        form = inspect.getsource(app.SettingsWindow.read_form)
+        for name in ("model", "language", "paste_chord"):
+            self.assertIn(f'self._picker_value("{name}")', form)
+
+    def test_picker_items_are_config_values(self):
+        """Every row carries the value the config stores, and the labels are the approved copy."""
+        app = self.app
+        self.assertEqual(app.MODEL_PRESETS, ("large-v3-turbo", "large-v3"))
+        self.assertEqual(app.LANGUAGE_ITEMS,
+                         (("auto", "Auto"), ("ar", "Arabic"), ("en", "English")))
+        self.assertEqual(app.PASTE_CHORD_ITEMS,
+                         ((core.DEFAULT_PASTE_CHORD, "Ctrl+V"), ("shift+insert", "Shift+Insert")))
+        self.assertEqual({chord for chord, _label in app.PASTE_CHORD_ITEMS}, set(core.PASTE_CHORDS))
+        self.assertEqual(app.PASTE_CHORD_ITEMS[0][0], getattr(core.Config(), "paste_chord"))
+        self.assertIn(getattr(core.Config(), "language"),
+                      [code for code, _label in app.LANGUAGE_ITEMS])
+        self.assertIn(getattr(core.Config(), "model"), app.MODEL_PRESETS)
+
+    def test_picker_value_syncs_the_button_and_the_entry(self):
+        """A row pick fills the entry; typing changes the value but never rewrites the entry."""
+        app = self.app
+
+        class Label:
+            def __init__(self):
+                self.text = "large-v3-turbo"
+
+            def set_text(self, text):
+                self.text = text
+
+        class Entry:
+            def __init__(self, text):
+                self.text = text
+
+            def get_text(self):
+                return self.text
+
+            def set_text(self, text):
+                self.text = text
+
+        picked = []
+        window = type("Window", (), {"_set_picker_value": app.SettingsWindow._set_picker_value})()
+        window.pickers = {"model": {
+            "label": Label(), "entry": Entry("large-v3-turbo"), "value": "large-v3-turbo",
+            "labels": {"large-v3-turbo": "large-v3-turbo", "large-v3": "large-v3"},
+            "on_pick": picked.append}}
+        app.SettingsWindow._set_picker_value(window, "model", "large-v3")
+        state = window.pickers["model"]
+        self.assertEqual((state["value"], state["label"].text, state["entry"].get_text()),
+                         ("large-v3", "large-v3", "large-v3"))
+        self.assertEqual(picked, ["large-v3"])
+        state["entry"].set_text("  my-custom-model  ")
+        app.SettingsWindow._on_picker_entry_changed(window, state["entry"], "model")
+        self.assertEqual(state["value"], "my-custom-model")
+        self.assertEqual(state["label"].text, "my-custom-model")
+        self.assertEqual(state["entry"].get_text(), "  my-custom-model  ")   # typing is not rewritten
+        self.assertEqual(picked, ["large-v3", "my-custom-model"])
+        self.assertEqual(app.SettingsWindow._picker_value(window, "model"), "my-custom-model")
+
+    def test_picker_scrolling_uses_the_viewport_adjustment(self):
+        """The cap is 360 px, so opening has to scroll: the *viewport's* adjustment handles it."""
+        app = self.app
+
+        class Adjustment:
+            def __init__(self, value=0.0, page=200.0):
+                self.value, self.page = value, page
+
+            def get_value(self):
+                return self.value
+
+            def get_page_size(self):
+                return self.page
+
+            def set_value(self, value):
+                self.value = value
+
+        class Scroll:
+            def __init__(self, adjustment):
+                self.adjustment = adjustment
+
+            def get_vadjustment(self):
+                return self.adjustment
+
+        class Row:
+            def __init__(self, y, height=20):
+                self.allocation = SimpleNamespace(y=y, height=height)
+
+            def get_allocation(self):
+                return self.allocation
+
+        def run(adjustment, row):
+            window = SimpleNamespace(pickers={"probe": {"scroll": Scroll(adjustment)}})
+            app.SettingsWindow._scroll_picker_into_view(window, "probe", row)
+            return None if adjustment is None else adjustment.get_value()
+
+        self.assertEqual(run(Adjustment(value=0.0, page=200.0), Row(0)), 0.0)      # already visible
+        self.assertEqual(run(Adjustment(value=100.0, page=200.0), Row(20)), 20.0)  # above the view
+        self.assertEqual(run(Adjustment(value=0.0, page=200.0), Row(190)), 10.0)   # below the view
+        self.assertEqual(run(Adjustment(value=0.0, page=200.0), Row(180, 20)), 0.0)
+        self.assertIsNone(run(None, Row(190)))                     # no adjustment: no crash
+        self.assertEqual(run(Adjustment(value=0.0, page=200.0), Row(190, 0)), 0.0,
+                         "an unallocated row must be a no-op")
 
     def test_quote_preview(self):
         app = self.app
@@ -4390,6 +4525,16 @@ def gui_probe(display: str) -> int:
                 Gtk.main_iteration()
         Gdk.Display.get_default().sync()
 
+    def pump(seconds: float = 0.3) -> None:
+        """Let a popover's popdown transition finish.
+
+        Broadway advances GTK's animations only while events are pumped, and a reopen while the
+        previous popdown still runs is ignored — so each picker check pumps between the two.
+        """
+        end = time.time() + seconds
+        while time.time() < end:
+            settle(1)
+
     def settled_client(pill, timeout: float = 2.0):
         """The window's client size, once its allocation agrees with it.
 
@@ -4838,7 +4983,8 @@ def gui_probe(display: str) -> int:
             assert window.paste_value.get_text() == "Not allowed yet", window.paste_value.get_text()
             assert window.paste_button.get_label() == "Allow now", window.paste_button.get_label()
             assert "Allow now" in window.paste_hint.get_text(), window.paste_hint.get_text()
-            assert window.paste_chord.get_active_id() == "ctrl+v", window.paste_chord.get_active_id()
+            assert window._picker_value("paste_chord") == "ctrl+v", window.paste_chord
+            assert isinstance(window.paste_chord, Gtk.MenuButton), type(window.paste_chord)
             assert size.width == 500, (size.width, "the paste rows must not widen the window")
             assert window.auto_stop.get_label() == "On", window.auto_stop.get_label()
             assert window.mic_bubble.get_label() == "On", window.mic_bubble.get_label()
@@ -4862,6 +5008,170 @@ def gui_probe(display: str) -> int:
             icon = image.get_icon_name()
             name = icon[0] if isinstance(icon, tuple) else icon
             assert name == "pan-down-symbolic", name
+        finally:
+            window.destroy()
+            settle(10)
+
+    def settings_pickers() -> None:
+        """The owner's 2026-10-27 bug: Model, Language and When to paste closed on the first click.
+
+        Each one is the target picker's MenuButton + Popover + ListBox, so a click opens it on the
+        stored value with that row focused; the press half of a click leaves it open (the combo's
+        popup closed here); the release's `row-activated` picks; Escape closes without a change;
+        Enter picks the focused row; Up/Down stay Gtk.ListBox's own and move the cursor. The value
+        then round-trips through `read_form()`, `Config.save()` and `Config.load()`.
+        """
+        def make_settings(config=None):
+            window = app.SettingsWindow(
+                FakeWindowApp(config or core.Config(app_url="http://127.0.0.1:8010")))
+            settle()
+            return window
+
+        def key_event(keyval):
+            event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+            event.keyval = keyval
+            return event
+
+        def press_row(row, listing):
+            """The press half of a click on a row: no pick, and it must not dismiss the popover."""
+            event = Gdk.Event.new(Gdk.EventType.BUTTON_PRESS)
+            event.window = listing.get_window()
+            event.x = event.y = 5
+            event.button = 1
+            event.time = 0
+            row.emit("button-press-event", event)
+
+        def open_picker(window, state, popover, expected_row, shown, count):
+            """A click on the button, as the owner does it, then the popover it opens."""
+            state["button"].clicked()
+            settle()
+            assert popover.get_visible(), "the click did not open the popover"
+            assert len(shown) == count, f"{len(shown)} opens, expected {count}"
+            assert state["list"].get_selected_row() is expected_row, \
+                "opening did not select the stored row"
+            # The row, not the list: a GtkListBox is not focusable, and Up/Down only move while
+            # a row holds the focus (the popover would otherwise focus its scrolled window).
+            assert window.get_focus() is expected_row, \
+                f"opening focused {type(window.get_focus()).__name__}, not the stored row"
+
+        def one_picker(name, pick, other, *, custom=None):
+            window = make_settings()
+            try:
+                state = window.pickers[name]
+                popover = state["popover"]
+                shown, closed = [], []
+                popover.connect("show", lambda *_: shown.append(True))
+                popover.connect("closed", lambda *_: closed.append(True))
+
+                # 1. a click opens it on the stored value: label, value and focused row agree
+                open_picker(window, state, popover, state["rows"][pick], shown, 1)
+                assert state["label"].get_text() == state["labels"].get(pick, pick), \
+                    state["label"].get_text()
+                assert window._picker_value(name) == pick, window._picker_value(name)
+
+                # 2. the press half of a click leaves it open (the KDE bug closed here)
+                press_row(state["rows"][other], state["list"])
+                settle(20)
+                assert closed == [], f"{name}: the first press closed the popover"
+                assert window._picker_value(name) == pick, f"{name}: a press changed the value"
+
+                # 3. the release half is `row-activated`: it picks that row and closes
+                state["list"].emit("row-activated", state["rows"][other])
+                settle()
+                pump()
+                assert closed == [True], f"{name}: the pick did not close the popover ({closed})"
+                assert window._picker_value(name) == other, window._picker_value(name)
+                assert state["label"].get_text() == state["labels"][other], \
+                    state["label"].get_text()
+
+                # 4. Escape closes and leaves the value alone
+                open_picker(window, state, popover, state["rows"][other], shown, 2)
+                held = window._picker_value(name)
+                assert state["list"].emit("key-press-event", key_event(Gdk.KEY_Escape)) is True
+                settle()
+                pump()
+                assert closed == [True, True], f"{name}: Escape did not close ({closed})"
+                assert window._picker_value(name) == held, f"{name}: Escape changed the value"
+
+                # 5. Enter picks the row the cursor is on, and so does Space
+                open_picker(window, state, popover, state["rows"][other], shown, 3)
+                state["list"].select_row(state["rows"][pick])
+                assert state["list"].emit("key-press-event", key_event(Gdk.KEY_Return)) is True
+                settle()
+                pump()
+                assert closed == [True, True, True], f"{name}: Enter did not close ({closed})"
+                assert window._picker_value(name) == pick, window._picker_value(name)
+                open_picker(window, state, popover, state["rows"][pick], shown, 4)
+                state["list"].select_row(state["rows"][other])
+                assert state["list"].emit("key-press-event", key_event(Gdk.KEY_space)) is True
+                settle()
+                pump()
+                assert window._picker_value(name) == other, f"{name}: Space did not pick"
+
+                # 6. Up/Down/Home/End are not swallowed and they move the cursor
+                first = next(iter(state["rows"]))
+                window._set_picker_value(name, first)
+                open_picker(window, state, popover, state["rows"][first], shown, 5)
+                state["list"].emit("move-cursor", Gtk.MovementStep.DISPLAY_LINES, 1)
+                settle(4)
+                moved = state["list"].get_selected_row()
+                assert moved is not None and moved is not state["rows"][first], \
+                    f"{name}: Down did not move the cursor"
+                state["list"].emit("move-cursor", Gtk.MovementStep.DISPLAY_LINES, -1)
+                settle(4)
+                assert state["list"].get_selected_row() is state["rows"][first], \
+                    f"{name}: Up did not move it back"
+                for keyval in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Home, Gdk.KEY_End):
+                    assert state["list"].emit("key-press-event", key_event(keyval)) is False, \
+                        f"{name}: {Gdk.keyval_name(keyval)} was swallowed"
+                state["list"].emit("key-press-event", key_event(Gdk.KEY_Escape))
+                settle()
+                pump()
+
+                # 7. the form and the config round-trip, both directions
+                window._set_picker_value(name, other)
+                form = window.read_form()
+                assert getattr(form, name) == other, (name, getattr(form, name))
+                form.save()
+                assert getattr(core.Config.load(), name) == other, name
+                assert window.get_size().width == 500, (name, window.get_size())
+                assert not state["scroll"].get_hscrollbar().get_mapped(), f"{name}: hscrollbar"
+
+                if custom is not None:
+                    state["entry"].set_text(custom)
+                    settle(4)
+                    assert state["value"] == custom, state["value"]
+                    assert state["label"].get_text() == custom, state["label"].get_text()
+                    assert window.get_size().width == 500, \
+                        f"a long custom name widened the window: {window.get_size()}"
+                    form = window.read_form()
+                    assert form.model == custom, form.model
+                    form.save()
+                    assert core.Config.load().model == custom, "a typed model name did not save"
+            finally:
+                window.destroy()
+                settle(10)
+
+        # Each picker on its own window: a popover is not meant to be reopened mid-transition.
+        one_picker("language", "auto", "ar")
+        one_picker("paste_chord", "ctrl+v", "shift+insert")
+        one_picker("model", "large-v3-turbo", "large-v3",
+                   custom="a-custom-model-name-long-enough-to-widen-the-window")
+
+        # A saved config is what the window opens with: label, value and selected row.
+        saved = core.Config(app_url="http://127.0.0.1:8010", model="large-v3", language="en",
+                            paste_chord="shift+insert")
+        saved.validate().save()
+        window = make_settings(core.Config.load())
+        try:
+            for name, expected in (("model", "large-v3"), ("language", "en"),
+                                   ("paste_chord", "shift+insert")):
+                state = window.pickers[name]
+                assert window._picker_value(name) == expected, (name, window._picker_value(name))
+                assert state["label"].get_text() == state["labels"].get(expected, expected), \
+                    (name, state["label"].get_text())
+                assert state["list"].get_selected_row() is state["rows"][expected], name
+                assert window.get_size().width == 500, (name, window.get_size())
         finally:
             window.destroy()
             settle(10)
@@ -4911,6 +5221,7 @@ def gui_probe(display: str) -> int:
                 f"the scrollbar starts {form_clear} px past the form, not {app.FORM_GUTTER} clear"
             for name, widget in (("Model", window.model), ("Language", window.language),
                                  ("Translate target", window.translate_target),
+                                 ("When to paste", window.paste_chord),
                                  ("Mic bubble", window.mic_bubble),
                                  ("Translate target hint", window.target_hint)):
                 x = widget.translate_coordinates(scroll, 0, 0)[0]
@@ -4953,6 +5264,7 @@ def gui_probe(display: str) -> int:
         ("zero silence survives the settings form", zero_silence),
         ("the scrollbar keeps clear of the settings form", settings_scroller),
         ("the settings rows, size and picker chevron", settings_fold_and_copy),
+        ("Model, Language and When to paste stay open on a click", settings_pickers),
     )
     failed = 0
     for name, check in checks:
@@ -5090,7 +5402,8 @@ class GuiWindowProbeTests(SandboxCase):
               "the shadow rings fade away from the shape",
               "zero silence survives the settings form",
               "the scrollbar keeps clear of the settings form",
-              "the settings rows, size and picker chevron")
+              "the settings rows, size and picker chevron",
+              "Model, Language and When to paste stay open on a click")
 
     def test_the_windows_on_a_headless_broadway_display(self):
         # Broadway's socket lives in XDG_RUNTIME_DIR, so it is started here, inside the sandbox
