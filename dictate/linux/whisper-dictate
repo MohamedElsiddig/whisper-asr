@@ -114,13 +114,36 @@ IDLE_WATCH_MS = 2000              # the idle bubble's health watch: ~0.5 Hz, nev
 REPAIR_BACKOFF = 2.0              # a repair that keeps failing retries this slowly, never at 10 Hz
 PILL_GAP = 72
 DONE_HIDE = 5.0
+PASTE_HIDE = 8.0                  # a paste/copy the user may have to redo: the error dwell, not 5 s
 ERROR_HIDE = 8.0
 WAITING_AFTER = 20.0
-QUOTE_CHARS = 60
+QUOTE_CHARS = 35                  # measured on the real pill: the collapsed slot leaves line 2
+                                  # 234 px, and 35 characters at 11.5 px plus quotes and the
+                                  # ellipsis come to 229 px (36 = 235, one px past the line; 39,
+                                  # the old budget, = 253). Real prose averages narrower than a
+                                  # run of "x", so ~36 is what Pango itself shows before the cut.
 LINE_CAP_ROUND = 1                # cairo.LINE_CAP_ROUND, without importing pycairo for one constant
 FORM_MAX_HEIGHT = 600             # the settings form scrolls past this instead of clipping
 FORM_GUTTER = 12                  # extra clear space right of every row, on top of the scrollbar's
                                   # own column (overlay scrolling off keeps that column outside)
+# Design #45 45a: a cairo shadow, three layers, painted largest first *under* the shape so the
+# density falls away from the edge (α .05 nearest the shape, .07, .10 at the outer ring, y + 1).
+# A toplevel cannot paint outside its own allocation, so both windows carry this transparent band
+# for the shadow: the disc stays 56 and the pill 300 × 56 (45i), only the window grows.
+SHADOW_RINGS = ((4.0, 0.10), (2.0, 0.07), (1.0, 0.05))
+SHADOW_OFFSET_Y = 1.0
+SHADOW_ROOM = 5                   # transparent room per side: the outer ring (+4) plus its +1 offset
+PILL_WINDOW = (PILL_WIDTH + 2 * SHADOW_ROOM, PILL_HEIGHT + 2 * SHADOW_ROOM)
+BUBBLE_WINDOW = (BUBBLE_SIZE + 2 * SHADOW_ROOM, BUBBLE_SIZE + 2 * SHADOW_ROOM)
+RIM_ALPHA = 0.28                  # 45a: 16 % → 28 % (1.32 → 1.65:1 against a near-white wallpaper)
+PILL_RADIUS = 28                  # `.pill`'s border-radius: the shadow ring has to follow it
+DRAIN_WIDTH, DRAIN_HEIGHT = 260, 2
+DRAIN_MARGIN_START, DRAIN_MARGIN_BOTTOM = 20, 2   # 45c: inside the 28 px radius at that height
+SLOT_GAP = 12                     # the gap between the level slot and the text when the slot shows
+TEXT_INSET = 16                   # 45b: where the text starts once the empty slot is hidden
+SETTINGS_WIDTH, SETTINGS_HEIGHT_CAP = 500, 768
+SETTINGS_SCREEN_MARGIN = 120      # 45h: 500 × min(768, screen − 120)
+PASTED_TOOLTIP = "Pasted with Ctrl+V — if nothing appeared, press Copy."
 LIVE_STATES = ("listening", "transcribing", "limit-reached")
 
 LANGUAGE_NAMES = {"ar": "Arabic", "en": "English"}
@@ -144,7 +167,7 @@ window.pill-window { background-color: transparent; }
 .pill {
   border-radius: 28px;
   background-color: @theme_bg_color;
-  border: 1px solid alpha(@theme_fg_color, 0.16);
+  border: 1px solid alpha(@theme_fg_color, 0.28);
 }
 .pill-line1 { font-size: 14.5px; font-weight: 600; font-feature-settings: "tnum"; }
 .pill-meta { font-size: 11.5px; color: alpha(@theme_fg_color, 0.62); }
@@ -230,6 +253,7 @@ class PillModel:
     spinner: bool = False
     tone: str = "normal"                   # normal | error | muted
     drain: float | None = None             # seconds until auto-hide
+    tooltip: str | None = None             # line 1's tooltip, when the state has to explain itself
 
 
 def quote_preview(text: str, limit: int = QUOTE_CHARS) -> str:
@@ -238,6 +262,25 @@ def quote_preview(text: str, limit: int = QUOTE_CHARS) -> str:
         return ""
     shortened = collapsed[:limit] + ("…" if len(collapsed) > limit else "")
     return f"“{shortened}”"
+
+
+def disc_radius(width: int, height: int) -> float:
+    """The painted bubble disc's radius inside a window that also holds the shadow's room."""
+    return min(width, height) / 2.0 - SHADOW_ROOM - 1.0
+
+
+def bubble_hit(x: float, y: float, width: int, height: int) -> bool:
+    """Whether a press at (x, y) landed on the bubble disc, in the surface's own coordinates.
+
+    The toplevel is 66 × 66 for the shadow's transparent band while the disc is 54 across, so 47 %
+    of the clickable surface lies outside the shape: a near-miss there must not start a take.
+    """
+    if width < 8 or height < 8:
+        return False
+    radius = disc_radius(width, height)
+    dx = float(x) - width / 2.0
+    dy = float(y) - height / 2.0
+    return dx * dx + dy * dy <= radius * radius
 
 
 def host_port(url: str) -> str:
@@ -301,14 +344,24 @@ def target_button_label(code) -> str:
 def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
                model: str = "large-v3-turbo", language: str = "auto", text: str = "",
                duration: float = 0.0, message: str = "", app_url: str = "",
-               waiting: bool = False, auto_stopped: bool = False,
+               waiting: bool = False, auto_stopped: bool = False, quiet: float | None = None,
                translate_target: str = core.DEFAULT_TRANSLATE_TARGET) -> PillModel:
-    """The eight drawn states plus the failure states, with the §7 copy."""
+    """The drawn states plus the failure states, with the §7 copy."""
     if state == "listening":
-        second = (f"Translate → {core.translate_target_name(translate_target)}"
-                  if mode == "translate" else "Dictate")
-        if mode != "translate" and language in LANGUAGE_NAMES:
-            second += f" · {LANGUAGE_NAMES[language]}"
+        if mode == "translate":
+            # 45d: the auto-stop count gets the tail of line 2, and while it runs the target name
+            # is dropped: `Translate → Vietnamese · quiet 2.5 s` is 198 px against the 190 px line
+            # the level slot and the Stop button leave (205 px at the 30 s setting), so Pango
+            # ellipsised the countdown itself. `Translate · quiet 30.0 s` is 123 px.
+            second = "Translate"
+            if quiet is None:
+                second += f" → {core.translate_target_name(translate_target)}"
+        else:
+            second = "Dictate"
+            if language in LANGUAGE_NAMES:
+                second += f" · {LANGUAGE_NAMES[language]}"
+        if quiet is not None:                 # 45d: the auto-stop counts up before it fires
+            second += f" · quiet {quiet:.1f} s"
         return PillModel(core.mmss(elapsed), second, "Stop", bars=True)
     if state == "transcribing":
         if auto_stopped:
@@ -325,10 +378,14 @@ def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
         return PillModel("Done · typed", quote_preview(text), "Copy", drain=DONE_HIDE)
     if state == "done-pasted":
         # The clipboard got it and an xdotool Ctrl+V was sent: a native Wayland window may ignore
-        # that keystroke, so the quote + Copy action stay, exactly as in the typed state.
-        return PillModel("Done · pasted", quote_preview(text), "Copy", drain=DONE_HIDE)
+        # that keystroke, so the quote, Copy and the 8 s error dwell (with the tooltip) stay.
+        return PillModel("Done · pasted", quote_preview(text), "Copy", drain=PASTE_HIDE,
+                         tooltip=PASTED_TOOLTIP)
+    # 45f (the KDE portal paste) adds `paste-waiting` / `paste-denied` here, when the portal path
+    # lands: they need no new fields — spinner, action, tone, tooltip and drain are already carried.
     if state == "done-copied":
-        return PillModel("Done · copied", "press Ctrl+V to paste", "Copy", drain=DONE_HIDE)
+        # 45g: line 1 names the one thing left to do, and 5 s is too short for a manual paste.
+        return PillModel("Copied", "Press Ctrl+V to paste", "Copy", tone="muted", drain=PASTE_HIDE)
     if state == "nothing-heard":
         return PillModel("Nothing heard",
                          f"{core.human_duration(duration)} of audio — try again", "Retry",
@@ -353,9 +410,9 @@ def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
         return PillModel("Set up Whisper Dictate", "No config yet — two fields", "Open")
     if state == "idle":
         return PillModel("", "", None)
+    # A failure's reason is one line and the label ellipsises it at the line's width (234 px, ~36
+    # characters); cutting it here as well only shortened what the tooltip could have carried.
     detail = " ".join(str(message or "").split())
-    if len(detail) > QUOTE_CHARS:
-        detail = detail[:QUOTE_CHARS] + "…"
     action = "Open" if state == "config-error" else "Retry"
     return PillModel("Failed", detail or "something went wrong", action, tone="error",
                      drain=ERROR_HIDE)
@@ -376,6 +433,33 @@ def headless_argv(verbs) -> list[str]:
     if "cancel" in verbs:
         args.append("--cancel")
     return args
+
+
+def settings_size(reported_height: int) -> tuple[int, int]:
+    """The settings window's default size (design #45 45h): 500 wide, and 768 tall unless the
+    screen is shorter than that plus a 120 px margin for panels and window chrome.
+
+    The tightened form is ~690 px, so a 768 window shows every row and the footer; on a shorter
+    screen the window shrinks and the form scrolls instead of the window growing past the screen
+    (the shipped 552 × 829 was exactly that defect). A display that reports no monitor geometry
+    (Broadway, a bare Xvfb) gets the 768 cap rather than a zero-height window.
+    """
+    height = int(reported_height)
+    if height <= 0:
+        return (SETTINGS_WIDTH, SETTINGS_HEIGHT_CAP)
+    return (SETTINGS_WIDTH,
+            min(SETTINGS_HEIGHT_CAP, max(320, height - SETTINGS_SCREEN_MARGIN)))
+
+
+def screen_height() -> int:
+    """The current screen's height in pixels, 0 when there is no display."""
+    display = Gdk.Display.get_default()
+    if display is None:
+        return 0
+    monitor = display.get_primary_monitor() or display.get_monitor(0)
+    if monitor is None:
+        return 0
+    return monitor.get_geometry().height
 
 
 # --------------------------------------------------------------------------- pill window
@@ -421,6 +505,7 @@ class PillWindow(Gtk.Window):
         self.mode = "pill"
         self._pressed = False
         self._grabbed = False
+        self._line2_text = None               # the last text set: a repeat tick is free
         self._size_check_source = None
         self._levels = [core.MIN_BAR] * 5
         self._bars_visible = True
@@ -444,8 +529,8 @@ class PillWindow(Gtk.Window):
         self.set_focus_on_map(False)
         self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
         self.set_app_paintable(True)
-        self.set_size_request(PILL_WIDTH, PILL_HEIGHT)
-        self.set_default_size(PILL_WIDTH, PILL_HEIGHT)
+        self.set_size_request(*PILL_WINDOW)
+        self.set_default_size(*PILL_WINDOW)
         self.get_style_context().add_class("pill-window")
         screen = self.get_screen()
         visual = screen.get_rgba_visual() if screen is not None else None
@@ -454,8 +539,14 @@ class PillWindow(Gtk.Window):
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         outer.get_style_context().add_class("pill")
+        # 45a: the pill is the 300 × 56 shape the design approved; the window is larger only so the
+        # cairo shadow around it has somewhere to go (GTK never paints outside a toplevel).
+        for edge in ("top", "bottom", "start", "end"):
+            getattr(outer, f"set_margin_{edge}")(SHADOW_ROOM)
         content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
-        content.set_size_request(PILL_WIDTH - 2, PILL_HEIGHT - 2)
+        # The drain bar, its bottom offset and the 1 px border are inside the 56 px height.
+        content.set_size_request(PILL_WIDTH - 2,
+                                 PILL_HEIGHT - 2 - DRAIN_HEIGHT - DRAIN_MARGIN_BOTTOM)
 
         self.level = Gtk.DrawingArea()
         self.level.set_size_request(34, 24)
@@ -463,6 +554,7 @@ class PillWindow(Gtk.Window):
         self.spinner = Gtk.Spinner()
         self.spinner.set_size_request(24, 24)
         left = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        self.left = left
         left.set_size_request(34, 24)
         left.set_valign(Gtk.Align.CENTER)
         left.set_margin_start(16)
@@ -470,8 +562,9 @@ class PillWindow(Gtk.Window):
         left.pack_start(self.spinner, True, True, 0)
 
         middle = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        self.middle = middle
         middle.set_valign(Gtk.Align.CENTER)
-        middle.set_margin_start(12)
+        middle.set_margin_start(SLOT_GAP)
         middle.set_hexpand(True)
         self.line1 = Gtk.Label(xalign=0.0)
         self.line1.get_style_context().add_class("pill-line1")
@@ -498,9 +591,10 @@ class PillWindow(Gtk.Window):
         content.pack_start(self.action, False, False, 0)
 
         self.drain = Gtk.DrawingArea()
-        self.drain.set_size_request(PILL_WIDTH - 32, 2)
-        self.drain.set_margin_start(16)
-        self.drain.set_margin_bottom(1)
+        self.drain.set_size_request(DRAIN_WIDTH, DRAIN_HEIGHT)
+        self.drain.set_halign(Gtk.Align.START)   # the box would stretch it across the corners again
+        self.drain.set_margin_start(DRAIN_MARGIN_START)
+        self.drain.set_margin_bottom(DRAIN_MARGIN_BOTTOM)
         self.drain.connect("draw", self._draw_drain)
 
         outer.pack_start(content, True, True, 0)
@@ -534,8 +628,12 @@ class PillWindow(Gtk.Window):
     # -- placement / modes -------------------------------------------------------
     @staticmethod
     def window_size(mode: str) -> tuple[int, int]:
-        """The window's size for a mode: the compact bubble at rest, the full pill during a take."""
-        return (BUBBLE_SIZE, BUBBLE_SIZE) if mode == "bubble" else (PILL_WIDTH, PILL_HEIGHT)
+        """The window's size for a mode: the bubble or the pill plus the shadow's transparent room.
+
+        The *shapes* keep the approved sizes (`BUBBLE_SIZE`, `PILL_WIDTH × PILL_HEIGHT`); only the
+        window is larger, because 45a's cairo shadow has to be drawn outside them.
+        """
+        return BUBBLE_WINDOW if mode == "bubble" else PILL_WINDOW
 
     def place(self) -> None:
         display = Gdk.Display.get_default()
@@ -658,8 +756,8 @@ class PillWindow(Gtk.Window):
     # -- rendering ---------------------------------------------------------------
     def render(self, model: PillModel) -> None:
         self.line1.set_text(model.line1)
-        self.line2.set_text(model.line2)
-        self.line2.set_tooltip_text(model.line2 or None)
+        self.line1.set_tooltip_text(model.tooltip or None)
+        self.set_line2(model.line2)
         context = self.line2.get_style_context()
         for name in ("pill-meta-error", "pill-meta-muted"):
             context.remove_class(name)
@@ -667,6 +765,11 @@ class PillWindow(Gtk.Window):
             context.add_class(f"pill-meta-{model.tone}")
 
         self._bars_visible = model.bars
+        # 45b: an empty 34 px slot and its 12 px gap ate a third of the line in every Done/error
+        # state. The block only exists when it has something to draw.
+        slot = bool(model.bars or model.spinner)
+        self.left.set_visible(slot)
+        self.middle.set_margin_start(SLOT_GAP if slot else TEXT_INSET)
         self.level.set_visible(model.bars)
         self.spinner.set_visible(model.spinner)
         if model.spinner:
@@ -700,6 +803,10 @@ class PillWindow(Gtk.Window):
         self.line1.set_text(text)
 
     def set_line2(self, text: str) -> None:
+        """Line 2, written only when it changes: the take ticker calls this ten times a second."""
+        if text == self._line2_text:
+            return
+        self._line2_text = text
         self.line2.set_text(text)
         self.line2.set_tooltip_text(text or None)
 
@@ -758,8 +865,30 @@ class PillWindow(Gtk.Window):
         cr.fill()
         return False
 
+    @staticmethod
+    def _shade_circle(cr, cx, cy, radius) -> None:
+        """45a's shadow under the bubble disc: three layers, largest first, so it fades outward."""
+        for grow, alpha in SHADOW_RINGS:
+            cr.set_source_rgba(0.0, 0.0, 0.0, alpha)
+            cr.arc(cx, cy + SHADOW_OFFSET_Y, radius + grow, 0.0, 6.2832)
+            cr.fill()
+
+    def _shade_box(self, cr, x, y, width, height, radius) -> None:
+        """The same shadow under the pill's rounded box (the window is bigger than the shape)."""
+        for grow, alpha in SHADOW_RINGS:
+            cr.set_source_rgba(0.0, 0.0, 0.0, alpha)
+            self._rounded_rect(cr, x - grow, y - grow + SHADOW_OFFSET_Y,
+                               width + 2 * grow, height + 2 * grow, radius + grow)
+            cr.fill()
+
     def _draw_bubble(self, widget, cr):
-        """The round bubble and its mic glyph, drawn on the window's transparent surface."""
+        """The round bubble and its mic glyph, or the pill's shadow, on the transparent surface."""
+        if self.mode == "pill":
+            allocation = self.outer.get_allocation()
+            if allocation.width > 0 and allocation.height > 0:
+                self._shade_box(cr, allocation.x, allocation.y,
+                                allocation.width, allocation.height, PILL_RADIUS)
+            return False
         if self.mode != "bubble":
             return False
         width = widget.get_allocated_width()
@@ -773,9 +902,10 @@ class PillWindow(Gtk.Window):
         fore = context.get_color(Gtk.StateFlags.NORMAL)
         disc, glyph = core.bubble_palette(self.bubble_background(),
                                           (fore.red, fore.green, fore.blue, fore.alpha))
-        radius = min(width, height) / 2.0 - 1.0
+        radius = disc_radius(width, height)
         cx, cy = width / 2.0, height / 2.0
 
+        self._shade_circle(cr, cx, cy, radius)                        # 45a: the shadow, then the disc
         cr.set_source_rgba(*disc)                                     # the disc
         cr.arc(cx, cy, radius, 0.0, 6.2832)
         cr.fill()
@@ -783,7 +913,7 @@ class PillWindow(Gtk.Window):
             cr.set_source_rgba(glyph[0], glyph[1], glyph[2], 0.06)
             cr.arc(cx, cy, radius, 0.0, 6.2832)
             cr.fill()
-        cr.set_source_rgba(glyph[0], glyph[1], glyph[2], 0.16)        # the rim
+        cr.set_source_rgba(glyph[0], glyph[1], glyph[2], RIM_ALPHA)   # the rim
         cr.set_line_width(1.5)
         cr.arc(cx, cy, radius, 0.0, 6.2832)
         cr.stroke()
@@ -828,8 +958,12 @@ class PillWindow(Gtk.Window):
             return None
         return self.button_held(state)
 
-    def _on_bubble_press(self, _widget, event):
+    def _on_bubble_press(self, widget, event):
         if self.mode != "bubble" or event.button != 1:
+            return False
+        # A press must land on the disc, not in the shadow's transparent band around it.
+        if not bubble_hit(event.x, event.y, widget.get_allocated_width(),
+                          widget.get_allocated_height()):
             return False
         self._pressed = True
         if not self._grabbed:
@@ -905,7 +1039,7 @@ class SettingsWindow(Gtk.Window):
         super().__init__(title="Whisper Dictate — Settings")
         self.app = app
         config = app.config
-        self.set_default_size(500, 740)
+        self.set_default_size(*settings_size(screen_height()))
         self.set_resizable(False)
         self.set_border_width(20)
         self.set_position(Gtk.WindowPosition.CENTER)
@@ -973,8 +1107,7 @@ class SettingsWindow(Gtk.Window):
                   self.max_seconds)
         self.translate_target_code = normalise_target(config.translate_target)
         self.translate_target = self._build_target_picker()
-        self.target_hint = self._row(form, "Translate target",
-                                     self._target_hint(self.translate_target_code),
+        self.target_hint = self._row(form, "Translate target", self._target_hint(),
                                      self.translate_target)
 
         self.auto_stop = Gtk.CheckButton(label="On")
@@ -986,28 +1119,22 @@ class SettingsWindow(Gtk.Window):
         self.silence_sec.set_numeric(True)
         self.silence_sec.set_value(float(config.silence_sec))
         self.silence_sec.set_sensitive(config.auto_stop_silence)
+        # 45h: the control is the switch, the spin and the unit; the rest of the sentence moved into
+        # the one-line hint, which brought the window's minimum width from 552 back to 500.
         silence_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         silence_box.pack_start(self.auto_stop, False, False, 0)
         silence_box.pack_start(self.silence_sec, False, False, 0)
-        silence_units = Gtk.Label(xalign=0.0, label="seconds of quiet\n(0 = never)")
+        silence_units = Gtk.Label(xalign=0.0, label="seconds")
         self.silence_units = silence_units
-        # Measured on Broadway/Adwaita: with the gutter the row offers 301 px, and a one-line
-        # label (154 px minimum) next to the 122 px spin entry forced the row to 340 px and grew
-        # the whole window to 539 px. The explicit break makes it two lines of 92 px, and line
-        # wrap lets a larger font reflow instead of clipping. The test asserts both.
-        silence_units.set_line_wrap(True)
         silence_units.get_style_context().add_class("settings-hint")
         silence_box.pack_start(silence_units, False, False, 0)
         self._row(form, "Stop after silence",
-                  "Stops and transcribes by itself once you have spoken and then gone quiet.",
-                  silence_box)
+                  "Stops by itself after you stop speaking. 0 = never.", silence_box)
 
-        form.pack_start(self._section("Pill"), False, False, 0)
-        self.mic_bubble = Gtk.CheckButton(label="Show the mic bubble when idle")
+        # 45h: the one-row `Pill` section is gone; the switch belongs with the other dictation rows.
+        self.mic_bubble = Gtk.CheckButton(label="On")
         self.mic_bubble.set_active(config.show_mic_bubble)
-        self._row(form, "Mic bubble",
-                  "Hold the round bubble at the bottom of the screen to dictate, release to stop.",
-                  self.mic_bubble)
+        self._row(form, "Mic bubble", "Hold it to dictate; release to stop.", self.mic_bubble)
 
         form.pack_start(self._section("Shortcut"), False, False, 0)
         self._shortcut_row(form, "Dictate", "whisper-dictate --toggle")
@@ -1073,13 +1200,13 @@ class SettingsWindow(Gtk.Window):
         return caption
 
     @staticmethod
-    def _target_hint(code: str) -> str:
-        if code == core.DEFAULT_TRANSLATE_TARGET:
-            tail = "English uses Whisper's own translate (fast)."
-        else:
-            tail = "Transcribes first, then uses the text model."
-        # Two short lines keep the approved 500 px settings width (a long single line widened it).
-        return f"Where the second shortcut translates into.\nCode: {code} — {tail}"
+    def _target_hint() -> str:
+        """45h: one line, the same for every target.
+
+        The per-code tail (`Code: ar — transcribes first, then uses the text model`) was dropped
+        with the one-line fold, as the approved copy lists only this sentence.
+        """
+        return "Where the second shortcut translates into."
 
     # -- translate target picker -------------------------------------------------
     # The old Gtk.ComboBoxText popup closed on the first click on the owner's Plasma/X11 session
@@ -1091,6 +1218,9 @@ class SettingsWindow(Gtk.Window):
         button.set_alignment(0.0, 0.5)
         button.set_hexpand(True)
         button.set_tooltip_text("What the second shortcut translates into")
+        # 45h: without an arrow the button read as an entry; the chevron says "this opens a list".
+        button.set_image(Gtk.Image.new_from_icon_name("pan-down-symbolic", Gtk.IconSize.BUTTON))
+        button.set_always_show_image(True)
 
         self.target_list = Gtk.ListBox()
         self.target_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
@@ -1191,7 +1321,7 @@ class SettingsWindow(Gtk.Window):
         """The single place the selection changes: button label, hint and stored code."""
         self.translate_target_code = normalise_target(code)
         self.translate_target.set_label(target_button_label(self.translate_target_code))
-        self.target_hint.set_text(self._target_hint(self.translate_target_code))
+        self.target_hint.set_text(self._target_hint())
 
     def _on_auto_stop_toggled(self, item) -> None:
         """The seconds only mean something while the checkbox is on."""
@@ -1742,7 +1872,7 @@ class DictateApp(Gtk.Application):
             self._arm_hide(model.drain)
 
     # -- pill plumbing -----------------------------------------------------------
-    def pill_model(self) -> PillModel:
+    def pill_model(self, quiet: float | None = None) -> PillModel:
         waiting = (self.state == "transcribing"
                    and time.monotonic() - self._transcribe_started > WAITING_AFTER)
         target = (self.engine.target if self.engine is not None
@@ -1752,7 +1882,7 @@ class DictateApp(Gtk.Application):
                           language=self.config.language, text=self.last_text,
                           duration=self._duration, message=self._message,
                           app_url=self.config.app_url, waiting=waiting,
-                          auto_stopped=self._auto_stopped,
+                          auto_stopped=self._auto_stopped, quiet=quiet,
                           translate_target=target)
 
     def _pill_visible(self) -> bool:
@@ -1951,12 +2081,18 @@ class DictateApp(Gtk.Application):
             levels, rms = core.wav_meter(self.engine.wav_path)
             if pill is not None:
                 pill.set_levels(levels)
-            if self._silence is not None and self._silence.update(now, rms):
-                self._on_auto_stop()
-                return True
+            quiet = None
+            if self._silence is not None:
+                if self._silence.update(now, rms):
+                    self._on_auto_stop()
+                    return True
+                quiet = self._silence.quiet_elapsed(now)      # 45d: None until speech then a pause
             elapsed = self.engine.elapsed()
             if pill is not None:
                 pill.set_timer(core.mmss(elapsed))
+                # `Dictate · quiet 1.2 s` while the auto-stop waits. `set_line2` compares the text
+                # itself, so the ten updates a second cost nothing until the count changes.
+                pill.set_line2(self.pill_model(quiet=quiet).line2)
             second = int(elapsed)
             if second != self._last_tray_second:
                 self._last_tray_second = second

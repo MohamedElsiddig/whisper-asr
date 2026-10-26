@@ -18,7 +18,8 @@ codes:
 At rest it is a **56 × 56 round mic bubble** at the bottom of the screen: hold it with the mouse to
 dictate, release to stop and transcribe. While a take runs it expands into a floating **300 × 56
 pill** (mic level, timer, `Dictate` / `Translate → Arabic`, `Stop`), then shows `Done · typed` with a
-60-character preview and a `Copy` button, and after the 5 s drain it collapses back to the bubble;
+39-character preview and a `Copy` button, and after the 5 s drain it collapses back to the bubble
+(`Done · pasted` and `Copied` stay 8 s, because a paste can still need you);
 failures say `Can't reach the app`, `Couldn't record`, `Nothing heard`, `Couldn't translate` or `Limit
 reached`. Neither the bubble nor the pill takes focus, so the text still lands in the window you were
 in. A **tray icon** carries the state and offers Start/Stop, `Translate into <target>`, `Copy last
@@ -26,7 +27,9 @@ transcript`, `Settings…` and `Quit`. The **settings window** (500 px, one colu
 `~/.config/whisper-asr/dictate.conf` (atomically, 0600, unknown keys kept) with a `Test connection`
 button, a `Translate target` picker in the Dictation section — a button that opens a scrollable list of
 the 26 targets (it stays open while you click; Up/Down + Enter to pick, Escape to close) — plus
-`Stop after silence` and the `Mic bubble` switch.
+`Stop after silence` and the `Mic bubble` switch (one section, `Dictation`; there is no `Pill`
+section). The window is **500 × min(768, screen − 120)** — 768 shows every row with no scroll, a
+shorter screen scrolls the form — and the picker carries a chevron so it does not read as an entry.
 
 Run it from the repo:
 
@@ -44,7 +47,10 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
 
 - **No focus, always on top.** GTK3 toplevel launched with `GDK_BACKEND=x11` (the Wayland session runs
   XWayland): undecorated, keep-above, `set_accept_focus(False)`, `UTILITY` hint, no taskbar/pager entry,
-  placed on the pointer's monitor 72 px above its work area. If KWin refuses to keep it above, the tray
+  placed on the pointer's monitor 72 px above its work area. The toplevel is 5 px larger per side than
+  the shape it draws, because the cairo shadow (three rings, α .05/.07/.10, y + 1 — design #45 45a)
+  has to be painted outside the disc and the pill; the decided 56 × 56 bubble and 300 × 56 pill are
+  what you see, and the rim is 28 %. If KWin refuses to keep it above, the tray
   icon still carries the state and errors are also notifications.
 - **Hold to dictate (the mic bubble).** One window in two shapes: at rest the 56 × 56 bubble, during a
   take the 300 × 56 pill, and back to the bubble when the Done drain runs out (it never vanishes). If
@@ -57,14 +63,18 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   is the hold-to-talk surface instead. Press starts a take (in the tray's translate mode when that is
   on), release stops and transcribes; if the take already ended (silence auto-stop, the 300 s limit,
   cancel) the release does nothing. Tooltip `Hold to dictate`. `SHOW_MIC_BUBBLE=off` (Settings →
-  Pill) keeps the old behaviour for the idle state: no window until a take starts. `--no-pill` is
+  Dictation → Mic bubble) keeps the old behaviour for the idle state: no window until a take starts.
+  Once the level slot is empty (any Done or failure state) it is hidden rather than left blank, so
+  the words start at the pill's inset and the quote gets the whole line. `--no-pill` is
   tray-and-notifications only — no window at all, but the take is still watched: the `MAX_SECONDS`
   limit and the silence auto-stop run as usual (tray state, notification, then it transcribes), they
   only have nothing to draw.
 - **Auto-stop after silence.** Once speech has been heard, `SILENCE_SEC` (default 2.5 s) below
   `SILENCE_RMS` (default 0.01, about −40 dBFS) stops and transcribes the take by itself; it never
   triggers before the first speech, and any sound restarts the wait. Settings → Dictation →
-  `Stop after silence` (on/off + seconds, and `0` = never stop by itself, kept as-is on Save). The pill
+  `Stop after silence` (`On` + seconds, the hint says `Stops by itself after you stop speaking.
+  0 = never.`, and `0` is kept as-is on Save). While the watch counts, the pill's second line reads
+  `Dictate · quiet 1.2 s` (up to `SILENCE_SEC`), so the stop never comes out of nowhere; afterwards it
   reads `Auto-stopped · 3.2 s of audio` while it transcribes — it never claims `Done` before the
   POST — and the log records it. The manual Stop, the shortcut and the 300 s `MAX_SECONDS` watchdog all
   still work.
@@ -99,8 +109,9 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
 - **Typing:** `wtype` with the text on stdin. KWin has no virtual-keyboard protocol, so on KDE Wayland
   it fails (`Compositor does not support the virtual keyboard protocol`) and the app tries `xdotool`:
   `xdotool type` for Latin/ASCII text when `DISPLAY` is set (an XWayland target), else the GTK clipboard
-  plus an `xdotool key ctrl+v`. Only when that paste fails does it fall back to `Done · copied` /
-  `press Ctrl+V to paste`; the fallbacks are logged with their reason, never the text.
+  plus an `xdotool key ctrl+v`. Only when that paste fails does it fall back to `Copied` /
+  `Press Ctrl+V to paste` (8 s, quiet tone, `Copy`); the fallbacks are logged with their reason,
+  never the text.
 - **Icons:** `icons/whisper-dictate-{idle,listening,busy,error}-symbolic.svg`, 24-grid symbolic shapes so
   Plasma recolours them for a light or dark panel.
 - **Install layout** the app resolves at startup: `dictate_core.py` and `icons/` either next to the app,
@@ -124,14 +135,18 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   (409/502/422/refused) with retry-without-recording, every pill state and exit-code mapping, the
   silence watch (never before speech, the configured quiet stretch, a new word restarting it, one-shot),
   the bubble/hold decisions (press starts, release stops, release after an auto-stop is a no-op, hidden
-  when the setting is off), the socket verbs (including stale-socket takeover and second-instance
+  when the setting is off), the quiet countdown's copy and its tick, the socket verbs (including stale-socket takeover and second-instance
   forwarding), the installed-layout resolver, the icon fallback, log hygiene and the typing chain
   (`wtype` → `xdotool` → clipboard/Ctrl+V, with fake helpers and `DISPLAY` cleared).
   The GTK windows are constructed in a **headless Broadway child process** (`broadwayd`, no X/Wayland,
   the child refuses to draw if GTK opens anything but Broadway): it checks that the bubble's disc and
   mic glyph keep their contrast in a light and a dark theme (and fall back to a dark disc with a light
   glyph when the theme has no surface), that each mode asks for its own size with a post-map retry,
-  and that a `SILENCE_SEC=0` form round-trip survives Save. The real KWin geometry and the look under
+  that the drawn pill is 300 × 56 with its drain bar inside the 28 px radius, that the empty level slot
+  is hidden (and drawn when it has bars or a spinner), that the shadow rings fade outward and stop
+  inside their 5 px room, that #45h's settings window is 500 × min(768, screen − 120) with `Mic
+  bubble` last under `Dictation`, one-line hints and the picker's chevron, and that a `SILENCE_SEC=0`
+  form round-trip survives Save. The real KWin geometry and the look under
   the owner's Plasma theme still need the desktop session; `whisper-dictate --self-test` additionally
   runs the fake-driven engine sequence from the app itself.
 
@@ -163,7 +178,8 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
 - **Text goes in at the cursor**: `wtype` first, then `xdotool` (`type` for Latin text, or a Ctrl+V after
   the clipboard took it), then the clipboard alone with a toast asking you to press Ctrl+V. A native
   Wayland window can ignore the synthetic Ctrl+V — the pill keeps `Copy` next to `Done · pasted` for
-  that. Nothing is typed when the transcription fails.
+  8 s, with the tooltip `Pasted with Ctrl+V — if nothing appeared, press Copy.` Nothing is typed when
+  the transcription fails.
 - **Vocabulary:** the saved terms from the app (Wording) are sent as the Whisper `prompt` in the same
   `Names and terms: …` shape the app itself uses, capped at the app's budget. If the app can't be asked,
   the take is still transcribed, just without the terms.

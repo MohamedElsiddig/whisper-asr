@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the Whisper Dictate Linux app (design #42).
+"""Tests for the Whisper Dictate Linux app (design #42, plus #45's pill/bubble/settings pass).
 
     python3 -I dictate/linux/test_whisper_dictate.py
 
@@ -561,6 +561,21 @@ class SilenceTests(unittest.TestCase):
         tracker = core.SilenceTracker(threshold=0.01, seconds=0)
         tracker.update(0.0, 0.5)
         self.assertFalse(tracker.update(99.0, 0.0))
+
+    def test_quiet_elapsed_counts_up_to_the_stop(self):
+        """45d: the pill shows `quiet N s` from the tracker's own clock, capped at SILENCE_SEC."""
+        tracker = core.SilenceTracker(threshold=0.01, seconds=2.5)
+        self.assertIsNone(tracker.quiet_elapsed(0.0))       # nothing heard yet: not counting
+        tracker.update(0.0, 0.2)                            # speech
+        self.assertIsNone(tracker.quiet_elapsed(0.5))       # still speech: not counting
+        tracker.update(1.0, 0.0)                            # the quiet starts at 1.0
+        self.assertEqual(tracker.quiet_elapsed(1.0), 0.0)
+        self.assertAlmostEqual(tracker.quiet_elapsed(2.2), 1.2, places=3)
+        self.assertEqual(tracker.quiet_elapsed(9.0), 2.5)   # never past the stop it causes
+        tracker.update(2.0, 0.4)                            # a word restarts the wait
+        self.assertIsNone(tracker.quiet_elapsed(2.5))
+        tracker.reset()
+        self.assertIsNone(tracker.quiet_elapsed(3.0))
 
     def test_a_level_at_the_threshold_is_speech(self):
         tracker = core.SilenceTracker(threshold=0.05, seconds=1.0)
@@ -1235,13 +1250,17 @@ class FakeEngine:
 class FakeSilence:
     """Stands in for core.SilenceTracker (which has its own tests): fires on the first feed."""
 
-    def __init__(self, fires: bool = True):
+    def __init__(self, fires: bool = True, quiet: float | None = None):
         self.fires = fires
         self.feeds = 0
+        self.quiet = quiet                    # what quiet_elapsed reports (None = not counting)
 
     def update(self, now: float, rms: float) -> bool:
         self.feeds += 1
         return self.fires
+
+    def quiet_elapsed(self, now: float) -> float | None:
+        return self.quiet
 
 
 class FakeWindow:
@@ -1255,6 +1274,7 @@ class FakeWindow:
         self.held = held
         self.levels = None
         self.timer = None
+        self.line2 = None
         self.drain = None
         self.off = False
         self.placements = 0
@@ -1306,6 +1326,9 @@ class FakeWindow:
     def set_timer(self, text):
         self.timer = text
 
+    def set_line2(self, text):
+        self.line2 = text
+
     def set_drain_fraction(self, fraction):
         self.drain = fraction
 
@@ -1350,7 +1373,7 @@ def tick_host(app, pill=None, engine=None, silence=None, state: str = "listening
     host._on_auto_stop = lambda: app.DictateApp._on_auto_stop(host)
     host._refresh_tray = lambda: host.tray.append(host.state)
     host._refresh_pill = lambda: None
-    host.pill_model = lambda: app.PillModel("00:03", "Dictate", "Stop", bars=True)
+    host.pill_model = lambda **kw: app.PillModel("00:03", "Dictate", "Stop", bars=True)
     host._log = lambda message, **_kw: host.notes.append(message)
     host._notify = lambda message, *_args, **_kw: host.notes.append(message)
 
@@ -1389,7 +1412,7 @@ def bubble_host(app, show_mic_bubble: bool = True, no_pill: bool = False, state:
     host._stop_idle_watch = lambda: setattr(host, "_idle_watch", None)
     host.hide_pill = lambda: app.DictateApp.hide_pill(host)
     host._refresh_tray = lambda: None
-    host.pill_model = lambda: app.PillModel("00:00", "Dictate", "Stop", bars=True)
+    host.pill_model = lambda **kw: app.PillModel("00:00", "Dictate", "Stop", bars=True)
     host.show_idle_bubble = lambda: app.DictateApp.show_idle_bubble(host)
     host.collapse_pill = lambda: app.DictateApp.collapse_pill(host)
     return host, pill
@@ -1432,11 +1455,19 @@ class AppModuleTests(unittest.TestCase):
         self.assertEqual(waiting.line2, "still waiting — the app is busy")
         done = app.pill_model("done-typed", text="hello", duration=1)
         self.assertEqual((done.line1, done.action, done.drain), ("Done · typed", "Copy", 5.0))
+        self.assertIsNone(done.tooltip)
+        # 45g: line 1 names the one thing left to do, quiet tone, and the error dwell (8 s).
         copied = app.pill_model("done-copied", text="hello")
-        self.assertEqual((copied.line1, copied.line2), ("Done · copied", "press Ctrl+V to paste"))
+        self.assertEqual((copied.line1, copied.line2, copied.action, copied.tone),
+                         ("Copied", "Press Ctrl+V to paste", "Copy", "muted"))
+        self.assertEqual(copied.drain, app.PASTE_HIDE)
+        self.assertGreater(app.PASTE_HIDE, app.DONE_HIDE)
+        # 45e: `Done · pasted` keeps its words, gains the tooltip and the same 8 s.
         pasted = app.pill_model("done-pasted", text="hello")
-        self.assertEqual((pasted.line1, pasted.line2, pasted.action, pasted.drain),
-                         ("Done · pasted", "“hello”", "Copy", 5.0))
+        self.assertEqual((pasted.line1, pasted.line2, pasted.action), ("Done · pasted", "“hello”",
+                                                                      "Copy"))
+        self.assertEqual(pasted.drain, app.PASTE_HIDE)
+        self.assertEqual(pasted.tooltip, "Pasted with Ctrl+V — if nothing appeared, press Copy.")
         heard = app.pill_model("nothing-heard", duration=0.4)
         self.assertEqual((heard.line1, heard.line2),
                          ("Nothing heard", "0.4 s of audio — try again"))
@@ -1458,6 +1489,33 @@ class AppModuleTests(unittest.TestCase):
                                 message="Couldn't translate — No text model is configured")
         self.assertEqual((failed.line1, failed.line2, failed.action),
                          ("Couldn't translate", "No text model is configured", "Retry"))
+        # A failure's reason is no longer cut in the model: the label ellipsises it at the line's
+        # width (234 px, ~36 characters) and the tooltip carries the whole message.
+        long_reason = "the app answered with an error the worker did not explain at all"
+        self.assertGreater(len(long_reason), app.QUOTE_CHARS)
+        for state in ("http-error", "config-error"):
+            detail = app.pill_model(state, message=f"  {long_reason}  ")
+            self.assertEqual(detail.line2, long_reason, state)
+
+    def test_quiet_countdown_copy(self):
+        """45d: `Dictate · quiet 1.2 s` while the tracker counts, nothing before the first speech."""
+        app = self.app
+        self.assertEqual(app.pill_model("listening", quiet=None).line2, "Dictate")
+        counting = app.pill_model("listening", elapsed=4, quiet=1.2)
+        self.assertEqual((counting.line1, counting.line2), ("00:04", "Dictate · quiet 1.2 s"))
+        self.assertEqual(app.pill_model("listening", quiet=0).line2, "Dictate · quiet 0.0 s")
+        self.assertEqual(app.pill_model("listening", quiet=2.45).line2, "Dictate · quiet 2.5 s")
+        self.assertEqual(app.pill_model("listening", mode="dictate", language="ar",
+                                        quiet=1.0).line2, "Dictate · Arabic · quiet 1.0 s")
+        # The target name is dropped while the count runs: `Translate → Vietnamese · quiet 2.5 s`
+        # is 198 px against the 190 px line 2 the level slot and the Stop button leave (205 px at
+        # the 30 s setting), so Pango ellipsised the countdown itself. Measured in the GUI probe.
+        self.assertEqual(app.pill_model("listening", mode="translate", translate_target="ar",
+                                        quiet=1.0).line2, "Translate · quiet 1.0 s")
+        self.assertEqual(app.pill_model("listening", mode="translate", translate_target="vi",
+                                        quiet=30.0).line2, "Translate · quiet 30.0 s")
+        self.assertEqual(app.pill_model("listening", mode="translate",
+                                        translate_target="vi").line2, "Translate → Vietnamese")
 
     def test_translate_target_copy(self):
         app = self.app
@@ -1549,12 +1607,15 @@ class AppModuleTests(unittest.TestCase):
         app.SettingsWindow._set_translate_target(window, "ar")
         self.assertEqual(window.translate_target_code, "ar")
         self.assertEqual(window.translate_target.value, "Arabic")
-        self.assertIn("Code: ar", window.target_hint.value)
-        self.assertIn("text model", window.target_hint.value)
+        # 45h: one line for every target — the approved copy, no per-code second line.
+        self.assertEqual(window.target_hint.value,
+                         "Where the second shortcut translates into.")
         app.SettingsWindow._set_translate_target(window, "klingon")
         self.assertEqual(window.translate_target_code, "en")
         self.assertEqual(window.translate_target.value, "English")
-        self.assertIn("Whisper's own translate", window.target_hint.value)
+        self.assertEqual(window.target_hint.value,
+                         "Where the second shortcut translates into.")
+        self.assertEqual(app.SettingsWindow._target_hint(), window.target_hint.value)
 
     def test_translate_target_control_is_a_popover_not_a_combo(self):
         """Regression guard for the owner's 2026-10-24 bug: the combo's popup closed on the click.
@@ -1575,11 +1636,16 @@ class AppModuleTests(unittest.TestCase):
         self.assertFalse(hasattr(app.SettingsWindow, "_on_target_changed"))
 
     def test_quote_preview(self):
-        self.assertEqual(self.app.quote_preview("  hello   world "), "“hello world”")
+        app = self.app
+        self.assertEqual(app.quote_preview("  hello   world "), "“hello world”")
         long_text = "x" * 80
-        preview = self.app.quote_preview(long_text)
+        preview = app.quote_preview(long_text)
         self.assertTrue(preview.endswith("…”"))
-        self.assertEqual(len(preview), 60 + 2 + 1)
+        self.assertEqual(len(preview), app.QUOTE_CHARS + 2 + 1)
+        # Measured on the real pill (Broadway, Adwaita): the collapsed slot leaves line 2 234 px,
+        # and 35 characters at 11.5 px plus its quotes and the ellipsis come to 229 px (36 = 235,
+        # one px past the line; the old 39-char budget rendered 253 px and was cut a second time).
+        self.assertEqual(app.QUOTE_CHARS, 35)
 
     def test_tray_labels_and_status(self):
         app = self.app
@@ -1606,6 +1672,24 @@ class AppModuleTests(unittest.TestCase):
         self.assertTrue(app.find_headless_script(APP_FILE).endswith("dictate.sh"))
 
     # -- the idle mic bubble (hold to dictate) -----------------------------------
+    def test_bubble_presses_must_land_on_the_disc(self):
+        """45a's window is 66 × 66 for the shadow band while the disc is 54 across: a press in the
+        transparent band must not start a take (47 % of the clickable surface lies outside it)."""
+        app = self.app
+        width, height = app.BUBBLE_WINDOW
+        self.assertEqual((width, height), (66, 66))
+        self.assertEqual(app.BUBBLE_SIZE, 56)
+        radius = app.disc_radius(width, height)
+        self.assertEqual(radius, 27.0)
+        centre = width / 2.0
+        self.assertTrue(app.bubble_hit(centre, centre, width, height))              # dead centre
+        self.assertTrue(app.bubble_hit(centre + radius, centre, width, height))     # on the rim
+        self.assertTrue(app.bubble_hit(centre, centre - (radius - 1), width, height))
+        self.assertFalse(app.bubble_hit(centre, centre - (radius + 1), width, height))
+        self.assertFalse(app.bubble_hit(0, 0, width, height))                       # the corner
+        self.assertFalse(app.bubble_hit(width - 1, height - 1, width, height))
+        self.assertFalse(app.bubble_hit(2, centre, width, height))                  # the side band
+        self.assertFalse(app.bubble_hit(centre, centre, 0, 0))          # not allocated yet
     def test_bubble_press_starts_and_release_stops(self):
         """Hold-to-dictate: the press starts a take, the release stops the take that hold started."""
         app = self.app
@@ -1658,7 +1742,7 @@ class AppModuleTests(unittest.TestCase):
         """The pill's Stop button still stops a take and does not depend on the hold."""
         app = self.app
         host = HoldHost(state="listening")
-        host.pill_model = lambda: app.PillModel("00:03", "Dictate", "Stop", bars=True)
+        host.pill_model = lambda **kw: app.PillModel("00:03", "Dictate", "Stop", bars=True)
         app.DictateApp.pill_action(host)
         self.assertEqual(host.stopped, 1)
         self.assertEqual(host.state, "transcribing")
@@ -1689,6 +1773,24 @@ class AppModuleTests(unittest.TestCase):
         self.assertEqual(host.stops, [True])                 # stopped by the limit path, not by the user
         self.assertEqual(host.state, "limit-reached")
         self.assertTrue(any("max duration" in note for note in host.notes), host.notes)
+
+    def test_the_tick_draws_the_quiet_countdown(self):
+        """45d: the 100 ms tick writes line 2 from the tracker's clock, and only when it changes."""
+        app = self.app
+        silence = FakeSilence(fires=False, quiet=None)
+        host = tick_host(app, pill=FakeWindow(), engine=FakeEngine(), silence=silence)
+        host.pill_model = lambda **kw: app.pill_model(host.state, **kw)      # the real copy
+        self.assertTrue(app.DictateApp._tick(host))
+        self.assertEqual(host.pill.line2, "Dictate")
+        silence.quiet = 1.2                      # speech happened, then the room went quiet
+        self.assertTrue(app.DictateApp._tick(host))
+        self.assertEqual(host.pill.line2, "Dictate · quiet 1.2 s")
+        silence.quiet = 2.46
+        self.assertTrue(app.DictateApp._tick(host))
+        self.assertEqual(host.pill.line2, "Dictate · quiet 2.5 s")
+        silence.quiet = None                     # speech again: the count goes away
+        self.assertTrue(app.DictateApp._tick(host))
+        self.assertEqual(host.pill.line2, "Dictate")
 
     def test_a_no_pill_take_still_auto_stops_on_silence_and_transcribes(self):
         app = self.app
@@ -1815,6 +1917,9 @@ class AppModuleTests(unittest.TestCase):
                 super().__init__()
                 self.owner = owner
                 created.append(self)
+
+            def set_line2(self, text):
+                self.line2 = text
         return RebuiltPill
 
     def test_pill_destroyed_logs_it_and_queues_a_rebuild(self):
@@ -2122,13 +2227,31 @@ class AppModuleTests(unittest.TestCase):
                     get_origin=lambda: (False, 0, 0)))))
 
     def test_bubble_and_pill_geometry(self):
+        """#42's shapes stay their approved size; only the window grows, to hold 45a's shadow."""
         app = self.app
-        self.assertEqual(app.BUBBLE_SIZE, 56)
-        self.assertEqual(app.PillWindow.window_size("bubble"), (56, 56))
-        self.assertEqual(app.PillWindow.window_size("pill"), (app.PILL_WIDTH, app.PILL_HEIGHT))
+        self.assertEqual((app.PILL_WIDTH, app.PILL_HEIGHT, app.BUBBLE_SIZE), (300, 56, 56))
+        self.assertEqual(app.SHADOW_ROOM, 5)                     # the +4 ring plus its 1 px offset
+        self.assertEqual(app.PillWindow.window_size("bubble"),
+                         (app.BUBBLE_SIZE + 10, app.BUBBLE_SIZE + 10))
+        self.assertEqual(app.PillWindow.window_size("pill"),
+                         (app.PILL_WIDTH + 10, app.PILL_HEIGHT + 10))
+        self.assertEqual(app.PILL_WINDOW, (310, 66))
+        self.assertEqual(app.BUBBLE_WINDOW, (66, 66))
         # the bubble sits where the pill does: bottom-centre of the work area, same gap
-        self.assertEqual(core.pill_position((0, 0, 2560, 1440), 56, 56, app.PILL_GAP),
-                         (1252, 1312))
+        width, height = app.PillWindow.window_size("bubble")
+        self.assertEqual(core.pill_position((0, 0, 2560, 1440), width, height, app.PILL_GAP),
+                         (1247, 1302))
+        # 45a: three rings, painted largest first so the density falls away from the shape
+        self.assertEqual([grow for grow, _alpha in app.SHADOW_RINGS], [4.0, 2.0, 1.0])
+        self.assertEqual([alpha for _grow, alpha in app.SHADOW_RINGS], [0.10, 0.07, 0.05])
+        self.assertEqual(app.SHADOW_OFFSET_Y, 1.0)
+        self.assertEqual(app.RIM_ALPHA, 0.28)
+        self.assertIn("alpha(@theme_fg_color, 0.28)", app.APP_CSS)
+        # 45c: the drain bar is 260 × 2 at 20 / 2, inside the 28 px radius at that height
+        self.assertEqual((app.DRAIN_WIDTH, app.DRAIN_HEIGHT), (260, 2))
+        self.assertEqual((app.DRAIN_MARGIN_START, app.DRAIN_MARGIN_BOTTOM), (20, 2))
+        self.assertEqual(app.PILL_RADIUS, 28)
+        self.assertIn("border-radius: 28px", app.APP_CSS)
 
     def test_one_window_collapses_and_expands(self):
         """The bubble is the pill window resized (not a second window), and a press is grabbed."""
@@ -2170,18 +2293,18 @@ class AppModuleTests(unittest.TestCase):
                                resize=lambda width, height: calls.append((width, height)),
                                window_size=app.PillWindow.window_size)
         self.assertFalse(app.PillWindow._ensure_mode_size(stub))
-        self.assertEqual(calls, [(app.PILL_WIDTH, app.PILL_HEIGHT)])
+        self.assertEqual(calls, [app.PILL_WINDOW])
         self.assertIsNone(stub._size_check_source)
         calls.clear()
-        stub.get_allocation = lambda: SimpleNamespace(width=app.PILL_WIDTH,
-                                                      height=app.PILL_HEIGHT)
+        stub.get_allocation = lambda: SimpleNamespace(width=app.PILL_WINDOW[0],
+                                                      height=app.PILL_WINDOW[1])
         self.assertFalse(app.PillWindow._ensure_mode_size(stub))
         self.assertEqual(calls, [])
         stub.mode = "bubble"
         stub._size_check_source = 8
         stub.get_allocation = lambda: SimpleNamespace(width=300, height=56)
         self.assertFalse(app.PillWindow._ensure_mode_size(stub))
-        self.assertEqual(calls, [(app.BUBBLE_SIZE, app.BUBBLE_SIZE)])
+        self.assertEqual(calls, [app.BUBBLE_WINDOW])
 
     def test_a_hidden_window_is_never_resized(self):
         app = self.app
@@ -2448,6 +2571,32 @@ def gui_probe(display: str) -> int:
                 Gtk.main_iteration()
         Gdk.Display.get_default().sync()
 
+    def settled_client(pill, timeout: float = 2.0):
+        """The window's client size, once its allocation agrees with it.
+
+        Broadway intermittently serves one late frame whose toplevel allocation is the *server*
+        rect — the 310 × 66 client plus 8 px of decoration — and every child is laid out 8 px
+        wider (the 300 px shape reads 308, the 234 px line 242). Measured: 2 of 60 windows, and
+        the frame after it is correct again. Each check below waits for that settled frame and
+        takes its size from `get_size()`, so the inflated one cannot leak into a measurement.
+        """
+        deadline = time.time() + timeout
+        size = pill.get_size()
+        allocation = pill.get_allocation()
+        while time.time() < deadline:
+            size = pill.get_size()
+            allocation = pill.get_allocation()
+            if (allocation.width, allocation.height) == (size.width, size.height):
+                settle()                          # the next frame has to agree too
+                size = pill.get_size()
+                allocation = pill.get_allocation()
+                if (allocation.width, allocation.height) == (size.width, size.height):
+                    return size
+            time.sleep(0.02)
+            settle()
+        raise AssertionError(f"the allocation stayed {allocation.width} × {allocation.height} "
+                             f"for a {size.width} × {size.height} client")
+
     def set_theme(dark: bool) -> None:
         settings = Gtk.Settings.get_default()
         settings.set_property("gtk-theme-name", "Adwaita")
@@ -2458,6 +2607,7 @@ def gui_probe(display: str) -> int:
         pill = app.PillWindow(FakeWindowApp())
         pill.show_bubble_mode()
         settle()
+        settled_client(pill)
         return pill
 
     def pixel(image, x: int, y: int):
@@ -2566,31 +2716,329 @@ def gui_probe(display: str) -> int:
             settle(10)
 
     def mode_sizes() -> None:
+        """#42's shapes in windows that are 5 px larger per side, for 45a's shadow."""
         pill = app.PillWindow(FakeWindowApp())
         try:
             pill.show_bubble_mode()
             settle()
-            assert tuple(pill.get_size_request()) == (app.BUBBLE_SIZE, app.BUBBLE_SIZE), \
-                pill.get_size_request()
+            assert tuple(pill.get_size_request()) == app.BUBBLE_WINDOW, pill.get_size_request()
             assert pill.get_resizable(), "GTK ignores resize() on a non-resizable window"
             assert (pill.get_default_size().width, pill.get_default_size().height) \
-                == (app.BUBBLE_SIZE, app.BUBBLE_SIZE), pill.get_default_size()
+                == app.BUBBLE_WINDOW, pill.get_default_size()
             pill.show_pill_mode()
             assert pill._size_check_source is not None, "no post-map size check was armed"
-            assert tuple(pill.get_size_request()) == (app.PILL_WIDTH, app.PILL_HEIGHT), \
-                pill.get_size_request()
+            assert tuple(pill.get_size_request()) == app.PILL_WINDOW, pill.get_size_request()
             assert (pill.get_default_size().width, pill.get_default_size().height) \
-                == (app.PILL_WIDTH, app.PILL_HEIGHT), pill.get_default_size()
+                == app.PILL_WINDOW, pill.get_default_size()
             settle()
             pill.show_bubble_mode()                 # collapse ...
             settle()
             pill.show_pill_mode()                   # ... and a later take asks for the pill again
             assert pill.mode == "pill"
-            assert tuple(pill.get_size_request()) == (app.PILL_WIDTH, app.PILL_HEIGHT), \
-                pill.get_size_request()
+            assert tuple(pill.get_size_request()) == app.PILL_WINDOW, pill.get_size_request()
             settle()
         finally:
             pill.destroy()
+            settle(10)
+
+    def pill_shape_and_drain() -> None:
+        """45c + 45i: the drawn pill is 300 × 56, and the drain bar stays inside its radius."""
+        pill = app.PillWindow(FakeWindowApp())
+        try:
+            pill.show_pill_mode()
+            pill.render(app.pill_model("done-typed", text="hello"))
+            settle()
+            time.sleep(app.SIZE_CHECK_MS / 1000.0 + 0.1)      # the post-map size check
+            settle()
+            client = settled_client(pill)                     # get_size(), never the server rect
+            assert (client.width, client.height) == app.PILL_WINDOW, (client.width, client.height)
+            box = pill.outer.get_allocation()
+            assert (box.width, box.height) == (app.PILL_WIDTH, app.PILL_HEIGHT), \
+                f"the pill renders {box.width} × {box.height}, not 300 × 56"
+            bar = pill.drain.get_allocation()
+            assert tuple(pill.drain.get_size_request()) == (app.DRAIN_WIDTH, app.DRAIN_HEIGHT), \
+                pill.drain.get_size_request()
+            assert (bar.width, bar.height) == (app.DRAIN_WIDTH, app.DRAIN_HEIGHT), \
+                (bar.width, bar.height)
+            border = 1                              # the .pill CSS border the margins sit inside
+            assert bar.x - (box.x + border) == app.DRAIN_MARGIN_START, (bar.x, box.x)
+            assert (box.y + box.height - border) - (bar.y + bar.height) \
+                == app.DRAIN_MARGIN_BOTTOM, (bar.y, box.y, box.height)
+            # The pill is inset at the bar's height by the corner curve: r − sqrt(r² − (r − 2)²).
+            # 20 px of margin is clear of that 17.6 px inset, so the bar never crosses the corner.
+            radius = app.PILL_RADIUS
+            inset = radius - (radius ** 2 - (radius - app.DRAIN_MARGIN_BOTTOM) ** 2) ** 0.5
+            assert bar.x - (box.x + border) >= inset, \
+                f"the bar starts {bar.x - (box.x + border)} px in, needs {inset:.1f}"
+            assert (box.x + box.width - border) - (bar.x + bar.width) >= inset, \
+                "the bar runs out of the rounded corner"
+        finally:
+            pill.destroy()
+            settle(10)
+
+    def one_state(state_name, **kwargs):
+        """A fresh pill, mapped and drawn in one state.
+
+        A child-visibility change only re-allocates on the next frame, and a headless Broadway
+        display has no client asking for frames, so each state is built from its own mapped window
+        rather than re-rendered into one.
+        """
+        window = app.PillWindow(FakeWindowApp())
+        window.show_pill_mode()
+        window.render(app.pill_model(state_name, **kwargs))
+        settle()
+        time.sleep(app.SIZE_CHECK_MS / 1000.0 + 0.1)      # the post-map size check
+        settle()
+        settled_client(window)                            # never the decoration-inflated frame
+        return window
+
+    def collapsed_slot() -> None:
+        """45b: no bars and no spinner means no slot, so the text starts at the inset and the
+        quote gets the whole 234 px line (measured: 36 characters at 11.5 px)."""
+        pill = one_state("done-pasted", text="hello")
+        try:
+            content = pill.outer.get_children()[0]
+            assert not pill.left.get_visible(), "an empty level slot is still allocated"
+            client = pill.get_size()
+            assert client.width == app.PILL_WINDOW[0], (client.width, client.height)
+            middle = pill.middle.get_allocation()
+            assert middle.x - content.get_allocation().x == app.TEXT_INSET, \
+                (middle.x, content.get_allocation().x)
+            line = pill.line2.get_allocation()
+            assert line.x == middle.x, (line.x, middle.x)
+            # 45b: the line is what the 310 px client leaves after the shadow room, the .pill
+            # border, the text inset and the copy button with its 10 px end margin. Deriving it
+            # from the client size keeps a decoration-inflated allocation out of the measurement.
+            border = 1                                   # .pill's CSS border, as in the drain check
+            budget = (client.width - 2 * app.SHADOW_ROOM - 2 * border - app.TEXT_INSET
+                      - (pill.action.get_allocation().width + 10))
+            assert line.width == budget == 234, \
+                f"the quote line got {line.width} px; a {client.width} px client leaves {budget}"
+            # The quote budget is the measured fit: 36 characters plus quotes and ellipsis come
+            # to 226 px, while the old 39-character budget rendered 244 px and was cut again.
+            preview = app.quote_preview("x" * 80)
+            assert len(preview) == app.QUOTE_CHARS + 3, len(preview)
+            widest = pill.line2.create_pango_layout(preview).get_pixel_size()[0]
+            if widest > line.width:
+                raise AssertionError(f"the quote budget needs {widest} px of {line.width}")
+            old = app.quote_preview("x" * 80, app.QUOTE_CHARS + 3)
+            assert pill.line2.create_pango_layout(old).get_pixel_size()[0] > line.width, \
+                "the probe no longer sees the overflow the quote budget guards against"
+        finally:
+            pill.destroy()
+            settle(10)
+
+        for state_name, spinner, bars, kwargs in (("listening", False, True, {"elapsed": 3}),
+                                                  ("transcribing", True, False, {"duration": 3})):
+            pill = one_state(state_name, **kwargs)
+            try:
+                content = pill.outer.get_children()[0]
+                assert pill.left.get_visible(), f"{state_name}: the level slot is missing"
+                assert pill.level.get_visible() == bars, (state_name, pill.level.get_visible())
+                assert pill.spinner.get_visible() == spinner, (state_name, pill.spinner.get_visible())
+                middle = pill.middle.get_allocation()
+                assert middle.x - content.get_allocation().x == 16 + 34 + app.SLOT_GAP, \
+                    (state_name, middle.x - content.get_allocation().x)
+            finally:
+                pill.destroy()
+                settle(10)
+
+    def quiet_line2_fits() -> None:
+        """45d: the auto-stop count must survive on the longest target and the widest count.
+
+        `Translate → Vietnamese · quiet 2.5 s` measured 198 px against the 190 px line 2 a take
+        leaves the text (the 34 px level slot and the 36 px Stop button take the rest; the 30 s
+        setting makes it 205 px), so Pango ellipsised the countdown itself. The target name is
+        dropped while the count runs, which is what the copy assertions below measure.
+        """
+        pill = one_state("listening", mode="translate", translate_target="vi", quiet=30.0,
+                         elapsed=12)
+        try:
+            line = pill.line2
+            width = line.get_allocation().width
+            assert width == 190, f"a take leaves line 2 {width} px, not the measured 190"
+            assert line.get_text() == "Translate · quiet 30.0 s", line.get_text()
+
+            def fit(text: str) -> int:
+                return line.create_pango_layout(text).get_pixel_size()[0]
+
+            for code in core.TRANSLATE_TARGETS:
+                text = app.pill_model("listening", mode="translate", translate_target=code,
+                                      quiet=30.0).line2
+                assert text == "Translate · quiet 30.0 s", (code, text)
+            for text in ("Translate · quiet 2.5 s", "Translate · quiet 30.0 s",
+                         "Dictate · quiet 2.5 s", "Dictate · Arabic · quiet 30.0 s"):
+                assert fit(text) <= width, f"{text!r} needs {fit(text)} px of {width}"
+            # The copy that overflowed, so the probe can never quietly stop covering it.
+            for target in ("vi", "pt", "id"):
+                old = f"Translate → {core.translate_target_name(target)} · quiet 2.5 s"
+                assert fit(old) > width, f"{old!r} fits now: the probe lost its overflow"
+        finally:
+            pill.destroy()
+            settle(10)
+
+    def line2_written_only_on_change() -> None:
+        """45d: the 100 ms tick calls `set_line2` 10×/s, so a repeat must cost nothing."""
+        pill = one_state("listening", elapsed=4)
+        try:
+            calls = []
+            original = pill.line2.set_text
+            pill.line2.set_text = lambda text: (calls.append(text), original(text))[1]
+            pill.set_line2("Dictate · quiet 1.2 s")
+            pill.set_line2("Dictate · quiet 1.2 s")
+            pill.set_line2("Dictate · quiet 1.3 s")
+            assert calls == ["Dictate · quiet 1.2 s", "Dictate · quiet 1.3 s"], calls
+            assert pill.line2.get_text() == "Dictate · quiet 1.3 s", pill.line2.get_text()
+        finally:
+            pill.destroy()
+            settle(10)
+
+    def bubble_press_hit_area() -> None:
+        """45a: the 66 px window carries a 56 px disc, so only a press on the disc starts a take."""
+        class PressApp(FakeWindowApp):
+            presses = 0
+            releases = 0
+
+            def bubble_pressed(self):
+                self.presses += 1
+
+            def bubble_released(self):
+                self.releases += 1
+
+        owner = PressApp()
+        pill = app.PillWindow(owner)
+        try:
+            pill.show_bubble_mode()
+            settle()
+            settled_client(pill)                  # the surface fills the settled window
+            mask = pill.surface.get_events()
+            assert mask & Gdk.EventMask.BUTTON_PRESS_MASK, mask
+            assert mask & Gdk.EventMask.BUTTON_RELEASE_MASK, mask
+            assert pill.surface.get_allocation().width == app.BUBBLE_WINDOW[0], \
+                pill.surface.get_allocation()
+            width, height = app.BUBBLE_WINDOW
+            on_disc = SimpleNamespace(button=1, x=width // 2, y=height // 2)
+            assert pill._on_bubble_press(pill.surface, on_disc) is True, \
+                "a press on the disc was refused"
+            assert owner.presses == 1 and pill._pressed, (owner.presses, pill._pressed)
+            pill._on_bubble_release(pill.surface, SimpleNamespace(button=1))
+            assert (owner.releases, pill._pressed) == (1, False), (owner.releases, pill._pressed)
+            for x, y in ((1, 1), (width - 2, height - 2), (2, height // 2),
+                         (width // 2, 1), (width // 2, height - 2)):
+                started = pill._on_bubble_press(pill.surface, SimpleNamespace(button=1, x=x, y=y))
+                assert started is False, f"the transparent band at ({x}, {y}) started a take"
+                assert owner.presses == 1 and not pill._pressed, (x, y, owner.presses)
+        finally:
+            pill.destroy()
+            settle(10)
+
+    def shadow_rings() -> None:
+        """45a: three rings under the disc and under the pill, fading away from the shape."""
+        def alpha(image, x: int, y: int) -> float:
+            stride = image.get_stride()
+            return bytes(image.get_data())[y * stride + x * 4 + 3] / 255.0
+
+        def draw(widget):
+            allocation = widget.get_allocation()
+            image = cairo.ImageSurface(cairo.FORMAT_ARGB32, allocation.width, allocation.height)
+            widget.draw(cairo.Context(image))
+            image.flush()
+            return image
+
+        pill = app.PillWindow(FakeWindowApp())
+        try:
+            pill.show_bubble_mode()
+            settle()
+            settled_client(pill)                  # measure the settled frame, not a late one
+            allocation = pill.surface.get_allocation()
+            image = draw(pill.surface)
+            cx, cy = allocation.width // 2, allocation.height // 2
+            radius = int(app.BUBBLE_SIZE / 2) - 1
+            centre = cy + int(app.SHADOW_OFFSET_Y)      # the rings sit 1 px below the disc's centre
+
+            def shade(distance: int) -> float:
+                return alpha(image, cx, centre + distance)   # below the disc: no rim or disc edge
+
+            assert alpha(image, cx, cy) > 0.99, "the disc is not painted"
+            near = shade(radius + 1)            # the +1 ring, plus the two behind it
+            mid = shade(radius + 2)             # the +2 ring, plus the +4 one
+            outer = shade(radius + 3)           # the +4 ring alone
+            outside = alpha(image, cx + radius + 5, centre)   # past the +4 ring, same row
+            assert outside == 0.0, f"the shadow spills past its 5 px room: {outside}"
+            assert 0.12 <= near <= 0.30, near
+            assert 0.05 <= mid <= 0.20 and mid < near, (near, mid)
+            assert 0.03 <= outer <= mid, (mid, outer)
+            assert centre + radius + 5 <= allocation.height, "the disc has no room for the shadow"
+        finally:
+            pill.destroy()
+            settle(10)
+
+        pill = one_state("done-typed", text="hello")      # a second window: mode changes need a map
+        try:
+            image = draw(pill.surface)
+            box = pill.outer.get_allocation()
+            # 1 px of the +1 offset is hidden above the box, so the bands above are +1..+3 only.
+            above = [alpha(image, box.x + box.width // 2, box.y - step) for step in (1, 2, 3, 4)]
+            assert above[3] == 0.0, f"the pill shadow spills past its room: {above}"
+            assert above[0] > above[1] > 0.0 and above[1] == above[2], above
+            left = [alpha(image, box.x - step, box.y + box.height // 2) for step in (1, 2, 4, 5)]
+            assert left[3] == 0.0, left
+            assert left[0] > left[1] > left[2] > 0.0, left
+        finally:
+            pill.destroy()
+            settle(10)
+
+    def settings_fold_and_copy() -> None:
+        """45h: 500 × min(768, screen − 120), no `Pill` section, `On` switches, one-line hints,
+        `Mic bubble` last under Dictation, and a chevron on the translate picker."""
+        window = app.SettingsWindow(FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010")))
+        try:
+            settle()
+            size = window.get_size()
+            expected = app.settings_size(app.screen_height())
+            assert (size.width, size.height) == expected, (size.width, size.height, expected)
+            assert app.settings_size(768) == (500, 648), app.settings_size(768)
+            assert app.settings_size(900) == (500, 768), app.settings_size(900)
+            assert app.settings_size(0) == (500, 768), "a display with no monitor geometry"
+
+            form = window.form
+            sections = [child.get_text() for child in form.get_children()
+                        if isinstance(child, Gtk.Label) and "settings-section" in
+                        child.get_style_context().list_classes()]
+            assert sections == ["Connection", "Dictation", "Shortcut"], sections
+            rows = []
+            for child in form.get_children():
+                if isinstance(child, Gtk.Box) and child.get_children():
+                    first = child.get_children()[0]
+                    if isinstance(first, Gtk.Label):
+                        rows.append(first.get_text())
+            assert rows == ["App URL", "Password", "Model", "Language", "Max seconds",
+                            "Translate target", "Stop after silence", "Mic bubble",
+                            "Dictate", "Translate"], rows
+            assert window.auto_stop.get_label() == "On", window.auto_stop.get_label()
+            assert window.mic_bubble.get_label() == "On", window.mic_bubble.get_label()
+
+            hints = {child.get_text(): child for child in form.get_children()
+                     if isinstance(child, Gtk.Label)}
+            for text in ("Where the second shortcut translates into.",
+                         "Stops by itself after you stop speaking. 0 = never.",
+                         "Hold it to dictate; release to stop."):
+                assert text in hints, sorted(hints)
+                label = hints[text]
+                assert label.get_layout().get_line_count() == 1, f"{text!r} wraps"
+                assert label.get_layout().get_pixel_size()[0] <= label.get_allocation().width, \
+                    f"{text!r} is clipped"
+
+            picker = window.translate_target
+            assert isinstance(picker, Gtk.MenuButton), type(picker)
+            image = picker.get_image()
+            assert isinstance(image, Gtk.Image), image
+            assert picker.get_always_show_image(), "the chevron is hidden behind the label"
+            icon = image.get_icon_name()
+            name = icon[0] if isinstance(icon, tuple) else icon
+            assert name == "pan-down-symbolic", name
+        finally:
+            window.destroy()
             settle(10)
 
     def zero_silence() -> None:
@@ -2644,17 +3092,21 @@ def gui_probe(display: str) -> int:
                 clear = bar_x - (x + widget.get_allocation().width)
                 assert clear >= app.FORM_GUTTER - 1, \
                     f"{name} keeps {clear} px clear of the scrollbar, not {app.FORM_GUTTER}"
-            # "0 = never" is narrower than a clamped row: wrapped, never clipped
+            # 45h: the row is `On` + spin + `seconds`; "0 = never" lives in the one-line hint
             units = window.silence_units
-            assert units.get_text().replace("\n", " ") == "seconds of quiet (0 = never)", \
-                units.get_text()
-            assert units.get_line_wrap(), "the units label cannot reflow on a larger font"
+            assert units.get_text() == "seconds", units.get_text()
             assert units.get_allocation().width >= units.get_preferred_width()[0], \
-                f"the 0 = never label is clipped: {units.get_allocation().width} of " \
+                f"the unit label is clipped: {units.get_allocation().width} of " \
                 f"{units.get_preferred_width()[0]}"
             assert units.get_layout().get_pixel_size()[0] <= units.get_allocation().width, \
                 units.get_layout().get_pixel_size()
-            assert units.get_layout().get_line_count() == 2, units.get_layout().get_line_count()
+            hints = {child.get_text(): child for child in form.get_children()
+                     if isinstance(child, Gtk.Label)}
+            stop_hint = hints["Stops by itself after you stop speaking. 0 = never."]
+            assert stop_hint.get_layout().get_line_count() == 1, "the 0 = never hint wraps"
+            assert stop_hint.get_layout().get_pixel_size()[0] <= stop_hint.get_allocation().width, \
+                f"the 0 = never hint is clipped: {stop_hint.get_layout().get_pixel_size()}"
+            assert stop_hint.get_allocation().height <= 2 * stop_hint.get_layout().get_pixel_size()[1]
         finally:
             window.destroy()
             settle(10)
@@ -2667,8 +3119,15 @@ def gui_probe(display: str) -> int:
         ("surface comes from the pill box", surface_source),
         ("an out-of-band unmap is repaired once", window_recovery),
         ("each mode requests its own size", mode_sizes),
+        ("the pill keeps its 300 × 56 shape and drain", pill_shape_and_drain),
+        ("the collapsed slot gives the text the line", collapsed_slot),
+        ("the auto-stop count fits the longest target", quiet_line2_fits),
+        ("a repeated line 2 is not rewritten", line2_written_only_on_change),
+        ("only a press on the disc starts a take", bubble_press_hit_area),
+        ("the shadow rings fade away from the shape", shadow_rings),
         ("zero silence survives the settings form", zero_silence),
         ("the scrollbar keeps clear of the settings form", settings_scroller),
+        ("the settings rows, size and picker chevron", settings_fold_and_copy),
     )
     failed = 0
     for name, check in checks:
@@ -2787,17 +3246,26 @@ class GuiWindowProbeTests(SandboxCase):
     """The real GTK windows, drawn on a Broadway display in a child process (never the owner's :0).
 
     What a headless display can settle is covered here: the widget-level drawing (W1), the size each
-    mode requests plus the post-map retry (W2), the settings form round-trip (W5) and the settings
-    scrollbar geometry (the owner's 2026-10-24 bug). The real KWin geometry and the look under the
-    owner's Plasma theme still need the owner's session.
+    mode requests plus the post-map retry (W2), the settings form round-trip (W5), the settings
+    scrollbar geometry (the owner's 2026-10-24 bug), and #45's pill shape/drain (45c, 45i), collapsed
+    level slot (45b), the auto-stop count on the longest target (45d), the bubble's disc-only hit
+    area (45a), cairo shadow rings (45a) and the settings fold, size and picker chevron (45h).
+    The real KWin geometry and the look under the owner's Plasma theme still need the owner's session.
     """
 
     CHECKS = ("bubble contrast (light)", "bubble contrast (dark)",
               "transparent fallback (light)", "transparent fallback (dark)",
               "surface comes from the pill box", "an out-of-band unmap is repaired once",
               "each mode requests its own size",
+              "the pill keeps its 300 × 56 shape and drain",
+              "the collapsed slot gives the text the line",
+              "the auto-stop count fits the longest target",
+              "a repeated line 2 is not rewritten",
+              "only a press on the disc starts a take",
+              "the shadow rings fade away from the shape",
               "zero silence survives the settings form",
-              "the scrollbar keeps clear of the settings form")
+              "the scrollbar keeps clear of the settings form",
+              "the settings rows, size and picker chevron")
 
     def test_the_windows_on_a_headless_broadway_display(self):
         # Broadway's socket lives in XDG_RUNTIME_DIR, so it is started here, inside the sandbox

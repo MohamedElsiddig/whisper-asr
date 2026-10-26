@@ -782,6 +782,17 @@ class SilenceTracker:
         self.fired = False
         self._quiet_since = None
 
+    def quiet_elapsed(self, now: float) -> float | None:
+        """How long the take has been quiet, or None while it is not counting.
+
+        The pill draws this as `quiet 1.2 s` while the auto-stop waits (design #45 45d), so it needs
+        the tracker's own clock and not a second one beside it. The caller owns `now`, as with
+        `update()`; the value stops at `seconds`, the point where `update()` fires.
+        """
+        if self._quiet_since is None:
+            return None
+        return max(0.0, min(float(now) - self._quiet_since, self.seconds))
+
     def update(self, now: float, rms: float) -> bool:
         """Feed one level reading; True the first time the take has been quiet long enough."""
         if self.fired or self.seconds <= 0:
