@@ -38,23 +38,53 @@ TRANSLATE_TARGETS = ("en", "ar", "fr", "es", "de", "it", "pt", "nl", "tr", "ru",
 DEFAULT_TRANSLATE_TARGET = "en"
 APP_URL_RE = re.compile(r"^https?://[A-Za-z0-9.:\-]{3,80}$")
 CHORD_MODS = ("Meta", "Ctrl", "Alt", "Shift")
-CHORD_KEY_RE = re.compile(r"[A-Za-z0-9]|F(?:[1-9]|1[0-9]|2[0-4])")
+CHORD_KEY_RE = re.compile(r"[A-Za-z0-9]|F(?:[1-9]|1[0-9]|2[0-4])", re.IGNORECASE)
+# Owner, 2026-10-27: a key that never types a character may be a whole shortcut on its own. A solo letter or digit
+# would type itself into whatever app the owner is in, and Space/Enter/Tab/the modifiers are not shortcuts, so
+# those still need a modifier. Mirrors worker/dictate-install.sh (valid_chord) and
+# dictate/linux/dictate_core.py (is_solo_key).
+CHORD_SOLO_RE = re.compile(r"F(?:[1-9]|1[0-9]|2[0-4])|Print|Pause|ScrollLock", re.IGNORECASE)
+CHORD_SOLO_CANON = {"print": "Print", "pause": "Pause", "scrolllock": "ScrollLock"}
+CHORD_RULE = "1-4 modifiers (Meta, Ctrl, Alt, Shift) and one key, or a single F1-F24, Print, Pause or ScrollLock"
 
 
 def valid_chord(value: object) -> bool:
-    """1-4 modifiers from a fixed set, no duplicates, then exactly one final key; at most 40 characters.
+    """A single safe key, or 1-4 modifiers from a fixed set (no duplicates) then exactly one final key; ≤ 40 chars.
 
     Mirrors worker/dictate-install.sh, which validates again before writing a .desktop file.
     """
     if not isinstance(value, str) or not value or len(value) > 40:
         return False
     parts = value.split("+")
-    if not 2 <= len(parts) <= 5:
+    if len(parts) == 1:
+        return CHORD_SOLO_RE.fullmatch(parts[0]) is not None
+    if len(parts) > 5:
         return False
     mods, key = parts[:-1], parts[-1]
     if len(set(mods)) != len(mods) or any(m not in CHORD_MODS for m in mods):
         return False
     return CHORD_KEY_RE.fullmatch(key) is not None
+
+
+def chord_error(value: object) -> str:
+    """The 422 for a refused chord: the value, then the rule — the card shows this sentence verbatim."""
+    return f"invalid shortcut: {value} — use {CHORD_RULE}"
+
+
+def canonical_chord(value: str) -> str:
+    """Trim, and spell a solo safe key the way KDE wants it (`f8` -> `F8`, `print` -> `Print`).
+
+    A modifier chord is left exactly as typed. The card may send either case (the grammar is case-insensitive),
+    but the installer writes the value verbatim into a .desktop's `X-KDE-Shortcuts=`, so the app sends the
+    canonical spelling and the installer never sees `f8`.
+    """
+    chord = value.strip() if isinstance(value, str) else value
+    if not isinstance(chord, str) or "+" in chord:
+        return chord
+    low = chord.lower()
+    if low in CHORD_SOLO_CANON:
+        return CHORD_SOLO_CANON[low]
+    return chord.upper() if CHORD_SOLO_RE.fullmatch(chord) else chord
 
 
 # P7: the CUDA worker is reached from the app container over the Docker host gateway.

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api/client";
 import { setStateForTests } from "../api/store";
 import { DICTATE_ACTION_POLL_MS, DICTATE_LOG_LINES, DICTATE_PENDING_TIMEOUT_MS, DICTATE_POLL_MS, DICTATE_SAVED_MAX_READS, DICTATE_SAVED_RETRY_MS, DICTATE_STATE_MAX_READS, DICTATE_STATE_RETRY_MS, DictationCard } from "../components/DictationCard";
-import { chordFromKey, languageName } from "../lib/dictate";
+import { chordFromKey, isSoloKey, languageName } from "../lib/dictate";
 import type { DictateAction, DictateInfo, DictateStep, HostInfo } from "../api/types";
 
 const info = (o: Partial<DictateInfo> = {}): DictateInfo => ({
@@ -94,6 +94,35 @@ describe("language names (42i)", () => {
     expect(chordFromKey({ key: "F12", metaKey: false, ctrlKey: true, altKey: false, shiftKey: false })).toBe("Ctrl+F12");
     expect(chordFromKey({ key: "Shift", metaKey: false, ctrlKey: false, altKey: false, shiftKey: true })).toBeNull();
     expect(chordFromKey({ key: "d", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false })).toBeNull();
+  });
+});
+
+describe("single safe keys (27 Oct 2026)", () => {
+  it("a solo F1–F24, Print, Pause or ScrollLock is a whole shortcut", () => {
+    for (const key of ["F1", "F8", "F24"]) {
+      expect(chordFromKey({ key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false })).toBe(key);
+      expect(isSoloKey(key)).toBe(true);
+    }
+    for (const key of ["Print", "Pause", "ScrollLock"]) {
+      expect(chordFromKey({ key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false })).toBe(key);
+      expect(isSoloKey(key)).toBe(true);
+    }
+    // the browser spells the print-screen key PrintScreen; the app and the installer call it Print
+    expect(chordFromKey({ key: "PrintScreen", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false })).toBe("Print");
+    // F25 is outside F1–F24, so it is not a key at all
+    expect(chordFromKey({ key: "F25", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false })).toBeNull();
+  });
+
+  it("a bare letter, digit, Space, Enter or modifier is still not a shortcut", () => {
+    for (const key of ["a", "1", "Space", "Ctrl", "Enter"]) {
+      expect(chordFromKey({ key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false })).toBeNull();
+      expect(isSoloKey(key)).toBe(false);
+    }
+  });
+
+  it("a modifier on a safe key builds the same chord as before", () => {
+    expect(chordFromKey({ key: "F8", metaKey: false, ctrlKey: true, altKey: false, shiftKey: false })).toBe("Ctrl+F8");
+    expect(chordFromKey({ key: "Print", metaKey: true, ctrlKey: false, altKey: true, shiftKey: false })).toBe("Meta+Alt+Print");
   });
 });
 
@@ -1350,5 +1379,46 @@ describe("Dictation card (42i)", () => {
       expect(get.mock.calls.length).toBe(stateReads);
       expect(detail.mock.calls.length).toBe(actionReads);
     });
+  });
+
+  /**
+   * Owner, 2026-10-27: the installer and the app accept a single safe key — F1–F24, Print, Pause or
+   * ScrollLock — with no modifier. The recorder has to produce one, and must still refuse a bare letter
+   * (the app would 422 it, and it would be typed into whatever the owner is in).
+   */
+  it("recorder: a single F8 is a chord, a bare letter says it needs a modifier", async () => {
+    mount({ seq: [info()] });
+    await flush();
+    fireEvent.click(screen.getAllByRole("button", { name: "Change" })[0]);
+    const box = screen.getByRole("button", { name: /Recording the Dictate shortcut/ });
+
+    // the hint names what may be pressed alone
+    expect(screen.getByText(/a single F1–F24, Print, Pause or ScrollLock/)).toBeInTheDocument();
+
+    fireEvent.keyDown(box, { key: "k" }); // a bare letter is not a chord
+    expect(screen.getByText("Press the keys…")).toBeInTheDocument(); // still recording
+    expect(screen.getByText(/That key needs a modifier/)).toBeInTheDocument();
+
+    fireEvent.keyDown(box, { key: "F8" }); // no modifier: a safe key stands alone
+    expect(screen.getByText("F8")).toBeInTheDocument();
+    expect(screen.queryByText(/That key needs a modifier/)).toBeNull();
+    expect(screen.getByText("Press Apply to save it for this app.")).toBeInTheDocument();
+  });
+
+  it("a saved solo F8 renders on its row and is sent by the next Apply", async () => {
+    const { post } = mount({ seq: [info({ shortcuts: { dictate: "F8", translate: "Meta+Alt+T" } })] });
+    await flush();
+    expect(screen.getByText("F8")).toBeInTheDocument();
+
+    // the other row takes a solo chord too: Apply must carry the stored F8 for this one
+    fireEvent.click(screen.getAllByRole("button", { name: "Change" })[1]);
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Translate/ }), { key: "F9" });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith({
+        action: "set_shortcuts",
+        shortcuts: { dictate: "F8", translate: "F9" },
+      }),
+    );
   });
 });

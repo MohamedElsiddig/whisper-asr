@@ -1834,10 +1834,19 @@ paths are validated against fixed allowlists and written from fixed templates.
   (`"set_autostart needs autostart"`). An unknown `action` is `422 "action must be one of enable, turn_off,
   uninstall, set_shortcuts, set_autostart, open, open_settings"`.
 - **Chord grammar:** 1–4 modifiers from `Meta`, `Ctrl`, `Alt`, `Shift` (no duplicates), then exactly one final key
-  — `A–Z`, `0–9` or `F1–F24` — joined with `+`, at most 40 characters. Defaults `Meta+Alt+D` (dictate) and
-  `Meta+Alt+T` (translate). Anything else is refused with `422 {"error": "invalid shortcut: <the chord>",
-  "detail": …}`; the installer validates again before writing a file and reports the same sentence as its step
-  error. A request value is never interpolated into a command.
+  — `A–Z`, `0–9` or `F1–F24` — joined with `+`, at most 40 characters. A chord may also be a **single safe key
+  with no modifier**: `F1`–`F24`, `Print`, `Pause` or `ScrollLock`. Those keys never type a character, so a solo
+  press cannot leak text into the app the owner is in; letters, digits, `Space`, `Enter`, `Tab` and the modifiers
+  themselves still need a modifier (`A`, `1`, `Space`, `Ctrl` are refused). Matching is case-insensitive
+  (`f8`, `print`, `Meta+f12` are accepted). Defaults `Meta+Alt+D` (dictate) and `Meta+Alt+T` (translate).
+  Anything else is refused with `422 {"error": "invalid shortcut: <the chord> — use 1-4 modifiers (Meta, Ctrl,
+  Alt, Shift) and one key, or a single F1-F24, Print, Pause or ScrollLock", "detail": …}` — one sentence, the
+  same in `error` and `detail`, so the card renders it verbatim. The installer validates again before writing a
+  file and fails its step with the short form `invalid shortcut: <the chord>`; its matcher is case-insensitive
+  too, so a chord this check accepts is never refused there. Because the installer writes `X-KDE-Shortcuts`
+  verbatim, the app sends the **canonical** spelling: a solo safe key is trimmed and normalised (`f8` → `F8`,
+  `print` → `Print`), a modifier chord is sent as typed (`Ctrl+Shift+f5` stays as it came). A request value is
+  never interpolated into a command.
 - **Steps** (each `steps[].status` is `pending` | `running` | `done` | `failed`; labels are rendered verbatim):
 
 | `action` | Steps (key → label) |
@@ -1902,17 +1911,38 @@ paths are validated against fixed allowlists and written from fixed templates.
   each chord gets its own entry and the entry's `Exec` carries the verb. The dictate chord lives on the hidden
   `whisper-dictate-dictate.desktop` (`Exec=… --toggle`, `NoDisplay=true`), the translate chord on
   `whisper-dictate-translate.desktop` (`Exec=… --translate`), and the helper writes the chord into that entry's
-  `X-KDE-Shortcuts=` line before running `kbuildsycoca6` to refresh the KDE menu cache — no `kwriteconfig`, no
-  D-Bus, no session restart. The visible entry deliberately carries **no** chord: a chord there launched the app
-  with no verb, so an instance that was already running logged `already running; no verb requested` and pressing
-  the shortcut typed nothing (fixed 2026-10-24; `enable`/`set_shortcuts` migrate a pre-fix install by moving its
-  visible entry's chord to the hidden dictate entry). If `kbuildsycoca6` is missing the entries are still written
-  and the step succeeds with a note; if it fails the step fails with
-  `Couldn't register the shortcuts — kbuildsycoca6 failed. The entries are written.`
-- **KDE conflict detection is not implemented.** `kde_ok` only says `kbuildsycoca6` exists, and KWin's binding
-  table cannot be read without session/D-Bus access, so the API never claims a chord is free. The fallback is the
-  card's manual path: **Open Keyboard Settings** (`open_settings`) to settle a clash in KDE, or its **Copy
-  command** button (`whisper-dictate --toggle`) to bind a chord by hand.
+  `X-KDE-Shortcuts=` line and runs `kbuildsycoca6` to refresh the KDE menu cache. The visible entry deliberately
+  carries **no** chord: a chord there launched the app with no verb, so an instance that was already running logged
+  `already running; no verb requested` and pressing the shortcut typed nothing (fixed 2026-10-24;
+  `enable`/`set_shortcuts` migrate a pre-fix install by moving its visible entry's chord to the hidden dictate
+  entry). If `kbuildsycoca6` is missing the entries are still written and the step succeeds with a note; if it
+  fails the step fails with `Couldn't register the shortcuts — kbuildsycoca6 failed. The entries are written.`
+- **A changed chord applies immediately (KGlobalAccel rebind, 2026-10-27).** `X-KDE-Shortcuts` + `kbuildsycoca6`
+  only give KDE the entry's *default*: the running KGlobalAccel keeps the keys it already holds, so a chord changed
+  from the card kept firing the **old** one until the session restarted (owner-reported). After the entries are
+  written the installer therefore also talks to KGlobalAccel itself, best effort and only on KDE:
+  1. a pre-fix install kept its dictate chord on the visible entry: when `kglobalshortcutsrc` still remembers one
+     for `whisper-dictate.desktop`, that grab is released (`setShortcut … 0`) and its `_launch` key is deleted with
+     `kwriteconfig6` (`--group services --group <entry>.desktop`, the CLI's two-level form for a nested group);
+  2. each hidden entry is set with `setShortcut <actionId> <the Qt key int> 6` (`6` = `SetPresent|NoAutoloading`,
+     the flags KGlobalAccel's own library sends) — the live grab changes at once and the override is saved, then
+     its stale `_launch` value is deleted (the entry's `X-KDE-Shortcuts` *is* the default, so nothing should stay);
+  3. both are read back with `shortcutKeys`; a key KGlobalAccel dropped is set once more (a chord swap drops the
+     first one, because the other entry still holds it), and a remaining disagreement is only a note; a final
+     `kwriteconfig6 --delete` pass removes the overrides KGlobalAccel re-saves a moment after each set (a leftover
+     `_launch` therefore always names the chord the entry already carries, never a previous one).
+  `<actionId>` is the four-field tuple `[<entry>.desktop, _launch, <the entry's Name>, <the same Name>]` — passed
+  to `dbus-send` **unquoted** (`array:string:<desktop>,_launch,<name>,<name>`; a quoted element keeps its quotes
+  as part of the name and creates a second, disconnected component). Only the first two fields are matched, so the
+  friendly pair is documentation. The key int is the Qt code plus the modifier bits (`Meta` 0x10000000, `Alt`
+  0x08000000, `Ctrl` 0x04000000, `Shift` 0x02000000, so `Meta+Alt+D` is `402653252` and a solo `F8` is
+  `16777271`). A missing `dbus-send`, `kwriteconfig6`/`kreadconfig6`, a missing session bus or a KGlobalAccel that
+  does not answer only add a note (`… applies at the next sign-in`); the step never fails because of it, and
+  `turn_off`/`uninstall` release both grabs and forget the groups the same way.
+- **KDE conflict detection is not implemented.** `kde_ok` only says `kbuildsycoca6` exists, and the API never
+  claims a chord is free: if KGlobalAccel drops a clashing key, the rebind's read-back sees it and logs a note, but
+  the action still succeeds. The fallback is the card's manual path: **Open Keyboard Settings** (`open_settings`)
+  to settle a clash in KDE, or its **Copy command** button (`whisper-dictate --toggle`) to bind a chord by hand.
 - **Installed paths** (every one honours `HOME`/`XDG_DATA_HOME`/`XDG_CONFIG_HOME`/`XDG_STATE_HOME`):
   - `~/.local/bin/whisper-dictate` (0755, the app) and `~/.local/share/whisper-dictate/`
     (`dictate_core.py`, `icons/`);

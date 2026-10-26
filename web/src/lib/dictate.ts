@@ -64,12 +64,32 @@ export interface ChordKey {
 
 const MODIFIERS = new Set(["Meta", "Control", "Alt", "Shift", "OS", "AltGraph"]);
 
-/** The final key as the app writes it: A–Z, 0–9, F1–F24. Anything else (arrows, Tab…) is not a chord. */
+/**
+ * Keys that never type a character, so one can be a whole shortcut: F1–F24, Print, Pause, ScrollLock
+ * (owner, 2026-10-27). Letters, digits, Space, Enter and Tab still need a modifier — a bare `D` would type
+ * a `D` into whatever the owner is in. Keep in step with `parse_chord` / `valid_chord` in the app and the
+ * installer, which refuse a solo key outside this set.
+ */
+const SOLO_NAMED = new Set(["Print", "Pause", "ScrollLock"]);
+
+const FN_KEY = /^F([1-9]|1[0-9]|2[0-4])$/i;
+
+/**
+ * The final key as the app writes it: A–Z, 0–9, F1–F24, Print, Pause, ScrollLock. Anything else (arrows,
+ * Tab…) is not a chord. The browser spells the print-screen key `PrintScreen`; the app calls it `Print`.
+ */
 function finalKey(key: string): string | null {
   if (/^[a-zA-Z]$/.test(key)) return key.toUpperCase();
   if (/^[0-9]$/.test(key)) return key;
-  const fn = /^F([1-9]|1[0-9]|2[0-4])$/i.exec(key);
-  return fn ? `F${fn[1]}` : null;
+  const fn = FN_KEY.exec(key);
+  if (fn) return `F${fn[1]}`;
+  const named = key === "PrintScreen" ? "Print" : key;
+  return SOLO_NAMED.has(named) ? named : null;
+}
+
+/** Whether this key can be a shortcut on its own (`F8`, `Print`…), with no modifier. */
+export function isSoloKey(key: string): boolean {
+  return FN_KEY.test(key) || SOLO_NAMED.has(key);
 }
 
 /**
@@ -81,8 +101,8 @@ export function isModifierKey(key: string): boolean {
 
 /**
  * Build `Meta+Alt+D` from a keydown, modifiers in the order the app writes them (Meta, Ctrl, Alt,
- * Shift). Returns null for a modifier on its own and for keys that are not a shortcut. At least one
- * modifier is required: a bare key would be typed, not pressed as a shortcut.
+ * Shift). Returns null for a modifier on its own and for keys that are not a shortcut. With no modifier
+ * only a safe key stands alone (`F8`); anything else would be typed, not pressed as a shortcut.
  */
 export function chordFromKey(e: ChordKey): string | null {
   if (isModifierKey(e.key)) return null;
@@ -93,7 +113,7 @@ export function chordFromKey(e: ChordKey): string | null {
   if (e.ctrlKey) parts.push("Ctrl");
   if (e.altKey) parts.push("Alt");
   if (e.shiftKey) parts.push("Shift");
-  if (!parts.length) return null;
+  if (!parts.length) return isSoloKey(last) ? last : null;
   return [...parts, last].join("+");
 }
 

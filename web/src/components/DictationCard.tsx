@@ -62,6 +62,16 @@ export const DICTATE_STATE_MAX_READS = 7;
 /** One sentence for "the helper isn't running": the note at the top of the card, and a 503 from POST. */
 export const HELPER_OFFLINE = "The host helper is offline — run make up to start it.";
 
+/**
+ * The recorder's two hints (owner, 2026-10-27: a single F1–F24, Print, Pause or ScrollLock may be a whole
+ * shortcut — those keys never type a character). The second is what a refused press says: a bare letter,
+ * digit or Space would be typed into whatever the owner is in, so it must carry a modifier.
+ */
+const REC_HINT =
+  "Press a shortcut combination, for example Meta+Alt+D, or a single F1–F24, Print, Pause or ScrollLock. Escape cancels.";
+const REC_NEEDS_MODIFIER =
+  "That key needs a modifier — try Meta+Alt+D, or use a single F1–F24, Print, Pause or ScrollLock.";
+
 /** The command the shortcut can also be bound to by hand. */
 const COMMAND = "whisper-dictate --toggle";
 
@@ -235,6 +245,8 @@ export function DictationCard() {
   const [copied, setCopied] = useState(false);
   /** Why the last Apply failed, kept beside the row so the chord the owner pressed is still there to retry. */
   const [editErr, setEditErr] = useState("");
+  /** Why the last press in the recorder was not a chord (a bare letter needs a modifier) — cleared on a good one. */
+  const [recHint, setRecHint] = useState("");
   const [saved, setSaved] = useState<Saved>({});
   const [settle, setSettle] = useState<Settle | null>(null);
   /** The action kind whose POST is in flight: the card switches to Installing…/Removing… on the click itself. */
@@ -613,6 +625,7 @@ export function DictationCard() {
   const startRec = (key: ShortcutKey) => {
     setErr("");
     setEditErr("");
+    setRecHint("");
     // `saved` is deliberately kept: the other row's unconfirmed chord is what the next Apply must send.
     setEdit({ key, step: "recording", chord: "" });
   };
@@ -621,6 +634,7 @@ export function DictationCard() {
     const key = edit?.key;
     setEdit(null);
     setEditErr("");
+    setRecHint("");
     if (key) chgBtns.current[key]?.focus();
   };
 
@@ -656,9 +670,14 @@ export function DictationCard() {
       return;
     }
     const chord = chordFromKey(ev);
-    if (!chord) return;
+    if (!chord) {
+      // Not a chord: a bare letter/digit/Space would be typed, so say why instead of swallowing the press.
+      setRecHint(REC_NEEDS_MODIFIER);
+      return;
+    }
     ev.preventDefault();
     ev.stopPropagation();
+    setRecHint("");
     setEdit({ key: edit.key, step: "apply", chord });
   };
 
@@ -778,8 +797,9 @@ export function DictationCard() {
               </button>
               <button type="button" className="btn sm" onClick={cancelRec}>Cancel</button>
               <span id="dict-rec-hint" className="sr">
-                Press a shortcut combination, for example Meta+Alt+D. Escape cancels.
+                {REC_HINT}
               </span>
+              {recHint && <span className="rowhint">{recHint}</span>}
             </>
           ) : e?.step === "apply" ? (
             <>

@@ -482,21 +482,30 @@ _MODIFIERS = {"meta": "Meta", "super": "Meta", "win": "Meta", "ctrl": "Ctrl", "c
               "alt": "Alt", "shift": "Shift"}
 _NAMED_KEYS = {
     "space", "tab", "escape", "esc", "enter", "return", "backspace", "delete", "insert", "home", "end",
-    "pageup", "pagedown", "up", "down", "left", "right", "print", "pause", "menu", "capslock",
+    "pageup", "pagedown", "up", "down", "left", "right", "print", "pause", "scrolllock", "menu", "capslock",
     "mediaplay", "medianext", "mediaprev", "mediastop", "volumeup", "volumedown", "mute",
 }
 _KEY_ALIASES = {"esc": "Escape", "return": "Enter", "pageup": "PageUp", "pagedown": "PageDown",
                 "space": "Space", "up": "Up", "down": "Down", "left": "Left", "right": "Right",
                 "tab": "Tab", "backspace": "Backspace", "delete": "Delete", "insert": "Insert",
                 "home": "Home", "end": "End", "print": "Print", "pause": "Pause", "menu": "Menu",
-                "capslock": "CapsLock", "enter": "Enter", "escape": "Escape"}
-_FN_KEY_RE = re.compile(r"^F([1-9]|1\d|2\d|3[0-5])$", re.IGNORECASE)
+                "scrolllock": "ScrollLock", "capslock": "CapsLock", "enter": "Enter", "escape": "Escape"}
+_FN_KEY_RE = re.compile(r"^F([1-9]|1\d|2[0-4])$", re.IGNORECASE)
+# Keys that are safe on their own: they never type a character, so pressing one cannot leak text into the
+# app the owner is in, and none of them is used to write anything. Letters and digits always need a modifier
+# (a bare `D` would type a `D`), and so do Space/Enter/Tab and the modifiers themselves (owner, 2026-10-27).
+_SOLO_KEYS = {"Print", "Pause", "ScrollLock"}
+
+
+def is_solo_key(key: str) -> bool:
+    """True when this key may be a whole shortcut: F1–F24, Print, Pause or ScrollLock."""
+    return bool(_FN_KEY_RE.match(key)) or key in _SOLO_KEYS
 
 
 def parse_chord(text: str) -> tuple[str, ...]:
-    """Validate `Meta+Alt+D`: one or more modifiers and exactly one key. Raises ValueError."""
+    """Validate `Meta+Alt+D` or a solo `F8`: modifiers (or none, for a safe key) and exactly one key."""
     if not isinstance(text, str) or not text.strip():
-        raise ValueError("a shortcut needs a modifier and a key")
+        raise ValueError("a shortcut needs a key")
     parts = [part.strip() for part in text.split("+")]
     if any(not part for part in parts):
         raise ValueError(f"not a shortcut: {text!r}")
@@ -519,10 +528,14 @@ def parse_chord(text: str) -> tuple[str, ...]:
             key = part.upper()
         else:
             raise ValueError(f"not a shortcut: {text!r} (unknown modifier or key {part!r})")
-    if not mods:
-        raise ValueError(f"not a shortcut: {text!r} (needs Meta, Ctrl, Alt or Shift)")
     if key is None:
         raise ValueError(f"not a shortcut: {text!r} (needs a key)")
+    if not mods:
+        if not is_solo_key(key):
+            raise ValueError(
+                f"not a shortcut: {text!r} (a letter, digit, Space, Enter or Tab needs Meta, Ctrl, Alt or "
+                "Shift; only F1–F24, Print, Pause and ScrollLock work alone)")
+        return (key,)
     return tuple(mods + [key])
 
 
@@ -2183,7 +2196,12 @@ def selftest(app_file: str | None = None, stream=None) -> int:
 
         check("chord Meta+Alt+D is valid", validate_chord("Meta+Alt+D"))
         check("chord Ctrl+Shift+Space is valid", validate_chord("Ctrl+Shift+Space"))
-        check("a bare key is rejected", not validate_chord("D"))
+        check("solo F8 is valid", validate_chord("F8"))
+        check("solo Print is valid", validate_chord("Print"))
+        check("a bare letter is rejected", not validate_chord("D"))
+        check("a bare digit is rejected", not validate_chord("1"))
+        check("solo Space is rejected", not validate_chord("Space"))
+        check("solo F25 is rejected", not validate_chord("F25"))
         check("modifiers without a key are rejected", not validate_chord("Meta+Alt"))
         check("an unknown modifier is rejected", not validate_chord("Hyper+D"))
 

@@ -14,7 +14,11 @@
 # that step failed, leaves the later ones pending and shows the path in the action's error. Retry re-runs
 # the whole action.
 # The shortcuts are registered by writing X-KDE-Shortcuts into the .desktop entries and running
-# kbuildsycoca6 (the mechanism the owner verified) — no kwriteconfig, no D-Bus, no session restart.
+# kbuildsycoca6 (the mechanism the owner verified). That gives KDE the *default* for an entry, but a running
+# KGlobalAccel keeps the keys it already holds — so a changed chord kept firing the old one until the session
+# restarted (owner, 2026-10-27). The pair is therefore also pushed through KGlobalAccel's own D-Bus API
+# (setShortcut, SetPresent|NoAutoloading: live grab + ~/.config/kglobalshortcutsrc) right after kbuildsycoca6;
+# that part is best effort and only ever logs a note.
 # KDE runs an entry's Exec line verbatim when its chord is pressed, so each chord needs its own entry:
 # the dictate chord lives on the HIDDEN whisper-dictate-dictate.desktop whose Exec is `--toggle`, the translate
 # chord on whisper-dictate-translate.desktop (`--translate`). The visible entry has no chord and no argument —
@@ -25,7 +29,10 @@
 # Test hooks: HOME / XDG_DATA_HOME / XDG_CONFIG_HOME / XDG_STATE_HOME isolate every write (a temp HOME keeps
 # the owner's ~/.local, ~/.config and ~/.local/state untouched); DICTATE_SRC (default <repo>/dictate/linux) is
 # what gets installed; DICTATE_KBUILDSYCOCA (default kbuildsycoca6) is the KDE menu cache refresher — always
-# stub it in tests, never run the real one against a throwaway HOME; DICTATE_UMASK_PROBE=<path> (test)
+# stub it in tests, never run the real one against a throwaway HOME; DICTATE_DBUS_SEND (default dbus-send),
+# DICTATE_KWRITECONFIG (default kwriteconfig6) and DICTATE_KREADCONFIG (default kreadconfig6) are the
+# KGlobalAccel rebind's tools — always stub all three in tests, or a test would rewrite the owner's live
+# shortcuts; DICTATE_UMASK_PROBE=<path> (test)
 # records the mode of each temp file while it is being written; DICTATE_PKG (package manager),
 # DICTATE_PYTHON (the interpreter that must import gi/Gtk), DICTATE_PKEXEC (the graphical elevator) and
 # DICTATE_PKG_DRY_RUN=1 (print the install command instead of running it) are the system-packages step's hooks —
@@ -256,32 +263,40 @@ chord_or() {  # requested existing-chord default -> the first usable chord
 }
 
 # --- shortcuts ---
-# modifiers from {Meta, Ctrl, Alt, Shift} (1-4, no duplicates) + exactly one final key
-# ([A-Za-z0-9] or F1-F24), at most 40 characters. Anything else is refused before a file is written.
+# 1-4 modifiers from {Meta, Ctrl, Alt, Shift} (no duplicates) + exactly one final key ([A-Za-z0-9] or F1-F24),
+# at most 40 characters. A chord may also be a single *safe* key with no modifier at all: F1-F24, Print, Pause
+# or ScrollLock. Those keys never type a character, so a solo press cannot leak text; letters, digits,
+# Space/Enter/Tab and the modifiers themselves always need a modifier (owner, 2026-10-27). Anything else is
+# refused before a file is written.
+# Matching is case-insensitive: the app accepts `f8`/`meta+alt+d` too, and a chord it 202s must never be refused
+# here afterwards. The value is written into the entry exactly as given — the app sends the canonical spelling
+# (`F8`, `Meta+Alt+D`) — and the Qt key lookup (qt_chord_int) folds case the same way, so a lowercase chord still
+# binds live.
 valid_chord() {
   _c=${1:-}
   [ -n "$_c" ] || return 1
   [ "${#_c}" -le 40 ] || return 1
   case "$_c" in *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+]*) return 1 ;; esac
-  _old_ifs=$IFS; IFS=+; set -- $_c; IFS=$_old_ifs          # positional params are local to a function
-  [ $# -ge 2 ] && [ $# -le 5 ] || return 1
+  _lc=$(printf '%s' "$_c" | tr 'A-Z' 'a-z')               # validate a folded copy; the chord itself is untouched
+  _old_ifs=$IFS; IFS=+; set -- $_lc; IFS=$_old_ifs          # positional params are local to a function
+  [ $# -ge 1 ] && [ $# -le 5 ] || return 1
   _key=""; _mods=""
   for _part in "$@"; do
     [ -n "$_part" ] || return 1                             # "Meta++", "+A"
     case "$_part" in
-      Meta|Ctrl|Alt|Shift)
+      meta|ctrl|alt|shift)
         case " $_mods " in *" $_part "*) return 1 ;; esac   # "Meta+Meta+A"
         _mods="$_mods $_part" ;;
       *)
         [ -z "$_key" ] || return 1                          # two final keys
         if [ "${#_part}" = 1 ]; then
           case "$_part" in
-            [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789]) ;;
+            [abcdefghijklmnopqrstuvwxyz0123456789]) ;;
             *) return 1 ;;
           esac
         else
           case "$_part" in
-            F[1-9]|F1[0-9]|F2[0-4]) ;;
+            f[1-9]|f1[0-9]|f2[0-4]|print|pause|scrolllock) ;;
             *) return 1 ;;
           esac
         fi
@@ -289,8 +304,11 @@ valid_chord() {
     esac
   done
   [ -n "$_key" ] || return 1
-  [ -n "$_mods" ] || return 1
-  return 0
+  [ -n "$_mods" ] && return 0
+  case "$_key" in                                          # no modifier: only a key that types nothing
+    f[1-9]|f1[0-9]|f2[0-4]|print|pause|scrolllock) return 0 ;;
+  esac
+  return 1
 }
 
 refresh_menu() {
@@ -301,6 +319,166 @@ refresh_menu() {
   if "$KDESYCO" >/dev/null 2>&1; then note "kbuildsycoca6: menu cache refreshed"; else
     die "Couldn't register the shortcuts — kbuildsycoca6 failed. The entries are written."
   fi
+}
+
+# --- the live KGlobalAccel registration ---------------------------------------------------------------
+# Writing X-KDE-Shortcuts + kbuildsycoca6 gives KDE the default for an entry. A running KGlobalAccel keeps the
+# keys it already holds, so a chord changed from the card kept firing the OLD one until the session restarted
+# (owner, 2026-10-27). KGlobalAccel owns the grab table, so the pair is pushed through its D-Bus API:
+#   setShortcut(<actionId>, <keys>, SetPresent|NoAutoloading = 6) -> live grab + the saved override
+# Each new key is read back; one that KGlobalAccel dropped (a chord swap: the other entry still holds it) is set
+# once more. Every function here is best effort: a missing tool, no session bus or a KDE that does not answer logs
+# a note and never fails the step (the entries are already written, and a sign-in applies them anyway).
+DBUS_SEND="${DICTATE_DBUS_SEND:-dbus-send}"
+KWRITECONFIG="${DICTATE_KWRITECONFIG:-kwriteconfig6}"
+KREADCONFIG="${DICTATE_KREADCONFIG:-kreadconfig6}"
+
+kde_dbus() {  # method args...: one call on the owner's session bus (empty output is not an error)
+  _kdb=$DBUS_SEND
+  have_cmd "$_kdb" || return 1
+  run_short 3 "$_kdb" --session --print-reply --dest=org.kde.kglobalaccel /kglobalaccel "$@" 2>/dev/null
+}
+
+kde_action_id() {  # entry-path -> the four actionId fields, as dbus-send's array:string argument
+  # Only the first two fields (component unique, action unique) are matched; the entry's own Name= is passed as
+  # the friendly pair so the call reads like the action it changes. The values must NOT be quoted: dbus-send keeps
+  # the quotes as part of the string, which creates a second, disconnected component (measured live 2026-10-27).
+  _kai_name=$(sed -n 's/^Name=//p' "$1" 2>/dev/null | head -n 1 | tr -d ',')
+  [ -n "$_kai_name" ] || _kai_name=${1##*/}
+  printf 'array:string:%s,_launch,%s,%s' "${1##*/}" "$_kai_name" "$_kai_name"
+}
+
+kde_override() {  # entry-path -> the chord kglobalshortcutsrc remembers for it ("" when there is none)
+  have_cmd "$KREADCONFIG" || return 0
+  # A [services][<entry>.desktop] group is *nested*: KConfig's CLI takes one --group per level ('services][x'
+  # silently reads nothing, measured live 2026-10-27).
+  _kao=$(run_short 2 "$KREADCONFIG" --file kglobalshortcutsrc \
+    --group services --group "${1##*/}" --key _launch 2>/dev/null)
+  case "${_kao:-}" in none) printf '' ;; *) printf '%s' "${_kao:-}" ;; esac
+}
+
+kde_forget() {  # entry-path: drop the remembered override so a stale chord cannot come back
+  have_cmd "$KWRITECONFIG" || return 0
+  run_short 2 "$KWRITECONFIG" --file kglobalshortcutsrc \
+    --group services --group "${1##*/}" --key _launch --delete >/dev/null 2>&1
+  return 0
+}
+
+kde_set() {  # entry-path key-int: one setShortcut (flags 6 = SetPresent|NoAutoloading)
+  # SetPresent puts the key into the current context, NoAutoloading makes it the live one and saves it — the pair
+  # KGlobalAccel's own library sends (kglobalacceld.h SetShortcutFlag). flags 4 alone was not enough on 6.8.1.
+  kde_dbus org.kde.KGlobalAccel.setShortcut "$(kde_action_id "$1")" "array:int32:$2" uint32:6 >/dev/null
+}
+
+kde_now() {  # entry-path -> the first key int KGlobalAccel reports for it (empty when it holds none)
+  kde_dbus org.kde.KGlobalAccel.shortcutKeys "$(kde_action_id "$1")" 2>/dev/null \
+    | sed -n 's/.*int32 \([0-9][0-9]*\).*/\1/p' | head -n 1
+}
+
+kde_erase() {  # entry-path: stop this entry firing at all (a pre-fix install kept a chord on it)
+  [ -f "$1" ] || return 0
+  # Only a registration that exists is released: a read never creates one, a set on an unknown component would.
+  if [ -n "$(kde_now "$1")" ]; then kde_set "$1" 0; fi
+  kde_forget "$1"
+}
+
+qt_chord_int() {  # chord -> the Qt key int KGlobalAccel stores (key code | modifier bits); 1 when unknown
+  _qci=$1
+  _qbits=0; _qkey=""
+  _old_ifs=$IFS; IFS=+; set -- $_qci; IFS=$_old_ifs
+  for _qp in "$@"; do
+    # folded like valid_chord: a chord the app accepted (it canonicalises before sending, but `f8` may arrive from
+    # a hand-run) must still bind live, not fall back to "KDE applies it at the next sign-in"
+    _qpl=$(printf '%s' "$_qp" | tr 'A-Z' 'a-z')
+    case "$_qpl" in
+      meta) _qbits=$((_qbits | 268435456)) ;;
+      ctrl) _qbits=$((_qbits | 67108864)) ;;
+      alt) _qbits=$((_qbits | 134217728)) ;;
+      shift) _qbits=$((_qbits | 33554432)) ;;
+      *) _qkey=$_qpl ;;
+    esac
+  done
+  case "$_qkey" in                     # (_qkey is folded) Qt key codes: a-z/0-9 are ASCII, F1 is 0x01000030
+    a) _qcode=65 ;; b) _qcode=66 ;; c) _qcode=67 ;; d) _qcode=68 ;;
+    e) _qcode=69 ;; f) _qcode=70 ;; g) _qcode=71 ;; h) _qcode=72 ;;
+    i) _qcode=73 ;; j) _qcode=74 ;; k) _qcode=75 ;; l) _qcode=76 ;;
+    m) _qcode=77 ;; n) _qcode=78 ;; o) _qcode=79 ;; p) _qcode=80 ;;
+    q) _qcode=81 ;; r) _qcode=82 ;; s) _qcode=83 ;; t) _qcode=84 ;;
+    u) _qcode=85 ;; v) _qcode=86 ;; w) _qcode=87 ;; x) _qcode=88 ;;
+    y) _qcode=89 ;; z) _qcode=90 ;;
+    0) _qcode=48 ;; 1) _qcode=49 ;; 2) _qcode=50 ;; 3) _qcode=51 ;; 4) _qcode=52 ;;
+    5) _qcode=53 ;; 6) _qcode=54 ;; 7) _qcode=55 ;; 8) _qcode=56 ;; 9) _qcode=57 ;;
+    f[1-9]|f1[0-9]|f2[0-4]) _qcode=$((16777264 + ${_qkey#f} - 1)) ;;
+    print) _qcode=16777225 ;; pause) _qcode=16777224 ;; scrolllock) _qcode=16777254 ;;
+    *) return 1 ;;
+  esac
+  printf '%s' $((_qbits | _qcode))
+}
+
+kde_bind() {  # entry-path chord: set the live key, then clear any stale override
+  _kbi=$(qt_chord_int "$2") || { note "shortcuts: don't know the key for $2 — KDE applies it at the next sign-in"; return 0; }
+  kde_set "$1" "$_kbi"
+  # The entry's X-KDE-Shortcuts *is* the new default, so nothing may stay in kglobalshortcutsrc: a stale override
+  # there (the chord from before the change) is what KGlobalAccel would load at the next sign-in.
+  kde_forget "$1"
+  return 0
+}
+
+kde_verify() {  # entry-path chord: read the key back, rebind once when it did not take
+  _kvi=$(qt_chord_int "$2") || return 0
+  [ "$(kde_now "$1")" = "$_kvi" ] && return 0
+  # KGlobalAccel drops a key that still belongs to the other entry: swapping the two chords drops the first one on
+  # the first pass, because the entry it moves away from has not been rebound yet. One second pass settles both.
+  kde_bind "$1" "$2"
+  _kvnow=$(kde_now "$1")
+  if [ "$_kvnow" != "$_kvi" ]; then
+    note "shortcuts: KGlobalAccel reports ${_kvnow:-nothing} for ${1##*/} — $2 applies at the next sign-in"
+    return 1
+  fi
+  return 0
+}
+
+rebind_shortcuts() {  # dictate-chord translate-chord: make the pair live now (KDE only, best effort)
+  [ "$(desktop_family)" = kde ] || return 0
+  if ! have_cmd "$DBUS_SEND"; then
+    note "shortcuts: dbus-send not found — KDE applies the new chords at the next sign-in"
+    for _rbe in "$ENTRY" "$DENTRY" "$TENTRY"; do [ -f "$_rbe" ] && kde_forget "$_rbe"; done
+    return 0
+  fi
+  if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ ! -S "${XDG_RUNTIME_DIR:-/nonexistent}/bus" ]; then
+    note "shortcuts: no session bus here — KDE applies the new chords at the next sign-in"
+    # Still drop remembered overrides: a stale one would bring the OLD chord back at the next sign-in.
+    for _rbe in "$ENTRY" "$DENTRY" "$TENTRY"; do [ -f "$_rbe" ] && kde_forget "$_rbe"; done
+    return 0
+  fi
+  if [ -n "$(kde_override "$ENTRY")" ]; then            # a pre-fix install kept the dictate chord there
+    kde_erase "$ENTRY"
+    note "shortcuts: dropped the old registration on $(pretty "$ENTRY")"
+  fi
+  kde_bind "$DENTRY" "$1"
+  kde_bind "$TENTRY" "$2"
+  _rbr=0
+  kde_verify "$DENTRY" "$1" || _rbr=1
+  kde_verify "$TENTRY" "$2" || _rbr=1
+  # KGlobalAccel can save its own `_launch` line a moment after each set; a second pass here is what leaves
+  # kglobalshortcutsrc without a stale override (measured live: a leftover `_launch=Ctrl+F8` survived the first).
+  kde_forget "$DENTRY"
+  kde_forget "$TENTRY"
+  if [ "$_rbr" = 0 ]; then
+    note "shortcuts: KGlobalAccel rebound ($1 · $2)"
+  else
+    note "shortcuts: the entries are written; KDE applies the chords at the next sign-in"
+  fi
+  return 0
+}
+
+clear_shortcuts() {  # turn_off/uninstall: release both chords and forget their config groups
+  [ "$(desktop_family)" = kde ] || return 0
+  for _cle in "$ENTRY" "$DENTRY" "$TENTRY"; do
+    [ -f "$_cle" ] || continue
+    kde_erase "$_cle"
+  done
+  return 0
 }
 
 # --- the three menu entries (fixed templates; chords are validated first) ---
@@ -836,16 +1014,19 @@ step_shortcuts() {
       write_text "$DENTRY" 0644 "$(entry_dictate "$_cd")"
       write_text "$TENTRY" 0644 "$(entry_translate "$_ct")"
       refresh_menu
+      rebind_shortcuts "$_cd" "$_ct"                      # live grab: a changed chord must work at once
       note "shortcuts: $_cd · $_ct" ;;
     turn_off)
       ensure_dir "$APPS"
       write_text "$ENTRY" 0644 "$(entry_app)"             # the app and its menu entry stay installed
+      clear_shortcuts                                     # let go of both grabs before the entries go
       if ! rm -f "$DENTRY" "$TENTRY" 2>/dev/null; then
         die "Couldn't remove $(pretty "$DENTRY") or $(pretty "$TENTRY") — the folder is read-only. Nothing else was changed."
       fi
       refresh_menu
       note "chords cleared; the hidden dictate and translate entries were removed" ;;
     uninstall)
+      clear_shortcuts
       if ! (rm -f "$ENTRY" "$DENTRY" "$TENTRY") 2>/dev/null; then
         die "Couldn't remove the menu entries in $(pretty "$APPS") — the folder is read-only."
       fi
@@ -1044,7 +1225,7 @@ start_app() {
   # No display in this process? Ask logind for this user's active graphical session and start the app there.
   if ! apply_session_env; then
     if [ -n "$SESS_TYPE" ]; then
-      die "Couldn't start Whisper Dictate — found the $SESS_TYPE session but not its display (no X socket and no wayland socket in ${XDG_RUNTIME_DIR:-the session's runtime dir})."
+      die "Couldn't start Whisper Dictate — found the $SESS_TYPE session but not its display (no X socket and no wayland socket in ${XDG_RUNTIME_DIR:-the session runtime dir})."
     fi
     die "Couldn't start Whisper Dictate — no active graphical session found for $(id -un 2>/dev/null) (log in on this machine's desktop, then try again)."
   fi
@@ -1099,7 +1280,7 @@ step_open() {  # the card's manual fallback: KDE's own shortcut editor; spawned 
   # (it exited at once and the step still claimed it had opened). Same session discovery as Start.
   if ! apply_session_env; then
     if [ -n "$SESS_TYPE" ]; then
-      die "Couldn't open the shortcut settings — found the $SESS_TYPE session but not its display (no X socket and no wayland socket in ${XDG_RUNTIME_DIR:-the session's runtime dir}). Open System Settings → Shortcuts yourself."
+      die "Couldn't open the shortcut settings — found the $SESS_TYPE session but not its display (no X socket and no wayland socket in ${XDG_RUNTIME_DIR:-the session runtime dir}). Open System Settings → Shortcuts yourself."
     fi
     die "Couldn't open the shortcut settings — no active graphical session found for $(id -un 2>/dev/null). Open System Settings → Shortcuts yourself."
   fi

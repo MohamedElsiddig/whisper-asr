@@ -156,9 +156,100 @@ async def test_action_validation(h, helper, body):
     assert helper.requests() == []
 
 
+async def test_a_lowercase_solo_key_is_sent_canonically(h, helper):
+    """`f8`/`print` pass validation, but the installer writes X-KDE-Shortcuts verbatim: send KDE's spelling."""
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions",
+                            json={"action": "set_shortcuts", "shortcuts": {"dictate": "f8", "translate": " print "}})
+    assert r.status_code == 202, r.text
+    assert helper.request(r.json()["id"])["shortcuts"] == {"dictate": "F8", "translate": "Print"}
+
+
+async def test_canonicalisation_is_the_same_on_enable(h, helper):
+    """enable takes the same path; a modifier chord keeps its spelling, only the whitespace goes."""
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions", json={
+        "action": "enable", "shortcuts": {"dictate": " scrolllock ", "translate": "Ctrl+Shift+f5"}})
+    assert r.status_code == 202, r.text
+    assert helper.request(r.json()["id"])["shortcuts"] == {"dictate": "ScrollLock", "translate": "Ctrl+Shift+f5"}
+
+
+@pytest.mark.parametrize("raw, canon", [
+    ("f8", "F8"), ("F8", "F8"), ("f24", "F24"), (" print ", "Print"), ("pause", "Pause"),
+    ("SCROLLLOCK", "ScrollLock"),
+    (" Ctrl+Shift+f5 ", "Ctrl+Shift+f5"),      # a modifier chord keeps its spelling (only trimmed)
+    ("Meta+Alt+D", "Meta+Alt+D"), ("a", "a"),
+])
+def test_canonical_chord(raw, canon):
+    from whisper_app.host import canonical_chord
+    assert canonical_chord(raw) == canon
+
+
+async def test_solo_safe_keys_are_whole_shortcuts(h, helper):
+    """Owner, 2026-10-27: F1-F24, Print, Pause and ScrollLock may be pressed alone — they type nothing, so a solo
+    press cannot leak text into the app the owner is in. `F8` was refused with `invalid shortcut: F8` before."""
+    helper.alive()
+    for chord in ("F1", "F8", "F24", "Print", "Pause", "ScrollLock"):
+        r = await h.client.post("/api/dictate/actions",
+                                json={"action": "set_shortcuts", "shortcuts": {"dictate": chord, "translate": "F9"}})
+        assert r.status_code == 202, (chord, r.text)
+        (req,) = helper.requests()
+        os.remove(os.path.join(helper.req, req))
+
+
+async def test_solo_keys_that_would_type_something_are_refused(h, helper):
+    """A bare letter or digit types itself; Space/Enter/Tab and the modifiers are not shortcuts at all."""
+    helper.alive()
+    for chord in ("a", "A", "1", "Space", "Enter", "Tab", "Esc", "Ctrl", "Meta", "F0", "F25", "Print+Pause"):
+        r = await h.client.post("/api/dictate/actions", json={
+            "action": "set_shortcuts", "shortcuts": {"dictate": chord, "translate": "Meta+Alt+T"}})
+        assert r.status_code == 422, (chord, r.text)
+        assert r.json()["error"].startswith(f"invalid shortcut: {chord} — use "), (chord, r.json())
+    assert helper.requests() == []
+
+
+async def test_a_refused_chord_names_the_rule(h, helper):
+    """One exact sentence for the card to render, instead of the bare `invalid shortcut: a` it used to show."""
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions",
+                            json={"action": "set_shortcuts", "shortcuts": {"dictate": "a", "translate": "Meta+Alt+T"}})
+    assert r.status_code == 422
+    expected = ("invalid shortcut: a — use 1-4 modifiers (Meta, Ctrl, Alt, Shift) and one key, or a single "
+                "F1-F24, Print, Pause or ScrollLock")
+    assert r.json() == {"error": expected, "detail": expected}
+    assert helper.requests() == []
+
+
+@pytest.mark.parametrize("chord, ok", [
+    # a solo safe key (owner, 2026-10-27) — lower case as before, like every other key part
+    ("F1", True), ("F8", True), ("F9", True), ("F10", True), ("F19", True), ("F24", True),
+    ("Print", True), ("Pause", True), ("ScrollLock", True), ("f8", True), ("print", True),
+    # 1-4 modifiers, no duplicates, then one key
+    ("Ctrl+F8", True), ("Meta+Ctrl+D", True), ("Ctrl+Shift+F5", True), ("Meta+Alt+Shift+Ctrl+A", True),
+    ("Ctrl+9", True), ("Meta+f12", True),
+    # refused: a solo key that types, is not a shortcut, or does not exist
+    ("a", False), ("A", False), ("1", False), ("Space", False), ("Enter", False), ("Tab", False),
+    ("Escape", False), ("Ctrl", False), ("Meta", False), ("F0", False), ("F25", False), ("", False),
+    # refused: malformed chords
+    ("Ctrl+F8+", False), ("+A", False), ("Meta++A", False), ("Ctrl+Meta+Alt+Shift+F1+A", False),
+    ("Ctrl+F8;rm -rf /", False),
+])
+def test_valid_chord_grammar(chord, ok):
+    """The app's copy of the installer's grammar (worker/dictate-install.sh valid_chord), unit-level."""
+    from whisper_app.host import valid_chord
+    assert valid_chord(chord) is ok
+
+
+def test_valid_chord_rejects_non_strings_and_long_values():
+    from whisper_app.host import valid_chord
+    for value in (None, 8, ["F8"], "F" + "8" * 40):
+        assert valid_chord(value) is False
+
+
 async def test_chords_the_helper_would_refuse(h, helper):
     helper.alive()
-    for chord in ("Meta+Alt+D", "Ctrl+Shift+T", "Meta+F12", "Shift+F24", "Ctrl+9"):
+    for chord in ("Meta+Alt+D", "Ctrl+Shift+T", "Meta+F12", "Shift+F24", "Ctrl+9", "Ctrl+F8", "Meta+Ctrl+D",
+                  "Ctrl+Shift+F5"):
         r = await h.client.post("/api/dictate/actions",
                                 json={"action": "set_shortcuts", "shortcuts": {"dictate": chord, "translate": "Meta+Alt+T"}})
         assert r.status_code == 202, (chord, r.text)

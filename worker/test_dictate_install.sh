@@ -70,14 +70,79 @@ printf '<svg xmlns="http://www.w3.org/2000/svg"/>\n' > "$T/src/icons/whisper-dic
 cp "$ROOT/dictate/linux/dictate.conf.example" "$T/src/dictate.conf.example"
 cat > "$T/bin/kbuildsycoca6" <<'EOF'
 #!/bin/sh
+echo "sycoca" >> "$FAKE_SEQ"
 echo "sycoca $*" >> "$FAKE_SYCOCA_CALLS"
 EOF
 chmod +x "$T/bin/kbuildsycoca6"
+
+# --- the KGlobalAccel rebind's tools (never the real ones: they would rewrite the owner's live shortcuts) ---
+# The installer pushes a changed chord through KGlobalAccel's D-Bus API, because X-KDE-Shortcuts + kbuildsycoca6
+# only set an entry's *default* and a running KGlobalAccel keeps the keys it already holds. Every stub appends one
+# line to FAKE_SEQ, so a test can assert the exact sequence; setShortcut also remembers the key it was given so
+# shortcutKeys can answer with it (the read-back).
+cat > "$T/bin/dbus-send" <<'EOF'
+#!/bin/sh
+method=$(printf '%s' "$*" | sed -n 's/.*org\.kde\.KGlobalAccel\.\([A-Za-z]*\).*/\1/p')
+entry=$(printf '%s' "$*" | sed -n 's/.*array:string:\([^,]*\),.*/\1/p')
+key=$(printf '%s' "$*" | sed -n 's/.*array:int32:\([0-9][0-9]*\).*/\1/p')
+if [ -n "${key:-}" ]; then echo "dbus $method $entry $key" >> "${FAKE_SEQ:?}"; else echo "dbus $method $entry" >> "${FAKE_SEQ:?}"; fi
+case "$method" in
+  setShortcut)
+    held=""
+    if [ "${key:-0}" != 0 ]; then
+      held=$(grep -l "^${key}$" "${FAKE_DBUS_KEYS:?}"/* 2>/dev/null | grep -v "^$FAKE_DBUS_KEYS/$entry$" | head -n 1)
+    fi
+    if [ -n "$held" ]; then            # KGlobalAccel drops a key another entry still holds
+      : > "$FAKE_DBUS_KEYS/$entry"
+      printf '   array [\n   ]\n'
+    else
+      printf '%s' "$key" > "$FAKE_DBUS_KEYS/$entry"
+      printf '   array [\n      int32 %s\n   ]\n' "$key"
+    fi ;;
+  shortcutKeys)
+    _k=$(cat "${FAKE_DBUS_KEYS:?}/$entry" 2>/dev/null)
+    [ -n "$_k" ] && printf '   array [\n      int32 %s\n   ]\n' "$_k" ;;
+esac
+exit 0
+EOF
+chmod +x "$T/bin/dbus-send"
+cat > "$T/bin/kwriteconfig6" <<'EOF'
+#!/bin/sh
+groups=""; delete=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --group) groups="$groups${groups:+][}${2:-}"; shift 2 ;;
+    --delete) delete=1; shift ;;
+    *) shift ;;
+  esac
+done
+echo "kwrite delete=$delete $groups" >> "${FAKE_SEQ:?}"
+exit 0
+EOF
+chmod +x "$T/bin/kwriteconfig6"
+cat > "$T/bin/kreadconfig6" <<'EOF'
+#!/bin/sh
+groups=""; key=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --group) groups="$groups${groups:+][}${2:-}"; shift 2 ;;
+    --key) key=${2:-}; shift 2 ;;
+    *) shift ;;
+  esac
+done
+echo "kread $groups $key" >> "${FAKE_SEQ:?}"
+line=$(grep -F "[$groups]" -A1 "${FAKE_KGSRC:?}" 2>/dev/null | sed -n 's/^_launch=//p' | head -n 1)
+printf '%s\n' "${line:-none}"
+EOF
+chmod +x "$T/bin/kreadconfig6"
 
 export HOME="$T/home"
 export XDG_DATA_HOME="$T/home/.local/share" XDG_CONFIG_HOME="$T/home/.config" XDG_STATE_HOME="$T/home/.local/state"
 export XDG_RUNTIME_DIR="$T/run"          # never the owner's /run/user/…: the real app's pid file lives there
 mkdir -p "$T/run"
+# The rebind path only runs when a session bus looks reachable. Every tool it would talk to is a stub, so a
+# dummy address is enough — the real session bus address is deliberately not inherited.
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$T/run/bus"
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY   # nothing here may try to open a window or use the owner's X cookie
 
 # --- the owner's graphical session: a stub loginctl, so no test ever asks the real one or touches a display ---
@@ -106,10 +171,15 @@ session_fixture() {  # [type] [display] [active] [state]: what the stub loginctl
 session_fixture                          # default: an active wayland session on :0, like this machine's
 export HELPER_SETUP_SH="$T/repo/worker/stub-setup.sh" HELPER_DICTATE_SH="$T/repo/worker/dictate-install.sh"
 export HELPER_POLL_SEC=0.2 DICTATE_SRC="$T/src" DICTATE_KBUILDSYCOCA="$T/bin/kbuildsycoca6"
+export DICTATE_DBUS_SEND="$T/bin/dbus-send" DICTATE_KWRITECONFIG="$T/bin/kwriteconfig6" \
+  DICTATE_KREADCONFIG="$T/bin/kreadconfig6"
+export FAKE_SEQ="$T/seq" FAKE_DBUS_KEYS="$T/dbus.keys" FAKE_KGSRC="$T/kglobalshortcutsrc"
 export FAKE_APP_LOG="$T/app.log" FAKE_APP_PIDF="$T/app.pid" FAKE_SYCOCA_CALLS="$T/sycoca.calls"
 export FAKE_APP_ENV="$T/app.env"
 unset RUN_DIR
+mkdir -p "$FAKE_DBUS_KEYS"
 : > "$FAKE_APP_LOG"; : > "$FAKE_SYCOCA_CALLS"; : > "$FAKE_APP_ENV"
+: > "$FAKE_SEQ"; : > "$FAKE_KGSRC"
 
 # --- nothing here may ever install a package ---
 # Enable now starts with the system-packages step. Every package manager is a recorder stub that is FIRST on PATH
@@ -206,6 +276,8 @@ fresh_home() {  # a clean slate: no app, no config, no entries (the helper must 
   rm -rf "$T/home"
   mkdir -p "$T/home"
   : > "$FAKE_APP_LOG"; : > "$FAKE_SYCOCA_CALLS"; : > "$FAKE_APP_ENV"
+  : > "$FAKE_SEQ"; : > "$FAKE_KGSRC"
+  rm -rf "$FAKE_DBUS_KEYS"; mkdir -p "$FAKE_DBUS_KEYS"
   start_helper
 }
 
@@ -300,6 +372,7 @@ check "set_shortcuts: all three entries rewritten, the visible one without a cho
   'has "$DENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+9$" && has "$TENTRY" "^X-KDE-Shortcuts=Ctrl+Shift+F5$" && ! has "$ENTRY" "X-KDE-Shortcuts=" && has "$DENTRY" "^Exec=\"$APP_BIN\" --toggle$"'
 check "set_shortcuts: dictate.json follows" 'has "$H/dictate.json" "\"dictate\": \"Meta+Ctrl+9\"" && has "$H/dictate.json" "\"translate\": \"Ctrl+Shift+F5\""'
 
+
 # =========================================================== invalid chords never reach a file
 check "invalid chords: the entries still hold the last good chords" 'has "$DENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+9$" && ! has "$ENTRY" "X-KDE-Shortcuts="'
 i=0
@@ -314,8 +387,150 @@ done
 act dictate-bad6 dictate_shortcuts ',"shortcuts":{"dictate":"","translate":"Meta+Alt+T"}'
 wait_for 15 done_any dictate-bad6
 check "invalid chord refused: empty" 'status_is dictate-bad6 failed && has "$H/status/dictate-bad6.json" "\"error\": \"Shortcuts failed: invalid shortcut: \""' "$(cat "$H/status/dictate-bad6.json")"
+
+# A key on its own is a shortcut only when it types nothing: a letter or digit would type into the app the owner
+# is in, and Space/Enter/Tab and the modifiers themselves are not shortcuts either (owner, 2026-10-27).
+i=0
+for ch in A a 1 Space Enter Tab Ctrl Shift F25; do
+  i=$((i + 1))
+  id=$(printf 'dictate-solo%s' "$i")
+  act "$id" dictate_shortcuts ',"shortcuts":{"dictate":"'"$ch"'","translate":"Meta+Alt+T"}'
+  wait_for 15 done_any "$id"
+  check "solo-key refused: $ch" \
+    "status_is $id failed && has \"\$H/status/$id.json\" 'invalid shortcut: $ch'" "$(cat "$H/status/$id.json" 2>/dev/null)"
+done
+check "solo-key refusals never rewrote an entry" 'has "$DENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+9$"' \
+  "$(grep "^X-KDE-Shortcuts=" "$DENTRY" 2>/dev/null)"
 check "invalid chords: nothing was executed and no file was rewritten" \
   '[ ! -e "$T/pwned" ] && has "$DENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+9$" && has "$TENTRY" "^X-KDE-Shortcuts=Ctrl+Shift+F5$"'
+
+# =========================================================== a new chord applies at once (KGlobalAccel rebind)
+# Owner, 2026-10-27: a chord changed from the card only worked after a restart. X-KDE-Shortcuts + kbuildsycoca6
+# only set the entry's *default* — the running KGlobalAccel keeps the keys it already holds. The installer now
+# releases the old grabs, drops the remembered override (a pre-fix install kept the chord on the visible entry)
+# and re-registers the pair through KGlobalAccel's own D-Bus API (setShortcut, flags 4 = NoAutoloading), then
+# reads each key back. This case also covers the round trip Settings → request → .desktop → live grab for a
+# *solo* F-key.
+: > "$FAKE_SEQ"
+printf '[services][whisper-dictate.desktop]\n_launch=Meta+Alt+D\n' > "$FAKE_KGSRC"   # a pre-fix install's leftover
+printf '402653252' > "$FAKE_DBUS_KEYS/whisper-dictate.desktop"                        # ...and the grab it held
+act dictate-rb01 dictate_shortcuts ',"shortcuts":{"dictate":"F8","translate":"Ctrl+F8"}'
+wait_for 15 done_any dictate-rb01
+check "rebind: set_shortcuts accepts a solo F8 and Ctrl+F8" 'status_is dictate-rb01 done' "$(cat "$H/status/dictate-rb01.json" 2>/dev/null)"
+check "rebind: both entries carry the new chords" \
+  'has "$DENTRY" "^X-KDE-Shortcuts=F8$" && has "$TENTRY" "^X-KDE-Shortcuts=Ctrl+F8$"' \
+  "$(grep "^X-KDE-Shortcuts=" "$DENTRY" "$TENTRY" 2>/dev/null)"
+cat > "$T/expected-seq" <<'EOF'
+sycoca
+kread services][whisper-dictate.desktop _launch
+dbus shortcutKeys whisper-dictate.desktop
+dbus setShortcut whisper-dictate.desktop 0
+kwrite delete=1 services][whisper-dictate.desktop
+dbus setShortcut whisper-dictate-dictate.desktop 16777271
+kwrite delete=1 services][whisper-dictate-dictate.desktop
+dbus setShortcut whisper-dictate-translate.desktop 83886135
+kwrite delete=1 services][whisper-dictate-translate.desktop
+dbus shortcutKeys whisper-dictate-dictate.desktop
+dbus shortcutKeys whisper-dictate-translate.desktop
+kwrite delete=1 services][whisper-dictate-dictate.desktop
+kwrite delete=1 services][whisper-dictate-translate.desktop
+EOF
+check "rebind: the exact sequence — menu cache, old-chord cleanup, new grabs, read-back" \
+  '[ "$(cat "$FAKE_SEQ")" = "$(cat "$T/expected-seq")" ]' "$(cat "$FAKE_SEQ" 2>/dev/null)"
+check "rebind: F8 is the Qt key 16777271 and Ctrl+F8 is 83886135 (the ints KGlobalAccel stores)" \
+  'has "$FAKE_SEQ" "^dbus setShortcut whisper-dictate-dictate.desktop 16777271$" && has "$FAKE_SEQ" "^dbus setShortcut whisper-dictate-translate.desktop 83886135$"'
+check "rebind: the step says it rebound" 'has "$H/logs/dictate-rb01.log" "shortcuts: KGlobalAccel rebound (F8 · Ctrl+F8)"' \
+  "$(cat "$H/logs/dictate-rb01.log" 2>/dev/null)"
+check "rebind: the stale visible-entry registration was dropped" \
+  'has "$H/logs/dictate-rb01.log" "dropped the old registration"' "$(cat "$H/logs/dictate-rb01.log" 2>/dev/null)"
+
+# Case: the app canonicalises before sending (`f8` -> `F8`), but the installer must never refuse a lower-case chord
+# the app accepts — a 202 followed by a failed step is a card error. The value is written as given and the Qt key
+# lookup folds case too, so the live grab still binds. Owner, 2026-10-27.
+: > "$FAKE_SEQ"
+DICTATE_CHORD_DICTATE=f8 DICTATE_CHORD_TRANSLATE=ctrl+f8 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/lower.txt" 2>&1
+rc=$?
+check "case: a lower-case f8 / ctrl+f8 is accepted, not refused" \
+  '[ "$rc" = 0 ] && has "$T/lower.txt" "shortcuts: f8 · ctrl+f8"' "$(cat "$T/lower.txt")"
+check "case: the lower-case chord is written exactly as it was given" 'has "$DENTRY" "^X-KDE-Shortcuts=f8$"' \
+  "$(grep "^X-KDE-Shortcuts=" "$DENTRY" 2>/dev/null)"
+check "case: the live grab resolves a lower-case chord to the same Qt int as F8" \
+  '[ "$(cat "$FAKE_DBUS_KEYS/whisper-dictate-dictate.desktop" 2>/dev/null)" = 16777271 ]' \
+  "$(cat "$FAKE_DBUS_KEYS/whisper-dictate-dictate.desktop" 2>/dev/null) $(cat "$FAKE_SEQ" 2>/dev/null)"
+# ...and the spelling the app sends is the one that lands in the entries (KDE reads X-KDE-Shortcuts verbatim).
+: > "$FAKE_SEQ"
+DICTATE_CHORD_DICTATE=F8 DICTATE_CHORD_TRANSLATE=Ctrl+F8 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/canon.txt" 2>&1
+rc=$?
+check "case: the canonical F8 / Ctrl+F8 the app sends lands in the entries unchanged" \
+  '[ "$rc" = 0 ] && has "$DENTRY" "^X-KDE-Shortcuts=F8$" && has "$TENTRY" "^X-KDE-Shortcuts=Ctrl+F8$"' \
+  "$(grep "^X-KDE-Shortcuts=" "$DENTRY" "$TENTRY" 2>/dev/null)"
+
+# Swapping the two chords: the first set clashes with the key the other entry still holds, KGlobalAccel drops it,
+# and the read-back makes the installer set it again once the other entry has moved. D/T first, so the two chords
+# really are the ones being swapped.
+: > "$FAKE_SEQ"
+act dictate-rb02 dictate_shortcuts ',"shortcuts":{"dictate":"Meta+Alt+D","translate":"Meta+Alt+T"}'
+wait_for 15 done_any dictate-rb02
+: > "$FAKE_SEQ"
+act dictate-rb03 dictate_shortcuts ',"shortcuts":{"dictate":"Meta+Alt+T","translate":"Meta+Alt+D"}'
+wait_for 15 done_any dictate-rb03
+check "rebind: swapped chords both end up bound" \
+  'status_is dictate-rb03 done && [ "$(cat "$FAKE_DBUS_KEYS/whisper-dictate-dictate.desktop")" = 402653268 ] && [ "$(cat "$FAKE_DBUS_KEYS/whisper-dictate-translate.desktop")" = 402653252 ]' \
+  "$(ls "$FAKE_DBUS_KEYS" 2>/dev/null) $(cat "$FAKE_SEQ" 2>/dev/null)"
+check "rebind: the swap retried the dropped key (two setShortcut calls for the dictate entry)" \
+  '[ "$(grep -c "^dbus setShortcut whisper-dictate-dictate.desktop 402653268$" "$FAKE_SEQ")" = 2 ]' \
+  "$(cat "$FAKE_SEQ")"
+check "rebind: the step still reports the rebound, not a restart" \
+  'has "$H/logs/dictate-rb03.log" "shortcuts: KGlobalAccel rebound (Meta+Alt+T · Meta+Alt+D)"' \
+  "$(cat "$H/logs/dictate-rb03.log" 2>/dev/null)"
+
+# The read-back disagrees → a note, never a failed step (a KDE that does not answer must not fail Enable).
+: > "$FAKE_SEQ"
+cat > "$T/bin/dbus-send-deaf" <<'EOF'
+#!/bin/sh
+echo "dbus deaf $*" >> "${FAKE_SEQ:?}"
+exit 0                       # answers nothing at all: no int32 to read back
+EOF
+chmod +x "$T/bin/dbus-send-deaf"
+DICTATE_DBUS_SEND="$T/bin/dbus-send-deaf" DICTATE_CHORD_DICTATE=F9 DICTATE_CHORD_TRANSLATE=Ctrl+F9 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/deaf.txt" 2>&1
+rc=$?
+check "rebind: a KGlobalAccel that reports nothing is a note, not a failure" \
+  '[ "$rc" = 0 ] && has "$T/deaf.txt" "shortcuts: KGlobalAccel reports nothing"' "$(cat "$T/deaf.txt")"
+check "rebind: the entry still carries the chord when the read-back fails" 'has "$DENTRY" "^X-KDE-Shortcuts=F9$"' \
+  "$(grep "^X-KDE-Shortcuts=" "$DENTRY" 2>/dev/null)"
+
+# A missing tool only warns — the action still succeeds (the entries are written; a sign-in applies them).
+: > "$FAKE_SEQ"
+DICTATE_DBUS_SEND="$T/bin/no-such-dbus" DICTATE_CHORD_DICTATE=Print DICTATE_CHORD_TRANSLATE=Ctrl+F8 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/nodbus.txt" 2>&1
+rc=$?
+check "rebind: dbus-send missing → the step succeeds with a note" \
+  '[ "$rc" = 0 ] && has "$T/nodbus.txt" "dbus-send not found — KDE applies the new chords at the next sign-in"' \
+  "$(cat "$T/nodbus.txt")"
+check "rebind: a solo Print is accepted and written" 'has "$DENTRY" "^X-KDE-Shortcuts=Print$"' \
+  "$(grep "^X-KDE-Shortcuts=" "$DENTRY" 2>/dev/null)"
+check "rebind: no D-Bus call was made without the tool" '! has "$FAKE_SEQ" "^dbus "' "$(cat "$FAKE_SEQ" 2>/dev/null)"
+
+# No session bus (the helper is a user service and can come back without one): the chords still get written and the
+# stale override is still dropped, so the new chord is what KDE loads at the next sign-in.
+: > "$FAKE_SEQ"
+DBUS_SESSION_BUS_ADDRESS= DICTATE_CHORD_DICTATE=F8 DICTATE_CHORD_TRANSLATE=Ctrl+F8 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/nobus.txt" 2>&1
+rc=$?
+check "rebind: no session bus → a note, no D-Bus call, the stale overrides dropped" \
+  '[ "$rc" = 0 ] && has "$T/nobus.txt" "no session bus here" && ! has "$FAKE_SEQ" "^dbus " && [ "$(grep -c "^kwrite delete=1" "$FAKE_SEQ")" = 3 ]' \
+  "$(cat "$T/nobus.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
+
+# Not KDE: nothing is rebound (there is no KGlobalAccel to talk to).
+: > "$FAKE_SEQ"
+XDG_CURRENT_DESKTOP=GNOME DICTATE_CHORD_DICTATE=F8 DICTATE_CHORD_TRANSLATE=Ctrl+F8 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/gnome2.txt" 2>&1
+rc=$?
+check "rebind: on a non-KDE desktop no D-Bus call is made" \
+  '[ "$rc" = 0 ] && ! has "$FAKE_SEQ" "^dbus "' "$(cat "$FAKE_SEQ" 2>/dev/null)"
 
 # =========================================================== the KDE paste needs no package (S4/#45)
 # On KDE Wayland the Remote Desktop portal ships with Plasma and KWin drives its own virtual keyboard, so the

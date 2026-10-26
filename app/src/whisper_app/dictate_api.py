@@ -18,7 +18,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StrictBool
 
-from .host import APP_URL_RE, DICTATE_ACTIONS, DICTATE_FROM_API, HostError, valid_chord
+from .host import (APP_URL_RE, DICTATE_ACTIONS, DICTATE_FROM_API, HostError, canonical_chord, chord_error,
+                   valid_chord)
 from .host_api import check_origin
 from .services import Services
 
@@ -102,10 +103,14 @@ def build_router() -> APIRouter:
             return _err(422, "set_autostart needs autostart")
         shortcuts = None
         if body.shortcuts is not None or body.action == "set_shortcuts":
-            shortcuts = {"dictate": body.shortcuts.dictate, "translate": body.shortcuts.translate}
-            for key, chord in shortcuts.items():
+            # canonical_chord: `f8`/`print` are accepted, but the installer writes X-KDE-Shortcuts verbatim, so
+            # send the spelling KDE expects. This is the one place a chord enters — for enable and set_shortcuts.
+            shortcuts = {}
+            for key, raw in (("dictate", body.shortcuts.dictate), ("translate", body.shortcuts.translate)):
+                chord = canonical_chord(raw)
                 if not valid_chord(chord):
-                    return _err(422, f"invalid shortcut: {chord}")
+                    return _err(422, chord_error(chord))
+                shortcuts[key] = chord
         autostart = body.autostart
         if body.action == "enable" and autostart is None:
             autostart = True                                   # decision 42i-d: on by default
