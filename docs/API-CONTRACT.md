@@ -1512,8 +1512,33 @@ paths are validated against fixed allowlists and written from fixed templates.
 | `set_shortcuts` | rewrites all three entries with the new chords (the visible one stays chordless) + refreshes the KDE menu cache | `shortcuts` (**required**) |
 | `set_autostart` | writes or removes `~/.config/autostart/whisper-dictate.desktop` | `autostart` (**required**) |
 | `open` | starts the installed app with `--settings` (a note only when it already runs) | — |
-| `open_settings` | opens KDE's own keyboard-shortcut editor, detached; returns as soon as it is spawned. Fails with `Couldn't open the shortcut settings — systemsettings isn't installed.` when no editor exists | — |
+| `open_settings` | opens KDE's own keyboard-shortcut editor, detached; returns as soon as it is spawned (with the same session display as `start`, and a failure when it could not open a window — see below). Fails with `Couldn't open the shortcut settings — systemsettings isn't installed.` when no editor exists | — |
 
+- **Starting the app when the helper has no display.** The helper is a systemd *user* service, so after a reboot it
+  can come back without `DISPLAY`/`WAYLAND_DISPLAY`. Both `enable`'s `start` step and `open` then ask `loginctl`
+  for this user's own first active `x11`/`wayland` session (never another user's) and hand the app `DISPLAY` (the
+  session's `Display`, `:0` for an x11 session, or the XWayland socket on wayland), `WAYLAND_DISPLAY` (the newest
+  `wayland-*` socket in the session's runtime dir) and — because the app is an X11 client — the session's X cookie
+  as `XAUTHORITY` (`<runtime dir>/xauth_*`, else `~/.Xauthority`). A display the helper already has always wins;
+  discovery is only the fallback. With no active session the step fails with `Couldn't start Whisper Dictate — no
+  active graphical session found for <user> (log in on this machine's desktop, then try again).` and nothing is
+  launched. `scripts/install-helper-service.sh` also imports `DISPLAY`, `WAYLAND_DISPLAY` and
+  `XDG_CURRENT_DESKTOP` into the user manager when it installs the unit (`make up` / `make helper-start`), so a
+  freshly started helper normally has them already.
+- **The X socket is only used when it is ours and answers.** `/tmp/.X11-unix` (hook: `DICTATE_X11_SOCKETS`) holds one
+  socket per X server or XWayland, including a display manager's root-owned `:0` and other users' sessions. Only a
+  socket this user owns (`test -O`) is a candidate, the **newest** first (the compositor's current one), and each is
+  probed before it is exported: a connect on the socket (`DICTATE_PYTHON`), or `xdotool getdisplaygeometry -display
+  :N` when no Python is available. A stale socket left by a dead session, a newer dead socket, or no probe tool at
+  all means **no** `DISPLAY` is invented: the step falls back to Wayland only, and if that leaves nothing it fails
+  honestly with `found the <type> session but not its display (…)`.
+- **A step that could not open a window says so.** With a display in place (its own or the discovered one), an app
+  that exits within the first 0.4 s is a **failure**, not "it will start with the session": the step fails with
+  `Couldn't start Whisper Dictate — it exited at once. Last lines of ~/.local/state/whisper-asr/dictate.log: …`.
+  `open_settings` spawns the editor with the same discovered session environment and, when it has already exited,
+  waits for its status: a non-zero status fails with `Couldn't open the shortcut settings — <editor> kcm_keys exited
+  with status N (is a display available to the helper?)`, and only then is `opened the keyboard shortcut settings`
+  reported. (A zero status from an already-gone process is KDE handing the window to a running instance.)
 - **`app_url`** (only `enable` carries it): the address the dictation app will POST to. It comes from the page that
   sent the request **including its scheme** — `X-Forwarded-Proto` first (a TLS-terminating proxy such as the owner's
   Caddy sends `https`; only `http`/`https` are accepted, and the first value of a comma list), else this connection's

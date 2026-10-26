@@ -53,6 +53,29 @@ EOF
   systemctl --user daemon-reload
 }
 
+# The helper is a systemd *user* service, so it can start without the session's display variables (that is how a
+# Start from the dictation card after a reboot ended up with no window). Importing them into the user manager's
+# environment means a freshly (re)started helper already has them; worker/dictate-install.sh also discovers the
+# session on its own, so this is the cheap first half, not the only half. No sudo, no root, no new unit setting:
+# only the variables that exist in *this* process are imported, and a failure here never fails the install.
+import_session_env() {
+  _vars=""
+  if [ -n "${DISPLAY:-}" ]; then _vars="DISPLAY"; fi
+  if [ -n "${WAYLAND_DISPLAY:-}" ]; then _vars="${_vars:+$_vars }WAYLAND_DISPLAY"; fi
+  if [ -n "${XDG_CURRENT_DESKTOP:-}" ]; then _vars="${_vars:+$_vars }XDG_CURRENT_DESKTOP"; fi
+  if [ -z "$_vars" ]; then
+    echo "host helper: no session display to import (the helper finds the session when it starts the app)"
+    return 0
+  fi
+  # $_vars is deliberately unquoted: it is a fixed list of variable names, never user input.
+  if systemctl --user import-environment $_vars >/dev/null 2>&1; then
+    echo "host helper: imported $_vars into the user session (the helper can start the app after a reboot)"
+  else
+    echo "host helper: could not import $_vars (not fatal; the helper finds the session when it starts the app)"
+  fi
+  return 0
+}
+
 write_autostart() {
   mkdir -p "$AUTOSTART_DIR"
   # Escape single quotes for the sh -c argument (the repo path normally has none).
@@ -82,6 +105,8 @@ case "$MODE" in
     if have_systemd; then
       write_unit
       systemctl --user enable "$UNIT_NAME" >/dev/null
+      # Before the start: the unit inherits the manager's environment, so this is what a fresh helper sees.
+      import_session_env
       # Stop the ad-hoc helper first, then let the unit own it (one helper only).
       stop_helper
       systemctl --user start "$UNIT_NAME"

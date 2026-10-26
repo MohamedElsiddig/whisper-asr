@@ -31,6 +31,10 @@
 # DICTATE_PKG_DRY_RUN=1 (print the install command instead of running it) are the system-packages step's hooks —
 # tests always stub the package manager and never run a real one. DICTATE_PKG and DICTATE_PKEXEC must each be a
 # single word (no arguments in the value): the elevator is word-split when the install command is built (S6).
+# Starting the app also has hooks: DICTATE_LOGINCTL (the loginctl to ask — an empty value disables discovery) and
+# DICTATE_X11_SOCKETS (the folder holding the X server sockets, default /tmp/.X11-unix; a socket is only used when
+# this user owns it and something answers on it — DICTATE_PYTHON connects to it, xdotool is the fallback). Tests
+# stub both; no test ever opens a display.
 set -u
 LC_ALL=C   # this shell only (paths and chord comparisons; the app keeps the user locale)
 
@@ -848,17 +852,184 @@ step_autostart() {
   esac
 }
 
+# --- the owner's graphical session ---
+# The helper is a systemd *user* service (scripts/install-helper-service.sh), so after a reboot it can come back
+# with no DISPLAY/WAYLAND_DISPLAY in its environment: the Start step then reported "no window yet (no display
+# attached)" and the owner had to start the app by hand. These helpers find this user's own active graphical
+# session (loginctl needs no privileges, nothing is installed, nothing runs as root) and hand the app the display
+# it needs. A display this process already has always wins; discovery is only the fallback. The X socket is only
+# trusted when it is **ours** and **answers** (a dead session's socket file stays behind), and a step that could
+# not open a window says so instead of reporting success.
+lc_run() {  # loginctl arguments...: a short timeout, so a stuck loginctl can never hang the helper's action loop
+  _lc=${DICTATE_LOGINCTL-loginctl}
+  if have_cmd timeout; then timeout 5 "$_lc" "$@" 2>/dev/null; else "$_lc" "$@" 2>/dev/null; fi
+}
+
+run_short() {  # seconds command...: run it under that deadline (no deadline when `timeout` is missing)
+  _rs_secs=$1; shift
+  if have_cmd timeout; then timeout "$_rs_secs" "$@"; else "$@"; fi
+}
+
+lc_field() {  # show-session output name -> value ("" when the session has no such property)
+  printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -n 1
+}
+
+x11_display_answers() {  # display socket -> 0 when an X server really answers there
+  # A socket file outlives the X server that made it (a crashed session leaves /tmp/.X11-unix/X0 behind), so
+  # existing is not enough. The probe is a real connect on that socket — $PYTHON is a hard dependency of the app
+  # itself, so it is there wherever the app is; without it, xdotool asks the server itself. No way to probe ->
+  # not usable (a display we cannot verify is not exported).
+  if have_cmd "$PYTHON"; then
+    run_short 5 "$PYTHON" -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(2)
+try:
+    s.connect(sys.argv[1])
+except OSError:
+    raise SystemExit(1)' "$2" >/dev/null 2>&1 && return 0
+    return 1
+  fi
+  if have_cmd xdotool; then
+    run_short 3 xdotool getdisplaygeometry -display "$1" >/dev/null 2>&1 && return 0
+  fi
+  return 1
+}
+
+x11_socket_display() {  # -> :0 (the newest X server socket of OURS that answers): XWayland, where xdotool types
+  # The folder holds one socket per X server or XWayland, including other users' (`:0` from a display manager
+  # running as root, another person's session on a shared machine): only a socket this user owns is a candidate
+  # at all, the newest first (the compositor's current one), and it has to answer before it is exported.
+  # (The candidate list is word-split, so the folder may not contain spaces — it is /tmp/.X11-unix, or a test's.)
+  _xl=""
+  for _xs in "${DICTATE_X11_SOCKETS:-/tmp/.X11-unix}"/X*; do
+    [ -S "$_xs" ] || continue
+    [ -O "$_xs" ] || continue                       # not ours: a greeter's or another user's X server
+    case "${_xs##*/X}" in ""|*[!0-9]*) continue ;; esac
+    _new=""; _placed=0
+    for _c in $_xl; do
+      if [ "$_placed" = 0 ] && [ "$_xs" -nt "$_c" ]; then _new="$_new $_xs"; _placed=1; fi
+      _new="$_new $_c"
+    done
+    [ "$_placed" = 1 ] || _new="$_new $_xs"
+    _xl=$_new
+  done
+  for _c in $_xl; do
+    if x11_display_answers ":${_c##*/X}" "$_c"; then printf ':%s' "${_c##*/X}"; return 0; fi
+  done
+  return 1
+}
+
+xauth_file() {  # runtime-dir -> this session's X cookie file ("" when there is none)
+  # The app is an X11 client (GDK_BACKEND=x11, for the always-on-top pill), and an X11 connection without the
+  # session's cookie is refused with "Authorization required, but no authorization protocol specified" — this is
+  # how the first version of this fix failed live. KDE's XWayland keeps its cookie in the session's runtime dir;
+  # the classic ~/.Xauthority is the fallback.
+  if [ -n "${XAUTHORITY:-}" ]; then printf '%s' "$XAUTHORITY"; return 0; fi
+  _xa=""
+  if [ -n "${1:-}" ]; then
+    for _x in "$1"/xauth_*; do
+      [ -f "$_x" ] || continue
+      if [ -z "$_xa" ] || [ "$_x" -nt "$_xa" ]; then _xa=$_x; fi
+    done
+  fi
+  if [ -z "$_xa" ] && [ -f "$HOME/.Xauthority" ]; then _xa=$HOME/.Xauthority; fi
+  if [ -n "$_xa" ]; then printf '%s' "$_xa"; fi
+  return 0
+}
+
+session_find() {  # -> SESS_TYPE SESS_DISPLAY_RAW SESS_RUNTIME of this user's first active x11/wayland session
+  SESS_TYPE=""; SESS_DISPLAY_RAW=""; SESS_RUNTIME=""
+  _lc=${DICTATE_LOGINCTL-loginctl}
+  [ -n "$_lc" ] || return 1                   # an empty value disables discovery (tests, a deliberately odd host)
+  have_cmd "$_lc" || return 1
+  _me=$(id -un 2>/dev/null) || return 1
+  [ -n "$_me" ] || return 1
+  for _sid in $(lc_run list-sessions --no-legend | sed -n 's/^[[:space:]]*\([0-9][0-9]*\)[[:space:]].*/\1/p'); do
+    _info=$(lc_run show-session "$_sid" -p Name -p Type -p Active -p State -p Display -p RuntimePath)
+    [ "$(lc_field "$_info" Name)" = "$_me" ] || continue      # this user's sessions only, never another user's
+    _type=$(lc_field "$_info" Type)
+    case "$_type" in x11|wayland) ;; *) continue ;; esac      # a tty/manager session can show no window
+    [ "$(lc_field "$_info" Active)" = yes ] || continue
+    case "$(lc_field "$_info" State)" in ""|active) ;; *) continue ;; esac
+    SESS_TYPE=$_type
+    SESS_DISPLAY_RAW=$(lc_field "$_info" Display)             # logind often leaves this empty (see below)
+    SESS_RUNTIME=$(lc_field "$_info" RuntimePath)
+    return 0
+  done
+  return 1
+}
+
+session_display_env() {  # -> SESS_DISPLAY SESS_WAYLAND SESS_RUNTIME: the display an environment without one must add
+  # 0 when there is something to fall back to (the three values may all be empty when this process already had a
+  # display); 1 when this user has no active graphical session — the caller then fails honestly instead of
+  # pretending it started something.
+  SESS_DISPLAY=""; SESS_WAYLAND=""; SESS_RUNTIME=""
+  if [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then return 0; fi   # ours already: nothing to discover
+  session_find || return 1
+  _rt=${XDG_RUNTIME_DIR:-$SESS_RUNTIME}
+  if [ -n "$SESS_DISPLAY_RAW" ]; then
+    SESS_DISPLAY=$SESS_DISPLAY_RAW
+  elif [ "$SESS_TYPE" = x11 ]; then
+    SESS_DISPLAY=:0                          # an x11 session always has one; logind just did not report it
+  elif _xd=$(x11_socket_display); then
+    SESS_DISPLAY=$_xd                        # wayland: XWayland's socket, the only display xdotool can use
+  fi
+  if [ "$SESS_TYPE" = wayland ] && [ -n "$_rt" ]; then
+    _wl=""
+    for _w in "$_rt"/wayland-*; do
+      [ -e "$_w" ] || continue
+      case "$_w" in *.lock) continue ;; esac                    # wayland-1.lock is the lock file, not the socket
+      if [ -z "$_wl" ] || [ "$_w" -nt "$_wl" ]; then _wl=$_w; fi  # newest: the compositor's current socket
+    done
+    if [ -n "$_wl" ]; then SESS_WAYLAND=${_wl##*/}; fi
+  fi
+  if [ -n "${XDG_RUNTIME_DIR:-}" ]; then SESS_RUNTIME=""; fi    # the helper's own is the truth
+  [ -n "$SESS_DISPLAY$SESS_WAYLAND" ]
+}
+
+apply_session_env() {  # -> APPLIED_SESS (what was exported); 1 = no display to use (SESS_TYPE says why)
+  # The helper is a systemd user service: it comes back after a reboot with no DISPLAY/WAYLAND_DISPLAY. Everything
+  # that opens a window on the owner's desktop (the app, `systemsettings kcm_keys`, and whatever they spawn:
+  # wtype, xdotool, notify-send) needs the same session display, so it is discovered and **exported** here, once.
+  APPLIED_SESS=""
+  session_display_env || return 1
+  if [ -n "$SESS_DISPLAY" ]; then DISPLAY=$SESS_DISPLAY; export DISPLAY; APPLIED_SESS="DISPLAY=$SESS_DISPLAY"; fi
+  if [ -n "$SESS_WAYLAND" ]; then
+    WAYLAND_DISPLAY=$SESS_WAYLAND; export WAYLAND_DISPLAY
+    APPLIED_SESS="${APPLIED_SESS:+$APPLIED_SESS }WAYLAND_DISPLAY=$SESS_WAYLAND"
+  fi
+  if [ -n "$SESS_RUNTIME" ]; then XDG_RUNTIME_DIR=$SESS_RUNTIME; export XDG_RUNTIME_DIR; fi
+  if [ -n "$SESS_DISPLAY" ] && [ -z "${XAUTHORITY:-}" ]; then
+    _xa=$(xauth_file "${XDG_RUNTIME_DIR:-$SESS_RUNTIME}")
+    if [ -n "$_xa" ]; then
+      XAUTHORITY=$_xa; export XAUTHORITY
+      APPLIED_SESS="$APPLIED_SESS${APPLIED_SESS:+ }XAUTHORITY=$_xa"
+    fi
+  fi
+  return 0
+}
+
 start_app() {
   if [ ! -x "$BIN" ]; then
     die "Couldn't start Whisper Dictate — $(pretty "$BIN") is not installed."
   fi
   _p=$(running_pid)
   if [ -n "$_p" ]; then note "already running (pid $_p)"; return 0; fi
+  # No display in this process? Ask logind for this user's active graphical session and start the app there.
+  if ! apply_session_env; then
+    if [ -n "$SESS_TYPE" ]; then
+      die "Couldn't start Whisper Dictate — found the $SESS_TYPE session but not its display (no X socket and no wayland socket in ${XDG_RUNTIME_DIR:-the session's runtime dir})."
+    fi
+    die "Couldn't start Whisper Dictate — no active graphical session found for $(id -un 2>/dev/null) (log in on this machine's desktop, then try again)."
+  fi
+  if [ -n "$APPLIED_SESS" ]; then
+    note "no display in the helper's environment; using the active $SESS_TYPE session ($APPLIED_SESS)"
+  fi
   ensure_dir "$STATE"
   _args=""
   if [ "$1" = settings ]; then _args="--settings"; fi
-  # Detached: its own session, no terminal; DISPLAY / WAYLAND_DISPLAY / XDG_RUNTIME_DIR are inherited so the
-  # XWayland pill and the app's tray land in this session.
+  # Detached: its own session, no terminal; DISPLAY / WAYLAND_DISPLAY / XDG_RUNTIME_DIR are inherited (from above
+  # when the helper had none) so the pill, the tray and the typing land in this session.
   if have_cmd setsid; then
     setsid "$BIN" $_args >>"$LOGF" 2>&1 </dev/null &
   else
@@ -868,14 +1039,20 @@ start_app() {
   echo "$_pid" > "$PIDF" 2>/dev/null || true
   sleep 0.4
   if ! kill -0 "$_pid" 2>/dev/null && [ -z "$(running_pid)" ]; then
-    # A headless host (no display the app can use) is not an install failure: it starts with the session.
-    echo "note: the app exited immediately (no display?) — it will start with the session" >> "$LOGF"
-    note "no window yet (no display attached); it will start with the session"
+    # W1: a display was in place (this process's own, or the one just discovered), so "no display" cannot be the
+    # explanation any more: the app really died at launch. Say so, with the end of its log — never the old
+    # "no window yet (no display attached)" success.
     rm -f "$PIDF" 2>/dev/null || true
-    return 0
+    die "Couldn't start Whisper Dictate — it exited at once. Last lines of $(pretty "$LOGF"): $(log_tail)"
   fi
   note "started (pid $_pid)"
 }
+
+log_tail() {  # -> the last 3 lines of the app's log (one line, for an ERROR message)
+  if [ ! -f "$LOGF" ]; then printf '(no log yet)'; return 0; fi
+  tail -n 3 "$LOGF" 2>/dev/null | tr '\n' ' ' | sed 's/  */ /g; s/ $//' | cut -c 1-400
+}
+
 
 step_start() { start_app ""; }
 
@@ -887,17 +1064,36 @@ kde_settings_cmd() {  # the KDE shortcut editor, if this machine has one (test h
   return 0
 }
 
-step_open() {  # the card's manual fallback: KDE's own shortcut editor, never waited for
+step_open() {  # the card's manual fallback: KDE's own shortcut editor; spawned detached, then checked
   _kde=$(kde_settings_cmd)
   if [ -z "$_kde" ]; then
     die "Couldn't open the shortcut settings — systemsettings isn't installed."
   fi
+  # W7: the helper comes back from a reboot without a display, and the editor is pointless to spawn into nothing
+  # (it exited at once and the step still claimed it had opened). Same session discovery as Start.
+  if ! apply_session_env; then
+    if [ -n "$SESS_TYPE" ]; then
+      die "Couldn't open the shortcut settings — found the $SESS_TYPE session but not its display (no X socket and no wayland socket in ${XDG_RUNTIME_DIR:-the session's runtime dir}). Open System Settings → Shortcuts yourself."
+    fi
+    die "Couldn't open the shortcut settings — no active graphical session found for $(id -un 2>/dev/null). Open System Settings → Shortcuts yourself."
+  fi
   # Detached: its own session, output discarded, and the step returns as soon as it is spawned (a settings
-  # window stays open until the owner closes it). DISPLAY / WAYLAND_DISPLAY / XDG_RUNTIME_DIR are inherited.
+  # window stays open until the owner closes it). DISPLAY / WAYLAND_DISPLAY / XDG_RUNTIME_DIR were exported above.
   if have_cmd setsid; then
     setsid "$_kde" kcm_keys >/dev/null 2>&1 </dev/null &
   else
     "$_kde" kcm_keys >/dev/null 2>&1 </dev/null &
+  fi
+  _pid=$!
+  sleep 0.4
+  if ! kill -0 "$_pid" 2>/dev/null; then
+    # Gone already: either it handed the window to a running instance (exit 0 — opened) or it failed to open a
+    # window at all. Never claim success without asking.
+    wait "$_pid" 2>/dev/null
+    _rc=$?
+    if [ "$_rc" != 0 ]; then
+      die "Couldn't open the shortcut settings — $_kde kcm_keys exited with status $_rc (is a display available to the helper?). Open System Settings → Shortcuts yourself."
+    fi
   fi
   note "opened the keyboard shortcut settings ($_kde kcm_keys)"
 }

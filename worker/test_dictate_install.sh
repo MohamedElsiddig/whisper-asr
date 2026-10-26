@@ -22,6 +22,7 @@ kill_apps() {
 cleanup_all() {
   [ -f "$T/repo/run/helper.pid" ] && kill "$(cat "$T/repo/run/helper.pid")" 2>/dev/null
   kill_apps
+  for p in ${XSOCK_PIDS:-}; do kill "$p" 2>/dev/null; done
   sleep 0.2
   rm -rf "$T"
 }
@@ -53,6 +54,10 @@ cat > "$T/src/whisper-dictate" <<'EOF'
 # fake Whisper Dictate: remembers how it was started, then stays alive like the GTK app does
 VERSION="1.2"
 echo "$*" >> "$FAKE_APP_LOG"
+echo "DISPLAY=${DISPLAY:-}" >> "$FAKE_APP_ENV"
+echo "WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-}" >> "$FAKE_APP_ENV"
+echo "XAUTHORITY=${XAUTHORITY:-}" >> "$FAKE_APP_ENV"
+echo "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-}" >> "$FAKE_APP_ENV"
 echo $$ > "$FAKE_APP_PIDF"
 sleep 60
 EOF
@@ -72,12 +77,38 @@ export HOME="$T/home"
 export XDG_DATA_HOME="$T/home/.local/share" XDG_CONFIG_HOME="$T/home/.config" XDG_STATE_HOME="$T/home/.local/state"
 export XDG_RUNTIME_DIR="$T/run"          # never the owner's /run/user/…: the real app's pid file lives there
 mkdir -p "$T/run"
-unset DISPLAY WAYLAND_DISPLAY            # nothing here may try to open a window
+unset DISPLAY WAYLAND_DISPLAY XAUTHORITY   # nothing here may try to open a window or use the owner's X cookie
+
+# --- the owner's graphical session: a stub loginctl, so no test ever asks the real one or touches a display ---
+# worker/dictate-install.sh falls back to `loginctl` when its own environment has no DISPLAY/WAYLAND_DISPLAY (that
+# is how the helper comes back from a reboot as a systemd user service). The stub answers from fixture files.
+mkdir -p "$T/xsock"                      # empty: the host's real /tmp/.X11-unix must never leak into a test
+cat > "$T/bin/loginctl" <<'EOF'
+#!/bin/sh
+# stub loginctl: every call is recorded; list-sessions and show-session answer from the fixture files
+echo "$*" >> "${FAKE_LOGINCTL_CALLS:?}"
+case "${1:-}" in
+  list-sessions) cat "${FAKE_LOGINCTL_FIXTURE:?}.list" 2>/dev/null ;;
+  show-session) cat "${FAKE_LOGINCTL_FIXTURE:?}.${2:-}" 2>/dev/null ;;
+esac
+exit 0
+EOF
+chmod +x "$T/bin/loginctl"
+export DICTATE_LOGINCTL="$T/bin/loginctl" FAKE_LOGINCTL_CALLS="$T/loginctl.calls"
+export FAKE_LOGINCTL_FIXTURE="$T/sessions" DICTATE_X11_SOCKETS="$T/xsock"
+: > "$FAKE_LOGINCTL_CALLS"
+session_fixture() {  # [type] [display] [active] [state]: what the stub loginctl reports for session 2
+  printf ' 2 1000 %s seat0 tty2 user tty2 no -\n' "$(id -un)" > "$FAKE_LOGINCTL_FIXTURE.list"
+  printf 'Name=%s\nType=%s\nActive=%s\nState=%s\nDisplay=%s\nRuntimePath=%s\n' \
+    "$(id -un)" "${1-wayland}" "${3-yes}" "${4-active}" "${2-:0}" "$XDG_RUNTIME_DIR" > "$FAKE_LOGINCTL_FIXTURE.2"
+}
+session_fixture                          # default: an active wayland session on :0, like this machine's
 export HELPER_SETUP_SH="$T/repo/worker/stub-setup.sh" HELPER_DICTATE_SH="$T/repo/worker/dictate-install.sh"
 export HELPER_POLL_SEC=0.2 DICTATE_SRC="$T/src" DICTATE_KBUILDSYCOCA="$T/bin/kbuildsycoca6"
 export FAKE_APP_LOG="$T/app.log" FAKE_APP_PIDF="$T/app.pid" FAKE_SYCOCA_CALLS="$T/sycoca.calls"
+export FAKE_APP_ENV="$T/app.env"
 unset RUN_DIR
-: > "$FAKE_APP_LOG"; : > "$FAKE_SYCOCA_CALLS"
+: > "$FAKE_APP_LOG"; : > "$FAKE_SYCOCA_CALLS"; : > "$FAKE_APP_ENV"
 
 # --- nothing here may ever install a package ---
 # Enable now starts with the system-packages step. Every package manager is a recorder stub that is FIRST on PATH
@@ -173,7 +204,7 @@ fresh_home() {  # a clean slate: no app, no config, no entries (the helper must 
   kill_apps
   rm -rf "$T/home"
   mkdir -p "$T/home"
-  : > "$FAKE_APP_LOG"; : > "$FAKE_SYCOCA_CALLS"
+  : > "$FAKE_APP_LOG"; : > "$FAKE_SYCOCA_CALLS"; : > "$FAKE_APP_ENV"
   start_helper
 }
 
@@ -788,12 +819,49 @@ check "open_settings: kde_settings is published true" 'has "$H/dictate.json" "\"
 # the first installed one wins: systemsettings, then kcmshell6, then systemsettings5. Run directly with a PATH
 # that holds ONLY the one stub — the real binaries must be unreachable (a running helper keeps its own PATH).
 kde_step() {  # dir
-  HOME="$T/home" PATH="$1" /bin/sh "$T/repo/worker/dictate-install.sh" step open_settings open
+  # DISPLAY: this case is about which editor is chosen; the session discovery it needs is covered by the start cases
+  HOME="$T/home" DISPLAY=:0 PATH="$1" /bin/sh "$T/repo/worker/dictate-install.sh" step open_settings open
 }
 : > "$T/kde.calls"
 check "open_settings: falls back to kcmshell6" 'kde_step "$T/bin6" && sleep 0.2 && has "$T/kde.calls" "^kcmshell6 kcm_keys$"'
 : > "$T/kde.calls"
 check "open_settings: falls back to systemsettings5" 'kde_step "$T/bin5" && sleep 0.2 && has "$T/kde.calls" "^systemsettings5 kcm_keys$"'
+# W7: the helper comes back from a reboot without DISPLAY. The editor needs the session's display too, and a step
+# that could not open anything must say so instead of claiming it did.
+cat > "$T/kde/session-editor" <<EOF
+#!/bin/sh
+printf 'DISPLAY=%s\nWAYLAND_DISPLAY=%s\n' "\${DISPLAY:-}" "\${WAYLAND_DISPLAY:-}" >> "$T/kde.env"
+exit "\${FAKE_KDE_RC:-0}"
+EOF
+chmod +x "$T/kde/session-editor"
+session_fixture wayland :0
+open_stop() { HOME="$T/home" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" stop >/dev/null 2>&1; }
+: > "$T/kde.env"
+open_stop
+out=$(env -u DISPLAY -u WAYLAND_DISPLAY HOME="$T/home" DICTATE_SRC="$T/src" \
+  DICTATE_KDE_SETTINGS="$T/kde/session-editor" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+  /bin/sh "$T/repo/worker/dictate-install.sh" step open_settings open 2>&1); rc=$?
+check "open_settings: no DISPLAY + an active session -> the editor is opened on the session's display" \
+  '[ "$rc" = 0 ] && printf "%s\n" "$out" | grep -q "opened the keyboard shortcut settings" && has "$T/kde.env" "^DISPLAY=:0$"' \
+  "rc=$rc out=$out env=$(cat "$T/kde.env" 2>/dev/null)"
+: > "$T/kde.env"
+open_stop
+out=$(env -u DISPLAY -u WAYLAND_DISPLAY FAKE_KDE_RC=3 HOME="$T/home" DICTATE_SRC="$T/src" \
+  DICTATE_KDE_SETTINGS="$T/kde/session-editor" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+  /bin/sh "$T/repo/worker/dictate-install.sh" step open_settings open 2>&1); rc=$?
+check "open_settings: an editor that exits at once is a failure, not a claim that it opened" \
+  '[ "$rc" != 0 ] && printf "%s\n" "$out" | grep -q "exited with status 3" && ! printf "%s\n" "$out" | grep -q "opened the keyboard shortcut settings"' \
+  "rc=$rc out=$out"
+: > "$T/kde.env"
+printf '' > "$FAKE_LOGINCTL_FIXTURE.list"
+open_stop
+out=$(env -u DISPLAY -u WAYLAND_DISPLAY HOME="$T/home" DICTATE_SRC="$T/src" \
+  DICTATE_KDE_SETTINGS="$T/kde/session-editor" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+  /bin/sh "$T/repo/worker/dictate-install.sh" step open_settings open 2>&1); rc=$?
+check "open_settings: no active session -> fails honestly and spawns nothing" \
+  '[ "$rc" != 0 ] && printf "%s\n" "$out" | grep -q "no active graphical session found" && [ ! -s "$T/kde.env" ]' \
+  "rc=$rc out=$out"
+session_fixture
 check "open_settings: an unknown mode is refused" '! HOME="$T/home" /bin/sh "$T/repo/worker/dictate-install.sh" step bogus open'
 # no editor installed: the step fails and says exactly why (through the helper's error path)
 stop_helper
@@ -846,6 +914,150 @@ rm -f "$HOME/.local/state/whisper-asr/dictate.pid"  # force the process-table fa
 check "stop: finds and stops the app without its pidfile" \
   'HOME="$T/home" DICTATE_SRC="$T/src" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" stop | grep -q "stopped (pid" && app_gone' \
   "$(ps -eo args= | grep -F "$APP_BIN" | grep -v "grep -F")"
+
+# =========================================================== Start from a helper that has no display (P8 close-out)
+# The helper runs as a systemd *user* service, so after a reboot it has no DISPLAY/WAYLAND_DISPLAY: Start used to
+# report "no window yet (no display attached)" and the owner had to launch the app by hand. It now asks loginctl for
+# this user's own active session. Nothing real is opened here: loginctl is the stub above and "the app" is the fake
+# one installed by the previous cases, which records the display it was handed.
+start_step() {  # command...: the installer's start, with the app stopped first (usually `env -u … sh … start`)
+  HOME="$T/home" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" stop >/dev/null 2>&1
+  : > "$FAKE_APP_ENV"; : > "$FAKE_LOGINCTL_CALLS"
+  "$@"
+}
+# (a) no DISPLAY, and loginctl reports an active wayland session whose Display is :0
+session_fixture wayland :0
+out=$(start_step env -u DISPLAY -u WAYLAND_DISPLAY HOME="$T/home" DICTATE_SRC="$T/src" \
+  XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" start 2>&1)
+check "start: no DISPLAY + an active session -> the app is launched on the session's display" \
+  'printf "%s\n" "$out" | grep -q "started (pid" && has "$FAKE_APP_ENV" "^DISPLAY=:0$" && ! app_gone' \
+  "out: $out | env: $(cat "$FAKE_APP_ENV" 2>/dev/null)"
+check "start: the log names the discovered session (the card shows the log tail)" \
+  'printf "%s\n" "$out" | grep -q "using the active wayland session (DISPLAY=:0"' "$out"
+check "start: discovery went through loginctl, only for this user" \
+  'has "$FAKE_LOGINCTL_CALLS" "^list-sessions --no-legend$" && has "$FAKE_LOGINCTL_CALLS" "^show-session 2 "'
+# (b) no active session at all: an honest failure, and nothing was launched
+printf '' > "$FAKE_LOGINCTL_FIXTURE.list"
+out=$(start_step env -u DISPLAY -u WAYLAND_DISPLAY HOME="$T/home" DICTATE_SRC="$T/src" \
+  XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" start 2>&1); rc=$?
+check "start: no active session -> fails with the honest message" \
+  '[ "$rc" != 0 ] && printf "%s\n" "$out" | grep -q "no active graphical session found"' "rc=$rc out=$out"
+check "start: no active session -> nothing was launched" 'app_gone && [ ! -s "$FAKE_APP_ENV" ]'
+# (c) a DISPLAY this process already has always wins over discovery
+session_fixture wayland :0
+out=$(start_step env -u WAYLAND_DISPLAY DISPLAY=:9 HOME="$T/home" DICTATE_SRC="$T/src" \
+  XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" start 2>&1)
+check "start: an inherited DISPLAY wins over the discovered session" \
+  'printf "%s\n" "$out" | grep -q "started (pid" && has "$FAKE_APP_ENV" "^DISPLAY=:9$" && ! has "$FAKE_APP_ENV" "^DISPLAY=:0$"' \
+  "env: $(cat "$FAKE_APP_ENV" 2>/dev/null)"
+check "start: nothing is discovered when a display is already there" '! has "$FAKE_LOGINCTL_CALLS" "list-sessions"'
+# (d) wayland session without Display: WAYLAND_DISPLAY comes from the newest wayland-* socket in its runtime dir
+session_fixture wayland ""
+: > "$T/run/wayland-9"; sleep 0.05; : > "$T/run/wayland-1"; : > "$T/run/wayland-1.lock"
+out=$(start_step env -u DISPLAY -u WAYLAND_DISPLAY HOME="$T/home" DICTATE_SRC="$T/src" \
+  XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" start 2>&1)
+check "start: WAYLAND_DISPLAY is the newest wayland-* socket in the session's runtime dir" \
+  'has "$FAKE_APP_ENV" "^WAYLAND_DISPLAY=wayland-1$" && ! has "$FAKE_APP_ENV" "wayland-9" && ! has "$FAKE_APP_ENV" "\.lock"' \
+  "env: $(cat "$FAKE_APP_ENV" 2>/dev/null)"
+check "start: a wayland session with no X socket gets no made-up DISPLAY" 'has "$FAKE_APP_ENV" "^DISPLAY=$"'
+rm -f "$T/run/wayland-9" "$T/run/wayland-1" "$T/run/wayland-1.lock"
+# (e) wayland with XWayland running: DISPLAY comes from the X socket (typing falls back to xdotool, which needs it)
+# The listener must outlive the check: a socket file left by a process that has exited is the stale case below.
+XSOCK_PIDS=""
+xsock_up() {  # path: a live X-like socket (a background listener; nothing speaks the X protocol on it)
+  python3 -c 'import socket, sys, time
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(sys.argv[1]); s.listen(16)
+time.sleep(300)' "$1" &
+  XSOCK_PIDS="$XSOCK_PIDS $!"
+  wait_for 5 test -S "$1"
+}
+xsock_stale() {  # path: the file a dead X server leaves behind (bound once, nothing listening now)
+  python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(sys.argv[1])' "$1"
+}
+session_fixture wayland ""
+xsock_up "$T/xsock/X0"
+out=$(start_step env -u DISPLAY -u WAYLAND_DISPLAY HOME="$T/home" DICTATE_SRC="$T/src" \
+  XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" start 2>&1)
+check "start: a wayland session with XWayland also gets DISPLAY=:0 (xdotool typing needs it)" \
+  'has "$FAKE_APP_ENV" "^DISPLAY=:0$"' "env: $(cat "$FAKE_APP_ENV" 2>/dev/null) out: $out"
+rm -f "$T/xsock/X0"
+# W2: a socket file outlives the X server that made it — a stale one must not be exported
+xsock_stale "$T/xsock/X0"
+out=$(start_step env -u DISPLAY -u WAYLAND_DISPLAY HOME="$T/home" DICTATE_SRC="$T/src" \
+  XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" start 2>&1)
+check "start: a stale X socket nothing answers on is not exported" \
+  '! has "$FAKE_APP_ENV" "^DISPLAY=:" && printf "%s\n" "$out" | grep -q "found the wayland session but not its display"' \
+  "env: $(cat "$FAKE_APP_ENV" 2>/dev/null) out: $out"
+rm -f "$T/xsock/X0"
+# W2: the newest answering socket wins, never the alphabetically first one
+xsock_up "$T/xsock/X0"
+sleep 0.05
+xsock_up "$T/xsock/X4"
+out=$(start_step env -u DISPLAY -u WAYLAND_DISPLAY HOME="$T/home" DICTATE_SRC="$T/src" \
+  XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" start 2>&1)
+check "start: the newest X socket is the display (not the alphabetically first one)" \
+  'has "$FAKE_APP_ENV" "^DISPLAY=:4$"' "env: $(cat "$FAKE_APP_ENV" 2>/dev/null) out: $out"
+rm -f "$T/xsock/X4"
+sleep 0.05
+xsock_stale "$T/xsock/X7"                    # newer than :0, and dead
+out=$(start_step env -u DISPLAY -u WAYLAND_DISPLAY HOME="$T/home" DICTATE_SRC="$T/src" \
+  XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" start 2>&1)
+check "start: a newer dead socket falls back to the one that answers" \
+  'has "$FAKE_APP_ENV" "^DISPLAY=:0$"' "env: $(cat "$FAKE_APP_ENV" 2>/dev/null) out: $out"
+rm -f "$T/xsock/X7"
+# W2: with nothing able to verify the socket (no python, no xdotool) the display is not guessed
+out=$(start_step env -u DISPLAY -u WAYLAND_DISPLAY HOME="$T/home" DICTATE_SRC="$T/src" \
+  DICTATE_PYTHON=/nonexistent/python3 PATH="$T/tools" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+  /bin/sh "$T/repo/worker/dictate-install.sh" start 2>&1)
+check "start: an unverifiable X socket is not exported (Wayland-only, no invented DISPLAY)" \
+  '! has "$FAKE_APP_ENV" "^DISPLAY=:" && printf "%s\n" "$out" | grep -q "found the wayland session but not its display"' \
+  "env: $(cat "$FAKE_APP_ENV" 2>/dev/null) out: $out"
+rm -f "$T/xsock/X0"
+# (f) the X cookie: without it an X11 client is refused ("Authorization required"), which is how the first version
+# of this fix failed live — the app forces GDK_BACKEND=x11 for its always-on-top pill.
+session_fixture wayland :0
+: > "$T/run/xauth_kde"
+out=$(start_step env -u DISPLAY -u WAYLAND_DISPLAY HOME="$T/home" DICTATE_SRC="$T/src" \
+  XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" start 2>&1)
+check "start: the session's X cookie is handed to the app" \
+  'has "$FAKE_APP_ENV" "^XAUTHORITY=$T/run/xauth_kde$"' "env: $(cat "$FAKE_APP_ENV" 2>/dev/null)"
+check "start: the log shows the cookie it used" \
+  'printf "%s\n" "$out" | grep -q "XAUTHORITY=$T/run/xauth_kde"' "$out"
+rm -f "$T/run/xauth_kde"
+: > "$T/home/.Xauthority"
+out=$(start_step env -u DISPLAY -u WAYLAND_DISPLAY HOME="$T/home" DICTATE_SRC="$T/src" \
+  XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" start 2>&1)
+check "start: ~/.Xauthority is the fallback when the runtime dir has no cookie" \
+  'has "$FAKE_APP_ENV" "^XAUTHORITY=$T/home/.Xauthority$"' "env: $(cat "$FAKE_APP_ENV" 2>/dev/null)"
+rm -f "$T/home/.Xauthority"
+# an inherited XAUTHORITY is never replaced by the discovered one
+: > "$T/run/xauth_kde"
+out=$(start_step env -u DISPLAY -u WAYLAND_DISPLAY XAUTHORITY=/some/where/xauth HOME="$T/home" DICTATE_SRC="$T/src" \
+  XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" start 2>&1)
+check "start: an inherited XAUTHORITY wins over the session's cookie" \
+  'has "$FAKE_APP_ENV" "^XAUTHORITY=/some/where/xauth$"' "env: $(cat "$FAKE_APP_ENV" 2>/dev/null)"
+rm -f "$T/run/xauth_kde"
+# W1: a display WAS found (this process's own or the discovered one), so "no display" cannot be the explanation —
+# the app really died at launch. The step must fail with the end of its log, never report the old lenient success.
+cp "$APP_BIN" "$T/app.bin.bak"
+cat > "$APP_BIN" <<EOF
+#!/bin/sh
+echo "fatal: cannot open the display" >&2
+exit 1
+EOF
+chmod +x "$APP_BIN"
+: > "$HOME/.local/state/whisper-asr/dictate.log"
+out=$(start_step env -u DISPLAY -u WAYLAND_DISPLAY HOME="$T/home" DICTATE_SRC="$T/src" \
+  XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" start 2>&1); rc=$?
+check "start: an app that dies at launch is an honest failure, with its log tail" \
+  '[ "$rc" != 0 ] && printf "%s\n" "$out" | grep -q "exited at once" && printf "%s\n" "$out" | grep -q "cannot open the display"' \
+  "rc=$rc out=$out"
+check "start: that failure never claims a window or a session start" \
+  '! printf "%s\n" "$out" | grep -q "no window yet" && ! printf "%s\n" "$out" | grep -qE "(^| )started \(pid"' "$out"
+cp "$T/app.bin.bak" "$APP_BIN"
+HOME="$T/home" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /bin/sh "$T/repo/worker/dictate-install.sh" stop >/dev/null 2>&1
+session_fixture                          # the later cases use the default session again
 
 # =========================================================== an installer that does not publish the field yet
 # Defensive: the helper appends the default so the card always has a code to render, even against older state.

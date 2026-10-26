@@ -221,6 +221,68 @@ out=$(helper stop)
 check "stop" 'echo "$out" | grep -q "host helper stopped" && [ ! -e "$T/repo/run/helper.pid" ] && [ ! -e "$H/alive" ]'
 check "stop when stopped" 'helper stop | grep -q "not running"'
 
+# --- scripts/install-helper-service.sh: the service inherits the session's display (P8 close-out) ---
+# A systemd user service is not given DISPLAY/WAYLAND_DISPLAY, so a Start from the dictation card after a reboot
+# found no window. The installer now imports them into the user manager's environment. Everything here is a
+# scratch copy: its own ROOT (so its stub helper is the only helper it can start or stop), its own HOME (the unit
+# is written there) and a recorder stubbed systemctl — the owner's user manager is never touched.
+mkdir -p "$T/svcrepo/scripts" "$T/svcrepo/worker" "$T/svcbin" "$T/svchome"
+cp "$(dirname "$SRC")/../scripts/install-helper-service.sh" "$T/svcrepo/scripts/"
+cat > "$T/svcrepo/worker/host-helper.sh" <<'EOF'
+#!/bin/sh
+echo "helper $*" >> "${FAKE_HELPER_CALLS:?}"
+exit 0
+EOF
+cat > "$T/svcbin/systemctl" <<'EOF'
+#!/bin/sh
+echo "$*" >> "${FAKE_SYSTEMCTL_CALLS:?}"
+case "$*" in
+  "--user import-environment"*) exit "${FAKE_IMPORT_RC:-0}" ;;
+esac
+exit 0
+EOF
+chmod +x "$T/svcrepo/worker/host-helper.sh" "$T/svcbin/systemctl"
+export FAKE_HELPER_CALLS="$T/helper.calls" FAKE_SYSTEMCTL_CALLS="$T/systemctl.calls"
+UNIT="$T/svchome/.config/systemd/user/whisper-asr-helper.service"
+svc_install() {  # env-prefix...: the scratch installer, with the stub systemctl first on PATH
+  "$@" PATH="$T/svcbin:$PATH" HOME="$T/svchome" sh "$T/svcrepo/scripts/install-helper-service.sh"
+}
+: > "$T/systemctl.calls"; : > "$T/helper.calls"
+out=$(svc_install env DISPLAY=:0 WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=KDE 2>&1); rc=$?
+check "service: installs and starts the unit with a session present" \
+  '[ "$rc" = 0 ] && [ -f "$UNIT" ] && has "$T/systemctl.calls" "^--user start whisper-asr-helper.service$"' "rc=$rc out=$out"
+check "service: imports the session environment into the user manager" \
+  'has "$T/systemctl.calls" "^--user import-environment DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP$"' "$(cat "$T/systemctl.calls")"
+check "service: the import happens before the unit starts" \
+  '[ "$(grep -n -- "--user import-environment" "$T/systemctl.calls" | cut -d: -f1)" -lt "$(grep -n -- "--user start whisper-asr-helper.service" "$T/systemctl.calls" | cut -d: -f1)" ]' \
+  "$(cat "$T/systemctl.calls")"
+check "service: the log says what was imported" 'echo "$out" | grep -q "imported DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP"'
+check "service: the unit itself is unchanged (no display baked into it)" \
+  '! has "$UNIT" "Environment=DISPLAY" && ! has "$UNIT" "Environment=WAYLAND_DISPLAY" && has "$UNIT" "^ExecStart=/bin/sh .*worker/host-helper.sh run$"'
+# only DISPLAY set: only that name is imported (an absent variable is never sent as an empty one)
+: > "$T/systemctl.calls"
+svc_install env -u WAYLAND_DISPLAY -u XDG_CURRENT_DESKTOP DISPLAY=:1 >/dev/null 2>&1 || true
+check "service: only the variables that exist are imported" \
+  'has "$T/systemctl.calls" "^--user import-environment DISPLAY$" && ! has "$T/systemctl.calls" "WAYLAND_DISPLAY"' \
+  "$(cat "$T/systemctl.calls")"
+# no session at all (ssh, a tty, make up from a cron): no import, and the install still succeeds
+: > "$T/systemctl.calls"; rm -f "$UNIT"
+env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_CURRENT_DESKTOP PATH="$T/svcbin:$PATH" HOME="$T/svchome" \
+  sh "$T/svcrepo/scripts/install-helper-service.sh" >"$T/svc.none" 2>&1; rc=$?
+check "service: no session -> the install still succeeds" \
+  '[ "$rc" = 0 ] && [ -f "$UNIT" ] && has "$T/systemctl.calls" "^--user start whisper-asr-helper.service$"' \
+  "$(cat "$T/svc.none")"
+check "service: no session -> nothing is imported, and the log says so" \
+  '! has "$T/systemctl.calls" "import-environment" && has "$T/svc.none" "no session display to import"' \
+  "$(cat "$T/systemctl.calls")"
+# the import itself fails (a user manager that refuses it): the install must not fail with it
+export FAKE_IMPORT_RC=1
+out=$(svc_install env DISPLAY=:0 2>&1); rc=$?
+unset FAKE_IMPORT_RC
+check "service: a failing import never fails the install" \
+  '[ "$rc" = 0 ] && [ -f "$UNIT" ] && has "$T/systemctl.calls" "^--user start whisper-asr-helper.service$" && echo "$out" | grep -q "could not import"' \
+  "rc=$rc out=$out"
+
 # --- change 42i (dictation setup card): worker/dictate-install.sh, driven by this helper in its own temp HOME ---
 # Its own script so the installer cases stay readable; it exits non-zero when anything fails.
 if ! sh "$(dirname "$SRC")/test_dictate_install.sh"; then
