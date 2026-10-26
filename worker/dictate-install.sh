@@ -32,7 +32,8 @@
 # stub it in tests, never run the real one against a throwaway HOME; DICTATE_DBUS_SEND (default dbus-send),
 # DICTATE_KWRITECONFIG (default kwriteconfig6) and DICTATE_KREADCONFIG (default kreadconfig6) are the
 # KGlobalAccel rebind's tools — always stub all three in tests, or a test would rewrite the owner's live
-# shortcuts; DICTATE_UMASK_PROBE=<path> (test)
+# shortcuts; DICTATE_KDE_SETTLE_SEC (test: wall-clock seconds a rebind keeps re-sending a chord while KGlobalAccel
+# has not re-read a just-created entry, default 10); DICTATE_UMASK_PROBE=<path> (test)
 # records the mode of each temp file while it is being written; DICTATE_PKG (package manager),
 # DICTATE_PYTHON (the interpreter that must import gi/Gtk), DICTATE_PKEXEC (the graphical elevator) and
 # DICTATE_PKG_DRY_RUN=1 (print the install command instead of running it) are the system-packages step's hooks —
@@ -263,11 +264,12 @@ chord_or() {  # requested existing-chord default -> the first usable chord
 }
 
 # --- shortcuts ---
-# 1-4 modifiers from {Meta, Ctrl, Alt, Shift} (no duplicates) + exactly one final key ([A-Za-z0-9] or F1-F24),
-# at most 40 characters. A chord may also be a single *safe* key with no modifier at all: F1-F24, Print, Pause
-# or ScrollLock. Those keys never type a character, so a solo press cannot leak text; letters, digits,
-# Space/Enter/Tab and the modifiers themselves always need a modifier (owner, 2026-10-27). Anything else is
-# refused before a file is written.
+# 1-4 modifiers from {Meta, Ctrl, Alt, Shift} (no duplicates) + exactly one final key ([A-Za-z0-9], F1-F24,
+# Print, Pause or ScrollLock), at most 40 characters. A chord may also be a single *safe* key with no modifier at
+# all: F1-F24, Print, Pause or ScrollLock. Those keys never type a character, so a solo press cannot leak text;
+# letters, digits, Space/Enter/Tab and the modifiers themselves always need a modifier (owner, 2026-10-27).
+# Anything else is refused before a file is written. The key is the **last** part: a modifier after it
+# (`Print+Ctrl`, `D+Ctrl`) is refused, which is what the app's grammar says too.
 # Matching is case-insensitive: the app accepts `f8`/`meta+alt+d` too, and a chord it 202s must never be refused
 # here afterwards. The value is written into the entry exactly as given — the app sends the canonical spelling
 # (`F8`, `Meta+Alt+D`) — and the Qt key lookup (qt_chord_int) folds case the same way, so a lowercase chord still
@@ -285,6 +287,7 @@ valid_chord() {
     [ -n "$_part" ] || return 1                             # "Meta++", "+A"
     case "$_part" in
       meta|ctrl|alt|shift)
+        [ -z "$_key" ] || return 1                          # "Print+Ctrl", "D+Ctrl": the key must be the last part
         case " $_mods " in *" $_part "*) return 1 ;; esac   # "Meta+Meta+A"
         _mods="$_mods $_part" ;;
       *)
@@ -385,8 +388,11 @@ kde_now() {  # entry-path -> the first key int KGlobalAccel reports for it (empt
 }
 
 kde_erase() {  # entry-path: stop this entry firing at all (a pre-fix install kept a chord on it)
-  [ -f "$1" ] || return 0
-  # Only a registration that exists is released: a read never creates one, a set on an unknown component would.
+  # The .desktop file is deliberately NOT required: uninstall removes all three entries before its shortcuts step
+  # runs, and the grab outlives its entry in KGlobalAccel — so Meta+Ctrl+D / Meta+Alt+T stayed held by components
+  # that no longer existed until sign-out and could not be reused (found in review, 2026-10-27). The action id is
+  # built from the fixed entry name (kde_action_id falls back to the basename), so the release works without it.
+  # Only a registration that exists is released: a read never creates one.
   if [ -n "$(kde_now "$1")" ]; then kde_set "$1" 0; fi
   kde_forget "$1"
 }
@@ -431,18 +437,39 @@ kde_bind() {  # entry-path chord: set the live key, then record it so no previou
   return 0
 }
 
-kde_verify() {  # entry-path chord: read the key back, rebind once when it did not take
+kde_verify() {  # entry-path chord: read the key back, rebind (retrying briefly) until KGlobalAccel takes it
   _kvi=$(qt_chord_int "$2") || return 0
+  # The deadline covers the whole read-back, not just the retries: a reachable-but-wedged KGlobalAccel makes every
+  # call sit on its 3 s timeout, and a budget counted in passes would hold this step for minutes while every other
+  # action 409s. Wall clock, per entry (the pair is verified one chord at a time).
+  _kvstart=$(date +%s)
+  _kvdeadline=$(( _kvstart + ${DICTATE_KDE_SETTLE_SEC:-10} ))
   [ "$(kde_now "$1")" = "$_kvi" ] && return 0
   # KGlobalAccel drops a key that still belongs to the other entry: swapping the two chords drops the first one on
   # the first pass, because the entry it moves away from has not been rebound yet. One second pass settles both.
   kde_bind "$1" "$2"
   _kvnow=$(kde_now "$1")
-  if [ "$_kvnow" != "$_kvi" ]; then
-    note "shortcuts: KGlobalAccel reports ${_kvnow:-nothing} for ${1##*/} — $2 applies at the next sign-in"
-    return 1
+  # Still nothing at all: KGlobalAccel only dropped this action because its .desktop entry was (re)created, and a set
+  # sent before it has re-read the menu cache is accepted with an empty reply (no error, nothing bound — measured
+  # live on KWin 6.8.1, 2026-10-27: the action came back 2-5 s after the entries were rewritten). That is how the
+  # ordinary turn_off → enable path ended at "applies at the next sign-in" while both steps said done. The chord is
+  # re-sent every second, per entry, until KDE takes it or the deadline passes.
+  _kvw=0
+  while [ -z "$_kvnow" ] && [ "$(date +%s)" -lt "$_kvdeadline" ]; do
+    _kvw=$((_kvw + 1))
+    sleep 1
+    kde_bind "$1" "$2"
+    _kvnow=$(kde_now "$1")
+  done
+  if [ "$_kvnow" = "$_kvi" ]; then
+    if [ "$_kvw" -gt 0 ]; then
+      _kvsecs=$(( $(date +%s) - _kvstart ))
+      note "shortcuts: ${1##*/} took $2 after ${_kvsecs}s (KGlobalAccel re-read the entry)"
+    fi
+    return 0
   fi
-  return 0
+  note "shortcuts: KGlobalAccel reports ${_kvnow:-nothing} for ${1##*/} — $2 applies at the next sign-in"
+  return 1
 }
 
 kde_rebind_available() {  # 0 when the live rebind can run; sets REBIND_WHY when it cannot
@@ -490,12 +517,15 @@ clear_shortcuts() {  # turn_off/uninstall: release both chords and forget their 
   if ! kde_rebind_available; then
     note "shortcuts: live rebind skipped ($REBIND_WHY) — nothing was released"
     if [ "$REBIND_WHY" != "not a KDE session" ]; then
-      for _rbe in "$ENTRY" "$DENTRY" "$TENTRY"; do [ -f "$_rbe" ] && kde_forget "$_rbe"; done
+      # The forgotten override is read from kglobalshortcutsrc by its fixed entry name, so the .desktop files are
+      # not needed (uninstall removes them first) — a stale chord must not come back at the next sign-in.
+      for _rbe in "$ENTRY" "$DENTRY" "$TENTRY"; do kde_forget "$_rbe"; done
     fi
     return 0
   fi
+  # No existence check: see kde_erase — uninstall's menu_entry step already deleted the entries, and their grabs
+  # must still be released or the owner cannot use those chords again until sign-out.
   for _cle in "$ENTRY" "$DENTRY" "$TENTRY"; do
-    [ -f "$_cle" ] || continue
     kde_erase "$_cle"
   done
   return 0

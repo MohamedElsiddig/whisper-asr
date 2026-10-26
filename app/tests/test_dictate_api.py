@@ -177,7 +177,13 @@ async def test_canonicalisation_is_the_same_on_enable(h, helper):
 @pytest.mark.parametrize("raw, canon", [
     ("f8", "F8"), ("F8", "F8"), ("f24", "F24"), (" print ", "Print"), ("pause", "Pause"),
     ("SCROLLLOCK", "ScrollLock"),
-    (" Ctrl+Shift+f5 ", "Ctrl+Shift+f5"),      # a modifier chord keeps its spelling (only trimmed)
+    (" Ctrl+Shift+f5 ", "Ctrl+Shift+f5"),      # a modifier chord keeps its modifiers as typed (only trimmed)
+    ("Ctrl+Print", "Ctrl+Print"),              # a safe key after a modifier is a chord, spelled as it arrived
+    ("Meta+Alt+Pause", "Meta+Alt+Pause"), ("Ctrl+ScrollLock", "Ctrl+ScrollLock"),
+    ("Ctrl+PRINT", "Ctrl+Print"),              # the key is canonicalised even in a modifier chord ...
+    ("Ctrl+ScrollLOCK", "Ctrl+ScrollLock"),
+    ("meta+alt+pause", "meta+alt+Pause"),      # ... while the modifiers keep their case and their order
+    ("Ctrl+F8", "Ctrl+F8"), ("ctrl+SHIFT+f5", "ctrl+SHIFT+f5"),   # an F-key keeps the case it arrived in
     ("Meta+Alt+D", "Meta+Alt+D"), ("a", "a"),
 ])
 def test_canonical_chord(raw, canon):
@@ -195,6 +201,28 @@ async def test_solo_safe_keys_are_whole_shortcuts(h, helper):
         assert r.status_code == 202, (chord, r.text)
         (req,) = helper.requests()
         os.remove(os.path.join(helper.req, req))
+
+
+async def test_a_safe_key_after_a_modifier_is_an_ordinary_chord(h, helper):
+    """`Ctrl+Print` is what the recorder (dictate_core.parse_chord) produces and what the installer's valid_chord
+    accepts; the app 422'd it before, so a chord its own recorder made was refused with a contradicting sentence.
+    A hand-typed `Ctrl+PRINT` is accepted too and sent with KDE's spelling of the key."""
+    helper.alive()
+    for chord, sent in (("Ctrl+Print", "Ctrl+Print"), ("Meta+Alt+Pause", "Meta+Alt+Pause"),
+                        ("Ctrl+ScrollLock", "Ctrl+ScrollLock"), ("Ctrl+PRINT", "Ctrl+Print")):
+        r = await h.client.post("/api/dictate/actions",
+                                json={"action": "set_shortcuts", "shortcuts": {"dictate": chord, "translate": "F9"}})
+        assert r.status_code == 202, (chord, r.text)
+        (req,) = helper.requests()
+        body = helper.request(req[:-5])
+        assert body["shortcuts"]["dictate"] == sent, (chord, body)
+        os.remove(os.path.join(helper.req, req))
+    # `meta+alt+pause` canonicalises to `meta+alt+Pause` (see test_canonical_chord) but is then refused: the modifier
+    # half is matched case-sensitively, so modifiers must be spelled Meta/Ctrl/Alt/Shift.
+    r = await h.client.post("/api/dictate/actions",
+                            json={"action": "set_shortcuts", "shortcuts": {"dictate": "meta+alt+pause",
+                                                                          "translate": "F9"}})
+    assert r.status_code == 422 and "meta+alt+Pause" in r.json()["error"], r.text
 
 
 async def test_solo_keys_that_would_type_something_are_refused(h, helper):
@@ -227,12 +255,16 @@ async def test_a_refused_chord_names_the_rule(h, helper):
     # 1-4 modifiers, no duplicates, then one key
     ("Ctrl+F8", True), ("Meta+Ctrl+D", True), ("Ctrl+Shift+F5", True), ("Meta+Alt+Shift+Ctrl+A", True),
     ("Ctrl+9", True), ("Meta+f12", True),
+    # a safe key after modifiers is an ordinary chord (the installer and dictate_core already accept these; the
+    # app used to 422 them, so the recorder produced chords the app itself refused)
+    ("Ctrl+Print", True), ("Meta+Alt+Pause", True), ("Ctrl+ScrollLock", True),
+    ("Meta+Alt+Shift+Ctrl+ScrollLock", True),
     # refused: a solo key that types, is not a shortcut, or does not exist
     ("a", False), ("A", False), ("1", False), ("Space", False), ("Enter", False), ("Tab", False),
     ("Escape", False), ("Ctrl", False), ("Meta", False), ("F0", False), ("F25", False), ("", False),
     # refused: malformed chords
     ("Ctrl+F8+", False), ("+A", False), ("Meta++A", False), ("Ctrl+Meta+Alt+Shift+F1+A", False),
-    ("Ctrl+F8;rm -rf /", False),
+    ("Ctrl+F8;rm -rf /", False), ("Print+Ctrl", False),
 ])
 def test_valid_chord_grammar(chord, ok):
     """The app's copy of the installer's grammar (worker/dictate-install.sh valid_chord), unit-level."""
@@ -249,7 +281,7 @@ def test_valid_chord_rejects_non_strings_and_long_values():
 async def test_chords_the_helper_would_refuse(h, helper):
     helper.alive()
     for chord in ("Meta+Alt+D", "Ctrl+Shift+T", "Meta+F12", "Shift+F24", "Ctrl+9", "Ctrl+F8", "Meta+Ctrl+D",
-                  "Ctrl+Shift+F5"):
+                  "Ctrl+Shift+F5", "Ctrl+Print", "Meta+Alt+Pause", "Ctrl+ScrollLock"):
         r = await h.client.post("/api/dictate/actions",
                                 json={"action": "set_shortcuts", "shortcuts": {"dictate": chord, "translate": "Meta+Alt+T"}})
         assert r.status_code == 202, (chord, r.text)

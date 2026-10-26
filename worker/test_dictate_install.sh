@@ -94,9 +94,21 @@ esac
 method=$(printf '%s' "$*" | sed -n 's/.*org\.kde\.KGlobalAccel\.\([A-Za-z]*\).*/\1/p')
 entry=$(printf '%s' "$*" | sed -n 's/.*array:string:\([^,]*\),.*/\1/p')
 key=$(printf '%s' "$*" | sed -n 's/.*array:int32:\([0-9][0-9]*\).*/\1/p')
-if [ -n "${key:-}" ]; then echo "dbus $method $entry $key" >> "${FAKE_SEQ:?}"; else echo "dbus $method $entry" >> "${FAKE_SEQ:?}"; fi
+if [ -n "${key:-}" ]; then echo "dbus $method $entry $key" >> "${FAKE_SEQ:?}"
+elif [ -n "${entry:-}" ]; then echo "dbus $method $entry" >> "${FAKE_SEQ:?}"
+else echo "dbus $method" >> "${FAKE_SEQ:?}"; fi
 case "$method" in
   setShortcut)
+    # FAKE_DBUS_SET_REFUSALS=n: the entry's action is not in KGlobalAccel's table yet, so the first n non-zero sets
+    # are accepted with an empty reply and bind nothing — measured live on KWin 6.8.1 (2026-10-27) after turn_off
+    # deleted the .desktop entries: no D-Bus error, no key, until KGlobalAccel had re-read the entries.
+    _r=$(cat "${FAKE_DBUS_KEYS:?}/$entry.refusals" 2>/dev/null || echo 0)
+    if [ "${FAKE_DBUS_SET_REFUSALS:-0}" -gt 0 ] && [ "${key:-0}" != 0 ] && [ "$_r" -lt "$FAKE_DBUS_SET_REFUSALS" ]; then
+      printf '%s' "$((_r + 1))" > "$FAKE_DBUS_KEYS/$entry.refusals"
+      : > "$FAKE_DBUS_KEYS/$entry"               # the action is not there: it holds no key at all
+      printf '   array [\n   ]\n'
+      exit 0
+    fi
     held=""
     if [ "${key:-0}" != 0 ]; then
       held=$(grep -l "^${key}$" "${FAKE_DBUS_KEYS:?}"/* 2>/dev/null | grep -v "^$FAKE_DBUS_KEYS/$entry$" | head -n 1)
@@ -390,7 +402,9 @@ check "set_shortcuts: dictate.json follows" 'has "$H/dictate.json" "\"dictate\":
 # =========================================================== invalid chords never reach a file
 check "invalid chords: the entries still hold the last good chords" 'has "$DENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+9$" && ! has "$ENTRY" "X-KDE-Shortcuts="'
 i=0
-for ch in 'Super+Q' 'Meta+Meta+A' 'Meta++' 'Meta+A;rm -rf '"$T"'/pwned' 'Meta+F25'; do
+# `Print+Ctrl` / `D+Ctrl` are refused too: a modifier belongs before the key, which is what the app's grammar says
+# (its modifier half is matched case-sensitively against Meta/Ctrl/Alt/Shift), so both validators agree.
+for ch in 'Super+Q' 'Meta+Meta+A' 'Meta++' 'Meta+A;rm -rf '"$T"'/pwned' 'Meta+F25' 'Print+Ctrl' 'D+Ctrl'; do
   i=$((i + 1))
   id=$(printf 'dictate-bad%s' "$i")
   act "$id" dictate_shortcuts ',"shortcuts":{"dictate":"'"$ch"'","translate":"Meta+Alt+T"}'
@@ -398,9 +412,10 @@ for ch in 'Super+Q' 'Meta+Meta+A' 'Meta++' 'Meta+A;rm -rf '"$T"'/pwned' 'Meta+F2
   check "invalid chord refused: $ch" \
     "status_is $id failed && has \"\$H/status/$id.json\" 'invalid shortcut: $ch'" "$(cat "$H/status/$id.json" 2>/dev/null)"
 done
-act dictate-bad6 dictate_shortcuts ',"shortcuts":{"dictate":"","translate":"Meta+Alt+T"}'
-wait_for 15 done_any dictate-bad6
-check "invalid chord refused: empty" 'status_is dictate-bad6 failed && has "$H/status/dictate-bad6.json" "\"error\": \"Shortcuts failed: invalid shortcut: \""' "$(cat "$H/status/dictate-bad6.json")"
+# (its own id: `dictate-bad6` is one of the loop's above now, and reusing an id lands mid-action)
+act dictate-badempty dictate_shortcuts ',"shortcuts":{"dictate":"","translate":"Meta+Alt+T"}'
+wait_for 15 done_any dictate-badempty
+check "invalid chord refused: empty" 'status_is dictate-badempty failed && has "$H/status/dictate-badempty.json" "\"error\": \"Shortcuts failed: invalid shortcut: \""' "$(cat "$H/status/dictate-badempty.json")"
 
 # A key on its own is a shortcut only when it types nothing: a letter or digit would type into the app the owner
 # is in, and Space/Enter/Tab and the modifiers themselves are not shortcuts either (owner, 2026-10-27).
@@ -508,7 +523,8 @@ echo "dbus deaf $*" >> "${FAKE_SEQ:?}"
 exit 0                       # answers nothing at all: no int32 to read back
 EOF
 chmod +x "$T/bin/dbus-send-deaf"
-DICTATE_DBUS_SEND="$T/bin/dbus-send-deaf" DICTATE_CHORD_DICTATE=F9 DICTATE_CHORD_TRANSLATE=Ctrl+F9 \
+DICTATE_DBUS_SEND="$T/bin/dbus-send-deaf" DICTATE_KDE_SETTLE_SEC=1 \
+  DICTATE_CHORD_DICTATE=F9 DICTATE_CHORD_TRANSLATE=Ctrl+F9 \
   sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/deaf.txt" 2>&1
 rc=$?
 check "rebind: a KGlobalAccel that reports nothing is a note, not a failure" \
@@ -527,6 +543,80 @@ check "rebind: dbus-send missing → the step succeeds with a note" \
 check "rebind: a solo Print is accepted and written" 'has "$DENTRY" "^X-KDE-Shortcuts=Print$"' \
   "$(grep "^X-KDE-Shortcuts=" "$DENTRY" 2>/dev/null)"
 check "rebind: no D-Bus call was made without the tool" '! has "$FAKE_SEQ" "^dbus "' "$(cat "$FAKE_SEQ" 2>/dev/null)"
+
+# The read-back path retries (W3, measured live on KWin 6.8.1, 2026-10-27): after turn_off deletes the .desktop
+# entries KGlobalAccel drops their actions, and a setShortcut sent before it has re-read the entries is accepted
+# with an EMPTY reply — no D-Bus error, nothing bound. That is why the ordinary turn_off → enable path ended at
+# "applies at the next sign-in" with both steps green. The installer retries, bounded, so the chord really binds.
+# The visible entry has no stale override here, so nothing is erased: the retry has to happen from kde_verify.
+: > "$FAKE_KGSRC"
+: > "$FAKE_SEQ"
+FAKE_DBUS_SET_REFUSALS=2 DICTATE_KDE_SETTLE_SEC=5 \
+  DICTATE_CHORD_DICTATE=F8 DICTATE_CHORD_TRANSLATE=Ctrl+F8 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/settle1.txt" 2>&1
+rc=$?
+check "rebind: a set KGlobalAccel silently dropped is retried until the chord binds" \
+  '[ "$rc" = 0 ] && has "$T/settle1.txt" "took F8 after" && has "$T/settle1.txt" "shortcuts: KGlobalAccel rebound (F8 · Ctrl+F8)"' \
+  "$(cat "$T/settle1.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
+check "rebind: the retry really re-sent the set (more than the two plain passes)" \
+  '[ "$(grep -c "^dbus setShortcut whisper-dictate-dictate.desktop 16777271$" "$FAKE_SEQ")" -ge 3 ]' \
+  "$(cat "$FAKE_SEQ" 2>/dev/null)"
+check "rebind: the retried pair is bound live" \
+  '[ "$(cat "$FAKE_DBUS_KEYS/whisper-dictate-dictate.desktop")" = 16777271 ] && [ "$(cat "$FAKE_DBUS_KEYS/whisper-dictate-translate.desktop")" = 83886135 ]' \
+  "$(cat "$FAKE_SEQ" 2>/dev/null)"
+# A KDE that never takes the chord is still an honest note, never a failed step (no KDE process must be able to
+# fail Enable): the entries carry the chords and KDE loads them at the next sign-in.
+: > "$FAKE_SEQ"
+FAKE_DBUS_SET_REFUSALS=99 DICTATE_KDE_SETTLE_SEC=2 \
+  DICTATE_CHORD_DICTATE=F9 DICTATE_CHORD_TRANSLATE=Ctrl+F9 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/settle2.txt" 2>&1
+rc=$?
+check "rebind: a chord KGlobalAccel never takes is the honest next-sign-in note, not a failure" \
+  '[ "$rc" = 0 ] && has "$T/settle2.txt" "shortcuts: KGlobalAccel reports nothing" && has "$DENTRY" "^X-KDE-Shortcuts=F9$"' \
+  "$(cat "$T/settle2.txt")"
+
+# The settle budget is a wall-clock deadline, not a number of passes: a reachable-but-wedged KGlobalAccel makes every
+# D-Bus call sit on its 3 s timeout, so counting passes could hold the shortcuts step for minutes while every other
+# action 409s. The stub answers 2 s late and never binds: one pass over the pair then costs ~16 s (measured), while
+# the old pass-count loop (3 passes) ran ~40 s and sent a burst of sets — the deadline stops it after the first pass.
+cat > "$T/bin/dbus-send-slow" <<'EOF'
+#!/bin/sh
+# a KGlobalAccel that answers very late (and then answers nothing): calls are recorded like the fast stub's, so the
+# test can count how many sets the step sent, then every call sleeps
+method=$(printf '%s' "$*" | sed -n 's/.*org\.kde\.KGlobalAccel\.\([A-Za-z]*\).*/\1/p')
+entry=$(printf '%s' "$*" | sed -n 's/.*array:string:\([^,]*\),.*/\1/p')
+key=$(printf '%s' "$*" | sed -n 's/.*array:int32:\([0-9][0-9]*\).*/\1/p')
+if [ -n "${key:-}" ]; then echo "dbus $method $entry $key" >> "${FAKE_SEQ:?}"
+elif [ -n "${entry:-}" ]; then echo "dbus $method $entry" >> "${FAKE_SEQ:?}"
+else echo "dbus $method" >> "${FAKE_SEQ:?}"; fi
+sleep 2
+exit 0
+EOF
+chmod +x "$T/bin/dbus-send-slow"
+: > "$FAKE_SEQ"
+_t0=$(date +%s)
+DICTATE_DBUS_SEND="$T/bin/dbus-send-slow" DICTATE_KDE_SETTLE_SEC=3 \
+  DICTATE_CHORD_DICTATE=F9 DICTATE_CHORD_TRANSLATE=Ctrl+F9 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/slow.txt" 2>&1
+rc=$?
+_elapsed=$(( $(date +%s) - _t0 ))
+check "rebind: a wedged KGlobalAccel is cut off by the wall-clock deadline, not by a pass count" \
+  '[ "$rc" = 0 ] && has "$T/slow.txt" "shortcuts: KGlobalAccel reports nothing" && [ "$_elapsed" -lt 25 ]' \
+  "the step took ${_elapsed}s; $(cat "$T/slow.txt")"
+check "rebind: the wedge sent no burst of sets (one pass per entry, not one per counted pass)" \
+  '[ "$(grep -c "^dbus setShortcut whisper-dictate-dictate.desktop 16777272$" "$FAKE_SEQ")" -le 3 ]' \
+  "$(cat "$FAKE_SEQ" 2>/dev/null)"
+
+# A clean first-try bind must not log the retry line and must send exactly one set per entry: a regression that
+# always loops (or always sends an extra pass) has to fail loudly.
+: > "$FAKE_SEQ"
+DICTATE_CHORD_DICTATE=F8 DICTATE_CHORD_TRANSLATE=Ctrl+F8 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/norety.txt" 2>&1
+rc=$?
+check "rebind: a clean bind retries zero times (no 'took … after' line, one set per entry)" \
+  '[ "$rc" = 0 ] && has "$T/norety.txt" "shortcuts: KGlobalAccel rebound (F8 · Ctrl+F8)" && ! has "$T/norety.txt" "took " && [ "$(grep -c "^dbus setShortcut whisper-dictate-dictate.desktop 16777271$" "$FAKE_SEQ")" = 1 ]' \
+  "$(cat "$T/norety.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
+printf '[services][whisper-dictate.desktop]\n_launch=Meta+Alt+D\n' > "$FAKE_KGSRC"   # back to a pre-fix leftover
 
 # No session bus (the helper is a user service and can come back without one): the chords still get written and the
 # stale override is still dropped, so the new chord is what KDE loads at the next sign-in.
@@ -617,6 +707,38 @@ check "turn_off: dictate.json says stopped, no chords, no autostart" \
   'has "$H/dictate.json" "\"installed\": true" && has "$H/dictate.json" "\"running\": false" && has "$H/dictate.json" "\"autostart\": false" && has "$H/dictate.json" "\"shortcuts\": {\"dictate\": null, \"translate\": null}"' \
   "$(cat "$H/dictate.json")"
 
+# =========================================================== turn_off → enable binds again (W3)
+# Owner-visible: after turn_off the hidden entries are deleted and KGlobalAccel drops their actions, so the enable
+# that follows could bind nothing and ended at "applies at the next sign-in" even though both steps said done
+# (measured live on KWin 6.8.1, 2026-10-27). FAKE_DBUS_SET_REFUSALS=2 models the measured recovery: the first two
+# sets are accepted with an empty reply and bind nothing, then the action is back.
+rm -f "$FAKE_DBUS_KEYS"/*.refusals                 # a clean slate: the dropped action is the thing under test
+: > "$FAKE_SEQ"
+DICTATE_CHORD_DICTATE=Meta+Ctrl+D DICTATE_CHORD_TRANSLATE=Meta+Alt+T \
+  sh "$T/repo/worker/dictate-install.sh" step enable shortcuts > "$T/redo1.txt" 2>&1
+rc=$?
+check "redo: the first enable binds both chords" \
+  '[ "$rc" = 0 ] && [ "$(cat "$FAKE_DBUS_KEYS/whisper-dictate-dictate.desktop")" = 335544388 ] && [ "$(cat "$FAKE_DBUS_KEYS/whisper-dictate-translate.desktop")" = 402653268 ]' \
+  "$(cat "$T/redo1.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
+: > "$FAKE_SEQ"
+DICTATE_CHORD_DICTATE=Meta+Ctrl+D DICTATE_CHORD_TRANSLATE=Meta+Alt+T \
+  sh "$T/repo/worker/dictate-install.sh" step turn_off shortcuts > "$T/redo2.txt" 2>&1
+rc=$?
+check "redo: turn_off releases both grabs" \
+  '[ "$rc" = 0 ] && has "$FAKE_SEQ" "^dbus setShortcut whisper-dictate-dictate.desktop 0$" && has "$FAKE_SEQ" "^dbus setShortcut whisper-dictate-translate.desktop 0$"' \
+  "$(cat "$T/redo2.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
+: > "$FAKE_SEQ"
+FAKE_DBUS_SET_REFUSALS=2 DICTATE_KDE_SETTLE_SEC=5 \
+  DICTATE_CHORD_DICTATE=Meta+Ctrl+D DICTATE_CHORD_TRANSLATE=Meta+Alt+T \
+  sh "$T/repo/worker/dictate-install.sh" step enable shortcuts > "$T/redo3.txt" 2>&1
+rc=$?
+check "redo: the enable after a turn_off binds both live instead of deferring to the next sign-in" \
+  '[ "$rc" = 0 ] && has "$T/redo3.txt" "shortcuts: KGlobalAccel rebound (Meta+Ctrl+D · Meta+Alt+T)" && [ "$(cat "$FAKE_DBUS_KEYS/whisper-dictate-dictate.desktop")" = 335544388 ] && [ "$(cat "$FAKE_DBUS_KEYS/whisper-dictate-translate.desktop")" = 402653268 ]' \
+  "$(cat "$T/redo3.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
+check "redo: it had to retry the set before the chords could stick" \
+  'has "$T/redo3.txt" "took Meta+Ctrl+D after" && has "$T/redo3.txt" "took Meta+Alt+T after"' "$(cat "$T/redo3.txt")"
+rm -f "$FAKE_DBUS_KEYS"/*.refusals                 # later cases assume KGlobalAccel takes a set at once
+
 # =========================================================== autostart on/off
 act dictate-au01 dictate_autostart ',"autostart":true'
 wait_for 15 done_any dictate-au01
@@ -652,6 +774,38 @@ check "uninstall: dictate.json says the app is gone while the state folder stays
   '[ -d "$HOME/.local/state/whisper-asr" ] && [ -f "$HOME/.local/state/whisper-asr/dictate.log" ]'
 check "uninstall: the settings step says so" 'has "$H/logs/dictate-un01.log" "settings kept"'
 check "uninstall: dictate.json says not installed, with no version" 'has "$H/dictate.json" "\"installed\": false" && has "$H/dictate.json" "\"version\": null" && has "$H/dictate.json" "\"running\": false"'
+
+# =========================================================== uninstall releases the grabs of deleted entries (W2)
+# Found in review (2026-10-27): the menu_entry step deletes all three .desktop files before the shortcuts step runs,
+# and every release/forget was gated on that file existing — so Meta+Ctrl+D / Meta+Alt+T stayed grabbed by
+# components that no longer existed until sign-out, and the owner could not reuse those chords. The action id is
+# built from the fixed entry name, so the release has to work with the entries already gone.
+: > "$FAKE_SEQ"
+rm -f "$ENTRY" "$DENTRY" "$TENTRY"
+printf '335544388' > "$FAKE_DBUS_KEYS/whisper-dictate-dictate.desktop"        # Meta+Ctrl+D still held...
+printf '402653268' > "$FAKE_DBUS_KEYS/whisper-dictate-translate.desktop"      # ...and Meta+Alt+T
+sh "$T/repo/worker/dictate-install.sh" step uninstall shortcuts > "$T/un-gone.txt" 2>&1
+rc=$?
+check "uninstall with the entries already gone: both grabs are released" \
+  '[ "$rc" = 0 ] && has "$FAKE_SEQ" "^dbus setShortcut whisper-dictate-dictate.desktop 0$" && has "$FAKE_SEQ" "^dbus setShortcut whisper-dictate-translate.desktop 0$"' \
+  "$(cat "$T/un-gone.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
+check "uninstall with the entries already gone: both remembered chords are forgotten" \
+  'has "$FAKE_SEQ" "^kwrite delete services\]\[whisper-dictate-dictate.desktop$" && has "$FAKE_SEQ" "^kwrite delete services\]\[whisper-dictate-translate.desktop$"' \
+  "$(cat "$FAKE_SEQ" 2>/dev/null)"
+check "uninstall with the entries already gone: KGlobalAccel is left with no grab of ours and the step says so" \
+  'has "$T/un-gone.txt" "no shortcut registration left" && ! has "$FAKE_SEQ" "^dbus setShortcut whisper-dictate-dictate.desktop 335544388$"' \
+  "$(cat "$T/un-gone.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
+check "uninstall with the entries already gone: no grab is left behind" \
+  '! has "$FAKE_DBUS_KEYS/whisper-dictate-dictate.desktop" "^335544388$" && ! has "$FAKE_DBUS_KEYS/whisper-dictate-translate.desktop" "^402653268$"'
+# The same release path without a session bus: nothing can be released, but the remembered chords must still be
+# forgotten (they are read from kglobalshortcutsrc by the fixed entry name — no .desktop file needed), or the next
+# sign-in would bring the old chords back on components that were just uninstalled.
+: > "$FAKE_SEQ"
+DBUS_SESSION_BUS_ADDRESS= sh "$T/repo/worker/dictate-install.sh" step uninstall shortcuts > "$T/un-gone2.txt" 2>&1
+rc=$?
+check "uninstall with the entries gone and no bus: the overrides are still forgotten, no D-Bus call" \
+  '[ "$rc" = 0 ] && has "$T/un-gone2.txt" "shortcuts: live rebind skipped (no session bus)" && ! has "$FAKE_SEQ" "^dbus " && [ "$(grep -c "^kwrite delete " "$FAKE_SEQ")" = 3 ]' \
+  "$(cat "$T/un-gone2.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
 
 # The token note is earned, not decorative: with no token the step must not claim it removed one, and
 # the revoke command (the only way to drop KDE's own record) is still printed.

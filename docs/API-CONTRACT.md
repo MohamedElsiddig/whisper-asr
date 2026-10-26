@@ -1834,18 +1834,23 @@ paths are validated against fixed allowlists and written from fixed templates.
   (`"set_autostart needs autostart"`). An unknown `action` is `422 "action must be one of enable, turn_off,
   uninstall, set_shortcuts, set_autostart, open, open_settings"`.
 - **Chord grammar:** 1–4 modifiers from `Meta`, `Ctrl`, `Alt`, `Shift` (no duplicates), then exactly one final key
-  — `A–Z`, `0–9` or `F1–F24` — joined with `+`, at most 40 characters. A chord may also be a **single safe key
-  with no modifier**: `F1`–`F24`, `Print`, `Pause` or `ScrollLock`. Those keys never type a character, so a solo
-  press cannot leak text into the app the owner is in; letters, digits, `Space`, `Enter`, `Tab` and the modifiers
-  themselves still need a modifier (`A`, `1`, `Space`, `Ctrl` are refused). Matching is case-insensitive
-  (`f8`, `print`, `Meta+f12` are accepted). Defaults `Meta+Alt+D` (dictate) and `Meta+Alt+T` (translate).
+  — `A–Z`, `0–9`, `F1–F24`, `Print`, `Pause` or `ScrollLock` — joined with `+`, at most 40 characters. A chord may
+  also be a **single safe key with no modifier**: `F1`–`F24`, `Print`, `Pause` or `ScrollLock`. Those keys never
+  type a character, so a solo press cannot leak text into the app the owner is in; letters, digits, `Space`,
+  `Enter`, `Tab` and the modifiers themselves still need a modifier (`A`, `1`, `Space`, `Ctrl` are refused). The
+  same six key kinds are allowed after modifiers (`Ctrl+Print`, `Meta+Alt+Pause`), which is what the recorder and
+  the installer already produce. Matching is case-insensitive for the **key** (`f8`, `print`, `Meta+f12` are
+  accepted); the **modifiers** must be spelled `Meta`, `Ctrl`, `Alt`, `Shift`, so `meta+alt+pause` is refused even
+  though its key is recognised. Defaults `Meta+Alt+D` (dictate) and `Meta+Alt+T` (translate).
   Anything else is refused with `422 {"error": "invalid shortcut: <the chord> — use 1-4 modifiers (Meta, Ctrl,
   Alt, Shift) and one key, or a single F1-F24, Print, Pause or ScrollLock", "detail": …}` — one sentence, the
   same in `error` and `detail`, so the card renders it verbatim. The installer validates again before writing a
   file and fails its step with the short form `invalid shortcut: <the chord>`; its matcher is case-insensitive
-  too, so a chord this check accepts is never refused there. Because the installer writes `X-KDE-Shortcuts`
-  verbatim, the app sends the **canonical** spelling: a solo safe key is trimmed and normalised (`f8` → `F8`,
-  `print` → `Print`), a modifier chord is sent as typed (`Ctrl+Shift+f5` stays as it came). A request value is
+  too (on the key; the modifiers are folded the same way there), so a chord this check accepts is never refused
+  there. Because the installer writes `X-KDE-Shortcuts` verbatim, the app sends the **canonical** spelling of the
+  key: a solo safe key is trimmed and normalised (`f8` → `F8`, `print` → `Print`), and in a modifier chord the
+  three named keys are normalised too (`Ctrl+PRINT` → `Ctrl+Print`), while the modifiers keep the case and the
+  order they came in and an F-key keeps its case (`Ctrl+Shift+f5` stays as it came). A request value is
   never interpolated into a command.
 - **Steps** (each `steps[].status` is `pending` | `running` | `done` | `failed`; labels are rendered verbatim):
 
@@ -1936,17 +1941,22 @@ paths are validated against fixed allowlists and written from fixed templates.
      **written with the new chord**, so `kreadconfig6` names what is in force and no previous chord survives
      (the entry's `X-KDE-Shortcuts` stays its default);
   3. both are read back with `shortcutKeys`; a key KGlobalAccel dropped is set once more (a chord swap drops the
-     first one, because the other entry still holds it), and a remaining disagreement is only a note; both
-     `_launch` keys are written once more, last, because KGlobalAccel re-saves its own line a moment after each
-     set — so the file always ends up naming exactly the chord that is live.
+     first one, because the other entry still holds it), and a read-back that still reports **nothing** — the
+     state right after `turn_off` deleted an entry, when KGlobalAccel has not re-read it yet — is re-sent every
+     second, per entry, until KDE takes the chord or a wall-clock deadline passes (`DICTATE_KDE_SETTLE_SEC`,
+     default 10 s; a deadline and not a pass count, because a wedged KGlobalAccel makes every call sit on its 3 s
+     timeout). What is left after that is only the honest note. Both `_launch` keys are written once more, last,
+     because KGlobalAccel re-saves its own line a moment after each set — so the file always ends up naming
+     exactly the chord that is live.
   `<actionId>` is the four-field tuple `[<entry>.desktop, _launch, <the entry's Name>, <the same Name>]` — passed
   to `dbus-send` **unquoted** (`array:string:<desktop>,_launch,<name>,<name>`; a quoted element keeps its quotes
   as part of the name and creates a second, disconnected component). Only the first two fields are matched, so the
-  friendly pair is documentation. The key int is the Qt code plus the modifier bits (`Meta` 0x10000000, `Alt`
-  0x08000000, `Ctrl` 0x04000000, `Shift` 0x02000000, so `Meta+Alt+D` is `402653252` and a solo `F8` is
-  `16777271`). A missing `dbus-send`, `kwriteconfig6`/`kreadconfig6`, a missing session bus or a KGlobalAccel that
-  does not answer only add a note (`… applies at the next sign-in`); the step never fails because of it, and
-  `turn_off`/`uninstall` release both grabs and forget the groups the same way.
+  friendly pair is documentation: the entry's `Name=` when the file is there, else (the `uninstall` path, whose
+  `menu_entry` step removes the entries first) the file name itself. The key int is the Qt code plus the modifier
+  bits (`Meta` 0x10000000, `Alt` 0x08000000, `Ctrl` 0x04000000, `Shift` 0x02000000, so `Meta+Alt+D` is `402653252`
+  and a solo `F8` is `16777271`). A missing `dbus-send`, `kwriteconfig6`/`kreadconfig6`, a missing session bus or a
+  KGlobalAccel that does not answer only add a note (`… applies at the next sign-in`); the step never fails
+  because of it, and `turn_off`/`uninstall` release both grabs and forget the groups the same way.
 - **KDE conflict detection is not implemented.** `kde_ok` only says `kbuildsycoca6` exists, and the API never
   claims a chord is free: if KGlobalAccel drops a clashing key, the rebind's read-back sees it and logs a note, but
   the action still succeeds. The fallback is the card's manual path: **Open Keyboard Settings** (`open_settings`)

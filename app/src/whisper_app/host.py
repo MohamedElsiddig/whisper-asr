@@ -38,7 +38,9 @@ TRANSLATE_TARGETS = ("en", "ar", "fr", "es", "de", "it", "pt", "nl", "tr", "ru",
 DEFAULT_TRANSLATE_TARGET = "en"
 APP_URL_RE = re.compile(r"^https?://[A-Za-z0-9.:\-]{3,80}$")
 CHORD_MODS = ("Meta", "Ctrl", "Alt", "Shift")
-CHORD_KEY_RE = re.compile(r"[A-Za-z0-9]|F(?:[1-9]|1[0-9]|2[0-4])", re.IGNORECASE)
+# The final key of a chord: any letter or digit, an F-key, or one of the safe keys below — `Meta+Alt+Print` is a
+# chord the installer (valid_chord) and dictate/linux (parse_chord) both accept, so it must pass here too.
+CHORD_KEY_RE = re.compile(r"[A-Za-z0-9]|F(?:[1-9]|1[0-9]|2[0-4])|Print|Pause|ScrollLock", re.IGNORECASE)
 # Owner, 2026-10-27: a key that never types a character may be a whole shortcut on its own. A solo letter or digit
 # would type itself into whatever app the owner is in, and Space/Enter/Tab/the modifiers are not shortcuts, so
 # those still need a modifier. Mirrors worker/dictate-install.sh (valid_chord) and
@@ -72,19 +74,28 @@ def chord_error(value: object) -> str:
 
 
 def canonical_chord(value: str) -> str:
-    """Trim, and spell a solo safe key the way KDE wants it (`f8` -> `F8`, `print` -> `Print`).
+    """Trim, and spell the *key* part the way KDE wants it (`f8` -> `F8`, `Ctrl+PRINT` -> `Ctrl+Print`).
 
-    A modifier chord is left exactly as typed. The card may send either case (the grammar is case-insensitive),
-    but the installer writes the value verbatim into a .desktop's `X-KDE-Shortcuts=`, so the app sends the
-    canonical spelling and the installer never sees `f8`.
+    The card may send any case (the key is matched case-insensitively), but the installer writes the value
+    verbatim into a .desktop's `X-KDE-Shortcuts=`, so the app sends the canonical spelling. Only the key is
+    normalised: the modifiers are left exactly as typed and in the order typed — they must be spelled
+    `Meta`/`Ctrl`/`Alt`/`Shift`, which `valid_chord` enforces case-sensitively (`meta+alt+pause` keeps its
+    modifiers and becomes `meta+alt+Pause`).
     """
     chord = value.strip() if isinstance(value, str) else value
-    if not isinstance(chord, str) or "+" in chord:
+    if not isinstance(chord, str) or not chord:
         return chord
-    low = chord.lower()
-    if low in CHORD_SOLO_CANON:
-        return CHORD_SOLO_CANON[low]
-    return chord.upper() if CHORD_SOLO_RE.fullmatch(chord) else chord
+    mods, sep, key = chord.rpartition("+")
+    if not sep:                                   # a solo chord: the whole value is the key
+        low = chord.lower()
+        if low in CHORD_SOLO_CANON:
+            return CHORD_SOLO_CANON[low]
+        return chord.upper() if CHORD_SOLO_RE.fullmatch(chord) else chord
+    # A modifier chord: only the named keys have a spelling KDE insists on. An F-key keeps the case it arrived in
+    # (reviewed: `Ctrl+Shift+f5` stays as it came) and so does every letter or digit.
+    if key and key.lower() in CHORD_SOLO_CANON:
+        return f"{mods}+{CHORD_SOLO_CANON[key.lower()]}"
+    return chord
 
 
 # P7: the CUDA worker is reached from the app container over the Docker host gateway.
