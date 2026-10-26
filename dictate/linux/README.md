@@ -43,7 +43,7 @@ dictate/linux/whisper-dictate --quit
 
 Arguments: `--toggle`, `--translate`, `--cancel`, `--settings`, `--quit`, `--no-pill` (tray +
 notifications only), `--self-test` (fake-driven engine and socket checks, no display needed),
-`--version`.
+`--portal-test [--restore] [--no-paste]` (the KDE portal spike below), `--version`.
 
 - **No focus, always on top.** GTK3 toplevel launched with `GDK_BACKEND=x11` (the Wayland session runs
   XWayland): undecorated, keep-above, `set_accept_focus(False)`, `UTILITY` hint, no taskbar/pager entry,
@@ -149,6 +149,61 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   form round-trip survives Save. The real KWin geometry and the look under
   the owner's Plasma theme still need the desktop session; `whisper-dictate --self-test` additionally
   runs the fake-driven engine sequence from the app itself.
+
+## Pasting on KDE Wayland — S0 spike
+
+KWin has no `zwp_virtual_keyboard_v1`, so `wtype` fails there, and a native Wayland window ignores the
+synthetic `xdotool` Ctrl+V. The approved fix (`docs/KDE-WAYLAND-PASTE-PLAN.md`) is KDE's **Remote
+Desktop portal**, keyboard only: the transcript stays on the clipboard (Arabic stays correct) and the
+portal presses only the chord. **Nothing of that is built yet** — no portal path in `type_text`, no
+Settings row. S0 is the gate: one command that asks KDE for keyboard control, pastes a marker twice and
+prints what the portal stored.
+
+```sh
+dictate/linux/whisper-dictate --portal-test             # in a terminal, on your desktop session
+dictate/linux/whisper-dictate --portal-test --restore   # after the first run: no dialog any more
+dictate/linux/whisper-dictate --portal-test --no-paste  # only the dialog and the grant, no chords
+```
+
+Run it from this folder (or refresh the installed copy with **Enable dictation** first): the
+`whisper-dictate` on `PATH` is the copy installed under `~/.local/share/whisper-dictate`, and an older
+install does not know `--portal-test` yet.
+
+**Owner-run only.** The spike opens a real KDE consent dialog and presses keys into your session, so an
+agent must never run it. It refuses to start unless stdin is a TTY and you type `yes`; `dictate_core`'s
+sandbox drops `DBUS_SESSION_BUS_ADDRESS` (and `XDG_CURRENT_DESKTOP`) so no unit test or `--self-test`
+can reach the portal.
+
+What you should see, in order:
+
+1. `ENVIRONMENT` — `session=wayland`, `desktop=KDE`, your displays, `session_bus=present`.
+2. `PROBE available=true version=2 devices=7 keyboard=true`. `ABORT` here means no portal for this
+   session (nothing is granted, nothing is changed).
+3. `TOKEN present|absent` — never the token itself.
+4. `CREATE session=…`, `SELECT types=1(keys) persist_mode=2 restore_token=…`, then
+   `START waiting…` and the KDE dialog: **"Allow … to gain remote control privileges?"** Tick the
+   **"… in the future"** checkbox. The name may read *"An unidentifiable application"* — that is a
+   finding to report, not an abort. **Stop (D7) if the dialog asks for a screen or a window.**
+5. `START response=0 devices=…` — the keyboard bit must be there, otherwise `ABORT-D7`.
+6. `PASTE marker on the clipboard: WHISPER-DICTATE PORTAL TEST <timestamp>` — focus a text editor, press
+   Enter, and the same marker should appear **twice** (Ctrl+V, then Shift+Insert). Then the permission-store
+   rows and the exact revoke command, and `SESSION closed`.
+
+**Stop and ship the fallback only (D7) if:** the dialog asks for a screen or window selection, `devices`
+has no keyboard bit, a dialog appears again on `--restore`, or the chord never reaches a native Wayland
+window. Otherwise `--restore` must print `RESTORE no-dialog=true` (a `Response` in under 5 s).
+
+The grant lives in the portal permission store, not in `dictate.conf`: the restore token is
+`~/.local/state/whisper-asr/portal-token` (JSON, 0600, a wrong mode is repaired and logged). The spike
+prints the revoke command (`flatpak permission-remove remote-desktop <app-id>`) because KDE ships no
+remote-desktop KCM. The uninstaller does not delete the token yet — that is S4.
+
+Tests: `python3 -I dictate/linux/test_portal_bus.py` — it re-executes itself inside `dbus-run-session`,
+so it never uses your session bus — plus the portal section of `test_whisper_dictate.py` (probe gates,
+token round-trip, option shapes, response codes, timeouts, both chords, the TTY refusal). The private-bus
+file drives a fake portal service: request-path arithmetic and subscribe-before-call. **Not verified
+yet:** the real dialog, the real grant, and the chord reaching a native Wayland window — that is exactly
+what the owner's run decides.
 
 ## Setup (4 steps)
 

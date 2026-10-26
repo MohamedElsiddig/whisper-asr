@@ -1911,7 +1911,8 @@ while True:
 """
 
 _ENV_KEYS = ("HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME",
-             "WHISPER_DICTATE_HOME", "PATH", "DISPLAY", "WAYLAND_DISPLAY")
+             "WHISPER_DICTATE_HOME", "PATH", "DISPLAY", "WAYLAND_DISPLAY",
+             "DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP")
 
 
 @dataclasses.dataclass
@@ -1952,7 +1953,10 @@ def sandbox():
     os.environ.pop("WHISPER_DICTATE_HOME", None)
     # No display: a self-test must never type into (or open a window on) the owner's live session,
     # which is also what keeps a real xdotool from running when a test fakes a failing wtype.
-    for key in ("DISPLAY", "WAYLAND_DISPLAY"):
+    # The session bus goes too: `paste_portal` reaches the KDE RemoteDesktop portal over it, and a
+    # unit test or `--self-test` must never be able to open a real consent dialog. Without a bus
+    # address Gio cannot autolaunch one (`DISPLAY` is gone as well), so the portal is unreachable.
+    for key in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP"):
         os.environ.pop(key, None)
     box = Sandbox(root=root, home=home, run=run, bin=stubs,
                   typed=os.path.join(root, "typed.txt"), notify=os.path.join(root, "notify.txt"))

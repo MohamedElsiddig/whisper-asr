@@ -14,6 +14,8 @@ Entry points
     whisper-dictate --quit       stop the running app
     whisper-dictate --no-pill    no floating window (tray + notifications only)
     whisper-dictate --self-test  fake-driven engine + socket test, no display needed
+    whisper-dictate --portal-test [--restore] [--no-paste]
+                                 the S0 KDE portal spike (owner-run only: it opens the KDE dialog)
     whisper-dictate --version
 
 Single instance: the Gio app id plus $XDG_RUNTIME_DIR/whisper-asr/dictate.sock. A second invocation (or
@@ -200,7 +202,8 @@ window.pill-window { background-color: transparent; }
 
 # --------------------------------------------------------------------------- pure helpers
 USAGE = """usage: whisper-dictate [--toggle|--translate|--cancel|--settings|--quit]
-                       [--no-pill] [--self-test] [--version]
+                       [--no-pill] [--self-test] [--portal-test [--restore] [--no-paste]]
+                       [--version]
 
   (no option)   start the app: tray icon + the mic bubble while idle
   --toggle      start recording; run it again to stop, transcribe and type at the cursor
@@ -210,6 +213,9 @@ USAGE = """usage: whisper-dictate [--toggle|--translate|--cancel|--settings|--qu
   --quit        stop the running app
   --no-pill     no floating window (tray + notifications only)
   --self-test   run the fake-driven engine and socket checks
+  --portal-test the S0 KDE portal spike: one consent dialog and two paste chords (owner-run only)
+  --restore     with --portal-test: prove a stored grant opens the session with no dialog
+  --no-paste    with --portal-test: skip the two paste chords (the dialog and grant only)
   --version     print the version
 """
 
@@ -219,6 +225,9 @@ class Args:
     verbs: list[str] = dataclasses.field(default_factory=list)
     help: bool = False
     no_pill: bool = False
+    portal_test: bool = False
+    restore: bool = False
+    no_paste: bool = False
     unknown: list[str] = dataclasses.field(default_factory=list)
 
 
@@ -235,6 +244,12 @@ def parse_args(argv) -> Args:
                 args.verbs.append(verb)
         elif token == "--no-pill":
             args.no_pill = True
+        elif token == "--no-paste":
+            args.no_paste = True               # meaningful only with --portal-test
+        elif token == "--portal-test":
+            args.portal_test = True
+        elif token == "--restore":
+            args.restore = True
         elif token in ("-h", "--help"):
             args.help = True
         elif token in ("--version", "-V", "--self-test"):
@@ -2265,15 +2280,50 @@ class DictateApp(Gtk.Application):
 
 
 # --------------------------------------------------------------------------- main
+def portal_test(restore: bool = False, paste: bool = True) -> int:
+    """`--portal-test`: the S0 KDE portal spike (§2 of docs/KDE-WAYLAND-PASTE-PLAN.md).
+
+    Owner-run only — it opens a real consent dialog. `paste_portal` is imported lazily so an older
+    install without the module still runs the app itself.
+    """
+    try:
+        import paste_portal
+    except ImportError as exc:                                    # pragma: no cover — install drift
+        print(f"whisper-dictate: --portal-test needs paste_portal.py ({exc})", file=sys.stderr)
+        return core.EXIT_USAGE
+    initialized, _ = Gtk.init_check([APP_FILE])
+    if not initialized:
+        print("whisper-dictate: --portal-test needs your desktop session (no display)",
+              file=sys.stderr)
+        return core.EXIT_USAGE
+    clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+
+    def set_clipboard(text: str) -> None:
+        clipboard.set_text(text, -1)
+        clipboard.store()
+
+    return paste_portal.selftest(restore=restore, paste=paste, clipboard=set_clipboard)
+
+
 def main(argv) -> int:
     args = parse_args(argv[1:])
     if args.help:
         print(USAGE, end="")
         return 0
+    if args.restore and not args.portal_test:
+        print("whisper-dictate: --restore only works with --portal-test", file=sys.stderr)
+        return core.EXIT_USAGE
+    if args.no_paste and not args.portal_test:
+        print("whisper-dictate: --no-paste only works with --portal-test", file=sys.stderr)
+        return core.EXIT_USAGE
     if args.unknown:
         print(f"whisper-dictate: unknown option: {args.unknown[0]}", file=sys.stderr)
         print(USAGE, end="", file=sys.stderr)
         return core.EXIT_USAGE
+
+    # The S0 spike owns the process: before the single-instance forward and before any window.
+    if args.portal_test:
+        return portal_test(restore=args.restore, paste=not args.no_paste)
 
     # A live app owns the runtime: forward the verbs over the command socket and exit 0.
     if core.send_verb("status") is not None:

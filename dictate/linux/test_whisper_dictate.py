@@ -11,6 +11,7 @@ helpers, and that part skips with a printed reason when PyGObject is unavailable
 import array
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import select
@@ -1440,6 +1441,19 @@ class AppModuleTests(unittest.TestCase):
                          ["translate", "toggle"])
         self.assertEqual(app.parse_args(["--nonsense"]).unknown, ["--nonsense"])
         self.assertTrue(app.parse_args(["-h"]).help)
+        spike = app.parse_args(["--portal-test", "--restore", "--no-paste"])
+        self.assertTrue(spike.portal_test)
+        self.assertTrue(spike.restore)
+        self.assertTrue(spike.no_paste)
+        self.assertFalse(spike.no_pill)
+        self.assertEqual(spike.unknown, [])
+
+    def test_restore_alone_is_a_usage_error(self):
+        """`--restore` belongs to the spike; it must not silently start the app."""
+        self.assertEqual(self.app.main(["whisper-dictate", "--restore"]), core.EXIT_USAGE)
+
+    def test_no_paste_alone_is_a_usage_error(self):
+        self.assertEqual(self.app.main(["whisper-dictate", "--no-paste"]), core.EXIT_USAGE)
 
     def test_pill_copy_states(self):
         app = self.app
@@ -2358,6 +2372,433 @@ class AppModuleTests(unittest.TestCase):
         self.assertIn("_on_auto_stop_toggled", inspect.getsource(app.SettingsWindow.__init__))
 
 
+# --------------------------------------------------------------------------- portal (S0 spike)
+try:
+    import gi                                                          # noqa: F401
+    gi.require_version("Gio", "2.0")
+    from gi.repository import GLib                                     # noqa: E402
+    import paste_portal as PORTAL                                      # noqa: E402
+except (ImportError, ValueError):                                      # PyGObject/Gio missing
+    GLib = None
+    PORTAL = None
+
+
+class FakeTTY:
+    """A stdin that is a TTY: the operator typed `yes`, then pressed Enter at the paste step."""
+
+    def __init__(self, *lines):
+        self.lines = list(lines)
+
+    def isatty(self):
+        return True
+
+    def readline(self):
+        return self.lines.pop(0) if self.lines else ""
+
+
+class FakePortalConnection:
+    """A session connection that answers from a script: no bus, no dialog, no keys pressed.
+
+    The default answers are the portal's own: CreateSession returns the deterministic session path,
+    Start returns the granted devices. A `respond` entry of `"silent"` never answers (the timeout
+    path), and `paths`/`fail` let a test make the request path differ or a call raise.
+    """
+
+    def __init__(self, *, unique_name=":1.42", owned=True, version=2, devices=7,
+                 restore_token="", responses=None, paths=None, fail=None):
+        self.unique_name = unique_name
+        self.owned = owned
+        self.version = version
+        self.devices = devices
+        self.restore_token = restore_token
+        self.responses = dict(responses or {})
+        self.paths = dict(paths or {})
+        self.fail = dict(fail or {})
+        self.calls = []
+        self.subscriptions = {}
+        self.subscribed_paths = []
+        self.pending = []
+        self.counts = {}
+        self.unsubscribed = []
+        self._next = 1
+
+    # -- Gio.DBusConnection surface ---------------------------------------
+    def get_unique_name(self):
+        return self.unique_name
+
+    def signal_subscribe(self, sender, interface, member, path, arg0, flags, callback,
+                         user_data=None):
+        subscription = self._next
+        self._next += 1
+        self.subscriptions[subscription] = (path, callback)
+        self.subscribed_paths.append(path)
+        self.deliver(path)                       # a queued Response can only reach a subscriber
+        return subscription
+
+    def signal_unsubscribe(self, subscription):
+        self.unsubscribed.append(subscription)
+        self.subscriptions.pop(subscription, None)
+
+    def emit(self, path, code, results):
+        """Deliver one Response to every subscriber of `path`; returns how many were reached."""
+        variants = {}
+        for key, value in (results or {}).items():
+            if isinstance(value, bool):
+                variants[key] = GLib.Variant("b", value)
+            elif isinstance(value, int):
+                variants[key] = GLib.Variant("u", value)
+            elif isinstance(value, str):
+                variants[key] = GLib.Variant("s", value)
+            else:
+                variants[key] = GLib.Variant("a(ua{sv})", value)
+        reached = 0
+        for _subscription, (sub_path, callback) in list(self.subscriptions.items()):
+            if sub_path == path:
+                reached += 1
+                callback(self, PORTAL.PORTAL_BUS, path, PORTAL.REQUEST_IFACE, "Response",
+                         GLib.Variant("(ua{sv})", (code, variants)))
+        return reached
+
+    def deliver(self, path):
+        """A signal that nobody subscribed to yet is lost — as on the real bus."""
+        for item in list(self.pending):
+            if item[0] == path and self.emit(*item):
+                self.pending.remove(item)
+
+    def call_sync(self, bus_name, object_path, interface_name, method_name, parameters,
+                  reply_type, flags, timeout_msec, cancellable=None):
+        params = parameters.unpack() if parameters is not None else ()
+        self.calls.append(SimpleNamespace(path=object_path, interface=interface_name,
+                                          method=method_name, params=params,
+                                          flags=flags, timeout_ms=timeout_msec))
+        count = self.counts.get(method_name, 0) + 1
+        self.counts[method_name] = count
+        if self.fail.get(method_name) == count:
+            raise GLib.Error(f"{method_name} failed on purpose")
+        if interface_name == "org.freedesktop.DBus" and method_name == "NameHasOwner":
+            return GLib.Variant("(b)", (self.owned,))
+        if interface_name == PORTAL.PROPERTIES_IFACE:
+            values = {"version": self.version, "AvailableDeviceTypes": self.devices}
+            return GLib.Variant("(v)", (GLib.Variant("u", values[params[1]]),))
+        if method_name == "Close":                    # Request.Close / Session.Close
+            return GLib.Variant("()", ())
+        if method_name == "NotifyKeyboardKeysym":
+            return GLib.Variant("()", ())
+        if interface_name != PORTAL.RD_IFACE:
+            raise AssertionError(f"unexpected call {interface_name}.{method_name}")
+        options = params[-1] if params and isinstance(params[-1], dict) else {}
+        path = self.paths.get(method_name) or PORTAL.request_path(
+            self.unique_name, options.get("handle_token", ""))
+        scripted = self.responses.get(method_name, "default")
+        if scripted != "silent":
+            code, results = (self.default_results(method_name, params)
+                             if scripted == "default" else scripted)
+            self.pending.append((path, code, results))
+            self.deliver(path)                        # only a pre-registered subscriber sees it
+        return GLib.Variant("(o)", (path,))
+
+    def default_results(self, method_name, params):
+        if method_name == "CreateSession":
+            token = params[0].get("session_handle_token", "")
+            return 0, {"session_handle": PORTAL.session_path(self.unique_name, token)}
+        if method_name == "Start":
+            return 0, {"devices": self.devices, "restore_token": self.restore_token,
+                       "clipboard_enabled": False, "streams": []}
+        return 0, {}
+
+    # -- assertions' helpers ---------------------------------------------
+    def keysyms(self):
+        return [(call.params[2], call.params[3]) for call in self.calls
+                if call.method == "NotifyKeyboardKeysym"]
+
+
+@unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal spike needs it")
+class PortalProbeTests(SandboxCase):
+    def test_request_and_session_path_arithmetic(self):
+        self.assertEqual(PORTAL.request_path(":1.42", "tok"),
+                         "/org/freedesktop/portal/desktop/request/1_42/tok")
+        self.assertEqual(PORTAL.session_path(":1.7", "s"),
+                         "/org/freedesktop/portal/desktop/session/1_7/s")
+
+    def test_probe_is_available_with_version_2_and_the_keyboard_bit(self):
+        found = PORTAL.probe(FakePortalConnection())
+        self.assertTrue(found.available)
+        self.assertEqual((found.version, found.devices), (2, 7))
+        self.assertTrue(found.keyboard)
+        self.assertEqual(found.reason, "")
+
+    def test_probe_without_the_portal_is_not_available(self):
+        connection = FakePortalConnection(owned=False)
+        found = PORTAL.probe(connection)
+        self.assertFalse(found.available)
+        self.assertIn("not running", found.reason)
+        self.assertEqual(connection.calls[0].method, "NameHasOwner")
+        self.assertEqual(connection.calls[0].flags, PORTAL.NO_AUTO_START)
+
+    def test_probe_with_version_1_is_the_gate(self):
+        found = PORTAL.probe(FakePortalConnection(version=1))
+        self.assertFalse(found.available)
+        self.assertEqual(found.version, 1)
+        self.assertIn("< 2", found.reason)
+
+    def test_probe_without_the_keyboard_device_bit_is_the_gate(self):
+        found = PORTAL.probe(FakePortalConnection(devices=6))
+        self.assertFalse(found.available)
+        self.assertFalse(found.keyboard)
+        self.assertIn("no keyboard bit", found.reason)
+
+
+@unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal spike needs it")
+class PortalTokenTests(SandboxCase):
+    def test_round_trip_is_0600_json(self):
+        self.assertTrue(PORTAL.write_token("tok-1"))
+        payload = PORTAL.read_token()
+        self.assertEqual(payload["restore_token"], "tok-1")
+        self.assertEqual(payload["persist_mode"], 2)
+        self.assertEqual(stat.S_IMODE(os.stat(PORTAL.token_path()).st_mode), 0o600)
+        self.assertEqual(os.path.dirname(PORTAL.token_path()), core.state_dir())
+
+    def test_a_0644_token_is_repaired_not_trusted(self):
+        PORTAL.write_token("tok-2")
+        os.chmod(PORTAL.token_path(), 0o644)
+        self.assertEqual(PORTAL.read_token()["restore_token"], "tok-2")
+        self.assertEqual(stat.S_IMODE(os.stat(PORTAL.token_path()).st_mode), 0o600)
+
+    def test_bad_json_is_ignored_and_never_raises(self):
+        os.makedirs(core.state_dir(), exist_ok=True)
+        with open(PORTAL.token_path(), "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        os.chmod(PORTAL.token_path(), 0o600)
+        self.assertIsNone(PORTAL.read_token())
+
+    def test_missing_and_deleted_tokens(self):
+        self.assertIsNone(PORTAL.read_token())
+        PORTAL.write_token("tok-3")
+        self.assertTrue(PORTAL.delete_token())
+        self.assertFalse(PORTAL.delete_token())
+        self.assertIsNone(PORTAL.read_token())
+
+
+@unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal spike needs it")
+class PortalSessionTests(SandboxCase):
+    def open_session(self, connection, restore_token="", **kwargs):
+        kwargs.setdefault("start_timeout", 2.0)      # a regression fails fast, not after 120 s
+        portal = PORTAL.Portal(connection, out=io.StringIO(), **kwargs)
+        return portal, portal.open(restore_token)
+
+    def test_create_select_start_option_shapes(self):
+        connection = FakePortalConnection()
+        _portal, opened = self.open_session(connection)
+        self.assertEqual(opened.error, "")
+        self.assertEqual(opened.response, 0)
+        self.assertEqual(opened.devices, 7)
+        calls = {call.method: call for call in connection.calls}
+        create = calls["CreateSession"].params[0]
+        self.assertIn("handle_token", create)
+        self.assertIn("session_handle_token", create)
+        session, options = calls["SelectDevices"].params
+        self.assertEqual(session, opened.session)
+        self.assertEqual(options["types"], PORTAL.DEVICE_KEYBOARD)
+        self.assertEqual(options["persist_mode"], 2)
+        self.assertNotIn("restore_token", options)          # nothing stored yet
+        start_session, parent, start_options = calls["Start"].params
+        self.assertEqual(start_session, opened.session)
+        self.assertEqual(parent, "")                        # no parent window: a dialog of its own
+        self.assertEqual(list(start_options), ["handle_token"])
+
+    def test_the_stored_token_is_sent_to_select_devices(self):
+        connection = FakePortalConnection()
+        _portal, opened = self.open_session(connection, restore_token="saved-token")
+        select = [call for call in connection.calls if call.method == "SelectDevices"][0]
+        self.assertEqual(select.params[1]["restore_token"], "saved-token")
+        self.assertEqual(opened.restore_token, "")
+
+    def test_a_rotated_token_comes_back_in_the_results(self):
+        connection = FakePortalConnection(restore_token="rotated-token")
+        _portal, opened = self.open_session(connection, restore_token="saved-token")
+        self.assertEqual(opened.restore_token, "rotated-token")
+
+    def test_response_0_is_ok_1_is_cancelled_2_is_other(self):
+        for code in (PORTAL.RESPONSE_OK, PORTAL.RESPONSE_CANCELLED, PORTAL.RESPONSE_OTHER):
+            connection = FakePortalConnection(responses={"Start": (code, {"devices": 0})})
+            _portal, opened = self.open_session(connection)
+            self.assertEqual(opened.response, code)
+            if code == PORTAL.RESPONSE_OK:
+                self.assertEqual(opened.error, "")
+            else:
+                self.assertTrue(opened.error, f"response {code} must be an error")
+                self.assertIn(PORTAL.response_name(code), opened.error)
+
+    def test_a_timeout_closes_the_request(self):
+        connection = FakePortalConnection(responses={"Start": "silent"})
+        _portal, opened = self.open_session(connection, start_timeout=0.05)
+        self.assertEqual(opened.response, None)
+        self.assertEqual(opened.error, "timeout")
+        closed = [(call.method, call.path) for call in connection.calls if call.method == "Close"]
+        self.assertEqual(len(closed), 1, "exactly one Request.Close")
+        self.assertEqual(closed[0][0], "Close")
+        self.assertIn("/org/freedesktop/portal/desktop/request/1_42/", closed[0][1])
+
+    def test_the_returned_request_path_replaces_the_guess(self):
+        other = "/org/freedesktop/portal/desktop/request/1_42/someone_else"
+        connection = FakePortalConnection(paths={"Start": other})
+        _portal, opened = self.open_session(connection)
+        self.assertEqual(opened.response, 0)
+        self.assertTrue(connection.unsubscribed, "the guessed path is dropped")
+        self.assertIn(other, connection.subscribed_paths)
+
+    def test_a_later_response_reaches_the_replacement_subscription(self):
+        """KDE may answer on the path it returned, not on the guessed one: still delivered."""
+        other = "/org/freedesktop/portal/desktop/request/1_42/late"
+        connection = FakePortalConnection(paths={"Start": other},
+                                          responses={"Start": "silent"})
+        portal = PORTAL.Portal(connection, out=io.StringIO(), start_timeout=0.05)
+        reply = portal.request("Start", GLib.Variant("(osa{sv})", ("/s", "", {})),
+                               "whisper_dictate_s0_start", reply_type=GLib.VariantType("(o)"),
+                               timeout_sec=0.05)
+        self.assertEqual(reply.error, "timeout")
+        self.assertEqual(reply.request, other)
+
+
+@unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal spike needs it")
+class PortalChordTests(SandboxCase):
+    def test_both_chords_send_exactly_eight_keysyms_with_gaps(self):
+        connection = FakePortalConnection()
+        sleeps = []
+        for pattern in ("ctrl+v", "shift+insert"):
+            self.assertEqual(PORTAL.send_chord(connection, "/session/1", pattern,
+                                               sleep=sleeps.append), "")
+        self.assertEqual(connection.keysyms(), [
+            (PORTAL.KEY_CTRL_L, 1), (PORTAL.KEY_V, 1),
+            (PORTAL.KEY_V, 0), (PORTAL.KEY_CTRL_L, 0),
+            (PORTAL.KEY_SHIFT_L, 1), (PORTAL.KEY_INSERT, 1),
+            (PORTAL.KEY_INSERT, 0), (PORTAL.KEY_SHIFT_L, 0),
+        ])
+        self.assertEqual(sleeps, [PORTAL.CHORD_GAP_SEC] * 6)
+        self.assertEqual({call.params[0] for call in connection.calls
+                          if call.method == "NotifyKeyboardKeysym"}, {"/session/1"})
+
+    def test_a_failed_chord_still_releases_the_modifier(self):
+        connection = FakePortalConnection(fail={"NotifyKeyboardKeysym": 2})
+        error = PORTAL.send_chord(connection, "/session/1", "ctrl+v",
+                                  sleep=lambda _seconds: None)
+        self.assertTrue(error)
+        self.assertEqual(connection.keysyms(), [
+            (PORTAL.KEY_CTRL_L, 1), (PORTAL.KEY_V, 1),      # the second call raised
+            (PORTAL.KEY_V, 0), (PORTAL.KEY_CTRL_L, 0),      # released anyway
+        ])
+
+    def test_the_chord_budget_is_five_seconds(self):
+        connection = FakePortalConnection()
+        PORTAL.send_chord(connection, "/session/1", "ctrl+v", sleep=lambda _seconds: None)
+        timeouts = {call.timeout_ms for call in connection.calls}
+        self.assertEqual(timeouts, {PORTAL.CHORD_TIMEOUT_MS})
+
+
+@unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal spike needs it")
+class PortalSelftestTests(SandboxCase):
+    def run_spike(self, connection, *, restore=False, paste=True, stdin=None, clipboard=None,
+                  start_timeout=PORTAL.START_TIMEOUT_SEC):
+        stream = io.StringIO()
+        code = PORTAL.selftest(stream=stream, restore=restore, paste=paste,
+                               connection=connection, stdin=stdin, clipboard=clipboard,
+                               start_timeout=start_timeout, sleep=lambda _seconds: None)
+        return code, stream.getvalue()
+
+    def test_without_a_session_bus_it_aborts_before_any_consent(self):
+        """The sandbox pops the bus address, so this is also the 'no portal here' proof."""
+        code, output = self.run_spike(None, stdin=FakeTTY("yes\n"))
+        self.assertEqual(code, core.EXIT_USAGE)
+        self.assertIn("no session bus", output)
+        self.assertNotIn("Type yes", output)
+
+    def test_it_refuses_when_stdin_is_not_a_tty(self):
+        connection = FakePortalConnection()
+        code, output = self.run_spike(connection, stdin=io.StringIO("yes\n"))
+        self.assertEqual(code, core.EXIT_USAGE)
+        self.assertIn("not a TTY", output)
+        self.assertNotIn("Start", [call.method for call in connection.calls])
+
+    def test_it_refuses_without_a_typed_yes(self):
+        connection = FakePortalConnection()
+        code, output = self.run_spike(connection, stdin=FakeTTY("y\n"))
+        self.assertEqual(code, core.EXIT_USAGE)
+        self.assertIn("not confirmed", output)
+        self.assertNotIn("Start", [call.method for call in connection.calls])
+
+    def test_the_full_spike_pastes_the_marker_twice_and_closes_the_session(self):
+        connection = FakePortalConnection()
+        clipboard = []
+        code, output = self.run_spike(connection, stdin=FakeTTY("yes\n", "\n"),
+                                      clipboard=clipboard.append)
+        self.assertEqual(code, core.EXIT_OK, output)
+        self.assertIn("PROBE available=true version=2 devices=7 keyboard=true", output)
+        self.assertIn("START waiting…", output)
+        self.assertIn("START response=0 devices=7 restore_token=absent", output)
+        self.assertIn("SESSION closed", output)
+        self.assertNotIn("ABORT", output)
+        self.assertEqual(len(clipboard), 1)
+        self.assertTrue(clipboard[0].startswith("WHISPER-DICTATE PORTAL TEST "))
+        self.assertEqual(len(connection.keysyms()), 8)
+        self.assertEqual(connection.counts["Start"], 1)
+
+    def test_a_grant_without_the_keyboard_bit_is_the_d7_abort(self):
+        connection = FakePortalConnection(responses={"Start": (0, {"devices": 6})})
+        code, output = self.run_spike(connection, stdin=FakeTTY("yes\n"), paste=False)
+        self.assertEqual(code, core.EXIT_USAGE)
+        self.assertIn("ABORT-D7", output)
+        self.assertEqual(connection.keysyms(), [])
+        self.assertIn("Close", [call.method for call in connection.calls])   # session released
+
+    def test_restore_proves_there_is_no_dialog_and_rotates_the_token(self):
+        PORTAL.write_token("saved-token")
+        connection = FakePortalConnection(restore_token="rotated-token")
+        code, output = self.run_spike(connection, restore=True, paste=False,
+                                      stdin=FakeTTY("yes\n"))
+        self.assertEqual(code, core.EXIT_OK, output)
+        self.assertIn("RESTORE no-dialog=true", output)
+        self.assertEqual(PORTAL.read_token()["restore_token"], "rotated-token")
+
+    def test_restore_without_a_token_aborts_before_the_dialog(self):
+        connection = FakePortalConnection()
+        code, output = self.run_spike(connection, restore=True, stdin=FakeTTY("yes\n"))
+        self.assertEqual(code, core.EXIT_USAGE)
+        self.assertIn("--restore needs a stored token", output)
+        self.assertNotIn("Start", [call.method for call in connection.calls])
+
+    def test_no_paste_still_opens_the_session_and_never_touches_the_clipboard(self):
+        connection = FakePortalConnection()
+        clipboard = []
+        code, output = self.run_spike(connection, paste=False, stdin=FakeTTY("yes\n"),
+                                      clipboard=clipboard.append)
+        self.assertEqual(code, core.EXIT_OK, output)
+        self.assertIn("--no-paste", output)
+        self.assertEqual(clipboard, [])
+        self.assertEqual(connection.keysyms(), [])
+
+
+class SandboxEnvironmentTests(unittest.TestCase):
+    def test_the_sandbox_hides_the_session_bus_and_the_desktop(self):
+        """No unit test and no `--self-test` may reach the real portal (a live KDE dialog)."""
+        keys = ("DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP")
+        saved = {key: os.environ.get(key) for key in keys}
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/tmp/fake-bus"
+        os.environ["XDG_CURRENT_DESKTOP"] = "KDE"
+        try:
+            with core.sandbox():
+                for key in keys:
+                    self.assertNotIn(key, os.environ)
+            for key in keys:
+                self.assertIn(key, os.environ, "the sandbox must restore the owner's environment")
+            self.assertEqual(os.environ["XDG_CURRENT_DESKTOP"], "KDE")
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+
 # --------------------------------------------------------------------------- subprocess paths
 class CommandLineTests(SandboxCase):
     def test_version_without_a_display(self):
@@ -2404,6 +2845,17 @@ class CommandLineTests(SandboxCase):
         self.assertRegex(output, r"\d+ passed, 0 failed")
         self.assertIn("English target posts to /audio/translations only", output)
         self.assertIn("Arabic target transcribes then translates", output)
+
+    def test_portal_test_refuses_without_a_display(self):
+        """The spike never runs headless: it prints why and exits, with no app, bus or dialog."""
+        env = os.environ.copy()
+        env["DISPLAY"] = ""
+        env.pop("WAYLAND_DISPLAY", None)
+        env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+        done = subprocess.run([sys.executable, "-I", APP_FILE, "--portal-test", "--no-paste"],
+                              env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, core.EXIT_USAGE, done.stdout + done.stderr)
+        self.assertIn("needs your desktop session", done.stderr)
 
 
 # --------------------------------------------------------------------------- GTK on Broadway
