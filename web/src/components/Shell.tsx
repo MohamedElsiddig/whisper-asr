@@ -9,7 +9,7 @@ import type { Theme } from "../lib/theme";
 import { Icon, type IconName } from "./Icons";
 import { EndedEarlyNotice, GlobalRecordingBar, RecoveryCard } from "./RecordingBar";
 
-const NAV: { page: Exclude<Page, "compare">; label: string; icon: IconName }[] = [
+const NAV: { page: Exclude<Page, "compare" | "cleanup">; label: string; icon: IconName }[] = [
   { page: "transcribe", label: "Transcribe", icon: "mic" },
   { page: "history", label: "History", icon: "hist" },
   // Change 35a (approved): its own page, between History and System.
@@ -25,10 +25,11 @@ export const TITLES: Record<Page, [string, string]> = {
   system: ["System", "/ worker & containers"],
   api: ["API", "/ OpenAI-compatible"],
   compare: ["Compare models", "/ Turbo vs Large-v3"],
+  cleanup: ["Clean up", "/ cleaned vs original"],
 };
 
 /** `hrefFor.search` takes a query, so the nav asks for the bare page. */
-const hrefOf = (page: Exclude<Page, "compare">) => (page === "search" ? hrefFor.search() : hrefFor[page]);
+const hrefOf = (page: Exclude<Page, "compare" | "cleanup">) => (page === "search" ? hrefFor.search() : hrefFor[page]);
 
 export function Sidebar({ page }: { page: Page }) {
   const device = useStore((s) => s.health?.worker.device);

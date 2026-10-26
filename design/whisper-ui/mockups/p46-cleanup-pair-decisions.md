@@ -17,12 +17,12 @@ item was modified.
   the mockup's `a–i`): dedicated route → **46a**, per-run override that never writes the global setting → **46c**,
   one copy + a metadata-only run log → **46d**, a non-destructive **Cancel** → **46e**, per-side `Copy`/`Download`
   → **46b**. Nothing from that pass was dropped or re-decided.
-- Settled by the drawn design, so also approved: the **run log is visible** on the page (`n earlier runs`), the
-  producer label is **frozen at run time**, the **phone scrolls the page** (no inner scroll), a re-run **always
-  confirms** (including with the same model), the **cloud confirm is asked on every run**, and the cleaned side is
-  **read-only** while the original keeps its existing line editing.
-- Approval is **design only**: `web/`, `app/`, `worker/` and `dictate/` were not touched, no route, table or
-  endpoint was added, nothing was deployed. The per-run override is **not in the API yet**.
+- Settled by the drawn design, so also approved: the **run log is visible** on the page (`3 runs on this
+  transcript`, A5), the producer label is **frozen at run time**, the **phone scrolls the page** (no inner scroll),
+  a re-run **always confirms** (including with the same model), the **cloud confirm is asked on every run**, and
+  the cleaned side is **read-only** while the original keeps its existing line editing.
+- Approval is a **design record**: at approval time `web/`, `app/`, `worker/` and `dictate/` were untouched, no
+  route, table or endpoint had been added, nothing was deployed, and the per-run override was **not in the API**.
 - Spec: `p46-cleanup-pair.md` · Prototype: `../changes/46-cleanup-pair.js` (18 states) ·
   Captures: `../review-out/p46-cleanup-pair/` (CURRENT vs NEW, 2560×1440 and 390×844, 2×, light + dark, composed
   at native pixel width, never downscaled).

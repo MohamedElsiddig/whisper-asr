@@ -405,3 +405,36 @@ describe("change 38f: the phone toolbar wraps instead of scrolling sideways", ()
     expect(css).toMatch(/\.acts\.tb \.seg\.vt button \{ flex: 1; padding: 0 9px; font-size: 12\.5px; \}/);
   });
 });
+
+describe("change 46a (A8): the ways into the cleaned-vs-original page", () => {
+  it("the ready note and the job page's ⋯ menu both open #/cleanup/{id}", () => {
+    stub();
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
+    // the note keeps its own View cleaned (the Original | Cleaned switch is untouched) and gains the pair
+    expect(screen.getByRole("link", { name: "Open side by side" })).toHaveAttribute("href", "#/cleanup/j1");
+    fireEvent.click(screen.getByRole("button", { name: "Clean-up options" }));
+    expect(screen.getByRole("menuitem", { name: /Open side by side/ })).toHaveAttribute("href", "#/cleanup/j1");
+  });
+
+  // W3: A8 also draws the link on the Text group's **Cleaned** side (beside the Original | Cleaned switch),
+  // not only inside ⋯ and the note bar.
+  it("shows the ↗ link beside the Cleaned side when a cleaned copy exists", () => {
+    stub();
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
+    const link = screen.getByRole("link", { name: "Open side by side — cleaned and original" });
+    expect(link).toHaveAttribute("href", "#/cleanup/j1");
+    expect(link.textContent).toBe("↗");
+    // it sits in the Text group, right after the switch's Cleaned button
+    const group = screen.getByRole("group", { name: "Which text" });
+    expect(group.nextElementSibling).toBe(link);
+    expect(screen.getByRole("group", { name: "Text" })).toContainElement(link);
+  });
+
+  it("hides the ↗ link when there is no cleaned copy", () => {
+    stub();
+    render(<JobCard job={job()} onNew={() => {}} />);
+    expect(screen.queryByRole("link", { name: "Open side by side — cleaned and original" })).toBeNull();
+    // and the menu entry is not offered without a copy either
+    expect(screen.queryByRole("button", { name: "Clean-up options" })).toBeNull();
+  });
+});

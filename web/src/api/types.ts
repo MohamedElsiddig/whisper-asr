@@ -17,9 +17,59 @@ export interface DocFile {
  * P3.8 · S5 (change 38): one clean-up of a finished transcript. The original segments are never touched; a
  * clean-up is a second copy, and `mode` is which copy the exports and documents use (docs/API-CONTRACT.md).
  */
+/**
+ * Change 46: the producer of the copy on screen, **frozen at run time** — a later settings change never
+ * rewrites the attribution of an existing copy. `model_label` is the backend's own label (and falls back
+ * to `model`), `at` the run's own ISO time.
+ */
+export interface CleanupCopy {
+  run_id: string | null;
+  source: TextModelSource | null;
+  provider_id: string | null;
+  model: string | null;
+  model_label: string | null;
+  at: string | null;
+  sec: number | null;
+  lines_changed: number;
+  words_changed: number;
+  /** Change 46g: the transcript this copy was written from, when the backend knows it ("Large-v3"). */
+  transcript_model?: string | null;
+  /**
+   * Change 46d (`notready`): the backend's own answer to "can this model still run here?"; absent/null =
+   * unknown, so the page never claims a model is gone on its own.
+   */
+  ready?: boolean | null;
+  reason?: string | null;
+}
+
+/** Change 46d: why the copy on screen is out of date — one sentence per cause. */
+export type CleanupStaleReason = "edits" | "transcript" | "filter";
+
+/** Change 46d (A3): one attempt, metadata only; kept for the life of the job. */
+export interface CleanupRun {
+  id: string;
+  status: "running" | "done" | "failed" | "cancelled" | "stale";
+  source: TextModelSource | null;
+  model: string | null;
+  model_label: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  batches: number;
+  failed_batches: number;
+  lines_changed: number;
+  error: string | null;
+}
+
+/** Change 46c: what the picker hands to a run. `provider_id` only for the cloud. */
+export interface TextModelPick {
+  source: TextModelSource;
+  model: string;
+  provider_id?: string | null;
+}
+
 export interface Cleanup {
   /** `stale`: the original gained saved line edits after this run (P3.8 · S6). */
-  status: "running" | "done" | "failed" | "stale";
+  status: "running" | "done" | "failed" | "stale" | "cancelled";
   /** 0–1: batches_done / batches (1 when done). */
   progress: number;
   batches: number;
@@ -39,6 +89,18 @@ export interface Cleanup {
   stale?: boolean;
   /** P3.8 · S6: how many original lines were edited after this run ("3 lines edited since the clean-up"). */
   lines_edited: number;
+  /** Change 46: the stored copy's own producer, frozen at run time (null when there is no copy). */
+  copy?: CleanupCopy | null;
+  /** Change 46d: why the copy is out of date; null when it is current. */
+  stale_reason?: CleanupStaleReason | null;
+  /** Change 46d: the count behind the `filter` sentence ("2 hidden lines were shown"). */
+  stale_count?: number;
+  /** Change 46d: the lines edited since the copy was made, for the `edited` marks on the original side. */
+  edited_idx?: number[];
+  /** Change 46d (A3): the run log; `GET …/cleanup` sends the newest 10, the job payload does not have to. */
+  runs?: CleanupRun[];
+  /** Change 46d (A5): every run retained for this job, the current one included. */
+  runs_total?: number;
 }
 
 /** P3.8 · S6 (change 39): what `PATCH /api/jobs/{id}/segments/{idx}` answers — the old text, for Undo. */
@@ -357,6 +419,10 @@ export interface TextModelPatch {
   provider_id?: string;
   cloud_allowed?: boolean;
   cleanup_auto?: boolean;
+  /** #44/#46c: the Built-in's own card key ("3b" | "7b") — the Built-in's model is not the shared `model`. */
+  builtin_model?: string;
+  unload_whisper?: boolean;
+  builtin_n_ctx?: number;
 }
 /** POST /api/textmodel/test: the only call that costs anything, and only when the owner presses Test. */
 export interface TextModelTest {

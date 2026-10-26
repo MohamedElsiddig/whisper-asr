@@ -10,6 +10,8 @@ import {
   type SegmentDiff,
 } from "../lib/cleanup";
 import { cloudLabel } from "../lib/textmodel";
+import type { BuiltinState } from "../lib/vram";
+import type { PickValue } from "./TextModelPick";
 import { Icon } from "./Icons";
 
 /**
@@ -23,7 +25,34 @@ import { Icon } from "./Icons";
 
 export type CleanupMode = "original" | "cleaned";
 
-export type CleanupAction = "viewCleaned" | "tryAgain" | "dismiss" | "cancel" | "remove" | "send" | "retryLoad" | "setUp";
+/**
+ * W4 (change 46d): the model name a pick is **shown** with.
+ *
+ * Every source but the Built-in already carries the model id it runs. The Built-in's saved value is a card key
+ * (`"3b"`/`"7b"`), while a run uses the worker's effective row and the strip and the run log print that row's
+ * **label** (`Built-in · qwen2.5-3b-instruct`). So resolve the label from the `/api/textmodel` `builtin` block:
+ * the row the pick names, else the worker's effective row (`builtin.model`), else the resident one
+ * (`builtin.loaded`), else the first installed row. `""` when nothing was read — the caller then names the
+ * source alone, and never the stale `text_model_name` of another source.
+ */
+export function modelLabelOf(pick: PickValue | null, builtin: BuiltinState | null | undefined): string {
+  if (!pick) return "";
+  if (pick.source !== "builtin") return pick.model;
+  const rows = builtin?.models ?? [];
+  const rowFor = (v: string | null | undefined) =>
+    v ? rows.find((m) => m.key === v || m.id === v || m.label === v) : undefined;
+  if (!builtin) return "";
+  return (
+    rowFor(pick.model)?.label ??
+    rowFor(builtin.model)?.label ??
+    rowFor(builtin.loaded)?.label ??
+    rows.find((m) => m.installed)?.label ??
+    rows[0]?.label ??
+    ""
+  );
+}
+
+export type CleanupAction = "viewCleaned" | "openPair" | "tryAgain" | "dismiss" | "cancel" | "remove" | "send" | "retryLoad" | "setUp";
 
 /** One row under the toolbar. `tone` picks the colour + icon; `actions` says which buttons it gets. */
 export interface CleanupNote {
@@ -338,7 +367,8 @@ export function useCleanup(job: JobDetail): CleanupController {
         tone: "ok",
         lead: "Cleaned text is ready",
         text: cleanup.lines_changed != null ? `· ${cleanup.lines_changed} ${cleanup.lines_changed === 1 ? "line" : "lines"} changed` : undefined,
-        actions: ["viewCleaned", "dismiss"],
+        // Change 46a (A8): the pair page is one click from the note; the switch itself is unchanged.
+        actions: ["viewCleaned", "openPair", "dismiss"],
       };
     if (notice?.kind === "loadErr")
       return { tone: "err", text: "Couldn't load the cleaned text.", actions: ["retryLoad", "dismiss"] };
@@ -377,7 +407,7 @@ export function useCleanup(job: JobDetail): CleanupController {
 }
 
 /** The state line under the toolbar (`.cunote`, change 38). */
-export function CleanupNoteBar({ note, onAction }: { note: CleanupNote; onAction: (a: CleanupAction) => void }) {
+export function CleanupNoteBar({ note, onAction, pairHref }: { note: CleanupNote; onAction: (a: CleanupAction) => void; pairHref?: string }) {
   const icon = note.tone === "ok" ? "check" : note.tone === "info" ? "note" : "alert";
   return (
     <div className={`cunote ${note.tone}`} role={note.tone === "err" ? "alert" : "status"} aria-live="polite">
@@ -401,6 +431,11 @@ export function CleanupNoteBar({ note, onAction }: { note: CleanupNote; onAction
           return (
             <a key={a} className="btn sm" href="#/system?tab=text">Set up a text model</a>
           );
+        // Change 46a (A8): the job page's way into the pair — the Original | Cleaned switch is untouched.
+        if (a === "openPair")
+          return pairHref ? (
+            <a key={a} className="btn sm" href={pairHref}>Open side by side</a>
+          ) : null;
         return (
           <button
             key={a}

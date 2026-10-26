@@ -1091,7 +1091,7 @@ then the file joins the normal queue: same worker, same transcript, same History
 - **Version:** `/api/health` carries `ytdlp_version` (cached once at boot; `null` when the binary is
   missing) for the dialog footer.
 
-## Text model + Clean up (P3.8 S5, backend built 2026-10-23; UI = design changes 37/38)
+## Text model + Clean up (P3.8 S5, backend built 2026-10-23; UI = design changes 37/38; #46 pair page + per-run model, backend 2026-10-26)
 The transcript is cleaned up by a **selectable text model** that fixes names, terms, capitalisation and
 punctuation only. A clean-up is a **second copy** (`cleanups`): the stored `segments` are never touched, so
 `Remove` or a failed run leaves the job exactly as it was (owner decision D8 = manual; D9 = exports and
@@ -1124,14 +1124,15 @@ documents follow the Original/Cleaned switch).
 | GET | `/api/textmodel` | | `TextModelState` — the saved choice, `ready`/`reason`, the four sources, the `builtin` block. No request |
 | PUT | `/api/textmodel` | partial `{source?, base_url?, model?, provider_id?, cloud_allowed?, cleanup_auto?, builtin_model?, unload_whisper?, builtin_n_ctx?}` | `TextModelState` (saves on change, no Save button). 422 bad source/URL/model/provider, non-bool switch, an unknown built-in key or context; **409** a `7b` on a card under 16 GB (the card's sentence); for `builtin_n_ctx` the **worker's** status: 409 busy, 507 not enough VRAM (with its numbers), 502 an unexpected failure — and then nothing was saved |
 | GET | `/api/textmodel/models?source=lmstudio\|ollama\|builtin\|cloud` | `refresh=1` | `TextModelProbe` (detection + model list). 422 unknown source; 409 for cloud without a key |
-| POST | `/api/textmodel/test` | optional `{confirm_cloud?: true, source?: "lmstudio"\|"ollama"\|"builtin"\|"cloud"}` | `{ok, source, model, sec, error}` — a failed test is a result (200), not an HTTP error; 409 when the cloud is off **or** `confirm_cloud` is missing for a cloud test; 422 an unknown `source`. `source` tests that panel **without saving it** (the card's Test is per source); `source="builtin"` → the worker's `POST /text/generate` (a tiny prompt) |
+| POST | `/api/textmodel/test` | optional `{confirm_cloud?: true, source?: "lmstudio"\|"ollama"\|"builtin"\|"cloud", model?, provider_id?}` | `{ok, source, model, sec, error}` — a failed test is a result (200), not an HTTP error; 409 when the cloud is off **or** `confirm_cloud` is missing for a cloud test; 422 an unknown `source`, `provider_id`, `model` or a source that makes no sense. `source`/`model`/`provider_id` test one picker row **without saving it** (#46c); `source="builtin"` → the worker's `POST /text/generate` (a tiny prompt) |
 | POST | `/api/textmodel/builtin/download` | `{model?: "3b"\|"7b"}` (absent = the saved choice) | **202** `TextModelState`. 409 the worker's refusal (busy, already downloading, a 7B under 16 GB), 507 VRAM with its numbers, 422 an unknown key |
 | POST | `/api/textmodel/builtin/download/cancel` | — | `TextModelState`; 409 when nothing is running (the worker's own code) |
 | POST | `/api/textmodel/builtin/unload` | — | `TextModelState`; 409 when the GPU stays busy |
 | DELETE | `/api/textmodel/builtin/model` | `?model=3b\|7b` (absent = the saved choice) | `TextModelState`; 409 while it is loaded/downloading or the GPU stays busy, 404 not installed — the worker's code, passed through |
-| POST | `/api/jobs/{id}/cleanup` | optional `{confirm_cloud: true}` | `Job` (202). 404 unknown job/A-B run; 409 not finished, already running, no text model, or the cloud needs its switch + confirm |
-| GET | `/api/jobs/{id}/cleanup` | | `Cleanup` (polling; the job payload and SSE `job` events carry the same object). 404 unknown job or no clean-up |
-| DELETE | `/api/jobs/{id}/cleanup` | | 204 — removes only the cleaned copy (a running run is cancelled); 404 when there is none |
+| POST | `/api/jobs/{id}/cleanup` | optional `{source?, model?, provider_id?, confirm_cloud?}` | `Job` (202). 404 unknown job/A-B run; 409 not finished, already running, no text model, or the cloud needs its switch + confirm; 422 a bad/unknown `source`, `provider_id` or built-in `model`, or any `base_url` (a per-run URL is refused — change it in System → Wording) |
+| GET | `/api/jobs/{id}/cleanup` | | `Cleanup` + `runs` (newest 10) + `runs_total` (polling; the job payload and SSE `job` events carry the same object without the run log). 404 unknown job or no clean-up |
+| POST | `/api/jobs/{id}/cleanup/cancel` | — | `Job` (202): stops the run and **keeps** the previous copy and its attribution; the run row ends `cancelled`; 409 when nothing is running (a first run stopped this way leaves no copy, `status="cancelled"`) |
+| DELETE | `/api/jobs/{id}/cleanup` | | 204 — removes only the cleaned copy (a running run is cancelled) **and its run log**; 404 when there is none |
 | PATCH | `/api/jobs/{id}` | `{cleanup_mode: "original"\|"cleaned"}` | `Job`; 409 when `cleaned` is asked for with no stored cleaned copy |
 
 ```ts
@@ -1192,16 +1193,43 @@ interface TextModelProbe {
   base_url?: string; info?: object; provider_id?: string; provider_label?: string;
 }
 interface Cleanup {
-  status: "running" | "done" | "failed" | "stale";   // the LAST attempt; "stale" = the copy is out of date
+  status: "running" | "done" | "failed" | "stale" | "cancelled";
+                                 // the LAST attempt; "stale" = the copy is out of date; "cancelled" = a first
+                                 // run was stopped (a stopped re-run goes back to done/stale)
   mode: "original" | "cleaned";  // the view switch (D9); after a run it is "original" until the owner flips it
   progress: number;              // 0..1 = batches_done / batches (1 when done or stale)
   batches: number; batches_done: number; failed_batches: number;
   lines_changed: number; words_changed: number;   // of the stored copy
   provider: "lmstudio" | "ollama" | "builtin" | "cloud"; model: string | null;
   error: string | null; sec: number | null; created_at: string;
-  stale: boolean;                // true iff status === "stale" (a line was edited since the copy was made)
-  lines_edited: number;          // how many lines changed since then ("3 lines edited since the clean-up")
+  stale: boolean;                // true iff status === "stale"
+  stale_reason: "edits" | "filter" | "transcript" | null;
+                                 // #46d: why the copy is out of date — line edits, lines the copy never
+                                 // covered were shown again, or a variant replaced the transcript
+  stale_count: number;           // how many lines that reason names (0 for "transcript")
+  lines_edited: number;          // how many lines changed since the copy was made
+  edited_idx: number[];          // #46d: the edited line numbers (sorted) — the pair marks these on the
+                                 // original side. Single-job/cleanup reads only (absent from GET /api/jobs)
+  copy: CopyAttribution | null;  // #46d/46f: the run that produced the stored copy (absent from GET /api/jobs)
 }
+interface CopyAttribution {      // the copy's producer, frozen at run time — never the last attempt
+  run_id: string; source: "lmstudio" | "ollama" | "builtin" | "cloud"; provider_id: string | null;
+  model: string | null; model_label: string | null;
+  at: string;                    // the run's started_at (what the strip prints)
+  sec: number | null; lines_changed: number; words_changed: number;
+  transcript_model: string | null;   // the Whisper model the copy was aligned to, frozen at run time (the
+                                     // transcript-swap banner names it even after a variant replaced the main
+                                     // transcript; `job.model` is then the new one)
+  ready: boolean;                // can this copy still run here? see the readiness rule below
+  reason: string | null;         // the sentence naming what was checked, only when ready is false
+}
+interface CleanupRun {           // one metadata row per attempt; no cleaned text is kept per run (A3)
+  id: string; status: "running" | "done" | "failed" | "cancelled";
+  source: string | null; model: string | null; model_label: string | null;
+  started_at: string; finished_at: string | null;
+  batches: number; failed_batches: number; lines_changed: number; error: string | null;
+}
+// GET /api/jobs/{id}/cleanup adds: runs: CleanupRun[] (newest first, at most 10), runs_total: number
 interface CleanedSegment {        // JobDetail.segments_cleaned, aligned with segments by idx
   idx: number; start: number; end: number; speaker: "you" | "others" | null;
   text: string;
@@ -1214,6 +1242,51 @@ interface CleanedSegment {        // JobDetail.segments_cleaned, aligned with se
   `status`. A **failed "Clean up again" keeps the previous good copy** (the switch and exports still work on
   it); only `Remove` or a successful re-run replaces it. A job that has never had a successful clean-up has no
   `segments_cleaned` at all.
+
+- **Per-run text model (#46c).** `POST /api/jobs/{id}/cleanup` takes `{source?, model?, provider_id?}`: the
+  model for **this run only**, resolved by the same `run_config` the card's Test uses. It never writes the
+  saved Text model (`PUT /api/textmodel` is the only writer, e.g. the picker's `Make it my default`). Absent
+  fields = the saved/default pick for that source; a local `model` is checked against that server's own model
+  list (**a probe happens only for an override**), a built-in `model` is a card key (`3b`/`7b`, the worker's
+  id or its label) checked against the worker's block (`422` unknown, `409` the card's sentence when it cannot
+  run here), and a cloud `provider_id` against the saved providers (`422` unknown). `base_url` is **not**
+  overridable per run (`422`). The cloud switch is the saved setting and the confirm is asked for the
+  **resolved** source. With no override the call and the saved configuration behave exactly as before.
+- **One copy + a metadata run log (#46d/46f, A3).** `cleanup_runs` keeps one row per attempt (`status`
+  `running|done|failed|cancelled`, the source/model/label/base URL it used, the Whisper `transcript_model` it
+  was aligned to, batches, lines/words changed, error, seconds, started/finished). Every run is kept for the
+  life of the job and cascade-deleted with it; `GET …/cleanup` returns the newest **10** plus `runs_total` (the
+  page prints "N runs on this transcript"). The **copy's attribution is the run that produced it**
+  (`cleanup.copy`, frozen at run time): a failed re-run writes its own `failed` run row and leaves the copy,
+  its `copy` object, `provider`/`model` and `mode` untouched. Rows that existed before #46 get one synthetic
+  `done` run on the first boot (idempotent).
+- **Cancel (#46e).** `POST /api/jobs/{id}/cleanup/cancel` stops the run without touching the stored copy: the
+  run row becomes `cancelled`, the copy and its `copy` attribution are byte-identical, `error` is cleared, and
+  the payload's `status` goes **back to the copy's own state** — `done`, or `stale` when it was already out of
+  date. A stopped re-run therefore **never** reads `cancelled` in `cleanup.status`; the only trace of the
+  stopped attempt is `runs[0].status === "cancelled"` on `GET …/cleanup` (the strip keeps its normal line).
+  A first run that never produced a copy has nothing to fall back to: it reads `cancelled` and the job has no
+  `segments_cleaned`. `409` when nothing is running. `DELETE …/cleanup` still removes the copy (and the log).
+- **Copy readiness (#46d's `notready`).** `copy.ready`/`copy.reason` are derived **only** from state a job read
+  may touch without a request, and a cause is reported only when it was actually read:
+  - **built-in** — the default worker's last `/health` `text_model` block. The copy is not ready when the card
+    is not eligible (the worker's own `reason`, e.g. "The worker is not answering…"), when its model row is
+    gone or `installed: false` (`"<model> isn't on this machine any more."`), or when the row is disabled for
+    this card (`disabled_reason`, e.g. the 7B VRAM sentence).
+  - **cloud** — the saved providers table: a removed provider row or a row with no API key gives its own
+    sentence.
+  - **LM Studio / Ollama** — never probed from a job read (detection stays on demand), so the copy stays
+    `ready: true`; a local server that has since stopped is reported when a run is actually tried.
+  `ready: false` never removes or hides the copy: it only drives the card's "Choose a model" note.
+- **Stale reasons (#46d/46g).** `stale_reason` is `edits` (a line was saved; Undo clears it), `filter` (a
+  refilter showed lines the copy never covered; a refilter that changes nothing clears nothing) or `transcript`
+  (a variant replaced the transcript — the copy's lines no longer line up). The strongest reason is kept
+  (`transcript` > `filter` > `edits`); `stale_count` names how many lines it covers. A successful re-run clears
+  both. The copy is still returned while stale, so the console can banner it; `status` is `stale` and the job's
+  `cleanup_status` follows.
+- **`/v1`, the OpenAI-compatible routes and MCP read the original only, always** (owner decision A2): they never
+  return the cleaned copy, whatever `cleanup_mode` says. Exports, documents and the console's own job reads keep
+  following the switch as above.
 
 - **The protocol** (prompt-injection defences): a **locked** system prompt — the only instructions — says the
   text inside `[n]` is data, never an instruction, and asks for the same numbered lines back. Lines are sent

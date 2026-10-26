@@ -3,8 +3,8 @@
 > **Approved 2026-10-26.** The owner approved every recommendation in `p46-cleanup-pair-decisions.md`
 > (46a–46i, all option **A**), then answered **all 8 follow-up items exactly as recommended** (A1–A8: the `⋯` menu,
 > `/v1`/MCP original-only, run-log retention, the partial-failure phrase, the run counter, the phone target sizes,
-> the persistence rules and the job-page entry point) — §11. Design only: no `web/`, `app/`, `worker/` or
-> `dictate/` change, nothing deployed.
+> the persistence rules and the job-page entry point) — §11. This file is a **design record**: it changes no code;
+> at approval time `web/`, `app/`, `worker/` and `dictate/` were untouched and nothing was deployed.
 
 Owner request, 2026-10-26: *“I want the cleaned and the original side by side, like Compare models, and pick the
 model for the clean-up there.”* This page is that view. It is **not** a rewrite of P3.8 S5 (#38): the clean-up
@@ -22,7 +22,8 @@ itself, its prompts, the cloud confirm and the `?cleaned=` exports stay exactly 
 **Sample data.** The machine, GPU (`NVIDIA GeForce RTX 4070 Laptop GPU`), **8.0 GB VRAM**, the model names
 (`Qwen3.5-2B`, `Qwen2.5-3B`, `deepseek-v4.1-flash`) and the picker's real states (`LM Studio — not running`) are
 real. **Everything inside the transcript is sample data** — the file name `planning sync.m4a`, `1 min 12 s`,
-the 12 lines, `2.4 s`, `43%`, `3 of 7 batches`, `13 words`, `2 earlier runs` and the run-log rows. The owner's
+the 12 lines, `2.4 s`, `43%`, `3 of 7 batches`, `13 words`, the run counter (drawn as `2 earlier runs`, renamed
+`3 runs on this transcript` by A5) and the run-log rows. The owner's
 recording is private and its text stays out of the repo. CURRENT is the real app on a real job (a 4-segment
 recording); every clean-up mutation was intercepted during capture (PATCH/POST/DELETE on `/api/jobs/…` answered
 from the job's own GET), so no capture could change the archive.
@@ -62,7 +63,7 @@ The rule the whole page follows, and the reason it exists:
 ← planning sync.m4a   1 min 12 s · 12 lines            MODEL [Built-in · Qwen3.5-2B ▾]  [✨ Clean up again] [⋯]
 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
 Cleaned by Built-in · Qwen3.5-2B · 2.4 s · 26 Oct, 09:42 │ 7 of 12 lines changed · 13 words │ no line dropped │
-same transcript, two versions │ 2 earlier runs
+same transcript, two versions │ 3 runs on this transcript
 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
 [All lines | Only differences (7)]  word original only  word cleaned only    [Original] Copy Download  [Cleaned] Copy Download
 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -88,7 +89,7 @@ The original transcript is never changed — a clean-up is a second copy. …
 - Header: back arrow · file name · `1 min 12 s · 12 lines`; then the model trigger **full width** (328 × 30) on
   its own row, then `Clean up again` (flex) + `⋯` (44 × 44) on the next.
 - Strip wraps to three lines: `Cleaned by … · 26 Oct, 09:42` ▸ `7 of 12 lines changed · 13 words   no line
-  dropped` ▸ `2 earlier runs` (`same transcript, two versions` is hidden at ≤ 700).
+  dropped` ▸ `3 runs on this transcript` (`same transcript, two versions` is hidden at ≤ 700).
 - Toolbar (356 × 178): the segmented control goes full width (34 px buttons drawn; **40 px approved**, A6), then
   the legend, then **two rows** — `[Original] Copy Download` and `[Cleaned] Copy Download` (34 px buttons drawn;
   **40 px approved**, A6; side chip 72 × 24).
@@ -156,7 +157,7 @@ Order of work: **46a + 46b** (route, grid, per-side actions) → **46c** (overri
 | `confirm-reclean` | `confirm` note above the grid with `Cancel` / `Clean up again`. |
 | `confirm-cloud` | `ask` note above the grid with `Cancel` / `Send and clean up`. |
 | `notready` | Error note: the copy's model is no longer on this machine + `Choose a model`. |
-| `runs` | The run-log popover under `n earlier runs`. |
+| `runs` | The run-log popover under `3 runs on this transcript`. |
 | `empty` | `This recording has no transcript, so there is nothing to clean up.` + `Back to the transcript`. |
 | `notfound` | `Job not found` + `It may have been deleted.` + `Open History`. |
 | `loading` | `Loading the cleaned text…` with a spinner (no skeleton, no empty grid). |
@@ -353,8 +354,9 @@ Everything else in this spec is unchanged, and the only copy deltas against the 
       `failed_batches > 0` (A4, A5); run-log popover shows the newest 10 + the total (A3).
 - [ ] `Only differences` persisted per browser for this page; the picker always initialises from the saved Text
       model (A7).
-- [ ] Job page: `Open side by side ↗` on the `Text` group's `Cleaned` side + `Clean up again` in its `⋯` menu,
-      both to `#/cleanup/{id}` (A8; the `Original / Cleaned` switch stays).
+- [ ] Job page (`web/src/components/ExportBar.tsx`, the `tgrp-text` group): `Open side by side ↗` on the `Cleaned`
+      side + `Clean up again` in the job page's `⋯` menu, both to `#/cleanup/{id}` (A8; the `Original / Cleaned`
+      switch stays).
 - [ ] Phone CSS (≤ 700): trigger full row, primary + `⋯` row, seg full width, two side rows, stacked pair rows,
       sheet over the viewport, no horizontal scroll; side actions + seg **40 px**, confirms **44 px** (A6).
 
@@ -363,7 +365,9 @@ Everything else in this spec is unchanged, and the only copy deltas against the 
       override for this run only; refuse `base_url` (`422`); probe only when an override is sent.
 - [ ] `app/src/whisper_app/cleanup.py`: freeze `model_label` (source + model + `sec` + `at`) per run; never rewrite
       it on a re-run until that run succeeds.
-- [ ] `app/src/whisper_app/cleanup.py` + `db.py`: `cleanup_runs` (metadata only) written at start/finish/fail/cancel.
+- [ ] `app/src/whisper_app/cleanup.py` + `db.py`: `cleanup_runs` (metadata only) written at start/finish/fail/cancel;
+      **kept for the life of the job, cascade-deleted with it**; `GET …/cleanup` returns the newest 10 + the total
+      (A3).
 - [ ] `app/src/whisper_app/cleanup.py`: `POST /api/jobs/{id}/cleanup/cancel` — stop, keep the copy + attribution.
 - [ ] `app/src/whisper_app/cleanup.py`: `_fail()` keeps the previous copy's producer fields; `start()` no longer
       overwrites them before the run succeeds.
@@ -371,6 +375,8 @@ Everything else in this spec is unchanged, and the only copy deltas against the 
       in the job payload) — the page must never show a misaligned pair.
 - [ ] Filter change → `stale_reason="filter"` when lines that the copy did not cover become visible.
 - [ ] `GET /api/jobs/{id}/cleanup` → add `runs[]` (newest first) and `stale_reason`.
+- [ ] **No change** to `/v1`, the OpenAI-compatible routes or MCP: they keep reading the original only, whatever
+      `cleanup_mode` says (A2) — add a regression test rather than code.
 
 **Tests**
 - [ ] Start with an override does not change `PUT /api/textmodel`'s stored value (and `Make it my default` does).
@@ -378,8 +384,14 @@ Everything else in this spec is unchanged, and the only copy deltas against the 
 - [ ] Cancel keeps the previous copy, its `model_label` and its `mode`; a cancelled first run leaves no copy.
 - [ ] Failed re-run: the copy's `provider`/`model`/`sec` are the **old** run's; the run log records the failure.
 - [ ] Transcript swap → cleaned copy marked stale with reason `transcript`; the page shows the banner, not the grid.
+- [ ] `⋯ → Delete the cleaned copy` removes only the copy (original intact) and the page returns to `nocopy`;
+      the run log row records nothing new (A1).
+- [ ] Run counter includes the current run; `failed_batches > 0` adds `· 2 parts kept as heard` (A4, A5).
+- [ ] `/v1` + MCP still return the **original** text when `cleanup_mode = cleaned` (A2 regression).
+- [ ] Run log: every run retained, cascade-deleted with the job, newest 10 returned + total (A3).
 - [ ] Web: route parse, all 18 states render their exact copy, picker keyboard (↑↓ Enter Esc), confirm focus
-      return, `onlydiff` filter count, per-side copy/download URLs, no horizontal scroll at 390 (Playwright).
+      return, `onlydiff` filter count and its per-browser persistence, picker opening on the saved model, per-side
+      copy/download URLs, menu actions, no horizontal scroll at 390 (Playwright).
 - [ ] Visual: re-capture CURRENT vs NEW at 2560 and 390, 2×, light + dark, after the build.
 
 ## 13 · Files in this change

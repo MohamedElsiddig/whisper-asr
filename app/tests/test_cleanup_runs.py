@@ -1,0 +1,530 @@
+"""#46 (approved 2026-10-26): one cleaned copy + a metadata-only run log.
+
+Covers the backend half of 46c–46g: a per-run text model that never writes the saved setting, the run log
+and its attribution (a failed re-run never claims the copy), a non-destructive cancel, the three stale
+reasons, the additive migration, and the invariant that no clean-up path ever writes `segments`.
+
+The text model is always a fake (no network, no paid call); the job is a real upload through the FakeWorker.
+"""
+import asyncio
+import hashlib
+import json
+import re
+
+import httpx
+
+from whisper_app.cleanup import CleanupService, FAILED_MESSAGE, STALE_EDITS, STALE_FILTER, STALE_TRANSCRIPT
+from whisper_app.db import Database
+from whisper_app.jobs import JobStore
+from whisper_app.models import MODELS
+from whisper_app.text_models import TextModelError
+
+
+# ---------------------------------------------------------------- helpers
+def set_segments(h, lines):
+    """Deterministic transcript lines for the FakeWorker (one segment per line)."""
+    h.worker.segments = [{"start": float(i), "end": i + 0.5, "text": text} for i, text in enumerate(lines)]
+
+
+def text_model(transform=lambda text: text, record=None, fail=False):
+    """A fake text model: re-numbers the lines it received, after `transform`, and records its call kwargs."""
+    async def generate(system, user, max_tokens=None, timeout=None, **kw):
+        if record is not None:
+            record.append(kw)
+        if fail:
+            raise TextModelError(502, "the text model stopped answering")
+        out = []
+        for line in user.splitlines():
+            m = re.match(r"^\[(\d+)\] (.*)$", line)
+            if m:
+                out.append(f"[{m.group(1)}] {transform(m.group(2))}")
+        return "\n".join(out)
+    return generate
+
+
+def blocked(gate):
+    async def generate(system, user, max_tokens=None, timeout=None, **kw):
+        await gate.wait()
+        return "[1] never stored"
+    return generate
+
+
+def local_server(*models):
+    """A mock LM Studio/Ollama `/v1/models` answer (the override's probe). No network."""
+    def handler(request):
+        return httpx.Response(200, json={"data": [{"id": m} for m in models]})
+    return httpx.MockTransport(handler)
+
+
+async def finished_job(h, wav, lines):
+    set_segments(h, lines)
+    job = await h.upload(wav, language="en")
+    return await h.wait_status(job["id"])
+
+
+async def run_cleanup(h, job_id, body=None, expect=202):
+    r = await h.client.post(f"/api/jobs/{job_id}/cleanup", json=body)
+    assert r.status_code == expect, r.text
+    if expect != 202:
+        return r
+    return await h.svc.cleanup.wait(job_id)
+
+
+async def saved_model(h, model="qwen2.5-7b-instruct", source="lmstudio"):
+    r = await h.client.put("/api/textmodel", json={"source": source, "model": model})
+    assert r.status_code == 200, r.text
+
+
+def gpu_block_missing_7b(h):
+    """The owner's 8 GB card: the default Mac block, as VRAM, with the 7B row refused by the worker."""
+    block = dict(h.worker._text_block())
+    block.update(total_mb=8188, mem_kind="vram", band="swap", gpu_name="NVIDIA GeForce RTX 4070 Laptop GPU")
+    block["models"] = [dict(m) for m in block["models"]]
+    block["models"].append({"id": "text-qwen2.5-7b-q4", "label": "qwen2.5-7b-instruct", "quant": "Q4_K_M",
+                            "default": False, "allowed": False, "min_total_mb": 16000, "installed": False,
+                            "download": {"status": "idle", "bytes": 0, "total": None, "error": None}})
+    return block
+
+
+# ---------------------------------------------------------------- 46c: the per-run model
+async def test_a_per_run_model_is_used_and_never_saved(h, wav, monkeypatch):
+    """46c: the override is what the run calls, and `GET /api/textmodel` is byte-identical afterwards."""
+    job = await finished_job(h, wav, ["hello GoDaddy", "the budget line"])
+    await saved_model(h)                                     # saved: LM Studio · qwen2.5-7b-instruct
+    before = await h.client.get("/api/textmodel")
+    assert before.json()["model"] == "qwen2.5-7b-instruct"
+    monkeypatch.setattr(h.svc.text_models, "http_transport",
+                        local_server("qwen2.5-7b-instruct", "qwen2.5-3b-instruct"))
+    calls = []
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model(str.upper, record=calls))
+
+    done = await run_cleanup(h, job["id"], {"source": "lmstudio", "model": "qwen2.5-3b-instruct"})
+    assert done["cleanup"]["status"] == "done"
+    # the run really called the picked model
+    assert calls and calls[0]["config"]["source"] == "lmstudio"
+    assert calls[0]["config"]["model"] == "qwen2.5-3b-instruct"
+    detail = (await h.client.get(f"/api/jobs/{job['id']}")).json()
+    assert detail["cleanup"]["copy"]["model"] == "qwen2.5-3b-instruct"
+    runs = (await h.client.get(f"/api/jobs/{job['id']}/cleanup")).json()["runs"]
+    assert runs[0]["model"] == "qwen2.5-3b-instruct" and runs[0]["status"] == "done"
+    # ... and the saved choice was never touched (byte-identical answer, no write)
+    after = await h.client.get("/api/textmodel")
+    assert after.json() == before.json()
+
+
+async def test_no_override_keeps_the_saved_model_and_adds_no_probe(h, wav, monkeypatch):
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h)
+    calls = []
+    probes = []
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model(lambda t: t.upper(), record=calls))
+    monkeypatch.setattr(h.svc.text_models, "probe",
+                        lambda source, refresh=False: probes.append(source))   # any probe would be a test failure
+    done = await run_cleanup(h, job["id"])
+    assert done["cleanup"]["status"] == "done" and probes == []
+    assert calls and "config" not in calls[0]                # today's call shape, the saved settings decide
+    assert done["cleanup"]["copy"]["model"] == "qwen2.5-7b-instruct"
+
+
+async def test_the_per_run_body_is_validated(h, wav, monkeypatch):
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h)
+    calls = []
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model(record=calls))
+    # a base URL is never overridable per run (it is changed in System → Wording)
+    r = await h.client.post(f"/api/jobs/{job['id']}/cleanup", json={"base_url": "http://h:1234/v1"})
+    assert r.status_code == 422 and "base_url" in r.json()["error"]
+    assert (await h.client.post(f"/api/jobs/{job['id']}/cleanup", json={"source": "nope"})).status_code == 422
+    # an unknown provider, a provider on a non-cloud source, and an unknown built-in key
+    assert (await h.client.post(f"/api/jobs/{job['id']}/cleanup",
+                                json={"source": "cloud", "provider_id": "nope"})).status_code == 422
+    assert (await h.client.post(f"/api/jobs/{job['id']}/cleanup",
+                                json={"source": "lmstudio", "provider_id": "x"})).status_code == 422
+    r = await h.client.post(f"/api/jobs/{job['id']}/cleanup", json={"source": "builtin", "model": "9b"})
+    assert r.status_code == 422 and "unknown built-in model" in r.json()["error"]
+    assert calls == [] and h.worker.text_calls == []        # nothing ran, nothing left the machine
+
+
+async def test_a_local_model_the_server_does_not_offer_is_409(h, wav, monkeypatch):
+    """The override is checked against the server's own model list before the run starts."""
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h)
+    monkeypatch.setattr(h.svc.text_models, "http_transport", local_server("qwen2.5-7b-instruct"))
+    calls = []
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model(record=calls))
+    r = await h.client.post(f"/api/jobs/{job['id']}/cleanup",
+                            json={"source": "lmstudio", "model": "not-there"})
+    assert r.status_code == 409 and "doesn't list" in r.json()["error"]
+    assert calls == []
+    detail = (await h.client.get(f"/api/jobs/{job['id']}")).json()
+    assert detail["cleanup"] is None                          # no row, no run
+
+
+async def test_cloud_consent_follows_the_resolved_source(h, wav, monkeypatch):
+    """46c: the cloud is confirmed for the source the run will actually use, never for the saved one."""
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h)                                      # saved: LM Studio
+    row = h.svc.providers.create(kind="openai_compatible", base_url="http://p.local/v1", model="deepseek",
+                                 api_key="k")
+    calls = []
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model(record=calls))
+
+    r = await h.client.post(f"/api/jobs/{job['id']}/cleanup", json={"source": "cloud"})
+    assert r.status_code == 409 and "off" in r.json()["error"]          # the switch is still off
+    await h.client.put("/api/textmodel", json={"cloud_allowed": True})
+    r = await h.client.post(f"/api/jobs/{job['id']}/cleanup", json={"source": "cloud"})
+    assert r.status_code == 409 and "Confirm" in r.json()["error"]      # the resolved source is cloud
+    assert calls == []                                                  # nothing left the machine
+    done = await run_cleanup(h, job["id"], {"source": "cloud", "provider_id": row["id"], "confirm_cloud": True})
+    assert done["cleanup"]["copy"]["source"] == "cloud"
+    assert done["cleanup"]["copy"]["provider_id"] == row["id"]
+    assert done["cleanup"]["copy"]["model"] == "deepseek"
+    # the saved source is still LM Studio, and no consent was written anywhere
+    assert (await h.client.get("/api/textmodel")).json()["source"] == "lmstudio"
+
+
+async def test_builtin_seven_b_is_refused_with_the_cards_sentence(h, wav, monkeypatch):
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h)
+    h.worker.text_block = gpu_block_missing_7b(h)
+    await h.svc.health.refresh()               # the app reads the worker's last /health block
+    r = await h.client.post(f"/api/jobs/{job['id']}/cleanup", json={"source": "builtin", "model": "7b"})
+    assert r.status_code == 409
+    assert r.json()["error"] == "7B needs 16 GB VRAM — this card has 8.0 GB."
+    # the 3B is installed on this fake worker: that pick runs, and it is the worker's own model id
+    h.worker.text_reply = "[1] Hello GoDaddy"
+    done = await run_cleanup(h, job["id"], {"source": "builtin", "model": "3b"})
+    assert done["cleanup"]["copy"]["model"] == "qwen2.5-3b-instruct"
+    assert h.worker.text_calls[0]["model"] == h.worker.text_model
+
+
+async def test_the_picker_can_test_a_row_without_saving_it(h, monkeypatch):
+    """The card's Test uses the same `run_config`: one pick, one call, and nothing is stored (#46c)."""
+    await saved_model(h)
+    before = (await h.client.get("/api/textmodel")).json()
+    monkeypatch.setattr(h.svc.text_models, "http_transport",
+                        local_server("qwen2.5-7b-instruct", "qwen2.5-3b-instruct"))
+    calls = []
+
+    async def ping(system, user, max_tokens=None, timeout=None, **kw):
+        calls.append(kw)
+        return "OK"
+    monkeypatch.setattr(h.svc.text_models, "generate", ping)
+    r = await h.client.post("/api/textmodel/test",
+                            json={"source": "lmstudio", "model": "qwen2.5-3b-instruct"})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert r.json()["model"] == "qwen2.5-3b-instruct"
+    assert calls[0]["config"]["model"] == "qwen2.5-3b-instruct"
+    assert (await h.client.get("/api/textmodel")).json() == before
+
+
+# ---------------------------------------------------------------- 46d/46f: run log + attribution
+async def test_a_failed_rerun_never_claims_the_previous_copy(h, wav, monkeypatch):
+    job = await finished_job(h, wav, ["hello GoDaddy", "the budget line"])
+    await saved_model(h)
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model(lambda t: t.replace("budget", "budgeting")))
+    first = await run_cleanup(h, job["id"])
+    copy_before = first["cleanup"]["copy"]
+    segments_before = (await h.client.get(f"/api/jobs/{job['id']}")).json()["segments_cleaned"]
+    assert copy_before["model"] == "qwen2.5-7b-instruct"
+
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model(fail=True))
+    done = await run_cleanup(h, job["id"], {"source": "builtin", "model": "3b"})
+    assert done["cleanup"]["status"] == "failed" and FAILED_MESSAGE in done["cleanup"]["error"]
+    detail = (await h.client.get(f"/api/jobs/{job['id']}")).json()
+    # the copy below is still the LM Studio one — status, text, attribution and view switch alike
+    assert detail["cleanup"]["copy"] == copy_before
+    assert detail["cleanup"]["provider"] == "lmstudio" and detail["cleanup"]["model"] == "qwen2.5-7b-instruct"
+    assert detail["segments_cleaned"] == segments_before
+    assert detail["cleanup"]["failed_batches"] == 0        # the copy's own count, not the failed attempt's
+    assert detail["cleanup"]["mode"] == "original"
+    # the failed attempt is its own run row, naming the model that failed
+    body = (await h.client.get(f"/api/jobs/{job['id']}/cleanup")).json()
+    assert body["runs_total"] == 2
+    assert [r["status"] for r in body["runs"]] == ["failed", "done"]
+    assert body["runs"][0]["source"] == "builtin" and body["runs"][0]["model"] == "qwen2.5-3b-instruct"
+    assert body["runs"][0]["error"]
+    assert body["runs"][1]["id"] == copy_before["run_id"]
+
+
+async def test_the_run_log_is_newest_first_and_never_pruned(h, wav, monkeypatch):
+    """A3: every run is kept for the life of the job; the API returns the newest 10 and the total."""
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h)
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model())
+    for _ in range(12):
+        await run_cleanup(h, job["id"])
+    body = (await h.client.get(f"/api/jobs/{job['id']}/cleanup")).json()
+    assert body["runs_total"] == 12
+    assert len(body["runs"]) == 10
+    assert all(r["status"] == "done" for r in body["runs"])
+    assert body["runs"][0]["id"] == body["copy"]["run_id"]       # the newest run made the copy on screen
+    assert [r["started_at"] for r in body["runs"]] == sorted((r["started_at"] for r in body["runs"]),
+                                                             reverse=True)
+    # the list endpoint stays cheap: no `copy`, no `runs` (one cleanups query, no run queries)
+    item = (await h.client.get("/api/jobs")).json()["items"][0]
+    assert "copy" not in item["cleanup"] and "runs" not in item["cleanup"]
+    # the runs are metadata of the job: they go with it
+    assert (await h.client.delete(f"/api/jobs/{job['id']}")).status_code == 204
+    assert h.svc.db.one("SELECT COUNT(*) AS n FROM cleanup_runs WHERE job_id=?", (job["id"],))["n"] == 0
+
+
+# ---------------------------------------------------------------- the additive migration
+def test_the_migration_backfills_one_run_and_is_idempotent(tmp_path):
+    """An old DB (no copy_run_id / stale columns / cleanup_runs) gets its copy named once, not twice."""
+    path = str(tmp_path / "old.db")
+    db = Database(path)
+    store = JobStore(db, 1.0)
+    CleanupService(db, store, None, lambda _jid: None)
+    db.execute("DROP TABLE cleanup_runs")
+    for col in ("copy_run_id", "stale_reason", "stale_count"):
+        db.execute(f"ALTER TABLE cleanups DROP COLUMN {col}")
+    db.execute("INSERT INTO jobs(id, filename, source, size_bytes, language_req, status, model, created_at)"
+               " VALUES('J1','a.wav','upload',10,'en','done','turbo','2026-10-20T10:00:00Z')")
+    db.execute("INSERT INTO cleanups(job_id, status, segments, provider, model, batches, batches_done,"
+               " failed_batches, lines_changed, words_changed, error, sec, created_at, updated_at)"
+               " VALUES('J1','done',?, 'lmstudio','qwen2.5-7b-instruct',2,2,0,3,5,NULL,4.2,"
+               " '2026-10-20T10:01:00Z','2026-10-20T10:02:00Z')",
+               (json.dumps([{"idx": 0, "start": 0.0, "end": 1.0, "text": "Hello"}]),))
+    db.close()
+
+    db = Database(path)
+    store = JobStore(db, 1.0)
+    svc = CleanupService(db, store, None, lambda _jid: None)
+    row = db.one("SELECT * FROM cleanups WHERE job_id='J1'")
+    assert row["copy_run_id"] and row["stale_reason"] is None and row["stale_count"] == 0
+    runs = db.all("SELECT * FROM cleanup_runs WHERE job_id='J1'")
+    assert len(runs) == 1 and runs[0]["status"] == "done" and runs[0]["id"] == row["copy_run_id"]
+    assert runs[0]["model"] == "qwen2.5-7b-instruct" and runs[0]["started_at"] == "2026-10-20T10:01:00Z"
+    assert runs[0]["transcript_model"] == "turbo"        # frozen from the job it was aligned to
+    assert svc.summary("J1")["copy"]["run_id"] == row["copy_run_id"]
+    assert svc.summary("J1")["copy"]["transcript_model"] == "turbo"
+    db.close()
+
+    db = Database(path)                                  # a second boot adds nothing
+    CleanupService(db, JobStore(db, 1.0), None, lambda _jid: None)
+    assert db.one("SELECT COUNT(*) AS n FROM cleanup_runs WHERE job_id='J1'")["n"] == 1
+    db.close()
+
+
+# ---------------------------------------------------------------- 46d/46g: stale reasons
+async def test_editing_a_line_marks_stale_and_undo_clears_it(h, wav, monkeypatch):
+    job = await finished_job(h, wav, ["hello GoDaddy", "the budget line"])
+    await saved_model(h)
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model(lambda t: t.replace("budget", "budgeting")))
+    done = await run_cleanup(h, job["id"])
+    assert done["cleanup"]["status"] == "done" and done["cleanup"]["stale_reason"] is None
+
+    r = await h.client.patch(f"/api/jobs/{job['id']}/segments/1", json={"text": "the budget items"})
+    assert r.status_code == 200, r.text
+    detail = (await h.client.get(f"/api/jobs/{job['id']}")).json()
+    assert detail["cleanup"]["status"] == "stale"
+    assert detail["cleanup"]["stale_reason"] == STALE_EDITS
+    assert detail["cleanup"]["stale_count"] == 1 and detail["cleanup"]["lines_edited"] == 1
+    assert detail["cleanup"]["edited_idx"] == [1]        # the pair page marks this row amber (46d)
+    assert detail["segments_cleaned"]                           # the copy stays readable
+    assert h.svc.store.row(job["id"])["cleanup_status"] == "stale"
+    # the list endpoint carries neither the copy nor the line marks
+    item = (await h.client.get("/api/jobs")).json()["items"][0]
+    assert "copy" not in item["cleanup"] and "edited_idx" not in item["cleanup"]
+
+    r = await h.client.patch(f"/api/jobs/{job['id']}/segments/1", json={"text": "the budget line"})
+    assert r.status_code == 200
+    detail = (await h.client.get(f"/api/jobs/{job['id']}")).json()
+    assert detail["cleanup"]["status"] == "done"
+    assert detail["cleanup"]["stale_reason"] is None and detail["cleanup"]["stale_count"] == 0
+    assert detail["cleanup"]["edited_idx"] == []
+    assert h.svc.store.row(job["id"])["cleanup_status"] == "done"
+
+
+async def test_showing_filtered_lines_marks_stale_and_a_rerun_clears_it(h, wav, monkeypatch):
+    job = await finished_job(h, wav, ["hello GoDaddy", "Thank you."])
+    assert job["filtered_count"] == 1                    # the filler is hidden at transcription time
+    await saved_model(h)
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model())
+    await run_cleanup(h, job["id"])
+    await h.client.put("/api/settings", json={"filler_filter": False})
+    r = (await h.client.post(f"/api/jobs/{job['id']}/refilter")).json()
+    assert [x["text"] for x in r["restored"]] == ["Thank you."]
+    detail = (await h.client.get(f"/api/jobs/{job['id']}")).json()
+    assert detail["cleanup"]["status"] == "stale"
+    assert detail["cleanup"]["stale_reason"] == STALE_FILTER and detail["cleanup"]["stale_count"] == 1
+    # a refilter that changes nothing clears nothing
+    await h.client.post(f"/api/jobs/{job['id']}/refilter")
+    assert (await h.client.get(f"/api/jobs/{job['id']}")).json()["cleanup"]["stale_reason"] == STALE_FILTER
+    # a successful re-run clears the reason
+    done = await run_cleanup(h, job["id"])
+    assert done["cleanup"]["status"] == "done" and done["cleanup"]["stale_reason"] is None
+    assert done["cleanup"]["stale_count"] == 0
+
+
+async def test_swapping_the_transcript_marks_the_copy_stale(h, wav, monkeypatch):
+    """46g: a variant swap rewrites the segments, so the copy's lines no longer line up — banner it."""
+    job = await finished_job(h, wav, ["hello GoDaddy", "the budget line"])
+    await saved_model(h)
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model())
+    first = await run_cleanup(h, job["id"])
+    copy_before = first["cleanup"]["copy"]
+    assert copy_before["transcript_model"] == job["model"]  # frozen: the transcript it was aligned to
+
+    h.worker.segments_fn = lambda audio_sec, model: (
+        [{"start": 0.0, "end": 1.5, "text": "Sami wants access"},
+         {"start": 1.5, "end": 2.9, "text": "to GoDaddy now"}]
+        if model == MODELS["large-v3"] else
+        [{"start": 0.0, "end": 1.5, "text": "hello GoDaddy"},
+         {"start": 1.5, "end": 2.9, "text": "the budget line"}])
+    assert (await h.client.post(f"/api/jobs/{job['id']}/compare", json={"model": "large-v3"})).status_code == 202
+    deadline = asyncio.get_running_loop().time() + 10
+    while True:
+        v = (await h.client.get(f"/api/jobs/{job['id']}/variants")).json()
+        if not v["runs"] and any(x["status"] == "done" for x in v["variants"]):
+            break
+        assert asyncio.get_running_loop().time() < deadline, v
+        await asyncio.sleep(0.02)
+    r = await h.client.post(f"/api/jobs/{job['id']}/variants/large-v3/use")
+    assert r.status_code == 200, r.text
+
+    detail = (await h.client.get(f"/api/jobs/{job['id']}")).json()
+    assert [s["text"] for s in detail["segments"]][0] == "Sami wants access"    # the swap really happened
+    assert detail["cleanup"]["status"] == "stale"
+    assert detail["cleanup"]["stale_reason"] == STALE_TRANSCRIPT
+    assert detail["cleanup"]["copy"] == copy_before          # the old copy keeps its own attribution
+    # the banner still names the Whisper model the copy was aligned to, not the job's new one
+    assert detail["model"] == "large-v3"
+    assert detail["cleanup"]["copy"]["transcript_model"] == job["model"] == "turbo"
+    assert detail["segments_cleaned"]                        # still there for the banner's explanation
+    assert h.svc.store.row(job["id"])["cleanup_status"] == "stale"
+
+
+async def test_copy_ready_follows_the_model_that_made_it(h, wav, monkeypatch):
+    """`copy.ready`/`reason` use only what a job read can see (the worker's block, the saved providers)."""
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h)
+    # LM Studio: a job read never probes the local server, so the copy stays ready rather than guessing
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model())
+    done = await run_cleanup(h, job["id"])
+    assert done["cleanup"]["copy"]["ready"] is True and done["cleanup"]["copy"]["reason"] is None
+
+    # Built-in · 3B installed when it ran: ready
+    h.worker.text_reply = "[1] Hello GoDaddy"
+    done = await run_cleanup(h, job["id"], {"source": "builtin", "model": "3b"})
+    copy = done["cleanup"]["copy"]
+    assert copy["source"] == "builtin" and copy["ready"] is True and copy["reason"] is None
+
+    # the model is deleted from the worker: not ready, and the sentence names exactly that
+    block = h.worker._text_block()
+    block["models"] = [{**m, "installed": False} for m in block["models"]]
+    h.worker.text_block = block
+    await h.svc.health.refresh()
+    copy = (await h.client.get(f"/api/jobs/{job['id']}")).json()["cleanup"]["copy"]
+    assert copy["ready"] is False
+    assert copy["reason"] == "qwen2.5-3b-instruct isn't on this machine any more."
+
+    # a worker that is offline is a different cause: report what was read, never "the model is gone"
+    h.worker.online = False
+    await h.svc.health.refresh()
+    copy = (await h.client.get(f"/api/jobs/{job['id']}")).json()["cleanup"]["copy"]
+    assert copy["ready"] is False and "not answering" in copy["reason"]
+
+
+# ---------------------------------------------------------------- 46e: cancel
+async def test_cancel_keeps_the_copy_byte_identical(h, wav, monkeypatch):
+    job = await finished_job(h, wav, ["hello GoDaddy", "the budget line"])
+    await saved_model(h)
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model(lambda t: t.upper()))
+    await run_cleanup(h, job["id"])
+    before = (await h.client.get(f"/api/jobs/{job['id']}")).json()
+    copy = json.dumps(before["segments_cleaned"], sort_keys=True, ensure_ascii=False)
+
+    gate = asyncio.Event()
+    monkeypatch.setattr(h.svc.text_models, "generate", blocked(gate))
+    assert (await h.client.post(f"/api/jobs/{job['id']}/cleanup")).status_code == 202
+    assert (await h.client.get(f"/api/jobs/{job['id']}")).json()["cleanup"]["status"] == "running"
+    r = await h.client.post(f"/api/jobs/{job['id']}/cleanup/cancel")
+    assert r.status_code == 202, r.text
+    job_after = r.json()
+    assert job_after["cleanup"]["status"] == "done"           # back to the copy it already had (46e)
+    assert job_after["cleanup"]["error"] is None              # nothing claims the stopped run
+    assert job_after["cleanup"]["mode"] == "original"
+    gate.set()
+    await asyncio.sleep(0.02)
+
+    after = (await h.client.get(f"/api/jobs/{job['id']}")).json()
+    assert json.dumps(after["segments_cleaned"], sort_keys=True, ensure_ascii=False) == copy
+    assert after["cleanup"]["copy"] == before["cleanup"]["copy"]
+    body = (await h.client.get(f"/api/jobs/{job['id']}/cleanup")).json()
+    assert body["runs_total"] == 2 and [x["status"] for x in body["runs"]] == ["cancelled", "done"]
+    assert body["runs"][1]["id"] == body["copy"]["run_id"]
+    # nothing is running any more
+    assert (await h.client.post(f"/api/jobs/{job['id']}/cleanup/cancel")).status_code == 409
+
+
+async def test_cancelling_a_rerun_restores_the_stale_copy(h, wav, monkeypatch):
+    """46e: a stopped re-run's `status` is the copy's own (stale/done), never `cancelled` — only runs[0] says
+    the attempt was stopped."""
+    job = await finished_job(h, wav, ["hello GoDaddy", "the budget line"])
+    await saved_model(h)
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model())
+    await run_cleanup(h, job["id"])
+    await h.client.patch(f"/api/jobs/{job['id']}/segments/1", json={"text": "the budget items"})
+
+    gate = asyncio.Event()
+    monkeypatch.setattr(h.svc.text_models, "generate", blocked(gate))
+    assert (await h.client.post(f"/api/jobs/{job['id']}/cleanup")).status_code == 202
+    r = await h.client.post(f"/api/jobs/{job['id']}/cleanup/cancel")
+    assert r.status_code == 202
+    c = r.json()["cleanup"]
+    assert c["status"] == "stale" and c["stale_reason"] == STALE_EDITS
+    assert c["error"] is None and c["edited_idx"] == [1]
+    gate.set()
+    await asyncio.sleep(0.02)
+    body = (await h.client.get(f"/api/jobs/{job['id']}/cleanup")).json()
+    assert [x["status"] for x in body["runs"]] == ["cancelled", "done"]
+    assert body["runs"][1]["id"] == body["copy"]["run_id"]   # the copy is still the earlier run's
+
+
+async def test_cancel_without_a_copy_leaves_none(h, wav, monkeypatch):
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h)
+    gate = asyncio.Event()
+    monkeypatch.setattr(h.svc.text_models, "generate", blocked(gate))
+    assert (await h.client.post(f"/api/jobs/{job['id']}/cleanup")).status_code == 202
+    r = await h.client.post(f"/api/jobs/{job['id']}/cleanup/cancel")
+    assert r.status_code == 202 and r.json()["cleanup"]["status"] == "cancelled"
+    gate.set()
+    await asyncio.sleep(0.02)
+    detail = (await h.client.get(f"/api/jobs/{job['id']}")).json()
+    assert detail["cleanup"]["status"] == "cancelled" and "segments_cleaned" not in detail
+    assert detail["cleanup"]["copy"] is None
+    assert h.svc.store.row(job["id"])["cleanup_status"] == "cancelled"
+
+
+# ---------------------------------------------------------------- the copy is never the original
+async def test_no_cleanup_path_writes_the_original_segments(h, wav, monkeypatch):
+    """The invariant of the whole feature: every path (success, failure, cancel, remove) leaves `segments`."""
+    def digest(job_id):
+        segs = h.svc.store.segments(job_id)
+        return hashlib.sha256(json.dumps(segs, sort_keys=True).encode()).hexdigest()
+
+    job = await finished_job(h, wav, ["hello GoDaddy", "the budget line"])
+    await saved_model(h)
+    original = digest(job["id"])
+
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model(lambda t: t.replace("budget", "budgeting")))
+    await run_cleanup(h, job["id"])
+    assert digest(job["id"]) == original
+
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model(fail=True))
+    await run_cleanup(h, job["id"])
+    assert digest(job["id"]) == original
+
+    gate = asyncio.Event()
+    monkeypatch.setattr(h.svc.text_models, "generate", blocked(gate))
+    assert (await h.client.post(f"/api/jobs/{job['id']}/cleanup")).status_code == 202
+    assert (await h.client.post(f"/api/jobs/{job['id']}/cleanup/cancel")).status_code == 202
+    gate.set()
+    await asyncio.sleep(0.02)
+    assert digest(job["id"]) == original
+
+    assert (await h.client.delete(f"/api/jobs/{job['id']}/cleanup")).status_code == 204
+    assert digest(job["id"]) == original

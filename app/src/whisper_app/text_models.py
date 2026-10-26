@@ -213,6 +213,87 @@ class TextModelService:
         self.clock = clock
         self._cache: dict[tuple, tuple[float, dict]] = {}
 
+    # ---------------------------------------------------------------- one run's model (#46c)
+    def _builtin_row_for(self, value: str | None) -> tuple[dict, dict | None]:
+        """(the built-in card, the row for `value`). `value` may be the card key (`3b`), the worker's own id
+        or its label; absent = the saved choice (or the worker's default)."""
+        b = self.builtin()
+        if not value:
+            return b, self.builtin_row(b)
+        return b, next((m for m in b["models"] if value in (m["key"], m["id"], m["label"])), None)
+
+    async def run_config(self, source: str | None = None, model: str | None = None,
+                         provider_id: str | None = None) -> dict:
+        """The model **one run** uses: the saved choice, or a per-run override resolved and validated now (#46c).
+
+        Never writes a setting — `PUT /api/textmodel` is the only way to change the saved one. `source`
+        absent = the saved source (cloud when only `provider_id` is sent); `model` absent = that source's
+        saved/default model. A local model override is checked against that server's own list (**a probe
+        happens only for an override**), a built-in key against the worker's block, and a cloud provider id
+        against the saved providers. `base_url` is not overridable per run (the clean-up route refuses it).
+        """
+        if source is not None and source not in SOURCES:
+            raise TextModelError(422, f"source must be one of {', '.join(SOURCES)}")
+        model = _check_model(model)          # "" when absent: an empty pick is no override at all
+        if provider_id is not None and not isinstance(provider_id, str):
+            raise TextModelError(422, "provider_id must be a string or null")
+        provider_id = (provider_id or "").strip() or None
+        saved = self.config()
+        src = source if source is not None else ("cloud" if provider_id is not None else saved["source"])
+        if src not in SOURCES:
+            raise TextModelError(422, f"source must be one of {', '.join(SOURCES)}")
+        if provider_id is not None and src != "cloud":
+            raise TextModelError(422, "provider_id only applies to the cloud source")
+        override = source is not None or bool(model) or provider_id is not None
+        same = src == saved["source"]
+        cfg = {"source": src, "model": None, "model_label": None, "provider_id": None, "base_url": None,
+               "builtin_model": None, "builtin_model_id": None, "n_ctx": None, "unload_whisper": None,
+               "provider_row": None, "cloud_allowed": bool(saved["cloud_allowed"]), "override": override}
+        if src in LOCAL:
+            base_url = (saved["base_url"] if same and saved["base_url"]
+                        else (self._urls().get(src) or DEFAULT_BASE_URL[src]))
+            chosen = model or (saved["model"] if same else "")
+            if not chosen:
+                raise TextModelError(409, NO_MODEL)
+            if model:                              # an override is checked against the server, right now
+                probe = await self.probe(src)
+                if not probe.get("running"):
+                    raise TextModelError(409, probe.get("detail") or f"{LABELS[src]} is not running.")
+                offered = {m["id"] for m in probe.get("models") or []}
+                if chosen not in offered:
+                    raise TextModelError(409, f"{LABELS[src]} is running, but it doesn't list {chosen!r} "
+                                              "— pick another model.")
+            cfg.update(model=chosen, model_label=chosen, base_url=base_url)
+            return cfg
+        if src == "builtin":
+            b, row = self._builtin_row_for(model or None)
+            if not b["available"]:
+                raise TextModelError(409, b["reason"] or BUILTIN_OFFLINE)
+            if not b["supported"]:
+                raise TextModelError(409, BUILTIN_RUNTIME)
+            if model and row is None:
+                keys = ", ".join(sorted(m["key"] for m in b["models"])) or "none"
+                raise TextModelError(422, f"unknown built-in model: {model!r}; this worker offers {keys}")
+            if row is None:
+                raise TextModelError(409, BUILTIN_DOWNLOAD_FIRST)
+            if row.get("disabled_reason"):
+                raise TextModelError(409, row["disabled_reason"])
+            if not row["installed"]:
+                raise TextModelError(409, BUILTIN_DOWNLOAD_FIRST)
+            cfg.update(model=row["label"], model_label=row["label"], builtin_model=row["key"],
+                       builtin_model_id=row["id"], n_ctx=b.get("n_ctx"), unload_whisper=b.get("unload_whisper"))
+            return cfg
+        row = self.providers.row(provider_id) if provider_id is not None else self.cloud_provider()
+        if row is None:
+            if provider_id is not None:
+                raise TextModelError(422, "unknown provider_id")
+            raise TextModelError(409, NO_PROVIDER)
+        chosen = model or row["model"] or (saved["model"] if same else "")
+        if not chosen:
+            raise TextModelError(409, NO_MODEL)
+        cfg.update(model=chosen, model_label=chosen, provider_id=row["id"], provider_row=dict(row))
+        return cfg
+
     # ---------------------------------------------------------------- configuration
     def _urls(self) -> dict:
         """The last custom base URL kept per local source (so switching LM Studio ↔ Ollama never loses one).
@@ -778,69 +859,77 @@ class TextModelService:
             return False
 
     # ---------------------------------------------------------------- generation
-    async def test(self, confirm_cloud: bool = False, source: str | None = None) -> dict:
+    async def test(self, confirm_cloud: bool = False, source: str | None = None, model: str | None = None,
+                   provider_id: str | None = None) -> dict:
         """POST /api/textmodel/test: one tiny call to the configured source (`source` = test that panel instead,
         without saving it). The only call that costs anything, and it only happens when the owner presses Test.
         The cloud needs the same per-action confirm as a clean-up (D3) — nothing is sent to a provider without it.
         Built-in (#44) goes through the worker's `POST /text/generate` with a tiny prompt; its own model row names
-        the result."""
-        if source is not None and source not in SOURCES:
-            raise TextModelError(422, f"source must be one of {', '.join(SOURCES)}")
-        cfg = self.config(source)
+        the result. `model`/`provider_id` test one pick from the shared picker without saving it (#46c)."""
+        try:
+            cfg = await self.run_config(source, model, provider_id)
+        except TextModelError as e:
+            # a model that cannot run here is a result (the card shows it), a bad request is still a 422
+            if e.status == 422:
+                raise
+            return {"ok": False, "source": source or self.config()["source"], "model": model, "sec": 0.0,
+                    "error": str(e)}
         if cfg["source"] == "cloud" and not confirm_cloud:
             raise TextModelError(409, CLOUD_TEST_CONFIRM)
-        model = cfg["model"] or ((self._builtin_label() if cfg["source"] == "builtin" else "") or "")
-        ready, reason = self.ready(cfg["source"])
-        if not ready:
-            return {"ok": False, "source": cfg["source"], "model": model, "sec": 0.0, "error": reason}
+        label = cfg["model_label"] or cfg["model"] or ""
         t0 = self.clock()
         try:
-            # only an explicit override is passed, so the saved source's call keeps its old signature
-            extra = {"source": source} if source is not None else {}
+            # only an override is passed as a resolved config, so the saved source's call keeps its old shape
+            extra = {"config": cfg} if cfg["override"] else {}
             text = await self.generate("You are a connection test. Reply with the single word OK.",
                                        "ping", max_tokens=8, timeout=TEST_TIMEOUT_SEC, **extra)
         except TextModelError as e:
-            return {"ok": False, "source": cfg["source"], "model": model,
+            return {"ok": False, "source": cfg["source"], "model": label,
                     "sec": round(self.clock() - t0, 2), "error": str(e),
                     **({"error_detail": e.payload} if e.payload else {})}
-        return {"ok": bool(text.strip()), "source": cfg["source"], "model": model,
+        return {"ok": bool(text.strip()), "source": cfg["source"], "model": label,
                 "sec": round(self.clock() - t0, 2),
                 "error": None if text.strip() else "the model returned no text"}
 
-    def _builtin_label(self) -> str | None:
-        """The selected built-in model's label (for the clean-up's display row and a test's `model`)."""
-        b = self.builtin()
-        row = self.builtin_row(b)
-        return (row or {}).get("label") or b.get("model")
-
     async def generate(self, system: str, user: str, max_tokens: int = 1024, timeout: float = 120.0,
-                       source: str | None = None) -> str:
-        """One completion from the configured source (`source` = another source, used by the card's test).
+                       source: str | None = None, config: dict | None = None) -> str:
+        """One completion from the configured source (`source` = another source, used by the card's test;
+        `config` = a `run_config()` resolved for one run, #46c — it is used as it is and nothing is saved).
         `max_tokens` applies to the local/built-in sources; the cloud path reuses the provider's own
         generation settings (streaming, its own cap)."""
         if not isinstance(system, str) or not isinstance(user, str):
             raise TextModelError(422, "system and user must be strings")
-        cfg = self.config(source)
+        cfg = config if config is not None else self.config(source)
         if cfg["source"] == "builtin":
-            return await self._generate_builtin(system, user, max_tokens, timeout)
+            return await self._generate_builtin(system, user, max_tokens, timeout, cfg=config)
         if cfg["source"] == "cloud":
             return await self._generate_cloud(system, user, cfg)
         return await self._generate_local(system, user, cfg, max_tokens, timeout)
 
-    async def _generate_builtin(self, system, user, max_tokens, timeout) -> str:
+    async def _generate_builtin(self, system, user, max_tokens, timeout, cfg=None) -> str:
         """The worker's `POST /text/generate` (#44). The saved model and switch are sent with it; a 507 keeps
-        the worker's numbers (and is remembered for the card's red block), a 409 is "the GPU is busy"."""
-        ready, reason = self.builtin_ready()
-        if not ready:
-            raise TextModelError(409, reason or BUILTIN_OFFLINE)
+        the worker's numbers (and is remembered for the card's red block), a 409 is "the GPU is busy".
+        `cfg` = a per-run pick (#46c): its own model id and unload switch, already validated by `run_config`."""
+        if cfg is None:
+            ready, reason = self.builtin_ready()
+            if not ready:
+                raise TextModelError(409, reason or BUILTIN_OFFLINE)
+            b = self.builtin()
+            row = self.builtin_row(b)
+            unload = self._builtin_settings()["unload"]
+        else:
+            b = self.builtin()
+            row = next((m for m in b["models"] if m["id"] == cfg.get("builtin_model_id")), None)
+            if not b["available"]:
+                raise TextModelError(409, b["reason"] or BUILTIN_OFFLINE)
+            if row is None:
+                raise TextModelError(409, BUILTIN_DOWNLOAD_FIRST)
+            unload = cfg.get("unload_whisper")
         if self.builtin_fn is None:
             raise TextModelError(409, "the built-in text model is not reachable")
-        b = self.builtin()
-        row = self.builtin_row(b)
         try:
             text = await self.builtin_fn(system, user, max_tokens, timeout,
-                                         model=(row or {}).get("id"),
-                                         unload_whisper=self._builtin_settings()["unload"])
+                                         model=(row or {}).get("id"), unload_whisper=unload)
         except WorkerBusy as e:                  # the worker is transcribing: it never runs two models
             raise TextModelError(409, "The worker is transcribing right now — try the clean-up again in a minute."
                                  ) from e
@@ -866,11 +955,14 @@ class TextModelService:
         return text
 
     async def _generate_cloud(self, system, user, cfg) -> str:
-        if not cfg["cloud_allowed"]:
+        if not cfg.get("cloud_allowed", False):
             raise TextModelError(409, "Cloud clean-up is off (turn it on in System → Wording).")
-        row = self.cloud_provider()
+        row = cfg.get("provider_row") or self.cloud_provider()
         if row is None:
             raise TextModelError(409, NO_PROVIDER)
+        if cfg.get("provider_row") is not None and cfg.get("model"):
+            # a per-run pick (#46c): the provider's own model, overridden for this run only
+            row = {**dict(row), "model": cfg["model"]}
         try:
             text = await self.clients.generate(dict(row), system, user, session="wa-textmodel")
         except ProviderNeedsKey as e:

@@ -8,6 +8,7 @@ import { SearchPage } from "./pages/Search";
 import { SystemPage } from "./pages/System";
 import { TranscribePage } from "./pages/Transcribe";
 import { ComparePage } from "./pages/Compare";
+import { CleanupPage } from "./pages/CleanupPage";
 import { useRoute } from "./lib/router";
 import { useTheme } from "./lib/theme";
 import { RecorderProvider } from "./lib/RecorderContext";
@@ -30,6 +31,7 @@ export function App() {
         {route.page === "system" && <SystemPage tab={route.tab} />}
         {route.page === "api" && <ApiDocsPage />}
         {route.page === "compare" && route.jobId && <ComparePage jobId={route.jobId} />}
+        {route.page === "cleanup" && route.jobId && <CleanupPage key={route.jobId} jobId={route.jobId} />}
       </Layout>
     </RecorderProvider>
   );

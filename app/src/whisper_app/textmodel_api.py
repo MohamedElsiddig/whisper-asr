@@ -37,9 +37,12 @@ class TextModelPatch(BaseModel):
 
 class TextModelTest(BaseModel):
     """`confirm_cloud` is the per-action confirm (D3) for a cloud test: it costs money and leaves the machine.
-    `source` tests that panel without saving it (the card's Test button is per source; #44)."""
+    `source` tests that panel without saving it (the card's Test button is per source; #44). `model` (and
+    `provider_id` for the cloud) test one pick of the shared picker for one call, without saving it (#46c)."""
     confirm_cloud: bool = False
     source: str | None = Field(None, max_length=16)
+    model: str | None = Field(None, max_length=MAX_MODEL_CHARS)
+    provider_id: str | None = Field(None, max_length=64)
 
 
 class BuiltinDownload(BaseModel):
@@ -87,13 +90,15 @@ def build_router() -> APIRouter:
 
     @r.post("/test")
     async def test_text_model(request: Request, body: TextModelTest | None = None):
-        """One tiny call to the configured source (`{source}` = that panel, without saving it). `{ok, source,
-        model, sec, error}` — a failure is a result here (the card shows it), not an HTTP error, except when the
-        source is not allowed at all (cloud off, or no `confirm_cloud` for a cloud test: it is billed and leaves
-        the machine) or the source is unknown (422)."""
+        """One tiny call to the configured source (`{source}` = that panel, without saving it; `{source, model,
+        provider_id}` = one picker row, #46c). `{ok, source, model, sec, error}` — a failure is a result here
+        (the card shows it), not an HTTP error, except when the source is not allowed at all (cloud off, or no
+        `confirm_cloud` for a cloud test: it is billed and leaves the machine) or the request is invalid (422)."""
+        body = body or TextModelTest()
         try:
             return await _svc(request).text_models.test(
-                confirm_cloud=bool(body and body.confirm_cloud), source=(body.source if body else None))
+                confirm_cloud=bool(body.confirm_cloud), source=body.source, model=body.model,
+                provider_id=body.provider_id)
         except TextModelError as e:
             return _err(e.status, str(e), e.payload)
 

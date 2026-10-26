@@ -2177,3 +2177,126 @@ table.dt td.muted { color: var(--muted); }
   .p44fix { flex-wrap: wrap; row-gap: 9px; }
   .p44fix .btn { margin-left: 0; width: 100%; height: 36px; }
 }
+
+/* ===================== Change 46 (approved 2026-10-26): cleaned vs original ===================== */
+/* The card, grid and toolbar are Compare's (`.card.cmp`, `.cstrip`, `.ctool`, `.cgrid`, `.crow`, `.ctag`,
+   `.dw`, `.clab`, `.foot`); everything new here is prefixed `cp` or scoped to `.cpair`. */
+.cpair .ch .ml { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.cpair .ch .end { gap: 8px; }
+.cpair .ch .end .pkwrap { flex: 0 0 auto; }
+.cpair .ch .cpick { display: inline-flex; align-items: center; gap: 7px; height: 30px; max-width: 250px;
+  padding: 0 8px 0 10px; border: 1px solid var(--btn-border); border-radius: var(--r-ctl);
+  background: var(--surface); font-size: 12px; font-weight: 600; color: var(--text);
+  box-shadow: var(--btn-shadow); cursor: pointer; white-space: nowrap; }
+.cpair .ch .cpick:hover:not(:disabled) { background: var(--inset); border-color: color-mix(in srgb, var(--btn-border) 70%, var(--text)); }
+.cpair .ch .cpick:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.cpair .ch .cpick[aria-expanded=true] { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.cpair .ch .cpick .src { font-weight: 500; color: var(--muted); }
+.cpair .ch .cpick .nm { overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 11.5px; font-feature-settings: normal; }
+.cpair .ch .cpick .i { color: var(--muted); flex: none; }
+.cpair .ch .cpick:disabled { color: var(--faint); background: var(--inset); box-shadow: none; cursor: not-allowed; }
+
+/* The picker: 460 px popover, right-aligned under the trigger; the phone keeps the shared bottom sheet. */
+.cpair .pkwrap { position: relative; }
+.cpair .pkwrap .pkpop { left: auto; right: 0; width: 460px; }
+.cpair .pkpop .grp { display: flex; align-items: center; gap: 8px; padding: 8px 8px 3px;
+  font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
+.cpair .pkpop .grp .gst { margin-left: auto; font-size: 10.5px; font-weight: 500; letter-spacing: 0;
+  text-transform: none; color: var(--muted); white-space: nowrap; }
+.cpair .pkpop .pkl li.off { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start;
+  gap: 8px; padding: 7px 8px; border-radius: var(--r-chip); color: var(--faint); font-size: 12px; cursor: not-allowed; }
+.cpair .pkpop .pkl li.off small { display: block; font-size: 11px; color: var(--faint); }
+.cpair .pkpop .pkl li.off em { display: block; font-style: normal; font-size: 11px; color: var(--muted); }
+.cpair .pkpop .pkl li.off b { font-weight: 600; }
+.cpair .pkpop .merr { padding: 8px 12px; font-size: 12px; }
+.cpair .pkpop .pkft .chk { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--text-2); cursor: pointer; margin: 0; }
+.cpair .pkpop .pkft .chk input { width: 15px; height: 15px; margin: 0; accent-color: var(--primary); }
+
+/* The run log (46d, A3): a popover under the strip's run link. */
+.cpair .cstrip .runs { position: relative; }
+.cpair .cstrip .runs > button { border: 0; background: none; padding: 0; font: inherit; color: var(--primary);
+  font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.cpair .runpop { position: absolute; left: 0; top: calc(100% + 8px); z-index: 30; width: 520px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card);
+  box-shadow: 0 12px 32px rgba(16, 24, 40, .16); overflow: hidden; text-align: left; }
+[data-theme=dark] .cpair .runpop { box-shadow: 0 12px 32px rgba(0, 0, 0, .55); }
+.cpair .runpop .rh { padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 11px; font-weight: 700;
+  letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
+.cpair .runpop table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+.cpair .runpop td { padding: 6px 10px; border-bottom: 1px solid var(--row); color: var(--text-2);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cpair .runpop tr:last-child td { border-bottom: 0; }
+.cpair .runpop td.t { width: 118px; font-family: var(--mono); font-size: 11.5px; color: var(--muted); font-feature-settings: normal; }
+.cpair .runpop td.m { width: 118px; font-family: var(--mono); font-size: 11.5px; color: var(--text); font-feature-settings: normal; }
+.cpair .runpop td.s { width: 78px; }
+.cpair .runpop td.r { text-align: right; white-space: nowrap; }
+.cpair .runpop .ok { color: var(--green-ink); }
+.cpair .runpop .bad { color: var(--red); }
+.cpair .runpop .rf { padding: 6px 10px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--muted); }
+
+/* Toolbar: per-side Copy / Download (46b). */
+.cpair .ctool .sp { flex: 1 1 auto; }
+.cpair .sideacts { display: inline-flex; align-items: center; gap: 6px; }
+.cpair .sideacts .ctag { margin-right: 2px; }
+.cpair .sideacts .btn { height: 26px; padding: 0 8px; font-size: 11.5px; }
+.cpair .sideacts .btn.dl { color: var(--text-2); }
+
+/* One row holds both cells; long jobs window inside the grid (Transcript's windowing, reused). */
+.cpair .cgrid { display: flex; flex-direction: column; }
+.cpair .crows { display: flex; flex-direction: column; overflow: auto; max-height: min(56vh, 540px); }
+.cpair .crows .vsp { padding: 0; margin: 0; border: 0; }
+.cpair .crow.on { background: var(--primary-soft); }
+.cpair .crow .ts { cursor: pointer; }
+/* A line edited after the copy was made: the ORIGINAL side carries the rule and the word `edited` (46d). */
+.cpair .crow.edited > *:nth-child(2) { box-shadow: inset 2px 0 0 var(--amber); }
+.cpair .crow .ed { display: block; font-style: normal; font-size: 10.5px; font-weight: 600; color: var(--amber); margin-top: 2px; }
+
+/* The notes are rows under the strip, not boxed panels: neutralise the global `.confirm` box here. */
+.cpair .cunote { margin: 0; border-width: 0 0 1px; border-radius: 0; }
+.cpair .cunote .btn { height: 28px; }
+
+/* 46g: a swapped transcript is a banner, not a silently misaligned grid. */
+.cpair .cswap { padding: 18px 14px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.cpair .cswap h3 { margin: 0; font-size: 14px; }
+.cpair .cswap p { margin: 0; font-size: 13px; color: var(--text-2); max-width: 78ch; }
+.cpair .cswap .acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
+
+/* The progress block reuses `.cprog`; the Stop button gets a touch target on the phone. */
+.cpair .cprog .stop { height: 28px; }
+
+@media (max-width: 700px) {
+  /* 46h: trigger full width on its own row, then primary + ⋯. */
+  .cpair .ch .ml { display: none; }
+  .cpair .ch .end { flex-wrap: wrap; }
+  .cpair .ch .end .pkwrap { order: -1; flex: 1 1 100%; }
+  .cpair .ch .cpick { max-width: none; width: 100%; }
+  .cpair .ch .cpick .sep { display: none; }
+  .cpair .ch .cpick .nm { flex: 1 1 auto; }
+  .cpair .ch .end .btn.primary { flex: 1 1 auto; height: 44px; }
+  .cpair .ch .end .mbtn { flex: 0 0 44px; }
+  .cpair .ch .end .mbtn .btn { width: 44px; height: 44px; justify-content: center; }
+  .cpair .cstrip .xtra { display: none; }
+  .cpair .pkwrap .pkpop { left: 0; right: 0; width: auto; }
+  .cpair .runpop { position: fixed; left: 8px; right: 8px; top: auto; bottom: 8px; width: auto; }
+  .cpair .runpop table { font-size: 11.5px; }
+  .cpair .runpop td { padding: 6px 8px; }
+  .cpair .runpop td.t { width: 90px; }
+  .cpair .runpop td.m { width: 100px; }
+  .cpair .runpop td.s { display: none; }
+  .cpair .ctool { gap: 10px; }
+  .cpair .ctool .seg.sm { width: 100%; }
+  .cpair .ctool .seg.sm button { flex: 1; height: 40px; }
+  .cpair .ctool .sp { display: none; }
+  .cpair .sideacts { flex: 1 1 100%; }
+  .cpair .sideacts .btn { height: 40px; flex: 1 1 auto; font-size: 12px; }
+  .cpair .sideacts .ctag { min-width: 72px; justify-content: center; height: 24px; }
+  .cpair .crows { max-height: none; overflow: visible; }
+  .cpair .crow { padding: 0; }
+  .cpair .cswap .acts { width: 100%; }
+  .cpair .cswap .acts .btn { flex: 1 1 auto; height: 44px; }
+  /* A6: 44 px on the confirm buttons, 40 px everywhere else. */
+  .cpair .cunote .btn { height: 44px; font-size: 12.5px; }
+  .cpair .cunote .iconbtn { min-width: 44px; min-height: 44px; }
+  .cpair .cprog .stop { height: 44px; }
+  .cpair .pkpop .pkft .chk { min-height: 40px; }
+}

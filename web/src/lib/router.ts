@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { parseSearchFilters, searchHref, type SearchFilters } from "./search";
 
-export type Page = "transcribe" | "history" | "search" | "system" | "api" | "compare";
+export type Page = "transcribe" | "history" | "search" | "system" | "api" | "compare" | "cleanup";
 
 /** Design change 32a: the System page's sections (`#/system?tab=<id>`); #33 appended `text` last. */
 export const SYSTEM_TABS = ["machine", "workers", "docs", "storage", "text"] as const;
@@ -39,6 +39,9 @@ export function parseHash(hash: string): Route {
   if (m) return { page: "transcribe", jobId: decodeURIComponent(m[1]), t: parseAt(new URLSearchParams(rawQuery).get("t")) };
   const c = path.match(/^\/compare\/([^/]+)/);
   if (c) return { page: "compare", jobId: decodeURIComponent(c[1]), t: null };
+  // Change 46a: the cleaned-vs-original pair, a sibling of #/compare/{id}.
+  const cl = path.match(/^\/cleanup\/([^/]+)/);
+  if (cl) return { page: "cleanup", jobId: decodeURIComponent(cl[1]), t: null };
   if (path.startsWith("/history")) return { page: "history", jobId: null, t: null };
   if (path.startsWith("/search")) return { page: "search", jobId: null, t: null, ...parseSearchFilters(rawQuery) };
   if (path.startsWith("/system")) {
@@ -64,6 +67,8 @@ export const hrefFor = {
   job: (id: string, at?: number | null) =>
     `#/job/${encodeURIComponent(id)}${at != null && isFinite(at) && at >= 0 ? atQuery(at) : ""}`,
   compare: (id: string) => `#/compare/${encodeURIComponent(id)}`,
+  /** Change 46a: the cleaned copy next to the original, one route, both copies on screen. */
+  cleanup: (id: string) => `#/cleanup/${encodeURIComponent(id)}`,
   /** Deep link to one System section. `hrefFor.system` stays bare on purpose: it opens the section this
    *  browser remembers (the first one on a fresh browser), and the page then canonicalises the URL. */
   systemTab: (id: SystemTab) => `#/system?tab=${id}`,

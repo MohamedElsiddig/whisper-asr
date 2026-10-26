@@ -369,6 +369,8 @@ export interface MenuItem {
   sub?: string;
   /** A destructive row (Remove clean-up). */
   danger?: boolean;
+  /** Listed but not selectable yet (the run log before its read lands). */
+  disabled?: boolean;
 }
 
 /** Change 18: one button + portal menu (keyboard: ↑↓ Esc Tab), used for Copy ▾ and Download ▾. */
@@ -387,7 +389,21 @@ export function MenuButton({ icon, label, title, items, disabled, chevron = true
             {header}
             {items.map((it) =>
               it.href ? (
-                <a key={it.key} role="menuitem" className={it.danger ? "danger" : undefined} href={it.href} download={it.download} onClick={() => m.setOpen(false)}>
+                <a
+                  key={it.key}
+                  role="menuitem"
+                  className={it.danger ? "danger" : undefined}
+                  href={it.disabled ? undefined : it.href}
+                  aria-disabled={it.disabled || undefined}
+                  download={it.download}
+                  onClick={(e) => {
+                    if (it.disabled) {
+                      e.preventDefault();
+                      return;
+                    }
+                    m.setOpen(false);
+                  }}
+                >
                   {it.label}
                   {it.sub && <span className="sub">{it.sub}</span>}
                 </a>
@@ -397,6 +413,7 @@ export function MenuButton({ icon, label, title, items, disabled, chevron = true
                   type="button"
                   role="menuitem"
                   className={it.danger ? "danger" : undefined}
+                  disabled={it.disabled}
                   onClick={() => {
                     m.setOpen(false);
                     it.onSelect?.();
@@ -505,10 +522,21 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
               <span className="tgrp tgrp-text" role="group" aria-label="Text">
                 <span className="tlab" aria-hidden="true">Text</span>
                 {hasClean && !running && (
-                  <div className="seg vt cl-seg" role="group" aria-label="Which text">
-                    <button type="button" aria-pressed={!cleanedMode} onClick={() => cleanup.flip("original")}>Original</button>
-                    <button type="button" aria-pressed={cleanedMode} onClick={() => cleanup.flip("cleaned")}>Cleaned</button>
-                  </div>
+                  <>
+                    <div className="seg vt cl-seg" role="group" aria-label="Which text">
+                      <button type="button" aria-pressed={!cleanedMode} onClick={() => cleanup.flip("original")}>Original</button>
+                      <button type="button" aria-pressed={cleanedMode} onClick={() => cleanup.flip("cleaned")}>Cleaned</button>
+                    </div>
+                    {/* Change 46a (A8): the pair, one click from the Cleaned side it compares against. */}
+                    <a
+                      className="btn sm ghost cl-pair"
+                      href={hrefFor.cleanup(job.id)}
+                      aria-label="Open side by side — cleaned and original"
+                      title="Open side by side"
+                    >
+                      <span aria-hidden="true">↗</span>
+                    </a>
+                  </>
                 )}
                 {running ? (
                   <button type="button" className="btn sm cl-btn" aria-disabled="true">
@@ -524,6 +552,8 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
                     title="Clean-up options"
                     chevron={false}
                     items={[
+                      // Change 46a (A8): the job page's way into the cleaned-vs-original page.
+                      { key: "pair", label: <><Icon name="spark" /><span>Open side by side</span></>, href: hrefFor.cleanup(job.id), sub: "cleaned vs original" },
                       { key: "again", label: <><Icon name="spark" /><span>Clean up again</span></>, onSelect: () => cleanup.start() },
                       { key: "remove", label: <><Icon name="x" /><span>Remove clean-up</span></>, danger: true, onSelect: () => cleanup.remove() },
                     ]}
@@ -591,7 +621,7 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
           </span>
         </div>
       </div>
-      {cleanup?.note && <CleanupNoteBar note={cleanup.note} onAction={cleanup.act} />}
+      {cleanup?.note && <CleanupNoteBar note={cleanup.note} onAction={cleanup.act} pairHref={hrefFor.cleanup(job.id)} />}
       <DocumentsPanel job={job} localError={localErr} />
     </>
   );

@@ -137,7 +137,7 @@ class Services:
         self.health.ytdlp_version_fn = lambda: self.fetch.version
         self.variants = VariantService(self.db, self.store, self.runner, self.broker, self.uploads,
                                        settings.data_dir, self.refilter, self.runtime_settings,
-                                       on_delete=self.search.delete_job)
+                                       on_delete=self.search.delete_job, cleanup=self.cleanup)
         self.host = HostHelper(settings.helper_dir, settings.helper_requests_dir, db=self.db, workers=self.workers,
                                pool=self.pool, health=self.health, broker=self.broker, runner=self.runner,
                                setup_mode=settings.setup_mode)
@@ -706,6 +706,10 @@ class Services:
                  "by_reason": dict(Counter(s["filter_reason"] for s in after_segs if s["filtered"]))}
         log.info("refilter %s: kept %d -> %d, %d newly filtered, %d restored", job_id, before["kept"], after["kept"],
                  len(removed), len(restored))
+        # #46d/#46g: lines the copy never covered are shown again, so its alignment no longer explains the
+        # transcript. Only `restored` does this — hiding lines leaves the copy's own lines where they were.
+        if restored:
+            self.cleanup.mark_stale(job_id, "filter", count=len(restored))
         self.runner.publish(job_id)
         self.broker.publish("segments", {"job_id": job_id, "segments": self.store.segments(job_id)})
         return {"job_id": job_id, "before": before, "after": after, "removed": removed, "restored": restored,

@@ -86,12 +86,13 @@ def word_diff(main: list[dict], variant: list[dict]) -> dict:
 # ---------------------------------------------------------------- storage and flow
 class VariantService:
     def __init__(self, db: Database, store, runner, broker, uploads_dir: str, data_dir: str, refilter, settings_fn,
-                 on_delete=None):
+                 on_delete=None, cleanup=None):
         self.db, self.store, self.runner, self.broker = db, store, runner, broker
         self.uploads, self.data_dir = uploads_dir, data_dir
         self.refilter = refilter          # async job_id -> dict (Services.refilter)
         self.settings_fn = settings_fn
         self.on_delete = on_delete        # job_id -> None, before a compare run's job row goes (search index rows)
+        self.cleanup = cleanup            # CleanupService: a swap invalidates the stored cleaned copy (#46g)
         db.execute("""CREATE TABLE IF NOT EXISTS variants (
             job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, model TEXT NOT NULL,
             segments TEXT NOT NULL, language TEXT, audio_sec REAL, processing_sec REAL, speed_x REAL,
@@ -274,6 +275,10 @@ class VariantService:
         self.db.transaction(stmts)
         log.info("job %s: %s is now the main transcript (%s kept as a variant)", job_id, model, main_model)
         refilter = await self.refilter(job_id)          # current filter rules on the new main transcript
+        # #46g: the cleaned copy was written from the previous transcript, so its lines no longer line up.
+        # Mark it stale (reason `transcript`) instead of silently showing a misaligned pair; the copy stays.
+        if self.cleanup is not None:
+            self.cleanup.mark_stale(job_id, "transcript")
         self.publish(job_id)
         return {**self.store.public(job_id), "previous_model": main_model, "refilter": refilter["after"]}
 

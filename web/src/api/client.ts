@@ -1,4 +1,4 @@
-import type { Cleanup, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest } from "./types";
+import type { Cleanup, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 
 export class ApiError extends Error {
@@ -295,6 +295,28 @@ export const api = {
       `/api/jobs/${encodeURIComponent(id)}/cleanup`,
       confirmCloud ? json("POST", { confirm_cloud: true }) : { method: "POST" },
     ),
+  /**
+   * Change 46c: start a run with a **per-run** model. The override never writes the global Text model
+   * setting (only `Make it my default` → `saveTextModel` does), and `base_url` is not accepted per run.
+   */
+  startCleanup: (id: string, opts: { pick?: TextModelPick | null; confirmCloud?: boolean } = {}) =>
+    req<Job>(
+      `/api/jobs/${encodeURIComponent(id)}/cleanup`,
+      json("POST", {
+        ...(opts.pick
+          ? {
+              source: opts.pick.source,
+              model: opts.pick.model,
+              ...(opts.pick.provider_id ? { provider_id: opts.pick.provider_id } : {}),
+            }
+          : {}),
+        ...(opts.confirmCloud ? { confirm_cloud: true } : {}),
+      }),
+    ),
+  /** Change 46e: stop the run and **keep** the copy on screen (DELETE also drops the copy). */
+  cancelCleanup: (id: string) => req<Job>(`/api/jobs/${encodeURIComponent(id)}/cleanup/cancel`, { method: "POST" }),
+  /** Change 46d: the run log (newest 10 + the total). Read by lib/cleanup.ts `normaliseRuns`. */
+  cleanupRuns: (id: string) => req<unknown>(`/api/jobs/${encodeURIComponent(id)}/cleanup`),
   cleanupState: (id: string) => req<Cleanup>(`/api/jobs/${encodeURIComponent(id)}/cleanup`),
   removeCleanup: (id: string) => req<void>(`/api/jobs/${encodeURIComponent(id)}/cleanup`, { method: "DELETE" }),
   setCleanupMode: (id: string, mode: "original" | "cleaned") =>
