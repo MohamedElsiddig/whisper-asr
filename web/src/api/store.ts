@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { api, ApiError, AuthRequiredError, setAuthListener, urls } from "./client";
 import type { Health, HostInfo, Job, JobDetail, Provider, Routing, Segment, Settings, Stats, WorkerInfo } from "./types";
+import { normaliseBuiltin, type BuiltinState } from "../lib/vram";
 
 export interface State {
   health: Health | null;
@@ -24,6 +25,12 @@ export interface State {
   /** "absent" = this backend has no /api/host (the card stays hidden). */
   hostStatus: "loading" | "ok" | "absent" | "error";
   hostError: string | null;
+  /**
+   * 26 Oct 2026: the Built-in clean-up model's block (`GET /api/textmodel` → `builtin`). The top bar needs one
+   * thing from it — whether a clean-up model is resident — and health never carries it. `null` until the first
+   * answer (or on a backend that does not publish the block), which simply means "no clean-up pill".
+   */
+  builtinText: BuiltinState | null;
 }
 
 const RECENT = 50;
@@ -47,6 +54,7 @@ let state: State = {
   host: null,
   hostStatus: "loading",
   hostError: null,
+  builtinText: null,
 };
 
 const subs = new Set<() => void>();
@@ -118,6 +126,30 @@ export async function loadSettings() {
   } catch {
     /* optional */
   }
+}
+
+/**
+ * 26 Oct 2026: read the Built-in clean-up model's state for the top bar (is one resident, and which).
+ * Throttled: health ticks every 10 s and the pill only needs that one fact, so the app does not ask the card
+ * route on every event. `force` is for an action (Unload) that must show its own result immediately.
+ */
+let builtinAt = 0;
+let builtinInflight: Promise<void> | null = null;
+export function loadBuiltinText(force = false): Promise<void> {
+  if (builtinInflight) return builtinInflight;
+  if (!force && Date.now() - builtinAt < 4000) return Promise.resolve();
+  builtinAt = Date.now();
+  builtinInflight = (async () => {
+    try {
+      const raw = (await api.textModel()) as unknown as { builtin?: unknown } | null;
+      set({ builtinText: normaliseBuiltin(raw?.builtin) });
+    } catch {
+      /* keep the last answer: the pill is a glance, not a status page */
+    } finally {
+      builtinInflight = null;
+    }
+  })();
+  return builtinInflight;
 }
 export async function loadProviders() {
   try {
@@ -283,6 +315,9 @@ function connect() {
   src.addEventListener("health", (e) => {
     set({ health: JSON.parse((e as MessageEvent).data), healthError: null });
     loadWorkers(); // live worker status rides on the health tick (throttled)
+    // The clean-up model shares the card with Whisper but not this snapshot: refresh its residency on Linux
+    // (throttled to 4 s), so the top bar never shows a model that was evicted for a transcription.
+    if (state.host?.platform === "linux") void loadBuiltinText();
   });
   src.onerror = () => {
     if (src.readyState === EventSource.CLOSED || src.readyState === EventSource.CONNECTING) {
@@ -314,12 +349,15 @@ export function start() {
   loadProviders();
   loadWorkers(true);
   loadHost(); // platform (macOS/Linux) is needed by the models + setup UI on every page
+  // The clean-up model's residency for the top bar; on a Mac this is one cheap request and the pill ignores it.
+  void loadBuiltinText(true);
   connect();
   // Fallback poll while the event stream is down.
   pollTimer = setInterval(() => {
     if (state.live !== "open" && !state.authRequired) {
       loadHealth();
       loadJobs();
+      if (state.host?.platform === "linux") void loadBuiltinText();
     }
   }, 10000);
 }

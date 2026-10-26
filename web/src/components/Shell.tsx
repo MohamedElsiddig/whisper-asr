@@ -1,11 +1,14 @@
-import type { ReactNode } from "react";
-import { useStore } from "../api/store";
+import { useEffect, useState, type ReactNode } from "react";
+import { api } from "../api/client";
+import { loadBuiltinText, loadHealth, useStore } from "../api/store";
 import { API_BASE, FALLBACK } from "../lib/constants";
-import { engineOf, shortDevice } from "../lib/format";
+import { engineOf, fmtGB, shortDevice } from "../lib/format";
 import { healthView } from "../lib/health";
 import { machineNoun, platformDevice, useHostPlatform } from "../lib/platform";
+import { downloadWorker, managedWorker } from "../lib/models";
 import { hrefFor, type Page } from "../lib/router";
 import type { Theme } from "../lib/theme";
+import { builtinLoaded } from "../lib/vram";
 import { Icon, type IconName } from "./Icons";
 import { EndedEarlyNotice, GlobalRecordingBar, RecoveryCard } from "./RecordingBar";
 
@@ -76,20 +79,78 @@ export function HealthPill() {
   );
 }
 
+/** The model this machine is holding right now — Whisper (with the worker that holds it) or the clean-up model. */
+type Resident =
+  | { kind: "whisper"; workerId: string; model: string; label: string }
+  | { kind: "text"; model: string; label: string };
+
 export function TopBar({ page, theme, onToggleTheme }: { page: Page; theme: Theme; onToggleTheme: () => void }) {
   const w = useStore((s) => s.health?.worker);
+  const workers = useStore((s) => s.workers);
+  const builtin = useStore((s) => s.builtinText);
   const platform = useHostPlatform();
   const [title, crumb] = TITLES[page];
   const dark = theme === "dark";
+  const linux = platform === "linux";
+  const [unloading, setUnloading] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   // The pill shows what is on the GPU now (`loaded_model`), not the configured model. `null` means
   // the worker reports nothing loaded; an older backend omits the field and keeps `model`.
   const loaded = w?.loaded_model ?? null;
-  // Linux: the transcribed model lives in the worker container; there is no local MLX/unload state.
-  const workerLine = platform === "linux"
+  /**
+   * 26 Oct 2026: the built-in clean-up model shares the card and is not in the health snapshot, so the pill
+   * asks `GET /api/textmodel`. Only Linux has an idle pill (the Mac line always names the configured model),
+   * so the branch stays there: a resident clean-up model is never hidden behind "model idle". An offline
+   * worker keeps no action — the last snapshot's model is not something the app can release.
+   */
+  const text = linux && w?.online ? builtinLoaded(builtin) : null;
+  const workerLine = linux
     ? (w?.online
-        ? (loaded ? `${loaded} · ${w.device ?? "cuda"}` : `model idle · ${w.device ?? "cuda"}`)
+        ? (loaded
+            ? `${loaded} · ${w.device ?? "cuda"}`
+            : text
+              ? `${text.label} · clean-up`
+              : `model idle · ${w.device ?? "cuda"}`)
         : "no worker")
     : `${loaded ?? w?.model ?? FALLBACK.model} · ${engineOf(w?.runtime ?? FALLBACK.runtime)} · ${w?.dtype ?? FALLBACK.dtype}`;
+  // Health describes the default worker; only a model-managing one has the per-model unload route.
+  const owner = managedWorker(downloadWorker(workers));
+  // Whisper resident wins (it is what a transcription holds); otherwise the clean-up model, if any.
+  const resident: Resident | null =
+    loaded && owner
+      ? { kind: "whisper", workerId: owner.id, model: loaded, label: loaded }
+      : text
+        ? { kind: "text", model: text.model, label: text.label }
+        : null;
+
+  // The result line is a glance, not a log: it goes away by itself.
+  useEffect(() => {
+    if (!result) return;
+    const t = setTimeout(() => setResult(null), 8000);
+    return () => clearTimeout(t);
+  }, [result]);
+
+  async function unload(r: Resident) {
+    setUnloading(true);
+    setResult(null);
+    try {
+      if (r.kind === "whisper") {
+        const res = await api.unloadWorkerModel(r.workerId, r.model);
+        const freed = res?.freed_mb && res.freed_mb > 0 ? `${fmtGB(res.freed_mb * 1024 ** 2)} GB freed` : null;
+        setResult({ ok: true, text: freed ? `Unloaded — ${freed}.` : "Unloaded." });
+      } else {
+        await api.textModelBuiltinUnload();
+        setResult({ ok: true, text: `Unloaded — ${r.label}.` });
+      }
+      loadHealth();
+      void loadBuiltinText(true);
+    } catch (e) {
+      setResult({ ok: false, text: `Couldn't unload: ${e instanceof Error ? e.message : String(e)}` });
+    } finally {
+      setUnloading(false);
+    }
+  }
+
   return (
     <header className="top">
       <h1>{title}</h1>
@@ -98,6 +159,23 @@ export function TopBar({ page, theme, onToggleTheme }: { page: Page; theme: Them
       <span className="pill model" title={w?.model_path}>
         {workerLine}
       </span>
+      {resident && (
+        <button
+          type="button"
+          className="btn sm ghost unl"
+          disabled={unloading}
+          aria-label={`Unload ${resident.label}`}
+          title={`Unload ${resident.label}`}
+          onClick={() => void unload(resident)}
+        >
+          {unloading ? "Unloading…" : "Unload"}
+        </button>
+      )}
+      {result && (
+        <span className={`unlres ${result.ok ? "ok" : "bad"}`} role="status" title={result.text}>
+          {result.text}
+        </span>
+      )}
       <HealthPill />
       <button className="iconbtn" type="button" onClick={onToggleTheme} aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}>
         <Icon name={dark ? "sun" : "moon"} />

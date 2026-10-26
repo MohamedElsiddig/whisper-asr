@@ -5,9 +5,9 @@
 import { useId, useState } from "react";
 import { api } from "../api/client";
 import { loadHealth, setSettings, useStore } from "../api/store";
-import type { ModelKey, Settings } from "../api/types";
+import type { ModelKey, Settings, WorkerInfo } from "../api/types";
 import { fmtLeft, fmtProgressBytes } from "../lib/format";
-import { isInstalled, MODEL_KEYS, MODELS, modelGb, modelsFolder, modelWorker, readLiveDelay, setupMissing, useRateLeft, useWorkerModels, type ModelView } from "../lib/models";
+import { isInstalled, MODEL_KEYS, MODELS, modelGb, modelsFolder, modelWorker, managedWorker, readLiveDelay, setupMissing, useRateLeft, useWorkerModels, type ModelView } from "../lib/models";
 import { useRecorderCtx } from "../lib/RecorderContext";
 import { CopyButton } from "./ExportBar";
 import { Icon } from "./Icons";
@@ -75,7 +75,7 @@ async function saveModelSetting(p: Pick<Settings, "final_model"> | Pick<Settings
 }
 
 /** One model row: name · size · speed · status/tags, plus the download error or the VRAM-short block. */
-function ModelRow({ m, linux, offline, noSetup, uses, dl, anyDownloading }: {
+function ModelRow({ m, linux, offline, noSetup, uses, dl, anyDownloading, owner, manageable }: {
   m: ModelView;
   linux: boolean;
   offline: boolean;
@@ -83,7 +83,63 @@ function ModelRow({ m, linux, offline, noSetup, uses, dl, anyDownloading }: {
   uses: string[];
   dl: ReturnType<typeof useModelDownload>;
   anyDownloading: boolean;
+  /** The worker these rows belong to (the one downloads go to); null while none is configured. */
+  owner: WorkerInfo | null;
+  /** That worker manages its own files (the CUDA worker) — only then is Remove from disk offered. */
+  manageable: boolean;
 }) {
+  /**
+   * 26 Oct 2026: Unload / Remove from disk for one row. The worker's own remove state (`disk_mb`,
+   * `can_remove`, `remove_reason`, #48) is preferred; a worker that does not send it keeps the plain row and
+   * the route answers for itself. Nothing here is estimated from a platform.
+   */
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState<"" | "unload" | "remove">("");
+  const [result, setResult] = useState<string | null>(null);
+  const [actErr, setActErr] = useState<string | null>(null);
+  const own = owner?.models?.find((x) => x.id === m.model_id) ?? null;
+  const diskMb = own?.disk_mb ?? m.disk_mb ?? null;
+  const canRemove = own?.can_remove ?? m.can_remove ?? null;
+  const removeReason = own?.remove_reason ?? m.remove_reason ?? null;
+  /** What the confirm promises to free: the folder's real bytes when the worker measured them. */
+  const frees = modelGb(diskMb != null ? diskMb * 1024 ** 2 : m.size_bytes);
+  const freedOf = (mb: number | null | undefined) => (mb && mb > 0 ? modelGb(mb * 1024 ** 2) : null);
+
+  async function unload() {
+    if (!owner) return;
+    setBusy("unload");
+    setActErr(null);
+    setResult(null);
+    try {
+      const res = await api.unloadWorkerModel(owner.id, m.model_id);
+      const freed = freedOf(res?.freed_mb);
+      setResult(freed ? `Unloaded — ${freed} freed.` : "Unloaded.");
+      loadHealth();
+    } catch (e) {
+      setActErr(errText(e));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function remove() {
+    if (!owner) return;
+    setBusy("remove");
+    setActErr(null);
+    setResult(null);
+    try {
+      const res = await api.removeWorkerModel(owner.id, m.model_id);
+      setResult(`Removed — ${freedOf(res?.freed_mb) ?? frees} freed.`);
+      loadHealth();
+    } catch (e) {
+      // The worker's own sentence (409 in use / downloading / transcribing, 500 read-only) is the answer.
+      setActErr(errText(e));
+    } finally {
+      setBusy("");
+      setConfirming(false);
+    }
+  }
+
   const e = dl.err?.key === m.key ? dl.err.text : m.download?.status === "failed" ? m.download.error || "download failed" : null;
   const vram = linux ? vramError(e) : null;
   const delay = m.installed && !linux ? delayText(m) : null;
@@ -106,6 +162,30 @@ function ModelRow({ m, linux, offline, noSetup, uses, dl, anyDownloading }: {
         <span className="wsdot ok"><span className="dot" />installed</span>
         {uses.map((u) => <span className="tag" key={u}>{u}</span>)}
         {linux && m.loaded && <span className="mem"><span className="dot" />in VRAM</span>}
+        {manageable && m.loaded && (
+          <button
+            type="button"
+            className="btn sm"
+            disabled={busy === "unload"}
+            aria-label={`Unload ${m.meta.label}`}
+            title={`Unload ${m.meta.label} — the files stay on disk`}
+            onClick={() => void unload()}
+          >
+            {busy === "unload" ? "Unloading…" : "Unload"}
+          </button>
+        )}
+        {manageable && !m.loaded && (
+          <button
+            type="button"
+            className="btn sm ghost danger"
+            disabled={busy === "remove" || canRemove === false}
+            aria-label={`Remove from disk — ${m.meta.label}`}
+            title={canRemove === false ? (removeReason ?? "This model can't be removed right now") : `Frees ${frees}`}
+            onClick={() => setConfirming(true)}
+          >
+            Remove from disk
+          </button>
+        )}
       </>
     );
   } else {
@@ -125,6 +205,27 @@ function ModelRow({ m, linux, offline, noSetup, uses, dl, anyDownloading }: {
         {delay && <span className="mdelay"> · {delay}</span>}
       </span>
       <span className="mst">{status}</span>
+      {confirming && (
+        <div
+          className="confirm mrm"
+          role="alertdialog"
+          aria-label={`Remove ${m.meta.name} from disk?`}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setConfirming(false);
+          }}
+        >
+          <p><b>Remove {m.meta.name} from disk?</b> {`Frees ${frees}. Recordings and transcripts are not touched.`}</p>
+          <div className="cbtns">
+            <button type="button" className="btn sm" autoFocus onClick={() => setConfirming(false)}>Cancel</button>
+            <button type="button" className="btn sm dangerfill" disabled={busy === "remove"} onClick={() => void remove()}>
+              {busy === "remove" ? "Removing…" : "Remove"}
+            </button>
+          </div>
+        </div>
+      )}
+      {canRemove === false && m.installed && !m.loaded && removeReason && <span className="mreason">{removeReason}</span>}
+      {result && <span className="mres ok" role="status">{result}</span>}
+      {actErr && <span className="merr" role="alert">{actErr}</span>}
       {vram ? (
         <div className="mvram" role="alert">
           <span><b>Not enough VRAM to load {m.meta.label}.</b> {vram}</span>
@@ -141,10 +242,15 @@ function ModelRow({ m, linux, offline, noSetup, uses, dl, anyDownloading }: {
 export function ModelsSection() {
   const h = useStore((s) => s.health);
   const host = useStore((s) => s.host);
+  const workers = useStore((s) => s.workers);
   const linux = host?.platform === "linux";
   const settings = useStore((s) => s.settings);
   const models = useWorkerModels();
   const dl = useModelDownload();
+  // The rows belong to the same worker downloads go to (the CUDA worker / the builtin Mac worker).
+  const owner = modelWorker(workers);
+  // Only a worker that manages its own files can be asked to unload or delete one (the native Mac cannot).
+  const manageable = !!managedWorker(owner);
   // The Mac worker environment doesn't exist on Linux: the CUDA worker arrives as an ordinary worker.
   const noSetup = !linux && setupMissing(h);
   const folder = modelsFolder(h);
@@ -191,9 +297,10 @@ export function ModelsSection() {
       </div>
       <ul className="mlist">
         {models.map((m) => (
-          <ModelRow key={m.key} m={m} linux={linux} offline={offline} noSetup={noSetup} uses={usesOf(m)} dl={dl} anyDownloading={anyDownloading} />
+          <ModelRow key={m.key} m={m} linux={linux} offline={offline} noSetup={noSetup} uses={usesOf(m)} dl={dl} anyDownloading={anyDownloading} owner={owner} manageable={manageable} />
         ))}
       </ul>
+      {owner?.kind === "native" && <p className="mnote">Managed by LM Studio — remove it there.</p>}
       <DefaultRadios legend="Final transcripts:" name={`${uid}-final`} value={finalM} models={models} disabled={saving || noSetup} onChange={(v) => save({ final_model: v })} />
       <DefaultRadios legend="Live:" name={`${uid}-live`} value={liveM} models={models} disabled={saving || noSetup} onChange={(v) => save({ live_model: v })} />
       <p className="mnote">

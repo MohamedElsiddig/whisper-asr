@@ -1,4 +1,4 @@
-import type { Cleanup, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick } from "./types";
+import type { Cleanup, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 
 export class ApiError extends Error {
@@ -226,6 +226,15 @@ export const api = {
   setRouting: (r: Routing) => req<Routing>("/api/workers/routing", json("PUT", r)),
   cancelDownload: (id: string) => req<unknown>(`/api/workers/${encodeURIComponent(id)}/download/cancel`, { method: "POST" }),
   downloadModel: (id: string, modelId: string) => req<unknown>(`/api/workers/${encodeURIComponent(id)}/download`, json("POST", { model_id: modelId })),
+  /**
+   * 26 Oct 2026: the console's Unload / Remove from disk. Unload is reversible (the files stay) and answers
+   * 200 also when the model was not resident (`was_loaded: false`); Remove deletes that model's own cache
+   * folder and passes the worker's status through (409 in use / downloading / transcribing, 500 read-only).
+   */
+  unloadWorkerModel: (id: string, modelId: string) =>
+    req<UnloadResult>(`/api/workers/${encodeURIComponent(id)}/models/${encodeURIComponent(modelId)}/unload`, { method: "POST" }),
+  removeWorkerModel: (id: string, modelId: string) =>
+    req<ModelRemoveResult>(`/api/workers/${encodeURIComponent(id)}/models/${encodeURIComponent(modelId)}`, { method: "DELETE" }),
   variants: (id: string) => req<{ variants: Variant[] }>(`/api/jobs/${encodeURIComponent(id)}/variants`),
   startVariant: (id: string, model: ModelKey) => req<Variant>(`/api/jobs/${encodeURIComponent(id)}/variants`, json("POST", { model })),
   useVariant: (id: string, model: ModelKey) => req<Job>(`/api/jobs/${encodeURIComponent(id)}/variants/${model}/use`, { method: "POST" }),
@@ -288,6 +297,13 @@ export const api = {
   textModelBuiltinCancelDownload: () =>
     req<unknown>("/api/textmodel/builtin/download/cancel", json("POST", {})),
   textModelBuiltinTest: () => req<unknown>("/api/textmodel/test", json("POST", { source: "builtin" })),
+  /**
+   * 26 Oct 2026: the Built-in panel's Unload / Remove from disk. Both answer with the card's state (the app
+   * re-reads it after the action), so the card never has to guess what the worker did.
+   */
+  textModelBuiltinUnload: () => req<unknown>("/api/textmodel/builtin/unload", { method: "POST" }),
+  textModelBuiltinDelete: (model?: string) =>
+    req<unknown>(`/api/textmodel/builtin/model${model ? `?model=${encodeURIComponent(model)}` : ""}`, { method: "DELETE" }),
   // P3.8 · S5 (change 38): clean up a finished transcript, read its state, drop the cleaned copy, and say
   // which copy the exports/documents use. 409 when no text model is set up; cloud needs confirm_cloud.
   cleanup: (id: string, confirmCloud = false) =>

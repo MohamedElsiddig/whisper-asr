@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
-import { getState, loadSettings, setSettings, useStore } from "../api/store";
+import { getState, loadBuiltinText, loadSettings, setSettings, useStore } from "../api/store";
 import type { TextModelPatch, TextModelProbe, TextModelSource, TextModelState, TextModelTest } from "../api/types";
 import { Icon } from "./Icons";
 import { ModelCombo, type ComboData } from "./ModelPicker";
@@ -38,6 +38,7 @@ import {
   downloadPercent,
   downloadPhase,
   downloadUnavailableNote,
+  freedLabel,
   gpuLabel,
   isVramShort,
   looksLikeTextState,
@@ -866,7 +867,11 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
   const [confirmOff, setConfirmOff] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [acting, setActing] = useState<"download" | "cancel" | null>(null);
+  const [acting, setActing] = useState<"download" | "cancel" | "unload" | "remove" | null>(null);
+  /** 26 Oct 2026: Remove from disk asks first (the files are gone); Unload does not (it is reversible). */
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  /** What the last Unload / Remove did, said in one line next to the row. */
+  const [result, setResult] = useState<string | null>(null);
   /** The `confirmSubject` the question was asked against; null when nothing is open. */
   const confirmAsked = useRef<string | null>(null);
   const confirmNow = builtin ? confirmSubject(builtin) : null;
@@ -965,6 +970,44 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
     setActing(null);
   }
 
+  /** Release the GGUF and its VRAM; the files stay, so there is nothing to confirm. */
+  async function unloadModel() {
+    if (!model) return;
+    setActionError(null);
+    setResult(null);
+    setActing("unload");
+    const err = await onAction(() => api.textModelBuiltinUnload());
+    if (err) setActionError(err);
+    else {
+      setResult(`Unloaded — ${model.label}.`);
+      // The top bar's resident pill reads the same block: this must be visible there at once.
+      void loadBuiltinText(true);
+    }
+    setActing(null);
+  }
+
+  /** Delete the GGUF from the worker's disk (the saved choice and every setting stay). */
+  async function removeModel() {
+    if (!model) return;
+    setConfirmRemove(false);
+    setActionError(null);
+    setResult(null);
+    setActing("remove");
+    const freed = freedLabel(model.diskMb, model.sizeBytes);
+    const err = await onAction(() => api.textModelBuiltinDelete(model.key));
+    if (err) setActionError(err);
+    else {
+      setResult(freed ? `Removed — ${freed} freed.` : "Removed.");
+      void loadBuiltinText(true);
+    }
+    setActing(null);
+  }
+
+  /** Any Built-in download in flight blocks a delete (the worker would answer 409 downloading). */
+  const anyDownloading = builtin.models.some((m) => downloadPhase(m) === "downloading");
+  /** What the confirm promises to free — the worker's own `disk_mb` first, never a guess. */
+  const frees = model ? freedLabel(model.diskMb, model.sizeBytes) : null;
+
   const why = room
     ? "Not needed — this card holds both models."
     : whisperLine(builtin, effectiveOn ? "unload" : "keep");
@@ -991,10 +1034,29 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
         {acting === "download" ? "Starting…" : "Download"}
       </button>
     ) : (
-      <span className={`tmst${isLoaded ? "" : " off"}`}>
-        <Dot state={isLoaded ? "ok" : "off"} />
-        {isLoaded ? "Loaded" : "Not loaded"}
-      </span>
+      <>
+        <span className={`tmst${isLoaded ? "" : " off"}`}>
+          <Dot state={isLoaded ? "ok" : "off"} />
+          {isLoaded ? "Loaded" : "Not loaded"}
+        </span>
+        {isLoaded ? (
+          // 26 Oct 2026: the resident clean-up model can be released without losing its files.
+          <button type="button" className="btn sm" disabled={!!acting || busy} onClick={() => void unloadModel()}>
+            {acting === "unload" ? "Unloading…" : "Unload"}
+          </button>
+        ) : anyDownloading ? (
+          <span className="sub tmsub">Wait for the download to finish.</span>
+        ) : (
+          <button
+            type="button"
+            className="btn sm ghost danger"
+            disabled={!!acting || busy}
+            onClick={() => setConfirmRemove(true)}
+          >
+            Remove from disk
+          </button>
+        )}
+      </>
     )
   ) : null;
 
@@ -1073,6 +1135,30 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
               )}
               {saveError && <span className="merr" role="alert">{saveError}</span>}
               {actionError && <span className="merr" role="alert">{actionError}</span>}
+              {result && <span className="sub tmsub" role="status">{result}</span>}
+              {confirmRemove && model && (
+                <div
+                  className="confirm tmc"
+                  role="alertdialog"
+                  aria-label={`Remove ${model.label} from disk`}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setConfirmRemove(false);
+                  }}
+                >
+                  <p>
+                    <b>Remove {model.label} from disk?</b>{" "}
+                    {frees
+                      ? `Frees ${frees}. Your settings and the choice stay.`
+                      : "Your settings and the choice stay."}
+                  </p>
+                  <div className="cbtns">
+                    <button type="button" className="btn sm" autoFocus onClick={() => setConfirmRemove(false)}>Cancel</button>
+                    <button type="button" className="btn sm dangerfill" disabled={acting === "remove"} onClick={() => void removeModel()}>
+                      {acting === "remove" ? "Removing…" : "Remove"}
+                    </button>
+                  </div>
+                </div>
+              )}
             </dd>
 
             {choices.length > 0 && (

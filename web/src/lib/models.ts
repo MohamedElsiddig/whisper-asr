@@ -63,6 +63,11 @@ export function workerModels(h: Health | null): ModelView[] {
       loaded: !!m.loaded,
       download: d,
       live_delay_sec: m.live_delay_sec ?? null,
+      // #48: the worker's own remove state rides through untouched (absent on a worker that does not send it)
+      ...(m.disk_mb !== undefined ? { disk_mb: m.disk_mb } : {}),
+      ...(m.can_remove !== undefined ? { can_remove: m.can_remove } : {}),
+      ...(m.remove_reason !== undefined ? { remove_reason: m.remove_reason } : {}),
+      ...(m.remove_blocked_reason !== undefined ? { remove_blocked_reason: m.remove_blocked_reason } : {}),
       meta,
       downloading,
       pct: downloading && total ? Math.min(100, Math.round((d!.bytes / total) * 100)) : 0,

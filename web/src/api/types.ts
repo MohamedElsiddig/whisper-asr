@@ -267,6 +267,16 @@ export interface WorkerModel {
   download?: DownloadState | null;
   /** Measured live delay with this model (seconds), when known. */
   live_delay_sec?: number | null;
+  /**
+   * #48 (26 Oct 2026): what "Remove from disk" deletes, and why it may not right now. Optional: a worker
+   * that does not report them leaves the row with the plain Download state (never an estimate).
+   */
+  disk_mb?: number | null;
+  can_remove?: boolean;
+  /** The worker's own sentence (`In use — it unloads after 5 minutes idle.`) when `can_remove` is false. */
+  remove_reason?: string | null;
+  /** The machine-readable half of that refusal: `in_use` | `transcribing` | `downloading`. */
+  remove_blocked_reason?: string | null;
 }
 /**
  * One model as a worker lists it in `/health` (`models`, also echoed by `/api/workers` → `models`).
@@ -285,6 +295,27 @@ export interface WorkerModelRow {
   default: boolean;
   /** The worker accepts a download request for it (allowlist). */
   downloadable?: boolean;
+  /** #48: bytes on disk and whether they may be removed now, with the worker's own sentence (see WorkerModel). */
+  disk_mb?: number | null;
+  can_remove?: boolean;
+  remove_reason?: string | null;
+  remove_blocked_reason?: string | null;
+}
+
+/** `POST /api/workers/{id}/models/{model_id}/unload` → the worker's own answer (200 also when not resident). */
+export interface UnloadResult {
+  ok?: boolean;
+  unloaded?: string | null;
+  was_loaded?: boolean;
+  freed_mb?: number | null;
+}
+
+/** `DELETE /api/workers/{id}/models/{model_id}` → the worker's own answer (the files are gone). */
+export interface ModelRemoveResult {
+  ok?: boolean;
+  removed?: string | null;
+  freed_mb?: number | null;
+  freed_bytes?: number | null;
 }
 export type VariantStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 export interface Variant {

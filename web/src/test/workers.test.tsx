@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import { setStateForTests } from "../api/store";
 import type { Health, HostInfo, WorkerInfo } from "../api/types";
+import type { BuiltinState } from "../lib/vram";
 import { ModelBanner, validateWorker, WorkersCard, WorkerSelect } from "../components/Workers";
 import { TopBar } from "../components/Shell";
 import { Kpis } from "../components/Kpis";
@@ -12,7 +13,7 @@ import { modelState } from "../lib/modelState";
 
 afterEach(() => {
   vi.restoreAllMocks();
-  act(() => setStateForTests({ host: null, hostStatus: "absent" }));
+  act(() => setStateForTests({ host: null, hostStatus: "absent", builtinText: null }));
 });
 
 /** A Linux laptop: the builtin MLX worker does not exist there. */
@@ -367,5 +368,118 @@ describe("model missing on a non-builtin default worker (QA 2026-10-21)", () => 
     expect(secondRow.textContent).toMatch(/Model not downloaded/);
     fireEvent.click(within(secondRow).getByRole("button", { name: /^Download Turbo$/ }));
     await waitFor(() => expect(spy).toHaveBeenCalledWith("wk_2", "mlx-community/whisper-tiny-mlx"));
+  });
+});
+
+/**
+ * 26 Oct 2026: the pill said "model idle · cuda" while the built-in clean-up model held ~4 GB, and there was no
+ * way to release it. The top bar now names whichever model is resident and offers one Unload next to it.
+ */
+describe("26 Oct: the resident model in the top bar, and Unload", () => {
+  /** The CUDA worker: the only model-managing worker, so the only one with a per-model unload route. */
+  const cuda = (o: Partial<WorkerInfo> = {}): WorkerInfo => ({
+    id: "wk_cuda", name: "4070 CUDA", kind: "openai_compatible", url: "http://host.docker.internal:9000/v1", has_token: false,
+    token_hint: null, model: null, is_default: true, enabled: true, builtin: false, status: "ready", device: "cuda",
+    model_line: "cuda · large-v3-turbo", latency_ms: 8, last_seen_at: null, models_capable: true,
+    models: [{ id: "large-v3-turbo", name: "whisper-large-v3-turbo", present: true, loaded: false, size_bytes: 1.621e9, default: true },
+             { id: "large-v3", name: "whisper-large-v3", present: true, loaded: false, size_bytes: 3.09e9, default: false }],
+    ...o,
+  });
+  /** `GET /api/textmodel` → `builtin`, in the card's normalised shape (only what the top bar reads matters). */
+  const builtinText = (loaded: string | null): BuiltinState => ({
+    available: true, band: "swap", reason: null, memKind: "vram", gpuName: "NVIDIA GeForce RTX 4070",
+    totalMb: 8192, freeMb: 4000, needMb: 4608, whisperMb: null, whisperWorstMb: 1600, headroomMb: 400,
+    runtime: null, nCtx: 16384, nCtxSaved: 16384, contextPending: false, contextOptions: [],
+    models: [
+      { key: "3b", id: "text-qwen2.5-3b-q4", label: "qwen2.5-3b-instruct", quant: "Q4_K_M", sizeBytes: 2 * 1024 ** 3,
+        diskMb: 2048, peakMb: 3361, needMb: 4608, kvMb: 1152, minTotalMb: 6144, installed: true,
+        download: { status: "idle", bytes: 0, total: null, error: null }, allowed: true, disabledReason: null },
+    ],
+    downloadSupported: true, downloadReason: null, model: "3b", loaded, evictedWhisper: false,
+    unloadWhisper: true, unloadDefault: true, risk: false, error: null,
+  });
+  const top = (o: { loaded?: string | null; worker?: Partial<Health["worker"]>; text?: string | null } = {}) =>
+    act(() => setStateForTests({
+      host: linuxHost,
+      hostStatus: "ok",
+      workers: [cuda()],
+      builtinText: o.text === undefined ? builtinText(o.loaded ?? null) : o.text === null ? null : builtinText(o.text),
+      health: health({ online: true, device: "cuda", runtime: "cuda", dtype: "float16", model: "large-v3-turbo", loaded_model: o.loaded ?? null, model_loaded: !!o.loaded, ...o.worker }),
+    }));
+  const idle = (w: Partial<Health["worker"]> = {}) => health({ online: true, device: "cuda", model: "large-v3-turbo", loaded_model: null, model_loaded: false, ...w });
+
+  afterEach(() => act(() => setStateForTests({ workers: null })));
+
+  it("Whisper resident: the pill names it and Unload is offered for it", () => {
+    top({ loaded: "large-v3" });
+    render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
+    expect(screen.getByText("large-v3 · cuda")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unload large-v3" })).toBeInTheDocument();
+  });
+
+  it("only the clean-up model resident: the pill says so instead of model idle", () => {
+    top({ text: "text-qwen2.5-3b-q4" });
+    render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
+    expect(screen.getByText("qwen2.5-3b-instruct · clean-up")).toBeInTheDocument();
+    expect(screen.queryByText(/model idle/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Unload qwen2.5-3b-instruct" })).toBeInTheDocument();
+  });
+
+  it("neither resident: model idle, and no Unload to offer", () => {
+    top();
+    render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
+    expect(screen.getByText("model idle · cuda")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Unload / })).toBeNull();
+  });
+
+  it("no clean-up block from the backend leaves the pill exactly as before", () => {
+    top({ text: null });
+    render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
+    expect(screen.getByText("model idle · cuda")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Unload / })).toBeNull();
+  });
+
+  it("Unload on a Whisper pill calls that worker's per-model route and reports what was freed", async () => {
+    top({ loaded: "large-v3" });
+    const unload = vi.spyOn(api, "unloadWorkerModel").mockResolvedValue({ ok: true, unloaded: "large-v3", was_loaded: true, freed_mb: 3212 });
+    vi.spyOn(api, "health").mockResolvedValue(idle());
+    vi.spyOn(api, "textModel").mockResolvedValue({ builtin: { loaded: null } } as never);
+    render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Unload large-v3" }));
+    await waitFor(() => expect(unload).toHaveBeenCalledWith("wk_cuda", "large-v3"));
+    expect(await screen.findByText("Unloaded — 3.1 GB freed.")).toBeInTheDocument();
+  });
+
+  it("Unload on a clean-up pill calls the text model's route and names the model", async () => {
+    top({ text: "text-qwen2.5-3b-q4" });
+    const unload = vi.spyOn(api, "textModelBuiltinUnload").mockResolvedValue({});
+    vi.spyOn(api, "health").mockResolvedValue(idle());
+    vi.spyOn(api, "textModel").mockResolvedValue({ builtin: { loaded: null } } as never);
+    render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Unload qwen2.5-3b-instruct" }));
+    await waitFor(() => expect(unload).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("Unloaded — qwen2.5-3b-instruct.")).toBeInTheDocument();
+  });
+
+  it("a refused unload is the backend's sentence, next to the pill", async () => {
+    top({ loaded: "large-v3" });
+    vi.spyOn(api, "unloadWorkerModel").mockRejectedValue(new Error("The GPU is transcribing right now; unload it when the job finishes"));
+    vi.spyOn(api, "health").mockResolvedValue(idle());
+    render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Unload large-v3" }));
+    expect(await screen.findByText(/Couldn't unload: The GPU is transcribing right now/)).toBeInTheDocument();
+  });
+
+  it("Mac: the configured model is shown and no Unload is offered (LM Studio owns that worker)", () => {
+    act(() => setStateForTests({
+      host: null,
+      hostStatus: "absent",
+      workers: [wk({ is_default: true })],
+      builtinText: builtinText("text-qwen2.5-3b-q4"),
+      health: health({ model: "large-v3-turbo", model_loaded: false, loaded_model: null, device: "Apple M5 Max", runtime: "metal · mlx", dtype: "fp16" }),
+    }));
+    render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
+    expect(screen.getByText("large-v3-turbo · mlx · fp16")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Unload / })).toBeNull();
   });
 });

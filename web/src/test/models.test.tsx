@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import { setStateForTests } from "../api/store";
 import type { Health, HostInfo, JobDetail, Settings, Variant, WorkerInfo, WorkerModel } from "../api/types";
 import { JobCard } from "../components/JobCard";
@@ -489,5 +489,131 @@ describe("P3.7 toolbar: Compare models on a model-managing worker (P7)", () => {
     open();
     expect(screen.getByRole("menuitem").textContent).toBe("Turbo vs Large-v3audio deleted · view only");
     expect(screen.getByRole("menuitem")).toHaveAttribute("href", "#/compare/j1");
+  });
+});
+
+/**
+ * 26 Oct 2026: the live app said "model idle" with no way to release or delete a model. Each row now offers
+ * Unload (resident) or Remove from disk (installed), using the worker's own `disk_mb` / `can_remove` /
+ * `remove_reason` (#48) — never an estimate, and never on the Mac (LM Studio owns those files).
+ */
+describe("26 Oct: Unload and Remove from disk on the model rows", () => {
+  /** Two installed rows as the CUDA worker reports them, with #48's remove keys. */
+  const installedRows = (o: Partial<WorkerModel> = {}): WorkerModel[] => [
+    { key: "turbo", model_id: "large-v3-turbo", name: "whisper-large-v3-turbo", size_bytes: 1.621e9, installed: true, loaded: true,
+      download: null, live_delay_sec: 4.2, disk_mb: 1546, can_remove: false, remove_reason: "In use — it unloads after 5 minutes idle." },
+    { key: "large-v3", model_id: "large-v3", name: "whisper-large-v3", size_bytes: 3.09e9, installed: true, loaded: false,
+      download: null, live_delay_sec: null, disk_mb: 2948, can_remove: true, remove_reason: null, ...o },
+  ];
+  const linux = (models: WorkerModel[], extra: Partial<Health["worker"]> = {}) =>
+    act(() => setStateForTests({
+      host: hostInfo(), workers: [cuda()], settings: settings({ final_model: "turbo", live_model: "turbo" }),
+      health: cudaHealth({ models, ...extra }),
+    }));
+
+  it("resident row shows Unload, installed row shows Remove from disk, and neither shows the other", () => {
+    linux(installedRows());
+    vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
+    render(<ModelsSection />);
+    expect(screen.getByRole("button", { name: "Unload Turbo" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove from disk — Large-v3" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove from disk — Turbo" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Unload Large-v3" })).toBeNull();
+  });
+
+  it("Unload calls the worker's per-model route, then the row follows health", async () => {
+    linux(installedRows());
+    const unload = vi.spyOn(api, "unloadWorkerModel").mockResolvedValue({ ok: true, unloaded: "large-v3-turbo", was_loaded: true, freed_mb: 1546 });
+    // The worker released it: the next health answer has it installed but not resident.
+    vi.spyOn(api, "health").mockResolvedValue(cudaHealth({
+      models: installedRows().map((m) => (m.key === "turbo" ? { ...m, loaded: false, can_remove: true, remove_reason: null } : m)),
+    }));
+    render(<ModelsSection />);
+    fireEvent.click(screen.getByRole("button", { name: "Unload Turbo" }));
+    await waitFor(() => expect(unload).toHaveBeenCalledWith("wk_cuda", "large-v3-turbo"));
+    expect(await screen.findByText("Unloaded — 1.6 GB freed.")).toBeInTheDocument();
+    // No longer resident: the row offers Remove from disk instead of Unload.
+    expect(await screen.findByRole("button", { name: "Remove from disk — Turbo" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Unload Turbo" })).toBeNull();
+  });
+
+  it("Remove from disk confirms with the row's own size, then deletes through the worker and says what was freed", async () => {
+    linux(installedRows());
+    const remove = vi.spyOn(api, "removeWorkerModel").mockResolvedValue({ ok: true, removed: "large-v3", freed_mb: 2948, freed_bytes: 3.09e9 });
+    vi.spyOn(api, "health").mockResolvedValue(cudaHealth({
+      models: installedRows({ installed: false, can_remove: false, remove_reason: null }),
+    }));
+    render(<ModelsSection />);
+    fireEvent.click(screen.getByRole("button", { name: "Remove from disk — Large-v3" }));
+    const dialog = screen.getByRole("alertdialog", { name: "Remove whisper-large-v3 from disk?" });
+    expect(dialog).toHaveTextContent("Frees 3.1 GB. Recordings and transcripts are not touched.");
+    expect(remove).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith("wk_cuda", "large-v3"));
+    expect(await screen.findByText("Removed — 3.1 GB freed.")).toBeInTheDocument();
+    // The row flips to not downloaded, with the Download button back.
+    expect(await screen.findByText("not downloaded")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Download$/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove from disk — Large-v3" })).toBeNull();
+  });
+
+  it("Cancel (or Escape) closes the confirm and deletes nothing", () => {
+    linux(installedRows());
+    vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
+    const remove = vi.spyOn(api, "removeWorkerModel").mockResolvedValue({});
+    render(<ModelsSection />);
+    fireEvent.click(screen.getByRole("button", { name: "Remove from disk — Large-v3" }));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    // Keyboard: Escape closes it too, and still nothing is sent.
+    fireEvent.click(screen.getByRole("button", { name: "Remove from disk — Large-v3" }));
+    fireEvent.keyDown(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }), { key: "Escape" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("a row the worker says cannot be removed is disabled and shows the worker's own reason", () => {
+    linux(installedRows({ can_remove: false, remove_reason: "The GPU is transcribing — models can't be removed until the job finishes." }));
+    vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
+    render(<ModelsSection />);
+    expect(screen.getByRole("button", { name: "Remove from disk — Large-v3" })).toBeDisabled();
+    expect(screen.getByText("The GPU is transcribing — models can't be removed until the job finishes.")).toBeInTheDocument();
+  });
+
+  it("a 409 shows the worker's sentence in the row, and nothing was removed", async () => {
+    linux(installedRows());
+    vi.spyOn(api, "removeWorkerModel").mockRejectedValue(new ApiError(409, "In use — it unloads after 5 minutes idle."));
+    vi.spyOn(api, "health").mockResolvedValue(cudaHealth({ models: installedRows() }));
+    render(<ModelsSection />);
+    fireEvent.click(screen.getByRole("button", { name: "Remove from disk — Large-v3" }));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Remove" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("In use — it unloads after 5 minutes idle.");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Remove from disk — Large-v3" })).toBeInTheDocument();
+  });
+
+  it("while a row downloads there is only Cancel — no Unload, no Remove", () => {
+    linux([
+      { ...installedRows()[0], loaded: false, can_remove: false, download: { status: "running", bytes: 1, total: 2, error: null, model_id: "large-v3-turbo" } },
+      installedRows({ installed: false })[1],
+    ]);
+    vi.spyOn(api, "health").mockResolvedValue(cudaHealth());
+    render(<ModelsSection />);
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Unload Turbo" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Remove .* from disk$/ })).toBeNull();
+  });
+
+  it("the Mac (native worker) has no Unload or Remove, only the LM Studio line", () => {
+    act(() => setStateForTests({
+      host: hostInfo({ platform: "darwin", os: "macOS", gpu: null }),
+      workers: [wk()], settings: settings(),
+      health: health({ models: models({ installed: true, loaded: true }) }),
+    }));
+    vi.spyOn(api, "health").mockResolvedValue(health({ models: models({ installed: true, loaded: true }) }));
+    render(<ModelsSection />);
+    expect(screen.queryByRole("button", { name: /^Unload / })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Remove .* from disk/ })).toBeNull();
+    expect(screen.getByText("Managed by LM Studio — remove it there.")).toBeInTheDocument();
   });
 });

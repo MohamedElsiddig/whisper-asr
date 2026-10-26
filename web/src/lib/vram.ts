@@ -31,6 +31,8 @@ export interface BuiltinModelRow {
   label: string;
   quant: string | null;
   sizeBytes: number | null;
+  /** Bytes actually on disk (the worker's `disk_mb`, real folder size) — what Remove would free. */
+  diskMb: number | null;
   /** Loaded cost at the default context, when the worker publishes it per model. */
   peakMb: number | null;
   needMb: number | null;
@@ -168,6 +170,7 @@ export function normaliseBuiltin(raw: unknown): BuiltinState | null {
             label: str(m.label) ?? id,
             quant: str(m.quant),
             sizeBytes: num(m.size_bytes),
+            diskMb: num(m.disk_mb),
             peakMb: num(m.peak_mb),
             needMb: num(m.need_mb),
             kvMb: num(m.kv_mb),
@@ -359,6 +362,25 @@ export function primaryModel(b: BuiltinState): BuiltinModelRow | null {
     b.models[0] ??
     null
   );
+}
+
+/**
+ * The clean-up model that is **resident right now** (`builtin.loaded`), named for the top bar: the worker's
+ * loaded id plus the row's label (never the saved choice — a clean-up may run and stay loaded with another key).
+ * `null` when nothing is loaded, which is what lets the pill fall back to "model idle".
+ */
+export function builtinLoaded(b: BuiltinState | null | undefined): { model: string; label: string } | null {
+  const id = b?.loaded;
+  if (!b || !id) return null;
+  const row = b.models.find((m) => m.id === id || m.key === id);
+  return { model: id, label: row?.label ?? id };
+}
+
+/** What a Remove-from-disk would free, from the worker's own figure: `2.0 GB` (`disk_mb` first, size second). */
+export function freedLabel(diskMb: number | null | undefined, sizeBytes: number | null | undefined): string | null {
+  if (diskMb != null && diskMb > 0) return `${fmtMb(diskMb)} GB`;
+  if (sizeBytes != null && sizeBytes > 0) return `${fmtGB(sizeBytes)} GB`;
+  return null;
 }
 
 export type DownloadPhase = "idle" | "downloading" | "failed" | "cancelled" | "done";

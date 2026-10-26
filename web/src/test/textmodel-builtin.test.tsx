@@ -58,6 +58,7 @@ const model = (o: Record<string, unknown> = {}) => ({
   label: "qwen2.5-3b-instruct",
   quant: "Q4_K_M",
   size_bytes: 2 * GiB,
+  disk_mb: 2048,
   peak_mb: 3212,
   need_mb: 4608,
   kv_mb: 1152,
@@ -919,5 +920,87 @@ describe("change 44: Built-in panel", () => {
     expect(urls.some((u) => u.includes("source=builtin"))).toBe(false);
     expect(urls.some((u) => u.includes("/builtin/"))).toBe(false);
     expect(urls.some((u) => u.includes("/test"))).toBe(false);
+  });
+});
+
+/**
+ * 26 Oct 2026: the Built-in row could be Loaded with no way to release it, and installed with no way to delete
+ * it. Unload keeps the files (nothing to confirm); Remove from disk asks first and says what it frees.
+ */
+describe("26 Oct: Unload and Remove from disk for the built-in model", () => {
+  it("Loaded offers Unload, which releases the GGUF and leaves the files alone", async () => {
+    let loaded: string | null = "text-qwen2.5-3b-q4";
+    const f = stub({
+      ...localProbes(),
+      "GET /api/textmodel": () => json(card(builtinRaw({ loaded }))),
+      "POST /api/textmodel/builtin/unload": () => {
+        loaded = null;
+        return json(card(builtinRaw({ loaded: null })));
+      },
+    });
+    render(<TextModelCard />);
+    await screen.findByText("Loaded", { selector: ".tmst" });
+    fireEvent.click(screen.getByRole("button", { name: "Unload" }));
+    await waitFor(() => expect(calls(f, "POST", "/api/textmodel/builtin/unload")).toHaveLength(1));
+    expect(await screen.findByText("Unloaded — qwen2.5-3b-instruct.")).toBeInTheDocument();
+    expect(await screen.findByText("Not loaded", { selector: ".tmst" })).toBeInTheDocument();
+    // Unload is reversible: no delete route is touched.
+    expect(calls(f, "DELETE", "/api/textmodel/builtin/model")).toHaveLength(0);
+  });
+
+  it("installed offers Remove from disk, asks with the exact copy, then deletes that key", async () => {
+    const f = stub({
+      ...localProbes(),
+      "GET /api/textmodel": () => json(card(builtinRaw())),
+      "DELETE /api/textmodel/builtin/model?model=3b": () =>
+        json(card(builtinRaw({ models: [model({ installed: false }), model7b()] }))),
+    });
+    render(<TextModelCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove from disk" }));
+    const dlg = screen.getByRole("alertdialog", { name: "Remove qwen2.5-3b-instruct from disk" });
+    expect(dlg).toHaveTextContent("Frees 2.0 GB. Your settings and the choice stay.");
+    expect(calls(f, "DELETE", "/api/textmodel/builtin/model?model=3b")).toHaveLength(0);
+    fireEvent.click(within(dlg).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(calls(f, "DELETE", "/api/textmodel/builtin/model?model=3b")).toHaveLength(1));
+    expect(await screen.findByText("Removed — 2.0 GB freed.")).toBeInTheDocument();
+    // The row flips to the Download state (the choice stays saved).
+    expect(await screen.findByRole("button", { name: "Download" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove from disk" })).toBeNull();
+  });
+
+  it("a refused Remove keeps the confirm closed and shows the worker's own sentence", async () => {
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () => json(card(builtinRaw())),
+      "DELETE /api/textmodel/builtin/model?model=3b": () =>
+        json({ error: "The GPU is transcribing — models can't be removed until the job finishes." }, 409),
+    });
+    render(<TextModelCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove from disk" }));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Remove" }));
+    expect(
+      await screen.findByText("The GPU is transcribing — models can't be removed until the job finishes."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Remove from disk" })).toBeInTheDocument();
+  });
+
+  it("while a built-in download runs, Remove from disk waits and says why", async () => {
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () =>
+        json(
+          card(
+            builtinRaw({
+              models: [model(), model7b({ download: { status: "running", bytes: 1, total: 2, error: null } })],
+            }),
+          ),
+        ),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByText("Wait for the download to finish.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove from disk" })).toBeNull();
+    // The installed model is still there and still not loaded — the state word stays honest.
+    expect(screen.getByText("Not loaded", { selector: ".tmst" })).toBeInTheDocument();
   });
 });

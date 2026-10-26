@@ -1231,6 +1231,20 @@ table.dt td.muted { color: var(--muted); }
   font-size: 12px; color: var(--text-2); }
 .mvram b { color: var(--amber); }
 .mvram .btn { margin-left: auto; }
+/* 26 Oct 2026: the resident model in the top bar, and Unload / Remove from disk on the rows it belongs to.
+   One small block: the pill's action + result line, and the full-width confirm/reason rows under a model row
+   (the same `.confirm` the rest of the console uses). */
+.top .unl { height: 24px; padding: 0 9px; font-size: 11.5px; }
+.unlres { font-size: 11.5px; color: var(--muted); max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.unlres.ok { color: var(--green-ink); }
+.unlres.bad { color: var(--red); }
+.mrow > .confirm, .mrow > .mreason, .mrow > .mres { grid-column: 1 / -1; }
+.mrow > .confirm { margin: 0; }
+.mreason { font-size: 11.5px; color: var(--muted); }
+.mres { font-size: 11.5px; color: var(--green-ink); }
+.tmodel .kv dd > .confirm { flex-basis: 100%; margin: 8px 0 0; }
+/* The phone header hides the model pill, so its action goes with it (the System rows keep both). */
+@media (max-width: 700px) { .top .unl, .unlres { display: none; } }
 /* Change 31c: on the CUDA worker the Model select sits next to a long Worker name; it must not shrink. */
 .ctl2 .wsel.wide { flex: 0 0 auto; }
 .ctl2 .wsel.wide .sel { min-width: 128px; }
