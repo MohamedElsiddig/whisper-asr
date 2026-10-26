@@ -1,43 +1,39 @@
-# Handoff: Whisper ASR console (state as of 2026-10-26)
+# Handoff: Whisper ASR console (state as of 2026-10-27)
 
-> **Live state — read off the containers and the API on 2026-10-26 at ~22:02 +04 (18:02Z).**
-> **App** `whisper-asr-app-1` = **`8759a37f69cb`**, created **2026-10-26 21:53:22 +04**, healthy,
-> `0.0.0.0:8010 → 9000`, image `whisper-asr-app:latest`, `restart: unless-stopped`. It carries **#46**
-> (cleaned-vs-original pair page with a per-run text model), **#51** (six System tabs: This machine ·
-> Workers & models · Documents · Storage & access · **Dictionary** · **Wording**), the **OOM bidirectional swap**
-> app passthrough, and the **model-residency UI** (header pill + `Unload`; `Remove from disk` on the Whisper rows
-> and on the built-in text model). The bundle it serves, `assets/index-YoP9P-T7.js`, contains `Dictionary`,
-> `Wording`, `Unload`, `Remove from disk`, `Cleaned`/`Original`/`Show changes`/`Runs` and the `cleanup/` route,
-> so the box really runs the `083f518` build.
+> **Live state — read off the containers, the API and the install on 2026-10-27 at ~02:15 +04 (22:15Z).**
+> **App** `whisper-asr-app-1` = **`85abcaa3dcda`**, created **2026-10-27 03:32:32 +04**, healthy,
+> `0.0.0.0:8010 → 9000`, image `whisper-asr-app:latest`, `restart: unless-stopped`; it serves
+> `assets/index-D_EiwHzM.js` and carries **#46**, **#51**, the **model-residency UI** (header pill + `Unload` +
+> `Remove from disk`), the **live-refresh fixes** (`eec4f40`) and the app-side chord work of `b50bfff` +
+> `710262e` (a solo F-key is accepted; `Ctrl+Print` is valid; the key inside a modifier chord is normalised
+> before the installer sees it).
 > **CUDA worker** `whisper-asr-api` = **`e2e08c3b36d5`**, created **2026-10-26 20:58:12 +04**, healthy on `:9000`,
-> `restart: unless-stopped`. It is **bind-mounted from `worker/cuda/`** (server, models, downloader, text*,
-> static, plus `models/` and `data/`), so worker code is only re-read by a new process —
-> `docker compose up -d --force-recreate` after a worker change. Routes in its OpenAPI: `GET /health`,
-> `POST /models/{model_id}/unload`, `DELETE /models/{model_id}`, `POST /text/context`, `POST /text/generate`,
-> `POST /text/unload`, `POST /text/download` (+ `/cancel`), `DELETE /text/model`, `GET /v1/models`.
-> **Worker `/health` at 22:02:** `text_model.supported:true`, `band:"swap"`, `mem_kind:"vram"`, `total_mb 8188`,
-> `free_mb 4699`, `need_mb 4912`, `gpu_name "NVIDIA GeForce RTX 4070 Laptop GPU"`, runtime
-> `llama-cpp-python` **0.3.16**, `n_ctx 16384`; the **built-in 3B is resident right now**
-> (`loaded:"text-qwen2.5-3b-q4"`) and **Whisper is not** (`loaded:false`, `loaded_models:[]`) — about 4.7 GB of
-> VRAM is held by clean-up until it is unloaded from the pill or the Text model card. The app's saved context is
-> `32768` while the worker runs `16384` (`context_pending:true`), and `text_model_name` is still the leftover
-> string `"qwen3.5-2b"` with `builtin_model:null` (cosmetic; see "state to know" in the history block).
-> **Dictation** was reinstalled from `0b09aa6` and is running (pid **101904**). The installed files are the
-> repo's: `~/.local/bin/whisper-dictate` md5 `845e2dc5568fab2e405247585ea0fa89`, and
-> `~/.local/share/whisper-dictate/paste_portal.py` md5 **`148ff11f5e0227cf7bbd65c3e3f20f6f`** — so the app on disk
-> does have `--portal-test`, the **signed-int keysym fix** and the **5 s focus countdown**. Live chords in the
-> `.desktop` entries: **`Meta+Ctrl+D`** (`--toggle`) and **`Meta+Alt+T`** (`--translate`). Config
-> (`~/.config/whisper-asr/dictate.conf`, 0600): `APP_URL=http://127.0.0.1:8010`, `MODEL=large-v3-turbo`,
-> `TRANSLATE_TARGET=en`, `SILENCE_SEC=0`, `SHOW_MIC_BUBBLE=on`.
-> **On disk — nothing deleted:** Whisper **turbo** 1.6 GB (`disk_mb` 1547) and **large-v3** 2.9 GB
-> (`disk_mb` 2948), both `present:true`, `can_remove:true`, `remove_blocked_reason:null`; built-in **3B GGUF
-> 2 104 932 768 B (2.0 GB)**, `installed:true`; the 7B row is not installed and not allowed here
-> (`7B needs 16 GB VRAM — this card has 8.0 GB.`). App jobs: **5** — the 26-min Arabic meeting
-> `recording-2.m4a` (`done`, 1574.72 s) and its earlier `failed` run, plus `rec.wav` 0.36 s, `rec.wav` 1.73 s
-> and `recording-2026-10-26-215146.webm` 1.62 s (all three `done`).
-> **Commits (all pushed; `main` == `origin/main`, 0 ahead / 0 behind):** `3c8d491` worker OOM + `#48` remove ·
-> `2156c9a` `#46` · `a3f1210` `#51` · `4fcabcd` app model passthrough · `083f518` web residency UI ·
-> `0b09aa6` portal spike fix · `ccc3a0f` the redeploy-after-every-stage rule.
+> `restart: unless-stopped`, bind-mounted from `worker/cuda/` (its code is only re-read by a new process).
+> `/health` at 02:15: `workers_ready 1`, `online true`, `backend cuda`, `model large-v3-turbo`,
+> **`model_loaded false`** (`loaded_model null`), `busy false`, 8.0 GB card; it still runs
+> `llama-cpp-python` **0.3.16**.
+> **Dictation** is enabled and running (pid **2496366**), and the installed files are the repo's:
+> `~/.local/bin/whisper-dictate` md5 **`f1bc3d29…`**, `~/.local/share/whisper-dictate/dictate_core.py`
+> **`61fc6eb9…`**, `…/paste_portal.py` **`39dc68db…`** — so the all-picker Settings build (`145b057`) and the
+> solo-key/rebind build (`b50bfff`) are what runs, with the portal module installed.
+> **Chords in force:** **`Meta+Ctrl+D`** (`whisper-dictate-dictate.desktop`, `Exec=… --toggle`) and
+> **`Meta+Alt+T`** (`…-translate.desktop`, `--translate`). `/api/dictate` reports `installed:true`, `running:true`,
+> `autostart:true` with exactly those two. **Portal:** state `ready`; the app opened the session at start
+> (01:42:01) and KDE granted keyboard only **with remembered consent and no dialog**; the token is
+> `~/.local/state/whisper-asr/portal-token`, **0600**, `persist_mode 2`.
+> **Config** (`~/.config/whisper-asr/dictate.conf`, 0600): `MODEL=large-v3-turbo`, `LANGUAGE=auto`,
+> `TRANSLATE_TARGET=en`, `PASTE_PORTAL=auto`, `PASTE_CHORD=ctrl+v`, `AUTO_STOP_SILENCE=on`,
+> **`SILENCE_SEC=2.5`** (the owner raised it from 1.5), `SHOW_MIC_BUBBLE=on`, `MAX_SECONDS=300`; `APP_URL` points
+> at the owner's local TLS alias.
+> **App data:** `/api/history/summary` = **51 jobs · 51 recordings · 25 transcripts · 0 documents · 30.8 MB**. The
+> 26-min Arabic meeting `recording-2.m4a` and its failed run are intact; the rest are short test takes
+> (`rec.wav`, hash-named `audio_*.ogg`).
+> **Commits (all pushed; `main` == `origin/main`):** `3c8d491` worker OOM + `#48` · `2156c9a` `#46` · `a3f1210`
+> `#51` · `4fcabcd` app passthrough · `083f518` web residency UI · `bf9a714` portal spike · `0b09aa6` portal
+> chord fix · `818d6a6` portal S1–S4 · `eec4f40` live card · `03818b4` desktop-env KDE detection · `e5f36a8`
+> docs · **`145b057` all Settings pickers · `b50bfff` immediate rebind + solo F-keys · `86794e6` rebind through
+> the helper's environment** · `710262e` chord-validator alignment + grab release on uninstall ·
+> `ccc3a0f` the redeploy-after-every-stage rule.
 
 ## Track A — model residency (`#48` + the built-in `#47f`): DONE and live
 
@@ -90,8 +86,8 @@ again, and no model was unloaded or removed:
 - **S1–S4 are BUILT, COMMITTED and DEPLOYED (`818d6a6`):** the portal chain in delivery/retry, `PASTE_PORTAL`
   (`auto`/`off`) and `PASTE_CHORD` (`ctrl+v`/`shift+insert`), Settings → `Paste at the cursor`
   (`Allow now`/`Revoke`) + `When to paste`, the waiting/denied pill and tray states, re-arm at rest, quit closes
-  the session, and uninstall deletes the portal token. The installed app is the new build (pid **592450**,
-  `~/.local/bin/whisper-dictate` + `paste_portal.py` match the repo).
+  the session, and uninstall deletes the portal token. The installed files match the repo (pid **2496366** after the
+  02:52 reinstall; 1625942 before it, 592450 during the portal batch).
 - **Portal live evidence (2026-10-26 23:43–23:44):** the app opened the session at start
   (`portal: opening the paste session (app start)`), KDE granted keyboard-only, the token was saved 0600, state
   `ready`; a restart 13 s later opened it again **with remembered consent and no dialog**. The token file exists
@@ -103,39 +99,99 @@ again, and no model was unloaded or removed:
 - **Owner test still owed:** a real take into a native Wayland window with the portal (Ctrl+V, then
   Shift+Insert), and Settings showing `Paste at the cursor — Ready` with `Revoke`.
 
+## Track C — Dictation Settings + shortcut binding (2026-10-27, DONE and live)
+
+- **Every Settings dropdown now stays open on KDE (`145b057`).** `Gtk.ComboBoxText` closed on the first click on
+  this session; `Model`, `Language` and `When to paste` were converted to the same `Gtk.MenuButton` + scrollable
+  `Gtk.Popover` + `Gtk.ListBox` the `Translate target` picker proved, through one shared `_menu_picker(...)`.
+  `Model` keeps a real text field above its presets (`large-v3-turbo`, `large-v3`), so a custom model name can
+  still be typed. One click picks and closes, Enter/Space pick, Escape closes unchanged, Up/Down/Home/End
+  navigate, and opening focuses and scrolls to the current row. `read_form()` still returns
+  `model`/`language`/`paste_chord`, the window stays **500 px** and the `b9fb00e` scrollbar gutter holds.
+- **Live check:** the Settings window opened at **500×768**; the `Language` popover held open with **Auto /
+  Arabic / English** and `When to paste` with **Ctrl+V / Shift+Insert** (`/tmp/opencode/screen6.png`,
+  `settings-language2.png`); cancelling left the config untouched (`LANGUAGE=auto`, `PASTE_CHORD=ctrl+v`).
+- **A changed chord now applies immediately (`b50bfff`).** Rewriting `X-KDE-Shortcuts` + `kbuildsycoca6` left
+  KGlobalAccel holding the old grab until a restart. `step_shortcuts` now rebinds through KWin's KGlobalAccel
+  (`kwriteconfig6` + `dbus-send … setShortcut` with the Qt key int, flags `SetPresent|NoAutoloading`), clears the
+  stale `_launch`/pre-fix grab, reads `shortcutKeys` back and re-sends `set + save` while the action reports
+  nothing (per entry, bounded by a wall-clock `DICTATE_KDE_SETTLE_SEC`, default 10 s); the final pass writes
+  `_launch=<chord>` so the file names the chord in force. A missing tool or bus only logs a note — the action
+  never fails because of it.
+- **The helper's environment was the real trap (`86794e6`).** The host helper exports none of
+  `XDG_CURRENT_DESKTOP`/`XDG_SESSION_DESKTOP`/`DESKTOP_SESSION`, so the KDE check said "not KDE" and skipped the
+  rebind **silently** — the same gap the portal had. The family check now asks the session bus (read-only
+  `NameHasOwner` for `org.kde.kglobalaccel`, then `org.kde.KWin`) when the environment names no desktop, and a
+  skip logs `shortcuts: live rebind skipped (<reason>)`. Side effect worth knowing: because the bus probe now
+  also feeds the packages step, a KDE session visible only on the bus can list `kbuildsycoca6` as an optional
+  extra where it previously said nothing (harmless, it is `optional`).
+- **Live proof (2026-10-27, through `POST /api/dictate/actions`, no reinstall/restart):** `set_shortcuts`
+  `{"dictate":"F8","translate":"Meta+Alt+T"}` at **01:53:06** and again at **01:56:35** logged
+  `shortcuts: KGlobalAccel rebound (F8 · Meta+Alt+T)`; `kreadconfig6 … _launch` read **`F8`**;
+  `getGlobalShortcutsByKey int32:16777271` named `whisper-dictate-dictate.desktop`; and `xdotool key
+  --clearmodifiers F8` started a real take (`recording started`, **01:57:15**). The restore at **01:59:18**
+  rebound `Meta+Ctrl+D` · `Meta+Alt+T`, and the entries plus the live grab were re-verified. (The method takes a
+  **signed** int: `dbus-send … int32:<key>`; a `uint32:` argument answers `UnknownMethod`.)
+- **Second live repro after the review fixes (2026-10-27 02:52):** `turn_off` released both grabs, then `enable`
+  logged `shortcuts: took Meta+Ctrl+D after 1s` and both keys were held again
+  (`getGlobalShortcutsByKey int32:335544388` and `int32:402653268`); the app restarted with the portal `ready`
+  on remembered consent at 02:52:53.
+- **A single safe key is allowed (`b50bfff`).** `F1`–`F24`, `Print`, `Pause`, `ScrollLock` may be used with no
+  modifier; letters, digits, `Space`/`Enter`/`Tab`/`Escape` and bare modifiers still need one. Updated in
+  `dictate_core` (grammar + `--self-test`), the installer's matcher (case-insensitive), the app's validator (a
+  422 that names the rule) plus `canonical_chord` (`f8` → `F8`, so the installer never receives lower case), and
+  the web recorder (`finalKey`/`chordFromKey`, hint and a "needs a modifier" line).
+- **Review fix round (same batch, before the commit):** the app's validator now accepts `Print`/`Pause`/
+  `ScrollLock` as the final key too (`Ctrl+Print`), so all four validators agree; `canonical_chord` normalises
+  the key inside a modifier chord (`Ctrl+PRINT` → `Ctrl+Print`) and leaves the modifiers as typed; the
+  installer refuses a modifier after the key (`Print+Ctrl`); and **uninstall now releases both grabs and
+  forgets their `_launch` groups even though the `.desktop` files are deleted first**. The `turn_off` →
+  `enable` failure was measured, not guessed: KGlobalAccel accepts a `setShortcut` with an empty reply and
+  binds nothing until it re-reads the rewritten entries 1–5 s later (KWin 6.8.1 has **no** no-argument
+  `doRegister`, and there is no zero-release lock), which is why the read-back loop exists.
+- **Gates for the batch:** GTK **298**, `--self-test` **67**, `dictate.sh` **101**, installer **244**, app
+  `test_dictate_api.py` + `test_host.py` **170**, web **649** + `tsc` clean. Each fix carries a negative
+  control that fails without it.
+- **Not verified:** a real key press by the owner for a *changed* chord (the take above was synthetic
+  `xdotool`), a custom-typed Model name through Save on the real desktop (headless round-trip only), and the
+  wedged-KGlobalAccel deadline path (mock-timed, not reproduced live).
+- **Open owner decision:** identical dictate and translate chords are still accepted; KDE then silently
+  drops one. A 422 "the two shortcuts must be different" is the small fix if the owner wants it.
+
 ## P8 — what the owner has now verified (2026-10-26)
 
 - **Hold-to-talk on the round mic bubble: VERIFIED by the owner** — mouse press-and-hold records, release stops
   and transcribes (the push-to-talk surface; the KDE shortcut only reports the key *press*, so it stays a toggle).
 - **Shortcut = tap to start, tap again to stop**, and the silence auto-stop can end the take on its own — a tap
   followed by a short recording is therefore **auto-stop**, not “the key release worked”.
-- **`SILENCE_SEC` is currently 1.5 s** on his machine, which is short and can clip natural pauses; **2.5 s** is the
-  default and the better value if it cuts him off.
+- **`SILENCE_SEC` is 2.5 s** (the owner raised it from 1.5 on 2026-10-27), which is the default and the value
+  recommended for natural pauses.
 - Still owed before P8 can be marked done: the portal paste in a real take (S1–S4), and the Mac Swift half.
 
-## In-flight state (2026-10-26 23:45 +04 — current)
+## In-flight state (2026-10-27 02:15 +04 — current)
 
-- **Live app:** `whisper-asr-app-1` = **`b414cd7caa4d`**, created **23:36:33 +04**, healthy; it carries #46, #51,
-  the model-residency UI and the live-refresh fixes (pill + Dictation card, commit `eec4f40`).
-- **Live worker:** `whisper-asr-api` = **`e2e08c3b36d5`** (20:58:12 +04); OOM swap/unload/delete live.
-- **Dictation:** installed build matches the repo (pid **592450**); enabled, autostart on, three desktop entries,
-  chords **`Meta+Ctrl+D` / `Meta+Alt+T`**; portal token present 0600, state `ready`, remembered consent.
-- **Verified live (not just tests):** the header pill changes without a refresh (`model idle` ->
-  `qwen2.5-3b-instruct · clean-up` after an external load, back to idle after Unload); the Dictation card shows
-  `Installing…` at 39 ms, the steps at 0.5 s/2 s and `Ready` at 5 s with no reload (screenshots in
-  `design/whisper-ui/review-out/p52-dictate-live/`).
-- **Uncommitted at the time of this line:** the desktop-env portal fallback in `dictate/linux` (tests green); it is
-  copied into the install but the running process predates it, so the owner's next restart activates it.
+- **Live app:** `whisper-asr-app-1` = **`85abcaa3dcda`**, created **03:32:32 +04**, healthy; #46, #51, the
+  model-residency UI, the live-refresh fixes and the aligned chord validator (`Ctrl+Print`, key
+  canonicalisation).
+- **Live worker:** `whisper-asr-api` = **`e2e08c3b36d5`** (2026-10-26 20:58:12 +04); OOM swap/unload/delete live.
+- **Dictation:** pid **2496366**, installed files match the repo, enabled, autostart on, three entries, chords
+  `Meta+Ctrl+D` / `Meta+Alt+T`; portal `ready` with remembered consent (token 0600).
+- **Verified live, not only by tests:** the header pill refreshes without a reload, the Dictation card shows
+  `Installing…` → steps → `Ready` (screenshots `design/whisper-ui/review-out/p52-dictate-live/`), every Settings
+  picker holds open, a changed chord applies at once (KGlobalAccel read-back + a real `F8` take), and a solo
+  `F8` is accepted end to end while a bare letter is refused.
+- **Working tree at this line:** clean; `main` == `origin/main` at this docs commit.
 - **#47 registry is NOT built:** `worker/cuda/textmodels.py` is unchanged since 24 Oct (Qwen2.5-3B/7B rows,
   `DEFAULT_ID = text-qwen2.5-3b-q4`); only the design/pin decisions are recorded. No 2B Suggested, no Qwen3.5/3.8
   rows, no custom context, and none of the gates have run.
 
 ## Remaining work, in order
 
-1. **Portal S1–S4 — DONE and deployed; only the owner's real take is owed.** Code `818d6a6`, GTK **292** tests,
-   self-test 62, shell 101, installer 192; installed app pid **592450**; the KDE grant works and remembered
-   consent is dialog-free (log evidence above). Next: the owner's native-Wayland take and Settings
-   `Ready`/`Revoke` check.
+1. **Portal S1–S4 + the Settings/shortcut batch — DONE and deployed; the owner's real take is owed.**
+   Portal code `818d6a6`; Settings pickers `145b057`; immediate rebind + solo keys `b50bfff`; rebind through the
+   helper's env `86794e6`; validator alignment + grab release `710262e`. Gates: GTK **298**, self-test **67**,
+   shell **101**, installer **244**, app **170**, web **649**. Installed app pid **2496366**. Next: the owner's native-Wayland take (Ctrl+V, then Shift+Insert),
+   Settings `Paste at the cursor — Ready` with `Revoke`, and a real shortcut press after changing the chord.
 2. **`#47` registry — approved design, NOT implemented.** Five Current rows (`3.5-2b` **Suggested** first,
    `3.5-4b` available with its real cost, `3.8-4b` / `3.8-9b` experimental English-only with a think-strip plus a
    guard, `3.5-9b` gated), **no Qwen2.5 rows** (hidden temporary fallback until `3.5-4B` is downloaded and passes
@@ -169,11 +225,13 @@ session actually installed and verified, what you can build against, and what is
 ### P8 on the Linux laptop — what is really installed
 - **Paths:** `~/.local/bin/whisper-dictate` with its support files in `~/.local/share/whisper-dictate/`
   (`dictate_core.py`, `paste_portal.py`, `icons/`); the app is running from `~/.local/bin/whisper-dictate`
-  (pid **101904** at this close-out, reinstalled 21:53 from `0b09aa6`). Both installed files are byte-identical to
-  the repo (`whisper-dictate` md5 `845e2dc5…`, `paste_portal.py` md5 **`148ff11f…`**), so the installed app has
-  `--portal-test`, the signed-int keysym fix and the 5 s focus countdown. Config
-  `~/.config/whisper-asr/dictate.conf` (0600, `APP_URL=http://127.0.0.1:8010`,
-  `MODEL=large-v3-turbo`, `TRANSLATE_TARGET=en`, `SILENCE_SEC=0`, `SHOW_MIC_BUBBLE=on`); log
+  (pid **2496366**, last reinstalled 2026-10-27 02:52 from `86794e6` + the review fixes). All three installed files are byte-identical to
+  the repo (`whisper-dictate` md5 **`f1bc3d29…`**, `dictate_core.py` **`61fc6eb9…`**, `paste_portal.py`
+  **`39dc68db…`**), so the install has the menu-button Settings pickers, the solo-key grammar and the immediate
+  KGlobalAccel rebind, plus `--portal-test`, the signed-int keysym fix and the 5 s focus countdown. Config
+  `~/.config/whisper-asr/dictate.conf` (0600): `MODEL=large-v3-turbo`, `LANGUAGE=auto`, `TRANSLATE_TARGET=en`,
+  `PASTE_PORTAL=auto`, `PASTE_CHORD=ctrl+v`, `AUTO_STOP_SILENCE=on`, `SILENCE_SEC=2.5`, `SHOW_MIC_BUBBLE=on`,
+  `MAX_SECONDS=300`; `APP_URL` points at the owner's local TLS alias. Log
   `~/.local/state/whisper-asr/dictate.log`.
 - **Two chords**, installed as three `.desktop` entries in `~/.local/share/applications/`:
   `whisper-dictate.desktop` (visible, no chord), `whisper-dictate-dictate.desktop`
@@ -183,16 +241,19 @@ session actually installed and verified, what you can build against, and what is
 - **Bubble/pill (#45):** a 56×56 mic bubble at rest, a 300×56 pill during a take, each inside a 66×66 / 310×66
   toplevel (a toplevel cannot paint outside its allocation, so the cairo shadow and the 28 % rim live in that
   margin). Hold the bubble to dictate, release to stop. **Auto-stop** ends a take after 2.5 s of quiet once
-  speech was heard (`SILENCE_SEC`, `0` = never — the owner's config has `0` today). Tray icon, settings window,
-  one instance over `$XDG_RUNTIME_DIR/whisper-asr/dictate.sock`, `--self-test`, `--portal-test`.
+  speech was heard (`SILENCE_SEC` = **2.5 s** here; `0` means never). Tray icon, settings window (one
+  menu-button picker for `Model`, `Language`, `Translate target` and `When to paste`), one instance over
+  `$XDG_RUNTIME_DIR/whisper-asr/dictate.sock`, `--self-test`, `--portal-test`. A chord is **rebound through
+  KGlobalAccel on Apply**, so a change works without a restart; a single `F1`–`F24`/`Print`/`Pause`/`ScrollLock`
+  is allowed alone, a letter or digit still needs a modifier.
 - **One-click install** from System → This machine: system packages first (only the missing ones), then app,
   entries, autostart and a 0600 config; a recorded chord is never overwritten. The helper now finds the owner's
   session after a reboot (`c962968`), so **Start** works instead of launching into nothing.
 - **Verified here:** the headless suites in the close-out block, the live web card, and the install/Enable path
-  on this machine. **The portal spike has been run** — consent accepted with keyboard only (`START devices=1`) and
-  a `--restore` run showed no dialog — but the run that must print **`S0 RESULT PASS`** is still owed; see
-  **Track B** at the top. **Owner-owed otherwise:** the real chords, a real mic take, hold/release on KWin,
-  auto-stop on real speech, and a paste into a native Wayland window.
+  on this machine. **The portal spike PASSED (`S0 RESULT PASS`: keyboard-only grant, `RESTORE no-dialog=true`,
+  both chords pasted the marker twice) and S1–S4 are deployed; see **Track B/C** at the top. **Owner-owed
+  otherwise:** a real press of a *changed* chord (the take verified here was synthetic `xdotool`), a real mic
+  take, hold/release on KWin, auto-stop on real speech, and a paste into a native Wayland window.
 
 ### Contracts you can rely on
 - **Worker `/health` → `text_model`**, on **both** workers and in the same shape. The CUDA worker adds VRAM

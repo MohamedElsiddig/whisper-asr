@@ -157,6 +157,17 @@ kept unless you tick **Also delete my settings**). Re-running it never overwrite
   (English by default). English uses Whisper's own translate task; **any other language needs a text
   model** — choose one in **Settings → Wording** (LM Studio, Ollama, built-in or cloud). A failed
   translation types nothing and keeps the transcript for **Retry**.
+- **Changing a shortcut takes effect at once:** after **Apply**, the helper rebinds the chord through KWin's
+  KGlobalAccel (clears the stale grab and re-sends the binding until KDE takes it), so you do not have to
+  restart the app or the session. Two honest exceptions: on a session with no KDE daemon on the bus the step
+  logs `shortcuts: live rebind skipped (<reason>)` and the chord applies at the next sign-in, and a chord KDE
+  itself refuses is reported the same way instead of pretending it worked. A chord may
+  be modifiers plus a key (`Meta+Alt+D`), or a **single safe key** with no modifier — **`F1`–`F24`**,
+  `Print`, `Pause`, `ScrollLock`; a letter, a digit or Space/Enter/Tab still needs a modifier so typing cannot
+  start a take.
+- **Settings pickers:** `Model`, `Language`, `Translate target` and `When to paste` are the same menu button
+  with a scrollable popover list, because a plain combo box closes on the first click on KDE. `Model` keeps a
+  text field above its presets, so a model name that is not listed can still be typed.
 - **Mic bubble and pill:** at rest the app is a round **56×56 mic bubble** at the bottom of the screen — hold it
   with the mouse to dictate and let go to stop. During a take it expands into the floating 300×56 **pill** (mic
   level, timer, **Stop**), and 5 s after `Done · typed` it collapses back to the bubble instead of vanishing. The
@@ -176,7 +187,7 @@ kept unless you tick **Also delete my settings**). Re-running it never overwrite
 - **Typing:** `wtype` is tried first. KWin (Plasma 6) does not implement the virtual-keyboard protocol, so
   on KDE/Wayland the app falls back to `xdotool` for XWayland-focused windows, then to the GTK clipboard
   (the pill reads `Done · copied` and a toast asks for Ctrl+V). Native Wayland windows may still need that
-  manual paste; the fix (KDE's Remote Desktop portal, nothing to install) is a follow-up, with `ydotool` as an
+  manual paste; the fix (KDE's Remote Desktop portal, nothing to install) is built, with `ydotool` as an
   optional fallback. The spike that asks KDE for keyboard-only control **passed on the owner's session**
   (`KEYBOARD-ONLY=yes`, `RESTORE no-dialog=true`, both chords pasted the marker twice), and the app now **pastes
   through the portal**: the transcript goes on the clipboard and the portal presses **Ctrl+V** (or `Shift+Insert`,

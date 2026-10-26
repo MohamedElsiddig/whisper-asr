@@ -137,7 +137,8 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   `NameHasOwner("org.kde.kglobalaccel")` on the session bus when the environment is empty; a rebind that
   cannot run logs `shortcuts: live rebind skipped (<reason>)` instead of going quiet (2026-10-27,
   owner-reported: a new chord used to need a restart, then silently did nothing through the helper).
-- **Not verified yet:** the real KDE shortcut, a real microphone take through the pill, holding the
+- **Not verified yet:** a real press by the owner of a *changed* KDE shortcut (a synthetic `xdotool` F8 take
+  plus the KGlobalAccel read-back proved the rebind here), a real microphone take through the pill, holding the
   bubble on the real session (its press/release and the collapse back; the sizes it asks for and the
   post-map retry are covered headlessly, the actual KWin geometry is not), the silence auto-stop on real
   speech and room noise, the real `/v1/text/translate` endpoint and text model, and the visual look on
