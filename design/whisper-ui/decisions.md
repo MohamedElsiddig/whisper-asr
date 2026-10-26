@@ -370,30 +370,35 @@ to **run in Docker** (inside the CUDA worker image), never as scattered host ins
 ## #46 — Cleaned vs Original · pair page + per-run model — approved 2026-10-26
 
 Detail, states and measured evidence: `mockups/p46-cleanup-pair-decisions.md` + `mockups/p46-cleanup-pair.md`
-(46a–46i). **Every recommendation approved as drawn**; design only, nothing built (the per-run override is not in
-the API yet). The architect's API-level recommendations are folded into these cells (route → 46a, override → 46c,
-one copy + run log → 46d, cancel → 46e, per-side export → 46b).
+(46a–46i). **Every recommendation approved as drawn, and the 8 follow-up items answered 2026-10-26 (A1–A8)**;
+design record only — at approval time nothing was built (the per-run override was not in the API then). The
+architect's API-level recommendations are folded into these cells (route → 46a, override → 46c, one copy + run
+log → 46d, cancel → 46e, per-side export → 46b).
 
 | # | Change | Decision | Owner's note |
 |---|---|---|---|
-| 46a | Dedicated **`#/cleanup/{id}`** route (sibling of `#/compare/{id}`, Compare's card/grid): original left, cleaned right, rows paired by **`idx`**; no third `Both` state, no repeat of the `Original / Cleaned` switch. | **approved** | |
-| 46b | The pair itself: `TIME │ Original (large-v3) │ Cleaned (<model>)` with the word diff, `All lines` / `Only differences (n)`, legend, and **per-side** `Copy` / `Download` (`?cleaned=0` or `=1`, no combined file). | **approved** | |
-| 46c | **Per-run text model** in the card header via the shared picker (460 px popover / 390 × 562 sheet); one run only, never writes the global setting, `Make it my default` off by default; cloud confirmed on **every** run; trigger names the run's model while running. | **approved** | |
-| 46d | **Attribution strip** (`Cleaned by <source> · <model> · <sec> · <at>`, `n of N lines changed · m words`, `no line dropped`) frozen at run time + **three stale reasons** (edits / hidden lines shown / transcript swapped) + `n earlier runs` run log. | **approved** | |
+| 46a | Dedicated **`#/cleanup/{id}`** route (sibling of `#/compare/{id}`, Compare's card/grid): original left, cleaned right, rows paired by **`idx`**; no third `Both` state, no repeat of the `Original / Cleaned` switch. | **approved** | A8 — reached from the job page |
+| 46b | The pair itself: `TIME │ Original (large-v3) │ Cleaned (<model>)` with the word diff, `All lines` / `Only differences (n)` (remembered per browser), legend, and **per-side** `Copy` / `Download` (`?cleaned=0` or `=1`, no combined file). | **approved** | A7 |
+| 46c | **Per-run text model** in the card header via the shared picker (460 px popover / 390 × 562 sheet), always starting from the **saved** Text model; one run only, never writes the global setting, `Make it my default` off by default; cloud confirmed on **every** run; trigger names the run's model while running. | **approved** | A7 |
+| 46d | **Attribution strip** (`Cleaned by <source> · <model> · <sec> · <at>`, `n of N lines changed · m words`, `no line dropped`, plus `· 2 parts kept as heard` on a partial failure) frozen at run time + **three stale reasons** (edits / hidden lines shown / transcript swapped) + **`3 runs on this transcript`** run log (newest 10 of all retained runs). | **approved** | A3, A4, A5 |
 | 46e | **Watch and stop without losing the copy:** progress + `3 of 7 batches` + `Stop`, new non-destructive **`POST …/cleanup/cancel`**, re-run keeps the previous copy on screen, `Clean up again` always confirms. | **approved** | |
 | 46f | **A failed re-run never claims the previous copy:** the error names the failed run **and** the model that made the copy below; copy, strip and mode stay. Fixes the current misattribution defect. | **approved** | |
 | 46g | **A swapped transcript → banner, not a misaligned grid:** copy marked stale with reason `transcript`; `Clean up again` as the only action. Fixes the current silent-invalidation defect. | **approved** | |
-| 46h | **Phone:** stacked pairs (time · `Original` · text · `Cleaned` · text), full-width trigger, primary + `⋯` row, two side-action rows, page scrolls, 390 px wide in every state. | **approved** | |
+| 46h | **Phone:** stacked pairs (time · `Original` · text · `Cleaned` · text), full-width trigger, primary + `⋯` row, two side-action rows, page scrolls, 390 px wide in every state; side actions 40 px, confirms 44 px. | **approved** | A6 |
 | 46i | **Phone picker** as a full-bleed bottom sheet (390 × 562), searchable, same groups and `Make it my default`. | **approved** | |
 
-Not covered by the approval (owner answer owed, recommendations in `mockups/p46-cleanup-pair-decisions.md`):
-the `⋯` menu contents; whether `/v1`/MCP read the original only (recommended yes); run-log retention; the
-partial-failure phrase on the strip; `2 earlier runs` vs the 3 rows the popover lists; phone target sizes (34/38 px
-drawn vs 44 px guideline); `Only differences` persistence; how the job page links to the new page.
+**The 8 follow-up items were answered 2026-10-26, all as recommended** — nothing in #46 is open:
+**A1** `⋯` = `Delete the cleaned copy` · `Copy the run log` · `Open the job` (46a/46d); **A2** `/v1`,
+OpenAI-compatible and MCP read the **original only**, always; **A3** keep every run for the life of the job
+(cascade-deleted with it), popover shows the newest 10 + total (46d); **A4** partial failure adds
+`· 2 parts kept as heard` (46d); **A5** counter is `3 runs on this transcript`, current run included (46d);
+**A6** phone 40 px side actions/segmented control + 44 px confirms (46h/46i); **A7** `Only differences` per browser
+and the picker starts from the saved Text model (46b/46c); **A8** job page gets `Open side by side ↗` on the
+`Cleaned` side + `Clean up again` in its `⋯` menu, both to `#/cleanup/{id}`.
 
 ## #47 — Text model · built-in registry rows — approved 2026-10-26
 
-Detail, alternatives and measured evidence: `mockups/p47-registry-decisions.md` (47a–47f, Q1–Q5).
+Detail, alternatives and measured evidence: `mockups/p47-registry-decisions.md` (47a–47g, Q1–Q5).
 **Every recommendation approved as drawn** (Q1–Q5 all option **A**); design only, nothing built.
 Extends #44 — 44a–44e stay exactly as approved. Not covered by this approval: the registry **contents**
 (Qwen3.5 model list, llama.cpp bump), still its own open proposal.
@@ -405,6 +410,9 @@ Extends #44 — 44a–44e stay exactly as approved. Not covered by this approval
 | 47c | Blocked rows stay listed and greyed, with **one sentence per cause** (card VRAM / too-old llama.cpp), never one line per row. | **approved** | Q4 **A** — short names |
 | 47d | **No nag** when a Legacy model is saved: chip + `Still works — kept for older installs.` only; the one-time “switch?” line (variant B) was rejected. | **approved (A)** | Q2 **A** — no prompt |
 | 47e | Phone: label above value, full-width 40 px select, chip on its own line, action 36 px at the right of the status line, reasons wrap, confirm spans the row, no horizontal scroll. | **approved** | |
+| 47i | **`Suggested` moves to `qwen3.5-2b`** (owner, 2026-10-26) — the 4B cannot meet the 32K VRAM bar on this card, so the chip and the select's first row go to the **2B**; the **4B stays listed and selectable**, not Suggested, with `~4.2 GB at 16K · ~5.8 GB at 32K — too big to keep Whisper resident.`; the migration target is the 2B. | **approved** | 2B is what fits; the 4B keeps its place with its cost. |
+| 47h | **Registry refresh: Qwen2.5 dropped** (owner, 2026-10-26) — no `Legacy` group, no 2.5 row; one list `qwen3.5-4b` (**Suggested**) · `qwen3.5-2b` · `qwen3.5-9b` · `qwen3.8-4b` · `qwen3.8-9b`. Distills carry `· English only` / `Community distill · English only`, never `Suggested`; blocked while the strip is missing (`A reasoning model — it writes a thinking block before every line, so it is not usable for clean-up yet.`), usable with an `experimental` tag after it. Merged 9B line: `Not on this card: 3.5-9B and 3.8-9B need at least 12 GB VRAM — this card has 8.0 GB.` 2.5 → migrated, old file kept until the new one is ready. | **approved** | owner decision; 2.5 rows removed |
+| 47g | **Context: presets + `Custom…` (native max)** — owner addition, 2026-10-26; **supersedes the fixed 44f 8K/16K/32K list**. The `Context` select keeps the three presets and gains `Custom…`, which opens an inline panel (the app's `.num-in` + `K`, the model's own maximum, an estimate from the **measured per-token slope**, `Cancel` / `Apply`). Over the card → `64K · +8.4 GB (estimated) · needs 10.0 GB — this card has 8.0 GB`, `Apply` off; out of range → `This model's maximum is 256K.`; a worker 507 keeps the old context and offers `Turn on Unload Whisper` / `Use a smaller context`. **It never clamps.** Measured replaces `(estimated)` after the first real load. | **approved** | owner request |
 | 47f | **`Remove from disk`** on the built-in row: quiet destructive action, inline confirm quoting the worker's `disk_mb` (`Frees 2.0 GB. Your settings and the choice stay.`), result `Removed — 2.0 GB freed.`; loaded → slot becomes **`Unload`** (existing route), downloading → `Wait for the download to finish.` | **approved (variant A)** | Q3 **A** + Q5 **A** (keep `.btn.sm`) |
 
 ## #48 — Whisper model rows · Remove from disk — approved 2026-10-26
@@ -419,3 +427,46 @@ screen. Still open (not part of this approval): the CUDA worker's Whisper **dele
 | 48b | Blocked states say the real way out: in memory → action greyed + `In use — it unloads after 5 minutes idle.`; downloading → `Wait for the download to finish.`; a transcribing job → **one** line under the list (`The GPU is transcribing — models can't be removed until the job finishes.`) with both actions greyed. | **approved** | Q1 **A**; Q2 **A** — one line for the list |
 | 48c | **Mac**: no buttons; one muted line in the Models header, `Managed by LM Studio — remove it there.` — driven by backend `can_remove: false` + reason, not a platform check. | **approved** | |
 | 48d | Phone: action joins the status line (36 px, right), reason wraps to two lines, confirm spans the row with `Cancel` / `Remove` splitting the width; no horizontal scroll. | **approved** | Q3 **A** — keep `.btn.sm` |
+
+## #49 — Custom clean-up model sources — approved 2026-10-26
+
+Detail, alternatives and the drawn states: `mockups/p49-custom-models-decisions.md` (49a–49g, Q1–Q8).
+**Every recommendation approved** (49a–49g as drawn, Q1–Q8 each option **A**); design only, nothing built — no
+route, no `custom.json`, ModelScope does not exist. Layers on the approved **#47** rows; extends the shipped #44
+panel. #46 / #48 untouched. ModelScope — and every Qwen3.5/Qwen3.8 file, size and repo in the mockups — is
+**illustrative**; the card, GPU, 8.0 GB verdict and Qwen2.5 rows are the real machine.
+
+| # | Change | Decision | Owner's note |
+|---|---|---|---|
+| 49a | **Hugging Face in v1.** Step 1 is two radio cards; `ModelScope` is listed, disabled, with a `Coming soon` chip and one line saying what it is. | **approved** | Q7 **A** — visible + disabled |
+| 49b | **The field takes `owner/name`, never a file URL.** A pasted `…/resolve/main/x.gguf` gets the worker's sentence `That isn't a repository id. Use owner/name, like unsloth/Qwen3.5-4B-GGUF.` | **approved** | no direct URL, in v1 or later |
+| 49c | **Licence tick required** (`I'll use this model under its licence.`), a repo with no named licence is refused, `other` + name is allowed through the tick; the loaded peak stays `(estimated)` until the first real load. | **approved** | |
+| 49d | **Caps in one place:** 12 GiB per file · 24 GiB total · 5 models, env-overridable; the row shows `<n> GB of 24 GB used`, step 4 shows `3.9 GB of 24 GB used after this model`, each blocked row names its cap. | **approved** | Q1 **A** — both budget lines |
+| 49e | **Two removals, two meanings:** `Remove from disk` keeps the entry (row offers `Download`), `Remove from list` only when nothing is on disk; both quiet, both refused while loaded/downloading. | **approved** | Q4 **A** — side by side, not in a menu |
+| 49f | **Revision pinned at add time:** the dialog resolves `main` → commit sha, the download and the entry use it, id `custom-<slug>-<sha256[:8]>`. Step 4 shows `Pinned to commit <sha8> — a later repo update won't change this model.` | **approved** | Q2 **A** — show the pinned commit |
+| 49g | **`Add model…` is a quiet link at the right end of the Model row's facts line**, with `· 1.3 GB of 24 GB used`; 44 px on a phone. Not a third card button. | **approved** | Q5 **A** — kept when the band is `off` |
+| — | After Add the row downloads **named** (`Qwen3.5-4B-Q4_K_M ▮▮▯ 42% · 1.1 / 2.6 GB` + `Cancel`), then `Added — … is ready to use.`; the model is selectable but **not selected**. | **approved** | Q3 **A** — adding never switches |
+| — | Failures: `Retry download` + `Remove from list`, no third action; the 520 px dialog width stays the app's modal width. | **approved** | Q6 **A** · Q8 **A** |
+
+## #50 — Remote worker setup — approved 2026-10-26
+
+Detail and the invented-vs-given copy: `mockups/p50-remote-worker-decisions.md` (50a–50h, five answers).
+**Approved as recommended**; design only, nothing built. Additive: the shipped worker form stays reachable, and
+the only change in the card is what `Add worker` opens. #46–#49 untouched.
+
+| # | Change | Decision | Owner's note |
+|---|---|---|---|
+| 50a | **`Add worker` becomes a chooser**: `Set up automatically` (`~10 min · PC GPU` / `~3 min · Mac`) · `I already run a worker` · link `Set up this machine`. | **approved** | |
+| 50b | **Automatic setup prints one command and one expiring code** (`Copy`, `Expires in 29:41`, `Waiting for that machine…`), and says plainly that it is plain HTTP on the LAN. | **approved** | **Q1 = C** — printed command, worker calls back, no SSH in v1 |
+| 50c | **Six steps** (`Checking the machine` … `Testing the connection`) with `step n of 6`, a four-line log tail (`aria-hidden`) and `Cancel`. | **approved** | |
+| 50d | **Done proposes, never imposes**: the new worker row + `Make it the default`; adding a worker never changes the default. | **approved** | |
+| 50e | **The manual path is unchanged** (`I already run a worker`) inside the same dialog, plus one sentence about the token in plain HTTP. | **approved** | |
+| 50f | **`Set up this machine`** — Docker image + model, one `Start`; on a GPU-less Mac it states `about 1× realtime` instead of hiding the option. | **approved** | |
+| 50g | **Auth and bind visible**: app-issued token (never printed), `WHISPER_BIND` + access token for a LAN callback, and a named refusal when the app is loopback-only. | **approved** | **Q3/Q4** — worker token auth is a prerequisite; `WHISPER_BIND` + token |
+| 50i | **Live progress (mandatory)** — the setup card polls `GET /api/workers/setup/{id}` **every 1 s** and patches in place: steps advance by themselves, the current step shows a live detail, the log tail appends and auto-scrolls, elapsed ticks, `● Live` pill; on a dropped poll `Reconnecting…` (amber) keeps the card and retries at 2 s; `done` / `Cancel` / close stop the interval. Captured at two moments of one run + the reconnecting state. | **approved (mandatory)** | polling, not SSE |
+| 50h | **Phone**: the bottom sheet, the command wraps with `Copy` under it, 40 px buttons, no horizontal scroll. | **approved** | |
+| — | Installer is **print-only** by default (`--allow-packages` off); SSH automation is **v2** with strict rules. | **approved** | **Q2 / Q5** |
+
+**Owner, 2026-10-26:** **#50i approved as mandatory** — the setup card polls every 1 s and patches in place
+(live steps, detail, log, elapsed, `● Live`, `Reconnecting…`); a **static/refresh-only progress card is
+rejected**. Implementation must be live, not frames.
