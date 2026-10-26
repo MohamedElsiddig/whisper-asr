@@ -82,6 +82,15 @@ chmod +x "$T/bin/kbuildsycoca6"
 # shortcutKeys can answer with it (the read-back).
 cat > "$T/bin/dbus-send" <<'EOF'
 #!/bin/sh
+# Bus detection (read-only NameHasOwner): the answer is what tells a helper with no desktop variables that KDE is
+# the session. FAKE_KDE_BUS=0 models a session bus with no KDE on it.
+case "$*" in
+  *NameHasOwner*)
+    name=$(printf '%s' "$*" | sed -n 's/.*string:\([^ ]*\).*/\1/p')
+    echo "dbus NameHasOwner $name" >> "${FAKE_SEQ:?}"
+    case "${FAKE_KDE_BUS:-1}" in 0) echo "   boolean false" ;; *) echo "   boolean true" ;; esac
+    exit 0 ;;
+esac
 method=$(printf '%s' "$*" | sed -n 's/.*org\.kde\.KGlobalAccel\.\([A-Za-z]*\).*/\1/p')
 entry=$(printf '%s' "$*" | sed -n 's/.*array:string:\([^,]*\),.*/\1/p')
 key=$(printf '%s' "$*" | sed -n 's/.*array:int32:\([0-9][0-9]*\).*/\1/p')
@@ -108,15 +117,17 @@ EOF
 chmod +x "$T/bin/dbus-send"
 cat > "$T/bin/kwriteconfig6" <<'EOF'
 #!/bin/sh
-groups=""; delete=0
+groups=""; key=""; value=""; delete=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --group) groups="$groups${groups:+][}${2:-}"; shift 2 ;;
+    --key) key=${2:-}; shift 2 ;;
     --delete) delete=1; shift ;;
-    *) shift ;;
+    *) value=$1; shift ;;
   esac
 done
-echo "kwrite delete=$delete $groups" >> "${FAKE_SEQ:?}"
+if [ "$delete" = 1 ]; then echo "kwrite delete $groups" >> "${FAKE_SEQ:?}"
+else echo "kwrite $key=$value $groups" >> "${FAKE_SEQ:?}"; fi
 exit 0
 EOF
 chmod +x "$T/bin/kwriteconfig6"
@@ -144,6 +155,9 @@ mkdir -p "$T/run"
 # dummy address is enough — the real session bus address is deliberately not inherited.
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$T/run/bus"
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY   # nothing here may try to open a window or use the owner's X cookie
+# The desktop is stated explicitly, so the suite does not depend on where it runs. Through the helper there are no
+# desktop variables at all — that is the case the "helper env" blocks below recreate with `env -u`.
+export XDG_CURRENT_DESKTOP=KDE
 
 # --- the owner's graphical session: a stub loginctl, so no test ever asks the real one or touches a display ---
 # worker/dictate-install.sh falls back to `loginctl` when its own environment has no DISPLAY/WAYLAND_DISPLAY (that
@@ -425,15 +439,15 @@ sycoca
 kread services][whisper-dictate.desktop _launch
 dbus shortcutKeys whisper-dictate.desktop
 dbus setShortcut whisper-dictate.desktop 0
-kwrite delete=1 services][whisper-dictate.desktop
+kwrite delete services][whisper-dictate.desktop
 dbus setShortcut whisper-dictate-dictate.desktop 16777271
-kwrite delete=1 services][whisper-dictate-dictate.desktop
+kwrite _launch=F8 services][whisper-dictate-dictate.desktop
 dbus setShortcut whisper-dictate-translate.desktop 83886135
-kwrite delete=1 services][whisper-dictate-translate.desktop
+kwrite _launch=Ctrl+F8 services][whisper-dictate-translate.desktop
 dbus shortcutKeys whisper-dictate-dictate.desktop
 dbus shortcutKeys whisper-dictate-translate.desktop
-kwrite delete=1 services][whisper-dictate-dictate.desktop
-kwrite delete=1 services][whisper-dictate-translate.desktop
+kwrite _launch=F8 services][whisper-dictate-dictate.desktop
+kwrite _launch=Ctrl+F8 services][whisper-dictate-translate.desktop
 EOF
 check "rebind: the exact sequence — menu cache, old-chord cleanup, new grabs, read-back" \
   '[ "$(cat "$FAKE_SEQ")" = "$(cat "$T/expected-seq")" ]' "$(cat "$FAKE_SEQ" 2>/dev/null)"
@@ -508,7 +522,7 @@ DICTATE_DBUS_SEND="$T/bin/no-such-dbus" DICTATE_CHORD_DICTATE=Print DICTATE_CHOR
   sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/nodbus.txt" 2>&1
 rc=$?
 check "rebind: dbus-send missing → the step succeeds with a note" \
-  '[ "$rc" = 0 ] && has "$T/nodbus.txt" "dbus-send not found — KDE applies the new chords at the next sign-in"' \
+  '[ "$rc" = 0 ] && has "$T/nodbus.txt" "shortcuts: live rebind skipped (dbus-send not found)"' \
   "$(cat "$T/nodbus.txt")"
 check "rebind: a solo Print is accepted and written" 'has "$DENTRY" "^X-KDE-Shortcuts=Print$"' \
   "$(grep "^X-KDE-Shortcuts=" "$DENTRY" 2>/dev/null)"
@@ -521,16 +535,52 @@ DBUS_SESSION_BUS_ADDRESS= DICTATE_CHORD_DICTATE=F8 DICTATE_CHORD_TRANSLATE=Ctrl+
   sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/nobus.txt" 2>&1
 rc=$?
 check "rebind: no session bus → a note, no D-Bus call, the stale overrides dropped" \
-  '[ "$rc" = 0 ] && has "$T/nobus.txt" "no session bus here" && ! has "$FAKE_SEQ" "^dbus " && [ "$(grep -c "^kwrite delete=1" "$FAKE_SEQ")" = 3 ]' \
+  '[ "$rc" = 0 ] && has "$T/nobus.txt" "shortcuts: live rebind skipped (no session bus)" && ! has "$FAKE_SEQ" "^dbus " && [ "$(grep -c "^kwrite delete " "$FAKE_SEQ")" = 3 ]' \
   "$(cat "$T/nobus.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
 
-# Not KDE: nothing is rebound (there is no KGlobalAccel to talk to).
+# Not KDE: nothing is rebound (there is no KGlobalAccel to talk to), and the step says why instead of going quiet.
 : > "$FAKE_SEQ"
 XDG_CURRENT_DESKTOP=GNOME DICTATE_CHORD_DICTATE=F8 DICTATE_CHORD_TRANSLATE=Ctrl+F8 \
   sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/gnome2.txt" 2>&1
 rc=$?
-check "rebind: on a non-KDE desktop no D-Bus call is made" \
-  '[ "$rc" = 0 ] && ! has "$FAKE_SEQ" "^dbus "' "$(cat "$FAKE_SEQ" 2>/dev/null)"
+check "rebind: a named other desktop is skipped with the reason, and no D-Bus call is made" \
+  '[ "$rc" = 0 ] && has "$T/gnome2.txt" "shortcuts: live rebind skipped (not a KDE session)" && ! has "$FAKE_SEQ" "^dbus "' \
+  "$(cat "$T/gnome2.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
+
+# The helper's own environment (owner-reported 2026-10-27): a systemd user service has NO desktop variables, only
+# PATH, XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS. The KDE check used to read only XDG_CURRENT_DESKTOP, found
+# nothing, skipped the rebind silently and the changed chord never applied. It now falls back to the session bus.
+: > "$FAKE_SEQ"
+env -u XDG_CURRENT_DESKTOP -u XDG_SESSION_DESKTOP -u DESKTOP_SESSION \
+  DICTATE_CHORD_DICTATE=F8 DICTATE_CHORD_TRANSLATE=Ctrl+F8 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/helperenv.txt" 2>&1
+rc=$?
+check "helper env: no desktop variables at all → KDE is found on the bus and the rebind runs" \
+  '[ "$rc" = 0 ] && has "$T/helperenv.txt" "shortcuts: KGlobalAccel rebound (F8 · Ctrl+F8)" && has "$FAKE_SEQ" "^dbus NameHasOwner org.kde.kglobalaccel$"' \
+  "$(cat "$T/helperenv.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
+check "helper env: the new chords really were pushed to KGlobalAccel" \
+  'has "$FAKE_SEQ" "^dbus setShortcut whisper-dictate-dictate.desktop 16777271$" && has "$FAKE_SEQ" "^dbus setShortcut whisper-dictate-translate.desktop 83886135$"' \
+  "$(cat "$FAKE_SEQ" 2>/dev/null)"
+
+# Same environment, but the bus has no KDE on it: skipped, with the reason (never silent).
+: > "$FAKE_SEQ"
+env -u XDG_CURRENT_DESKTOP -u XDG_SESSION_DESKTOP -u DESKTOP_SESSION FAKE_KDE_BUS=0 \
+  DICTATE_CHORD_DICTATE=F8 DICTATE_CHORD_TRANSLATE=Ctrl+F8 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/busgnome.txt" 2>&1
+rc=$?
+check "helper env: a bus without KDE is skipped with the reason" \
+  '[ "$rc" = 0 ] && has "$T/busgnome.txt" "shortcuts: live rebind skipped (not a KDE session)" && ! has "$FAKE_SEQ" "^dbus setShortcut"' \
+  "$(cat "$T/busgnome.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
+
+# No desktop variables AND no bus: skipped with the bus reason (the old code said nothing at all here).
+: > "$FAKE_SEQ"
+env -u XDG_CURRENT_DESKTOP -u XDG_SESSION_DESKTOP -u DESKTOP_SESSION DBUS_SESSION_BUS_ADDRESS= \
+  DICTATE_CHORD_DICTATE=F8 DICTATE_CHORD_TRANSLATE=Ctrl+F8 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/helpernobus.txt" 2>&1
+rc=$?
+check "helper env: no desktop variables and no bus → skipped with the bus reason" \
+  '[ "$rc" = 0 ] && has "$T/helpernobus.txt" "shortcuts: live rebind skipped (no session bus)" && ! has "$FAKE_SEQ" "^dbus "' \
+  "$(cat "$T/helpernobus.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
 
 # =========================================================== the KDE paste needs no package (S4/#45)
 # On KDE Wayland the Remote Desktop portal ships with Plasma and KWin drives its own virtual keyboard, so the
@@ -710,9 +760,11 @@ run_pkg_step() {  # env assignments... -> PKG_TEXT, PKG_RC (the packages step, i
   # stdin is /dev/null and the output a pipe, so the step never sees a terminal: which elevator it picks (W4) is
   # the same whether this file is run from a terminal or from a log, and a case that says "no elevator" really has
   # none (nothing that can elevate is on the restricted PATH).
+  # "No desktop variable" must also mean "no way to tell": the rebind's bus fallback would otherwise find this
+  # machine's real KDE through the inherited hook/bus and add kservice to every expectation.
   PKG_RC=0
   PKG_TEXT=$(env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_CURRENT_DESKTOP -u XDG_SESSION_DESKTOP \
-    -u DESKTOP_SESSION -u XDG_SESSION_TYPE \
+    -u DESKTOP_SESSION -u XDG_SESSION_TYPE -u DICTATE_DBUS_SEND DBUS_SESSION_BUS_ADDRESS= \
     PATH="$T/stubs:$T/tools" HOME="$T/home" DICTATE_SRC="$T/src" \
     DICTATE_KBUILDSYCOCA="$T/bin/kbuildsycoca6" DICTATE_PYTHON="$T/stubs/python3" \
     "$@" /bin/sh "$T/repo/worker/dictate-install.sh" step enable packages 2>&1 < /dev/null) || PKG_RC=$?

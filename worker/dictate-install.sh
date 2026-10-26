@@ -364,6 +364,15 @@ kde_forget() {  # entry-path: drop the remembered override so a stale chord cann
   return 0
 }
 
+kde_save() {  # entry-path chord: record the chord as the override, so `kreadconfig6` names what is in force
+  # An absent `_launch` means "use the entry's X-KDE-Shortcuts", which is the same chord — but the owner checks
+  # this key to see a change stuck, and KGlobalAccel itself writes it after a shortcut edit, so it is written.
+  have_cmd "$KWRITECONFIG" || return 0
+  run_short 2 "$KWRITECONFIG" --file kglobalshortcutsrc \
+    --group services --group "${1##*/}" --key _launch "$2" >/dev/null 2>&1
+  return 0
+}
+
 kde_set() {  # entry-path key-int: one setShortcut (flags 6 = SetPresent|NoAutoloading)
   # SetPresent puts the key into the current context, NoAutoloading makes it the live one and saves it — the pair
   # KGlobalAccel's own library sends (kglobalacceld.h SetShortcutFlag). flags 4 alone was not enough on 6.8.1.
@@ -415,12 +424,10 @@ qt_chord_int() {  # chord -> the Qt key int KGlobalAccel stores (key code | modi
   printf '%s' $((_qbits | _qcode))
 }
 
-kde_bind() {  # entry-path chord: set the live key, then clear any stale override
+kde_bind() {  # entry-path chord: set the live key, then record it so no previous chord can come back
   _kbi=$(qt_chord_int "$2") || { note "shortcuts: don't know the key for $2 — KDE applies it at the next sign-in"; return 0; }
   kde_set "$1" "$_kbi"
-  # The entry's X-KDE-Shortcuts *is* the new default, so nothing may stay in kglobalshortcutsrc: a stale override
-  # there (the chord from before the change) is what KGlobalAccel would load at the next sign-in.
-  kde_forget "$1"
+  kde_save "$1" "$2"
   return 0
 }
 
@@ -438,17 +445,24 @@ kde_verify() {  # entry-path chord: read the key back, rebind once when it did n
   return 0
 }
 
-rebind_shortcuts() {  # dictate-chord translate-chord: make the pair live now (KDE only, best effort)
-  [ "$(desktop_family)" = kde ] || return 0
-  if ! have_cmd "$DBUS_SEND"; then
-    note "shortcuts: dbus-send not found — KDE applies the new chords at the next sign-in"
-    for _rbe in "$ENTRY" "$DENTRY" "$TENTRY"; do [ -f "$_rbe" ] && kde_forget "$_rbe"; done
-    return 0
-  fi
+kde_rebind_available() {  # 0 when the live rebind can run; sets REBIND_WHY when it cannot
+  REBIND_WHY=""
+  if ! have_cmd "$DBUS_SEND"; then REBIND_WHY="dbus-send not found"; return 1; fi
   if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ ! -S "${XDG_RUNTIME_DIR:-/nonexistent}/bus" ]; then
-    note "shortcuts: no session bus here — KDE applies the new chords at the next sign-in"
-    # Still drop remembered overrides: a stale one would bring the OLD chord back at the next sign-in.
-    for _rbe in "$ENTRY" "$DENTRY" "$TENTRY"; do [ -f "$_rbe" ] && kde_forget "$_rbe"; done
+    REBIND_WHY="no session bus"
+    return 1
+  fi
+  if [ "$(desktop_family)" != kde ]; then REBIND_WHY="not a KDE session"; return 1; fi
+  return 0
+}
+
+rebind_shortcuts() {  # dictate-chord translate-chord: make the pair live now (KDE only, best effort)
+  if ! kde_rebind_available; then
+    note "shortcuts: live rebind skipped ($REBIND_WHY) — the entries carry the new chords and KDE applies them at the next sign-in"
+    # Whatever the reason, a remembered override must not survive: it would bring the OLD chord back at sign-in.
+    if [ "$REBIND_WHY" != "not a KDE session" ]; then
+      for _rbe in "$ENTRY" "$DENTRY" "$TENTRY"; do [ -f "$_rbe" ] && kde_forget "$_rbe"; done
+    fi
     return 0
   fi
   if [ -n "$(kde_override "$ENTRY")" ]; then            # a pre-fix install kept the dictate chord there
@@ -460,10 +474,10 @@ rebind_shortcuts() {  # dictate-chord translate-chord: make the pair live now (K
   _rbr=0
   kde_verify "$DENTRY" "$1" || _rbr=1
   kde_verify "$TENTRY" "$2" || _rbr=1
-  # KGlobalAccel can save its own `_launch` line a moment after each set; a second pass here is what leaves
-  # kglobalshortcutsrc without a stale override (measured live: a leftover `_launch=Ctrl+F8` survived the first).
-  kde_forget "$DENTRY"
-  kde_forget "$TENTRY"
+  # KGlobalAccel can rewrite its own `_launch` line a moment after each set; writing both last leaves the file
+  # naming exactly the chord that is live and in the entry (measured live: a leftover `_launch=Ctrl+F8` survived).
+  kde_save "$DENTRY" "$1"
+  kde_save "$TENTRY" "$2"
   if [ "$_rbr" = 0 ]; then
     note "shortcuts: KGlobalAccel rebound ($1 · $2)"
   else
@@ -473,7 +487,13 @@ rebind_shortcuts() {  # dictate-chord translate-chord: make the pair live now (K
 }
 
 clear_shortcuts() {  # turn_off/uninstall: release both chords and forget their config groups
-  [ "$(desktop_family)" = kde ] || return 0
+  if ! kde_rebind_available; then
+    note "shortcuts: live rebind skipped ($REBIND_WHY) — nothing was released"
+    if [ "$REBIND_WHY" != "not a KDE session" ]; then
+      for _rbe in "$ENTRY" "$DENTRY" "$TENTRY"; do [ -f "$_rbe" ] && kde_forget "$_rbe"; done
+    fi
+    return 0
+  fi
   for _cle in "$ENTRY" "$DENTRY" "$TENTRY"; do
     [ -f "$_cle" ] || continue
     kde_erase "$_cle"
@@ -649,11 +669,31 @@ component_missing() {  # component -> 0 when it is NOT there (checked, never ass
   esac
 }
 
+kde_on_the_bus() {  # 0 when KDE's own session services answer on the bus
+  # A helper started as a systemd *user* service has none of XDG_CURRENT_DESKTOP / XDG_SESSION_DESKTOP /
+  # DESKTOP_SESSION (measured: only PATH, XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS), so the env alone cannot
+  # tell. Owner-reported 2026-10-27: the rebind was skipped silently, so a chord changed from the card never
+  # applied. Read-only: NameHasOwner asks the bus name table only — it autostarts nothing, opens no dialog, so it
+  # is safe from a unit test too.
+  _kob=${DICTATE_DBUS_SEND:-dbus-send}
+  have_cmd "$_kob" || return 1
+  for _kob_name in org.kde.kglobalaccel org.kde.KWin; do
+    if run_short 2 "$_kob" --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+        org.freedesktop.DBus.NameHasOwner "string:$_kob_name" 2>/dev/null | grep -q "boolean true"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 desktop_family() {  # kde | other: only KDE adds a component (kbuildsycoca6 refreshes its menu cache)
   _df=${XDG_CURRENT_DESKTOP:-${XDG_SESSION_DESKTOP:-${DESKTOP_SESSION:-}}}
   _df=$(printf '%s' "$_df" | tr 'A-Z' 'a-z')
   case "$_df" in
     *kde*|*plasma*) printf kde ;;
+    # A named other desktop (GNOME, XFCE…) is trusted; the bus is only asked when the env cannot tell at all,
+    # which is exactly the helper's case.
+    "") if kde_on_the_bus; then printf kde; else printf other; fi ;;
     *) printf other ;;
   esac
 }

@@ -1920,17 +1920,25 @@ paths are validated against fixed allowlists and written from fixed templates.
 - **A changed chord applies immediately (KGlobalAccel rebind, 2026-10-27).** `X-KDE-Shortcuts` + `kbuildsycoca6`
   only give KDE the entry's *default*: the running KGlobalAccel keeps the keys it already holds, so a chord changed
   from the card kept firing the **old** one until the session restarted (owner-reported). After the entries are
-  written the installer therefore also talks to KGlobalAccel itself, best effort and only on KDE:
+  written the installer therefore also talks to KGlobalAccel itself, best effort and only on KDE. KDE is detected
+  from `XDG_CURRENT_DESKTOP` / `XDG_SESSION_DESKTOP` / `DESKTOP_SESSION`; because the host helper is a systemd
+  *user* service with **none** of them, an empty environment falls back to a read-only
+  `NameHasOwner("org.kde.kglobalaccel")`, then `("org.kde.KWin")` on the session bus (a named other desktop is
+  trusted, no bus probe). A rebind that cannot run always logs
+  `shortcuts: live rebind skipped (<reason>)` — `not a KDE session`, `no session bus` or
+  `dbus-send not found` — so it is never silent again (the first version read only `XDG_CURRENT_DESKTOP` and
+  skipped silently through the helper). Then:
   1. a pre-fix install kept its dictate chord on the visible entry: when `kglobalshortcutsrc` still remembers one
      for `whisper-dictate.desktop`, that grab is released (`setShortcut … 0`) and its `_launch` key is deleted with
      `kwriteconfig6` (`--group services --group <entry>.desktop`, the CLI's two-level form for a nested group);
   2. each hidden entry is set with `setShortcut <actionId> <the Qt key int> 6` (`6` = `SetPresent|NoAutoloading`,
-     the flags KGlobalAccel's own library sends) — the live grab changes at once and the override is saved, then
-     its stale `_launch` value is deleted (the entry's `X-KDE-Shortcuts` *is* the default, so nothing should stay);
+     the flags KGlobalAccel's own library sends) — the live grab changes at once — and its `_launch` key is then
+     **written with the new chord**, so `kreadconfig6` names what is in force and no previous chord survives
+     (the entry's `X-KDE-Shortcuts` stays its default);
   3. both are read back with `shortcutKeys`; a key KGlobalAccel dropped is set once more (a chord swap drops the
-     first one, because the other entry still holds it), and a remaining disagreement is only a note; a final
-     `kwriteconfig6 --delete` pass removes the overrides KGlobalAccel re-saves a moment after each set (a leftover
-     `_launch` therefore always names the chord the entry already carries, never a previous one).
+     first one, because the other entry still holds it), and a remaining disagreement is only a note; both
+     `_launch` keys are written once more, last, because KGlobalAccel re-saves its own line a moment after each
+     set — so the file always ends up naming exactly the chord that is live.
   `<actionId>` is the four-field tuple `[<entry>.desktop, _launch, <the entry's Name>, <the same Name>]` — passed
   to `dbus-send` **unquoted** (`array:string:<desktop>,_launch,<name>,<name>`; a quoted element keeps its quotes
   as part of the name and creates a second, disconnected component). Only the first two fields are matched, so the

@@ -132,8 +132,11 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   `Space`, `Enter`, `Tab`, the modifiers themselves) still need one. Changing a chord applies **at once**:
   after `kbuildsycoca6`, the installer pushes the pair through KGlobalAccel's D-Bus API
   (`setShortcut`, flags `6` = `SetPresent|NoAutoloading`), which updates the live grab and
-  `~/.config/kglobalshortcutsrc`; without `dbus-send` or a session bus it only notes that the chord
-  applies at the next sign-in (2026-10-27, owner-reported: a new chord used to need a restart).
+  `~/.config/kglobalshortcutsrc`. KDE is detected from the three desktop variables, and — because the
+  host helper is a systemd user service with **none** of them — from a read-only
+  `NameHasOwner("org.kde.kglobalaccel")` on the session bus when the environment is empty; a rebind that
+  cannot run logs `shortcuts: live rebind skipped (<reason>)` instead of going quiet (2026-10-27,
+  owner-reported: a new chord used to need a restart, then silently did nothing through the helper).
 - **Not verified yet:** the real KDE shortcut, a real microphone take through the pill, holding the
   bubble on the real session (its press/release and the collapse back; the sizes it asks for and the
   post-map retry are covered headlessly, the actual KWin geometry is not), the silence auto-stop on real
