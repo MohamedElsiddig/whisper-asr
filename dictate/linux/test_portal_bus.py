@@ -73,7 +73,7 @@ NODE_XML = """
     <method name="NotifyKeyboardKeysym">
       <arg type="o" direction="in"/>
       <arg type="a{sv}" direction="in"/>
-      <arg type="u" direction="in"/>
+      <arg type="i" direction="in"/>
       <arg type="u" direction="in"/>
     </method>
   </interface>
@@ -118,6 +118,11 @@ def serve() -> int:
             invocation.return_value(None)
             return
         if method_name == "NotifyKeyboardKeysym":
+            # The fake declares the portal's own signature, so GDBus rejects a wrong one with
+            # InvalidArgs — exactly what the real xdg-desktop-portal does (`i`, not `u`, keysym).
+            say(f"KEYSYM-SIG {parameters.get_type_string()} "
+                f"keysym={parameters.get_child_value(2).get_type_string()} "
+                f"state={parameters.get_child_value(3).get_type_string()}")
             say(f"KEYSYM {params[2]} {params[3]}")
             invocation.return_value(None)
             return
@@ -251,6 +256,11 @@ class PortalBusTests(unittest.TestCase):
         self.assertIn(f"SESSION {opened.session}", consumed)
 
         self.assertEqual(portal.send_chord(self.connection, opened.session, "ctrl+v"), "")
+        # The wire contract, asserted where the service received it: the keysym is a signed int
+        # (`i`) and the state stays `u`. `(oa{sv}uu)` is InvalidArgs on the real portal — the chord
+        # silently never goes out, which is exactly what the owner's first S0 run hit.
+        wire = self.lines.expect(lambda text: text.startswith("KEYSYM-SIG "))
+        self.assertEqual(wire, "KEYSYM-SIG (oa{sv}iu) keysym=i state=u")
         for keysym, state in portal.CHORDS["ctrl+v"]:
             self.lines.expect(lambda text, k=keysym, s=state: text == f"KEYSYM {k} {s}")
 

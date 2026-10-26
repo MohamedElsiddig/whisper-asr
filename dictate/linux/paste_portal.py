@@ -15,6 +15,11 @@ Three rules this module is built on:
 
 The transcript never passes through this module: S0 pastes a timestamp marker, S1 pastes the clipboard.
 
+The paste step is two-stage on purpose: the marker goes on the clipboard **first**, then Enter only
+*starts* a countdown — so the owner can refocus the target window while the countdown runs and the chord
+lands there, not in the terminal that received the Enter. `PASTE_DELAY_SEC` (default 5) tunes it and `0`
+sends at once.
+
 The spike ends with exactly one `S0 RESULT PASS|FAIL` block (`grant-keyboard`, `restore`, `paste`) and
 exits 0 only for `PASS`, so the owner's run is readable from the output alone.
 """
@@ -50,6 +55,10 @@ SESSION_IFACE = "org.freedesktop.portal.Session"
 PROPERTIES_IFACE = "org.freedesktop.DBus.Properties"
 DBUS_IFACE = "org.freedesktop.DBus"
 
+# The portal's own signatures (§1.3), spelled out so a wrong one is a diff, not a silent refusal.
+KEY_SYMBOL_SIGNATURE = "(oa{sv}iu)"   # session, options, keysym (signed i!), state (u)
+GDBUS_ERROR_PREFIX = "GDBus.Error:"    # how a remote error's name reaches us in `exc.message`
+
 DEVICE_KEYBOARD = 1
 PERSIST_MODE_PERSISTENT = 2                 # D1: consent once ever, remembered by the portal
 RESPONSE_OK, RESPONSE_CANCELLED, RESPONSE_OTHER = 0, 1, 2
@@ -74,6 +83,9 @@ CHORD_TIMEOUT_MS = 5000
 START_TIMEOUT_SEC = 120.0
 RESTORE_FAST_SEC = 5.0
 CHORD_GAP_SEC = 0.015
+
+PASTE_DELAY_SEC = 5                 # countdown between Enter and the first chord: time to refocus
+PASTE_DELAY_MAX_SEC = 60
 
 
 class PortalError(RuntimeError):
@@ -136,6 +148,61 @@ def permission_store_path(environ: dict | None = None) -> str:
 def response_name(code) -> str:
     return {RESPONSE_OK: "ok", RESPONSE_CANCELLED: "cancelled",
             RESPONSE_OTHER: "other-error", None: "none"}.get(code, "unknown")
+
+
+def error_name(exc) -> str:
+    """The D-Bus error name a remote call answered with (`org.freedesktop.DBus.Error.…`), or "".
+
+    PyGObject formats a remote error as `GDBus.Error:<name>: <message>`; a purely local error has no
+    name at all, and that difference is what tells the owner "the portal refused this" from
+    "this process broke".
+    """
+    text = str(getattr(exc, "message", "") or str(exc)).strip()
+    if not text.startswith(GDBUS_ERROR_PREFIX):
+        return ""
+    return text[len(GDBUS_ERROR_PREFIX):].split(":", 1)[0].strip()
+
+
+def describe_error(exc) -> str:
+    """`<d-bus error name>: <message>` — never a bare "failed", so a refusal is unambiguous."""
+    text = str(getattr(exc, "message", "") or str(exc)).strip()
+    name = error_name(exc)
+    if not name:
+        return text
+    detail = text[len(GDBUS_ERROR_PREFIX) + len(name):].lstrip(": ").strip()
+    return f"{name}: {detail}" if detail else name
+
+
+def paste_delay(environ: dict | None = None, default: int = PASTE_DELAY_SEC) -> int:
+    """Seconds between Enter and the first chord: `PASTE_DELAY_SEC`, clamped to `0..60`.
+
+    `0` is allowed (the test hook, and a deliberate no-countdown run); a missing or unreadable value
+    falls back to the default, never to something wild.
+    """
+    env = os.environ if environ is None else environ
+    raw = str(env.get("PASTE_DELAY_SEC", "") or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        core.log(f"PASTE_DELAY_SEC={raw!r} is not a whole number; using {default}")
+        return default
+    return max(0, min(PASTE_DELAY_MAX_SEC, value))
+
+
+def countdown(say, seconds: int, sleep=time.sleep) -> None:
+    """Print one tick per second, each flushed, so the owner can refocus before the chord goes out.
+
+    The first tick carries the instruction; the rest are bare numbers. `seconds=0` prints nothing,
+    which is the test hook and the "paste at once" run.
+    """
+    for remaining in range(int(seconds), 0, -1):
+        if remaining == int(seconds):
+            say(f"PASTE  Focus the target text field now — pasting in {remaining}…")
+        else:
+            say(f"PASTE  {remaining}…")
+        sleep(1)
 
 
 # --------------------------------------------------------------------------- probe
@@ -368,7 +435,7 @@ class Portal:
             return self.connection.call_sync(PORTAL_BUS, path, interface, method, parameters,
                                              reply_type, NO_AUTO_START, timeout_ms, None)
         except GLib.Error as exc:
-            raise PortalError(f"{method} failed: {exc.message}") from exc
+            raise PortalError(f"{method} -> {describe_error(exc)}") from exc
 
     def subscribe(self, path: str, waiter: _ResponseWaiter) -> int:
         return self.connection.signal_subscribe(PORTAL_BUS, REQUEST_IFACE, "Response", path, None,
@@ -516,12 +583,19 @@ def send_chord(connection, session: str, pattern: str, *, gap: float = CHORD_GAP
 
 
 def _notify_keysym(connection, session: str, keysym: int, state: int, timeout_ms: int) -> None:
+    """One keysym down/up. The wire signature is the portal's, not ours:
+
+    `NotifyKeyboardKeysym(o session_handle, a{sv} options, i keysym, u state)` — the keysym is a
+    **signed** int. `u` there is not merely a type nit: the portal answers
+    `org.freedesktop.DBus.Error.InvalidArgs` and the chord silently never goes out (the owner's
+    first S0 run). `NotifyKeyboardKeycode` has the same shape.
+    """
     try:
         connection.call_sync(PORTAL_BUS, PORTAL_PATH, RD_IFACE, "NotifyKeyboardKeysym",
-                             GLib.Variant("(oa{sv}uu)", (session, {}, keysym, state)),
+                             GLib.Variant(KEY_SYMBOL_SIGNATURE, (session, {}, keysym, state)),
                              GLib.VariantType("()"), NO_AUTO_START, timeout_ms, None)
     except GLib.Error as exc:
-        raise PortalError(f"NotifyKeyboardKeysym failed: {exc.message}") from exc
+        raise PortalError(f"NotifyKeyboardKeysym -> {describe_error(exc)}") from exc
 
 
 # --------------------------------------------------------------------------- permission evidence
@@ -661,7 +735,10 @@ def permission_evidence(say, *, granted: "Opened | None" = None, table_path: str
     """Tag every store row `OURS`/`other`, name our grant, print the exact revoke command (R10).
 
     Attribution is by app id only (`OURS`), or by an empty app id whose mask equals this run's grant
-    (`ours?`, explicitly not proven). Nothing is ever labelled ours without one of those.
+    (`ours?`, explicitly not proven). Nothing is ever labelled ours without one of those, and nothing
+    here decides the verdict: `START devices` does (`KEYBOARD-ONLY`). KDE routinely records the grant
+    under `org.kde.krdpserver` or with no app id at all, so an empty app id is reported as a *hint*
+    and the empty-app-id row is the revoke example when no row is tagged OURS.
     """
     path = table_path or permission_store_path()
     rows: list[StoreRow] = []
@@ -683,14 +760,17 @@ def permission_evidence(say, *, granted: "Opened | None" = None, table_path: str
 
     ours: list[StoreRow] = []
     candidates: list[StoreRow] = []
+    empty: list[StoreRow] = []
     for row in rows:
         tag = "other"
         if app_id_is_ours(row.app):
             tag = "OURS"
             ours.append(row)
-        elif not row.app and _same_grant(row, granted):
-            tag = "ours?"
-            candidates.append(row)
+        elif not row.app:
+            empty.append(row)
+            if _same_grant(row, granted):
+                tag = "ours?"
+                candidates.append(row)
         where = f"object={row.obj} " if row.obj else ""
         say(f"  [{tag}] {where}app={row.app or '(empty)'} devices={_mask(row.devices)} "
             f"clipboard={_flag(row.clipboard)} screen={_flag(row.screen)}")
@@ -703,14 +783,32 @@ def permission_evidence(say, *, granted: "Opened | None" = None, table_path: str
             f"clipboard={_flag(row.clipboard)} screen={_flag(row.screen)} "
             "— same mask as this run, but the app id is empty (not proven)")
     if not ours and not candidates:
-        say("OUR-GRANT-STORE not found (the dialog may name us differently) — "
-            "rows above are the raw table")
+        say("OUR-GRANT-STORE not found (the dialog may name us differently) — rows above are the "
+            "raw table; this is informational and never changes the verdict")
+    if not ours:
+        grant = f"devices={granted.devices}" if granted is not None else "devices=?"
+        if candidates:
+            say(f"STORE-HINT {len(empty)} row(s) have an empty app id and {len(candidates)} match "
+                f"this run ({grant}): KDE often records the application with no id at all, so that "
+                "one is *likely* ours — a hint, never a claim. START devices above stays "
+                "authoritative.")
+        elif empty:
+            say(f"STORE-HINT {len(empty)} row(s) have an empty app id but none matches this run "
+                f"({grant}); ours may be recorded under another name (often org.kde.krdpserver). "
+                "A hint only: the verdict never depends on the store.")
+        else:
+            say("STORE-HINT no row has an empty app id either — the grants are attributed elsewhere "
+                "(often org.kde.krdpserver). Informational only: the verdict never depends on it.")
 
-    app_id = ours[0].app if ours else "<app-id>"
-    say(f"REVOKE flatpak permission-remove {STORE_TABLE} {app_id}")
     if ours:
+        say(f"REVOKE flatpak permission-remove {STORE_TABLE} {ours[0].app}")
         say("REVOKE (that is the app id of the row tagged OURS above)")
+    elif empty:
+        say("REVOKE no row is tagged OURS: if ours is the empty-app-id row above, revoke that one")
+        say(f'REVOKE flatpak permission-remove {STORE_TABLE} ""')
+        say('REVOKE (the empty app id is the second argument verbatim: a pair of quotes)')
     else:
+        say(f"REVOKE flatpak permission-remove {STORE_TABLE} <app-id>")
         say("REVOKE (the <app-id> is the app column of our row above, or the table's section name)")
 
 
@@ -735,9 +833,14 @@ def _consent(stdin, say) -> bool:
     return True
 
 
-def _wait_for_enter(stdin, say) -> None:
-    """Let the owner focus the window the marker should land in before the chords go out."""
-    say("PASTE  focus the window that should receive the marker, then press Enter here…")
+def _wait_for_enter(stdin, say, delay: int = PASTE_DELAY_SEC) -> None:
+    """Enter only *starts* the countdown: it refocuses the terminal, so refocus the target after it."""
+    if delay > 0:
+        say(f"PASTE  press Enter here, then focus the target text field during the "
+            f"{delay}-second countdown.")
+    else:
+        say("PASTE  press Enter here, then focus the target text field (PASTE_DELAY_SEC=0: "
+            "the chords go out at once).")
     try:
         if stdin is not None and stdin.isatty():
             stdin.readline()
@@ -802,6 +905,7 @@ def _finish(say, outcome: S0Outcome) -> int:
 
 def _session_evidence(say, portal: "Portal", *, capability: int, token: dict | None,
                       restore: bool, paste: bool, stdin, clipboard, sleep,
+                      delay: int = PASTE_DELAY_SEC,
                       flatpak_text: str | None = None) -> S0Outcome:
     """Open the session, prove the grant, paste twice, confirm it. Always closes the session."""
     outcome = S0Outcome()
@@ -855,22 +959,23 @@ def _session_evidence(say, portal: "Portal", *, capability: int, token: dict | N
             clipboard(marker)
             say("PASTE marker on the clipboard")
             say(f"MARKER {marker}")
-            _wait_for_enter(stdin, say)
-            chord_failed = False
+            _wait_for_enter(stdin, say, delay)
+            countdown(say, delay, sleep)       # only now: the countdown starts after the Enter
+            chord_error = ""
             for name in ("ctrl+v", "shift+insert"):
                 say(f"PASTE sending {name} …")
                 error = send_chord(portal.connection, opened.session, name, sleep=sleep)
                 if error:
-                    chord_failed = True
+                    chord_error = chord_error or f"{name}: {error}"
                     say(f"PASTE {name} failed: {error}")
                 else:
                     say(f"PASTE {name} sent")
             say("CHECK the marker should now appear twice where the cursor was, once per chord;")
             say("CHECK tick “in the future” in the dialog if it was shown, then run --restore.")
-            if chord_failed:
+            if chord_error:
                 say("PASTE-RESULT failed")
                 outcome.paste = "failed"
-                outcome.reason = "a chord did not go out, so the paste is not proven"
+                outcome.reason = f"a chord did not go out — {chord_error}"
             else:
                 outcome.paste = _ask_paste(stdin, say)
                 if outcome.paste == "failed":
@@ -884,13 +989,18 @@ def _session_evidence(say, portal: "Portal", *, capability: int, token: dict | N
 
 def selftest(stream=None, restore: bool = False, paste: bool = True, *, connection=None,
              clipboard=None, stdin=None, start_timeout: float = START_TIMEOUT_SEC,
-             sleep=time.sleep, flatpak_text: str | None = None) -> int:
-    """`whisper-dictate --portal-test`: §2's S0 spike. Owner-run only — it opens the real dialog."""
+             sleep=time.sleep, flatpak_text: str | None = None,
+             delay: int | None = None) -> int:
+    """`whisper-dictate --portal-test`: §2's S0 spike. Owner-run only — it opens the real dialog.
+
+    `delay` is the countdown before the first chord; None reads `PASTE_DELAY_SEC` (default 5).
+    """
     out = stream if stream is not None else sys.stdout
 
     def say(text: str = "") -> None:
         print(text, file=out, flush=True)
 
+    seconds = paste_delay() if delay is None else max(0, int(delay))
     operator_stdin = stdin if stdin is not None else sys.stdin
     outcome = S0Outcome()
     say(f"whisper-dictate portal test (S0 spike) {core.VERSION}")
@@ -930,7 +1040,8 @@ def selftest(stream=None, restore: bool = False, paste: bool = True, *, connecti
     portal = Portal(bus, out=out, start_timeout=start_timeout)
     outcome = _session_evidence(say, portal, capability=found.devices, token=token,
                                 restore=restore, paste=paste, stdin=operator_stdin,
-                                clipboard=clipboard, sleep=sleep, flatpak_text=flatpak_text)
+                                clipboard=clipboard, sleep=sleep, delay=seconds,
+                                flatpak_text=flatpak_text)
     return _finish(say, outcome)
 
 

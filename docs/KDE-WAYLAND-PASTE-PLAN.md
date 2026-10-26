@@ -54,7 +54,8 @@ RD_IFACE    = org.freedesktop.portal.RemoteDesktop
 CreateSession(options)            (a{sv})  -> o   handle_token, session_handle_token
 SelectDevices(session, options)   (oa{sv}) -> o   handle_token, types=1, persist_mode=2, restore_token?
 Start(session, parent_window, o)  (osa{sv})-> o   parent_window="", handle_token only; DIALOG HERE
-NotifyKeyboardKeysym(session, {}, keysym, state)  state 1 press / 0 release
+NotifyKeyboardKeysym(session, {}, keysym(i), state(u))  state 1 press / 0 release — `i`, not `u`:
+                                                  a wrong keysym type is InvalidArgs and no chord is sent
 Session.Close() / Request.Close()                 release / abandon
 Response(u, a{sv})  on the request path: 0 ok, 1 cancelled, 2 other
 Closed(a{sv})       on the session path = session lost
@@ -74,9 +75,28 @@ never in `dictate.conf` (D8 needs it deletable while the config is kept); wrong 
 `whisper-dictate --portal-test` (and `--portal-test --restore`):
 environment block → probe (`NameHasOwner`, `version`, `AvailableDeviceTypes`) → token state → CreateSession →
 SelectDevices (`types=1`, `persist_mode=2`, token if present) → **Start** (dialog) → `devices & 1` check
-(`ABORT-D7` if not) → paste a **marker** twice (Ctrl+V, Shift+Insert) → print the permission-store rows and the
-exact revoke command. `--restore` proves no dialog.
+(`ABORT-D7` if not) → marker on the clipboard → Enter → **focus countdown** → paste the **marker** twice
+(Ctrl+V, Shift+Insert) → print the permission-store rows and the exact revoke command. `--restore` proves no
+dialog.
 Safety: aborts unless stdin is a TTY and the owner types `yes`; agents must never trigger a real prompt.
+
+The paste step is deliberately two-stage: the marker goes on the clipboard **first**, and the Enter prompt
+only *starts* a countdown (`PASTE  Focus the target text field now — pasting in 5… 4… 3… 2… 1…`, one flushed
+tick per second, `PASTE_DELAY_SEC` default 5, `0` sends at once). Pressing Enter pulls the focus back to the
+terminal, so this is the only order in which the owner can refocus the target window and have the chord land
+there. The chords are sent only after the last tick.
+
+A chord that does not go out must name its cause: `PASTE <chord> failed: <portal method> -> <D-Bus error
+name>: <message>` (e.g. `NotifyKeyboardKeysym -> org.freedesktop.DBus.Error.InvalidArgs: Type of message, …`),
+and the same text is repeated in the verdict's `reason:`. The first S0 run failed with nothing but "a chord
+did not go out": the keysym was marshalled as `u` instead of `i`, so xdg-desktop-portal answered `InvalidArgs`.
+The private-bus fake now declares the portal's own introspection, so that mismatch fails a test, not a run.
+
+The permission store is **evidence only** and never part of the verdict (`S0 RESULT` is `grant-keyboard` /
+`restore` / `paste`). KDE records grants under `org.kde.krdpserver` or with an empty app id, so `OUR-GRANT-STORE
+not found` is informational; an empty app id is printed as `STORE-HINT` ("*likely* ours"), never as a claim,
+and `START devices` (`KEYBOARD-ONLY`) stays authoritative. When no row is tagged `OURS`, the revoke example is
+the empty-app-id form, `flatpak permission-remove remote-desktop ""`.
 
 Owner checks: dialog wording/name (Whisper Dictate vs "unidentifiable" — a finding, not an abort), **no screen
 picker**, tick the "in the future" checkbox if shown, marker appears twice in a text editor, `--restore` shows

@@ -2401,11 +2401,14 @@ class FakePortalConnection:
 
     The default answers are the portal's own: CreateSession returns the deterministic session path,
     Start returns the granted devices. A `respond` entry of `"silent"` never answers (the timeout
-    path), and `paths`/`fail` let a test make the request path differ or a call raise.
+    path), and `paths`/`fail` let a test make the request path differ or a call raise. `errors` raises
+    a *named* D-Bus error the way the bus delivers one — `{method: (name, message)}`, or
+    `(name, message, call_number)` for one specific call — and every recorded call keeps the message
+    type it was sent with, so a wrong wire signature is assertable.
     """
 
     def __init__(self, *, unique_name=":1.42", owned=True, version=2, devices=7,
-                 restore_token="", responses=None, paths=None, fail=None):
+                 restore_token="", responses=None, paths=None, fail=None, errors=None):
         self.unique_name = unique_name
         self.owned = owned
         self.version = version
@@ -2414,6 +2417,7 @@ class FakePortalConnection:
         self.responses = dict(responses or {})
         self.paths = dict(paths or {})
         self.fail = dict(fail or {})
+        self.errors = dict(errors or {})
         self.calls = []
         self.subscriptions = {}
         self.subscribed_paths = []
@@ -2468,13 +2472,22 @@ class FakePortalConnection:
     def call_sync(self, bus_name, object_path, interface_name, method_name, parameters,
                   reply_type, flags, timeout_msec, cancellable=None):
         params = parameters.unpack() if parameters is not None else ()
+        signature = parameters.get_type_string() if parameters is not None else ""
+        child_types = ()
+        if parameters is not None:                    # `i` keysym vs `u` is only visible in the type
+            child_types = tuple(parameters.get_child_value(index).get_type_string()
+                                for index in range(parameters.n_children()))
         self.calls.append(SimpleNamespace(path=object_path, interface=interface_name,
                                           method=method_name, params=params,
+                                          signature=signature, child_types=child_types,
                                           flags=flags, timeout_ms=timeout_msec))
         count = self.counts.get(method_name, 0) + 1
         self.counts[method_name] = count
         if self.fail.get(method_name) == count:
             raise GLib.Error(f"{method_name} failed on purpose")
+        named = self.errors.get(method_name)          # (name, message[, call number])
+        if named is not None and (named[2] if len(named) > 2 else 1) == count:
+            raise GLib.Error(f"GDBus.Error:{named[0]}: {named[1]}")
         if interface_name == "org.freedesktop.DBus" and method_name == "NameHasOwner":
             return GLib.Variant("(b)", (self.owned,))
         if interface_name == PORTAL.PROPERTIES_IFACE:
@@ -2661,7 +2674,42 @@ class PortalSessionTests(SandboxCase):
 
 
 @unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal spike needs it")
+class PortalErrorTextTests(SandboxCase):
+    """A refusal must read like one: the D-Bus error name says who refused."""
+
+    def test_a_remote_error_keeps_its_name(self):
+        exc = GLib.Error('GDBus.Error:org.freedesktop.DBus.Error.InvalidArgs: Type of message, '
+                         '"(oa{sv}uu)", does not match expected type "(oa{sv}iu)"')
+        self.assertEqual(PORTAL.error_name(exc), "org.freedesktop.DBus.Error.InvalidArgs")
+        self.assertEqual(PORTAL.describe_error(exc),
+                         'org.freedesktop.DBus.Error.InvalidArgs: Type of message, "(oa{sv}uu)", '
+                         'does not match expected type "(oa{sv}iu)"')
+
+    def test_a_local_error_has_no_name_and_is_printed_as_is(self):
+        exc = GLib.Error("something broke here")
+        self.assertEqual(PORTAL.error_name(exc), "")
+        self.assertEqual(PORTAL.describe_error(exc), "something broke here")
+
+
+@unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal spike needs it")
 class PortalChordTests(SandboxCase):
+    def test_the_keysym_message_uses_the_portal_signature(self):
+        """`NotifyKeyboardKeysym(o, a{sv}, i keysym, u state)` — the keysym is a **signed** int.
+
+        `(oa{sv}uu)` made xdg-desktop-portal answer `org.freedesktop.DBus.Error.InvalidArgs`, so the
+        owner's first S0 run said only "a chord did not go out". This is the assertion that catches
+        it without a portal: the message type is what the bus checks, not the unpacked values.
+        """
+        connection = FakePortalConnection()
+        self.assertEqual(PORTAL.send_chord(connection, "/session/1", "ctrl+v",
+                                           sleep=lambda _seconds: None), "")
+        self.assertEqual(len(connection.calls), 4)
+        for call in connection.calls:
+            self.assertEqual(call.method, "NotifyKeyboardKeysym")
+            self.assertEqual(call.signature, PORTAL.KEY_SYMBOL_SIGNATURE)
+            self.assertEqual(call.signature, "(oa{sv}iu)")
+            self.assertEqual(call.child_types, ("o", "a{sv}", "i", "u"))
+
     def test_both_chords_send_exactly_eight_keysyms_with_gaps(self):
         connection = FakePortalConnection()
         sleeps = []
@@ -2865,6 +2913,34 @@ class PortalSelftestTests(SandboxCase):
         self.assertIn("PASTE-RESULT failed", output)
         self.assert_verdict(output, "FAIL", paste="failed")
 
+    def test_an_invalid_args_refusal_names_the_error_in_the_verdict(self):
+        """The owner's S0 failure: the fix is visible in the copy, not only in the verdict."""
+        connection = FakePortalConnection(errors={"NotifyKeyboardKeysym": (
+            "org.freedesktop.DBus.Error.InvalidArgs",
+            'Type of message, "(oa{sv}uu)", does not match expected type "(oa{sv}iu)"')})
+        code, output = self.run_spike(connection, stdin=FakeTTY("yes\n", "\n"),
+                                      clipboard=lambda _text: None)
+        self.assertEqual(code, core.EXIT_USAGE, output)
+        self.assertIn("PASTE ctrl+v failed: NotifyKeyboardKeysym -> "
+                      "org.freedesktop.DBus.Error.InvalidArgs: Type of message", output)
+        self.assertIn("PASTE-RESULT failed", output)
+        self.assertIn("reason: a chord did not go out — ctrl+v: NotifyKeyboardKeysym -> "
+                      "org.freedesktop.DBus.Error.InvalidArgs", output)
+        self.assert_verdict(output, "FAIL", paste="failed")
+        self.assertNotIn("Did the marker appear twice", output,
+                         "nothing went out, so the owner is not asked whether it appeared")
+
+    def test_the_chords_go_to_the_session_start_returned(self):
+        connection = FakePortalConnection()
+        expected = PORTAL.session_path(":1.42", "whisper_dictate_s0_session")
+        _code, output = self.run_spike(connection, stdin=FakeTTY("yes\n", "\n", "y\n"),
+                                       clipboard=lambda _text: None)
+        self.assertIn(f"CREATE session={expected}", output)
+        notified = [call for call in connection.calls if call.method == "NotifyKeyboardKeysym"]
+        self.assertEqual(len(notified), 8)
+        self.assertEqual({call.params[0] for call in notified}, {expected},
+                         "every keysym call carries the session handle Start succeeded on")
+
     def test_a_run_without_a_clipboard_is_unconfirmed_not_failed(self):
         connection = FakePortalConnection()
         code, output = self.run_spike(connection, stdin=FakeTTY("yes\n"))
@@ -2901,6 +2977,90 @@ class PortalPasteAnswerTests(SandboxCase):
         self.assertIn("PASTE-RESULT unconfirmed", output)
         self.assertNotIn("[y/N]", output)
         self.assertEqual(self.ask(None)[0], "unconfirmed")
+
+
+@unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal spike needs it")
+class PortalCountdownTests(SandboxCase):
+    """Enter only *starts* a countdown: the owner refocuses during it, so the chord lands there.
+
+    The failure this prevents: the prompt used to ask for Enter *after* focusing the target, and
+    pressing Enter pulls focus back to the terminal, so the marker went into the terminal.
+    """
+
+    def spike(self, *, delay=None, clipboard=None, stdin=None, sleep=None):
+        connection = FakePortalConnection()
+        stream = io.StringIO()
+        code = PORTAL.selftest(stream=stream, connection=connection,
+                               stdin=stdin or FakeTTY("yes\n", "\n", "y\n"),
+                               clipboard=clipboard or (lambda _text: None),
+                               start_timeout=2.0, sleep=sleep or (lambda _seconds: None),
+                               flatpak_text="", delay=delay)
+        return code, stream.getvalue(), connection
+
+    def test_the_countdown_counts_five_to_one_and_the_chords_follow(self):
+        code, output, connection = self.spike(delay=5)
+        self.assertEqual(code, core.EXIT_OK, output)
+        self.assertIn("PASTE  Focus the target text field now — pasting in 5…", output)
+        positions = [output.index("pasting in 5…")]
+        for remaining in (4, 3, 2, 1):
+            positions.append(output.index(f"PASTE  {remaining}…"))
+        self.assertEqual(positions, sorted(positions), f"the ticks are out of order:\n{output}")
+        self.assertNotIn("PASTE  0…", output)
+        self.assertLess(positions[-1], output.index("PASTE sending ctrl+v"),
+                        "the last tick comes before the first chord")
+        self.assertEqual(len(connection.keysyms()), 8)
+
+    def test_the_marker_is_on_the_clipboard_before_the_countdown_starts(self):
+        clipboard = []
+        _code, output, _connection = self.spike(delay=3, clipboard=clipboard.append)
+        self.assertEqual(len(clipboard), 1)
+        self.assertTrue(clipboard[0].startswith("WHISPER-DICTATE PORTAL TEST "))
+        self.assertLess(output.index("PASTE marker on the clipboard"),
+                        output.index("pasting in 3…"))
+
+    def test_no_chord_goes_out_while_the_countdown_runs(self):
+        connection = FakePortalConnection()
+        marks = []
+
+        def sleep(seconds):
+            marks.append((seconds, len(connection.keysyms())))
+
+        code, output, _connection = self.spike(delay=5, sleep=sleep)
+        self.assertEqual(code, core.EXIT_OK, output)
+        ticks = [mark for mark in marks if mark[0] == 1]
+        self.assertEqual(len(ticks), 5, f"one tick per second, got {marks}")
+        self.assertEqual({sent for _seconds, sent in ticks}, {0},
+                         "a keysym went out before the countdown finished")
+        self.assertEqual(len(marks), 5 + 3 + 3, "the ticks, then three gaps per chord")
+
+    def test_a_zero_delay_sends_at_once_without_ticks(self):
+        code, output, connection = self.spike(delay=0)
+        self.assertEqual(code, core.EXIT_OK, output)
+        self.assertNotIn("pasting in", output)
+        self.assertIn("PASTE_DELAY_SEC=0", output)
+        self.assertLess(output.index("press Enter here"), output.index("PASTE sending ctrl+v"))
+        self.assertEqual(len(connection.keysyms()), 8)
+
+    def test_paste_delay_reads_the_environment_and_clamps(self):
+        self.assertEqual(PORTAL.paste_delay({}), PORTAL.PASTE_DELAY_SEC)
+        self.assertEqual(PORTAL.paste_delay({}, default=7), 7)
+        self.assertEqual(PORTAL.paste_delay({"PASTE_DELAY_SEC": "3"}), 3)
+        self.assertEqual(PORTAL.paste_delay({"PASTE_DELAY_SEC": "0"}), 0)
+        self.assertEqual(PORTAL.paste_delay({"PASTE_DELAY_SEC": "-4"}), 0)
+        self.assertEqual(PORTAL.paste_delay({"PASTE_DELAY_SEC": "9999"}),
+                         PORTAL.PASTE_DELAY_MAX_SEC)
+        self.assertEqual(PORTAL.paste_delay({"PASTE_DELAY_SEC": "soon"}),
+                         PORTAL.PASTE_DELAY_SEC)
+        self.assertEqual(PORTAL.paste_delay({"PASTE_DELAY_SEC": "   "}), PORTAL.PASTE_DELAY_SEC)
+
+    def test_the_countdown_prints_one_tick_per_second_and_nothing_at_zero(self):
+        lines, sleeps = [], []
+        PORTAL.countdown(lines.append, 0, sleeps.append)
+        self.assertEqual((lines, sleeps), ([], []))
+        PORTAL.countdown(lines.append, 3, sleeps.append)
+        self.assertEqual(lines, ["PASTE  Focus the target text field now — pasting in 3…",
+                                 "PASTE  2…", "PASTE  1…"])
+        self.assertEqual(sleeps, [1, 1, 1])
 
 
 @unittest.skipIf(PORTAL is None, "PyGObject/Gio is not installed — the portal spike needs it")
@@ -2967,6 +3127,7 @@ class PortalStoreTests(SandboxCase):
         self.assertIn("OUR-GRANT-STORE app=whisper-dictate devices=1 clipboard=false screen=false",
                       output)
         self.assertIn("REVOKE flatpak permission-remove remote-desktop whisper-dictate", output)
+        self.assertNotIn("STORE-HINT", output, "a named row needs no empty-app-id hint")
 
     def test_no_row_is_claimed_when_none_matches(self):
         self.write_table("[org.kde.krdpserver]\ndevices=7;\nclipboard=true;\nscreen=true;\n")
@@ -2974,7 +3135,50 @@ class PortalStoreTests(SandboxCase):
         self.assertIn("[other] app=org.kde.krdpserver", output)
         self.assertNotIn("[OURS]", output)
         self.assertIn("OUR-GRANT-STORE not found (the dialog may name us differently)", output)
+        self.assertIn("never changes the verdict", output)
         self.assertIn("REVOKE flatpak permission-remove remote-desktop <app-id>", output)
+
+    def test_an_empty_app_id_with_this_runs_mask_is_a_hint_and_gives_the_revoke_example(self):
+        """KDE's store often has our grant under no app id at all — a hint, never a claim."""
+        self.write_table("[]\ndevices=1;\nclipboard=false;\nscreen=false;\n")
+        output = self.evidence(granted=PORTAL.Opened(devices=1, clipboard_enabled=False))
+        self.assertIn("[ours?] app=(empty) devices=1 clipboard=false screen=false", output)
+        self.assertIn("STORE-HINT 1 row(s) have an empty app id and 1 match this run (devices=1)",
+                      output)
+        self.assertIn("*likely* ours", output)
+        self.assertIn("hint, never a claim", output)
+        self.assertIn("START devices above stays authoritative", output)
+        self.assertIn("REVOKE no row is tagged OURS", output)
+        self.assertIn('REVOKE flatpak permission-remove remote-desktop ""', output)
+        self.assertNotIn("[OURS]", output)
+
+    def test_an_empty_app_id_with_another_mask_is_neither_ours_nor_likely(self):
+        self.write_table("[]\ndevices=7;\nclipboard=false;\nscreen=false;\n")
+        output = self.evidence(granted=PORTAL.Opened(devices=1, clipboard_enabled=False))
+        self.assertIn("[other] app=(empty) devices=7", output)
+        self.assertIn("none matches this run (devices=1)", output)
+        self.assertNotIn("*likely* ours", output)
+        self.assertNotIn("[OURS]", output)
+
+    def test_a_store_with_no_rows_at_all_says_it_is_informational(self):
+        output = self.evidence()
+        self.assertIn("OUR-GRANT-STORE not found", output)
+        self.assertIn("never changes the verdict", output)
+        self.assertIn("STORE-HINT no row has an empty app id either", output)
+        self.assertIn("org.kde.krdpserver", output)
+        self.assertIn("REVOKE flatpak permission-remove remote-desktop <app-id>", output)
+
+    def test_not_found_does_not_change_the_verdict(self):
+        stream = io.StringIO()
+        code = PORTAL.selftest(stream=stream, connection=FakePortalConnection(),
+                               stdin=FakeTTY("yes\n", "\n", "y\n"),
+                               clipboard=lambda _text: None, start_timeout=2.0,
+                               sleep=lambda _seconds: None, flatpak_text="")
+        output = stream.getvalue()
+        self.assertEqual(code, core.EXIT_OK, output)
+        self.assertIn("OUR-GRANT-STORE not found", output)
+        self.assertIn("S0 RESULT PASS", output)
+        self.assertIn("  paste=ok", output)
 
     def test_an_empty_app_id_matching_the_grant_is_only_a_candidate(self):
         self.write_table("[]\ndevices=1;\nclipboard=false;\nscreen=false;\n")

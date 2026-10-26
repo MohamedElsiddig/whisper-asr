@@ -163,6 +163,7 @@ prints what the portal stored.
 dictate/linux/whisper-dictate --portal-test             # in a terminal, on your desktop session
 dictate/linux/whisper-dictate --portal-test --restore   # after the first run: no dialog any more
 dictate/linux/whisper-dictate --portal-test --no-paste  # only the dialog and the grant, no chords
+PASTE_DELAY_SEC=8 dictate/linux/whisper-dictate --portal-test   # a longer focus countdown
 ```
 
 Run it from this folder (or refresh the installed copy with **Enable dictation** first): the
@@ -189,12 +190,26 @@ What you should see, in order:
    `AvailableDeviceTypes=7` in `PROBE` is the portal's *capability*, not our grant. A grant without the
    keyboard bit is `ABORT-D7`.
 6. `PASTE marker on the clipboard`, then the marker alone as `MARKER WHISPER-DICTATE PORTAL TEST
-   <timestamp>` — focus a text editor, press Enter, and the same marker should appear **twice**
-   (Ctrl+V, then Shift+Insert). Answer `Did the marker appear twice in the focused window? [y/N]`:
-   the spike prints `PASTE-RESULT ok|failed` (`unconfirmed` when nothing could be asked).
-7. Then the store rows, each tagged `OURS`/`other`/`ours?` (an empty app id with the same mask is only
+   <timestamp>`. Focus the text editor **after** you press Enter here — pressing Enter pulls the
+   focus back to the terminal, so the spike waits first and then counts down: `PASTE  Focus the target
+   text field now — pasting in 5… 4… 3… 2… 1…` and only after the last tick sends Ctrl+V and
+   Shift+Insert. `PASTE_DELAY_SEC` sets the countdown (default 5, `0` sends at once, clamped to 0–60).
+   The same marker should then appear **twice**. Answer `Did the marker appear twice in the focused
+   window? [y/N]`: the spike prints `PASTE-RESULT ok|failed` (`unconfirmed` when nothing could be
+   asked).
+7. A chord that does not go out prints the portal's own error, with the D-Bus error name, so the
+   cause is unambiguous — e.g. a wire-signature mismatch reads
+   `PASTE ctrl+v failed: NotifyKeyboardKeysym -> org.freedesktop.DBus.Error.InvalidArgs: Type of
+   message, …`, and the same text appears in the verdict's `reason:`. (`NotifyKeyboardKeysym` takes a
+   **signed** int keysym: `(oa{sv}iu)`. It was `u` in the first spike, which is exactly that
+   `InvalidArgs` — fixed, and now asserted on a private bus.)
+8. Then the store rows, each tagged `OURS`/`other`/`ours?` (an empty app id with the same mask is only
    a candidate), `OUR-GRANT-STORE …` or `OUR-GRANT-STORE not found`, the exact revoke command, and
-   `SESSION closed`.
+   `SESSION closed`. **The store never changes the verdict**: KDE attributes grants to
+   `org.kde.krdpserver` or to no app id at all, so `not found` only means the table cannot be
+   attributed, and an empty app id is reported as `STORE-HINT` — *likely* ours, never a claim. `START
+   devices` (the `KEYBOARD-ONLY` line) is the authority. When no row is tagged `OURS`, the revoke
+   example is the empty-app-id one: `flatpak permission-remove remote-desktop ""`.
 
 **One verdict, one exit code.** The last thing printed is a single block —
 `S0 RESULT PASS|FAIL` with `grant-keyboard=`, `restore=yes|no|not-tested` and
@@ -216,12 +231,15 @@ usually empty or a KDE name, so a row is only `OURS` when its name contains `whi
 
 Tests: `python3 -I dictate/linux/test_portal_bus.py` — it re-executes itself inside `dbus-run-session`,
 so it never uses your session bus — plus the portal section of `test_whisper_dictate.py` (probe gates,
-token round-trip, option shapes, response codes, timeouts, both chords, the TTY refusal, the
-`OUR-GRANT`/`KEYBOARD-ONLY` lines, store attribution and its `not found` path, the paste question's
-`y`/`n`/Enter/EOF/no-TTY answers, the verdict block and its exit codes). The private-bus file drives a
-fake portal service: request-path arithmetic and subscribe-before-call. **Not verified yet:** the real
-dialog, the real grant, and the chord reaching a native Wayland window — that is exactly what the
-owner's run decides.
+token round-trip, option shapes, response codes, timeouts, both chords **and their wire signature**,
+the focus countdown and its `PASTE_DELAY_SEC` clamping, the TTY refusal, the `OUR-GRANT`/`KEYBOARD-ONLY`
+lines, store attribution with its informational `not found` path and empty-app-id hint, an
+`InvalidArgs` refusal naming itself in the verdict, the paste question's `y`/`n`/Enter/EOF/no-TTY
+answers, the verdict block and its exit codes). The private-bus file drives a fake portal service that
+declares the portal's own introspection: request-path arithmetic, subscribe-before-call, and GDBus
+rejecting a wrong `NotifyKeyboardKeysym` signature the way the real portal does. **Not verified yet:**
+the real dialog, the real grant, and the chord reaching a native Wayland window — that is exactly what
+the owner's run decides.
 
 ## Setup (4 steps)
 
