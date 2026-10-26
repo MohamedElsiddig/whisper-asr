@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
-import { setStateForTests } from "../api/store";
+import { applyJobEvent, setStateForTests, stopResidencyPoll } from "../api/store";
 import type { Health, HostInfo, WorkerInfo } from "../api/types";
 import type { BuiltinState } from "../lib/vram";
 import { ModelBanner, validateWorker, WorkersCard, WorkerSelect } from "../components/Workers";
@@ -481,5 +481,64 @@ describe("26 Oct: the resident model in the top bar, and Unload", () => {
     render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
     expect(screen.getByText("large-v3-turbo · mlx · fp16")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Unload / })).toBeNull();
+  });
+
+  /**
+   * 26 Oct 2026 (owner: "why i have to refresh"): the pill used to change only when the 10 s SSE health tick
+   * arrived (or never, on a backend without `/api/host`). Every action site now starts a residency beat, and a
+   * job's own transition does too, so the pill follows the worker with no reload.
+   */
+  describe("live pill: no refresh", () => {
+    afterEach(() => stopResidencyPoll());
+
+    it("Unload on the clean-up pill turns the header idle at once, without a remount", async () => {
+      top({ text: "text-qwen2.5-3b-q4" });
+      vi.spyOn(api, "textModelBuiltinUnload").mockResolvedValue({});
+      // The worker answered: nothing resident, and no clean-up model on the card any more.
+      vi.spyOn(api, "health").mockResolvedValue(idle());
+      vi.spyOn(api, "textModel").mockResolvedValue({ builtin: { loaded: null, models: [] } } as never);
+      vi.spyOn(api, "workers").mockResolvedValue({ workers: [cuda()], routing: { fallback: "next_ready" } } as never);
+      const view = render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
+      expect(screen.getByText("qwen2.5-3b-instruct · clean-up")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Unload qwen2.5-3b-instruct" }));
+      // Same mounted component: the pill moved because the store did.
+      expect(await screen.findByText("model idle · cuda")).toBeInTheDocument();
+      expect(screen.queryByText(/clean-up/)).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Unload / })).toBeNull();
+      expect(view.container.querySelector("header.top")).not.toBeNull();
+    });
+
+    it("a transcription starting swaps clean-up → Whisper on the same mounted pill", async () => {
+      top({ text: "text-qwen2.5-3b-q4" });
+      expect(screen.queryByText("large-v3-turbo · cuda")).toBeNull();
+      render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
+      expect(screen.getByText("qwen2.5-3b-instruct · clean-up")).toBeInTheDocument();
+
+      // The worker evicts the clean-up model and loads Whisper for the job.
+      vi.spyOn(api, "health").mockResolvedValue(health({ online: true, device: "cuda", model: "large-v3-turbo", loaded_model: "large-v3-turbo", model_loaded: true }));
+      vi.spyOn(api, "textModel").mockResolvedValue({ builtin: { loaded: null, models: [] } } as never);
+      vi.spyOn(api, "workers").mockResolvedValue({ workers: [cuda()], routing: { fallback: "next_ready" } } as never);
+
+      act(() => applyJobEvent({ id: "j1", status: "running", created_at: "2026-10-26T12:00:00Z" } as never));
+
+      expect(await screen.findByText("large-v3-turbo · cuda")).toBeInTheDocument();
+      expect(screen.queryByText(/clean-up/)).toBeNull();
+      expect(screen.getByRole("button", { name: "Unload large-v3-turbo" })).toBeInTheDocument();
+    });
+
+    it("the worker's own idle unload reaches the pill as 'model idle'", async () => {
+      top({ loaded: "large-v3" });
+      render(<TopBar page="system" theme="light" onToggleTheme={() => {}} />);
+      expect(screen.getByText("large-v3 · cuda")).toBeInTheDocument();
+
+      vi.spyOn(api, "health").mockResolvedValue(idle());
+      vi.spyOn(api, "textModel").mockResolvedValue({ builtin: { loaded: null, models: [] } } as never);
+      vi.spyOn(api, "workers").mockResolvedValue({ workers: [cuda()], routing: { fallback: "next_ready" } } as never);
+      act(() => applyJobEvent({ id: "j1", status: "done", created_at: "2026-10-26T12:00:00Z" } as never));
+
+      expect(await screen.findByText("model idle · cuda")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^Unload / })).toBeNull();
+    });
   });
 });

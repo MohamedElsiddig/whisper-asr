@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getState, setStateForTests } from "../api/store";
+import { getState, pollResidency, setStateForTests, stopResidencyPoll } from "../api/store";
 import type { Health, TextModelProbe, TextModelSource } from "../api/types";
 import { TextModelCard } from "../components/TextModel";
 
@@ -1002,5 +1002,25 @@ describe("26 Oct: Unload and Remove from disk for the built-in model", () => {
     expect(screen.queryByRole("button", { name: "Remove from disk" })).toBeNull();
     // The installed model is still there and still not loaded — the state word stays honest.
     expect(screen.getByText("Not loaded", { selector: ".tmst" })).toBeInTheDocument();
+  });
+
+  /**
+   * 26 Oct 2026 (owner: no refresh): this card keeps its own copy of `/api/textmodel`. A transcription evicts the
+   * clean-up model on the worker, so "Loaded" was wrong until the tab was reopened — the residency beat re-reads it.
+   */
+  it("a model the worker swapped out shows as Not loaded without reopening the tab", async () => {
+    let loaded: string | null = "text-qwen2.5-3b-q4";
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(card(builtinRaw({ loaded }))) });
+    render(<TextModelCard />);
+    await screen.findByText("Loaded", { selector: ".tmst" });
+
+    // A transcription started elsewhere: the worker evicted the clean-up model for Whisper.
+    loaded = null;
+    act(() => pollResidency(2000));
+
+    expect(await screen.findByText("Not loaded", { selector: ".tmst" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Unload" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Remove from disk" })).toBeInTheDocument();
+    stopResidencyPoll();
   });
 });

@@ -20,10 +20,24 @@ import {
   isShortcutConflict,
   languageName,
 } from "../lib/dictate";
-import type { DictateActionInput, DictateInfo, DictateStep } from "../api/types";
+import type { DictateActionInput, DictateAction, DictateInfo, DictateStep } from "../api/types";
 
 /** While an installer action runs, the card re-reads the state every 1.5 s (design 42i §8). */
 export const DICTATE_POLL_MS = 1500;
+
+/**
+ * 26 Oct 2026: the **action's own** file (`GET /api/dictate/actions/{id}`) is read much faster than the card
+ * state. A real `dictate_enable` finished in ~1 s, so a 1.5 s state poll showed the stand-in list and then
+ * Ready — the owner never saw the steps move ("not showing the steps while it's installing"). This one carries
+ * the steps *and* the log tail, written at every step.
+ */
+export const DICTATE_ACTION_POLL_MS = 400;
+
+/** How long the fast beat lasts: an install is over in seconds, so this is not a busy poll for minutes. */
+export const DICTATE_ACTION_FAST_WINDOW_MS = 6000;
+
+/** How many lines of the installer log the card shows while an action runs. */
+export const DICTATE_LOG_LINES = 8;
 
 /** A queued action the helper never reports back is given up on after this long (~60 s). */
 export const DICTATE_PENDING_TIMEOUT_MS = 60000;
@@ -51,16 +65,17 @@ export const HELPER_OFFLINE = "The host helper is offline — run make up to sta
 /** The command the shortcut can also be bound to by hand. */
 const COMMAND = "whisper-dictate --toggle";
 
-/** Actions that own the whole card while they run (Installing… / Removing…), and the Error state after. */
+/** Actions that own the whole card while they run (Installing… / Removing… / Turning off…), and Error after. */
 const MAJOR = new Set(["enable", "turn_off", "uninstall"]);
 
 /**
- * The helper's own step lists (host-helper.sh `steps_for` dictate_enable / dictate_uninstall) and their labels.
- * Until it reports the action we just queued, the card draws these — so a click shows a live step list at once
- * instead of an empty card or the static "What gets installed" plan.
+ * The helper's own step lists (host-helper.sh `steps_for` dictate_*) and their labels. Until it reports the
+ * action we just queued, the card draws these — so a click shows a live step list at once instead of an empty
+ * card or the static "What gets installed" plan.
  */
-const PLAN_STEPS: Record<"enable" | "uninstall", string[]> = {
+const PLAN_STEPS: Record<"enable" | "turn_off" | "uninstall", string[]> = {
   enable: ["packages", "app", "menu_entry", "shortcuts", "autostart", "start"],
+  turn_off: ["stop", "shortcuts", "autostart"],
   uninstall: ["stop", "app", "menu_entry", "shortcuts", "autostart", "settings"],
 };
 const PLAN_LABELS: Record<string, string> = {
@@ -74,7 +89,7 @@ const PLAN_LABELS: Record<string, string> = {
   settings: "Settings",
 };
 /** All waiting, the first one running — the shape the helper publishes while its first step works. */
-const planSteps = (kind: "enable" | "uninstall"): DictateStep[] =>
+const planSteps = (kind: "enable" | "turn_off" | "uninstall"): DictateStep[] =>
   PLAN_STEPS[kind].map((key, i) => ({
     key,
     label: PLAN_LABELS[key] ?? key,
@@ -117,11 +132,16 @@ const stepTone = (s: DictateStep["status"]) =>
 function stepValue(
   s: DictateStep,
   chords: string,
-  ctx: { uninstall: boolean; removeSettings: boolean },
+  ctx: { uninstall: boolean; removeSettings: boolean; turnOff?: boolean },
 ): string {
   if (s.status === "failed") return "failed";
   if (s.status !== "done" && s.status !== "running") return "";
   const now = s.status === "running";
+  if (ctx.turnOff) {
+    if (s.key === "stop") return now ? "stopping…" : "stopped";
+    if (s.key === "shortcuts") return now ? "clearing…" : "cleared";
+    if (s.key === "autostart") return now ? "removing…" : "removed";
+  }
   if (ctx.uninstall) {
     if (s.key === "stop") return now ? "stopping…" : "stopped";
     if (s.key === "settings") return now ? "removing…" : ctx.removeSettings ? "removed" : "kept";
@@ -139,6 +159,13 @@ function stepValue(
 
 const stepWord = (s: DictateStep["status"]) =>
   s === "done" ? "done" : s === "running" ? "in progress" : s === "failed" ? "failed" : "waiting";
+
+/** The last `n` lines of the installer's log, so a long step visibly moves (and the tail fits the card). */
+export function tailLines(text: string | null | undefined, n = DICTATE_LOG_LINES): string {
+  if (!text) return "";
+  const lines = text.split("\n").map((l) => l.trimEnd()).filter((l) => l.length > 0);
+  return lines.slice(-n).join("\n");
+}
 
 /** Paths in a host error read as code, the way the design draws them; everything else stays text. */
 function withPaths(text: string) {
@@ -192,6 +219,11 @@ export function DictationCard() {
   const [settle, setSettle] = useState<Settle | null>(null);
   /** The action kind whose POST is in flight: the card switches to Installing…/Removing… on the click itself. */
   const [starting, setStarting] = useState<DictateActionInput["action"] | null>(null);
+  /**
+   * The action's **own** file (`GET /api/dictate/actions/{id}`): the fresh per-step status and the log tail. The
+   * card state read (`/api/dictate`) is the slower one and carries no log, so both are read while an action runs.
+   */
+  const [detail, setDetail] = useState<DictateAction | null>(null);
 
   const trigger = useRef<HTMLButtonElement>(null); // the primary (Enable dictation)
   const rmBtn = useRef<HTMLButtonElement>(null);
@@ -238,6 +270,38 @@ export function DictationCard() {
     const t = setInterval(() => void load(), DICTATE_POLL_MS);
     return () => clearInterval(t);
   }, [linux, busy, pending, load]);
+
+  /**
+   * The action we are watching: ours once the POST named it, or a run another tab started. Its own file is read
+   * on a faster beat than the card state — a real install finishes in about a second, so the 1.5 s state poll
+   * alone jumped from the stand-in list straight to Ready.
+   */
+  const watchingId = pending?.id ?? (action?.status === "running" ? action.id : null);
+  useEffect(() => {
+    if (!linux || !watchingId) return;
+    let live = true;
+    const started = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const read = async () => {
+      try {
+        const d = await api.dictateActionStatus(watchingId);
+        // Never let a late answer for another action overwrite this one's steps.
+        if (live && d && d.id === watchingId) setDetail(d);
+      } catch {
+        /* the state read is still the card's source: a missing per-action file is not an error on screen */
+      }
+      if (!live) return;
+      // Fast while a run is starting (that is where the steps move); the slow beat after, so a long step is
+      // still followed without asking four times a second for a minute.
+      const delay = Date.now() - started < DICTATE_ACTION_FAST_WINDOW_MS ? DICTATE_ACTION_POLL_MS : DICTATE_POLL_MS;
+      timer = setTimeout(() => void read(), delay);
+    };
+    void read();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [linux, watchingId]);
 
   const flash = useCallback((text: string) => {
     setNotice(text);
@@ -382,6 +446,7 @@ export function DictationCard() {
     setEditErr("");
     // A new action decides the host's state from here on; a pending confirmation must not mask it.
     setSettle(null);
+    setDetail(null); // the previous action's steps/log must never show under this one
     seenRef.current = false;
     // Installing…/Removing… starts at the click: the request can take a moment, and the card must not look idle.
     if (MAJOR.has(body.action)) setStarting(body.action);
@@ -438,21 +503,27 @@ export function DictationCard() {
     ? `${info.shortcuts.dictate} · ${info.shortcuts.translate}`
     : `${DEFAULT_CHORDS.dictate} · ${DEFAULT_CHORDS.translate}`;
 
-  const view: "installing" | "removing" | "error" | "notset" | "off" | "ready" =
+  const view: "installing" | "removing" | "stopping" | "error" | "notset" | "off" | "ready" =
     busyKind === "enable" ? "installing"
       : busyKind === "uninstall" ? "removing"
-        : !busy && majorFail ? "error"
-          : !shownInstalled ? "notset"
-            : !shownRunning ? "off"
-              : "ready";
+        // 26 Oct 2026: Turn off owns the card too. Before this it changed nothing on screen for its ~1 s run and
+        // the owner could not tell whether the click had been accepted.
+        : busyKind === "turn_off" ? "stopping"
+          : !busy && majorFail ? "error"
+            : !shownInstalled ? "notset"
+              : !shownRunning ? "off"
+                : "ready";
 
-  // The steps of the action we are watching: ours by id, or a run this card did not start. Until it is in a
-  // read, the local plan stands in — never an empty list and never the previous action's steps.
-  const liveSteps = action && action.steps.length
+  // The steps of the action we are watching: its own file first (freshest, and it comes with the log tail), then
+  // the card state, then the local plan — never an empty list and never the previous action's steps.
+  const stateSteps = action && action.steps.length
     && (pending ? action.id === pending.id : action.status === "running")
     ? action.steps
     : null;
-  const shownSteps = liveSteps ?? planSteps(busyKind === "uninstall" ? "uninstall" : "enable");
+  const planKind = busyKind === "uninstall" ? "uninstall" : busyKind === "turn_off" ? "turn_off" : "enable";
+  const shownSteps = (busy ? (detail?.steps.length ? detail.steps : stateSteps) : null) ?? planSteps(planKind);
+  /** The installer's last lines, only while an action runs (the tail is the "it is actually doing something"). */
+  const busyTail = busy ? detail?.log_tail : null;
 
   const locked = offline || busy;
   // A pre-fix install kept the dictate chord on the visible menu entry, so the API reports null while the chord
@@ -568,10 +639,10 @@ export function DictationCard() {
     }
   };
 
-  const steps = (list: DictateStep[], uninstall = false) => (
+  const steps = (list: DictateStep[], uninstall = false, turnOff = false) => (
     <ol className="dsteps" aria-live="polite">
       {list.map((s) => {
-        const value = stepValue(s, chords, { uninstall, removeSettings: rmSettings });
+        const value = stepValue(s, chords, { uninstall, removeSettings: rmSettings, turnOff });
         return (
           <li key={s.key} className={`step ${stepTone(s.status)}`}>
             <span className="g" aria-hidden="true">
@@ -585,6 +656,22 @@ export function DictationCard() {
       })}
     </ol>
   );
+
+  /**
+   * The installer's own output, under the steps. A step can take a while (a package install, a first copy), and
+   * the tail is what proves the run is moving — without it a slow step looks stuck. Not an aria-live region:
+   * the steps above already announce their state, and reading a moving log aloud would drown them.
+   */
+  const logBox = (text: string | null | undefined) => {
+    const body = tailLines(text);
+    if (!body) return null;
+    return (
+      <div className="dlogbox">
+        <span className="micro">Installer output</span>
+        <pre className="dlog" tabIndex={0} aria-label="Installer output, last lines">{body}</pre>
+      </div>
+    );
+  };
 
   const row = (title: string, body: React.ReactNode) => (
     <div className="drow">
@@ -712,10 +799,11 @@ export function DictationCard() {
   const chip =
     view === "installing" ? { tone: "warn", text: "Installing…" }
       : view === "removing" ? { tone: "warn", text: "Removing…" }
-        : view === "ready" ? { tone: "ok", text: "Ready" }
-          : view === "off" ? { tone: "idle", text: "Off" }
-            : view === "error" ? { tone: "bad", text: "Error" }
-              : { tone: "neutral", text: "Not set up" };
+        : view === "stopping" ? { tone: "warn", text: "Turning off…" }
+          : view === "ready" ? { tone: "ok", text: "Ready" }
+            : view === "off" ? { tone: "idle", text: "Off" }
+              : view === "error" ? { tone: "bad", text: "Error" }
+                : { tone: "neutral", text: "Not set up" };
 
   const enableBtn = (
     <button type="button" className="btn sm primary" ref={trigger} disabled={locked} onClick={() => void enable()}>
@@ -724,7 +812,7 @@ export function DictationCard() {
   );
 
   const headActions =
-    view === "installing" || view === "removing" ? null
+    view === "installing" || view === "removing" || view === "stopping" ? null
       : view === "ready" && !upgrade ? (
         <>
           <button type="button" className="btn sm primary" disabled={locked} onClick={() => void post({ action: "open" })}>Open app</button>
@@ -796,6 +884,7 @@ export function DictationCard() {
         <>
           {row("Whisper Dictate", "Installing for this desktop. This takes a few seconds.")}
           {steps(shownSteps)}
+          {logBox(busyTail)}
           {footer("Keep this tab open until it finishes.")}
         </>
       )}
@@ -804,7 +893,17 @@ export function DictationCard() {
         <>
           {row("Whisper Dictate", "Removing it from this desktop. This takes a few seconds.")}
           {steps(shownSteps, true)}
+          {logBox(busyTail)}
           {footer("Keep this tab open until it finishes.")}
+        </>
+      )}
+
+      {view === "stopping" && (
+        <>
+          {row("Whisper Dictate", "Turning it off for this desktop. This takes a few seconds.")}
+          {steps(shownSteps, false, true)}
+          {logBox(busyTail)}
+          {footer("Keep this tab open until it finishes. The app stays installed.")}
         </>
       )}
 
@@ -812,6 +911,8 @@ export function DictationCard() {
         <>
           {row("Whisper Dictate", action?.error ? withPaths(action.error) : "The action didn't finish. Try again.")}
           {steps(action?.steps ?? [], actionKind === "uninstall")}
+          {/* The failed step's own log is what says why: keep the tail of the action we are showing. */}
+          {logBox(detail && (!action || detail.id === action.id) ? detail.log_tail : null)}
           {footer("Shortcuts still work if you set them by hand.", links)}
         </>
       )}

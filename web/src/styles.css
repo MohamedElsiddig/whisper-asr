@@ -2125,6 +2125,10 @@ table.dt td.muted { color: var(--muted); }
 .dict .perr.flat { padding: 0 13px 10px; margin: 0; }
 .dict .boot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 13px 14px; }
 .dict .boot .bad { color: var(--red); font-size: 12px; font-weight: 500; }
+/* 26 Oct 2026: the installer's own last lines while an action runs (a slow step must not look stuck). */
+.dict .dlogbox { display: flex; flex-direction: column; gap: 4px; margin: 0 13px 10px; }
+.dict .dlog { max-height: 118px; padding: 8px 10px; font-size: 11px; line-height: 1.5; color: var(--muted); white-space: pre-wrap; overflow: auto; }
+.dict .dlog:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .dict .fbar { margin: 0 13px 12px; }
 .dict .fbar .msg.warn { color: var(--amber); font-weight: 600; }
 @media (max-width: 700px) {

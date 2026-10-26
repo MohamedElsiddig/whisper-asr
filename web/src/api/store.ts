@@ -135,21 +135,104 @@ export async function loadSettings() {
  */
 let builtinAt = 0;
 let builtinInflight: Promise<void> | null = null;
+/**
+ * Bumped by every forced read. A read that started **before** the action must never put its answer back: the
+ * pill showed the model it had just unloaded until the next tick (owner: "why i have to refresh").
+ */
+let builtinSeq = 0;
+
+async function readBuiltin(): Promise<void> {
+  const seq = builtinSeq;
+  try {
+    const raw = (await api.textModel()) as unknown as { builtin?: unknown } | null;
+    if (seq !== builtinSeq) return; // a newer forced read is already on its way
+    set({ builtinText: normaliseBuiltin(raw?.builtin) });
+  } catch {
+    /* keep the last answer: the pill is a glance, not a status page */
+  }
+}
+
 export function loadBuiltinText(force = false): Promise<void> {
-  if (builtinInflight) return builtinInflight;
-  if (!force && Date.now() - builtinAt < 4000) return Promise.resolve();
+  if (!force) {
+    if (builtinInflight) return builtinInflight;
+    if (Date.now() - builtinAt < 4000) return Promise.resolve();
+    builtinAt = Date.now();
+    const p = readBuiltin();
+    builtinInflight = p;
+    void p.finally(() => {
+      if (builtinInflight === p) builtinInflight = null;
+    });
+    return p;
+  }
+  builtinSeq += 1;
   builtinAt = Date.now();
-  builtinInflight = (async () => {
-    try {
-      const raw = (await api.textModel()) as unknown as { builtin?: unknown } | null;
-      set({ builtinText: normaliseBuiltin(raw?.builtin) });
-    } catch {
-      /* keep the last answer: the pill is a glance, not a status page */
-    } finally {
-      builtinInflight = null;
-    }
-  })();
-  return builtinInflight;
+  // Queue behind a read already in flight instead of joining it: that one may have been answered before the action.
+  const p = (builtinInflight ?? Promise.resolve()).then(readBuiltin);
+  builtinInflight = p;
+  void p.finally(() => {
+    if (builtinInflight === p) builtinInflight = null;
+  });
+  return p;
+}
+
+/**
+ * 26 Oct 2026 (owner: "state must update live, no page refresh"): what the GPU is holding right now — Whisper,
+ * the clean-up model, or nothing — is **not** in the 10 s health tick alone. Every action here changes it, and a
+ * transcription swaps one model for the other, so the pill sat on the old answer for up to 10 s (or until a
+ * reload) after an Unload, a download, a Remove, or a job starting.
+ *
+ * `pollResidency` reads `/api/health` + `/api/textmodel` once a second for a short window after such an event
+ * and stops by itself: nothing polls while the machine is idle. The Text model card subscribes through
+ * `onResidency` (it keeps its own copy of the card state, so it has to re-read itself).
+ */
+export const RESIDENCY_POLL_MS = 1000;
+/** How long an action's own effect is watched (~20 s: a model load on an 8 GB card takes a few seconds). */
+export const RESIDENCY_WINDOW_MS = 20000;
+/** A transcription keeps the pill busy longer: the worker loads Whisper before the first chunk. */
+export const RESIDENCY_JOB_WINDOW_MS = 30000;
+
+const residencyListeners = new Set<() => void>();
+/** Subscribe to a residency beat (the Text model card re-reads its own state). Returns the unsubscribe. */
+export function onResidency(fn: () => void) {
+  residencyListeners.add(fn);
+  return () => {
+    residencyListeners.delete(fn);
+  };
+}
+
+let residencyUntil = 0;
+let residencyTimer: ReturnType<typeof setTimeout> | undefined;
+let residencyActive = false;
+let residencyFirst = true;
+
+export function pollResidency(ms = RESIDENCY_WINDOW_MS): void {
+  residencyUntil = Math.max(residencyUntil, Date.now() + ms);
+  if (residencyActive) return;
+  residencyActive = true;
+  residencyFirst = true;
+  const tick = async () => {
+    residencyTimer = undefined;
+    const first = residencyFirst;
+    residencyFirst = false;
+    residencyListeners.forEach((f) => f());
+    await Promise.allSettled([
+      loadHealth(),
+      loadBuiltinText(true),
+      // One forced `/api/workers` read at the start only: its `models[].loaded`/`can_remove` feed the worker rows.
+      first ? loadWorkers(true) : Promise.resolve(),
+    ]);
+    if (Date.now() < residencyUntil) residencyTimer = setTimeout(() => void tick(), RESIDENCY_POLL_MS);
+    else residencyActive = false;
+  };
+  void tick();
+}
+
+/** Stop the residency poll now (tests, and a sign-out that pauses every loader). */
+export function stopResidencyPoll(): void {
+  if (residencyTimer !== undefined) clearTimeout(residencyTimer);
+  residencyTimer = undefined;
+  residencyActive = false;
+  residencyUntil = 0;
 }
 export async function loadProviders() {
   try {
@@ -237,15 +320,24 @@ export function removeJob(id: string) {
   });
 }
 
-function onJobEvent(j: Job) {
+/** One SSE `job` event (exported like `upsertJob`/`replaceSegments`: the job's own transitions drive the pill). */
+export function applyJobEvent(j: Job) {
   const prev = state.jobs.find((x) => x.id === j.id) ?? state.details[j.id];
   upsertJob(j);
   if (prev?.status !== j.status) {
     if (j.status === "done" || j.status === "failed") loadStatsSoon();
     // Final segments arrive with the detail once the job is done.
     if (j.status === "done" && state.details[j.id]) loadDetail(j.id);
+    // A transcription loads Whisper and evicts the clean-up model (and a clean-up run loads that model back), so
+    // the resident pill and the Text model card follow the job instead of waiting for the next 10 s health tick.
+    if (j.status === "running") pollResidency(RESIDENCY_JOB_WINDOW_MS);
+    else if (j.status === "done" || j.status === "failed") pollResidency(5000);
   }
-  if (prev && prev.documents?.status !== j.documents?.status && state.details[j.id]) loadDetail(j.id);
+  if (prev && prev.documents?.status !== j.documents?.status) {
+    if (state.details[j.id]) loadDetail(j.id);
+    // Change 38/46: a clean-up run is what puts the text model on the card.
+    pollResidency();
+  }
   jobEventListeners.forEach((f) => f("job", j.id));
 }
 
@@ -291,7 +383,7 @@ function connect() {
     set({ live: "open" });
     if (wasDown) resync();
   };
-  src.addEventListener("job", (e) => onJobEvent(JSON.parse((e as MessageEvent).data)));
+  src.addEventListener("job", (e) => applyJobEvent(JSON.parse((e as MessageEvent).data)));
   src.addEventListener("segments", (e) => {
     const d = JSON.parse((e as MessageEvent).data) as { job_id: string; segments: Segment[]; chunks_done?: number; chunks_total?: number | null };
     const chunks = d.chunks_done != null ? { chunks_done: d.chunks_done, chunks_total: d.chunks_total ?? null } : undefined;
@@ -315,9 +407,11 @@ function connect() {
   src.addEventListener("health", (e) => {
     set({ health: JSON.parse((e as MessageEvent).data), healthError: null });
     loadWorkers(); // live worker status rides on the health tick (throttled)
-    // The clean-up model shares the card with Whisper but not this snapshot: refresh its residency on Linux
-    // (throttled to 4 s), so the top bar never shows a model that was evicted for a transcription.
-    if (state.host?.platform === "linux") void loadBuiltinText();
+    // The clean-up model shares the card with Whisper but not this snapshot: refresh its residency on every tick
+    // (throttled to 4 s) so the top bar never shows a model that was evicted for a transcription. Only a machine
+    // we know is a Mac is skipped — gating on `platform === "linux"` froze the pill for good when `/api/host`
+    // was absent or had not answered yet, which is precisely the "reload to see it" case.
+    if (state.host?.platform !== "darwin") void loadBuiltinText();
   });
   src.onerror = () => {
     if (src.readyState === EventSource.CLOSED || src.readyState === EventSource.CONNECTING) {
@@ -357,7 +451,7 @@ export function start() {
     if (state.live !== "open" && !state.authRequired) {
       loadHealth();
       loadJobs();
-      if (state.host?.platform === "linux") void loadBuiltinText();
+      if (state.host?.platform !== "darwin") void loadBuiltinText();
     }
   }, 10000);
 }
@@ -366,6 +460,7 @@ export function stopForTests() {
   es?.close();
   clearInterval(pollTimer);
   clearTimeout(retryTimer);
+  stopResidencyPoll();
   started = false;
 }
 

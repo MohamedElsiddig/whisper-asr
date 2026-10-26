@@ -4,7 +4,7 @@
  */
 import { useId, useState } from "react";
 import { api } from "../api/client";
-import { loadHealth, setSettings, useStore } from "../api/store";
+import { pollResidency, setSettings, useStore } from "../api/store";
 import type { ModelKey, Settings, WorkerInfo } from "../api/types";
 import { fmtLeft, fmtProgressBytes } from "../lib/format";
 import { isInstalled, MODEL_KEYS, MODELS, modelGb, modelsFolder, modelWorker, managedWorker, readLiveDelay, setupMissing, useRateLeft, useWorkerModels, type ModelView } from "../lib/models";
@@ -31,7 +31,9 @@ function useModelDownload() {
     setErr(null);
     try {
       await fn();
-      loadHealth();
+      // A download start changes what the worker reports (and its `/health` poll rate), so read at once and
+      // keep reading for a moment: the row's progress and the header pill follow without a refresh.
+      pollResidency();
     } catch (e) {
       setErr({ key, text: errText(e) });
     } finally {
@@ -114,7 +116,8 @@ function ModelRow({ m, linux, offline, noSetup, uses, dl, anyDownloading, owner,
       const res = await api.unloadWorkerModel(owner.id, m.model_id);
       const freed = freedOf(res?.freed_mb);
       setResult(freed ? `Unloaded — ${freed} freed.` : "Unloaded.");
-      loadHealth();
+      // The header pill and the Text model card follow the same worker: read both at once, then once a second.
+      pollResidency();
     } catch (e) {
       setActErr(errText(e));
     } finally {
@@ -130,7 +133,8 @@ function ModelRow({ m, linux, offline, noSetup, uses, dl, anyDownloading, owner,
     try {
       const res = await api.removeWorkerModel(owner.id, m.model_id);
       setResult(`Removed — ${freedOf(res?.freed_mb) ?? frees} freed.`);
-      loadHealth();
+      // The file is gone: the row's own size/remove state and the header pill come from the worker, live.
+      pollResidency();
     } catch (e) {
       // The worker's own sentence (409 in use / downloading / transcribing, 500 read-only) is the answer.
       setActErr(errText(e));

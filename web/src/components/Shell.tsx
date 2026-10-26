@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../api/client";
-import { loadBuiltinText, loadHealth, useStore } from "../api/store";
+import { pollResidency, useStore } from "../api/store";
 import { API_BASE, FALLBACK } from "../lib/constants";
 import { engineOf, fmtGB, shortDevice } from "../lib/format";
 import { healthView } from "../lib/health";
@@ -142,8 +142,9 @@ export function TopBar({ page, theme, onToggleTheme }: { page: Page; theme: Them
         await api.textModelBuiltinUnload();
         setResult({ ok: true, text: `Unloaded — ${r.label}.` });
       }
-      loadHealth();
-      void loadBuiltinText(true);
+      // The pill, the worker rows and the Text model card must agree with the worker at once, and then again
+      // while the card settles (pollResidency reads at once and every second for ~20 s, then stops).
+      pollResidency();
     } catch (e) {
       setResult({ ok: false, text: `Couldn't unload: ${e instanceof Error ? e.message : String(e)}` });
     } finally {

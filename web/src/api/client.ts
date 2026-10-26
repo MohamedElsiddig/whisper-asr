@@ -1,4 +1,4 @@
-import type { Cleanup, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick } from "./types";
+import type { Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 
 export class ApiError extends Error {
@@ -358,6 +358,12 @@ export const api = {
   // P8 · S4 (change 42i): the local dictation app (Linux). The state carries the newest action, so the
   // card's poll is one request; the POST answers 202 {id}, 409 while another action runs, 503 helper offline.
   dictate: () => req<DictateInfo>("/api/dictate"),
+  /**
+   * 26 Oct 2026: one installer action's own file — the **fresh** per-step status and the log tail, written by the
+   * host helper at every step. `GET /api/dictate` carries the newest action but no log tail, and (before this)
+   * the card only read that one, so a run published its steps in one go at the end.
+   */
+  dictateActionStatus: (id: string) => req<DictateAction & { log_tail?: string | null }>(`/api/dictate/actions/${encodeURIComponent(id)}`),
   dictateAction: (body: DictateActionInput) => req<{ id: string }>("/api/dictate/actions", json("POST", body)),
 };
 

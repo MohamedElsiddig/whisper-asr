@@ -925,6 +925,8 @@ export interface DictateAction {
   status: DictateActionStatus;
   steps: DictateStep[];
   error: string | null;
+  /** `GET /api/dictate/actions/{id}` only: the last lines of the installer's own log, so a run is visible live. */
+  log_tail?: string | null;
 }
 export interface DictateShortcuts {
   dictate: string | null;

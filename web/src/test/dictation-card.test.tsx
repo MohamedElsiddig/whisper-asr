@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api/client";
 import { setStateForTests } from "../api/store";
-import { DICTATE_PENDING_TIMEOUT_MS, DICTATE_SAVED_MAX_READS, DICTATE_SAVED_RETRY_MS, DICTATE_STATE_MAX_READS, DICTATE_STATE_RETRY_MS, DictationCard } from "../components/DictationCard";
+import { DICTATE_ACTION_POLL_MS, DICTATE_LOG_LINES, DICTATE_PENDING_TIMEOUT_MS, DICTATE_POLL_MS, DICTATE_SAVED_MAX_READS, DICTATE_SAVED_RETRY_MS, DICTATE_STATE_MAX_READS, DICTATE_STATE_RETRY_MS, DictationCard } from "../components/DictationCard";
 import { chordFromKey, languageName } from "../lib/dictate";
 import type { DictateAction, DictateInfo, DictateStep, HostInfo } from "../api/types";
 
@@ -41,14 +41,23 @@ const ENABLE_STEPS = [
 ];
 
 /** Mounts the card on Linux with a queued /api/dictate sequence (seq[0] is the mount read). */
-function mount(o: { seq?: DictateInfo[]; platform?: string } = {}) {
+function mount(o: { seq?: DictateInfo[]; platform?: string; detail?: DictateAction[] | null } = {}) {
   act(() => setStateForTests({ host: ({ platform: o.platform ?? "linux" } as unknown) as HostInfo }));
   const seq = o.seq ?? [info()];
   let i = 0;
   const get = vi.spyOn(api, "dictate").mockImplementation(async () => seq[Math.min(i++, seq.length - 1)]);
   const post = vi.spyOn(api, "dictateAction").mockResolvedValue({ id: "a1" });
+  // The action's own file. `detail` is a queue too (the last one repeats); absent = the route answers nothing,
+  // which is the older-backend case the card must survive on the state read alone.
+  const dseq = o.detail ?? [];
+  let d = 0;
+  const detail = vi.spyOn(api, "dictateActionStatus").mockImplementation(async (id: string) => {
+    if (!dseq.length) throw new ApiError(404, "action not found");
+    const next = dseq[Math.min(d++, dseq.length - 1)];
+    return { ...next, id };
+  });
   const view = render(<DictationCard />);
-  return { get, post, ...view };
+  return { get, post, detail, ...view };
 }
 
 const flush = async (n = 4) => {
@@ -994,5 +1003,145 @@ describe("Dictation card (42i)", () => {
     await act(async () => { d.resolve({ id: "a1" }); });
     await flush();
     expect(screen.getByText("Removing…")).toBeInTheDocument();
+  });
+
+  /**
+   * 26 Oct 2026 (owner: "not showing the steps while its installing"): the card read only `GET /api/dictate`,
+   * whose steps move on the helper's own cycle, and a real `dictate_enable` finished in ~1 s — so the owner saw
+   * the stand-in list and then Ready. The action's own file (`/api/dictate/actions/{id}`) is now read at once
+   * and every 400 ms, and its log tail is shown while it runs.
+   */
+  describe("live steps while an action runs", () => {
+    const detailSteps = (n: number, log: string | null = null): DictateAction => ({
+      id: "a1",
+      action: "dictate_enable",
+      status: "running",
+      steps: [
+        { key: "packages", label: "System packages", status: n > 0 ? "done" : "running" },
+        { key: "app", label: "Whisper Dictate app", status: n > 1 ? "done" : n > 0 ? "running" : "pending" },
+        { key: "menu_entry", label: "Application menu entry", status: n > 2 ? "running" : "pending" },
+      ],
+      error: null,
+      log_tail: log,
+    });
+
+    it("reads the action's own file on the click and shows its steps instead of the stand-in list", async () => {
+      vi.useFakeTimers();
+      const { detail } = mount({ seq: [NOT_SET], detail: [detailSteps(1)] });
+      await flush();
+      fireEvent.click(screen.getByRole("button", { name: "Enable dictation" }));
+      await flush();
+
+      expect(detail).toHaveBeenCalledWith("a1");
+      expect(screen.getByText("Installing…")).toBeInTheDocument();
+      expect(screen.getByText("copying…")).toBeInTheDocument(); // the app step, from the action's own file
+      expect(screen.getByText("ready")).toBeInTheDocument(); // packages finished
+      // the helper's list, not the card's plan (the plan also has Autostart and Start)
+      expect(screen.queryByText("Autostart")).toBeNull();
+    });
+
+    it("advances the steps on the fast beat, well before the 1.5 s state poll", async () => {
+      vi.useFakeTimers();
+      const { detail, get } = mount({ seq: [NOT_SET], detail: [detailSteps(0), detailSteps(3)] });
+      await flush();
+      const stateReads = get.mock.calls.length;
+      fireEvent.click(screen.getByRole("button", { name: "Enable dictation" }));
+      await flush();
+      expect(screen.getByText("installing…")).toBeInTheDocument(); // packages running
+
+      await act(async () => { vi.advanceTimersByTime(DICTATE_ACTION_POLL_MS); });
+      await flush();
+      expect(detail.mock.calls.length).toBeGreaterThan(1);
+      expect(screen.queryByText("copying…")).toBeNull();
+      expect(screen.getByText("writing…")).toBeInTheDocument(); // the menu entry is being written now
+      // the 400 ms beat is not a second state poll: /api/dictate keeps its own 1.5 s cadence
+      expect(get.mock.calls.length).toBe(stateReads + 1);
+    });
+
+    it("shows the installer's own last lines while it runs, and drops them when it is done", async () => {
+      vi.useFakeTimers();
+      const log = ["--- System packages", "packages already present", "--- Whisper Dictate app", "copying to ~/.local/bin"].join("\n");
+      const { get } = mount({ seq: [NOT_SET], detail: [detailSteps(1, log)] });
+      await flush();
+      fireEvent.click(screen.getByRole("button", { name: "Enable dictation" }));
+      await flush();
+
+      const pre = screen.getByLabelText("Installer output, last lines");
+      expect(pre).toHaveTextContent("copying to ~/.local/bin");
+      expect(screen.getByText("Installer output")).toBeInTheDocument();
+
+      // The action ends: the card hands the space back to the Ready rows.
+      get.mockResolvedValue(info({
+        installed: true, running: true, action: actv({ status: "done", steps: [] }),
+      }));
+      await act(async () => { vi.advanceTimersByTime(DICTATE_POLL_MS); });
+      await flush();
+      expect(screen.getByText("Ready")).toBeInTheDocument();
+      expect(screen.queryByLabelText("Installer output, last lines")).toBeNull();
+    });
+
+    it("keeps only the last few log lines (a long step must not push the card apart)", async () => {
+      vi.useFakeTimers();
+      const long = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n");
+      mount({ seq: [NOT_SET], detail: [detailSteps(1, long)] });
+      await flush();
+      fireEvent.click(screen.getByRole("button", { name: "Enable dictation" }));
+      await flush();
+      const pre = screen.getByLabelText("Installer output, last lines");
+      expect(pre.textContent!.split("\n")).toHaveLength(DICTATE_LOG_LINES);
+      expect(pre).toHaveTextContent("line 30");
+      expect(pre).not.toHaveTextContent("line 22");
+    });
+
+    it("Turn off owns the card while it runs, then says Off", async () => {
+      vi.useFakeTimers();
+      const { get, post, detail } = mount({ seq: [info()], detail: [{ ...detailSteps(0), action: "dictate_turn_off", steps: [
+        { key: "stop", label: "Stop", status: "running" },
+        { key: "shortcuts", label: "Shortcuts", status: "pending" },
+        { key: "autostart", label: "Autostart", status: "pending" },
+      ] }] });
+      await flush();
+      const d = defer<{ id: string }>();
+      post.mockImplementation(() => d.promise);
+
+      fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
+      await flush();
+      // the click itself flips the card: no waiting for the request, no silent ~1 s
+      expect(screen.getByText("Turning off…")).toBeInTheDocument();
+      expect(screen.getByText("Turning it off for this desktop. This takes a few seconds.")).toBeInTheDocument();
+      expect(screen.getByText("Stop")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Turn off" })).toBeNull();
+
+      await act(async () => { d.resolve({ id: "a1" }); });
+      await flush();
+      expect(detail).toHaveBeenCalledWith("a1");
+      expect(screen.getByText("stopping…")).toBeInTheDocument(); // the real step, not the stand-in
+
+      get.mockResolvedValue(info({ running: false, action: actv({ action: "dictate_turn_off", status: "done", steps: [] }) }));
+      await act(async () => { vi.advanceTimersByTime(DICTATE_POLL_MS); });
+      await flush();
+      expect(screen.getByText("Off", { selector: "span.pill" })).toBeInTheDocument();
+      expect(screen.queryByText("Turning off…")).toBeNull();
+    });
+
+    it("stops both reads once the action is terminal (no polling left behind)", async () => {
+      vi.useFakeTimers();
+      const { get, detail } = mount({ seq: [NOT_SET], detail: [detailSteps(1)] });
+      await flush();
+      fireEvent.click(screen.getByRole("button", { name: "Enable dictation" }));
+      await flush();
+      get.mockResolvedValue(info({ installed: true, running: true, action: actv({ status: "done", steps: [] }) }));
+
+      await act(async () => { vi.advanceTimersByTime(DICTATE_POLL_MS); });
+      await flush();
+      expect(screen.getByText("Ready")).toBeInTheDocument();
+
+      const stateReads = get.mock.calls.length;
+      const actionReads = detail.mock.calls.length;
+      await act(async () => { vi.advanceTimersByTime(6000); });
+      await flush();
+      expect(get.mock.calls.length).toBe(stateReads);
+      expect(detail.mock.calls.length).toBe(actionReads);
+    });
   });
 });

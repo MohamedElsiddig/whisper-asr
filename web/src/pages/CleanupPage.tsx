@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, urls } from "../api/client";
-import { loadDetail, loadSettings, upsertJob, useStore } from "../api/store";
+import { loadDetail, loadSettings, pollResidency, upsertJob, useStore } from "../api/store";
 import type { Cleanup, CleanupCopy, CleanupRun } from "../api/types";
 import { modelLabelOf } from "../components/Cleanup";
 import { CleanupFoot, CleanupGrid, CleanupStrip, CleanupToolbar, audioLine } from "../components/CleanupPair";
@@ -192,6 +192,9 @@ export function CleanupPage({ jobId }: { jobId: string }) {
         const j = await api.startCleanup(jobId, { pick: overrideOf(next, savedPick), confirmCloud: cloudConfirmed });
         upsertJob(j);
         setInFlight(next);
+        // A run with the Built-in model loads it on the GPU (and evicts Whisper): the header pill and the Text
+        // model card must follow that swap, not wait for the next 10 s health tick.
+        pollResidency();
       } catch (e) {
         if (needsCloudConfirm(e)) {
           setConfirm("cloud");

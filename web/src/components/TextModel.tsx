@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
-import { getState, loadBuiltinText, loadSettings, setSettings, useStore } from "../api/store";
+import { getState, loadSettings, onResidency, pollResidency, setSettings, useStore } from "../api/store";
 import type { TextModelPatch, TextModelProbe, TextModelSource, TextModelState, TextModelTest } from "../api/types";
 import { Icon } from "./Icons";
 import { ModelCombo, type ComboData } from "./ModelPicker";
@@ -158,6 +158,8 @@ export function TextModelCard() {
   /** The last save's own sentence, so the Built-in panel can show `quiet` failures in its own row. */
   const lastSaveError = useRef<string | null>(null);
   const alive = useRef(true);
+  /** When this card last read `/api/textmodel` itself: its own answer is fresher than a residency beat. */
+  const lastOwnRead = useRef(0);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -278,6 +280,7 @@ export function TextModelCard() {
     try {
       const raw = await api.textModel();
       if (!alive.current) return;
+      lastOwnRead.current = Date.now();
       const st = normaliseState(raw, null, platform);
       setState(st);
       syncSettings(st);
@@ -287,6 +290,26 @@ export function TextModelCard() {
   }, [platform]);
 
   /**
+   * 26 Oct 2026 (owner: no refresh): this card keeps its own copy of `/api/textmodel`, so a model swapped by the
+   * **worker** — a transcription evicting the clean-up model, a clean-up run loading it back — left Loaded /
+   * Not loaded wrong until the tab was reopened. The store's residency beat (an action, or a job starting)
+   * re-reads it. A beat right after this card's own read is skipped: that answer is the fresher one.
+   */
+  const residencyRead = useRef(false);
+  useEffect(
+    () =>
+      onResidency(() => {
+        if (Date.now() - lastOwnRead.current < 600) return;
+        if (residencyRead.current) return; // one read in flight is enough
+        residencyRead.current = true;
+        void refreshState().finally(() => {
+          residencyRead.current = false;
+        });
+      }),
+    [refreshState],
+  );
+
+  /**
    * Download / cancel: the route answers with the state or the block; otherwise the card re-reads. A failure
    * resolves its sentence (the panel shows it on its own line, never a generic banner).
    */
@@ -294,6 +317,8 @@ export function TextModelCard() {
     try {
       const raw = await run();
       if (!alive.current) return null;
+      // This answer is the fresher one: a residency beat must not re-read over it.
+      lastOwnRead.current = Date.now();
       if (looksLikeTextState(raw)) {
         const st = normaliseState(raw, null, platform);
         setState(st);
@@ -981,7 +1006,9 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
     else {
       setResult(`Unloaded — ${model.label}.`);
       // The top bar's resident pill reads the same block: this must be visible there at once.
-      void loadBuiltinText(true);
+      // The top bar's resident pill reads the same block, and `/api/health` carries Whisper's half of the swap:
+      // one residency beat updates the pill, the worker rows and this card's state at once.
+      pollResidency();
     }
     setActing(null);
   }
@@ -998,7 +1025,8 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
     if (err) setActionError(err);
     else {
       setResult(freed ? `Removed — ${freed} freed.` : "Removed.");
-      void loadBuiltinText(true);
+      // The header pill must stop claiming a model that is no longer on the card at all.
+      pollResidency();
     }
     setActing(null);
   }
