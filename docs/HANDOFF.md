@@ -210,9 +210,16 @@ and P7 are done.
 - **P9 — Notes & Collaboration (new phase, after P6).** A notes workspace with folders (Personal / Meetings /
   Videos); a **meeting note auto-created** from a calendar event or a finished job (title, attendees, transcript,
   action items); **Templates & Actions** (saved templates plus actions such as extract action items or
-  summarise); notes editing, search and a note history. **Share** lives here: a read-only transcript/notes link
-  with an expiry and an optional password, **off by default**, behind an explicit owner action — it needs a
-  security + design pass (token scope, revocation, no public exposure) before any code.
+  summarise); notes editing, search and a note history. Four more features the owner added on 2026-10-27: a
+  one-click **AI Summary** of a meeting note/transcript kept as a generated document; **Ask anything about your
+  note** (local Q&A over that note's transcript/notes, citing the passages it used); **Draft a follow-up
+  email** from the note through Gmail/Outlook — always shown for review before sending, **nothing is ever sent
+  automatically**; and a **one-time consent notice** when recording other people, acknowledged once and
+  visible in the meeting/recording flow (so it is not P9-only UI: the P5 "Record this call?" entry point
+  shows it). An optional multi-speaker **chat-bubble transcript layout** is a P4/P9 design option.
+  **Share** lives here too: a read-only transcript/notes link with an expiry and an optional password, **off by
+  default**, behind an explicit owner action — it needs a security + design pass (token scope, revocation, no
+  public exposure) before any code.
 - **Optional later, only if the owner asks:** per-document version history. Until then the job history and the
   `#46` run log are the record.
 - **Status:** plan/design only. No P4, P5 or P9 code has started and no mockup for them is approved; the next
@@ -253,8 +260,11 @@ and P7 are done.
    only — **plus "Assign action items"** (assignee from the meeting's attendees, status, stored locally).
 9. **P9 Notes & Collaboration** — new phase after P6, **plan only**: notes workspace with folders, a meeting
    note auto-created from a calendar event or a finished job, Templates & Actions, notes editing/search/
-   history, and **Share** (read-only link with expiry, optional password, off by default, security + design
-   pass first). Per-document version history stays optional and unplanned unless the owner asks.
+   history, **AI Summary**, **Ask anything about your note** (local Q&A with citations), **Draft a follow-up
+   email** (Gmail/Outlook; review before send, never automatic), a **one-time recording-consent notice**, an
+   optional chat-bubble transcript layout (shared with P4), and **Share** (read-only link with expiry, optional
+   password, off by default, security + design pass first). Per-document version history stays optional and
+   unplanned unless the owner asks.
 
 ## For the Mac agent (2026-10-26)
 
