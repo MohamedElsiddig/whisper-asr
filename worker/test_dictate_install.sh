@@ -433,6 +433,71 @@ check "solo-key refusals never rewrote an entry" 'has "$DENTRY" "^X-KDE-Shortcut
 check "invalid chords: nothing was executed and no file was rewritten" \
   '[ ! -e "$T/pwned" ] && has "$DENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+9$" && has "$TENTRY" "^X-KDE-Shortcuts=Ctrl+Shift+F5$"'
 
+# =========================================================== the two chords must differ
+# Owner decision 2026-10-27 (A): KDE keeps one grab per chord and silently drops the second registration, so a
+# pair the owner believes is set leaves one key dead. The app refuses it with a 422; the installer refuses it too,
+# because a hand-written request never goes through the card or the app's API. Nothing may be written first.
+CLASH_TEXT="That combination is already used by Dictate/Translate — choose another."
+: > "$FAKE_SEQ"
+_clash_before=$(cat "$DENTRY" "$TENTRY" "$ENTRY" 2>/dev/null)
+for pair in "F8 F8" "F8 f8" "Print print" "Ctrl+Meta+D Meta+Ctrl+D"; do
+  _c1=${pair%% *}; _c2=${pair##* }
+  _id=$(printf '%s' "$pair" | tr ' +' '__')
+  DICTATE_CHORD_DICTATE=$_c1 DICTATE_CHORD_TRANSLATE=$_c2 \
+    sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/clash-$_id.txt" 2>&1
+  _rc=$?
+  check "clash refused: $_c1 vs $_c2" \
+    '[ "$_rc" != 0 ] && has "$T/clash-'"$_id"'.txt" "ERROR '"$CLASH_TEXT"'"' "$(cat "$T/clash-$_id.txt")"
+done
+check "clash: no entry was written and the menu cache was not rebuilt" \
+  '[ "$(cat "$DENTRY" "$TENTRY" "$ENTRY" 2>/dev/null)" = "$_clash_before" ] && ! has "$FAKE_SEQ" "sycoca"' \
+  "$(grep -h "^X-KDE-Shortcuts=" "$DENTRY" "$TENTRY" 2>/dev/null) $(cat "$FAKE_SEQ" 2>/dev/null)"
+# enable takes the same lock, resolved on the pair the shortcuts step would write. Through the helper `enable`
+# runs menu_entry **before** shortcuts, so the lock also sits at the top of the menu-entry step: without it both
+# hidden entries were already on disk with the clashing pair when shortcuts refused (QA, 2026-10-27).
+DICTATE_CHORD_DICTATE=F8 DICTATE_CHORD_TRANSLATE=F8 \
+  sh "$T/repo/worker/dictate-install.sh" step enable shortcuts > "$T/clash-enable.txt" 2>&1
+_rc=$?
+check "clash: enable refuses an identical pair too" \
+  '[ "$_rc" != 0 ] && has "$T/clash-enable.txt" "ERROR '"$CLASH_TEXT"'"' "$(cat "$T/clash-enable.txt")"
+# The enable path's FIRST entry-writing step must refuse before it writes anything: no .desktop, no menu cache, no
+# KGlobalAccel call. The pair is resolved from the request, else the installed chords, else the defaults.
+_me_before=$(cksum "$DENTRY" "$TENTRY" "$ENTRY" 2>/dev/null | tr -d ' \n')
+: > "$FAKE_SEQ"
+DICTATE_CHORD_DICTATE=F8 DICTATE_CHORD_TRANSLATE=f8 \
+  sh "$T/repo/worker/dictate-install.sh" step enable menu_entry > "$T/clash-menu.txt" 2>&1
+_rc=$?
+check "clash: enable's menu-entry step refuses the pair" \
+  '[ "$_rc" != 0 ] && has "$T/clash-menu.txt" "ERROR '"$CLASH_TEXT"'"' "$(cat "$T/clash-menu.txt")"
+check "clash: enable's menu-entry step wrote no entry, rebuilt no cache and made no D-Bus call" \
+  '[ "$(cksum "$DENTRY" "$TENTRY" "$ENTRY" 2>/dev/null | tr -d " \n")" = "$_me_before" ] && [ ! -s "$FAKE_SEQ" ]' \
+  "$(grep -h "^X-KDE-Shortcuts=" "$DENTRY" "$TENTRY" 2>/dev/null) $(cat "$FAKE_SEQ" 2>/dev/null)"
+# ... and the installed pair is guarded too: a pre-fix install (or a hand-written step) whose entries already carry
+# one chord twice is refused on an `enable` that carries no chords at all, because that is the pair it would keep.
+sed -i 's/^X-KDE-Shortcuts=.*/X-KDE-Shortcuts=F8/' "$DENTRY"
+sed -i 's/^X-KDE-Shortcuts=.*/X-KDE-Shortcuts=f8/' "$TENTRY"
+_inst_before=$(cksum "$DENTRY" "$TENTRY" "$ENTRY" 2>/dev/null | tr -d ' \n')
+: > "$FAKE_SEQ"
+sh "$T/repo/worker/dictate-install.sh" step enable menu_entry > "$T/clash-installed.txt" 2>&1
+_rc=$?
+check "clash: enable whose installed entries already clash is refused (no request chords needed)" \
+  '[ "$_rc" != 0 ] && has "$T/clash-installed.txt" "ERROR '"$CLASH_TEXT"'" && [ "$(cksum "$DENTRY" "$TENTRY" "$ENTRY" 2>/dev/null | tr -d " \n")" = "$_inst_before" ] && [ ! -s "$FAKE_SEQ" ]' \
+  "$(cat "$T/clash-installed.txt") $(grep -h "^X-KDE-Shortcuts=" "$DENTRY" "$TENTRY" 2>/dev/null)"
+# ... while a distinct pair still enables end to end through the helper (the guard refuses only the clash itself).
+act dictate-clashok dictate_enable ',"shortcuts":{"dictate":"F10","translate":"Ctrl+F10"}'
+wait_for 20 done_any dictate-clashok
+check "clash: a distinct pair still enables end to end" \
+  'status_is dictate-clashok done && has "$DENTRY" "^X-KDE-Shortcuts=F10$" && has "$TENTRY" "^X-KDE-Shortcuts=Ctrl+F10$"' \
+  "$(cat "$H/status/dictate-clashok.json" 2>/dev/null) $(grep -h "^X-KDE-Shortcuts=" "$DENTRY" "$TENTRY" 2>/dev/null)"
+# ... and two different chords still go through, unchanged
+: > "$FAKE_SEQ"
+DICTATE_CHORD_DICTATE=Meta+Ctrl+9 DICTATE_CHORD_TRANSLATE=Ctrl+Shift+F5 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/clash-ok.txt" 2>&1
+_rc=$?
+check "clash: two different chords still apply" \
+  '[ "$_rc" = 0 ] && has "$DENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+9$" && has "$TENTRY" "^X-KDE-Shortcuts=Ctrl+Shift+F5$"' \
+  "$(cat "$T/clash-ok.txt") $(grep -h "^X-KDE-Shortcuts=" "$DENTRY" "$TENTRY" 2>/dev/null)"
+
 # =========================================================== a new chord applies at once (KGlobalAccel rebind)
 # Owner, 2026-10-27: a chord changed from the card only worked after a restart. X-KDE-Shortcuts + kbuildsycoca6
 # only set the entry's *default* — the running KGlobalAccel keeps the keys it already holds. The installer now

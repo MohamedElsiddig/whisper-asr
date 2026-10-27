@@ -74,6 +74,37 @@ def chord_error(value: object) -> str:
     return f"invalid shortcut: {value} — use {CHORD_RULE}"
 
 
+# Owner decision 2026-10-27 (option A): Dictate and Translate may not share a chord. KDE keeps one grab per chord
+# and silently drops the second registration, so a pair the owner believes is set leaves one key dead with no
+# error anywhere — the app refuses the pair instead, and the installer refuses it too (defence in depth: a
+# hand-written request bypasses this API). One sentence in one place, so every layer says the same thing.
+CHORD_CLASH = "That combination is already used by Dictate/Translate — choose another."
+
+
+def clash_error() -> str:
+    """The 422 for two identical chords — verbatim, no value or rule appended: the card shows it as it is."""
+    return CHORD_CLASH
+
+
+def chord_key(value: str) -> str:
+    """The comparison form of a chord: what KDE would actually grab, so two spellings of one chord compare equal.
+
+    KGlobalAccel matches a grab by the key plus the modifier bits, so neither case (`F8`/`f8`, `Ctrl+d`/`Ctrl+D`)
+    nor the order of the modifiers (`Ctrl+Meta+D`/`Meta+Ctrl+D`) tells two shortcuts apart. Whitespace around the
+    chord is dropped first, exactly like the card's `chordKey`, so the three folds agree. Only call this with a
+    chord that already passed `valid_chord`: it validates nothing, it only folds.
+    """
+    parts = value.strip().lower().split("+")
+    if len(parts) == 1:
+        return parts[0]
+    return "+".join(sorted(parts[:-1]) + [parts[-1]])
+
+
+def chords_clash(dictate: str, translate: str) -> bool:
+    """True when both chords are the same shortcut (both must be present and valid)."""
+    return chord_key(dictate) == chord_key(translate)
+
+
 def canonical_chord(value: str) -> str:
     """Trim, and spell the *key* part the way KDE wants it (`f8` -> `F8`, `Ctrl+PRINT` -> `Ctrl+Print`).
 

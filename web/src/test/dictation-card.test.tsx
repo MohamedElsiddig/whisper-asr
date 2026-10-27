@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api/client";
 import { setStateForTests } from "../api/store";
 import { DICTATE_ACTION_POLL_MS, DICTATE_LOG_LINES, DICTATE_PENDING_TIMEOUT_MS, DICTATE_POLL_MS, DICTATE_SAVED_MAX_READS, DICTATE_SAVED_RETRY_MS, DICTATE_STATE_MAX_READS, DICTATE_STATE_RETRY_MS, DictationCard } from "../components/DictationCard";
-import { chordFromKey, isSoloKey, languageName } from "../lib/dictate";
+import { chordFromKey, CHORD_CLASH, chordKey, chordsClash, isShortcutConflict, isSoloKey, languageName, sameChord } from "../lib/dictate";
 import type { DictateAction, DictateInfo, DictateStep, HostInfo } from "../api/types";
 
 const info = (o: Partial<DictateInfo> = {}): DictateInfo => ({
@@ -123,6 +123,49 @@ describe("single safe keys (27 Oct 2026)", () => {
   it("a modifier on a safe key builds the same chord as before", () => {
     expect(chordFromKey({ key: "F8", metaKey: false, ctrlKey: true, altKey: false, shiftKey: false })).toBe("Ctrl+F8");
     expect(chordFromKey({ key: "Print", metaKey: true, ctrlKey: false, altKey: true, shiftKey: false })).toBe("Meta+Alt+Print");
+  });
+});
+
+/**
+ * Owner decision 2026-10-27 (option A): Dictate and Translate may not share a shortcut. The card folds a chord
+ * exactly like the app (`host.chord_key`), so it refuses the pairs the backend refuses — case and modifier order
+ * do not tell two grabs apart.
+ */
+describe("chord clash (owner decision A, 27 Oct 2026)", () => {
+  it("folds case and modifier order like the app, and leaves a solo key canonical", () => {
+    expect(chordKey("F8")).toBe("f8");
+    expect(chordKey("f8")).toBe("f8");
+    expect(chordKey("Ctrl+Meta+D")).toBe("ctrl+meta+d");
+    expect(chordKey("Meta+Ctrl+D")).toBe("ctrl+meta+d");
+    expect(chordKey("  Meta+Alt+Print ")).toBe("alt+meta+print");
+  });
+
+  it("sameChord: one shortcut in two spellings, never two blanks", () => {
+    expect(sameChord("F8", "f8")).toBe(true);
+    expect(sameChord("Ctrl+Meta+D", "Meta+Ctrl+D")).toBe(true);
+    expect(sameChord("Print", "print")).toBe(true);
+    expect(sameChord("Meta+Alt+D", "Meta+Alt+T")).toBe(false);
+    expect(sameChord("Meta+Alt+D", "Meta+Alt+D+Shift")).toBe(false);
+    expect(sameChord("", "")).toBe(false);
+    expect(sameChord(null, "F8")).toBe(false);
+    expect(sameChord("F8", undefined)).toBe(false);
+  });
+
+  it("chordsClash is the pair rule, and the sentence is the backend's, verbatim", () => {
+    expect(chordsClash("Meta+Alt+D", "Meta+Alt+D")).toBe(true);
+    expect(chordsClash("F8", "f8")).toBe(true);
+    expect(chordsClash("Meta+Alt+D", "Meta+Alt+T")).toBe(false);
+    expect(chordsClash(null, null)).toBe(false);
+    expect(CHORD_CLASH).toBe("That combination is already used by Dictate/Translate — choose another.");
+  });
+
+  it("isShortcutConflict is KDE's refusal only — our own pair sentence is not a KWin clash", () => {
+    expect(isShortcutConflict("Meta+Alt+K is taken by KWin")).toBe(true);
+    expect(isShortcutConflict("KDE already bound that combination")).toBe(true);
+    expect(isShortcutConflict("shortcut conflict")).toBe(true);
+    expect(isShortcutConflict(CHORD_CLASH)).toBe(false);
+    expect(isShortcutConflict("That combination is already used.")).toBe(false);
+    expect(isShortcutConflict(null)).toBe(false);
   });
 });
 
@@ -299,6 +342,130 @@ describe("Dictation card (42i)", () => {
     expect(screen.getByText("That combination is taken by KWin — try another.")).toBeInTheDocument();
     expect(screen.getByText("Meta+Alt+K")).toBeInTheDocument(); // the attempted chord stays on the row
     expect(screen.queryByText("Error")).toBeNull(); // the app is fine: no whole-card error
+  });
+
+  /**
+   * Owner decision 2026-10-27 (A): the two rows may not hold one chord — KDE keeps one grab and silently drops
+   * the other. Nothing is sent; the sentence sits on the row and the draft stays so it can be changed.
+   */
+  it("recording the other row's chord: Apply sends nothing and says so on the row, then a distinct chord goes through", async () => {
+    const { post } = mount({ seq: [info()] });
+    await flush();
+    fireEvent.click(screen.getAllByRole("button", { name: "Change" })[0]); // Dictate
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Dictate shortcut/ }), {
+      key: "t", metaKey: true, altKey: true, // = the stored Translate chord
+    });
+    // the draft is the same shortcut as the other row
+    expect(screen.getAllByText("Meta+Alt+T")).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+
+    // no request at all, and the row keeps the chord the owner pressed (Apply/Cancel still there)
+    expect(post).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(CHORD_CLASH);
+    expect(screen.getByRole("button", { name: "Apply" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(screen.queryByText("Press Apply to save it for this app.")).toBeNull();
+
+    // change it: a distinct chord is applied normally
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: "Change" })[0]);
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Dictate shortcut/ }), { key: "F9" });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+    expect(post).toHaveBeenCalledWith({
+      action: "set_shortcuts",
+      shortcuts: { dictate: "F9", translate: "Meta+Alt+T" },
+    });
+  });
+
+  it("the same shortcut in another spelling is the same shortcut: F8 vs f8, and modifier order", async () => {
+    const first = mount({ seq: [info({ shortcuts: { dictate: "Meta+Alt+D", translate: "f8" } })] });
+    await flush();
+    fireEvent.click(screen.getAllByRole("button", { name: "Change" })[0]);
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Dictate shortcut/ }), { key: "F8" });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+    expect(first.post).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(CHORD_CLASH);
+    first.unmount();
+    vi.restoreAllMocks();
+
+    const second = mount({ seq: [info({ shortcuts: { dictate: "Meta+Alt+D", translate: "Ctrl+Meta+D" } })] });
+    await flush();
+    fireEvent.click(screen.getAllByRole("button", { name: "Change" })[0]);
+    // the recorder writes Meta before Ctrl; the stored chord has them the other way round
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Dictate shortcut/ }), {
+      key: "d", metaKey: true, ctrlKey: true,
+    });
+    expect(screen.getByText("Meta+Ctrl+D")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+    expect(second.post).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(CHORD_CLASH);
+  });
+
+  it("the server's 422 with our sentence is shown verbatim on the row, never as the KWin conflict step", async () => {
+    const { post } = mount({ seq: [info()] });
+    await flush();
+    fireEvent.click(screen.getAllByRole("button", { name: "Change" })[1]); // Translate
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Translate/ }), {
+      key: "j", metaKey: true, altKey: true, // a fresh render: the backend may still refuse a pair this card has not seen
+    });
+    post.mockRejectedValueOnce(new ApiError(422, CHORD_CLASH));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alert")).toHaveTextContent(CHORD_CLASH); // verbatim, not the generic failure copy
+    expect(screen.queryByText("That combination is taken by KWin — try another.")).toBeNull();
+    expect(screen.queryByText("Error")).toBeNull(); // not a whole-card failure either
+    expect(screen.getByRole("button", { name: "Apply" })).toBeInTheDocument(); // still retryable
+  });
+
+  it("a failed action carrying our pair sentence is an inline row error, not the KWin conflict step", async () => {
+    vi.useFakeTimers();
+    mount({
+      seq: [
+        info(),
+        info({ action: actv({ action: "dictate_shortcuts", steps: [step("shortcuts", "Shortcuts", "running")] }) }),
+        info({
+          action: actv({
+            action: "dictate_shortcuts", status: "failed",
+            steps: [step("shortcuts", "Shortcuts", "failed")],
+            error: CHORD_CLASH, // defence in depth: the installer refuses the pair too
+          }),
+        }),
+      ],
+    });
+    await flush();
+    fireEvent.click(screen.getAllByRole("button", { name: "Change" })[0]);
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Dictate shortcut/ }), { key: "k", metaKey: true, altKey: true });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    await flush();
+
+    expect(screen.getByRole("alert")).toHaveTextContent(CHORD_CLASH);
+    expect(screen.queryByText("That combination is taken by KWin — try another.")).toBeNull();
+    expect(screen.queryByText("Error")).toBeNull();
+  });
+
+  it("Enable with a stored pair that shares one chord sends nothing and says so on both rows", async () => {
+    // a hand-edited install can still report one chord on both rows (the backend refuses to create one now)
+    const { post } = mount({
+      seq: [info({ running: false, shortcuts: { dictate: "Meta+Alt+D", translate: "meta+alt+d" } })],
+    });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Enable dictation" }));
+    await flush();
+
+    expect(post).not.toHaveBeenCalled();
+    const alerts = screen.getAllByRole("alert");
+    expect(alerts).toHaveLength(2);
+    for (const a of alerts) expect(a).toHaveTextContent(CHORD_CLASH);
   });
 
   it("autostart: the checkbox posts set_autostart", async () => {

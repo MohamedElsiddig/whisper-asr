@@ -81,6 +81,10 @@ WANT_AUTOSTART=${DICTATE_AUTOSTART:-1}
 REMOVE_SETTINGS=${DICTATE_REMOVE_SETTINGS:-0}
 DEFAULT_D="Meta+Alt+D"
 DEFAULT_T="Meta+Alt+T"
+# Owner decision 2026-10-27 (A): the dictate and translate chords must differ. KDE keeps one grab per chord and
+# silently drops the second registration, so an identical pair leaves one key dead with no error anywhere. The
+# app answers this sentence as a 422 (app/src/whisper_app/host.py CHORD_CLASH) — keep the two copies identical.
+CHORD_CLASH="That combination is already used by Dictate/Translate — choose another."
 # The languages the second dictation key may translate into (the GTK app's TRANSLATE_TARGET). One fixed
 # allowlist, mirrored in the app's API; anything else is reported as `en` — this script never rewrites the
 # config, it only reads it.
@@ -312,6 +316,54 @@ valid_chord() {
     f[1-9]|f1[0-9]|f2[0-4]|print|pause|scrolllock) return 0 ;;
   esac
   return 1
+}
+
+chord_key() {  # chord -> _chord_key: what KDE would actually grab (folded, modifiers in one fixed order)
+  # KGlobalAccel matches a grab by the key plus the modifier bits: neither the case (`F8`/`f8`) nor the order of
+  # the modifiers (`Ctrl+Meta+D`/`Meta+Ctrl+D`) tells two chords apart, so the comparison folds both. The chord
+  # itself is never rewritten — only valid_chord's caller decides what is written.
+  _ck=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')
+  _ck_key=${_ck##*+}
+  _ck_mods=""
+  for _ck_m in meta ctrl alt shift; do
+    case "+$_ck+" in *"+$_ck_m+"*) _ck_mods="$_ck_mods+$_ck_m" ;; esac
+  done
+  _chord_key="${_ck_mods#+}"
+  [ -z "$_chord_key" ] || _chord_key="$_chord_key+"
+  _chord_key="$_chord_key$_ck_key"
+}
+
+chords_clash() {  # dictate-chord translate-chord -> 0 when both are the same shortcut
+  # Owner decision 2026-10-27 (A). The app refuses an identical pair with a 422 before it writes a request; this
+  # is the second lock, for a hand-written request that never went through the card or the API. Compared through
+  # chord_key, so every spelling KDE cannot tell apart is caught, and only when both chords are present.
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] || return 1
+  chord_key "$1"; _cc_one=$_chord_key
+  chord_key "$2"; _cc_two=$_chord_key
+  [ "$_cc_one" = "$_cc_two" ]
+}
+
+resolve_enable_pair() {  # -> PAIR_DICTATE, PAIR_TRANSLATE: the pair an `enable` would write
+  # The request's chords, else what is already installed, else the defaults — exactly the resolution step_shortcuts
+  # applies, kept in one place so the clash guard cannot check a different pair than the step that writes it.
+  PAIR_DICTATE=$CHORD_D
+  PAIR_TRANSLATE=$CHORD_T
+  [ -n "$PAIR_DICTATE" ] || PAIR_DICTATE=$(existing_dictate_chord)
+  [ -n "$PAIR_TRANSLATE" ] || PAIR_TRANSLATE=$(existing_chord "$TENTRY")
+  [ -n "$PAIR_DICTATE" ] || PAIR_DICTATE=$DEFAULT_D
+  [ -n "$PAIR_TRANSLATE" ] || PAIR_TRANSLATE=$DEFAULT_T
+}
+
+refuse_enable_clash() {  # dictate-chord translate-chord: the pair lock for `enable`, before the first entry write
+  # The helper runs enable's steps in order: packages → app → menu_entry → shortcuts. The lock in step_shortcuts
+  # alone came too late: menu_entry had already written both hidden entries with the clashing pair when shortcuts
+  # refused, so a failed Enable had changed the owner's install (QA, 2026-10-27). Refusing at the top of the
+  # menu-entry step leaves every .desktop untouched, with no kbuildsycoca6 and no KGlobalAccel call.
+  # An invalid chord is left to the step that owns that sentence (step_shortcuts -> "invalid shortcut: …").
+  valid_chord "${1:-}" || return 0
+  valid_chord "${2:-}" || return 0
+  chords_clash "$1" "$2" && die "$CHORD_CLASH"
+  return 0
 }
 
 refresh_menu() {
@@ -1056,6 +1108,13 @@ step_menu_entry() {
     note "removed $(pretty "$ENTRY"), $(pretty "$DENTRY") and $(pretty "$TENTRY")"
     return 0
   fi
+  # Owner decision 2026-10-27 (A): `enable` must refuse an identical pair before it writes a single entry. The
+  # helper runs menu_entry before shortcuts, so the lock in that step alone left both hidden entries on disk with
+  # the clashing pair (QA, 2026-10-27). Resolved the same way the shortcuts step resolves it.
+  if [ "$MODE" = enable ]; then
+    resolve_enable_pair
+    refuse_enable_clash "$PAIR_DICTATE" "$PAIR_TRANSLATE"
+  fi
   ensure_dir "$APPS"
   # Read the installed chords BEFORE the visible entry is rewritten: a pre-fix install kept the dictate chord there.
   _mcd=$(chord_or "$CHORD_D" "$(existing_dictate_chord)" "$DEFAULT_D")
@@ -1072,13 +1131,17 @@ step_shortcuts() {
       _cd=$CHORD_D
       _ct=$CHORD_T
       if [ "$MODE" = enable ]; then                       # re-enable keeps whatever is installed
-        [ -n "$_cd" ] || _cd=$(existing_dictate_chord)
-        [ -n "$_ct" ] || _ct=$(existing_chord "$TENTRY")
-        [ -n "$_cd" ] || _cd=$DEFAULT_D
-        [ -n "$_ct" ] || _ct=$DEFAULT_T
+        resolve_enable_pair
+        _cd=$PAIR_DICTATE
+        _ct=$PAIR_TRANSLATE
       fi
       valid_chord "$_cd" || die "invalid shortcut: $_cd"
       valid_chord "$_ct" || die "invalid shortcut: $_ct"
+      # Owner decision 2026-10-27 (A): two identical chords cannot both work — KGlobalAccel drops the second grab,
+      # leaving one key dead with no error anywhere. Refused before a single entry is written, on the pair that is
+      # about to be written (for enable that is the installed/default pair when the request carries none). `enable`
+      # is guarded one step earlier too, in step_menu_entry, which runs before this one and writes the entries.
+      chords_clash "$_cd" "$_ct" && die "$CHORD_CLASH"
       ensure_dir "$APPS"
       write_text "$ENTRY" 0644 "$(entry_app)"            # the visible entry never carries a chord
       write_text "$DENTRY" 0644 "$(entry_dictate "$_cd")"

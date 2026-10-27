@@ -1917,6 +1917,29 @@ paths are validated against fixed allowlists and written from fixed templates.
   three named keys are normalised too (`Ctrl+PRINT` → `Ctrl+Print`), while the modifiers keep the case and the
   order they came in and an F-key keeps its case (`Ctrl+Shift+f5` stays as it came). A request value is
   never interpolated into a command.
+- **The two chords must differ (owner decision 2026-10-27, A).** KGlobalAccel keeps one grab per chord, so a second
+  entry registering the same chord is silently dropped: both steps report `done` and one key simply never fires.
+  `enable` (when it carries `shortcuts`) and `set_shortcuts` are refused with
+  `422 {"error": "That combination is already used by Dictate/Translate — choose another.", "detail": <the same>}`
+  — one sentence, nothing appended, nothing queued. The comparison folds what KDE cannot tell apart: the key's
+  case (`F8` = `f8`), a named key's spelling (`Print` = `print`) and the order of the modifiers (`Ctrl+Meta+D` =
+  `Meta+Ctrl+D`), because a grab is matched by key plus modifier bits. A pair that differs only in spelling is
+  therefore a clash too. The check runs **after** the per-chord grammar check, so a value that is not a valid
+  chord at all still gets its own sentence: `Meta+Ctrl+D` vs `meta+ctrl+d` is `422 "invalid shortcut: meta+ctrl+d
+  — use …"` (the modifiers are case-sensitive), not the clash line. A `null`/absent chord is never a clash (only
+  `enable` may omit `shortcuts`, and then the installer keeps what is installed). The installer refuses the same
+  pair a second time — defence in depth, because a hand-written request never passes through this API: its
+  `shortcuts` step compares the pair it is about to write (for `enable` that is the installed/default pair when
+  the request carries none) and fails with the same sentence, so a `set_shortcuts` action's `error` reads
+  `"Shortcuts failed: That combination is already used by Dictate/Translate — choose another."` On the `enable`
+  path the same pair is checked one step **earlier**, at the top of the `menu_entry` step: the steps run
+  `packages` → `app` → `menu_entry` → `shortcuts`, so a lock only in `shortcuts` would leave both hidden
+  `.desktop` entries already rewritten with the clashing pair (found in QA, 2026-10-27). A clashing `enable`
+  therefore fails at `menu_entry` — `"Application menu entry failed: That combination is already used by
+  Dictate/Translate — choose another."` — with no menu entry written, no menu-cache rebuild and no KGlobalAccel
+  call (the earlier `packages`/`app` steps have already run; an invalid chord is still reported by `shortcuts`
+  as `"invalid shortcut: …"`, since the guard only adds the clash refusal). `turn_off` and `uninstall` are
+  unaffected.
 - **Steps** (each `steps[].status` is `pending` | `running` | `done` | `failed`; labels are rendered verbatim):
 
 | `action` | Steps (key → label) |

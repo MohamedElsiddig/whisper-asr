@@ -15,6 +15,8 @@ import { api, ApiError } from "../api/client";
 import { useStore } from "../api/store";
 import {
   chordFromKey,
+  CHORD_CLASH,
+  chordsClash,
   DEFAULT_CHORDS,
   isModifierKey,
   isShortcutConflict,
@@ -245,6 +247,12 @@ export function DictationCard() {
   const [copied, setCopied] = useState(false);
   /** Why the last Apply failed, kept beside the row so the chord the owner pressed is still there to retry. */
   const [editErr, setEditErr] = useState("");
+  /**
+   * Rows holding a chord the other row already has (owner decision 2026-10-27 A). Shown where the pair the card
+   * is about to send clashes, e.g. `Enable dictation` repairing a stored pair that shares one chord: no request
+   * is sent, and the sentence sits on the row(s) that would collide.
+   */
+  const [clashRows, setClashRows] = useState<ShortcutKey[]>([]);
   /** Why the last press in the recorder was not a chord (a bare letter needs a modifier) — cleared on a good one. */
   const [recHint, setRecHint] = useState("");
   const [saved, setSaved] = useState<Saved>({});
@@ -493,6 +501,7 @@ export function DictationCard() {
   const post = useCallback(async (body: DictateActionInput, keepRow = false): Promise<boolean> => {
     setErr("");
     setEditErr("");
+    setClashRows([]);
     // A new action decides the host's state from here on; a pending confirmation must not mask it.
     setSettle(null);
     setDetail(null); // the previous action's steps/log must never show under this one
@@ -592,6 +601,14 @@ export function DictationCard() {
     const body: DictateActionInput = { action: "enable" };
     // A repair keeps the chords the owner already recorded; a fresh install uses the backend defaults.
     if (info.shortcuts.dictate && info.shortcuts.translate) {
+      // Decision A: a stored pair that shares one chord is refused here, before the request — the backend 422s it
+      // and KDE would leave one of the two keys dead. Nothing to apply: say it on the rows that collide.
+      if (chordsClash(info.shortcuts.dictate, info.shortcuts.translate)) {
+        setErr("");
+        setEditErr("");
+        setClashRows(["dictate", "translate"]);
+        return;
+      }
       body.shortcuts = { dictate: info.shortcuts.dictate, translate: info.shortcuts.translate };
     }
     await post(body);
@@ -626,6 +643,7 @@ export function DictationCard() {
     setErr("");
     setEditErr("");
     setRecHint("");
+    setClashRows([]);
     // `saved` is deliberately kept: the other row's unconfirmed chord is what the next Apply must send.
     setEdit({ key, step: "recording", chord: "" });
   };
@@ -635,6 +653,7 @@ export function DictationCard() {
     setEdit(null);
     setEditErr("");
     setRecHint("");
+    setClashRows([]);
     if (key) chgBtns.current[key]?.focus();
   };
 
@@ -648,6 +667,12 @@ export function DictationCard() {
     const otherChord = saved[other]?.chord ?? info.shortcuts[other] ?? (upgrade ? null : DEFAULT_CHORDS[other]);
     if (!otherChord) {
       setEditErr("Enable dictation first — it registers both shortcuts and keeps your chords.");
+      return;
+    }
+    // Decision A (2026-10-27): the two rows may not hold one chord. Not even a request goes out — KDE would keep
+    // one grab and silently drop the other. The draft stays on the row (Apply/Cancel), with the sentence beside it.
+    if (chordsClash(edit.chord, otherChord)) {
+      setEditErr(CHORD_CLASH);
       return;
     }
     const pair = edit.key === "dictate"
@@ -851,6 +876,7 @@ export function DictationCard() {
               {e?.step === "conflict" && <span className="errline">That combination is taken by KWin — try another.</span>}
             </>
           )}
+          {clashRows.includes(key) && <span className="errline" role="alert">{CHORD_CLASH}</span>}
         </dd>
       </>
     );

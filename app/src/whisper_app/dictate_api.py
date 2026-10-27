@@ -9,7 +9,8 @@ worker/dictate-install.sh), which does the work on the host and publishes the re
                                     from the owner's dictate.conf, default "en") and `kde_settings` (is KDE's
                                     shortcut editor installed — the card disables Open Keyboard Settings when not)
   POST /api/dictate/actions         enable | turn_off | uninstall | set_shortcuts | set_autostart | open |
-                                    open_settings → 202 {id}
+                                    open_settings → 202 {id} (422 for a bad payload, a bad chord, or the same
+                                    chord on both keys — see `chords_clash` in host.py)
   GET  /api/dictate/actions/{aid}    one action's steps (GET /api/host/actions/{aid} answers the same shape)
 
 The actions are deliberately NOT reachable through POST /api/host/actions: that endpoint is the worker install.
@@ -19,7 +20,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StrictBool
 
 from .host import (APP_URL_RE, DICTATE_ACTIONS, DICTATE_FROM_API, HostError, canonical_chord, chord_error,
-                   valid_chord)
+                   clash_error, chords_clash, valid_chord)
 from .host_api import check_origin
 from .services import Services
 
@@ -111,6 +112,11 @@ def build_router() -> APIRouter:
                 if not valid_chord(chord):
                     return _err(422, chord_error(chord))
                 shortcuts[key] = chord
+            # Owner decision 2026-10-27 (A): the two chords must differ — KDE silently drops one of two identical
+            # grabs, so the pair is refused here (before a request is written) and again by the installer. Checked
+            # after the per-chord validation, so a malformed chord still gets the invalid-shortcut sentence.
+            if chords_clash(shortcuts["dictate"], shortcuts["translate"]):
+                return _err(422, clash_error())
         autostart = body.autostart
         if body.action == "enable" and autostart is None:
             autostart = True                                   # decision 42i-d: on by default

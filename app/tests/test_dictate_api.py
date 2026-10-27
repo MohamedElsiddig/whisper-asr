@@ -248,6 +248,90 @@ async def test_a_refused_chord_names_the_rule(h, helper):
     assert helper.requests() == []
 
 
+# ------------------------------------------------------------------ the two chords must differ
+CLASH = "That combination is already used by Dictate/Translate — choose another."
+
+
+async def test_the_two_chords_must_differ(h, helper):
+    """Owner decision 2026-10-27 (A): KDE keeps one grab per chord and silently drops the second registration, so
+    an identical pair leaves one key dead with no error anywhere. Refused here, before a request is written."""
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions",
+                            json={"action": "set_shortcuts", "shortcuts": {"dictate": "F8", "translate": "f8"}})
+    assert r.status_code == 422, r.text
+    assert r.json() == {"error": CLASH, "detail": CLASH}
+    assert helper.requests() == []
+
+
+@pytest.mark.parametrize("pair, why", [
+    (("F8", "f8"), "a solo key: the key half is case-folded"),
+    (("Print", "print"), "a solo named key: the canonical spelling is the same chord"),
+    (("Meta+Ctrl+D", "Meta+Ctrl+d"), "a modifier chord: a lower-case key is the same Qt key, so the same grab"),
+    (("Ctrl+Meta+D", "Meta+Ctrl+D"), "modifier order: KGlobalAccel matches the modifier bits, not their order"),
+    (("Alt+Shift+F1", "Shift+Alt+F1"), "modifier order, same modifiers"),
+    (("Meta+Alt+D", "Meta+Alt+D"), "the identical spelling"),
+])
+async def test_every_spelling_of_one_chord_clashes(h, helper, pair, why):
+    """The comparison is the chord KDE would grab, not the string: case and modifier order cannot distinguish two
+    shortcuts (see `chord_key`)."""
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions", json={
+        "action": "set_shortcuts", "shortcuts": {"dictate": pair[0], "translate": pair[1]}})
+    assert r.status_code == 422, (why, r.text)
+    assert r.json()["error"] == CLASH, (why, r.json())
+    assert helper.requests() == []
+
+
+async def test_a_lower_case_modifier_is_refused_as_an_invalid_chord_not_as_a_clash(h, helper):
+    """`meta+ctrl+d` is not a valid chord at all: valid_chord matches the modifiers case-sensitively (Meta/Ctrl/Alt/
+    Shift), so the per-chord rule answers first and the owner is told what is wrong with the chord itself. The
+    clash check only ever sees chords that already passed."""
+    from whisper_app.host import CHORD_RULE
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions", json={
+        "action": "set_shortcuts", "shortcuts": {"dictate": "Meta+Ctrl+D", "translate": "meta+ctrl+d"}})
+    assert r.status_code == 422, r.text
+    sentence = f"invalid shortcut: meta+ctrl+d — use {CHORD_RULE}"
+    assert r.json() == {"error": sentence, "detail": sentence}
+
+
+async def test_enable_carries_the_same_clash_refusal(h, helper):
+    """enable takes the same path, and it is the path the card uses on a first install."""
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions",
+                            json={"action": "enable", "shortcuts": {"dictate": "F8", "translate": "f8"}})
+    assert r.status_code == 422, r.text
+    assert r.json()["error"] == CLASH
+    assert helper.requests() == []
+
+
+async def test_distinct_and_rotating_pairs_are_accepted(h, helper):
+    """Only equality is refused: a swap (each chord the other's old value) and a one-sided change are both fine."""
+    helper.alive()
+    for pair in ({"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"},
+                 {"dictate": "Meta+Alt+T", "translate": "Meta+Alt+D"},      # the two chords swapped
+                 {"dictate": "F8", "translate": "Meta+Alt+T"},              # one side changed only
+                 {"dictate": "Ctrl+Meta+D", "translate": "Meta+Ctrl+F"}):   # same modifiers, different key
+        r = await h.client.post("/api/dictate/actions", json={"action": "set_shortcuts", "shortcuts": pair})
+        assert r.status_code == 202, (pair, r.text)
+        (req,) = helper.requests()
+        os.remove(os.path.join(helper.req, req))
+
+
+def test_chord_key_folds_what_kde_cannot_tell_apart():
+    """Unit-level: the comparison form (`chord_key`) is KDE's own view — trimmed, case-folded, modifiers unordered."""
+    from whisper_app.host import chord_key, chords_clash
+    assert chord_key("F8") == chord_key("f8") == "f8"
+    assert chord_key("Meta+Ctrl+D") == chord_key("ctrl+META+d") == "ctrl+meta+d"
+    assert chord_key("Shift+Meta+Alt+F1") == chord_key("Meta+Alt+Shift+F1")
+    assert chord_key("Ctrl+Meta+D") != chord_key("Ctrl+Meta+F")
+    # Whitespace is folded away first, exactly like the card's `chordKey` (dictate.ts): the three comparison
+    # forms must agree, or the card and the API could disagree about one pair.
+    assert chord_key(" F8 ") == chord_key("F8") == chord_key("f8")
+    assert chords_clash("Print", "print") and not chords_clash("Print", "Pause")
+    assert chords_clash(" F8 ", "f8") and not chords_clash(" F8 ", "F9")
+
+
 @pytest.mark.parametrize("chord, ok", [
     # a solo safe key (owner, 2026-10-27) — lower case as before, like every other key part
     ("F1", True), ("F8", True), ("F9", True), ("F10", True), ("F19", True), ("F24", True),

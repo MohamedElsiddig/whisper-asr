@@ -117,7 +117,47 @@ export function chordFromKey(e: ChordKey): string | null {
   return [...parts, last].join("+");
 }
 
-/** A failed action whose error reads like a KDE shortcut clash — the only source of the KWin line. */
+/**
+ * Owner decision 2026-10-27 (option A): Dictate and Translate may not share a shorthand. KDE keeps one grab per
+ * chord and silently drops the second registration, so a pair the owner believes is set leaves one key dead with
+ * no error anywhere — the pair is refused instead. One sentence in one place: `host.CHORD_CLASH` (the app's 422),
+ * `CHORD_CLASH` in worker/dictate-install.sh, and here, so every layer says exactly the same thing.
+ */
+export const CHORD_CLASH = "That combination is already used by Dictate/Translate — choose another.";
+
+/**
+ * The comparison form of a chord — the same fold as the app's `host.chord_key`, so the card refuses exactly the
+ * pairs the backend does. Neither case (`F8`/`f8`) nor the order of the modifiers (`Ctrl+Meta+D`/`Meta+Ctrl+D`)
+ * tells two shortcuts apart: KGlobalAccel matches a grab on the key plus the modifier bits, not on the spelling.
+ */
+export function chordKey(chord: string | null | undefined): string {
+  const parts = (chord ?? "").trim().toLowerCase().split("+");
+  if (parts.length === 1) return parts[0];
+  return [...parts.slice(0, -1).sort(), parts[parts.length - 1]].join("+");
+}
+
+/** Whether two chords are the same shortcut. A blank side never clashes: there is nothing to collide with. */
+export function sameChord(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a?.trim() || !b?.trim()) return false;
+  return chordKey(a) === chordKey(b);
+}
+
+/** The pair rule (decision A) — the image of `host.chords_clash(dictate, translate)`. */
+export function chordsClash(
+  dictate: string | null | undefined,
+  translate: string | null | undefined,
+): boolean {
+  return sameChord(dictate, translate);
+}
+
+/**
+ * A failed action whose error reads like KDE refusing the grab — the only source of the KWin line. Narrowed
+ * 2026-10-27: `CHORD_CLASH` also says "already used", and our own sentence must be shown verbatim on the row,
+ * never as the KWin copy, so the error has to name KDE (or say "shortcut conflict") as well.
+ */
 export function isShortcutConflict(error: string | null | undefined): boolean {
-  return !!error && /taken|conflict|already (used|bound)|in use/i.test(error);
+  if (!error) return false;
+  if (/\bshortcut conflict\b/i.test(error)) return true;
+  if (!/\bkwin\b|\bkde\b|kglobalaccel/i.test(error)) return false;
+  return /taken|conflict|already (used|bound)|in use/i.test(error);
 }
