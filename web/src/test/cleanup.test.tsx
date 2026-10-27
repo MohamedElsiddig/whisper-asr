@@ -8,6 +8,7 @@ import type { CleanedSegment, Cleanup, JobDetail, Segment, Settings } from "../a
 import { JobCard } from "../components/JobCard";
 import { TextModelCard } from "../components/TextModel";
 import { failureText, markedTokens } from "../lib/cleanup";
+import { normaliseBuiltin } from "../lib/vram";
 import type { TextModelProbe, TextModelState } from "../api/types";
 
 const json = (body: unknown, status = 200) =>
@@ -109,13 +110,13 @@ const job = (o: object = {}) => ({ ...base, ...o }) as unknown as JobDetail;
 
 beforeEach(() => {
   localStorage.clear();
-  act(() => setStateForTests({ providers: [], settings: null }));
+  act(() => setStateForTests({ providers: [], settings: null, builtinText: null }));
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  act(() => setStateForTests({ providers: [], settings: null }));
+  act(() => setStateForTests({ providers: [], settings: null, builtinText: null }));
 });
 
 const toolbar = () => screen.getByRole("toolbar", { name: "Transcript actions" });
@@ -436,5 +437,263 @@ describe("change 46a (A8): the ways into the cleaned-vs-original page", () => {
     expect(screen.queryByRole("link", { name: "Open side by side — cleaned and original" })).toBeNull();
     // and the menu entry is not offered without a copy either
     expect(screen.queryByRole("button", { name: "Clean-up options" })).toBeNull();
+  });
+});
+
+/**
+ * Owner, 27 Oct 2026: **Clean up transcript** must let him choose the text model for that run, exactly like
+ * Generate documents lets him choose its provider — the four sources through the shared picker, the saved
+ * Text model as the default, `Make it my default` off until he ticks it.
+ */
+describe("change 46c: the text model for one clean-up, on the job page", () => {
+  const GiB = 1024 ** 3;
+  const BUILTIN = {
+    available: true,
+    band: "room",
+    models: [{ key: "3b", id: "text-qwen2.5-3b-q4", label: "qwen2.5-3b-instruct", installed: true, size_bytes: 2 * GiB }],
+    model: "3b",
+    loaded: null,
+  };
+  const SOURCES = [
+    { id: "lmstudio" as const, label: "LM Studio", available: true, reason: null },
+    { id: "ollama" as const, label: "Ollama", available: true, reason: null },
+    { id: "builtin" as const, label: "Built-in", available: true, reason: null },
+    { id: "cloud" as const, label: "Cloud", available: true, reason: null },
+  ];
+  const routes = (over: Record<string, Route> = {}) => ({
+    "GET /api/textmodel": () => json({ ...tmState({ sources: SOURCES }), builtin: BUILTIN }),
+    "GET /api/textmodel/models?source=lmstudio": () =>
+      json(
+        tmProbe("lmstudio", {
+          running: true,
+          models: [
+            { id: "qwen2.5-7b-instruct", name: "Qwen2.5 7B", context_tokens: 32768, loaded: true },
+            { id: "qwen3-4b", name: "Qwen3 4B", context_tokens: 16384, loaded: false },
+          ],
+        }),
+      ),
+    "GET /api/textmodel/models?source=ollama": () =>
+      json(tmProbe("ollama", { running: true, models: [{ id: "llama3.2:3b", name: "Llama 3.2 3B", context_tokens: 8192, loaded: null }] })),
+    "POST /api/jobs/j1/cleanup": () => json(job({ cleanup: { ...CLEANUP, status: "done" }, segments_cleaned: CLEANED })),
+    ...over,
+  });
+  const SAVED = {
+    text_model_source: "lmstudio",
+    text_model_name: "qwen2.5-7b-instruct",
+    text_model_provider_id: null,
+    text_model_cloud_allowed: true,
+  } as unknown as Settings;
+  const openPicker = () => fireEvent.click(screen.getByRole("button", { name: /Text model for the clean-up/ }));
+
+  it("shows the saved Text model on the trigger, inside the toolbar's Text group", () => {
+    act(() => setStateForTests({ settings: SAVED }));
+    stub(routes());
+    render(<JobCard job={job()} onNew={() => {}} />);
+    const text = within(toolbar()).getByRole("group", { name: "Text" });
+    const trigger = within(text).getByRole("button", { name: "Text model for the clean-up: qwen2.5-7b-instruct, LM Studio" });
+    expect(trigger).toBeEnabled();
+    expect(within(text).getByRole("button", { name: "Clean up transcript" })).toBeInTheDocument();
+  });
+
+  it("it is a per-run pick: LM Studio, Ollama, Built-in and Cloud each go in the start body only", async () => {
+    act(() => setStateForTests({ settings: SAVED, providers: [OPENAI] }));
+    const f = stub(routes());
+
+    // LM Studio → another model
+    const first = render(<JobCard job={job()} onNew={() => {}} />);
+    openPicker();
+    fireEvent.click(await screen.findByRole("option", { name: /qwen3-4b/ }));
+    expect(screen.getByRole("button", { name: /Text model for the clean-up: qwen3-4b, LM Studio/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(1));
+    expect(body(calls(f, "POST", "/api/jobs/j1/cleanup")[0][1])).toEqual({ source: "lmstudio", model: "qwen3-4b" });
+    first.unmount();
+
+    // Ollama
+    render(<JobCard job={job()} onNew={() => {}} />);
+    openPicker();
+    fireEvent.click(await screen.findByRole("option", { name: /llama3\.2:3b/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(2));
+    expect(body(calls(f, "POST", "/api/jobs/j1/cleanup")[1][1])).toEqual({ source: "ollama", model: "llama3.2:3b" });
+
+    // Cloud asks first (see the next test), so it is not posted here; the four sources are all offered.
+    openPicker();
+    const dialog = await screen.findByRole("dialog", { name: "Text model for this clean-up" });
+    expect(within(dialog).getByText("LM Studio")).toBeInTheDocument();
+    expect(within(dialog).getByText("Ollama")).toBeInTheDocument();
+    expect(within(dialog).getByText(/^Built-in/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/^Cloud/)).toBeInTheDocument();
+    // never a write of the global setting
+    expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(0);
+  });
+
+  it("keeps the untouched picker as the saved model: no override in the body", async () => {
+    act(() => setStateForTests({ settings: SAVED }));
+    const f = stub(routes());
+    render(<JobCard job={job()} onNew={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(1));
+    expect(body(calls(f, "POST", "/api/jobs/j1/cleanup")[0][1])).toEqual({});
+  });
+
+  it("sends the Built-in's card key, and names it by the worker's own label", async () => {
+    act(() => setStateForTests({ settings: SAVED }));
+    const f = stub(routes());
+    render(<JobCard job={job()} onNew={() => {}} />);
+    openPicker();
+    fireEvent.click(await screen.findByRole("option", { name: /qwen2\.5-3b-instruct/ }));
+    // the picker's value is the card key ("3b"); the trigger prints the row's label (46d / modelLabelOf)
+    expect(await screen.findByRole("button", { name: /Text model for the clean-up: qwen2\.5-3b-instruct, Built-in/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(1));
+    expect(body(calls(f, "POST", "/api/jobs/j1/cleanup")[0][1])).toEqual({ source: "builtin", model: "3b" });
+  });
+
+  it("a stale cloud provider_id with a saved Built-in still marks the Built-in row (review C1)", async () => {
+    act(() =>
+      setStateForTests({
+        settings: { ...SAVED, text_model_source: "builtin", text_model_provider_id: "openai" } as unknown as Settings,
+        builtinText: normaliseBuiltin(BUILTIN),
+      }),
+    );
+    stub(routes());
+    render(<JobCard job={job()} onNew={() => {}} />);
+    const trigger = screen.getByRole("button", { name: /Text model for the clean-up: qwen2\.5-3b-instruct, Built-in/ });
+    openPicker();
+    const opts = await screen.findAllByRole("option");
+    const marked = opts.filter((o) => o.getAttribute("aria-selected") === "true");
+    expect(marked).toHaveLength(1);
+    expect(marked[0]).toHaveTextContent("qwen2.5-3b-instruct");
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search models" }), { key: "Enter" });
+    expect(trigger).toHaveAccessibleName(/qwen2\.5-3b-instruct, Built-in/);
+  });
+
+  it("a saved Built-in default is named by its row label, not its card key", () => {    act(() =>
+      setStateForTests({
+        settings: { ...SAVED, text_model_source: "builtin" } as unknown as Settings,
+        builtinText: normaliseBuiltin(BUILTIN),
+      }),
+    );
+    stub(routes());
+    render(<JobCard job={job()} onNew={() => {}} />);
+    expect(screen.getByRole("button", { name: "Text model for the clean-up: qwen2.5-3b-instruct, Built-in" })).toBeInTheDocument();
+  });
+
+  it("Cloud asks on every run — for the pick, not only the saved source — and confirm_cloud rides that request", async () => {
+    // the saved model is local: the consent step is triggered by the pick itself
+    act(() => setStateForTests({ settings: SAVED, providers: [OPENAI] }));
+    const f = stub(routes());
+    render(<JobCard job={job()} onNew={() => {}} />);
+    openPicker();
+    fireEvent.click(await screen.findByRole("option", { name: /OpenAI/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    expect(await screen.findByText(/Send 2 lines \(.*\) to OpenAI · gpt-4o-mini\?/)).toBeInTheDocument();
+    expect(screen.getByText("The text leaves this machine.")).toBeInTheDocument();
+    expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Send and clean up" }));
+    await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(1));
+    expect(body(calls(f, "POST", "/api/jobs/j1/cleanup")[0][1])).toEqual({
+      source: "cloud",
+      model: "gpt-4o-mini",
+      provider_id: "openai",
+      confirm_cloud: true,
+    });
+    expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(0);
+  });
+
+  it("Make it my default is off; ticking it writes the setting once and then runs", async () => {
+    act(() => setStateForTests({ settings: SAVED }));
+    const f = stub(
+      routes({
+        "PUT /api/textmodel": () => json(tmState({ source: "lmstudio", model: "qwen3-4b" })),
+        "GET /api/settings": () => json({ ...SAVED, text_model_name: "qwen3-4b" }),
+      }),
+    );
+    render(<JobCard job={job()} onNew={() => {}} />);
+    openPicker();
+    const tick = await screen.findByRole("checkbox", { name: "Make it my default" });
+    expect(tick).not.toBeChecked();
+    fireEvent.click(tick);
+    fireEvent.click(await screen.findByRole("option", { name: /qwen3-4b/ }));
+    await waitFor(() => expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(1));
+    expect(body(calls(f, "PUT", "/api/textmodel")[0][1])).toEqual({ source: "lmstudio", model: "qwen3-4b" });
+    expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(0);
+    // the settings now carry the choice, so the run needs no override of its own
+    await waitFor(() => expect(getState().settings?.text_model_name).toBe("qwen3-4b"));
+    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(1));
+    expect(body(calls(f, "POST", "/api/jobs/j1/cleanup")[0][1])).toEqual({});
+  });
+
+  it("a second run with another pick sends the new values, and the run's own model never rewrites the default", async () => {
+    act(() => setStateForTests({ settings: SAVED }));
+    // first run: LM Studio → qwen3-4b; second: Ollama → llama3.2:3b (a re-run from ⋯ → Clean up again)
+    let run = 0;
+    const f = stub(
+      routes({
+        "POST /api/jobs/j1/cleanup": () => {
+          run += 1;
+          return run === 1
+            ? json(job({ cleanup: { ...CLEANUP, status: "done", provider: "lmstudio", model: "qwen3-4b" }, segments_cleaned: CLEANED }))
+            : json(job({ cleanup: { ...CLEANUP, status: "done", provider: "ollama", model: "llama3.2:3b" }, segments_cleaned: CLEANED }));
+        },
+      }),
+    );
+    render(<JobCard job={job()} onNew={() => {}} />);
+    openPicker();
+    fireEvent.click(await screen.findByRole("option", { name: /qwen3-4b/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(1));
+    // the copy exists now — and the same picker governs the ⋯ → Clean up again path
+    openPicker();
+    fireEvent.click(await screen.findByRole("option", { name: /llama3\.2:3b/ }));
+    expect(screen.getByRole("button", { name: /Text model for the clean-up: llama3\.2:3b, Ollama/ })).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Clean-up options" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Clean up again/ }));
+    await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(2));
+    expect(body(calls(f, "POST", "/api/jobs/j1/cleanup")[1][1])).toEqual({ source: "ollama", model: "llama3.2:3b" });
+    // the global setting is still what it was: a per-run pick is not a save
+    expect(getState().settings?.text_model_name).toBe("qwen2.5-7b-instruct");
+    expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(0);
+  });
+
+  it("while a run is in flight the trigger names that run's model and cannot be changed", async () => {
+    act(() => setStateForTests({ settings: SAVED }));
+    stub(
+      routes({
+        "POST /api/jobs/j1/cleanup": () =>
+          json(job({ cleanup: { ...CLEANUP, status: "running", progress: 0.2, batches_done: 2, provider: "lmstudio", model: "qwen3-4b" } })),
+      }),
+    );
+    render(<JobCard job={job()} onNew={() => {}} />);
+    openPicker();
+    fireEvent.click(await screen.findByRole("option", { name: /qwen3-4b/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    const trigger = await screen.findByRole("button", { name: /Text model for the clean-up: qwen3-4b, LM Studio/ });
+    expect(trigger).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Cleaning up/ })).toBeInTheDocument();
+  });
+});
+
+/**
+ * QA D4/D5 (27 Oct): the toolbar has no room for the picker at 701–760 px, and the picker's popover row layout
+ * used to exist only under `.cpair`. Both are CSS, so they are pinned here (the widths themselves are checked
+ * in a real browser).
+ */
+describe("change 46c: the toolbar picker's layout (QA D4/D5)", () => {
+  const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+  const narrow = css.slice(css.indexOf("@media (max-width: 760px) {\n  .acts.tb .tgrp-text {") - "@media (max-width: 760px) {".length);
+
+  it("gives the Text group and the picker their own row up to 760 px, so the button cannot spill", () => {
+    expect(narrow).toContain(".acts.tb .tgrp-text { flex: 1 1 auto; max-width: 100%; flex-wrap: wrap; }");
+    expect(narrow).toContain(".acts.tb .tgrp-text .pkwrap { flex: 1 1 100%; }");
+    expect(narrow).toContain(".acts.tb .tgrp-text .cpick { max-width: none; width: 100%; }");
+  });
+
+  it("shares the popover's stacked rows with the pair page, so a disabled row is not one cramped line", () => {
+    expect(css).toContain(".pkpop.cpop .pkl li.off { display: grid;");
+    expect(css).toContain(".pkpop.cpop .pkl li.off small { display: block;");
+    expect(css).not.toContain(".cpair .pkpop .pkl li.off");
   });
 });

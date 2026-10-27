@@ -6,7 +6,7 @@ import { modelLabelOf } from "../components/Cleanup";
 import { CleanupFoot, CleanupGrid, CleanupStrip, CleanupToolbar, audioLine } from "../components/CleanupPair";
 import { MenuButton } from "../components/ExportBar";
 import { Icon } from "../components/Icons";
-import { TextModelPickButton, defaultPatch, overrideOf, type PickValue } from "../components/TextModelPick";
+import { TextModelPickButton, defaultPatch, overrideOf, savedPick as savedPickOf, type PickValue } from "../components/TextModelPick";
 import {
   cleanupFraction,
   cleanupProgress,
@@ -79,30 +79,25 @@ export function CleanupPage({ jobId }: { jobId: string }) {
   const empty = !!job && segments.length === 0 && !hasCopy;
   const rows = useMemo(() => pairRows(segments, cleanedSegs, cleanup?.edited_idx), [segments, cleanedSegs, cleanup?.edited_idx]);
 
-  // The saved Text model — the picker opens here (A7) and a run uses it until the owner picks another.
-  const savedPick: PickValue | null = useMemo(() => {
-    const src = settings?.text_model_source;
-    if (!src) return null;
-    // W4: the Built-in's saved value is its **card key** (`builtin.model`), never the shared `model` id —
-    // `text_model_name` still holds the last LM Studio/Ollama model, and must never be shown as "Built-in · …".
-    const model = src === "builtin" ? builtin?.model ?? "" : settings?.text_model_name ?? "";
-    return { source: src, model, provider_id: settings?.text_model_provider_id ?? null };
-  }, [settings, builtin]);
+  // The saved Text model — the picker opens here (A7). S1 (review C1): built by the **shared** `savedPick()`,
+  // so this page and the job page can never drift; a `provider_id` belongs to the cloud source only.
+  const savedPick: PickValue | null = useMemo(() => savedPickOf(settings, builtin), [settings, builtin]);
   /**
    * While a run is in flight the trigger names **that run's** model, not the picker's next choice. The run
    * row is the honest source (a re-run does not rewrite the copy's `provider`/`model`, #46f); `inFlight` is
    * the pick this page started, and the saved pick is the fallback for a page opened before the run log lands.
    */
   const activeRun = runs.find((r) => r.status === "running") ?? null;
+  /**
+   * The run's **value** (its model id) and its own **label** are kept apart: the picker matches rows against
+   * the value, so a Built-in run marks its row current instead of slipping to the first LM Studio model (QA D1).
+   */
   const runPick: PickValue | null = running
-    ? inFlight ?? (activeRun?.source ? { source: activeRun.source, model: activeRun.model_label ?? activeRun.model ?? "" } : null) ?? savedPick
+    ? inFlight ?? (activeRun?.source ? { source: activeRun.source, model: activeRun.model ?? activeRun.model_label ?? "" } : null) ?? savedPick
     : null;
   const triggerPick = running ? runPick : pick ?? savedPick;
   /** What the header's Model trigger shows (W4: the Built-in's row label, never its card key). */
-  const shownPick = useMemo<PickValue>(
-    () => (triggerPick ? { source: triggerPick.source, model: modelLabelOf(triggerPick, builtin), provider_id: triggerPick.provider_id ?? null } : { source: "lmstudio", model: "" }),
-    [triggerPick, builtin],
-  );
+  const triggerLabel = running && activeRun?.model_label ? activeRun.model_label : modelLabelOf(triggerPick, builtin) || triggerPick?.model || "";
 
   /**
    * W4: the Built-in is named by the worker's own row label (`qwen2.5-3b-instruct`), not by its card key —
@@ -349,7 +344,7 @@ export function CleanupPage({ jobId }: { jobId: string }) {
         <span className="note left">{audioLine(job)}</span>
         <span className="end cmpacts">
           <span className="ml" aria-hidden="true">Model</span>
-          <TextModelPickButton value={shownPick} disabled={running} onPick={chooseModel} openSignal={openPicker} />
+          <TextModelPickButton value={triggerPick} label={triggerLabel} disabled={running} onPick={chooseModel} openSignal={openPicker} />
           {showPrimary && (
             <button ref={primaryRef} type="button" className="btn sm primary" disabled={busy} onClick={askRun}>
               {busy ? <span className="spin" aria-hidden="true" /> : <Icon name="spark" />}

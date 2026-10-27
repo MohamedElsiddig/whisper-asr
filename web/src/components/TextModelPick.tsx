@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { useStore } from "../api/store";
-import type { Provider, TextModelPatch, TextModelPick as Pick, TextModelProbe, TextModelSource } from "../api/types";
+import type { Provider, Settings, TextModelPatch, TextModelPick as Pick, TextModelProbe, TextModelSource } from "../api/types";
 import { fmtCtx, fmtGB } from "../lib/format";
 import { usable } from "../lib/providers";
 import { useHostPlatform } from "../lib/platform";
-import { normaliseProbe, normaliseState, SOURCE_IDS, SOURCE_LABEL, type TextModelFull } from "../lib/textmodel";
-import type { BuiltinModelRow } from "../lib/vram";
+import { cloudProvider, normaliseProbe, normaliseState, SOURCE_IDS, SOURCE_LABEL, type TextModelFull } from "../lib/textmodel";
+import type { BuiltinModelRow, BuiltinState } from "../lib/vram";
 import { Icon } from "./Icons";
 
 /**
@@ -47,6 +47,37 @@ type Row =
 
 const same = (p: PickValue, q: PickValue | null) =>
   !!q && p.source === q.source && p.model === q.model && (p.provider_id ?? null) === (q.provider_id ?? null);
+
+/**
+ * Does this **row** hold the current pick? Same as `same`, with one backend rule added (W1): a cloud pick saved
+ * as "First saved provider" carries no `provider_id`, yet the backend runs it on `cloudProvider(providers, null)`
+ * (the `is_default` provider). That row's own id must still count as current, or no row got the ✓ and Enter
+ * started with whichever provider happened to be first in the list.
+ */
+function holds(row: PickValue, pick: PickValue | null, providers: Provider[] | null): boolean {
+  if (!pick) return false;
+  if (pick.source === "cloud" && !pick.provider_id) {
+    if (row.source !== "cloud") return false;
+    const def = cloudProvider(providers, null);
+    // No provider list to resolve against: the same model id is all there is to compare.
+    return def ? row.provider_id === def.id : row.model === pick.model;
+  }
+  return same(row, pick);
+}
+
+/**
+ * S1 (review, C1): **the** saved Text model as a picker value — shared by the job page (`useCleanup`) and the
+ * pair page, so the two can never drift again. The Built-in's saved value is its **card key** (`builtin.model`),
+ * never the shared `model` id (`text_model_name` still holds the last LM Studio/Ollama model, W4), and a
+ * `provider_id` belongs to the **cloud** source only: a stale one kept with a local saved source made every row
+ * fail `same()` — no ✓, and Enter silently switched the run to the first LM Studio row.
+ */
+export function savedPick(settings: Settings | null | undefined, builtin: BuiltinState | null | undefined): PickValue | null {
+  const src = settings?.text_model_source;
+  if (!src) return null;
+  const model = src === "builtin" ? builtin?.model ?? "" : settings?.text_model_name ?? "";
+  return { source: src, model, provider_id: src === "cloud" ? settings?.text_model_provider_id ?? null : null };
+}
 
 /** `Built-in · Qwen3.5-2B` — the trigger's own label (source + model). */
 export const pickLabel = (p: PickValue | null): { src: string; model: string } => ({
@@ -108,7 +139,7 @@ function sourceRows(
   state: TextModelFull | null,
   probes: Partial<Record<TextModelSource, TextModelProbe | null>>,
   providers: Provider[] | null,
-  pick: PickValue,
+  pick: PickValue | null,
   label: string,
   probing: boolean,
 ): Row[] {
@@ -133,7 +164,8 @@ function sourceRows(
           model: m.id,
           label: m.name && m.name !== m.id ? m.name : m.id,
           sub: m.name && m.name !== m.id ? m.id : null,
-          meta: fmtCtx(m.context_tokens) || null,          badge: pick.source === id && pick.model === m.id ? "suggested" : undefined,
+          meta: fmtCtx(m.context_tokens) || null,
+          badge: pick?.source === id && pick.model === m.id ? "suggested" : undefined,
         });
       }
       if (!probe?.models.length)
@@ -158,12 +190,21 @@ function sourceRows(
 
 export function TextModelPickButton({
   value,
+  label,
   disabled,
   onPick,
   openSignal = 0,
 }: {
-  /** What the next run will use (the saved model until the owner changes it here). */
-  value: PickValue;
+  /**
+   * The pick the next run uses — the value rows are matched against (the Built-in's **card key**, `"3b"`).
+   * `null` when nothing is saved yet: the trigger then reads the neutral `Text model · choose…` (D2/QA).
+   */
+  value: PickValue | null;
+  /**
+   * What the trigger prints in place of the pick's own model — the Built-in's row label
+   * (`qwen2.5-3b-instruct`) rather than its key (QA D1: the display name and the pick value are two things).
+   */
+  label?: string;
   /** A run is in flight: the trigger names that run's model and cannot be changed. */
   disabled?: boolean;
   onPick: (pick: PickValue, makeDefault: boolean) => void;
@@ -176,7 +217,13 @@ export function TextModelPickButton({
   const uid = useId();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
-  const [act, setAct] = useState(0);
+  /**
+   * The highlighted row. `null` = follow the **current** pick (the ✓ row), so Enter keeps it; an arrow key
+   * pins an index. It is derived on every render rather than stored as a synced index: the local probes land
+   * a moment after the saved state, and a stored index used to point at whichever row took that slot after the
+   * list grew — Enter then picked a different source than the ✓ (QA D1).
+   */
+  const [act, setAct] = useState<number | null>(null);
   const [makeDefault, setMakeDefault] = useState(false);
   const [state, setState] = useState<TextModelFull | null>(null);
   const [probes, setProbes] = useState<Partial<Record<TextModelSource, TextModelProbe | null>>>({});
@@ -186,6 +233,7 @@ export function TextModelPickButton({
   const btn = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
 
   const load = useCallback(
     async (refresh = false) => {
@@ -208,22 +256,39 @@ export function TextModelPickButton({
     [settings, platform],
   );
 
-  const close = useCallback((focus = true) => {
+  const close = useCallback(() => {
     setOpen(false);
     setQ("");
     setMakeDefault(false);
-    if (focus) btn.current?.focus();
+    setAct(null);
+    // Every close path — Escape, a pick, the backdrop, a click elsewhere — hands the trigger back
+    // (QA D3: focus used to be dropped on BODY by the outside-click path). A disabled trigger cannot take
+    // focus, so a popover that closes while a run owns it leaves focus alone (W2).
+    const b = btn.current;
+    if (b && !b.disabled) b.focus({ preventScroll: true });
   }, []);
 
   useEffect(() => {
-    if (openSignal > 0) setOpen(true);
-  }, [openSignal]);
+    // W2: `Choose a model` (the notes / failed states) must not open a picker the run has disabled — the
+    // trigger showed "this run's model" and could not be changed, yet the popover opened over it.
+    if (openSignal > 0 && !disabled) setOpen(true);
+  }, [openSignal, disabled]);
 
   useEffect(() => {
     if (!open) return;
     if (!state) void load();
+    setAct(null); // a fresh open follows the current pick again (A7), never the last arrow position
     input.current?.focus({ preventScroll: true });
-    const out = (e: MouseEvent) => !wrap.current?.contains(e.target as Node) && close(false);
+    const out = (e: MouseEvent) => {
+      if (wrap.current?.contains(e.target as Node)) return;
+      close();
+      // The browser gives focus to whatever was clicked right after `mousedown`; a click on plain text or
+      // the background would leave it on BODY, so the trigger takes it back (a real button keeps its own).
+      window.setTimeout(() => {
+        const a = document.activeElement;
+        if (!a || a === document.body) btn.current?.focus({ preventScroll: true });
+      }, 0);
+    };
     document.addEventListener("mousedown", out);
     return () => document.removeEventListener("mousedown", out);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -261,35 +326,67 @@ export function TextModelPickButton({
 
   const picks = useMemo(() => rows.filter((r): r is Extract<Row, { kind: "model" }> => r.kind === "model" && !r.disabled), [rows]);
   const n = picks.length;
+  /** Where the current pick sits in the list right now (`-1` when the search hides it). */
+  const current = picks.findIndex((r) => holds({ source: r.source, model: r.model, provider_id: r.provider_id }, value, providers));
+  const active = Math.min(act ?? Math.max(0, current), Math.max(0, n - 1));
 
   useEffect(() => {
-    if (!open) return;
-    const i = picks.findIndex((r) => same({ source: r.source, model: r.model, provider_id: r.provider_id }, value));
-    setAct(Math.max(0, i));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, picks.length]);
-
-  useEffect(() => {
-    const el = list.current?.querySelector<HTMLElement>(`#${CSS.escape(`${uid}-o${act}`)}`);
+    const el = list.current?.querySelector<HTMLElement>(`#${CSS.escape(`${uid}-o${active}`)}`);
     el?.scrollIntoView?.({ block: "nearest" });
-  }, [act, uid]);
+  }, [active, uid]);
 
   const choose = (p: PickValue) => {
     onPick(p, makeDefault);
     close();
   };
 
+  /**
+   * QA D3: Escape closes from **anywhere** in the popover, and Tab stays inside it. The handler lives on the
+   * popover, so it fires while the search field, the `Make it my default` tick, the Refresh button or the
+   * Close button holds focus — the input no longer owns the keys.
+   */
+  const stops = () => {
+    // `a[href]`, never `[href]`: SVG `<use href>` matches the latter and cannot take focus, which made Tab
+    // look stuck on one control in a real browser (found in the QA D3 browser check).
+    const nodes = [...(pop.current?.querySelectorAll<HTMLElement>('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])') ?? [])].filter(
+      (el) => !(el as HTMLButtonElement).disabled,
+    );
+    // jsdom has no layout, so every element reports no box: there, keep the DOM order as written. In a real
+    // browser this drops the desktop-hidden sheet Close button from the cycle.
+    const laid = nodes.filter((el) => el.getClientRects().length > 0);
+    return laid.length ? laid : nodes;
+  };
+
   const onKey = (e: React.KeyboardEvent) => {
-    if (e.key === "ArrowDown") setAct((a) => (a + 1) % Math.max(n, 1));
-    else if (e.key === "ArrowUp") setAct((a) => (a - 1 + Math.max(n, 1)) % Math.max(n, 1));
-    else if (e.key === "Enter" && picks[act]) choose({ source: picks[act].source, model: picks[act].model, provider_id: picks[act].provider_id });
-    else if (e.key === "Escape") close();
-    else if (e.key === "Tab") close(false);
+    // QA D3: Escape closes from anywhere in the popover — the search field, the tick, Refresh or Close.
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+      return;
+    }
+    if (e.key === "Tab") {
+      // A trap, not a close: Tab wraps inside the popover so focus never wanders into the toolbar behind it.
+      e.preventDefault();
+      const list_ = stops();
+      if (!list_.length) return;
+      const i = list_.indexOf(document.activeElement as HTMLElement);
+      const next = e.shiftKey ? (i <= 0 ? list_.length - 1 : i - 1) : i === -1 || i === list_.length - 1 ? 0 : i + 1;
+      list_[next]?.focus();
+      return;
+    }
+    // The rest of the shortcuts belong to the search field; Enter on the tick or on Refresh must do the
+    // button's own job, never pick the active row.
+    if ((e.target as HTMLElement | null)?.getAttribute("role") !== "combobox") return;
+    if (e.key === "ArrowDown") setAct((a) => ((a ?? Math.max(0, current)) + 1) % Math.max(n, 1));
+    else if (e.key === "ArrowUp") setAct((a) => ((a ?? Math.max(0, current)) - 1 + Math.max(n, 1)) % Math.max(n, 1));
+    else if (e.key === "Enter" && picks[active]) choose({ source: picks[active].source, model: picks[active].model, provider_id: picks[active].provider_id });
     else return;
     e.preventDefault();
   };
 
-  const label = pickLabel(value);
+  const trigger = pickLabel(value);
+  /** QA D1/D2: the name on the trigger is the display label, never the value used to match rows. */
+  const name = label || value?.model || "";
   let pickIndex = -1;
   const listId = `${uid}-list`;
 
@@ -302,19 +399,19 @@ export function TextModelPickButton({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-disabled={disabled || undefined}
-        aria-label={`Text model for the clean-up: ${label.model || "none"}, ${label.src}`}
+        aria-label={`Text model for the clean-up: ${name || "none"}, ${trigger.src}`}
         disabled={disabled}
         onClick={() => (open ? close() : setOpen(true))}
       >
-        <span className="src">{label.src}</span>
+        <span className="src">{trigger.src}</span>
         <span className="sep" aria-hidden="true">·</span>
-        <span className="nm">{label.model || "choose…"}</span>
+        <span className="nm">{name || "choose…"}</span>
         <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
       </button>
       {open && (
         <>
-          <div className="pkback on" onMouseDown={() => close(false)} aria-hidden="true" />
-          <div className="pkpop" role="dialog" aria-label="Text model for this clean-up">
+          <div className="pkback on" onMouseDown={() => close()} aria-hidden="true" />
+          <div ref={pop} className="pkpop cpop" role="dialog" aria-modal="true" aria-label="Text model for this clean-up" onKeyDown={onKey}>
             <div className="sh">
               <b>Text model</b>
               <button type="button" className="iconbtn" aria-label="Close" onClick={() => close()}>
@@ -330,16 +427,15 @@ export function TextModelPickButton({
                 aria-expanded="true"
                 aria-controls={listId}
                 aria-autocomplete="list"
-                aria-activedescendant={picks[act] ? `${uid}-o${act}` : undefined}
+                aria-activedescendant={picks[active] ? `${uid}-o${active}` : undefined}
                 aria-label="Search models"
                 placeholder="Search models…"
                 value={q}
                 spellCheck={false}
                 onChange={(e) => {
                   setQ(e.target.value);
-                  setAct(0);
+                  setAct(null);
                 }}
-                onKeyDown={onKey}
               />
               <kbd>↑↓ Enter Esc</kbd>
             </div>
@@ -374,7 +470,7 @@ export function TextModelPickButton({
                       </li>
                     );
                   const idx = r.disabled ? -1 : ++pickIndex;
-                  const selected = same({ source: r.source, model: r.model, provider_id: r.provider_id }, value);
+                  const selected = holds({ source: r.source, model: r.model, provider_id: r.provider_id }, value, providers);
                   if (r.disabled)
                     return (
                       <li key={r.key} className="off" aria-disabled="true">
@@ -392,7 +488,7 @@ export function TextModelPickButton({
                       id={`${uid}-o${idx}`}
                       role="option"
                       aria-selected={selected}
-                      className={idx === act ? "act" : undefined}
+                      className={idx === active ? "act" : undefined}
                       onMouseEnter={() => setAct(idx)}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => choose({ source: r.source, model: r.model, provider_id: r.provider_id })}

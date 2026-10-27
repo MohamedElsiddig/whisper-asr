@@ -16,6 +16,7 @@ import type {
 } from "../api/types";
 import { CleanupPage } from "../pages/CleanupPage";
 import { defaultPatch } from "../components/TextModelPick";
+import { normaliseBuiltin } from "../lib/vram";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -467,6 +468,36 @@ describe("change 46c/46i: the per-run model", () => {
     expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(0);
   });
 
+  it("a saved Built-in is the current row and Enter keeps it (QA D1 — the shared component)", async () => {
+    const BUILTIN = {
+      available: true,
+      band: "room",
+      models: [{ key: "3b", id: "text-qwen2.5-3b-q4", label: "qwen2.5-3b-instruct", installed: true, size_bytes: 2 * 1024 ** 3 }],
+      model: "3b",
+      loaded: null,
+    };
+    act(() => setStateForTests({ settings: { ...SETTINGS, text_model_source: "builtin" } as unknown as Settings, builtinText: normaliseBuiltin(BUILTIN) }));
+    stub(
+      tmRoutes({
+        "GET /api/textmodel": () => json({ ...tmState(), builtin: BUILTIN }),
+        "GET /api/textmodel/models?source=lmstudio": () =>
+          json(probe("lmstudio", { running: true, models: [{ id: "qwen2.5-7b-instruct", name: "Qwen2.5 7B", context_tokens: 32768, loaded: true }] })),
+      }),
+    );
+    render(<CleanupPage jobId="j1" />);
+    await screen.findByText(/Cleaned by/);
+    const trigger = await screen.findByRole("button", { name: /Text model for the clean-up: qwen2\.5-3b-instruct, Built-in/ });
+    fireEvent.click(trigger);
+    const opts = await screen.findAllByRole("option");
+    // the saved Built-in is the one marked current (the row matches on its card key, not its label)
+    expect(opts.filter((o) => o.getAttribute("aria-selected") === "true")).toHaveLength(1);
+    const selected = opts.find((o) => o.getAttribute("aria-selected") === "true")!;
+    expect(selected).toHaveTextContent("qwen2.5-3b-instruct");
+    // Enter with the saved pick keeps Built-in rather than silently switching source
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search models" }), { key: "Enter" });
+    expect(screen.getByRole("button", { name: /Text model for the clean-up: qwen2\.5-3b-instruct, Built-in/ })).toBeInTheDocument();
+  });
+
   it("Make it my default is the only thing that writes the global Text model", async () => {
     const f = stub(tmRoutes({ "PUT /api/textmodel": () => json(tmState({ source: "lmstudio", model: "qwen3-4b" })) }));
     render(<CleanupPage jobId="j1" />);
@@ -532,6 +563,122 @@ describe("change 46c/46i: the per-run model", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send and clean up" }));
     await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(1));
     expect(body(calls(f, "POST", "/api/jobs/j1/cleanup")[0][1])).toEqual({ confirm_cloud: true });
+  });
+});
+
+/**
+ * Review 27 Oct (before commit): C1 — both pages build the saved pick through **one** shared `savedPick()`, so a
+ * stale `text_model_provider_id` kept with a local/built-in source cannot break the row match again. W1 — a cloud
+ * pick saved as "First saved provider" (`provider_id: null`) marks the row the backend would actually use. W2 — a
+ * run in flight locks the picker, so `Choose a model` must not open it.
+ */
+describe("review 27 Oct: the saved pick, the default provider, the locked picker", () => {
+  const BUILTIN = {
+    available: true,
+    band: "room",
+    models: [{ key: "3b", id: "text-qwen2.5-3b-q4", label: "qwen2.5-3b-instruct", installed: true, size_bytes: 2 * 1024 ** 3 }],
+    model: "3b",
+    loaded: null,
+  };
+  const ANTHROPIC: Provider = {
+    id: "anthropic",
+    kind: "anthropic",
+    label: "Anthropic",
+    base_url: null,
+    model: "claude-3-5-sonnet",
+    has_key: true,
+    key_hint: "sk-ant-…",
+    is_default: false,
+    enabled: true,
+    last_test: null,
+  };
+  /** The pair page's own reads (job + runs) plus the picker's state and its two local probes. */
+  const routes = (over: Record<string, Route> = {}) => ({
+    ...doneRoutes(),
+    "GET /api/textmodel": () => json({ ...tmState(), builtin: BUILTIN }),
+    "GET /api/textmodel/models?source=lmstudio": () =>
+      json(probe("lmstudio", { running: true, models: [{ id: "qwen2.5-7b-instruct", name: "Qwen2.5 7B", context_tokens: 32768, loaded: true }] })),
+    "GET /api/textmodel/models?source=ollama": () => json(probe("ollama")),
+    ...over,
+  });
+  const selected = async () => (await screen.findAllByRole("option")).filter((o) => o.getAttribute("aria-selected") === "true");
+  const enter = () => fireEvent.keyDown(screen.getByRole("combobox", { name: "Search models" }), { key: "Enter" });
+
+  it("C1: a stale cloud provider_id with a saved Built-in still marks the Built-in row, and Enter keeps it", async () => {
+    act(() =>
+      setStateForTests({
+        settings: { ...SETTINGS, text_model_source: "builtin", text_model_provider_id: "openai" } as unknown as Settings,
+        builtinText: normaliseBuiltin(BUILTIN),
+      }),
+    );
+    stub(routes());
+    render(<CleanupPage jobId="j1" />);
+    await screen.findByText(/Cleaned by/);
+    fireEvent.click(await screen.findByRole("button", { name: /Text model for the clean-up: qwen2\.5-3b-instruct, Built-in/ }));
+    const rows = await selected();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("qwen2.5-3b-instruct");
+    enter();
+    // the pick is unchanged: still Built-in, never the first LM Studio model
+    expect(screen.getByRole("button", { name: /Text model for the clean-up: qwen2\.5-3b-instruct, Built-in/ })).toBeInTheDocument();
+  });
+
+  it("C1: a stale cloud provider_id with a saved LM Studio model still marks that model, and Enter keeps it", async () => {
+    act(() =>
+      setStateForTests({
+        settings: { ...SETTINGS, text_model_source: "lmstudio", text_model_name: "qwen2.5-7b-instruct", text_model_provider_id: "openai" } as unknown as Settings,
+      }),
+    );
+    stub(routes());
+    render(<CleanupPage jobId="j1" />);
+    await screen.findByText(/Cleaned by/);
+    fireEvent.click(await screen.findByRole("button", { name: /Text model for the clean-up: qwen2\.5-7b-instruct, LM Studio/ }));
+    const rows = await selected();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("qwen2.5-7b-instruct");
+    enter();
+    expect(screen.getByRole("button", { name: /Text model for the clean-up: qwen2\.5-7b-instruct, LM Studio/ })).toBeInTheDocument();
+  });
+
+  it("W1: a cloud pick with no provider_id marks the is_default provider — the one the backend would use", async () => {
+    // Anthropic is first in the list; OpenAI is the default, so the ✓ must be OpenAI's row.
+    act(() =>
+      setStateForTests({
+        settings: { ...SETTINGS, text_model_source: "cloud", text_model_name: "gpt-4o-mini", text_model_provider_id: null } as unknown as Settings,
+        providers: [ANTHROPIC, OPENAI],
+      }),
+    );
+    stub(routes());
+    render(<CleanupPage jobId="j1" />);
+    await screen.findByText(/Cleaned by/);
+    fireEvent.click(await screen.findByRole("button", { name: /Text model for the clean-up: gpt-4o-mini, Cloud/ }));
+    const rows = await selected();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("OpenAI");
+    expect(rows[0]).not.toHaveTextContent("Anthropic");
+    enter();
+    // Enter keeps the provider the backend would have used (no silent switch to the first in the list)
+    expect(screen.getByRole("button", { name: /Text model for the clean-up: gpt-4o-mini, Cloud/ })).toBeInTheDocument();
+  });
+
+  it("W2: while a run owns the trigger, `Choose a model` does not open the locked picker", async () => {
+    act(() => setStateForTests({ settings: SETTINGS }));
+    stub(
+      doneRoutes({
+        "GET /api/jobs/j1": () =>
+          json(
+            job({
+              segments_cleaned: CLEANED,
+              cleanup: { ...CLEANUP, status: "running", copy: { ...COPY, ready: false, reason: "qwen2.5-3b-instruct isn't on this machine any more." } },
+            }),
+          ),
+      }),
+    );
+    render(<CleanupPage jobId="j1" />);
+    const choose = await screen.findByRole("button", { name: "Choose a model" });
+    expect(screen.getByRole("button", { name: /Text model for the clean-up/ })).toBeDisabled();
+    fireEvent.click(choose);
+    expect(screen.queryByRole("dialog", { name: "Text model for this clean-up" })).toBeNull();
   });
 });
 

@@ -1895,6 +1895,23 @@ table.dt td.muted { color: var(--muted); }
 .acts.tb .tgrow { display: none; }
 .acts.tb .tgrp-docs { margin-left: auto; }
 .acts.tb .tgrp-text { min-width: 0; }
+/*
+  Change 46c (owner, 27 Oct): the per-run text model picker sits in the Text group, so **Clean up transcript**
+  and **Clean up again** use the picked model instead of the saved one — the same choice and copy as the pair
+  page's header (`#/cleanup/{id}`), at toolbar size.
+*/
+.acts.tb .tgrp-text .pkwrap { flex: 0 0 auto; }
+.acts.tb .tgrp-text .cpick { display: inline-flex; align-items: center; gap: 6px; height: 31px; max-width: 250px;
+  padding: 0 7px 0 10px; border: 1px solid var(--btn-border); border-radius: var(--r-ctl);
+  background: var(--surface); font-size: 12px; font-weight: 600; color: var(--text);
+  box-shadow: var(--btn-shadow); cursor: pointer; white-space: nowrap; }
+.acts.tb .tgrp-text .cpick:hover:not(:disabled) { background: var(--inset); border-color: color-mix(in srgb, var(--btn-border) 70%, var(--text)); }
+.acts.tb .tgrp-text .cpick:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.acts.tb .tgrp-text .cpick[aria-expanded=true] { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.acts.tb .tgrp-text .cpick .src { font-weight: 500; color: var(--muted); }
+.acts.tb .tgrp-text .cpick .nm { overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 11.5px; font-feature-settings: normal; }
+.acts.tb .tgrp-text .cpick .i { color: var(--muted); flex: none; }
+.acts.tb .tgrp-text .cpick:disabled { color: var(--faint); background: var(--inset); box-shadow: none; cursor: not-allowed; }
 .cl-btn .i { width: 13px; height: 13px; }
 .cl-btn .cnt { font-family: var(--mono); font-size: 11.5px; font-feature-settings: normal; opacity: .85; }
 .clsw { font-size: 12px; font-weight: 500; color: var(--text-2); white-space: nowrap; }
@@ -1937,11 +1954,28 @@ table.dt td.muted { color: var(--muted); }
   .acts.tb .tgrp { flex-wrap: wrap; min-width: 0; max-width: 100%; }
   .acts.tb .seg.vt { flex: 1 1 auto; }
   .acts.tb .seg.vt button { flex: 1; padding: 0 9px; font-size: 12.5px; }
+  /* the per-run picker takes its own row, full width, at the toolbar's 40 px touch height */
+  .acts.tb .tgrp-text .pkwrap { flex: 1 1 100%; }
+  .acts.tb .tgrp-text .cpick { height: 40px; max-width: none; width: 100%; }
+  .acts.tb .tgrp-text .cpick .sep { display: none; }
+  .acts.tb .tgrp-text .cpick .nm { flex: 1 1 auto; }
   .acts.tb .tgrp-docs .split { width: 100%; }
   .acts.tb .tgrp-docs .split > .btn:first-child { flex: 1 1 auto; }
   .cunote { padding: 10px 14px; }
   .cunote .btn { flex: 1 1 auto; }
   .cunote .sp { display: none; }
+}
+/*
+  Change 46c (QA D4): between 701 and 760 px the Text group cannot hold the Original/Cleaned switch, the pair
+  link, the model picker and *Clean up transcript* on one row — the button used to spill past the card edge.
+  The group takes the full width it is given and lays its own children out in rows; the picker gets a row.
+*/
+@media (max-width: 760px) {
+  .acts.tb .tgrp-text { flex: 1 1 auto; max-width: 100%; flex-wrap: wrap; }
+  .acts.tb .tgrp-text .pkwrap { flex: 1 1 100%; }
+  .acts.tb .tgrp-text .cpick { max-width: none; width: 100%; }
+  /* the groups sit on their own rows here, so a 1 px rule would dangle beside the picker */
+  .acts.tb .tsep { display: none; }
 }
 /* change 37: the no-model hint sits under its field, like the mockup */
 .tm .tmsub { flex-basis: 100%; }
@@ -2217,18 +2251,23 @@ table.dt td.muted { color: var(--muted); }
 /* The picker: 460 px popover, right-aligned under the trigger; the phone keeps the shared bottom sheet. */
 .cpair .pkwrap { position: relative; }
 .cpair .pkwrap .pkpop { left: auto; right: 0; width: 460px; }
-.cpair .pkpop .grp { display: flex; align-items: center; gap: 8px; padding: 8px 8px 3px;
+/*
+  The popover's own rows (`.cpop`, the Text model picker only — the transcription model picker keeps the
+  compact `.pkl li` line). Shared by the pair page's header and the transcript toolbar, so a **disabled**
+  model row there stacks like an enabled one instead of wrapping onto one cramped line (QA D5).
+*/
+.pkpop.cpop .grp { display: flex; align-items: center; gap: 8px; padding: 8px 8px 3px;
   font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
-.cpair .pkpop .grp .gst { margin-left: auto; font-size: 10.5px; font-weight: 500; letter-spacing: 0;
+.pkpop.cpop .grp .gst { margin-left: auto; font-size: 10.5px; font-weight: 500; letter-spacing: 0;
   text-transform: none; color: var(--muted); white-space: nowrap; }
-.cpair .pkpop .pkl li.off { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start;
+.pkpop.cpop .pkl li.off { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start;
   gap: 8px; padding: 7px 8px; border-radius: var(--r-chip); color: var(--faint); font-size: 12px; cursor: not-allowed; }
-.cpair .pkpop .pkl li.off small { display: block; font-size: 11px; color: var(--faint); }
-.cpair .pkpop .pkl li.off em { display: block; font-style: normal; font-size: 11px; color: var(--muted); }
-.cpair .pkpop .pkl li.off b { font-weight: 600; }
-.cpair .pkpop .merr { padding: 8px 12px; font-size: 12px; }
-.cpair .pkpop .pkft .chk { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--text-2); cursor: pointer; margin: 0; }
-.cpair .pkpop .pkft .chk input { width: 15px; height: 15px; margin: 0; accent-color: var(--primary); }
+.pkpop.cpop .pkl li.off small { display: block; font-size: 11px; color: var(--faint); }
+.pkpop.cpop .pkl li.off em { display: block; font-style: normal; font-size: 11px; color: var(--muted); }
+.pkpop.cpop .pkl li.off b { font-weight: 600; }
+.pkpop.cpop .merr { padding: 8px 12px; font-size: 12px; }
+.pkpop.cpop .pkft .chk { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--text-2); cursor: pointer; margin: 0; }
+.pkpop.cpop .pkft .chk input { width: 15px; height: 15px; margin: 0; accent-color: var(--primary); }
 
 /* The run log (46d, A3): a popover under the strip's run link. */
 .cpair .cstrip .runs { position: relative; }
@@ -2316,5 +2355,5 @@ table.dt td.muted { color: var(--muted); }
   .cpair .cunote .btn { height: 44px; font-size: 12.5px; }
   .cpair .cunote .iconbtn { min-width: 44px; min-height: 44px; }
   .cpair .cprog .stop { height: 44px; }
-  .cpair .pkpop .pkft .chk { min-height: 40px; }
+  .pkpop.cpop .pkft .chk { min-height: 40px; }
 }

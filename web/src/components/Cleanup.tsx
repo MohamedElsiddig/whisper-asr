@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
-import { loadDetail, upsertJob, useStore } from "../api/store";
+import { loadBuiltinText, loadDetail, loadSettings, upsertJob, useStore } from "../api/store";
 import type { CleanedSegment, Cleanup, Job, JobDetail } from "../api/types";
 import {
   cloudAskText,
@@ -9,9 +9,9 @@ import {
   normaliseCleanup,
   type SegmentDiff,
 } from "../lib/cleanup";
-import { cloudLabel } from "../lib/textmodel";
+import { cloudLabel, isTextSource } from "../lib/textmodel";
 import type { BuiltinState } from "../lib/vram";
-import type { PickValue } from "./TextModelPick";
+import { defaultPatch, overrideOf, savedPick as savedPickOf, type PickValue } from "./TextModelPick";
 import { Icon } from "./Icons";
 
 /**
@@ -73,6 +73,14 @@ export interface CleanupController {
   note: CleanupNote | null;
   /** Only when Show changes is on (built once from the backend's per-line diff). */
   diff: SegmentDiff | null;
+  /**
+   * Change 46c: what the picker shows — the **value** it matches rows against (the Built-in's card key, so its
+   * row is the current one, QA D1) and the **name** it prints (the Built-in's row label, or the running run's
+   * model while one is in flight, so the button never claims a choice the run did not use).
+   */
+  picker: { value: PickValue | null; label: string };
+  /** `Make it my default` is the one act that writes the global Text model (`PUT /api/textmodel`). */
+  choose: (pick: PickValue, makeDefault: boolean) => void;
   start: () => void;
   /** Opens the inline "Remove the cleaned text?" confirm. */
   remove: () => void;
@@ -91,13 +99,16 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export function useCleanup(job: JobDetail): CleanupController {
   const settings = useStore((s) => s.settings);
   const providers = useStore((s) => s.providers);
+  const builtinText = useStore((s) => s.builtinText);
   const [cleanup, setCleanup] = useState<Cleanup | null>(job.cleanup ?? null);
   const [cleaned, setCleaned] = useState<CleanedSegment[] | null>(job.segments_cleaned ?? null);
   const [mode, setMode] = useState<CleanupMode>("original");
   const [showChanges, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** Change 46c: the owner's pick for the **next** run only; `null` = the saved Text model (A7). */
+  const [pick, setPick] = useState<PickValue | null>(null);
   const [confirm, setConfirm] = useState<"remove" | "cloud" | null>(null);
-  const [notice, setNotice] = useState<{ kind: "nomodel" | "blocked" | "loadErr" | "removeErr" | "cleanedLoading"; detail?: string } | null>(null);
+  const [notice, setNotice] = useState<{ kind: "nomodel" | "blocked" | "loadErr" | "removeErr" | "cleanedLoading" | "pickErr"; detail?: string } | null>(null);
   const [dismissed, setDismissed] = useState<"done" | "failed" | null>(null);
   const alive = useRef(true);
   const pollId = useRef<number | null>(null);
@@ -121,6 +132,7 @@ export function useCleanup(job: JobDetail): CleanupController {
     setMode("original");
     setShow(false);
     setBusy(false);
+    setPick(null);
     setConfirm(null);
     setNotice(null);
     setDismissed(null);
@@ -196,6 +208,29 @@ export function useCleanup(job: JobDetail): CleanupController {
     if (cleanup?.status === "running") schedule(job.id);
   }, [cleanup?.status, job.id, schedule]);
 
+  /**
+   * Change 46c (A7), S1: the saved Text model is where the picker opens, and the run's model until the owner
+   * changes it here — built by the **shared** `savedPick()` so the job page and the pair page cannot drift.
+   */
+  const savedPick = useMemo(() => savedPickOf(settings, builtinText), [settings, builtinText]);
+  /** The run in flight, as the backend recorded it (the honest source: the picker's pick may be newer). */
+  const runPick = useMemo<PickValue | null>(
+    () =>
+      cleanup?.status === "running" && cleanup.provider && isTextSource(cleanup.provider)
+        ? { source: cleanup.provider, model: cleanup.model ?? "" }
+        : null,
+    [cleanup?.status, cleanup?.provider, cleanup?.model],
+  );
+  const nextPick = pick ?? savedPick;
+  const triggerPick = runPick ?? nextPick;
+  /** What the trigger prints: the Built-in's row label, never its card key (`modelLabelOf`, W4). */
+  const pickerLabel = useMemo(() => (triggerPick ? modelLabelOf(triggerPick, builtinText) || triggerPick.model : ""), [triggerPick, builtinText]);
+  // The Built-in's row label comes from the app's block (`/api/textmodel`), read on demand only.
+  const builtinWanted = triggerPick?.source === "builtin";
+  useEffect(() => {
+    if (builtinWanted && !builtinText) void loadBuiltinText();
+  }, [builtinWanted, builtinText]);
+
   const run = useCallback(
     async (confirmCloud = false) => {
       setConfirm(null);
@@ -208,7 +243,9 @@ export function useCleanup(job: JobDetail): CleanupController {
       }
       setBusy(true);
       try {
-        const res: Job = await api.cleanup(job.id, confirmCloud);
+        // Change 46c: the pick goes in the start body only — an untouched picker sends nothing and the
+        // backend keeps using the saved Text model. Nothing here writes the global setting.
+        const res: Job = await api.startCleanup(job.id, { pick: overrideOf(nextPick, savedPick), confirmCloud });
         if (!alive.current) return;
         const c = normaliseCleanup(res.cleanup);
         if (c) setCleanup(c);
@@ -235,8 +272,28 @@ export function useCleanup(job: JobDetail): CleanupController {
         setCleanup({ status: "failed", progress: 0, batches: 0, batches_done: 0, failed_batches: 0, lines_changed: 0, words_changed: 0, provider: null, model: null, error: errText(e), sec: null, created_at: "", mode: "original", lines_edited: 0 });
       }
     },
-    [job.id, mode, schedule],
+    [job.id, mode, schedule, nextPick, savedPick],
   );
+
+  /**
+   * Change 46c: picking a model never writes anything. `Make it my default` (off by default) is the one act
+   * that saves the global Text model, with the picker's existing default path (`defaultPatch`).
+   */
+  const choose = useCallback((p: PickValue, makeDefault: boolean) => {
+    setPick(p);
+    setDismissed(null);
+    if (!makeDefault) return;
+    void (async () => {
+      try {
+        await api.saveTextModel(defaultPatch(p));
+        await loadSettings();
+        // The Built-in's saved key lives in its block, so re-read it: the next saved pick must be the new one.
+        if (p.source === "builtin") await loadBuiltinText(true);
+      } catch (e) {
+        if (alive.current) setNotice({ kind: "pickErr", detail: errText(e) });
+      }
+    })();
+  }, []);
 
   const loadCleaned = useCallback(async () => {
     setNotice({ kind: "cleanedLoading" });
@@ -268,10 +325,10 @@ export function useCleanup(job: JobDetail): CleanupController {
 
   const start = useCallback(() => {
     if (busy) return;
-    // Cloud asks every time (D3), even when the Wording switch is on.
-    if (settings?.text_model_source === "cloud") setConfirm("cloud");
+    // Cloud asks every time (D3) — for the model this run would use, not only the saved one.
+    if (nextPick?.source === "cloud") setConfirm("cloud");
     else void run();
-  }, [busy, settings?.text_model_source, run]);
+  }, [busy, nextPick, run]);
 
   const remove = useCallback(async () => {
     setBusy(true);
@@ -318,9 +375,11 @@ export function useCleanup(job: JobDetail): CleanupController {
     [remove, run, dismiss, flip, start, loadCleaned],
   );
 
+  /** The run a consent step would send with: the chosen pick when it is cloud, else the saved one (D3). */
+  const cloudPick = nextPick?.source === "cloud" ? nextPick : savedPick;
   const cloudTitle = cloudAskText(
     job.segments ?? [],
-    cloudLabel(providers, settings?.text_model_provider_id, settings?.text_model_name),
+    cloudLabel(providers, cloudPick?.provider_id, cloudPick?.model),
   );
 
   const note: CleanupNote | null = (() => {
@@ -346,6 +405,12 @@ export function useCleanup(job: JobDetail): CleanupController {
       return {
         tone: "err",
         text: `Couldn't remove the cleaned text.${notice.detail ? ` ${notice.detail}` : ""}`,
+        actions: ["dismiss"],
+      };
+    if (notice?.kind === "pickErr")
+      return {
+        tone: "err",
+        text: `Couldn't save that as your default.${notice.detail ? ` ${notice.detail}` : ""}`,
         actions: ["dismiss"],
       };
     // Change 39: a saved line edit makes the cleaned copy out of date. It stays viewable and exportable,
@@ -397,6 +462,8 @@ export function useCleanup(job: JobDetail): CleanupController {
     busy,
     note,
     diff,
+    picker: { value: triggerPick, label: pickerLabel },
+    choose,
     start,
     remove: () => setConfirm("remove"),
     flip,

@@ -304,13 +304,8 @@ export const api = {
   textModelBuiltinUnload: () => req<unknown>("/api/textmodel/builtin/unload", { method: "POST" }),
   textModelBuiltinDelete: (model?: string) =>
     req<unknown>(`/api/textmodel/builtin/model${model ? `?model=${encodeURIComponent(model)}` : ""}`, { method: "DELETE" }),
-  // P3.8 · S5 (change 38): clean up a finished transcript, read its state, drop the cleaned copy, and say
-  // which copy the exports/documents use. 409 when no text model is set up; cloud needs confirm_cloud.
-  cleanup: (id: string, confirmCloud = false) =>
-    req<Job>(
-      `/api/jobs/${encodeURIComponent(id)}/cleanup`,
-      confirmCloud ? json("POST", { confirm_cloud: true }) : { method: "POST" },
-    ),
+  // P3.8 · S5 (change 38): a clean-up is started with a **per-run** model (change 46c) — `startCleanup` is
+  // the only start path, since the pick must travel with the request and never as a separate write.
   /**
    * Change 46c: start a run with a **per-run** model. The override never writes the global Text model
    * setting (only `Make it my default` → `saveTextModel` does), and `base_url` is not accepted per run.

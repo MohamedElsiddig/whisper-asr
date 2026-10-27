@@ -11,6 +11,7 @@ import { useNow } from "../lib/useNow";
 import { supportsCallAudio } from "../lib/recorder";
 import { Speaker } from "./Recorder";
 import { ViewToggle, type TranscriptView } from "./Transcript";
+import { TextModelPickButton } from "./TextModelPick";
 import { defaultProvider, initials, usable } from "../lib/providers";
 import { hrefFor } from "../lib/router";
 import { isInstalled, MODELS, modelKeyOf, otherModel, useWorkerModels } from "../lib/models";
@@ -538,6 +539,12 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
                     </a>
                   </>
                 )}
+                {/*
+                  Change 46c: the text model for **this run** — the same picker as the pair page's header, and
+                  the same per-run choice "Generate documents" makes for its provider. It opens on the saved
+                  Text model (A7) and shows the running run's own model while one is in flight.
+                */}
+                <TextModelPickButton value={cleanup.picker.value} label={cleanup.picker.label} onPick={cleanup.choose} disabled={running} />
                 {running ? (
                   <button type="button" className="btn sm cl-btn" aria-disabled="true">
                     <span className="spin" aria-hidden="true" />
