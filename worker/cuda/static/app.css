@@ -119,6 +119,12 @@ body.dark .btn.primary { color: #07101f; }
 .authrow.ok { color: var(--ok-ink); }
 .authrow.warn { color: var(--warn); }
 .authrow.bad { color: var(--bad); }
+/* W2: sign out of the app-issued session — small, in the Access row, only when the cookie is the credential. */
+.authout { margin-left: auto; font: inherit; font-weight: 600; color: var(--muted); background: none; border: 0;
+  padding: 2px 6px; border-radius: 7px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.authout:hover { color: var(--text); background: var(--surface-2); }
+.authout:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 1px; }
+.authout[disabled] { opacity: .55; cursor: default; }
 .raillink { display: flex; align-items: center; gap: 7px; padding: 7px 6px; border-radius: 8px; color: var(--muted); text-decoration: none; font-size: 12px; font-weight: 550; }
 .raillink:hover { background: var(--surface-2); color: var(--text); }
 .raillink svg { width: 13px; height: 13px; }

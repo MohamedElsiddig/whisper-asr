@@ -129,6 +129,12 @@ function productFiles(dir: string): string[] {
 describe("no main-app link hardcodes a host or port (owner request, 27 Oct 2026)", () => {
   const root = resolve(process.cwd(), "src");
   const files = productFiles(root).map((path) => ({ path, text: readFileSync(path, "utf8") }));
+  /**
+   * 27 Oct 2026: the worker dashboard is the one deliberate new-tab affordance. Its url comes back from the API
+   * (a one-time ticket), so the file must never be able to name an app or worker address itself — asserted below.
+   */
+  const NEW_TAB = new Set(["lib/dashboard.ts"]);
+  const rel = (p: string) => p.slice(root.length + 1).split("\\").join("/");
 
   it("found the product code to scan (the scan itself is honest)", () => {
     expect(files.length).toBeGreaterThan(40);
@@ -147,10 +153,20 @@ describe("no main-app link hardcodes a host or port (owner request, 27 Oct 2026)
   it("nothing navigates the app with a reload or an absolute in-app URL", () => {
     for (const { path, text } of files) {
       expect(text, path).not.toMatch(/location\.href\s*=[^=]/);
-      expect(text, path).not.toMatch(/location\.assign\(|location\.replace\(/);
       expect(text, path).not.toMatch(/href=["'{`]+https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1\])/i);
       expect(text, path).not.toMatch(/href=\{[^}]*location\.origin/);
+      // Opening a tab, or pointing one at a url, is allowed in exactly one file (see NEW_TAB above).
+      if (NEW_TAB.has(rel(path))) continue;
+      expect(text, path).not.toMatch(/location\.assign\(|location\.replace\(/);
       expect(text, path).not.toMatch(/window\.open\(/);
     }
+  });
+
+  it("the one new-tab affordance only opens a url the API handed it", () => {
+    const dash = files.find((f) => rel(f.path) === "lib/dashboard.ts");
+    expect(dash, "lib/dashboard.ts").toBeTruthy();
+    // The only navigation is the caller's url, never a literal address.
+    expect(dash!.text).toMatch(/export function openInNewTab\(tab: Window \| null, url: string\)/);
+    expect(dash!.text).not.toMatch(/stt\.local|:8010\b|:9000|https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1\])/i);
   });
 });

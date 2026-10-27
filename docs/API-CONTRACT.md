@@ -602,9 +602,10 @@ use it, so pasting the token in System → Workers makes them work unchanged.
   **raw** path (decoded, never collapsed): `/models/../../../static/unload` is *not* public even though
   `normpath()` would make it look like `/static/unload`.
 - **The dashboard shell stays public on purpose:** `/` and `/static/*` load without a token so the page
-  renders; its own API calls answer 401. (`/favicon.ico` is exempt from the check too, but the worker serves no
-  favicon, so it answers `404`.) There is no token field on the dashboard yet (#50 wires the
-  console side); use `curl -H 'X-Worker-Token: …'` until then.
+  renders; its own API calls answer 401, and the page asks for the token (kept in that browser only) or uses the
+  app-issued session below. (`/favicon.ico` is exempt from the check too, but the worker serves no favicon, so it
+  answers `404`.) `/dashboard` — the session exchange — is public as well: the signed ticket in its query is its
+  own credential.
 - **Empty `WORKER_TOKEN` on the CUDA worker = the old unauthenticated mode**, logged once at startup with
   the risk named. It must never be the default on a shared network.
 - **Short tokens: accepted here, refused by the native worker.** The CUDA worker enforces any non-empty token
@@ -638,6 +639,76 @@ use it, so pasting the token in System → Workers makes them work unchanged.
 - **Deliberate break (owner-approved 2026-10-26):** clients that send **no** credential now get 401 — the
   worker dashboard's own API calls, an unauthenticated Hermes config, older scripts. Clients that send the token
   in either form keep working.
+
+### Worker dashboard session (`POST /api/workers/{id}/dashboard-ticket`, built 2026-10-27)
+
+Owner decision 2026-10-27 (approved option 1): the owner never copies `WORKER_TOKEN` into the worker's dashboard.
+The app already holds the token for each worker row, so it signs a **60 s, single-use ticket** and the worker
+trades it for an **HttpOnly cookie**.
+
+**App side** (the Workers page's "Open worker dashboard" action calls this):
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| POST | `/api/workers/{id}/dashboard-ticket` | — | `{dashboard_url, expires_in: 60, worker: {id, name}}` |
+
+- `POST`, not `GET`: the answer is a bearer secret, so it must never be cached or prefetched. The response also
+  carries `Cache-Control: no-store`. The body holds the **ticket**, never `WORKER_TOKEN`.
+- Only an `openai_compatible` row with a stored token can be signed for. A native row answers `409 this worker has
+  no dashboard`; a row with no token answers `409 this worker has no token, so the app cannot sign a dashboard
+  session`; an unknown row `404`; a row whose URL cannot be opened — a non-http(s) scheme, or a netloc with no
+  host such as `http://:9000/v1` (which `POST /api/workers` accepts), or a non-numeric port — answers `422
+  worker url must be an http(s) URL`. Every answer, refusals included, carries `Cache-Control: no-store`. The
+  app's own GPU row (`GPU_WORKER_URL`, `http://host.docker.internal:9000/v1`) falls back to `WORKER_TOKEN`
+  from `.env`, exactly like `seed_local_cuda_token`.
+- `dashboard_url` is the worker's origin as the **browser** must reach it: the row's scheme/port are kept, and a
+  container/loopback host (`host.docker.internal`, `127.0.0.1`, `localhost`) is replaced by the host the request
+  came in on (`X-Forwarded-Host`, else `Host`). A row pointing at a real name (`http://192.168.1.50:9000/v1`)
+  keeps it. Form: `<origin>/dashboard?ticket=<ticket>`.
+- Ticket format (identical in `app/src/whisper_app/worker_dashboard.py` and `worker/cuda/server.py`):
+  `<b64url(json{v, wid, jti, exp})>.<b64url(HMAC-SHA256(key, body))>` with
+  `key = HMAC-SHA256(WORKER_TOKEN, "whisper-asr:worker-dashboard-ticket:v1")`. `wid` is the app's row id, `jti`
+  makes it single-use, `exp` is unix seconds. Because the key is that worker's own token, a ticket for worker A is
+  rejected by worker B.
+
+**Worker side** (public route — the ticket is its own credential):
+
+| Method | Path | Returns |
+|---|---|---|
+| GET | `/dashboard?ticket=…` | `302` to `/` + `Set-Cookie: whisper_worker_session=…`, or `401` with a clean page |
+| POST | `/dashboard/logout` | `302` to `/` + the same cookie with `Max-Age=0`, `Path=/` (sign out; no credential needed, so an expired session can still be cleared) |
+
+- Cookie attributes: `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age=43200` (12 h), `Secure` only when the request
+  is https (`X-Forwarded-Proto: https` counts). Its value is `{v, wid, exp}` signed with
+  `HMAC-SHA256(WORKER_TOKEN, "whisper-asr:worker-dashboard-session:v1")` — **no token inside**, and a different
+  label from the ticket, so a ticket can never be replayed as a cookie. **Rotating `WORKER_TOKEN` on the worker
+  revokes every session at once** (the cookie is signed with it), which is the answer when one may have leaked.
+- A ticket is spent on the first exchange (an in-memory `jti → exp` set, pruned on every exchange). That set is
+  **per process**: a restart, or a second uvicorn process, can redeem an unspent ticket again within its 60 s. A
+  second use, an expired or tampered ticket, or a ticket signed for another worker → `401` and one page:
+  `Open the app to start a new session.` No token field, no echo of the ticket, `Cache-Control: no-store`.
+- The cookie is accepted as a credential **in addition to** `X-Worker-Token` / `Authorization: Bearer` on every
+  worker API route, and only on that worker. It carries the same authority as the token for the management routes.
+  Because a cookie is ambient — `SameSite=Lax` stops a cross-*site* form but not one from another port on the same
+  host, which is the same site — **every non-GET/HEAD request authenticated by the cookie must also be
+  same-origin**: the browser must send `Sec-Fetch-Site: same-origin`, or an `Origin` equal to the worker's own, and
+  a request with neither is refused `403 {"error": "cross-origin request refused"}` (no-store). The dashboard's own
+  `fetch` qualifies; token/`curl` clients are unaffected (no browser attaches those headers for them), and
+  `/dashboard/logout` follows the same rule when it carries a session.
+- `GET /api/stats` gains `session: true|false` — additive, `true` when the session cookie was on the request and
+  authenticated it (also when a token was sent too); `false` when only a token authenticated that request, so the
+  page can say "Signed in".
+- The ticket never reaches a log: `_RedactTickets` (a `uvicorn.access` filter, installed when the module is
+  imported, so `python server.py` and `uvicorn server:app` are both covered)
+  rewrites `/dashboard?ticket=…` to plain `/dashboard` before the line is formatted. The app's own access line is
+  the path only (`POST /api/workers/<id>/dashboard-ticket`; the ticket is in the body).
+- Without `WORKER_TOKEN` on the worker nothing is exchanged: `/dashboard` answers `302` to `/` and every API route
+  is already open.
+
+**External clients (Hermes, scripts) use the app, not the worker.** Point them at `https://app.local/v1` (or the
+app's LAN address on `:8010`): the app holds the worker token, the queue, the access password and the model
+choice, and forwards to the worker. Direct `:9000` access with the token — or with this session — is for the
+dashboard and advanced/manual use.
 
 ### CUDA worker: `DELETE /models/{model_id}` — remove a model from disk (#48, worker + app passthrough built 2026-10-26)
 

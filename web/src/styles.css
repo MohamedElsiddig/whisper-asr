@@ -612,6 +612,10 @@ table.dt td.msg { text-align: center; color: var(--muted); height: 80px; white-s
 .pedit .lab { font-size: 12px; color: var(--muted); }
 .prov li.editing { background: color-mix(in srgb, var(--primary-soft) 45%, transparent); }
 .perr { padding: 0 13px 10px 64px; color: var(--red); font-size: 12px; font-weight: 500; }
+/* 27 Oct 2026: "Open worker dashboard" — the one line that says why a row's action is disabled, and the one-time
+   link when the browser blocked the tab. Both sit under that row only. */
+.whint { padding: 0 13px 10px; margin: 0; font-size: 12px; color: var(--muted); }
+.whint a { color: var(--primary); font-weight: 600; }
 .padd { padding: 10px 13px; }
 .prov > li.padd { border-bottom: 0; }
 .pcustom { display: grid; grid-template-columns: minmax(140px, .8fr) minmax(220px, 1.4fr) minmax(160px, 1fr) minmax(220px, 1.2fr) auto; gap: 10px 12px; align-items: end; padding: 12px 13px; }
@@ -814,7 +818,7 @@ pre, code, .ptext, .mono, .path { font-variant-ligatures: none; font-feature-set
 .mbanner .mt .merr, .wsub .mt .merr { color: var(--red); font-weight: 600; }
 .mbanner code, .wsub code { font: 500 12px var(--mono); }
 .mbanner .pbar, .wsub .pbar { max-width: 520px; margin-top: 6px; background: var(--surface); }
-.wrow { display: grid; grid-template-columns: minmax(240px, 1.4fr) minmax(140px, .8fr) minmax(150px, .8fr) minmax(240px, 1.4fr) 92px 220px; align-items: center; gap: 14px; padding: 10px 13px; min-height: 56px; }
+.wrow { display: grid; grid-template-columns: minmax(240px, 1.4fr) minmax(140px, .8fr) minmax(150px, .8fr) minmax(240px, 1.4fr) 92px minmax(220px, auto); align-items: center; gap: 14px; padding: 10px 13px; min-height: 56px; }
 .wname { min-width: 0; }
 .wname b { font-size: 13px; font-weight: 600; }
 .ktag { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; margin-left: 8px; border-radius: var(--r-pill); border: 1px solid var(--border); background: var(--inset); font-size: 10.5px; font-weight: 600; color: var(--muted); vertical-align: 1px; white-space: nowrap; }
@@ -843,9 +847,14 @@ pre, code, .ptext, .mono, .path { font-variant-ligatures: none; font-feature-set
 .route legend { float: left; margin-right: 6px; padding: 0; color: var(--text); font-weight: 600; font-size: 12.5px; }
 .route .radio { font-size: 12.5px; }
 table.dt td.muted { color: var(--muted); }
-@media (max-width: 1180px) {
+@media (max-width: 1480px) {
+  /* 27 Oct 2026: the actions column is four buttons now (Test · Dashboard · Edit · Remove) and sizes to its
+     content; the six-column row needs ~1180px of card, i.e. a ~1460px window once the sidebar and page padding
+     are taken out. Below that the row keeps the two-line layout it already used under 1180px. */
   .wrow { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
   .wrow .wdev { grid-column: 1 / -1; }
+}
+@media (max-width: 1180px) {
   .wform { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 700px) {
@@ -853,6 +862,7 @@ table.dt td.muted { color: var(--muted); }
   .mbanner { flex-wrap: wrap; margin-bottom: 12px; } .mbanner .btn { width: 100%; }
   .wrow { padding: 12px 14px; }
   .wrow .pacts { grid-column: 1 / -1; justify-content: flex-start; }
+  .whint { padding: 0 14px 12px; }
   .wsub { margin: 0 14px 14px; } .wsub .btn { margin-left: 0; width: 100%; }
   .fl .field, .fl .sel { height: 40px; }
   .fl .seg { align-self: stretch; } .fl .seg button { flex: 1; }

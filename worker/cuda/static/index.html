@@ -26,7 +26,10 @@
 
     <div class="railsec">
       <span class="label">Access</span>
-      <div class="authrow" id="auth-row"><i class="dot"></i><span id="auth-text">Checking…</span></div>
+      <div class="authrow" id="auth-row"><i class="dot"></i><span id="auth-text">Checking…</span>
+        <!-- W2: only while the app-issued session is the credential; clears the HttpOnly cookie the page cannot. -->
+        <button type="button" class="authout" id="signout-btn" hidden title="Sign out of the dashboard session">Sign out</button>
+      </div>
     </div>
 
     <div class="rail-spacer"></div>
@@ -69,6 +72,8 @@
         <div class="tokenpanel-actions">
           <button type="button" class="btn primary" id="token-save">Save token</button>
           <button type="button" class="btn quiet" id="token-clear">Forget token</button>
+          <!-- W2: the rail's Access row is hidden on a phone, so the session's Sign out lives here too. -->
+          <button type="button" class="btn quiet" id="signout-panel" hidden>Sign out</button>
         </div>
       </div>
     </header>

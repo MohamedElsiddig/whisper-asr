@@ -9,6 +9,8 @@
   /* #50 S0: the worker wants WORKER_TOKEN on every API call; this browser keeps it locally and never
      puts it in a URL. The page polls itself so the owner never has to refresh (owner rule, 2026-10-27). */
   const TOKEN_KEY = "whisper-asr-worker-token";
+  const SESSION_NOTICE_KEY = "whisper-asr-session-notice";   // per-tab, so a reload does not repeat the toast
+  const LOGOUT_PATH = "/dashboard/logout";                   // W2: the worker drops the HttpOnly session cookie
   const APP_KEY = "whisper-asr-app-url";
   const THEME_KEY = "asr-theme";
   const STATS_MS = 500;          // /api/stats: 2 Hz (owner, 2026-10-27)
@@ -26,6 +28,7 @@
 
   const state = {
     token: readStored(TOKEN_KEY),
+    session: false,              // the app issued a dashboard session cookie (no token to paste)
     auth: "checking",            // checking | ok | needed | rejected
     gateBusy: false,
     statsTimer: null, systemTimer: null, statsPromise: null, systemPromise: null,
@@ -194,9 +197,43 @@
     if (state.auth === "rejected") { kind = "bad"; text = "Token rejected"; }
     else if (state.auth === "needed") { kind = "warn"; text = "Token needed"; }
     else if (has) { kind = "ok"; text = "Token saved"; }
+    else if (state.session) { kind = "ok"; text = "Signed in"; }
     else if (state.auth === "ok") { text = "No token required"; }
     $("auth-row").className = "authrow" + (kind ? " " + kind : "");
+    paintSignOut();
     setText("auth-text", text);
+  }
+
+  /* W2: the session cookie is HttpOnly, so only the worker can drop it — the page offers the control while the
+     cookie is the credential. Two places, one action: the rail's Access row (desktop) and the token panel (the
+     rail, and with it the row, is hidden below 900 px). */
+  function paintSignOut() {
+    $("signout-btn").hidden = !state.session;
+    $("signout-panel").hidden = !state.session;
+  }
+
+  async function signOut() {
+    $("signout-btn").disabled = true;
+    $("signout-panel").disabled = true;
+    try {
+      // same-origin on purpose: the worker refuses a cookie-authenticated write it cannot place on this origin
+      await fetch(LOGOUT_PATH, { method: "POST", cache: "no-store", credentials: "same-origin" });
+    } catch { /* offline or blocked: the reload below is the honest next step */ }
+    location.reload();
+  }
+
+  /* The app-issued session (2026-10-27): the page was opened from the app, which handed the worker a one-time
+     ticket; the worker set an HttpOnly cookie this script cannot and need not read. /api/stats says
+     `session: true` when that cookie is the credential, and the page says "Signed in" instead of asking for a
+     token. Announced once per tab (sessionStorage), so a reload stays quiet. */
+  function noteSession() {
+    if (!state.session || state.token) return;
+    try {
+      if (sessionStorage.getItem(SESSION_NOTICE_KEY)) return;
+      sessionStorage.setItem(SESSION_NOTICE_KEY, "1");
+    } catch { /* private mode: the toast is cosmetic, the session still works */ }
+    toast("Dashboard session started — this browser needs no token.");
+    announce("Dashboard session started.");
   }
 
   function focusGate() {
@@ -264,6 +301,7 @@
     // A rejected paste stays "rejected" — the truth — until another credential is tried or forgotten. Without
     // this, the 500 ms tick that follows (now credential-less) would flip the gate back to "Token needed".
     const next = hasCredential || state.auth === "rejected" ? "rejected" : "needed";
+    state.session = false;                 // an expired session cookie is no credential at all
     if (state.systemTimer) {
       clearInterval(state.systemTimer);
       state.systemTimer = null;
@@ -376,8 +414,10 @@
       if (e.key === "Enter") { e.preventDefault(); submitToken(id); }
     });
   }
-  $("token-clear").addEventListener("click", async () => {
-    setToken("");
+  /* W2: sign out of the app-issued session, from either control (see paintSignOut). */
+  $("signout-btn").addEventListener("click", signOut);
+  $("signout-panel").addEventListener("click", signOut);
+  $("token-clear").addEventListener("click", async () => {    setToken("");
     $("token-input").value = "";
     setTokenMessage("");
     setAuth("needed");                     // forgotten on purpose: the next 401 is "needed", not "rejected"
@@ -525,6 +565,7 @@
     if (stats.status === 200) {
       state.statsOk = true;
       state.lastGoodAt = Date.now();
+      state.session = !!(stats.data && stats.data.session === true);
       setAuth("ok");
       try {
         paintStats(stats.data);
@@ -539,6 +580,7 @@
       state.statsFails = 0;                   // only a sample that was actually shown clears the streak
       paintLive();
       paintHealth();
+      noteSession();
       return "ok";
     }
     state.statsFails += 1;

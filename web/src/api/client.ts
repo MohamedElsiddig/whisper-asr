@@ -1,4 +1,4 @@
-import type { Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick } from "./types";
+import type { Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 
 export class ApiError extends Error {
@@ -223,6 +223,13 @@ export const api = {
   testWorker: (id: string) => req<WorkerTest>(`/api/workers/${encodeURIComponent(id)}/test`, { method: "POST" }),
   testWorkerDraft: (w: WorkerInput) => req<WorkerTest>("/api/workers/test", json("POST", w)),
   workerModels: (id: string) => req<{ models: string[] }>(`/api/workers/${encodeURIComponent(id)}/models`),
+  /**
+   * 27 Oct 2026 (owner decision): a one-time link to one worker's dashboard. POST — a GET could be cached or
+   * prefetched and would burn the single use. The answer holds the ticket only; never the token. Every click must
+   * ask again (the previous ticket is spent), so nothing here is memoised.
+   */
+  workerDashboardTicket: (id: string) =>
+    req<WorkerDashboardTicket>(`/api/workers/${encodeURIComponent(id)}/dashboard-ticket`, { method: "POST" }),
   setRouting: (r: Routing) => req<Routing>("/api/workers/routing", json("PUT", r)),
   cancelDownload: (id: string) => req<unknown>(`/api/workers/${encodeURIComponent(id)}/download/cancel`, { method: "POST" }),
   downloadModel: (id: string, modelId: string) => req<unknown>(`/api/workers/${encodeURIComponent(id)}/download`, json("POST", { model_id: modelId })),

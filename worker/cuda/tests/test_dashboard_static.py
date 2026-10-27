@@ -195,6 +195,33 @@ class DashboardShellTests(unittest.TestCase):
         self.assertEqual(JS.count('headers.set("X-Worker-Token"'), 1)
         self.assertIn('fetch(path,', JS)
 
+    def test_an_app_session_is_used_without_a_token_and_says_so(self):
+        """Owner decision 2026-10-27: the app hands over a session cookie, so the gate never appears."""
+        self.assertIn("session: false,", JS)
+        self.assertIn('stats.data.session === true', JS)
+        self.assertIn('text = "Signed in"', JS)
+        self.assertIn("function noteSession()", JS)
+        self.assertIn("Dashboard session started", JS)
+        self.assertIn("state.session = false;", JS)                 # a 401 clears it (the cookie expired)
+        # the session is never read or written by this script: it is HttpOnly by design
+        self.assert_absent("whisper_worker_session", JS, "the page script")
+        # the token gate and its field stay the fallback for a direct/advanced visit
+        self.assertIn('id="gate-input"', HTML)
+
+    def test_the_session_can_be_signed_out_from_the_access_row(self):
+        """W2: the cookie is HttpOnly, so the page offers a Sign out control that asks the worker to drop it."""
+        self.assertIn('id="signout-btn"', HTML)
+        self.assertRegex(HTML, r'(?s)id="auth-row".*?id="signout-btn"')  # in the Access row, not the header
+        self.assertIn("function paintSignOut()", JS)
+        self.assertIn('$("signout-btn").hidden = !state.session;', JS)  # only while the cookie is the credential
+        # the rail is hidden below 900 px, so the token panel carries the same action for a phone
+        self.assertRegex(HTML, r'(?s)id="token-panel".*?id="signout-panel"')
+        self.assertIn('$("signout-panel").hidden = !state.session;', JS)
+        self.assertIn('$("signout-panel").addEventListener("click", signOut);', JS)
+        self.assertIn('const LOGOUT_PATH = "/dashboard/logout";', JS)
+        self.assertIn("await fetch(LOGOUT_PATH, { method: \"POST\"", JS)
+        self.assertIn("location.reload();", JS)
+
     def test_status_is_announced_once_and_not_at_2_hz(self):
         self.assertIn('id="sr-status"', HTML)
         self.assertIn('aria-live="polite"', HTML)

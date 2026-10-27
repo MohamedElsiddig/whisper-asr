@@ -5,6 +5,7 @@ import type { Routing, WorkerInfo, WorkerInput, WorkerKind, WorkerTest } from ".
 import { fmtLeft, fmtProgressBytes, relTime } from "../lib/format";
 import { modelState, shortModelId, useDownloadLeft } from "../lib/modelState";
 import { downloadWorker, managedDefault, managedWorker, MODELS, missingModel, modelGb, setupMissing, shownWorkers, useRateLeft, useWorkerModels, type ModelNeed } from "../lib/models";
+import { dashboardAccess, newTab, openInNewTab } from "../lib/dashboard";
 import { isLinux, useHostPlatform } from "../lib/platform";
 import { Icon } from "./Icons";
 import { idsToModels, ModelCombo } from "./ModelPicker";
@@ -398,8 +399,12 @@ function WorkerForm({ initial, existing, onDone }: { initial?: WorkerInfo; exist
 function WorkerRow({ w }: { w: WorkerInfo }) {
   const [editing, setEditing] = useState(false);
   const [test, setTest] = useState<WorkerTest | null>(null);
-  const [busy, setBusy] = useState<"" | "test" | "default" | "remove">("");
+  const [busy, setBusy] = useState<"" | "test" | "default" | "remove" | "dash">("");
   const [err, setErr] = useState<string | null>(null);
+  // A blocked popup leaves the one-time link here, so the owner can still use it within its minute. It is the only
+  // place a ticket is ever put in the page, and it is dropped as soon as it is followed.
+  const [dashLink, setDashLink] = useState<{ url: string; sec: number } | null>(null);
+  const uid = useId();
   const ms = modelState(useStore((s) => s.health));                          // health = the default worker
   const settings = useStore((s) => s.settings);
   const views = useWorkerModels();
@@ -423,6 +428,33 @@ function WorkerRow({ w }: { w: WorkerInfo }) {
   const noSetup = useStore((s) => w.builtin && w.kind === "native" && setupMissing(s.health)) || w.status === "not_set_up";
   const sub = noSetup ? "run make setup-worker" : w.status === "offline" || w.status === "auth_failed" ? (w.last_seen_at ? `last seen ${relTime(w.last_seen_at)}` : "never seen") : latency != null ? `${Math.round(latency)} ms` : "";
   const dev = noSetup ? `${w.device ?? "this Mac"} · worker env not installed` : showModel && w.kind === "native" ? `${w.device ?? "this Mac"} · ${ms.kind === "downloading" ? "downloading model" : "model not downloaded"}` : w.model_line ?? ([w.device, w.model].filter(Boolean).join(" · ") || "—");
+  const dash = dashboardAccess(w);
+
+  /**
+   * Owner decision 2026-10-27: the worker's own statistics page, without ever handling its token. The tab is taken
+   * inside the click (an empty one — a popup opened after the `await` gets blocked), then pointed at the one-time
+   * link. A refusal closes that tab again and shows the server's sentence; a blocked popup offers the link once.
+   */
+  async function openDashboard() {
+    if (!dash.ok) return;
+    const tab = newTab();
+    setBusy("dash");
+    setErr(null);
+    setDashLink(null);
+    try {
+      const t = await api.workerDashboardTicket(w.id);
+      if (!openInNewTab(tab, t.dashboard_url)) setDashLink({ url: t.dashboard_url, sec: t.expires_in });
+    } catch (e) {
+      try {
+        tab?.close();
+      } catch {
+        /* already gone */
+      }
+      setErr(errText(e));
+    } finally {
+      setBusy("");
+    }
+  }
 
   return (
     <li className={editing ? "editing" : undefined}>
@@ -462,6 +494,19 @@ function WorkerRow({ w }: { w: WorkerInfo }) {
           <button type="button" className="btn sm" disabled={busy === "test"} onClick={() => run("test", async () => setTest(await api.testWorker(w.id)))}>
             {busy === "test" && <span className="spin" aria-hidden="true" />}Test
           </button>
+          <button
+            type="button"
+            className="btn sm"
+            aria-label={`Open worker dashboard for ${w.name}`}
+            disabled={!dash.ok || busy === "dash"}
+            aria-disabled={!dash.ok || undefined}
+            aria-describedby={!dash.ok ? `${uid}-why` : undefined}
+            title={dash.ok ? undefined : dash.why}
+            onClick={() => void openDashboard()}
+          >
+            {busy === "dash" && <span className="spin" aria-hidden="true" />}
+            <span aria-hidden="true">Dashboard</span>
+          </button>
           <button type="button" className="btn sm ghost" aria-expanded={editing} onClick={() => setEditing((e) => !e)} style={editing ? { color: "var(--primary)" } : undefined}>Edit</button>
           {!w.builtin && (
             <button
@@ -484,6 +529,14 @@ function WorkerRow({ w }: { w: WorkerInfo }) {
       </div>
       {test && !test.ok && <div className="perr" role="alert">✗ {test.error || "unreachable"}</div>}
       {test?.ok && <div className="wtest" role="status">{testText(test)}{test.device ? ` · ${test.device}` : ""}</div>}
+      {!dash.ok && <p className="whint" id={`${uid}-why`}>{dash.why}</p>}
+      {dashLink && (
+        <p className="whint" role="status">
+          Your browser blocked the new tab.{" "}
+          <a href={dashLink.url} target="_blank" rel="noopener noreferrer" onClick={() => setDashLink(null)}>Open the worker dashboard</a>{" "}
+          — the link works once, within {dashLink.sec < 120 ? `${dashLink.sec} seconds` : "a minute"}.
+        </p>
+      )}
       {err && <div className="perr" role="alert">{err}</div>}
       {showModel && <ModelBanner inline worker={w} />}
       {editing && (

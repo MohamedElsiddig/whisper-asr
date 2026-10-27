@@ -749,6 +749,16 @@ export interface WorkerTest {
   device?: string | null;
   error?: string | null;
 }
+/**
+ * Owner decision 2026-10-27: `POST /api/workers/{id}/dashboard-ticket`. The worker trades the one-time ticket in
+ * `dashboard_url` for an HttpOnly session cookie and redirects to `/`, so the token never reaches the console.
+ */
+export interface WorkerDashboardTicket {
+  dashboard_url: string;
+  /** Seconds the ticket stays redeemable (~60). It is single-use. */
+  expires_in: number;
+  worker: { id: string; name: string };
+}
 
 // ---- Change 27a (decision 29): host helper + "This machine" card. GET /api/host, POST /api/host/actions.
 export type HostWorkerState = "ready" | "not_set_up" | "setting_up" | "stopped" | "error";

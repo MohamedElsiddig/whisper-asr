@@ -1065,8 +1065,12 @@ class WorkerTest(unittest.TestCase):
         self.assertTrue(server._is_public_path("/"))
         self.assertTrue(server._is_public_path("/static/app.css"))
         self.assertTrue(server._is_public_path("/favicon.ico"))
+        # 2026-10-27: the session exchange — the ticket in the query is its own credential (see
+        # tests/test_dashboard_session.py); exactly this path, nothing below it.
+        self.assertTrue(server._is_public_path("/dashboard"))
         for path in ("/health", "/v1/models", "/api/system", "/config", "/docs", "/openapi.json",
                      "/static", "//static/app.css", "/x/static/app.css",
+                     "/dashboard/", "/dashboard/x", "/dashboard/../config",
                      # the raw path is judged, so these stay protected even though normpath() would say /static/…
                      "/static/../config", "/static/../../health", "/static/./app.css",
                      "/models/../../../static/unload",

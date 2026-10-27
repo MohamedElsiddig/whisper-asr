@@ -31,6 +31,11 @@ the mounted HuggingFace cache under `./models`).
 it the answer is `401 {"error": "unauthorized"}`. Unset = today's unauthenticated worker, logged as a risk
 at startup. See "Security" below.
 
+**Dashboard session (owner decision 2026-10-27):** you do not have to paste that token anywhere. Open the
+dashboard from the app: the app signs a 60-second single-use ticket and `GET /dashboard?ticket=…` trades it for
+an HttpOnly session cookie (12 h). The token field stays for a direct visit. Only the dashboard needs `:9000` —
+every other client (Hermes, scripts) should call the app on `https://app.local/v1`, which holds the token.
+
 ## Usage
 
 ```bash
@@ -74,7 +79,9 @@ area, no request log, no exports, no history. The page itself needs no token; th
   worker's in-flight reading (`/api/stats` → `active`), and `loading model` while the weights are still
   loading — no rate is invented. Finished values are always labelled with their window (`12.4× latest`,
   `peak 8.6× · last 30 finished jobs`), never as "now".
-- **Worker token.** With `WORKER_TOKEN` set the first `401` raises a full-card gate — `Worker token needed`,
+- **Worker token.** Normally you never see this: opened from the app, the page arrives with a session cookie
+  and says **Signed in** (see "Dashboard session"). A direct visit — or an expired 12 h session — falls back to
+  the token: with `WORKER_TOKEN` set the first `401` raises a full-card gate — `Worker token needed`,
   "This worker asks for its token before it reports anything. Paste it once — this browser remembers it." —
   with **Save token** (`Checking…`, or `Try again` after a rejection). A typed token stays a draft until the
   worker answers `200`; only then is it stored in this browser, in `localStorage` under
@@ -132,10 +139,32 @@ unchanged — these are **added**:
   few seconds old; `gpu_sampled_at` carries its real time so a stale tile is visible instead of trusted. The
   handler is `def`, so Starlette runs it in the threadpool: nothing here can block the event loop.
 - **The polls no longer fill the access log.** A `logging.Filter` on `uvicorn.access` (`_QuietPolls`, installed
-  before `uvicorn.run`) drops only `GET` + `200` on exactly `/api/stats` and `/api/system`; every 4xx/5xx,
+  when the module is imported, so `python server.py` and `uvicorn server:app` are both covered) drops only `GET`
+  + `200` on exactly `/api/stats` and `/api/system`; every 4xx/5xx,
   `/health`, `/v1/*`, uploads and every write still logs a line, and the log level is untouched. Without it
   the 2 Hz page would write ~7,200 lines an hour over everything that matters. The token travels in a
   header, so it cannot appear in an access line.
+- **Session instead of a pasted token (owner decision 2026-10-27).** Open the page from the app: the app signs a
+  60-second, single-use ticket for this worker (`POST /api/workers/{id}/dashboard-ticket`) and the browser lands
+  on `GET /dashboard?ticket=…`. That route verifies the HMAC (key derived from this worker's `WORKER_TOKEN`),
+  spends the ticket id so a reload or a shared link is refused, sets an **HttpOnly, SameSite=Lax, Path=/**
+  cookie (`whisper_worker_session`, 12 h, `Secure` only over https, no token inside) and 302s to `/`, so the
+  ticket never stays in the URL or the history. The page then says **Signed in** and its API calls ride on the
+  cookie; the token field stays as the fallback for a direct/advanced visit. A bad, expired or replayed ticket
+  gets one clean page — `Open the app to start a new session.` — and never echoes the ticket. The spent-ticket set
+  is **per process**: a restart or a second uvicorn process can redeem an unspent ticket within its 60 s.
+  `_RedactTickets` (the second `uvicorn.access` filter, installed at import) rewrites `/dashboard?ticket=…` to
+  `/dashboard` before it is formatted, so the ticket cannot reach the log.
+- **A cookie is ambient, so cookie writes must be same-origin.** `SameSite=Lax` stops a cross-*site* form but not
+  one from another port on this host (same site, different origin), and several management routes take no body
+  (`POST /text/unload`, `/download/cancel`, `/models/{id}/unload`, `/text/download/cancel`). So every non-GET/HEAD
+  request authenticated by the session cookie is refused `403` unless the browser sends `Sec-Fetch-Site:
+  same-origin` (what the page's own `fetch` sends) or an `Origin` equal to this worker's. Token and `curl` clients
+  are unaffected. `POST /dashboard/logout` (the Access row's **Sign out**) clears the cookie; rotating
+  `WORKER_TOKEN` revokes every session at once.
+- **External clients use the app, not this port.** Hermes STT, scripts and any other OpenAI client should point at
+  the app (`https://app.local/v1`) — the app holds `WORKER_TOKEN`, the queue and the model choice and forwards to
+  this worker. Direct `:9000` access with the token stays for the dashboard and advanced/manual use.
 - **Deploy.** The live `whisper-asr-api` container bind-mounts `server.py` **and `static/`** into `/work`, so
   a page edit is live on reload (no restart) and a `server.py` edit needs `docker restart whisper-asr-api`.
   A rebuilt or recreated container takes both from the image instead — the baked image still carries the old
@@ -144,6 +173,11 @@ unchanged — these are **added**:
   unauthenticated).
 
 ## Wiring Hermes to it
+
+**Point Hermes at the app, not at this port.** The app (`https://app.local/v1`, or its LAN address on `:8010`)
+holds `WORKER_TOKEN`, the queue and the model choice and forwards here, so Hermes needs **no** worker token and
+keeps working when the worker is restarted or the token rotated. The direct form below is for an advanced or
+standalone worker (no app in front of it); it needs the token and reaches `:9000` directly.
 
 `~/.hermes/config.yaml`:
 
@@ -195,7 +229,8 @@ and `api_key` may be any placeholder.
 - **Dashboard.** `/` and `/static/*` load without a token, deliberately: the page renders, notices the
   `401` and asks for the token (see "Dashboard" above), keeping it in that browser only. `/favicon.ico` is
   exempt from the check as well, but the worker serves no favicon, so it answers `404` (nothing loads
-  either way).
+  either way). `/dashboard` (the session exchange) is public too: the signed ticket in its query is its own
+  credential, and the route is what turns it into the cookie.
 - **App.** Nothing to paste on Linux: `GPU worker (this machine)` is the row the app registers for itself, and
   it is **filled** from `.env` `WORKER_TOKEN` on every boot (and when the row is created) **while it has no
   token** — see `WorkerStore.seed_local_cuda_token`. Two limits on purpose: a token somebody typed into that

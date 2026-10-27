@@ -39,6 +39,8 @@ transcription response's `evicted_text_model` tell the app when that happened.
 
 Dashboard surface:
   GET    /                          -> dashboard (static/index.html)
+  GET    /dashboard?ticket=…        -> trade an app-signed ticket for the session cookie, then 302 to `/`
+  POST   /dashboard/logout          -> sign out: drop the session cookie, then 302 to `/`
   POST   /api/jobs                  -> upload a recording, queue a transcription
   GET    /api/jobs?limit=50         -> request log (newest first)
   GET    /api/jobs/{id}             -> one job incl. segments
@@ -67,8 +69,22 @@ as `X-Worker-Token: <token>` or the OpenAI form `Authorization: Bearer <token>` 
 without it. `WHISPER_BIND` is the interface uvicorn binds (`0.0.0.0` keeps the app-container path working;
 `127.0.0.1` is loopback-only). Both empty/absent = the old unauthenticated worker, logged as a risk at
 startup — never weaken this back to a silent default.
+
+Dashboard sessions (owner decision 2026-10-27): the owner never copies `WORKER_TOKEN` into the page. The app
+signs a 60 s single-use ticket for one worker row and the browser opens `/dashboard?ticket=…`; that public
+route verifies the HMAC, spends the `jti`, sets an HttpOnly `whisper_worker_session` cookie (12 h, no token
+inside) and redirects to `/`. The cookie is accepted as a credential in addition to the token forms, and only
+on this worker. A cookie is ambient, so **every non-GET write it authenticates must be same-origin**
+(`Sec-Fetch-Site: same-origin`, else an `Origin` equal to this worker's own; none = 403), because another port
+on this host is the same *site* and `SameSite=Lax` would let an HTML form through. `POST /dashboard/logout`
+drops the cookie; rotating `WORKER_TOKEN` revokes every session. `?ticket=` is stripped from the access log by
+`_RedactTickets`. Direct `:9000` access is for
+the dashboard / advanced use; every other client (Hermes, scripts) should call the app on `/v1` instead, which
+holds the token.
 """
 import asyncio
+import base64
+import hashlib
 import hmac
 import json
 import logging
@@ -83,7 +99,7 @@ from urllib.parse import unquote
 
 import uvicorn
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 import modelcache
@@ -158,8 +174,12 @@ TOKEN_HEADER = "x-worker-token"
 # The native worker refuses a token shorter than this (`worker/worker.py` main). The CUDA worker accepts a
 # shorter one — refusing would take an existing worker offline mid-deploy — but says out loud that it is weak.
 MIN_TOKEN_CHARS = 16
-# Exactly these load without a token; everything else is an API route.
-PUBLIC_PATHS = ("/", "/favicon.ico")
+DASHBOARD_PATH = "/dashboard"                   # the session exchange (see "dashboard session" below)
+LOGOUT_PATH = "/dashboard/logout"               # W2: clears the session cookie, grants nothing
+# Exactly these load without a token; everything else is an API route. `/dashboard` is the session exchange:
+# it carries its own credential (the signed ticket) and must be reachable to turn it into a cookie; its
+# `/logout` only ever deletes a cookie, so it must also work once the session has expired.
+PUBLIC_PATHS = ("/", "/favicon.ico", DASHBOARD_PATH, LOGOUT_PATH)
 PUBLIC_PREFIXES = ("/static/",)
 # 401s are logged at most once per window: a client with the wrong token retries in a loop, and one line per
 # rejection would bury the rest of the log. The first rejection of a burst is always logged.
@@ -168,7 +188,8 @@ _auth_log = {"last": 0.0, "muted": 0}
 
 
 def _is_public_path(path: str) -> bool:
-    """True for the dashboard shell and its assets only (plus the favicon, which 404s).
+    """True for the dashboard shell and its assets only (plus the favicon, which 404s, and `/dashboard/logout`,
+    which only deletes a cookie).
 
     The **raw** path is judged, decoded but never collapsed, because that is what Starlette routes on:
     normalising first made `/models/../../../static/unload` look like `/static/unload`, i.e. public, while the
@@ -262,17 +283,201 @@ def _credentials(request: Request) -> list[str]:
     return values
 
 
+# ---------------------------------------------------------------- dashboard session (app-issued ticket)
+# Owner decision 2026-10-27 (option 1): the owner must never copy WORKER_TOKEN into the dashboard. The app holds
+# that token for this worker, signs a 60 s single-use ticket, and sends the browser to
+# `GET /dashboard?ticket=…`; that route proves the signature, refuses a second use, sets an HttpOnly session
+# cookie (no token inside) and 302s to `/` so the ticket never stays in the URL or the history.
+#
+# The wire format is the app's copy in `app/src/whisper_app/worker_dashboard.py` — keep the two in step:
+#     <b64url(json{v, wid, jti, exp})> "." <b64url(HMAC-SHA256(key, body))>
+#     ticket  key = HMAC-SHA256(WORKER_TOKEN, b"whisper-asr:worker-dashboard-ticket:v1")
+#     session key = HMAC-SHA256(WORKER_TOKEN, b"whisper-asr:worker-dashboard-session:v1")
+# Two labels, so a ticket can never be replayed as a cookie (or the other way round), and the key is derived
+# from *this* worker's own token, so a ticket signed for another worker fails here.
+
+SESSION_COOKIE = "whisper_worker_session"       # deliberately not the native worker's cookie name
+TICKET_LABEL = b"whisper-asr:worker-dashboard-ticket:v1"
+SESSION_LABEL = b"whisper-asr:worker-dashboard-session:v1"
+SESSION_TTL_S = 12 * 3600                       # one working day, then the owner opens the app again
+_SIGNED_MAX_LEN = 2048                          # a signed value is ~150 chars; refuse anything absurd first
+# Spent ticket ids, jti -> exp. Small (one per dashboard open), pruned on every exchange.
+_used_tickets: dict[str, float] = {}
+_used_lock = threading.Lock()
+
+
+def _b64e(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _b64d(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def _label_key(label: bytes) -> bytes | None:
+    """The HMAC key for one label, derived from this worker's token; None when no token is set."""
+    if not WORKER_TOKEN:
+        return None
+    return hmac.new(WORKER_TOKEN.encode("utf-8", "surrogateescape"), label, hashlib.sha256).digest()
+
+
+def _sign(label: bytes, payload: dict) -> str | None:
+    key = _label_key(label)
+    if key is None:
+        return None
+    body = _b64e(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+    return f"{body}.{_b64e(hmac.new(key, body.encode('ascii'), hashlib.sha256).digest())}"
+
+
+def _verify(label: bytes, value: str, now: float | None = None) -> dict | None:
+    """The payload of a signed value, or None for unsigned/tampered/malformed/expired input. Never raises."""
+    key = _label_key(label)
+    if key is None or not value or not isinstance(value, str) or len(value) > _SIGNED_MAX_LEN:
+        return None
+    body, dot, sig = value.partition(".")
+    if not dot or not body or not sig or "." in sig:
+        return None
+    expected = hmac.new(key, body.encode("ascii", "ignore"), hashlib.sha256).digest()
+    try:
+        given = _b64d(sig)
+    except (ValueError, TypeError):
+        return None
+    if not hmac.compare_digest(given, expected):
+        return None
+    try:
+        payload = json.loads(_b64d(body))
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    exp = payload.get("exp")
+    if not isinstance(exp, (int, float)) or exp < (time.time() if now is None else now):
+        return None
+    wid = payload.get("wid")
+    if not isinstance(wid, str) or not wid or len(wid) > 128:
+        return None
+    return payload
+
+
+def verify_ticket(value: str, now: float | None = None) -> dict | None:
+    """The ticket payload, only when it also carries a `jti` (what makes a replay impossible)."""
+    payload = _verify(TICKET_LABEL, value, now)
+    if payload is None:
+        return None
+    jti = payload.get("jti")
+    return payload if isinstance(jti, str) and 0 < len(jti) <= 128 else None
+
+
+def sign_session(wid: str, now: float | None = None, ttl: int = SESSION_TTL_S) -> str | None:
+    start = int(time.time() if now is None else now)
+    return _sign(SESSION_LABEL, {"v": 1, "wid": wid, "exp": start + int(ttl)})
+
+
+def verify_session(value: str, now: float | None = None) -> dict | None:
+    return _verify(SESSION_LABEL, value, now)
+
+
+def _consume_ticket(jti: str, exp: float, now: float | None = None) -> bool:
+    """True exactly once per `jti`. Expired entries are pruned on the way, so the set stays tiny."""
+    current = time.time() if now is None else now
+    with _used_lock:
+        for spent, until in [(k, v) for k, v in _used_tickets.items() if v < current]:
+            _used_tickets.pop(spent, None)
+        if jti in _used_tickets:
+            return False
+        _used_tickets[jti] = exp
+        return True
+
+
+def _dashboard_session(request: Request) -> dict | None:
+    """The verified session payload for this request (and `request.state` for the routes), or None."""
+    value = request.cookies.get(SESSION_COOKIE, "")
+    if not value:
+        return None
+    payload = verify_session(value)
+    if payload is not None:
+        request.state.dashboard_session = payload
+    return payload
+
+
+def _is_https(request: Request) -> bool:
+    """Whether the browser is on https, so the cookie may carry `Secure` (a proxy terminator counts)."""
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    return proto == "https" or request.url.scheme == "https"
+
+
+# Only these may be authenticated by a cookie alone; every other method must prove it is same-origin (W1).
+SAFE_METHODS = ("GET", "HEAD")
+
+
+def _own_origin(request: Request) -> str:
+    """This worker's origin as the browser sees it, or "" when the request names no host."""
+    scheme = "https" if _is_https(request) else request.url.scheme
+    host = (request.headers.get("host") or "").strip()
+    return f"{scheme}://{host}".lower() if host else ""
+
+
+def _same_origin(request: Request) -> bool:
+    """Whether the browser reports this request as coming from this very origin.
+
+    A session cookie is **ambient**: any page on this host — including another port, which is a different origin
+    but the same *site* — can submit a bodyless HTML form here, and `SameSite=Lax` does not stop that. So a
+    cookie-authenticated write is allowed only when the browser itself says `Sec-Fetch-Site: same-origin` (what
+    the dashboard's own `fetch` sends) or names this origin in `Origin`. No evidence at all is refused: an old
+    browser or one that strips the header is indistinguishable from a cross-site form. Token clients are not
+    affected — no browser attaches `X-Worker-Token` on its own.
+    """
+    site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if site:
+        return site == "same-origin"
+    origin = (request.headers.get("origin") or "").strip().rstrip("/").lower()
+    return bool(origin) and origin == _own_origin(request)
+
+
+def _cross_origin_response() -> JSONResponse:
+    return JSONResponse({"error": "cross-origin request refused"}, status_code=403,
+                        headers={"Cache-Control": "no-store"})
+
+
+_SESSION_PAGE = """<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dashboard session</title>
+<body style="margin:0;min-height:100vh;display:grid;place-items:center;background:Canvas;color:CanvasText;\
+color-scheme:light dark;font:15px/1.6 system-ui,-apple-system,sans-serif">
+<main style="max-width:34rem;padding:2rem">
+<h1 style="font-size:1.15rem;margin:0 0 .75rem">Dashboard session</h1>
+<p style="margin:0 0 .5rem;opacity:.8">{reason}</p>
+<p style="margin:0;opacity:.8">Open the app to start a new session.</p>
+</main></body></html>"""
+
+
+def _session_page(reason: str, status: int = 401) -> HTMLResponse:
+    """The one page a bad or replayed ticket gets. Never echoes the ticket, never offers a token field."""
+    return HTMLResponse(_SESSION_PAGE.replace("{reason}", reason), status_code=status,
+                        headers={"Cache-Control": "no-store"})
+
+
 @app.middleware("http")
 async def require_worker_token(request: Request, call_next):
     """401 every API route without the right token, when WORKER_TOKEN is set (no token = old mode)."""
     token = WORKER_TOKEN
     if token and not _is_public_path(request.url.path):
-        # compare bytes: compare_digest(str, str) refuses non-ASCII input with a ValueError
-        wanted = token.encode("utf-8", "surrogateescape")
-        if not any(hmac.compare_digest(supplied.encode("utf-8", "surrogateescape"), wanted)
-                   for supplied in _credentials(request)):
-            _log_rejected(request)
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        # A dashboard session cookie (issued by /dashboard from an app-signed ticket) is a second credential,
+        # scoped to this worker only. The token forms stay the fallback for direct/advanced use.
+        if _dashboard_session(request) is not None:
+            # A cookie is ambient, so a write it authenticates must also be same-origin: `SameSite=Lax` stops a
+            # cross-*site* form but not one from another port of this host (W1). Refused before any route runs.
+            if request.method not in SAFE_METHODS and not _same_origin(request):
+                log.warning("refused a cross-origin %s %s authenticated by a dashboard session",
+                            request.method, request.url.path)
+                return _cross_origin_response()
+        else:
+            # compare bytes: compare_digest(str, str) refuses non-ASCII input with a ValueError
+            wanted = token.encode("utf-8", "surrogateescape")
+            if not any(hmac.compare_digest(supplied.encode("utf-8", "surrogateescape"), wanted)
+                       for supplied in _credentials(request)):
+                _log_rejected(request)
+                return JSONResponse({"error": "unauthorized"}, status_code=401)
     return await call_next(request)
 
 
@@ -912,7 +1117,7 @@ def api_system():
 
 
 @app.get("/api/stats")
-def api_stats():
+def api_stats(request: Request):
     """KPI strip, chart series and the live in-flight reading for the dashboard (polled at 2 Hz).
 
     Declared `def` on purpose: Starlette runs a sync handler in its threadpool, so anything slow here stalls
@@ -972,6 +1177,9 @@ def api_stats():
         "loaded_models": CACHE.stats()["loaded_models"],
         "queue": max(waiting, 0),
         "uptime_s": round(time.time() - STARTED_AT, 1),
+        # Additive (2026-10-27): this request was authenticated by the app-issued session cookie, not a token,
+        # so the page can say "Signed in" instead of "No token required". False for every token/none request.
+        "session": bool(getattr(request.state, "dashboard_session", None)),
     }
 
 
@@ -1788,6 +1996,53 @@ if os.path.isdir(STATIC_DIR):
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
+@app.get(DASHBOARD_PATH, include_in_schema=False)
+def dashboard_session(request: Request, ticket: str = ""):
+    """Exchange an app-issued ticket for a session cookie, then get the ticket out of the URL.
+
+    Public on purpose (`PUBLIC_PATHS`): the ticket *is* the credential here, and this route is the only way to
+    turn it into the cookie the dashboard's API calls ride on. A ticket is spent on the first exchange
+    (`_consume_ticket`), so a second use — a reload, a shared link, a browser prefetch — answers 401 with a clean
+    page that offers no token field. Never echoes the ticket, and the response is never cached.
+    """
+    if not WORKER_TOKEN:
+        # Old unauthenticated worker: there is no secret to exchange, and every API route is already open.
+        return RedirectResponse("/", status_code=302)
+    if not ticket:
+        return _session_page("This page needs a link from the app.")
+    payload = verify_ticket(ticket)
+    # A spent jti and a bad signature get the same page: never say which, and never echo the value.
+    if payload is None or not _consume_ticket(payload["jti"], payload["exp"]):
+        return _session_page("That sign-in link has expired or was already used.")
+    response = RedirectResponse("/", status_code=302)
+    response.set_cookie(SESSION_COOKIE, sign_session(payload["wid"]) or "", max_age=SESSION_TTL_S, path="/",
+                        httponly=True, samesite="lax", secure=_is_https(request))
+    response.headers["Cache-Control"] = "no-store"
+    log.info("dashboard session started")
+    return response
+
+
+@app.post(LOGOUT_PATH, include_in_schema=False)
+def dashboard_logout(request: Request):
+    """Sign out of an app-issued session: drop the cookie (`Path=/`, `Max-Age=0`) and go back to the page.
+
+    Public (`PUBLIC_PATHS`) because deleting a cookie grants nothing and must still work after the session has
+    expired — otherwise a stale cookie would need a devtools visit. A request that *carries* a session is held
+    to the same same-origin rule as every other cookie-authenticated write, so a cross-site form cannot sign the
+    owner out either. Rotating `WORKER_TOKEN` on the worker revokes every session at once (the cookie is signed
+    with it), which is the answer when a cookie may have leaked.
+    """
+    if request.cookies.get(SESSION_COOKIE) and not _same_origin(request):
+        log.warning("refused a cross-origin %s %s authenticated by a dashboard session",
+                    request.method, request.url.path)
+        return _cross_origin_response()
+    response = RedirectResponse("/", status_code=302)
+    response.delete_cookie(SESSION_COOKIE, path="/")        # Max-Age=0 + expires at the epoch
+    response.headers["Cache-Control"] = "no-store"
+    log.info("dashboard session ended")
+    return response
+
+
 def _preload() -> None:
     """Warm the default model so the first live request does not pay the load. Safe to fail."""
     with _model_lock:
@@ -1868,13 +2123,44 @@ class _QuietPolls(logging.Filter):
             return True                     # unknown shape/values: keep the line instead of raising
 
 
+class _RedactTickets(logging.Filter):
+    """Strip the query string from access lines for the dashboard ticket exchange.
+
+    `GET /dashboard?ticket=<signed ticket>` is the one line uvicorn would log with a credential in it, so the
+    path is rewritten to plain `/dashboard` (the line itself is kept: a failed exchange is worth seeing). Only
+    that exact path is touched; every other line is passed through untouched, whatever its args shape.
+    """
+
+    PATHS = (DASHBOARD_PATH,)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            client, method, path, version, status = record.args
+        except (TypeError, ValueError):
+            return True                     # unknown shape: keep the line rather than raise inside the logger
+        bare = str(path).split("?", 1)[0]
+        if bare in self.PATHS:
+            record.args = (client, method, bare, version, status)
+        return True
+
+
 def _quiet_poll_logs() -> None:
-    """Install `_QuietPolls` on `uvicorn.access` once (safe to call twice)."""
+    """Install the access-log filters once (safe to call twice).
+
+    `_QuietPolls` drops the dashboard's 2 Hz successes; `_RedactTickets` keeps the dashboard exchange line but
+    removes its `?ticket=` query, because a ticket is a credential and uvicorn logs the whole path.
+    """
     access = logging.getLogger("uvicorn.access")
-    if not any(isinstance(f, _QuietPolls) for f in access.filters):
-        access.addFilter(_QuietPolls())
+    for flt in (_QuietPolls(), _RedactTickets()):
+        if not any(isinstance(f, type(flt)) for f in access.filters):
+            access.addFilter(flt)
+
+
+# Installed at **import** time, not only under `__main__`: a worker started as `uvicorn server:app` never runs that
+# block and would otherwise log `?ticket=…`. `dictConfig` configures level/handlers and never drops filters, so the
+# filters survive uvicorn's logging setup; the call is idempotent, so importing twice or calling it again is a no-op.
+_quiet_poll_logs()
 
 
 if __name__ == "__main__":
-    _quiet_poll_logs()          # before uvicorn configures the logger: dictConfig never drops filters
     uvicorn.run(app, host=WHISPER_BIND, port=PORT, log_level="info")

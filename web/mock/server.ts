@@ -938,10 +938,25 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
     S.workers.push(w);
     return send(res, 201, w), true;
   }
-  const wm = path.match(/^\/api\/workers\/([^/]+)(?:\/(test|models|download|download\/cancel))?$/);
+  const wm = path.match(/^\/api\/workers\/([^/]+)(?:\/(test|models|download|download\/cancel|dashboard-ticket))?$/);
   if (wm) {
     const w = S.workers.find((x) => x.id === wm[1]);
     if (!w) return send(res, 404, { error: "worker not found" }), true;
+    // 27 Oct 2026: the console's "Open worker dashboard" — a one-time link, never the token (app
+    // worker_dashboard.py). Here the ticket is a demo string and the worker is not really opened.
+    if (wm[2] === "dashboard-ticket") {
+      await new Promise((r) => setTimeout(r, 150));
+      if (w.kind !== "openai_compatible") return send(res, 409, { error: "this worker has no dashboard" }), true;
+      const local = w.name === "GPU worker (this machine)" || /host\.docker\.internal/.test(w.url);
+      if (!w.has_token && !local) {
+        return send(res, 409, { error: "this worker has no token, so the app cannot sign a dashboard session" }), true;
+      }
+      return send(res, 200, {
+        dashboard_url: `${w.url.replace(/\/v1\/?$/, "")}/dashboard?ticket=demo.${Date.now().toString(36)}`,
+        expires_in: 60,
+        worker: { id: w.id, name: w.name },
+      }), true;
+    }
     if (wm[2] === "test") {
       await new Promise((r) => setTimeout(r, 400));
       const t = w.status === "offline" ? { ok: false, latency_ms: null, error: "connect timeout (192.168.1.31:9001)" } : { ok: true, latency_ms: w.latency_ms ?? 20, device: w.device, models: w.kind === "openai_compatible" ? ["large-v3-turbo", "large-v3", "distil-large-v3"] : undefined };
