@@ -185,6 +185,29 @@ again, and no model was unloaded or removed:
   `DEFAULT_ID = text-qwen2.5-3b-q4`); only the design/pin decisions are recorded. No 2B Suggested, no Qwen3.5/3.8
   rows, no custom context, and none of the gates have run.
 
+## Phase plan (owner, 2026-10-27 — additions; **design only, nothing started**)
+
+Order now: **P4 Speakers → P5 Meet + Teams → P6 cloud transcription (Groq + OpenAI) → P8 close-out (Linux
+owner tests + the Mac half) → P9 Notes & Collaboration**. The small approved items (`#47` registry, `#48`
+polish, `#49` custom GGUF downloads, `#50` remote worker) slot in before or beside P4 on the owner's word; P3.8
+and P7 are done.
+
+- **P5 (existing phase, scope added): Meet/Teams import + calendars + attendees + "Record this call?" PLUS
+  "Assign action items".** An action item carries an assignee picked from that meeting's attendees and a status
+  (open/done), stored locally in the app DB — no external task system, no outbound calls, no bot joining. The
+  existing P5 rows keep their scope: ICS first then Google Calendar / Microsoft 365 / Apple Calendar (via the
+  future macOS helper), primary calendar only, local capture.
+- **P9 — Notes & Collaboration (new phase, after P6).** A notes workspace with folders (Personal / Meetings /
+  Videos); a **meeting note auto-created** from a calendar event or a finished job (title, attendees, transcript,
+  action items); **Templates & Actions** (saved templates plus actions such as extract action items or
+  summarise); notes editing, search and a note history. **Share** lives here: a read-only transcript/notes link
+  with an expiry and an optional password, **off by default**, behind an explicit owner action — it needs a
+  security + design pass (token scope, revocation, no public exposure) before any code.
+- **Optional later, only if the owner asks:** per-document version history. Until then the job history and the
+  `#46` run log are the record.
+- **Status:** plan/design only. No P4, P5 or P9 code has started and no mockup for them is approved; the next
+  phase still waits on the owner's explicit "continue".
+
 ## Remaining work, in order
 
 1. **Portal S1–S4 + the Settings/shortcut batch — DONE and deployed; the owner's real take is owed.**
@@ -215,7 +238,11 @@ again, and no model was unloaded or removed:
    owed**, and the Mac Swift half belongs to the other session. Checklist P8 stays 🟡.
 7. **P4 Speakers** — only on the owner's explicit "continue".
 8. **P5 Meet + Teams + calendars** (Google / 365 / Apple, primary calendar only, no bot, Docker split) — plan
-   only.
+   only — **plus "Assign action items"** (assignee from the meeting's attendees, status, stored locally).
+9. **P9 Notes & Collaboration** — new phase after P6, **plan only**: notes workspace with folders, a meeting
+   note auto-created from a calendar event or a finished job, Templates & Actions, notes editing/search/
+   history, and **Share** (read-only link with expiry, optional password, off by default, security + design
+   pass first). Per-document version history stays optional and unplanned unless the owner asks.
 
 ## For the Mac agent (2026-10-26)
 
