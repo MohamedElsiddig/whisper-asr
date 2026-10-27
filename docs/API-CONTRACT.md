@@ -1403,9 +1403,19 @@ interface CleanedSegment {        // JobDetail.segments_cleaned, aligned with se
   original spacing.
 - **Failure threshold:** batches that raise or cannot be parsed are dropped and counted (`failed_batches`);
   **more than 30%** of the batches failed → the clean-up is `failed`, the previous cleaned copy (if any) is
-  kept, `error` is "Clean up failed — the original transcript is unchanged. The text model stopped answering
-  (N of M parts).", and the job's `cleanup_mode` stays `original`. Exactly 30% still succeeds (the kept
-  originals are reported through `failed_batches`).
+  kept, and `error` is "Clean up failed — the original transcript is unchanged." **followed by the reason**:
+  when every failed part says the same thing, its own sentence is carried once (a timeout or connection
+  sentence as it is, or the model's — e.g. "… returned only reasoning text and no answer. Turn thinking off in
+  LM Studio …"), with "(N of M parts)" whenever there was more than one part; mixed reasons fall back to "The
+  text model stopped answering (N of M parts).". The job's `cleanup_mode` stays `original`. Exactly 30% still
+  succeeds (the kept originals are reported through `failed_batches`).
+- **A local model that thinks:** LM Studio can answer **HTTP 200** with `content: ""`, `finish_reason:
+  "length"` and every token in `message.reasoning_content` (measured with `qwen3.5-2b`, 2026-10-27). A local
+  call whose `content` is empty while reasoning text is present (or the reply hit the token limit) is retried
+  **once** with `reasoning_effort: "none"`; the field is never sent on the first request, and a retry the
+  server refuses (a 4xx for an unknown field) still reports the first problem — a 5xx, a timeout or a
+  connection failure on the retry is reported as itself. The retry reuses the caller's timeout, capped at
+  **60 s**, so one call's worst case is that timeout plus 60 s (a clean-up batch allows 300 s).
 - **Lifecycle:** `POST` sets `cleanup_status="running"` and `cleanup_mode="original"` (a re-run never leaves
   the view pointing at stale text) and returns 202 at once; each finished batch updates `progress` and
   publishes an SSE `job` event. A clean-up cannot survive an app restart: on boot, running runs become

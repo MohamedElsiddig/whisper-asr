@@ -20,6 +20,11 @@ console asks for a model list or a test — never on page load — and is cached
 `generate()` is the one call the clean-up uses; `test()` is the only call that costs anything and it is always
 user-initiated. Tests replace `http_transport` / `builtin_fn` and the provider clients, so no test reaches the
 network or a paid API.
+
+A local server that *thinks* before answering (LM Studio's `qwen3.5-2b`: HTTP 200, `content` empty,
+`finish_reason: "length"`, every token in `message.reasoning_content`) is retried **once** with
+`reasoning_effort: "none"`; only if that also has no answer does the call fail, naming the model and the fix.
+The field is never sent on the first attempt, so a server that does not know it cannot reject the request.
 """
 import logging
 import re
@@ -60,16 +65,28 @@ _SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*b(?![a-z0-9])", re.IGNORECASE)
 NO_MODEL = "No model selected."
 NO_PROVIDER = "No cloud provider with an API key is saved (System → Providers)."
 CLOUD_TEST_CONFIRM = "Confirm sending a test request to the cloud provider first."
+# A local server that thinks before it answers can return 200 with everything in `reasoning_content` and
+# nothing in `content` (LM Studio, `finish_reason: "length"`): the retry asks for no reasoning at all.
+REASONING_EFFORT_OFF = "none"
+# The retry keeps the caller's timeout (a clean-up batch allows 300 s), capped: a thinking model must not be
+# able to double one call's wait.
+RETRY_TIMEOUT_MAX_SEC = 60.0
 
 
 class TextModelError(Exception):
     """A user-facing failure with an HTTP status: 409 not configured/not allowed, 502 the model failed, and
-    for the built-in (#44) the worker's own status — 507 with the VRAM numbers in `payload`."""
+    for the built-in (#44) the worker's own status — 507 with the VRAM numbers in `payload`.
 
-    def __init__(self, status: int, message: str, payload: dict | None = None):
+    `remote_status` is the status an upstream server answered with (an LM Studio/Ollama 4xx), when there was
+    one: the local retry needs it to tell "this server refuses the field" from "this server did not answer".
+    """
+
+    def __init__(self, status: int, message: str, payload: dict | None = None, *,
+                 remote_status: int | None = None):
         super().__init__(message)
         self.status = status
         self.payload = payload or {}
+        self.remote_status = remote_status
 
 
 def _netloc(url: str) -> str:
@@ -861,8 +878,9 @@ class TextModelService:
     # ---------------------------------------------------------------- generation
     async def test(self, confirm_cloud: bool = False, source: str | None = None, model: str | None = None,
                    provider_id: str | None = None) -> dict:
-        """POST /api/textmodel/test: one tiny call to the configured source (`source` = test that panel instead,
-        without saving it). The only call that costs anything, and it only happens when the owner presses Test.
+        """POST /api/textmodel/test: one small prompt to the configured source (`source` = test that panel instead,
+        without saving it); a local model that only thinks is retried once, so that can be two requests.
+        The only call that costs anything, and it only happens when the owner presses Test.
         The cloud needs the same per-action confirm as a clean-up (D3) — nothing is sent to a provider without it.
         Built-in (#44) goes through the worker's `POST /text/generate` with a tiny prompt; its own model row names
         the result. `model`/`provider_id` test one pick from the shared picker without saving it (#46c)."""
@@ -973,15 +991,11 @@ class TextModelService:
             raise TextModelError(502, "the model returned no text")
         return text
 
-    async def _generate_local(self, system, user, cfg, max_tokens, timeout) -> str:
-        model = cfg["model"]
-        if not model:
-            raise TextModelError(409, NO_MODEL)
-        base_url = _normalise_base_url(cfg["base_url"] or DEFAULT_BASE_URL[cfg["source"]])
-        headers = {"Authorization": f"Bearer {LOCAL_KEY[cfg['source']]}"} if cfg["source"] in LOCAL_KEY else {}
-        body = {"model": model, "messages": [{"role": "system", "content": system},
-                                             {"role": "user", "content": user}],
-                "max_tokens": max(1, int(max_tokens)), "temperature": 0, "stream": False}
+    async def _chat_once(self, base_url: str, headers: dict, body: dict, timeout: float) -> dict:
+        """One POST to the OpenAI-compatible `/chat/completions`; the first choice's answer.
+
+        Returns `{"content", "reasoning", "finish_reason"}`. A timeout, a dead server and an HTTP error are
+        TextModelErrors with the sentences the console already shows (504 / 502). The prompt is never logged."""
         try:
             async with httpx.AsyncClient(transport=self.http_transport,
                                          timeout=httpx.Timeout(timeout, connect=5.0)) as c:
@@ -1000,11 +1014,78 @@ class TextModelService:
             except ValueError:
                 detail = r.text[:200]
             raise TextModelError(502, f"{_netloc(base_url)} returned {r.status_code}"
-                                      + (f": {str(detail)[:200]}" if detail else ""))
+                                      + (f": {str(detail)[:200]}" if detail else ""),
+                                 remote_status=r.status_code)
         try:
-            text = r.json()["choices"][0]["message"]["content"]
+            choice = r.json()["choices"][0]
+            message = choice["message"]
         except (ValueError, KeyError, IndexError, TypeError) as e:
             raise TextModelError(502, f"{_netloc(base_url)} returned an unexpected answer") from e
-        if not isinstance(text, str) or not text.strip():
+        if not isinstance(message, dict):
+            raise TextModelError(502, f"{_netloc(base_url)} returned an unexpected answer")
+        # `reasoning` is what some Ollama builds call the same thing (LM Studio: `reasoning_content`)
+        return {"content": message.get("content"),
+                "reasoning": message.get("reasoning_content") or message.get("reasoning"),
+                "finish_reason": choice.get("finish_reason")}
+
+    async def _retry_without_reasoning(self, base_url: str, headers: dict, body: dict, timeout: float,
+                                       model: str) -> str | None:
+        """Ask the same server again with reasoning switched off (LM Studio's `reasoning_effort`), which makes
+        a thinking model answer instead of thinking until it runs out of tokens.
+
+        The field is sent **only** here: a server that does not know it must never see the first request fail
+        on it. Only a **4xx** is swallowed (that server refuses the field, so the first attempt's problem is
+        still the honest one); a timeout or a connection failure is re-raised with its own sentence, because
+        "turn thinking off" would hide what really went wrong. The retry reuses the caller's timeout, capped
+        (#44 batches allow 300 s; one call must not wait twice that)."""
+        retry_timeout = min(timeout, RETRY_TIMEOUT_MAX_SEC)
+        try:
+            again = await self._chat_once(base_url, headers,
+                                          {**body, "reasoning_effort": REASONING_EFFORT_OFF}, retry_timeout)
+        except TextModelError as e:
+            if e.remote_status is None or not 400 <= e.remote_status < 500:
+                raise
+            # the host and the status only: a server's error body may quote the request
+            log.warning("text model %s: %s answered %d to the retry without reasoning",
+                        model, _netloc(base_url), e.remote_status)
+            return None
+        content = again["content"]
+        return content if isinstance(content, str) and content.strip() else None
+
+    @staticmethod
+    def _no_answer_sentence(source: str, model: str, reasoning) -> str:
+        """The failure a reasoning-only (or token-starved) answer gets: what happened, on which server, and
+        the two fixes — never the request or the transcript."""
+        where = LABELS.get(source, "the local server")
+        if isinstance(reasoning, str) and reasoning.strip():
+            return (f"{model} returned only reasoning text and no answer. Turn thinking off in {where} "
+                    f"(or pick a model that answers without reasoning) and try again.")
+        return (f"{model} ran out of room before it wrote an answer (the reply hit the token limit). "
+                f"Try again, or pick a model that answers more briefly.")
+
+    async def _generate_local(self, system, user, cfg, max_tokens, timeout) -> str:
+        """One completion from LM Studio/Ollama. A 200 with empty `content` is not trusted straight away: a
+        thinking model puts its whole answer in `reasoning_content` and stops on the token limit (measured
+        with LM Studio's `qwen3.5-2b`), so the request is retried once with reasoning off before it fails."""
+        model = cfg["model"]
+        if not model:
+            raise TextModelError(409, NO_MODEL)
+        base_url = _normalise_base_url(cfg["base_url"] or DEFAULT_BASE_URL[cfg["source"]])
+        headers = {"Authorization": f"Bearer {LOCAL_KEY[cfg['source']]}"} if cfg["source"] in LOCAL_KEY else {}
+        body = {"model": model, "messages": [{"role": "system", "content": system},
+                                             {"role": "user", "content": user}],
+                "max_tokens": max(1, int(max_tokens)), "temperature": 0, "stream": False}
+        first = await self._chat_once(base_url, headers, body, timeout)
+        text = first["content"]
+        if isinstance(text, str) and text.strip():
+            return text
+        reasoning = first["reasoning"]
+        thought_only = isinstance(reasoning, str) and bool(reasoning.strip())
+        starved = first["finish_reason"] == "length"
+        if not (thought_only or starved):         # empty for some other reason: no retry will help
             raise TextModelError(502, "the model returned no text")
-        return text
+        text = await self._retry_without_reasoning(base_url, headers, body, timeout, model)
+        if text is not None:
+            log.info("text model %s: answered only on the retry without reasoning", model)
+            return text
+        raise TextModelError(502, self._no_answer_sentence(cfg["source"], model, reasoning))

@@ -665,6 +665,7 @@ class CleanupService:
         batches = plan_batches(segs, self.max_chars)
         texts: dict[int, str] = {}
         failed = 0
+        reasons: list[str] = []      # each failed batch's own sentence, for the run's error (below)
         try:
             for n, batch in enumerate(batches, 1):
                 user = user_message(batch, language)
@@ -676,6 +677,7 @@ class CleanupService:
                         raise TextModelError(502, "the model did not return the numbered lines")
                 except TextModelError as e:
                     failed += 1
+                    reasons.append(str(e))
                     log.warning("clean-up %s: batch %d/%d dropped (%s)", job_id, n, len(batches), e)
                 else:
                     for i, s in enumerate(batch, 1):
@@ -687,8 +689,7 @@ class CleanupService:
                                 failed_batches=failed, sec=sec)
                 self.publish(job_id)
             if batches and failed / len(batches) > FAILED_SHARE:
-                self._fail(job_id, run_id, f"{FAILED_MESSAGE} The text model stopped answering "
-                                           f"({failed} of {len(batches)} parts).",
+                self._fail(job_id, run_id, self._failure_message(reasons, len(batches), failed),
                            sec=round(time.monotonic() - t0, 3), batches=len(batches), failed_batches=failed)
                 return
             rows, lines, words = align(segs, texts)
@@ -720,6 +721,26 @@ class CleanupService:
             log.exception("clean-up crashed for %s", job_id)
             self._fail(job_id, run_id, f"{FAILED_MESSAGE} (internal error: {type(e).__name__})",
                        sec=round(time.monotonic() - t0, 3))
+
+    @staticmethod
+    def _failure_message(reasons: list[str], batches: int, failed: int) -> str:
+        """The run's `error`: the unchanged-original lead, then why.
+
+        When every failed part agrees on one sentence (a thinking text model that never answers says the same
+        thing on every batch), that sentence is carried **once** — it names the model and the fix, which the
+        generic "stopped answering" never did. The existing timeout/connection sentences come through the same
+        way. Mixed reasons keep the generic line with the count. The count is kept whenever there was more than
+        one part, so a big transcript still says how much of it failed.
+
+        The carried sentence follows a full stop, so its **first character** is capitalised ("the model returned
+        no text" would otherwise read "… unchanged. the model returned no text"). Nothing else is touched.
+        """
+        tail = f" ({failed} of {batches} parts)" if batches > 1 else ""
+        unique = {r.strip().rstrip(".") for r in reasons if r and r.strip()}
+        if len(unique) == 1:
+            reason = unique.pop()
+            return f"{FAILED_MESSAGE} {reason[:1].upper()}{reason[1:]}{tail}."
+        return f"{FAILED_MESSAGE} The text model stopped answering{tail}."
 
     def _fail(self, job_id: str, run_id: str | None, error: str, *, sec: float | None = None,
               batches: int | None = None, failed_batches: int | None = None) -> None:

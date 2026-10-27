@@ -8,8 +8,10 @@ import asyncio
 import json
 import re
 
-from whisper_app.cleanup import (FAILED_MESSAGE, MAX_CHANGED_WORDS, SYSTEM_PROMPT, align, changed_words, guard_line,
-                                 parse_reply, plan_batches, user_message)
+import httpx
+
+from whisper_app.cleanup import (FAILED_MESSAGE, MAX_CHANGED_WORDS, SYSTEM_PROMPT, CleanupService, align,
+                                 changed_words, guard_line, parse_reply, plan_batches, user_message)
 
 SEGMENTS = [{"idx": 0, "start": 0.0, "end": 1.0, "text": "hello GoDaddy"},
             {"idx": 1, "start": 1.0, "end": 2.0, "text": "the budget line"},
@@ -221,6 +223,86 @@ async def test_more_than_30_percent_failed_fails_the_cleanup(h, wav, monkeypatch
     assert (await h.client.patch(f"/api/jobs/{job['id']}", json={"cleanup_mode": "cleaned"})).status_code == 409
     r = await h.client.get(f"/api/jobs/{job['id']}/export.txt")
     assert "_cleaned" not in r.headers["content-disposition"]
+
+
+async def test_a_thinking_model_answers_on_the_retry_and_the_cleanup_succeeds(h, wav):
+    """The owner's bug (2026-10-27): LM Studio answers 200 with content "" and everything in reasoning_content,
+    so the run reported "stopped answering". One retry with reasoning off turns it into a normal clean-up."""
+    set_segments(h, ["hello GoDaddy", "the budget line"])
+    job = await finished_job(h, wav)
+    calls = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append(body)
+        if "reasoning_effort" in body:
+            return httpx.Response(200, json={"choices": [{"message": {
+                "content": "[1] Hello GoDaddy\n[2] the budget line"}, "finish_reason": "stop"}]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "", "reasoning_content": "thinking…"},
+                                                     "finish_reason": "length"}]})
+
+    h.svc.text_models.http_transport = httpx.MockTransport(handler)
+    r = await h.client.put("/api/textmodel", json={"source": "lmstudio", "model": "qwen3.5-2b",
+                                                   "base_url": "http://192.168.1.50:1234/v1"})
+    assert r.status_code == 200, r.text
+    done = await run_cleanup(h, job["id"])
+    assert done["cleanup"]["status"] == "done" and done["cleanup"]["failed_batches"] == 0
+    assert done["cleanup"]["lines_changed"] == 1
+    detail = (await h.client.get(f"/api/jobs/{job['id']}")).json()
+    assert detail["segments_cleaned"][0]["text"] == "Hello GoDaddy"
+    assert [s["text"] for s in detail["segments"]] == ["hello GoDaddy", "the budget line"]   # untouched
+    assert "reasoning_effort" not in calls[0] and calls[1]["reasoning_effort"] == "none"
+
+
+async def test_a_model_that_only_thinks_fails_the_run_with_its_own_sentence(h, wav):
+    """Every batch failing for the same reason says it **once**, keeps the unchanged-original lead, and names
+    the model and the fix — instead of the generic "The text model stopped answering"."""
+    set_segments(h, [f"line number {i}" for i in range(10)])
+    job = await finished_job(h, wav)
+
+    def handler(request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": "",
+                                                                  "reasoning_content": "still thinking…"},
+                                                      "finish_reason": "length"}]})
+
+    h.svc.text_models.http_transport = httpx.MockTransport(handler)
+    r = await h.client.put("/api/textmodel", json={"source": "lmstudio", "model": "qwen3.5-2b"})
+    assert r.status_code == 200, r.text
+    h.svc.cleanup.max_chars = 40              # one line per batch: many failures, one reason
+    done = await run_cleanup(h, job["id"])
+    c = done["cleanup"]
+    assert c["status"] == "failed" and c["mode"] == "original"
+    assert c["error"].startswith(FAILED_MESSAGE)
+    assert c["error"].count("returned only reasoning text and no answer") == 1     # said once
+    # the reason follows a full stop, so its first character is capitalised (the model id included)
+    assert "Qwen3.5-2b returned only reasoning text and no answer." in c["error"]
+    assert "Turn thinking off in LM Studio" in c["error"]
+    assert "stopped answering" not in c["error"]
+    assert "10 of 10 parts" in c["error"]
+    # the run log carries the same sentence, and nothing was stored
+    runs = (await h.client.get(f"/api/jobs/{job['id']}/cleanup")).json()["runs"]
+    assert runs[0]["status"] == "failed" and runs[0]["error"] == c["error"]
+    detail = (await h.client.get(f"/api/jobs/{job['id']}")).json()
+    assert "segments_cleaned" not in detail
+
+
+def test_the_failure_message_carries_one_reason_and_falls_back_when_mixed():
+    """S3: the sentence is said once with a capital, mixed reasons keep the generic line, and one part has no
+    count tail."""
+    msg = CleanupService._failure_message
+    # a lowercase reason follows the lead's full stop: only its first character changes
+    assert msg(["the model returned no text"], 10, 4) == \
+        f"{FAILED_MESSAGE} The model returned no text (4 of 10 parts)."
+    # already capitalised, and the final full stop is not doubled
+    assert msg(["The model returned no text."], 10, 4) == \
+        f"{FAILED_MESSAGE} The model returned no text (4 of 10 parts)."
+    # one part: no "(1 of 1 parts)" tail
+    assert msg(["the model returned no text"], 1, 1) == f"{FAILED_MESSAGE} The model returned no text."
+    # mixed reasons: the generic sentence with the count
+    assert msg(["a 504 timeout", "a 502 refusal"], 3, 2) == \
+        f"{FAILED_MESSAGE} The text model stopped answering (2 of 3 parts)."
+    # nothing captured at all (defensive): the generic sentence, no tail
+    assert msg([], 1, 1) == f"{FAILED_MESSAGE} The text model stopped answering."
 
 
 async def test_exactly_30_percent_failed_still_succeeds(h, wav, monkeypatch):

@@ -426,6 +426,157 @@ async def test_generate_local_errors_are_friendly(tmp_path):
     db.close()
 
 
+def thinking_server(answers):
+    """A MockTransport for an LM Studio that thinks: each request takes the next `answers` entry, which is
+    `("reasoning", text)`, `("content", text)` or `("status", code, body)`. Records every request body."""
+    calls = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append(body)
+        step = answers[min(len(calls) - 1, len(answers) - 1)]
+        if step[0] == "status":
+            return httpx.Response(step[1], json=step[2])
+        if step[0] == "reasoning":
+            # what LM Studio's qwen3.5-2b really answers: 200, every token in reasoning_content, empty content
+            return httpx.Response(200, json={"choices": [{"message": {"content": "",
+                                                                     "reasoning_content": step[1]},
+                                                         "finish_reason": "length"}],
+                                             "usage": {"completion_tokens_details": {"reasoning_tokens": 64}}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": step[1]},
+                                                     "finish_reason": "stop"}]})
+
+    return httpx.MockTransport(handler), calls
+
+
+async def test_a_reasoning_only_answer_is_retried_with_reasoning_off(tmp_path):
+    """Measured on the owner's LM Studio (2026-10-27): HTTP 200, content "", finish_reason "length" and every
+    token in reasoning_content. One retry with `reasoning_effort: "none"` makes that model answer."""
+    transport, calls = thinking_server([("reasoning", "The user wants the lines cleaned. Let me think…"),
+                                        ("content", "[1] Hello\n[2] world")])
+    svc, _s, _store, db = service(tmp_path, transport=transport)
+    svc.update({"model": "qwen3.5-2b"})
+    assert await svc.generate("s", "[1] hello\n[2] world", max_tokens=64) == "[1] Hello\n[2] world"
+    assert len(calls) == 2
+    assert "reasoning_effort" not in calls[0]          # a server that doesn't know the field never sees it
+    assert calls[1]["reasoning_effort"] == "none"
+    assert calls[1]["model"] == "qwen3.5-2b" and calls[1]["messages"] == calls[0]["messages"]
+    db.close()
+
+
+async def test_a_model_that_only_ever_thinks_fails_with_a_sentence_that_names_it(tmp_path):
+    transport, calls = thinking_server([("reasoning", "thinking…")])
+    svc, _s, _store, db = service(tmp_path, transport=transport)
+    svc.update({"model": "qwen3.5-2b"})
+    with pytest.raises(TextModelError) as e:
+        await svc.generate("s", "u", max_tokens=64)
+    assert e.value.status == 502
+    message = str(e.value)
+    assert message == ("qwen3.5-2b returned only reasoning text and no answer. Turn thinking off in LM Studio "
+                       "(or pick a model that answers without reasoning) and try again.")
+    assert len(calls) == 1 + 1                          # exactly one retry, never a loop
+    # Ollama names itself, not LM Studio
+    svc.http_transport = thinking_server([("reasoning", "thinking…")])[0]
+    svc.update({"source": "ollama", "model": "qwen3.5:2b"})
+    with pytest.raises(TextModelError) as e:
+        await svc.generate("s", "u")
+    assert "Turn thinking off in Ollama" in str(e.value) and "qwen3.5:2b" in str(e.value)
+    db.close()
+
+
+async def test_a_normal_answer_sends_no_reasoning_effort(tmp_path):
+    transport, calls = thinking_server([("content", "cleaned")])
+    svc, _s, _store, db = service(tmp_path, transport=transport)
+    svc.update({"model": "qwen3.5-2b"})
+    assert await svc.generate("s", "u") == "cleaned"
+    assert len(calls) == 1 and "reasoning_effort" not in calls[0]
+    db.close()
+
+
+async def test_a_retry_the_server_refuses_reports_the_reasoning_problem(tmp_path):
+    """A 400 on the retry (a server that rejects the field) must not replace the real cause with a status."""
+    transport, calls = thinking_server([("reasoning", "thinking…"),
+                                        ("status", 400, {"error": {"message": "unknown field reasoning_effort"}})])
+    svc, _s, _store, db = service(tmp_path, transport=transport)
+    svc.update({"model": "qwen3.5-2b"})
+    with pytest.raises(TextModelError) as e:
+        await svc.generate("s", "u")
+    assert e.value.status == 502
+    assert "returned only reasoning text and no answer" in str(e.value)
+    assert "400" not in str(e.value) and "unknown field" not in str(e.value)
+    assert e.value.remote_status is None            # our own status, not the server's
+    assert len(calls) == 2
+    db.close()
+
+
+def flaky_retry_server(failure):
+    """A server that thinks on the first request and then fails the retry with `failure` (an httpx exception)."""
+    calls = []
+
+    def handler(request):
+        calls.append(json.loads(request.content))
+        if len(calls) == 1:
+            return httpx.Response(200, json={"choices": [{"message": {"content": "",
+                                                                     "reasoning_content": "thinking…"},
+                                                         "finish_reason": "length"}]})
+        raise failure
+
+    return httpx.MockTransport(handler), calls
+
+
+async def test_a_timed_out_retry_keeps_its_own_timeout_sentence(tmp_path):
+    """W1: a retry that times out is a 504 about the timeout, not "turn thinking off in LM Studio"."""
+    transport, calls = flaky_retry_server(httpx.ReadTimeout("timed out"))
+    svc, _s, _store, db = service(tmp_path, transport=transport)
+    svc.update({"model": "qwen3.5-2b"})
+    with pytest.raises(TextModelError) as e:
+        await svc.generate("s", "u", timeout=300)
+    assert e.value.status == 504
+    # the retry is capped at 60 s, so the sentence names that, not the batch's 300 s
+    assert str(e.value) == "host.docker.internal:1234 did not answer within 60 s"
+    assert "thinking" not in str(e.value)
+    assert len(calls) == 2
+    db.close()
+
+
+async def test_a_retry_that_cannot_connect_keeps_its_connection_sentence(tmp_path):
+    transport, calls = flaky_retry_server(httpx.ConnectError("refused"))
+    svc, _s, _store, db = service(tmp_path, transport=transport)
+    svc.update({"model": "qwen3.5-2b"})
+    with pytest.raises(TextModelError) as e:
+        await svc.generate("s", "u")
+    assert e.value.status == 502
+    assert str(e.value) == ("No answer from host.docker.internal:1234 — is the local server on? (ConnectError)")
+    assert "thinking" not in str(e.value)
+    assert len(calls) == 2
+    db.close()
+
+
+async def test_a_token_starved_answer_is_retried_and_named_in_its_failure(tmp_path):
+    """`finish_reason: "length"` with nothing in content (and no reasoning key) is the same dead end: retry
+    once, then say the reply ran out of room instead of blaming reasoning text."""
+    transport, calls = thinking_server([("status", 200, {"choices": [{"message": {"content": ""},
+                                                                     "finish_reason": "length"}]})])
+    svc, _s, _store, db = service(tmp_path, transport=transport)
+    svc.update({"model": "m"})
+    with pytest.raises(TextModelError) as e:
+        await svc.generate("s", "u")
+    assert len(calls) == 2 and calls[1]["reasoning_effort"] == "none"
+    assert "m ran out of room before it wrote an answer" in str(e.value)
+    db.close()
+
+
+async def test_an_empty_answer_without_reasoning_is_not_retried(tmp_path):
+    """The retry is for a thinking model only: a plain empty answer keeps the old sentence, one request."""
+    transport, calls = thinking_server([("content", "   ")])
+    svc, _s, _store, db = service(tmp_path, transport=transport)
+    svc.update({"model": "m"})
+    with pytest.raises(TextModelError) as e:
+        await svc.generate("s", "u")
+    assert str(e.value) == "the model returned no text" and len(calls) == 1
+    db.close()
+
+
 async def test_generate_builtin_and_its_unavailability(tmp_path):
     calls = []
 
