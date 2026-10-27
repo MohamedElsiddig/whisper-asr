@@ -500,3 +500,26 @@ Not approved by this document. Answers recorded one change at a time.
 Open questions: (1) 51a A/B/C — A recommended and free; (2) the Dictionary card half or full width, or the *Where terms are used*
 card (51c); (3) heading `Dictionary` / `Vocabulary` / `Terms` (51d); (4) tab order Dictionary → Wording (drawn, follows the old card
 order) or the reverse; (5) phone targets stay 40 px (shipped) or move to 44 px for the whole strip.
+
+## #52 — Structure pass — approved 2026-10-27 (52f-f2 rejected)
+
+Design only, 2026-10-27: no `web/`, `app/`, `worker/` or `docs/` change; nothing built, nothing committed, nothing written to the
+live app (captures abort every non-GET request). Spec `mockups/p52-structure.md`, sheet `mockups/p52-structure.html`, prototypes
+`changes/52a-…`–`52f-….js`, captures `review-out/p52-structure/` (2×, 2560×1440 + 390×844, light + dark) with `measure.json` and
+`contrast.json` — every number is measured on the real console at `:9000`. Transcript lines, document titles and paths in the
+images are **[sample]** text (privacy); History snippets and the Summary tab are **sample**. **52b revisits #35a/#35c/#35e, 52c
+revisits #46a (and the #26 compare page) — both keep the old URLs working.**
+
+| # | Change | Effort · impact | Decision | Owner's note |
+|---|---|---|---|---|
+| 52a | **Navigation map**: sidebar `Transcribe · History · Notes (P9)` + `Settings`: `System · API`; a transcript highlights History (today Compare/Clean up light no item); phone tabs 5 → 4; future homes: transcript tabs (P4/P5/P9), History Source filter (P8 Dictation, P5 Meeting), System `Connections` tab (calendars, connectors). | S · medium | **approved 2026-10-27** | Owner: yes. Also OK to retire the Search page and the 5th phone tab (#35a/#35e superseded). |
+| 52b | **Search folds into History**: one field `Search file names and what was said` + `Search by meaning`; filters Language · Date (`Any time`) · Model · Source · Status; Model + Source columns; a query shows matching rows with `n matches` and up to 3 snippet links (#35b/#41b anatomy). `#/search` redirects. | M · medium | **approved 2026-10-27** | Owner: yes. Worker column dropped (recommended; shown on the transcript page). |
+| 52c | **Transcript page is the hub**: `#/job/{id}` shows one recording, tabs `Transcript · Compare models · Clean up · Summary` (+ `Speakers` P4, `Action items` P5 when built) in the shipped `.sttabs`; toolbar loses the two buttons; top bar `History / <file>`; `#/compare/{id}` and `#/cleanup/{id}` redirect to `?tab=`. Phone transcript moves from y = 1,353 to the first screen. | M · high | **approved 2026-10-27** | Owner: yes. Phone tab strip scrolls in one row (recommended). Future tabs appear only when their phase ships. **Modified: the KPI dashboard cards (Status · Throughput · Model memory · Audio processed) + runtime line stay at the top of the transcript page too, owner: do not remove them.** |
+| 52d | **Simpler Transcribe (Option A)**: one filled `● Record ▾` · `Upload file` · `From a link`, one summary line, everything else behind `Options ⌄` (card top-right). Card 438 → 247 px (2560) and 933 → 373 px (390); 13 → 5 controls. Option B (mode seg + one button) not recommended. | M · high | **approved 2026-10-27** | Owner: yes (Option A). Record is the main button (recommended). KPI cards + runtime line stay on Transcribe (desktop); top-bar model pill + Unload unchanged on every page. |
+| 52e | **Consistency**: e1 toolbar controls all 32 px (30/40/30 today) · e2 Clean up page failure uses the job card's strip · e3 one empty-state pattern (`.sempty`) · e4 one filled primary per view · e6 light `Others` speaker chip 4.48 → 4.86:1 (`--faint`); dark passes (≥ 5.58:1). | S · medium | **approved 2026-10-27** | Owner: yes (all of e1–e6). |
+| 52f | **Phone 390**: f1 History 2-line rows (table is 740 px in a 356 px card today, Status/Open off-screen) · f2 KPI cards → one status line + `Details` · f3 30/26 px targets on the job page → 40 px. No page scrolls sideways today — keep. | S · high on phone | **approved 2026-10-27 (modified)** | Owner: yes to f1, f3, f4. **f2 rejected: the KPI dashboard cards are never removed or collapsed, on any page or width.** |
+
+Not approved by this document. Answers recorded one change at a time. Recommended order: 52e → 52f → 52d → 52c → 52b → 52a.
+
+Open questions: (1) retire the Search page and the 5th phone tab (#35a/#35e)? (2) 52d primary = Record or Upload? (3) P4 voice
+fingerprints in Dictionary or a `People` tab? (4) 52c phone tab strip scrolls (drawn) or wraps? (5) phone line targets 40 or 44 px?

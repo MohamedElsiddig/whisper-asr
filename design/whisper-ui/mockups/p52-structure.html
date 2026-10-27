@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#52 Structure pass · Whisper ASR (design only)</title>
+<style>
+/* Tokens copied from web/src/styles.css (light + dark). No new colours. */
+:root{--bg:#f6f7f9;--surface:#fff;--inset:#f1f3f6;--border:#e3e6ec;--border-strong:#d3d8e2;--text:#0e1626;--text-2:#131b2b;--muted:#667085;--faint:#5f6b7e;
+--primary:#2563eb;--on-primary:#fff;--primary-soft:#eef4ff;--primary-soft-border:#c7dbff;--green:#12855b;--red:#c4320a;--red-soft:#fef3f2;--amber:#b54708;--amber-soft:#fffaeb;--violet:#7c3aed;
+--btn-border:#838b9b;--btn-text:#1f2937;--seg-track:#e9ecf1;--seg-text:#3b4556;--r-card:10px;--r-ctl:8px;
+--sans:"Inter","Noto Sans Arabic","Geeza Pro","Segoe UI",system-ui,-apple-system,sans-serif;--mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace;--shadow:0 1px 2px rgba(16,24,40,.05),0 3px 10px rgba(16,24,40,.045)}
+[data-theme=dark]{--bg:#0d1117;--surface:#121722;--inset:#171d2a;--border:#232a38;--border-strong:#2e3647;--text:#e8edf6;--text-2:#d5dbe6;--muted:#a3adbf;--faint:#8b95a7;
+--primary:#7aa7ff;--on-primary:#0b1220;--primary-soft:#16233c;--primary-soft-border:#24395f;--green:#34d399;--red:#f87171;--red-soft:#2a1518;--amber:#fbbf24;--amber-soft:#2a2112;--violet:#a78bfa;
+--btn-border:#646e83;--btn-text:#e5e9f0;--seg-track:#1b2230;--seg-text:#c3cbd8;--shadow:none}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:400 13px/1.45 var(--sans)}
+header.top{display:flex;align-items:center;gap:12px;padding:14px 24px;background:var(--surface);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:2}
+header.top h1{font-size:15px;margin:0}header.top .sp{flex:1}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 13px;border-radius:var(--r-ctl);border:1px solid var(--btn-border);background:var(--surface);font:600 13px var(--sans);color:var(--btn-text);cursor:pointer}
+.btn.primary{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}.btn.sm{height:28px;font-size:12px;padding:0 10px}
+.btn:focus-visible,a:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+main{padding:20px 24px 60px;display:grid;grid-template-columns:minmax(0,1fr);gap:22px;max-width:1800px;margin:0 auto}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow)}
+.ch{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 14px;border-bottom:1px solid var(--border)}.ch h2{margin:0;font-size:14px}.ch .note{color:var(--muted);font-size:12px}
+.body{padding:14px}
+.samp{font:600 10px var(--mono);color:var(--amber);border:1px dashed var(--amber);border-radius:5px;padding:1px 5px;white-space:nowrap}
+.lt{font:500 10.5px var(--mono);color:var(--faint);border:1px dashed var(--border-strong);border-radius:6px;padding:1px 6px}
+.micro{font:600 10.5px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
+/* map */
+.maps{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.map h3{margin:0 0 10px;font-size:13px}.map h3 .tag{font:600 11px var(--sans);padding:2px 8px;border-radius:999px;margin-left:6px}
+.map.cur h3 .tag{background:var(--inset);color:var(--muted)}.map.new h3 .tag{background:var(--primary-soft);color:var(--primary)}
+.tree{display:grid;gap:8px}
+.node{border:1px solid var(--border-strong);border-radius:var(--r-ctl);background:var(--surface);padding:9px 11px}
+.node b{font-size:13px}.node .r{font:500 11px var(--mono);color:var(--muted);margin-left:6px}.node p{margin:4px 0 0;font-size:12px;color:var(--muted)}
+.node.orphan{border-style:dashed;border-color:var(--red);background:var(--red-soft)}.node.orphan .why{color:var(--red);font-weight:600}
+.node.hub{border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-soft)}
+.node.later{border-style:dashed;background:var(--inset)}
+.kids{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.kid{font-size:12px;font-weight:600;border:1px solid var(--border-strong);background:var(--inset);border-radius:7px;padding:4px 9px;color:var(--seg-text)}
+.kid.on{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}.kid.later{border-style:dashed;color:var(--faint);background:transparent}
+.grp{margin:6px 0 0}.indent{margin-left:22px;border-left:2px solid var(--border);padding-left:12px;display:grid;gap:8px}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:12px}.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:14px;height:10px;border-radius:3px;border:1px solid var(--border-strong);display:inline-block}
+/* tables */
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:top;font-size:12.5px}th{font:600 10.5px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
+.tw{overflow-x:auto}
+.eff{font:600 11px var(--mono);border-radius:6px;padding:1px 6px;border:1px solid var(--border-strong)}
+/* mock widgets */
+.sttabs{display:inline-flex;gap:4px;padding:4px;background:var(--seg-track);border:1px solid var(--border);border-radius:10px;flex-wrap:wrap}
+.sttabs span{display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border-radius:7px;font-weight:600;color:var(--seg-text)}.sttabs span.on{background:var(--primary);color:var(--on-primary)}
+.field{display:flex;align-items:center;gap:6px;height:32px;padding:0 10px;border:1px solid var(--btn-border);border-radius:var(--r-ctl);background:var(--surface);color:var(--faint);font-size:13px;flex:1;min-width:0}
+.sel{height:32px;display:inline-flex;align-items:center;padding:0 26px 0 10px;border:1px solid var(--btn-border);border-radius:var(--r-ctl);font-size:12px;background:var(--surface)}
+.seg{display:inline-flex;gap:3px;padding:3px;background:var(--seg-track);border:1px solid var(--border);border-radius:9px}.seg span{height:24px;display:inline-flex;align-items:center;padding:0 11px;border-radius:6px;font-weight:600;font-size:12px;color:var(--seg-text)}.seg span.on{background:var(--primary);color:var(--on-primary)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.dz{border:1px dashed var(--border-strong);border-radius:var(--r-ctl);background:var(--inset);padding:18px 16px 14px;text-align:center}
+.dz h4{margin:0 0 2px;font-size:13px}.dz .f{font-size:11px;color:var(--muted);margin-bottom:10px}.dz .s{font-size:12px;color:var(--muted);margin-top:10px}.dz .s b{color:var(--text-2)}
+.rdot{width:9px;height:9px;border-radius:50%;background:currentColor;display:inline-block}
+.phone{width:100%;max-width:390px;border:1px solid var(--border-strong);border-radius:18px;overflow:hidden;background:var(--bg)}
+.phone .pt{height:52px;display:flex;align-items:center;padding:0 14px;font-weight:700;font-size:16px;background:var(--surface);border-bottom:1px solid var(--border)}
+.phone .mt{display:flex;gap:3px;padding:8px 12px;background:var(--surface);border-bottom:1px solid var(--border)}.phone .mt span{flex:1;height:40px;display:flex;align-items:center;justify-content:center;border-radius:7px;font-weight:600;color:var(--seg-text)}.phone .mt span.on{background:var(--primary);color:var(--on-primary)}
+.prow{display:grid;grid-template-columns:1fr 44px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--border);background:var(--surface)}.prow b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.prow small{color:var(--muted);font-size:12.5px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:18px;align-items:start}
+.two > *{min-width:0}
+.q{margin:0;padding-left:18px}.q li{margin:4px 0}
+@media (max-width:900px){.maps,.two{grid-template-columns:1fr}main{padding:14px 12px 40px}header.top{padding:12px}.indent{margin-left:10px}}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>#52 · Structure pass</h1><span class="note" style="color:var(--muted)">design only · proposed · 2026-10-27</span><span class="sp"></span>
+  <button class="btn sm" type="button" id="tg" aria-label="Switch theme">Dark</button>
+</header>
+<main>
+
+<section class="card" id="s52a" aria-labelledby="h52a">
+  <div class="ch"><h2 id="h52a">52a · Navigation map</h2><span class="note">7 routes today → 4 places + 1 future (Notes)</span></div>
+  <div class="body maps">
+    <div class="map cur">
+      <h3>Today <span class="tag">CURRENT · from web/src (App.tsx, Shell.tsx, router.ts)</span></h3>
+      <div class="tree">
+        <div class="node"><b>Transcribe</b><span class="r">#/ · #/job/{id}</span><p>New transcription + KPIs + speed + request log, <b>and</b> the open transcript underneath.</p></div>
+        <div class="node"><b>History</b><span class="r">#/history</span><p>Jobs by <b>file name</b>; link “Search transcripts”.</p></div>
+        <div class="node"><b>Search</b><span class="r">#/search</span><p>Jobs by <b>what was said</b>; own bar, own filters (“Any time” vs History’s “Last 7 days”).</p></div>
+        <div class="node"><b>System</b><span class="r">#/system?tab=</span><div class="kids"><span class="kid">This machine</span><span class="kid">Workers &amp; models</span><span class="kid">Documents</span><span class="kid">Storage &amp; access</span><span class="kid">Dictionary</span><span class="kid">Wording</span></div></div>
+        <div class="node"><b>API</b><span class="r">#/api-docs</span></div>
+        <div class="node orphan"><b>Compare models</b><span class="r">#/compare/{id}</span><p class="why">Not in the nav — no sidebar item is highlighted.</p></div>
+        <div class="node orphan"><b>Clean up</b><span class="r">#/cleanup/{id}</span><p class="why">Not in the nav — no sidebar item is highlighted.</p></div>
+        <div class="node later"><b>No home yet</b><p>P4 speakers · P5 meetings, calendars, action items · P8 dictation history · P9 notes, AI Summary</p></div>
+      </div>
+    </div>
+    <div class="map new">
+      <h3>Proposed <span class="tag">NEW</span></h3>
+      <div class="tree">
+        <div class="node"><b>Transcribe</b><span class="r">#/</span><p>Start something: ● Record ▾ · Upload file · From a link (52d). The running / latest job as one compact row with <i>Open transcript</i>.</p></div>
+        <div class="node"><b>History</b><span class="r">#/history?q=</span><p>Every recording, one search bar: file names <b>and</b> what was said; Language · Date · Model · Source · Status (52b). Source includes <b>Dictation</b> (P8) and <b>Meeting</b> (P5).</p>
+          <div class="indent" style="margin-top:8px">
+            <div class="node hub"><b>Transcript</b><span class="r">#/job/{id}?tab=</span><p>The hub for one recording (52c). Highlights <b>History</b>.</p>
+              <div class="kids"><span class="kid on">Transcript</span><span class="kid">Compare models</span><span class="kid">Clean up</span><span class="kid">Summary</span><span class="kid later">Speakers · P4</span><span class="kid later">Action items · P5</span></div></div>
+          </div></div>
+        <div class="node later"><b>Notes</b> <span class="lt">P9</span><span class="r">#/notes</span><p>Folders (Personal, Meetings, Videos), meeting notes from calendar events. A note links to its transcript; it does not copy the tabs.</p></div>
+        <div class="micro grp">Settings</div>
+        <div class="node"><b>System</b><span class="r">#/system?tab=</span><div class="kids"><span class="kid">This machine</span><span class="kid">Workers &amp; models</span><span class="kid">Documents</span><span class="kid">Storage &amp; access</span><span class="kid">Dictionary</span><span class="kid">Wording</span><span class="kid later">Connections · P5/P9</span></div><p>Calendars (ICS, Google, Microsoft 365) and Slack / Linear / GitHub connectors live in one new tab. P4 voice fingerprints sit with names in <b>Dictionary</b> (open question 3).</p></div>
+        <div class="node"><b>API</b><span class="r">#/api-docs</span></div>
+        <p style="margin:2px 0 0;font-size:12px;color:var(--muted)">Old links keep working: <code>#/search?q=</code> → <code>#/history?q=</code>, <code>#/compare/{id}</code> → <code>#/job/{id}?tab=compare</code>, <code>#/cleanup/{id}</code> → <code>?tab=cleanup</code>.</p>
+      </div>
+    </div>
+  </div>
+  <div class="body" style="padding-top:0"><div class="legend"><span><i class="sw" style="border-color:var(--red);background:var(--red-soft);border-style:dashed"></i>orphan route (no nav item lit)</span><span><i class="sw" style="border-color:var(--primary)"></i>hub</span><span><i class="sw" style="border-style:dashed;background:var(--inset)"></i>future phase, not built</span></div></div>
+</section>
+
+<section class="card" aria-labelledby="h52b">
+  <div class="ch"><h2 id="h52b">52b · Search folds into History</h2><span class="note">one bar, five filters</span></div>
+  <div class="body two">
+    <div class="card" style="box-shadow:none">
+      <div class="ch"><h2 style="font-size:13px">All recordings</h2><span class="note">newest first</span><span style="margin-left:auto" class="btn sm">Export CSV</span></div>
+      <div class="body row" style="padding-bottom:6px"><span class="field">⌕ budget</span><span style="font-size:12px;font-weight:600">Search by meaning</span></div>
+      <div class="body row" style="padding-top:4px;border-bottom:1px solid var(--border)"><span class="seg"><span class="on">All</span><span>Arabic</span><span>English</span></span><span class="sel">Any time</span><span class="sel">Any model</span><span class="sel">Any source</span><span class="sel">All statuses</span><a href="#" style="margin-left:auto;color:var(--muted);font-size:12px">Clear</a></div>
+      <div class="body" style="padding:8px 14px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--border)"><b style="color:var(--text)">2 recordings</b> · 4 matches for “budget” <span class="samp">SAMPLE</span></div>
+      <div class="tw"><table><thead><tr><th>Date</th><th>File</th><th>Duration</th><th>Language</th><th>Model</th><th>Source</th><th>Status</th></tr></thead>
+        <tbody><tr><td class="mono">26 Oct 13:15</td><td>call-2026-10-26-170812.webm <span class="lt">3 matches</span><div style="margin-top:6px;display:grid;gap:3px;color:var(--text-2)"><span><span class="lt" style="color:var(--primary)">03:12</span> …before we lock the <mark>budget</mark> for the fourth quarter…</span><span><span class="lt" style="color:var(--primary)">11:40</span> …the <mark>budget</mark> line for hosting doubled…</span></div></td><td>07:25.9</td><td>Arabic</td><td>Large-v3</td><td>Call</td><td style="color:var(--green);font-weight:600">● ok</td></tr>
+        <tr><td class="mono">26 Oct 08:03</td><td>call-2026-10-26-115906.webm <span class="lt">1 match</span></td><td>04:25.9</td><td>English</td><td>Large-v3</td><td>Call</td><td style="color:var(--green);font-weight:600">● ok</td></tr></tbody></table></div>
+    </div>
+    <div class="phone" aria-label="Phone 390 px"><div class="pt">History</div><div class="mt"><span>Transcribe</span><span class="on">History</span><span>System</span><span>API</span></div>
+      <div style="padding:12px;display:grid;gap:8px;background:var(--surface);border-bottom:1px solid var(--border)"><span class="field" style="height:44px;font-size:16px">⌕ budget</span><span class="seg" style="width:100%"><span class="on" style="flex:1;justify-content:center;height:34px">All</span><span style="flex:1;justify-content:center">Arabic</span><span style="flex:1;justify-content:center">English</span></span><div class="row"><span class="sel" style="flex:1;height:40px">Any time</span><span class="sel" style="flex:1;height:40px">Filters · 0</span></div></div>
+      <div class="prow"><div><b>call-2026-10-26-170812.webm</b><br><small>26 Oct 13:15 · 07:25.9 · Arabic · 3 matches</small></div><span>⋯</span></div>
+      <div class="prow"><div><b>call-2026-10-26-115906.webm</b><br><small>26 Oct 08:03 · 04:25.9 · English · 1 match</small></div><span>⋯</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="h52c">
+  <div class="ch"><h2 id="h52c">52c · The transcript is the hub</h2><span class="note">one recording per page, tabs under the header</span></div>
+  <div class="body" style="display:grid;gap:12px">
+    <div class="row"><b>recording-2.m4a</b><span style="color:var(--muted);font-size:12px">✓ Done · 26:14.7 · Arabic (auto-detected) · 517 segments · on This Mac · large-v3</span><span style="margin-left:auto" class="btn sm primary">Upload another ▾</span></div>
+    <div class="sttabs" role="presentation"><span class="on">Transcript</span><span>Compare models</span><span>Clean up</span><span>Summary</span><span style="color:var(--faint)">Speakers <i class="lt">P4</i></span><span style="color:var(--faint)">Action items <i class="lt">P5</i></span></div>
+    <div class="tw"><table><thead><tr><th>Tab</th><th>Content</th><th>Today</th><th>Deep link</th></tr></thead><tbody>
+      <tr><td><b>Transcript</b></td><td>Toolbar (View · Transcript · Documents), player, lines, stats</td><td>under New transcription on Transcribe</td><td><code>#/job/{id}</code></td></tr>
+      <tr><td><b>Compare models</b></td><td>The shipped Compare card (#26)</td><td><code>#/compare/{id}</code> page + toolbar button</td><td><code>?tab=compare</code></td></tr>
+      <tr><td><b>Clean up</b></td><td>The shipped cleaned-vs-original pair (#46)</td><td><code>#/cleanup/{id}</code> page + toolbar button</td><td><code>?tab=cleanup</code></td></tr>
+      <tr><td><b>Summary</b> <span class="lt">P9</span></td><td>AI Summary — empty state + <i>Write summary</i></td><td>—</td><td><code>?tab=summary</code></td></tr>
+      <tr><td><b>Speakers</b> <span class="lt">P4</span></td><td>Speaker 1/2/3, rename, “this is me”</td><td>—</td><td><code>?tab=speakers</code></td></tr>
+      <tr><td><b>Action items</b> <span class="lt">P5</span></td><td>Owner · task · due, from the meeting</td><td>—</td><td><code>?tab=actions</code></td></tr>
+    </tbody></table></div>
+    <p style="margin:0;font-size:12px;color:var(--muted)">Future tabs appear only when their phase ships (they are drawn dashed here). The tab strip reuses the System page’s <code>.sttabs</code>.</p>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="h52d">
+  <div class="ch"><h2 id="h52d">52d · Simpler Transcribe</h2><span class="note">two options; A recommended</span></div>
+  <div class="body two">
+    <div style="display:grid;gap:14px">
+      <div class="card" style="box-shadow:none"><div class="ch"><h2 style="font-size:13px">New transcription</h2><span class="micro" style="margin-left:8px">Option A · recommended</span><span class="btn sm" style="margin-left:auto">Options ⌄</span></div>
+        <div class="body"><div class="dz"><h4>Record, upload, or drop a file here</h4><div class="f">OGG · WAV · M4A · MP3 · FLAC · WEBM · MP4 · MOV · MKV — 5 GB max</div>
+          <div class="row" style="justify-content:center"><span class="btn primary"><i class="rdot"></i>Record&nbsp;▾</span><span class="btn">⇪ Upload file</span><span class="btn">⛓ From a link</span></div>
+          <div class="s"><b>Auto</b> · Default · This Mac · Default · Large-v3 · Mic only · Live off</div></div></div></div>
+      <div class="card" style="box-shadow:none"><div class="ch"><h2 style="font-size:13px">New transcription</h2><span class="micro" style="margin-left:8px">Option B · mode switch</span><span class="btn sm" style="margin-left:auto">Options ⌄</span></div>
+        <div class="body"><div class="dz"><div class="row" style="justify-content:center;margin-bottom:10px"><span class="seg"><span class="on">Record</span><span>Upload</span><span>Link</span></span></div>
+          <span class="btn primary"><i class="rdot"></i>Start recording</span><div class="s"><b>Auto</b> · This Mac · Large-v3 · Mic only · Live off</div></div></div></div>
+      <p style="margin:0;font-size:12px;color:var(--muted)">A keeps every action one click away (as today) and only moves settings. B adds a click for Upload and Link. Drag-and-drop stays on the whole box in both.</p>
+    </div>
+    <div class="phone"><div class="pt">Transcribe</div><div class="mt"><span class="on">Transcribe</span><span>History</span><span>System</span><span>API</span></div>
+      <div style="padding:12px;display:grid;gap:10px">
+        <div style="display:flex;align-items:center;gap:8px;font-size:13px"><span style="width:8px;height:8px;border-radius:50%;background:var(--green)"></span><b>Healthy</b> · 15.5× realtime · 0.0 min today<a href="#" style="margin-left:auto;color:var(--primary);font-weight:600">Details</a></div>
+        <div class="card" style="box-shadow:none"><div class="ch"><h2 style="font-size:14px">New transcription</h2><span class="btn sm" style="margin-left:auto;height:40px">Options ⌄</span></div>
+          <div class="body" style="display:grid;gap:8px"><span class="btn primary" style="height:44px"><i class="rdot"></i>Record ▾</span><div class="row"><span class="btn" style="flex:1;height:44px">Upload file</span><span class="btn" style="flex:1;height:44px">From a link</span></div><small style="color:var(--muted);text-align:center"><b style="color:var(--text-2)">Auto</b> · This Mac · Large-v3 · Mic only · Live off</small></div></div>
+        <div class="card" style="box-shadow:none;padding:10px 14px;display:grid;grid-template-columns:1fr auto;align-items:center"><div><b>call-2026-10-26-170812.webm</b><br><small style="color:var(--green)">✓ Done</small> <small style="color:var(--muted)">· 07:25.9 · 23 h ago</small></div><span class="btn sm" style="height:40px">Open</span></div>
+      </div></div>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="h52e">
+  <div class="ch"><h2 id="h52e">52e · Consistency pass (measured on the real console)</h2></div>
+  <div class="body tw"><table><thead><tr><th>#</th><th>Where</th><th>Found</th><th>Fix — reuse what already ships</th></tr></thead><tbody>
+    <tr><td>e1</td><td>History toolbar</td><td>field 30 px · language seg 40 px · selects 30 px in one row; Search page field 38 px</td><td>all 32 px; seg uses the <code>.seg.sm</code> sizing (26 px buttons in a 3 px track)</td></tr>
+    <tr><td>e2</td><td>Clean up page failure</td><td>red sentence + buttons on their own row, indented 13 px more than Compare’s button (x 281 vs 268)</td><td>the job card’s failure strip: tinted row, bold lead, reason, actions on the right</td></tr>
+    <tr><td>e3</td><td>Empty states</td><td>3 patterns: History = one grey table row; Search = icon + 14.5 px heading + text; Transcribe <i>Job not found</i> = <code>.empty</code> 14 px with an inline button</td><td>one pattern (<code>.sempty</code>): icon · heading · one line · one button</td></tr>
+    <tr><td>e4</td><td>Transcribe</td><td>two filled primaries on one screen: <i>Choose file</i> and <i>Upload another</i> (both start an upload)</td><td>one filled primary per view; <i>Upload another</i> = soft split like <i>Generate documents</i> (moot with 52c)</td></tr>
+    <tr><td>e5</td><td>Sidebar on Compare / Clean up</td><td>no item highlighted (<code>aria-current</code> on none of 5)</td><td>covered by 52a/52c — the transcript highlights History</td></tr>
+    <tr><td>e6</td><td>Light + dark contrast</td><td>dark: every sampled small text ≥ 5.58:1. Light: the <i>Others</i> speaker chip is <b>4.48:1</b> (11 px, <code>--muted</code> on <code>--inset</code>) — the one AA miss found</td><td>chip text <code>--faint</code> (4.86:1 on inset, already the light micro-label token); dark unchanged</td></tr>
+  </tbody></table></div>
+</section>
+
+<section class="card" aria-labelledby="h52f">
+  <div class="ch"><h2 id="h52f">52f · Phone 390 × 844 (measured)</h2></div>
+  <div class="body tw"><table><thead><tr><th>#</th><th>Page</th><th>Found</th><th>Fix</th></tr></thead><tbody>
+    <tr><td>f1</td><td>History</td><td>8-column table scrolls sideways inside the card (table 740 px in a 356 px card): Status and Open start off-screen; names wrap to 3 lines</td><td>2-line rows: name (1 line, ellipsis) + “date · duration · language · status”; row opens the job; ⋯ 44 px</td></tr>
+    <tr><td>f2</td><td>Transcribe</td><td>page 11,722 px tall with a transcript open; the transcript header starts at y = 1,353 (1.6 screens); KPI cards + runtime line take ~330 px first</td><td>52c moves the transcript to its own page; KPIs → one status line + <i>Details</i></td></tr>
+    <tr><td>f3</td><td>Job page</td><td>Timestamps / Full text 30 px, line timestamp chips 51 × 30, line edit 30 × 30, failure <i>Try again</i> 26 px tall; Clean up model picker 30 px; Search switch 30 px</td><td>40 px (the phone’s shipped button/tab height)</td></tr>
+    <tr><td>f4</td><td>All</td><td>no horizontal page scroll on any page (scrollWidth 390 = clientWidth 390) — good, keep</td><td>—</td></tr>
+  </tbody></table></div>
+</section>
+
+<section class="card" aria-labelledby="h52o">
+  <div class="ch"><h2 id="h52o">Order, effort, open questions</h2></div>
+  <div class="body tw"><table><thead><tr><th>Order</th><th>Change</th><th>Effort</th><th>Impact</th></tr></thead><tbody>
+    <tr><td>1</td><td>52e consistency</td><td><span class="eff">S</span></td><td>medium — fewer patterns, no new ones</td></tr>
+    <tr><td>2</td><td>52f phone fixes</td><td><span class="eff">S</span></td><td>high on phone</td></tr>
+    <tr><td>3</td><td>52d simpler Transcribe</td><td><span class="eff">M</span></td><td>high — first screen</td></tr>
+    <tr><td>4</td><td>52c transcript hub</td><td><span class="eff">M</span></td><td>high — home for P4/P5/P9 tabs</td></tr>
+    <tr><td>5</td><td>52b Search into History</td><td><span class="eff">M</span></td><td>medium — one place to find things</td></tr>
+    <tr><td>6</td><td>52a nav (falls out of 52b + 52c)</td><td><span class="eff">S</span></td><td>medium</td></tr>
+  </tbody></table></div>
+</section>
+</main>
+<script>
+const tg=document.getElementById("tg");const set=(t)=>{document.documentElement.dataset.theme=t;tg.textContent=t==="dark"?"Light":"Dark";};
+const q=new URLSearchParams(location.search).get("theme");if(q)set(q);tg.onclick=()=>set(document.documentElement.dataset.theme==="dark"?"light":"dark");
+</script>
+</body>
+</html>

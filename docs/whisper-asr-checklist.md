@@ -119,5 +119,6 @@ Order (owner, 23 Oct, extended 27 Oct): P3.8 Vocabulary, quiet speech, search, i
 | Calendar link + calendars for meeting title and attendees, no admin setup (from OpenWhispr): **ICS first**, then **Google Calendar** and **Microsoft 365/Outlook** (OAuth in the app container, primary calendar only) and **Apple Calendar** via the future native macOS helper; no bot joins, the call is captured locally | ⬜ P5 |
 | Offer "Record this call?" when a Teams, Meet or Slack call starts (from OpenWhispr), with a **one-time consent notice/acknowledgement when recording other people** visible in that flow (P9 scope, plan only) | ⬜ P5 |
 | OpenCode Go works from this app (it needs a session header and its own app name) | ✅ |
+| Simpler layout (#52): Search inside History, one page per recording with tabs (Transcript · Compare · Clean up · Summary), a one-button Transcribe, consistent controls, phone fixes; the dashboard cards stay | ⬜ Designed and approved 27 Oct; build assigned to the other session |
 
-**Score:** 57 done · 2 partly · 25 not yet (84 items)
+**Score:** 57 done · 2 partly · 26 not yet (85 items)
