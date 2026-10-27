@@ -210,8 +210,12 @@ and P7 are done.
 - **P9 — Notes & Collaboration (new phase, after P6).** A notes workspace with folders (Personal / Meetings /
   Videos); a **meeting note auto-created** from a calendar event or a finished job (title, attendees, transcript,
   action items); **Templates & Actions** (saved templates plus actions such as extract action items or
-  summarise); notes editing, search and a note history. Four more features the owner added on 2026-10-27: a
-  one-click **AI Summary** of a meeting note/transcript kept as a generated document; **Ask anything about your
+  summarise); notes editing, search and a note history. Four more features the owner added on 2026-10-27: an
+  **AI Summary tab** (a third tab beside Transcript / Your notes, generated from the note/transcript and shown
+  in a fixed structure — **Purpose / Key subjects / Major outcomes / Immediate next steps** plus a
+  **Discussion** section with the main points and decisions, not just a paragraph; the source note stays, and
+  **Regenerate** re-runs the chosen text model; **local and private**, nothing sent to an external service
+  without approval); **Ask anything about your
   note** (local Q&A over that note's transcript/notes, citing the passages it used); **Draft a follow-up
   email** from the note through Gmail/Outlook — always shown for review before sending, **nothing is ever sent
   automatically**; and a **one-time consent notice** when recording other people, acknowledged once and
@@ -260,7 +264,9 @@ and P7 are done.
    only — **plus "Assign action items"** (assignee from the meeting's attendees, status, stored locally).
 9. **P9 Notes & Collaboration** — new phase after P6, **plan only**: notes workspace with folders, a meeting
    note auto-created from a calendar event or a finished job, Templates & Actions, notes editing/search/
-   history, **AI Summary**, **Ask anything about your note** (local Q&A with citations), **Draft a follow-up
+   history, an **AI Summary tab** (Purpose / Key subjects / Major outcomes / Immediate next steps + Discussion;
+   Regenerate with the chosen text model; local/private, never sent out without approval), **Ask anything
+   about your note** (local Q&A with citations), **Draft a follow-up
    email** (Gmail/Outlook; review before send, never automatic), a **one-time recording-consent notice**, an
    optional chat-bubble transcript layout (shared with P4), and **Share** (read-only link with expiry, optional
    password, off by default, security + design pass first). Per-document version history stays optional and
