@@ -14,7 +14,7 @@ import type {
   TextModelProbe,
   TextModelState,
 } from "../api/types";
-import { CleanupPage } from "../pages/CleanupPage";
+import { CleanupPanel } from "../pages/CleanupPage";
 import { defaultPatch } from "../components/TextModelPick";
 import { normaliseBuiltin } from "../lib/vram";
 
@@ -171,7 +171,7 @@ afterEach(() => {
 describe("change 46a: the route and the pair", () => {
   it("no clean-up: the start block and the primary, and nothing else on mount but the two reads", async () => {
     const f = stub({ "GET /api/jobs/j1": () => json(job({ segments_cleaned: null, cleanup: null })) });
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     expect(await screen.findByRole("button", { name: /Clean up transcript/ })).toBeInTheDocument();
     expect(screen.getByText(/It never rewrites the meaning, and the original transcript stays exactly as it is/)).toBeInTheDocument();
     // no strip, no grid, no model probe, no write
@@ -186,7 +186,7 @@ describe("change 46a: the route and the pair", () => {
 
   it("done: the header names both sides and every row holds the pair", async () => {
     stub(doneRoutes());
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     expect(await screen.findByText(/Cleaned by Built-in · Qwen3.5-2B/)).toBeInTheDocument();
     const head = document.querySelector(".crow.hd")!;
     expect(head.textContent).toContain("Time");
@@ -210,20 +210,20 @@ describe("change 46a: the route and the pair", () => {
 
   it("Only differences hides the unchanged rows and the choice survives a reload (A7)", async () => {
     stub(doneRoutes());
-    const { unmount } = render(<CleanupPage jobId="j1" />);
+    const { unmount } = render(<CleanupPanel jobId="j1" />);
     await screen.findByText(/Cleaned by/);
     fireEvent.click(screen.getByRole("button", { name: "Only differences (2)" }));
     expect(document.querySelectorAll(".cgrid .crow:not(.hd)")).toHaveLength(2);
     expect(localStorage.getItem("cleanupOnlyDiff")).toBe("1");
     unmount();
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     const again = await screen.findByRole("button", { name: "Only differences (2)" });
     expect(again).toHaveAttribute("aria-pressed", "true");
   });
 
   it("clicking a row highlights both cells and seeks to that line", async () => {
     stub(doneRoutes());
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     await screen.findByText(/Cleaned by/);
     const rows = document.querySelectorAll<HTMLElement>(".cgrid .crow:not(.hd)");
     fireEvent.click(rows[1]);
@@ -234,7 +234,7 @@ describe("change 46a: the route and the pair", () => {
 
   it("per-side Copy and Download take the side you pick", async () => {
     stub(doneRoutes());
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     await screen.findByText(/Cleaned by/);
     expect(screen.getByRole("button", { name: "Copy the original text" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Copy the cleaned text" })).toBeInTheDocument();
@@ -252,7 +252,7 @@ describe("change 46a: the route and the pair", () => {
         return new Response(null, { status: 204 });
       },
     });
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     await screen.findByText(/Cleaned by/);
     fireEvent.click(screen.getByRole("button", { name: "Clean-up options" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /Delete the cleaned copy/ }));
@@ -266,7 +266,7 @@ describe("change 46a: the route and the pair", () => {
 
   it("the run log lists the runs, names the total, and closes on Escape", async () => {
     stub(doneRoutes());
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     await screen.findByText(/Cleaned by/);
     fireEvent.click(await screen.findByRole("button", { name: "3 runs on this transcript" }));
     const log = await screen.findByRole("dialog", { name: "Clean-up runs on this transcript" });
@@ -286,7 +286,7 @@ describe("change 46d/46g: stale copies", () => {
           json(job({ segments_cleaned: CLEANED, cleanup: { ...CLEANUP, status: "stale", stale_reason: "edits", lines_edited: 3, edited_idx: [1] } })),
       }),
     );
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     expect(await screen.findByText("3 lines edited since this clean-up.")).toBeInTheDocument();
     expect(screen.getByText(/The original keeps your edits; this copy is out of date\./)).toBeInTheDocument();
     const edited = document.querySelectorAll(".cgrid .crow.edited");
@@ -302,7 +302,7 @@ describe("change 46d/46g: stale copies", () => {
           json(job({ segments_cleaned: CLEANED, cleanup: { ...CLEANUP, status: "stale", stale_reason: "filter", stale_count: 2 } })),
       }),
     );
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     expect(await screen.findByText("2 hidden lines were shown after this clean-up.")).toBeInTheDocument();
     expect(screen.getByText(/The cleaned text doesn't cover them\./)).toBeInTheDocument();
     expect(document.querySelectorAll(".crow.edited")).toHaveLength(0);
@@ -320,7 +320,7 @@ describe("change 46d/46g: stale copies", () => {
           ),
       }),
     );
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     expect(await screen.findByText("The transcript was replaced after this clean-up.")).toBeInTheDocument();
     expect(screen.getByText(/written from the previous transcript \(large-v3\) by Built-in · Qwen3.5-2B/)).toBeInTheDocument();
     expect(document.querySelector(".cgrid")).toBeNull();
@@ -352,7 +352,7 @@ describe("change 46e/46f: watching, stopping and failing", () => {
         "POST /api/jobs/j1/cleanup/cancel": () => json(job({ segments_cleaned: CLEANED, cleanup: { ...CLEANUP, status: "done", copy: COPY } })),
       }),
     );
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     expect(await screen.findByText(/Cleaning up with LM Studio · qwen2\.5-7b…/)).toBeInTheDocument();
     expect(screen.getByText("3 of 7 batches")).toBeInTheDocument();
     // the previous copy stays on screen while the run is in flight
@@ -367,7 +367,7 @@ describe("change 46e/46f: watching, stopping and failing", () => {
 
   it("a re-run always confirms first, and Escape cancels back to the primary", async () => {
     stub(doneRoutes());
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     await screen.findByText(/Cleaned by/);
     fireEvent.click(screen.getByRole("button", { name: /Clean up again/ }));
     expect(await screen.findByText("The cleaned text is replaced. The original stays.")).toBeInTheDocument();
@@ -392,7 +392,7 @@ describe("change 46e/46f: watching, stopping and failing", () => {
         "GET /api/jobs/j1/cleanup": () => json({ runs: [failed, ...RUNS], runs_total: 4 }),
       }),
     );
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     expect(await screen.findByText(/Cleaning up with LM Studio · qwen2\.5-7b failed\./)).toBeInTheDocument();
     expect(screen.getByText(/The copy below is still from Built-in · Qwen3\.5-2B\./)).toBeInTheDocument();
     // the copy's own attribution is untouched by the failed run
@@ -407,7 +407,7 @@ describe("change 46e/46f: watching, stopping and failing", () => {
         "GET /api/jobs/j1/cleanup": () => json({ runs: [{ ...RUNS[0], id: "r1", status: "cancelled", lines_changed: 0 }], runs_total: 1 }),
       }),
     );
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     expect(await screen.findByRole("button", { name: /Clean up transcript/ })).toBeInTheDocument();
     expect(document.querySelector(".cstrip")).toBeNull();
     expect(document.querySelector(".cprog")).toBeNull();
@@ -421,9 +421,12 @@ describe("change 46e/46f: watching, stopping and failing", () => {
         "GET /api/jobs/j1/cleanup": () => json({ runs: [{ ...RUNS[0], id: "r1", status: "failed" }], runs_total: 1 }),
       }),
     );
-    render(<CleanupPage jobId="j1" />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("The clean-up failed: the text model stopped answering.");
-    expect(screen.getByText(/The original transcript is unchanged/)).toBeInTheDocument();
+    render(<CleanupPanel jobId="j1" />);
+    // 52e2: the job card's tinted strip, lead in bold, actions on the right
+    const strip = await screen.findByRole("alert");
+    expect(strip).toHaveClass("cunote", "err");
+    expect(strip).toHaveTextContent("Cleaning up failed: the text model stopped answering.");
+    expect(strip).toHaveTextContent("The original transcript is unchanged");
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Change model" })).toBeInTheDocument();
     expect(document.querySelector(".cgrid")).toBeNull();
@@ -452,7 +455,7 @@ describe("change 46c/46i: the per-run model", () => {
 
   it("the pick goes in the start body only — {source, model} — and never PUTs the setting", async () => {
     const f = stub(tmRoutes());
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     await screen.findByText(/Cleaned by/);
     fireEvent.click(screen.getByRole("button", { name: /Text model for the clean-up/ }));
     fireEvent.click(await screen.findByRole("option", { name: /qwen3-4b/ }));
@@ -484,7 +487,7 @@ describe("change 46c/46i: the per-run model", () => {
           json(probe("lmstudio", { running: true, models: [{ id: "qwen2.5-7b-instruct", name: "Qwen2.5 7B", context_tokens: 32768, loaded: true }] })),
       }),
     );
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     await screen.findByText(/Cleaned by/);
     const trigger = await screen.findByRole("button", { name: /Text model for the clean-up: qwen2\.5-3b-instruct, Built-in/ });
     fireEvent.click(trigger);
@@ -500,7 +503,7 @@ describe("change 46c/46i: the per-run model", () => {
 
   it("Make it my default is the only thing that writes the global Text model", async () => {
     const f = stub(tmRoutes({ "PUT /api/textmodel": () => json(tmState({ source: "lmstudio", model: "qwen3-4b" })) }));
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     await screen.findByText(/Cleaned by/);
     fireEvent.click(screen.getByRole("button", { name: /Text model for the clean-up/ }));
     fireEvent.click(await screen.findByRole("checkbox", { name: "Make it my default" }));
@@ -512,7 +515,7 @@ describe("change 46c/46i: the per-run model", () => {
 
   it("search filters the groups, Enter picks the active row, and Escape closes back to the trigger", async () => {
     stub(tmRoutes());
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     await screen.findByText(/Cleaned by/);
     const trigger = screen.getByRole("button", { name: /Text model for the clean-up/ });
     fireEvent.click(trigger);
@@ -535,7 +538,7 @@ describe("change 46c/46i: the per-run model", () => {
 
   it("the picker shows a source that is not running instead of an empty list", async () => {
     stub(tmRoutes());
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     await screen.findByText(/Cleaned by/);
     fireEvent.click(screen.getByRole("button", { name: /Text model for the clean-up/ }));
     const dialog = await screen.findByRole("dialog", { name: "Text model for this clean-up" });
@@ -556,7 +559,7 @@ describe("change 46c/46i: the per-run model", () => {
       "POST /api/jobs/j1/cleanup": () => json(job({ segments_cleaned: null, cleanup: { ...CLEANUP, status: "running", copy: null } })),
       "GET /api/jobs/j1/cleanup": () => json({ runs: [], runs_total: 1 }),
     });
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     fireEvent.click(await screen.findByRole("button", { name: /Clean up transcript/ }));
     expect(await screen.findByText(/Send 3 lines \([\d,]+ characters\) to OpenAI · gpt-4o-mini\?/)).toBeInTheDocument();
     expect(screen.getByText("The text leaves this machine.")).toBeInTheDocument();
@@ -612,7 +615,7 @@ describe("review 27 Oct: the saved pick, the default provider, the locked picker
       }),
     );
     stub(routes());
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     await screen.findByText(/Cleaned by/);
     fireEvent.click(await screen.findByRole("button", { name: /Text model for the clean-up: qwen2\.5-3b-instruct, Built-in/ }));
     const rows = await selected();
@@ -630,7 +633,7 @@ describe("review 27 Oct: the saved pick, the default provider, the locked picker
       }),
     );
     stub(routes());
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     await screen.findByText(/Cleaned by/);
     fireEvent.click(await screen.findByRole("button", { name: /Text model for the clean-up: qwen2\.5-7b-instruct, LM Studio/ }));
     const rows = await selected();
@@ -649,7 +652,7 @@ describe("review 27 Oct: the saved pick, the default provider, the locked picker
       }),
     );
     stub(routes());
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     await screen.findByText(/Cleaned by/);
     fireEvent.click(await screen.findByRole("button", { name: /Text model for the clean-up: gpt-4o-mini, Cloud/ }));
     const rows = await selected();
@@ -674,7 +677,7 @@ describe("review 27 Oct: the saved pick, the default provider, the locked picker
           ),
       }),
     );
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     const choose = await screen.findByRole("button", { name: "Choose a model" });
     expect(screen.getByRole("button", { name: /Text model for the clean-up/ })).toBeDisabled();
     fireEvent.click(choose);
@@ -738,7 +741,7 @@ describe("post-QA W2: the not-ready note states the cause the backend read", () 
           json(job({ segments_cleaned: CLEANED, cleanup: { ...CLEANUP, copy: { ...COPY, ready: false, reason } } })),
       }),
     );
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     const note = await screen.findByRole("alert");
     expect(note.textContent).toContain(reason);
     // the cause is not "gone from this machine": that sentence would be a claim the backend never made
@@ -754,7 +757,7 @@ describe("post-QA W2: the not-ready note states the cause the backend read", () 
           json(job({ segments_cleaned: CLEANED, cleanup: { ...CLEANUP, copy: { ...COPY, ready: false, reason: null } } })),
       }),
     );
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     const note = await screen.findByRole("alert");
     expect(note.textContent).toContain("Qwen3.5-2B isn't on this machine any more.");
     expect(note.textContent).toContain("The copy below was made with it. Pick another model, or download it in System → Wording.");
@@ -769,7 +772,7 @@ describe("post-QA W4: the Built-in is named by its own row, not by text_model_na
   it("the header pill names the builtin row and never the local model", async () => {
     act(() => setStateForTests({ settings: staleName, providers: [], details: {} }));
     stub({ "GET /api/textmodel": tm, "GET /api/jobs/j1": () => json(job({ segments_cleaned: CLEANED, cleanup: CLEANUP })), "GET /api/jobs/j1/cleanup": () => json({ runs: RUNS, runs_total: 3 }) });
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     const pill = await screen.findByRole("button", { name: /Text model for the clean-up: qwen2\.5-3b-instruct, Built-in/ });
     expect(pill.textContent).toContain("Built-in");
     // the model slot is the row label; the card key "3b" is never what the page calls the model
@@ -780,7 +783,7 @@ describe("post-QA W4: the Built-in is named by its own row, not by text_model_na
   it("the no-copy sentence and the re-clean confirm name the same row", async () => {
     act(() => setStateForTests({ settings: staleName, providers: [], details: {} }));
     stub({ "GET /api/textmodel": tm, "GET /api/jobs/j1": () => json(job({ segments_cleaned: null, cleanup: null })) });
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     // no copy yet: "Built-in · qwen2.5-3b-instruct is selected"
     expect(await screen.findByText("Built-in · qwen2.5-3b-instruct")).toBeInTheDocument();
     expect(screen.queryByText(/qwen2\.5-7b-instruct/)).toBeNull();
@@ -789,7 +792,7 @@ describe("post-QA W4: the Built-in is named by its own row, not by text_model_na
   it("the re-clean confirm names it too", async () => {
     act(() => setStateForTests({ settings: staleName, providers: [], details: {} }));
     stub({ "GET /api/textmodel": tm, ...doneRoutes() });
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     await screen.findByText(/Cleaned by/);
     fireEvent.click(screen.getByRole("button", { name: /Clean up again/ }));
     expect(await screen.findByText("Clean up again with qwen2.5-3b-instruct?")).toBeInTheDocument();
@@ -804,7 +807,7 @@ describe("post-QA W4: the Built-in is named by its own row, not by text_model_na
         json(job({ segments_cleaned: null, cleanup: { ...CLEANUP, status: "running", progress: 0.2, batches_done: 1, provider: "builtin", model: null, error: null, copy: null } })),
       "GET /api/jobs/j1/cleanup": () => json({ runs: [], runs_total: 1 }),
     });
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     fireEvent.click(await screen.findByRole("button", { name: /Clean up transcript/ }));
     // no override is sent: the saved Built-in row is the one that runs
     await waitFor(() => expect(document.querySelector(".cprog")).not.toBeNull());
@@ -820,7 +823,7 @@ describe("post-QA W5 + S1: the run log is not copied before it is read", () => {
       release = res;
     });
     stub({ "GET /api/jobs/j1": () => json(job({ segments_cleaned: CLEANED, cleanup: CLEANUP })), "GET /api/jobs/j1/cleanup": () => pending });
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     await screen.findByText(/Cleaned by/);
     fireEvent.click(screen.getByRole("button", { name: "Clean-up options" }));
     expect(await screen.findByRole("menuitem", { name: /Copy the run log/ })).toBeDisabled();
@@ -833,7 +836,7 @@ describe("post-QA W5 + S1: the run log is not copied before it is read", () => {
       "GET /api/jobs/j1": () => json(job({ segments_cleaned: CLEANED, cleanup: CLEANUP })),
       "GET /api/jobs/j1/cleanup": () => json({ error: "boom" }, 500),
     });
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     await screen.findByText(/Cleaned by/);
     fireEvent.click(screen.getByRole("button", { name: "Clean-up options" }));
     const item = await screen.findByRole("menuitem", { name: /Copy the run log/ });
@@ -852,7 +855,7 @@ describe("post-QA W5 + S1: the run log is not copied before it is read", () => {
           json(job({ segments_cleaned: CLEANED, cleanup: { ...CLEANUP, status: "stale", stale_reason: "edits", lines_edited: 1, edited_idx: [1] } })),
       }),
     );
-    render(<CleanupPage jobId="j1" />);
+    render(<CleanupPanel jobId="j1" />);
     expect(await screen.findByText("1 line edited since this clean-up.")).toBeInTheDocument();
     expect(screen.queryByText(/1 lines edited/)).toBeNull();
   });

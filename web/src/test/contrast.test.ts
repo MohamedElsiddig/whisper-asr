@@ -39,3 +39,17 @@ describe("change 19: button/control outlines ≥ 3:1", () => {
     expect(token("[data-theme=dark]", "--btn-border")).toBe("#646e83");
   });
 });
+
+describe("change 52e6: the `Others` speaker chip reaches 4.5:1 in light", () => {
+  it("light: `--faint` on `--inset` (was `--muted` at 4.48:1)", () => {
+    const r = ratio(token(":root", "--faint"), token(":root", "--inset"));
+    expect(r, `light ${token(":root", "--faint")} on ${token(":root", "--inset")}`).toBeGreaterThanOrEqual(4.5);
+    // and the rule that applies it is light-only: dark keeps the shipped `--muted` chip
+    expect(css).toMatch(/:root:not\(\[data-theme=dark\]\) \.spk\.oth \{ color: var\(--faint\); \}/);
+    expect(css).toMatch(/\.spk\.oth \{ background: var\(--inset\); color: var\(--muted\);/);
+  });
+  it("dark: unchanged and still ≥ 4.5:1", () => {
+    const r = ratio(token("[data-theme=dark]", "--muted"), token("[data-theme=dark]", "--inset"));
+    expect(r).toBeGreaterThanOrEqual(4.5);
+  });
+});

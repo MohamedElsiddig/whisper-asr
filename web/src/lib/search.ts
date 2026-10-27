@@ -22,8 +22,6 @@ export interface SearchFilters {
   by?: boolean;
 }
 
-export const DEFAULT_SEARCH: SearchFilters = { q: "", lang: "", range: "any", filtered: false, by: false };
-
 /**
  * Change 41: the mode is remembered per browser (`localStorage["search.meaning"]`) and mirrored in the
  * URL (`&by=meaning`), exactly like the other filters. A private-mode browser just never remembers it.
@@ -91,19 +89,6 @@ export function rangeForSince(since: string, now = new Date()): SearchRange | nu
   if (near(30)) return "30d";
   if (near(365) || near(366)) return "1y";
   return null;
-}
-
-/** The page's own URL (bookmarkable); the page writes it with `replaceState`, so Back keeps working. */
-export function searchHref(f: Partial<SearchFilters>): string {
-  const p = new URLSearchParams();
-  if (f.q?.trim()) p.set("q", f.q.trim());
-  if (f.lang) p.set("lang", f.lang);
-  if (f.range && f.range !== "any") p.set("range", f.range);
-  if (f.filtered) p.set("filtered", "1");
-  // Change 41: a result link keeps the mode; without it the page opens in word search.
-  if (f.by) p.set("by", "meaning");
-  const s = p.toString();
-  return s ? `#/search?${s}` : "#/search";
 }
 
 /** ISO `since` for a preset ("any" = the whole index). */

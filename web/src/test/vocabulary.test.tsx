@@ -488,7 +488,8 @@ describe("Dictionary tab (change 33, split out by change 51)", () => {
     // B4: the Wording "Clean up" card is informational — no hardcoded "Ready" status
     const clean = screen.getByRole("heading", { name: "Clean up" }).closest("section")!;
     expect(clean.querySelector(".pill")).toBeNull();
-    expect(clean).toHaveTextContent("Clean up transcript");
+    // 52c: the card points at the Clean up tab, which is where the transcript is cleaned now
+    expect(clean).toHaveTextContent("Clean up tab");
     // changes 37/38: both cards are real now; no "Next stage" placeholder remains.
     expect(screen.getByRole("group", { name: "Text model source" })).toBeInTheDocument();
     expect(screen.queryByText("Next stage")).not.toBeInTheDocument();

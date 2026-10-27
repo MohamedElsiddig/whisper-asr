@@ -1,42 +1,18 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import type { IndexStatus, JobDetail, SearchHit } from "../api/types";
+import type { JobDetail, SearchHit } from "../api/types";
 import { JobCard } from "../components/JobCard";
 import { MobileTabs, Sidebar } from "../components/Shell";
 import { jumpIndex } from "../components/Transcript";
-import { hrefFor, parseHash } from "../lib/router";
-import {
-  DEFAULT_SEARCH,
-  MEANING_KEY,
-  groupHits,
-  hitMeta,
-  isMixed,
-  isSearchable,
-  markedSnippet,
-  meaningCount,
-  meaningNote,
-  mergeHits,
-  parseSearchFilters,
-  rangeForSince,
-  readMeaningPref,
-  recordingBody,
-  rememberJump,
-  searchBody,
-  searchHref,
-  sinceForRange,
-  writeMeaningPref,
-} from "../lib/search";
-import { estimateEta, INDEX_POLL_MS, INDEX_SLOW_POLL_MS, normaliseIndexStatus, progressPct } from "../lib/localIndex";
-import { SearchResults } from "../components/SearchResults";
-import { HistoryPage } from "../pages/History";
-import { SearchPage } from "../pages/Search";
+import { hrefFor, legacyRedirect, parseHash } from "../lib/router";
+import { groupHits, hitMeta, isSearchable, markedSnippet, mergeHits, parseSearchFilters, rangeForSince, recordingBody, rememberJump, searchBody, sinceForRange } from "../lib/search";
+import { historyHref, parseHistoryFilters } from "../lib/history";
 
 // Read the real stylesheet (Vitest stubs CSS imports with css:false).
 const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
 
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 /** Sample data only — never a real recording (the repo carries no meeting content). */
 const hit = (o: Partial<SearchHit> = {}): SearchHit => ({
@@ -54,46 +30,36 @@ const hit = (o: Partial<SearchHit> = {}): SearchHit => ({
   ...o,
 });
 
-type Handler = (url: string, init?: RequestInit) => Response | Promise<Response>;
 
-function stub(handler: Handler = () => json({ hits: [], total: 0, recordings: 0, next_cursor: null })) {
-  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => handler(String(input), init));
-  vi.stubGlobal("fetch", fetchMock);
-  return fetchMock;
-}
 
-const body = (init?: RequestInit) => JSON.parse(String(init?.body));
-
-const searchInput = () => screen.getByLabelText("Search all transcripts");
-const snippetLinksOf = () => screen.queryAllByRole("link", { name: /^Open Weekly sync\.m4a at / });
-/** `n` hits for one recording, all claiming `matched` matches in that recording. */
-const many = (n: number, matched = n, start0 = 60) =>
-  Array.from({ length: n }, (_, i) => hit({ start: start0 + i * 60, idx: i, matched }));
-
-beforeEach(() => {
-  localStorage.clear();
-  window.history.replaceState(null, "", "#/search");
-});
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
-
-describe("router: search page and ?t= (change 35)", () => {
-  it("parses #/search with its query and filters", () => {
-    expect(parseHash("#/search")).toMatchObject({ page: "search", jobId: null, t: null });
-    expect(parseHash("#/search?q=budget")).toMatchObject({ page: "search", q: "budget" });
-    expect(parseHash("#/search?q=%D8%A7%D9%84%D9%85%D9%8A%D8%B2%D8%A7%D9%86%D9%8A%D8%A9&lang=ar&range=30d&filtered=1")).toMatchObject({
-      page: "search",
-      q: "الميزانية",
-      lang: "ar",
-      range: "30d",
-      filtered: true,
-    });
+describe("router: the History URL and ?t= (change 35, 52b)", () => {
+  it("parses #/history (and the retired #/search) with its query and filters", () => {
+    for (const base of ["#/history", "#/search"]) {
+      expect(parseHash(base)).toMatchObject({ page: "history", jobId: null, t: null });
+      expect(parseHash(`${base}?q=budget`)).toMatchObject({ page: "history", q: "budget" });
+      expect(
+        parseHash(`${base}?q=%D8%A7%D9%84%D9%85%D9%8A%D8%B2%D8%A7%D9%86%D9%8A%D8%A9&lang=ar&range=30d&filtered=1&model=turbo&source=link&status=done`),
+      ).toMatchObject({
+        page: "history",
+        q: "الميزانية",
+        lang: "ar",
+        range: "30d",
+        filtered: true,
+        model: "turbo",
+        source: "link",
+        status: "done",
+      });
+    }
     // unknown values fall back to the page's defaults
-    expect(parseHash("#/search?lang=de&range=2y").lang).toBeUndefined();
-    expect(parseHash("#/search?lang=de&range=2y").range).toBeUndefined();
-    expect(parseHash("#/search?filtered=0").filtered).toBeUndefined();
+    expect(parseHash("#/history?lang=de&range=2y").lang).toBeUndefined();
+    expect(parseHash("#/history?lang=de&range=2y").range).toBeUndefined();
+    expect(parseHash("#/history?filtered=0").filtered).toBeUndefined();
+    expect(parseHash("#/history?model=medium&source=email&status=zombie")).not.toMatchObject({
+      model: expect.anything(),
+      source: expect.anything(),
+      status: expect.anything(),
+    });
+    expect(parseHistoryFilters("model=turbo&source=call&status=failed")).toEqual({ model: "turbo", source: "call", status: "failed" });
   });
 
   it("maps a legacy since= back to the preset chip it came from", () => {
@@ -106,7 +72,7 @@ describe("router: search page and ?t= (change 35)", () => {
   });
 
   it("parses ?t= on a job and ignores junk", () => {
-    expect(parseHash("#/job/abc?t=812.4")).toMatchObject({ page: "transcribe", jobId: "abc", t: 812.4 });
+    expect(parseHash("#/job/abc?t=812.4")).toMatchObject({ page: "job", jobId: "abc", t: 812.4 });
     expect(parseHash("#/job/abc?t=0").t).toBe(0);
     expect(parseHash("#/job/abc").t).toBeNull();
     expect(parseHash("#/job/abc?t=oops").t).toBeNull();
@@ -115,14 +81,21 @@ describe("router: search page and ?t= (change 35)", () => {
     expect(hrefFor.job("abc")).toBe("#/job/abc");
   });
 
-  it("builds the search and jump links", () => {
-    expect(hrefFor.search()).toBe("#/search");
-    expect(hrefFor.search(" budget ")).toBe("#/search?q=budget");
+  it("builds the History and jump links", () => {
+    expect(hrefFor.history).toBe("#/history");
     expect(hrefFor.job("a b", 812.44)).toBe("#/job/a%20b?t=812.4");
-    expect(searchHref({ q: "budget", lang: "ar", range: "30d", filtered: true })).toBe(
-      "#/search?q=budget&lang=ar&range=30d&filtered=1",
+    expect(historyHref({ q: " budget ", lang: "ar", range: "30d", filtered: true })).toBe(
+      "#/history?q=budget&lang=ar&range=30d&filtered=1",
     );
-    expect(searchHref({ q: "", range: "any", filtered: false })).toBe("#/search");
+    expect(historyHref({ q: "", range: "any", filtered: false })).toBe("#/history");
+    expect(historyHref({ q: "budget", model: "large-v3", source: "call", status: "done" })).toBe(
+      "#/history?q=budget&model=large-v3&source=call&status=done",
+    );
+    // 52c: a tab is a deep link; `?t=` survives it
+    expect(hrefFor.jobTab("abc", "compare")).toBe("#/job/abc?tab=compare");
+    expect(hrefFor.jobTab("abc", "transcript", 812.44)).toBe("#/job/abc?tab=transcript&t=812.4");
+    expect(parseHash("#/job/abc?tab=cleanup")).toMatchObject({ page: "job", jobId: "abc", jobTab: "cleanup" });
+    expect(parseHash("#/job/abc?tab=nonsense").jobTab).toBeUndefined();
   });
 });
 
@@ -223,250 +196,6 @@ describe("search result helpers", () => {
     expect(jumpIndex([], 1)).toBe(-1);
   });
 });
-
-describe("Search page states (change 35a)", () => {
-  it("before typing: the empty state, no count line and no request", () => {
-    const fetchMock = stub();
-    render(<SearchPage />);
-    expect(screen.getByText("Search every transcript")).toBeInTheDocument();
-    expect(screen.getByText("Words and names, Arabic or English. A result opens the recording at the moment it was said.")).toBeInTheDocument();
-    expect(screen.getByText("Every finished transcript is searched, even when its audio has been deleted.")).toBeInTheDocument();
-    expect(document.querySelector(".smeta")).toBeNull();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("debounces, shows the skeleton, then groups the first 3 snippets of a recording", async () => {
-    let release: (r: Response) => void = () => {};
-    const fetchMock = stub((_url, init) => {
-      if (body(init).cursor) return json({ hits: [hit({ job_id: "j2", filename: "Other.m4a", start: 5 })], total: 48, recordings: 4, next_cursor: null });
-      return new Promise<Response>((res) => { release = res; });
-    });
-    const { container } = render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "budget" } });
-
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    expect(body((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1])).toMatchObject({ q: "budget", limit: 20 });
-    expect(screen.getByText("Searching…")).toBeInTheDocument();
-    expect(container.querySelector(".sres")).toHaveAttribute("aria-busy", "true");
-    expect(container.querySelectorAll(".skg")).toHaveLength(3);
-
-    await act(async () => {
-      release(json({ hits: many(3, 12), total: 48, recordings: 4, next_cursor: "c2" }));
-    });
-
-    expect(screen.getByText("Weekly sync.m4a")).toBeInTheDocument();
-    expect(screen.getByText("12 matches")).toBeInTheDocument();
-    expect(screen.getByText("26 Oct · 14:02 · whisper-large-v3 · English · 26:14")).toBeInTheDocument();
-    expect(container.querySelector(".smeta")).toHaveTextContent("48 results in 4 recordings");
-    const snippetLinks = snippetLinksOf();
-    expect(snippetLinks).toHaveLength(3);
-    // each snippet is one link that opens the recording at that second
-    expect(snippetLinks[0]).toHaveAttribute("href", "#/job/j1?t=60");
-    // the link's name is the hidden prefix + the snippet, so a screen reader hears the match
-    expect(snippetLinks[0]).toHaveAccessibleName(/Open Weekly sync\.m4a at 01:00: The budget for Q4/);
-    expect(container.querySelectorAll(".stxt mark").length).toBeGreaterThan(0);
-
-    // footer pagination + cursor (page 2 adds a second recording)
-    expect(screen.getByText("Showing 3 of 48 results")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Show more results" }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(body((fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1])).toMatchObject({ q: "budget", cursor: "c2" });
-    expect(await screen.findByText("Other.m4a")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Show more results" })).toBeNull();
-  });
-
-  it("drops a page-2 answer that belongs to a query the user already replaced", async () => {
-    let releaseOld: (r: Response) => void = () => {};
-    const fetchMock = stub((_url, init) => {
-      const b = body(init);
-      if (b.cursor) return new Promise<Response>((res) => { releaseOld = res; });
-      if (b.q === "old") {
-        return json({ hits: [hit({ job_id: "old", filename: "Old.m4a", start: 1 })], total: 40, recordings: 2, next_cursor: "c2" });
-      }
-      return json({ hits: [hit({ job_id: "new", filename: "New.m4a", start: 2 })], total: 1, recordings: 1, next_cursor: null });
-    });
-    render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "old" } });
-    await screen.findByText("Old.m4a");
-    fireEvent.click(screen.getByRole("button", { name: "Show more results" }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-
-    // the user retypes before page 2 lands
-    fireEvent.change(searchInput(), { target: { value: "new" } });
-    await screen.findByText("New.m4a");
-
-    await act(async () => {
-      releaseOld(json({ hits: [hit({ job_id: "stale", filename: "Stale.m4a", start: 3 })], total: 40, recordings: 2, next_cursor: "c9" }));
-    });
-    // no stale row, no stale cursor
-    expect(screen.queryByText("Stale.m4a")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Show more results" })).toBeNull();
-    expect(screen.getByText("New.m4a")).toBeInTheDocument();
-  });
-
-  it("sends the language, range and filtered switch, and says so in the count line", async () => {
-    const fetchMock = stub(() => json({ hits: [hit()], total: 1, recordings: 1, next_cursor: null }));
-    const { container } = render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "budget" } });
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-
-    fireEvent.click(screen.getByRole("button", { name: "Arabic" }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(body((fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1])).toMatchObject({ language: "ar" });
-
-    fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "30d" } });
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
-    expect(body((fetchMock.mock.calls[2] as unknown as [string, RequestInit])[1]).since).toBeTruthy();
-
-    fireEvent.click(screen.getByLabelText("Include filtered lines"));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
-    expect(body((fetchMock.mock.calls[3] as unknown as [string, RequestInit])[1])).toMatchObject({ include_filtered: true });
-    expect(container.querySelector(".smeta")).toHaveTextContent("· includes hidden filler lines");
-    expect(container.querySelector(".smeta")).toHaveTextContent("1 result in 1 recording");
-  });
-
-  it("no results: the query is echoed and the filler hint follows the switch", async () => {
-    stub();
-    render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "budgetary" } });
-    await screen.findByText("No matches for “budgetary”");
-    expect(screen.getByText(/Try a shorter word — search matches the start of words/)).toBeInTheDocument();
-    expect(screen.getByText("Lines hidden as Whisper filler are not searched — include them above.")).toBeInTheDocument();
-    fireEvent.click(screen.getByLabelText("Include filtered lines"));
-    await screen.findByText("Lines hidden as Whisper filler are not searched.");
-    expect(document.querySelector(".smeta")).toBeNull();
-  });
-
-  it("error: one alert row with Retry that repeats the same search", async () => {
-    let n = 0;
-    const fetchMock = stub(() => (++n === 1 ? json({ error: "the index is being rebuilt (2 of 4 recordings)" }, 503) : json({ hits: [hit()], total: 1, recordings: 1, next_cursor: null })));
-    render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "budget" } });
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Couldn't search: the index is being rebuilt (2 of 4 recordings).");
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(screen.getByText("Weekly sync.m4a")).toBeInTheDocument();
-  });
-
-  it("Arabic snippets are RTL with lang=ar, timestamps stay LTR", async () => {
-    stub(() => json({ hits: [hit({ snippet: "…ناقشنا الـ <mark>budget</mark> مع فريق المنتج…", language: "ar", matched: 1 })], total: 1, recordings: 1, next_cursor: null }));
-    const { container } = render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "budget" } });
-    await screen.findByText("1 match");
-    const text = container.querySelector(".stxt")!;
-    expect(text).toHaveAttribute("dir", "rtl");
-    expect(text).toHaveAttribute("lang", "ar");
-    expect(container.querySelector(".tchip")).toHaveTextContent("13:32");
-  });
-
-  it("keeps the query in the URL with replaceState", async () => {
-    stub();
-    render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "budget" } });
-    await waitFor(() => expect(window.location.hash).toBe("#/search?q=budget"));
-  });
-
-  it("clear empties the box and the URL", async () => {
-    stub();
-    render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "budget" } });
-    await waitFor(() => expect(window.location.hash).toBe("#/search?q=budget"));
-    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
-    expect(searchInput()).toHaveValue("");
-    await waitFor(() => expect(window.location.hash).toBe("#/search"));
-    expect(screen.getByText("Search every transcript")).toBeInTheDocument();
-  });
-});
-
-describe("Show N more in this recording (S3 follow-up)", () => {
-  const firstPage = () => json({ hits: many(3, 12), total: 12, recordings: 1, next_cursor: null });
-
-  it("asks for the whole recording, appends the new hits once, then drops the control", async () => {
-    const fetchMock = stub((_url, init) =>
-      body(init).job_id ? json({ hits: many(12, 12), total: 12, recordings: 1, next_cursor: null }) : firstPage(),
-    );
-    render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "budget" } });
-    await screen.findByText("12 matches");
-    expect(snippetLinksOf()).toHaveLength(3);
-
-    fireEvent.click(screen.getByRole("button", { name: /Show 9 more in this recording/ }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    // one recording, every match, no page size and no cursor
-    expect(body((fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1])).toEqual({
-      q: "budget",
-      include_filtered: false,
-      job_id: "j1",
-      per_recording: 50,
-    });
-    await waitFor(() => expect(snippetLinksOf()).toHaveLength(12));
-    // the 3 already shown came back in the answer and were dropped by start
-    expect(new Set(snippetLinksOf().map((a) => a.getAttribute("href"))).size).toBe(12);
-    expect(screen.getByText("12 matches")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /more in this recording/ })).toBeNull();
-  });
-
-  it("shows a loading state on the expander", async () => {
-    let release: (r: Response) => void = () => {};
-    const fetchMock = stub((_url, init) =>
-      body(init).job_id ? new Promise<Response>((res) => { release = res; }) : firstPage(),
-    );
-    render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "budget" } });
-    await screen.findByText("12 matches");
-    fireEvent.click(screen.getByRole("button", { name: /Show 9 more in this recording/ }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    const btn = screen.getByRole("button", { name: "Loading…" });
-    expect(btn).toBeDisabled();
-    expect(btn).toHaveAttribute("aria-busy", "true");
-    await act(async () => {
-      release(json({ hits: many(12, 12), total: 12, recordings: 1, next_cursor: null }));
-    });
-    expect(snippetLinksOf()).toHaveLength(12);
-  });
-
-  it("says how many matches the per-recording cap leaves out", async () => {
-    // 60 matches, the API sends at most 50 snippets for one recording
-    const fetchMock = stub((_url, init) =>
-      body(init).job_id
-        ? json({ hits: many(50, 60), total: 60, recordings: 1, next_cursor: null })
-        : json({ hits: many(3, 60), total: 60, recordings: 1, next_cursor: null }),
-    );
-    render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "budget" } });
-    await screen.findByText("60 matches");
-    fireEvent.click(screen.getByRole("button", { name: /Show 57 more in this recording/ }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(await screen.findByText("+10 not shown")).toBeInTheDocument();
-    expect(snippetLinksOf()).toHaveLength(50);
-    expect(screen.queryByRole("button", { name: /more in this recording/ })).toBeNull();
-    // the chip still counts every match
-    expect(screen.getByText("60 matches")).toBeInTheDocument();
-  });
-
-  it("keeps the error inline with Retry", async () => {
-    let n = 0;
-    const fetchMock = stub((_url, init) => {
-      if (!body(init).job_id) return firstPage();
-      return ++n === 1
-        ? json({ error: "the index is busy" }, 503)
-        : json({ hits: many(12, 12), total: 12, recordings: 1, next_cursor: null });
-    });
-    render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "budget" } });
-    await screen.findByText("12 matches");
-    fireEvent.click(screen.getByRole("button", { name: /Show 9 more in this recording/ }));
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Couldn't load the rest: the index is busy");
-    expect(snippetLinksOf()).toHaveLength(3);
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
-    await waitFor(() => expect(snippetLinksOf()).toHaveLength(12));
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
-});
-
 describe("jump from a search hit (change 35d)", () => {
   const detail = {
     id: "j1",
@@ -532,528 +261,53 @@ describe("jump from a search hit (change 35d)", () => {
     expect(container.querySelector("li.jump")).toHaveTextContent("Good, and the tiles stay.");
   });
 });
-
-describe("nav and phone tabs (change 35a/35e)", () => {
-  it("puts Search between History and System on both navs", () => {
+describe("nav and phone tabs (change 52a)", () => {
+  it("shows Transcribe · History then Settings: System · API on both navs", () => {
     render(
       <>
-        <Sidebar page="search" />
-        <MobileTabs page="search" />
+        <Sidebar page="history" />
+        <MobileTabs page="history" />
       </>,
     );
-    const labels = ["Transcribe", "History", "Search", "System", "API"];
+    const labels = ["Transcribe", "History", "System", "API"];
     const nav = screen.getByRole("navigation", { name: "Pages" });
     expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(labels);
+    expect(nav).toHaveTextContent("Settings");
+    // the micro-label sits immediately before System
+    const grp = nav.querySelector(".grp")!;
+    expect(grp).toHaveTextContent("Settings");
+    expect(grp.nextElementSibling).toHaveAttribute("href", "#/system");
     const tabs = screen.getByRole("navigation", { name: "Pages (compact)" });
     expect(within(tabs).getAllByRole("link").map((a) => a.textContent)).toEqual(labels);
-    expect(within(tabs).getAllByRole("link")).toHaveLength(5);
-    expect(within(tabs).getByRole("link", { name: "Search" })).toHaveAttribute("href", "#/search");
-    expect(within(tabs).getByRole("link", { name: "Search" })).toHaveAttribute("aria-current", "page");
+    expect(within(tabs).getAllByRole("link")).toHaveLength(4);
+    expect(within(tabs).getByRole("link", { name: "History" })).toHaveAttribute("aria-current", "page");
   });
 
-  it("five tabs fit 390 px: 11 px tab padding and a 3 px gap", () => {
-    expect(css).toMatch(/\.mtabs \{[^}]*gap: 3px[^}]*padding: 8px 12px/);
-    expect(css).toMatch(/\.mtabs a \{[^}]*padding: 0 11px/);
-  });
-});
-
-describe("History links to the Search page (change 35c)", () => {
-  it("shows a Search transcripts link in the All jobs header, hidden on a phone", async () => {
-    stub((url) => (url.startsWith("/api/jobs") ? json({ items: [], next_cursor: null }) : json([])));
-    render(<HistoryPage />);
-    const link = await screen.findByRole("link", { name: "Search transcripts" });
-    expect(link).toHaveAttribute("href", "#/search");
-    expect(link).toHaveClass("srchlink");
-    // the file-name field keeps its own copy
-    expect(screen.getByPlaceholderText("Search file names")).toBeInTheDocument();
-    expect(css).toMatch(/\.srchlink \{ display: none; \}/);
-  });
-});
-
-// ---------------------------------------------------------------- change 41: search by meaning
-const indexStatus = (o: Partial<IndexStatus> = {}): IndexStatus => ({
-  state: "ready",
-  recordings: 300,
-  paragraphs: 1284,
-  bytes: 14 * 1024 ** 2,
-  built_at: new Date(Date.now() - 2 * 3600e3).toISOString(),
-  progress: 1,
-  done: 300,
-  total: 300,
-  model: "local multilingual",
-  model_bytes: 240 * 1024 ** 2,
-  error: null,
-  enabled: true,
-  ...o,
-});
-
-/** A meaning hit from the semantic index (no <mark>, no words in common with the query). */
-const meaningHit = (o: Partial<SearchHit> = {}): SearchHit =>
-  hit({
-    start: 1360,
-    idx: 7,
-    via: "meaning",
-    snippet: "We agreed to open two backend roles once finance signs off.",
-    ...o,
-  });
-
-const emptySearch = { hits: [], total: 0, recordings: 0, by_meaning: 0, next_cursor: null };
-
-/** One fetch handler for the Search page + its index strip. */
-function meaningStub(o: { status?: IndexStatus; search?: () => Response } = {}) {
-  return stub((url, init) => {
-    if (url === "/api/index/status") return json(indexStatus(o.status));
-    if (url === "/api/index/build") return json(indexStatus({ ...o.status, state: "building", done: 0, progress: 0 }));
-    if (url === "/api/index/stop") return json(indexStatus({ ...o.status, state: "ready" }));
-    if (url === "/api/search/rebuild") return json(indexStatus(o.status));
-    if (url === "/api/index" && init?.method === "DELETE") return new Response(null, { status: 204 });
-    if (url === "/api/settings") return json({});
-    if (url === "/api/search") return (o.search ?? (() => json(emptySearch)))();
-    return json({});
-  });
-}
-
-const modeSwitch = () => screen.getByRole("switch", { name: "Search by meaning" });
-const lastSearchBody = (fetchMock: ReturnType<typeof stub>) =>
-  body(([...fetchMock.mock.calls].reverse().find((c) => String(c[0]) === "/api/search") as unknown as [string, RequestInit])[1]);
-const called = (fetchMock: ReturnType<typeof stub>, url: string) => fetchMock.mock.calls.some((c) => String(c[0]) === url);
-
-describe("Search by meaning: the switch and its URL (change 41a)", () => {
-  it("is off by default: no strip, no badges, #35's count line, no index request", async () => {
-    const fetchMock = stub(() => json({ hits: [hit()], total: 1, recordings: 1, next_cursor: null }));
-    const { container } = render(<SearchPage />);
-    expect(modeSwitch()).not.toBeChecked();
-    fireEvent.change(searchInput(), { target: { value: "budget" } });
-    await screen.findByText("Weekly sync.m4a");
-    expect(lastSearchBody(fetchMock)).not.toHaveProperty("mode");
-    expect(container.querySelector(".idxbox")).toBeNull();
-    expect(container.querySelector(".mk")).toBeNull();
-    expect(container.querySelector(".smeta .right")).toHaveTextContent("newest first");
-    expect(called(fetchMock, "/api/index/status")).toBe(false);
-  });
-
-  it("turning it on writes &by=meaning, remembers it per browser and asks for mode meaning", async () => {
-    const fetchMock = meaningStub();
-    render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "budget" } });
-    await waitFor(() => expect(window.location.hash).toBe("#/search?q=budget"));
-
-    fireEvent.click(modeSwitch());
-    expect(modeSwitch()).toBeChecked();
-    await waitFor(() => expect(window.location.hash).toBe("#/search?q=budget&by=meaning"));
-    expect(localStorage.getItem(MEANING_KEY)).toBe("1");
-    expect(readMeaningPref()).toBe(true);
-
-    await waitFor(() => expect(lastSearchBody(fetchMock).mode).toBe("meaning"));
-
-    fireEvent.click(modeSwitch());
-    expect(modeSwitch()).not.toBeChecked();
-    expect(localStorage.getItem(MEANING_KEY)).toBe("0");
-    await waitFor(() => expect(window.location.hash).toBe("#/search?q=budget"));
-  });
-
-  it("honours a deep link: the mode is on and the request asks for meaning", async () => {
-    window.history.replaceState(null, "", "#/search?q=budget&by=meaning");
-    const fetchMock = meaningStub();
-    render(<SearchPage />);
-    expect(modeSwitch()).toBeChecked();
-    await waitFor(() => expect(lastSearchBody(fetchMock).mode).toBe("meaning"));
-    expect(window.location.hash).toBe("#/search?q=budget&by=meaning");
-  });
-
-  it("a bare link opens in this browser's remembered mode", async () => {
-    writeMeaningPref(true);
-    const fetchMock = meaningStub();
-    render(<SearchPage />);
-    expect(modeSwitch()).toBeChecked();
-    fireEvent.change(searchInput(), { target: { value: "budget" } });
-    await waitFor(() => expect(lastSearchBody(fetchMock).mode).toBe("meaning"));
-    expect(window.location.hash).toBe("#/search?q=budget&by=meaning");
-  });
-
-  it("searchHref/parseSearchFilters round-trip by=meaning", () => {
-    expect(searchHref({ q: "x", by: true })).toBe("#/search?q=x&by=meaning");
-    expect(parseSearchFilters("q=x&by=meaning")).toMatchObject({ q: "x", by: true });
-    expect(parseSearchFilters("q=x")).not.toHaveProperty("by");
-    expect(hrefFor.search("x", { by: true })).toBe("#/search?q=x&by=meaning");
-    expect(searchBody({ ...DEFAULT_SEARCH, q: "x", by: true })).toMatchObject({ q: "x", mode: "meaning" });
-    expect(searchBody({ ...DEFAULT_SEARCH, q: "x" })).not.toHaveProperty("mode");
-    expect(recordingBody({ ...DEFAULT_SEARCH, q: "x", by: true }, "j1")).toMatchObject({ mode: "meaning", job_id: "j1" });
-  });
-});
-
-describe("Mixed results: badges, count line and order (change 41b)", () => {
-  it("shows word/meaning badges only when both kinds are present", async () => {
-    const fetchMock = meaningStub({
-      search: () =>
-        json({
-          hits: [hit({ via: "word" }), meaningHit(), meaningHit({ start: 1500, idx: 9 })],
-          total: 9,
-          recordings: 3,
-          by_meaning: 5,
-          mode: "meaning",
-          semantic: { used: true, indexed: 1284 },
-          next_cursor: null,
-        }),
-    });
-    window.history.replaceState(null, "", "#/search?q=hiring&by=meaning");
-    const { container } = render(<SearchPage />);
-    await screen.findByText("Weekly sync.m4a");
-
-    const badges = [...container.querySelectorAll(".mk")];
-    expect(badges.map((b) => b.textContent)).toEqual(["word", "meaning", "meaning"]);
-    expect(badges[0]).toHaveClass("word");
-    expect(badges[1]).toHaveClass("sem");
-    expect(badges[1]).toHaveAttribute("title", "Found by meaning — no words in common with your search");
-    expect(container.querySelectorAll(".snips.mixed")).toHaveLength(1);
-
-    expect(container.querySelector(".smeta")).toHaveTextContent("9 results in 3 recordings · 5 by meaning");
-    expect(container.querySelector(".smeta .right")).toHaveTextContent("best match first");
-    // the meaning snippet's link name says why it is in the list
-    expect(screen.getAllByRole("link", { name: /Open Weekly sync\.m4a at .*found by meaning/ }).length).toBe(2);
-    expect(lastSearchBody(fetchMock).mode).toBe("meaning");
-  });
-
-  it("one kind only: no badges, and the note says what the meaning layer did", async () => {
-    meaningStub({
-      search: () =>
-        json({
-          hits: [hit({ via: "word" }), hit({ start: 90, via: "word" })],
-          total: 2,
-          recordings: 2,
-          by_meaning: 0,
-          mode: "meaning",
-          semantic: { used: true, indexed: 1284 },
-          next_cursor: null,
-        }),
-    });
-    const { container } = render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "hiring" } });
-    await waitFor(() => expect(window.location.hash).toBe("#/search?q=hiring"));
-    fireEvent.click(modeSwitch());
-    await waitFor(() => expect(container.querySelector(".smeta .right")).toHaveTextContent("no meaning matches"));
-    expect(container.querySelector(".mk")).toBeNull();
-    expect(container.querySelector(".smeta")).toHaveTextContent("2 results in 2 recordings");
-    expect(container.querySelector(".smeta")).not.toHaveTextContent("by meaning");
-  });
-
-  it("Show N more does not flip the grid: mixed is decided from the initial page", () => {
-    // The page's first answer is word-only; the expansion adds a meaning hit. Badges (and the 3-column
-    // grid) must not appear mid-click, so `mixed` ignores the expanded hits.
-    const { container } = render(
-      <SearchResults
-        hits={[hit({ via: "word" }), hit({ start: 90, via: "word" })]}
-        query="hiring"
-        expanded={{ j1: [meaningHit({ start: 130 })] }}
-        onShowMore={() => {}}
-      />,
+  it("a transcript lights History, not nothing (Compare/Clean up used to light none)", () => {
+    render(
+      <>
+        <Sidebar page="job" />
+        <MobileTabs page="job" />
+      </>,
     );
-    expect(container.querySelectorAll(".snip")).toHaveLength(3);
-    expect(container.querySelector(".mk")).toBeNull();
-    expect(container.querySelector(".snips")).not.toHaveClass("mixed");
+    expect(within(screen.getByRole("navigation", { name: "Pages" })).getByRole("link", { name: "History" })).toHaveAttribute("aria-current", "page");
+    expect(within(screen.getByRole("navigation", { name: "Pages (compact)" })).getByRole("link", { name: "History" })).toHaveAttribute("aria-current", "page");
   });
 
-  it("helpers: mixed detection, the by-meaning count and the count-line note", () => {
-    expect(isMixed([{ via: "word" }])).toBe(false);
-    expect(isMixed([{ via: "meaning" }, {}])).toBe(true);
-    expect(isMixed([])).toBe(false);
-    expect(meaningCount([{ via: "meaning" }, { via: "word" }], 5)).toBe(5);
-    expect(meaningCount([{ via: "meaning" }, { via: "word" }])).toBe(1);
-    expect(meaningNote({ on: false, index: "ready", byMeaning: 3 })).toBe("newest first");
-    expect(meaningNote({ on: true, index: "none", byMeaning: 0 })).toBe("word matches only");
-    expect(meaningNote({ on: true, index: "building", byMeaning: 0 })).toBe("word matches only for now");
-    expect(meaningNote({ on: true, index: "error", byMeaning: 0 })).toBe("word matches only");
-    expect(meaningNote({ on: true, index: "ready", byMeaning: 5 })).toBe("best match first");
-    expect(meaningNote({ on: true, index: "ready", byMeaning: 0 })).toBe("no meaning matches");
-    expect(meaningNote({ on: true, index: null, semantic: { used: false, reason: "building" }, byMeaning: 0 })).toBe(
-      "word matches only for now",
-    );
-    expect(meaningNote({ on: true, index: null, semantic: { used: true }, byMeaning: 2 })).toBe("best match first");
-  });
-
-  it("no matches at all: the meaning copy replaces #35's hint", async () => {
-    meaningStub({
-      search: () =>
-        json({ hits: [], total: 0, recordings: 0, by_meaning: 0, mode: "meaning", semantic: { used: true, indexed: 900 }, next_cursor: null }),
-    });
-    render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "hiring" } });
-    await waitFor(() => expect(window.location.hash).toBe("#/search?q=hiring"));
-    fireEvent.click(modeSwitch());
-    await screen.findByText("No line has these words, and nothing in the index was close in meaning.");
-    expect(screen.getByText(/Try a shorter phrase, the way you would say it out loud/)).toBeInTheDocument();
+  it("four tabs share 390 px evenly; the strip scrolls rather than overflowing the page", () => {
+    expect(css).toMatch(/\.mtabs a \{[^}]*flex: 1 1 0/);
+    expect(css).toMatch(/\.mtabs \{[^}]*overflow-x: auto/);
   });
 });
 
-describe("The Local index strip, drawer and callout (change 41c/41d)", () => {
-  const openMeaning = async (container: HTMLElement) => {
-    fireEvent.change(searchInput(), { target: { value: "hiring" } });
-    await waitFor(() => expect(window.location.hash).toBe("#/search?q=hiring"));
-    fireEvent.click(modeSwitch());
-    await waitFor(() => expect(container.querySelector(".idxbox") ?? document.querySelector(".sneed")).not.toBeNull());
-  };
-
-  it("ready: one status line, Details opens the five rows, Rebuild and Delete call the API", async () => {
-    const fetchMock = meaningStub();
-    const { container } = render(<SearchPage />);
-    await openMeaning(container);
-    await screen.findByText("Local index");
-    const strip = container.querySelector(".idx")!;
-    expect(strip).toHaveTextContent("Local index · 300 recordings · 14.0 MB");
-    expect(strip).toHaveTextContent(/built .* ago/);
-    expect(container.querySelector(".pbar")).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: /Details/ }));
-    expect(screen.getByRole("button", { name: /Details/ })).toHaveAttribute("aria-expanded", "true");
-    const panel = container.querySelector(".idxpanel")!;
-    expect(panel).toHaveTextContent("Built");
-    expect(panel).toHaveTextContent("300 recordings");
-    expect(panel).toHaveTextContent("1,284 paragraphs");
-    expect(panel).toHaveTextContent("14.0 MB");
-    expect(panel).toHaveTextContent("local multilingual");
-    // the baked model's size, and that it ships with the app (no runtime download)
-    expect(panel).toHaveTextContent("~240 MB shipped with the app");
-    expect(panel).toHaveTextContent("Nothing leaves this machine");
-
-    fireEvent.click(within(panel as HTMLElement).getByRole("button", { name: "Rebuild index" }));
-    await waitFor(() => expect(called(fetchMock, "/api/search/rebuild")).toBe(true));
-
-    // the drawer stays open; Delete index is the second action in it
-    const panel2 = await waitFor(() => {
-      const p = container.querySelector(".idxpanel");
-      expect(p).not.toBeNull();
-      return p as HTMLElement;
-    });
-    fireEvent.click(within(panel2).getByRole("button", { name: "Delete index" }));
-    await waitFor(() => expect(called(fetchMock, "/api/index")).toBe(true));
-  });
-
-  it("building: percentage, progress bar and Stop", async () => {
-    const fetchMock = meaningStub({
-      status: indexStatus({
-        state: "building",
-        progress: 0.41,
-        done: 120,
-        total: 300,
-        built_at: null,
-        eta_sec: 120,
-      }),
-      search: () =>
-        json({
-          hits: [hit({ via: "word" })],
-          total: 1,
-          recordings: 1,
-          by_meaning: 0,
-          mode: "meaning",
-          semantic: { used: false, reason: "building" },
-          next_cursor: null,
-        }),
-    });
-    const { container } = render(<SearchPage />);
-    await openMeaning(container);
-    const strip = await waitFor(() => {
-      const el = container.querySelector(".idx");
-      expect(el).toHaveTextContent("Building index · 41% · 120 of 300 recordings");
-      return el as HTMLElement;
-    });
-    expect(strip).toHaveTextContent("about 2 min left");
-    // the progress text is not a live region: a percentage that changes every 2 s must not speak
-    expect(strip).not.toHaveAttribute("aria-live");
-    expect(container.querySelector(".sr[role=status]")).not.toBeNull();
-    expect(container.querySelector(".pbar i")).toHaveStyle({ width: "41%" });
-    expect(container.querySelector(".smeta .right")).toHaveTextContent("word matches only for now");
-
-    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
-    await waitFor(() => expect(called(fetchMock, "/api/index/stop")).toBe(true));
-  });
-
-  it("error: the backend's sentence, red, with Retry", async () => {
-    const fetchMock = meaningStub({
-      status: indexStatus({ state: "error", built_at: null, error: "the database is out of space" }),
-    });
-    const { container } = render(<SearchPage />);
-    await openMeaning(container);
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Couldn't build the index — the database is out of space.");
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(called(fetchMock, "/api/index/build")).toBe(true));
-  });
-
-  it("no index yet: the callout states the baked model and the opt-in, Build enables the mode and builds, Turn off closes it", async () => {
-    const fetchMock = meaningStub({
-      status: indexStatus({ state: "none", recordings: 0, paragraphs: 0, bytes: 0, built_at: null, progress: 0, done: 0, enabled: false }),
-      search: () =>
-        json({
-          hits: [hit({ via: "word" })],
-          total: 1,
-          recordings: 1,
-          by_meaning: 0,
-          mode: "meaning",
-          semantic: { used: false, reason: "none" },
-          next_cursor: null,
-        }),
-    });
-    const { container } = render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "hiring" } });
-    await waitFor(() => expect(window.location.hash).toBe("#/search?q=hiring"));
-    fireEvent.click(modeSwitch());
-
-    await screen.findByText("Search by meaning needs a local index");
-    expect(container.querySelector(".idxbox")).toBeNull();
-    expect(screen.getByText("Nothing leaves this machine.")).toBeInTheDocument();
-    // ~240 MB, baked into the image: no runtime download and no 118 MB claim
-    expect(screen.getByText(/\(~240 MB\) ships with the app — nothing is downloaded at run time/)).toBeInTheDocument();
-    // the app-wide switch is off, so Build turns it on first — the callout says so
-    expect(screen.getByText("Build index also turns on meaning search for this app.")).toBeInTheDocument();
-    expect(container.querySelector(".smeta .right")).toHaveTextContent("word matches only");
-
-    // Build first turns the app-wide switch on (409 otherwise), then starts the build
-    fireEvent.click(screen.getByRole("button", { name: "Build index" }));
-    await waitFor(() => expect(called(fetchMock, "/api/settings")).toBe(true));
-    await waitFor(() => expect(called(fetchMock, "/api/index/build")).toBe(true));
-    const settings = JSON.parse(String(fetchMock.mock.calls.find((c) => String(c[0]) === "/api/settings")![1]!.body));
-    expect(settings).toEqual({ search_semantic: true });
-  });
-
-  it("no opt-in clause when meaning search is already on", async () => {
-    meaningStub({
-      status: indexStatus({ state: "none", recordings: 0, paragraphs: 0, bytes: 0, built_at: null, progress: 0, done: 0, enabled: true }),
-    });
-    render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "hiring" } });
-    await waitFor(() => expect(window.location.hash).toBe("#/search?q=hiring"));
-    fireEvent.click(modeSwitch());
-    await screen.findByText("Search by meaning needs a local index");
-    expect(screen.queryByText("Build index also turns on meaning search for this app.")).toBeNull();
-  });
-
-  it("Turn off closes the mode without touching the index", async () => {
-    const fetchMock = meaningStub({ status: indexStatus({ state: "none" }) });
-    const { container } = render(<SearchPage />);
-    fireEvent.change(searchInput(), { target: { value: "hiring" } });
-    await waitFor(() => expect(window.location.hash).toBe("#/search?q=hiring"));
-    fireEvent.click(modeSwitch());
-    await screen.findByText("Search by meaning needs a local index");
-
-    fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
-    expect(modeSwitch()).not.toBeChecked();
-    expect(screen.queryByText("Search by meaning needs a local index")).toBeNull();
-    expect(container.querySelector(".idxbox")).toBeNull();
-    expect(localStorage.getItem(MEANING_KEY)).toBe("0");
-    expect(called(fetchMock, "/api/index/build")).toBe(false);
-  });
-
-  it("normalises both status shapes and derives the percentage", () => {
-    const consoleShape = normaliseIndexStatus({
-      state: "building",
-      recordings: 12,
-      paragraphs: 40,
-      bytes: 2048,
-      progress: 0.41,
-      done: 12,
-      total: 30,
-    });
-    expect(consoleShape).toMatchObject({ state: "building", recordings: 12, paragraphs: 40, bytes: 2048, progress: 0.41 });
-    expect(progressPct(consoleShape)).toBe(41);
-
-    const searchShape = normaliseIndexStatus({
-      enabled: true,
-      state: "building",
-      model: "local multilingual",
-      jobs: 3,
-      chunks: 9,
-      size_bytes: 100,
-      building: { done: 3, total: 12 },
-    });
-    expect(searchShape).toMatchObject({ recordings: 3, paragraphs: 9, bytes: 100, done: 3, total: 12 });
-    expect(progressPct(searchShape)).toBe(25);
-    // a partial 202 keeps what the previous status knew
-    expect(normaliseIndexStatus({ state: "building" }, searchShape)).toMatchObject({ recordings: 3, total: 12, model: "local multilingual" });
-    // a console-shaped ready answer may omit total: the recording count stands in, so a later partial
-    // build answer never prints "0 of 0"
-    const readyRaw = normaliseIndexStatus({ state: "ready", jobs: 300, chunks: 1284, size_bytes: 100, building: null });
-    expect(readyRaw.total).toBe(300);
-    expect(normaliseIndexStatus({ state: "building" }, readyRaw)).toMatchObject({ done: 0, total: 300 });
-    expect(estimateEta({ ...searchShape, eta_sec: 120 }, null, 0)).toBe(120);
-    expect(estimateEta(searchShape, null, 0)).toBeNull();
-  });
-
-  it("a partial 202 starts the bar at 0%, not the previous build's 100%", async () => {
-    let building = false;
-    const fetchMock = stub((url) => {
-      if (url === "/api/index/status") {
-        return json(building ? indexStatus({ state: "building", progress: 0, done: 0, built_at: null }) : indexStatus());
-      }
-      if (url === "/api/search/rebuild") {
-        building = true;
-        return json({ started: true, state: "building" });
-      }
-      if (url === "/api/search") return json(emptySearch);
-      return json({});
-    });
-    const { container } = render(<SearchPage />);
-    await openMeaning(container);
-    await screen.findByText("Local index");
-    fireEvent.click(screen.getByRole("button", { name: /Details/ }));
-    fireEvent.click(within(container.querySelector(".idxpanel") as HTMLElement).getByRole("button", { name: "Rebuild index" }));
-    await waitFor(() => expect(called(fetchMock, "/api/search/rebuild")).toBe(true));
-    await waitFor(() => expect(container.querySelector(".idx")).toHaveTextContent("0% · 0 of 300 recordings"));
-    expect(container.querySelector(".pbar i")).toHaveStyle({ width: "0%" });
-  });
-
-  it("polls fast while this page sees a build, slowly otherwise, and never after unmount", async () => {
-    vi.useFakeTimers();
-    try {
-      const fetchMock = stub(() => json(indexStatus({ state: "building", progress: 0.1, done: 10, total: 100, built_at: null })));
-      window.history.replaceState(null, "", "#/search?by=meaning");
-      const { unmount } = render(<SearchPage />);
-      // the initial status read for the mode
-      await act(async () => {
-        await Promise.resolve();
-      });
-      await act(async () => {
-        await Promise.resolve();
-      });
-      expect(fetchMock.mock.calls.filter((c) => String(c[0]) === "/api/index/status")).toHaveLength(1);
-      await act(async () => {
-        vi.advanceTimersByTime(2000);
-      });
-      expect(fetchMock.mock.calls.filter((c) => String(c[0]) === "/api/index/status")).toHaveLength(2);
-      unmount();
-      await act(async () => {
-        vi.advanceTimersByTime(6000);
-      });
-      expect(fetchMock.mock.calls.filter((c) => String(c[0]) === "/api/index/status")).toHaveLength(2);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("with a ready index the poll is slow (15 s), so a build started elsewhere is still noticed", async () => {
-    vi.useFakeTimers();
-    try {
-      const fetchMock = stub(() => json(indexStatus()));
-      window.history.replaceState(null, "", "#/search?by=meaning");
-      const { unmount } = render(<SearchPage />);
-      await act(async () => {
-        await Promise.resolve();
-      });
-      await act(async () => {
-        await Promise.resolve();
-      });
-      const statusCalls = () => fetchMock.mock.calls.filter((c) => String(c[0]) === "/api/index/status").length;
-      expect(statusCalls()).toBe(1);
-      await act(async () => {
-        vi.advanceTimersByTime(INDEX_POLL_MS);
-      });
-      expect(statusCalls()).toBe(1); // no 2 s poll without a build on screen
-      await act(async () => {
-        vi.advanceTimersByTime(INDEX_SLOW_POLL_MS - INDEX_POLL_MS);
-      });
-      expect(statusCalls()).toBe(2);
-      unmount();
-    } finally {
-      vi.useRealTimers();
-    }
+describe("old links redirect (change 52a/52b/52c)", () => {
+  it("maps #/search, #/compare/{id} and #/cleanup/{id} to where they live now", () => {
+    expect(legacyRedirect("#/search")).toBe("#/history");
+    expect(legacyRedirect("#/search?q=budget&lang=ar&by=meaning")).toBe("#/history?q=budget&lang=ar&by=meaning");
+    expect(legacyRedirect("#/compare/j1")).toBe("#/job/j1?tab=compare");
+    expect(legacyRedirect("#/compare/j1?run=1")).toBe("#/job/j1?tab=compare&run=1");
+    expect(legacyRedirect("#/cleanup/j1")).toBe("#/job/j1?tab=cleanup");
+    expect(legacyRedirect("#/history?q=budget")).toBeNull();
+    expect(legacyRedirect("#/job/j1?tab=compare")).toBeNull();
   });
 });

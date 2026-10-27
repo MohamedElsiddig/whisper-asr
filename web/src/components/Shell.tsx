@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import { pollResidency, useStore } from "../api/store";
 import { API_BASE, FALLBACK } from "../lib/constants";
@@ -6,33 +6,36 @@ import { engineOf, fmtGB, shortDevice } from "../lib/format";
 import { healthView } from "../lib/health";
 import { machineNoun, platformDevice, useHostPlatform } from "../lib/platform";
 import { downloadWorker, managedWorker } from "../lib/models";
-import { hrefFor, type Page } from "../lib/router";
+import { hrefFor, useRoute, type Page } from "../lib/router";
 import type { Theme } from "../lib/theme";
 import { builtinLoaded } from "../lib/vram";
 import { Icon, type IconName } from "./Icons";
 import { EndedEarlyNotice, GlobalRecordingBar, RecoveryCard } from "./RecordingBar";
 
-const NAV: { page: Exclude<Page, "compare" | "cleanup">; label: string; icon: IconName }[] = [
+/**
+ * Change 52a (approved 2026-10-27): two pages for the work — **Transcribe** and **History** — then a `Settings`
+ * micro-label over **System** and **API**. The Search page folded into History (52b); the open transcript is
+ * `#/job/{id}` and lights **History** (52c). `Notes` (P9) joins the first group when it ships — not before.
+ */
+const NAV: { page: Exclude<Page, "job">; label: string; icon: IconName }[] = [
   { page: "transcribe", label: "Transcribe", icon: "mic" },
   { page: "history", label: "History", icon: "hist" },
-  // Change 35a (approved): its own page, between History and System.
-  { page: "search", label: "Search", icon: "search" },
   { page: "system", label: "System", icon: "srv" },
   { page: "api", label: "API", icon: "code" },
 ];
+const SETTINGS_FROM = 2; // System and API sit under the micro-label
+
+/** A transcript is part of History, not a page of its own in the nav. */
+const navPage = (page: Page): Exclude<Page, "job"> => (page === "job" ? "history" : page);
 
 export const TITLES: Record<Page, [string, string]> = {
   transcribe: ["Transcribe", "/ new"],
-  history: ["History", "/ all jobs"],
-  search: ["Search", "/ all transcripts"],
+  history: ["History", "/ all recordings"],
+  // Change 52c: the top bar reads `History / <file name>`; the crumb is filled from the open job.
+  job: ["History", ""],
   system: ["System", "/ worker & containers"],
   api: ["API", "/ OpenAI-compatible"],
-  compare: ["Compare models", "/ Turbo vs Large-v3"],
-  cleanup: ["Clean up", "/ cleaned vs original"],
 };
-
-/** `hrefFor.search` takes a query, so the nav asks for the bare page. */
-const hrefOf = (page: Exclude<Page, "compare" | "cleanup">) => (page === "search" ? hrefFor.search() : hrefFor[page]);
 
 export function Sidebar({ page }: { page: Page }) {
   const device = useStore((s) => s.health?.worker.device);
@@ -49,11 +52,14 @@ export function Sidebar({ page }: { page: Page }) {
         </div>
       </div>
       <nav className="nav" aria-label="Pages">
-        {NAV.map((n) => (
-          <a key={n.page} href={hrefOf(n.page)} aria-current={n.page === page ? "page" : undefined}>
-            <Icon name={n.icon} />
-            {n.label}
-          </a>
+        {NAV.map((n, i) => (
+          <Fragment key={n.page}>
+            {i === SETTINGS_FROM && <div className="grp" role="presentation">Settings</div>}
+            <a href={hrefFor[n.page]} aria-current={n.page === navPage(page) ? "page" : undefined}>
+              <Icon name={n.icon} />
+              {n.label}
+            </a>
+          </Fragment>
         ))}
       </nav>
       <div className="endpoint">
@@ -89,7 +95,13 @@ export function TopBar({ page, theme, onToggleTheme }: { page: Page; theme: Them
   const workers = useStore((s) => s.workers);
   const builtin = useStore((s) => s.builtinText);
   const platform = useHostPlatform();
-  const [title, crumb] = TITLES[page];
+  const route = useRoute();
+  const openJob = useStore((s) => (route.jobId ? s.details[route.jobId] : undefined));
+  const jobs = useStore((s) => s.jobs);
+  const [title, fixedCrumb] = TITLES[page];
+  // Change 52c: `History / <file name>` — the hub names the recording it shows.
+  const jobName = route.page === "job" ? openJob?.filename ?? jobs.find((j) => j.id === route.jobId)?.filename : undefined;
+  const crumb = jobName ? `/ ${jobName}` : fixedCrumb;
   const dark = theme === "dark";
   const linux = platform === "linux";
   const [unloading, setUnloading] = useState(false);
@@ -189,7 +201,7 @@ export function MobileTabs({ page }: { page: Page }) {
   return (
     <nav className="mtabs" aria-label="Pages (compact)">
       {NAV.map((n) => (
-        <a key={n.page} href={hrefOf(n.page)} aria-current={n.page === page ? "page" : undefined}>
+        <a key={n.page} href={hrefFor[n.page]} aria-current={n.page === navPage(page) ? "page" : undefined}>
           {n.label}
         </a>
       ))}

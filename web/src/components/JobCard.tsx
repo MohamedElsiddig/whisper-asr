@@ -5,7 +5,7 @@ import type { Job, JobDetail, Segment } from "../api/types";
 import { audioDeletedNote, jobLanguage, fmtAudio, fmtChip, fmtClock, fmtLeft, fmtProgressBytes, fmtSec, plural, relTime } from "../lib/format";
 import { healthView } from "../lib/health";
 import { fetchPct, linkSite } from "../lib/link";
-import { hrefFor, navigate } from "../lib/router";
+import { hrefFor, JOB_TABS, navigate, type JobTab } from "../lib/router";
 import { jumpQuery } from "../lib/search";
 import { cancelUpload, dismissUpload, type UploadState } from "../lib/upload";
 import { useNow } from "../lib/useNow";
@@ -487,7 +487,22 @@ function NoMicNotice({ job, h }: { job: Job; h: ReturnType<typeof useHiddenLines
   );
 }
 
-function DoneCard({ job, onNew, at }: { job: JobDetail; onNew: (a: NewAction) => void; at: number | null }) {
+function DoneCard({
+  job,
+  onNew,
+  at,
+  tabs,
+  tab = "transcript",
+  panels,
+}: {
+  job: JobDetail;
+  onNew: (a: NewAction) => void;
+  at: number | null;
+  /** Change 52c: the transcript hub's tab strip; present only on the hub, not on a standalone card. */
+  tabs?: React.ReactNode;
+  tab?: JobTab;
+  panels?: Partial<Record<JobTab, React.ReactNode>>;
+}) {
   const [view, setView] = useTranscriptView();
   const retention = useStore((s) => s.settings?.audio_retention_days);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -567,11 +582,9 @@ function DoneCard({ job, onNew, at }: { job: JobDetail; onNew: (a: NewAction) =>
   useEffect(() => {
     audioRef.current?.pause();
   }, [job.id]);
-  return (
-    <section className="card job done" aria-labelledby={`h-job-${job.id}`}>
-      <JobHeader job={job}>
-        <UploadAnother onNew={onNew} />
-      </JobHeader>
+  /** Everything the Transcript tab owns: the jump note, the toolbar, the player, the text and the stats. */
+  const transcript = (
+    <>
       {jumpAt != null && (
         <div className="jumpnote">
           <Icon name="search" />
@@ -628,11 +641,53 @@ function DoneCard({ job, onNew, at }: { job: JobDetail; onNew: (a: NewAction) =>
         <div className="tbox segs-empty">{job.segment_count ? "Loading transcript…" : nomic ? <span className="nomic"><NoMicNotice job={job} h={hidden} /></span> : "No speech was detected in this recording."}</div>
       )}
       <Stats job={job} />
+    </>
+  );
+  // Change 52c: on the hub the strip sits under the job header and every tab owns a **persistent** panel
+  // element, so each tab's `aria-controls` resolves whether or not it is the open one; only the selected
+  // panel holds content (the same lazily-mounted panels as before). A standalone card has no strip and
+  // keeps the direct children exactly as shipped.
+  if (tabs)
+    return (
+      <section className="card job done hub" aria-labelledby={`h-job-${job.id}`}>
+        <JobHeader job={job}>
+          <UploadAnother onNew={onNew} />
+        </JobHeader>
+        {tabs}
+        {JOB_TABS.map((id) => (
+          <div key={id} className="jpanel" role="tabpanel" id={`jpanel-${id}`} aria-labelledby={`jtab-${id}`} tabIndex={0} hidden={id !== tab}>
+            {id === tab ? (id === "transcript" ? transcript : panels?.[id] ?? null) : null}
+          </div>
+        ))}
+      </section>
+    );
+  return (
+    <section className="card job done" aria-labelledby={`h-job-${job.id}`}>
+      <JobHeader job={job}>
+        <UploadAnother onNew={onNew} />
+      </JobHeader>
+      {transcript}
     </section>
   );
 }
 
-export function JobCard({ job, onNew, at = null }: { job: JobDetail; onNew: (a: NewAction) => void; at?: number | null }) {
+export function JobCard({
+  job,
+  onNew,
+  at = null,
+  tabs,
+  tab = "transcript",
+  panels,
+}: {
+  job: JobDetail;
+  onNew: (a: NewAction) => void;
+  at?: number | null;
+  /** Change 52c: the transcript hub's tab strip, rendered under the job header. */
+  tabs?: React.ReactNode;
+  /** The open tab; every tab still gets its own panel element (hidden unless open). */
+  tab?: JobTab;
+  panels?: Partial<Record<JobTab, React.ReactNode>>;
+}) {
   switch (job.status) {
     case "fetching":
       return <FetchingCard job={job} />;
@@ -641,7 +696,7 @@ export function JobCard({ job, onNew, at = null }: { job: JobDetail; onNew: (a: 
     case "queued":
       return <QueuedCard job={job} />;
     case "done":
-      return <DoneCard job={job} onNew={onNew} at={at} />;
+      return <DoneCard job={job} onNew={onNew} at={at} tabs={tabs} tab={tab} panels={panels} />;
     default:
       return <EndedCard job={job} onNew={onNew} />;
   }

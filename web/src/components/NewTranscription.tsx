@@ -1,8 +1,10 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useStore } from "../api/store";
 import type { Lang, ModelKey } from "../api/types";
 import { ACCEPT_AUDIO, ACCEPT_RE, FALLBACK, FORMATS_LABEL } from "../lib/constants";
 import { fmtBytes, fmtLimit } from "../lib/format";
+import { useMediaQuery } from "../lib/media";
 import { startUpload, useUpload } from "../lib/upload";
 import { readRecMode, saveRecMode, supportsCallAudio, type RecMode } from "../lib/recorder";
 import { useRecorderCtx } from "../lib/RecorderContext";
@@ -11,7 +13,7 @@ import { RecorderPanel } from "./Recorder";
 import { MicPicker } from "./MicPicker";
 import { defaultWorker, WorkerSelect } from "./Workers";
 import { LiveModelSeg, liveModelHint, ModelSelect } from "./Models";
-import { isInstalled, setupMissing, useWorkerModels } from "../lib/models";
+import { isInstalled, MODELS, setupMissing, useWorkerModels } from "../lib/models";
 import { isLinux, useHostPlatform } from "../lib/platform";
 import { isQuietTake } from "../lib/quiet";
 import { api } from "../api/client";
@@ -36,9 +38,15 @@ export interface NewTranscriptionHandle {
 
 const CALL_OK = supportsCallAudio();
 
+/** "3 terms" — how many names/terms the transcript will be taught, from the one field. */
+function termsOf(prompt: string): string {
+  const n = prompt.split(/[,،;\n]+/).map((s) => s.trim()).filter(Boolean).length;
+  return n === 0 ? "No names" : `${n} ${n === 1 ? "term" : "terms"}`;
+}
 
 export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewTranscription(_, ref) {
   const maxMb = useStore((s) => s.health?.limits.max_upload_mb ?? FALLBACK.maxUploadMb);
+  const settings = useStore((s) => s.settings);
   const [lang, setLang] = useState<Lang>("auto");
   const [prompt, setPrompt] = useState("");
   const [workerId, setWorkerId] = useState("");
@@ -57,8 +65,13 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
   const uploading = !!upload && !upload.error;
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const chooseRef = useRef<HTMLButtonElement>(null);
+  const pickRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLElement>(null);
+  const optsRef = useRef<HTMLButtonElement>(null);
+  // D4: the ▾ half of the Record split is what opens the mode menu, so focus goes back to *it* (not the
+  // Options disclosure) on every way out.
+  const recToggleRef = useRef<HTMLButtonElement>(null);
+  const sheetCloseRef = useRef<HTMLButtonElement>(null);
   // P3.8 · S4 (change 36): the third way in. Settings → Link import Off means the button is not drawn.
   const linkOn = useStore((s) => s.settings?.import_enabled !== false);
   const [linkOpen, setLinkOpen] = useState(false);
@@ -73,13 +86,20 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
   };
   const startRec = (m: RecMode) => {
     setError(null);
+    setRecMenu(false);
+    setOptions(false);
     recCtx.start(m === "call" && CALL_OK ? "call" : "mic", { language: lang, prompt: prompt.trim(), workerId: workerId || null, model: modelOut });
   };
+  // Change 52d: the settings drawer / sheet, and the Record ▾ mode menu.
+  const [options, setOptions] = useState(false);
+  const [recMenu, setRecMenu] = useState(false);
+  const phone = useMediaQuery("(max-width: 700px)");
+  const menuRef = useRef<HTMLSpanElement>(null);
 
   useImperativeHandle(ref, () => ({
     focus: () => {
       cardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-      chooseRef.current?.focus({ preventScroll: true });
+      pickRef.current?.focus({ preventScroll: true });
     },
     pickFile: () => fileRef.current?.click(),
     record: (m: RecMode) => {
@@ -87,6 +107,50 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
       startRec(m);
     },
   }));
+
+  // Close the ▾ menu on an outside click or Escape, like every other menu in the app. Focus returns to the
+  // ▾ toggle that opened it: on Escape always, and on an outside click when the click landed on nothing
+  // focusable (a control the owner clicked keeps its own focus — that is where they are going).
+  useEffect(() => {
+    if (!recMenu) return;
+    const f = (e: MouseEvent) => {
+      if (menuRef.current?.contains(e.target as Node)) return;
+      setRecMenu(false);
+      const target = e.target as HTMLElement | null;
+      // A click on a focusable control gives that control focus — that is where the owner is going. A click
+      // on empty page gives focus to <body>, so hand it back to the ▾ toggle *after* the browser's own
+      // default action has run (focusing synchronously would be undone by it).
+      if (target?.closest("a,button,input,select,textarea,[tabindex]")) return;
+      window.setTimeout(() => recToggleRef.current?.focus(), 0);
+    };
+    const k = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      setRecMenu(false);
+      recToggleRef.current?.focus();
+    };
+    document.addEventListener("mousedown", f);
+    document.addEventListener("keydown", k);
+    menuRef.current?.querySelector<HTMLElement>("[role=menuitem]:not(:disabled)")?.focus();
+    return () => {
+      document.removeEventListener("mousedown", f);
+      document.removeEventListener("keydown", k);
+    };
+  }, [recMenu]);
+
+  // The phone's Options sheet: Escape closes it and focus goes back to the button that opened it.
+  useEffect(() => {
+    if (!options || !phone) return;
+    sheetCloseRef.current?.focus({ preventScroll: true });
+    const k = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      setOptions(false);
+      optsRef.current?.focus();
+    };
+    document.addEventListener("keydown", k);
+    return () => document.removeEventListener("keydown", k);
+  }, [options, phone]);
 
   // Owner decision (row 11): the language switch always starts on Auto; settings.default_language does not override it.
 
@@ -120,7 +184,6 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
   const recording = recCtx.active;
 
   // P3.8 · S2 (change 34f): a quiet take gets one dismissible line under the recorder — never a banner.
-  const settings = useStore((s) => s.settings);
   const quietMode = settings?.quiet_boost ?? "auto";
   const [hintDismissed, setHintDismissed] = useState(false);
   useEffect(() => {
@@ -136,36 +199,101 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
     }
   }
 
+  // ---- the one summary line: what the next job will use, so nothing is hidden silently.
+  const langLabel = LANGS.find((l) => l.v === lang)?.label ?? "Auto";
+  const workerLabel = target ? (workerId ? target.name : `Default · ${target.name}`) : "Default";
+  const finalKey = (settings?.final_model ?? "turbo") as ModelKey;
+  const modelLabel = showModel ? (modelOut && MODELS[modelOut as ModelKey] ? MODELS[modelOut as ModelKey].label : `Default · ${MODELS[finalKey].label}`) : "Worker's model";
+  const sourceLabel = mode === "call" && CALL_OK ? "Mic + call audio" : "Mic only";
+  const liveLabel = recCtx.liveOn ? "Live on" : "Live off";
+
+  // The controls behind Options. The same block is inline on a desktop and inside the phone's sheet.
+  const settingsBlock = (
+    <>
+      <div className="ctl2 optctl">
+        <span className="lab" id="lang-lab">Language</span>
+        <div className="seg" role="group" aria-labelledby="lang-lab">
+          {LANGS.map((l) => (
+            <button key={l.v} type="button" aria-pressed={lang === l.v} onClick={() => setLang(l.v)}>
+              {l.label}
+            </button>
+          ))}
+        </div>
+        <WorkerSelect value={workerId} onChange={setWorkerId} disabled={noSetup} />
+        {/* 31c: wide only on Linux — the Mac header layout stays exactly as reviewed in change 26. */}
+        {showModel && <ModelSelect value={model} onChange={setModel} disabled={noSetup} wide={linux} />}
+        <label className="field">
+          <Icon name="tag" />
+          <span className="sr">Names and terms</span>
+          <input type="text" placeholder="Names & terms (helps spelling)" value={prompt} onChange={(e) => setPrompt(e.target.value)} maxLength={500} />
+        </label>
+      </div>
+      <div className="ropts" role="group" aria-label="Recording options">
+        {/* Change 27b: which microphone is You (remembered) */}
+        <div className="orow">
+          <span className="olab" id="opt-mic">Microphone</span>
+          <span className="octl"><MicPicker variant="select" labelledBy="opt-mic" /></span>
+          <span className="ohint">Pick the mic you speak into; also used for the You track</span>
+        </div>
+        <div className="orow">
+          <span className="olab" id="opt-src">Source</span>
+          <span className="octl">
+            <div className="seg sm" role="group" aria-labelledby="opt-src">
+              <button type="button" aria-pressed={mode === "mic"} onClick={() => setMode("mic")}>Mic only</button>
+              <button type="button" aria-pressed={mode === "call"} onClick={() => setMode("call")} disabled={!CALL_OK} title={CALL_OK ? undefined : "Call audio needs Chrome or Brave"}>
+                Mic + call audio
+              </button>
+            </div>
+          </span>
+          <span className="ohint">{mode === "call" && CALL_OK ? "Your mic + everyone on the call (Slack, Meet, Teams…)" : "Only your microphone"}</span>
+        </div>
+        <div className="orow">
+          <span className="olab" id="opt-live">Live transcript</span>
+          <span className="octl"><LiveSwitch stateText labelledBy="opt-live" /></span>
+          <span className="ohint">{recCtx.liveOn ? "Text appears a few seconds behind; the final transcript replaces it when you stop" : "The transcript appears after you stop"}</span>
+        </div>
+        {recCtx.liveOn && (
+          <div className="orow sub">
+            <span className="olab" id="opt-lat">Live speed</span>
+            <span className="octl"><LatencySeg labelledBy="opt-lat" /></span>
+            <span className="ohint">Faster ~3 s · Balanced ~5 s · Accurate ~8 s, best live text</span>
+          </div>
+        )}
+        {recCtx.liveOn && (
+          <div className="orow sub">
+            <span className="olab" id="opt-lmodel">Live model</span>
+            <span className="octl"><LiveModelSeg labelledBy="opt-lmodel" /></span>
+            <span className="ohint">{liveModelHint(models)}</span>
+          </div>
+        )}
+      </div>
+    </>
+  );
+
   return (
     <section className="card newcard" aria-labelledby="h-new" ref={cardRef}>
       <div className="ch">
         <h2 id="h-new">New transcription</h2>
-        <div className="ctl2">
-          <span className="lab" id="lang-lab">Language</span>
-          <div className="seg" role="group" aria-labelledby="lang-lab">
-            {LANGS.map((l) => (
-              <button
-                key={l.v}
-                type="button"
-                aria-pressed={lang === l.v}
-                onClick={() => {
-                  setLang(l.v);
-                }}
-              >
-                {l.label}
-              </button>
-            ))}
-          </div>
-          <WorkerSelect value={workerId} onChange={setWorkerId} disabled={noSetup} />
-          {/* 31c: wide only on Linux — the Mac header layout stays exactly as reviewed in change 26. */}
-          {showModel && <ModelSelect value={model} onChange={setModel} disabled={noSetup} wide={linux} />}
-          <label className="field">
-            <Icon name="tag" />
-            <span className="sr">Names and terms</span>
-            <input type="text" placeholder="Names & terms (helps spelling)" value={prompt} onChange={(e) => setPrompt(e.target.value)} maxLength={500} />
-          </label>
-        </div>
+        {!recording && (
+          <button
+            ref={optsRef}
+            type="button"
+            className="btn sm optbtn"
+            aria-expanded={options}
+            aria-controls="nt-opts"
+            title="Language, worker, model, names, microphone, source and Live"
+            onClick={() => setOptions((o) => !o)}
+          >
+            Options <Icon name="chev" />
+          </button>
+        )}
       </div>
+      {/* Desktop: the settings open inline under the header. Phone: the shipped bottom sheet, below. */}
+      {options && !recording && !phone && (
+        <div className="optdrw" id="nt-opts" role="region" aria-label="Options">
+          {settingsBlock}
+        </div>
+      )}
       <div className="body">
         {recording ? (
           <>
@@ -188,14 +316,66 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
             }}
           >
             <div className="ic"><Icon name="up" /></div>
-            <h3>Drop a recording here</h3>
+            <h3>Record, upload, or drop a file here</h3>
             <p>{FORMATS_LABEL} &nbsp;—&nbsp; {fmtLimit(maxMb)} max</p>
-            {/* Change 25: actions first; the Record button names the selected mode */}
+            {/* Change 52d: one row, one filled primary (Record), and the mode in its ▾. */}
             <div className={`row acts-r${linkOn ? " li-3" : ""}`}>
-              <button ref={chooseRef} type="button" className="btn primary" disabled={uploading} onClick={() => fileRef.current?.click()}>Choose file</button>
-              <button type="button" className="btn recbtn" disabled={uploading} onClick={() => startRec(mode)}>
-                <span className="rdot" aria-hidden="true" />
-                {mode === "call" && CALL_OK ? "Record call" : "Record"}
+              <span className="split primary" ref={menuRef}>
+                <button ref={pickRef} type="button" className="btn primary recbtn" disabled={uploading} onClick={() => startRec(mode)}>
+                  <span className="rdot" aria-hidden="true" />
+                  Record
+                </button>
+                <button
+                  ref={recToggleRef}
+                  type="button"
+                  className="btn primary"
+                  aria-label="Recording options: Mic only or Mic + call audio"
+                  aria-haspopup="menu"
+                  aria-expanded={recMenu}
+                  onClick={() => setRecMenu((o) => !o)}
+                >
+                  <Icon name="chev" />
+                </button>
+                {recMenu && (
+                  <div className="menu up" role="menu" aria-label="Record with">
+                    {!CALL_OK && (
+                      <div className="mh" role="presentation">
+                        <div className="micro">Call audio needs Chrome or Brave</div>
+                        <div className="sub2">Mic only still works here.</div>
+                        <hr />
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        // Choosing closes the menu; the mode starts and the split unmounts, so focus is
+                        // handed back here first (never to the Options disclosure).
+                        recToggleRef.current?.focus();
+                        setMode("mic");
+                        startRec("mic");
+                      }}
+                    >
+                      <Icon name="mic" />Mic only<span className="sub">your microphone</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!CALL_OK}
+                      title={CALL_OK ? undefined : "Call audio needs Chrome or Brave"}
+                      onClick={() => {
+                        recToggleRef.current?.focus();
+                        setMode("call");
+                        startRec("call");
+                      }}
+                    >
+                      <Icon name="mic" />Mic + call audio<span className="sub">{CALL_OK ? "you + everyone on the call" : "needs Chrome or Brave"}</span>
+                    </button>
+                  </div>
+                )}
+              </span>
+              <button type="button" className="btn" disabled={uploading} onClick={() => fileRef.current?.click()}>
+                <Icon name="up" />Upload file
               </button>
               {/* Change 36 (approved): a talk, a podcast or a lecture that already lives at a URL */}
               {linkOn && (
@@ -204,50 +384,12 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
                 </button>
               )}
             </div>
-            {/* …then the recording options as labelled rows with hints */}
-            <div className="ropts" role="group" aria-label="Recording options">
-              {/* Change 27b: which microphone is You (remembered) */}
-              <div className="orow">
-                <span className="olab" id="opt-mic">Microphone</span>
-                <span className="octl"><MicPicker variant="select" labelledBy="opt-mic" /></span>
-                <span className="ohint">Pick the mic you speak into; also used for the You track</span>
-              </div>
-              <div className="orow">
-                <span className="olab" id="opt-src">Source</span>
-                <span className="octl">
-                  <div className="seg sm" role="group" aria-labelledby="opt-src">
-                    <button type="button" aria-pressed={mode === "mic"} onClick={() => setMode("mic")}>Mic only</button>
-                    <button type="button" aria-pressed={mode === "call"} onClick={() => setMode("call")} disabled={!CALL_OK} title={CALL_OK ? undefined : "Call audio needs Chrome or Brave"}>
-                      Mic + call audio
-                    </button>
-                  </div>
-                </span>
-                <span className="ohint">{mode === "call" && CALL_OK ? "Your mic + everyone on the call (Slack, Meet, Teams…)" : "Only your microphone"}</span>
-              </div>
-              <div className="orow">
-                <span className="olab" id="opt-live">Live transcript</span>
-                <span className="octl"><LiveSwitch stateText labelledBy="opt-live" /></span>
-                <span className="ohint">{recCtx.liveOn ? "Text appears a few seconds behind; the final transcript replaces it when you stop" : "The transcript appears after you stop"}</span>
-              </div>
-              {recCtx.liveOn && (
-                <div className="orow sub">
-                  <span className="olab" id="opt-lat">Live speed</span>
-                  <span className="octl"><LatencySeg labelledBy="opt-lat" /></span>
-                  <span className="ohint">Faster ~3 s · Balanced ~5 s · Accurate ~8 s, best live text</span>
-                </div>
-              )}
-              {recCtx.liveOn && (
-                <div className="orow sub">
-                  <span className="olab" id="opt-lmodel">Live model</span>
-                  <span className="octl"><LiveModelSeg labelledBy="opt-lmodel" /></span>
-                  <span className="ohint">{liveModelHint(models)}</span>
-                </div>
-              )}
+            {/* One line says what will be used; the details are one disclosure away. */}
+            <div className="sum" aria-live="polite">
+              <b>{langLabel}</b> · {workerLabel} · {modelLabel} · {termsOf(prompt.trim())} · {sourceLabel} · {liveLabel}
             </div>
             <LiveReason />
-            {!CALL_OK ? (
-              <div className="unsup"><Icon name="alert" /><span>Call audio needs Chrome or Brave. Mic only still works here.</span></div>
-            ) : mode === "call" ? (
+            {mode === "call" && CALL_OK ? (
               <div className="callhint"><Icon name="alert" /><span>Chrome will ask to share your screen. Pick <b>Entire screen</b> and turn on <b>Share system audio</b>. Only audio is recorded. Use headphones to avoid echo.</span></div>
             ) : null}
             {rec.st.notice && <p className="note-msg" role="status">{rec.st.notice}</p>}
@@ -268,6 +410,29 @@ export const NewTranscription = forwardRef<NewTranscriptionHandle>(function NewT
         )}
         {showQuietHint && <QuietHint mode={quietMode} onTurnOn={() => void turnQuietOn()} onDismiss={() => setHintDismissed(true)} />}
       </div>
+      {/* Phone: the same controls in the app's bottom sheet (dialog semantics, Escape, focus returns). */}
+      {options &&
+        !recording &&
+        phone &&
+        createPortal(
+          <>
+            <div className="li-back" onClick={() => { setOptions(false); optsRef.current?.focus(); }} />
+            <div className="li-dlg optsheet" role="dialog" aria-modal="true" aria-label="Options" id="nt-opts">
+              <div className="lh">
+                <h3>Options</h3>
+                <button ref={sheetCloseRef} type="button" className="iconbtn" aria-label="Close options" onClick={() => { setOptions(false); optsRef.current?.focus(); }}>
+                  <Icon name="x" />
+                </button>
+              </div>
+              <div className="lb">{settingsBlock}</div>
+              <div className="lf">
+                <span className="li-ver" />
+                <button type="button" className="btn" onClick={() => { setOptions(false); optsRef.current?.focus(); }}>Done</button>
+              </div>
+            </div>
+          </>,
+          document.body,
+        )}
       {linkOpen && (
         <LinkDialog
           language={lang}

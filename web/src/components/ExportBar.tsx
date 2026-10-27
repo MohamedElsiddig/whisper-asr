@@ -14,7 +14,6 @@ import { ViewToggle, type TranscriptView } from "./Transcript";
 import { TextModelPickButton } from "./TextModelPick";
 import { defaultProvider, initials, usable } from "../lib/providers";
 import { hrefFor } from "../lib/router";
-import { isInstalled, MODELS, modelKeyOf, otherModel, useWorkerModels } from "../lib/models";
 import { Icon } from "./Icons";
 
 export function CopyButton({ text, label, icon = true, className = "btn sm", ariaLabel }: { text: string | (() => string); label: string; icon?: boolean; className?: string; ariaLabel?: string }) {
@@ -306,7 +305,9 @@ export function DocumentsPanel({ job, localError }: { job: JobDetail; localError
 
 export type NewAction = "file" | "record" | "call";
 
-/** Change 16: primary "Upload another" (opens the file picker) + ▾ Record / Record call, same settings as the card above. */
+/** Change 16: "Upload another" (opens the file picker) + ▾ Record / Record call, same settings as the card above.
+ *  Change 52e4: one filled primary per view — on the transcript page `Record` owns it, so this is the soft split
+ *  the Documents button already ships. */
 export function UploadAnother({ onNew }: { onNew: (a: NewAction) => void }) {
   const m = useProviderMenu();
   const callOk = supportsCallAudio();
@@ -315,11 +316,11 @@ export function UploadAnother({ onNew }: { onNew: (a: NewAction) => void }) {
     onNew(a);
   };
   return (
-    <span className="split primary" ref={m.wrap}>
-      <button type="button" className="btn sm primary" onClick={() => onNew("file")}>
-        <Icon name="up" />Upload another
+    <span className="split soft" ref={m.wrap}>
+      <button type="button" className="btn sm" aria-label="Upload another" onClick={() => onNew("file")}>
+        <Icon name="up" /><span className="lbl">Upload another</span>
       </button>
-      <button ref={m.toggle} type="button" className="btn sm primary" aria-label="Record instead" aria-haspopup="menu" aria-expanded={m.open} onClick={() => m.setOpen((o) => !o)}>
+      <button ref={m.toggle} type="button" className="btn sm" aria-label="Record instead" aria-haspopup="menu" aria-expanded={m.open} onClick={() => m.setOpen((o) => !o)}>
         <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
       </button>
       {m.open && (
@@ -336,28 +337,6 @@ export function UploadAnother({ onNew }: { onNew: (a: NewAction) => void }) {
       )}
     </span>
   );
-}
-
-/** P3.7: "Compare models ▾" → the Compare page (runs the other local model on the same audio). */
-function CompareMenu({ job }: { job: JobDetail }) {
-  const models = useWorkerModels();
-  const workers = useStore((st) => st.workers);
-  const settings = useStore((st) => st.settings);
-  const w = workers?.find((x) => x.id === job.worker_id);
-  // Model-managing workers (the CUDA worker) take the model per request, so Compare is valid there too;
-  // only a plain OpenAI-compatible server picks its own model and can't run a chosen one.
-  if (w && w.kind !== "native" && !w.models_capable) return null;
-  const a = modelKeyOf(job.model) ?? settings?.final_model ?? "turbo";
-  const b = otherModel(a);
-  const ok = isInstalled(models, b) && job.audio_available;
-  const items: MenuItem[] = [
-    ok
-      ? { key: "ab", href: `${hrefFor.compare(job.id)}?run=1`, label: <><span>{MODELS[a].label} vs {MODELS[b].label}</span><span className="sub">side by side</span></> }
-      : !job.audio_available
-        ? { key: "ab", href: hrefFor.compare(job.id), label: <><span>{MODELS[a].label} vs {MODELS[b].label}</span><span className="sub">audio deleted · view only</span></> }
-        : { key: "dl", href: hrefFor.systemTab("workers"), label: <><span>Download {MODELS[b].label} first</span><span className="sub">System → Models</span></> },
-  ];
-  return <MenuButton icon={null} label="Compare models" title="Compare models" items={items} />;
 }
 
 export interface MenuItem {
@@ -512,7 +491,6 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
                     ]}
                   />
                 )}
-                {job.status === "done" && <CompareMenu job={job} />}
               </span>
               <span className="tsep" aria-hidden="true" />
             </>
@@ -520,8 +498,9 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
           {/* Change 38 (approved): the Text group between View and Transcript */}
           {cleanup && (
             <>
+              {/* Change 52c: no TEXT label — the group is the clean-up control itself; Compare and Clean up
+                  are tabs of this page now, not toolbar buttons. */}
               <span className="tgrp tgrp-text" role="group" aria-label="Text">
-                <span className="tlab" aria-hidden="true">Text</span>
                 {hasClean && !running && (
                   <>
                     <div className="seg vt cl-seg" role="group" aria-label="Which text">
@@ -531,7 +510,7 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
                     {/* Change 46a (A8): the pair, one click from the Cleaned side it compares against. */}
                     <a
                       className="btn sm ghost cl-pair"
-                      href={hrefFor.cleanup(job.id)}
+                      href={hrefFor.jobTab(job.id, "cleanup")}
                       aria-label="Open side by side — cleaned and original"
                       title="Open side by side"
                     >
@@ -560,17 +539,12 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
                     chevron={false}
                     items={[
                       // Change 46a (A8): the job page's way into the cleaned-vs-original page.
-                      { key: "pair", label: <><Icon name="spark" /><span>Open side by side</span></>, href: hrefFor.cleanup(job.id), sub: "cleaned vs original" },
+                      { key: "pair", label: <><Icon name="spark" /><span>Open side by side</span></>, href: hrefFor.jobTab(job.id, "cleanup"), sub: "cleaned vs original" },
                       { key: "again", label: <><Icon name="spark" /><span>Clean up again</span></>, onSelect: () => cleanup.start() },
                       { key: "remove", label: <><Icon name="x" /><span>Remove clean-up</span></>, danger: true, onSelect: () => cleanup.remove() },
                     ]}
                   />
-                ) : (
-                  <button type="button" className="btn sm cl-btn" onClick={() => cleanup.start()}>
-                    <Icon name="spark" />
-                    Clean up transcript
-                  </button>
-                )}
+                ) : null}
                 {cleanedMode && (
                   <>
                     <span className="clsw">Show changes</span>
@@ -628,7 +602,7 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
           </span>
         </div>
       </div>
-      {cleanup?.note && <CleanupNoteBar note={cleanup.note} onAction={cleanup.act} pairHref={hrefFor.cleanup(job.id)} />}
+      {cleanup?.note && <CleanupNoteBar note={cleanup.note} onAction={cleanup.act} pairHref={hrefFor.jobTab(job.id, "cleanup")} />}
       <DocumentsPanel job={job} localError={localErr} />
     </>
   );

@@ -1,0 +1,165 @@
+import type { Job, JobQuery, JobStatus } from "../api/types";
+import { modelKeyOf } from "./models";
+import { parseSearchFilters, type SearchLang, type SearchRange } from "./search";
+
+/**
+ * Change 52b (approved 2026-10-27): **Search folds into History**. One card lists every recording; the same
+ * field searches the file names **and** what was said, and the filters are one vocabulary:
+ * `All · Arabic · English` · `Any time` · `Any model` · `Any source` · `All statuses`.
+ *
+ * The URL is the state (`#/history?q=…&lang=…&range=…&model=…&source=…&status=…&by=meaning`), so a query, a
+ * filter set or a meaning search is bookmarkable and `#/search?q=…` (change 35a, retired) redirects here.
+ */
+export type SourceFilter = "" | "upload" | "record" | "call" | "link" | "api";
+export type ModelFilter = "" | "turbo" | "large-v3" | "other";
+
+export const SOURCE_OPTIONS: readonly { value: SourceFilter; label: string }[] = [
+  { value: "", label: "Any source" },
+  { value: "upload", label: "Upload" },
+  { value: "record", label: "Recording" },
+  { value: "call", label: "Call" },
+  { value: "link", label: "Link" },
+  { value: "api", label: "API" },
+];
+
+export const MODEL_OPTIONS: readonly { value: ModelFilter; label: string }[] = [
+  { value: "", label: "Any model" },
+  { value: "turbo", label: "Turbo" },
+  { value: "large-v3", label: "Large-v3" },
+  { value: "other", label: "Other model" },
+];
+
+export const isSourceFilter = (v: string | null | undefined): v is Exclude<SourceFilter, ""> =>
+  v === "upload" || v === "record" || v === "call" || v === "link" || v === "api";
+
+export const isModelFilter = (v: string | null | undefined): v is Exclude<ModelFilter, ""> =>
+  v === "turbo" || v === "large-v3" || v === "other";
+
+export const isJobStatusFilter = (v: string | null | undefined): v is JobStatus =>
+  v === "queued" || v === "running" || v === "fetching" || v === "done" || v === "failed" || v === "cancelled";
+
+export interface HistoryFilters {
+  q: string;
+  lang: SearchLang;
+  range: SearchRange;
+  model: ModelFilter;
+  source: SourceFilter;
+  status: "" | JobStatus;
+  /** "Include filtered lines" (Whisper filler the transcript hides) — the meaning/word search option. */
+  filtered: boolean;
+  /** Change 41: "Search by meaning" — a mode next to the field, not a filter in the row. */
+  by: boolean;
+}
+
+export const DEFAULT_HISTORY: HistoryFilters = {
+  q: "",
+  lang: "",
+  range: "any",
+  model: "",
+  source: "",
+  status: "",
+  filtered: false,
+  by: false,
+};
+
+/**
+ * Which source a job came from, in the filter's vocabulary: a 2-channel recording is a Call.
+ *
+ * `mcp` deliberately folds into `api`: an MCP transcription is an API call into the same endpoint, and the
+ * owner's filter list is Upload · Recording · Call · Link · API (the backend keeps no separate MCP source
+ * label for the UI). Add an `MCP` option here and to `SOURCE_OPTIONS` if that ever changes.
+ */
+export function sourceOf(j: Pick<Job, "source" | "channels">): Exclude<SourceFilter, ""> {
+  if (j.source === "record") return j.channels === 2 ? "call" : "record";
+  if (j.source === "link") return "link";
+  if (j.source === "upload") return "upload";
+  return "api";
+}
+
+export const SOURCE_LABEL: Record<Exclude<SourceFilter, "">, string> = {
+  upload: "Upload",
+  record: "Recording",
+  call: "Call",
+  link: "Link",
+  api: "API",
+};
+
+/** The Model column: the local model's short name ("Turbo" / "Large-v3"), else the backend's own string. */
+export function modelLabelOf(j: Pick<Job, "model">): string {
+  const k = modelKeyOf(j.model);
+  if (k === "turbo") return "Turbo";
+  if (k === "large-v3") return "Large-v3";
+  return j.model ?? "—";
+}
+
+/** Does one job pass the two filters the API cannot answer (model and source)? */
+export function passesLocalFilters(j: Job, f: Pick<HistoryFilters, "model" | "source">): boolean {
+  if (f.source && sourceOf(j) !== f.source) return false;
+  if (f.model) {
+    const k = modelKeyOf(j.model);
+    if (f.model === "other" ? k != null || !j.model : k !== f.model) return false;
+  }
+  return true;
+}
+
+/** `#/history` + only the filters that differ from the default. */
+export function historyHref(f: Partial<HistoryFilters>): string {
+  const p = new URLSearchParams();
+  if (f.q?.trim()) p.set("q", f.q.trim());
+  if (f.lang) p.set("lang", f.lang);
+  if (f.range && f.range !== "any") p.set("range", f.range);
+  if (f.model) p.set("model", f.model);
+  if (f.source) p.set("source", f.source);
+  if (f.status) p.set("status", f.status);
+  if (f.filtered) p.set("filtered", "1");
+  // Change 41: a result link keeps the mode; without it the page opens in word search.
+  if (f.by) p.set("by", "meaning");
+  const s = p.toString();
+  return s ? `#/history?${s}` : "#/history";
+}
+
+/** `#/history?q=budget&lang=ar&range=30d&model=turbo&source=link&status=done&by=meaning`. */
+export function parseHistoryFilters(rawQuery: string): Partial<HistoryFilters> {
+  const p = new URLSearchParams(rawQuery);
+  const out: Partial<HistoryFilters> = parseSearchFilters(rawQuery);
+  const model = p.get("model");
+  const source = p.get("source");
+  const status = p.get("status");
+  if (isModelFilter(model)) out.model = model;
+  if (isSourceFilter(source)) out.source = source;
+  if (isJobStatusFilter(status)) out.status = status;
+  return out;
+}
+
+/** The filters a URL names, with the page's defaults for everything it leaves out. */
+export function historyFiltersFromRoute(route: Partial<HistoryFilters>): HistoryFilters {
+  return { ...DEFAULT_HISTORY, ...route };
+}
+
+export const isFiltered = (f: HistoryFilters): boolean =>
+  !!(f.q.trim() || f.lang || f.model || f.source || f.status || f.filtered || f.range !== "any");
+
+/** ISO `since` for a date preset ("any" = no cut-off). Same presets as the search it folded in. */
+export function sinceFor(range: SearchRange, now = new Date()): string | undefined {
+  if (range === "any") return undefined;
+  const d = new Date(now);
+  if (range === "7d") d.setDate(d.getDate() - 7);
+  else if (range === "30d") d.setDate(d.getDate() - 30);
+  else d.setFullYear(d.getFullYear() - 1);
+  return d.toISOString();
+}
+
+/** Maps the UI filters to GET /api/jobs query params (model and source are applied in the page). */
+export function toQuery(f: HistoryFilters, cursor?: string, now?: Date): JobQuery {
+  return { q: f.q.trim() || undefined, language: f.lang || undefined, status: f.status || undefined, since: sinceFor(f.range, now), limit: 50, cursor };
+}
+
+export function toCsv(rows: Job[]): string {
+  const esc = (v: unknown) => {
+    const s = v == null ? "" : String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const head = ["id", "created_at", "filename", "source", "audio_sec", "language", "model", "worker", "status", "processing_sec", "speed_x", "segments", "error"];
+  const lines = rows.map((j) => [j.id, j.created_at, j.filename, j.source, j.audio_sec, j.language ?? "", j.model ?? "", j.worker_label ?? "", j.status, j.processing_sec, j.speed_x, j.segment_count, j.error ?? ""].map(esc).join(","));
+  return [head.join(","), ...lines].join("\n");
+}

@@ -42,7 +42,7 @@ const POLL_MS = 1500;
 /** A cloud run always asks first (D3), so a 409 that says "confirm" is the consent step, not a failure. */
 const needsCloudConfirm = (e: unknown) => e instanceof ApiError && e.status === 409 && /confirm/i.test(e.message);
 
-export function CleanupPage({ jobId }: { jobId: string }) {
+export function CleanupPanel({ jobId }: { jobId: string }) {
   const job = useStore((s) => s.details[jobId]);
   const settings = useStore((s) => s.settings);
   const providers = useStore((s) => s.providers);
@@ -305,67 +305,55 @@ export function CleanupPage({ jobId }: { jobId: string }) {
   );
 
   // ---- states
+  // Change 52e3: one empty-state pattern (`.sempty`), shared with History and the job page.
   if (missing)
     return (
-      <main className="page" id="p-cleanup">
-        <section className="card emptycard">
-          <div className="empty">
-            <h3>Job not found</h3>
-            <p>
-              It may have been deleted. <a className="btn sm" href={hrefFor.history}>Open History</a>
-            </p>
-          </div>
-        </section>
-      </main>
+      <section className="card emptycard">
+        <div className="sempty">
+          <div className="ic"><Icon name="alert" /></div>
+          <h3>Job not found</h3>
+          <p>It may have been deleted.</p>
+          <a className="btn" href={hrefFor.history}>Open History</a>
+        </div>
+      </section>
     );
 
-  const header = (() => {
-    if (!job)
-      return (
-        <div className="ch cmph">
-          <a className="btn sm ghost" href={hrefFor.history} aria-label="Back to the transcript"><span aria-hidden="true">←</span></a>
-          <h2 id="h-cleanup">Loading…</h2>
-        </div>
-      );
+  const tools = (() => {
+    if (!job) return null;
     if (empty)
       return (
-        <div className="ch cmph">
-          <a className="btn sm ghost" href={hrefFor.job(jobId)} aria-label="Back to the transcript"><span aria-hidden="true">←</span></a>
-          <h2 id="h-cleanup" title={job.filename}>{job.filename}</h2>
-          <span className="note left">{fmtAudio(job.audio_sec)} · no transcript</span>
+        <div className="paneltools">
+          <span className="note">{fmtAudio(job.audio_sec)} · no transcript</span>
         </div>
       );
     const primaryLabel = hasCopy ? "Clean up again" : "Clean up transcript";
     const showPrimary = !running && !(status === "failed" && !hasCopy) && stale !== "transcript";
     return (
-      <div className="ch cmph">
-        <a className="btn sm ghost" href={hrefFor.job(jobId)} aria-label="Back to the transcript"><span aria-hidden="true">←</span></a>
-        <h2 id="h-cleanup" title={job.filename}>{job.filename}</h2>
-        <span className="note left">{audioLine(job)}</span>
-        <span className="end cmpacts">
-          <span className="ml" aria-hidden="true">Model</span>
-          <TextModelPickButton value={triggerPick} label={triggerLabel} disabled={running} onPick={chooseModel} openSignal={openPicker} />
-          {showPrimary && (
-            <button ref={primaryRef} type="button" className="btn sm primary" disabled={busy} onClick={askRun}>
-              {busy ? <span className="spin" aria-hidden="true" /> : <Icon name="spark" />}
-              {primaryLabel}
-            </button>
-          )}
-          {hasCopy && (
-            <MenuButton
-              icon={<Icon name="more" />}
-              label={null}
-              ariaLabel="Clean-up options"
-              title="Clean-up options"
-              chevron={false}
-              items={[
-                { key: "delete", label: <><Icon name="x" /><span>Delete the cleaned copy</span></>, danger: true, onSelect: () => setConfirm("remove") },
-                { key: "log", label: <><Icon name="copy" /><span>Copy the run log</span></>, disabled: runsState !== "ready", onSelect: () => void copyText(runLogText(runs, copy?.run_id ?? null)) },
-                { key: "job", label: <><Icon name="note" /><span>Open the job</span></>, href: hrefFor.job(jobId) },
-              ]}
-            />
-          )}
-        </span>
+      <div className="paneltools">
+        <span className="note">{audioLine(job)}</span>
+        <span className="sp" />
+        <span className="ml" aria-hidden="true">Model</span>
+        <TextModelPickButton value={triggerPick} label={triggerLabel} disabled={running} onPick={chooseModel} openSignal={openPicker} />
+        {showPrimary && (
+          <button ref={primaryRef} type="button" className="btn sm primary" disabled={busy} onClick={askRun}>
+            {busy ? <span className="spin" aria-hidden="true" /> : <Icon name="spark" />}
+            {primaryLabel}
+          </button>
+        )}
+        {hasCopy && (
+          <MenuButton
+            icon={<Icon name="more" />}
+            label={null}
+            ariaLabel="Clean-up options"
+            title="Clean-up options"
+            chevron={false}
+            items={[
+              { key: "delete", label: <><Icon name="x" /><span>Delete the cleaned copy</span></>, danger: true, onSelect: () => setConfirm("remove") },
+              { key: "log", label: <><Icon name="copy" /><span>Copy the run log</span></>, disabled: runsState !== "ready", onSelect: () => void copyText(runLogText(runs, copy?.run_id ?? null)) },
+              { key: "job", label: <><Icon name="note" /><span>Open the transcript</span></>, href: hrefFor.jobTab(jobId, "transcript") },
+            ]}
+          />
+        )}
       </div>
     );
   })();
@@ -376,21 +364,23 @@ export function CleanupPage({ jobId }: { jobId: string }) {
       return (
         <div className="cstart">
           <p>This recording has no transcript, so there is nothing to clean up.</p>
-          <a className="btn sm" href={hrefFor.job(jobId)}>Back to the transcript</a>
+          <a className="btn sm" href={hrefFor.jobTab(jobId, "transcript")}>Open the transcript</a>
         </div>
       );
     // The summary says a copy exists but its lines arrive with the detail: say so, never show an empty grid.
     if (awaitingCopy && !hasCopy) return loadingBlock();
 
+    // Change 52e2: one failure pattern — the job card's tinted strip, lead in bold, actions on the right.
     if (status === "failed" && !hasCopy)
       return (
-        <div className="cstart">
-          <p className="merr" role="alert">The clean-up failed: {failureReason(cleanup?.error)}.</p>
-          <p>The original transcript is unchanged — nothing was replaced, and exports still use it.</p>
-          <span className="acts">
-            <button type="button" className="btn primary" disabled={busy} onClick={askRun}>Try again</button>
-            <button type="button" className="btn" onClick={() => setOpenPicker((n) => n + 1)}>Change model</button>
+        <div className="cunote err" role="alert">
+          <Icon name="alert" />
+          <span>
+            <b>Cleaning up failed: {failureReason(cleanup?.error)}.</b> The original transcript is unchanged — nothing was replaced, and exports still use it.
           </span>
+          <span className="sp" />
+          <button type="button" className="btn sm" onClick={() => setOpenPicker((n) => n + 1)}>Change model</button>
+          <button type="button" className="btn sm primary" disabled={busy} onClick={askRun}>Try again</button>
         </div>
       );
 
@@ -542,13 +532,13 @@ export function CleanupPage({ jobId }: { jobId: string }) {
   })();
 
   return (
-    <main className="page" id="p-cleanup">
-      <section className="card cmp cpair" aria-labelledby="h-cleanup">
-        {header}
+    <>
+      <section className="card cmp cpair" aria-label="Cleaned vs original">
+        {tools}
         {body}
       </section>
       {job?.audio_available && <audio ref={audio} src={urls.audio(jobId)} preload="none" hidden />}
-    </main>
+    </>
   );
 }
 

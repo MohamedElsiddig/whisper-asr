@@ -5,23 +5,34 @@ export interface SectionTab<T extends string> {
   label: string;
   /** Real number only (e.g. worker rows); falsy or 0 renders no chip. */
   count?: number | null;
+  /** Change 52c: a quiet dot for a tab with something running (Clean up) — colour is never the only signal
+   *  because `a11y` says it in the tab's accessible name. */
+  dot?: boolean;
+  /** The tab's accessible name when the visible label alone would hide state ("Clean up, running"). */
+  a11y?: string;
 }
 
 /**
- * Design change 32a (approved): the System page's section tabs.
- * WAI-ARIA tabs with a roving tabindex: the strip is one Tab stop, ←/→ wrap, Home/End jump, and
- * selection follows focus. The panels live in the page (`role="tabpanel"`, `aria-labelledby`).
+ * WAI-ARIA tabs with a roving tabindex: the strip is one Tab stop, ←/→ wrap, Home/End jump, and selection
+ * follows focus. Panels live in the page (`role="tabpanel"`, `aria-labelledby`).
+ * `idPrefix` keeps two strips on one document apart (the System page's `sttab-`, a transcript's `jtab-`).
  */
-export function SectionTabs<T extends string>({
+export function TabStrip<T extends string>({
   tabs,
   value,
   onChange,
   label,
+  idPrefix = "sttab",
+  panelPrefix = "stpanel",
+  className = "sttabs",
 }: {
   tabs: SectionTab<T>[];
   value: T;
   onChange: (id: T) => void;
   label: string;
+  idPrefix?: string;
+  panelPrefix?: string;
+  className?: string;
 }) {
   const refs = useRef<Record<string, HTMLButtonElement | null>>({});
   const selected = tabs.some((t) => t.id === value) ? value : tabs[0]?.id;
@@ -46,32 +57,50 @@ export function SectionTabs<T extends string>({
   };
 
   return (
+    <div className={className} role="tablist" aria-label={label} onKeyDown={onKeyDown}>
+      {tabs.map((t) => {
+        const on = t.id === selected;
+        const count = t.count && t.count > 0 ? t.count : null;
+        return (
+          <button
+            key={t.id}
+            ref={(el) => {
+              refs.current[t.id] = el;
+            }}
+            type="button"
+            role="tab"
+            id={`${idPrefix}-${t.id}`}
+            aria-selected={on}
+            aria-controls={`${panelPrefix}-${t.id}`}
+            aria-label={t.a11y ?? (count != null ? `${t.label}, ${count}` : undefined)}
+            tabIndex={on ? 0 : -1}
+            onClick={() => onChange(t.id)}
+          >
+            {t.label}
+            {count != null && <span className="stcnt" aria-hidden="true">{count}</span>}
+            {t.dot && <span className="tdot" aria-hidden="true" />}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Design change 32a (approved): the System page's section tabs, in the shipped sticky bar. */
+export function SectionTabs<T extends string>({
+  tabs,
+  value,
+  onChange,
+  label,
+}: {
+  tabs: SectionTab<T>[];
+  value: T;
+  onChange: (id: T) => void;
+  label: string;
+}) {
+  return (
     <div className="stbar">
-      <div className="sttabs" role="tablist" aria-label={label} onKeyDown={onKeyDown}>
-        {tabs.map((t) => {
-          const on = t.id === selected;
-          const count = t.count && t.count > 0 ? t.count : null;
-          return (
-            <button
-              key={t.id}
-              ref={(el) => {
-                refs.current[t.id] = el;
-              }}
-              type="button"
-              role="tab"
-              id={`sttab-${t.id}`}
-              aria-selected={on}
-              aria-controls={`stpanel-${t.id}`}
-              aria-label={count != null ? `${t.label}, ${count}` : undefined}
-              tabIndex={on ? 0 : -1}
-              onClick={() => onChange(t.id)}
-            >
-              {t.label}
-              {count != null && <span className="stcnt" aria-hidden="true">{count}</span>}
-            </button>
-          );
-        })}
-      </div>
+      <TabStrip tabs={tabs} value={value} onChange={onChange} label={label} />
     </div>
   );
 }

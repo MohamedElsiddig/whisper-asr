@@ -6,6 +6,13 @@ import { plural } from "../lib/format";
 
 const W = 300, H = 86, TOP = 14, BOT = 78;
 
+/**
+ * How often the **live current-job** rate re-reads the clock while a job runs. 500 ms (owner, 27 Oct 2026):
+ * the same cadence as the worker dashboard at :9000, so the two screens tick together. Nothing is fetched —
+ * see `useLiveTick`.
+ */
+export const LIVE_TICK_MS = 500;
+
 /** Live throughput of the running job: audio covered so far ÷ wall-clock time so far.
  *  `progress` is 0–1 of the audio, so this is the same ×realtime unit as the finished jobs.
  *  Returns null until the first progress tick (or when the clock is unusable). */
@@ -16,17 +23,52 @@ export function liveSpeed(job: Job | undefined, now: number): number | null {
   return (job.progress * job.audio_sec) / elapsed;
 }
 
+/**
+ * Re-render every `LIVE_TICK_MS` **while a job runs**, and only then. The tick is a local re-render: the rate
+ * is derived from the running job's own `progress`/`started_at`, so the finished-jobs series stays what it was
+ * (event-driven, `stats.speed_series`) — no extra `/api/stats` request is made by this interval.
+ *
+ * A hidden tab has nobody reading it, so the interval pauses (`document.hidden`) and the first render on return
+ * re-reads the clock at once: a background tab costs nothing, and the number is current when it comes back.
+ */
+function useLiveTick(jobId: string | null): void {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!jobId) return;
+    let timer: number | null = null;
+    const start = () => {
+      if (timer != null) return;
+      timer = window.setInterval(() => tick((n) => n + 1), LIVE_TICK_MS);
+    };
+    const stop = () => {
+      if (timer == null) return;
+      window.clearInterval(timer);
+      timer = null;
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        stop();
+        return;
+      }
+      start();
+      // One immediate re-render: without it the first number after returning would be the last one from
+      // before the tab was hidden, up to a tick old.
+      tick((n) => n + 1);
+    };
+    if (!document.hidden) start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [jobId]);
+}
+
 export function SpeedChart() {
   const stats = useStore((s) => s.stats);
   const jobs = useStore((s) => s.jobs);
   const running = jobs.find((j) => j.status === "running");
-  const runningId = running?.id;
-  const [, tick] = useState(0);
-  useEffect(() => {
-    if (!runningId) return;
-    const id = window.setInterval(() => tick((n) => n + 1), 1000);
-    return () => window.clearInterval(id);
-  }, [runningId]);
+  useLiveTick(running?.id ?? null);
   const live = liveSpeed(running, Date.now());
   const pts = stats?.speed_series ?? [];
   const vals = pts.map((p) => p.speed_x);

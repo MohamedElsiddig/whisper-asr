@@ -3,14 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api/client";
 import { setStateForTests } from "../api/store";
 import type { Health, HostInfo, JobDetail, Settings, Variant, WorkerInfo, WorkerModel } from "../api/types";
-import { JobCard } from "../components/JobCard";
 import { LiveModelSeg, liveModelHint, ModelSelect, ModelsSection, SetupBanner } from "../components/Models";
 import { ModelBanner, WorkersCard } from "../components/Workers";
 import { healthView } from "../lib/health";
 import { modelState } from "../lib/modelState";
 import { modelWorker, workerModels } from "../lib/models";
 import { alignRows, summarize, wordDiff } from "../lib/compare";
-import { ComparePage } from "../pages/Compare";
+import { ComparePanel } from "../pages/Compare";
 import { RecorderProvider } from "../lib/RecorderContext";
 import { LiveSession } from "../lib/liveSession";
 import { NewTranscription } from "../components/NewTranscription";
@@ -191,6 +190,7 @@ describe("Transcribe: Model select and Live model", () => {
       health: cudaHealth(), settings: settings({ final_model: "large-v3" }),
     }));
     render(<RecorderProvider confirmFn={() => true}><NewTranscription /></RecorderProvider>);
+    fireEvent.click(screen.getByRole("button", { name: /^Options/ })); // 52d: settings are behind Options
     const model = screen.getByRole("combobox", { name: "Model" });
     expect(within(model).getByRole("option", { name: "Default · Large-v3" })).toBeInTheDocument();
     expect(within(model).getByRole("option", { name: "Turbo (fast)" })).not.toBeDisabled();
@@ -204,6 +204,7 @@ describe("Transcribe: Model select and Live model", () => {
       health: health(), settings: settings(),
     }));
     render(<RecorderProvider confirmFn={() => true}><NewTranscription /></RecorderProvider>);
+    fireEvent.click(screen.getByRole("button", { name: /^Options/ })); // 52d: settings are behind Options
     expect(screen.queryByRole("combobox", { name: "Model" })).not.toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Worker" })).toBeInTheDocument();
   });
@@ -418,7 +419,7 @@ describe("compare", () => {
     vi.spyOn(api, "variants").mockResolvedValue({ variants: [variant()] });
     const use = vi.spyOn(api, "useVariant").mockResolvedValue(job({ model: "large-v3" }));
     vi.spyOn(api, "job").mockResolvedValue(job({ model: "large-v3" }));
-    render(<ComparePage jobId="j1" />);
+    render(<ComparePanel jobId="j1" />);
     expect(await screen.findByText(/of words differ/)).toBeInTheDocument();
     expect(screen.getByText("2 min 10 s")).toBeInTheDocument();
     expect(screen.getAllByRole("row")).toHaveLength(3); // header + 2
@@ -437,7 +438,7 @@ describe("compare", () => {
   it("progress while the comparison runs, and Keep discards the variant", async () => {
     act(() => setStateForTests({ details: { j1: job() }, health: health({ models: models({ installed: true }) }), settings: settings() }));
     const list = vi.spyOn(api, "variants").mockResolvedValue({ variants: [variant({ status: "running", progress: 0.41, segments: undefined, eta_sec: 80 })] });
-    render(<ComparePage jobId="j1" />);
+    render(<ComparePanel jobId="j1" />);
     expect(await screen.findByText(/Transcribing with Large-v3/)).toBeInTheDocument();
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "41");
     list.mockResolvedValue({ variants: [] });
@@ -448,47 +449,62 @@ describe("compare", () => {
   });
 });
 
-describe("P3.7 toolbar: Compare models on a model-managing worker (P7)", () => {
+describe("52c: Compare models is a tab of the transcript, not a toolbar menu (was P3.7)", () => {
   const doneJob = (o: Partial<JobDetail> = {}): JobDetail =>
     ({
       id: "j1", filename: "conversation.m4a", status: "done", audio_sec: 60, speed_x: 38, processing_sec: 41, model: "turbo",
       language: "ar", audio_available: true, segment_count: 1, created_at: new Date().toISOString(), finished_at: new Date().toISOString(),
       segments: [{ idx: 0, start: 0, end: 3, text: "Send it to Omer." }], documents: { status: "none", error: null, files: [] }, ...o,
     }) as JobDetail;
-  const open = () => fireEvent.click(screen.getByRole("button", { name: /Compare models/ }));
 
-  it("shows on the CUDA worker (openai_compatible + models_capable) and runs the other model", () => {
+  const panel = (job: JobDetail) => {
+    act(() => setStateForTests({ details: { j1: job } }));
+    return render(<ComparePanel jobId="j1" />);
+  };
+
+  it("on the CUDA worker (openai_compatible + models_capable) it offers the other model and runs it", async () => {
     act(() => setStateForTests({ workers: [cuda()], health: cudaHealth({ models: cudaModels({ installed: true }) }), settings: settings() }));
-    render(<JobCard job={doneJob({ worker_id: "wk_cuda" })} onNew={() => {}} />);
-    open();
-    const items = within(screen.getByRole("menu", { name: "Compare models" })).getAllByRole("menuitem");
-    expect(items).toHaveLength(1);
-    expect(items[0].textContent).toBe("Turbo vs Large-v3side by side");
-    expect(items[0]).toHaveAttribute("href", "#/compare/j1?run=1");
+    const startSpy = vi.spyOn(api, "startVariant").mockResolvedValue({ model: "large-v3", status: "queued", progress: 0, segments: null, error: null } as never);
+    panel(doneJob({ worker_id: "wk_cuda" }));
+    const run = await screen.findByRole("button", { name: /Run Large-v3/ });
+    fireEvent.click(run);
+    await waitFor(() => expect(startSpy).toHaveBeenCalledWith("j1", "large-v3"));
   });
-  it("still hides on a plain OpenAI-compatible server (no models_capable)", () => {
+
+  it("run=1 starts exactly one comparison and is stripped, so a remount starts no second (52)", async () => {
+    act(() => setStateForTests({ workers: [cuda()], health: cudaHealth({ models: cudaModels({ installed: true }) }), settings: settings(), details: { j1: doneJob({ worker_id: "wk_cuda" }) } }));
+    const startSpy = vi.spyOn(api, "startVariant").mockResolvedValue({ model: "large-v3", status: "queued", progress: 0, segments: null, error: null } as never);
+    const listSpy = vi.spyOn(api, "variants").mockResolvedValue({ variants: [] });
+    window.history.replaceState(null, "", "#/job/j1?tab=compare&run=1");
+
+    const first = render(<ComparePanel jobId="j1" />);
+    await waitFor(() => expect(startSpy).toHaveBeenCalledTimes(1));
+    expect(startSpy).toHaveBeenCalledWith("j1", "large-v3");
+    // the flag is one-shot: the address bar keeps the tab, not the request
+    expect(window.location.hash).toBe("#/job/j1?tab=compare");
+    first.unmount();
+
+    // a remount (or a reload/share of the URL) has no run=1 any more, and the queue is empty again
+    render(<ComparePanel jobId="j1" />);
+    await waitFor(() => expect(listSpy.mock.calls.length).toBeGreaterThan(1));
+    expect(startSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("a plain OpenAI-compatible server says why it can't compare (it picks its own model)", async () => {
     act(() => setStateForTests({ workers: [cuda({ id: "wk_oai", kind: "openai_compatible", models_capable: false })], health: cudaHealth(), settings: settings() }));
-    render(<JobCard job={doneJob({ worker_id: "wk_oai" })} onNew={() => {}} />);
-    expect(screen.queryByRole("button", { name: /Compare models/ })).toBeNull();
+    panel(doneJob({ worker_id: "wk_oai" }));
+    expect(await screen.findByText(/picks its own model for every job/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Run / })).toBeNull();
   });
-  it("unchanged on This Mac (native): appears for a done job", () => {
-    act(() => setStateForTests({ workers: [wk()], health: health({ models: models({ installed: true }) }), settings: settings() }));
-    render(<JobCard job={doneJob({ worker_id: "wk_mac" })} onNew={() => {}} />);
-    open();
-    expect(screen.getByRole("menuitem")).toHaveAttribute("href", "#/compare/j1?run=1");
-  });
-  it("points at System → Models when Large-v3 isn't installed, and at a view-only page with no audio", () => {
+
+  it("points at System → Models when Large-v3 isn't installed, and says why with no audio", async () => {
     act(() => setStateForTests({ workers: [cuda()], health: cudaHealth(), settings: settings() }));
-    const r = render(<JobCard job={doneJob({ worker_id: "wk_cuda" })} onNew={() => {}} />);
-    open();
-    expect(screen.getByRole("menuitem").textContent).toBe("Download Large-v3 firstSystem → Models");
-    expect(screen.getByRole("menuitem")).toHaveAttribute("href", "#/system?tab=workers");
+    const r = panel(doneJob({ worker_id: "wk_cuda" }));
+    expect(await screen.findByRole("link", { name: "Open System → Models" })).toHaveAttribute("href", "#/system?tab=workers");
     r.unmount();
     act(() => setStateForTests({ health: cudaHealth({ models: cudaModels({ installed: true }) }) }));
-    render(<JobCard job={doneJob({ worker_id: "wk_cuda", audio_available: false })} onNew={() => {}} />);
-    open();
-    expect(screen.getByRole("menuitem").textContent).toBe("Turbo vs Large-v3audio deleted · view only");
-    expect(screen.getByRole("menuitem")).toHaveAttribute("href", "#/compare/j1");
+    panel(doneJob({ worker_id: "wk_cuda", audio_available: false }));
+    expect(await screen.findByText(/audio for this recording was deleted/)).toBeInTheDocument();
   });
 });
 

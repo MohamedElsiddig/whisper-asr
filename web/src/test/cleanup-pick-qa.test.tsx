@@ -158,6 +158,15 @@ beforeEach(() => {
   localStorage.clear();
   act(() => setStateForTests({ providers: [], settings: null, builtinText: null }));
 });
+/**
+ * 52c (approved 2026-10-27): the first clean-up starts on the **Clean up tab**; the toolbar keeps the
+ * controller's re-run path. These QA checks drive that path with an existing copy — same request, same body.
+ */
+const rerun = async () => {
+  fireEvent.click(await screen.findByRole("button", { name: "Clean-up options" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /Clean up again/ }));
+};
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -171,10 +180,10 @@ describe("QA 46c · the pick travels in the start body only", () => {
   it("cloud: exactly {source, model, provider_id} + confirm_cloud, and the second provider is the one picked", async () => {
     act(() => setStateForTests({ settings: SAVED, providers: [OPENAI, ANTHROPIC] }));
     const f = stub(routes());
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     await choice(/Anthropic/);
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await rerun();
     // the consent names the picked provider, not the saved local one
     expect(await screen.findByText(/to Anthropic · claude-3-5-sonnet\?/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Send and clean up" }));
@@ -196,10 +205,10 @@ describe("QA 46c · the pick travels in the start body only", () => {
       }),
     );
     const f = stub(routes());
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     await choice(/qwen3-4b/);
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await rerun();
     await waitFor(() => expect(cleanupPosts(f)).toHaveLength(1));
     const sent = body(cleanupPosts(f)[0][1]) as Record<string, unknown>;
     expect(sent).toEqual({ source: "lmstudio", model: "qwen3-4b" });
@@ -209,9 +218,9 @@ describe("QA 46c · the pick travels in the start body only", () => {
   it("with no saved Text model at all the run still starts and sends no override", async () => {
     act(() => setStateForTests({ settings: null, builtinText: null }));
     const f = stub(routes());
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     expect(trigger()).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await rerun();
     await waitFor(() => expect(cleanupPosts(f)).toHaveLength(1));
     expect(body(cleanupPosts(f)[0][1])).toEqual({});
   });
@@ -225,10 +234,10 @@ describe("QA 46c · the pick travels in the start body only", () => {
     ] as const) {
       act(() => setStateForTests({ settings: SAVED, builtinText: normaliseBuiltin(BUILTIN_RAW) }));
       const f = stub(routes());
-      const view = render(<JobCard job={job()} onNew={() => {}} />);
+      const view = render(<JobCard job={job(DONE)} onNew={() => {}} />);
       openPicker();
       await choice(re);
-      fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+      await rerun();
       await waitFor(() => expect(cleanupPosts(f)).toHaveLength(1));
       expect(body(cleanupPosts(f)[0][1]), `${label} body`).toEqual(expected);
       expect(puts(f), `${label} wrote the default`).toHaveLength(0);
@@ -244,7 +253,7 @@ describe("QA 46c · nothing writes the global Text model except Make it my defau
   it("ticking it and then closing without a choice writes nothing", async () => {
     act(() => setStateForTests({ settings: SAVED }));
     const f = stub(routes());
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     const tick = await screen.findByRole("checkbox", { name: "Make it my default" });
     expect(tick).not.toBeChecked();
@@ -268,7 +277,7 @@ describe("QA 46c · nothing writes the global Text model except Make it my defau
         "GET /api/settings": () => json({ ...SAVED, text_model_name: "qwen3-4b" }),
       }),
     );
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     fireEvent.click(await screen.findByRole("checkbox", { name: "Make it my default" }));
     await choice(/qwen3-4b/);
@@ -276,7 +285,7 @@ describe("QA 46c · nothing writes the global Text model except Make it my defau
     expect(body(puts(f)[0][1])).toEqual({ source: "lmstudio", model: "qwen3-4b" });
     expect(cleanupPosts(f)).toHaveLength(0);
     await waitFor(() => expect(getState().settings?.text_model_name).toBe("qwen3-4b"));
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await rerun();
     await waitFor(() => expect(cleanupPosts(f)).toHaveLength(1));
     expect(body(cleanupPosts(f)[0][1])).toEqual({});
     // still exactly one write, and it happened before the POST
@@ -287,7 +296,7 @@ describe("QA 46c · nothing writes the global Text model except Make it my defau
   it("Built-in + ticked: saves the card key as builtin_model (never the shared model id) and re-reads the block", async () => {
     act(() => setStateForTests({ settings: SAVED }));
     const f = stub(routes({ "PUT /api/textmodel": () => json({ ...tmState({ source: "builtin" }), builtin: BUILTIN_RAW }) }));
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     fireEvent.click(await screen.findByRole("checkbox", { name: "Make it my default" }));
     await choice(/qwen2\.5-3b-instruct/);
@@ -304,13 +313,13 @@ describe("QA 46c · nothing writes the global Text model except Make it my defau
   it("a failed default write says so, and the run still uses the pick as an override", async () => {
     act(() => setStateForTests({ settings: SAVED }));
     const f = stub(routes({ "PUT /api/textmodel": () => json({ detail: "the app could not save that" }, 500) }));
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     fireEvent.click(await screen.findByRole("checkbox", { name: "Make it my default" }));
     await choice(/qwen3-4b/);
     expect(await screen.findByText(/Couldn't save that as your default/)).toBeInTheDocument();
     expect(getState().settings?.text_model_name).toBe("qwen2.5-7b-instruct");
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await rerun();
     await waitFor(() => expect(cleanupPosts(f)).toHaveLength(1));
     expect(body(cleanupPosts(f)[0][1])).toEqual({ source: "lmstudio", model: "qwen3-4b" });
   });
@@ -323,10 +332,10 @@ describe("QA 46c · cloud consent", () => {
   it("declining asks nothing of the server: no POST, no PUT, and the pick stays on the trigger", async () => {
     act(() => setStateForTests({ settings: SAVED, providers: [OPENAI] }));
     const f = stub(routes());
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     await choice(/OpenAI/);
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await rerun();
     expect(await screen.findByText(/to OpenAI · gpt-4o-mini\?/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await act(async () => {
@@ -351,8 +360,8 @@ describe("QA 46c · cloud consent", () => {
         },
       }),
     );
-    render(<JobCard job={job()} onNew={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
+    await rerun();
     await waitFor(() => expect(cleanupPosts(f)).toHaveLength(1));
     // the consent step appears from the 409, not from the local source check
     expect(await screen.findByRole("button", { name: "Send and clean up" })).toBeInTheDocument();
@@ -371,8 +380,8 @@ describe("QA 46c · cloud consent", () => {
       }),
     );
     const f = stub(routes({ "POST /api/jobs/j1/cleanup": () => json(job(DONE)) }));
-    render(<JobCard job={job()} onNew={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
+    await rerun();
     expect(await screen.findByText(/to OpenAI · gpt-4o-mini\?/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Send and clean up" }));
     await waitFor(() => expect(cleanupPosts(f)).toHaveLength(1));
@@ -421,10 +430,10 @@ describe("QA 46c · both toolbar entry points and the run in flight", () => {
       }),
     );
     act(() => setStateForTests({ settings: SAVED, builtinText: normaliseBuiltin(BUILTIN_RAW) }));
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     await choice(/qwen2\.5-3b-instruct/);
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await rerun();
     await waitFor(() => expect(cleanupPosts(f)).toHaveLength(1));
     const t = await screen.findByRole("button", { name: /Text model for the clean-up: qwen2\.5-3b-instruct, Built-in/ });
     expect(t).toBeDisabled();
@@ -450,7 +459,7 @@ describe("QA 46c · the three defects (fixed) stay fixed", () => {
         }),
       );
       const f = stub(routes());
-      render(<JobCard job={job()} onNew={() => {}} />);
+      render(<JobCard job={job(DONE)} onNew={() => {}} />);
       openPicker();
       const opts = await screen.findAllByRole("option");
       // the current model must be the one marked as selected
@@ -458,7 +467,7 @@ describe("QA 46c · the three defects (fixed) stay fixed", () => {
       // and Enter must not pick a different source
       fireEvent.keyDown(screen.getByRole("combobox", { name: "Search models" }), { key: "Enter" });
       expect(trigger()).toHaveAccessibleName(/Built-in/);
-      fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+      await rerun();
       await waitFor(() => expect(cleanupPosts(f)).toHaveLength(1));
       expect(body(cleanupPosts(f)[0][1])).not.toHaveProperty("model", "qwen2.5-7b-instruct");
     },
@@ -467,7 +476,7 @@ describe("QA 46c · the three defects (fixed) stay fixed", () => {
   it("with no saved Text model the trigger reads a neutral `Text model · choose…` (D2)", () => {
     act(() => setStateForTests({ settings: null, builtinText: null }));
     stub(routes());
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     // nothing is configured, so the control must not claim LM Studio
     expect(trigger()).toHaveAccessibleName(/none, Text model/);
     expect(trigger()).toHaveTextContent("Text model·choose…");
@@ -476,7 +485,7 @@ describe("QA 46c · the three defects (fixed) stay fixed", () => {
   it("Escape closes from the footer, not only from the search field (D3)", async () => {
     act(() => setStateForTests({ settings: SAVED }));
     stub(routes());
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     const tick = await screen.findByRole("checkbox", { name: "Make it my default" });
     fireEvent.click(tick);
@@ -487,7 +496,7 @@ describe("QA 46c · the three defects (fixed) stay fixed", () => {
   it("Escape from the Refresh button closes too, and focus goes back to the trigger", async () => {
     act(() => setStateForTests({ settings: SAVED }));
     stub(routes());
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     const refresh = await screen.findByRole("button", { name: /Refresh/ });
     fireEvent.keyDown(refresh, { key: "Escape" });
@@ -498,7 +507,7 @@ describe("QA 46c · the three defects (fixed) stay fixed", () => {
   it("Tab stays inside the popover, and an outside click gives focus back to the trigger (D3)", async () => {
     act(() => setStateForTests({ settings: SAVED }));
     stub(routes());
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     const dialog = await screen.findByRole("dialog", { name: "Text model for this clean-up" });
     const refresh = within(dialog).getByRole("button", { name: /Refresh/ });

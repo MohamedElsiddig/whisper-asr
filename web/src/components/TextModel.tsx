@@ -1312,8 +1312,8 @@ export function CleanUpCard() {
         <h2 id="h-clean">Clean up</h2>
       </div>
       <div className="hint">
-        Open a finished transcript → <b>Text</b> → <b>Clean up transcript</b>. The original is kept —
-        switch <b>Original / Cleaned</b> to compare, and exports and documents follow the switch.
+        Open a finished recording → <b>Clean up</b> tab. The original is kept — switch
+        <b> Original / Cleaned</b> in the Transcript toolbar to compare, and exports and documents follow the switch.
       </div>
     </section>
   );

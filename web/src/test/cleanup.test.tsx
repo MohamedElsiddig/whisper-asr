@@ -120,6 +120,15 @@ afterEach(() => {
 });
 
 const toolbar = () => screen.getByRole("toolbar", { name: "Transcript actions" });
+/**
+ * 52c: the first clean-up starts on the **Clean up tab**, not from a toolbar button. The toolbar keeps the
+ * controller's re-run path (⋯ → Clean up again), so these tests drive it with an existing copy — the same
+ * request, body and state machine, reached the way the page now reaches it.
+ */
+const rerun = async () => {
+  fireEvent.click(await screen.findByRole("button", { name: "Clean-up options" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /Clean up again/ }));
+};
 
 describe("change 38: Clean up transcript", () => {
   it("idle: an own Text group between View and Transcript, one button, no switch", () => {
@@ -128,7 +137,8 @@ describe("change 38: Clean up transcript", () => {
     const groups = [...toolbar().querySelectorAll(":scope > [role=group]")].map((g) => g.getAttribute("aria-label"));
     expect(groups).toEqual(["View", "Text", "Transcript", "Documents"]);
     const text = within(toolbar()).getByRole("group", { name: "Text" });
-    expect(within(text).getByRole("button", { name: "Clean up transcript" })).toBeEnabled();
+    // 52c: starting a clean-up is the Clean up tab; the toolbar keeps the picker and, with a copy, the switch.
+    expect(within(text).queryByRole("button", { name: "Clean up transcript" })).toBeNull();
     expect(within(text).queryByRole("group", { name: "Which text" })).toBeNull();
     expect(document.querySelector(".cunote")).toBeNull();
   });
@@ -138,8 +148,8 @@ describe("change 38: Clean up transcript", () => {
       "POST /api/jobs/j1/cleanup": () =>
         json(job({ cleanup: { ...CLEANUP, status: "running", progress: 0.43, batches: 7, batches_done: 3, sec: null } })),
     });
-    render(<JobCard job={job()} onNew={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
+    await rerun();
     const btn = await screen.findByRole("button", { name: /Cleaning up/ });
     expect(btn).toHaveTextContent("Cleaning up");
     expect(btn).toHaveTextContent("3/7");
@@ -156,9 +166,8 @@ describe("change 38: Clean up transcript", () => {
   });
 
   it("done: the switch appears on Original, with a dismissible 'Cleaned text is ready' line", async () => {
-    stub({ "POST /api/jobs/j1/cleanup": () => json(job(DONE)) });
-    render(<JobCard job={job()} onNew={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    stub();
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     expect(await screen.findByText("Cleaned text is ready")).toBeInTheDocument();
     expect(screen.getByText(/· 2 lines changed/)).toBeInTheDocument();
     const sw = screen.getByRole("group", { name: "Which text" });
@@ -199,12 +208,11 @@ describe("change 38: Clean up transcript", () => {
 
   it("no text model: the failed attempt explains itself and links to Wording", async () => {
     stub({ "POST /api/jobs/j1/cleanup": () => json({ error: "No model selected." }, 409) });
-    render(<JobCard job={job()} onNew={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
+    await rerun();
     expect(await screen.findByText("No text model yet.")).toBeInTheDocument();
     expect(screen.getByText("Set one up in Wording to clean up a transcript.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Set up a text model" })).toHaveAttribute("href", "#/system?tab=text");
-    expect(screen.queryByRole("group", { name: "Which text" })).toBeNull();
   });
 
   it("failed: the original is unchanged, with Try again and the backend's reason", async () => {
@@ -212,8 +220,8 @@ describe("change 38: Clean up transcript", () => {
       "POST /api/jobs/j1/cleanup": () =>
         json({ error: "Clean up failed — the original transcript is unchanged. The text model stopped answering (2 of 7 parts)." }, 500),
     });
-    render(<JobCard job={job()} onNew={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
+    await rerun();
     expect(await screen.findByText("Clean up failed — the original transcript is unchanged.")).toBeInTheDocument();
     expect(screen.getByText("The text model stopped answering (2 of 7 parts).")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
@@ -233,14 +241,14 @@ describe("change 38: Clean up transcript", () => {
       }),
     );
     const f = stub({ "POST /api/jobs/j1/cleanup": () => json(job(DONE)) });
-    render(<JobCard job={job({ segments: [{ idx: 0, start: 0, end: 1, text: "send this" }, { idx: 1, start: 2, end: 3, text: "and this" }] })} onNew={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    render(<JobCard job={job({ ...DONE, segments: [{ idx: 0, start: 0, end: 1, text: "send this" }, { idx: 1, start: 2, end: 3, text: "and this" }] })} onNew={() => {}} />);
+    await rerun();
     expect(await screen.findByText("Send 2 lines (17 characters) to OpenAI · gpt-4o-mini?")).toBeInTheDocument();
     expect(screen.getByText("The text leaves this machine.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByText("The text leaves this machine.")).toBeNull();
     expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await rerun();
     fireEvent.click(await screen.findByRole("button", { name: "Send and clean up" }));
     await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(1));
     expect(body(calls(f, "POST", "/api/jobs/j1/cleanup")[0][1])).toEqual({ confirm_cloud: true });
@@ -255,7 +263,7 @@ describe("change 38: Clean up transcript", () => {
     expect(screen.getByText("The original transcript stays, and exports go back to the original.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(calls(f, "DELETE", "/api/jobs/j1/cleanup")).toHaveLength(1));
-    expect(await screen.findByRole("button", { name: "Clean up transcript" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clean-up options" })).toBeNull();
     expect(screen.queryByRole("group", { name: "Which text" })).toBeNull();
   });
 
@@ -313,8 +321,8 @@ describe("change 38: Clean up transcript", () => {
         return b.confirm_cloud ? json(job(DONE)) : json({ error: "Confirm sending the transcript to the cloud provider first." }, 409);
       },
     });
-    render(<JobCard job={job()} onNew={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
+    await rerun();
     expect(await screen.findByText("The text leaves this machine.")).toBeInTheDocument();
     expect(screen.queryByText("No text model yet.")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Send and clean up" }));
@@ -335,13 +343,13 @@ describe("change 38: Clean up transcript", () => {
     render(
       <>
         <TextModelCard />
-        <JobCard job={job()} onNew={() => {}} />
+        <JobCard job={job(DONE)} onNew={() => {}} />
       </>,
     );
     fireEvent.click(await screen.findByRole("button", { name: /^Cloud/ }));
     await waitFor(() => expect(getState().settings?.text_model_source).toBe("cloud"));
     expect(getState().settings?.text_model_cloud_allowed).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await rerun();
     expect(await screen.findByText(/Send 2 lines \(.*\) to OpenAI · gpt-4o-mini\?/)).toBeInTheDocument();
     expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(0);
   });
@@ -408,13 +416,13 @@ describe("change 38f: the phone toolbar wraps instead of scrolling sideways", ()
 });
 
 describe("change 46a (A8): the ways into the cleaned-vs-original page", () => {
-  it("the ready note and the job page's ⋯ menu both open #/cleanup/{id}", () => {
+  it("the ready note and the job page's ⋯ menu both open #/job/{id}?tab=cleanup", () => {
     stub();
     render(<JobCard job={job(DONE)} onNew={() => {}} />);
     // the note keeps its own View cleaned (the Original | Cleaned switch is untouched) and gains the pair
-    expect(screen.getByRole("link", { name: "Open side by side" })).toHaveAttribute("href", "#/cleanup/j1");
+    expect(screen.getByRole("link", { name: "Open side by side" })).toHaveAttribute("href", "#/job/j1?tab=cleanup");
     fireEvent.click(screen.getByRole("button", { name: "Clean-up options" }));
-    expect(screen.getByRole("menuitem", { name: /Open side by side/ })).toHaveAttribute("href", "#/cleanup/j1");
+    expect(screen.getByRole("menuitem", { name: /Open side by side/ })).toHaveAttribute("href", "#/job/j1?tab=cleanup");
   });
 
   // W3: A8 also draws the link on the Text group's **Cleaned** side (beside the Original | Cleaned switch),
@@ -423,7 +431,7 @@ describe("change 46a (A8): the ways into the cleaned-vs-original page", () => {
     stub();
     render(<JobCard job={job(DONE)} onNew={() => {}} />);
     const link = screen.getByRole("link", { name: "Open side by side — cleaned and original" });
-    expect(link).toHaveAttribute("href", "#/cleanup/j1");
+    expect(link).toHaveAttribute("href", "#/job/j1?tab=cleanup");
     expect(link.textContent).toBe("↗");
     // it sits in the Text group, right after the switch's Cleaned button
     const group = screen.getByRole("group", { name: "Which text" });
@@ -492,7 +500,8 @@ describe("change 46c: the text model for one clean-up, on the job page", () => {
     const text = within(toolbar()).getByRole("group", { name: "Text" });
     const trigger = within(text).getByRole("button", { name: "Text model for the clean-up: qwen2.5-7b-instruct, LM Studio" });
     expect(trigger).toBeEnabled();
-    expect(within(text).getByRole("button", { name: "Clean up transcript" })).toBeInTheDocument();
+    // 52c: with no cleaned copy there is no ⋯ menu here — the Clean up tab starts the first run.
+    expect(within(text).queryByRole("button", { name: "Clean-up options" })).toBeNull();
   });
 
   it("it is a per-run pick: LM Studio, Ollama, Built-in and Cloud each go in the start body only", async () => {
@@ -500,20 +509,20 @@ describe("change 46c: the text model for one clean-up, on the job page", () => {
     const f = stub(routes());
 
     // LM Studio → another model
-    const first = render(<JobCard job={job()} onNew={() => {}} />);
+    const first = render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     fireEvent.click(await screen.findByRole("option", { name: /qwen3-4b/ }));
     expect(screen.getByRole("button", { name: /Text model for the clean-up: qwen3-4b, LM Studio/ })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await rerun();
     await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(1));
     expect(body(calls(f, "POST", "/api/jobs/j1/cleanup")[0][1])).toEqual({ source: "lmstudio", model: "qwen3-4b" });
     first.unmount();
 
     // Ollama
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     fireEvent.click(await screen.findByRole("option", { name: /llama3\.2:3b/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await rerun();
     await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(2));
     expect(body(calls(f, "POST", "/api/jobs/j1/cleanup")[1][1])).toEqual({ source: "ollama", model: "llama3.2:3b" });
 
@@ -531,8 +540,8 @@ describe("change 46c: the text model for one clean-up, on the job page", () => {
   it("keeps the untouched picker as the saved model: no override in the body", async () => {
     act(() => setStateForTests({ settings: SAVED }));
     const f = stub(routes());
-    render(<JobCard job={job()} onNew={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
+    await rerun();
     await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(1));
     expect(body(calls(f, "POST", "/api/jobs/j1/cleanup")[0][1])).toEqual({});
   });
@@ -540,12 +549,12 @@ describe("change 46c: the text model for one clean-up, on the job page", () => {
   it("sends the Built-in's card key, and names it by the worker's own label", async () => {
     act(() => setStateForTests({ settings: SAVED }));
     const f = stub(routes());
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     fireEvent.click(await screen.findByRole("option", { name: /qwen2\.5-3b-instruct/ }));
     // the picker's value is the card key ("3b"); the trigger prints the row's label (46d / modelLabelOf)
     expect(await screen.findByRole("button", { name: /Text model for the clean-up: qwen2\.5-3b-instruct, Built-in/ })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await rerun();
     await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(1));
     expect(body(calls(f, "POST", "/api/jobs/j1/cleanup")[0][1])).toEqual({ source: "builtin", model: "3b" });
   });
@@ -584,10 +593,10 @@ describe("change 46c: the text model for one clean-up, on the job page", () => {
     // the saved model is local: the consent step is triggered by the pick itself
     act(() => setStateForTests({ settings: SAVED, providers: [OPENAI] }));
     const f = stub(routes());
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     fireEvent.click(await screen.findByRole("option", { name: /OpenAI/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await rerun();
     expect(await screen.findByText(/Send 2 lines \(.*\) to OpenAI · gpt-4o-mini\?/)).toBeInTheDocument();
     expect(screen.getByText("The text leaves this machine.")).toBeInTheDocument();
     expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(0);
@@ -610,7 +619,7 @@ describe("change 46c: the text model for one clean-up, on the job page", () => {
         "GET /api/settings": () => json({ ...SAVED, text_model_name: "qwen3-4b" }),
       }),
     );
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     const tick = await screen.findByRole("checkbox", { name: "Make it my default" });
     expect(tick).not.toBeChecked();
@@ -621,7 +630,7 @@ describe("change 46c: the text model for one clean-up, on the job page", () => {
     expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(0);
     // the settings now carry the choice, so the run needs no override of its own
     await waitFor(() => expect(getState().settings?.text_model_name).toBe("qwen3-4b"));
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await rerun();
     await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(1));
     expect(body(calls(f, "POST", "/api/jobs/j1/cleanup")[0][1])).toEqual({});
   });
@@ -640,10 +649,10 @@ describe("change 46c: the text model for one clean-up, on the job page", () => {
         },
       }),
     );
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     fireEvent.click(await screen.findByRole("option", { name: /qwen3-4b/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await rerun();
     await waitFor(() => expect(calls(f, "POST", "/api/jobs/j1/cleanup")).toHaveLength(1));
     // the copy exists now — and the same picker governs the ⋯ → Clean up again path
     openPicker();
@@ -666,10 +675,10 @@ describe("change 46c: the text model for one clean-up, on the job page", () => {
           json(job({ cleanup: { ...CLEANUP, status: "running", progress: 0.2, batches_done: 2, provider: "lmstudio", model: "qwen3-4b" } })),
       }),
     );
-    render(<JobCard job={job()} onNew={() => {}} />);
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
     openPicker();
     fireEvent.click(await screen.findByRole("option", { name: /qwen3-4b/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Clean up transcript" }));
+    await rerun();
     const trigger = await screen.findByRole("button", { name: /Text model for the clean-up: qwen3-4b, LM Studio/ });
     expect(trigger).toBeDisabled();
     expect(screen.getByRole("button", { name: /Cleaning up/ })).toBeInTheDocument();

@@ -28,7 +28,13 @@ export function fmtDur(sec: number | null | undefined): string {
 /** Hash flag set by the toolbar menu: start the comparison on arrival. */
 const wantsRun = () => /[?&]run=1\b/.test(location.hash);
 
-export function ComparePage({ jobId }: { jobId: string }) {
+/**
+ * Change 52c (approved 2026-10-27): Compare models is a **tab of the transcript page**, not its own page.
+ * The panel keeps the shipped card (`.card.cmp`, the grid, Keep/Use) without the page's file-name header —
+ * the job header above the tabs already names the recording. `run=1` on the URL still starts the comparison
+ * (old `#/compare/{id}?run=1` links land here after the redirect).
+ */
+export function ComparePanel({ jobId }: { jobId: string }) {
   const job = useStore((s) => s.details[jobId]);
   const settings = useStore((s) => s.settings);
   const models = useWorkerModels();
@@ -42,6 +48,11 @@ export function ComparePage({ jobId }: { jobId: string }) {
     if (!job) loadDetail(jobId).then((d) => setMissing(!d));
   }, [job, jobId]);
 
+  const workers = useStore((s) => s.workers);
+  /** P7: a plain OpenAI-compatible server picks its own model, so there is no second model to run there.
+   *  The retired toolbar menu hid itself for that worker; the tab says why instead. */
+  const w = workers?.find((x) => x.id === job?.worker_id);
+  const canCompare = !w || w.kind === "native" || !!w.models_capable;
   const a: ModelKey = modelKeyOf(job?.model) ?? settings?.final_model ?? "turbo";
   const b = otherModel(a);
   const v = variants?.find((x) => x.model === b) ?? null;
@@ -88,6 +99,9 @@ export function ComparePage({ jobId }: { jobId: string }) {
   useEffect(() => {
     if (autoRan || !variants || !job || v || !wantsRun() || !isInstalled(models, b) || !job.audio_available) return;
     setAutoRan(true);
+    // The `run=1` flag is one-shot (it came from the retired toolbar menu): drop it before starting, so a
+    // remount, a reload or a shared link never starts a second comparison of the same recording.
+    history.replaceState(null, "", hrefFor.jobTab(jobId, "compare"));
     void start();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [variants, job, v, autoRan]);
@@ -129,31 +143,34 @@ export function ComparePage({ jobId }: { jobId: string }) {
     }
   };
 
+  // Change 52e3: one empty-state pattern (`.sempty`), shared with History and the job page.
   if (missing)
     return (
-      <main className="page" id="p-compare">
-        <section className="card emptycard"><div className="empty"><h3>Job not found</h3><p>It may have been deleted. <a className="btn sm" href={hrefFor.history}>Open History</a></p></div></section>
-      </main>
+      <section className="card emptycard">
+        <div className="sempty">
+          <div className="ic"><Icon name="alert" /></div>
+          <h3>Job not found</h3>
+          <p>It may have been deleted.</p>
+          <a className="btn" href={hrefFor.history}>Open History</a>
+        </div>
+      </section>
     );
   if (!job || variants == null)
     return (
-      <main className="page" id="p-compare">
-        <section className="card" aria-busy="true"><div className="tbox">Loading comparison…</div></section>
-      </main>
+      <section className="card" aria-busy="true"><div className="tbox">Loading comparison…</div></section>
     );
 
   const A = MODELS[a], B = MODELS[b];
   const done = v?.status === "done" && !!v.segments;
 
   return (
-    <main className="page" id="p-compare">
-      <section className="card cmp" aria-labelledby="h-cmp">
-        <div className="ch cmph">
-          <a className="btn sm ghost" href={hrefFor.job(jobId)} aria-label="Back to the transcript"><span aria-hidden="true">←</span></a>
-          <h2 id="h-cmp" title={job.filename}>{job.filename}</h2>
-          <span className="note left">{fmtAudio(job.audio_sec)} · same audio, two models</span>
+    <section className="card cmp" aria-label={`Compare models for ${job.filename}`}>
+        {/* The panel's own toolbar: the recording's note on the left, this view's one action pair on the right. */}
+        <div className="paneltools">
+          <span className="note">{fmtAudio(job.audio_sec)} · same audio, two models</span>
+          <span className="sp" />
           {done && (
-            <span className="end cmpacts">
+            <span className="cmpacts">
               <button type="button" className="btn sm" disabled={!!busy} onClick={keep}>{busy === "keep" && <span className="spin" aria-hidden="true" />}Keep {A.label} transcript</button>
               <button type="button" className="btn sm primary" disabled={!!busy} onClick={use}>{busy === "use" && <span className="spin" aria-hidden="true" />}Use {B.label} transcript</button>
             </span>
@@ -177,7 +194,9 @@ export function ComparePage({ jobId }: { jobId: string }) {
         ) : (
           <div className="cstart">
             {v?.status === "failed" && <p className="merr" role="alert">The {B.label} run failed: {v.error || "unknown error"}</p>}
-            {!job.audio_available ? (
+            {!canCompare ? (
+              <p>This worker picks its own model for every job, so a second model can't be run on this recording.</p>
+            ) : !job.audio_available ? (
               <p>The audio for this recording was deleted (retention), so it can't be transcribed again.</p>
             ) : !isInstalled(models, b) ? (
               <p>
@@ -194,8 +213,7 @@ export function ComparePage({ jobId }: { jobId: string }) {
             )}
           </div>
         )}
-      </section>
-    </main>
+    </section>
   );
 }
 

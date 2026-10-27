@@ -1249,9 +1249,6 @@ table.dt td.muted { color: var(--muted); }
 .ctl2 .wsel.wide { flex: 0 0 auto; }
 .ctl2 .wsel.wide .sel { min-width: 128px; }
 
-/* compare */
-.cmph h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.cmph .cmpacts { display: flex; gap: 8px; flex-wrap: wrap; }
 .cstrip { display: flex; align-items: center; gap: 6px 18px; flex-wrap: wrap; padding: 10px 13px; background: var(--primary-soft); border-bottom: 1px solid var(--border); font-size: 12.5px; color: var(--text-2); }
 .cstrip q { font-family: var(--mono); font-size: 12px; quotes: "‘" "’"; }
 .ctool { display: flex; align-items: center; gap: 14px; padding: 10px 13px; border-bottom: 1px solid var(--border); flex-wrap: wrap; font-size: 12px; color: var(--muted); }
@@ -1296,9 +1293,6 @@ table.dt td.muted { color: var(--muted); }
   .mbanner.setup, .mbanner { flex-wrap: wrap; }
   .mbanner.setup .btn, .mbanner .mbtns { width: 100%; }
   .mbanner .mbtns .btn { flex: 1; }
-  .cmph { flex-wrap: wrap; }
-  .cmph .cmpacts { width: 100%; margin-left: 0; }
-  .cmph .cmpacts .btn { flex: 1; }
   .crow, .crow.hd { grid-template-columns: minmax(0, 1fr); }
   .crow.hd { display: none; }
   .crow > * + * { border-left: 0; padding-top: 0; }
@@ -1536,9 +1530,7 @@ table.dt td.muted { color: var(--muted); }
 @media (prefers-reduced-motion: reduce) { .qwhy svg.i { transition: none; } }
 
 /* ===================== P3.8 · S3 (change 35, approved): search across transcripts ===================== */
-/* 1120 px reading column: search results are prose, not a data table — a snippet must stay near its timestamp. */
-#p-search { max-width: 1120px; width: 100%; margin: 0 auto; }
-.srch { display: block; }
+/* Change 52b: the cards keep the search/prose styling; History is the only page that uses it now. */
 .sbar { padding: 11px 13px 9px; min-width: 0; display: flex; }
 .sfield { display: flex; flex: 1 1 auto; align-items: center; gap: 8px; height: 38px; padding: 0 6px 0 11px;
   border: 1px solid var(--btn-border); border-radius: var(--r-ctl); background: var(--surface); min-width: 0; max-width: 640px; }
@@ -1555,18 +1547,6 @@ table.dt td.muted { color: var(--muted); }
   font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--border); }
 .smeta b { color: var(--text); font-weight: 600; }
 .smeta .right { margin-left: auto; color: var(--faint); white-space: nowrap; }
-.sres { overflow: auto; max-height: calc(100vh - 300px); }
-.sg { padding: 12px 13px 9px; }
-.sg + .sg { border-top: 1px solid var(--border); }
-.sg-h { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.sg-f { display: inline-flex; align-items: center; gap: 7px; min-width: 0; font-size: 13px; font-weight: 600; color: var(--text); text-decoration: none; }
-.sg-f svg.i { width: 14px; height: 14px; color: var(--faint); flex: none; }
-.sg-f span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sg-f:hover { color: var(--primary); }
-/* --muted on --inset is 4.48:1 in light (11 px needs 4.5); --faint is 4.86:1 there (change 35b). */
-.sg-n { flex: none; display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: var(--r-chip);
-  background: var(--inset); border: 1px solid var(--border); color: var(--faint); font-size: 11px; font-weight: 600; }
-.sg-m { margin-left: auto; font-size: 11.5px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .snips { margin-top: 5px; display: flex; flex-direction: column; gap: 1px; }
 .snip { display: grid; grid-template-columns: 54px minmax(0, 1fr); gap: 10px; align-items: start;
   padding: 6px 8px; border-radius: var(--r-ctl); text-decoration: none; }
@@ -1600,7 +1580,7 @@ table.dt td.muted { color: var(--muted); }
 .serr { display: flex; align-items: center; gap: 10px; padding: 16px 13px; color: var(--red); font-size: 12.5px; }
 .serr .btn { margin-left: auto; flex: none; }
 /* keyboard focus: the whole snippet is the target, so the ring goes on the row */
-.snip:focus-visible, .sg-f:focus-visible, .sg-more:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.snip:focus-visible, .sg-more:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
 /* 35d — the jump state on a job */
 .jumpnote { display: flex; align-items: center; gap: 8px; padding: 7px 13px; border-bottom: 1px solid var(--border);
   background: var(--primary-soft); font-size: 12px; color: var(--text-2); }
@@ -1611,11 +1591,6 @@ table.dt td.muted { color: var(--muted); }
 .segs li.jump .ts { color: var(--primary); border-color: var(--primary-soft-border); }
 @keyframes jflash { 0% { background: color-mix(in srgb, var(--primary) 24%, var(--surface)); } 100% { background: var(--primary-soft); } }
 .segs li.jump { animation: jflash 1.4s ease-out 1; }
-/* 35c — the History entry: navigation, not an action, so no button box */
-.srchlink { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--primary); padding: 4px 2px; border-radius: 4px; text-decoration: none; }
-.srchlink svg.i { width: 13px; height: 13px; }
-.srchlink:hover { text-decoration: underline; }
-.srchlink:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 @media (max-width: 700px) {
   .sbar { padding: 12px 14px 9px; }
   .sfield { height: 44px; padding: 0 6px 0 12px; max-width: none; }
@@ -1628,18 +1603,11 @@ table.dt td.muted { color: var(--muted); }
   .sw-lab { font-size: 12px; }
   .smeta { padding: 0 14px 10px; font-size: 12.5px; }
   .smeta .right { display: none; }
-  .sres { max-height: min(58vh, 560px); overflow: auto; }
-  .sg { padding: 12px 14px 8px; }
-  .sg-h { flex-wrap: wrap; row-gap: 3px; }
-  .sg-f { font-size: 13.5px; max-width: 100%; }
-  .sg-m { flex-basis: 100%; margin-left: 21px; white-space: normal; }
   .snip { grid-template-columns: 50px minmax(0, 1fr); padding: 7px 4px; min-height: 44px; }
   .stxt { font-size: 13.5px; }
   .stxt[lang=ar] { font-size: 15px; }
   .sg-more { margin-left: 58px; min-height: 40px; font-size: 13px; }
   .sempty { padding: 36px 18px 42px; }
-  /* on a phone the Search tab is always one tap away, so History needs no extra link row */
-  .srchlink { display: none; }
   .serr { flex-wrap: wrap; }
   .serr .btn { margin-left: 0; }
 }
@@ -1664,90 +1632,90 @@ table.dt td.muted { color: var(--muted); }
 
 /* ===================== P3.8 · S7 (change 41, approved): search by meaning ===================== */
 /* Scoped to the Search page: `.mk`, `.idx` and `.pbar` are already used elsewhere in the console. */
-#p-search { --sem: var(--violet); --sem-soft: #f4f0ff; --sem-border: #ded2fb; }
-[data-theme=dark] #p-search { --sem-soft: #221a38; --sem-border: #3a2c5e; }
+.srch { --sem: var(--violet); --sem-soft: #f4f0ff; --sem-border: #ded2fb; }
+[data-theme=dark] .srch { --sem-soft: #221a38; --sem-border: #3a2c5e; }
 
 /* 41a — the mode switch, next to the word field (a mode, not a filter) */
-#p-search .sbar { align-items: center; }
-#p-search .mean { display: inline-flex; align-items: center; gap: 8px; flex: none; margin-left: 14px;
+.srch .sbar { align-items: center; }
+.srch .mean { display: inline-flex; align-items: center; gap: 8px; flex: none; margin-left: 14px;
   font-size: 12px; font-weight: 600; color: var(--text-2); white-space: nowrap; cursor: pointer; }
-#p-search .mean .sw2 { margin: 0; }
+.srch .mean .sw2 { margin: 0; }
 /* one line of explanation, only while the mode is on */
-#p-search .snote { display: flex; align-items: center; gap: 6px; padding: 0 13px 10px; font-size: 11.5px; color: var(--faint); }
-#p-search .snote svg.i { width: 12px; height: 12px; color: var(--sem); flex: none; }
+.srch .snote { display: flex; align-items: center; gap: 6px; padding: 0 13px 10px; font-size: 11.5px; color: var(--faint); }
+.srch .snote svg.i { width: 12px; height: 12px; color: var(--sem); flex: none; }
 
 /* 41b — why a line is in the list: badges only when the list holds both kinds */
-#p-search .snips.mixed .snip { grid-template-columns: 66px 54px minmax(0, 1fr); }
-#p-search .snips.mixed .mk { grid-column: 1; grid-row: 1; }
-#p-search .snips.mixed .tchip { grid-column: 2; grid-row: 1; }
-#p-search .snips.mixed .stxt { grid-column: 3; grid-row: 1; }
-#p-search .mk { justify-self: start; display: inline-flex; align-items: center; height: 19px; padding: 0 7px;
+.srch .snips.mixed .snip { grid-template-columns: 66px 54px minmax(0, 1fr); }
+.srch .snips.mixed .mk { grid-column: 1; grid-row: 1; }
+.srch .snips.mixed .tchip { grid-column: 2; grid-row: 1; }
+.srch .snips.mixed .stxt { grid-column: 3; grid-row: 1; }
+.srch .mk { justify-self: start; display: inline-flex; align-items: center; height: 19px; padding: 0 7px;
   border-radius: var(--r-chip); font-size: 11px; font-weight: 600; letter-spacing: .01em; white-space: nowrap; }
-#p-search .mk.word { color: var(--primary); background: var(--primary-soft); border: 1px solid var(--primary-soft-border); }
-#p-search .mk.sem { color: var(--sem); background: var(--sem-soft); border: 1px solid var(--sem-border); }
+.srch .mk.word { color: var(--primary); background: var(--primary-soft); border: 1px solid var(--primary-soft-border); }
+.srch .mk.sem { color: var(--sem); background: var(--sem-soft); border: 1px solid var(--sem-border); }
 
 /* 41c — the local index strip + its Details drawer */
-#p-search .idxbox { border-bottom: 1px solid var(--border); }
-#p-search .idx { display: flex; align-items: center; gap: 8px; padding: 7px 13px; font-size: 11.5px; color: var(--faint);
+.srch .idxbox { border-bottom: 1px solid var(--border); }
+.srch .idx { display: flex; align-items: center; gap: 8px; padding: 7px 13px; font-size: 11.5px; color: var(--faint);
   position: relative; overflow: hidden; min-height: 37px; box-sizing: border-box; }
-#p-search .idx .dot { width: 6px; height: 6px; }
-#p-search .idx .dot.ok { color: var(--green); }
-#p-search .idx .dot.busy { color: var(--primary); }
-#p-search .idx .dot.bad { color: var(--red); }
-#p-search .idx b { color: var(--text-2); font-weight: 600; }
-#p-search .idx .iright { margin-left: auto; color: var(--faint); white-space: nowrap; }
-#p-search .idx.err { color: var(--red); }
-#p-search .idx-more { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; border: 0; background: none;
+.srch .idx .dot { width: 6px; height: 6px; }
+.srch .idx .dot.ok { color: var(--green); }
+.srch .idx .dot.busy { color: var(--primary); }
+.srch .idx .dot.bad { color: var(--red); }
+.srch .idx b { color: var(--text-2); font-weight: 600; }
+.srch .idx .iright { margin-left: auto; color: var(--faint); white-space: nowrap; }
+.srch .idx.err { color: var(--red); }
+.srch .idx-more { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; border: 0; background: none;
   color: var(--primary); font-size: 11.5px; font-weight: 600; padding: 3px 5px; border-radius: var(--r-chip); cursor: pointer; }
-#p-search .idx-more svg.i { width: 11px; height: 11px; }
-#p-search .idx-more:hover:not(:disabled) { background: var(--primary-soft); }
-#p-search .idx-more:disabled { color: var(--faint); cursor: default; }
-#p-search .idx-more[aria-expanded=true] svg.i { transform: rotate(180deg); }
-#p-search .idx-more:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
-#p-search .idx .pbar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; border-radius: 0;
+.srch .idx-more svg.i { width: 11px; height: 11px; }
+.srch .idx-more:hover:not(:disabled) { background: var(--primary-soft); }
+.srch .idx-more:disabled { color: var(--faint); cursor: default; }
+.srch .idx-more[aria-expanded=true] svg.i { transform: rotate(180deg); }
+.srch .idx-more:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.srch .idx .pbar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; border-radius: 0;
   margin: 0; background: var(--inset); }
-#p-search .idx .pbar i { display: block; height: 100%; background: var(--primary); }
-#p-search .idxpanel { padding: 2px 13px 11px; background: var(--inset); border-top: 1px solid var(--border); }
-#p-search .idxpanel .row { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 10px; padding: 3px 0; font-size: 11.5px; }
-#p-search .idxpanel .row span { color: var(--faint); }
-#p-search .idxpanel .row b { color: var(--text-2); font-weight: 500; }
-#p-search .idxpanel .priv { margin: 7px 0 9px; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
-#p-search .idxpanel .acts { display: flex; gap: 8px; flex-wrap: wrap; }
-#p-search .idxpanel .btn.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, var(--btn-border)); }
-#p-search .idx-acterr { padding: 0 13px 7px; font-size: 11.5px; color: var(--red); }
+.srch .idx .pbar i { display: block; height: 100%; background: var(--primary); }
+.srch .idxpanel { padding: 2px 13px 11px; background: var(--inset); border-top: 1px solid var(--border); }
+.srch .idxpanel .row { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 10px; padding: 3px 0; font-size: 11.5px; }
+.srch .idxpanel .row span { color: var(--faint); }
+.srch .idxpanel .row b { color: var(--text-2); font-weight: 500; }
+.srch .idxpanel .priv { margin: 7px 0 9px; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
+.srch .idxpanel .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+.srch .idxpanel .btn.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, var(--btn-border)); }
+.srch .idx-acterr { padding: 0 13px 7px; font-size: 11.5px; color: var(--red); }
 
 /* 41d — "no index yet" callout, above whatever word results exist */
-#p-search .sneed { padding: 24px 24px 26px; text-align: center; border-bottom: 1px solid var(--border); }
-#p-search .sneed .ic { width: 34px; height: 34px; margin: 0 auto 10px; border-radius: 50%; background: var(--sem-soft);
+.srch .sneed { padding: 24px 24px 26px; text-align: center; border-bottom: 1px solid var(--border); }
+.srch .sneed .ic { width: 34px; height: 34px; margin: 0 auto 10px; border-radius: 50%; background: var(--sem-soft);
   border: 1px solid var(--sem-border); display: grid; place-items: center; color: var(--sem); }
-#p-search .sneed .ic svg.i { width: 16px; height: 16px; }
-#p-search .sneed h3 { margin: 0 0 5px; font-size: 14px; font-weight: 600; color: var(--text); }
-#p-search .sneed p { margin: 0 auto; max-width: 52ch; font-size: 12.5px; line-height: 1.6; color: var(--muted); }
-#p-search .sneed .acts { display: flex; gap: 8px; justify-content: center; margin: 12px 0 0; }
-#p-search .sneed .hint2 { margin-top: 9px; font-size: 11.5px; color: var(--faint); }
-#p-search .sneed .sneed-err { margin-top: 9px; font-size: 11.5px; color: var(--red); }
-#p-search .sneed .btn.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); box-shadow: var(--btn-primary-shadow); }
+.srch .sneed .ic svg.i { width: 16px; height: 16px; }
+.srch .sneed h3 { margin: 0 0 5px; font-size: 14px; font-weight: 600; color: var(--text); }
+.srch .sneed p { margin: 0 auto; max-width: 52ch; font-size: 12.5px; line-height: 1.6; color: var(--muted); }
+.srch .sneed .acts { display: flex; gap: 8px; justify-content: center; margin: 12px 0 0; }
+.srch .sneed .hint2 { margin-top: 9px; font-size: 11.5px; color: var(--faint); }
+.srch .sneed .sneed-err { margin-top: 9px; font-size: 11.5px; color: var(--red); }
+.srch .sneed .btn.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); box-shadow: var(--btn-primary-shadow); }
 
 @media (max-width: 700px) {
-  #p-search .sbar { flex-wrap: wrap; }
-  #p-search .mean { margin: 11px 0 0; width: 100%; justify-content: space-between; min-height: 32px; }
-  #p-search .snote { padding: 0 14px 11px; align-items: flex-start; }
-  #p-search .idx { padding: 8px 14px; flex-wrap: wrap; row-gap: 3px; }
+  .srch .sbar { flex-wrap: wrap; }
+  .srch .mean { margin: 11px 0 0; width: 100%; justify-content: space-between; min-height: 32px; }
+  .srch .snote { padding: 0 14px 11px; align-items: flex-start; }
+  .srch .idx { padding: 8px 14px; flex-wrap: wrap; row-gap: 3px; }
   /* the drawer carries the exact time; Retry/Stop stay one line down if they must */
-  #p-search .idx .ihint { display: none; }
+  .srch .idx .ihint { display: none; }
   /* a 24 px-tall touch target inside the 39 px strip */
-  #p-search .idx-more { padding: 5px 7px; }
-  #p-search .idxpanel { padding: 4px 14px 12px; }
-  #p-search .idxpanel .row { grid-template-columns: 74px minmax(0, 1fr); }
+  .srch .idx-more { padding: 5px 7px; }
+  .srch .idxpanel { padding: 4px 14px 12px; }
+  .srch .idxpanel .row { grid-template-columns: 74px minmax(0, 1fr); }
   /* a 3-column grid leaves ~150 px of text at 390: the badge moves up beside the timestamp and the
      snippet gets the full card width (evidence 41b-results-phone-*.png) */
-  #p-search .snips.mixed .snip { grid-template-columns: 50px minmax(0, 1fr); padding: 7px 4px 8px; min-height: 44px; }
-  #p-search .snips.mixed .tchip { grid-column: 1; grid-row: 1; }
-  #p-search .snips.mixed .mk { grid-column: 2; grid-row: 1; }
-  #p-search .snips.mixed .stxt { grid-column: 1 / -1; grid-row: 2; margin-top: 4px; max-width: none; }
-  #p-search .sneed { padding: 22px 18px 24px; }
-  #p-search .sneed .acts { flex-direction: column-reverse; }
-  #p-search .sneed .acts .btn { width: 100%; height: 40px; }
+  .srch .snips.mixed .snip { grid-template-columns: 50px minmax(0, 1fr); padding: 7px 4px 8px; min-height: 44px; }
+  .srch .snips.mixed .tchip { grid-column: 1; grid-row: 1; }
+  .srch .snips.mixed .mk { grid-column: 2; grid-row: 1; }
+  .srch .snips.mixed .stxt { grid-column: 1 / -1; grid-row: 2; margin-top: 4px; max-width: none; }
+  .srch .sneed { padding: 22px 18px 24px; }
+  .srch .sneed .acts { flex-direction: column-reverse; }
+  .srch .sneed .acts .btn { width: 100%; height: 40px; }
 }
 
 
@@ -2356,4 +2324,208 @@ table.dt td.muted { color: var(--muted); }
   .cpair .cunote .iconbtn { min-width: 44px; min-height: 44px; }
   .cpair .cprog .stop { height: 44px; }
   .pkpop.cpop .pkft .chk { min-height: 40px; }
+}
+
+/* ===================== CHANGE 52 · STRUCTURE PASS (approved 2026-10-27) =====================
+   52a navigation · 52b search folded into History · 52c the transcript hub · 52d simpler Transcribe ·
+   52e consistency · 52f phone. No new colours or fonts: every rule reuses a shipped token or pattern.
+   Owner modification: f2 was REJECTED — the KPI cards and the runtime line are never removed or
+   collapsed, on any page or any width. There is deliberately no rule hiding `.kpis` / `.runtime`. */
+
+/* -- 52a: the `Settings` micro-label over System · API ---------------------------------- */
+.nav .grp { padding: 16px 11px 6px; font: 600 10.5px/1 var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+
+/* -- 52b/e1: the History toolbar — one control height (32 px), the seg at `.seg.sm` size - */
+#p-history .sbar { align-items: center; }
+#p-history .sfield { height: 32px; max-width: 640px; }
+#p-history .sfield input { font-size: 13px; }
+#p-history .sfilt .sel { height: 32px; background-position: calc(100% - 13px) 14px, calc(100% - 9px) 14px; }
+#p-history .sfilt .sw-lab { font-size: 12px; color: var(--text-2); }
+#p-history .sfilt .clr { margin-left: auto; border: 0; background: none; padding: 4px 6px; border-radius: var(--r-chip);
+  font-size: 12px; font-weight: 600; color: var(--muted); cursor: pointer; }
+#p-history .sfilt .clr:hover { background: var(--inset); color: var(--text); }
+#p-history .sfilt .clr:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+/* A row that has matches reads as one unit; the snippet row under it belongs to it. */
+#p-history .dt tr.has-hits td { border-bottom: 0; }
+#p-history .dt tr.sn td { height: auto; padding: 0 13px 8px; border-bottom: 1px solid var(--row); white-space: normal; }
+#p-history .dt tr.sn:last-child td { border-bottom: 0; }
+#p-history .dt td.smsg { padding: 0; height: auto; white-space: normal; }
+#p-history .dt td.msg { white-space: normal; }
+#p-history:hover .dt tbody tr.sn { background: transparent; }
+#p-history .mchip { margin-left: 8px; flex: none; display: inline-flex; align-items: center; height: 18px; padding: 0 6px;
+  border-radius: var(--r-chip); background: var(--inset); border: 1px solid var(--border); color: var(--faint);
+  font: 500 10.5px var(--mono); font-feature-settings: normal; white-space: nowrap; }
+#p-history .mnote { display: block; font-size: 11px; color: var(--faint); }
+/* The phone's second line; the columns say the same thing on a desktop. */
+.hmeta { display: none; }
+.snl { display: flex; flex-direction: column; gap: 1px; }
+.snl .sg-more { margin-left: 62px; }
+.snl .sg-note { margin-left: 62px; }
+
+/* -- 52c: the transcript hub — tabs under the job header, the panels inside the card ------ */
+.jtabs { display: flex; align-items: center; gap: 10px; padding: 10px 13px; border-bottom: 1px solid var(--border); overflow-x: auto; }
+.jtabs .sttabs { flex-wrap: nowrap; flex: none; }
+.jtabs .sttabs [role=tab] { height: 34px; padding: 0 14px; font-size: 13.5px; }
+.jtabs .tdot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+.jpanel { min-width: 0; display: flex; flex-direction: column; }
+/* Our `display:flex` would otherwise beat the UA's `[hidden] { display: none }` (52 · D1). */
+.jpanel[hidden] { display: none; }
+.jpanel > .card { border: 0; box-shadow: none; border-radius: 0; }
+.jpanel > .card > .ch:first-child { display: none; }
+.jpanel > .card.cmp { flex: none; }
+.paneltools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 13px; border-bottom: 1px solid var(--border); }
+.paneltools .note { font-size: 12px; color: var(--muted); }
+.paneltools .sp { flex: 1 1 auto; }
+.paneltools .ml { font-size: 11px; color: var(--muted); }
+.paneltools .cmpacts { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* -- 52d: one primary, a summary line, and the settings behind `Options ⌄` --------------- */
+.newcard .ch .optbtn { margin-left: auto; }
+.newcard .ch .optbtn svg.i { width: 12px; height: 12px; color: var(--muted); }
+.newcard .optbtn[aria-expanded=true] { background: var(--primary-soft); border-color: var(--primary-soft-border); color: var(--primary); }
+.newcard .optbtn[aria-expanded=true] svg.i { color: var(--primary); }
+.optdrw { border-bottom: 1px solid var(--border); padding: 12px 13px; display: grid; gap: 10px; background: var(--surface); }
+.optdrw .ctl2 { margin-left: 0; flex-wrap: wrap; }
+.optdrw .ctl2 .field { width: 320px; }
+.optdrw .ropts { margin: 0; max-width: none; }
+.optsheet .lb .ctl2 { margin-left: 0; flex-wrap: wrap; }
+.optsheet .lb .ctl2 .field { width: 100%; height: 44px; }
+.optsheet .lb .ropts { margin: 12px 0 0; border: 0; padding: 0; }
+.optsheet .lb .orow { grid-template-columns: minmax(0, 1fr) auto; row-gap: 6px; }
+.optsheet .lb .orow .ohint { grid-column: 1 / -1; }
+.optsheet .lb { overflow: auto; }
+.dz .sum { margin-top: 12px; font-size: 12px; line-height: 1.5; color: var(--muted); max-width: 640px; }
+.dz .sum b { color: var(--text-2); font-weight: 600; }
+.dz .row .split > .btn:last-child { padding: 0 8px; }
+.dz .row .split > .btn:last-child svg.i { width: 12px; height: 12px; }
+.dz .row .split .menu.up { left: auto; right: 0; min-width: 230px; }
+
+/* -- 52e6: the light `Others` chip reaches 4.5:1 (`--faint`); the dark theme is unchanged -- */
+:root:not([data-theme=dark]) .spk.oth { color: var(--faint); }
+
+@media (max-width: 700px) {
+  /* -- 52a: four phone tabs, shared evenly (35e's five do not exist any more) ------------- */
+  .mtabs { gap: 4px; }
+  .mtabs a { flex: 1 1 0; min-width: 0; justify-content: center; padding: 0 6px; font-size: 13.5px; }
+
+  /* -- 52b: the search field and filters at phone size (44 / 16 px) --------------------- */
+  #p-history .sbar { flex-wrap: wrap; }
+  #p-history .sfield { flex-basis: 100%; max-width: none; height: 44px; }
+  #p-history .sfield input { font-size: 16px; }
+  #p-history .sbar .mean { margin: 2px 0 0; width: 100%; justify-content: space-between; min-height: 40px; }
+  #p-history .sfilt .seg { flex-basis: 100%; }
+  #p-history .sfilt .seg button { flex: 1; height: 34px; }
+  #p-history .sfilt .sel { flex: 1 1 40%; height: 40px; min-width: 0; background-position: calc(100% - 13px) 18px, calc(100% - 9px) 18px; }
+  #p-history .sfilt .sw-lab { min-height: 40px; }
+  #p-history .sfilt .clr { margin-left: 0; min-height: 40px; padding: 0 10px; }
+  #p-history .smeta { flex-wrap: wrap; row-gap: 2px; }
+  #p-history .smeta .right { margin-left: 0; flex-basis: 100%; }
+
+  /* -- 52f1: History's two-line rows (the 740 px table inside a 356 px card) ------------- */
+  #p-history .dt thead { display: none; }
+  #p-history .dt, #p-history .dt tbody { display: block; min-width: 0; width: 100%; }
+  #p-history .dt tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "f a" "m a";
+    align-items: center; column-gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--row); }
+  #p-history .dt td { display: none; padding: 0; border: 0; height: auto; white-space: normal; text-align: left; }
+  #p-history .dt td.wrap { display: block; grid-area: f; min-width: 0; }
+  #p-history .dt td.wrap .fcell { display: block; max-width: none; }
+  #p-history .dt td.wrap .fcell a { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+  #p-history .dt td.wrap .fcell span { display: inline; }
+  #p-history .dt td.wrap .fcell .mchip { margin: 3px 0 0; }
+  #p-history .dt .hmeta { display: block; grid-area: m; font-size: 12.5px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #p-history .dt td:last-child { display: block; grid-area: a; }
+  /* W3: Open / .txt are on the row itself and stay in the menu-free layout, but Cancel and Retry are the
+     primary action of a fetching/failed row — they stay visible (40 px), never buried in ⋯. */
+  #p-history .dt td:last-child .btn { display: none; }
+  #p-history .dt td:last-child .btn.ract { display: inline-flex; align-items: center; height: 40px; }
+  #p-history .dt td:last-child .rowacts { display: flex; }
+  #p-history .dt td:last-child .iconbtn { display: inline-grid; place-items: center; width: 44px; height: 44px; }
+  #p-history .dt td.msg, #p-history .dt td.smsg { display: block; width: 100%; }
+  #p-history .dt tr.sn { display: block; padding: 0 14px 8px; border-bottom: 1px solid var(--row); }
+  #p-history .dt tr.sn td { display: none; }
+  #p-history .dt tr.sn td[colspan] { display: block; width: 100%; }
+  #p-history .dt tr.sn td[colspan] .snl { padding-bottom: 4px; }
+  #p-history .dt tr.sn td[colspan] .snip { min-height: 44px; }
+  #p-history .dt tr.sn td[colspan] .sg-more { margin-left: 0; }
+
+  /* -- 52c: the tab strip scrolls in one row (never wraps), 40 px tabs ------------------- */
+  .jtabs { padding: 8px 12px; }
+  .jtabs .sttabs { width: auto; flex: none; flex-wrap: nowrap; }
+  .jtabs .sttabs [role=tab] { flex: 0 0 auto; height: 40px; padding: 0 12px; }
+  .paneltools { padding: 10px 14px; }
+  .paneltools .cmpacts .btn { height: 40px; }
+
+  /* -- 52d: Record takes its own row; Upload and Link share the next one ----------------- */
+  #p-transcribe .dz .row.acts-r { width: 100%; max-width: 420px; }
+  #p-transcribe .dz .row.acts-r .split { flex: 1 1 100%; display: flex; }
+  #p-transcribe .dz .row.acts-r .split > .btn:first-child { flex: 1 1 auto; height: 44px; }
+  #p-transcribe .dz .row.acts-r .split > .btn:last-child { flex: none; width: 48px; height: 44px; }
+  #p-transcribe .dz .row.acts-r > .btn { flex: 1 1 40%; height: 44px; }
+  #p-transcribe .dz .row.acts-r .li-open { flex: 1 1 40%; height: 44px; }
+  .newcard .ch .optbtn { height: 40px; }
+
+  /* -- 52f3: 40 px targets on the job page (30/26 px today) ----------------------------- */
+  .segs li .ts, .segs li button.ts { height: 40px; padding: 0 10px; }
+  .segs li { grid-template-columns: 74px minmax(0, 1fr); }
+  .segs li.two { grid-template-columns: 74px minmax(0, 1fr); }
+  .vt button { height: 40px; }
+  .segs .ed, .segs li button[aria-label="Edit this line"] { width: 40px; height: 40px; min-width: 40px; }
+  .card.job .cunote .btn { height: 40px; }
+  .card.job .cunote .iconbtn { min-width: 40px; min-height: 40px; }
+  /* the meaning switch: a 40 px hit area on a phone (the 30 px control is unchanged on desktop) */
+  .srch .mean .sw2 { width: 48px; height: 40px; }
+}
+
+/* -- 52 follow-ups from the browser pass (2560×1440 + 390×844, both themes) ---------------- */
+/* The Clean up tab's panel picker lives outside the toolbar, so it never got the toolbar's
+   trigger styles; without them it collapsed to a bare 25 px button. Same trigger, at panel size. */
+.paneltools .cpick { display: inline-flex; align-items: center; gap: 6px; height: 31px; max-width: 250px;
+  padding: 0 7px 0 10px; border: 1px solid var(--btn-border); border-radius: var(--r-ctl);
+  background: var(--surface); font-size: 12px; font-weight: 600; color: var(--text);
+  box-shadow: var(--btn-shadow); cursor: pointer; white-space: nowrap; }
+.paneltools .cpick:hover:not(:disabled) { background: var(--inset); border-color: color-mix(in srgb, var(--btn-border) 70%, var(--text)); }
+.paneltools .cpick:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.paneltools .cpick[aria-expanded=true] { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.paneltools .cpick .src { font-weight: 500; color: var(--muted); }
+.paneltools .cpick .nm { overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 11.5px; font-feature-settings: normal; }
+.paneltools .cpick .i { color: var(--muted); flex: none; }
+.paneltools .cpick:disabled { color: var(--faint); background: var(--inset); box-shadow: none; cursor: not-allowed; }
+
+@media (max-width: 700px) {
+  /* The panel's picker is a 40 px target on a phone, like every other control there. */
+  .paneltools .cpick { height: 40px; max-width: none; flex: 1 1 auto; }
+  .paneltools .cpick .sep { display: none; }
+  .paneltools .cpick .nm { flex: 1 1 auto; }
+  /* The job header's `Upload another` is the icon + ▾ on a phone, so the filename keeps its width. */
+  .jh .split .btn .lbl { display: none; }
+  .jh .split > .btn:first-child { width: 40px; padding: 0; justify-content: center; }
+  .jh .split > .btn:first-child svg.i { margin: 0; }
+  .jh .split > .btn:last-child { width: 34px; padding: 0 6px; }
+  /* History's header button matches the phone's 40 px target height. */
+  #p-history .ch .btn.sm { height: 40px; }
+  /* The Options sheet's switch gets the sheet's 40 px target. */
+  .optsheet .lb .sw2 { width: 48px; height: 40px; }
+}
+
+/* A search field draws its own clear button; hide the browser's second ✕ so there is one. */
+.sfield input[type=search]::-webkit-search-cancel-button,
+.sfield input[type=search]::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
+
+@media (max-width: 700px) {
+  /* The per-recording expander and the filter Clear are controls too: 40 px on a phone. */
+  .srch .sg-more { min-height: 40px; }
+  #p-history .sfilt .clr { min-height: 40px; }
+}
+
+@media (max-width: 700px) {
+  /* The job header's two buttons are 40 px targets like every other control on a phone. */
+  .jh .split > .btn { height: 40px; }
+}
+
+@media (max-width: 700px) {
+  /* The remaining transcript controls reach the same 40 px on a phone: the playback-speed button and the
+     marked-moment timestamps (both seek, so both are targets). */
+  .card.job .speed { height: 40px; }
+  .segs li.smark .smt { min-height: 40px; padding: 0 8px; display: inline-flex; align-items: center; }
 }

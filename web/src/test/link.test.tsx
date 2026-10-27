@@ -232,20 +232,25 @@ function renderCard(settings: Partial<Settings> = {}) {
 }
 
 const openDialog = () => fireEvent.click(screen.getByRole("button", { name: /From a link/ }));
+/** 52d: Language, Worker, Model, Names, microphone, source and Live sit behind the card's Options disclosure. */
+const openOptions = () => fireEvent.click(screen.getByRole("button", { name: /^Options/ }));
 const dialog = () => screen.getByRole("dialog", { name: "Transcribe from a link" });
 const linkField = () => screen.getByLabelText("Link to the audio");
 
 describe("From a link: the entry and the dialog (36a/36b/36c)", () => {
-  it("is the third action beside Choose file and Record", () => {
+  it("is the third action beside Record and Upload file (52d)", () => {
     stub(() => json(PREVIEW));
     renderCard();
     const entry = screen.getByRole("button", { name: /From a link/ });
     expect(entry).toHaveClass("btn", "ghost", "li-open");
     expect(entry.parentElement).toHaveClass("acts-r", "li-3");
-    expect(within(entry.parentElement as HTMLElement).getByRole("button", { name: "Choose file" })).toBeInTheDocument();
     expect(within(entry.parentElement as HTMLElement).getByRole("button", { name: "Record" })).toBeInTheDocument();
-    // phone: the third button takes its own full-width row (36d)
-    expect(css).toMatch(/\.acts-r\.li-3 \.li-open \{ flex: 1 1 100%; height: 44px;/);
+    expect(within(entry.parentElement as HTMLElement).getByRole("button", { name: /Upload file/ })).toBeInTheDocument();
+    // 52d: Record is the one filled primary, and it is a split (▾ = Mic only / Mic + call audio)
+    expect(within(entry.parentElement as HTMLElement).getByRole("button", { name: /Upload file/ })).toHaveClass("btn");
+    expect(entry.parentElement!.querySelector(".split.primary .btn")).toHaveClass("primary");
+    // phone: the third button takes its own row beside Upload file
+    expect(css).toMatch(/@media \(max-width: 700px\)[\s\S]*\.acts-r \.li-open \{ flex: 1 1 40%; height: 44px;/);
   });
 
   it("opens on the empty state: placeholder, helper, legal line, version, disabled Transcribe", () => {
@@ -450,7 +455,8 @@ describe("From a link: the entry and the dialog (36a/36b/36c)", () => {
       return json({});
     });
     renderCard();
-    fireEvent.click(screen.getByRole("button", { name: "English" })); // the card's Language switch
+    openOptions();
+    fireEvent.click(screen.getByRole("button", { name: "English" })); // the card's Language switch, behind Options (52d)
     openDialog();
     fireEvent.change(linkField(), { target: { value: "https://www.youtube.com/watch?v=FOSDEM2026x" } });
     await screen.findByText("Conference talk");
@@ -475,7 +481,7 @@ describe("From a link: the entry and the dialog (36a/36b/36c)", () => {
     const fetchMock = stub(() => json(PREVIEW));
     renderCard({ import_enabled: false });
     expect(screen.queryByRole("button", { name: /From a link/ })).toBeNull();
-    expect(screen.getByRole("button", { name: "Choose file" }).parentElement).not.toHaveClass("li-3");
+    expect(screen.getByRole("button", { name: /Upload file/ }).parentElement).not.toHaveClass("li-3");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
