@@ -457,6 +457,8 @@ changed, the correction is marked inline.
 > (checklist), and P4 also starts with a mockup.
 
 
+> **GitHub history rewritten (owner approved, 27 Oct):** all 96 commits re-sanitized with git-filter-repo (in Docker): real laptop IP, `gpu-laptop`, `app.local`, two real job ids, and personal author emails (→ GitHub noreply / `hermes@local`). Force-pushed `3310a53` → **`9225d9f`** (`--force-with-lease`). Every clone must re-sync: `git fetch origin && git reset --hard origin/main` (after saving any unpushed work as a patch). Old history kept only as a local bundle in the Mac session's scratchpad until both machines are re-synced.
+
 > **Deploy (27 Oct, Mac):** GitHub e037b14 (local a24b668) deployed: app container a7b760aac5b0 created 12:09 +04 (after the 12:05 commit), 127.0.0.1:9000 only (LAN closed, verified); native worker restarted on the new `worker.py` (text_model block) — supervisor pid <pid>; helper pid <pid>. Health healthy, worker online with `text_model` in /health; Transcribe/System/History render, 0 console errors; 3 jobs kept.
 
 > **Deploy (25 Oct, Mac):** everything through GitHub da979ec (P3.8 S1–S7, P8 Linux half, clear history, helper service) deployed with `make up`; app on 127.0.0.1:9000 only (LAN closed, verified); worker <pid> not restarted; helper online. On macOS the helper-service script has no systemd, so it wrote an XDG autostart file (unused by macOS) and started the helper directly. Smoke: Transcribe/System/History/API render with 0 console errors; /api/vocabulary, /api/dictate, /api/history/summary 200; POST /api/search 200.
