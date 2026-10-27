@@ -16,6 +16,9 @@
 > `~/.local/bin/whisper-dictate` md5 **`f1bc3d29…`**, `~/.local/share/whisper-dictate/dictate_core.py`
 > **`61fc6eb9…`**, `…/paste_portal.py` **`39dc68db…`** — so the all-picker Settings build (`145b057`) and the
 > solo-key/rebind build (`b50bfff`) are what runs, with the portal module installed.
+> **Owner-verified on 2026-10-27:** all four Settings dropdowns (`Model`, `Language`, `Translate target`,
+> `When to paste`) open and pick with no instant-close, and the **portal paste works in Kate** — a real take
+> put the transcript at the cursor with no manual Ctrl+V.
 > **Chords in force:** **`Meta+Ctrl+D`** (`whisper-dictate-dictate.desktop`, `Exec=… --toggle`) and
 > **`Meta+Alt+T`** (`…-translate.desktop`, `--translate`). `/api/dictate` reports `installed:true`, `running:true`,
 > `autostart:true` with exactly those two. **Portal:** state `ready`; the app opened the session at start
@@ -96,8 +99,10 @@ again, and no model was unloaded or removed:
   falls back to `XDG_SESSION_DESKTOP`/`DESKTOP_SESSION` and then to a read-only `NameHasOwner` for the KDE
   portal backend, and a decline is logged with its reason instead of silently skipping the portal (files copied
   into the install; the owner's next restart activates it).
-- **Owner test still owed:** a real take into a native Wayland window with the portal (Ctrl+V, then
-  Shift+Insert), and Settings showing `Paste at the cursor — Ready` with `Revoke`.
+- **Owner-verified (2026-10-27): the portal paste works in Kate.** The owner ran a real take into a native
+  Wayland app and the transcript was pasted at the cursor automatically (no manual Ctrl+V, clipboard chain not
+  used), with Settings → Dictation showing `Paste at the cursor — Ready` / `Revoke`. That closes the portal
+  item: S0 evidence, S1–S4 live, and a real owner take through it.
 
 ## Track C — Dictation Settings + shortcut binding (2026-10-27, DONE and live)
 
@@ -111,6 +116,9 @@ again, and no model was unloaded or removed:
 - **Live check:** the Settings window opened at **500×768**; the `Language` popover held open with **Auto /
   Arabic / English** and `When to paste` with **Ctrl+V / Shift+Insert** (`/tmp/opencode/screen6.png`,
   `settings-language2.png`); cancelling left the config untouched (`LANGUAGE=auto`, `PASTE_CHORD=ctrl+v`).
+- **Owner-verified (2026-10-27): all four dropdowns work on the real desktop** — `Model` (including a typed
+  custom name), `Language`, `Translate target` and `When to paste` were opened and picked from with no
+  instant-close. That is the owner's own test, not a headless one, so the ComboBoxText bug is closed.
 - **A changed chord now applies immediately (`b50bfff`).** Rewriting `X-KDE-Shortcuts` + `kbuildsycoca6` left
   KGlobalAccel holding the old grab until a restart. `step_shortcuts` now rebinds through KWin's KGlobalAccel
   (`kwriteconfig6` + `dbus-send … setShortcut` with the Qt key int, flags `SetPresent|NoAutoloading`), clears the
@@ -153,8 +161,8 @@ again, and no model was unloaded or removed:
   `test_dictate_api.py` + `test_host.py` **170**, web **649** + `tsc` clean. Each fix carries a negative
   control that fails without it.
 - **Not verified:** a real key press by the owner for a *changed* chord (the take above was synthetic
-  `xdotool`), a custom-typed Model name through Save on the real desktop (headless round-trip only), and the
-  wedged-KGlobalAccel deadline path (mock-timed, not reproduced live).
+  `xdotool`), and the wedged-KGlobalAccel deadline path (mock-timed, not reproduced live). The Settings
+  dropdowns and a custom-typed Model name are now owner-verified, and so is the portal paste.
 - **Open owner decision:** identical dictate and translate chords are still accepted; KDE then silently
   drops one. A 422 "the two shortcuts must be different" is the small fix if the owner wants it.
 
@@ -166,7 +174,9 @@ again, and no model was unloaded or removed:
   followed by a short recording is therefore **auto-stop**, not “the key release worked”.
 - **`SILENCE_SEC` is 2.5 s** (the owner raised it from 1.5 on 2026-10-27), which is the default and the value
   recommended for natural pauses.
-- Still owed before P8 can be marked done: the portal paste in a real take (S1–S4), and the Mac Swift half.
+- Still owed before P8 can be marked done: a real press of a **changed** shortcut by the owner (the rebind is
+  proven through the grab table and a synthetic take), and the Mac Swift half. The portal paste in a real
+  take is **done** — the owner verified it in Kate on 2026-10-27.
 
 ## In-flight state (2026-10-27 02:15 +04 — current)
 
@@ -210,11 +220,12 @@ and P7 are done.
 
 ## Remaining work, in order
 
-1. **Portal S1–S4 + the Settings/shortcut batch — DONE and deployed; the owner's real take is owed.**
+1. **Portal S1–S4 + the Settings/shortcut batch — DONE, deployed and owner-verified; one test left.**
    Portal code `818d6a6`; Settings pickers `145b057`; immediate rebind + solo keys `b50bfff`; rebind through the
    helper's env `86794e6`; validator alignment + grab release `710262e`. Gates: GTK **298**, self-test **67**,
-   shell **101**, installer **244**, app **170**, web **649**. Installed app pid **2496366**. Next: the owner's native-Wayland take (Ctrl+V, then Shift+Insert),
-   Settings `Paste at the cursor — Ready` with `Revoke`, and a real shortcut press after changing the chord.
+   shell **101**, installer **244**, app **170**, web **649**. Installed app pid **2496366**. **The owner
+   verified all four Settings dropdowns and the portal paste in Kate (2026-10-27).** Left: a real press after
+   changing a chord (the F8 proof was synthetic), and the identical-chord decision.
 2. **`#47` registry — approved design, NOT implemented.** Five Current rows (`3.5-2b` **Suggested** first,
    `3.5-4b` available with its real cost, `3.8-4b` / `3.8-9b` experimental English-only with a think-strip plus a
    guard, `3.5-9b` gated), **no Qwen2.5 rows** (hidden temporary fallback until `3.5-4B` is downloaded and passes
@@ -234,8 +245,9 @@ and P7 are done.
 5. **`#50` remote worker setup** — design approved (including `#50i`, live 1 s progress), not started.
    Prerequisite S0: `WORKER_TOKEN` auth + `WHISPER_BIND` on the CUDA worker — a **deliberate one-time break** for
    Hermes and the worker dashboard; the token comes from `.env`.
-6. **P8 close-out.** The Linux app is built; the **owner's real shortcut / mic / hold / portal paste test is still
-   owed**, and the Mac Swift half belongs to the other session. Checklist P8 stays 🟡.
+6. **P8 close-out.** The Linux app is built; the owner has verified the mic/hold behaviour, all four Settings
+   dropdowns and the **portal paste in Kate**. Left: a real press of a *changed* shortcut, the identical-chord
+   decision, and the Mac Swift half (other session). Checklist P8 stays 🟡 until the Mac half exists.
 7. **P4 Speakers** — only on the owner's explicit "continue".
 8. **P5 Meet + Teams + calendars** (Google / 365 / Apple, primary calendar only, no bot, Docker split) — plan
    only — **plus "Assign action items"** (assignee from the meeting's attendees, status, stored locally).
@@ -278,9 +290,10 @@ session actually installed and verified, what you can build against, and what is
   session after a reboot (`c962968`), so **Start** works instead of launching into nothing.
 - **Verified here:** the headless suites in the close-out block, the live web card, and the install/Enable path
   on this machine. **The portal spike PASSED (`S0 RESULT PASS`: keyboard-only grant, `RESTORE no-dialog=true`,
-  both chords pasted the marker twice) and S1–S4 are deployed; see **Track B/C** at the top. **Owner-owed
-  otherwise:** a real press of a *changed* chord (the take verified here was synthetic `xdotool`), a real mic
-  take, hold/release on KWin, auto-stop on real speech, and a paste into a native Wayland window.
+  both chords pasted the marker twice) and S1–S4 are deployed; see **Track B/C** at the top. The owner has also
+  verified the mic/hold behaviour, all four Settings dropdowns and a **real portal paste in Kate**
+  (2026-10-27). **Owner-owed now:** only a real press of a *changed* chord (the take verified here was
+  synthetic `xdotool`) and the identical-chord decision.
 
 ### Contracts you can rely on
 - **Worker `/health` → `text_model`**, on **both** workers and in the same shape. The CUDA worker adds VRAM
