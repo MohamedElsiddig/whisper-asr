@@ -1076,6 +1076,80 @@ def test_seed_builtin_darwin_does_not_steal_a_default_from_another_worker(tmp_pa
     db.close()
 
 
+# ------------------------------------------------------------------ #50 S0: the local CUDA row gets the token
+# The live Deploy precondition: `GPU worker (this machine)` is an openai_compatible row with no token, so
+# recreating the worker with a WORKER_TOKEN would make the console answer `auth failed`. The row is filled from
+# .env on boot when it has no token — and only that row, never one the owner added for another machine, and
+# never over a token the owner typed (W5: `.env` and the row disagreeing is warned about, not silently reverted).
+def test_local_cuda_row_gets_the_env_token_on_boot(tmp_path):
+    from whisper_app.workers import LOCAL_CUDA_URL
+
+    db, st = _seed_store(tmp_path)
+    st.seed_builtin("http://127.0.0.1:9001", "", platform="linux")            # a Linux DB: no builtin row
+    gpu = st.create(name="GPU worker (this machine)", kind="openai_compatible", url=LOCAL_CUDA_URL,
+                    model="large-v3-turbo")
+    assert gpu["token"] is None
+    assert st.seed_local_cuda_token("e" * 32) is True
+    assert st.row(gpu["id"])["token"] == "e" * 32
+    assert st.seed_local_cuda_token("e" * 32) is False                        # idempotent: nothing to write
+    db.close()
+
+
+def test_a_token_the_owner_typed_into_the_local_row_is_left_alone_and_warned_about(tmp_path):
+    """W5: the boot seed must not revert a value the owner typed. It says the two disagree, once per boot."""
+    import logging
+
+    from whisper_app.workers import LOCAL_CUDA_URL
+
+    db, st = _seed_store(tmp_path)
+    typed = st.create(name="GPU worker (this machine)", kind="openai_compatible", url=LOCAL_CUDA_URL,
+                      token="t" * 20)
+    logger = logging.getLogger("whisper_app.workers")
+    records = []
+    handler = logging.Handler()
+    handler.emit = records.append
+    logger.addHandler(handler)
+    try:
+        assert st.seed_local_cuda_token("e" * 32) is False                   # the row wins
+        assert st.seed_local_cuda_token("e" * 32) is False                   # still nothing to write
+    finally:
+        logger.removeHandler(handler)
+    assert st.row(typed["id"])["token"] == "t" * 20
+    warnings = [r for r in records if r.levelno == logging.WARNING]
+    assert warnings and all("differs from WORKER_TOKEN in .env" in r.getMessage() for r in warnings)
+    assert all("e" * 32 not in r.getMessage() for r in records)              # the token itself is never logged
+    db.close()
+
+
+def test_a_user_added_remote_row_keeps_its_own_token(tmp_path):
+    from whisper_app.workers import LOCAL_CUDA_URL
+
+    db, st = _seed_store(tmp_path)
+    remote = st.create(name="RTX laptop", kind="openai_compatible", url="http://192.168.1.50:9000/v1",
+                       token="r" * 20)
+    local = st.create(name="GPU worker (this machine)", kind="openai_compatible", url=LOCAL_CUDA_URL)
+    native = st.create(name="Other MLX", kind="native", url="http://127.0.0.1:9100", token="n" * 20)
+    assert st.seed_local_cuda_token("e" * 32) is True
+    assert st.row(remote["id"])["token"] == "r" * 20                          # another machine: untouched
+    assert st.row(native["id"])["token"] == "n" * 20
+    assert st.row(local["id"])["token"] == "e" * 32
+    db.close()
+
+
+def test_an_empty_env_token_leaves_the_row_alone(tmp_path):
+    from whisper_app.workers import LOCAL_CUDA_URL
+
+    db, st = _seed_store(tmp_path)
+    typed = st.create(name="GPU worker (this machine)", kind="openai_compatible", url=LOCAL_CUDA_URL,
+                      token="t" * 20)
+    blank = st.create(name="No token yet", kind="openai_compatible", url=LOCAL_CUDA_URL)
+    for empty in ("", "   ", None):
+        assert st.seed_local_cuda_token(empty) is False
+    assert st.row(typed["id"])["token"] == "t" * 20                           # never cleared, never overwritten
+    assert st.row(blank["id"])["token"] is None
+    db.close()
+
+
 async def test_pool_with_no_worker_row_returns_an_offline_client(tmp_path):
     """A fresh Linux DB has no worker row (the builtin is Mac-only): the pool must not dereference None and
     everything must read as offline (P7: the app has to boot and report worker_offline)."""

@@ -11,10 +11,16 @@
 # The built-in clean-up / translation model (#44) keeps its GGUF weights in $MODELS_DIR/text, so they
 # survive an image rebuild; the runtime (llama.cpp) is inside the image, never on the host.
 #
-# Accepted risk (2026-10-23): WORKER_PORT is published on all interfaces, so the management routes
-# (POST /download, /download/cancel, /config) are reachable from the LAN without authentication. The
-# app-level LAN password is being designed separately (design change 31); until then run this on a trusted
-# network only.
+# Auth (#50 S0): every API route needs `X-Worker-Token: $WORKER_TOKEN` once WORKER_TOKEN is set; the
+# dashboard shell at `/` still loads. Leave it empty to keep the old unauthenticated worker — that is logged
+# as a risk at startup and must never be the default on a shared network. `worker/setup.sh gpu-start` exports
+# it from the repo `.env` (`make init` fills that in); compose itself only reads this folder's `.env`, so a
+# hand-run `docker compose up -d` here needs `--env-file ../../.env`.
+# Publish address: leave WORKER_HOST_BIND unset (0.0.0.0) while the app runs in Docker — it reaches this worker
+# through host.docker.internal = the host's gateway address, and a 127.0.0.1 publish would refuse that connection
+# (console reads "worker offline"). 127.0.0.1 is only for a native app on this same host. The token, not the bind,
+# is what protects the port. WHISPER_BIND is the interface inside the container and must stay 0.0.0.0 for the
+# published port to reach it.
 name: ${WORKER_PROJECT:-whisper-asr-api}
 
 services:
@@ -29,10 +35,14 @@ services:
     gpus: all
 
     ports:
-      - "${WORKER_PORT:-9000}:9000"
+      - "${WORKER_HOST_BIND:-0.0.0.0}:${WORKER_PORT:-9000}:9000"
 
     environment:
       TZ: ${TZ:-Asia/Dubai}
+      # #50 S0: token required on the API when set (the app already sends it on every call).
+      WORKER_TOKEN: ${WORKER_TOKEN:-}
+      # Interface uvicorn binds inside the container: 0.0.0.0 (default) or 127.0.0.1 (loopback only).
+      WHISPER_BIND: ${WHISPER_BIND:-0.0.0.0}
       WHISPER_MODEL: ${WHISPER_MODEL:-large-v3-turbo}
       WHISPER_DEVICE: cuda
       WHISPER_COMPUTE: ${WHISPER_COMPUTE:-float16}
@@ -64,7 +74,9 @@ services:
       - ${DATA_DIR:-./data}:/data
 
     healthcheck:
-      test: ["CMD-SHELL", "/usr/src/.venv/bin/python3 -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:9000/health',timeout=3).status==200 else 1)\""]
+      # `/health` needs the token too (#50 S0): send it from the container's own env, so the check stays green
+      # in both modes (empty token = header omitted = old behaviour).
+      test: ["CMD-SHELL", "/usr/src/.venv/bin/python3 -c \"import os,urllib.request as u; r=u.Request('http://127.0.0.1:9000/health'); t=os.environ.get('WORKER_TOKEN','').strip(); t and r.add_header('X-Worker-Token', t); u.urlopen(r,timeout=3)\""]
       interval: 30s
       timeout: 10s
       retries: 3

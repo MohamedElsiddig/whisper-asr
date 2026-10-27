@@ -8,6 +8,7 @@ Tokens are stored in the DB (same protection as provider keys) and never returne
 """
 import asyncio
 import logging
+import os
 import time
 from urllib.parse import urlparse
 
@@ -21,6 +22,11 @@ log = logging.getLogger(__name__)
 KINDS = ("native", "openai_compatible")
 FALLBACKS = ("wait", "next_ready")
 BUILTIN_NAME = "This Mac"
+# The app's own CUDA worker (worker/cuda, started by the host helper's `start_gpu`): an openai_compatible row the
+# app registers for itself at GPU_WORKER_URL. It is not `builtin` in the DB (that flag is the native "This Mac"),
+# so its address is what tells it apart from a row the owner added for another machine.
+LOCAL_CUDA_NAME = "GPU worker (this machine)"
+LOCAL_CUDA_URL = os.environ.get("GPU_WORKER_URL", "http://host.docker.internal:9000/v1").rstrip("/")
 
 
 class WorkerInvalid(ValueError):
@@ -121,6 +127,42 @@ class WorkerStore:
                             (url.rstrip("/"), token or None, b["id"]))
         if self.db.one("SELECT COUNT(*) AS n FROM workers WHERE is_default=1")["n"] == 0:
             self.set_default(self.rows()[0]["id"])
+
+    def seed_local_cuda_token(self, token: str) -> bool:
+        """#50 S0: the local CUDA row takes WORKER_TOKEN from config when it has none, like "This Mac" does.
+
+        The row this app registers for its own `worker/cuda` container (`_register_gpu`) is an
+        `openai_compatible` row, so `WorkerPool.client` builds `OpenAICompatWorker(url, row["token"])` and sends
+        `Authorization: Bearer <row token>`. `worker/setup.sh gpu-start` starts that worker with `WORKER_TOKEN`
+        from `.env` — so the row has to carry the same value, or recreating the worker with a token locks the
+        console out of its own GPU (`auth failed`, jobs and Live dead) until somebody pastes it in by hand.
+
+        Rule: a **non-empty** token fills every `openai_compatible` row whose url is exactly LOCAL_CUDA_URL (the
+        address this app registers itself) **only while that row has no token**. A token somebody typed into
+        that row is never overwritten — `.env` and the row can disagree, and then the row wins with one warning
+        (silently reverting an owner's value is worse than an `auth failed` they can see and fix). Rows at any
+        other address — a worker added for another machine — are never touched. An empty token changes nothing:
+        it never clears a stored one.
+        """
+        token = (token or "").strip()
+        if not token:
+            return False
+        rows = self.db.all("SELECT id, token FROM workers WHERE kind='openai_compatible' AND url=?",
+                           (LOCAL_CUDA_URL,))
+        filled = [r["id"] for r in rows if not (r["token"] or "").strip()]
+        disagree = [r["id"] for r in rows if (r["token"] or "").strip() and r["token"].strip() != token]
+        for wid in filled:
+            self.db.execute("UPDATE workers SET token=? WHERE id=?", (token, wid))
+        if filled:
+            # the value itself is never logged; the row id is enough to debug a mismatch
+            log.info("local CUDA worker row %s: token filled from WORKER_TOKEN (.env)", ", ".join(filled))
+        if disagree:
+            # No override. Point at the disagreement instead of hiding it: with a different token the worker
+            # answers 401 and the console shows `auth failed`.
+            log.warning("local CUDA worker row %s has its own token, which differs from WORKER_TOKEN in .env; "
+                        "keeping the row's value — make them the same or the console will answer auth failed",
+                        ", ".join(disagree))
+        return bool(filled)
 
     def validate(self, *, name, kind, url, model=None) -> dict:
         if kind not in KINDS:

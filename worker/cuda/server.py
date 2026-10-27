@@ -55,8 +55,17 @@ WHISPER_IDLE_UNLOAD_MIN idle minutes.
 
 One GPU: every transcription serialises behind a single lock, and `queue` reports
 what is genuinely waiting rather than pretending concurrency.
+
+Auth (#50 S0): when `WORKER_TOKEN` is set, **every** API route (everything except the dashboard shell
+`/` and `/static/*`, plus `/favicon.ico`, which is exempt but 404s — there is no favicon) requires the token,
+as `X-Worker-Token: <token>` or the OpenAI form `Authorization: Bearer <token>` (same secret — the app's
+`openai_compatible` worker row and Hermes both use `Bearer`), and answers `401 {"error": "unauthorized"}`
+without it. `WHISPER_BIND` is the interface uvicorn binds (`0.0.0.0` keeps the app-container path working;
+`127.0.0.1` is loopback-only). Both empty/absent = the old unauthenticated worker, logged as a risk at
+startup — never weaken this back to a silent default.
 """
 import asyncio
+import hmac
 import json
 import logging
 import os
@@ -69,7 +78,7 @@ from datetime import datetime, timezone
 from urllib.parse import unquote
 
 import uvicorn
-from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -105,6 +114,20 @@ MODEL_DELETE_WAIT_S = 2.0
 # transcription either: a couple of seconds, then 409 and the console retries.
 MODEL_UNLOAD_WAIT_S = 2.0
 PORT = int(os.environ.get("PORT", "9000"))
+
+
+def _env_value(env, name: str, default: str = "") -> str:
+    """A trimmed env value; blank counts as unset (`WORKER_TOKEN=` means "no auth", not "agree with empty")."""
+    source = os.environ if env is None else env
+    return (source.get(name) or "").strip() or default
+
+
+# #50 S0: the app already sends `X-Worker-Token` on every worker call, and `make init` writes WORKER_TOKEN to
+# `.env`. Until now this worker ignored both; now the header is enforced on every API route (see the
+# middleware below). `WHISPER_BIND` defaults to all interfaces so the app container keeps reaching the worker
+# through host.docker.internal:9000; `127.0.0.1` makes it loopback-only.
+WORKER_TOKEN = _env_value(os.environ, "WORKER_TOKEN")
+WHISPER_BIND = _env_value(os.environ, "WHISPER_BIND", "0.0.0.0")
 VAD = os.environ.get("WHISPER_VAD", "1") != "0"
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "200"))
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
@@ -121,6 +144,129 @@ _model_lock = threading.Lock()      # one GPU, so loads and transcriptions seria
 _models_fs_lock = threading.Lock()
 # Built-in clean-up model (#44): shares `_model_lock` with Whisper, so the two are never running at once.
 TEXT_RUNTIME = textruntime.TextRuntime(_model_lock, idle_unload_min=TEXT_IDLE_UNLOAD_MIN)
+
+# ---------------------------------------------------------------- worker auth + bind (#50 S0)
+
+TOKEN_HEADER = "x-worker-token"
+# The native worker refuses a token shorter than this (`worker/worker.py` main). The CUDA worker accepts a
+# shorter one — refusing would take an existing worker offline mid-deploy — but says out loud that it is weak.
+MIN_TOKEN_CHARS = 16
+# Exactly these load without a token; everything else is an API route.
+PUBLIC_PATHS = ("/", "/favicon.ico")
+PUBLIC_PREFIXES = ("/static/",)
+# 401s are logged at most once per window: a client with the wrong token retries in a loop, and one line per
+# rejection would bury the rest of the log. The first rejection of a burst is always logged.
+AUTH_LOG_EVERY_S = 60.0
+_auth_log = {"last": 0.0, "muted": 0}
+
+
+def _is_public_path(path: str) -> bool:
+    """True for the dashboard shell and its assets only (plus the favicon, which 404s).
+
+    The **raw** path is judged, decoded but never collapsed, because that is what Starlette routes on:
+    normalising first made `/models/../../../static/unload` look like `/static/unload`, i.e. public, while the
+    router still sent it to a model route — an unauthenticated write behind a "protected by default" middleware.
+    `unquote` keeps the check honest whichever side does the percent-decoding (`/static/..%2Fconfig`).
+    """
+    raw = unquote(path or "/")
+    if raw in PUBLIC_PATHS:
+        return True
+    if not raw.startswith(PUBLIC_PREFIXES):
+        return False
+    return not any(segment in (".", "..") for segment in raw.split("/"))
+
+
+def _is_loopback(bind: str) -> bool:
+    """Whether a bind address only accepts connections from this machine."""
+    host = (bind or "").strip().lower().strip("[]")
+    return host in ("localhost", "::1") or host.startswith("127.")
+
+
+def _header_safe(token: str) -> bool:
+    """Whether the token can be sent in an HTTP header at all (printable ASCII, no control characters)."""
+    return token.isascii() and token.isprintable()
+
+
+def _security_warnings(token: str, bind: str) -> list[str]:
+    """The risk lines startup logs. One function, so the copy is testable without a server or a GPU."""
+    lines = []
+    if not token:
+        lines.append("WORKER_TOKEN is empty: the worker API (transcriptions, /download, /config, /text/*) "
+                     "is unauthenticated — anyone who can reach this port can use it")
+        if not _is_loopback(bind):
+            lines.append(f"WHISPER_BIND={bind} is not loopback and no WORKER_TOKEN is set: the management "
+                         "routes (POST /download, /config, DELETE /models/*) are open to the whole LAN. "
+                         "Set WORKER_TOKEN in .env (make init generates one). Publishing on 127.0.0.1 is not "
+                         "the fix while the app runs in Docker — it reaches the worker through the host's "
+                         "gateway address, which a loopback publish refuses.")
+    else:
+        if not _header_safe(token):
+            # Every client sends headers as latin-1 bytes at best: such a token can never match, and the 401 it
+            # causes looks like a wrong token. Say why instead of leaving an unexplainable lockout.
+            lines.append("WORKER_TOKEN contains characters an HTTP header cannot carry (control characters or "
+                         "non-ASCII): no client can ever present it, so every API call will answer 401. Use "
+                         "printable ASCII (make init generates one).")
+        if len(token) < MIN_TOKEN_CHARS:
+            # Accepted, not refused: the native worker refuses (< 16 chars, worker/worker.py main), and this one
+            # must not drop off the air in the middle of a deploy. Say what it costs instead of hiding it.
+            lines.append(f"WORKER_TOKEN is only {len(token)} characters: it is still required on every route, but "
+                         f"a short token is guessable on a LAN. The native worker refuses anything under "
+                         f"{MIN_TOKEN_CHARS}; `make init` generates a long one — rotate it in .env.")
+    return lines
+
+
+def _log_security() -> None:
+    log.info("bind=%s port=%d auth=%s", WHISPER_BIND, PORT,
+             "X-Worker-Token required" if WORKER_TOKEN else "none (WORKER_TOKEN empty)")
+    for line in _security_warnings(WORKER_TOKEN, WHISPER_BIND):
+        log.warning("SECURITY: %s", line)
+
+
+def _log_rejected(request: Request) -> None:
+    """One line for a rejected request (method, path, peer) — never the header or the token.
+
+    Bounded: after the first rejection only one line per `AUTH_LOG_EVERY_S`, carrying how many were silenced.
+    """
+    now = time.monotonic()
+    if _auth_log["last"] and now - _auth_log["last"] < AUTH_LOG_EVERY_S:
+        _auth_log["muted"] += 1
+        return
+    muted, _auth_log["muted"], _auth_log["last"] = _auth_log["muted"], 0, now
+    client = request.client.host if request.client else "-"
+    if muted:
+        log.warning("401 %s %s from %s (+%d more since the last line)", request.method,
+                    request.url.path, client, muted)
+    else:
+        log.warning("401 %s %s from %s", request.method, request.url.path, client)
+
+
+def _credentials(request: Request) -> list[str]:
+    """What a client may present: our `X-Worker-Token`, and the OpenAI form `Authorization: Bearer <token>`.
+
+    The Bearer form is not a second secret — it is the same token, sent the way every OpenAI client does it.
+    The app's `openai_compatible` worker row and Hermes both use it (`Bearer`), while the wizard and our own
+    scripts use `X-Worker-Token`; requiring only the latter would lock the console out of its own GPU worker.
+    Both forms are stripped: a stray space must not decide whether the console can reach the GPU.
+    """
+    values = [request.headers.get(TOKEN_HEADER, "").strip()]
+    scheme, _, value = request.headers.get("authorization", "").partition(" ")
+    if scheme.strip().lower() == "bearer" and value.strip():
+        values.append(value.strip())
+    return values
+
+
+@app.middleware("http")
+async def require_worker_token(request: Request, call_next):
+    """401 every API route without the right token, when WORKER_TOKEN is set (no token = old mode)."""
+    token = WORKER_TOKEN
+    if token and not _is_public_path(request.url.path):
+        # compare bytes: compare_digest(str, str) refuses non-ASCII input with a ValueError
+        wanted = token.encode("utf-8", "surrogateescape")
+        if not any(hmac.compare_digest(supplied.encode("utf-8", "surrogateescape"), wanted)
+                   for supplied in _credentials(request)):
+            _log_rejected(request)
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+    return await call_next(request)
 
 
 def _evict_text_for_transcription() -> bool:
@@ -1512,6 +1658,7 @@ def _text_probe() -> None:
 
 @app.on_event("startup")
 def _startup() -> None:
+    _log_security()
     threading.Thread(target=_idle_loop, daemon=True, name="idle-unload").start()
     _text_probe()
     if PRELOAD:
@@ -1525,4 +1672,4 @@ def _startup() -> None:
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=PORT, log_level="info")
+    uvicorn.run(app, host=WHISPER_BIND, port=PORT, log_level="info")

@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 
 from .ids import ulid
 from .models import DISPLAY, MODELS, SIZES
+from .workers import LOCAL_CUDA_NAME, LOCAL_CUDA_URL
 
 log = logging.getLogger(__name__)
 
@@ -98,9 +99,11 @@ def canonical_chord(value: str) -> str:
     return chord
 
 
-# P7: the CUDA worker is reached from the app container over the Docker host gateway.
-GPU_NAME = "GPU worker (this machine)"
-GPU_URL = os.environ.get("GPU_WORKER_URL", "http://host.docker.internal:9000/v1").rstrip("/")
+# P7: the CUDA worker is reached from the app container over the Docker host gateway. The name and address live
+# in workers.py, so the row's WORKER_TOKEN can be mirrored from .env without host.py (see
+# `WorkerStore.seed_local_cuda_token`); this module keeps the old names for its own call sites.
+GPU_NAME = LOCAL_CUDA_NAME
+GPU_URL = LOCAL_CUDA_URL
 ID_RE = re.compile(r"^[a-z0-9-]{8,40}$")
 ONLINE_SEC = 5.0
 LOG_TAIL_LINES = 20
@@ -156,11 +159,14 @@ def _read_json(path: str) -> dict | None:
 
 class HostHelper:
     def __init__(self, helper_dir: str, requests_dir: str, *, db, workers, pool, health, broker, runner,
-                 setup_mode: str = ""):
+                 setup_mode: str = "", worker_token: str = ""):
         self.dir, self.req_dir = helper_dir, requests_dir
         self.db, self.workers, self.pool, self.health = db, workers, pool, health
         self.broker, self.runner = broker, runner
         self.setup_mode = (setup_mode or "").strip().lower()
+        # #50 S0: WORKER_TOKEN from .env, for the local CUDA row this helper registers (#50 deploy order: the row
+        # must carry the token *before* the worker starts requiring it, or the console locks itself out).
+        self.worker_token = (worker_token or "").strip()
         self._last_key = None
 
     # --- helper files ---
@@ -508,6 +514,8 @@ class HostHelper:
         elif not row["enabled"]:
             self.workers.update(row["id"], {"enabled": True})
             row = self.workers.row(row["id"])
+        # #50 S0: whichever branch ran, the row must carry the token the worker is about to require.
+        self.workers.seed_local_cuda_token(self.worker_token)
         default = self.workers.default()
         if default is None or default["id"] != row["id"]:
             if default is None or default["builtin"] or not default["enabled"]:

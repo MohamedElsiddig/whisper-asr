@@ -223,6 +223,17 @@ gpu_start() {  # start the CUDA worker, building whatever is missing first (one 
   if ! command -v docker >/dev/null 2>&1; then
     echo "ERROR docker is not installed (needed for the CUDA worker)"; return 1
   fi
+  # #50 S0: the compose file lives in worker/cuda, so compose reads that folder's .env (there is none), not the
+  # repo one. Pass the three values the worker needs from $ENVF explicitly, so a restart keeps the same token and
+  # the same publish address: an empty WORKER_TOKEN would bring the worker up unauthenticated, and a lost
+  # WORKER_HOST_BIND would publish the port on every interface again. A value already in the environment wins.
+  token=$(sed -n 's/^WORKER_TOKEN=//p' "$ENVF" 2>/dev/null | tail -n 1 | tr -d '"')
+  bind=$(sed -n 's/^WHISPER_BIND=//p' "$ENVF" 2>/dev/null | tail -n 1 | tr -d '"')
+  host_bind=$(sed -n 's/^WORKER_HOST_BIND=//p' "$ENVF" 2>/dev/null | tail -n 1 | tr -d '"')
+  [ -n "${WORKER_TOKEN:-}" ] || WORKER_TOKEN="$token"
+  [ -n "${WHISPER_BIND:-}" ] || WHISPER_BIND="$bind"
+  [ -n "${WORKER_HOST_BIND:-}" ] || WORKER_HOST_BIND="$host_bind"
+  export WORKER_TOKEN WHISPER_BIND WORKER_HOST_BIND
   echo "CUDA worker cache: MODELS_DIR=${MODELS_DIR:-./models} DATA_DIR=${DATA_DIR:-./data} (relative to worker/cuda)"
   if [ "$DRY" = 1 ]; then
     echo "+ docker image inspect $base || docker build -t $base -f $ctx/Dockerfile.base $ctx  (base built once)"

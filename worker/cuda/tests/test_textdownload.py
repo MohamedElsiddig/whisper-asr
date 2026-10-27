@@ -262,6 +262,46 @@ class DownloadTest(unittest.TestCase):
         self.assertIsNone(state["finished_at"])
         old_thread.join(10)                                   # let the stale writer finish
 
+    def test_a_stale_run_failing_late_does_not_fail_the_newer_download(self):
+        """F3: the failure branch guarded only on `cancelled`, so a stale run wrote `failed`/`error`/
+        `finished_at` into a newer download that was still running (the suite depended on the race)."""
+        reached, release = threading.Event(), threading.Event()
+
+        def slow_fetch(*_a, **_kw):
+            reached.set()
+            release.wait(10)                 # the newer run starts while this one is still fetching
+            raise OSError("connection reset by peer")
+
+        with self.downloader._lock:
+            self.downloader._run_id = 1
+            self.downloader._state.update(status="running", model_id=FAKE_ID, error=None, finished_at=None)
+
+        with patch.object(self.downloader, "_fetch", side_effect=slow_fetch):
+            old = threading.Thread(target=self.downloader._run, args=(FAKE_ID, 1), daemon=True)
+            old.start()
+            self.assertTrue(reached.wait(10), "the old run never reached its fetch")
+            with self.downloader._lock:      # `start()` for another model bumped the run id
+                self.downloader._run_id = 2
+                self.downloader._state.update(status="running", model_id=SECOND_ID, bytes=0,
+                                              error=None, finished_at=None)
+            release.set()
+            old.join(10)
+        self.assertFalse(old.is_alive())
+        state = self.downloader.snapshot()
+        self.assertEqual((state["status"], state["model_id"]), ("running", SECOND_ID))
+        self.assertIsNone(state["error"])
+        self.assertIsNone(state["finished_at"])
+
+    def test_a_stale_run_that_succeeds_does_not_report_done_over_the_newer_one(self):
+        """The same guard on the success branch: an old run's `done` is not the current download's news."""
+        with self.downloader._lock:
+            self.downloader._run_id = 2
+            self.downloader._state.update(status="running", model_id=SECOND_ID, error=None, finished_at=None)
+        self.downloader._run(FAKE_ID, 1)                 # the old run finishes after the new one started
+        state = self.downloader.snapshot()
+        self.assertEqual((state["status"], state["model_id"]), ("running", SECOND_ID))
+        self.assertIsNone(state["finished_at"])
+
     # ---------------------------------------------------------------- the 7B gate
     def test_7b_is_refused_on_a_12_gb_card_in_the_cards_words(self):
         downloader = textdownloader.TextDownloader(self.transport, card_total=lambda: 12282)

@@ -51,7 +51,7 @@ RUN mkdir -p /data /models/text
 EXPOSE 9000
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 \
-  CMD /usr/src/.venv/bin/python3 -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:9000/health',timeout=3).status==200 else 1)"
+  CMD /usr/src/.venv/bin/python3 -c "import os,urllib.request as u; r=u.Request('http://127.0.0.1:9000/health'); t=os.environ.get('WORKER_TOKEN','').strip(); t and r.add_header('X-Worker-Token', t); u.urlopen(r,timeout=3)"
 
 ENTRYPOINT ["/usr/src/.venv/bin/python3", "/work/server.py"]
 CMD []

@@ -2,6 +2,7 @@
 Nothing is installed: setup runs with DRY_RUN=1, and `check` uses a fake env whose python is a shell script."""
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -298,6 +299,9 @@ class GpuStartTests(unittest.TestCase):
 
     DOCKER = """#!/bin/sh
 echo "$*" >> "$FAKE_DOCKER_CALLS"
+if [ -n "${FAKE_DOCKER_ENV:-}" ]; then
+  echo "$* :: WORKER_TOKEN=${WORKER_TOKEN:-<unset>} WHISPER_BIND=${WHISPER_BIND:-<unset>} WORKER_HOST_BIND=${WORKER_HOST_BIND:-<unset>}" >> "$FAKE_DOCKER_ENV"
+fi
 if [ -n "${FAKE_DOCKER_FAIL:-}" ] && echo "$*" | grep -q "$FAKE_DOCKER_FAIL"; then
   echo "fake docker: $* failed"; exit 1
 fi
@@ -316,6 +320,7 @@ exit 0
         self.bin = os.path.join(self.tmp, "bin")
         self.images = os.path.join(self.tmp, "images")
         self.calls = os.path.join(self.tmp, "docker.calls")
+        self.envs = os.path.join(self.tmp, "docker.env")
         os.makedirs(self.bin)
         os.makedirs(self.images)
         docker = os.path.join(self.bin, "docker")
@@ -330,7 +335,7 @@ exit 0
             open(os.path.join(self.images, tag.replace(":", "_")), "w").close()
         e = {"HOME": self.home, "RUN_DIR": self.run_dir, "SETUP_UNAME_S": "Linux", "SETUP_UNAME_M": "x86_64",
              "PATH": self.bin + ":" + os.environ["PATH"], "FAKE_DOCKER_CALLS": self.calls,
-             "FAKE_DOCKER_IMAGES": self.images, **env}
+             "FAKE_DOCKER_ENV": self.envs, "FAKE_DOCKER_IMAGES": self.images, **env}
         p = subprocess.run(["sh", SCRIPT, "gpu-start"], env=e, capture_output=True, text=True, timeout=120)
         return p.returncode, p.stdout + p.stderr
 
@@ -339,6 +344,17 @@ exit 0
             return []
         with open(self.calls) as f:
             return [ln.strip() for ln in f if ln.strip()]
+
+    def docker_env(self, call):
+        """The WORKER_* / WHISPER_BIND values the fake docker saw on the `call` whose text contains `call`."""
+        if not os.path.exists(self.envs):
+            return None
+        with open(self.envs) as f:
+            for line in f:
+                text, _, values = line.partition(" :: ")
+                if call in text:
+                    return dict(part.split("=", 1) for part in values.split())
+        return None
 
     def test_no_images_builds_base_then_app_then_starts(self):
         code, out = self.gpu_start()
@@ -397,3 +413,64 @@ exit 0
                      "build whisper-asr-api", f"docker compose -f {self.compose} up -d",
                      f"docker compose -f {self.compose} ps"):
             self.assertIn(want, out)
+
+    # ---------------------------------------------------------------- #50 S0: the values compose needs
+    def env_file(self, **values):
+        path = os.path.join(self.tmp, "repo.env")
+        with open(path, "w") as f:
+            f.write("# the repo .env, read by setup.sh\n")
+            for key, value in values.items():
+                f.write(f"{key}={value}\n")
+        return path
+
+    def test_token_and_both_binds_from_the_env_file_reach_compose(self):
+        """F1: WORKER_HOST_BIND was documented in .env.example but never exported, so gpu-start always published
+        on 0.0.0.0 whatever the file said. Every value compose needs comes from ENV_FILE (worker/cuda has no .env)."""
+        envf = self.env_file(WORKER_URL="http://host.docker.internal:9001", WORKER_TOKEN="t" * 32,
+                             WHISPER_BIND="0.0.0.0", WORKER_HOST_BIND="127.0.0.1")
+        code, out = self.gpu_start("whisper-asr:cuda", "whisper-asr-api:local", ENV_FILE=envf)
+        self.assertEqual(code, 0, out)
+        seen = self.docker_env("up -d")
+        self.assertEqual(seen, {"WORKER_TOKEN": "t" * 32, "WHISPER_BIND": "0.0.0.0",
+                                "WORKER_HOST_BIND": "127.0.0.1"})
+        self.assertEqual(self.docker_env("compose version"), seen)          # exported once, before the first call
+
+    def test_a_value_already_in_the_environment_wins_over_the_env_file(self):
+        envf = self.env_file(WORKER_TOKEN="f" * 32, WORKER_HOST_BIND="127.0.0.1")
+        code, out = self.gpu_start(ENV_FILE=envf, WORKER_TOKEN="e" * 32, WORKER_HOST_BIND="0.0.0.0")
+        self.assertEqual(code, 0, out)
+        seen = self.docker_env("up -d")
+        self.assertEqual((seen["WORKER_TOKEN"], seen["WORKER_HOST_BIND"]), ("e" * 32, "0.0.0.0"))
+        self.assertEqual(seen["WHISPER_BIND"], "<unset>")                  # not in the file: compose's default
+
+
+@unittest.skipUnless(shutil.which("docker"), "docker CLI is not installed")
+class ComposeHostBindTests(unittest.TestCase):
+    """The other half of F1: `docker compose config` turns WORKER_HOST_BIND into the published `host_ip`.
+
+    No container is created (`config` only resolves the file), and the real compose file is used, so the knob the
+    docs promise is what the worker actually binds on the host. **Host-only:** it needs the `docker` CLI with the
+    compose plugin (`python3 -m unittest worker.test_setup` on the dev box / the owner's laptop); it skips
+    elsewhere, e.g. inside the app image.
+    """
+    compose = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                           "worker", "cuda", "docker-compose.yaml")
+    # Everything Compose itself reads from the caller's shell would decide the answer for us instead of the env
+    # we pass below: a `COMPOSE_FILE`/`COMPOSE_PROFILES` set by another session can add services, and
+    # `COMPOSE_PROJECT_NAME` would rename the project.
+    CLEAR = ("WORKER_HOST_BIND", "WHISPER_BIND", "WORKER_TOKEN",
+             "COMPOSE_FILE", "COMPOSE_PROFILES", "COMPOSE_PROJECT_NAME", "COMPOSE_ENV_FILES")
+
+    def config(self, **env):
+        e = {k: v for k, v in os.environ.items() if k not in self.CLEAR}
+        e.update(env)
+        # cwd = worker/cuda, so no stray .env from the repo root can decide the answer for us
+        p = subprocess.run(["docker", "compose", "-f", self.compose, "config"], env=e, cwd=os.path.dirname(self.compose),
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return p.stdout
+
+    def test_worker_host_bind_narrows_the_published_port(self):
+        self.assertIn("host_ip: 127.0.0.1", self.config(WORKER_HOST_BIND="127.0.0.1"))
+        self.assertIn("host_ip: 0.0.0.0", self.config(WORKER_HOST_BIND="0.0.0.0"))
+        self.assertIn("host_ip: 0.0.0.0", self.config())                     # unset: the old behaviour

@@ -85,6 +85,9 @@ class Services:
             pass
         self.platform = platform
         self.workers.seed_builtin(settings.worker_url, settings.worker_token, platform=platform)
+        # #50 S0: the CUDA worker this app starts itself reads the same WORKER_TOKEN, and its row is an
+        # openai_compatible one (it sends `Authorization: Bearer`), so mirror .env into it on every boot.
+        self.workers.seed_local_cuda_token(settings.worker_token)
         # `worker` (tests) replaces the client of the built-in "This Mac" worker
         self.pool = WorkerPool(self.workers, tmp_dir=self.tmp, probe_ttl=settings.worker_probe_ttl,
                                builtin_client=worker, transport=worker_transport)
@@ -140,7 +143,7 @@ class Services:
                                        on_delete=self.search.delete_job, cleanup=self.cleanup)
         self.host = HostHelper(settings.helper_dir, settings.helper_requests_dir, db=self.db, workers=self.workers,
                                pool=self.pool, health=self.health, broker=self.broker, runner=self.runner,
-                               setup_mode=settings.setup_mode)
+                               setup_mode=settings.setup_mode, worker_token=settings.worker_token)
         self.health.mode_fn = self.host.mode_hint
         # Live sessions hold the default worker's model warm (idle unload floor) while they are open.
         self.health.live_delay_fn = self.live.live_delay_sec

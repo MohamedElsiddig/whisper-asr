@@ -854,7 +854,8 @@ worker port changes.
 4. Hermes STT — **keep pointing at the worker directly** (relay costs ~25 %).
 5. Laptop runtime — **app-only on top of the existing worker; `start_gpu` manages that container**.
 6. D4 leftovers — **theme = match the React console; exposure = LAN only, no Caddy** (worker
-   `/api/jobs` returns transcripts, unauthenticated).
+   `/api/jobs` returns transcripts; unauthenticated unless `WORKER_TOKEN` is set — #50 S0 then requires
+   `X-Worker-Token` on every API route).
 7. Model cache — **move into `worker/cuda/models/`, delete `hub/`**; no symlink back to homelab.
 8. Base image — **add `worker/cuda/Dockerfile.base`**.
 

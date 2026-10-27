@@ -275,7 +275,7 @@ The stdio server (`python -m whisper_app.mcp_stdio`) exposes the same tools and 
 - **LM Studio** (`mcp.json`): `{"mcpServers": {"whisper-asr": {"url": "http://localhost:9000/mcp"}}}`
 
 ## Worker (native, `127.0.0.1:9001`, header `X-Worker-Token` on every route)
-Backend-neutral: the planned `cuda`/`cpu` Docker workers implement the same contract.
+Backend-neutral: the planned `cuda`/`cpu` Docker workers implement the same contract (auth: see "Worker auth" below).
 - `GET /health` → `{online:true, backend:"mlx", model_loaded, busy, device, runtime, model, model_id, model_path, model_present, dtype, active_mem_bytes, peak_mem_bytes, total_mem_bytes, idle_unload_min, last_used_at, uptime_sec}`. `model_present` = the model dir has `config.json` and weights.
 - `POST /transcribe` body = raw little-endian float32 mono 16 kHz PCM (one chunk, ≤ ~16 min from the app; the worker accepts up to 6 h); header `X-Options: {"language": "ar"|"en"|<whisper code>|null, "prompt": str, "model"?: id, "task"?: "transcribe"|"translate"}` (JSON; the app already applied the Arabic lead-in; `task` is sent only for a translation, default `transcribe`) → `{language, task, segments:[{start,end,text}], processing_sec, audio_sec}` (chunk-relative times; `task` is `translate` for a translation job). One request at a time (409 if busy). 503 `model_not_found: <path>` if the model is missing; 400 on bad body/options (including an unknown `task`); 401 bad token.
 - `POST /unload` → frees the model now (409 if busy).
@@ -551,9 +551,74 @@ names, when the worker reported them (`disk_mb`, `can_remove`, `remove_blocked_r
   and the code default in `worker/cuda/server.py`; a load evicts the resident model *before* it allocates), idle
   unload on (`WHISPER_IDLE_UNLOAD_MIN`, default 5 min), `final_model` set to `large-v3` on the GPU box, Live switchable
   (`live_model`, default Turbo — a switch evicts the other model once).
-- **Accepted risk (2026-10-23):** the management routes are unauthenticated at the worker origin, and
-  `worker/cuda/docker-compose.yaml` publishes the port on all interfaces. The app-level LAN password is being designed
-  separately (design change 31); until it lands, run the CUDA worker on a trusted network only.
+- **Accepted risk (superseded 2026-10-27 by #50 S0):** the management routes used to be unauthenticated and
+  the port was published on all interfaces. Every API route now requires `X-Worker-Token` when
+  `WORKER_TOKEN` is set (the token, not the bind, is what protects the port) — see "Worker auth" below. The
+  app-level LAN password (design change 31) is a separate, still-pending item.
+
+### Worker auth (`X-Worker-Token`, #50 S0, built 2026-10-27)
+
+Every worker route in this document requires this header — the native worker always did, the CUDA worker
+(`worker/cuda/`) started enforcing it in #50 S0:
+
+```
+X-Worker-Token: <WORKER_TOKEN>
+```
+
+The OpenAI form `Authorization: Bearer <WORKER_TOKEN>` is accepted as well, with the **same** secret: it is a
+second spelling, not a second credential. It exists because that is how an OpenAI-protocol client sends a key —
+the app's `openai_compatible` worker row (which is how the console reaches this worker on Linux) and Hermes both
+use it, so pasting the token in System → Workers makes them work unchanged.
+
+- No credential, a wrong value, or an `Authorization` that is not a matching Bearer → **`401 {"error": "unauthorized"}`**
+  (one JSON key). Wording of the app-side error differs by row kind: the native client raises
+  `worker rejected X-Worker-Token (check WORKER_TOKEN in .env, then make restart)`; an `openai_compatible` row
+  (the console's own CUDA worker) raises `<url> rejected the token (401)`. The console's worker header adds the
+  hint `check WORKER_TOKEN in .env` either way. The worker logs the rejection as
+  `401 <METHOD> <path> from <peer>` — never the header or the token — and, so a wrong-token client retrying in
+  a loop cannot flood the log, at most once per 60 s after the first line (`+N more since the last line`).
+- Applies to the whole CUDA API surface: `/health`, `/v1/*`, `/api/*` (`/api/jobs`, `/api/stats`, `/api/system`),
+  `/download*`, `/config`, `/models/*`, `/text/*`, and `/openapi.json` / `/docs`. The token is compared in
+  constant time by one middleware, so a route added later is protected by default. The public check judges the
+  **raw** path (decoded, never collapsed): `/models/../../../static/unload` is *not* public even though
+  `normpath()` would make it look like `/static/unload`.
+- **The dashboard shell stays public on purpose:** `/` and `/static/*` load without a token so the page
+  renders; its own API calls answer 401. (`/favicon.ico` is exempt from the check too, but the worker serves no
+  favicon, so it answers `404`.) There is no token field on the dashboard yet (#50 wires the
+  console side); use `curl -H 'X-Worker-Token: …'` until then.
+- **Empty `WORKER_TOKEN` on the CUDA worker = the old unauthenticated mode**, logged once at startup with
+  the risk named. It must never be the default on a shared network.
+- **Short tokens: accepted here, refused by the native worker.** The CUDA worker enforces any non-empty token
+  but logs a `SECURITY:` warning under 16 characters (`MIN_TOKEN_CHARS` in `worker/cuda/server.py`); the
+  native worker exits with `WORKER_TOKEN must be set (>= 16 chars)`. Refusing on the CUDA worker instead would
+  take a running worker offline mid-deploy; the warning says to rotate it.
+- **A token that cannot travel in a header is warned about too.** Non-ASCII or control characters can never be
+  sent by a client, so every call would 401 with no explanation; startup names that `SECURITY:` risk and says
+  to use printable ASCII.
+- **`WHISPER_BIND`** (default `0.0.0.0`) is the interface uvicorn binds *inside the container*; the app
+  container needs `0.0.0.0` (it reaches the worker through `host.docker.internal:9000`). `WORKER_HOST_BIND`
+  (`worker/setup.sh gpu-start` exports it from `.env`) is the host side of the published port and must stay
+  **`0.0.0.0` while the app runs in Docker** — `host.docker.internal` is the host's gateway address, which a
+  `127.0.0.1` publish refuses, so the console would read "worker offline". Loopback publish is only for a
+  native app on this same host (or `WHISPER_BIND=127.0.0.1` on a bare-metal run). The token protects the port,
+  not the bind. Startup logs the effective bind and warns when the API is open on the LAN with no token.
+- **The app's own row is filled from `.env`.** `GPU worker (this machine)` — the `openai_compatible` row the app
+  registers for its local `worker/cuda` — takes `WORKER_TOKEN` from `.env` on every boot and when the row is
+  created, **but only while that row has no token** (`WorkerStore.seed_local_cuda_token`). A token somebody
+  typed into the row is never overwritten: the app logs one warning (`differs from WORKER_TOKEN in .env`) and
+  keeps the row's value, because silently reverting an owner's value is worse than an `auth failed` they can
+  see and fix. Rows added for other machines are never touched. A filled row logs
+  `token filled from WORKER_TOKEN (.env)`; there is no separate "from .env" badge in the UI yet.
+- **Deploy order (this stage needs an image rebuild).** `server.py` is COPYed into the image, so
+  `--force-recreate` alone ships nothing: rebuild **the app** first (`docker compose up -d --build app` — its
+  boot fills the row), then
+  `cd worker/cuda && docker compose --env-file ../../.env up -d --build whisper-asr-api` (`gpu-start` only
+  builds when the image is missing, so it cannot deploy a code change). Post-check from the host:
+  `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9000/health` → **401**, and **200** with
+  `-H "X-Worker-Token: $WORKER_TOKEN"`.
+- **Deliberate break (owner-approved 2026-10-26):** clients that send **no** credential now get 401 — the
+  worker dashboard's own API calls, an unauthenticated Hermes config, older scripts. Clients that send the token
+  in either form keep working.
 
 ### CUDA worker: `DELETE /models/{model_id}` — remove a model from disk (#48, worker + app passthrough built 2026-10-26)
 

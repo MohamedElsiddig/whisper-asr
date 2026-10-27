@@ -148,7 +148,11 @@ implements Whisper's translate task, which P6/P8 adapters expect.
    loop on Opus. OGG/Opus (Telegram's voice-note format) transcribes cleanly now.
 
 **Known limits:** one resident model, so `model` is accepted but ignored; requests serialise on the
-single GPU; uploads cap at 200 MB; no diarization; **no auth**; **no CORS**.
+single GPU; uploads cap at 200 MB; no diarization; **no auth in this frozen copy** (`worker/cuda/` enforces
+`X-Worker-Token` when `WORKER_TOKEN` is set — #50 S0); **no CORS**.
+*(Auth note, 2026-10-27: the vendored copy is frozen as described, but `worker/cuda/` now requires
+`X-Worker-Token` on every API route when `WORKER_TOKEN` is set — #50 S0, see `worker/cuda/README.md`
+"Security" and `docs/API-CONTRACT.md` "Worker auth".)*
 
 **Unreproducible dependency (found 2026-10-22):** `Dockerfile.api` starts `FROM whisper-asr:cuda`, and
 **no Dockerfile in either repo builds that tag** — it exists only as a local image on the laptop. It is
@@ -249,7 +253,8 @@ whisper-asr/
    (`data/jobs.jsonl`), mic recording **does** exist (`MediaRecorder` + `getUserMedia`), direction is
    **A+C**. Still open: default theme, and whether the worker UI is served at `/` publicly or behind
    the Pi's Caddy under a hostname. Recommended for the second one: **LAN only, no Caddy** — the
-   worker's `/api/jobs` returns transcripts and has no auth.
+   worker's `/api/jobs` returns transcripts and has no auth unless `WORKER_TOKEN` is set (#50 S0: then
+   every API route needs `X-Worker-Token`).
 7. **Model cache:** move the 1.6 GB `models--…` dir into `worker/cuda/models/` and delete the duplicate
    `hub/` copy (recommended), or keep it where it is? Recommended: **move**, so the repo is
    self-contained; point `MODELS_DIR` at it.

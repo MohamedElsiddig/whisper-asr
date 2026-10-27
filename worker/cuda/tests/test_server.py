@@ -152,6 +152,8 @@ class WorkerTest(unittest.TestCase):
             patch.object(models, "KNOWN", self.known),
             patch.object(server, "JOBS_FILE", os.path.join(self.root, "jobs.jsonl")),
             patch.object(server, "DATA_DIR", self.root),
+            # #50 S0: deterministic auth mode — the image/CI environment must not decide it for a test
+            patch.object(server, "WORKER_TOKEN", ""),
         ]
         for p in self._patches:
             p.start()
@@ -204,7 +206,7 @@ class WorkerTest(unittest.TestCase):
             response_format=response_format, temperature="", task="transcribe",
         )
 
-    async def asgi_request(self, method, path):
+    async def asgi_request(self, method, path, headers=None):
         """One real request through the ASGI app: what the app's worker probe does."""
         status = {}
         body = bytearray()
@@ -222,14 +224,16 @@ class WorkerTest(unittest.TestCase):
             "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
             "http_version": "1.1", "method": method, "scheme": "http",
             "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
-            "headers": [(b"host", b"worker")], "client": ("127.0.0.1", 4242),
+            "headers": [(b"host", b"worker")] + [(k.lower().encode("latin-1"), v.encode("latin-1"))
+                                                  for k, v in (headers or {}).items()],
+            "client": ("127.0.0.1", 4242),
             "server": ("worker", 9000), "app": server.app,
         }
         await server.app(scope, receive, send)
         return status.get("code"), bytes(body)
 
-    async def asgi_get(self, path):
-        return await self.asgi_request("GET", path)
+    async def asgi_get(self, path, headers=None):
+        return await self.asgi_request("GET", path, headers)
 
     async def probe_during(self, mark, model=""):
         """Transcribe while probing /health and /api/system through the app.
@@ -981,6 +985,199 @@ class WorkerTest(unittest.TestCase):
         status, payload = asyncio.run(self.asgi_request("DELETE", "/models/..%2F..%2Fetc%2Fpasswd"))
         self.assertEqual(status, 404)
         self.assertTrue(json.loads(payload)["model_not_found"])
+
+    # ---------------------------------------------------------------- auth + bind (#50 S0)
+    def test_every_api_route_is_401_without_the_token(self):
+        """Every route the app can see, not a list of favourites: one middleware, so a new route is covered."""
+        paths = server.app.openapi()["paths"]
+        self.assertIn("/", paths)                      # the public dashboard shell is in here too
+        routes = sorted({(method.upper(), path)
+                         for path, operations in paths.items() for method in operations})
+        tested = 0
+        with patch.object(server, "WORKER_TOKEN", "s3cret-token-0123456789"):
+            for method, path in routes:
+                concrete = path.replace("{job_id}", "not-a-job").replace("{model_id}", "not-a-model")
+                if server._is_public_path(concrete):
+                    continue                           # `/` must stay public; it is tested on its own
+                status, payload = asyncio.run(self.asgi_request(method, concrete))
+                self.assertEqual(status, 401, f"{method} {concrete}")
+                self.assertEqual(json.loads(payload), {"error": "unauthorized"}, f"{method} {concrete}")
+                tested += 1
+        self.assertGreaterEqual(tested, 20)             # the openapi walk really covered the API surface
+        self.assertGreaterEqual(tested, len(routes) - 1)
+
+    def test_the_right_token_is_accepted_in_either_form(self):
+        with patch.object(server, "WORKER_TOKEN", "s3cret-token-0123456789"):
+            for headers in ({"X-Worker-Token": "s3cret-token-0123456789"},
+                            {"X-Worker-Token": "  s3cret-token-0123456789  "},      # a stray space must not matter
+                            {"Authorization": "Bearer s3cret-token-0123456789"},   # the app's openai_compatible row
+                            {"Authorization": "bearer s3cret-token-0123456789"}):
+                for path in ("/health", "/v1/models", "/api/jobs", "/api/system", "/api/stats"):
+                    status, _ = asyncio.run(self.asgi_get(path, headers))
+                    self.assertEqual(status, 200, f"{headers} {path}")
+                # a write route really runs (its own validation answers, so the token was accepted)
+                status, _ = asyncio.run(self.asgi_request("POST", "/config", headers))
+                self.assertEqual(status, 400, headers)
+
+    def test_a_wrong_or_empty_token_is_401(self):
+        with patch.object(server, "WORKER_TOKEN", "s3cret-token-0123456789"):
+            for headers in ({"X-Worker-Token": "wrong"},
+                            {"X-Worker-Token": ""},
+                            {"X-Worker-Token": "s3cret-token-012345678"},
+                            {"Authorization": "Bearer wrong"},
+                            {"Authorization": "Basic s3cret-token-0123456789"},
+                            {"Authorization": "Bearer "}):
+                status, payload = asyncio.run(self.asgi_get("/health", headers))
+                self.assertEqual(status, 401, headers)
+                self.assertEqual(json.loads(payload), {"error": "unauthorized"}, headers)
+
+    def test_no_token_keeps_the_old_unauthenticated_worker(self):
+        status, payload = asyncio.run(self.asgi_get("/health"))
+        self.assertEqual(status, 200)
+        self.assertNotIn("error", json.loads(payload))
+        self.assertEqual(asyncio.run(self.asgi_get("/v1/models"))[0], 200)
+
+    def test_dashboard_shell_loads_without_a_token_but_its_api_does_not(self):
+        """The page must load (that is how the owner sees the 401); everything it calls needs the header."""
+        with patch.object(server, "WORKER_TOKEN", "s3cret-token-0123456789"):
+            status, body = asyncio.run(self.asgi_get("/"))
+            self.assertEqual(status, 200)
+            self.assertIn(b"<html", body)
+            self.assertEqual(asyncio.run(self.asgi_get("/static/app.js"))[0], 200)
+            self.assertEqual(asyncio.run(self.asgi_get("/static/../config"))[0], 401)   # no path-based bypass
+            self.assertEqual(asyncio.run(self.asgi_get("/api/stats"))[0], 401)
+
+    def test_a_traversal_that_normalises_into_the_public_prefix_is_not_public(self):
+        """W1: `normpath` made `/models/../../../static/unload` look like `/static/unload` (public) while
+        Starlette still routed it to `/models/{model_id:path}/unload`. The raw path is what is judged now."""
+        with patch.object(server, "WORKER_TOKEN", "s3cret-token-0123456789"):
+            for method, path in (("POST", "/models/../../../static/unload"),
+                                 ("POST", "/models/../static/unload"),
+                                 ("DELETE", "/models/../../../static/x"),
+                                 ("POST", "/config/../../static/unload"),
+                                 ("GET", "/models/..%2F..%2Fstatic%2Funload"),
+                                 ("GET", "/static/..%2F..%2Fconfig")):
+                status, payload = asyncio.run(self.asgi_request(method, path))
+                self.assertEqual(status, 401, f"{method} {path}")
+                self.assertEqual(json.loads(payload), {"error": "unauthorized"}, f"{method} {path}")
+
+    def test_public_path_is_the_shell_only(self):
+        self.assertTrue(server._is_public_path("/"))
+        self.assertTrue(server._is_public_path("/static/app.css"))
+        self.assertTrue(server._is_public_path("/favicon.ico"))
+        for path in ("/health", "/v1/models", "/api/system", "/config", "/docs", "/openapi.json",
+                     "/static", "//static/app.css", "/x/static/app.css",
+                     # the raw path is judged, so these stay protected even though normpath() would say /static/…
+                     "/static/../config", "/static/../../health", "/static/./app.css",
+                     "/models/../../../static/unload",
+                     "/static/..%2Fconfig", "/static/%2e%2e/config"):
+            self.assertFalse(server._is_public_path(path), path)
+        # percent-encoded, but a genuine asset below /static/: still public
+        self.assertTrue(server._is_public_path("/static/app%2Ejs"))
+
+    def test_bind_defaults_to_all_interfaces_and_takes_an_explicit_value(self):
+        self.assertEqual(server._env_value({}, "WHISPER_BIND", "0.0.0.0"), "0.0.0.0")
+        self.assertEqual(server._env_value({"WHISPER_BIND": "  "}, "WHISPER_BIND", "0.0.0.0"), "0.0.0.0")
+        self.assertEqual(server._env_value({"WHISPER_BIND": " 127.0.0.1 "}, "WHISPER_BIND", "0.0.0.0"),
+                         "127.0.0.1")
+        # the value uvicorn.run gets is the module constant, read from the environment at import
+        self.assertEqual(server.WHISPER_BIND, server._env_value(os.environ, "WHISPER_BIND", "0.0.0.0"))
+        for host in ("127.0.0.1", "127.0.1.2", "localhost", "::1", "[::1]"):
+            self.assertTrue(server._is_loopback(host), host)
+        for host in ("0.0.0.0", "::", "192.168.1.50", "gpu-laptop"):
+            self.assertFalse(server._is_loopback(host), host)
+
+    def test_security_warnings_name_the_risk_and_the_log_is_loud(self):
+        self.assertEqual(server._security_warnings("t0ken-t0ken-t0ken", "0.0.0.0"), [])
+        self.assertEqual(server._security_warnings("t0ken-t0ken-t0ken", "127.0.0.1"), [])
+
+        lines = server._security_warnings("", "0.0.0.0")          # unset token on all interfaces: both
+        self.assertEqual(len(lines), 2)
+        self.assertIn("WORKER_TOKEN is empty", lines[0])
+        self.assertIn("open to the whole LAN", lines[1])
+
+        lines = server._security_warnings("", "127.0.0.1")        # loopback-only: one note, no LAN risk
+        self.assertEqual(len(lines), 1)
+        self.assertIn("WORKER_TOKEN is empty", lines[0])
+
+        with patch.object(server, "WORKER_TOKEN", "t0ken-t0ken-t0ken"), \
+             patch.object(server, "WHISPER_BIND", "127.0.0.1"), \
+             self.assertLogs("asr-api", level="INFO") as captured:
+            server._log_security()
+        self.assertTrue(any("bind=127.0.0.1" in line for line in captured.output))
+        self.assertTrue(any("X-Worker-Token required" in line for line in captured.output))
+        self.assertFalse(any("SECURITY:" in line for line in captured.output))
+
+        with patch.object(server, "WORKER_TOKEN", ""), \
+             patch.object(server, "WHISPER_BIND", "0.0.0.0"), \
+             self.assertLogs("asr-api", level="WARNING") as captured:
+            server._log_security()
+        self.assertTrue(any("SECURITY:" in line and "open to the whole LAN" in line
+                            for line in captured.output))
+
+    def test_a_short_token_is_accepted_but_warned_about(self):
+        """Parity with the native worker's ≥16 rule: it says the token is weak, it does not refuse to start."""
+        lines = server._security_warnings("short", "0.0.0.0")
+        self.assertEqual(len(lines), 1)
+        self.assertIn("only 5 characters", lines[0])
+        self.assertIn("native worker refuses", lines[0])
+        self.assertEqual(server._security_warnings("x" * server.MIN_TOKEN_CHARS, "0.0.0.0"), [])
+        self.assertIn("only 15 characters", server._security_warnings("x" * 15, "0.0.0.0")[0])
+
+        with patch.object(server, "WORKER_TOKEN", "short"), \
+             self.assertLogs("asr-api", level="INFO") as captured:
+            server._log_security()
+        self.assertTrue(any("SECURITY:" in line and "only 5 characters" in line for line in captured.output))
+        self.assertTrue(any("X-Worker-Token required" in line for line in captured.output))
+
+        with patch.object(server, "WORKER_TOKEN", "short"):     # still enforced, not silently dropped
+            self.assertEqual(asyncio.run(self.asgi_get("/health"))[0], 401)
+            self.assertEqual(asyncio.run(self.asgi_get("/health", {"X-Worker-Token": "short"}))[0], 200)
+
+    def test_a_token_that_cannot_travel_in_a_header_is_warned_about(self):
+        """A non-ASCII / control-character token can never match a header, so every call would 401 with no
+        explanation. The startup warning names that instead of leaving an unexplainable lockout."""
+        self.assertTrue(server._header_safe("printable-token-0123456789"))
+        self.assertFalse(server._header_safe("café-token-0123456789"))
+        self.assertFalse(server._header_safe("bad\ntoken-0123456789"))
+        self.assertFalse(server._header_safe("tab\tin-token-0123456789"))
+        self.assertEqual(server._security_warnings("printable-token-0123456789", "0.0.0.0"), [])
+        for token in ("café-token-0123456789", "bad\ntoken-0123456789"):
+            lines = server._security_warnings(token, "0.0.0.0")
+            self.assertEqual(len(lines), 1, token)
+            self.assertIn("HTTP header cannot carry", lines[0])
+        with patch.object(server, "WORKER_TOKEN", "café-token-0123456789"), \
+             self.assertLogs("asr-api", level="WARNING") as captured:
+            server._log_security()
+        self.assertTrue(any("SECURITY:" in line and "cannot carry" in line for line in captured.output))
+
+    def test_a_rejected_request_is_logged_once_per_burst_without_the_token(self):
+        """Diagnosis without a flood: method/path/peer once, then one line per window with a count. The header
+        value and the expected token never appear in the log."""
+        with patch.object(server, "WORKER_TOKEN", "s3cret-token-0123456789"):
+            server._auth_log.update(last=0.0, muted=0)
+            with self.assertLogs("asr-api", level="WARNING") as captured:
+                self.assertEqual(asyncio.run(self.asgi_get("/health", {"X-Worker-Token": "wrong"}))[0], 401)
+            line = next(text for text in captured.output if "401 " in text)
+            self.assertIn("GET /health from 127.0.0.1", line)
+            self.assertNotIn("wrong", line)
+            self.assertNotIn("s3cret", line)
+
+            with patch.object(server.log, "warning") as warned:      # the rest of the burst is muted
+                for _ in range(3):
+                    self.assertEqual(asyncio.run(self.asgi_get("/health", {"X-Worker-Token": "wrong"}))[0], 401)
+            self.assertEqual(warned.call_count, 0)
+            self.assertEqual(server._auth_log["muted"], 3)
+
+            server._auth_log["last"] -= server.AUTH_LOG_EVERY_S       # the window opens: one line, with the count
+            with patch.object(server.log, "warning") as warned:
+                asyncio.run(self.asgi_get("/health", {"X-Worker-Token": "wrong"}))
+            self.assertEqual(warned.call_count, 1)
+            self.assertIn("+3 more", warned.call_args[0][0] % warned.call_args[0][1:])
+
+            with patch.object(server.log, "warning") as warned:      # an accepted request logs nothing
+                asyncio.run(self.asgi_get("/health", {"X-Worker-Token": "s3cret-token-0123456789"}))
+            self.assertEqual(warned.call_count, 0)
 
 
 if __name__ == "__main__":

@@ -303,7 +303,9 @@ class TextDownloader:
             textmodels.record_checksums(model_id)
             self._verified.pop(model_id, None)     # done: a later re-download verifies from scratch
             with self._lock:
-                if self._state["status"] == "cancelled":
+                # Only my own run may write the outcome: a stale run that ends after a newer one started would
+                # otherwise report its own failure (or its own `done`) over the download that is running now.
+                if self._run_id != run_id or self._state["status"] == "cancelled":
                     return
                 if not textmodels.installed(model_id):
                     self._state.update(status="failed", finished_at=_now(),
@@ -316,8 +318,10 @@ class TextDownloader:
         except Exception as exc:  # noqa: BLE001 - network, disk, checksum: report it, never crash the worker
             log.warning("text download %s failed: %s: %s", model_id, type(exc).__name__, exc)
             with self._lock:
-                cancelled = self._state["status"] == "cancelled"
-                if not cancelled:
+                if self._run_id != run_id:
+                    # A newer run owns the state now; this failure is old news and must not be reported as theirs.
+                    log.warning("text download %s: ignoring a late failure from an older run", model_id)
+                elif self._state["status"] != "cancelled":
                     self._state.update(status="failed", error=f"{exc}"[:500], finished_at=_now())
         finally:
             with self._lock:

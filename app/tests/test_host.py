@@ -324,6 +324,19 @@ async def test_start_gpu_done_registers_the_gpu_worker_as_default(hg, helper):
     assert [w["name"] for w in listing if w["is_default"]] == [GPU_NAME]
 
 
+async def test_start_gpu_done_gives_the_new_row_the_env_token(hg, helper):
+    """#50 S0 deploy order, handled in code: the row is born carrying WORKER_TOKEN, so the worker can start
+    requiring it without the console answering `auth failed` until the next boot."""
+    from whisper_app.host import GPU_URL
+
+    hg.svc.host.worker_token = "e" * 32
+    helper.alive()
+    helper.status("01mmmmmmmmmmmmmmmmmmmmmmmm", "start_gpu", "done")
+    await hg.svc.host.apply_outcomes()
+    (gpu,) = [r for r in hg.svc.workers.rows() if r["url"] == GPU_URL]
+    assert gpu["token"] == "e" * 32
+
+
 async def test_start_gpu_done_enables_a_disabled_gpu_worker(hg, helper):
     from whisper_app.host import GPU_URL
 
