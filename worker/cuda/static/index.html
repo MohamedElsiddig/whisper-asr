@@ -3,208 +3,199 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Whisper ASR — gpu-laptop</title>
+<title>Whisper ASR — Statistics</title>
 <link rel="stylesheet" href="/static/app.css">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><text y='18' font-size='18'>🎧</text></svg>">
 </head>
 <body class="dark">
 <div class="app">
   <aside class="rail">
-    <div class="brand">
+    <a class="brand" id="brand-link" href="#" target="_blank" rel="noopener" title="Open the Whisper ASR app" aria-label="Open the Whisper ASR app">
       <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M7 8v8M17 8v8M3 11v2M21 11v2"/></svg></div>
-      <div><b>Whisper ASR</b><span>gpu-laptop · RTX 4070</span></div>
+      <div><b>Whisper ASR</b><span id="rail-host">statistics</span></div>
+      <span class="go" aria-hidden="true">↗</span>
+    </a>
+
+    <div class="railsec">
+      <span class="label">This worker</span>
+      <div class="hostbox">
+        <div class="val">OpenAI-compatible</div>
+        <span class="mono" id="endpoint">—</span>
+      </div>
     </div>
-    <nav class="nav">
-      <a href="#/transcribe" data-route="transcribe" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Z"/><path d="M19 11v1a7 7 0 0 1-14 0v-1M12 19v3"/></svg>Transcribe</a>
-      <a href="#/history" data-route="history"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5M12 8v4l3 2"/></svg>History</a>
-      <a href="#/system" data-route="system"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7.5h.01M7 17h.01"/></svg>System</a>
-      <a href="/docs" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m8 9-3 3 3 3M16 9l3 3-3 3M13 5l-2 14"/></svg>API</a>
-    </nav>
+
+    <div class="railsec">
+      <span class="label">Access</span>
+      <div class="authrow" id="auth-row"><i class="dot"></i><span id="auth-text">Checking…</span></div>
+    </div>
+
     <div class="rail-spacer"></div>
-    <div class="hostbox">
-      <span class="label">Endpoint</span>
-      <div class="val">OpenAI-compatible</div>
-      <span class="mono" id="endpoint">—</span>
-    </div>
+    <a class="raillink" id="rail-app-link" href="#" target="_blank" rel="noopener" title="Open the Whisper ASR app">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 3h7v7M21 3l-9 9"/><path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>
+      Open console
+    </a>
+    <!-- U4: no API link. /docs and /openapi.json are behind WORKER_TOKEN and a plain <a> cannot send the
+         X-Worker-Token header, so the link only ever opened a JSON 401. -->
   </aside>
 
   <div class="main">
     <header class="topbar">
-      <h1 id="page-title">Transcribe</h1><span class="crumb" id="page-crumb">/ new</span>
+      <a class="topbrand" id="top-brand" href="#" target="_blank" rel="noopener" aria-label="Open the Whisper ASR app">
+        <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M7 8v8M17 8v8M3 11v2M21 11v2"/></svg></div>
+        <b>Whisper ASR<small id="top-host">statistics</small></b>
+      </a>
+      <h1>Statistics</h1><span class="crumb" id="host-crumb">—</span>
       <div class="grow"></div>
-      <span class="chip" id="model-chip">—</span>
+      <span class="live" id="live-badge" role="status" aria-live="polite" title="The page updates by itself — no refresh needed"><i class="dot"></i><span id="live-text">Live</span></span>
+      <span class="chip" id="model-chip" hidden>—</span>
       <span class="pill" id="health-pill"><i class="dot"></i>checking</span>
-      <button class="btn ghost" id="theme-btn" aria-label="Toggle theme" title="Toggle theme">
+      <button type="button" class="btn ghost wlabel" id="token-btn" aria-expanded="false" aria-controls="token-panel" title="Worker token">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8-8M17 4l3 3-3 3"/></svg>
+        <span>Token</span>
+      </button>
+      <button type="button" class="btn ghost" id="theme-btn" aria-label="Toggle theme" title="Toggle theme">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
       </button>
+
+      <div class="tokenpanel" id="token-panel" hidden role="dialog" aria-labelledby="token-title">
+        <div class="tokenpanel-hd">
+          <h2 id="token-title">Worker token</h2>
+          <button type="button" class="btn ghost" id="token-close" aria-label="Close" title="Close">✕</button>
+        </div>
+        <p class="tokenpanel-note">A token is saved in this browser. Paste a new one to replace it.</p>
+        <label for="token-input">Worker token</label>
+        <input id="token-input" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste the token">
+        <p class="tokenpanel-status" id="token-msg" role="status" aria-live="polite"></p>
+        <div class="tokenpanel-actions">
+          <button type="button" class="btn primary" id="token-save">Save token</button>
+          <button type="button" class="btn quiet" id="token-clear">Forget token</button>
+        </div>
+      </div>
     </header>
 
     <div class="body">
-      <div class="tiles">
-        <div class="card tile">
-          <span class="label">Status</span>
-          <div class="big" id="kpi-status" style="color:var(--muted)">—</div>
-          <div class="sub" id="kpi-status-sub">contacting service</div>
-        </div>
-        <div class="card tile">
-          <span class="label">Throughput</span>
-          <div class="big"><span id="kpi-speed">—</span><small>× realtime</small></div>
-          <div class="sub" id="kpi-speed-sub">median of last 7 jobs</div>
-        </div>
-        <div class="card tile">
-          <span class="label">GPU memory</span>
-          <div class="big"><span id="kpi-vram">—</span><small id="kpi-vram-total"></small></div>
-          <div class="bar"><i id="kpi-vram-bar" style="width:0%"></i></div>
-        </div>
-        <div class="card tile">
-          <span class="label">Audio processed</span>
-          <div class="big"><span id="kpi-audio">0</span><small> min today</small></div>
-          <div class="sub" id="kpi-audio-sub">0 jobs · 0 failed</div>
-        </div>
+      <!-- worker unreachable: last values stay, dimmed, with the time they were true -->
+      <div class="banner" id="banner" hidden>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+        <span class="msg" id="banner-msg">Can't reach the worker.</span>
+        <span class="banner-sub" id="banner-sub"></span>
+        <span class="grow"></span>
+        <button type="button" class="btn" id="retry-btn">Retry now</button>
       </div>
 
-      <div class="runtimebar">
-        <span id="rt-device">cuda · float16</span><span class="sep">|</span>
-        <span id="rt-beam">beam 5 · VAD on</span><span class="sep">|</span>
-        <span id="rt-queue">queue 0 waiting</span><span class="sep hide-sm">|</span>
-        <span class="hide-sm" id="rt-uptime">uptime —</span>
-        <div class="grow"></div>
-        <span id="rt-limits">—</span>
+      <!-- token gate: the worker will not report anything without a token -->
+      <div class="gatewrap" id="gate-wrap" hidden>
+        <section class="card gate" id="gate" aria-labelledby="gate-title">
+          <div class="card-hd">
+            <h2 id="gate-title">Worker token needed</h2>
+            <button type="button" class="btn primary" id="gate-save" disabled>Save token</button>
+          </div>
+          <div class="gatebody">
+            <p>This worker asks for its token before it reports anything. Paste it once — this browser remembers it.</p>
+            <label for="gate-input">Worker token</label>
+            <input id="gate-input" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste the token">
+            <p class="gatemsg" id="gate-msg" role="status" aria-live="polite"></p>
+            <div class="gatehelp">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
+              <span>It's the <code>WORKER_TOKEN</code> set on <span class="mono" id="gate-host">this worker</span>. It stays in this browser only.</span>
+            </div>
+          </div>
+        </section>
       </div>
 
-      <!-- TRANSCRIBE -->
-      <div class="grid" id="view-transcribe">
-        <div class="col">
-          <section class="card">
-            <div class="card-hd">
-              <h3>New transcription</h3>
-              <span class="sub">auto language detect</span>
+      <!-- statistics -->
+      <div class="stack" id="stack">
+        <div class="tiles">
+          <div class="card tile" id="t-throughput">
+            <span class="label">Throughput</span>
+            <div class="big"><span id="kpi-speed">—</span><small>× realtime</small></div>
+            <div class="sub" id="kpi-speed-sub">median of the last 7 finished</div>
+          </div>
+          <div class="card tile">
+            <div class="tile-hd">
+              <span class="label">GPU memory</span>
+              <span class="sub" id="kpi-vram-note" hidden></span>
             </div>
-            <div class="dropzone" id="dropzone">
-              <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 16V4m0 0L7 9m5-5 5 5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></div>
-              <b>Drop a recording here</b>
-              <p>OGG · WAV · M4A · MP3 · FLAC · WEBM</p>
-              <div class="row">
-                <button class="btn primary" id="pick-btn">Choose file</button>
-                <button class="btn" id="rec-btn" title="Record from this device's microphone">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="6"/></svg>
-                  <span id="rec-label">Record</span>
-                </button>
-                <input type="file" id="file-input" accept="audio/*,video/*" hidden>
-              </div>
-              <div class="hint" id="drop-hint">transcribes on the 4070 — audio is deleted afterwards</div>
-            </div>
-          </section>
-
-          <section class="card result">
-            <div class="result-hd">
-              <div class="fileicon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></div>
-              <div style="min-width:0">
-                <div class="fname" id="res-name">No file yet</div>
-                <div class="meta" id="res-meta">drop a recording or pick a file to begin</div>
-              </div>
-              <div style="flex:1"></div>
-              <span class="chip" id="res-state">idle</span>
-            </div>
-            <div class="result-body">
-              <div class="tbox" id="tbox">
-                <div class="empty-state" id="empty-state">
-                  <div>Nothing transcribed in this session yet.</div>
-                  <div class="muted">The transcript appears here in its own script, right-to-left when it should be.</div>
-                </div>
-                <div class="transcript rtl" id="transcript" hidden></div>
-              </div>
-              <div class="stats">
-                <div class="stat"><span class="label">Audio</span><div class="v" id="st-audio">—</div></div>
-                <div class="stat"><span class="label">Processed</span><div class="v" id="st-processed">—</div></div>
-                <div class="stat"><span class="label">Speed</span><div class="v" id="st-speed">—</div></div>
-                <div class="stat"><span class="label">Language</span><div class="v" id="st-lang">—</div></div>
-                <div class="stat"><span class="label">Segments</span><div class="v" id="st-segs">—</div></div>
-              </div>
-            </div>
-            <div class="result-ft">
-              <button class="btn" id="copy-btn" disabled>Copy text</button>
-              <button class="btn" id="txt-btn" disabled>.txt</button>
-              <button class="btn" id="srt-btn" disabled>.srt</button>
-              <button class="btn" id="vtt-btn" disabled>.vtt</button>
-              <div class="grow"></div>
-              <button class="btn primary" id="new-btn">New</button>
-            </div>
-          </section>
+            <div class="big"><span id="kpi-vram">—</span><small id="kpi-vram-total"></small></div>
+            <div class="bar"><i id="kpi-vram-bar" style="width:0%"></i></div>
+          </div>
+          <div class="card tile span2">
+            <span class="label">Audio processed</span>
+            <div class="big"><span id="kpi-audio">—</span><small id="kpi-audio-unit">min today</small></div>
+            <div class="sub" id="kpi-audio-sub">0 jobs · 0 failed</div>
+          </div>
         </div>
 
-        <div class="col">
-          <section class="card">
-            <div class="card-hd"><h3>Processing speed</h3><span class="sub">× realtime</span></div>
-            <div class="chartbox"><svg id="chart" viewBox="0 0 340 92" preserveAspectRatio="none"></svg></div>
-            <div class="legend"><span><i style="background:var(--accent)"></i><span id="chart-now">—</span> now</span><span class="muted" id="chart-peak">no runs recorded yet</span></div>
-          </section>
-
-          <section class="card log">
-            <div class="card-hd"><h3>Request log</h3><span class="sub">newest first</span></div>
-            <div class="wrap">
-              <table>
-                <thead><tr><th>Time</th><th>File</th><th>Audio</th><th>Speed</th><th></th></tr></thead>
-                <tbody id="log-body"><tr><td colspan="5" class="muted">loading…</td></tr></tbody>
-              </table>
+        <section class="card chartcard" id="chartcard" aria-labelledby="h-speed">
+          <div class="card-hd">
+            <h2 id="h-speed">Processing speed</h2>
+            <div class="hd-right">
+              <span class="chip ok" id="chart-state" hidden><i class="dot"></i>transcribing</span>
+              <span class="sub">× realtime</span>
             </div>
-          </section>
-        </div>
-      </div>
+          </div>
+          <div class="chartbox" id="chartbox" tabindex="0" aria-describedby="chart-hint">
+            <svg id="chart" role="img" aria-label="Processing speed">
+              <g id="chart-grid"></g>
+              <g id="chart-finished"></g>
+              <g id="chart-live"></g>
+              <g id="chart-cursor"></g>
+            </svg>
+            <div class="chart-empty" id="chart-empty" hidden>
+              <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="m7 15 4-5 3 3 5-7"/></svg></div>
+              <b>No finished jobs yet</b>
+              <span>Speed appears here after the first transcript.</span>
+            </div>
+            <div class="tt" id="tt" hidden></div>
+            <span class="sr-only" id="chart-hint">Use the left and right arrow keys to inspect a finished job, Escape to clear.</span>
+          </div>
+          <div class="legend" id="legend">
+            <span class="lg" id="lg-main-wrap"><span class="sq" id="lg-sq"></span><span id="lg-main">—</span></span>
+            <span class="grow"></span>
+            <span id="lg-window">no finished jobs yet</span>
+          </div>
+        </section>
 
-      <!-- HISTORY -->
-      <div class="card panel hist" id="view-history" hidden>
-        <div class="card-hd"><h3>History</h3><span class="sub" id="hist-count">—</span></div>
-        <div class="scroll">
-          <table>
-            <thead><tr><th>Time</th><th>File</th><th>Audio</th><th>Processed</th><th>Speed</th><th>Lang</th><th></th></tr></thead>
-            <tbody id="hist-body"><tr><td colspan="7" class="muted">loading…</td></tr></tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- SYSTEM -->
-      <div class="card panel" id="view-system" hidden>
-        <div class="card-hd"><h3>System</h3><span class="sub">live · polled every 5 s</span></div>
-        <div class="scroll">
-          <div class="sysgrid">
-            <div class="syscard">
-              <h4>Service</h4>
-              <dl class="kv">
-                <dt>Health</dt><dd id="sys-health">—</dd>
-                <dt>Model loaded</dt><dd id="sys-loaded">—</dd>
-                <dt>Uptime</dt><dd id="sys-uptime">—</dd>
-                <dt>Queue</dt><dd id="sys-queue">—</dd>
-                <dt>Records kept</dt><dd id="sys-records">—</dd>
+        <section class="card hwcard" aria-labelledby="h-hw">
+          <div class="card-hd"><h2 id="h-hw">Hardware &amp; model</h2></div>
+          <div class="hwgrid">
+            <div class="hwcol">
+              <span class="label">GPU</span>
+              <dl class="kvlist">
+                <dt>Card</dt><dd id="hw-gpu">—</dd>
+                <dt>Free</dt><dd id="hw-free">—</dd>
+                <dt>Utilisation</dt><dd id="hw-util">—</dd>
+                <dt>Temperature</dt><dd id="hw-temp">—</dd>
               </dl>
             </div>
-            <div class="syscard">
-              <h4>Model</h4>
-              <dl class="kv">
-                <dt>Name</dt><dd id="sys-model">—</dd>
-                <dt>Device</dt><dd id="sys-device">—</dd>
-                <dt>Compute</dt><dd id="sys-compute">—</dd>
-                <dt>Beam size</dt><dd id="sys-beam">—</dd>
-                <dt>VAD</dt><dd id="sys-vad">—</dd>
+            <div class="hwcol">
+              <span class="label">Model</span>
+              <dl class="kvlist">
+                <dt>Name</dt><dd id="hw-model">—</dd>
+                <dt>Device</dt><dd id="hw-device">—</dd>
+                <dt>Decoding</dt><dd id="hw-decode">—</dd>
+                <dt>Loaded in VRAM</dt><dd id="hw-loaded">—</dd>
+                <dt>Max upload</dt><dd id="hw-cap">—</dd>
               </dl>
             </div>
-            <div class="syscard">
-              <h4>GPU</h4>
-              <dl class="kv">
-                <dt>Card</dt><dd id="sys-gpu">—</dd>
-                <dt>VRAM used</dt><dd id="sys-vram">—</dd>
-                <dt>Utilisation</dt><dd id="sys-util">—</dd>
-                <dt>Temperature</dt><dd id="sys-temp">—</dd>
-                <dt>Upload cap</dt><dd id="sys-cap">—</dd>
+            <div class="hwcol">
+              <span class="label">Runtime</span>
+              <dl class="kvlist">
+                <dt>Queue</dt><dd id="hw-queue">—</dd>
+                <dt>Uptime</dt><dd id="hw-uptime">—</dd>
+                <dt>Records kept</dt><dd id="hw-records">—</dd>
+                <dt>Idle unload</dt><dd id="hw-idle">—</dd>
+                <dt>Models installed</dt><dd id="hw-models">—</dd>
               </dl>
             </div>
           </div>
-        </div>
+        </section>
       </div>
     </div>
   </div>
 </div>
-<div class="toast" id="toast"></div>
+<p class="sr-only" id="sr-status" role="status" aria-live="polite"></p>
+<div class="toast" id="toast" aria-hidden="true"></div>
 <script src="/static/app.js"></script>
 </body>
 </html>

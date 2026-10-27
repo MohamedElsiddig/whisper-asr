@@ -7,7 +7,8 @@
 > `Remove from disk`), the **live-refresh fixes** (`eec4f40`) and the app-side chord work of `b50bfff` +
 > `710262e` (a solo F-key is accepted; `Ctrl+Print` is valid; the key inside a modifier chord is normalised
 > before the installer sees it).
-> **CUDA worker** `whisper-asr-api` = **`e2e08c3b36d5`**, created **2026-10-26 20:58:12 +04**, healthy on `:9000`,
+> **CUDA worker** `whisper-asr-api` = **`aa413e79…`**, created **2026-10-27 15:10:58 +04**, restarted **18:01:27 +04**
+> (dashboard #53, below), healthy on `:9000`,
 > `restart: unless-stopped`, bind-mounted from `worker/cuda/` (its code is only re-read by a new process).
 > `/health` at 02:15: `workers_ready 1`, `online true`, `backend cuda`, `model large-v3-turbo`,
 > **`model_loaded false`** (`loaded_model null`), `busy false`, 8.0 GB card; it still runs
@@ -37,6 +38,39 @@
 > docs · **`145b057` all Settings pickers · `b50bfff` immediate rebind + solo F-keys · `86794e6` rebind through
 > the helper's environment** · `710262e` chord-validator alignment + grab release on uninstall ·
 > `ccc3a0f` the redeploy-after-every-stage rule.
+
+## #53 — the worker's own dashboard is statistics-only (2026-10-27, DONE and live)
+
+Owner order: the page at `http://<host>:9000/` keeps **statistics only**, the logo opens the app, the worker token is
+**required**, and processing speed refreshes at **2 Hz**. Change number is **#53** — the designer filed it as #45,
+but #45 was already the P8 pill/bubble pass.
+
+- **Live now:** throughput (median × realtime, plus `● N× live` while a job runs), GPU memory (dimmed and dated once
+  the cached sample is older than 30 s), audio processed today, the processing-speed chart (0.5 s tick, live point
+  one slot right of history, `last N finished jobs`, never an invented point) and one **Hardware & model** card.
+  **Removed:** drop zone/upload, mic recording, the request log and job rows, History/Transcribe views, exports and
+  the whole `#/` router — transcription is the app at `:8010`.
+- **Brand/rail →** `http://<hostname>:8010/` in a new tab (`?app=…` override is remembered). The `/docs` link was
+  dropped: `/docs` is token-protected and a plain link cannot send the header.
+- **Token:** a gate on first load, `localStorage["whisper-asr-worker-token"]`, `X-Worker-Token` on every call, never
+  in a URL, a log line or the console. A wrong paste is refused in place (toast + inline copy) and **never
+  overwrites a working token**; a 401 for a credential that is no longer current is ignored.
+- **API (`worker/cuda/server.py`, additive only):** `/api/stats` gained `active` (in-flight `phase`, `audio_s`,
+  `done_s`, `elapsed_s`, `speed`, `sampled_at`), `gpu` (last **cached** block, may be `null`), `gpu_sampled_at`,
+  `loaded_models`, `queue`, `uptime_s`; `series` is now **30** jobs. `/api/stats` never spawns `nvidia-smi`, and the
+  access log drops only `GET`+`200` on `/api/stats` and `/api/system` (every 4xx/5xx and every other path still logs).
+- **Deploy:** `static/` is bind-mounted (a reload is enough); `server.py` needs `docker restart whisper-asr-api` —
+  never `docker compose up` in `worker/cuda/` (it would drop `WORKER_TOKEN`). Deployed by restart, container
+  `aa413e79…` created 15:10:58 +04 / started 18:01:27 +04, `restarts 0`; `/health` without the token = **401**, the
+  app's worker row = `ready` (5–7 ms). The baked `whisper-asr-api:local` image still carries the old page and
+  `server.py`; a rebuild on the GPU box bakes this stage.
+- **Verified:** worker suite **210 tests OK**; live — **39 `/api/stats` + 2 `/api/system` in 20 s** (2/s, no
+  `/api/jobs`, no `/health`), live-layer update median **500 ms**, idle chart **0 writes in 5 s**, a real Arabic job
+  returned 200 with `active` `loading → transcribing → null` and `series` +1, log quiet through 30 s of polling (a
+  401 still logs), 390×844 and 2560×1440 at 2× in light and dark with no overflow and no page errors. Independent QA
+  and code review: **no Criticals**. Test jobs were deleted afterwards (worker back to 4 records, 2 today).
+- **Design record:** `design/dashboard/spec-stats-only.md`, `mockups/53-stats-only.html`, `review/53/`, and the
+  2026-10-27 entry in `design/dashboard/decisions.md`.
 
 ## Track A — model residency (`#48` + the built-in `#47f`): DONE and live
 

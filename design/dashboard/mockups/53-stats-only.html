@@ -1,0 +1,670 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Worker dashboard — statistics only (change 45)</title>
+<style>
+/* ============================================================
+   whisper-asr worker dashboard — change #53 "statistics only"
+   Tokens, type and primitives are copied verbatim from the shipped
+   worker/cuda/static/app.css so this is the same product, not a new one.
+   ============================================================ */
+@import url("assets/fonts.css");
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+[hidden] { display: none !important; }   /* every layout rule below sets display, so hidden needs the hint */
+
+body {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #f1f3f6;
+  --border: #e3e6ec;
+  --border-strong: #d3d8e2;
+  --text: #0e1626;
+  --muted: #5f6b80;   /* 5.4:1 on --surface, 4.8:1 on --surface-2 — #667085 fell just under 4.5 there */
+  --muted-2: #8b95a7;
+  --accent: #2563eb;
+  --accent-soft: #eef4ff;
+  --accent-line: #c7dbff;
+  --ok: #12855b;
+  --ok-ink: #0f6c4a;   /* green as text: 5.8:1 on --ok-soft, 5.3:1 on --bg (--ok alone is 4.18:1) */
+  --ok-soft: #e7f7f0;
+  --warn: #b45309;
+  --warn-soft: #fdf3e7;
+  --bad: #b42318;
+  --bad-soft: #fdeceb;
+  --shadow: 0 1px 2px rgba(16,24,40,.05), 0 8px 24px -12px rgba(16,24,40,.14);
+  font-family: Inter, 'Noto Sans Arabic', system-ui, -apple-system, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  font-size: 14px;
+}
+body.dark {
+  --bg: #0b0e14;
+  --surface: #121722;
+  --surface-2: #171d2a;
+  --border: #232a38;
+  --border-strong: #2e3748;
+  --text: #e8edf6;
+  --muted: #94a2b8;
+  --muted-2: #6f7d92;
+  --accent: #7aa7ff;
+  --accent-soft: #16233c;
+  --accent-line: #2b3f63;
+  --ok: #34d399;
+  --ok-ink: #34d399;
+  --ok-soft: #10261f;
+  --warn: #fbbf24;
+  --warn-soft: #2a2113;
+  --bad: #f87171;
+  --bad-soft: #2a1516;
+  --shadow: 0 1px 2px rgba(0,0,0,.4), 0 12px 32px -18px rgba(0,0,0,.8);
+}
+
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); }
+.card-hd { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+.card-hd h2, .card-hd h3 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: .2px; }
+.card-hd .sub { font-size: 12px; color: var(--muted); }
+.hd-right { display: flex; align-items: center; gap: 10px; }
+
+.btn { appearance: none; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; font-weight: 550; padding: 8px 12px; border-radius: 9px; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; text-decoration: none; }
+.btn:hover:not(:disabled) { border-color: var(--accent-line); }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+body.dark .btn.primary { color: #07101f; }
+.btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+.btn.ghost:hover { background: var(--surface-2); }
+.btn svg { width: 14px; height: 14px; }
+.btn.sm { padding: 6px 10px; font-size: 12px; }
+
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: 11.5px; font-weight: 550; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chip.accent { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
+.chip.ok { background: var(--ok-soft); border-color: transparent; color: var(--ok-ink); }
+
+.pill { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; padding: 6px 11px; border-radius: 999px; background: var(--ok-soft); color: var(--ok-ink); white-space: nowrap; }
+.pill.bad { background: var(--bad-soft); color: var(--bad); }
+.pill.warn { background: var(--warn-soft); color: var(--warn); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+.muted { color: var(--muted); }
+.mono { font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace; font-size: 11.5px; }
+.label { font-size: 10.5px; letter-spacing: .5px; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.num { font-variant-numeric: tabular-nums; }
+
+.bar { height: 6px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
+.bar > i { display: block; height: 100%; border-radius: 99px; background: var(--accent); }
+
+/* ---------------- shell ---------------- */
+.app { display: grid; grid-template-columns: 232px minmax(0,1fr); height: 100vh; }
+
+.rail { border-right: 1px solid var(--border); background: var(--surface); display: flex; flex-direction: column; padding: 16px 12px; gap: 2px; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 16px; border-radius: 10px; color: inherit; text-decoration: none; }
+.brand:hover b { color: var(--accent); }
+.brand .go { margin-left: auto; opacity: 0; color: var(--accent); font-size: 12px; transition: opacity .12s; }
+.brand:hover .go, .brand:focus-visible .go { opacity: 1; }
+.mark { width: 30px; height: 30px; border-radius: 9px; background: linear-gradient(145deg,#2563eb,#7c3aed); display: grid; place-items: center; flex: none; }
+.mark svg { width: 16px; height: 16px; stroke: #fff; }
+.brand b { font-size: 13.5px; letter-spacing: -.1px; display: block; }
+.brand span { font-size: 10.5px; color: var(--muted); letter-spacing: .3px; }
+.railsec { display: flex; flex-direction: column; gap: 6px; padding: 0 2px; }
+.railsec + .railsec { margin-top: 14px; }
+.railsec > .label { padding-left: 4px; }
+.hostbox { border: 1px solid var(--border); border-radius: 11px; padding: 10px 11px; background: var(--surface-2); }
+.hostbox .val { font-size: 11.5px; font-weight: 600; }
+.hostbox .mono { color: var(--muted); display: block; margin-top: 2px; word-break: break-all; }
+.authrow { display: flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 550; color: var(--muted); padding: 2px 4px; }
+.authrow.ok { color: var(--ok-ink); }
+.authrow.warn { color: var(--warn); }
+.rail-spacer { flex: 1; }
+.raillink { display: flex; align-items: center; gap: 7px; padding: 7px 6px; border-radius: 8px; color: var(--muted); text-decoration: none; font-size: 12px; font-weight: 550; }
+.raillink:hover { background: var(--surface-2); color: var(--text); }
+.raillink svg { width: 13px; height: 13px; }
+
+.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.topbar { height: 60px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 22px; border-bottom: 1px solid var(--border); background: var(--surface); position: relative; }
+.topbar h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: -.2px; }
+.topbar .crumb { font-size: 12px; color: var(--muted); }
+.topbar .grow { flex: 1; }
+.topbar .topbrand { display: none; }
+.sampletag { font-size: 9.5px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; color: var(--muted); border: 1px dashed var(--border-strong); border-radius: 6px; padding: 3px 6px; }
+
+.live { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; color: var(--ok-ink); white-space: nowrap; }
+.live .dot { width: 6px; height: 6px; }
+.live.paused { color: var(--muted); }
+.live.bad { color: var(--bad); }
+
+.btn:focus-visible, .brand:focus-visible, .raillink:focus-visible, input:focus-visible, .topbar button:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+
+/* token popover (only in the working state — quiet change / forget) */
+.tokenpanel { position: absolute; top: calc(100% + 8px); right: 22px; z-index: 30; width: min(336px, calc(100vw - 28px)); display: flex; flex-direction: column; gap: 9px; padding: 14px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: var(--shadow); }
+.tokenpanel-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tokenpanel-hd h2 { margin: 0; font-size: 12.5px; font-weight: 600; }
+.tokenpanel-hd .btn { padding: 2px 7px; font-size: 11px; }
+.tokenpanel p { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
+.tokenpanel label { font-size: 10.5px; letter-spacing: .5px; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.tokenpanel input { width: 100%; font: inherit; font-size: 12.5px; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text); }
+.tokenpanel-foot { display: flex; align-items: center; gap: 8px; }
+.tokenpanel .forget { appearance: none; border: 0; background: none; color: var(--muted); font: inherit; font-size: 11.5px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; padding: 0; margin-left: auto; }
+.tokenpanel .forget:hover { color: var(--bad); }
+
+.body { flex: 1; min-height: 0; padding: 18px 22px 20px; display: flex; flex-direction: column; gap: 14px; overflow: auto; }
+.stack { width: 100%; max-width: 2000px; margin: auto auto; display: flex; flex-direction: column; gap: 14px; }
+
+/* ---------------- KPI strip ---------------- */
+.tiles { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 14px; flex: none; }
+.tile { padding: 17px 20px 18px; }
+.tile .label { display: block; margin-bottom: 7px; }
+.tile .big { font-size: 38px; font-weight: 600; letter-spacing: -1px; font-variant-numeric: tabular-nums; line-height: 1.05; }
+.tile .big small { font-size: 13px; color: var(--muted); font-weight: 500; letter-spacing: 0; margin-left: 3px; }
+.tile .sub { font-size: 11.5px; color: var(--muted); margin-top: 6px; display: flex; align-items: center; gap: 6px; }
+.tile .bar { margin-top: 9px; height: 5px; }
+.tile.live-on .big { color: var(--ok); }
+.tile .sub .dot { width: 5px; height: 5px; }
+
+/* ---------------- speed ---------------- */
+/* the chart is the hero on a 2K monitor and must still fit an 800/900-tall laptop */
+.chartcard { height: clamp(320px, 42vh, 700px); display: flex; flex-direction: column; flex: none; }
+.chartcard.is-empty { height: 300px; }
+.chartbox { flex: 1; min-height: 0; padding: 14px 18px 0; position: relative; }
+.chartbox svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.legend { display: flex; gap: 14px; font-size: 11.5px; color: var(--muted); padding: 6px 16px 14px; align-items: center; }
+.legend .lg { display: inline-flex; align-items: center; gap: 6px; }
+.legend .sq { width: 8px; height: 8px; border-radius: 2px; background: var(--accent); display: inline-block; }
+.legend .lg-live { color: var(--ok-ink); font-weight: 600; }
+.legend .lg-live .dot { width: 7px; height: 7px; }
+.legend .grow { flex: 1; }
+
+/* chart empty state (no finished jobs yet) */
+.chart-empty { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 4px; text-align: center; pointer-events: none; }
+.chart-empty .ico { width: 44px; height: 44px; border-radius: 11px; background: var(--surface-2); border: 1px solid var(--border); display: grid; place-items: center; color: var(--muted); margin-bottom: 6px; }
+.chart-empty .ico svg { width: 20px; height: 20px; }
+.chart-empty b { font-size: 15px; font-weight: 600; color: var(--text); }
+.chart-empty span { font-size: 12.5px; color: var(--muted); max-width: 38ch; line-height: 1.55; }
+
+/* chart hover tooltip */
+.tt { position: absolute; z-index: 5; pointer-events: none; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 9px; box-shadow: var(--shadow); padding: 7px 10px; font-size: 11.5px; line-height: 1.5; white-space: nowrap; transform: translate(-50%, -100%); }
+.tt b { font-variant-numeric: tabular-nums; }
+.tt .k { color: var(--muted); }
+
+/* ---------------- hardware card (one card, three columns) ---------------- */
+.hwcard { flex: none; }
+.hwgrid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); }
+.hwcol { padding: 12px 18px 10px; min-width: 0; }
+.hwcol + .hwcol { border-left: 1px solid var(--border); }
+.hwcol > .label { display: block; margin-bottom: 2px; }
+.kvlist { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 0; padding: 0; }
+.kvlist dt, .kvlist dd { margin: 0; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 12.5px; display: flex; align-items: center; min-width: 0; }
+.kvlist dt { color: var(--muted); }
+.kvlist dd { justify-content: flex-end; font-weight: 550; font-variant-numeric: tabular-nums; text-align: right; padding-left: 12px; }
+.kvlist dt:last-of-type, .kvlist dd:last-of-type { border-bottom: 0; }
+.kvlist dd .bar { width: 84px; margin-left: 10px; height: 5px; }
+
+/* ---------------- banner (worker unreachable) ---------------- */
+.banner { display: flex; align-items: center; gap: 10px; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--warn); background: var(--warn-soft); color: var(--warn); font-size: 12.5px; font-weight: 550; flex: none; }
+.banner .msg { color: var(--text); font-weight: 500; }
+.banner .msg b { font-weight: 600; }
+.banner .grow { flex: 1; }
+
+/* stale values keep their place but stop claiming to be live */
+.stale .tile .big, .stale .stale .legend, .stale .kvlist dd, .stale .tile .sub { opacity: .55; }
+
+/* ---------------- token gate ---------------- */
+.gatewrap { flex: 1; display: grid; place-items: center; min-height: 0; }
+.gate { width: min(520px, 100%); }
+.gate .card-hd { border-bottom: 1px solid var(--border); padding: 14px 18px; }
+.gate .card-hd h2 { font-size: 14px; }
+.gatebody { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 8px; }
+.gatebody p { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
+.gatebody label { font-size: 10.5px; letter-spacing: .5px; text-transform: uppercase; color: var(--muted); font-weight: 600; margin-top: 4px; }
+.gatebody input { width: 100%; font: inherit; font-size: 13px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text); }
+.gatebody input::placeholder { color: var(--muted-2); }
+.gatemsg { font-size: 12px; font-weight: 550; min-height: 0; }
+.gatemsg.bad { color: var(--bad); }
+.gatemsg:empty { display: none; }
+.gatehelp { display: flex; gap: 8px; align-items: flex-start; border-top: 1px solid var(--border); padding-top: 12px; margin-top: 6px; }
+.gatehelp svg { width: 14px; height: 14px; flex: none; color: var(--muted); margin-top: 2px; }
+.gatehelp span { font-size: 11.5px; line-height: 1.5; color: var(--muted); }
+.gate.invalid input { border-color: var(--bad); }
+.gatehelp code { font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace; font-size: 11px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px; }
+
+/* ---------------- phone ---------------- */
+@media (max-width: 900px) {
+  body { overflow: auto; }
+  .app { grid-template-columns: minmax(0,1fr); height: auto; min-height: 100vh; }
+  .rail { display: none; }
+  .main { min-height: 100vh; }
+  .topbar { height: 54px; padding: 0 14px; gap: 8px; }
+  .topbar .crumb, .topbar .sampletag, .topbar .chip { display: none; }
+  .topbar h1 { display: none; }
+  .topbar .topbrand { display: flex; align-items: center; gap: 8px; text-decoration: none; color: inherit; min-width: 0; }
+  .topbar .topbrand .mark { width: 26px; height: 26px; border-radius: 8px; }
+  .topbar .topbrand .mark svg { width: 14px; height: 14px; }
+  .topbar .topbrand b { font-size: 12.5px; letter-spacing: -.1px; white-space: nowrap; }
+  .topbar .topbrand small { display: block; font-size: 9.5px; color: var(--muted); letter-spacing: .2px; }
+  .topbar .live { display: none; }   /* the health pill carries the state on a phone */
+  .topbar .btn.ghost.wlabel span { display: none; }
+  .tokenpanel { right: 12px; }
+  .body { padding: 12px; gap: 12px; overflow: visible; }
+  .stack { max-width: none; margin: 0; gap: 12px; }
+  .tiles { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; }
+  .tile { padding: 12px 13px 13px; }
+  .tile .big { font-size: 24px; letter-spacing: -.6px; }
+  .tile .big small { font-size: 11.5px; }
+  .tile .sub { font-size: 11px; }
+  .tile.span2 { grid-column: span 2; }
+  .chartcard { height: auto; min-height: 0; }
+  .chartbox { height: 190px; flex: none; padding: 8px 12px 0; }
+  .legend { padding: 4px 12px 12px; gap: 10px; font-size: 11px; flex-wrap: wrap; }
+  .hwgrid { grid-template-columns: minmax(0,1fr); }
+  .hwcol + .hwcol { border-left: 0; border-top: 1px solid var(--border); }
+  .hwcol { padding: 10px 14px 8px; }
+  .kvlist { padding: 4px 14px 10px; }
+  .kvlist dt, .kvlist dd { font-size: 12px; padding: 7px 0; }
+  .gatewrap { place-items: start center; padding-top: 24px; }
+  .banner { flex-wrap: wrap; }
+}
+</style>
+</head>
+<body class="dark">
+<div class="app">
+
+  <!-- ================= RAIL ================= -->
+  <aside class="rail">
+    <a class="brand" href="http://localhost:8010/" target="_blank" rel="noopener" title="Open the Whisper ASR console (this host, port 8010)">
+      <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M7 8v8M17 8v8M3 11v2M21 11v2"/></svg></div>
+      <div><b>Whisper ASR</b><span>gpu-laptop · RTX 4070</span></div>
+      <span class="go" aria-hidden="true">↗</span>
+    </a>
+
+    <div class="railsec">
+      <span class="label">This worker</span>
+      <div class="hostbox">
+        <div class="val">OpenAI-compatible</div>
+        <span class="mono">gpu-laptop:9000/v1</span>
+      </div>
+    </div>
+
+    <div class="railsec">
+      <span class="label">Access</span>
+      <div class="authrow ok" id="auth-row"><i class="dot"></i><span>Token saved</span></div>
+    </div>
+
+    <div class="rail-spacer"></div>
+    <a class="raillink" href="http://localhost:8010/" target="_blank" rel="noopener">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 3h7v7M21 3l-9 9"/><path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>
+      Open console
+    </a>
+    <a class="raillink" href="/docs" target="_blank" rel="noopener">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m8 9-3 3 3 3M16 9l3 3-3 3M13 5l-2 14"/></svg>
+      API reference
+    </a>
+  </aside>
+
+  <!-- ================= MAIN ================= -->
+  <div class="main">
+    <header class="topbar">
+      <a class="topbrand" href="http://localhost:8010/" target="_blank" rel="noopener" aria-label="Open the Whisper ASR console">
+        <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M7 8v8M17 8v8M3 11v2M21 11v2"/></svg></div>
+        <b>Whisper ASR<small>gpu-laptop</small></b>
+      </a>
+      <h1>Statistics</h1><span class="crumb">gpu-laptop</span>
+      <span class="sampletag" title="Every number on this page is sample data">sample data</span>
+      <div class="grow"></div>
+      <span class="live" id="live"><i class="dot"></i><span>Live</span></span>
+      <span class="chip" id="model-chip">large-v3-turbo · float16</span>
+      <span class="pill" id="pill"><i class="dot"></i>Healthy · 41 °C</span>
+      <button class="btn ghost wlabel" id="token-btn" aria-expanded="false" aria-controls="token-panel" title="Worker token">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8-8M17 4l3 3-3 3"/></svg>
+        <span>Token</span>
+      </button>
+      <button class="btn ghost" aria-label="Toggle theme" title="Toggle theme">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+      </button>
+
+      <div class="tokenpanel" id="token-panel" hidden role="dialog" aria-labelledby="tp-title">
+        <div class="tokenpanel-hd">
+          <h2 id="tp-title">Worker token</h2>
+          <button class="btn ghost" aria-label="Close">✕</button>
+        </div>
+        <p>A token is saved in this browser. Paste a new one to replace it.</p>
+        <label for="tok2">Worker token</label>
+        <input id="tok2" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste the token">
+        <div class="tokenpanel-foot">
+          <button class="btn primary sm">Save token</button>
+          <button class="forget">Forget token</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="body" id="body">
+      <!-- banner: only in the unreachable state -->
+      <div class="banner" id="banner" hidden>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+        <span class="msg" id="banner-msg">Can't reach the worker — showing values from <b>14:02:11</b>.</span>
+        <span class="grow"></span>
+        <button class="btn sm">Retry now</button>
+      </div>
+
+      <!-- ---------------- token gate ---------------- -->
+      <div class="gatewrap" id="gate" hidden>
+        <section class="card gate" aria-labelledby="gate-title">
+          <div class="card-hd">
+            <h2 id="gate-title">Worker token needed</h2>
+            <button class="btn primary" id="gate-save" disabled>Save token</button>
+          </div>
+          <div class="gatebody">
+            <p>This worker asks for its token before it reports anything. Paste it once — this browser remembers it.</p>
+            <label for="tok1">Worker token</label>
+            <input id="tok1" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste the token">
+            <p class="gatemsg" id="gate-msg" role="status" aria-live="polite"></p>
+            <div class="gatehelp">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
+              <span>It's the <code>WORKER_TOKEN</code> set on gpu-laptop. It stays in this browser only.</span>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- ---------------- statistics ---------------- -->
+      <div class="stack" id="stack">
+      <div class="tiles" id="tiles">
+        <div class="card tile" id="t-throughput">
+          <span class="label">Throughput</span>
+          <div class="big"><span id="k-speed">12.4</span><small>× realtime</small></div>
+          <div class="sub" id="k-speed-sub">median of the last 7 finished</div>
+        </div>
+        <div class="card tile" id="t-vram">
+          <span class="label">GPU memory</span>
+          <div class="big"><span id="k-vram">2.4</span><small id="k-vram-total">/ 8.0 GB</small></div>
+          <div class="bar"><i id="k-vram-bar" style="width:30%"></i></div>
+        </div>
+        <div class="card tile span2" id="t-audio">
+          <span class="label">Audio processed</span>
+          <div class="big"><span id="k-audio">92.4</span><small>min today</small></div>
+          <div class="sub" id="k-audio-sub">14 jobs · 0 failed</div>
+        </div>
+      </div>
+
+      <section class="card chartcard" aria-labelledby="h-speed">
+        <div class="card-hd">
+          <h2 id="h-speed">Processing speed</h2>
+          <div class="hd-right">
+            <span class="chip ok" id="chart-state" hidden><i class="dot"></i>transcribing</span>
+            <span class="sub">× realtime</span>
+          </div>
+        </div>
+        <div class="chartbox" id="chartbox">
+          <svg id="chart" role="img" aria-label="Processing speed of the last 24 finished jobs; latest 12.4× realtime, peak 21.7×"></svg>
+          <div class="chart-empty" id="chart-empty" hidden>
+            <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="m7 15 4-5 3 3 5-7"/></svg></div>
+            <b>No finished jobs yet</b>
+            <span>Speed appears here after the first transcript.</span>
+          </div>
+          <div class="tt" id="tt" hidden></div>
+        </div>
+        <div class="legend" id="legend">
+          <span class="lg"><span class="sq"></span><span id="lg-main">12.4× latest</span></span>
+          <span class="grow"></span>
+          <span class="muted" id="lg-window">peak 21.7× · last 24 finished jobs</span>
+        </div>
+      </section>
+
+      <section class="card hwcard" aria-labelledby="h-hw">
+        <div class="card-hd"><h2 id="h-hw">Hardware &amp; model</h2></div>
+        <div class="hwgrid">
+          <div class="hwcol">
+            <span class="label">GPU</span>
+            <dl class="kvlist">
+              <dt>Card</dt><dd id="g-name">NVIDIA RTX 4070</dd>
+              <dt>Free</dt><dd id="g-free">5.6 GB</dd>
+              <dt>Utilisation</dt><dd id="g-util">27 %</dd>
+              <dt>Temperature</dt><dd id="g-temp">41 °C</dd>
+            </dl>
+          </div>
+          <div class="hwcol">
+            <span class="label">Model</span>
+            <dl class="kvlist">
+              <dt>Name</dt><dd id="m-name">large-v3-turbo</dd>
+              <dt>Device</dt><dd id="m-device">cuda · float16</dd>
+              <dt>Decoding</dt><dd id="m-decode">beam 5 · VAD on</dd>
+              <dt>Loaded in VRAM</dt><dd id="m-loaded">2 of 3</dd>
+              <dt>Max upload</dt><dd id="m-cap">200 MB</dd>
+            </dl>
+          </div>
+          <div class="hwcol">
+            <span class="label">Runtime</span>
+            <dl class="kvlist">
+              <dt>Queue</dt><dd id="m-queue">0 waiting</dd>
+              <dt>Uptime</dt><dd id="m-up">3 h 12 m</dd>
+              <dt>Records kept</dt><dd id="m-records">37</dd>
+              <dt>Idle unload</dt><dd id="m-idle">after 10 min</dd>
+              <dt>Models installed</dt><dd id="m-models">3</dd>
+            </dl>
+          </div>
+        </div>
+      </section>
+      </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ---------------- sample data (labelled SAMPLE on every sheet) ---------------- */
+const SERIES = [
+  { t: "09:12", name: "clip20.ogg", speed: 7.2, audio: 20 },
+  { t: "09:31", name: "voice-note-03.m4a", speed: 9.4, audio: 96 },
+  { t: "09:48", name: "meeting-part-1.m4a", speed: 11.8, audio: 512 },
+  { t: "10:05", name: "clip07.ogg", speed: 8.6, audio: 34 },
+  { t: "10:21", name: "interview-a.wav", speed: 12.1, audio: 734 },
+  { t: "10:44", name: "readme-demo.ogg", speed: 14.7, audio: 62 },
+  { t: "11:02", name: "call-2026-10-27.m4a", speed: 10.2, audio: 388 },
+  { t: "11:19", name: "lecture-07.mp3", speed: 13.6, audio: 1420 },
+  { t: "11:40", name: "clip12.ogg", speed: 16.4, audio: 28 },
+  { t: "12:03", name: "standup.m4a", speed: 12.9, audio: 411 },
+  { t: "12:26", name: "clip15.ogg", speed: 9.8, audio: 44 },
+  { t: "12:51", name: "arabic-dictation-01.webm", speed: 11.2, audio: 118 },
+  { t: "13:08", name: "meeting-part-2.m4a", speed: 15.3, audio: 596 },
+  { t: "13:24", name: "podcast-ep12.mp3", speed: 18.1, audio: 1830 },
+  { t: "13:39", name: "clip19.ogg", speed: 13.4, audio: 31 },
+  { t: "13:47", name: "voice-note-04.m4a", speed: 10.6, audio: 87 },
+  { t: "13:58", name: "interview-b.wav", speed: 12.8, audio: 702 },
+  { t: "14:06", name: "clip22.ogg", speed: 14.2, audio: 39 },
+  { t: "14:15", name: "meeting-part-3.m4a", speed: 17.6, audio: 668 },
+  { t: "14:33", name: "podcast-ep13.mp3", speed: 21.7, audio: 2014 },
+  { t: "14:51", name: "clip24.ogg", speed: 9.9, audio: 26 },
+  { t: "15:04", name: "voice-note-05.m4a", speed: 11.4, audio: 91 },
+  { t: "15:18", name: "call-2026-10-27-b.m4a", speed: 12.0, audio: 455 },
+  { t: "15:31", name: "clip26.ogg", speed: 12.4, audio: 33 },
+];
+const LIVE = { speed: 6.6, audio: 742, name: "meeting-part-4.m4a", t: "now" };
+
+const q = new URLSearchParams(location.search);
+const theme = q.get("theme") === "dark" ? "dark" : "light";
+const state = q.get("state") || "idle";   // idle | gate | rejected | unreachable | empty | live
+document.body.className = theme;
+
+const $ = (id) => document.getElementById(id);
+const el = (id) => $(id);
+
+/* ---------------- state switching (the real app has these as live states) ---------------- */
+function applyState() {
+  const gate = state === "gate" || state === "rejected";
+  $("gate").hidden = !gate;
+  $("stack").hidden = gate;
+  $("token-btn").hidden = gate;
+  if (gate) {
+    const rejected = state === "rejected";
+    $("gate-title").textContent = rejected ? "Token rejected" : "Worker token needed";
+    $("gate-save").textContent = rejected ? "Try again" : "Save token";
+    $("gate-msg").className = "gatemsg" + (rejected ? " bad" : "");
+    $("gate-msg").textContent = rejected
+      ? "That token was not accepted. Check WORKER_TOKEN on the worker and paste it again."
+      : "";
+    document.querySelector(".gate").classList.toggle("invalid", rejected);
+    $("pill").className = "pill " + (rejected ? "bad" : "warn");
+    $("pill").innerHTML = `<i class="dot"></i>${rejected ? "Token rejected" : "Token needed"}`;
+    $("live").hidden = true;      // not polling at all: no "live" claim to make
+    $("model-chip").hidden = true;
+    $("auth-row").className = "authrow warn";
+    $("auth-row").querySelector("span").textContent = rejected ? "Token rejected" : "Token needed";
+  }
+  if (state === "paused") {
+    $("live").className = "live paused";
+    $("live").innerHTML = '<i class="dot"></i><span>Paused</span>';
+  }
+  if (state === "unreachable") {
+    $("banner").hidden = false;
+    $("pill").className = "pill bad";
+    $("pill").innerHTML = '<i class="dot"></i>Unreachable';
+    $("live").hidden = true;
+    $("banner-msg").innerHTML = "Can't reach the worker — showing values from <b>14:02:11</b>. Retrying every 2 s.";
+    $("body").classList.add("stale");
+  }
+  if (state === "empty") {
+    $("k-speed").textContent = "—";
+    $("k-speed-sub").textContent = "no finished jobs yet";
+    $("k-audio").textContent = "0.0";
+    $("k-audio-sub").textContent = "0 jobs · 0 failed";
+    $("chart-state").hidden = true;
+    $("chart-empty").hidden = false;
+    $("legend").hidden = true;
+    document.querySelector(".chartcard").classList.add("is-empty");
+  }
+  if (state === "live") {
+    $("k-speed").textContent = LIVE.speed.toFixed(1);
+    $("k-speed-sub").innerHTML = '<i class="dot" style="color:var(--ok)"></i>live now · 12.4× median';
+    $("t-throughput").classList.add("live-on");
+    $("chart-state").hidden = false;
+    $("lg-main").innerHTML = '<span class="dot"></span>' + LIVE.speed.toFixed(1) + "× live";
+    $("lg-main").parentElement.classList.add("lg-live");
+    $("lg-main").parentElement.querySelector(".sq").style.display = "none";
+    $("m-queue").textContent = "1 running · 0 waiting";
+  }
+}
+
+/* ---------------- chart ---------------- */
+let hover = -1;
+function draw() {
+  const box = $("chartbox");
+  const w = box.clientWidth, h = box.clientHeight;
+  if (!w || !h) return;
+  const svg = $("chart");
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  const live = state === "live";
+  const pts = state === "empty" ? [] : SERIES;
+  const showLive = live && pts.length > 0;
+  if (!pts.length) { svg.innerHTML = ""; return; }
+  const PAD = { l: 34, r: 14, t: 12, b: 24 };
+  const speeds = pts.map((p) => p.speed);
+  const peak = Math.max(...speeds, showLive ? LIVE.speed : 0);
+  const step = peak > 30 ? 10 : peak > 12 ? 5 : 2;
+  const ymax = Math.ceil((peak * 1.12) / step) * step;
+  const n = pts.length;
+  // while a job is running the live point owns the right edge, so the finished points stop one slot short
+  const span = showLive ? n : n - 1;
+  const xAt = (i) => PAD.l + (i / span) * (w - PAD.l - PAD.r);
+  const yAt = (v) => PAD.t + (1 - v / ymax) * (h - PAD.t - PAD.b);
+
+  const ticks = [];
+  for (let v = 0; v <= ymax + 0.001; v += step) ticks.push(v);
+  const grid = ticks.map((t) =>
+    `<line x1="${PAD.l}" y1="${yAt(t).toFixed(1)}" x2="${w - PAD.r}" y2="${yAt(t).toFixed(1)}" stroke="var(--border)" stroke-width="1"/>` +
+    `<text x="${PAD.l - 8}" y="${(yAt(t) + 3.5).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--muted)">${Math.round(t)}</text>`
+  ).join("");
+
+  const line = speeds.map((v, i) => `${i ? "L" : "M"}${xAt(i).toFixed(1)} ${yAt(v).toFixed(1)}`).join(" ");
+  // while live the filled area follows the dashed live segment instead of stopping at the last finished job
+  const areaEdge = showLive
+    ? `L${(w - PAD.r).toFixed(1)} ${yAt(LIVE.speed).toFixed(1)} L${(w - PAD.r).toFixed(1)} ${h - PAD.b}`
+    : `L${xAt(n - 1).toFixed(1)} ${h - PAD.b}`;
+  const area = `${line} ${areaEdge} L${PAD.l} ${h - PAD.b} Z`;
+  const lastX = xAt(n - 1), lastY = yAt(speeds[n - 1]);
+
+  let extra = "";
+  if (showLive) {
+    const lx = w - PAD.r, ly = yAt(LIVE.speed);
+    extra = `<path d="M${lastX.toFixed(1)} ${lastY.toFixed(1)} L${lx.toFixed(1)} ${ly.toFixed(1)}" stroke="var(--ok)" stroke-width="2" stroke-dasharray="3 4" fill="none" stroke-linecap="round"/>
+      <circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="8" fill="var(--ok)" opacity=".16"/>
+      <circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="3.5" fill="var(--ok)"/>`;
+  }
+
+  let cursor = "";
+  if (hover >= 0 && hover < n) {
+    const hx = xAt(hover), hy = yAt(speeds[hover]);
+    cursor = `<line x1="${hx.toFixed(1)}" y1="${PAD.t}" x2="${hx.toFixed(1)}" y2="${h - PAD.b}" stroke="var(--border-strong)" stroke-width="1"/>
+      <circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="4.5" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"/>`;
+  }
+
+  svg.innerHTML = `
+    <defs><linearGradient id="cg" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0" stop-color="var(--accent)" stop-opacity=".26"/>
+      <stop offset="1" stop-color="var(--accent)" stop-opacity="0"/>
+    </linearGradient></defs>
+    ${grid}
+    <path d="${area}" fill="url(#cg)"/>
+    <path d="${line}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(1)}" r="3.5" fill="var(--accent)"/>
+    ${extra}
+    ${cursor}
+    <text x="${PAD.l}" y="${h - 6}" font-size="10" fill="var(--muted)">oldest</text>
+    <text x="${w - PAD.r}" y="${h - 6}" text-anchor="end" font-size="10" fill="var(--muted)">newest</text>`;
+}
+
+/* hover + keyboard cursor over the chart (the request log is gone, so the chart carries the detail) */
+function pointFromEvent(e) {
+  const box = $("chartbox");
+  const r = box.getBoundingClientRect();
+  const PAD = { l: 34, r: 14 };
+  const t = (e.clientX - r.left - PAD.l) / (r.width - PAD.l - PAD.r);
+  return Math.max(0, Math.min(SERIES.length - 1, Math.round(t * (SERIES.length - 1))));
+}
+function showTip(i) {
+  hover = i;
+  draw();
+  const p = SERIES[i];
+  const box = $("chartbox");
+  const r = box.getBoundingClientRect();
+  const PAD = { l: 34, r: 14 };
+  const x = (i / (SERIES.length - 1)) * (r.width - PAD.l - PAD.r) + PAD.l;
+  const speeds = SERIES.map((s) => s.speed);
+  const ymax = Math.ceil((Math.max(...speeds) * 1.12) / 5) * 5;
+  const y = 12 + (1 - p.speed / ymax) * (r.height - 12 - 24);
+  const tt = $("tt");
+  tt.hidden = false;
+  tt.innerHTML = `<b>${p.speed.toFixed(1)}×</b> <span class="k">·</span> ${p.audio >= 60 ? Math.floor(p.audio / 60) + ":" + String(Math.round(p.audio % 60)).padStart(2, "0") + " audio" : p.audio + "s audio"}<br><span class="k">${p.t} · ${p.name}</span>`;
+  tt.style.left = Math.max(90, Math.min(r.width - 90, x)) + "px";
+  tt.style.top = (y - 10) + "px";
+}
+$("chartbox").addEventListener("mousemove", (e) => showTip(pointFromEvent(e)));
+$("chartbox").addEventListener("mouseleave", () => { hover = -1; $("tt").hidden = true; draw(); });
+document.addEventListener("keydown", (e) => {
+  if (state !== "idle" && state !== "live") return;
+  if (e.key === "ArrowRight") { showTip(hover < 0 ? SERIES.length - 1 : Math.min(SERIES.length - 1, hover + 1)); e.preventDefault(); }
+  if (e.key === "ArrowLeft") { showTip(hover < 0 ? SERIES.length - 1 : Math.max(0, hover - 1)); e.preventDefault(); }
+  if (e.key === "Escape" && hover >= 0) { hover = -1; $("tt").hidden = true; draw(); }
+});
+
+/* the gate's primary action stays disabled until the field has text */
+$("tok1").addEventListener("input", (e) => { $("gate-save").disabled = !e.target.value.trim(); });
+
+/* token popover toggle (the quiet change/forget path once a token works) */
+$("token-btn").addEventListener("click", () => {
+  const p = $("token-panel");
+  p.hidden = !p.hidden;
+  $("token-btn").setAttribute("aria-expanded", String(!p.hidden));
+});
+if (q.get("popover") === "1") { $("token-panel").hidden = false; $("token-btn").setAttribute("aria-expanded", "true"); }
+if (q.get("tooltip") === "1") { setTimeout(() => showTip(19), 60); }
+
+applyState();
+draw();
+addEventListener("resize", draw);
+</script>
+</body>
+</html>

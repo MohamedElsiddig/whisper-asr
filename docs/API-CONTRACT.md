@@ -518,6 +518,25 @@ names, when the worker reported them (`disk_mb`, `can_remove`, `remove_blocked_r
     #48 adds four keys to each row — `disk_mb`, `can_remove`, `remove_blocked_reason`, `remove_reason` — and the app
     forwards them unchanged in both payloads (`/api/workers` → `models[]` and `/api/health` → `worker.models[]`); a
     worker that does not send them leaves the rows exactly as before. See the section below.
+  - `GET /api/stats` (**dashboard feed**, `worker/cuda/server.py`; additive keys new on 2026-10-27) →
+    `{jobs_today, audio_s_today, failed_today, median_speed, peak_speed, jobs_total, series}` unchanged, plus
+    `active`, `gpu`, `gpu_sampled_at`, `loaded_models`, `queue`, `uptime_s`.
+    `active` is `null` when the worker is idle, else
+    `{job_id, source: "api"|"job", model, task: "transcribe"|"translate", phase: "loading"|"transcribing",
+    started_at, audio_s, done_s, speed, sampled_at}`: `phase: "loading"` while the weights load (`audio_s` and
+    `speed` are `null`), then `done_s` is the audio end of the last produced segment (monotonic) and `speed` is
+    `done_s / elapsed_s` (2 dp, `null` until both are non-zero), `sampled_at` being the epoch seconds of that last
+    sample. `elapsed_s` starts before the weights are acquired, so the live rate includes the model load and
+    converges on the finished job's `speed`. `gpu` is the **last cached** GPU block and `gpu_sampled_at` the
+    epoch seconds it was sampled at (`gpu` and `gpu_sampled_at` are `null` together, until another route has
+    sampled the card — the app/page falls back to its own `/api/system` copy); `queue` is the waiting counter;
+    `series` is the **last 30** finished jobs (was 24), oldest first. The route is polled at 2 Hz by the
+    worker's own page, so it is an in-memory read plus that cached block: it never calls `nvidia-smi`
+    (`_sys()`/`_gpu()` are not called) and **never refreshes the cache** — `/api/system`, `/health` and the
+    text routes (`/text/generate`, `/text/download`) do, and the app polls `/health`, so the sample is normally
+    only a few seconds old and `gpu_sampled_at` reports its real age. Its own successful polls are filtered out
+    of the `uvicorn.access` log — errors still log. No app route consumes these keys yet; the app's own
+    `/api/stats` (`interface Stats` above) is a different payload.
   - `POST /download {model_id?}` (default: the worker's default model) → 202 `{download}`; 400 unknown id; 403 not in
     `WHISPER_DOWNLOAD_ALLOWLIST`; 409 a download is already running (or a cancelled one is still finishing and its child may
     still write). Proxied unchanged by `POST /api/workers/{id}/download`; progress

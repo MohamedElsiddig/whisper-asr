@@ -3,7 +3,8 @@
 OpenAI/Groq-compatible speech-to-text HTTP API in front of the local CUDA Whisper
 model. Same GPU, same `large-v3-turbo` weights as `wyoming-whisper`, but spoken to
 over HTTP instead of the Wyoming protocol — so Hermes (or anything else that speaks
-the OpenAI audio API) can use it as an STT provider with no API key and no cloud call.
+the OpenAI audio API) can use it as an STT provider with no cloud call, presenting
+the worker's own token instead of a provider key.
 
 Runs on the **laptop `gpu-laptop`** (192.168.1.50) — GPU workloads live there.
 Container `whisper-asr-api`, port **9000**, image `whisper-asr-api:local`
@@ -48,6 +49,100 @@ curl -s -H "X-Worker-Token: $WORKER_TOKEN" http://192.168.1.50:9000/v1/audio/tra
 Measured on the laptop RTX 4070: **20–27x realtime** (a 26.2-minute Arabic
 recording → 58s, language `ar` auto-detected).
 
+## Dashboard
+
+The worker serves its own **statistics** page at `http://<worker>:9000/` — **not** the console on `:8010`; it
+is static files in `static/`, served by this worker. It reports and never transcribes: no upload or record
+area, no request log, no exports, no history. The page itself needs no token; the API calls it makes do.
+
+- **The rail brand opens the app.** Clicking `Whisper ASR` in the side rail (or the rail's **Open console**
+  link, or the topbar brand) opens the console in a new tab at `http://<the same hostname>:8010/` (derived
+  from `location.hostname`, so `127.0.0.1:9000` and a LAN address both land on the right console). To point it
+  elsewhere, pass `?app=` once — `http://192.168.1.50:9000/?app=http://192.168.1.50:8010` — and the choice is
+  remembered in this browser's `localStorage` (`whisper-asr-app-url`); pass another `?app=` or clear site data
+  to change it.
+- **Live without a refresh, on two cadences.** `/api/stats` every **500 ms** (KPI strip, chart and the live
+  rate) and `/api/system` every **10 s** (GPU card, model and runtime facts — `nvidia-smi` is not free). No
+  `/health`, no `/api/jobs`. The DOM is patched in place and a payload identical to the previous one is dropped
+  before it reaches the DOM, so 2 Hz cannot flicker (measured: 0 chart mutations over 4 s idle, 1 repaint
+  ~500 ms after a new run). A stats request still in flight makes the next tick skip rather than stack. The
+  `● Live` badge shows it is running and turns `Reconnecting…` after one failed stats poll; at three it is
+  hidden and the health pill reads `Unreachable`. The values then stay on screen dimmed, under a banner
+  naming the time of the last good sample, with **Retry now**. A hidden tab stops both cadences (`Paused`)
+  and resuming polls immediately; `beforeunload`/`pagehide` stop them too.
+- **The rate is real.** While a job runs the throughput tile and the chart show `● N× live`, taken from the
+  worker's in-flight reading (`/api/stats` → `active`), and `loading model` while the weights are still
+  loading — no rate is invented. Finished values are always labelled with their window (`12.4× latest`,
+  `peak 8.6× · last 30 finished jobs`), never as "now".
+- **Worker token.** With `WORKER_TOKEN` set the first `401` raises a full-card gate — `Worker token needed`,
+  "This worker asks for its token before it reports anything. Paste it once — this browser remembers it." —
+  with **Save token** (`Checking…`, or `Try again` after a rejection). A typed token stays a draft until the
+  worker answers `200`; only then is it stored in this browser, in `localStorage` under
+  `whisper-asr-worker-token`, and sent as `X-Worker-Token` on every API call from then on. A wrong paste is
+  handled by what this browser already holds:
+  **with no working credential** (first visit, or the saved token was rotated on the worker) the gate stays,
+  answers `That token was not accepted. Check WORKER_TOKEN on the worker and paste it again.`, keeps the typed
+  text so a typo is easy to fix, and retries only every 30 s so a wrong token cannot hammer the worker;
+  **with a saved token that still works** the paste is refused in place instead —
+  `That token was not accepted — still using the saved one.` plus a toast — the prompt it was typed in (the
+  header panel, or the gate) stays open with the rejected draft still in it, the 2 Hz feed keeps running
+  throughout (nothing backs off), and the stored token is never overwritten; if the draft could not even be
+  checked (the worker was unreachable) while the saved token still works, the copy is
+  `Couldn't check that token — still using the saved one.` instead.
+  The header's **Token** button reopens a panel to change or forget it. It is never rendered as text, put in a
+  URL, logged, or written to the console — only kept in that browser's storage and sent in the header. An
+  **unprotected** worker (no `WORKER_TOKEN`) shows no gate at all.
+- **`/docs` is protected as well**, and Swagger UI has no field for the header, so use the `curl` calls
+  above for the API reference.
+
+### `/api/stats` — the live feed the page polls (additive keys, 2026-10-27)
+
+`GET /api/stats` used to describe **finished** jobs only, so a 2 Hz chart could not show a rate for the run
+that is happening now. It now carries the in-flight reading as well. Every older key
+(`jobs_today`, `audio_s_today`, `failed_today`, `median_speed`, `peak_speed`, `jobs_total`, `series`) is
+unchanged — these are **added**:
+
+| key | meaning |
+|-----|---------|
+| `active` | `null` when the GPU is idle, else `{job_id, source: "api"\|"job", model, task: "transcribe"\|"translate", phase: "loading"\|"transcribing", started_at, audio_s, done_s, elapsed_s, speed, sampled_at}` |
+| `gpu` | the **last cached** GPU block — `gpu`, `vram_used_mb`, `vram_total_mb`, `vram_free_mb`, `util_pct`, `temp_c` — or `null` until some other route has sampled it once |
+| `gpu_sampled_at` | epoch seconds when that block was sampled, `null` while `gpu` is `null`. Past 30 s the VRAM/temperature values are dimmed and dated rather than shown as current (`12 s old` on the tile, `GPU sampled 2 min ago` in the tooltip, no banner); with `gpu: null` the values come from the `/api/system` poll and are never marked stale |
+| `loaded_models` | the models resident in VRAM right now |
+| `queue` | requests waiting for the GPU (a plain counter; the same number `/api/system` reports) |
+| `uptime_s` | seconds since the worker started |
+
+- **`phase: "loading"`** is published as soon as a transcription owns the GPU and before the weights are
+  touched: `audio_s` and `speed` are `null` there, because there is no length or rate yet — the page says
+  "loading model" instead of inventing a number.
+- **`speed` is real, not projected.** `done_s` is the end (in audio seconds) of the last segment the model
+  actually produced and only ever grows; `elapsed_s` is measured from GPU-work start; `speed` is
+  `done_s / elapsed_s` (2 dp) and is `null` until both are non-zero. `sampled_at` (epoch seconds) is the
+  time of that last sample, so a stalled stream is visible as an old `sampled_at` rather than a rising rate.
+  The live rate **includes the model load**: `t0` is taken before the weights are acquired, so `speed` starts
+  below the final figure and converges on the finished job's `speed` (both measure the same clock, so by the
+  end they agree).
+- **`series` is now the last 30 finished jobs** (was 24), oldest → newest, so the chart and the console's
+  30-job window line up. Nothing else about `series` changed.
+- **Cost.** It stays a microsecond-scale in-memory read: the job store under its lock, the published
+  `active` snapshot, `loaded_models` (a dict lock, not the GPU lock) and the **last cached** GPU block. It
+  never calls `_sys()`/`_gpu()` — a cold `nvidia-smi` on a busy card can outlast the page's 4 s abort budget,
+  and three misses would show "Unreachable" mid-transcription — and never walks the models folder. It does
+  not refresh that cache either: `/api/system`, `/health` and the text routes (`/text/generate`,
+  `/text/download`) refill it through `_sys()`, and the app polls `/health`, so the sample is normally only a
+  few seconds old; `gpu_sampled_at` carries its real time so a stale tile is visible instead of trusted. The
+  handler is `def`, so Starlette runs it in the threadpool: nothing here can block the event loop.
+- **The polls no longer fill the access log.** A `logging.Filter` on `uvicorn.access` (`_QuietPolls`, installed
+  before `uvicorn.run`) drops only `GET` + `200` on exactly `/api/stats` and `/api/system`; every 4xx/5xx,
+  `/health`, `/v1/*`, uploads and every write still logs a line, and the log level is untouched. Without it
+  the 2 Hz page would write ~7,200 lines an hour over everything that matters. The token travels in a
+  header, so it cannot appear in an access line.
+- **Deploy.** The live `whisper-asr-api` container bind-mounts `server.py` **and `static/`** into `/work`, so
+  a page edit is live on reload (no restart) and a `server.py` edit needs `docker restart whisper-asr-api`.
+  A rebuilt or recreated container takes both from the image instead — the baked image still carries the old
+  page and the old `server.py` until it is rebuilt on the GPU box (see "Deploying a change to the worker" —
+  never `docker compose up` in this folder without `--env-file ../../.env`, or the worker comes back
+  unauthenticated).
+
 ## Wiring Hermes to it
 
 `~/.hermes/config.yaml`:
@@ -57,21 +152,20 @@ stt:
   provider: openai
   language: ''                                  # auto-detect — see gotchas
   openai:
-    base_url: http://192.168.1.50:9000/v1
+    base_url: http://192.168.1.50:9000/v1       # the /v1 suffix is required
+    api_key: <WORKER_TOKEN>                     # from the repo .env — the worker's token, not a provider key
     model: large-v3-turbo
     timeout: 900                                # default 60s caps ~30min of audio
 ```
 
-A private `base_url` needs no API key.
+**`api_key` is not optional once `WORKER_TOKEN` is set.** Hermes' OpenAI STT client sends that value as
+`Authorization: Bearer <token>`, which this worker accepts as the same secret as `X-Worker-Token`. Without
+it every call answers `401 {"error": "unauthorized"}` — the deliberate break of #50 S0. The same token is
+what the console's `GPU worker` row stores, so there is one secret to rotate, in the repo `.env`.
 
-**With `WORKER_TOKEN` set, Hermes has to send it.** Hermes' OpenAI STT client speaks the OpenAI protocol;
-this worker accepts the token either as `Authorization: Bearer <token>` (the OpenAI form — what Hermes uses
-if its `openai` block takes an `api_key`) or as `X-Worker-Token: <token>`. So:
-
-- set Hermes' key to `WORKER_TOKEN` (an OpenAI client sends it as `Authorization: Bearer …`) — this is the
-  supported path, and it is the same secret the app uses; or, if your Hermes build cannot set a key, put a
-  reverse proxy in front of the worker that adds `X-Worker-Token` for Hermes' requests.
-- **Without either, every call answers `401 {"error": "unauthorized"}`** — the deliberate break of #50 S0.
+A client that cannot set a key at all is the only case that needs help: put a reverse proxy in front of the
+worker that adds `X-Worker-Token`. With `WORKER_TOKEN` **empty** (a loopback dev box) no header is needed
+and `api_key` may be any placeholder.
 
 ## Security (#50 S0, built 2026-10-27)
 
@@ -98,11 +192,10 @@ if its `openai` block takes an `api_key`) or as `X-Worker-Token: <token>`. So:
   `openai_compatible` worker row and Hermes send); it is a second spelling, not a second credential. Both
   travel in plain HTTP on the LAN, so anyone who can sniff the network can read them; they stop casual use,
   not a determined attacker.
-- **Dashboard.** `/` and `/static/*` load without a token, deliberately: the page renders and its own API
-  calls answer 401. `/favicon.ico` is exempt from the check as well, but the worker serves no favicon, so it
-  answers `404` (nothing loads either way). There is no token field on the dashboard yet (#50 brings the
-  console-side wiring); until then use `curl` with the header, or leave the token unset on a loopback dev
-  box.
+- **Dashboard.** `/` and `/static/*` load without a token, deliberately: the page renders, notices the
+  `401` and asks for the token (see "Dashboard" above), keeping it in that browser only. `/favicon.ico` is
+  exempt from the check as well, but the worker serves no favicon, so it answers `404` (nothing loads
+  either way).
 - **App.** Nothing to paste on Linux: `GPU worker (this machine)` is the row the app registers for itself, and
   it is **filled** from `.env` `WORKER_TOKEN` on every boot (and when the row is created) **while it has no
   token** — see `WorkerStore.seed_local_cuda_token`. Two limits on purpose: a token somebody typed into that
@@ -281,4 +374,6 @@ docker stop text-stage2-check
 - `models.py`, `modelcache.py`, `downloader.py` — Whisper models: registry, LRU cache + VRAM pre-flight, downloads
 - `textmodels.py`, `textruntime.py`, `textdownloader.py` — text-model registry, VRAM policy, llama.cpp
   runtime (load/generate/unload/idle) and the sha256-verified downloader (#44)
+- `static/` — this worker's own dashboard at `/` (plain HTML/CSS/JS, no build step): live statistics only —
+  KPIs, the live/finished speed chart, GPU/model facts, the token gate. No upload, no record, no request log
 - `transcribe.py` — manual CLI fallback for long or one-off recordings

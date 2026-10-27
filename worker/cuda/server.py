@@ -44,8 +44,12 @@ Dashboard surface:
   GET    /api/jobs/{id}             -> one job incl. segments
   GET    /api/jobs/{id}/export      -> ?fmt=txt|srt|vtt
   DELETE /api/jobs/{id}             -> forget a record (audio is never retained)
-  GET    /api/stats                 -> KPI strip + chart series
+  GET    /api/stats                 -> KPI strip + chart series + the live in-flight reading (`active`)
   GET    /api/system                -> GPU / model / queue / uptime
+
+`/api/stats` is polled at 2 Hz by the dashboard, so it reports the transcription that is running *now*
+from `_active` (a lock-free snapshot published by `_track` from both GPU paths, cleared on every exit) and
+its 200s are filtered out of the access log (`_QuietPolls`); errors and every other route still log.
 
 Two models (decision 24 semantics): `large-v3-turbo` serves live transcription, `large-v3` final
 transcripts, picked per request by the `model` form field. Unknown names such as `whisper-1` are served
@@ -133,6 +137,9 @@ MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "200"))
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 JOBS_FILE = os.path.join(DATA_DIR, "jobs.jsonl")
 JOBS_MAX = int(os.environ.get("JOBS_MAX", "500"))
+# Finished jobs in `/api/stats`'s `series`, oldest first: the dashboard chart window, labelled
+# "last N finished jobs". The console's own window is 30, so both charts show the same span.
+SERIES_MAX = 30
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 STARTED_AT = time.time()
@@ -304,6 +311,10 @@ _store_lock = threading.Lock()
 _jobs: dict[str, dict] = {}
 _order: list[str] = []              # newest first
 _waiting = 0                        # how many requests are blocked on the GPU
+# The one transcription (or `/v1` request) currently on the GPU, for the dashboard's live rate
+# (2026-10-27). A worker thread publishes by **rebinding** this name to a fresh dict and the event-loop
+# reader reads it once, so there is no lock and no torn read: check the comment on `_track` below.
+_active: dict | None = None
 
 
 def _now() -> str:
@@ -375,6 +386,115 @@ def _public(rec: dict, with_segments: bool = False) -> dict:
     if with_segments:
         out["segments"] = rec.get("segments", [])
     return out
+
+
+# ---------------------------------------------------------------- in-flight snapshot
+#
+# The dashboard shows "● N× live" while a transcription runs and polls `/api/stats` at 2 Hz, so the live
+# reading has to come from memory, not from a job record that is only written when the job ends.
+#
+# Concurrency: exactly one snapshot is alive at a time because every GPU path holds `_model_lock`. The
+# producer (worker thread or `_run`'s own thread) **rebinds** `_active` to a freshly built dict and the
+# consumer (`/api/stats`, on the event-loop threadpool) reads the module global once — no lock, and no
+# half-updated snapshot is ever visible. An in-place `update()` would be safe in CPython but relies on that
+# detail; rebinding is the contract, so keep it.
+#
+# Ownership: a path that publishes keeps the dict `_in_flight` returned and clears *that* one. Ownership
+# changes hands the moment `_model_lock` is released — the queued job wakes and publishes its own
+# `loading` — so an unconditional clear late in the finishing job's `finally` would blank the new job for
+# the whole of its model load (F1, review 2026-10-27). `_track` is the exception: it only ever clears from
+# inside the lock, where it is the current owner by construction.
+
+_UNSET = object()
+
+
+def _publish_active(state: dict | None, **fields) -> dict:
+    """Publish a new snapshot built from `state` plus `fields`, and return it (never mutate in place)."""
+    global _active
+    snap = dict(state or {})
+    snap.update(fields)
+    _active = snap
+    return snap
+
+
+def _clear_active(expected=_UNSET) -> None:
+    """Drop the snapshot: always with no argument, or only while it is still `expected`.
+
+    Use `_clear_active(live)` — `live` being the dict `_in_flight` returned — from anything that runs
+    *after* `_model_lock` is released. It is then a no-op once ownership has moved on, which is what keeps
+    the next job's `loading` snapshot visible.
+    """
+    global _active
+    if expected is _UNSET or _active is expected:
+        _active = None
+
+
+def _in_flight(**meta) -> dict:
+    """Publish `phase="loading"` before the weights are touched, and return that snapshot as the owner ticket.
+
+    The UI says "loading model" here, not a rate. Pass the returned dict to `_clear_active` on the way out.
+    """
+    return _publish_active(None, phase="loading", audio_s=None, done_s=0.0, sampled_at=None, **meta)
+
+
+def _active_public() -> dict | None:
+    """The documented `active` block of `/api/stats`, or None when the GPU is idle.
+
+    One attribute read, so a publish landing mid-request cannot tear the dict. `elapsed_s` is measured from
+    the moment GPU work started (`t0`, wall clock) and `speed` is `done_s / elapsed_s` — `null` until there
+    is both a finished segment and a non-zero elapsed time, which is what makes the tile show
+    "loading"/"starting" instead of a divide-by-zero rate.
+    """
+    snap = _active
+    if not snap:
+        return None
+    started = snap.get("t0")
+    elapsed = max(0.0, time.time() - float(started)) if started else 0.0
+    done_s = float(snap.get("done_s") or 0.0)
+    audio_s = snap.get("audio_s")
+    return {
+        "job_id": snap.get("job_id") or "",
+        "source": snap.get("source") or "api",
+        "model": snap.get("model") or "",
+        "task": snap.get("task") or "transcribe",
+        "phase": snap.get("phase") or "transcribing",
+        "started_at": snap.get("started_at"),
+        "audio_s": None if audio_s is None else round(float(audio_s), 3),
+        "done_s": round(done_s, 3),
+        "elapsed_s": round(elapsed, 2),
+        "speed": round(done_s / elapsed, 2) if elapsed > 0 and done_s > 0 else None,
+        "sampled_at": snap.get("sampled_at"),
+    }
+
+
+def _track(segments_iter, **meta):
+    """Yield `segments_iter` while publishing the live progress into `_active` — a pure observer.
+
+    First pull publishes `phase="transcribing"` with `audio_s=info.duration` (known as soon as
+    `transcribe()` returns, before a segment is consumed). Every segment then stamps `done_s = seg.end`
+    (monotonic: it only ever grows) and `sampled_at`, so a stalled stream is visible as a stale
+    `sampled_at` rather than as a speed that keeps rising. `finally` clears the snapshot on **every** exit:
+    normal end, an exception from the model, or the consumer being closed after a client disconnect.
+
+    The segments themselves are passed through untouched and in order. This may never swallow, reorder or
+    rewrap one: it observes what is being transcribed, it does not take part in it.
+    """
+    done_s = 0.0
+    state = _publish_active(None, phase="transcribing", done_s=0.0, sampled_at=None, **meta)
+    try:
+        for seg in segments_iter:
+            end = getattr(seg, "end", None)
+            if end is not None:
+                try:
+                    done_s = max(done_s, float(end))
+                except (TypeError, ValueError):        # a weird segment must never abort a transcription
+                    pass
+                else:
+                    state = _publish_active(state, done_s=round(done_s, 3),
+                                            sampled_at=round(time.time(), 3))
+            yield seg
+    finally:
+        _clear_active()
 
 
 # ---------------------------------------------------------------- model
@@ -529,6 +649,7 @@ def _run(job_id: str, path: str, language: str, task: str, prompt: str, temperat
     global _waiting
     _waiting += 1
     queued = True
+    live = None                         # our `active` snapshot once published; see `_clear_active`
     try:
         _update_job(job_id, status="queued")
         temp_val = None
@@ -541,14 +662,19 @@ def _run(job_id: str, path: str, language: str, task: str, prompt: str, temperat
         with _model_lock:
             _waiting -= 1
             queued = False
-            _update_job(job_id, status="running", started_at=_now())
+            started_at = _now()
+            _update_job(job_id, status="running", started_at=started_at)
             t0 = time.time()
+            kind = "translate" if task == "translate" else "transcribe"
+            meta = {"job_id": job_id, "source": "job", "model": DEFAULT_MODEL, "task": kind,
+                    "t0": t0, "started_at": started_at}
+            live = _in_flight(**meta)       # the dashboard shows "loading model" until segments arrive
             wm, evicted_text = _acquire_whisper(DEFAULT_MODEL)
             temp_kwargs = {"temperature": temp_val} if temp_val is not None else {}
             segments_iter, info = wm.transcribe(
                 path,
                 language=(language or None),
-                task=("translate" if task == "translate" else "transcribe"),
+                task=kind,
                 beam_size=BEAM,
                 **temp_kwargs,
                 initial_prompt=(prompt or None),
@@ -561,7 +687,7 @@ def _run(job_id: str, path: str, language: str, task: str, prompt: str, temperat
             )
             segments = [
                 {"id": i, "start": round(s.start, 3), "end": round(s.end, 3), "text": s.text.strip()}
-                for i, s in enumerate(segments_iter)
+                for i, s in enumerate(_track(segments_iter, audio_s=info.duration, **meta))
             ]
             elapsed = time.time() - t0
             if CACHE.idle_unload_min == 0:
@@ -594,6 +720,9 @@ def _run(job_id: str, path: str, language: str, task: str, prompt: str, temperat
         except KeyError:
             pass
     finally:
+        # Only our own snapshot: the queued job may already own `_active` by now (we released the lock
+        # before finishing the record), and its `loading` must survive (F1).
+        _clear_active(live)
         if queued:
             _waiting -= 1
         try:
@@ -784,7 +913,29 @@ def api_system():
 
 @app.get("/api/stats")
 def api_stats():
+    """KPI strip, chart series and the live in-flight reading for the dashboard (polled at 2 Hz).
+
+    Declared `def` on purpose: Starlette runs a sync handler in its threadpool, so anything slow here stalls
+    only this route, never the event loop (`/health` keeps answering mid-load).
+
+    Cost discipline — every source here is an in-memory read: the job store under `_store_lock`, `_active`,
+    `CACHE.stats()` (its own small `_meta` lock, never `_model_lock`) and the **last cached** GPU block.
+    This route must never call `_sys()`/`_gpu()` (a cold `nvidia-smi` can take seconds on a busy card,
+    longer than the dashboard's 4 s abort budget, so three misses would flip the page to "Unreachable" mid
+    transcription) and never `_models_info()` (walks the models folder). It **never refreshes** the cache
+    either: `/api/system`, `/health` and the text routes (`/text/generate`, `/text/download`) refill it
+    through `_sys()`, and the app polls `/health`, so the block is normally only a few seconds old.
+    `gpu_sampled_at` carries the real sample time so a stale tile can be dimmed rather than trusted (F2/Q1,
+    review 2026-10-27).
+    """
     today = datetime.now().astimezone().date().isoformat()
+    # The cached GPU block and its sample time, read once so the two keys cannot disagree (a fill writes the
+    # block first and the time second, so this can only under-report the age by one sample).
+    gpu, gpu_at = _sys_cache["data"], _sys_cache["at"]
+    # A plain int read: `_waiting` is written under `_model_lock`, and neither that lock nor `_store_lock`
+    # is needed to read it (same reasoning as `_transcribing()`). A tick-stale count is fine; taking the GPU
+    # lock here would park a 2 Hz poll behind a whole transcription.
+    waiting = _waiting
     with _store_lock:
         recs = [_jobs[j] for j in _order]
     done = [r for r in recs if r.get("status") == "done"]
@@ -793,7 +944,7 @@ def api_stats():
     recent = done[:7]
     speeds = sorted(r.get("speed") or 0 for r in recent)
     median = speeds[len(speeds) // 2] if speeds else 0
-    series = list(reversed(done[:24]))
+    series = list(reversed(done[:SERIES_MAX]))
     return {
         "jobs_today": len(today_recs),
         "audio_s_today": round(sum(r.get("duration_s") or 0 for r in today_done), 1),
@@ -810,6 +961,17 @@ def api_stats():
             }
             for r in series
         ],
+        # ---- additive (2026-10-27): the dashboard's live tiles. Every key above is unchanged. ----
+        # `active` is null when the GPU is idle, `phase`/"loading" while a model loads, and `speed` is
+        # done_s/elapsed_s from real segment ends — so the "● N× live" tile ticks honestly at 2 Hz.
+        "active": _active_public(),
+        # The GPU block some other route last cached, never a fresh sample: see the docstring (F2). Its sample
+        # time rides along so the page can dim a tile that went stale (Q1).
+        "gpu": dict(gpu) if gpu else None,
+        "gpu_sampled_at": gpu_at if gpu else None,
+        "loaded_models": CACHE.stats()["loaded_models"],
+        "queue": max(waiting, 0),
+        "uptime_s": round(time.time() - STARTED_AT, 1),
     }
 
 
@@ -822,13 +984,17 @@ def _write_file(path: str, data: bytes) -> None:
         fh.write(data)
 
 
-def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_val):
+def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_val, job_id: str = ""):
     """Load the model and transcribe one file: the blocking half of the OpenAI path.
 
     Runs on a worker thread (`asyncio.to_thread`), never on the event loop, so `/health`, `/api/system`
     and `/v1/models` keep answering while a model loads or the GPU is busy. `_waiting` counts the
     requests blocked on the GPU and `path` is removed here, so both still happen if the client
     disconnects and the awaiting request is cancelled.
+
+    `job_id` is the record the endpoint already created, so the dashboard's live reading names the run it
+    belongs to. The in-flight snapshot (`_active`, `source="api"`) is published from here on the same shape
+    as `_run`'s, and cleared in `finally` even when the request is abandoned.
 
     Returns `(segments, info, elapsed_s, evicted_text_model)`; raises `VRAMInsufficient` (507),
     `models.NotInstalled` (404) and anything the loader/transcriber raises.
@@ -837,16 +1003,21 @@ def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_v
     _waiting += 1
     queued = True
     t0 = time.time()
+    live = None                         # our `active` snapshot once published; see `_clear_active`
     try:
         with _model_lock:
             _waiting -= 1
             queued = False
+            kind = "translate" if task == "translate" else "transcribe"
+            meta = {"job_id": job_id, "source": "api", "model": served, "task": kind,
+                    "t0": t0, "started_at": _now()}
+            live = _in_flight(**meta)       # the dashboard shows "loading model" until segments arrive
             wm, evicted_text = _acquire_whisper(served)
             temp_kwargs = {"temperature": temp_val} if temp_val is not None else {}
             segments_iter, info = wm.transcribe(
                 path,
                 language=(language or None),
-                task=("translate" if task == "translate" else "transcribe"),
+                task=kind,
                 beam_size=BEAM,
                 **temp_kwargs,
                 initial_prompt=(prompt or None),
@@ -857,11 +1028,12 @@ def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_v
                 log_prob_threshold=-1.0,
                 no_speech_threshold=0.6,
             )
-            segments = list(segments_iter)
+            segments = list(_track(segments_iter, audio_s=info.duration, **meta))
             if CACHE.idle_unload_min == 0:
                 CACHE.unload(served, "idle_unload_min=0")
         elapsed = time.time() - t0
     finally:
+        _clear_active(live)                 # only ours: the next request may own `active` by now (F1)
         if queued:
             _waiting -= 1
         try:
@@ -1539,7 +1711,7 @@ async def transcribe(
     # seconds, and a blocked loop is what made `/health` time out and the app mark this worker offline.
     try:
         segments, info, elapsed, evicted_text = await asyncio.to_thread(
-            _infer, served, tmp, language, task, prompt, temp_val
+            _infer, served, tmp, language, task, prompt, temp_val, job_id
         )
     except VRAMInsufficient as exc:
         log.error("transcription failed: %s", exc)
@@ -1671,5 +1843,38 @@ def _startup() -> None:
              [m["id"] for m in _models_info()])
 
 
+# ---------------------------------------------------------------- access log
+
+
+class _QuietPolls(logging.Filter):
+    """Drop the dashboard's *successful* poll lines from `uvicorn.access` — and nothing else.
+
+    `/api/stats` is polled every 500 ms by the dashboard (7,200 access lines an hour) and `/api/system`
+    every 1.5 s, which buries every line that matters. Only `GET` + `200` on exactly those two paths is
+    silenced: every 4xx/5xx, `/health`, `/v1/*`, uploads and every write still logs, and the log level and
+    uvicorn's logging setup are untouched. uvicorn passes `(client, method, path, version, status)`; a
+    different shape is logged rather than raising inside the logger. The token lives in a request header,
+    so no filtered (or kept) line can contain it, and nothing here formats `record.args`.
+    """
+
+    PATHS = ("/api/stats", "/api/system")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            _client, method, path, _version, status = record.args
+            return not (method == "GET" and str(path).split("?", 1)[0] in self.PATHS
+                        and int(status) == 200)
+        except (TypeError, ValueError):
+            return True                     # unknown shape/values: keep the line instead of raising
+
+
+def _quiet_poll_logs() -> None:
+    """Install `_QuietPolls` on `uvicorn.access` once (safe to call twice)."""
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _QuietPolls) for f in access.filters):
+        access.addFilter(_QuietPolls())
+
+
 if __name__ == "__main__":
+    _quiet_poll_logs()          # before uvicorn configures the logger: dictConfig never drops filters
     uvicorn.run(app, host=WHISPER_BIND, port=PORT, log_level="info")

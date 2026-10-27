@@ -70,3 +70,108 @@ the homelab origin is frozen. No CORS, no auth.
 5. **Exposure** — served at `/` on the laptop endpoint only, or also proxied through the Pi's
    Caddy under a hostname? *(still open; recommendation: LAN only, no Caddy — `/api/jobs` returns
    transcripts and the worker has no auth)*
+
+---
+
+## 2026-10-27 — #53 statistics-only worker dashboard (owner-ordered)
+
+> **Numbering:** this change was first filed as #45 and renumbered **#53** before the commit, because #45 is
+> the P8 mic-bubble/pill pass (`docs/HANDOFF.md`, "Numbering: #45 the pill/bubble pass"). Files and capture
+> names follow #53 (`mockups/53-stats-only.html`, `review/53/`, `capture-53.js`, `audit-53.cjs`).
+
+The owner's order, verbatim in intent: the dashboard at `:9000` keeps **statistics only**; the
+logo/name opens the main app; a **worker-token field** is required because `WORKER_TOKEN` is live;
+processing speed refreshes at **2 Hz** and pauses when the tab is hidden; every state must look
+intentional. Scope was not negotiated and no features were added.
+
+**Kept:** throughput (median × realtime), GPU memory, audio processed today, the processing-speed
+chart, model/GPU info, the health pill, the theme toggle.
+**Removed everywhere:** dropzone, file picker, Record/mic UI, `POST /api/jobs`, transcript result card
+and exports, request log, job rows, History panel, the whole `#/` router, and the Transcribe/History
+nav items. The System *panel* is gone; its model/GPU facts live in the Hardware card now, so nothing is
+lost. Transcription happens at `:8010`.
+
+Design: `spec-stats-only.md`, mockup `mockups/53-stats-only.html` (`?theme=dark`, `?state=gate|rejected|
+unreachable|empty|live|paused`, sample data labelled "sample data"), captures in `review/53/`.
+
+### What the design decides (no owner answer needed)
+
+* **Shape** — rail (brand → console, endpoint, access, two links) + topbar + one centred 2000 px stack:
+  3 KPI tiles → full-width speed chart (hero; `clamp(320px, 42vh, 700px)`, so a 1440×900 laptop fits the
+  whole page and a 2K screen gets a ~605 px chart) → one "Hardware & model" card with three columns.
+  No nav, no tabs, no second page. Phone drops the rail; the brand link moves to the topbar.
+* **One signal per fact** — the health pill owns health, the live badge owns polling, the banner owns
+  "these numbers are frozen". `Status` tile, `Offline` badge and `Token required` tile from today's
+  page are gone (they said the same thing three times).
+* **Speed wording matches the console** (`web/src/components/SpeedChart.tsx`): `● 6.6× live` while a job
+  runs, `12.4× latest` when idle, and the window is always named (`peak 21.7× · last 30 finished jobs`).
+  A finished-jobs value is never called "now".
+* **Token gate** — a centred card (not a popover over broken tiles) with Save top-right; the quiet
+  change/forget path stays in the header `Token` panel.
+* **Empty state** — the chart card collapses to 300 px with one sentence instead of a 700 px void.
+* **Two AA fixes** (they also apply to the console): `--muted` darkened to `#5f6b80` (was 4.47:1 on
+  `--surface-2`) and a new `--ok-ink` for green *text* (light `#0f6c4a`; `--ok` on `--ok-soft` is 4.18:1).
+  `--muted-2` is no longer used for any text. Audit: `audit-53.cjs`, 7 states × light/dark, no findings.
+
+### Shipped as (2026-10-27, after QA + review)
+
+Recorded so the design and the page do not drift again — `spec-stats-only.md` §0 carries the same table:
+
+* **Cadence** — `/api/stats` 0.5 s (one request in flight, 4 s `AbortController`, 0.5→1→2→4→8 s backoff);
+  `/api/system` **10 s**, not the 1 s this entry assumed. No `/health`, no `/api/jobs`, no `/docs` link
+  (`/docs` is behind `WORKER_TOKEN` and a plain `<a>` cannot send the header).
+* **Window** — 30 finished jobs (`SERIES_MAX`), not 24; the legend names what it drew.
+* **`gpu`** — `/api/stats.gpu` is the worker's **cached** block and may be `null` until `/api/system`
+  fills it; the page falls back to the system block and shows `—` until known (never `0 GB`/`0 °C`).
+* **`active`** — `{job_id, source, model, task, phase: loading|transcribing, started_at, audio_s, done_s,
+  elapsed_s, speed, sampled_at}`, `null` when idle; `phase="loading"` shows "loading model" with no rate.
+* **Token** — the typed value is a **draft** (`X-Worker-Token`, never in `localStorage`) and is stored only
+  after a probe returns `200`; a rejected or unreachable save keeps the draft on screen and leaves the
+  working token untouched (QA found the old order destroyed it). Rejected keeps the typed value, not an
+  empty field.
+* **Robustness** — a paint/parse failure counts as a failed sample: the feed keeps ticking, the page
+  degrades to "stale" with the banner, and the badge never claims `Live` for frozen numbers. Malformed
+  `series` entries are filtered, not trusted.
+* **Chart** — grow-only y-domain per session; the finished layer is keyed on series + box + domain + live
+  slot, so a live sample that grows the domain cannot leave the history drawn against the old gridlines.
+  Header fixed at 48 px so the `transcribing` chip cannot reflow the plot.
+* **`aria-live`** — the live rate is announced once per job (job id change), never per integer crossing.
+
+### Token flow and GPU freshness (2026-10-27, final round)
+
+* **The draft is per-request, not global** — the typed token is passed explicitly to the probe only
+  (`probeToken` → `apiFetch(..., {token, quiet})`), so the 2 Hz feed keeps using the stored token and a
+  wrong paste can never blank the dashboard or flip the pill while it is being checked.
+* **A wrong paste is visible where the owner is typing** — the panel stays open with the draft and
+  `That token was not accepted — still using the saved one.` plus a toast; the live data and the
+  `ACCESS` row (`Token saved`) stay truthful. A network failure reads
+  `Couldn't check that token — still using the saved one.` Only a rejection with no working stored token
+  opens the gate. Forget token lands focus on `#gate-input` (the token button is hidden behind the gate).
+* **`gpu_sampled_at`** (epoch seconds, or null) — when `/api/stats.gpu` is older than 30 s the VRAM and
+  temperature values are dimmed, carry `GPU sampled N ago` as a title and `N old` on the tile's label row
+  (so the tile never reflows), the health pill drops its temperature, and nothing is ever rendered as
+  `0 GB`/`0 °C`. No banner: the feed's own health state owns that.
+
+### Capture note (honest provenance)
+
+CURRENT is the dashboard **as deployed** — commit `ac5d085`'s `static/` files served from a frozen copy
+with every `/api/*` call proxied to the live worker on `:9000`, so the 401s and the empty tiles are real.
+`http://localhost:9000/` itself was not screenshotted because another agent was rewriting
+`worker/cuda/static/*` between 16:05 and 16:20 (the live page was a half-migrated build). Both captures
+are true 2× (`deviceScaleFactor: 2`, composed at native pixel width, never downscaled):
+desktop 10360×3155, phone 1680×4117, states 5240×6948.
+
+The CURRENT capture also exposes two defects that the rebuild removes: `hidden` is defeated by
+`.panel{display:flex}` / `.grid{display:grid}` (History and System render under Transcribe and the page
+clips at the viewport), and at 390 px the log table overflows the page horizontally.
+
+### Open questions (3)
+
+1. ~~**`active` in `/api/stats`.**~~ **Shipped** — `/api/stats.active` carries
+   `{job_id, source, model, task, phase, started_at, audio_s, done_s, elapsed_s, speed, sampled_at}` and the
+   page shows `● N× live` from it (`phase="loading"` shows "loading model" with no rate). Kept here so the
+   question is not reopened: the live rate never comes from the finished-job window.
+2. **Audio unit above an hour.** Always-minutes gets awkward at `340.2 min`. Recommendation: minutes
+   under 60, `1 h 32 m` from 60 min up.
+3. **Token scope.** Per browser (localStorage), so the phone asks once. Recommendation: keep it — a
+   worker-set cookie is a backend change and the shell is public.
