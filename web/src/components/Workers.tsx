@@ -250,7 +250,7 @@ interface FormState {
   model: string;
 }
 
-const URL_HINT: Record<WorkerKind, string> = { native: "http://192.168.1.20:9001", openai_compatible: "http://192.168.1.20:9000/v1" };
+const URL_HINT: Record<WorkerKind, string> = { native: "http://192.168.1.50:9001", openai_compatible: "http://192.168.1.50:9000/v1" };
 
 export function validateWorker(f: FormState): string | null {
   if (!f.name.trim()) return "Give the worker a name.";

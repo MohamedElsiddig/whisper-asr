@@ -42,15 +42,19 @@ export function Sidebar({ page }: { page: Page }) {
   const platform = useHostPlatform();
   return (
     <aside className="side" aria-label="Main">
-      <div className="brand">
+      {/* Owner request (27 Oct 2026): the brand is the way home. A hash link, so the browser keeps the scheme, host
+          and port it served the page from (a LAN IP, a TLS alias, loopback — whatever is in the address bar) and the
+          session with it. Never an absolute URL and never assigning to `location.href` — that would reload. */}
+      <a className="brand" href={hrefFor.transcribe} aria-label="Whisper ASR — home"
+         aria-describedby="brand-device" title="Back to Transcribe">
         <div className="logo" aria-hidden="true">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#fff" strokeWidth="1.6" strokeLinecap="round"><path d="M2 7v2M5 5v6M8 3v10M11 5v6M14 7v2" /></svg>
         </div>
         <div>
           <b>Whisper ASR</b>
-          <small>{machineNoun(platform)} · {shortDevice(platformDevice(platform, device))}</small>
+          <small id="brand-device">{machineNoun(platform)} · {shortDevice(platformDevice(platform, device))}</small>
         </div>
-      </div>
+      </a>
       <nav className="nav" aria-label="Pages">
         {NAV.map((n, i) => (
           <Fragment key={n.page}>
