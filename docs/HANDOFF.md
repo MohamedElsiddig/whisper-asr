@@ -1,7 +1,7 @@
 # Handoff: Whisper ASR console (state as of 2026-10-27)
 
 > **Live state — read off the containers, the API and the install on 2026-10-27 at ~02:15 +04 (22:15Z).**
-> **App** `whisper-asr-app-1` = **`85abcaa3dcda`**, created **2026-10-27 03:32:32 +04**, healthy,
+> **App** `whisper-asr-app-1` = **`13e64ecc89f8`**, created **2026-10-27 21:59:52 +04**, healthy,
 > `0.0.0.0:8010 → 9000`, image `whisper-asr-app:latest`, `restart: unless-stopped`; it serves
 > `assets/index-D_EiwHzM.js` and carries **#46**, **#51**, the **model-residency UI** (header pill + `Unload` +
 > `Remove from disk`), the **live-refresh fixes** (`eec4f40`) and the app-side chord work of `b50bfff` +
@@ -18,8 +18,9 @@
 > **`61fc6eb9…`**, `…/paste_portal.py` **`39dc68db…`** — so the all-picker Settings build (`145b057`) and the
 > solo-key/rebind build (`b50bfff`) are what runs, with the portal module installed.
 > **Owner-verified on 2026-10-27:** all four Settings dropdowns (`Model`, `Language`, `Translate target`,
-> `When to paste`) open and pick with no instant-close, and the **portal paste works in Kate** — a real take
-> put the transcript at the cursor with no manual Ctrl+V.
+> `When to paste`) open and pick with no instant-close; the **portal paste works in Kate** — a real take put the
+> transcript at the cursor with no manual Ctrl+V; a **changed shortcut (F8) fires** after Apply; the **#52
+> structure pass** is in use; and **LM Studio clean-up works** after the reasoning fix (`d15645e`).
 > **Chords in force:** **`Meta+Ctrl+D`** (`whisper-dictate-dictate.desktop`, `Exec=… --toggle`) and
 > **`Meta+Alt+T`** (`…-translate.desktop`, `--translate`). `/api/dictate` reports `installed:true`, `running:true`,
 > `autostart:true` with exactly those two. **Portal:** state `ready`; the app opened the session at start
@@ -194,9 +195,8 @@ again, and no model was unloaded or removed:
 - **Gates for the batch:** GTK **298**, `--self-test` **67**, `dictate.sh` **101**, installer **244**, app
   `test_dictate_api.py` + `test_host.py` **170**, web **649** + `tsc` clean. Each fix carries a negative
   control that fails without it.
-- **Not verified:** a real key press by the owner for a *changed* chord (the take above was synthetic
-  `xdotool`), and the wedged-KGlobalAccel deadline path (mock-timed, not reproduced live). The Settings
-  dropdowns and a custom-typed Model name are now owner-verified, and so is the portal paste.
+- **Not verified:** the wedged-KGlobalAccel deadline path (mock-timed, not reproduced live). Everything else in
+  this track is owner-verified, including a **real press of a changed chord (F8)**.
 - **Open owner decision:** identical dictate and translate chords are still accepted; KDE then silently
   drops one. A 422 "the two shortcuts must be different" is the small fix if the owner wants it.
 
@@ -208,9 +208,8 @@ again, and no model was unloaded or removed:
   followed by a short recording is therefore **auto-stop**, not “the key release worked”.
 - **`SILENCE_SEC` is 2.5 s** (the owner raised it from 1.5 on 2026-10-27), which is the default and the value
   recommended for natural pauses.
-- Still owed before P8 can be marked done: a real press of a **changed** shortcut by the owner (the rebind is
-  proven through the grab table and a synthetic take), and the Mac Swift half. The portal paste in a real
-  take is **done** — the owner verified it in Kate on 2026-10-27.
+- Still owed before P8 can be marked done: only the **Mac Swift half**. The owner has verified the portal
+  paste (Kate), all four Settings dropdowns, and a real press of a **changed** shortcut (F8) on 2026-10-27.
 
 ## In-flight state (2026-10-27 02:15 +04 — current)
 
@@ -263,14 +262,30 @@ and P7 are done.
 - **Status:** plan/design only. No P4, P5 or P9 code has started and no mockup for them is approved; the next
   phase still waits on the owner's explicit "continue".
 
+## Shipped after the 2026-10-27 close-out (verified live)
+
+- **#52 Structure pass** (`851baef`): one nav (Transcribe · History + Settings over System · API), Search folded into
+  History with snippets and Model/Source columns, the transcript hub with tabs (`?tab=` deep links, old URLs
+  redirect), the simpler Transcribe card (Record ▾ · Upload file · From a link behind Options), the consistency and
+  phone pass — KPI cards and the runtime line stay everywhere, and the live current-job speed ticks at 500 ms.
+- **Clean-up with local reasoning models** (`d15645e`): LM Studio `qwen3.5-2b` answered 200 with empty `content`
+  and every token in `reasoning_content`; the app now retries once with `reasoning_effort: "none"` (60 s cap) and,
+  if it still gets no answer, says so by name instead of "stopped answering". Verified on the live model.
+- **Clean-up model picker per run** (`98d365c`): the toolbar and the clean-up page use the four-source picker; the
+  choice rides that run, `Make it my default` is the only global write, cloud asks per run.
+- **Dictation identical-chord rejection** (`e52345b`): 422 with the sentence the owner chose, enforced in the app,
+  the installer and the card, so KDE can no longer drop one of two identical grabs.
+- **Brand goes home** (this pass): the sidebar brand is a link to `#/`, i.e. the origin the page was served from
+  (`app.local`, a LAN address, loopback) with the session kept — never a hardcoded `:8010`.
+
 ## Remaining work, in order
 
 1. **Portal S1–S4 + the Settings/shortcut batch — DONE, deployed and owner-verified; one test left.**
    Portal code `818d6a6`; Settings pickers `145b057`; immediate rebind + solo keys `b50bfff`; rebind through the
-   helper's env `86794e6`; validator alignment + grab release `710262e`. Gates: GTK **298**, self-test **67**,
-   shell **101**, installer **244**, app **170**, web **649**. Installed app pid **2496366**. **The owner
-   verified all four Settings dropdowns and the portal paste in Kate (2026-10-27).** Left: a real press after
-   changing a chord (the F8 proof was synthetic), and the identical-chord decision.
+   helper's env `86794e6`; validator alignment + grab release `710262e`; identical-chord 422 `e52345b`. Gates:
+   GTK **298**, self-test **67**, shell **101**, installer **255**, app **182**, web **742**. Installed app
+   pid **2496366**. **Owner-verified: all four Settings dropdowns, the portal paste in Kate, a real press on a
+   changed chord (F8), the #52 structure pass and LM Studio clean-up.** Nothing open in this item.
 2. **`#47` registry — approved design, NOT implemented.** Five Current rows (`3.5-2b` **Suggested** first,
    `3.5-4b` available with its real cost, `3.8-4b` / `3.8-9b` experimental English-only with a think-strip plus a
    guard, `3.5-9b` gated), **no Qwen2.5 rows** (hidden temporary fallback until `3.5-4B` is downloaded and passes
