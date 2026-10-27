@@ -91,6 +91,19 @@ Order (owner, 23 Oct, extended 27 Oct): P3.8 Vocabulary, quiet speech, search, i
 | Name the real speakers on transcripts using the meeting's own transcript, while keeping local Whisper quality | ⬜ P5 |
 | Documents list the actual attendees, meeting title and date, with action items owned by named people | ⬜ P5 |
 | A handoff note so another session can continue | ✅ |
+| Voice assistant key: speak a command ("reply that I'll be late"), answer pasted at the cursor or shown in a panel (from OpenWhispr) | ⬜ P8 |
+| Edit selected text by voice: highlight, say "make it formal" / "translate to Arabic", rewritten in place (from OpenWhispr) | ⬜ P8 |
+| Clean up in the right tone for each kind of app (formal for email, casual for chat) (from OpenWhispr) | ⬜ P8 |
+| Streaming dictation: text appears while I speak (from OpenWhispr) | ⬜ P8 |
+| Dictation history: every dictation kept, re-transcribe, kept even if a later step fails (from OpenWhispr) | ⬜ P8 |
+| Clean up never pastes a recited dictionary list; says so when no text model is available instead of pasting raw text (from OpenWhispr) | ⬜ P8 |
+| Echo detection: drop the mic's copy of the other side on calls without headphones (from OpenWhispr) | ⬜ P4 |
+| "This is me" and telling apart several people around one mic (in-person meetings) (from OpenWhispr) | ⬜ P4 |
+| Resume recording into the same transcript/note after a break, speakers kept apart (from OpenWhispr) | ⬜ P9 |
+| Connectors: post to Slack, create Linear/GitHub issues from action items, always after my approval (from OpenWhispr) | ⬜ P9 |
+| API keys per client (Hermes, MCP, scripts) that can be revoked one by one (from OpenWhispr) | ⬜ Small item |
+| A "thinking" level per task (cleanup, notes, chat) for reasoning models (from OpenWhispr) | ⬜ Small item |
+| Provider keys checked as I type, no Test button needed (from OpenWhispr) | ⬜ Small item |
 | Personal vocabulary: names and terms remembered for every job, learning from my corrections (from Wispr Flow) | ✅ P3.8 — saved list sent to final jobs + Live, **Dictionary** tab (System → Dictionary since #51), budget, import/export, learning from edits (suggestions, never auto-added) |
 | Boost quiet or whispered speech before transcribing (from Wispr Flow) | ✅ P3.8 — auto/off/always, per-lane gain, Live lock, job chip, recorder hint |
 | Dictate into any app with a hotkey, using the local model (our own Whisper Dictate app) | 🟡 P8 — Linux app built (`dictate/linux/whisper-dictate`: mic bubble + pill, hold-to-talk, auto-stop, tray, settings, one-click install; plus the #45 bubble/pill pass, the helper's Start-after-a-reboot fix, clear history, the live model pill with **Unload**/**Remove from disk**, and the **KDE portal paste S1–S4**). **Your test: mouse press-and-hold on the round mic bubble records, release transcribes — verified.** The shortcut stays a tap toggle; `SILENCE_SEC` is now 2.5 s (the default). A changed shortcut applies immediately and a single `F1`–`F24`/`Print`/`Pause`/`ScrollLock` works alone, and you verified all four Settings dropdowns (`Model`, `Language`, `Translate target`, `When to paste`) work on the real desktop with no instant-close, plus the portal paste in Kate. Installed build pid 1625942; chords `Meta+Ctrl+D` / `Meta+Alt+T`; Mac menu-bar app still to come |
@@ -107,4 +120,4 @@ Order (owner, 23 Oct, extended 27 Oct): P3.8 Vocabulary, quiet speech, search, i
 | Offer "Record this call?" when a Teams, Meet or Slack call starts (from OpenWhispr), with a **one-time consent notice/acknowledgement when recording other people** visible in that flow (P9 scope, plan only) | ⬜ P5 |
 | OpenCode Go works from this app (it needs a session header and its own app name) | ✅ |
 
-**Score:** 57 done · 2 partly · 12 not yet (71 items)
+**Score:** 57 done · 2 partly · 25 not yet (84 items)
