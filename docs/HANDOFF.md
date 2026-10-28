@@ -49,7 +49,8 @@
 
 Design approved 2026-10-26 (47a–47i, Q1–Q5); implemented in all three layers in the working tree. The live
 **worker runs it** (recreated 16:43 by the parallel slim-image session) and the live **app was rebuilt on it at
-17:12:12** (`0890f8920d72`) after the owner hit the old `builtin_model must be one of 3b, 7b` validator — see
+17:25:46** (`82a34e02841d`, after a first deploy at 17:12:12) when the owner hit the old
+`builtin_model must be one of 3b, 7b` validator — see
 "the Wording card now accepts the worker's model keys" below. **Not committed at writing.**
 
 - **Worker** (`worker/cuda/`: `textmodels.py`, `server.py`, `textruntime.py`, `textdownloader.py`) — a **5-row registry**
@@ -272,8 +273,9 @@ image down. Done, published and running.
   only where the worker lists the target) — it had simply never been deployed.
 - **The removal was not a side effect of the failed save:** the worker log shows one explicit
   `DELETE /text/model` at 16:57:59 from the app (13 minutes after the 422s), i.e. a Remove action.
-- **Fixed by deploying the #47 app + web halves** (no new validation code was needed beyond what the queue already
-  had): app container **`0890f8920d72`**, created **2026-10-28 17:12:12 +04**, healthy.
+- **Fixed by deploying the #47 app + web halves**, plus two review fixes found on the way (below): app container
+  **`82a34e02841d`**, created **2026-10-28 17:25:46 +04**, healthy (an earlier deploy `0890f8920d72` at 17:12:12
+  carried the halve fix only).
 - **Verified live on `:8010`, in this order:** `GET /api/textmodel` lists exactly the worker's keys
   (`3.5-2b, 3.5-4b, 3.5-9b, 3.8-4b, 3.8-9b`) with per-row `installed`; **`PUT {"builtin_model":"3.5-2b"}` → 200**
   (the exact call that used to 422), saved with no error; `POST /builtin/download` → 202 and installed in ~52 s;
@@ -284,6 +286,16 @@ image down. Done, published and running.
   log after the deploy.
 - **Gates:** app suite **1092 passed, 1 skipped, 1 failed** — only the known environmental
   `test_mcp.py::test_document_instructions_and_save`; web **48/48 files passed** (vitest, node 22.23.4 in Docker).
+- **Two bugs fixed before the second deploy** (found by review of the deployed diff):
+  `save()` pushed a new context **costed against the saved model instead of the picked one**, so
+  `{"builtin_model":"3.5-9b","builtin_n_ctx":65536}` was accepted as if it were the 2B and the next clean-up was
+  the real 507; it now passes the picked key (`push_context(snapped, model=fields.get("builtin_model"))`) and the
+  live repro is a **507 costed against the 9B** ("needs 11744 MB, this card has 5451 MB free") with nothing saved
+  and the old state intact. And the `migrated_from` latch is no longer reported once the choice is not `3.5-2b`.
+- **Still open from that review (not fixed, needs a UI decision):** `risk`/`warning` on a per-run override are
+  computed and stored but nothing renders them, and while a migrated key is still downloading the card's sentence
+  ("clean-ups still use qwen2.5-3b") is not true — clean-ups 409 with `Download the built-in model first` until it
+  lands. Both are `#47` card polish, not the validator.
 - **Not verified:** the Wording card in a browser (the web half is now live for the owner to click) and a real
   clean-up run on a job through the app (only the card's own built-in *test* call was exercised).
 
@@ -303,9 +315,18 @@ build for the card it finds.
   a value that is not `digits(;digits)*` is refused with `--cuda-archs takes digits and semicolons only`. For a
   local build it is written into `worker/cuda/.env` as `CUDA_ARCHS` so a later rebuild keeps it. When it has to use
   the published sm_89 image on another card it says so: transcription works, Built-in clean-up cannot load there.
-- **Tests:** `worker/test_agent_install.sh` **76 passed** (was 67) — capability → `.env`, `--cuda-archs` override,
-  malformed value refused and not written, unreadable capability → 89 + sentence, the non-Ada published-image note,
-  no `CUDA_ARCHS` line when nothing is built, `--help`; `worker/test_agent_install_qa.sh` **4 passed**; `sh -n` clean.
+- **Only architectures this stage can build are ever passed** (review C1): the builder is CUDA 12.4, so
+  `sm_75/80/86/87/89/90` (plus 60–72) are allowed and anything else — a Blackwell card reporting `10.0` — keeps the
+  89 default with an honest line instead of a `pip wheel` that fails "Unsupported gpu architecture" and a dead
+  install. `--cuda-archs 100` is refused the same way. The agent also ignores an ambient `CUDA_ARCHS` from a CUDA
+  dev shell (only the card or `--cuda-archs` decides) and says so when `--cuda-archs` is pointless on a Mac.
+- **Proof the arg reaches the compiler:** `docker build --target llama-builder --build-arg CUDA_ARCHS=86` →
+  `cuobjdump --list-elf libggml-cuda.so` reports **`sm_86` only** (the probe image was removed afterwards).
+- **Tests:** `worker/test_agent_install.sh` **80 passed** (was 67) — capability → `.env`, `--cuda-archs` override,
+  malformed value refused and not written, an unbuildable capability falls back to 89 (never `100`) with the
+  sentence, an unbuildable `--cuda-archs` refused naming what works, ambient env ignored, unreadable capability →
+  89 + sentence, the non-Ada published-image note, no `CUDA_ARCHS` line when nothing is built, `--help`;
+  `worker/test_agent_install_qa.sh` **4 passed**; `sh -n` clean.
 - **Not rebuilt here:** the published image stays the sm_89 build (the ARG defaults to it), so no new image was
   pushed and `:latest` is unchanged. A rebuild for another arch happens on a machine that has `whisper-asr:cuda`
   (`worker/cuda/Dockerfile.base`).

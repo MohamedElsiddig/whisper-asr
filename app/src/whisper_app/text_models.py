@@ -621,9 +621,10 @@ class TextModelService:
             # W3: a saved key this worker no longer offers. The card can render it without parsing a sentence,
             # and both the readiness check and an automatic clean-up refuse instead of running another model.
             "model_missing": model_missing,
-            # #47/Q3: the legacy saved key this card was migrated from (None once the new key is stored), so
-            # the card can say the old model still does the clean-ups until the new one is downloaded.
-            "migrated_from": self._migrated_from,
+            # #47/Q3: the legacy saved key this card was migrated from — only while `3.5-2b` is still the
+            # **choice**. The latch lives for the whole process, so without this an owner who later picked
+            # `3.5-9b` kept reading a note about a migration that no longer describes anything (W2).
+            "migrated_from": self._migrated_from if chosen == BUILTIN_MIGRATION_TARGET else None,
             "loaded": _text_or_none(block.get("loaded")),
             "evicted_whisper": bool(block.get("evicted_whisper")),
             "unload_whisper": unload,
@@ -905,7 +906,10 @@ class TextModelService:
         value = fields.get("builtin_n_ctx")
         if value is not None:
             snapped = self._check_context(value)
-            await self.push_context(snapped)
+            # W1: cost it against the row this same request picks, not the saved one — otherwise
+            # `{"builtin_model":"3.5-9b","builtin_n_ctx":65536}` is accepted as if it were the 2B and the next
+            # clean-up is the real 507. A legacy key (`3b`) is resolved by the worker's own aliases.
+            await self.push_context(snapped, model=fields.get("builtin_model") or None)
             fields = {**fields, "builtin_n_ctx": snapped}
         return self.update(fields)
 

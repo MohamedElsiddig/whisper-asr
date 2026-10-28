@@ -16,6 +16,12 @@
 #                      whisper-asr-api:1.0`; env WORKER_IMAGE). It is written to the worker's `.env` as
 #                      WORKER_IMAGE, pulled, and the container is started with --no-build. Required on a machine
 #                      that has no `whisper-asr-api:local` and no `whisper-asr:cuda` to build it from.
+#   --cuda-archs ARCHS the GPU compute capability to compile the built-in text model's kernels for
+#                      (`89` Ada / RTX 40-series, `86` Ampere, `90` Hopper, `89;86` for two cards). When
+#                      omitted it is read from the card itself, because the published image
+#                      carries sm_89 kernels only — a non-Ada machine that builds its own image gets kernels
+#                      that fit. It is written to the worker's `.env` as CUDA_ARCHS so a later rebuild here
+#                      keeps the right one.
 #   --allow-packages   let this script install its own missing system packages; without it the exact
 #                      commands are printed and nothing outside the worker's folder is touched (50b)
 #   --uninstall        stop and remove what this script created; models, data and transcripts are kept
@@ -78,6 +84,8 @@ REPO_ARG=""
 PORT="$DEFAULT_PORT"
 DEFAULT_PUBLISHED_IMAGE=mohamedelsiddig/whisper-asr-cuda-worker:latest
 IMAGE=${WORKER_IMAGE:-}    # #50 S3: a *published* worker image (empty = the local whisper-asr-api:local)
+CUDA_ARCHS=""              # #50 S5: --cuda-archs only (never the ambient env, which a CUDA shell exports)
+ARCHS=""                   # resolved value (this card's capability, or the 89 default)
 IMAGE_REF_MAX=255          # a registry reference is far shorter; refuse a pasted blob before it reaches the .env
 WORKER_NAME_TAKEN=0        # 1 when an existing worker container/identity already publishes $PORT (update in place)
 
@@ -105,6 +113,9 @@ Flags:
   --image IMAGE      run a published worker image instead of the local one, e.g.
                        --image ghcr.io/you/whisper-asr-api:1.0
                      It is written into the worker's .env (WORKER_IMAGE), pulled, and started with --no-build.
+  --cuda-archs ARCHS build the built-in text model's kernels for this GPU: 89 (Ada, the default and the
+                     published image), 86 (Ampere), 90 (Hopper), 89;86 (two cards). Read from the card when
+                     omitted — the environment is deliberately not consulted.
                      A machine that has neither whisper-asr-api:local nor whisper-asr:cuda needs this: it
                      cannot build the local image. Also read from WORKER_IMAGE.
   --repo DIR         the checkout to install from (default: $PWD, WHISPER_REPO, then ~/.whisper-asr)
@@ -162,6 +173,7 @@ while [ $# -gt 0 ]; do
     --repo) [ $# -ge 2 ] || die "--repo needs a value"; REPO_ARG=$2; shift 2 ;;
     --port) [ $# -ge 2 ] || die "--port needs a value"; PORT=$2; shift 2 ;;
     --image) [ $# -ge 2 ] || die "--image needs a value"; IMAGE=$2; shift 2 ;;
+    --cuda-archs) [ $# -ge 2 ] || die "--cuda-archs needs a value"; CUDA_ARCHS=$2; shift 2 ;;
     --allow-packages) ALLOW_PACKAGES=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --purge) PURGE=1; shift ;;
@@ -216,6 +228,75 @@ detect_machine() {
   fi
   MACHINE_JSON=$(printf '{"hostname":"%s","os":"%s","arch":"%s","gpu":"%s","docker":"%s","python":"%s"}' \
     "$(esc "$M_HOST")" "$(esc "$OS")" "$(esc "$ARCH")" "$(esc "$M_GPU")" "$(esc "$M_DOCKER")" "$(esc "$M_PY")")
+}
+
+# #50 S5: the kernels a machine needs. `nvidia-smi --query-gpu=compute_cap` says "8.9" (Ada), "8.6" (Ampere),
+# "9.0" (Hopper); the CUDA build wants "89"/"86"/"90". Several cards -> "89;86". Empty when the driver cannot
+# answer (or `compute_cap` is too old), and the caller then keeps the Ada default.
+#
+# C1: the builder stage is `nvidia/cuda:12.4.0-devel`, which cannot compile every architecture — `sm_100`
+# (Blackwell) would make `pip wheel` fail and turn a working Whisper-only install into a dead one. Only the
+# list below is ever passed to the build; anything else is reported and the Ada default is kept.
+CUDA_ARCHS_BUILDABLE="60 61 62 70 72 75 80 86 87 89 90"
+CUDA_ARCHS_DETECTED=""     # set by detect_cuda_archs (never through `$( )`: that would be a subshell)
+CUDA_ARCHS_REFUSED=""      # capabilities this stage cannot build, for the note the caller prints
+
+detect_cuda_archs() {
+  caps=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | tr -d ' \r' || true)
+  out=""
+  CUDA_ARCHS_REFUSED=""
+  for c in $caps; do
+    case "$c" in
+      [0-9]*.[0-9]*) d=$(printf '%s' "$c" | tr -d '.') ;;
+      *) continue ;;
+    esac
+    case "$d" in ''|*[!0-9]*) continue ;; esac
+    case ";$out;" in
+      *";$d;"*) continue ;;
+    esac
+    case " $CUDA_ARCHS_BUILDABLE " in
+      *" $d "*) if [ -z "$out" ]; then out="$d"; else out="$out;$d"; fi ;;
+      *) CUDA_ARCHS_REFUSED="${CUDA_ARCHS_REFUSED:+$CUDA_ARCHS_REFUSED }$d" ;;
+    esac
+  done
+  CUDA_ARCHS_DETECTED=$out
+}
+
+cuda_archs_list() {  # "89;86" -> "sm_89, sm_86" (what a sentence can say)
+  printf '%s' "$1" | sed 's/;/ sm_/g; s/^/sm_/'
+}
+
+resolve_cuda_archs() {  # --cuda-archs > this card's capability > 89; also the sentence the console shows
+  if [ -n "$CUDA_ARCHS" ]; then
+    if ! printf '%s' "$CUDA_ARCHS" | grep -Eq '^[0-9]+(;[0-9]+)*$'; then
+      die "--cuda-archs takes digits and semicolons only, like 89 or 89;86 (got '$CUDA_ARCHS')"
+    fi
+    for one in $(printf '%s' "$CUDA_ARCHS" | tr ';' ' '); do
+      case " $CUDA_ARCHS_BUILDABLE " in
+        *" $one "*) ;;
+        *) die "--cuda-archs $one cannot be built by this image's CUDA 12.4 stage; use one of: $CUDA_ARCHS_BUILDABLE" ;;
+      esac
+    done
+    ARCHS=$CUDA_ARCHS
+    note "CUDA arch: $ARCHS (from --cuda-archs)"
+    return 0
+  fi
+  detect_cuda_archs
+  detected=$CUDA_ARCHS_DETECTED
+  if [ -n "$detected" ]; then
+    ARCHS=$detected
+    note "CUDA arch: $ARCHS (this card's compute capability)"
+    if [ -n "$CUDA_ARCHS_REFUSED" ]; then
+      note "This machine also has sm_$CUDA_ARCHS_REFUSED, which the CUDA 12.4 build stage cannot compile for — the image is built for $(cuda_archs_list "$ARCHS") only."
+    fi
+    return 0
+  fi
+  ARCHS=89
+  if [ -n "$CUDA_ARCHS_REFUSED" ]; then
+    note "CUDA arch: 89 (this card is sm_$CUDA_ARCHS_REFUSED, which the CUDA 12.4 build stage cannot compile for — the built-in clean-up cannot load on it; transcription still works. Bumping the builder image in worker/cuda/Dockerfile.api to CUDA 12.8 is what would add support.)"
+  else
+    note "CUDA arch: 89 (the card's compute capability could not be read; that is the Ada / RTX 40-series default) — pass --cuda-archs if this GPU is another one"
+  fi
 }
 
 # --- the callback ---------------------------------------------------------------------------------------------
@@ -462,6 +543,9 @@ check_mac() {
   if [ -n "$IMAGE" ]; then
     note "--image is ignored on this Mac: the native worker runs from the checkout, not from an image"
   fi
+  if [ -n "$CUDA_ARCHS" ]; then
+    note "--cuda-archs is ignored on this Mac: the native worker uses Metal, not CUDA"
+  fi
   if ! detect_repo; then
     fail "No worker checkout found here — this stage needs one: clone or copy the repository onto that Mac, then run the command again (or pass --repo DIR)."
   fi
@@ -497,6 +581,11 @@ WORKER_IMAGE=$IMAGE"
 # 0.0.0.0: the app reaches this worker from another machine (the token, not the bind, protects the port).
 WHISPER_BIND=0.0.0.0
 WORKER_HOST_BIND=0.0.0.0"
+  if [ -z "$IMAGE" ] && [ -n "$ARCHS" ]; then
+    # #50 S5: compose's build arg (docker-compose.yaml), so a rebuild here keeps kernels that fit this card.
+    content="$content
+CUDA_ARCHS=$ARCHS"
+  fi
   if [ -f "$env_file" ] && ! grep -q "Written by the app's worker agent" "$env_file" 2>/dev/null; then
     # W1: never truncate a file this agent did not write.
     if [ "$DRY" = 1 ]; then
@@ -509,6 +598,8 @@ WORKER_HOST_BIND=0.0.0.0"
   if [ "$DRY" = 1 ]; then
     if [ -n "$IMAGE" ]; then
       say "+ write $env_file (mode 600: WORKER_TOKEN=<issued>, WORKER_PORT=$PORT, WORKER_NAME=$env_name, WORKER_IMAGE=$IMAGE)"
+    elif [ -n "$ARCHS" ]; then
+      say "+ write $env_file (mode 600: WORKER_TOKEN=<issued>, WORKER_PORT=$PORT, WORKER_NAME=$env_name, CUDA_ARCHS=$ARCHS)"
     else
       say "+ write $env_file (mode 600: WORKER_TOKEN=<issued>, WORKER_PORT=$PORT, WORKER_NAME=$env_name)"
     fi
@@ -563,6 +654,11 @@ start_linux() {
     # would quietly replace the published image with a locally built one. Pull first (the image tag in the .env
     # is what compose resolves), then start without building.
     note "Image: $IMAGE (published — pulled, not built here)"
+    # #50 S5: the published image carries sm_89 (Ada) kernels. Whisper runs on any NVIDIA card; the built-in
+    # clean-up model does not, unless this machine builds its own image for its own capability.
+    if [ -n "$ARCHS" ] && [ "$ARCHS" != 89 ]; then
+      note "This machine's card is $(cuda_archs_list "$ARCHS") and the published image has sm_89 kernels: transcription works, but Built-in clean-up cannot load here. To get kernels for this GPU, build the worker image on a machine that has whisper-asr:cuda (worker/cuda/README.md) with CUDA_ARCHS=$ARCHS, then push or docker save it over."
+    fi
     if ! run docker compose -f "$compose" pull whisper-asr-api; then
       fail "Couldn't pull the worker image $IMAGE — check the name and tag, and that this machine can reach its registry (docker login if it is private), then run the command again."
     fi
@@ -711,6 +807,8 @@ do_install() {
 
   step "Installing the worker"
   if [ "$OS" = Linux ]; then
+    # #50 S5: before the settings, so CUDA_ARCHS lands in the .env the build reads.
+    resolve_cuda_archs
     report installing "Writing the worker's settings"
     write_linux_env
   else

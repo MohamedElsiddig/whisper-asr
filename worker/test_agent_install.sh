@@ -102,6 +102,10 @@ case "$1" in
   image)
     # FAKE_NO_IMAGE=1: a fresh machine — neither whisper-asr-api:local nor whisper-asr:cuda is present.
     if [ "${FAKE_NO_IMAGE:-0}" = 1 ]; then exit 1; fi
+    # FAKE_NO_LOCAL=1: whisper-asr:cuda is there but the worker image is not, so the agent builds.
+    if [ "${FAKE_NO_LOCAL:-0}" = 1 ]; then
+      case "$*" in *whisper-asr-api:local*) exit 1 ;; esac
+    fi
     exit 0 ;;
   compose)
     case "${2:-}" in
@@ -123,6 +127,7 @@ cat > "$T/stubs/nvidia-smi" <<'EOF'
 case "$*" in
   *driver_version*) echo "${FAKE_DRIVER:-535.104.05}" ;;
   *name*) echo "NVIDIA GeForce RTX 3060" ;;
+  *compute_cap*) echo "${FAKE_COMPUTE_CAP-8.6}" ;;   # a 3060 is Ampere; COMPUTE_CAP="" fakes an old driver
 esac
 EOF
 
@@ -171,10 +176,10 @@ run_agent() {  # extra args...
   env PATH="$RUN_PATH" HOME="$T/home" TMPDIR="$T/tmp" \
     FAKE_STATE="$T/state" FAKE_CURL_LOG="$T/curl.log" FAKE_DOCKER_LOG="$T/docker.log" \
     FAKE_PKG_LOG="$T/pkg.log" FAKE_PS="${PS_FILE:-}" FAKE_BUSY_PORTS="${BUSY_PORTS:-}" \
-    FAKE_NO_IMAGE="${NO_IMAGE:-0}" \
+    FAKE_NO_IMAGE="${NO_IMAGE:-0}" FAKE_NO_LOCAL="${NO_LOCAL:-0}" \
     AGENT_DF="$T/stubs/df" AGENT_PKG_CMD="${PKG_CMD:-}" \
     AGENT_ADVERTISE_URL="${ADVERTISE:-http://192.168.1.60:9000}" AGENT_SLEEP=0.01 \
-    AGENT_HEALTH_TRIES=5 AGENT_DOWNLOAD_TRIES=5 \
+    AGENT_HEALTH_TRIES=5 AGENT_DOWNLOAD_TRIES=5 FAKE_COMPUTE_CAP="${COMPUTE_CAP-8.6}" \
     sh "$SCRIPT" --app http://192.168.1.50:8010 "$@" 2>&1
 }
 phases() {  # the phase of every pair body, in call order
@@ -497,6 +502,77 @@ check "on a Mac --image is reported as ignored, not silently used" \
 out=$(cat "$SCRIPT" | sh -s -- --help 2>&1); rc=$?
 check "--help works when the script arrives on stdin (curl | sh)" \
   '[ "$rc" = 0 ] && printf "%s" "$out" | grep -q "Flags:" && printf "%s" "$out" | grep -q -- "--allow-packages" && printf "%s" "$out" | grep -q -- "--image"' "$out"
+
+# ============================================================ 14. #50 S5: the kernels' CUDA arch
+# A machine with whisper-asr:cuda but no worker image builds one; the arch must come from the card, never a
+# hard-coded 89 (the published image is the only Ada-only artefact and nothing is rebuilt here).
+new_state
+repo
+NO_LOCAL=1
+out=$(run_agent --code KITE-7M42 --repo "$T/repo"); rc=$?
+NO_LOCAL=0
+check "a local build carries the card's compute capability (8.6 -> 86) in the worker's .env" \
+  '[ "$rc" = 0 ] && has "$T/docker.log" "build whisper-asr-api" && has "$T/repo/worker/cuda/.env" "CUDA_ARCHS=86"' \
+  "$(cat "$T/repo/worker/cuda/.env" 2>/dev/null)"
+check "the detected arch is reported to the console" \
+  'printf "%s" "$out" | grep -q "CUDA arch: 86 (this card.s compute capability)"' "$out"
+
+# --cuda-archs wins over the card (two kinds of card, or a driver that mis-reports).
+new_state
+repo
+NO_LOCAL=1
+out=$(run_agent --code KITE-7M42 --repo "$T/repo" --cuda-archs '89;86'); rc=$?
+NO_LOCAL=0
+check "--cuda-archs overrides the card and lands in the .env" \
+  '[ "$rc" = 0 ] && has "$T/repo/worker/cuda/.env" "CUDA_ARCHS=89;86" && printf "%s" "$out" | grep -q "CUDA arch: 89;86"' \
+  "$(cat "$T/repo/worker/cuda/.env" 2>/dev/null)"
+out=$(run_agent --code KITE-7M42 --repo "$T/repo" --cuda-archs '89x'); rc=$?
+check "a malformed --cuda-archs is refused, not passed to the build" \
+  '[ "$rc" != 0 ] && printf "%s" "$out" | grep -q "digits and semicolons only"' "$out"
+check "a refused --cuda-archs leaves no CUDA_ARCHS line behind" '! has "$T/repo/worker/cuda/.env" "CUDA_ARCHS=89x"'
+
+# An old driver that cannot answer compute_cap keeps the Ada default and says so.
+new_state
+repo
+NO_LOCAL=1
+COMPUTE_CAP=""
+out=$(run_agent --code KITE-7M42 --repo "$T/repo"); rc=$?
+COMPUTE_CAP=8.6
+NO_LOCAL=0
+check "an unreadable compute capability falls back to 89 and says so" \
+  '[ "$rc" = 0 ] && has "$T/repo/worker/cuda/.env" "CUDA_ARCHS=89" && printf "%s" "$out" | grep -q "could not be read"' "$out"
+
+# A published image is sm_89 only: a non-Ada card is told the truth about what still works there.
+new_state
+repo
+NO_IMAGE=1
+out=$(run_agent --code KITE-7M42 --repo "$T/repo"); rc=$?
+NO_IMAGE=0
+check "a non-Ada card on the published image is told Built-in clean-up cannot load" \
+  '[ "$rc" = 0 ] && printf "%s" "$out" | grep -q "published image has sm_89 kernels" && printf "%s" "$out" | grep -q "transcription works"' "$out"
+check "the published image writes no CUDA_ARCHS line (nothing is built here)" \
+  '! has "$T/repo/worker/cuda/.env" "CUDA_ARCHS"'
+check "--help documents --cuda-archs" 'sh "$SCRIPT" --help 2>&1 | grep -q -- "--cuda-archs"'
+
+# C1: the CUDA 12.4 build stage cannot compile every architecture — a Blackwell card must not turn a working
+# Whisper-only install into a failing build.
+new_state
+repo
+NO_LOCAL=1
+COMPUTE_CAP="10.0"
+out=$(run_agent --code KITE-7M42 --repo "$T/repo"); rc=$?
+COMPUTE_CAP=8.6
+NO_LOCAL=0
+check "an architecture the CUDA 12.4 stage cannot build falls back to 89, not a broken build" \
+  '[ "$rc" = 0 ] && has "$T/repo/worker/cuda/.env" "CUDA_ARCHS=89" && ! has "$T/repo/worker/cuda/.env" "CUDA_ARCHS=100"' \
+  "$(cat "$T/repo/worker/cuda/.env" 2>/dev/null)"
+check "the unbuildable card is told why clean-up cannot load" \
+  'printf "%s" "$out" | grep -q "cannot compile for" && printf "%s" "$out" | grep -q "transcription still works"' "$out"
+out=$(run_agent --code KITE-7M42 --repo "$T/repo" --cuda-archs 100); rc=$?
+check "an explicitly unbuildable --cuda-archs is refused, naming what works" \
+  '[ "$rc" != 0 ] && printf "%s" "$out" | grep -q "cannot be built by this image.s CUDA 12.4 stage"' "$out"
+check "an assistant's ambient CUDA_ARCHS is not used (only the card or --cuda-archs)" '! has "$T/repo/worker/cuda/.env" "CUDA_ARCHS=100"'
+
 
 echo ""
 echo "agent install: $PASS passed, $FAIL failed"

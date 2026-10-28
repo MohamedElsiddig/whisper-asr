@@ -67,7 +67,7 @@ bare `.env` only covers the context root, which is why the nested one has its ow
 `python3 scripts/check_build_context.py` fails the gate if a sentinel secret or state file would still be sent
 (`--self-test` checks the checker). Re-run it before publishing.
 
-Published: `mohamedelsiddig/whisper-asr-cuda-worker:latest` = `:2026-10-28-slim`, digest `sha256:4e8e315de6c8c49092b669471c177ac0895b9cb488b0de8c70a7cc84c17069e5` (**6.12 GB** uncompressed / 3.21 GB compressed, linux/amd64); the 10.5 GB `:2026-10-28` image was deleted from the registry; the app image stays local. The built-in text model in it is compiled for **sm_89** (Ada, RTX 40-series): on another GPU family it has to be rebuilt **on the build host** (only it has `whisper-asr:cuda`) with that `CMAKE_CUDA_ARCHITECTURES` and pushed again
+Published: `mohamedelsiddig/whisper-asr-cuda-worker:latest` = `:2026-10-28-slim`, digest `sha256:4e8e315de6c8c49092b669471c177ac0895b9cb488b0de8c70a7cc84c17069e5` (**6.12 GB** uncompressed / 3.21 GB compressed, linux/amd64); the 10.5 GB `:2026-10-28` image was deleted from the registry; the app image stays local. The built-in text model in it is compiled for **sm_89** (Ada, RTX 40-series); `CUDA_ARCHS` (below) builds it for another card
 
 **Why it is 6.12 GB and not 10.5:** the published `llama-cpp-python` cu124 wheel bundles CUDA kernels for every
 architecture (~6.6 GB unpacked). `Dockerfile.api` now builds it in a throwaway `nvidia/cuda:12.4.0-devel` stage with
@@ -76,6 +76,22 @@ reaches the shipped layers and nothing is compiled on the host. That build links
 does not ship — `nvidia-nccl-cu12` is installed for it (without it `import llama_cpp` fails). Verified 2026-10-28 on
 the RTX 4070 Laptop: 2B GGUF downloaded and verified in 48 s, `/text/generate` 0.7–0.9 s at 8K/16K/32K (`nvidia-smi`
 177 → 2 168 / 2 264 / 2 562 MB), `/text/unload` back to 330 MB, transcription of a real recording unchanged.
+
+**Which GPU the kernels are for (`CUDA_ARCHS`, #50 S5).** The build compiles llama.cpp for one architecture at a
+time, and the published image is **sm_89** (Ada / RTX 40-series). Stage 1 takes it as a build arg:
+
+```bash
+docker build --build-arg CUDA_ARCHS=86 -f worker/cuda/Dockerfile.api -t whisper-asr-api:local worker/cuda
+CUDA_ARCHS=86 docker compose -f worker/cuda/docker-compose.yaml build whisper-asr-api   # what the agent does
+```
+
+`86` Ampere, `90` Hopper, `89;86` for a machine with two kinds of card. `worker/agent/install.sh` asks the card
+itself (`nvidia-smi --query-gpu=compute_cap`) and builds with that value, writes it to `worker/cuda/.env` as
+`CUDA_ARCHS` (so a later rebuild on the same machine keeps it), and accepts `--cuda-archs` to override. Nothing
+multi-arch is published: a non-Ada remote machine builds its own image (it needs `whisper-asr:cuda`, i.e.
+`worker/cuda/Dockerfile.base`, on that machine). Whisper itself (ctranslate2) runs on any NVIDIA card; only the
+**built-in clean-up** needs matching kernels, and the agent says so when it has to use the published sm_89 image
+on a different card.
 
 ## Usage
 

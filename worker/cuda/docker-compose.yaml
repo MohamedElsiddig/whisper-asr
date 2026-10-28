@@ -34,6 +34,11 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.api
+      # #50 S5: the CUDA arch of the built-in text model's kernels (89 = Ada / RTX 40-series, the
+      # published image). `CUDA_ARCHS=86 docker compose build` for Ampere; the #50 agent writes the card
+      # it detected into this folder's `.env` so a later rebuild on the same machine keeps the right one.
+      args:
+        CUDA_ARCHS: ${CUDA_ARCHS:-89}
     image: ${WORKER_IMAGE:-mohamedelsiddig/whisper-asr-cuda-worker:latest}
     container_name: ${WORKER_NAME:-whisper-asr-api}
     restart: unless-stopped
