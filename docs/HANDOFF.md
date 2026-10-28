@@ -180,9 +180,21 @@ Settings (`Shortcut mode · Hold to talk / Press to start and stop`) and via the
   `Hold to talk couldn't take over the shortcut — Dictation stays on Press to start and stop.`
 - **Gates:** installer **308**, helper **65**, dictate **383**, self-test **82**, `test_dictate.sh` **108**, app
   dictate/host **205** (+ full suite 1192/1 skipped/1 known `test_mcp` at the app half).
-- **Only a physical session can prove:** the confirmed `setShortcut` release against the real KGlobalAccel (the
-  introspected signature is used), the 6 s listener stop with the real app, the `pkexec` dialog, `usermod` +
-  sign-in, and a real press-and-release take.
+- **Live proof (2026-10-29, app `32b21f04b71b`, the owner's own session):** enabling hold through
+  `POST /api/dictate/actions {action:"enable", mode:"hold"}` wrote the chord-less entries, **confirmed** KDE's
+  release (`shortcuts: KGlobalAccel released the chords`) and the state file; `/api/dictate` then reported
+  `shortcut_mode: hold`, `chords_owned: listener`, `listener: {state: ready, devices: 10}`. A kernel-level
+  press-and-release of the real chord (a virtual keyboard, no KDE) produced exactly:
+  `01:36:00 take started (mode dictate)` · `hold: dictate chord held` → `01:36:02 hold: dictate chord released
+  (key-up)` · `recording stopped after 1.7s` → `POST /v1/audio/transcriptions -> 200` (silence: "nothing was
+  heard"). Switching back waited for the listener to stop, rebound KDE and returned `shortcut_mode: toggle`,
+  `chords_owned: kde`.
+- **Operational rule learned here:** the host helper is a **long-running shell process**; editing
+  `worker/host-helper.sh` under it leaves it executing a mixed script (the first hold attempts silently dropped
+  `mode`). Restart `whisper-asr-helper` after changing either script, and restart the dictation app after the
+  installer updates its files.
+- **Still needs a human:** the `pkexec` password window, `usermod -aG input` + sign-out, and the look of the new
+  Settings row on the owner's Plasma theme.
 
 ## C1 — evdev press/release listener for true hold-to-talk (2026-10-28, BUILT, no UI)
 
