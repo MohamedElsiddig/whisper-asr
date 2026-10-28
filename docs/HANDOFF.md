@@ -1,49 +1,26 @@
 # Handoff: Whisper ASR console (state as of 2026-10-28)
 
-> **Live state — read off the containers, the API and the install on 2026-10-27 at ~02:15 +04 (22:15Z); the app
-> line re-checked on 2026-10-28.**
-> **App** `whisper-asr-app-1` = **`541f09758bac`**, created **2026-10-28 10:46:07 +04**, healthy,
-> `0.0.0.0:8010 → 9000`, image `whisper-asr-app:latest`, `restart: unless-stopped`; it serves
-> `assets/index-D_EiwHzM.js` and carries **#46**, **#51**, the **model-residency UI** (header pill + `Unload` +
-> `Remove from disk`), the **live-refresh fixes** (`eec4f40`) and the app-side chord work of `b50bfff` +
-> `710262e` (a solo F-key is accepted; `Ctrl+Print` is valid; the key inside a modifier chord is normalised
-> before the installer sees it).
-> **CUDA worker** `whisper-asr-api` = **`a74fafb34902`**, created **2026-10-28 16:43:54 +04** on the **slim worker
-> image** (`whisper-asr-api:local` = the published 6.12 GB build, #50 S4 below), healthy on `:9000`,
-> `restart: unless-stopped`, bind-mounted from `worker/cuda/` (its code is only re-read by a new process).
-> `/health` 2026-10-28 16:52 +04: app `workers_ready 1`, `online true`, `backend cuda`, `model large-v3-turbo`,
-> `model_loaded false` (idle unload, `loaded_model null`), `busy false`, 8.0 GB card, built-in
-> `llama-cpp-python` **0.3.36** (compiled from source here, `gpu_offload true`).
-> **#47:** both halves are live — the **worker** serves the 5-row registry (`3.5-2b` suggested, 9B rows gated at
-> 12 GB, context 8192–65536 step 256) and the **app** was rebuilt on the #47 changes
-> (`0890f8920d72`, 2026-10-28 17:12:12 +04), so the Wording card accepts the registry keys — see the Wording-card
-> section below.
-> **Dictation** is enabled and running (pid **2496366**), and the installed files are the repo's:
-> `~/.local/bin/whisper-dictate` md5 **`f1bc3d29…`**, `~/.local/share/whisper-dictate/dictate_core.py`
-> **`61fc6eb9…`**, `…/paste_portal.py` **`39dc68db…`** — so the all-picker Settings build (`145b057`) and the
-> solo-key/rebind build (`b50bfff`) are what runs, with the portal module installed.
-> **Owner-verified on 2026-10-27:** all four Settings dropdowns (`Model`, `Language`, `Translate target`,
-> `When to paste`) open and pick with no instant-close; the **portal paste works in Kate** — a real take put the
-> transcript at the cursor with no manual Ctrl+V; a **changed shortcut (F8) fires** after Apply; the **#52
-> structure pass** is in use; and **LM Studio clean-up works** after the reasoning fix (`d15645e`).
-> **Chords in force:** **`Meta+Ctrl+D`** (`whisper-dictate-dictate.desktop`, `Exec=… --toggle`) and
-> **`Meta+Alt+T`** (`…-translate.desktop`, `--translate`). `/api/dictate` reports `installed:true`, `running:true`,
-> `autostart:true` with exactly those two. **Portal:** state `ready`; the app opened the session at start
-> (01:42:01) and KDE granted keyboard only **with remembered consent and no dialog**; the token is
-> `~/.local/state/whisper-asr/portal-token`, **0600**, `persist_mode 2`.
-> **Config** (`~/.config/whisper-asr/dictate.conf`, 0600): `MODEL=large-v3-turbo`, `LANGUAGE=auto`,
-> `TRANSLATE_TARGET=en`, `PASTE_PORTAL=auto`, `PASTE_CHORD=ctrl+v`, `AUTO_STOP_SILENCE=on`,
-> **`SILENCE_SEC=2.5`** (the owner raised it from 1.5), `SHOW_MIC_BUBBLE=on`, `MAX_SECONDS=300`; `APP_URL` points
-> at the owner's local TLS alias.
-> **App data:** `/api/history/summary` = **51 jobs · 51 recordings · 25 transcripts · 0 documents · 30.8 MB**. The
-> 26-min Arabic meeting `recording-2.m4a` and its failed run are intact; the rest are short test takes
-> (`rec.wav`, hash-named `audio_*.ogg`).
-> **Commits (all pushed; `main` == `origin/main`):** `3c8d491` worker OOM + `#48` · `2156c9a` `#46` · `a3f1210`
-> `#51` · `4fcabcd` app passthrough · `083f518` web residency UI · `bf9a714` portal spike · `0b09aa6` portal
-> chord fix · `818d6a6` portal S1–S4 · `eec4f40` live card · `03818b4` desktop-env KDE detection · `e5f36a8`
-> docs · **`145b057` all Settings pickers · `b50bfff` immediate rebind + solo F-keys · `86794e6` rebind through
-> the helper's environment** · `710262e` chord-validator alignment + grab release on uninstall ·
-> `ccc3a0f` the redeploy-after-every-stage rule.
+> **Live state — read off the containers, the API and the install on 2026-10-29 at ~01:40 +04.**
+> **App** `whisper-asr-app-1` = **`32b21f04b71b`**, created **2026-10-29 01:29:27 +04**, healthy,
+> `0.0.0.0:8010 → 9000`, image `whisper-asr-app:latest`, `restart: unless-stopped`. It carries **#54** (LM Studio
+> residency), **#49 B2** (Add model dialog + custom rows), the **C2 app half** (shortcut mode on
+> `/api/dictate`), the **mobile-native** pass and every earlier stage.
+> **CUDA worker** `whisper-asr-api` = **`ba3e605f8d17`**, created **2026-10-28 22:51:04 +04** on the slim
+> 6.12 GB image (`whisper-asr-api:local` = the published `whisper-asr-cuda-worker:latest` build, #50 S4),
+> healthy on `:9000`, bind-mounted from `worker/cuda/` (so the #49 worker code, `textcustom.py`, is live).
+> `/health`: `workers_ready 1`, 5 registry rows (`3.5-2b` Suggested), `custom.supported: true`,
+> **153** supported architectures, built-in `llama-cpp-python 0.3.36`, 8.0 GB card.
+> **#54 live config:** text model source **LM Studio**, model `lfm3-1.7b`, `unload_whisper: true`; the LM Studio
+> box is **unloaded** and is left that way.
+> **Dictation** is installed and running on the C2 build: `shortcut_mode: toggle` (default), `chords_owned: kde`,
+> chords **`Meta+Ctrl+D`** (dictate) and **`Meta+Alt+T`** (translate); `hold_available: true` (this user is in
+> `input` and 10 keyboards are readable). Hold was proven live (see the C2 section) and switched back.
+> **App data:** 22 jobs · 22 recordings · 24.5 MB (the owner has been using the app during the day; the earlier
+> test takes were removed).
+> **Commits this batch (all pushed):** `5d9bb1d` #54 · `6da5c0e` #49 B2 · `e281473` design tools · `11c8887`
+> #54 live proof · `bfa877d` B2 follow-up · `8bd45e8` mobile-native · `e250ff8` hold-to-talk · `a68ab05` C2 live
+> proof. Earlier today: `480aa6d` stage A · `202dbf7` #54 design · `8bb0b06` C1 · `2a20941` #49 B1 · `a10a4e9`
+> sanitize (rewritten as `0f3254f` by the owner's history pass).
 
 ## mobile-native pass (2026-10-29, BUILT)
 
