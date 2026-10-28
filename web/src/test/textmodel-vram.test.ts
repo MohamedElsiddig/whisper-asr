@@ -9,6 +9,7 @@ import {
   downloadPercent,
   downloadUnavailableNote,
   isResident,
+  migrationLine,
   modelDisabledReason,
   modelFacts,
   modelStatusWord,
@@ -347,5 +348,41 @@ describe("download_supported: the native worker has no download route", () => {
   it("a payload without the key keeps Download (absent is not `false`)", () => {
     expect(state().downloadSupported).toBe(true);
     expect(downloadUnavailableNote(state())).toBe(DOWNLOAD_UNAVAILABLE);
+  });
+});
+
+/**
+ * Stage A/W3: the migration sentence is a claim about the **saved** clean-up model. The card renders the
+ * Built-in section on its band, so the sentence needs its own gate: with LM Studio, Ollama or the cloud saved,
+ * a built-in row downloading in the background says nothing about the clean-ups that actually run.
+ */
+describe("W3: the migration sentence only describes the saved source", () => {
+  const migrating = () =>
+    state({
+      migrated_from: "3b",
+      model: "3.5-2b",
+      models: [rawModel({ key: "3.5-2b", label: "qwen3.5-2b-instruct", download: { status: "running", bytes: 1, total: 2, error: null } })],
+    });
+
+  it("shows while the saved source is Built-in and its target is downloading", () => {
+    const b = migrating();
+    expect(migrationLine(b, b.models[0], true)).toBe("Downloading qwen3.5-2b… clean-ups can't run until it is ready.");
+  });
+
+  it("says nothing when the saved source is LM Studio, Ollama or the cloud", () => {
+    const b = migrating();
+    // Each of those three saved sources runs its own clean-ups; none of them may print this sentence.
+    expect(migrationLine(b, b.models[0], false)).toBeNull();
+  });
+
+  it("is also absent for a built-in card with nothing migrated, an installed target or a failed download", () => {
+    const none = state({ models: [rawModel({ download: { status: "running", bytes: 1, total: 2, error: null } })] });
+    expect(migrationLine(none, none.models[0], true)).toBeNull();
+    const installed = migrating();
+    installed.models[0] = { ...installed.models[0], installed: true };
+    expect(migrationLine(installed, installed.models[0], true)).toBeNull();
+    const failed = migrating();
+    failed.models[0] = { ...failed.models[0], download: { ...failed.models[0].download, status: "failed" } };
+    expect(migrationLine(failed, failed.models[0], true)).toBeNull();
   });
 });

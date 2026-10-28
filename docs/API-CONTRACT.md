@@ -1415,6 +1415,15 @@ interface Cleanup {
   edited_idx: number[];          // #46d: the edited line numbers (sorted) — the pair marks these on the
                                  // original side. Single-job/cleanup reads only (absent from GET /api/jobs)
   copy: CopyAttribution | null;  // #46d/46f: the run that produced the stored copy (absent from GET /api/jobs)
+  run: {                        // #47 A: the NEWEST run (the attempt the picker names), not the copy's producer.
+                                // Single-job/cleanup reads only (absent from GET /api/jobs); the empty shape
+                                // {model: null, provider: null, status: null} when the job has no run row.
+    model: string | null; provider: "lmstudio" | "ollama" | "builtin" | "cloud" | null;
+    status: "running" | "done" | "failed" | "cancelled" | null;
+  };
+  risk: boolean;                // #47 Q2=A: true only for a per-run pick of a row this card has no pass for,
+                                // and only while that run is running or done (failed/cancelled -> false)
+  warning: string | null;       // the worker's own sentence for that pick, verbatim; null unless risk is true
 }
 interface CopyAttribution {      // the copy's producer, frozen at run time — never the last attempt
   run_id: string; source: "lmstudio" | "ollama" | "builtin" | "cloud"; provider_id: string | null;

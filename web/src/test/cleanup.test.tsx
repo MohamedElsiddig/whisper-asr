@@ -7,7 +7,7 @@ import { getState, setStateForTests } from "../api/store";
 import type { CleanedSegment, Cleanup, JobDetail, Segment, Settings } from "../api/types";
 import { JobCard } from "../components/JobCard";
 import { TextModelCard } from "../components/TextModel";
-import { failureText, markedTokens } from "../lib/cleanup";
+import { cleanupRisk, failureText, markedTokens, normaliseCleanup } from "../lib/cleanup";
 import { normaliseBuiltin } from "../lib/vram";
 import type { TextModelProbe, TextModelState } from "../api/types";
 
@@ -683,6 +683,34 @@ describe("change 46c: the text model for one clean-up, on the job page", () => {
     expect(trigger).toBeDisabled();
     expect(screen.getByRole("button", { name: /Cleaning up/ })).toBeInTheDocument();
   });
+
+  it("names the running run, not the copy on screen, so the picker and its warning agree (W1)", async () => {
+    // The stored copy was made by the Built-in 3b; the run in flight is the owner's LM Studio pick. `provider`/
+    // `model` describe the copy, `run` describes the run — the picker must follow the run it is describing.
+    act(() => setStateForTests({ settings: SAVED }));
+    stub(routes());
+    render(
+      <JobCard
+        job={job({
+          cleanup: {
+            ...CLEANUP,
+            status: "running",
+            progress: 0.3,
+            batches_done: 2,
+            provider: "builtin",
+            model: "3b",
+            run: { status: "running", provider: "lmstudio", model: "qwen3-4b" },
+          },
+          segments_cleaned: CLEANED,
+        })}
+        onNew={() => {}}
+      />,
+    );
+    expect(
+      await screen.findByRole("button", { name: /Text model for the clean-up: qwen3-4b, LM Studio/ }),
+    ).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /Text model for the clean-up: .*Built-in/ })).toBeNull();
+  });
 });
 
 /**
@@ -704,5 +732,105 @@ describe("change 46c: the toolbar picker's layout (QA D4/D5)", () => {
     expect(css).toContain(".pkpop.cpop .pkl li.off { display: grid;");
     expect(css).toContain(".pkpop.cpop .pkl li.off small { display: block;");
     expect(css).not.toContain(".cpair .pkpop .pkl li.off");
+  });
+});
+
+/**
+ * Stage A1: the per-run model pick's risk. The app computes it, the worker writes the sentence, and the job's
+ * `cleanup` block publishes both — so the view prints that sentence **verbatim** under the picker it belongs
+ * to, keeps it across a reload (it is payload, not local state), and drops it the moment a later run's payload
+ * has no risk.
+ */
+describe("stage A1: the per-run model's warning (job page)", () => {
+  const RISK = "qwen3.5-9b needs at least 12 GB VRAM — this card has 8.0 GB.";
+  const SAVED = {
+    text_model_source: "lmstudio",
+    text_model_name: "qwen2.5-7b-instruct",
+    text_model_provider_id: null,
+    text_model_cloud_allowed: true,
+  } as unknown as Settings;
+  const risky = () => job({ ...DONE, cleanup: { ...CLEANUP, risk: true, warning: RISK } });
+
+  it("prints the worker's own sentence verbatim, right under the toolbar's picker", () => {
+    act(() => setStateForTests({ settings: SAVED }));
+    stub({});
+    render(<JobCard job={risky()} onNew={() => {}} />);
+    const bar = document.querySelector(".actsbar") as HTMLElement;
+    const line = bar.querySelector(".crisk-line")!;
+    // verbatim: no prefix, no rephrasing, no full stop added
+    expect(line.textContent).toBe(RISK);
+    // belongs to the picker: the same sticky bar, after the Text group's picker button
+    const picker = within(toolbar()).getByRole("button", { name: /Text model for the clean-up/ });
+    expect(picker.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // announced when a run's payload brings it in, and never a page-wide toast
+    expect(within(bar).getByRole("status")).toHaveTextContent(RISK);
+    expect(document.querySelector(".cunote")?.textContent ?? "").not.toContain(RISK);
+  });
+
+  it("shows nothing without risk — `risk: false` with a warning, or a payload with neither field", () => {
+    act(() => setStateForTests({ settings: SAVED }));
+    stub({});
+    const first = render(<JobCard job={job({ ...DONE, cleanup: { ...CLEANUP, risk: false, warning: RISK } })} onNew={() => {}} />);
+    expect(document.querySelector(".crisk-line")).toBeNull();
+    expect(screen.queryByText(RISK)).toBeNull();
+    first.unmount();
+    // an older payload that has not shipped the two fields at all
+    render(<JobCard job={job(DONE)} onNew={() => {}} />);
+    expect(document.querySelector(".crisk-line")).toBeNull();
+  });
+
+  it("goes away when a fresh, safe run's payload arrives", async () => {
+    act(() => setStateForTests({ settings: SAVED }));
+    stub({
+      "POST /api/jobs/j1/cleanup": () => json(job({ ...DONE, cleanup: { ...CLEANUP, risk: false, warning: null } })),
+    });
+    render(<JobCard job={risky()} onNew={() => {}} />);
+    expect(screen.getByText(RISK)).toBeInTheDocument();
+    await rerun();
+    await waitFor(() => expect(screen.queryByText(RISK)).toBeNull());
+    expect(document.querySelector(".crisk-line")).toBeNull();
+  });
+});
+
+/**
+ * Stage A/W1: the single-job payload's newest run. Its producer can differ from the stored copy's, so the
+ * browser reads it separately and never lets junk stand in for a source or a status.
+ */
+describe("stage A/W1: the newest run's own producer", () => {
+  it("reads the three fields, null-safe", () => {
+    const r = normaliseCleanup({ ...CLEANUP, run: { status: "running", provider: "builtin", model: "3b" } })!;
+    expect(r.run).toEqual({ status: "running", provider: "builtin", model: "3b" });
+  });
+
+  it("an older payload has no `run` at all — null, never an invented one", () => {
+    expect(normaliseCleanup(CLEANUP)!.run).toBeNull();
+    expect(normaliseCleanup({ ...CLEANUP, run: "3b" })!.run).toBeNull();
+  });
+
+  it("an unknown status or source degrades to null instead of the nearest guess", () => {
+    const r = normaliseCleanup({ ...CLEANUP, run: { status: "exploded", provider: "carrier-pigeon", model: 42 } })!;
+    expect(r.run).toEqual({ status: null, provider: null, model: null });
+  });
+});
+
+/**
+ * Stage A/S6: "verbatim" is the whole point of the warning — the worker writes the sentence and the view hands
+ * it back exactly as it arrived. Only a blank string means "no warning".
+ */
+describe("stage A/S6: cleanupRisk hands the worker's sentence back untouched", () => {
+  const c = (o: Partial<Cleanup>) => ({ ...CLEANUP, ...o }) as Cleanup;
+
+  it("keeps the string exactly as it arrived, spacing included", () => {
+    const s = "  qwen3.5-9b needs at least 12 GB VRAM — this card has 8.0 GB.  ";
+    expect(cleanupRisk(c({ risk: true, warning: s }))).toBe(s);
+  });
+
+  it("is null for a blank or whitespace-only sentence, and for anything without `risk: true`", () => {
+    expect(cleanupRisk(c({ risk: true, warning: "" }))).toBeNull();
+    expect(cleanupRisk(c({ risk: true, warning: "   \n\t " }))).toBeNull();
+    expect(cleanupRisk(c({ risk: true, warning: null }))).toBeNull();
+    expect(cleanupRisk(c({ risk: false, warning: "still risky" }))).toBeNull();
+    expect(cleanupRisk(c({}))).toBeNull();
+    expect(cleanupRisk(null)).toBeNull();
   });
 });

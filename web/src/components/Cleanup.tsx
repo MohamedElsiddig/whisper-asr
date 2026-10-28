@@ -213,14 +213,23 @@ export function useCleanup(job: JobDetail): CleanupController {
    * changes it here — built by the **shared** `savedPick()` so the job page and the pair page cannot drift.
    */
   const savedPick = useMemo(() => savedPickOf(settings, builtinText), [settings, builtinText]);
-  /** The run in flight, as the backend recorded it (the honest source: the picker's pick may be newer). */
-  const runPick = useMemo<PickValue | null>(
-    () =>
-      cleanup?.status === "running" && cleanup.provider && isTextSource(cleanup.provider)
-        ? { source: cleanup.provider, model: cleanup.model ?? "" }
-        : null,
-    [cleanup?.status, cleanup?.provider, cleanup?.model],
-  );
+  /**
+   * The run in flight, as the backend recorded it (the honest source: the picker's pick may be newer).
+   *
+   * Stage A/W1: the payload's `run` names **that run's** own producer, and it can differ from
+   * `provider`/`model` — those describe the copy on screen, which a re-run does not replace until it lands. The
+   * picker must name the run it is describing, so the model above and the warning below agree. An older
+   * payload has no `run`, and then the copy's own fields are the only honest answer left.
+   */
+  const runPick = useMemo<PickValue | null>(() => {
+    if (cleanup?.status !== "running") return null;
+    const latest = cleanup.run;
+    if (latest?.status === "running" && isTextSource(latest.provider)) {
+      return { source: latest.provider, model: latest.model ?? "" };
+    }
+    if (!isTextSource(cleanup.provider)) return null;
+    return { source: cleanup.provider, model: cleanup.model ?? "" };
+  }, [cleanup?.status, cleanup?.run?.status, cleanup?.run?.provider, cleanup?.run?.model, cleanup?.provider, cleanup?.model]);
   const nextPick = pick ?? savedPick;
   const triggerPick = runPick ?? nextPick;
   /** What the trigger prints: the Built-in's row label, never its card key (`modelLabelOf`, W4). */

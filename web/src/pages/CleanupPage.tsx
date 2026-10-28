@@ -4,12 +4,13 @@ import { loadDetail, loadSettings, pollResidency, upsertJob, useStore } from "..
 import type { Cleanup, CleanupCopy, CleanupRun } from "../api/types";
 import { modelLabelOf } from "../components/Cleanup";
 import { CleanupFoot, CleanupGrid, CleanupStrip, CleanupToolbar, audioLine } from "../components/CleanupPair";
-import { MenuButton } from "../components/ExportBar";
+import { MenuButton, CleanupRisk } from "../components/ExportBar";
 import { Icon } from "../components/Icons";
 import { TextModelPickButton, defaultPatch, overrideOf, savedPick as savedPickOf, type PickValue } from "../components/TextModelPick";
 import {
   cleanupFraction,
   cleanupProgress,
+  cleanupRisk,
   cloudAskText,
   failureReason,
   fmtAt,
@@ -329,32 +330,41 @@ export function CleanupPanel({ jobId }: { jobId: string }) {
     const primaryLabel = hasCopy ? "Clean up again" : "Clean up transcript";
     const showPrimary = !running && !(status === "failed" && !hasCopy) && stale !== "transcript";
     return (
-      <div className="paneltools">
-        <span className="note">{audioLine(job)}</span>
-        <span className="sp" />
-        <span className="ml" aria-hidden="true">Model</span>
-        <TextModelPickButton value={triggerPick} label={triggerLabel} disabled={running} onPick={chooseModel} openSignal={openPicker} />
-        {showPrimary && (
-          <button ref={primaryRef} type="button" className="btn sm primary" disabled={busy} onClick={askRun}>
-            {busy ? <span className="spin" aria-hidden="true" /> : <Icon name="spark" />}
-            {primaryLabel}
-          </button>
-        )}
-        {hasCopy && (
-          <MenuButton
-            icon={<Icon name="more" />}
-            label={null}
-            ariaLabel="Clean-up options"
-            title="Clean-up options"
-            chevron={false}
-            items={[
-              { key: "delete", label: <><Icon name="x" /><span>Delete the cleaned copy</span></>, danger: true, onSelect: () => setConfirm("remove") },
-              { key: "log", label: <><Icon name="copy" /><span>Copy the run log</span></>, disabled: runsState !== "ready", onSelect: () => void copyText(runLogText(runs, copy?.run_id ?? null)) },
-              { key: "job", label: <><Icon name="note" /><span>Open the transcript</span></>, href: hrefFor.jobTab(jobId, "transcript") },
-            ]}
-          />
-        )}
-      </div>
+      <>
+        <div className="paneltools">
+          <span className="note">{audioLine(job)}</span>
+          <span className="sp" />
+          <span className="ml" aria-hidden="true">Model</span>
+          <TextModelPickButton value={triggerPick} label={triggerLabel} disabled={running} onPick={chooseModel} openSignal={openPicker} />
+          {showPrimary && (
+            <button ref={primaryRef} type="button" className="btn sm primary" disabled={busy} onClick={askRun}>
+              {busy ? <span className="spin" aria-hidden="true" /> : <Icon name="spark" />}
+              {primaryLabel}
+            </button>
+          )}
+          {hasCopy && (
+            <MenuButton
+              icon={<Icon name="more" />}
+              label={null}
+              ariaLabel="Clean-up options"
+              title="Clean-up options"
+              chevron={false}
+              items={[
+                { key: "delete", label: <><Icon name="x" /><span>Delete the cleaned copy</span></>, danger: true, onSelect: () => setConfirm("remove") },
+                { key: "log", label: <><Icon name="copy" /><span>Copy the run log</span></>, disabled: runsState !== "ready", onSelect: () => void copyText(runLogText(runs, copy?.run_id ?? null)) },
+                { key: "job", label: <><Icon name="note" /><span>Open the transcript</span></>, href: hrefFor.jobTab(jobId, "transcript") },
+              ]}
+            />
+          )}
+        </div>
+        {/*
+          Stage A1 + W5: the run's own warning, on its own full-width line directly under the Model row it
+          belongs to. It is a **sibling** of `.paneltools`, not a child: that row is a 10 px-gap flex row, so an
+          empty-but-mounted live region inside it cost a gap on every pair page. Out here an empty region has
+          zero height and takes nothing, and it is still mounted before any content for reliable announcements.
+        */}
+        <CleanupRisk text={cleanupRisk(cleanup)} />
+      </>
     );
   })();
 

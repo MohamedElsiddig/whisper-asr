@@ -297,6 +297,173 @@ async def test_the_run_log_is_newest_first_and_never_pruned(h, wav, monkeypatch)
     assert h.svc.db.one("SELECT COUNT(*) AS n FROM cleanup_runs WHERE job_id=?", (job["id"],))["n"] == 0
 
 
+# ---------------------------------------------------------------- #47 A: the per-run warning
+def blocked_9b(h):
+    """The owner's 8 GB card with the 9B row **installed** but refused by the worker's own block: an explicit
+    per-run pick of it is the owner's call and carries the worker's sentence (#47/Q2 = A)."""
+    block = dict(h.worker._text_block())
+    block.update(total_mb=8188, mem_kind="vram", band="swap")
+    block["models"] = [dict(m) for m in block["models"]]
+    block["models"].append({"id": "text-qwen3.5-9b-q4", "key": "3.5-9b", "label": "qwen3.5-9b-instruct",
+                            "default": False, "allowed": False, "min_total_mb": 12000, "installed": True,
+                            "download": {"status": "idle", "bytes": 0, "total": None, "error": None}})
+    return block
+
+
+NINE_B_WARNING = "qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB."
+NINE_B_PICK = {"source": "builtin", "model": "3.5-9b"}
+
+
+async def risky_9b(h):
+    """The owner's 8 GB card with the 9B row installed but refused, and the worker's sentence it carries."""
+    h.worker.text_block = blocked_9b(h)
+    await h.svc.health.refresh()
+    return NINE_B_WARNING
+
+
+async def test_a_per_run_warning_is_published_and_a_later_safe_run_clears_it(h, wav, monkeypatch):
+    """#47 A: the per-run `risk`/`warning` reach every single-job read (the POST answer, a fresh job read and the
+    pair page's poll), a later safe run clears the line (the newest run wins), and the list stays cheap."""
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h)
+    sentence = await risky_9b(h)
+    h.worker.text_reply = "[1] Hello GoDaddy"
+
+    r = await h.client.post(f"/api/jobs/{job['id']}/cleanup", json={"source": "builtin", "model": "3.5-9b"})
+    assert r.status_code == 202, r.text
+    posted = r.json()["cleanup"]
+    assert (posted["risk"], posted["warning"]) == (True, sentence)
+    done = await h.svc.cleanup.wait(job["id"])
+    assert done["cleanup"]["status"] == "done"
+    assert (done["cleanup"]["risk"], done["cleanup"]["warning"]) == (True, sentence)
+    # a reloaded page reads it from the job, and the poll the pair page runs every 1.5 s carries it too
+    fresh = (await h.client.get(f"/api/jobs/{job['id']}")).json()["cleanup"]
+    assert (fresh["risk"], fresh["warning"]) == (True, sentence)
+    poll = (await h.client.get(f"/api/jobs/{job['id']}/cleanup")).json()
+    assert (poll["risk"], poll["warning"]) == (True, sentence)
+    # the list endpoint stays cheap: no per-job run query, so no `risk`/`warning`/`run` there
+    item = (await h.client.get("/api/jobs")).json()["items"][0]
+    assert "risk" not in item["cleanup"] and "warning" not in item["cleanup"]
+    assert "run" not in item["cleanup"]
+
+    # a later run on a row this card can hold clears the sentence
+    h.worker.text_reply = "[1] Hello Godaddy"
+    safe = await run_cleanup(h, job["id"], {"source": "builtin", "model": "3b"})
+    assert (safe["cleanup"]["risk"], safe["cleanup"]["warning"]) == (False, None)
+    fresh = (await h.client.get(f"/api/jobs/{job['id']}")).json()["cleanup"]
+    assert (fresh["risk"], fresh["warning"]) == (False, None)
+    # ... and deleting the clean-up leaves nothing behind (the runs go with the copy)
+    assert (await h.client.delete(f"/api/jobs/{job['id']}/cleanup")).status_code == 204
+    assert (await h.client.get(f"/api/jobs/{job['id']}")).json()["cleanup"] is None
+
+
+async def test_a_normal_run_publishes_no_warning(h, wav, monkeypatch):
+    """The normal case is always present: `risk: false, warning: null`, never absent."""
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h)
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model())
+    r = await h.client.post(f"/api/jobs/{job['id']}/cleanup")
+    assert r.status_code == 202, r.text
+    assert (r.json()["cleanup"]["risk"], r.json()["cleanup"]["warning"]) == (False, None)
+    done = await h.svc.cleanup.wait(job["id"])
+    assert "risk" in done["cleanup"] and "warning" in done["cleanup"]
+    assert (done["cleanup"]["risk"], done["cleanup"]["warning"]) == (False, None)
+    # the newest run is always published with its own model and status (stage A1, W1)
+    assert done["cleanup"]["run"] == {"model": "qwen2.5-7b-instruct", "provider": "lmstudio",
+                                      "status": "done"}
+
+
+def test_a_cleanup_row_without_a_run_publishes_the_empty_run_shape(tmp_path):
+    """W1: `run` is always present on a single-job read — the empty shape when this job has no run row."""
+    db = Database(str(tmp_path / "e.db"))
+    svc = CleanupService(db, JobStore(db, 1.0), None, lambda _jid: None)
+    db.execute("INSERT INTO jobs(id, filename, source, size_bytes, language_req, status, model, created_at)"
+               " VALUES('J3','a.wav','upload',10,'en','done','turbo','2026-10-20T10:00:00Z')")
+    db.execute("INSERT INTO cleanups(job_id, status, created_at, updated_at)"
+               " VALUES('J3','failed','2026-10-20T10:00:00Z','2026-10-20T10:00:00Z')")
+    c = svc.summary("J3")
+    assert c["run"] == {"model": None, "provider": None, "status": None}
+    assert (c["risk"], c["warning"]) == (False, None)
+    db.close()
+
+
+async def test_a_failed_risky_run_publishes_no_warning(h, wav, monkeypatch):
+    """W2: a risky attempt that fails keeps its row (and its own error) but never leaves the sentence on the
+    page for ever — `risk: false, warning: null`, while `run.status` still reports the attempt as failed."""
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h)
+    await risky_9b(h)
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model(fail=True))
+
+    done = await run_cleanup(h, job["id"], NINE_B_PICK)
+    c = done["cleanup"]
+    assert c["status"] == "failed" and FAILED_MESSAGE in c["error"]
+    assert (c["risk"], c["warning"]) == (False, None)      # the failed run's own error tells that story
+    assert c["run"] == {"model": "qwen3.5-9b-instruct", "provider": "builtin", "status": "failed"}
+    # a reloaded page reads the same thing, and the attempt is still named in the run log
+    fresh = (await h.client.get(f"/api/jobs/{job['id']}")).json()["cleanup"]
+    assert (fresh["risk"], fresh["warning"]) == (False, None)
+    assert fresh["run"]["status"] == "failed"
+    runs = (await h.client.get(f"/api/jobs/{job['id']}/cleanup")).json()["runs"]
+    assert [r["status"] for r in runs] == ["failed"]
+    assert runs[0]["model"] == "qwen3.5-9b-instruct"
+
+
+async def test_a_cancelled_risky_run_publishes_no_warning(h, wav, monkeypatch):
+    """W2: the sentence is published while the risky attempt runs, and gone the moment it is stopped — the
+    cancelled run's own row says it was stopped. `run.status` keeps reporting the real status."""
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h)
+    sentence = await risky_9b(h)
+    gate = asyncio.Event()
+    monkeypatch.setattr(h.svc.text_models, "generate", blocked(gate))
+
+    r = await h.client.post(f"/api/jobs/{job['id']}/cleanup", json=NINE_B_PICK)
+    assert r.status_code == 202, r.text
+    posted = r.json()["cleanup"]
+    assert (posted["status"], posted["risk"], posted["warning"]) == ("running", True, sentence)
+    assert posted["run"] == {"model": "qwen3.5-9b-instruct", "provider": "builtin", "status": "running"}
+
+    c = (await h.client.post(f"/api/jobs/{job['id']}/cleanup/cancel")).json()["cleanup"]
+    gate.set()
+    await asyncio.sleep(0.02)
+    assert c["status"] == "cancelled"                       # no copy was ever made
+    assert (c["risk"], c["warning"]) == (False, None)
+    assert c["run"] == {"model": "qwen3.5-9b-instruct", "provider": "builtin", "status": "cancelled"}
+
+
+async def test_keep_copy_the_run_names_its_own_model(h, wav, monkeypatch):
+    """W1: once a copy exists `start()` keeps its `provider`/`model` (the picker's label, `keep_copy`), so the
+    newest run publishes its own — a 9B attempt must never read as the 7B copy underneath it."""
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h)
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model())
+    first = await run_cleanup(h, job["id"])
+    assert first["cleanup"]["copy"]["model"] == "qwen2.5-7b-instruct"
+    assert first["cleanup"]["run"] == {"model": "qwen2.5-7b-instruct", "provider": "lmstudio",
+                                       "status": "done"}
+
+    sentence = await risky_9b(h)
+    gate = asyncio.Event()
+    monkeypatch.setattr(h.svc.text_models, "generate", blocked(gate))
+    r = await h.client.post(f"/api/jobs/{job['id']}/cleanup", json=NINE_B_PICK)
+    assert r.status_code == 202, r.text
+    c = r.json()["cleanup"]
+    # the copy on screen is still the LM Studio one — unchanged behaviour (`keep_copy`), picker label included
+    assert c["status"] == "running"
+    assert (c["provider"], c["model"]) == ("lmstudio", "qwen2.5-7b-instruct")
+    assert c["copy"]["model"] == "qwen2.5-7b-instruct"
+    # ... while the newest run names its own model and source, beside that run's own sentence
+    assert c["run"] == {"model": "qwen3.5-9b-instruct", "provider": "builtin", "status": "running"}
+    assert (c["risk"], c["warning"]) == (True, sentence)
+    # a freshly reloaded page reads the same pair
+    fresh = (await h.client.get(f"/api/jobs/{job['id']}")).json()["cleanup"]
+    assert (fresh["provider"], fresh["model"]) == ("lmstudio", "qwen2.5-7b-instruct")
+    assert fresh["run"]["model"] == "qwen3.5-9b-instruct"
+    gate.set()
+    await h.svc.cleanup.wait(job["id"])
+
+
 # ---------------------------------------------------------------- the additive migration
 def test_the_migration_backfills_one_run_and_is_idempotent(tmp_path):
     """An old DB (no copy_run_id / stale columns / cleanup_runs) gets its copy named once, not twice."""
@@ -332,6 +499,47 @@ def test_the_migration_backfills_one_run_and_is_idempotent(tmp_path):
     db = Database(path)                                  # a second boot adds nothing
     CleanupService(db, JobStore(db, 1.0), None, lambda _jid: None)
     assert db.one("SELECT COUNT(*) AS n FROM cleanup_runs WHERE job_id='J1'")["n"] == 1
+    db.close()
+
+
+def test_the_run_warning_columns_are_added_to_an_old_db_once(tmp_path):
+    """#47 A: an existing `cleanup_runs` (from before the per-run warning) gains `risk`/`warning` with the
+    additive migration; an old run reads as the normal case, keeps every other column it had, and a second
+    boot changes nothing."""
+    path = str(tmp_path / "old.db")
+    db = Database(path)
+    CleanupService(db, JobStore(db, 1.0), None, lambda _jid: None)
+    for col in ("risk", "warning"):                      # the table as a pre-#47 build left it
+        db.execute(f"ALTER TABLE cleanup_runs DROP COLUMN {col}")
+    db.execute("INSERT INTO jobs(id, filename, source, size_bytes, language_req, status, model, created_at)"
+               " VALUES('J2','a.wav','upload',10,'en','done','turbo','2026-10-20T10:00:00Z')")
+    db.execute("INSERT INTO cleanup_runs(id, job_id, status, source, model, model_label, batches,"
+               " batches_done, failed_batches, lines_changed, words_changed, error, sec, started_at,"
+               " finished_at) VALUES('R-old','J2','done','lmstudio','qwen2.5-7b-instruct',"
+               " 'qwen2.5-7b-instruct',3,3,1,7,19,'kept',4.5,'2026-10-20T10:00:00Z',"
+               " '2026-10-20T10:01:00Z')")
+    db.close()
+
+    db = Database(path)
+    CleanupService(db, JobStore(db, 1.0), None, lambda _jid: None)
+    cols = {r["name"]: r for r in db.all("PRAGMA table_info(cleanup_runs)")}
+    assert cols["risk"]["notnull"] == 1 and cols["risk"]["dflt_value"] == "0"
+    assert cols["warning"]["notnull"] == 0
+    old = db.one("SELECT * FROM cleanup_runs WHERE id='R-old'")
+    assert (old["risk"], old["warning"]) == (0, None)    # not a risky run: the line is empty
+    # the additive ALTER keeps the row's own values in every other column, exactly as they were
+    assert (old["status"], old["source"], old["model"]) == ("done", "lmstudio", "qwen2.5-7b-instruct")
+    assert (old["batches"], old["batches_done"], old["failed_batches"]) == (3, 3, 1)
+    assert (old["lines_changed"], old["words_changed"], old["error"], old["sec"]) == (7, 19, "kept", 4.5)
+    assert (old["started_at"], old["finished_at"]) == ("2026-10-20T10:00:00Z", "2026-10-20T10:01:00Z")
+    db.close()
+
+    db = Database(path)                                  # a second boot adds nothing (and keeps the row)
+    CleanupService(db, JobStore(db, 1.0), None, lambda _jid: None)
+    again = db.all("SELECT * FROM cleanup_runs WHERE id='R-old'")
+    assert len(again) == 1 and again[0]["model"] == "qwen2.5-7b-instruct"
+    assert (again[0]["risk"], again[0]["warning"]) == (0, None)
+    assert {r["name"] for r in db.all("PRAGMA table_info(cleanup_runs)")} >= {"risk", "warning"}
     db.close()
 
 

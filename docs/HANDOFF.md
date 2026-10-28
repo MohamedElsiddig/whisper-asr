@@ -45,6 +45,38 @@
 > the helper's environment** · `710262e` chord-validator alignment + grab release on uninstall ·
 > `ccc3a0f` the redeploy-after-every-stage rule.
 
+## Stage A — #47 polish (2026-10-28, BUILT, uncommitted at writing)
+
+The two gaps the #47 live run left open. Owner: "no invented copy" for the warning — the worker's own sentence is
+rendered verbatim.
+
+- **A1 — the per-run warning is published and rendered.** `cleanup_runs` gains `risk INTEGER NOT NULL DEFAULT 0` and
+  `warning TEXT` (idempotent `PRAGMA`/`ALTER` loop, old rows read `0/NULL`, every other column preserved). `_new_run()`
+  stores `cfg["risk"]`/`cfg["warning"]`; `_latest_run()` (one query, same `started_at DESC, id DESC` order as the run
+  log) feeds `_public(..., run=...)`, so **single-job reads** carry three new fields and the jobs list stays cheap:
+  `run: {model, provider, status}` (the newest attempt — `start()` keeps the copy's `provider`/`model` while a copy
+  exists, `keep_copy`), `risk: boolean`, `warning: string|null`. `risk`/`warning` are true only while that run is
+  `running`/`done`; a `failed`/`cancelled` attempt publishes `false/null` and its own `error` tells that story.
+  Published on the POST response, `GET /api/jobs/{id}`, the 1.5 s cleanup poll and SSE.
+- **Web:** `Cleanup.run`/`risk`/`warning` in the type + `normaliseCleanup` (a `null` `run` falls back to the old
+  fields); the job page's picker now prints the **running run's** model (`cleanup.run`) instead of the copy's, so the
+  sentence and the label agree; one `CleanupRisk` component (shared, in `ExportBar.tsx`) renders the sentence verbatim
+  on the job page (inside `.actsbar`) and the pair page (a sibling after `.paneltools`, so the empty live region adds no
+  gap). A permanently mounted `role="status" aria-live="polite"` region, `aria-hidden` icon, 12 px `--text`
+  (**18.08:1 light / 15.26:1 dark**), no colour-only signal.
+- **A2 — the migrated-download sentence was untrue.** It claimed clean-ups still ran on the retired Qwen2.5 while the
+  target row was downloading; in fact `run_config` refuses with `Download the built-in clean-up model first` until the
+  row is installed. Now: `Downloading qwen3.5-2b… clean-ups can't run until it is ready.` — and only when the **saved
+  source is Built-in** (`migrationLine(b, m, savedSourceIsBuiltin)`), because with LM Studio/Ollama/cloud selected
+  clean-ups run fine. `legacyName()` deleted (no caller left).
+- **Gates:** app full suite **1 failed, 1114 passed, 1 skipped in 547.91 s** (only the known
+  `tests/test_mcp.py::test_document_instructions_and_save`), `test_cleanup_runs.py` **26 passed**; web **48 files /
+  864 tests**, `tsc -b --noEmit` clean, `vite build` 229–401 ms. The reviewer's 2 mandatory findings (picker/run
+  mismatch, A2 truth) and W5 (empty live-region gap) are fixed and re-verified by QA; QA added 10 independent app
+  tests + 12 web tests (throwaway, not committed).
+- **Open:** the line is full-width under the toolbar at 2560 px (x=13) while the picker is at x≈808 — it reads as
+  "this bar's warning", not literally under the picker; correct at 390 px. Not browser-captured yet (deploy pending).
+
 ## #47 — built-in text-model registry (2026-10-28, BUILT, LIVE)
 
 Design approved 2026-10-26 (47a–47i, Q1–Q5); implemented in all three layers in the working tree. The live

@@ -2,7 +2,7 @@
  * P3.8 · S5 (change 38): helpers around a clean-up — the backend's `Cleanup` object, the "Show changes"
  * marks (the backend already computed the word diff), and the two inline confirms' numbers.
  */
-import type { Cleanup, CleanupCopy, CleanupRun, CleanupStaleReason, CleanedSegment, Segment } from "../api/types";
+import type { Cleanup, CleanupCopy, CleanupLatestRun, CleanupRun, CleanupStaleReason, CleanedSegment, Segment } from "../api/types";
 import { wordDiff, type Tok } from "./compare";
 import { MONTHS, fmtTimeHM } from "./format";
 import { SOURCE_LABEL } from "./textmodel";
@@ -158,6 +158,11 @@ export function normaliseCleanup(v: unknown): Cleanup | null {
     stale_reason: staleReason(v.stale_reason, v),
     stale_count: typeof v.stale_count === "number" && isFinite(v.stale_count) ? v.stale_count : undefined,
     edited_idx: Array.isArray(v.edited_idx) ? v.edited_idx.filter((i): i is number => typeof i === "number" && isFinite(i)) : undefined,
+    // Stage A1: the per-run pick's own risk and the worker's sentence; an older payload has neither.
+    risk: v.risk === true,
+    warning: str(v.warning),
+    // Stage A: the newest run's own producer — what the picker names while a run is in flight (W1).
+    run: normaliseLatestRun(v.run),
     runs: Array.isArray(v.runs) ? v.runs.flatMap((r) => { const row = normaliseRun(r); return row ? [row] : []; }) : undefined,
     runs_total: typeof v.runs_total === "number" && isFinite(v.runs_total) ? v.runs_total : undefined,
   };
@@ -189,7 +194,25 @@ function normaliseCopy(v: unknown, parent: Record<string, unknown>): CleanupCopy
   };
 }
 
-/** Change 46d: the stale cause, from `stale_reason` when the backend sends it (edits is the P3.8 default). */
+/**
+ * Stage A (W1): the newest run as the single-job payload publishes it. All three fields are null-safe, and an
+ * unrecognised status is `null` rather than the nearest guess — a picker that names a model must never be
+ * driven by a status the browser invented.
+ */
+function normaliseLatestRun(v: unknown): CleanupLatestRun | null {
+  if (!isObj(v)) return null;
+  const provider = str(v.provider);
+  const status = str(v.status);
+  return {
+    model: str(v.model),
+    provider: (provider && SOURCES.includes(provider) ? provider : null) as CleanupLatestRun["provider"],
+    status: (status && STATUSES.includes(status) ? status : null) as CleanupLatestRun["status"],
+  };
+}
+
+/**
+ * Change 46d: the stale cause, from `stale_reason` when the backend sends it (edits is the P3.8 default).
+ */
 function staleReason(raw: unknown, parent: Record<string, unknown>): CleanupStaleReason | null {
   const r = str(raw);
   if (r === "edits" || r === "transcript" || r === "filter") return r;
@@ -226,6 +249,20 @@ export function normaliseRuns(v: unknown): { runs: CleanupRun[]; total: number }
   const runs = Array.isArray(v.runs) ? v.runs.flatMap((r) => { const row = normaliseRun(r); return row ? [row] : []; }) : [];
   const total = typeof v.runs_total === "number" && isFinite(v.runs_total) ? v.runs_total : runs.length;
   return { runs, total };
+}
+
+/**
+ * Stage A1: the per-run model pick's warning, ready to print — or null. Only a payload that says `risk: true`
+ * **and** carries the worker's sentence has one.
+ *
+ * Stage A (S6): **verbatim** means verbatim — the sentence is handed back exactly as the worker wrote it. Only
+ * an empty (or whitespace-only) string counts as "no warning"; trimming a real one would reprint the worker's
+ * own words differently from how it wrote them.
+ */
+export function cleanupRisk(c: Cleanup | null | undefined): string | null {
+  if (!c || c.risk !== true) return null;
+  const w = c.warning;
+  return typeof w === "string" && w.trim() ? w : null;
 }
 
 /** "3/7" while it runs: the batch count the backend reports. */

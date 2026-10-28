@@ -751,6 +751,10 @@ export function TextModelCard() {
           {source === "builtin" && (
             <BuiltinPanel
               builtin={state.builtin}
+              // W3: `source` is what the backend answered with (the saved source) — a pick is shown while its
+              // save is in flight and rolled back if it fails — so the migration sentence can never describe a
+              // clean-up that would actually run on another source.
+              savedSourceIsBuiltin={source === "builtin"}
               testError={currentTest && !currentTest.ok ? currentTest.error : null}
               busy={busy}
               gpuBusy={gpuBusy}
@@ -916,6 +920,12 @@ interface CtxSaveResult {
 
 interface BuiltinPanelProps {
   builtin: BuiltinState | null;
+  /**
+   * Stage A/W3: the app's **saved** clean-up source is Built-in. The migration sentence is a claim about that
+   * saved model, so it is only ever true here — with LM Studio, Ollama or the cloud saved, clean-ups run fine
+   * whatever a built-in row is downloading.
+   */
+  savedSourceIsBuiltin: boolean;
   /** The last Test's sentence when it failed: a worker 507 is the card's red block, not only the footer ✗. */
   testError: string | null;
   busy: boolean;
@@ -947,7 +957,7 @@ const confirmSubject = (b: BuiltinState) => `${b.band}|${b.model}|${b.unloadWhis
  * is a real checkbox that asks before it is turned off, and the Context options carry the worker's measured
  * KV cost. Nothing here costs anything until Download or the header's Test is pressed.
  */
-function BuiltinPanel({ builtin, testError, busy, gpuBusy, onPatch, onSaveCtx, onAction, onPickSource }: BuiltinPanelProps) {
+function BuiltinPanel({ builtin, savedSourceIsBuiltin, testError, busy, gpuBusy, onPatch, onSaveCtx, onAction, onPickSource }: BuiltinPanelProps) {
   const [confirmOff, setConfirmOff] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -1036,7 +1046,7 @@ function BuiltinPanel({ builtin, testError, busy, gpuBusy, onPatch, onSaveCtx, o
   const distill = model ? distillNote(model) : null;
   /** 47i: a listed row that is not what this card recommends keeps its place and says what it costs. */
   const costLine = model ? residentCostLine(model, builtin) : null;
-  const migrated = model ? migrationLine(builtin, model) : null;
+  const migrated = model ? migrationLine(builtin, model, savedSourceIsBuiltin) : null;
   /** #47 follow-up: the saved key is no longer offered by this worker (the select keeps it selected). */
   const missing = modelMissingLine(builtin);
   const unverified = !!model && (model.allowed === false || model.unverifiedOnCard);

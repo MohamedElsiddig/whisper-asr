@@ -5,7 +5,7 @@ import { upsertJob, useStore } from "../api/store";
 import type { DocFile, JobDetail, Provider, Segment } from "../api/types";
 import { copyText } from "../lib/clipboard";
 import { fmtChip, relTime, transcriptText, transcriptWithTimestamps } from "../lib/format";
-import { cleanupFraction, cleanupProgress } from "../lib/cleanup";
+import { cleanupFraction, cleanupProgress, cleanupRisk } from "../lib/cleanup";
 import { CleanupNoteBar, type CleanupController } from "./Cleanup";
 import { useNow } from "../lib/useNow";
 import { supportsCallAudio } from "../lib/recorder";
@@ -418,6 +418,25 @@ const Ext = ({ ext, children }: { ext: string; children: ReactNode }) => (
   </>
 );
 
+/**
+ * Stage A1: the per-run model pick's warning, printed **verbatim** under the picker it belongs to (the job
+ * page's toolbar and the pair page's Model control). Never a toast: it comes from the clean-up payload, so it
+ * survives a reload, and a later run without a risk takes it away. The wrapper stays mounted so the polite
+ * live region exists before a run's payload fills it in.
+ */
+export function CleanupRisk({ text }: { text: string | null }) {
+  return (
+    <div className="crisk" role="status" aria-live="polite">
+      {text && (
+        <p className="crisk-line">
+          <Icon name="alert" />
+          <span>{text}</span>
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, onMark, cleanup, segments: shown }: { job: JobDetail; view: TranscriptView | null; onView: (v: TranscriptView) => void; marksOnly?: boolean; onMarksOnly?: (v: boolean) => void; onMark?: (t: number) => void; cleanup?: CleanupController; segments?: Segment[] }) {
   const marks = job.marks ?? [];
   const [localErr, setLocalErr] = useState<string | null>(null);
@@ -601,6 +620,8 @@ export function ExportBar({ job, view, onView, marksOnly = false, onMarksOnly, o
             <GenerateSplit disabled={!done || segs.length === 0} busy={posting || docsRunning} onGenerate={generate} regenerate={hasDocs} />
           </span>
         </div>
+        {/* Stage A1: the run's own warning, directly under the picker that produced it. */}
+        <CleanupRisk text={cleanupRisk(cleanup?.cleanup ?? null)} />
       </div>
       {cleanup?.note && <CleanupNoteBar note={cleanup.note} onAction={cleanup.act} pairHref={hrefFor.jobTab(job.id, "cleanup")} />}
       <DocumentsPanel job={job} localError={localErr} />

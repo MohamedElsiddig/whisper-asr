@@ -1007,6 +1007,20 @@ table.dt td.muted { color: var(--muted); }
 .actsbar { position: sticky; top: var(--sticky-top); z-index: 6; background: var(--surface); border-bottom: 1px solid var(--border); box-shadow: 0 6px 12px -10px rgba(16, 24, 40, .25); }
 [data-theme=dark] .actsbar { box-shadow: 0 6px 12px -10px rgba(0, 0, 0, .6); }
 .actsbar .acts { padding: 9px 13px; }
+/*
+ * Stage A1: the per-run model pick's warning. A plain line under the picker it belongs to (the job page's
+ * toolbar, the pair page's Model row), never a toast. Body colour keeps it far above 4.5:1 (18:1 light,
+ * 15:1 dark) and the amber icon plus the sentence itself carry the warning, so colour is never the only
+ * signal. The wrapper stays mounted (a live region has to exist before its text does) and takes no room
+ * while it is empty.
+ */
+.crisk { margin: 0; }
+.crisk-line { display: flex; align-items: flex-start; gap: 7px; margin: 0; padding: 0 13px 9px;
+  font-size: 12px; line-height: 1.45; color: var(--text); }
+.crisk-line svg.i { width: 14px; height: 14px; flex: none; margin-top: 1px; color: var(--amber); }
+/* Stage A/W5: on the pair page the region is a sibling of `.paneltools` (a gap-spaced flex row), so an empty
+   region has no height and no gap. With text, it takes its own line under the row that produced it. */
+.paneltools + .crisk .crisk-line { padding-top: 9px; }
 .job.done .docs.v2 { margin: 10px 13px 0; }
 .job.done > .stats { border-top: 1px solid var(--border); border-bottom: 0; margin-top: 12px; }
 .pmenu-host { position: fixed; z-index: 40; width: min(280px, calc(100vw - 16px)); }
@@ -2614,6 +2628,8 @@ table.dt td.muted { color: var(--muted); }
   .jtabs .sttabs [role=tab] { flex: 0 0 auto; height: 40px; padding: 0 12px; }
   .paneltools { padding: 10px 14px; }
   .paneltools .cmpacts .btn { height: 40px; }
+  /* W5: the warning under the row keeps the row's own 14 px gutter on a phone. */
+  .paneltools + .crisk .crisk-line { padding-left: 14px; padding-right: 14px; }
 
   /* -- 52d: Record takes its own row; Upload and Link share the next one ----------------- */
   #p-transcribe .dz .row.acts-r { width: 100%; max-width: 420px; }

@@ -40,6 +40,25 @@ describe("change 19: button/control outlines ≥ 3:1", () => {
   });
 });
 
+/**
+ * Stage A1: the clean-up warning line (job toolbar + pair page). It prints the worker's sentence in body
+ * colour, with an amber icon that is decorative (`aria-hidden`) and the sentence itself carrying the meaning —
+ * so nothing here rests on colour alone.
+ */
+describe("stage A1: the clean-up warning is readable in both themes", () => {
+  for (const [theme, sel] of [["light", ":root"], ["dark", "[data-theme=dark]"]] as const) {
+    it(`${theme}: --text on --surface is ≥ 4.5:1`, () => {
+      const r = ratio(token(sel, "--text"), token(sel, "--surface"));
+      expect(r, `${theme} ${token(sel, "--text")} on ${token(sel, "--surface")}`).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+  it("uses body colour at 12 px, and only the decorative icon carries the amber", () => {
+    expect(css).toMatch(/\.crisk-line \{[^}]*font-size: 12px/);
+    expect(css).toMatch(/\.crisk-line \{[^}]*color: var\(--text\)/);
+    expect(css).toMatch(/\.crisk-line svg\.i \{[^}]*color: var\(--amber\)/);
+  });
+});
+
 describe("change 52e6: the `Others` speaker chip reaches 4.5:1 in light", () => {
   it("light: `--faint` on `--inset` (was `--muted` at 4.48:1)", () => {
     const r = ratio(token(":root", "--faint"), token(":root", "--inset"));

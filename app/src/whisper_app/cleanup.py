@@ -102,6 +102,14 @@ def _int_idx(raw) -> list[int]:
     return sorted(i for i in _json_list(raw) if isinstance(i, int) and not isinstance(i, bool))
 
 
+def _warning_text(raw) -> str | None:
+    """The stored `warning` as text or None — published **verbatim** (never re-worded, never re-punctuated).
+    Only the type is coerced, so a hand-edited column can never leak a non-string into the payload."""
+    if raw is None:
+        return None
+    return (raw if isinstance(raw, str) else str(raw)) or None
+
+
 # ---------------------------------------------------------------- the numbered-line protocol
 def _wire(text: str) -> str:
     """One line as sent to the model: the protocol is line based, so a newline or a run of spaces inside a
@@ -240,6 +248,7 @@ class CleanupService:
             source TEXT, provider_id TEXT, model TEXT, model_label TEXT, base_url TEXT,
             builtin_model TEXT, n_ctx INTEGER, unload_whisper INTEGER,
             transcript_model TEXT,
+            risk INTEGER NOT NULL DEFAULT 0, warning TEXT,
             batches INTEGER NOT NULL DEFAULT 0,
             batches_done INTEGER NOT NULL DEFAULT 0,
             failed_batches INTEGER NOT NULL DEFAULT 0,
@@ -249,9 +258,12 @@ class CleanupService:
             started_at TEXT NOT NULL, finished_at TEXT)""")
         # #46: `transcript_model` is the Whisper model the copy was aligned to, frozen at run time — a later
         # variant swap changes the job's model, but the transcript-swap banner still names the original one.
+        # #47/Q2 = A: `risk`/`warning` keep a per-run pick's own warning (the worker's sentence, verbatim) so the
+        # console can still print it after a reload — the POST answer alone would lose it.
         have_runs = {r["name"] for r in db.all("PRAGMA table_info(cleanup_runs)")}
-        if "transcript_model" not in have_runs:
-            db.execute("ALTER TABLE cleanup_runs ADD COLUMN transcript_model TEXT")
+        for col, ddl in (("transcript_model", "TEXT"), ("risk", "INTEGER NOT NULL DEFAULT 0"), ("warning", "TEXT")):
+            if col not in have_runs:
+                db.execute(f"ALTER TABLE cleanup_runs ADD COLUMN {col} {ddl}")
         db.execute("CREATE INDEX IF NOT EXISTS cleanup_runs_job ON cleanup_runs(job_id, started_at DESC)")
         self._backfill_runs()
         self.tasks: dict[str, asyncio.Task] = {}
@@ -373,7 +385,7 @@ class CleanupService:
         return None
 
     @staticmethod
-    def _public(r, copy=_NO_COPY) -> dict:
+    def _public(r, copy=_NO_COPY, run=None) -> dict:
         total = r["batches"] or 0
         done = r["batches_done"] or 0
         edited = _int_idx(r["edited_idx"]) if "edited_idx" in r.keys() else []
@@ -393,11 +405,31 @@ class CleanupService:
             out["copy"] = copy
             # the pair page marks these lines on the original side (46d); the list never needs them
             out["edited_idx"] = edited
+            # #47 A: the newest run — the attempt the picker names — published with its **own** model. `start()`
+            # keeps the stored copy's `provider`/`model` while a copy exists (`keep_copy`), so `out["provider"]`/
+            # `out["model"]` above describe the copy on screen, not the attempt that is running; the console
+            # prints this run's model beside this run's sentence. Always present on a single-job read (the list
+            # stays cheap) — the empty shape when the job has no run row at all.
+            out["run"] = {"model": run["model"] if run is not None else None,
+                          "provider": run["source"] if run is not None else None,
+                          "status": run["status"] if run is not None else None}
+            # #47/Q2 = A: a per-run pick of a row this card has no pass for runs with the worker's own warning.
+            # Only while that attempt is in flight or succeeded: a failed/stopped/stale run's own `error` (and
+            # its run-log row) already tells that story, so its sentence never stays on the page for ever.
+            live = run is not None and run["status"] in ("running", "done")
+            out["risk"] = bool(run["risk"]) if live else False
+            out["warning"] = _warning_text(run["warning"]) if live else None
         return out
+
+    def _latest_run(self, job_id: str):
+        """The newest run row (`_runs` order): its own model/source/status plus the per-run warning fields.
+        One query, single-job reads only (the list path never calls it)."""
+        return self.db.one("SELECT model, source, status, risk, warning FROM cleanup_runs WHERE job_id=?"
+                           " ORDER BY started_at DESC, id DESC LIMIT 1", (job_id,))
 
     def summary(self, job_id: str) -> dict | None:
         r = self._row(job_id)
-        return self._public(r, self._copy_attribution(r)) if r else None
+        return self._public(r, self._copy_attribution(r), self._latest_run(job_id)) if r else None
 
     def summaries(self, job_ids: list[str]) -> dict[str, dict]:
         """One query for a page of jobs (GET /api/jobs must not be N+1). No copy attribution, no runs."""
@@ -540,16 +572,18 @@ class CleanupService:
     def _new_run(self, job_id: str, cfg: dict, transcript_model: str | None = None) -> str:
         """Start one run row (metadata only). The copy keeps its attribution until this run succeeds.
         `transcript_model` freezes the Whisper model the copy is aligned to (a later variant swap changes the
-        job's own model, but the transcript-swap banner must still name the old one)."""
+        job's own model, but the transcript-swap banner must still name the old one). `risk`/`warning` are the
+        per-run pick's own warning (#47/Q2 = A), stored so a job read publishes it after the POST is gone."""
         run_id = ulid()
         unload = cfg.get("unload_whisper")
         self.db.execute(
             "INSERT INTO cleanup_runs(id, job_id, status, source, provider_id, model, model_label, base_url,"
-            " builtin_model, n_ctx, unload_whisper, transcript_model, started_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " builtin_model, n_ctx, unload_whisper, transcript_model, risk, warning, started_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (run_id, job_id, "running", cfg.get("source"), cfg.get("provider_id"), cfg.get("model"),
              cfg.get("model_label"), cfg.get("base_url"), cfg.get("builtin_model"), cfg.get("n_ctx"),
-             None if unload is None else int(bool(unload)), transcript_model, now_iso()))
+             None if unload is None else int(bool(unload)), transcript_model, 1 if cfg.get("risk") else 0,
+             cfg.get("warning"), now_iso()))
         return run_id
 
     def _patch_run(self, run_id: str, **fields) -> None:

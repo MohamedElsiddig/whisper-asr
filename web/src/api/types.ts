@@ -60,6 +60,18 @@ export interface CleanupRun {
   error: string | null;
 }
 
+/**
+ * Stage A: the **newest** clean-up run's own producer, published beside the stored copy's
+ * `provider`/`model`. The two can disagree — the copy is frozen when a run replaces it, while these name the
+ * run that is running (or that just finished) — so the per-run picker describes **this** run, never the copy.
+ */
+export interface CleanupLatestRun {
+  model: string | null;
+  provider: TextModelSource | null;
+  /** `null` when the payload carried no status (or one this version does not know). */
+  status: "running" | "done" | "failed" | "cancelled" | "stale" | null;
+}
+
 /** Change 46c: what the picker hands to a run. `provider_id` only for the cloud. */
 export interface TextModelPick {
   source: TextModelSource;
@@ -97,6 +109,18 @@ export interface Cleanup {
   stale_count?: number;
   /** Change 46d: the lines edited since the copy was made, for the `edited` marks on the original side. */
   edited_idx?: number[];
+  /**
+   * Stage A1: the per-run model pick needed more memory than this card has, so the run is risky. Optional —
+   * an older payload sends neither field and the view simply says nothing.
+   */
+  risk?: boolean;
+  /** The worker's own sentence about that risk, printed verbatim next to the picker (`null` when none). */
+  warning?: string | null;
+  /**
+   * Stage A: the newest run's own producer and status. Absent on an older payload, and the view then falls
+   * back to `provider`/`model` (which describe the copy on screen).
+   */
+  run?: CleanupLatestRun | null;
   /** Change 46d (A3): the run log; `GET …/cleanup` sends the newest 10, the job payload does not have to. */
   runs?: CleanupRun[];
   /** Change 46d (A5): every run retained for this job, the current one included. */

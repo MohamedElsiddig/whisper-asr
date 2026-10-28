@@ -860,3 +860,80 @@ describe("post-QA W5 + S1: the run log is not copied before it is read", () => {
     expect(screen.queryByText(/1 lines edited/)).toBeNull();
   });
 });
+
+/**
+ * Stage A1: the per-run model pick's risk on the pair page — the same payload fields as the job page, the same
+ * verbatim sentence, printed under the Model control it belongs to (never a page-wide toast).
+ */
+describe("stage A1: the per-run model's warning (pair page)", () => {
+  const RISK = "qwen3.5-9b needs at least 12 GB VRAM — this card has 8.0 GB.";
+  const risky = (o: Partial<Cleanup> = {}) => ({
+    "GET /api/jobs/j1": () => json(job({ segments_cleaned: CLEANED, cleanup: { ...CLEANUP, risk: true, warning: RISK, ...o } })),
+  });
+
+  it("prints the worker's own sentence verbatim, under the Model control", async () => {
+    stub(doneRoutes(risky()));
+    render(<CleanupPanel jobId="j1" />);
+    expect(await screen.findByText(RISK)).toBeInTheDocument();
+    const row = document.querySelector(".paneltools") as HTMLElement;
+    const line = document.querySelector(".crisk-line")!;
+    expect(line.textContent).toBe(RISK);
+    // W5: the line belongs to the Model row but sits **outside** it — `.paneltools` is a 10 px-gap flex row,
+    // so an always-mounted (empty) live region inside it cost a gap on every pair page. It is the row's next
+    // sibling instead, which also keeps the warning directly beneath the Model row in reading order.
+    expect(row.contains(line)).toBe(false);
+    expect(row.nextElementSibling!.contains(line)).toBe(true);
+    const picker = within(row).getByRole("button", { name: /Text model for the clean-up/ });
+    expect(picker.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const region = document.querySelector(".crisk") as HTMLElement;
+    expect(region).toHaveAttribute("role", "status");
+    expect(region).toHaveTextContent(RISK);
+  });
+
+  it("keeps the empty live region mounted, outside the Model row, and taking no room (W5)", async () => {
+    stub(doneRoutes());
+    render(<CleanupPanel jobId="j1" />);
+    await screen.findByText(/Cleaned by/);
+    const row = document.querySelector(".paneltools") as HTMLElement;
+    const region = document.querySelector(".crisk") as HTMLElement;
+    // mounted before any run fills it, so the announcement is heard when it does
+    expect(region).toHaveAttribute("role", "status");
+    expect(region.textContent).toBe("");
+    expect(row.contains(region)).toBe(false);
+    expect(row.nextElementSibling).toBe(region);
+    // the row itself is unchanged: the Model control, the primary and the ⋯ menu are all still in it
+    expect(within(row).getByRole("button", { name: /Text model for the clean-up/ })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: /Clean up again/ })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Clean-up options" })).toBeInTheDocument();
+  });
+
+  it("shows nothing without risk — `risk: false` with a warning, or a payload with neither field", async () => {
+    stub(doneRoutes(risky({ risk: false })));
+    const first = render(<CleanupPanel jobId="j1" />);
+    await screen.findByText(/Cleaned by/);
+    expect(document.querySelector(".crisk-line")).toBeNull();
+    expect(screen.queryByText(RISK)).toBeNull();
+    first.unmount();
+    // an older payload that has not shipped the two fields at all
+    stub(doneRoutes());
+    render(<CleanupPanel jobId="j1" />);
+    await screen.findByText(/Cleaned by/);
+    expect(document.querySelector(".crisk-line")).toBeNull();
+  });
+
+  it("goes away when a fresh, safe run's payload arrives", async () => {
+    stub(
+      doneRoutes({
+        ...risky(),
+        "POST /api/jobs/j1/cleanup": () => json(job({ segments_cleaned: CLEANED, cleanup: { ...CLEANUP, risk: false, warning: null, copy: COPY } })),
+      }),
+    );
+    render(<CleanupPanel jobId="j1" />);
+    expect(await screen.findByText(RISK)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Clean up again/ }));
+    const btns = await screen.findAllByRole("button", { name: "Clean up again" });
+    fireEvent.click(btns[btns.length - 1]);
+    await waitFor(() => expect(screen.queryByText(RISK)).toBeNull());
+    expect(document.querySelector(".crisk-line")).toBeNull();
+  });
+});

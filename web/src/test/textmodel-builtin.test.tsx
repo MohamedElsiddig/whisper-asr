@@ -1430,7 +1430,7 @@ describe("#47i / #47h: the row that is not the recommendation, and the migration
     expect(screen.queryByText("Suggested", { selector: ".p47chip" })).toBeNull();
   });
 
-  it("a migrated choice that is downloading says which model the clean-ups still use", async () => {
+  it("a migrated choice that is downloading says clean-ups cannot run until it is ready", async () => {
     stub({
       ...localProbes(),
       "GET /api/textmodel": () =>
@@ -1452,7 +1452,41 @@ describe("#47i / #47h: the row that is not the recommendation, and the migration
         ),
     });
     render(<TextModelCard />);
-    expect(await screen.findByText("Downloading qwen3.5-2b… clean-ups still use qwen2.5-3b.")).toBeInTheDocument();
+    expect(await screen.findByText("Downloading qwen3.5-2b… clean-ups can't run until it is ready.")).toBeInTheDocument();
+    // Stage A2: nothing claims clean-ups still run on the retired key — nothing runs until this is installed.
+    expect(screen.queryByText(/clean-ups still use/)).toBeNull();
+  });
+
+  /**
+   * Stage A/W3: the sentence is about the **saved** clean-up model. With another source saved, the built-in
+   * card is not even on screen for those runs and the sentence must never appear — clean-ups run fine.
+   */
+  it("says nothing while a built-in download runs but another source is the saved one", async () => {
+    for (const source of ["lmstudio", "ollama", "cloud"] as const) {
+      stub({
+        ...localProbes(),
+        "GET /api/textmodel": () =>
+          json(
+            card(
+              reg({
+                migrated_from: "3b",
+                model: "3.5-2b",
+                models: [
+                  row({ ...Q35_2B, installed: false, download: { status: "running", bytes: 600_000_000, total: 1_280_835_840, error: null } }),
+                  Q35_4B,
+                ],
+              }),
+              { source },
+            ),
+          ),
+      });
+      const view = render(<TextModelCard />);
+      // the card has settled (its own source row is there) and the sentence is nowhere
+      await screen.findByRole("group", { name: "Text model source" });
+      expect(screen.queryByText(/clean-ups can't run/), source).toBeNull();
+      expect(screen.queryByText(/Downloading qwen3\.5-2b/), source).toBeNull();
+      view.unmount();
+    }
   });
 
   it("a migrated choice that is not downloaded yet says nothing (47d: no nag)", async () => {
@@ -1467,7 +1501,7 @@ describe("#47i / #47h: the row that is not the recommendation, and the migration
     await screen.findByLabelText("Model");
     expect(screen.queryByText(/Switched to/)).toBeNull();
     expect(screen.queryByText(/Downloading qwen3\.5-2b/)).toBeNull();
-    expect(screen.queryByText(/clean-ups still use/)).toBeNull();
+    expect(screen.queryByText(/clean-ups can't run/)).toBeNull();
   });
 
   it("the migration line is absent once the target is installed, or when nothing was migrated", async () => {
@@ -1488,7 +1522,7 @@ describe("#47i / #47h: the row that is not the recommendation, and the migration
     });
     render(<TextModelCard />);
     await screen.findByLabelText("Model");
-    expect(screen.queryByText(/clean-ups still use/)).toBeNull();
+    expect(screen.queryByText(/clean-ups can't run/)).toBeNull();
     expect(screen.queryByText(/Switched to/)).toBeNull();
   });
 
@@ -1514,7 +1548,7 @@ describe("#47i / #47h: the row that is not the recommendation, and the migration
     });
     render(<TextModelCard />);
     expect(await screen.findByText(/peer reset/)).toBeInTheDocument();
-    expect(screen.queryByText(/clean-ups still use/)).toBeNull();
+    expect(screen.queryByText(/clean-ups can't run/)).toBeNull();
   });
 
   it("a saved key this worker no longer offers is named, and stays selected", async () => {

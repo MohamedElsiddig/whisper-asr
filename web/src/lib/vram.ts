@@ -589,27 +589,24 @@ export function bareName(label: string): string {
 }
 
 /**
- * The retired key the app migrated from, named for the owner: a saved `3b`/`7b` was a Qwen2.5 key (the only
- * generation #47 retires), so the sentence can say `clean-ups still use qwen2.5-3b.` A full id or label the
- * app published is used as it is.
- */
-export function legacyName(from: string): string {
-  const v = from.trim();
-  if (/qwen/i.test(v)) return bareName(v.replace(/\.gguf$/i, "").split("/").pop() ?? v);
-  const size = v.match(/^(\d+(?:\.\d+)?)b$/i);
-  return size ? `qwen2.5-${size[1]}b` : v;
-}
-
-/**
  * 47h/47i: what the card says while a migrated choice is not on disk yet. **One** approved sentence, and only
  * while it is true: the target row is not installed **and** its download is running. At every other moment
  * (nothing migrated, already installed, idle, failed) the card says nothing at all — 47d is "no nag", so there
  * is no "switched, download it" line and no call to action.
+ *
+ * Stage A2: the sentence must be true at **every** moment it shows. Until the target row is installed the app's
+ * `run_config` gate refuses **the saved** clean-up model ("Download the built-in model first"), so the old
+ * "clean-ups still use <retired model>" claim was false — nothing runs at all.
+ *
+ * Stage A/W3: it is a claim about the **saved** clean-up model only. While the saved source is LM Studio,
+ * Ollama or the cloud, clean-ups run fine and a built-in row downloading in the background says nothing about
+ * them — `savedSourceIsBuiltin` is the caller's answer, so this line can never describe a model no run uses.
  */
-export function migrationLine(b: BuiltinState, m: BuiltinModelRow): string | null {
+export function migrationLine(b: BuiltinState, m: BuiltinModelRow, savedSourceIsBuiltin: boolean): string | null {
+  if (!savedSourceIsBuiltin) return null;
   if (!b.migratedFrom || m.installed) return null;
   if (downloadPhase(m) !== "downloading") return null;
-  return `Downloading ${bareName(m.label)}… clean-ups still use ${legacyName(b.migratedFrom)}.`;
+  return `Downloading ${bareName(m.label)}… clean-ups can't run until it is ready.`;
 }
 
 /**
