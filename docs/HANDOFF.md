@@ -108,6 +108,14 @@ The Wording card's LM Studio source now manages the model the way the Built-in d
   vite build OK; independent QA (own fake LM Studio on a real port) proved ownership, order, concurrency, the
   old-server path, the cancel/leak recovery and the card's tick states; a read-only probe of the real LM Studio box
   returned `residency.supported: true, loaded: false` with every model unloaded.
+- **Live proof (2026-10-28, deploy `b68c8a3cb77a`; LM Studio box empty at the start):**
+  `23:53:10` baseline `worker loaded_models = []`, `loaded_instances = {}`;
+  `23:53:12` after a 3 s tone transcription `loaded_models = ['large-v3']`, LM still empty;
+  clean-up on a real job (`POST /api/jobs/<job-id>/cleanup` → 202): **1 s** later
+  `loaded_models = []` **and** `loaded_instances = {'lfm3-1.7b': 'lfm3-1.7b'}` (the app's own load);
+  **24 s** run `done 1/1`; **2 s** later `loaded_instances = {}` (our unload); Whisper stayed empty until the next
+  transcription, which restored `['large-v3']`. No instance existed before the run, so nothing was unloaded that we
+  did not create. The test clean-up was removed and the two tone jobs deleted; LM Studio was left **empty**.
 - **Not done / known:** a non-English dictation now costs a Whisper release + LM load + unload + Whisper reload;
   `supported: null` (unreachable) keeps the generic footer; nothing in the card quantifies that cost.
 
