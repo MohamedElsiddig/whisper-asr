@@ -8,10 +8,14 @@ import {
   downloadLine,
   downloadPercent,
   downloadUnavailableNote,
+  isResident,
   modelDisabledReason,
+  modelFacts,
+  modelStatusWord,
   normaliseBuiltin,
   runningContext,
   runtimeErrorText,
+  sizeFact,
   unavailableReason,
   whisperLine,
   whisperShare,
@@ -163,10 +167,25 @@ const CONTEXT = [
 
 describe("W2: a saved context the worker has not applied", () => {
   it("reads context_pending and keeps the running value apart from the saved one", () => {
-    const b = state({ n_ctx: 16384, n_ctx_saved: 32768, context_pending: true, context_options: CONTEXT });
+    const b = state({
+      n_ctx: 16384,
+      n_ctx_saved: 32768,
+      context_pending: true,
+      context_options: CONTEXT,
+      loaded: "text-qwen2.5-3b-q4",
+    });
     expect(b.contextPending).toBe(true);
     expect(runningContext(b)).toBe(16384);
-    expect(contextNote(b)).toBe("Running 16K now — 32K saved; applies when the worker reloads.");
+    // 27 Oct 2026: saved is never folded into the "Running" clause — it is a preference for the next load.
+    expect(contextNote(b)).toBe("Running 16K. 32K is saved and applies when the model next loads.");
+  });
+
+  it("nothing resident: the same figure is what the model loads at, never 'Running' (review W1)", () => {
+    const b = state({ n_ctx: 16384, n_ctx_saved: 32768, context_pending: true, context_options: CONTEXT });
+    expect(b.loaded).toBeNull();
+    expect(runningContext(b)).toBe(16384);
+    expect(contextNote(b)).toBe("Loads at 16K. 32K is saved and applies when the model next loads.");
+    expect(contextNote(b)).not.toMatch(/Running/);
   });
 
   it("an applied choice keeps the approved reload note", () => {
@@ -175,9 +194,21 @@ describe("W2: a saved context the worker has not applied", () => {
       n_ctx_saved: 32768,
       context_pending: false,
       context_options: CONTEXT.map((o) => ({ ...o, active: o.n_ctx === 32768 })),
+      loaded: "text-qwen2.5-3b-q4",
     });
     expect(runningContext(b)).toBe(32768);
-    expect(contextNote(b)).toBe(CONTEXT_RELOAD_NOTE);
+    // Even when nothing is pending the line says what runs now, then what changing it does.
+    expect(contextNote(b)).toBe(`Running 32K. ${CONTEXT_RELOAD_NOTE}`);
+  });
+
+  it("an applied choice with nothing resident says it loads at that window", () => {
+    const b = state({
+      n_ctx: 32768,
+      n_ctx_saved: 32768,
+      context_pending: false,
+      context_options: CONTEXT.map((o) => ({ ...o, active: o.n_ctx === 32768 })),
+    });
+    expect(contextNote(b)).toBe(`Loads at 32K. ${CONTEXT_RELOAD_NOTE}`);
   });
 
   it("a pending choice with no running figure (worker away) still says it is pending, and invents no running value", () => {
@@ -189,7 +220,55 @@ describe("W2: a saved context the worker has not applied", () => {
       context_options: [],
     });
     expect(runningContext(b)).toBeNull();
-    expect(contextNote(b)).toBe("32K saved; applies when the worker reloads.");
+    expect(contextNote(b)).toBe("32K is saved and applies when the model next loads.");
+  });
+});
+
+/**
+ * 27 Oct 2026, the owner's iPad: the Wording card read **Not downloaded** directly above **2.0 GB on disk**.
+ * `size_bytes` is the download's expected size and is published for a model that is not on the card, so the
+ * facts line has to ask `installed` before it says "on disk"; the status word has to ask both fields.
+ */
+describe("Built-in row: status and size say the same true thing", () => {
+  const row = (o: Record<string, unknown> = {}) => state({ models: [rawModel(o)] }).models[0]!;
+
+  it("not installed: the size is a download, never 'on disk'", () => {
+    const m = row({ installed: false, size_bytes: 2104932768, disk_mb: null });
+    expect(sizeFact(m)).toBe("2.0 GB download");
+    expect(modelStatusWord(m, null)).toBe("Not downloaded");
+    expect(modelFacts(m, state({ models: [rawModel({ installed: false, size_bytes: 2104932768 })] }))).not.toContain("on disk");
+  });
+
+  it("installed but not loaded: 'Downloaded · not loaded' and the real folder size", () => {
+    const m = row({ installed: true, size_bytes: 2104932768, disk_mb: 2048 });
+    expect(sizeFact(m)).toBe("2.0 GB on disk");
+    expect(modelStatusWord(m, null)).toBe("Downloaded · not loaded");
+  });
+
+  it("installed and held by the runtime: Loaded, matched by id or by key", () => {
+    const m = row({ installed: true, disk_mb: 2048 });
+    expect(modelStatusWord(m, "text-qwen2.5-3b-q4")).toBe("Loaded");
+    expect(modelStatusWord(m, "3b")).toBe("Loaded");
+  });
+
+  it("another model's id does not make this row Loaded", () => {
+    const m = row({ installed: true, disk_mb: 2048 });
+    expect(modelStatusWord(m, "text-qwen2.5-7b-q4")).toBe("Downloaded · not loaded");
+    // Review W2: residency is per row, and the pill/action read the same helper.
+    expect(isResident(m, "text-qwen2.5-7b-q4")).toBe(false);
+    expect(isResident(m, "text-qwen2.5-3b-q4")).toBe(true);
+    expect(isResident(m, "3b")).toBe(true);
+    expect(isResident(m, null)).toBe(false);
+  });
+
+  it("an older worker with no disk_mb falls back to size_bytes for the on-disk figure", () => {
+    const m = row({ installed: true, size_bytes: 2104932768, disk_mb: null });
+    expect(sizeFact(m)).toBe("2.0 GB on disk");
+  });
+
+  it("no size at all: the facts line leaves the figure out instead of inventing one", () => {
+    const m = row({ installed: false, size_bytes: null, disk_mb: null });
+    expect(sizeFact(m)).toBe("");
   });
 });
 

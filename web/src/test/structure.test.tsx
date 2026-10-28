@@ -378,3 +378,119 @@ describe("52f: the phone rules (the measurements themselves are the browser pass
     expect(hides.map((m) => m[1].trim())).toEqual([]);
   });
 });
+
+/**
+ * 27 Oct 2026 — the owner opened the console from an iPad in Safari: the sidebar and content overflowed, the
+ * System tab strip showed "ers & models", the Workers card was cut on the left and the Wording cards overlapped.
+ * The measurements are the browser pass (`web/e2e-tablet.cjs`, 8 sizes × 2 themes × 11 pages); these assertions
+ * pin the rules that made them pass, because jsdom has no layout to measure.
+ */
+describe("tablet band (768–1280): the shell, the System grid and the tab strip", () => {
+  /** The tablet block, found by its first declaration (never by a comment: prose is not a contract). */
+  const tabletStart = css.indexOf("@media (max-width: 1180px) {\n  .work {");
+  const tablet = css.slice(tabletStart, css.indexOf("@media (max-width: 700px) {", tabletStart));
+  /** The 1280 block, up to the container queries that follow it. */
+  const wideStart = css.indexOf("@media (max-width: 1280px) {");
+  const wide = css.slice(wideStart, css.indexOf("@container syscard", wideStart));
+
+  it("narrows the sidebar so a 1024-px screen keeps ≥700 px of content, and follows the page gutter", () => {
+    expect(tablet).toContain(".side { width: 208px;");
+    expect(tablet).toContain(".page { padding: 12px 16px 16px; }");
+    // the sticky tab bar's negative margins must cancel that gutter, or the shell scrolls 6 px sideways
+    expect(css).toMatch(/@media \(max-width: 1180px\) \{\n  \.stbar \{ margin: 0 -16px 12px; padding: 12px 16px 10px; \}/);
+  });
+
+  it("stacks the System grid to one column at every iPad width (two columns only above 1280)", () => {
+    expect(wideStart).toBeGreaterThan(-1);
+    expect(wide).toContain(".sysgrid { grid-template-columns: minmax(0, 1fr); }");
+    expect(wide).toContain(".sysgrid > section { grid-row: auto; }");
+    // card-internal rows reflow on the card's own width, not the window's
+    expect(css).toMatch(/\.sysgrid > section \{[^}]*container-type: inline-size; container-name: syscard;/);
+    expect(css).toMatch(/@container syscard \(max-width: 1050px\) \{[^}]*\.prow \{ grid-template-columns: minmax\(0, 1fr\) auto;/);
+  });
+
+  it("a Safari 15 browser without container queries still gets the two-line provider row", () => {
+    const at = css.indexOf("@supports not (container-type: inline-size) {");
+    expect(at).toBeGreaterThan(-1);
+    const fallback = css.slice(at, css.indexOf("@media (max-width: 700px) {", at));
+    expect(fallback).toContain("@media (max-width: 1900px) {");
+    expect(fallback).toContain(".prow { grid-template-columns: minmax(0, 1fr) auto;");
+    expect(fallback).toContain(".prow .pmodel { grid-column: 1 / -1; }");
+  });
+
+  it("gives the grid and its cards `min-width: 0`, so no child can widen the page", () => {
+    expect(css).toMatch(/\.main \{[^}]*min-width: 0/);
+    expect(css).toMatch(/\.page \{[^}]*min-width: 0/);
+    expect(css).toMatch(/\.stpanel \{[^}]*min-width: 0/);
+    expect(css).toMatch(/\.sysgrid > section \{[^}]*min-width: 0/);
+  });
+
+  it("makes the System tab strip full-width and wrapping, never a truncated label", () => {
+    expect(css).toMatch(/@media \(max-width: 1180px\) \{\n  \.sttabs \{ display: flex; width: 100%; max-width: 100%; \}/);
+    expect(css).toMatch(/\.sttabs \[role=tab\] \{ flex: 0 1 auto; height: 38px; padding: 0 12px; \}/);
+    // the phone keeps its two-per-row sizing (a later block, so it wins there)
+    expect(css).toMatch(/\.sttabs \[role=tab\] \{ flex: 1 1 calc\(50% - 4px\); height: 40px;/);
+  });
+
+  it("lets a card header wrap at tablet sizes (the Text model card clipped its note by 30 px at 768)", () => {
+    expect(tablet).toContain(".ch { flex-wrap: wrap; row-gap: 6px;");
+    expect(tablet).toContain(".ch .note { white-space: normal; min-width: 0; }");
+    expect(tablet).toContain(".ch.jh { flex-wrap: nowrap;");
+  });
+});
+
+/** Review C1/W3: the card raised for its popover must stay **under** the sticky tab bar. */
+describe("dock order: a card with an open popover never covers the System tab bar", () => {
+  const zOf = (selector: string) => {
+    const block = css.slice(css.indexOf(selector), css.indexOf("}", css.indexOf(selector)));
+    return Number(block.match(/z-index:\s*(\d+)/)?.[1]);
+  };
+
+  it("raises the popover card only above its siblings (z-index 2), below the sticky bar (3)", () => {
+    expect(css).toMatch(/\.sysgrid > section:has\(\.menu\),\n\.sysgrid > section:has\(\.pkpop\) \{ z-index: 2; \}/);
+    expect(zOf(".stbar {")).toBe(3);
+    expect(zOf(".sysgrid > section:has(.menu),")).toBe(2);
+    expect(zOf(".sysgrid > section:has(.menu),")).toBeLessThan(zOf(".stbar {"));
+  });
+});
+
+/** Review W3: a footnote written as `hint top` must not inherit the app bar's `.top`. */
+describe("card footnotes stay hint blocks", () => {
+  it("`.hint.top` resets the bar's height, flex, fill and stickiness", () => {
+    const block = css.slice(css.indexOf(".hint.top {"), css.indexOf("}", css.indexOf(".hint.top {")));
+    expect(block).toContain("display: block;");
+    expect(block).toContain("height: auto;");
+    expect(block).toContain("padding: 10px 13px;");
+    expect(block).toContain("background: none;");
+    expect(block).toContain("border-top: 1px solid var(--border);");
+    expect(block).toContain("position: static;");
+  });
+});
+
+describe("iPad platform layer: no text inflation, safe areas, dynamic height", () => {
+  it("opts out of iPadOS landscape text autosizing", () => {
+    expect(css).toContain("-webkit-text-size-adjust: 100%");
+  });
+
+  it("the app shell uses dvh with a vh fallback, and so does the link dialog", () => {
+    expect(css).toContain(".app { display: flex; height: 100vh; height: 100dvh;");
+    expect(css).toContain("max-height: calc(100vh - 48px); max-height: calc(100dvh - 48px);");
+  });
+
+  it("the phone pads for the notch and the home indicator, and the page nav sticks under the taller bar", () => {
+    // found by its first declaration, not by a comment
+    const phone = css.slice(css.indexOf("@media (max-width: 700px) {\n  .app { display: block; height: auto; min-height: 0; }"));
+    expect(phone).toContain("padding-left: env(safe-area-inset-left, 0px)");
+    expect(phone).toContain("padding-right: env(safe-area-inset-right, 0px)");
+    expect(phone).toContain("height: calc(60px + env(safe-area-inset-top, 0px))");
+    expect(phone).toContain("top: calc(60px + env(safe-area-inset-top, 0px))");
+    expect(phone).toContain("calc(24px + env(safe-area-inset-bottom, 0px))");
+  });
+
+  it("index.html asks for the full screen and never disables zoom", () => {
+    const html = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+    expect(html).toContain('content="width=device-width, initial-scale=1, viewport-fit=cover"');
+    expect(html).not.toContain("user-scalable=no");
+    expect(html).not.toContain("maximum-scale");
+  });
+});

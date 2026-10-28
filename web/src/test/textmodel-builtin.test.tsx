@@ -184,7 +184,7 @@ describe("change 44: Built-in panel", () => {
     expect(pill("Ready")).toBeInTheDocument();
     expect(screen.getByLabelText("Model")).toHaveValue("3b");
     expect(screen.getByText("2.0 GB on disk · 3.1 GB when loaded · llama.cpp")).toBeInTheDocument();
-    expect(screen.getByText("Not loaded")).toBeInTheDocument();
+    expect(screen.getByText("Downloaded · not loaded")).toBeInTheDocument();
     expect(tick()).toBeChecked();
     expect(
       screen.getByText("Whisper gives back 1.5 GB while the clean-up runs; the next transcription reloads it (about 4 s)."),
@@ -501,7 +501,7 @@ describe("change 44: Built-in panel", () => {
     expect(calls(f, "POST", "/api/textmodel/builtin/download")).toHaveLength(0);
   });
 
-  it("with the model already on disk, the no-route worker shows Loaded/Not loaded and no note", async () => {
+  it("with the model already on disk, the no-route worker shows Loaded / Downloaded · not loaded and no note", async () => {
     stub({
       ...localProbes(),
       "GET /api/textmodel": () =>
@@ -519,7 +519,7 @@ describe("change 44: Built-in panel", () => {
         ),
     });
     render(<TextModelCard />);
-    await screen.findByText("Not loaded", { selector: ".tmst" });
+    await screen.findByText("Downloaded · not loaded", { selector: ".tmst" });
     expect(screen.queryByText("Downloading isn't available on this worker.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
   });
@@ -558,7 +558,7 @@ describe("change 44: Built-in panel", () => {
     render(<TextModelCard />);
     expect(await screen.findByText("Not downloaded")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-    expect(await screen.findByText("Not loaded")).toBeInTheDocument();
+    expect(await screen.findByText("Downloaded · not loaded")).toBeInTheDocument();
     expect(f.mock.calls.filter(([u]) => String(u) === "/api/textmodel")).toHaveLength(2);
     expect(f.mock.calls.some(([u]) => String(u).includes("source=builtin"))).toBe(false);
     expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
@@ -777,7 +777,9 @@ describe("change 44: Built-in panel", () => {
     expect(within(ctx).getByRole("option", { name: "8K · +0.6 GB" })).toBeInTheDocument();
     expect(within(ctx).getByRole("option", { name: "16K · +1.1 GB" })).toBeInTheDocument();
     expect(within(ctx).getByRole("option", { name: "32K · +2.3 GB" })).toBeInTheDocument();
-    expect(screen.getByText("Changing the context reloads the model.")).toBeInTheDocument();
+    // 27 Oct 2026: the line names what the model runs/loads at, then what changing it does — saved is never in
+    // the same clause. Nothing is resident in this fixture, so the honest word is "Loads at" (review W1).
+    expect(screen.getByText("Loads at 16K. Changing the context reloads the model.")).toBeInTheDocument();
     fireEvent.change(ctx, { target: { value: "32768" } });
     await waitFor(() => expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(1));
     expect(body(calls(f, "PUT", "/api/textmodel")[0][1])).toEqual({ builtin_n_ctx: 32768 });
@@ -813,9 +815,11 @@ describe("change 44: Built-in panel", () => {
     const ctx = await screen.findByLabelText("Context");
     // The control shows the context the worker runs, never the saved choice as if it were running.
     expect(ctx).toHaveValue("16384");
-    const note = "Running 16K now — 32K saved; applies when the worker reloads.";
+    const note = "Loads at 16K. 32K is saved and applies when the model next loads.";
     expect(screen.getByText(note)).toBeInTheDocument();
     expect(ctx).toHaveAccessibleDescription(note);
+    // the saved preference is a separate sentence, and nothing claims to be running
+    expect(screen.queryByText(/Running/)).toBeNull();
     expect(screen.queryByText("Changing the context reloads the model.")).toBeNull();
     // Picking the saved value again re-sends it: that is how a refused push is retried.
     fireEvent.change(ctx, { target: { value: "32768" } });
@@ -841,9 +845,9 @@ describe("change 44: Built-in panel", () => {
     render(<TextModelCard />);
     const ctx = await screen.findByLabelText("Context");
     expect(ctx).toHaveValue("32768");
-    expect(screen.getByText("Changing the context reloads the model.")).toBeInTheDocument();
-    expect(screen.queryByText(/saved; applies when the worker reloads/)).toBeNull();
-    expect(screen.queryByText(/Running .* now/)).toBeNull();
+    expect(screen.getByText("Loads at 32K. Changing the context reloads the model.")).toBeInTheDocument();
+    expect(screen.queryByText(/is saved and applies when the model next loads/)).toBeNull();
+    expect(screen.queryByText(/Running/)).toBeNull();
   });
 
   it("a VRAM-short card shows the red block, names Whisper's figure, and turns the tick on", async () => {
@@ -943,7 +947,7 @@ describe("26 Oct: Unload and Remove from disk for the built-in model", () => {
     fireEvent.click(screen.getByRole("button", { name: "Unload" }));
     await waitFor(() => expect(calls(f, "POST", "/api/textmodel/builtin/unload")).toHaveLength(1));
     expect(await screen.findByText("Unloaded — qwen2.5-3b-instruct.")).toBeInTheDocument();
-    expect(await screen.findByText("Not loaded", { selector: ".tmst" })).toBeInTheDocument();
+    expect(await screen.findByText("Downloaded · not loaded", { selector: ".tmst" })).toBeInTheDocument();
     // Unload is reversible: no delete route is touched.
     expect(calls(f, "DELETE", "/api/textmodel/builtin/model")).toHaveLength(0);
   });
@@ -1001,14 +1005,14 @@ describe("26 Oct: Unload and Remove from disk for the built-in model", () => {
     expect(await screen.findByText("Wait for the download to finish.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Remove from disk" })).toBeNull();
     // The installed model is still there and still not loaded — the state word stays honest.
-    expect(screen.getByText("Not loaded", { selector: ".tmst" })).toBeInTheDocument();
+    expect(screen.getByText("Downloaded · not loaded", { selector: ".tmst" })).toBeInTheDocument();
   });
 
   /**
    * 26 Oct 2026 (owner: no refresh): this card keeps its own copy of `/api/textmodel`. A transcription evicts the
    * clean-up model on the worker, so "Loaded" was wrong until the tab was reopened — the residency beat re-reads it.
    */
-  it("a model the worker swapped out shows as Not loaded without reopening the tab", async () => {
+  it("a model the worker swapped out shows as downloaded-but-not-loaded without reopening the tab", async () => {
     let loaded: string | null = "text-qwen2.5-3b-q4";
     stub({ ...localProbes(), "GET /api/textmodel": () => json(card(builtinRaw({ loaded }))) });
     render(<TextModelCard />);
@@ -1018,9 +1022,101 @@ describe("26 Oct: Unload and Remove from disk for the built-in model", () => {
     loaded = null;
     act(() => pollResidency(2000));
 
-    expect(await screen.findByText("Not loaded", { selector: ".tmst" })).toBeInTheDocument();
+    expect(await screen.findByText("Downloaded · not loaded", { selector: ".tmst" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Unload" })).toBeNull();
     expect(screen.getByRole("button", { name: "Remove from disk" })).toBeInTheDocument();
     stopResidencyPoll();
+  });
+});
+
+/**
+ * 27 Oct 2026 — the owner's iPad, System → Wording: **Not downloaded** sat directly above **2.0 GB on disk**
+ * (the worker's `models/text/` is empty, so `size_bytes` was the download's expected size, not a file), and the
+ * Context line read "Running 16K now — 32K saved", which reads as if 32K were in force. The payload below is the
+ * live answer (only the derived parts changed), so these assertions are the owner's screen.
+ */
+describe("27 Oct: the Wording card tells the truth about a model that is not on the card", () => {
+  const LIVE = () =>
+    builtinRaw({
+      band: "swap",
+      n_ctx: 16384,
+      n_ctx_saved: 32768,
+      context_pending: true,
+      models: [model({ installed: false, size_bytes: 2104932768, disk_mb: null, peak_mb: 3212 })],
+      loaded: null,
+    });
+
+  it("Not downloaded, 2.0 GB download, and no 'on disk' anywhere", async () => {
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(card(LIVE())) });
+    render(<TextModelCard />);
+    // The header pill is the state; the Model row's only action is Download, because there is nothing to act on.
+    expect(await screen.findByText("Not downloaded", { selector: ".pill" })).toBeInTheDocument();
+    expect(screen.getByText(/^2\.0 GB download · 3\.1 GB when loaded · llama\.cpp$/)).toBeInTheDocument();
+    expect(screen.queryByText(/on disk/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove from disk" })).toBeNull();
+  });
+
+  it("the Context row separates what runs from what is saved, and says why", async () => {
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(card(LIVE())) });
+    render(<TextModelCard />);
+    // Review W1: nothing is resident on the worker, so the figure is what it *loads* at, not what runs.
+    expect(
+      await screen.findByText("Loads at 16K. 32K is saved and applies when the model next loads."),
+    ).toBeInTheDocument();
+    // the select shows what is running, not the unapplied preference
+    expect(screen.getByLabelText("Context")).toHaveValue("16384");
+  });
+
+  it("once it is installed and loaded, the same row switches to Loaded and 'on disk'", async () => {
+    const installed = builtinRaw({
+      loaded: "text-qwen2.5-3b-q4",
+      n_ctx: 16384,
+      n_ctx_saved: 16384,
+      context_pending: false,
+      models: [model({ installed: true, size_bytes: 2104932768, disk_mb: 2048 })],
+    });
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(card(installed)) });
+    render(<TextModelCard />);
+    expect(await screen.findByText("Loaded", { selector: ".tmst" })).toBeInTheDocument();
+    expect(screen.getByText("2.0 GB on disk · 3.1 GB when loaded · llama.cpp")).toBeInTheDocument();
+    expect(screen.getByText("Running 16K. Changing the context reloads the model.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unload" })).toBeInTheDocument();
+  });
+});
+
+/**
+ * Review W2 (27 Oct 2026): the worker holds **one** clean-up model, and `builtin.loaded` names it. The card shows
+ * the saved choice's row, so "Ready · loaded" and an Unload button on a row that says "Downloaded · not loaded"
+ * were two different stories about the same screen: both now read this row's own residency.
+ */
+describe("W2: residency is per row, not 'something is loaded'", () => {
+  /** 7B resident, 3B saved (and installed): the row must not claim the 7B's state. */
+  const otherResident = () =>
+    builtinRaw({
+      loaded: "text-qwen2.5-7b-q4",
+      model: "3b",
+      models: [model({ installed: true, disk_mb: 2048 }), model7b({ installed: true, disk_mb: 4683 })],
+    });
+
+  it("another model resident: the pill is Ready (not Ready · loaded) and the row offers Remove, not Unload", async () => {
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(card(otherResident())) });
+    render(<TextModelCard />);
+    expect(await screen.findByText("Downloaded · not loaded", { selector: ".tmst" })).toBeInTheDocument();
+    expect(screen.getByText("Ready", { selector: ".pill" })).toBeInTheDocument();
+    expect(screen.queryByText("Ready · loaded", { selector: ".pill" })).toBeNull();
+    // Remove is safe even while the 7B is held: the worker's 409 is for a model deleting itself.
+    expect(screen.getByRole("button", { name: "Remove from disk" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Unload" })).toBeNull();
+  });
+
+  it("this model resident: the pill and the row agree, and Unload is the action", async () => {
+    const resident = builtinRaw({ loaded: "text-qwen2.5-3b-q4", models: [model({ installed: true, disk_mb: 2048 }), model7b()] });
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(card(resident)) });
+    render(<TextModelCard />);
+    expect(await screen.findByText("Loaded", { selector: ".tmst" })).toBeInTheDocument();
+    expect(screen.getByText("Ready · loaded", { selector: ".pill" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unload" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove from disk" })).toBeNull();
   });
 });

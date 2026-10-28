@@ -9,7 +9,7 @@
  */
 import type { Provider, ProviderModel, Settings, TextModelProbe, TextModelSource, TextModelState, TextModelSourceInfo, TextModelTest } from "../api/types";
 import type { HostPlatform } from "./platform";
-import { downloadPercent, downloadPhase, isVramShort, normaliseBuiltin, primaryModel, type BuiltinState } from "./vram";
+import { downloadPercent, downloadPhase, isResident, isVramShort, normaliseBuiltin, primaryModel, type BuiltinState } from "./vram";
 
 export const SOURCE_IDS: TextModelSource[] = ["lmstudio", "ollama", "builtin", "cloud"];
 export const SOURCE_LABEL: Record<TextModelSource, string> = {
@@ -167,7 +167,8 @@ export function pillFor(
     }
     if (phase === "failed") return { text: "Download failed", tone: "bad" };
     if (!m.installed) return { text: "Not downloaded", tone: "warn" };
-    return b.loaded ? { text: "Ready · loaded", tone: "ok" } : { text: "Ready", tone: "ok" };
+    // Review W2: the pill speaks about **this** row. A different built-in being resident is not this one loaded.
+    return isResident(m, b.loaded) ? { text: "Ready · loaded", tone: "ok" } : { text: "Ready", tone: "ok" };
   }
   if (s.source === "cloud") {
     if (!s.cloud_allowed) return { text: "Off", tone: "neutral" };

@@ -532,18 +532,24 @@ export function runningContext(b: BuiltinState): number | null {
 export const CONTEXT_RELOAD_NOTE = "Changing the context reloads the model.";
 
 /**
- * The Context row's sub-line (W2): what the worker runs now, and — when the app's saved choice was never
+ * The Context row's sub-line (W2): what the worker runs **now**, and — when the app's saved choice was never
  * applied (it was refused while the worker was away, or the worker restarted without the push) — that the
- * saved choice takes effect on the next reload. The select keeps the saved preference, because that is what
- * the next save is compared against; the unapplied state is said here, not hidden.
+ * saved choice takes effect on the next load, said as a separate sentence.
+ *
+ * 27 Oct 2026: the line read "Running 16K now — 32K saved", which reads as if 32K were in force. Saved is a
+ * preference, never a running value: it is named as saved, with the reason it is not applied, and it is never
+ * folded into the same clause as "Running".
+ *
+ * And "Running" is a claim about a process (review W1): with nothing resident the worker's `n_ctx` is the window
+ * the model **loads at**, so the same figure is said as "Loads at 16K." until `builtin.loaded` is set.
  */
 export function contextNote(b: BuiltinState): string {
-  const saved = b.nCtxSaved;
-  if (!b.contextPending || saved == null) return CONTEXT_RELOAD_NOTE;
   const running = runningContext(b);
-  return running != null
-    ? `Running ${ctxLabel(running)} now — ${ctxLabel(saved)} saved; applies when the worker reloads.`
-    : `${ctxLabel(saved)} saved; applies when the worker reloads.`;
+  const saved = b.nCtxSaved;
+  const now =
+    running != null ? (b.loaded ? `Running ${ctxLabel(running)}.` : `Loads at ${ctxLabel(running)}.`) : "";
+  if (!b.contextPending || saved == null) return [now, CONTEXT_RELOAD_NOTE].filter(Boolean).join(" ");
+  return [now, `${ctxLabel(saved)} is saved and applies when the model next loads.`].filter(Boolean).join(" ");
 }
 
 /** `8192 → 8K`, `32768 → 32K`. */
@@ -563,7 +569,42 @@ export function ctxOptionLabel(o: BuiltinContextOption): string {
   return cost ? `${ctxLabel(o.nCtx)} · ${cost}` : ctxLabel(o.nCtx);
 }
 
-/** `2.0 GB on disk · 3.1 GB when loaded · llama.cpp` — no invented figures: a missing one is left out. */
+/**
+ * Is **this** row the model the runtime holds right now? `loaded` is the worker's model id (or the card's key
+ * for an older payload); anything else — including another built-in being resident — is not this row.
+ */
+export function isResident(m: BuiltinModelRow, loaded: string | null | undefined): boolean {
+  return !!loaded && (loaded === m.id || loaded === m.key);
+}
+
+/**
+ * The Built-in row's one status word, from the two things the worker actually knows: `installed` (the file is
+ * on this card) and `loaded` (the runtime holds it right now).
+ *
+ * 27 Oct 2026: the row said **Not loaded** for a model that had never been downloaded, under a "2.0 GB on
+ * disk" line — two claims that cannot both be true. The word is now derived from the same field the facts line
+ * uses, and "Loaded" needs the loaded id (or key) to be *this* row, not merely "something is loaded".
+ */
+export function modelStatusWord(m: BuiltinModelRow, loaded: string | null | undefined): string {
+  if (isResident(m, loaded)) return "Loaded";
+  return m.installed ? "Downloaded · not loaded" : "Not downloaded";
+}
+
+/**
+ * What the row says about the file's size (27 Oct 2026).
+ *
+ * A size is not a state: `size_bytes` is the download's expected size and is published for a model that is
+ * **not** on the card, so calling it "on disk" contradicted "Not downloaded" on the same row. Before it is
+ * installed the figure is what Download fetches; once it is installed the figure is the worker's own `disk_mb`
+ * (the real folder size), with `size_bytes` only as a fallback for older workers.
+ */
+export function sizeFact(m: BuiltinModelRow): string {
+  if (!m.installed) return m.sizeBytes != null ? `${fmtGB(m.sizeBytes)} GB download` : "";
+  if (m.diskMb != null && m.diskMb > 0) return `${fmtMb(m.diskMb)} GB on disk`;
+  return m.sizeBytes != null ? `${fmtGB(m.sizeBytes)} GB on disk` : "";
+}
+
+/** `2.0 GB download · 3.1 GB when loaded · llama.cpp` — no invented figures: a missing one is left out. */
 export function modelFacts(m: BuiltinModelRow, b: BuiltinState): string {
   // `peak_mb` is this model's own figure at the context the worker runs; the top-level context option is
   // only a fallback (the worker costs it for its default model, which is not always the one selected), and
@@ -571,7 +612,7 @@ export function modelFacts(m: BuiltinModelRow, b: BuiltinState): string {
   const ctx = b.contextOptions.find((o) => o.nCtx === (runningContext(b) ?? activeContext(b)));
   const loadedMb = m.peakMb ?? ctx?.totalMb;
   return [
-    m.sizeBytes != null ? `${fmtGB(m.sizeBytes)} GB on disk` : "",
+    sizeFact(m),
     loadedMb != null ? `${fmtMb(loadedMb)} GB when loaded` : "",
     runtimeWord(b.runtime),
   ]

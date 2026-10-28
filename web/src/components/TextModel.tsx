@@ -40,10 +40,12 @@ import {
   downloadUnavailableNote,
   freedLabel,
   gpuLabel,
+  isResident,
   isVramShort,
   looksLikeTextState,
   modelDisabledReason,
   modelFacts,
+  modelStatusWord,
   primaryModel,
   runningContext,
   runtimeErrorText,
@@ -945,7 +947,17 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
    */
   const downloadable = canDownload(builtin);
   const downloadNote = downloadable ? null : downloadUnavailableNote(builtin);
-  const isLoaded = !!builtin.loaded;
+  /**
+   * 27 Oct 2026: the row's word comes from `installed` + `loaded` (see `modelStatusWord`), not from
+   * `builtin.loaded` alone — a model that was never downloaded cannot be "Not loaded", and a downloaded one
+   * that the runtime does not hold says so.
+   *
+   * Review W2: the action follows the same per-row truth. Unload only when **this** model is the resident one;
+   * otherwise Remove from disk is safe even while another built-in is loaded, because the worker's 409 is
+   * `TEXT_RUNTIME.stats()["model"] == model_id` (worker/cuda/server.py → DELETE /text/model).
+   */
+  const statusWord = model ? modelStatusWord(model, builtin.loaded) : "";
+  const modelResident = !!model && isResident(model, builtin.loaded);
   const sevenb = disabledModelReason(builtin);
   const facts = model ? modelFacts(model, builtin) : "";
   const choices = contextChoices(builtin);
@@ -1045,9 +1057,9 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
   const slot = model ? (
     !downloadable ? (
       // No route on this worker: the row keeps its normal state word and the note below says why.
-      <span className={`tmst${isLoaded ? "" : " off"}`}>
-        <Dot state={isLoaded ? "ok" : "off"} />
-        {isLoaded ? "Loaded" : model.installed ? "Not loaded" : "Not downloaded"}
+      <span className={`tmst${modelResident ? "" : " off"}`}>
+        <Dot state={modelResident ? "ok" : "off"} />
+        {statusWord}
       </span>
     ) : phase === "downloading" ? (
       <button type="button" className="btn sm" disabled={acting === "cancel"} onClick={() => void cancel()}>
@@ -1063,11 +1075,11 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
       </button>
     ) : (
       <>
-        <span className={`tmst${isLoaded ? "" : " off"}`}>
-          <Dot state={isLoaded ? "ok" : "off"} />
-          {isLoaded ? "Loaded" : "Not loaded"}
+        <span className={`tmst${modelResident ? "" : " off"}`}>
+          <Dot state={modelResident ? "ok" : "off"} />
+          {statusWord}
         </span>
-        {isLoaded ? (
+        {modelResident ? (
           // 26 Oct 2026: the resident clean-up model can be released without losing its files.
           <button type="button" className="btn sm" disabled={!!acting || busy} onClick={() => void unloadModel()}>
             {acting === "unload" ? "Unloading…" : "Unload"}

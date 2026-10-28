@@ -51,6 +51,10 @@
 /* ===================== BASE ===================== */
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
+/* iPadOS Safari inflates text on a landscape screen ("text autosizing") when the page does not opt out, which
+   widens the tab strip and every row without widening their boxes. The layout is already responsive at that
+   width, so ask the platform not to inflate it (mobile-native skill, baseline). */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 #root { height: 100%; }
 body { background: var(--bg); color: var(--text); font: 400 13px/1.45 var(--sans); -webkit-font-smoothing: antialiased; font-feature-settings: "tnum" 1, "cv11" 1; }
 button, input, select { font: inherit; color: inherit; }
@@ -64,7 +68,10 @@ svg.i { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor;
 [lang=ar], .ar { font-family: var(--arabic); }
 
 /* ===================== SHELL ===================== */
-.app { display: flex; height: 100vh; min-height: 620px; }
+/* `100vh` is the *largest* viewport on an iPad/phone: with the toolbar showing, an app shell that tall is
+   cut off at the bottom (and the sticky headers drift). `dvh` tracks the visible area; the `vh` declaration
+   before it is the fallback for browsers that do not know the unit. */
+.app { display: flex; height: 100vh; height: 100dvh; min-height: 620px; }
 .side { width: 232px; flex: none; background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 20px 12px 17px; }
 .brand { display: flex; align-items: center; gap: 10px; padding: 0 8px; margin-bottom: 16px; }
 .logo { width: 30px; height: 30px; border-radius: 8px; background: linear-gradient(135deg, #3d5af1, #5b4be8); display: grid; place-items: center; flex: none; }
@@ -102,7 +109,7 @@ a.brand:hover { background: var(--inset); }
 .iconbtn:disabled { opacity: .5; }
 .mtabs { display: none; }
 
-.page { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 14px 22px 16px; }
+.page { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 14px 22px 16px; }
 
 /* ===================== KPIs ===================== */
 .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
@@ -366,7 +373,11 @@ table.dt td.msg { text-align: center; color: var(--muted); height: 80px; white-s
 .kv .sub { color: var(--muted); }
 .path { font-family: var(--mono); font-size: 12px; word-break: break-all; font-feature-settings: normal; }
 .hint { font-size: 12px; color: var(--muted); padding: 10px 13px; }
-.hint.top { border-top: 1px solid var(--border); }
+/* 27 Oct 2026: a card footnote written as `hint top` also matched the **app bar's** `.top` (60 px tall, flex,
+   surface fill, and `position: sticky` on a phone). Three footnotes — the Wording card's, the Vocabulary
+   footer and the Containers note — rendered as bars; the Wording one read as a second header. `.top` stays
+   for the real bar; this scopes the footnote back to a hint block. */
+.hint.top { display: block; height: auto; padding: 10px 13px; background: none; border-top: 1px solid var(--border); border-bottom: 0; position: static; }
 .hint code, .lead code { font: 12px var(--mono); font-feature-settings: normal; color: var(--text-2); }
 .method { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 5px; font: 600 11px var(--mono); letter-spacing: .02em; }
 .method.post { background: var(--green-soft); color: var(--green); }
@@ -417,7 +428,11 @@ table.dt td.msg { text-align: center; color: var(--muted); height: 80px; white-s
 .skeleton { background: linear-gradient(90deg, var(--inset), var(--border), var(--inset)); background-size: 200% 100%; animation: sk 1.4s ease infinite; border-radius: 4px; height: 12px; }
 @keyframes sk { to { background-position: -200% 0; } }
 
-/* ===================== MID WIDTHS ===================== */
+/* ===================== MID WIDTHS / TABLET ===================== */
+/* Between the phone layout (≤700) and the desktop, a 1024-px iPad in landscape has to keep working: the
+   sidebar narrows so the content keeps ≥700 px, the page loses its wide gutters, the System grid stacks, and
+   every strip wraps instead of clipping a label. The width steps all sit on the 1180 boundary the column
+   split already used, so nothing changes at 1180 on its own. */
 @media (max-width: 1180px) {
   .work { grid-template-columns: minmax(0, 1fr); }
   .page { min-height: auto; flex: none; }
@@ -426,6 +441,19 @@ table.dt td.msg { text-align: center; color: var(--muted); height: 80px; white-s
   .ep > div + div { border-left: 0; border-top: 1px solid var(--border); }
   .log { flex: none; }
   .log .scroll { max-height: 420px; }
+  /* 232 → 208 px: 1024 − 208 − 32 px of gutters still leaves 784 px of content at 1024. */
+  .side { width: 208px; padding: 16px 10px 14px; }
+  .page { padding: 12px 16px 16px; }
+  .top { padding: 0 16px; }
+  /* The crumb can hold a file name; on a tablet it ellipsises on one line instead of wrapping the bar. */
+  .top h1 { flex: none; }
+  .top .crumb { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* A card header wraps instead of letting its note or its action spill out of the card (the Text model card
+     overflowed by 30 px at 768 before this). The job header keeps one row: it is the transcript's title bar. */
+  .ch { flex-wrap: wrap; row-gap: 6px; padding-top: 8px; padding-bottom: 8px; }
+  .ch .note { white-space: normal; min-width: 0; }
+  .ch .end { margin-left: auto; }
+  .ch.jh { flex-wrap: nowrap; padding-top: 0; padding-bottom: 0; }
 }
 @media (max-width: 1180px) and (min-width: 701px) { .work .col:last-child { display: grid; grid-template-columns: 1fr 1fr; align-items: start; } }
 
@@ -434,7 +462,11 @@ table.dt td.msg { text-align: center; color: var(--muted); height: 80px; white-s
   .app { display: block; height: auto; min-height: 0; }
   .side { display: none; }
   .main { overflow: visible; }
-  .top { height: 60px; padding: 0 16px; position: sticky; top: 0; z-index: 5; }
+  /* iPhone/iPad edge: with `viewport-fit=cover` the page runs under the notch and the home indicator, so the
+     shell pads itself back out (the insets are 0 px on a device without them). The top bar grows by the top
+     inset and the page nav sticks under it at the same offset. */
+  .app { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
+  .top { height: calc(60px + env(safe-area-inset-top, 0px)); padding: 0 16px; padding-top: env(safe-area-inset-top, 0px); position: sticky; top: 0; z-index: 5; }
   .top h1 { font-size: 17px; font-weight: 700; }
   .top .crumb, .top .pill.model { display: none; }
   .top .pill { height: 28px; font-size: 13px; padding: 0 12px; }
@@ -442,11 +474,11 @@ table.dt td.msg { text-align: center; color: var(--muted); height: 80px; white-s
   .top .iconbtn { width: 44px; height: 44px; margin-right: -8px; }
   .top .iconbtn svg { width: 17px; height: 17px; }
   /* Change 35e (approved): five tabs must fit 390 px — 14 px padding overflowed by 24 px, 11 px fits. */
-  .mtabs { display: flex; gap: 3px; padding: 8px 12px; background: var(--surface); border-bottom: 1px solid var(--border); overflow-x: auto; position: sticky; top: 60px; z-index: 4; }
+  .mtabs { display: flex; gap: 3px; padding: 8px 12px; background: var(--surface); border-bottom: 1px solid var(--border); overflow-x: auto; position: sticky; top: calc(60px + env(safe-area-inset-top, 0px)); z-index: 4; }
   .mtabs a { height: 40px; display: flex; align-items: center; padding: 0 11px; border-radius: 7px; font-weight: 600; color: var(--seg-text); white-space: nowrap; transition: background-color .12s, color .12s; }
   .mtabs a:hover:not([aria-current=page]) { background: var(--seg-hover); color: var(--text); }
   .mtabs a[aria-current=page] { background: var(--primary); color: var(--on-primary); box-shadow: var(--seg-active-shadow); }
-  .page { padding: 12px 16px 24px; flex: none; }
+  .page { padding: 12px 16px calc(24px + env(safe-area-inset-bottom, 0px)); flex: none; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .kpi { height: auto; min-height: 82px; padding: 11px 12px; }
   .kpi .v b { font-size: 20px; }
@@ -541,7 +573,17 @@ table.dt td.msg { text-align: center; color: var(--muted); height: 80px; white-s
 .pic { width: 28px; height: 28px; border-radius: 7px; background: var(--inset); border: 1px solid var(--border); display: grid; place-items: center; font: 600 10.5px var(--mono); color: var(--text-2); flex: none; letter-spacing: .02em; }
 .pic.sm { width: 22px; height: 22px; font-size: 9px; }
 .sysgrid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto 1fr auto; }
-.sysgrid > section { align-self: start; }
+.sysgrid > section { align-self: start; min-width: 0; }
+/* Each System card is its own layout container: the rows inside it reflow on the card's width, not the
+   window's. Above 1280 the two columns hand a card ~495 px while a provider row needs ~1032 px, so no
+   viewport query can tell a wide window's narrow card from a narrow window's wide one — the card can. */
+.sysgrid > section { container-type: inline-size; container-name: syscard; }
+/* Containment also makes each card a stacking context, so an open popover can no longer escape its card's
+   paint group: the card holding one is raised above its siblings, which is how a menu behaved before.
+   **2, not 3**: the sticky tab bar is `z-index: 3` and comes earlier in the DOM, so a card on the same layer
+   painted over the six section tabs once a menu was open (review C1). A card only has to beat sibling cards. */
+.sysgrid > section:has(.menu),
+.sysgrid > section:has(.pkpop) { z-index: 2; }
 
 /* ===================== SYSTEM SECTION TABS (change 32a) ===================== */
 /* Page-level tabs, one step above an in-card tab row so the Prompts card's own tabs stay subordinate.
@@ -549,13 +591,28 @@ table.dt td.msg { text-align: center; color: var(--muted); height: 80px; white-s
 .stbar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
          margin: 0 -22px 14px; padding: 12px 22px 10px; background: var(--bg); border-bottom: 1px solid var(--border); }
 .sttabs { display: inline-flex; align-items: center; gap: 4px; padding: 4px; background: var(--seg-track);
-          border: 1px solid var(--border); border-radius: 10px; flex-wrap: wrap; }
+          border: 1px solid var(--border); border-radius: 10px; flex-wrap: wrap; min-width: 0; }
 .sttabs [role=tab] { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 16px;
           border: 0; border-radius: 8px; background: none; font-size: 14px; font-weight: 600; color: var(--seg-text);
           white-space: nowrap; cursor: pointer; transition: background-color .12s, color .12s; }
 .sttabs [role=tab]:hover:not([aria-selected=true]) { background: var(--seg-hover); color: var(--text); }
 .sttabs [role=tab][aria-selected=true] { background: var(--primary); color: var(--on-primary); box-shadow: var(--seg-active-shadow); }
 .sttabs [role=tab]:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+/* Tablet: the bar's negative margins must match the page gutter they cancel (16 px), or it sticks 6 px past
+   the shell and the whole app scrolls sideways. It stays sticky. */
+@media (max-width: 1180px) {
+  .stbar { margin: 0 -16px 12px; padding: 12px 16px 10px; }
+}
+/* Tablet (27 Oct 2026): a 1024-px iPad could not hold six labels in one inline-flex row and the strip reported
+   a truncated "ers & models". The strip now takes the full width and wraps onto a second/third row — every
+   label complete, the active pill in place, the roving tabindex and arrow keys unchanged. It is the same
+   segmented control, one size down; the phone block below adds its own two-per-row sizing. */
+@media (max-width: 1180px) {
+  .sttabs { display: flex; width: 100%; max-width: 100%; }
+  /* 12 px, not 16: at 1024 the six labels total 759 px in a 782 px strip — 16 px padding wrapped a single
+     tab onto a second row and cost the sticky bar 40 px of a 768-px-tall screen. */
+  .sttabs [role=tab] { flex: 0 1 auto; height: 38px; padding: 0 12px; }
+}
 /* count chip: real numbers only, quiet so it never reads as a second tab */
 .stcnt { display: inline-flex; align-items: center; justify-content: center; min-width: 13px; height: 16px; padding: 0 2px;
          border-radius: 5px; background: transparent; font: 600 10.5px var(--mono); color: var(--faint);
@@ -564,7 +621,7 @@ table.dt td.msg { text-align: center; color: var(--muted); height: 80px; white-s
    The unit test only guards the class/token pair — the browser pass at 2560×1440 and 390×844, both themes,
    is still required (design/whisper-ui/review-out/p38-vocabulary/). */
 .sttabs [role=tab][aria-selected=true] .stcnt { color: var(--on-primary); }
-.stpanel { flex: none; display: grid; gap: 14px; }
+.stpanel { flex: none; display: grid; gap: 14px; min-width: 0; }
 .stpanel[hidden] { display: none; }
 .stpanel > .card { align-self: start; }
 /* A recording bar sticks at the very top of the scroller above everything (`.recbar`, z-index 7). While it
@@ -630,7 +687,10 @@ table.dt td.msg { text-align: center; color: var(--muted); height: 80px; white-s
 .smsg.ok { color: var(--green); } .smsg.err { color: var(--red); }
 .pill.idle { background: var(--inset); border: 1px solid var(--border); color: var(--muted); font-weight: 600; }
 .acts a.btn[aria-disabled=true] { pointer-events: none; }
-@media (max-width: 1180px) {
+@media (max-width: 1280px) {
+  /* 27 Oct 2026: two columns stop at 1280, not 1180. An iPad Pro 11 in landscape is 1194 px and was getting two
+     452-px cards — the Text model and Clean up cards were cramped and the Worker card's rows overflowed it.
+     Above 1280 the card-internal rules below decide how each card's own rows fit. */
   .sysgrid { grid-template-columns: minmax(0, 1fr); }
   .sysgrid > section { grid-row: auto; }
   .prow { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
@@ -638,6 +698,41 @@ table.dt td.msg { text-align: center; color: var(--muted); height: 80px; white-s
   .pedit { margin-left: 0; }
   .perr { padding-left: 13px; }
   .pcustom { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+/* A provider row needs ~1032 px of its own width; on a narrower card it becomes the two-column row instead of
+   pushing the page sideways (it overflowed by 43 px in a 1002-px card at 1280 before this). */
+@container syscard (max-width: 1050px) {
+  .prow { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
+  .prow .pmodel { grid-column: 1 / -1; }
+  .pedit { margin-left: 0; }
+  .perr { padding-left: 13px; }
+}
+@container syscard (max-width: 900px) {
+  .pcustom { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+@container syscard (max-width: 560px) {
+  .kv { grid-template-columns: minmax(0, 1fr); }
+  .kv dt { border-bottom: 0; padding-bottom: 0; }
+  .kv dd { padding-top: 3px; }
+  .pcustom { grid-template-columns: minmax(0, 1fr); }
+}
+/* Safari 15 has no container queries (they arrive in 16): the same reflow, decided by the window instead.
+   The System cards span the grid, so 1900 px is comfortably past the ~1050 px a provider row needs; a modern
+   browser never sees this block (`@supports not` is false) and keeps the card-width rule above. */
+@supports not (container-type: inline-size) {
+  @media (max-width: 1900px) {
+    .prow { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
+    .prow .pmodel { grid-column: 1 / -1; }
+    .pedit { margin-left: 0; }
+    .perr { padding-left: 13px; }
+    .pcustom { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  }
+  @media (max-width: 700px) {
+    .pcustom { grid-template-columns: minmax(0, 1fr); }
+    .kv { grid-template-columns: minmax(0, 1fr); }
+    .kv dt { border-bottom: 0; padding-bottom: 0; }
+    .kv dd { padding-top: 3px; }
+  }
 }
 @media (max-width: 700px) {
   .prow { padding: 12px 14px; }
@@ -1065,6 +1160,11 @@ table.dt td.muted { color: var(--muted); }
 .mbanner.recover { border-color: color-mix(in srgb, var(--rec) 40%, var(--border)); background: color-mix(in srgb, var(--rec) 7%, var(--surface)); }
 .mbanner.recover .mic2 { background: var(--rec); }
 .mbanner .btn + .btn { margin-left: 0; }
+@media (max-width: 1180px) {
+  /* Tablet: the bar and the notes keep the page's 16 px gutter (22 px would sit inside the shell's new one). */
+  .recbar { padding: 8px 16px; }
+  .appnotes { padding: 12px 16px 0; }
+}
 @media (max-width: 700px) {
   .recbar { padding: 8px 16px; gap: 8px; }
   .recbar .sp { display: none; }
@@ -1742,7 +1842,7 @@ table.dt td.muted { color: var(--muted); }
 /* -- dialog: a centred modal on desktop, the app's bottom sheet on a phone -------------- */
 .li-back { position: fixed; inset: 0; background: rgba(10, 14, 22, .45); z-index: 40; }
 .li-dlg { position: fixed; z-index: 41; top: 50%; left: 50%; transform: translate(-50%, -50%);
-  width: 520px; max-width: calc(100vw - 32px); max-height: calc(100vh - 48px); display: flex; flex-direction: column;
+  width: 520px; max-width: calc(100vw - 32px); max-height: calc(100vh - 48px); max-height: calc(100dvh - 48px); display: flex; flex-direction: column;
   background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
   box-shadow: 0 24px 64px rgba(16, 24, 40, .24); overflow: hidden; }
 [data-theme=dark] .li-dlg { box-shadow: 0 24px 64px rgba(0, 0, 0, .6); }
