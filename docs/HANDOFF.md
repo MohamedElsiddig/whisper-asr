@@ -112,6 +112,34 @@ Design approved 2026-10-26 (47a–47i, Q1–Q5); implemented in all three layers
   it look like the same work).
 - **Next:** #48 Whisper remove polish → #49 custom HF GGUF.
 
+## #47 — live verification and quality gate (2026-10-28, this session)
+
+- **Deployed and live:** app `82a34e02841d` (created 17:25:46 +04, image `whisper-asr-app:latest`, its
+  `whisper_app/text_models.py` byte-identical to `HEAD` at the time of writing) and worker `a74fafb34902`
+  (restarted 18:0x +04 for the measured numbers). `GET /api/textmodel` → `ready: true`, `model: 3.5-2b`,
+  five rows in the worker's order, `3.5-2b` `suggested`, both 9B rows `allowed: false` with
+  `qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB.`, `n_ctx_min/max/step` 8192/65536/256,
+  `context_options` 8 192 / 16 384 / 32 768 costed 192 / 384 / 768 MB. Live `n_ctx` 32 768, `active` on the
+  32K preset, `context_pending: false`. The served bundle carries the new card copy (`both models fit`,
+  `fits after Whisper is unloaded`, `Turn on Unload Whisper`, the `n_ctx must be between` sentence).
+- **Measured on the failing-live-device path:** `POST /text/context` 8K → 64K on the live worker, then
+  `POST /text/generate` each time: 1.2 s per call at 32K/64K, model+n_ctx 1 840 / 1 936 / 2 234 / 3 194 MB
+  over idle (table above), `/text/unload` back to 205 MB, context restored to 32 768.
+- **Quality gate through the app (not just the worker):** a real 19 s job (`<job-id>`)
+  cleaned with Built-in → `cleanup.status: done`, `provider: builtin`, `model: qwen3.5-2b-instruct`,
+  1 batch, 0 failed, 1.15 s. Direct prompt checks: English messy lines were punctuated/capitalised, the
+  duplicate "the the" dropped, `[n]` numbers and meaning kept. **Arabic:** punctuation and phrasing were
+  cleaned, but the 2B rewrites Egyptian colloquial into MSA and in one line shifted the person
+  (`ممكن تبعت` → `يمكنني إرسال`, "can you send" → "I can send"). Meaning-changing rewrites on Arabic are an
+  **owner call** — the old 3B was never compared, and the 2B is the Suggested row.
+- **Known, unchanged:** a worker restart resets `n_ctx` to its boot default while the app keeps the saved
+  preference (`context_pending: true` until someone re-applies it — the owner's 32 768 was re-applied after this
+  restart). `safe_batch_chars` is still published strip-unaware, so a 3.8 row at an 8K custom context can 413 a
+  full 6 000-character batch. `risk`/`warning` from a per-run blocked pick are computed but not yet rendered.
+- **Parallel session:** `#50 S4/S5` (the 6.12 GB slim worker image) and a deploy/verify pass of #47 were done by
+  another session in this same working tree (`80ee161`, `28ac388`, `df735e9`, `50ca3cb`); `#47`'s own code is
+  `7971412` + `5f721e4`. Nothing of theirs was included in those two commits.
+
 ## #50 S1 — remote worker setup: backend + agent script (2026-10-28, BUILT, uncommitted)
 
 Stage S1 of #50 (design approved 2026-10-26: 50a = C, print-only packages, app-issued token, `WHISPER_BIND` +
