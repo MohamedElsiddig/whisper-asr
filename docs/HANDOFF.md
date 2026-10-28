@@ -1,7 +1,8 @@
-# Handoff: Whisper ASR console (state as of 2026-10-27)
+# Handoff: Whisper ASR console (state as of 2026-10-28)
 
-> **Live state — read off the containers, the API and the install on 2026-10-27 at ~02:15 +04 (22:15Z).**
-> **App** `whisper-asr-app-1` = **`13e64ecc89f8`**, created **2026-10-27 21:59:52 +04**, healthy,
+> **Live state — read off the containers, the API and the install on 2026-10-27 at ~02:15 +04 (22:15Z); the app
+> line re-checked on 2026-10-28.**
+> **App** `whisper-asr-app-1` = **`541f09758bac`**, created **2026-10-28 10:46:07 +04**, healthy,
 > `0.0.0.0:8010 → 9000`, image `whisper-asr-app:latest`, `restart: unless-stopped`; it serves
 > `assets/index-D_EiwHzM.js` and carries **#46**, **#51**, the **model-residency UI** (header pill + `Unload` +
 > `Remove from disk`), the **live-refresh fixes** (`eec4f40`) and the app-side chord work of `b50bfff` +
@@ -39,6 +40,65 @@
 > docs · **`145b057` all Settings pickers · `b50bfff` immediate rebind + solo F-keys · `86794e6` rebind through
 > the helper's environment** · `710262e` chord-validator alignment + grab release on uninstall ·
 > `ccc3a0f` the redeploy-after-every-stage rule.
+
+## #50 S1 — remote worker setup: backend + agent script (2026-10-28, BUILT, uncommitted)
+
+Stage S1 of #50 (design approved 2026-10-26: 50a = C, print-only packages, app-issued token, `WHISPER_BIND` +
+token, 50i live progress). **No web UI yet — that is S2.** Backend and the agent script only; nothing was
+restarted or rebuilt, so the live app still predates it.
+
+- **New module** `app/src/whisper_app/worker_setup.py` (router + in-memory setup store, wired in `main.py` as
+  `app.state.worker_setup`). Routes: `POST /api/workers/setup` (201 `{id, code, expires_at, command, app_url,
+  plain_http, note}`), `GET /api/workers/setup/{id}` (the 1 s progress poll for 50i), `POST
+  /api/workers/setup/{id}/cancel`, `POST /api/worker/pair` (machine-facing: the code pairs once, then the issued
+  token), `GET /api/worker/install.sh`.
+- **Code**: 4 letters + `-` + 4 letters/digits, no `I`/`O`, **30 minutes, single use, in memory only**; never
+  equal to `WORKER_TOKEN`; never logged, never in a progress payload. Pairing is rate limited per address
+  (30 **code** calls/min, constant-time compare); a valid issued token is exempt (a real install ticks ~1/s) and
+  a wrong one is still counted.
+- **Token**: the first callback consumes the code and gets a fresh app-issued token (43 URL-safe chars); later
+  callbacks send `X-Worker-Token`/`Bearer`. `phase:"ready"` + a URL is **verified from this app** (token-
+  authenticated probe, twice) before the worker row is created — never as the default (50d). The probe must show
+  a worker (a JSON 200 from `/v1/models`, or a `/health` that named something), and its four failure modes have
+  four sentences (`401` rejected token / unreachable / `5xx` / "not a worker"). Probe fails → no row, phase
+  `failed`, `verified: false` and that sentence in the answer. `done`/`failed`/`cancelled` are **terminal** and
+  the store keeps at most **20** setups (finished first, then the oldest waiting); the rate limiter remembers at
+  most **2048** addresses and drops entries whose newest hit left the window (W3). A bad `phase` is answered
+  `422` before the code is consumed; `ready` does not advance the step until the app has verified the worker.
+- **Loopback refusal** (`409` before any command is printed): `APP_BIND` is loopback and no proxy → names
+  `APP_BIND=0.0.0.0` / `make up`; page opened at localhost/a container alias → asks for the LAN address. Behind
+  `app-tls`, `deploy/nginx-tls.conf` now forwards `$http_host` so `:8443` survives (needs a `make tls` reload).
+- **Auth**: `POST /api/worker/pair` and `GET /api/worker/install.sh` are exempt from the optional access password
+  (`AccessAuthMiddleware._exempt`, exact paths) — an installer on another machine cannot answer a prompt.
+- **Agent script** `worker/agent/install.sh` (+ `worker/test_agent_install.sh` **52 checks** and
+  `worker/test_agent_install_qa.sh` **4 checks**, both green under `sh` on the host and in
+  `whisper-asr-app:latest`): POSIX `sh`, `--code/--app/--repo/--port/--allow-packages/
+  --uninstall/--purge/--dry-run`, checks Docker + compose + daemon + driver ≥ 525 + nvidia runtime + disk + port
+  (Linux) or Python ≥ 3.9 + disk + port (macOS), writes `worker/cuda/.env` **0600**, `compose up -d`, waits for
+  `/health` **with** the token, `POST /download` and reports a live `pct`/MB tick per poll (the nested
+  `"download":{…}` object is isolated before its fields are read), `/v1/models`, reports `ready` with its
+  address; print-only packages by default; one clear sentence per failure (also sent as `phase:"failed"`);
+  idempotent re-run and `--uninstall` that keeps models/data. Baked into the image (`COPY worker/agent ./agent`,
+  dev bind mount added).
+  **C1 (review 2026-10-28):** it never adopts the worker already on the machine — an existing
+  `whisper-asr-api` container/project on another port stops the run with that sentence, the same port means
+  "update in place", and any other `--port` writes its own `WORKER_NAME=whisper-asr-api-<port>` /
+  `WORKER_PROJECT=whisper-asr-<port>` into the `.env`. **W1:** a `.env` it did not write is kept as `.env.bak`
+  first; the write is atomic and the caller's `umask` is restored. **W2:** the `ready` callback allows 60 s (the
+  app verifies the worker before answering). `--help` now prints from the script, so it works under `curl | sh`.
+- **Tests**: `app/tests/test_worker_setup.py` **36 passed** + `test_worker_setup_qa.py` (the QA's independent
+  file) **12 passed**; `test_workers` + `test_auth` + `test_worker_dashboard` **133 passed**; **full app suite
+  1065 passed / 1 skipped / 1 failed** (only the known `test_mcp` `record-transcripting` failure).
+  `worker/test_agent_install.sh` **52** and `worker/test_agent_install_qa.sh` **4** checks green. A throwaway
+  container on `127.0.0.1:8098` (`app/src` mounted, no live container touched) was driven with `curl` through
+  the whole flow: the loopback `409`, `201` + code, the served script (`text/x-shellscript`, `no-store`,
+  `sh -n` OK), pair → token, the same code → `409`, the progress payload, `ready` for a dead port →
+  `verified:false` + no row, cancel. Docs: `docs/API-CONTRACT.md` → "Remote worker setup (#50 · S1)",
+  `worker/cuda/README.md` pointer, one `README.md` line.
+- **Not verified / known gaps**: no real second machine existed, so the CUDA install path ran only against
+  stubbed `docker`/`curl`/`nvidia-smi` and a fake checkout; **`whisper-asr-api:local` is not distributable yet**
+  (it derives from `whisper-asr:cuda`), so a fresh machine without either image is told so instead of installing;
+  the setup store is in memory (an app restart cancels an in-flight setup); the web half is S2.
 
 ## #53 — the worker's own dashboard is statistics-only (2026-10-27, DONE and live)
 
@@ -278,6 +338,23 @@ and P7 are done.
 - **Brand goes home** (this pass): the sidebar brand is a link to `#/`, i.e. the origin the page was served from
   (`app.local`, a LAN address, loopback) with the session kept — never a hardcoded `:8010`.
 
+- **Tablet layout + truthful text-model card** (`ac898bc`): a real 768–1180 band (208 px sidebar, wrapping tab
+  strip with full labels, one-column System grid with container queries, `min-width:0`, raised cards at z-index 2
+  so a popover never covers the tab bar), Safari sizing (`viewport-fit=cover`, `100dvh`, `-webkit-text-size-adjust`,
+  safe areas), and the Wording card now says **Not downloaded / 2.0 GB download** until the GGUF is installed,
+  **Downloaded · not loaded** and **2.0 GB on disk** when it is, and **Loads at 16K** (not "Running") when nothing
+  is loaded while 32K stays saved. Verified live at 1024/820/768/1180/1280/390/1440 with no overflow or overlap.
+- **Worker dashboard session** (`dd703c1`): the console mints a 60 s single-use ticket, the dashboard trades it for
+  an HttpOnly cookie and 302s to `/`; cookie writes must be same-origin; `/dashboard/logout`; the ticket never
+  reaches a log. Live: worker `/health` 401 without a token, 200 with; ticket → 302 + cookie → `/api/stats` 200;
+  replay 401; console action in the bundle.
+- **#50 S1 remote-worker setup (code only, no UI yet)**: `POST /api/workers/setup` (30-minute single-use code, one
+  command, loopback refused with the named fix), `GET /api/workers/setup/{id}` (six steps, log tail, progress),
+  `POST /api/worker/pair` (code → app-issued token, one use, rate-limited, verified from the app before a row is
+  created, never default), `POST …/cancel`, `GET /api/worker/install.sh`, and `worker/agent/install.sh`
+  (NVIDIA Docker or macOS MLX, print-only packages, `--uninstall/--purge/--dry-run`, download ticks). Built and
+  tested (app 48 setup tests, agent 52 + 4 checks, full app 1065 with the known `test_mcp` failure); the wizard
+  UI (S2) is next and `whisper-asr-api:local` is not yet distributable, so a fresh machine is told so.
 ## Remaining work, in order
 
 1. **Portal S1–S4 + the Settings/shortcut batch — DONE, deployed and owner-verified; one test left.**

@@ -36,6 +36,17 @@ dashboard from the app: the app signs a 60-second single-use ticket and `GET /da
 an HttpOnly session cookie (12 h). The token field stays for a direct visit. Only the dashboard needs `:9000` —
 every other client (Hermes, scripts) should call the app on `https://app.local/v1`, which holds the token.
 
+**Setting this worker up from the app (#50 S1, built 2026-10-28):** on another machine you no longer have to
+install by hand. The app prints one command (`curl …/api/worker/install.sh | sh -s -- --code … --app …`); that
+machine runs `worker/agent/install.sh`, which checks Docker / compose / driver / toolkit / disk / port, gets a
+token **issued by the app** (never `WORKER_TOKEN` copied from this repo), writes it into `worker/cuda/.env`
+(mode 600), starts `docker compose up -d` here, waits for `/health` with the token, downloads the model, and
+reports its address back so the app can add the row. The six live steps and the failure sentences are in
+`docs/API-CONTRACT.md` → "Remote worker setup (#50 · S1)". `--uninstall` (never a code) stops the container and
+removes the `.env` it wrote; the model cache and `./data` stay unless `--purge`. Limits of this stage: the app
+UI is S2, and `whisper-asr-api:local` still derives from `whisper-asr:cuda`, so a machine without either image
+is told so instead of being set up halfway.
+
 ## Usage
 
 ```bash

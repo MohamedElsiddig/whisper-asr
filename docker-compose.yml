@@ -57,6 +57,7 @@ services:
       - ./run/helper/requests:/host-helper/requests
       - ./app/src:/app/src
       - ./app/tests:/app/tests
+      - ./worker/agent:/app/agent:ro   # #50 S1: /api/worker/install.sh serves the checkout's script
     networks:
       default:
         aliases: [app]

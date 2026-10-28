@@ -6,9 +6,10 @@ The password is stored as PBKDF2-HMAC-SHA256 (16-byte salt, iterations from AUTH
 the `access_password` settings key: either the record dict, or `""` for an explicit "off" (which wins over
 an APP_PASSWORD env seed on later boots). The hash is never returned by the API.
 
-Exempt: OPTIONS, `GET`/`HEAD /v1/models` (the container healthcheck target) and requests from loopback (the
-healthcheck and the stdio MCP proxy run inside the container). The middleware is a raw ASGI app, not
-`BaseHTTPMiddleware`: SSE (`/api/events`) and audio streaming must not be buffered.
+Exempt: OPTIONS, `GET`/`HEAD /v1/models` (the container healthcheck target), the two #50 S1 machine-facing
+paths (`GET /api/worker/install.sh`, `POST /api/worker/pair` — the pairing code is that call's own credential)
+and requests from loopback (the healthcheck and the stdio MCP proxy run inside the container). The middleware
+is a raw ASGI app, not `BaseHTTPMiddleware`: SSE (`/api/events`) and audio streaming must not be buffered.
 """
 import asyncio
 import base64
@@ -241,13 +242,26 @@ class AccessAuthMiddleware:
         self.trust_loopback = trust_loopback
         self.api_key = api_key
 
+    @staticmethod
+    def _exempt(method: str, path: str) -> bool:
+        """Paths that authenticate themselves, or that a machine (not a browser) must be able to fetch.
+
+        `/v1/models` is the container healthcheck. #50 S1 adds two: the install script the owner's one-liner
+        fetches (`GET /api/worker/install.sh` — public content, no secret) and the pairing callback
+        (`POST /api/worker/pair`), which an agent on another machine cannot answer a password prompt for. The
+        callback's own credential is the single-use 30-minute code, compared in constant time and rate limited
+        per address; it hands out the worker token only for a valid code. Exact matches only — never prefixes.
+        """
+        if method in ("GET", "HEAD") and path in ("/v1/models", "/api/worker/install.sh"):
+            return True
+        return method == "POST" and path == "/api/worker/pair"
+
     async def __call__(self, scope, receive, send):
         if scope.get("type") != "http":
             return await self.app(scope, receive, send)
         method = scope.get("method", "GET")
         path = scope.get("path", "")
-        if (method == "OPTIONS" or (method in ("GET", "HEAD") and path == "/v1/models")
-                or not self.guard.password_set):
+        if (method == "OPTIONS" or self._exempt(method, path) or not self.guard.password_set):
             return await self.app(scope, receive, send)
         host = (scope.get("client") or ("", 0))[0]
         loopback = is_loopback(host)

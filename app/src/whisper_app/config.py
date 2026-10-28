@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     app_internal_url: str = "http://127.0.0.1:9000"  # used by the stdio MCP proxy
     # Worker setup status written by `make up` / `make setup-worker` (run/ is bind-mounted read-only).
     worker_setup_file: str = "/host-run/worker-setup.json"
+    # #50 S1: the agent script the printed one-liner fetches (GET /api/worker/install.sh). Baked into the app
+    # image from worker/agent/; point it at the checkout when running the API outside the image.
+    worker_agent_script: str = "/app/agent/install.sh"
     # Decision 27: SETUP_MODE in .env (make up asks): "full" | "app-only" (no local worker; remote workers only).
     setup_mode: str = ""
     # Decision 29: the host helper's output (run/helper via the read-only run/ mount) and its request folder (rw).

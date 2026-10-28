@@ -2177,3 +2177,207 @@ paths are validated against fixed allowlists and written from fixed templates.
   into a command.
 
 
+
+## Remote worker setup (#50 · S1, backend built 2026-10-28; UI = S2)
+
+The console can set a worker up on **another machine** without touching it: the app prints one command and a
+one-time code, that machine runs the command (`worker/agent/install.sh`, served by this app), installs and starts
+the worker, and **calls back** here. No inbound connection, no SSH, no stored credentials for that machine (owner
+decision 50a = C, 2026-10-26; SSH is v2 only).
+
+```
+app                                  other machine
+ |  POST /api/workers/setup            |
+ |  -> code KITE-7M42, 30 min          |
+ |  (owner copies the command there)   |
+ |                                     |  sh install.sh --code … --app …
+ |  POST /api/worker/pair  (code)  <---+  consumes the code, prints the phases
+ |  -> token (app-issued)              |
+ |                                 <---+  writes WORKER_TOKEN into its .env, starts the worker
+ |  POST /api/worker/pair (token)  <---+  installing / starting / registering / downloading / testing …
+ |  POST /api/worker/pair (token, ready+url) <---+
+ |  probes the worker itself, then adds the row
+ GET /api/workers/setup/{id}   <- the console polls this every 1 s (50i)
+```
+
+The code lives **server-side only** (in this process's memory), is single use, lasts **30 minutes**, and is never
+equal to `WORKER_TOKEN`. Neither the code nor the issued token is ever logged, and `GET /api/workers/setup/{id}`
+never contains either.
+
+### `POST /api/workers/setup`
+
+```json
+{"target": "nvidia" | "mac", "name": "whisper-gpu (optional)"}
+```
+`201`:
+```json
+{"id": "01J…", "target": "nvidia", "name": "GPU worker",
+ "code": "KITE-7M42",
+ "expires_at": "2026-10-28T10:30:00Z", "expires_in_s": 1800,
+ "app_url": "http://192.168.1.50:8010",
+ "command": "curl -fsSL http://192.168.1.50:8010/api/worker/install.sh | sh -s -- --code KITE-7M42 --app http://192.168.1.50:8010",
+ "plain_http": true,
+ "note": "Plain HTTP on your LAN: the code pairs that one machine with this app and expires in 30 minutes. Nothing leaves your network."}
+```
+The code's alphabet drops `I` and `O` (they read as 1/0 in a copied command): `^[A-HJ-NP-Z]{4}-[A-HJ-NP-Z2-9]{4}$`.
+`target` decides the worker kind: `nvidia` → `openai_compatible` (`…/v1`), `mac` → `native`.
+
+Refused **before** any command is shown, because the other machine could never call back:
+- `409` app published on loopback only (`APP_BIND` is `127.0.0.1`/`localhost` and the request did not come
+  through a proxy): the message names `APP_BIND=0.0.0.0` and `make up`.
+- `409` the page was opened at a loopback/container host (`Host`/`X-Forwarded-Host`), so the command would carry
+  an address only this machine understands: the message asks for the app's LAN address.
+- Behind the optional TLS proxy the forwarded host is honoured (`X-Forwarded-Proto` → `https`); `app-tls` now
+  forwards `$http_host`, so a non-443 port (`…:8443`) survives in the command.
+- `422` unknown `target`.
+
+### `GET /api/workers/setup/{id}` — live progress (50i)
+
+```json
+{"id": "01J…", "target": "nvidia", "name": "whisper-gpu",
+ "phase": "installing", "step": 2,
+ "steps": [{"n": 1, "name": "Checking the machine", "state": "done", "detail": null},
+           {"n": 2, "name": "Installing the worker", "state": "current", "detail": "pulling the image"},
+           {"n": 3, "name": "Starting the worker", "state": "pending", "detail": null}, "…"],
+ "detail": "pulling the image", "pct": null,
+ "log_tail": ["Free disk: 240 GB", "Port 9000 is free"],
+ "elapsed_s": 42, "machine": {"hostname": "whisper-gpu", "os": "Linux", "arch": "x86_64", "gpu": "RTX 3060"},
+ "worker": null, "error": null,
+ "expires_at": "2026-10-28T10:30:00Z", "expires_in_s": 1739}
+```
+- `phase`: `waiting` · `installing` · `starting` · `registering` · `downloading` · `testing` · `done` · `failed` ·
+  `cancelled` · `expired`. (The agent's first callback is `checking`: the app reports `installing` with **step 1**
+  current, because the six steps start at "Checking the machine".)
+- `step` is 1..6 and never moves backwards — a stale/late callback is ignored, and a finished setup cannot be
+  reopened. `steps[].state` is `pending` / `current` / `done` / `failed`; only the current step carries a
+  `detail`.
+- The six steps are the agent's own phases, in the order they happen: **Checking the machine · Installing the
+  worker · Starting the worker · Reaching it from this app · Downloading the model · Testing the connection**.
+- `log_tail` is the last **4** lines the agent sent (decoration for the card, `aria-hidden` there).
+- `worker` appears only once a row exists: `{id, name, url, status}`.
+- `expired` only applies while **waiting** for the first callback: a setup that is already installing keeps going
+  past the 30 minutes (a first run pulls the image and the model).
+- `404` unknown id.
+
+### `POST /api/workers/setup/{id}/cancel`
+
+Stops this app's interest: the code is discarded (a later callback with it is `401`), the phase becomes
+`cancelled`, and an agent that already holds a token gets `409` on its next report. **Nothing is undone on the
+other machine** — that is what `install.sh --uninstall` is for. A finished setup (`done`/`failed`/`cancelled`) is
+left untouched: `Cancel` there is a no-op. Answers `200` with the progress payload, `404` for an unknown id.
+
+### `POST /api/worker/pair` — the agent's callback (machine-facing)
+
+The agent reports every phase here. Two credentials, in this order of precedence:
+
+1. **`X-Worker-Token: <issued token>`** (or `Authorization: Bearer <issued token>`) — every call after the first.
+2. **the code in the body** — the **first** call only. It is consumed and the app answers with a freshly
+   generated token (43 URL-safe characters, never `WORKER_TOKEN` from `.env`).
+
+```json
+{"code": "KITE-7M42", "phase": "checking", "detail": "Checking the machine",
+ "machine": {"hostname": "whisper-gpu", "os": "Linux", "arch": "x86_64", "gpu": "RTX 3060",
+             "docker": "Docker version 26.1.0", "python": "3.11.9"},
+ "log": ["Free disk: 240 GB", "Port 9000 is free"], "pct": null, "url": null, "error": null}
+```
+Agent phases: `checking` · `installing` · `starting` · `registering` · `downloading` · `testing` · `ready` ·
+`failed` · `cancelled` — mapped to the six steps above (`failed` keeps the step that was current). `log` is a
+string (newline separated) or a list; the app keeps the last 4 lines. `pct` (0..100) is shown by the card's
+current step.
+
+Answers (`200`, also `Cache-Control: no-store`):
+```json
+{"setup_id": "01J…", "phase": "installing", "poll_after_s": 5,
+ "token": "…",                       // the first call only — the agent writes it into the worker's env
+ "worker_url_hint": "http://192.168.1.60:9000/v1",   // once a row exists
+ "verified": true, "worker": {"id": "01J…", "name": "whisper-gpu", "url": "…/v1", "status": "ready"}}
+```
+| Status | When |
+|---|---|
+| `401` | wrong code, expired code, cancelled-and-forgotten code, unknown token, or no credential at all |
+| `409` | the code was already used, or the setup was cancelled in the app |
+| `422` | a `phase` outside the list above — checked **before** the code is consumed, so a typo never burns it |
+| `429` | more than **30 code** callbacks from one address per minute — and only those: a **valid token** report is never counted (a real install ticks ~1/s for minutes; the token is 43 random characters and cannot be guessed), while a **wrong** token is, so guessing costs the same as guessing a code |
+
+Every call after `ready`, and every callback once the setup is `done`, `failed` or `cancelled`, is accepted with
+`200` and **changes nothing**: those three phases are terminal (a new setup needs a new command; `Cancel` on them
+is a no-op too), and a stale report can never move `step` backwards. `ready` does **not** advance the step by
+itself: step 6 is reached only once the app has verified the worker, so a failed verification lands on
+`max(step, 4)` (step 4 when the worker was never reached, step 6 if `testing` had already run). At most **2048**
+source addresses are remembered for the rate limit (entries whose newest hit left the window are dropped first),
+so scanning cannot grow it.
+
+**`ready` is verified from this app, not taken on trust.** When the agent reports `phase:"ready"` with `url` (its
+own root, e.g. `http://192.168.1.60:9000`), the app probes it **with the issued token** (twice, 1 s apart: the
+CUDA worker through `…/v1`, the native one through `/health`), and only then creates the worker row — kind by
+`target`, URL normalised (`nvidia` gets `/v1`), **never as the default** (50d; the current default keeps working
+until the owner chooses `Make it the default`). The probe must show a worker, not merely *something answering*:
+a JSON `200` from `/v1/models`, or a `/health` that named a model/device/backend. If it fails, no row is added,
+the phase becomes `failed` (step 4), and the answer carries `verified: false` plus one of four sentences, so the
+agent can exit with it:
+
+| What the probe saw | The sentence says |
+|---|---|
+| it refused the issued token (`401`/`403`) | "refused the token this app issued … check `WORKER_TOKEN` in `worker/cuda/.env`" |
+| nothing on that port (connect error/timeout) | "can't reach it at `host:port` … open port N on that machine's firewall" |
+| it answered with an error (`5xx`) | "answered with an error … check its own log (`docker compose … logs`)" |
+| it answered, but neither `/v1/models` nor a worker `/health` did | "does not look like a worker … check that the address is the worker's own port" |
+
+### `GET /api/worker/install.sh`
+
+The agent script itself (`worker/agent/install.sh`, baked into the image at `/app/agent/install.sh`; the setting
+`WORKER_AGENT_SCRIPT` moves it for a dev run). `200` with `text/x-shellscript` and `Cache-Control: no-store`;
+`503` when this build has no script. Plain `curl -fsSL … | sh -s --` — no auth, no secret in the URL.
+
+**Both machine-facing routes bypass the optional access password** (`POST /api/worker/pair`,
+`GET /api/worker/install.sh`): an installer on another machine cannot answer a browser prompt, and the code is
+that call's own single-use credential (constant-time compare, rate limited, 30 minutes). The app's own endpoints
+(`/api/workers/setup…`) stay behind the password like everything else.
+
+### The agent script (`worker/agent/install.sh`)
+
+POSIX `sh`, `set -eu`. Flags: `--code`, `--app`, `--repo DIR`, `--port N`, `--allow-packages`, `--uninstall`,
+`--purge`, `--dry-run`, `--help`.
+
+| | Linux (CUDA worker) | macOS (native MLX worker) |
+|---|---|---|
+| Checked | Docker, compose plugin, daemon running, `nvidia-smi`, driver ≥ **525**, nvidia runtime in `docker info`, free disk ≥ **~6 GB**, port free, a checkout, **and no other worker holding this one's identity** | Python ≥ **3.9**, free disk, port free, a checkout |
+| Installed | nothing outside the checkout: writes `worker/cuda/.env` (**0600**: `WORKER_TOKEN`, `WORKER_PORT`, `WORKER_NAME`, `WORKER_PROJECT`, `WHISPER_BIND=0.0.0.0`, `WORKER_HOST_BIND=0.0.0.0`) and `docker compose up -d` | `python3 -m venv .worker-env` + `pip install mlx-whisper huggingface_hub`, then the worker in the background (`run/worker.pid`, `run/worker.log`) |
+| Verified | `GET /health` with the token, `POST /download` (the model is fetched now, not on the first job) with a live **`pct`/MB tick per poll** (`"download":{"status":…,"bytes":…,"total":…}`), `GET /v1/models` | `GET /health` with the token |
+
+- **It never adopts another worker (C1, review 2026-10-28).** The worker is the `whisper-asr-api` container in
+  the `whisper-asr-api` compose project on port 9000. If a container with that name/project already publishes
+  **this** port, the run updates it in place; if it publishes a **different** port, the run stops and says so
+  (start this one on `--port <that port>`, or stop that worker). On any other `--port` the `.env` it writes names
+  the container and project `whisper-asr-api-<port>` / `whisper-asr-<port>`, so compose can never recreate — and
+  take the port of — the worker that is already there.
+- **It never truncates a `worker/cuda/.env` it did not write (W1):** an existing file without the agent's own
+  marker is kept as `.env.bak` first and the run says so. The write itself is atomic (temp file, `chmod 600`,
+  `mv`) and the caller's `umask` is restored.
+
+- **Print-only by default (50b).** Without `--allow-packages` the exact `apt-get`/`brew` command is printed and
+  the run stops at the missing piece; with it, only the compose plugin / container toolkit / Python may be
+  installed. **Docker itself is never installed** (it is a daemon, not a package to slip in).
+- Every failure is **one sentence** naming the fix (Docker missing, compose plugin, driver too old, no toolkit,
+  port busy, low disk, no checkout, app unreachable, wrong/used code, cancelled) and is also sent as
+  `phase:"failed"` so the console shows the same sentence instead of a timeout. Exit code non-zero.
+- A **re-run** on an already paired machine (the code was consumed) keeps the token it already has, so the same
+  command is idempotent instead of failing.
+- `--uninstall` stops the container / process and removes the `.env` this script wrote; **models, job data and
+  transcripts stay** unless `--purge`. It never pairs and never needs a code.
+- The honest limits are printed by the console too: plain HTTP on the LAN, and **the CUDA worker image is not
+  distributable yet** (`whisper-asr-api:local` derives from `whisper-asr:cuda`); a machine that has neither image
+  gets that sentence instead of a half-done install. The ready callback waits **60 s** (the app verifies the
+  worker from its side first, W2), every other callback 25 s. The issued token is passed to `curl` as a header
+  argument, so it is visible to `ps` on that machine for one request — it is that machine's own token, never the
+  app's `WORKER_TOKEN`, and the app never logs it.
+- `--help` is printed from the script itself, so it also works when the script arrives on stdin (`curl … | sh`).
+
+### Not in this stage
+
+- **No web UI** — S2 builds the wizard/chposer against this contract (`GET …/setup/{id}` polled every 1 s).
+- The setup store is **in memory**: restarting the app container cancels a setup that is in flight (the agent then
+  exits with "that pairing code isn't valid any more"); no worker row is ever left half-registered. It keeps at
+  most **20** setups — finished ones are evicted first, then the oldest one still waiting (that command's code
+  dies with it), so the memory cannot grow with abandoned wizard windows.
+- `deploy/nginx-tls.conf` now forwards `$http_host` (the port), which needs a `make tls` reload to take effect.

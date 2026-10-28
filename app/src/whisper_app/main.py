@@ -11,7 +11,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import (__version__, api, cleanup, dictate_api, edits, host_api, imports, openai_api, search_api,
-               textmodel_api, vocabulary_api, worker_dashboard, workers_api)
+               textmodel_api, vocabulary_api, worker_dashboard, worker_setup, workers_api)
 from .auth import AccessAuthMiddleware, is_loopback
 from .config import Settings
 from .mcp_tools import LocalBackend, build_mcp
@@ -62,6 +62,9 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     app = FastAPI(title="Whisper ASR", version=__version__, lifespan=lifespan)
     app.state.services = services
     app.state.mcp = mcp
+    # #50 S1: pairing codes and live progress for "set up a worker on another machine" (in memory, 30 min).
+    app.state.worker_setup = worker_setup.WorkerSetupStore(services)
+    app.include_router(worker_setup.build_router())  # /api/workers/setup, /api/worker/pair, install.sh
     app.include_router(workers_api.build_router())   # before /api/* catch-alls
     app.include_router(worker_dashboard.build_router())   # app-issued dashboard session (2026-10-27)
     app.include_router(host_api.build_router())

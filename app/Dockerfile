@@ -44,6 +44,8 @@ ENV HF_HUB_OFFLINE=1
 COPY app/pyproject.toml ./
 COPY app/src ./src
 COPY app/tests ./tests
+# #50 S1: the agent script the wizard's one-liner fetches (GET /api/worker/install.sh).
+COPY worker/agent ./agent
 COPY --from=web /web/dist ./static
 RUN mkdir -p /data /output && chown app:app /data /output
 USER app
