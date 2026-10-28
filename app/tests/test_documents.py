@@ -168,7 +168,7 @@ async def test_generate_with_claude_end_to_end(make_harness, wav, tmp_path):
                      "Data-Access-Request-Governance-Tool-System-Requirements.html",
                      "Data-Access-Request-Governance-Tool-System-Requirements.pdf"]
     srs = next(f for f in d["files"] if f["kind"] == "srs" and f["format"] == "html")
-    assert srs["host_path"].startswith("/Users/test/Downloads/whisper-asr/New-Recording_")
+    assert srs["host_path"].startswith("/Users/test/Downloads/whisper-asr/recording_")
     assert srs["url"] == f"/api/jobs/{job['id']}/documents/{srs['name']}"
 
     # exactly the requested call shape, two separate calls, cached byte-stable system prompt

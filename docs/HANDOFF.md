@@ -1441,7 +1441,7 @@ via MCP clients (Claude Desktop) on their own subscription.
 - **Design first** (global CLAUDE.md, the `design-review` skill): mockup → CURRENT vs NEW side by side at the owner's viewport (2560×1440, phone 390×844),
   rendered 2× (HD) → one change per message → yes/no → record in `decisions.md` → build. Open review images with `open` so the owner sees them.
 - **QA before asking the owner to test.** Use the real recordings in `~/Downloads` (`recording.m4a` 14:21, `recording-2.m4a` 26:15).
-  The skill's baseline transcripts are `~/Downloads/New_Recording_transcript.txt` and `New_Recording_2_transcript.txt`.
+  The skill's baseline transcripts are `~/Downloads/recording_transcript.txt` and `recording-2_transcript.txt`.
 - **Paid LLM calls** only after the owner approves. **Never use the owner's provider keys in tests** (OpenCode Go key ••••abcd): no Generate, Test or `/models` call with the key. Use fake providers or mocks.
 - **Localhost only.** Never delete or modify the owner's files without asking.
 - **Clear test data from the live app** after every QA or verification run: jobs, workers, providers, prompt versions, settings, containers and temp files. Prove it with a before/after diff. Never touch the owner's own jobs.
@@ -1510,7 +1510,7 @@ Live UI preview with sample data: container `whisper-ui-preview` → http://127.
     - The 6 baseline jobs, provider, workers, settings and prompts hash-match the baseline.
     - The only additions are the owner's own new job `<job-id>`.
     - Owner pids <pid>/<pid> were never signalled. QA made 0 OpenCode calls; the 2 calls in the log are the owner's own Generate at 13:20Z.
-    - `~/Downloads/New_Recording*_transcript.txt` were already missing at the start of the round (not removed by QA).
+    - `~/Downloads/recording*_transcript.txt` were already missing at the start of the round (not removed by QA).
 - **QA round 5 (2026-10-22): P3.4 safe recording + decisions 21/22/22a: PASSED with 1 fix.**
   - **Suites:** backend 212, worker 6, web 88 (`node:22.23.4-slim`). All browser work ran in `whisper-asr-tools`. Recording tests ran on an isolated app (:9002) and test worker (:9012).
   - **Page switches:**

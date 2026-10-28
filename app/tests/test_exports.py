@@ -23,7 +23,7 @@ async def test_export_endpoints(h, wav):
     base = f"/api/jobs/{job['id']}/export"
     r = await h.client.get(base + ".txt")
     assert r.text == "مرحبا\naccess to GoDaddy\n"
-    assert "filename*=UTF-8''New_Recording_transcript.txt" in r.headers["content-disposition"]
+    assert "filename*=UTF-8''recording_transcript.txt" in r.headers["content-disposition"]
     r = await h.client.get(base + ".txt", params={"timestamps": 1})
     assert "[00:00] مرحبا\n[00:01] access to GoDaddy\n" in r.text and r.text.startswith("# Transcript:")
     r = await h.client.get(base + ".srt")

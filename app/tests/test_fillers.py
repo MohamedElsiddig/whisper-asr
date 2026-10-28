@@ -49,9 +49,9 @@ async def test_job_counts_filtered_and_setting_toggles(h, wav):
 async def test_timestamped_download_name(h, wav):
     done = await h.wait_status((await h.upload(wav))["id"])
     base = f"/api/jobs/{done['id']}/export.txt"
-    assert "New_Recording_transcript_timestamps.txt" in (await h.client.get(base, params={"timestamps": 1})).headers["content-disposition"]
+    assert "recording_transcript_timestamps.txt" in (await h.client.get(base, params={"timestamps": 1})).headers["content-disposition"]
     cd = (await h.client.get(base)).headers["content-disposition"]
-    assert "New_Recording_transcript.txt" in cd and "timestamps" not in cd
+    assert "recording_transcript.txt" in cd and "timestamps" not in cd
 
 
 def test_long_span_rule_decision_20():
