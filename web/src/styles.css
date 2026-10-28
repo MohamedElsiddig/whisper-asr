@@ -2815,3 +2815,149 @@ table.dt td.muted { color: var(--muted); }
   .w50-sdetail { margin-left: 0; text-align: left; flex: 1 1 100%; padding-left: 23px; }
   .w50-done { align-items: flex-start; }
 }
+
+/* ===================== #49 B2 (approved 2026-10-26): Add a model — a custom GGUF =====================
+   The entry is a quiet link on the Model row's facts line (49g); the dialog is the app's own `.li-dlg`
+   shell from change 36 with four steps (49a–49f). Only `.cm-*` is new — every other shape is the shipped
+   `.li-fld .li-help .li-err .kv .btn .pill .rmbtn .pbar`, so nothing can drift from the card it sits in. */
+
+/* -- 49g: `Add model…` + the budget, at the right end of the facts line ----------------------------- */
+.tmodel .kv dd > .cm-facts { display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: baseline; }
+.cm-facts .cm-right { margin-left: auto; display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; }
+.cm-add { border: 0; background: none; padding: 2px 0; border-radius: var(--r-chip);
+  font: 600 11.5px var(--sans); color: var(--primary); cursor: pointer; }
+.cm-add:hover { text-decoration: underline; text-underline-offset: 2px; }
+.cm-add:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.cm-use { font-size: 11.5px; color: var(--muted); font-feature-settings: "tnum" 1; }
+/* Q5: the same entry when this card cannot run a clean-up model at all (the file still downloads). */
+.cm-only { display: flex; gap: 5px; align-items: baseline; flex-wrap: wrap; padding: 0 13px 11px; }
+
+/* -- the row: the `Custom` chip, the named download, the green `Added —` line ----------------------- */
+/* A provenance label, not a tier: neutral where `Suggested` is blue and `experimental` amber, at the
+   shipped chip's own 22 px (`.p47chip`), so the row's height never moves between a registry row and this. */
+.tmodel .kv dd > .p47chip.cm-tag { background: var(--inset); border: 1px solid var(--border); color: var(--text-2); font-weight: 600; }
+.cm-new { color: var(--green-ink); font-weight: 600; }
+.cm-dl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cm-dl .pbar { flex: 1 1 160px; margin: 0; max-width: 260px; }
+.cm-dl b { font-weight: 600; color: var(--text); font-size: 11.5px; }
+.cm-dl > span:not(.pbar) { font-feature-settings: "tnum" 1; }
+
+/* -- the dialog: the shipped `.li-dlg` shell, plus the step chip ------------------------------------ */
+.cm-dlg .lh { gap: 8px; }
+.cm-dlg .lh .cm-step { margin-left: auto; padding: 2px 8px; border: 1px solid var(--border);
+  border-radius: var(--r-pill); background: var(--inset); font-size: 11px; font-weight: 600;
+  color: var(--muted); white-space: nowrap; }
+/* The chip has two texts: the full one on a desktop, `Step N of 4` on a phone (see the ≤700 block). The
+   accessible name is the full one at both sizes — `aria-live` carries the step, the `<h4>` carries the
+   question. */
+.cm-dlg .lh .cm-step-short { display: none; }
+.cm-dlg .lh .cm-step + .iconbtn { margin-left: 2px; }
+.cm-dlg .lh .cm-backbtn { margin-left: -6px; }
+.cm-dlg .lh .cm-backbtn svg.i { transform: rotate(90deg); }
+/* §10-1: the shipped body has no `min-height: 0`, so a long step pushed the footer out of the sheet
+   instead of shrinking the body. Step 3 is the first body long enough to hit it. */
+.cm-dlg .lb { min-height: 0; }
+.cm-dlg .lb h4 { margin: 0 0 4px; font-size: 13.5px; font-weight: 600; letter-spacing: -.005em; }
+.cm-dlg .lf .sp { flex: 1 1 auto; }
+.cm-sub { margin: 0 0 12px; font-size: 12px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+.cm-sub code { font: 11.5px var(--mono); font-feature-settings: normal; color: var(--text-2); }
+
+/* step 1 — the two source cards (63 px desktop, the whole card is the target) */
+.cm-src { display: flex; gap: 11px; align-items: flex-start; padding: 12px; margin-bottom: 8px;
+  border: 1px solid var(--border); border-radius: var(--r-ctl); background: var(--surface); cursor: pointer; }
+.cm-src:hover { background: var(--inset); }
+.cm-src:focus-within { outline: 2px solid var(--primary); outline-offset: 2px; }
+.cm-src input { width: 15px; height: 15px; margin: 3px 0 0; flex: none; accent-color: var(--primary); }
+.cm-src-t { min-width: 0; flex: 1 1 auto; }
+.cm-src-t b { display: block; font-size: 13px; font-weight: 600; color: var(--text); }
+.cm-src-t small { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+.cm-src.on { border-color: var(--primary); background: var(--primary-soft); }
+.cm-src.on b { color: var(--primary); }
+.cm-src.off { background: var(--inset); cursor: not-allowed; }
+.cm-src.off:hover { background: var(--inset); }
+.cm-src.off b, .cm-src.off small { color: var(--faint); }
+.cm-soon { flex: none; margin-left: auto; display: inline-flex; align-items: center; height: 20px; padding: 0 8px;
+  border: 1px solid var(--border); border-radius: var(--r-pill); background: var(--surface);
+  font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
+
+/* step 2 — the repository field and its own error */
+.cm-dlg .li-fld[data-bad="1"] { border-color: var(--red); }
+.cm-dlg .li-fld[data-bad="1"]:focus-within { box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 18%, transparent); }
+.cm-err { margin-top: 12px; }
+.cm-retry { display: block; margin-top: 8px; }
+.cm-checkline { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; font-size: 12px; color: var(--muted); }
+
+/* step 3 — the file list (it scrolls with the body, so the footer never moves) */
+.cm-repo { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 0 0 10px;
+  font-size: 12px; color: var(--muted); }
+.cm-repo code { font: 11.5px var(--mono); font-feature-settings: normal; color: var(--text); overflow-wrap: anywhere; }
+.cm-files { display: flex; flex-direction: column; gap: 6px; }
+.cm-file { display: flex; gap: 10px; align-items: flex-start; padding: 9px 11px;
+  border: 1px solid var(--border); border-radius: var(--r-ctl); background: var(--surface); cursor: pointer; }
+.cm-file:hover { background: var(--inset); }
+.cm-file:focus-within { outline: 2px solid var(--primary); outline-offset: 2px; }
+.cm-file input { width: 15px; height: 15px; margin: 4px 0 0; flex: none; accent-color: var(--primary); }
+.cm-file-t { min-width: 0; flex: 1 1 auto; }
+.cm-file .nm { display: flex; align-items: baseline; gap: 7px 9px; flex-wrap: wrap; }
+.cm-file .qs { display: inline-flex; align-items: baseline; gap: 7px; }
+.cm-file .nm b { font: 500 12.5px var(--mono); font-feature-settings: normal; overflow-wrap: anywhere; }
+.cm-file .nm .sz { font: 12px var(--mono); font-feature-settings: normal; color: var(--muted); white-space: nowrap; }
+.cm-file small { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
+.cm-file.on { border-color: var(--primary); background: var(--primary-soft); }
+.cm-file.off { background: var(--inset); cursor: not-allowed; }
+.cm-file.off:hover { background: var(--inset); }
+.cm-file.off .nm b, .cm-file.off .nm .sz, .cm-file.off .cm-quant { color: var(--faint); }
+.cm-file .why { color: var(--text-2); font-weight: 600; }
+.cm-quant { display: inline-flex; align-items: center; height: 18px; padding: 0 6px;
+  border: 1px solid var(--border); border-radius: var(--r-chip); background: var(--surface);
+  font-size: 10.5px; font-weight: 700; color: var(--text-2); }
+
+/* step 4 — licence and this card */
+.cm-dlg .kv.cm-sum { margin: 0; }
+.cm-dlg .kv.cm-sum dt { font-size: 11.5px; color: var(--muted); }
+.cm-dlg .kv.cm-sum dd { font-size: 12.5px; color: var(--text-2); overflow-wrap: anywhere; }
+.cm-dlg .kv.cm-sum dd .link { margin-left: 2px; font-size: 12px; font-weight: 600; }
+.cm-pin { margin-top: 10px; }
+.cm-tick { display: flex; gap: 9px; align-items: flex-start; margin: 12px 0 0; padding: 11px 12px; min-height: 42px;
+  border: 1px solid var(--border); border-radius: var(--r-ctl); background: var(--surface);
+  font-size: 12.5px; color: var(--text); cursor: pointer; }
+.cm-tick input { width: 16px; height: 16px; margin: 2px 0 0; flex: none; accent-color: var(--primary); }
+.cm-tick:focus-within { outline: 2px solid var(--primary); outline-offset: 2px; }
+.cm-tick.off { background: var(--inset); color: var(--faint); cursor: not-allowed; }
+
+/* W1: the two actions beside an added row whose download failed or was cancelled (Q6: no third). */
+.cm-addacts { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cm-dl .merr { color: var(--red); font-size: 12px; font-weight: 600; }
+
+@media (max-width: 700px) {
+  /* 49g: the link wraps onto its own row under the facts, 44 px tall, left-aligned. */
+  .tmodel .kv dd > .cm-facts { flex-direction: column; gap: 2px; }
+  .cm-facts .cm-right { margin-left: 0; }
+  .cm-add { min-height: 44px; display: inline-flex; align-items: center; }
+  .cm-only { padding: 0 14px 12px; }
+  .cm-only .cm-add { min-height: 44px; }
+  /* 49d: the file rows stack, and the footer's buttons are 40 px. */
+  .cm-file { padding: 10px 11px; }
+  .cm-file .qs { flex-basis: 100%; }
+  .cm-file .nm b { font-size: 12px; }
+  .cm-src { padding: 12px; }
+  .cm-dlg .lf .btn { height: 40px; font-size: 13.5px; }
+  .cm-dlg .lf .btn.ghost { flex: 0 0 96px; }
+  .cm-tick { min-height: 52px; }
+  .cm-dl .pbar { flex-basis: 100%; max-width: none; }
+  /* W1: the added row's two actions are 40 px targets on a phone, like every other control here. */
+  .cm-addacts { flex-basis: 100%; }
+  .cm-addacts .btn { height: 40px; }
+  /* The header at 390 px: `Add a model` is the dialog's name (`aria-labelledby`) and is never abbreviated —
+     it keeps its whole width (`flex: 0 0 auto`, no clipping), and the secondary step chip is what shrinks.
+     The chip shows `Step N of 4` here; its full text stays the live region's accessible name. */
+  .cm-dlg .lh { flex-wrap: wrap; height: auto; min-height: 56px; }
+  .cm-dlg .lh h3 { flex: 0 0 auto; min-width: auto; overflow: visible; text-overflow: clip; white-space: nowrap; }
+  .cm-dlg .lh .cm-step { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 2px 6px; font-size: 10.5px; }
+  .cm-dlg .lh .cm-step-full { display: none; }
+  .cm-dlg .lh .cm-step-short { display: inline; }
+  /* Both header buttons are real 44 px targets on a phone (the base `.iconbtn` is 30). The back button's
+     negative margin keeps its icon on the 18 px gutter the title starts from. */
+  .cm-dlg .lh .iconbtn { width: 44px; height: 44px; }
+  .cm-dlg .lh .cm-backbtn { margin-left: -14px; }
+}

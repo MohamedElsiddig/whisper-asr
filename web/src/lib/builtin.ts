@@ -6,7 +6,7 @@
  * own `ApiError`. The panel keeps its own error line for the sentence itself.
  */
 import { api } from "../api/client";
-import type { TextModelSource, TextModelTest } from "../api/types";
+import type { CustomAddInput, CustomInspectInput, TextModelSource, TextModelTest } from "../api/types";
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -18,6 +18,16 @@ export const builtinCancelDownload = () => api.textModelBuiltinCancelDownload();
 
 /** `POST /api/textmodel/test {source:"builtin"}` — the card's only costly call, never automatic. */
 export const builtinTest = () => api.textModelBuiltinTest();
+
+/**
+ * #49: the three custom-model routes. `inspect` resolves a repository and lists its files (nothing is
+ * downloaded); `customAdd` adds one and starts its download (202 started, 200 already listed / busy — the
+ * worker's `warning` then rides in `builtin.custom.warning`); `customRemove` is `Remove from list` only, and
+ * the worker refuses it while the file is on disk, in memory or downloading.
+ */
+export const customInspect = (body: CustomInspectInput) => api.textModelCustomInspect(body);
+export const customAdd = (body: CustomAddInput) => api.textModelCustomAdd(body);
+export const customRemove = (model: string) => api.textModelCustomRemove(model);
 
 /** The test's answer, defensively read (a failed test is a result, not an HTTP error). */
 export function normaliseTest(raw: unknown, source: TextModelSource, model: string): TextModelTest {

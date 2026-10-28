@@ -23,11 +23,11 @@ export interface BuiltinDownload {
 }
 
 export interface BuiltinModelRow {
-  /** The value `PUT /api/textmodel` and the download route take as `model` ("3.5-2b" / "3.5-9b"). */
+  /** The value `PUT /api/textmodel` and the download route take as `model` ("3.5-2b" / "custom-…"). */
   key: string;
-  /** The worker's own model id ("text-qwen3.5-2b-q4"). */
+  /** The worker's own model id ("text-qwen3.5-2b-q4" / "custom-<slug>-<sha8>"). */
   id: string;
-  /** What the select shows ("qwen3.5-2b-instruct"). */
+  /** What the select shows ("qwen3.5-2b-instruct"); a custom row's label is the file stem. */
   label: string;
   quant: string | null;
   sizeBytes: number | null;
@@ -64,6 +64,26 @@ export interface BuiltinModelRow {
    * card warns (`Not tested on this card yet — it may be slow or fail.`) instead of greying it out.
    */
   unverifiedOnCard: boolean;
+  // ---------------------------------------------------------------- #49: a custom GGUF from Hugging Face
+  /** The row is one the owner added (`group: "custom"`): it gets the `Custom` chip and its own group. */
+  custom: boolean;
+  /** The worker's own word for the list the row belongs to (`custom` / `builtin`). */
+  group: string | null;
+  /** The repository it came from (`owner/name`) and the commit it was pinned to (49f). */
+  repo: string | null;
+  revision: string | null;
+  /** The Hub's licence id (`apache-2.0`), its display name (`Apache-2.0`) and its page. */
+  licence: string | null;
+  licenceName: string | null;
+  licenceUrl: string | null;
+  arch: string | null;
+  contextLength: number | null;
+  /** The worker's own sentence for a file it would refuse (too big, split, unsupported architecture). */
+  blockedReason: string | null;
+  /** The peak above is an estimate until a first load measures it (49c). */
+  vramEstimated: boolean;
+  /** llama.cpp cannot derive a cost for this architecture: there is **no** peak at all, and none is invented. */
+  vramUnknown: boolean;
 }
 
 export interface BuiltinContextOption {
@@ -83,6 +103,32 @@ export interface BuiltinRuntime {
   nCtxOptions: number[];
   maxInputChars: number | null;
   safeBatchChars: number | null;
+}
+
+/**
+ * #49: the worker's custom-model budget and whether it can take a new one at all. Every number is the
+ * worker's (the caps are env-overridable there); the card formats them and never re-derives one.
+ *
+ * A worker from before #49 — and the native Mac worker, which has no download route — publishes no block;
+ * the app answers `supported: false` with zeroes, and the card then hides `Add model…` entirely.
+ */
+export interface CustomModels {
+  supported: boolean;
+  /** What the custom models on disk use right now, in the worker's MB. */
+  usedMb: number;
+  /** The **cap** in MB (24 GiB by default), never the volume's free space. */
+  totalMb: number;
+  models: number;
+  maxModels: number;
+  maxFileMb: number;
+  /** The volume's own free space, when the worker could read it. */
+  freeDiskMb: number | null;
+  supportedArchitectures: string[];
+  /**
+   * The sentence the last add answered with — `Wait for the download to finish.` when no progress line
+   * appeared. It belongs to that one answer: every later `GET` carries `null`.
+   */
+  warning: string | null;
 }
 
 export interface BuiltinState {
@@ -111,6 +157,8 @@ export interface BuiltinState {
   /** The largest context whose peak still fits in this card's free memory; null = the worker can't size it. */
   maxFittingNCtx: number | null;
   models: BuiltinModelRow[];
+  /** #49: the custom-model budget and whether this worker can add one. */
+  custom: CustomModels;
   /** The retired key the app migrated away from (a 2.5 setting → the 2B); null when nothing moved (#47h). */
   migratedFrom: string | null;
   /**
@@ -175,6 +223,26 @@ const familyKey = (s: string): string | null => {
   return f ? `${f}b` : null;
 };
 
+/** `custom-…` keys are the worker's own id and are never re-derived into a family key (#49). */
+const isCustomKey = (key: string): boolean => /^custom-/i.test(key);
+
+/** #49: the worker's budget block; a payload without one is a worker that cannot take a custom model. */
+function normaliseCustom(raw: unknown): CustomModels {
+  const c = isObj(raw) ? raw : {};
+  const arches = Array.isArray(c.supported_architectures) ? c.supported_architectures : [];
+  return {
+    supported: c.supported === true,
+    usedMb: num(c.used_mb) ?? 0,
+    totalMb: num(c.total_mb) ?? 0,
+    models: num(c.models) ?? 0,
+    maxModels: num(c.max_models) ?? 0,
+    maxFileMb: num(c.max_file_mb) ?? 0,
+    freeDiskMb: num(c.free_disk_mb),
+    supportedArchitectures: arches.filter((a): a is string => typeof a === "string" && !!a.trim()),
+    warning: str(c.warning),
+  };
+}
+
 /** `GET /api/textmodel` → `builtin`; `null` when this backend does not publish the block at all. */
 export function normaliseBuiltin(raw: unknown): BuiltinState | null {
   if (!isObj(raw)) return null;
@@ -197,10 +265,15 @@ export function normaliseBuiltin(raw: unknown): BuiltinState | null {
         const id = str(m.id);
         if (!id) return [];
         const download = normaliseDownload(m.download);
+        // #49: a custom row's key **is** its id (`custom-<slug>-<sha8>`); the family fallback would turn it
+        // into a nonsense `4b` and break the select's value. `custom` is the worker's flag, with `group` as
+        // the app's own word for the same row.
+        const custom = bool(m.custom) || str(m.group) === "custom";
+        const explicitKey = str(m.key);
         return [
           {
             // The app adds the card key (`3b`/`7b`); a bare worker block falls back to the id's family.
-            key: str(m.key) ?? familyKey(id) ?? familyKey(str(m.label) ?? "") ?? id,
+            key: explicitKey ?? (custom || isCustomKey(id) ? id : (familyKey(id) ?? familyKey(str(m.label) ?? "") ?? id)),
             id,
             label: str(m.label) ?? id,
             quant: str(m.quant),
@@ -224,6 +297,18 @@ export function normaliseBuiltin(raw: unknown): BuiltinState | null {
             allowed: typeof m.allowed === "boolean" ? m.allowed : null,
             disabledReason: str(m.disabled_reason),
             unverifiedOnCard: bool(m.unverified_on_card),
+            custom: custom || isCustomKey(id),
+            group: str(m.group),
+            repo: str(m.repo),
+            revision: str(m.revision),
+            licence: str(m.licence),
+            licenceName: str(m.licence_name),
+            licenceUrl: str(m.licence_url),
+            arch: str(m.arch),
+            contextLength: num(m.context_length),
+            blockedReason: str(m.blocked_reason),
+            vramEstimated: bool(m.vram_estimated),
+            vramUnknown: bool(m.vram_unknown),
           },
         ];
       })
@@ -258,6 +343,7 @@ export function normaliseBuiltin(raw: unknown): BuiltinState | null {
     nCtxStep: num(raw.n_ctx_step),
     maxFittingNCtx: num(raw.max_fitting_n_ctx),
     models,
+    custom: normaliseCustom(raw.custom),
     migratedFrom: str(raw.migrated_from),
     downloadSupported: raw.download_supported !== false,
     downloadReason: str(raw.download_reason),
@@ -1011,3 +1097,78 @@ export function modelFacts(m: BuiltinModelRow, b: BuiltinState): string {
     .filter(Boolean)
     .join(" · ");
 }
+
+// ------------------------------------------------------------------ #49 · custom GGUF models
+
+/**
+ * A worker MB figure as the approved copy writes it: `24` for a whole GiB, `1.3` otherwise.
+ *
+ * The caps (24 GiB, 12 GiB) are whole numbers and the budget line reads `1.3 GB of 24 GB used`; a single
+ * `toFixed(1)` everywhere would print `24.0 GB of 24.0 GB` and break the sentence the owner approved.
+ */
+export function mbGb(mb: number | null | undefined): string {
+  if (mb == null || !isFinite(mb)) return "—";
+  const gb = Math.round((mb / 1024) * 10) / 10;
+  return Number.isInteger(gb) ? String(gb) : gb.toFixed(1);
+}
+
+/** What the Model row's quiet entry says beside `Add model…`: `1.3 GB of 24 GB used` (49g / Q1). */
+export function customBudget(custom: CustomModels | null | undefined): { usedMb: number; totalMb: number; line: string } | null {
+  if (!custom || !custom.supported || !(custom.totalMb > 0)) return null;
+  return { usedMb: custom.usedMb, totalMb: custom.totalMb, line: `${mbGb(custom.usedMb)} GB of ${mbGb(custom.totalMb)} GB used` };
+}
+
+/**
+ * The `<select>` label and the `Added — …` name for a custom row: the **file stem**, because a custom model
+ * has no registry label (`Qwen3.5-4B-Q4_K_M.gguf` → `Qwen3.5-4B-Q4_K_M`).
+ */
+export function stemLabel(label: string | null | undefined): string {
+  const text = (label ?? "").trim();
+  return text.replace(/\.gguf$/i, "") || text;
+}
+
+/** The rows that belong in the `Custom` `<optgroup>`, in the worker's order. */
+export function customGroup(rows: BuiltinModelRow[]): BuiltinModelRow[] {
+  return rows.filter((m) => m.custom);
+}
+
+/** The licence the card names for a custom row: the Hub's display name first, its id second. */
+export function licenceText(m: BuiltinModelRow): string | null {
+  return m.licenceName ?? m.licence;
+}
+
+/**
+ * A custom row's facts line (49c): what is on disk, what it costs when loaded **as an estimate** until a
+ * first load measures it, the runtime, and the licence. Nothing is invented: a row llama.cpp cannot size
+ * says `needs a first load to size` instead of a number, and a row that is not on disk yet says so.
+ */
+export function customFacts(m: BuiltinModelRow, runtime = "llama.cpp"): string {
+  const licence = licenceText(m);
+  if (!m.installed) {
+    const size = m.sizeBytes != null && m.sizeBytes > 0 ? `${fmtGB(m.sizeBytes)} GB` : "";
+    return [size ? `${size} · not on disk yet` : "Not on disk yet", licence].filter(Boolean).join(" · ");
+  }
+  const disk = freedLabel(m.diskMb, m.sizeBytes);
+  const loaded =
+    m.peakMb != null ? `${fmtMb(m.peakMb)} GB when loaded (estimated)` : "needs a first load to size";
+  return [disk ? `${disk} on disk` : "On disk", loaded, runtime, licence].filter(Boolean).join(" · ");
+}
+
+/**
+ * The row a just-accepted add created. The worker mints the id (`custom-<slug>-<sha8>`), so the card finds
+ * its row by the two things it chose itself: the repository and the file stem. 49/Q3: **nothing is selected**
+ * — this row is only named in `Added — … is ready to use.`
+ */
+export function addedRow(
+  rows: BuiltinModelRow[],
+  repo: string | null,
+  file: string,
+): BuiltinModelRow | null {
+  const stem = stemLabel(file);
+  return (
+    rows.find((m) => m.custom && m.repo === repo && stemLabel(m.label) === stem) ??
+    rows.find((m) => m.custom && stemLabel(m.label) === stem) ??
+    null
+  );
+}
+

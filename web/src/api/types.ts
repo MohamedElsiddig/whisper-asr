@@ -506,6 +506,35 @@ export interface TextModelTest {
   sec: number;
   error: string | null;
 }
+/**
+ * #49: where a custom model comes from. Hugging Face is the only adapter in v1 — `ModelScope` is a
+ * `Coming soon` card in the dialog, never a value this app sends.
+ */
+export type CustomModelSource = "hf";
+/**
+ * POST /api/textmodel/custom/inspect — resolve a repository and list its single-file GGUFs. Nothing is
+ * downloaded. `repo` is an id (`owner/name`) or a `huggingface.co` address (optionally `/tree/<rev>`); the
+ * worker normalises it and pins a commit, so the console never parses it into a request of its own shape.
+ */
+export interface CustomInspectInput {
+  source?: CustomModelSource;
+  repo: string;
+  revision?: string | null;
+}
+/**
+ * POST /api/textmodel/custom/model — add the chosen file and start its download. It answers **202** when a
+ * download really started and **200** when the entry already existed or another download is running (the
+ * worker's `warning` then rides in `builtin.custom.warning` and no progress line appears).
+ */
+export interface CustomAddInput {
+  source?: CustomModelSource;
+  repo: string;
+  file: string;
+  /** The commit the repository was resolved to at step 2 (49f: the entry is pinned, never `main`). */
+  revision?: string | null;
+  /** 49c: the required tick. A real boolean — the app refuses anything else with 422. */
+  licence_ack: boolean;
+}
 
 export interface Settings {
   audio_retention_days: number | null; // null = never; 0 = right after transcription

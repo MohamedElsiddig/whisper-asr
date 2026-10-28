@@ -45,6 +45,32 @@
 > the helper's environment** · `710262e` chord-validator alignment + grab release on uninstall ·
 > `ccc3a0f` the redeploy-after-every-stage rule.
 
+## #49 B2 — the Add model UI (2026-10-28, BUILT)
+
+The Wording card's Built-in panel can now add a public Hugging Face GGUF as a normal row, end to end.
+
+- **Entry:** a quiet `Add model…` at the end of the Model row's facts line with the budget (`<n> GB of 24 GB used`);
+  hidden entirely when `builtin.custom.supported` is not true (a Mac/native or pre-#49 worker).
+- **Dialog** (`web/src/components/AddModelDialog.tsx`, four steps on the shipped `.li-*` modal shell, `.cm-*` only):
+  source (HF; ModelScope visible + `Coming soon`), repository (**repo id or `https://huggingface.co/<org>/<repo>`,
+  optional `/tree/<rev>`**; a file link and another host get their own sentences), file (single-file GGUFs, quant,
+  size, arch, trained context; blocked rows greyed with the worker's reason; the first allowed file preselected),
+  licence + this card (the worker's licence, the saved verdict line, `<x> GB on disk · needs a first load to size`,
+  the budget *after this model*, the **pinned commit**, the required tick). The add sends the **resolved commit**,
+  never `main`, never the raw field text; adding never selects the model.
+- **Rows:** a `Custom` group + chip; `Download`/`Retry download`/`Cancel`; `<n>% · <x> / <y> GB`; `Remove from disk`
+  (keeps the entry); `Remove from list` only when nothing is on disk; a failed or cancelled **added** download says
+  so and offers `Retry download` + `Remove from list`; `Added — <model> is ready to use.` for ~10 s (and it does
+  not depend on the next payload listing the row).
+- **Gates:** web **50 files / 953 tests**, `tsc` clean, `vite build` OK. Live captures at 2560×1440 and 390×844,
+  light + dark, steps 1–4 (`review-out/b2/`, gitignored): no horizontal scroll, the body scrolls, the footer stays,
+  the 390 header keeps `Add a model` whole (it used to ellipsise to `Add a …`; fixed in CSS).
+- **Copy notes (owner yes/no owed, recorded in `p49-custom-models-decisions.md`):** a custom row says
+  `needs a first load to size` instead of the drawn `(estimated)` figure (the worker never publishes a peak), step 4's
+  `This card` line reuses the saved model's band verdict unless the file alone exceeds the card, and a few new
+  connective strings (`Couldn't read the worker's answer — try again.`, `Removed — <label>.`, `Starting…`,
+  `Removing…`).
+
 ## #54 — LM Studio model residency (2026-10-28, BUILT)
 
 The Wording card's LM Studio source now manages the model the way the Built-in does, using LM Studio's own REST API

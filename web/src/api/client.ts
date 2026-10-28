@@ -1,4 +1,4 @@
-import type { Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick } from "./types";
+import type { Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 
 export class ApiError extends Error {
@@ -325,6 +325,18 @@ export const api = {
   textModelBuiltinUnload: () => req<unknown>("/api/textmodel/builtin/unload", { method: "POST" }),
   textModelBuiltinDelete: (model?: string) =>
     req<unknown>(`/api/textmodel/builtin/model${model ? `?model=${encodeURIComponent(model)}` : ""}`, { method: "DELETE" }),
+  /**
+   * #49: a custom GGUF from Hugging Face. Three passthroughs — the worker parses the repository, reads the
+   * licence and the GGUF headers, enforces the caps and verifies the checksum; the app forwards its payload,
+   * its status and its sentence. `req` treats 202 and 200 alike (both carry the card's state), and an error
+   * keeps the worker's `code` in `ApiError.body` for the dialog to branch on (`unreachable` → Retry).
+   */
+  textModelCustomInspect: (body: CustomInspectInput) =>
+    req<unknown>("/api/textmodel/custom/inspect", json("POST", body)),
+  textModelCustomAdd: (body: CustomAddInput) => req<unknown>("/api/textmodel/custom/model", json("POST", body)),
+  /** `Remove from list` (49e): drops the entry, never the file — `textModelBuiltinDelete` frees the disk. */
+  textModelCustomRemove: (model: string) =>
+    req<unknown>(`/api/textmodel/custom/model?model=${encodeURIComponent(model)}`, { method: "DELETE" }),
   // P3.8 · S5 (change 38): a clean-up is started with a **per-run** model (change 46c) — `startCleanup` is
   // the only start path, since the pick must travel with the request and never as a separate write.
   /**

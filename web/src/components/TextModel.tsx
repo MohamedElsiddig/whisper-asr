@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import { getState, loadSettings, onResidency, pollResidency, setSettings, useStore } from "../api/store";
-import type { TextModelPatch, TextModelProbe, TextModelSource, TextModelState, TextModelTest } from "../api/types";
+import type { CustomAddInput, TextModelPatch, TextModelProbe, TextModelSource, TextModelState, TextModelTest } from "../api/types";
 import { Icon } from "./Icons";
+import { AddModelDialog } from "./AddModelDialog";
 import { ModelCombo, type ComboData } from "./ModelPicker";
 import { relTime } from "../lib/format";
 import { useHostPlatform } from "../lib/platform";
@@ -27,6 +28,7 @@ import {
 import {
   BUILTIN_PATCH_KEYS,
   activeContext,
+  addedRow,
   builtinFromResponse,
   canDownload,
   chipFor,
@@ -41,6 +43,9 @@ import {
   ctxRangeText,
   ctxRefusalText,
   ctxOptionLabel,
+  customBudget,
+  customFacts,
+  customGroup,
   distillNote,
   downloadFailure,
   downloadLine,
@@ -52,17 +57,21 @@ import {
   isResident,
   isVramShort,
   looksLikeTextState,
+  memWord,
   migrationLine,
   modelFacts,
   modelMissingLine,
   modelStatusWord,
+  normaliseBuiltin,
   optionLabel,
   primaryModel,
   reasonLines,
   residentCostLine,
   runningContext,
   runtimeErrorText,
+  runtimeWord,
   savedRow,
+  stemLabel,
   unavailableReason,
   verdictLine,
   whisperLine,
@@ -70,7 +79,8 @@ import {
   type BuiltinPatch,
   type BuiltinState,
 } from "../lib/vram";
-import { builtinCancelDownload, builtinDownload, builtinTest, normaliseTest } from "../lib/builtin";
+import { builtinCancelDownload, builtinDownload, builtinTest, customAdd, customRemove, normaliseTest } from "../lib/builtin";
+import type { AddCard } from "../lib/addModel";
 
 /**
  * Design change 37 (approved): the **Text model** card on System → Wording. One source at a time
@@ -490,9 +500,10 @@ export function TextModelCard() {
   const builtinEligible = !!builtin && (builtin.band === "swap" || builtin.band === "room");
   const builtinInstalled = !!builtinModel?.installed;
   // A worker that cannot download (`download_supported: false`, the Mac) can never be downloading: never poll
-  // it at 1 Hz for a progress stream that does not exist.
+  // it at 1 Hz for a progress stream that does not exist. #49: the stream belongs to **any** row — an added
+  // custom model downloads without being the saved one, and its named progress line needs the poll too.
   const builtinDownloading =
-    !!builtinModel && (!builtin || canDownload(builtin)) && downloadPhase(builtinModel) === "downloading";
+    !!builtin && canDownload(builtin) && builtin.models.some((m) => downloadPhase(m) === "downloading");
   // The GPU is transcribing: a Built-in Test would queue behind it, so the card says so and disables it.
   const gpuBusy = !!health && (!!health.worker?.busy || (health.queue?.running ?? 0) > 0);
   const localRunning = probeNow?.running === true;
@@ -1025,6 +1036,12 @@ function SourceLinks({ onPick }: { onPick: (id: TextModelSource) => void }) {
 const confirmSubject = (b: BuiltinState) => `${b.band}|${b.model}|${b.unloadWhisper}`;
 
 /**
+ * How long `Added — … is ready to use.` stays after the row is installed (or after a payload stops listing it).
+ * It is an acknowledgement of one action, not a permanent state of the card.
+ */
+const ADDED_MS = 10_000;
+
+/**
  * Change 44 (approved 44a–f): the Built-in source panel of the **Text model** card.
  *
  * The worker decides the band and every number; this panel only renders them. One action at a time sits at
@@ -1036,11 +1053,15 @@ function BuiltinPanel({ builtin, savedSourceIsBuiltin, testError, busy, gpuBusy,
   const [confirmOff, setConfirmOff] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [acting, setActing] = useState<"download" | "cancel" | "unload" | "remove" | null>(null);
+  const [acting, setActing] = useState<"download" | "cancel" | "unload" | "remove" | "removelist" | null>(null);
   /** 26 Oct 2026: Remove from disk asks first (the files are gone); Unload does not (it is reversible). */
   const [confirmRemove, setConfirmRemove] = useState(false);
   /** What the last Unload / Remove did, said in one line next to the row. */
   const [result, setResult] = useState<string | null>(null);
+  /** #49: the four-step `Add model…` dialog, and the row the last accepted add created (never selected). */
+  const [addOpen, setAddOpen] = useState(false);
+  const [added, setAdded] = useState<{ key: string; label: string } | null>(null);
+  const addBtn = useRef<HTMLButtonElement | null>(null);
   /** The `confirmSubject` the question was asked against; null when nothing is open. */
   const confirmAsked = useRef<string | null>(null);
   const confirmNow = builtin ? confirmSubject(builtin) : null;
@@ -1077,6 +1098,20 @@ function BuiltinPanel({ builtin, savedSourceIsBuiltin, testError, busy, gpuBusy,
     confirmAsked.current = null;
     setConfirmOff(false);
   }
+
+  /**
+   * W4: `Added — …` is cleared on a short window, never the instant a payload disagrees with it. The window
+   * waits while the added row is downloading (the named progress line is the signal then) and starts once the
+   * row is installed or no longer listed — a stale answer must not erase the only positive confirmation, and a
+   * later `GET` that lists the row again simply shows the card's normal row.
+   */
+  useEffect(() => {
+    if (!added) return;
+    const row = builtin?.models.find((m) => m.key === added.key) ?? null;
+    if (row && !row.installed) return;
+    const t = setTimeout(() => setAdded(null), ADDED_MS);
+    return () => clearTimeout(t);
+  }, [added, builtin]);
 
   if (!builtin) {
     return (
@@ -1125,7 +1160,38 @@ function BuiltinPanel({ builtin, savedSourceIsBuiltin, testError, busy, gpuBusy,
   /** #47 follow-up: the saved key is no longer offered by this worker (the select keeps it selected). */
   const missing = modelMissingLine(builtin);
   const unverified = !!model && (model.allowed === false || model.unverifiedOnCard);
-  const facts = model ? modelFacts(model, builtin) : "";
+  /**
+   * #49: the worker's custom-model budget decides whether `Add model…` exists at all, and a custom row's facts
+   * are its own line (disk · estimated peak · runtime · licence) — a registry row keeps `modelFacts`.
+   */
+  const custom = builtin.custom;
+  const customOn = custom?.supported === true;
+  const budget = customBudget(custom);
+  const addCard: AddCard = { totalMb: builtin.totalMb, memWord: memWord(builtin.memKind), line: verdict };
+  const facts = model ? (model.custom ? customFacts(model, runtimeWord(builtin.runtime)) : modelFacts(model, builtin)) : "";
+  /** The built-in rows keep the select's own list; #49 adds one `Custom` group after them. */
+  const registryRows = builtin.models.filter((m) => !m.custom);
+  const customRows = customGroup(builtin.models);
+  /** The row the last add created, once the worker's answer listed it (49/Q3: never the saved one). */
+  const addedNow = added ? (builtin.models.find((m) => m.key === added.key) ?? null) : null;
+  const addedPct = addedNow ? downloadPercent(addedNow.download) : null;
+  /** The added row's own phase — it is usually **not** the saved row, so its state is read here, not from `model`. */
+  const addedPhase = addedNow ? downloadPhase(addedNow) : "idle";
+  const addedDownloading = !!addedNow && addedNow.key !== savedKey && addedPhase === "downloading";
+  /**
+   * W1: the added row is not the saved one, so the row-level failure/cancel lines (which read `model`) never
+   * apply to it. Without this branch a failed or cancelled download of a freshly added model was silent.
+   */
+  const addedFailed =
+    !!addedNow && addedNow.key !== savedKey && (addedPhase === "failed" || addedPhase === "cancelled");
+  /**
+   * W4: the green `Added — … is ready to use.` is an acknowledgement, not a fact about the current payload.
+   * It stays on the `added` flag (with the label it was given) while the row is still downloading, and for a
+   * short window once it is installed **or** the payload stops listing it (`added.label` is what survives a
+   * stale answer).
+   */
+  const addedReady = !!added && (!addedNow || addedNow.installed);
+  const addedName = addedNow?.label ?? added?.label ?? "";
   const choices = contextChoices(builtin);
   const ctxNow = activeContext(builtin);
   /**
@@ -1176,13 +1242,17 @@ function BuiltinPanel({ builtin, savedSourceIsBuiltin, testError, busy, gpuBusy,
     void apply({ unload_whisper: true }, { unloadWhisper: true, risk: false });
   }
 
-  async function download() {
-    if (!model) return;
+  /** Start (or retry) one row's download — the saved row or a custom row the add created (W1). */
+  async function downloadRow(key: string) {
     setActionError(null);
     setActing("download");
-    const err = await onAction(() => builtinDownload(model.key));
+    const err = await onAction(() => builtinDownload(key));
     setActionError(err);
     setActing(null);
+  }
+
+  async function download() {
+    if (model) await downloadRow(model.key);
   }
 
   async function cancel() {
@@ -1233,6 +1303,47 @@ function BuiltinPanel({ builtin, savedSourceIsBuiltin, testError, busy, gpuBusy,
   const anyDownloading = builtin.models.some((m) => downloadPhase(m) === "downloading");
   /** What the confirm promises to free — the worker's own `disk_mb` first, never a guess. */
   const frees = model ? freedLabel(model.diskMb, model.sizeBytes) : null;
+
+  /**
+   * #49 step 4's `Add model`. The worker answers with the card's state, so the same merge every other action
+   * uses applies it; the new row is found by the repository and the file the dialog chose (the id is minted by
+   * the worker). Nothing here writes `builtin_model` — 49/Q3: adding a model never selects it.
+   */
+  async function addModel(body: CustomAddInput): Promise<{
+    error: string | null;
+    row: { key: string; label: string } | null;
+  }> {
+    let answer: unknown = null;
+    const err = await onAction(async () => {
+      answer = await customAdd(body);
+      return answer;
+    });
+    if (err) return { error: err, row: null };
+    // A route may answer with the whole card state or with the `builtin` block alone; both carry the rows.
+    const block = looksLikeTextState(answer)
+      ? normaliseBuiltin(isRec(answer) ? answer.builtin : null)
+      : builtinFromResponse(answer);
+    const row = block ? addedRow(block.models, body.repo, body.file) : null;
+    return { error: null, row: row ? { key: row.key, label: row.label } : null };
+  }
+
+  /**
+   * 49e: `Remove from list` — the entry goes, nothing was on disk to lose. It is only offered when the row is
+   * not installed, not in memory and not downloading, which is exactly what the worker would answer 409 for.
+   * It takes the row explicitly, so the row an add created (never the saved one) can be removed too (W1).
+   */
+  async function removeFromList(key: string, label: string) {
+    setActionError(null);
+    setResult(null);
+    setActing("removelist");
+    const err = await onAction(() => customRemove(key));
+    if (err) setActionError(err);
+    else {
+      setResult(`Removed — ${label}.`);
+      setAdded((a) => (a && a.key === key ? null : a));
+    }
+    setActing(null);
+  }
 
   const why = room
     ? "Not needed — this card holds both models."
@@ -1290,7 +1401,17 @@ function BuiltinPanel({ builtin, savedSourceIsBuiltin, testError, busy, gpuBusy,
    * while it is in memory the slot above carries `Unload` and this one is greyed with the honest line; while
    * a download runs — or the GPU is transcribing — the worker would answer 409, so it waits.
    */
-  const removeBlocked = !model || !model.installed || !downloadable
+  /**
+   * The file really is on the worker's disk: `installed` is the only field that says so.
+   *
+   * Review note 4 suggested keying this on `disk_mb > 0` instead. It cannot be: the worker publishes
+   * `disk_mb` as **the model's size** whether or not it is installed (`worker/cuda/textmodels.py:766` —
+   * `size_on_disk(id) if present else known.size_bytes`), so `disk_mb > 0` is true for every row. Gating on it
+   * would make `Remove from list` unreachable (the Q6 dead end) and offer `Remove from disk` for a file that
+   * is not there.
+   */
+  const onDisk = !!model && model.installed;
+  const removeBlocked = !model || !onDisk || !downloadable
     ? null
     : modelResident
       ? "In memory — unload it to remove it."
@@ -1298,7 +1419,7 @@ function BuiltinPanel({ builtin, savedSourceIsBuiltin, testError, busy, gpuBusy,
         ? "Wait for the download to finish."
         : null;
   const removeAction =
-    model && model.installed && downloadable ? (
+    model && onDisk && downloadable ? (
       <button
         type="button"
         className="btn sm rmbtn"
@@ -1309,6 +1430,29 @@ function BuiltinPanel({ builtin, savedSourceIsBuiltin, testError, busy, gpuBusy,
         Remove from disk
       </button>
     ) : null;
+
+  /**
+   * 49e: `Remove from list` — the same quiet `.rmbtn`, next to `Remove from disk` and never at the same time:
+   * it exists only while **nothing is on disk** (a downloaded file is freed by `Remove from disk`, which keeps
+   * the entry). "Only while nothing is on disk" is also what makes it safe: the worker's 409 cases are the
+   * three states this hides it in — on disk, in memory, downloading.
+   */
+  const listTarget =
+    model?.custom && !onDisk && !modelResident && phase !== "downloading" && downloadable ? model : null;
+  const listAction = listTarget ? (
+    <button
+      type="button"
+      className="btn sm rmbtn"
+      disabled={acting === "removelist" || busy || gpuBusy}
+      title={gpuBusy ? "The GPU is transcribing right now." : undefined}
+      onClick={() => void removeFromList(listTarget.key, listTarget.label)}
+    >
+      {acting === "removelist" ? "Removing…" : "Remove from list"}
+    </button>
+  ) : null;
+
+  /** #49: a custom row carries its own `Custom` chip — a label, never a button (49/Q4). */
+  const chipText = model?.custom ? "Custom" : (chip?.text ?? null);
 
   /** 47g: open the typed-context panel, prefilled with a value in `K` (the current context by default). */
   function openCtx(prefill?: number | null) {
@@ -1376,22 +1520,55 @@ function BuiltinPanel({ builtin, savedSourceIsBuiltin, testError, busy, gpuBusy,
                   }}
                 >
                   {/* 47a: the worker's order, untouched — never sorted, filtered, hidden or disabled here.
-                      A blocked row stays selectable (Q2 = A) and its reason is on the card (47c). */}
-                  {builtin.models.map((m) => (
+                      A blocked row stays selectable (Q2 = A) and its reason is on the card (47c). #49: the
+                      owner's own models follow in one `Custom` group, labelled by the file stem. */}
+                  {registryRows.map((m) => (
                     <option key={m.key} value={m.key} title={m.disabledReason ?? undefined}>
                       {optionLabel(m)}
                     </option>
                   ))}
+                  {customRows.length > 0 && (
+                    <optgroup label="Custom">
+                      {customRows.map((m) => (
+                        <option key={m.key} value={m.key} title={m.disabledReason ?? m.blockedReason ?? undefined}>
+                          {stemLabel(m.label)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                   {/* 47a: the saved key the payload no longer lists keeps its place — never silently changed. */}
                   {savedKey && !builtin.models.some((m) => m.key === savedKey) && (
                     <option value={savedKey}>{savedKey}</option>
                   )}
                 </select>
               )}
-              {chip && <span className={`pill p47chip ${chip.tone}`}>{chip.text}</span>}
+              {chipText && (
+                <span className={`pill p47chip${model?.custom ? " cm-tag" : chip ? ` ${chip.tone}` : ""}`}>{chipText}</span>
+              )}
               {slot}
               {removeAction}
-              {facts && <span className="sub tmsub">{facts}</span>}
+              {listAction}
+              {customOn ? (
+                /* 49g: the quiet entry at the right end of the facts line, with the budget next to it. */
+                <span className="sub tmsub cm-facts">
+                  {facts && <span>{facts}</span>}
+                  <span className="cm-right">
+                    <button
+                      ref={addBtn}
+                      type="button"
+                      className="cm-add"
+                      aria-haspopup="dialog"
+                      onClick={() => setAddOpen(true)}
+                    >
+                      Add model…
+                    </button>
+                    {budget && <span className="cm-use">· {budget.line}</span>}
+                  </span>
+                </span>
+              ) : (
+                facts && <span className="sub tmsub">{facts}</span>
+              )}
+              {custom?.warning && <span className="p47warn" role="status">{custom.warning}</span>}
               {costLine && <span className="sub tmsub p47cost">{costLine}</span>}
               {distill && <span className="sub tmsub p47dist">{distill}</span>}
               {migrated && <span className="sub tmsub p47keep">{migrated}</span>}
@@ -1423,6 +1600,74 @@ function BuiltinPanel({ builtin, savedSourceIsBuiltin, testError, busy, gpuBusy,
                   <span className="sub">{downloadLine(model.download)}</span>
                 </span>
               )}
+              {/* #49: a download that is **not** the saved model is named, because the facts above describe the
+                  saved one (the row was added, not selected — 49/Q3). */}
+              {addedDownloading && addedNow && (
+                <span className="sub tmsub cm-dl">
+                  <b>{addedNow.label}</b>
+                  {addedPct == null ? (
+                    <span className="pbar" role="progressbar" aria-label={`Downloading ${addedNow.label}`} aria-valuetext="Size unknown">
+                      <i style={{ width: "100%", opacity: 0.4 }} />
+                    </span>
+                  ) : (
+                    <span
+                      className="pbar"
+                      role="progressbar"
+                      aria-label={`Downloading ${addedNow.label}`}
+                      aria-valuenow={addedPct}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                    >
+                      <i style={{ width: `${addedPct}%` }} />
+                    </span>
+                  )}
+                  <span>{downloadLine(addedNow.download)}</span>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={acting === "cancel" || gpuBusy}
+                    onClick={() => void cancel()}
+                  >
+                    {acting === "cancel" ? "Cancelling…" : "Cancel"}
+                  </button>
+                </span>
+              )}
+              {/* W1: an added model is never the saved one, so its failure/cancellation needs its own line and
+                  its own two actions (Q6: retry + remove from list — never a third). */}
+              {addedFailed && addedNow && (
+                <span className="sub tmsub cm-dl">
+                  <b>{addedNow.label}</b>
+                  {addedPhase === "cancelled" ? (
+                    <span>Download cancelled.</span>
+                  ) : (
+                    <span className="merr" role="alert">{downloadFailure(addedNow.download)}</span>
+                  )}
+                  <span className="cm-addacts">
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={acting === "download" || busy || gpuBusy}
+                      onClick={() => void downloadRow(addedNow.key)}
+                    >
+                      {acting === "download" ? "Starting…" : addedPhase === "cancelled" ? "Download" : "Retry download"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm rmbtn"
+                      disabled={acting === "removelist" || busy || gpuBusy}
+                      onClick={() => void removeFromList(addedNow.key, addedNow.label)}
+                    >
+                      {acting === "removelist" ? "Removing…" : "Remove from list"}
+                    </button>
+                  </span>
+                </span>
+              )}
+              {/* W4: the acknowledgement survives a payload that stops listing the row — it names itself. */}
+              {addedReady && (
+                <span className="sub tmsub cm-new" role="status">
+                  Added — {addedName} is ready to use.
+                </span>
+              )}
               {model && downloadable && phase === "cancelled" && <span className="sub tmsub">Download cancelled.</span>}
               {model && phase === "failed" && (
                 <span className="merr" role="alert">{downloadFailure(model.download)}</span>
@@ -1443,6 +1688,10 @@ function BuiltinPanel({ builtin, savedSourceIsBuiltin, testError, busy, gpuBusy,
               {reasons.map((line) => (
                 <span key={line} className="sub tmsub p47lim">{line}</span>
               ))}
+              {/* #49: the worker's own sentence for a custom file it would refuse (too big, split, arch). */}
+              {model?.custom && model.blockedReason && (
+                <span className="p47warn" role="status">{model.blockedReason}</span>
+              )}
               {removeBlocked && <span className="sub tmsub p47lim">{removeBlocked}</span>}
               {confirmRemove && model && (
                 <div
@@ -1681,6 +1930,38 @@ function BuiltinPanel({ builtin, savedSourceIsBuiltin, testError, busy, gpuBusy,
           {/* S2: the backend's own reason (it names the fix), never a cause the card guessed. */}
           {unavailableReason(builtin)}
         </Note>
+      )}
+
+      {/* 49/Q5 answer A: the entry stays when the band is `off` — the file downloads fine, it just cannot run
+          here yet. It is the same quiet link, on its own line under the card's note. */}
+      {!eligible && customOn && (
+        <div className="cm-facts cm-only">
+          <button
+            ref={addBtn}
+            type="button"
+            className="cm-add"
+            aria-haspopup="dialog"
+            onClick={() => setAddOpen(true)}
+          >
+            Add model…
+          </button>
+          {budget && <span className="cm-use">· {budget.line}</span>}
+        </div>
+      )}
+
+      {addOpen && (
+        <AddModelDialog
+          custom={custom}
+          card={addCard}
+          onAdd={addModel}
+          onAdded={(row) => {
+            setAdded(row);
+            setActionError(null);
+            setResult(null);
+          }}
+          onClose={() => setAddOpen(false)}
+          trigger={addBtn}
+        />
       )}
     </>
   );

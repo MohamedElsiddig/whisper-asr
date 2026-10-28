@@ -122,6 +122,14 @@ Every question was answered with the **recommended** option. The owner approved 
    `This model's memory use isn't known, so the context can't be checked against this card.` (409, `context_unknown`),
    `Custom models need a worker update — update the worker to add models.`, `The worker took too long to read the
    repository — try again.`, and the load-failed sentence in 5.
+7. **A custom row never publishes a peak**, so the row reads `<disk> GB on disk · needs a first load to size ·
+   llama.cpp · <licence>` instead of the drawn `3.7 GB when loaded (estimated)`. The worker's `peak_mb` is `null`
+   and `vram_unknown: true` for every custom row (49c: never invent a peak), so the drawn `(estimated)` branch is
+   unreachable until a real load measures it. Truthful wording kept; owner yes/no owed.
+8. **Step 4's `This card` line reuses the saved model's band verdict** (`fits if Whisper is unloaded`, etc.) unless
+   the chosen file alone is larger than the card, so for a big file on a small card it can quote a verdict the
+   worker never made for that file. The file list's per-row block reasons and the add-time worker refusal still
+   stop a file that cannot run; the sentence is the open copy question. Owner yes/no owed.
 
 ## Owner answers
 
