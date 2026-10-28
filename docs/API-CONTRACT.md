@@ -1685,11 +1685,15 @@ volume), never the Hugging Face cache.
   still fits: 6 912 / 15 104 / 31 488 — both figures shrink by half a character per character of `system`),
   `text_model.context_options: [{n_ctx, kv_mb, total_mb, default, active}]` (the presets, each with its KV
   cost) and `text_model.runtime.{n_ctx, n_ctx_options, n_ctx_default, n_ctx_min, n_ctx_max, n_ctx_step,
-  max_input_chars, safe_batch_chars}`, so the console renders `16K · +0.6 GB` from the worker's numbers.
-  Footprints are the registry's own: `kv_mb_per_1k` is the KV cost of 1 024 tokens (2B 48, 4B 64, 9B 96 MB), so
-  `kv_mb` is 384 / 768 / 1 536 (2B), 512 / 1 024 / 2 048 (4B) and 768 / 1 536 / 3 072 (9B) MB at 8K / 16K / 32K,
-  and `peak_mb = base_mb + kv_mb` (2B 2 134 / 2 518 / 3 286). `need_mb = peak_mb + runtime_reserve_mb`
-  (`TEXT_RUNTIME_RESERVE_MB`, 1 700) is what a load asks for. A request that does not fit the active context is
+  max_input_chars, safe_batch_chars}`, so the console renders `16K · +0.4 GB` (the 2B) from the worker's numbers.
+  Footprints are the registry's own: `kv_mb_per_1k` is the KV cost of 1 024 tokens (2B **24 MB, measured on an
+  8 GB Ada card 2026-10-28**; 4B 64, 9B 96 MB, **estimated**), so `kv_mb` is 192 / 384 / 768 (2B), 512 / 1 024 /
+  2 048 (4B) and 768 / 1 536 / 3 072 (9B) MB at 8K / 16K / 32K, and `peak_mb = base_mb + kv_mb` (2B **measured
+  2026-10-28**: 1 942 / 2 134 / 2 518 at 8K / 16K / 32K and 3 286 at 64K, against 1 840 / 1 936 / 2 234 / 3 194 MB
+  really used on the card — the conservative 1 750 MB base keeps every predicted figure above the measurement;
+  the 4B/9B figures are **estimated**). `need_mb = peak_mb + runtime_reserve_mb`
+  (`TEXT_RUNTIME_RESERVE_MB`, 1 700) is what a load asks for: 2B **3 642 / 3 834 / 4 218** at 8K / 16K / 32K
+  (4 986 at 64K). A request that does not fit the active context is
   **413, never truncated**; the console batches to `safe_batch_chars` (see the note on reasoning rows below).
   `POST /text/context` is what the console's Context selector and its `Custom…` field push (44f, 47g):
   `{"n_ctx": <int>, "model": "<registry key>"}` — `n_ctx`: a **bool, a float, a numeric string, or a value
@@ -1710,7 +1714,7 @@ volume), never the Hugging Face cache.
   fit (free VRAM + the Whisper weights a swap would release) is **507** with
   `{error, detail, message, n_ctx, band, peak_mb, need_mb, free_mb, whisper_mb, released_mb,
   max_fitting_n_ctx, holders: [{name, mb}]}` — `error`/`detail`/`message` are the same sentence, e.g.
-  `Not enough VRAM for a 32K context: it needs 3286 MB and this card has 2100 MB free.` (with
+  `Not enough VRAM for a 32K context: it needs 2518 MB and this card has 2100 MB free.` (with
   `… this card has N MB free after unloading Whisper.` when a swap releases, or
   `… it needs N MB. The card's free memory could not be read.` when `free_mb` is `null`) — and **the old
   context is kept**. A change **unloads a resident GGUF** (llama.cpp fixes its context at load time, so the next

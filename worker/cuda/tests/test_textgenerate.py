@@ -30,7 +30,7 @@ ROOM_CARD_MB = 12282                 # a 12 GB card: `room`
 MODEL = textmodels.DEFAULT_ID        # the suggested 2B (#47): a plain, non-reasoning model
 NINE_ID = "text-qwen3.5-9b-q4"       # the largest row: needs the 12 GB band
 REASONING_ID = "text-qwen3.8-4b-q4"  # a community distill: writes a thinking block (`requires_strip`)
-NEED_MB = textmodels.need_mb(MODEL)  # 4218 at the 16K default
+NEED_MB = textmodels.need_mb(MODEL)  # 3834 at the 16K default
 
 
 def sparse(path: Path, size: int) -> None:
@@ -665,28 +665,29 @@ class ContextTest(TextModelTestBase):
         self.assertEqual(self.runtime.n_ctx, textruntime.DEFAULT_N_CTX)
 
     def test_a_context_that_does_not_fit_is_507_and_keeps_the_old_one(self):
-        self.free_mb = 2100                                 # + 1542 MB of Whisper = 3642 MB available
+        self.free_mb = 1700                                 # + 1542 MB of Whisper = 3242 MB available
         self.cache.loaded_models = ["large-v3"]
         self.cache._holders = [{"name": "large-v3", "mb": 3844}]
         status, body = self.post_ctx({"n_ctx": 65536})
         self.assertEqual(status, 507, body)
-        peak = textmodels.peak_mb(MODEL, 65536)             # 4822: the hard check is on the peak (D1)
+        peak = textmodels.peak_mb(MODEL, 65536)             # 3286: the hard check is on the peak (D1)
         self.assertEqual(set(body), {"error", "detail", "message", "n_ctx", "band", "peak_mb", "need_mb",
                                      "free_mb", "whisper_mb", "released_mb", "max_fitting_n_ctx",
                                      "holders"})
         self.assertEqual(body["n_ctx"], 65536)
         self.assertEqual(body["band"], "swap")
         self.assertEqual(body["peak_mb"], peak)
+        self.assertEqual(peak, 3286)
         self.assertEqual(body["need_mb"], textmodels.need_mb(MODEL, 65536))
-        self.assertEqual(body["free_mb"], 2100)
+        self.assertEqual(body["free_mb"], 1700)
         self.assertEqual(body["whisper_mb"], 1542)
         self.assertEqual(body["released_mb"], 1542)
         self.assertEqual(body["max_fitting_n_ctx"],
-                         textmodels.max_fitting_n_ctx(MODEL, 2100 + 1542))
+                         textmodels.max_fitting_n_ctx(MODEL, 1700 + 1542))
         self.assertEqual([h["name"] for h in body["holders"]], ["large-v3"])
         self.assertEqual(body["message"],
                          f"Not enough VRAM for a 64K context: it needs {peak} MB and this card has "
-                         f"{2100 + 1542} MB free after unloading Whisper.")
+                         f"{1700 + 1542} MB free after unloading Whisper.")
         self.assertEqual(body["error"], body["message"])
         self.assertEqual(body["detail"], body["message"])
         # nothing changed: no context, no unload
@@ -698,7 +699,7 @@ class ContextTest(TextModelTestBase):
 
     def test_a_named_9b_is_costed_with_its_own_peak_on_an_8_gb_card(self):
         """#47 QA: the runtime's `n_ctx` is global, so the fit must be costed for the row that will load it —
-        the 2B's 4822 MB would accept a 64K context that the 9B's 11744 MB can never hold."""
+        the 2B's 3286 MB would accept a 64K context that the 9B's 11744 MB can never hold."""
         self.free_mb = 2100                                 # + 1542 MB of Whisper = 3642 MB available
         self.cache.loaded_models = ["large-v3"]
         self.cache._holders = [{"name": "large-v3", "mb": 3844}]
@@ -706,7 +707,7 @@ class ContextTest(TextModelTestBase):
         self.assertEqual(status, 507, body)
         peak = textmodels.peak_mb(NINE_ID, 65536)           # 5600 + 6144 KV = 11744
         self.assertEqual(peak, 11744)
-        self.assertNotEqual(peak, textmodels.peak_mb(MODEL, 65536))     # the 2B would have said 4822
+        self.assertNotEqual(peak, textmodels.peak_mb(MODEL, 65536))     # the 2B would have said 3286
         self.assertEqual(set(body), {"error", "detail", "message", "n_ctx", "band", "peak_mb", "need_mb",
                                      "free_mb", "whisper_mb", "released_mb", "max_fitting_n_ctx",
                                      "holders"})

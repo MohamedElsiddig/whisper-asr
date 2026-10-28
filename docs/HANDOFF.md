@@ -79,16 +79,29 @@ Design approved 2026-10-26 (47a–47i, Q1–Q5); implemented in all three layers
   `Use a smaller context`, `422` as a field error, `model_missing`, and the phone rules.
 - **Live worker (2026-10-28 16:52 +04):** `/health` shows **5 rows**, `3.5-2b` **suggested**, both 9B rows
   `allowed:false` (`min_total_mb 12000`), `n_ctx_min/max/step` **8192/65536/256**, 2B **installed** (`disk_mb 1222`).
-  **The app container was rebuilt on these changes at 17:12:12 +04** (see the Wording-card section). The 2B was **measured** by the parallel
-  session (not independently re-checked): 8K/16K/32K loads used ~2168/2264/2562 MB total GPU memory (baseline
-  ~177–330 MB, i.e. ~2.0–2.2 GB for the model), each answered a clean-up prompt in <1 s, unloaded back to ~330 MB.
-- **Gates (2026-10-28):** worker `Ran 277 tests … OK`; app `1 failed, 1092 passed, 1 skipped` — only the known
+  **The app container was rebuilt on these changes at 17:12:12 +04** (see the Wording-card section). The 2B's
+  footprint was then measured on this card — see "Measured on this card (2026-10-28)" below.
+- **Measured on this card (2026-10-28):** llama.cpp (llama-cpp-python 0.3.36) loading `text-qwen3.5-2b-q4` and
+  answering one clean-up batch, `nvidia-smi` used above the 205 MB idle baseline on the 8 188 MB RTX 4070 Laptop:
+
+  | n_ctx | 8 192 | 16 384 | 32 768 | 65 536 |
+  |---|---|---|---|---|
+  | used over idle | **1 840 MB** | **1 936 MB** | **2 234 MB** | **3 194 MB** |
+
+  8K → 64K adds 1 354 MB, i.e. ~24 MB per 1 024 tokens — roughly half the 48 MB the registry assumed, which
+  overstated the real cost by 0.3–1.6 GB. That row's `kv_mb_per_1k` is now **24** (`kv_mb` 192 / 384 / 768);
+  `base_mb` stays the conservative 1 750 against a ~1 647 MB measured intercept, so the predicted peaks
+  1 942 / 2 134 / 2 518 / 3 286 stay 100–290 MB **above** the measurement. The 4B, 9B and 3.8 slopes are still
+  **estimates** (only the 2B has run on a real GPU) and are deliberately not scaled from it, so the pre-flight
+  stays conservative for those rows; a real load of one should replace its figures.
+- **Gates (2026-10-28):** worker `Ran 278 tests … OK` (277 + the measured-slope test); app
+  `1 failed, 1092 passed, 1 skipped` — only the known
   `tests/test_mcp.py::test_document_instructions_and_save`; web 48 files / **844 tests**, `tsc -b --noEmit` clean,
   `vite build` OK.
 - **Deviations (all still open):** (1) the design's 4B illustration `~4.2 GB at 16K · ~5.8 GB at 32K` is unreachable
   from `base_mb 3170` + `kv_mb_per_1k 64` (~4.1 / ~5.1 GB); the card computes from the payload, as 47g's slope rule
   requires, and the 4B slope is **estimated, not measured** (only the 2B ran on the real GPU). (2) the 47g 507
-  sentence ships as `Not enough VRAM for a 64K context: it needs 4822 MB and this card has 3642 MB free after
+  sentence ships as `Not enough VRAM for a 64K context: it needs 3286 MB and this card has 3242 MB free after
   unloading Whisper.` — same information in MB, naming the free figure after the unload; **owner copy decision.**
   (3) the range hint reads `8K to 64K — the worker's maximum`, not the mockup's `— this model's own maximum` (D3 caps
   at 65 536). (4) `safe_batch_chars` is still strip-unaware: a 3.8 row at an 8K context can `413` a full 6 000-char
