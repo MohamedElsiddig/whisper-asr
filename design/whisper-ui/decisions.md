@@ -523,3 +523,37 @@ Not approved by this document. Answers recorded one change at a time. Recommende
 
 Open questions: (1) retire the Search page and the 5th phone tab (#35a/#35e)? (2) 52d primary = Record or Upload? (3) P4 voice
 fingerprints in Dictionary or a `People` tab? (4) 52c phone tab strip scrolls (drawn) or wraps? (5) phone line targets 40 or 44 px?
+
+## #54 — LM Studio residency — **chosen 2026-10-28 (wording delegated by the owner)**
+
+Design only, 2026-10-28: **copy and state, nothing else** — no `web/`, `app/`, `worker/` or `docs/` change, no new geometry, no
+icon, no CSS class, no screenshots, nothing built. Spec `mockups/p54-lmstudio-residency.md` (state matrix, placement, handoff).
+Extends the shipped **#37 / #44 / #47** Wording card; the built-in sentence is **not touched**. Behaviour, fixed by the owner:
+LM Studio is loaded **only if it is not already loaded** when a clean-up starts, unloaded **when the whole run finishes** and
+only **if we loaded it**; `ttl` stays on the chat requests purely as a safety net and is never shown; Whisper is released on the
+worker **before** the LM Studio call and reloads on the next transcription. **The owner delegated the wording on 2026-10-28 —
+these strings are chosen, not proposed, and need no answer.**
+
+### Built copy (chosen under the owner's 2026-10-28 delegation)
+
+1. **54a · LM Studio footer** — `Loaded for a clean-up and unloaded when the run ends — unless you loaded it yourself. Only the transcript lines go to that machine.`
+2. **S1-old** (server older than 0.4.0) — `Only the transcript lines go to that machine.`
+3. **54b · note** — `This LM Studio is older than 0.4.0, so the app can't load or unload the model through its API — clean-ups still work as before. Update LM Studio, or keep the model loaded yourself.` · title `LM Studio 0.4.0 or later is needed`
+4. **54d-1 · Whisper sub-line** — `Whisper gives back 1.5 GB on the worker while the clean-up runs; the next transcription reloads it (about 4 s).`
+
+**The built-in line is unchanged**, words and `5 minutes` included:
+`Loaded when a clean-up starts and unloaded after 5 minutes idle. Nothing leaves this machine.`
+
+| # | Change | Decision | Why / placement |
+|---|---|---|---|
+| 54a | **LM Studio footer**, source-aware, the built-in's clause order (when it loads → when it goes → what leaves): `Loaded for a clean-up and unloaded when the run ends — unless you loaded it yourself. Only the transcript lines go to that machine.` (131). No `5 minutes` — that window is the **built-in's** sentence and is not true here, and `ttl` is never presented as a timer. `that machine` = the Base URL box directly above; `over your network` rejected because the Base URL is often `host.docker.internal:1234`. When the server is older than 0.4.0 the footer becomes **S1-old** (45) and 54b carries the reason. | **chosen** | `footnote()` lmstudio branch, `.hint.top`, last block, unchanged position. ≈3 wrapped lines at 390 vs ≈2 today (estimate) — the extra words are the ownership caveat. |
+| 54b | **LM Studio older than 0.4.0** (`/api/v1/*` answers 404), visible without opening anything, in a `.tmnote` right under the `kv` block: the string in the deck above, title `LM Studio 0.4.0 or later is needed`. State → consequence → both ways out, the order the shipped *"No cloud provider…"* note uses; "clean-ups still work as before" is the important half. The Whisper switch is hidden in this state (the load/unload dance does not run). | **chosen** | New `Note` after `</dl>`, same slot as the existing `No models found at …` note. |
+| 54c | **Unreachable LM Studio (refused / timeout): reuse verbatim, add no sentence.** The card already says `● Not running` next to Base URL and `No text model found.` in the footer (the footnote is already suppressed with `!probeNow.running`), plus the existing `Nothing is running on this machine` note when both servers are down. A clean-up started while it is down fails with the backend's own message — the run's error, not the card's. | **chosen (reuse, no new string)** | No code beyond the 54a branch; the existing `footMessage`/`StatusLine` stay as they are. |
+| 54d | **`Unload Whisper while cleaning up` under LM Studio.** Label **reuse verbatim** (one global setting, one switch). Sub-copy **chosen**: `Whisper gives back 1.5 GB on the worker while the clean-up runs; the next transcription reloads it (about 4 s).` — the shipped built-in sentence with **`on the worker`** inserted, so it says the memory is freed *during the run*, on the machine that holds it, and what the reload costs. Already-unloaded and no-figure states **reuse verbatim** (`Whisper is not loaded right now; it gives back up to 1.5 GB while the clean-up runs.`). Worker offline → switch **hidden**; LM Studio < 0.4.0 → switch **hidden**. Turning it off under LM Studio gets **no confirm dialog and no `"Not enough VRAM"` warning** — the card cannot predict a remote model's memory, and the Built-in panel keeps both. | **chosen** | New `.p44tick` + `.p44why` block after the 54b note; add an `on the worker` variant to `whisperLine()` rather than a second helper. |
+| 54e | **From the last batch to the unload: silence.** Between the last batch and our unload the card shows nothing — no `Unloading…`, no toast; the run the owner watched finish is the event, and this is a settings card. After a successful unload the facts line loses `loaded` on the next read. If our unload **fails**, still nothing: `ttl` finishes it minutes later and the owner cannot act, so a failure line would be noise. A model the owner loaded stays loaded and nothing is said — that is the promised behaviour. | **chosen** | No copy, no spinner, no polling beyond the existing `onResidency` beat, which must re-probe the local source so the facts word cannot go stale. |
+| 54f | **"Loaded by you" is folded into 54a**, not a row and not a per-row `loaded by you` in the Model facts: ownership is not reliably knowable across an app restart, so a row claim would sometimes be wrong; the caveat is true in every state and costs 33 characters instead of a line. | **chosen (folded)** | — |
+| 54g | **Placement, all shipped slots:** footnote `hint.top` (54a) · `.tmnote` after `</dl>` (54b) · `.p44tick` + `.p44why` after the note (54d) · Model facts line unchanged. Touches `web/src/components/TextModel.tsx` only: the `footnote()` lmstudio branch, a `Note` for 54b, a tick block for LM Studio, and one `on the worker` variant of the Whisper line. **No built-in string or settings change** (the LM Studio card never prints an idle window). Tests: `textmodel.test.tsx:111` asserts the **old LM Studio** generic footnote and **must change**; `:472` and `textmodel-builtin.test.tsx:195` keep passing (built-in untouched); `textmodel-builtin.test.tsx:155`'s checkbox name is unchanged, so LM Studio must not add a second same-named checkbox in one render; `history-search.test.tsx` asserts another card and is untouched. | **chosen** | — |
+
+**One implementation ambiguity, no copy question:** ownership across an app restart. The app remembers the instance id it
+loaded; after a restart it cannot know that the loaded instance was ours, so it must **not** unload it (the safe direction) and
+the `ttl` safety net frees it later. 54a's *"unless you loaded it yourself"* stays true either way.
