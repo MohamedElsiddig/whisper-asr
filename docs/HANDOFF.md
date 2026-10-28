@@ -45,6 +45,30 @@
 > the helper's environment** · `710262e` chord-validator alignment + grab release on uninstall ·
 > `ccc3a0f` the redeploy-after-every-stage rule.
 
+## mobile-native pass (2026-10-29, BUILT)
+
+A touch pass at 390 px and the iPad widths, **fixes only** (no new packages, no redesign), on top of the
+`mobile-native` findings: no horizontal scroll existed; the gaps were hover/touch behaviour and small targets.
+
+- **Sticky hover** — all 56 hover-only blocks now live inside `@media (hover: hover)` (rules that mixed hover with
+  a state were split, keeping the state half outside), so a tap no longer leaves a control painted. A mouse sees
+  byte-identical styling; source order/specificity preserved.
+- **Touch baseline** — `-webkit-tap-highlight-color: transparent` and `touch-action: manipulation` on interactive
+  elements, `user-select: none` on buttons/tabs (prose stays selectable), `overscroll-behavior-y: contain` on the
+  shell and `overscroll-behavior-x` on the horizontal scrollers, so pull-to-refresh cannot hijack a scroll.
+- **Targets at ≤1180 px** — the top/bottom tabs 44, theme toggle 44, header Unload 40, History filter chips 40,
+  the include-filtered switch 44, the Wording source pills / Test / card buttons 40, System card buttons 40, and
+  the History row is one 44+ tap target (a stretched link; the row menu still wins its own taps).
+- **`dvh`/safe areas** — the two remaining `vh` sheets gained a `dvh` fallback and the pair-page popover respects
+  `env(safe-area-inset-bottom)`.
+- **Gates:** web **51 files / 991 tests** (new `mobile-native.test.ts` pins the hover guard, the highlight reset, the
+  overscroll rules, every target and the desktop sizes), `tsc` + `vite build` clean; the project's tablet harness
+  `e2e-tablet.cjs` **206 checks, 0 failed**; live Chromium at 390/820/1024/1180 shows no horizontal overflow and
+  desktop (1440) unchanged.
+- **Still under 44 on a touch screen (recorded, not fixed):** the iPad *System tab strip* (38), several toolbar
+  buttons (28–34), and the Wording model select (36). The History table at 701–1180 still scrolls sideways inside
+  its card (the document does not) — the phone's two-line rows are the candidate fix.
+
 ## #49 B2 — the Add model UI (2026-10-28, BUILT)
 
 The Wording card's Built-in panel can now add a public Hugging Face GGUF as a normal row, end to end.
