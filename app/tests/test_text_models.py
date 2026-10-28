@@ -10,9 +10,9 @@ import pytest
 
 from whisper_app.db import Database
 from whisper_app.providers import ProviderStore
-from whisper_app.text_models import (BUILTIN_DOWNLOAD_FIRST, BUILTIN_NO_BLOCK, BUILTIN_NO_DOWNLOAD, BUILTIN_OFFLINE,
-                                     BUILTIN_RUNTIME, CLOUD_TEST_CONFIRM, DEFAULT_BASE_URL, NO_MODEL, NO_PROVIDER,
-                                     TextModelError, TextModelService)
+from whisper_app.text_models import (BUILTIN_CTX_SENTENCE, BUILTIN_DOWNLOAD_FIRST, BUILTIN_NO_BLOCK,
+                                     BUILTIN_NO_DOWNLOAD, BUILTIN_OFFLINE, BUILTIN_RUNTIME, CLOUD_TEST_CONFIRM,
+                                     DEFAULT_BASE_URL, NO_MODEL, NO_PROVIDER, TextModelError, TextModelService)
 
 DEFAULTS = {"text_model_source": "lmstudio", "text_model_base_url": "", "text_model_name": "",
             "text_model_provider_id": None, "text_model_cloud_allowed": False, "cleanup_auto": False,
@@ -22,11 +22,13 @@ DEFAULTS = {"text_model_source": "lmstudio", "text_model_base_url": "", "text_mo
 class FakeSettings:
     def __init__(self, **kw):
         self.data = {**DEFAULTS, **kw}
+        self.writes = []                       # every write_setting call, in order (the #47 migration asserts it)
 
     def get(self, key, default=None):
         return self.data.get(key, default)
 
     def set(self, key, value):
+        self.writes.append((key, value))
         self.data[key] = value
 
 
@@ -124,6 +126,79 @@ def installed_block(**over) -> dict:
 
 def with_block(tmp_path, block, **kw):
     return service(tmp_path, builtin_block=(lambda: block), **kw)
+
+
+def _registry_row(id, key, label, **over) -> dict:
+    """One #47 registry row: the worker's own facts for a model on the 8 GB laptop card."""
+    row = {"id": id, "key": key, "label": label, "quant": "Q4_K_M", "size_bytes": 2_000_000_000,
+           "peak_mb": 2518, "need_mb": 3938, "kv_mb": 768, "kv_mb_per_1k": 48, "disk_mb": 1207,
+           "min_total_mb": 6000, "suggest_min_total_mb": 0, "community": False, "experimental": False,
+           "languages": None, "thinking_default": False, "requires_strip": False, "installed": False,
+           "default": False, "allowed": True, "suggested": False,
+           "download": {"status": "idle", "bytes": 0, "total": None, "error": None}}
+    row.update(over)
+    return row
+
+
+def registry_block(**over) -> dict:
+    """A #47 registry block, as the worker publishes it on the owner's 8 GB laptop card.
+
+    Five rows in the worker's display order, `suggested` only on the 2B (47i/Q1), a custom context range
+    (47g) and the two 9B rows refused by the card's VRAM. This is the shape the app must forward untouched.
+    """
+    block = {
+        "supported": True, "band": "swap", "reason": "8.0 GB VRAM · fits if Whisper is unloaded",
+        "mem_kind": "vram", "gpu_name": "NVIDIA GeForce RTX 4070 Laptop GPU",
+        "total_mb": 8188, "free_mb": 7694, "used_mb": 196, "need_mb": 2518, "min_total_mb": 6000,
+        "tight_total_mb": 11500, "large_total_mb": 12000, "headroom_mb": 4500,
+        "whisper_mb": None, "whisper_worst_mb": 2944,
+        "n_ctx": 16384, "n_ctx_min": 8192, "n_ctx_max": 65536, "n_ctx_step": 256,
+        "max_fitting_n_ctx": 32768, "max_input_chars": 31744, "safe_batch_chars": 15104,
+        "context_options": [],
+        "runtime": {"name": "llama.cpp", "installed": True, "error": None, "n_ctx": 16384,
+                    "n_ctx_options": [8192, 16384, 32768], "max_input_chars": 31744, "safe_batch_chars": 15104},
+        "model": "text-qwen3.5-2b-q4", "loaded": None, "evicted_whisper": False,
+        "unload_whisper": True, "unload_default": True,
+        "models": [
+            _registry_row("text-qwen3.5-2b-q4", "3.5-2b", "qwen3.5-2b-instruct",
+                          default=True, suggested=True, installed=True, suggest_min_total_mb=6000),
+            _registry_row("text-qwen3.5-4b-q4", "3.5-4b", "qwen3.5-4b-instruct",
+                          peak_mb=4194, min_total_mb=6000, suggest_min_total_mb=11500,
+                          kv_mb=1024, kv_mb_per_1k=64, disk_mb=2617),
+            _registry_row("text-qwen3.5-9b-q4", "3.5-9b", "qwen3.5-9b-instruct",
+                          peak_mb=6700, kv_mb=1536, kv_mb_per_1k=96, disk_mb=5340,
+                          min_total_mb=12000, allowed=False),
+            _registry_row("text-qwen3.8-4b-distill-q4", "3.8-4b", "qwen3.8-4b-distill",
+                          peak_mb=4194, kv_mb=1024, kv_mb_per_1k=64, disk_mb=2550, min_total_mb=11500,
+                          community=True, experimental=True, languages="en", thinking_default=True,
+                          requires_strip=True),
+            _registry_row("text-qwen3.8-9b-distill-q4", "3.8-9b", "qwen3.8-9b-distill",
+                          peak_mb=6700, kv_mb=1536, kv_mb_per_1k=96, disk_mb=5300, min_total_mb=12000,
+                          community=True, experimental=True, languages="en", thinking_default=True,
+                          requires_strip=True, allowed=False),
+        ],
+    }
+    block.update(over)
+    return block
+
+
+def legacy_block(**over) -> dict:
+    """A worker that publishes the **pre-#47** rows only (`3b`/`7b`, nothing called `3.5-2b`): the owner's Mac
+    (`worker/worker.py` publishes its one row without a `key`, so `_builtin_key` reads it as `3b`) and a CUDA
+    worker that has not been rebuilt. `PUT /api/textmodel` still takes these keys there (C1)."""
+    block = cuda_block(**over)
+    block["models"] = [
+        {"id": "text-qwen2.5-3b-q4", "key": "3b", "label": "qwen2.5-3b-instruct", "quant": "Q4_K_M",
+         "size_bytes": 2104932768, "peak_mb": 3212, "need_mb": 4912, "kv_mb": 1152, "min_total_mb": 6000,
+         "installed": True, "default": True, "allowed": True,
+         "download": {"status": "idle", "bytes": 0, "total": None, "error": None}},
+        {"id": "text-qwen2.5-7b-q4", "key": "7b", "label": "qwen2.5-7b-instruct", "quant": "Q4_K_M",
+         "size_bytes": 4683073632, "peak_mb": 6874, "need_mb": 8574, "kv_mb": 1792, "min_total_mb": 16000,
+         "installed": False, "default": False,
+         "allowed": (over.get("total_mb") or 8188) >= 16000,
+         "download": {"status": "idle", "bytes": 0, "total": None, "error": None}},
+    ]
+    return block
 
 
 class FakeActions:
@@ -591,16 +666,16 @@ async def test_generate_builtin_and_its_unavailability(tmp_path):
     # the saved model's worker id and the saved switch go with it (None = the worker's defaults)
     assert calls == [{"system": "s", "user": "u", "max_tokens": 64, "model": "text-qwen2.5-3b-q4",
                       "unload_whisper": None}]
-    # a 7B card: the saved key resolves to that row's id (the display label is the row's, not the key)
-    big = installed_block(total_mb=24576, band="room", reason="24.0 GB VRAM · both models fit")
+    # a registry key: the saved key resolves to that row's own worker id (the display label is the row's)
+    big = registry_block(band="room", total_mb=24576, reason="24.0 GB VRAM · both models fit")
     big["models"] = [{**m, "installed": True} for m in big["models"]]
     svc_big, s_big, _store_b, db_b = with_block(tmp_path / "big", big, builtin_fn=builtin)
     s_big.set("text_model_source", "builtin")
-    s_big.set("builtin_model", "7b")
+    s_big.set("builtin_model", "3.5-4b")
     s_big.set("unload_whisper", False)
     await svc_big.generate("s", "u")
-    assert calls[-1]["model"] == "text-qwen2.5-7b-q4" and calls[-1]["unload_whisper"] is False
-    assert svc_big.state()["builtin"]["model"] == "7b"
+    assert calls[-1]["model"] == "text-qwen3.5-4b-q4" and calls[-1]["unload_whisper"] is False
+    assert svc_big.state()["builtin"]["model"] == "3.5-4b"
     db_b.close()
     # a card with no room: refused with the worker's own verdict, and the worker is never called
     svc2, s2, _store2, db2 = with_block(tmp_path / "small", cuda_block(
@@ -746,10 +821,17 @@ def test_the_builtin_block_is_the_workers_forwarded(tmp_path):
     assert b["models"][0] == {
         "id": "text-qwen2.5-3b-q4", "label": "qwen2.5-3b-instruct", "key": "3b", "default": True,
         "quant": "Q4_K_M", "size_bytes": 2104932768, "peak_mb": 3212, "need_mb": 4912, "kv_mb": 1152,
-        "min_total_mb": 6000, "installed": False,
+        "min_total_mb": 6000, "installed": False, "allowed": True,
+        # #47's additive fields: a pre-#47 worker publishes none of them, so they are empty/false, never invented
+        "suggested": False, "suggest_min_total_mb": None, "community": False, "experimental": False,
+        "languages": None, "thinking_default": False, "requires_strip": False, "disk_mb": None,
+        "kv_mb_per_1k": None, "unverified_on_card": False,
         "download": {"status": "idle", "bytes": 0, "total": None, "error": None}}
-    # the 7B is listed but refused by the worker's own `allowed:false`, with the #44b sentence
-    assert b["models"][1]["disabled_reason"] == "7B needs 16 GB VRAM — this card has 8.0 GB."
+    # the 7B is listed but refused by the worker's own `allowed:false`, with the #47c sentence (the row's
+    # label, never an upper-cased key)
+    assert b["models"][1]["disabled_reason"] == \
+        "qwen2.5-7b-instruct needs at least 16 GB VRAM — this card has 8.0 GB."
+    assert b["models"][1]["unverified_on_card"] is True
     db.close()
 
 
@@ -802,43 +884,366 @@ def test_context_options_and_the_16k_default_are_the_workers(tmp_path):
     db.close()
 
 
-def test_seven_b_is_refused_below_16_gb_with_the_cards_sentence(tmp_path):
-    svc, s, _store, db = with_block(tmp_path, cuda_block(total_mb=12288, band="room",
-                                                          reason="12.0 GB VRAM · both models fit"))
-    with pytest.raises(TextModelError) as e:
-        svc.update({"builtin_model": "7b"})
-    assert e.value.status == 409
-    assert str(e.value) == "7B needs 16 GB VRAM — this card has 12.0 GB."
-    assert s.data["builtin_model"] is None                  # nothing was stored
-    assert svc.builtin()["models"][1]["disabled_reason"] == "7B needs 16 GB VRAM — this card has 12.0 GB."
-    # a 16 GB card takes it
-    block = cuda_block(total_mb=16384, band="room")
-    svc2, s2, _store2, db2 = with_block(tmp_path / "16gb", block)
-    svc2.update({"builtin_model": "7b"})
-    assert s2.data["builtin_model"] == "7b" and svc2.builtin()["model"] == "7b"
-    # the same saved choice on a smaller card later: not ready, and the sentence names the reason
-    block["total_mb"] = 12288
-    block["models"][1]["allowed"] = False
+def test_a_row_too_big_for_the_card_is_still_selectable_with_a_warning(tmp_path):
+    """#47/Q2 = A: the pick is **recorded** (a 409 would leave the owner unable to keep it); the state carries
+    the worker's own sentence and `unverified_on_card` so the card can warn, and the auto-run still refuses."""
+    svc, s, _store, db = with_block(tmp_path, registry_block())
+    sentence = "qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB."
+    row = next(m for m in svc.builtin()["models"] if m["key"] == "3.5-9b")
+    assert row["allowed"] is False and row["unverified_on_card"] is True
+    assert row["disabled_reason"] == sentence
+    out = svc.update({"builtin_model": "3.5-9b"})
+    assert s.data["builtin_model"] == "3.5-9b"                  # the choice is kept
+    assert out["builtin"]["model"] == "3.5-9b"
+    # the auto-run still refuses it: the card says so instead of loading a model this card cannot hold
+    s.set("text_model_source", "builtin")
+    assert svc.ready() == (False, sentence)
+    # a 12 GB card takes it: the sentence disappears with the worker's own verdict (no app-side comparison)
+    bigger = registry_block(total_mb=12288, band="room", reason="12.0 GB VRAM · both models fit")
+    bigger["models"] = [{**m, "allowed": True} for m in bigger["models"]]
+    svc2, s2, _store2, db2 = with_block(tmp_path / "12gb", bigger)
+    assert "disabled_reason" not in next(m for m in svc2.builtin()["models"] if m["key"] == "3.5-9b")
+    svc2.update({"builtin_model": "3.5-9b"})
     s2.set("text_model_source", "builtin")
-    assert svc2.ready() == (False, "7B needs 16 GB VRAM — this card has 12.0 GB.")
+    assert s2.data["builtin_model"] == "3.5-9b" and svc2.builtin()["model"] == "3.5-9b"
     db.close()
     db2.close()
 
 
+async def test_a_saved_key_the_worker_stops_listing_is_never_replaced(tmp_path):
+    """W3: the registry drops the row the owner saved. The saved key stays the choice (never the `default`
+    row), `model_missing` says so without parsing a sentence, and both readiness and a clean-up refuse it."""
+    block = registry_block()
+    block["models"] = [m for m in block["models"] if m["key"] != "3.5-4b"]     # the saved row is gone
+    svc, s, _store, db = with_block(tmp_path, block, settings=FakeSettings(builtin_model="3.5-4b"))
+    b = svc.builtin()
+    assert b["model"] == "3.5-4b"                        # not the `default` 3.5-2b, not the first row
+    assert b["model_missing"] is True
+    assert "3.5-4b" not in [m["key"] for m in b["models"]]
+    sentence = "The saved clean-up model (3.5-4b) is not offered by this worker — pick another one."
+    assert svc.builtin_ready() == (False, sentence)
+    s.set("text_model_source", "builtin")
+    assert svc.ready() == (False, sentence)
+    assert svc.features()["builtin_text_model"] is False
+    # an automatic clean-up (no per-run pick) refuses with the same sentence, not "download it first"
+    with pytest.raises(TextModelError) as e:
+        await svc.run_config()
+    assert e.value.status == 409 and str(e.value) == sentence
+    # a per-run override naming a key this worker does not publish keeps its own 422
+    with pytest.raises(TextModelError) as e:
+        await svc.run_config("builtin", "3.5-4b")
+    assert e.value.status == 422 and "unknown built-in model" in str(e.value)
+    # picking a row the worker lists is the fix: the state and a run both work again
+    svc.update({"builtin_model": "3.5-2b"})
+    assert svc.builtin()["model_missing"] is False
+    cfg = await svc.run_config()
+    assert cfg["builtin_model"] == "3.5-2b" and (cfg["risk"], cfg["warning"]) == (False, None)
+    db.close()
+
+
+async def test_an_explicit_pick_of_a_blocked_row_runs_with_a_warning(tmp_path):
+    """#47/Q2 = A / W4: an explicit per-run pick of a row this card has no pass for is returned (no 409) with
+    `risk` and the worker's own sentence — the worker's 507 is the honest failure, not a made-up refusal."""
+    block = registry_block()
+    block["models"] = [{**m, "installed": True} if m["key"] == "3.5-9b" else m for m in block["models"]]
+    sentence = "qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB."
+    svc, _s, _store, db = with_block(tmp_path, block)
+    cfg = await svc.run_config("builtin", "3.5-9b")
+    assert cfg["override"] is True and cfg["builtin_model"] == "3.5-9b"
+    assert (cfg["risk"], cfg["warning"]) == (True, sentence)
+    # a row this card can hold carries no warning at all
+    plain = await svc.run_config("builtin", "3.5-2b")
+    assert (plain["risk"], plain["warning"]) == (False, None)
+    db.close()
+
+
+async def test_a_saved_blocked_row_is_refused_without_an_override(tmp_path):
+    """W4: the automatic/background clean-up (no per-run pick) never forces a row the worker refuses; the
+    card still gets its own `disabled_reason` sentence, unchanged."""
+    block = registry_block()
+    block["models"] = [{**m, "installed": True} if m["key"] == "3.5-9b" else m for m in block["models"]]
+    sentence = "qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB."
+    svc, _s, _store, db = with_block(tmp_path, block, settings=FakeSettings(
+        builtin_model="3.5-9b", text_model_source="builtin"))
+    assert svc.ready() == (False, sentence)
+    with pytest.raises(TextModelError) as e:
+        await svc.run_config()
+    assert e.value.status == 409 and str(e.value) == sentence
+    # W1: `{"source": "builtin"}` names no model, so it is not the explicit pick of Q2 = A — still a 409. It
+    # still resolves this run's config (`override`), it just never clears a row the worker refuses here.
+    with pytest.raises(TextModelError) as e:
+        await svc.run_config("builtin")
+    assert e.value.status == 409 and str(e.value) == sentence
+    # `cleanup.auto` -> `start(job_id)` with no arguments: the same call, the same refusal
+    assert svc.builtin_row(svc.builtin())["disabled_reason"] == sentence
+    # only a **named model** is the explicit pick: the worker's own 507 is then the honest failure
+    cfg = await svc.run_config("builtin", "3.5-9b")
+    assert cfg["picked"] is True and (cfg["risk"], cfg["warning"]) == (True, sentence)
+    plain = await svc.run_config("builtin", "3.5-2b")      # a named row this card can hold: no warning
+    assert plain["picked"] is True and (plain["risk"], plain["warning"]) == (False, None)
+    db.close()
+
+
 def test_builtin_settings_round_trip_through_the_service(tmp_path):
-    svc, s, _store, db = with_block(tmp_path, installed_block())
-    out = svc.update({"builtin_model": "3b", "unload_whisper": False, "builtin_n_ctx": 32768})
-    assert (s.data["builtin_model"], s.data["unload_whisper"], s.data["builtin_n_ctx"]) == ("3b", False, 32768)
-    assert out["builtin"]["model"] == "3b" and out["builtin"]["unload_whisper"] is False
+    svc, s, _store, db = with_block(tmp_path, registry_block())
+    out = svc.update({"builtin_model": "3.5-4b", "unload_whisper": False, "builtin_n_ctx": 32768})
+    assert (s.data["builtin_model"], s.data["unload_whisper"], s.data["builtin_n_ctx"]) == ("3.5-4b", False, 32768)
+    assert out["builtin"]["model"] == "3.5-4b" and out["builtin"]["unload_whisper"] is False
     assert out["builtin"]["n_ctx_saved"] == 32768
-    # nulls clear back to the worker's defaults
+    # nulls clear back to the worker's defaults (the default row is the 2B)
     out = svc.update({"builtin_model": None, "unload_whisper": None, "builtin_n_ctx": None})
     assert s.data["builtin_model"] is None and s.data["unload_whisper"] is None
-    assert out["builtin"]["model"] == "3b" and out["builtin"]["unload_whisper"] is True
+    assert out["builtin"]["model"] == "3.5-2b" and out["builtin"]["unload_whisper"] is True
     for bad in ({"builtin_model": "9b"}, {"unload_whisper": "yes"}, {"builtin_n_ctx": 4096}):
         with pytest.raises(TextModelError) as e:
             svc.update(bad)
         assert e.value.status == 422
+    db.close()
+
+
+# ---------------------------------------------------------------- #47: the registry rows, their keys and the context
+def test_a_registry_block_is_forwarded_field_for_field(tmp_path):
+    """#47a: the rows, their order, their keys and `suggested` are the worker's — forwarded, never derived."""
+    svc, _s, _store, db = with_block(tmp_path, registry_block())
+    b = svc.state()["builtin"]
+    assert b["available"] is True and b["supported"] is True
+    assert [m["key"] for m in b["models"]] == ["3.5-2b", "3.5-4b", "3.5-9b", "3.8-4b", "3.8-9b"]
+    assert [m["key"] for m in b["models"] if m["suggested"]] == ["3.5-2b"]       # 47i/Q1: the 2B, not the 4B
+    assert b["model"] == "3.5-2b"                          # the row the worker marks `default`
+    assert b["model_missing"] is False                     # nothing saved: no saved key to be missing
+    assert (b["n_ctx_min"], b["n_ctx_max"], b["n_ctx_step"]) == (8192, 65536, 256)
+    assert b["max_fitting_n_ctx"] == 32768 and b["n_ctx"] == 16384
+    assert b["migrated_from"] is None
+    nine = b["models"][2]
+    assert nine["allowed"] is False and nine["unverified_on_card"] is True
+    assert nine["disabled_reason"] == "qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB."
+    assert (nine["min_total_mb"], nine["disk_mb"], nine["kv_mb_per_1k"]) == (12000, 5340, 96)
+    distill = b["models"][3]
+    assert (distill["community"], distill["experimental"], distill["languages"], distill["thinking_default"],
+            distill["requires_strip"]) == (True, True, "en", True, True)
+    assert "disabled_reason" not in distill                # `allowed: true` here: listed, no reason line
+    assert b["models"][1]["suggest_min_total_mb"] == 11500
+    db.close()
+
+
+def test_the_block_range_defaults_and_an_old_block_still_works(tmp_path):
+    """A worker from before #47g publishes no range: the app's own bounds are the fallback, not a guess."""
+    block = cuda_block()
+    for key in ("n_ctx_min", "n_ctx_max", "n_ctx_step", "max_fitting_n_ctx"):
+        block.pop(key, None)
+    svc, _s, _store, db = with_block(tmp_path, block)
+    b = svc.builtin()
+    assert (b["n_ctx_min"], b["n_ctx_max"], b["n_ctx_step"]) == (8192, 65536, 256)
+    assert b["max_fitting_n_ctx"] is None
+    db.close()
+
+
+def test_suggested_is_the_workers_answer_not_the_apps(tmp_path):
+    """47a: whatever row the worker marks `suggested` is forwarded as it is — the app never scores the list."""
+    block = registry_block()
+    block["models"] = [{**m, "suggested": m["key"] == "3.5-4b", "default": m["key"] == "3.5-4b"}
+                       for m in block["models"]]
+    svc, _s, _store, db = with_block(tmp_path, block)
+    b = svc.builtin()
+    assert [m["key"] for m in b["models"] if m["suggested"]] == ["3.5-4b"]
+    assert b["model"] == "3.5-4b"
+    db.close()
+
+
+@pytest.mark.parametrize("old", ["3b", "7b", "qwen2.5-3b-instruct", "text-qwen2.5-7b-q4"])
+def test_a_saved_legacy_key_migrates_to_the_2b_and_is_written_once(tmp_path, old):
+    """#47/Q3: every pre-registry key becomes `3.5-2b`, persisted once — the next read sees the new key, and
+    `migrated_from` stays available so the card can name the old model that still does the clean-ups."""
+    svc, s, _store, db = service(tmp_path, settings=FakeSettings(builtin_model=old),
+                                 builtin_block=lambda: registry_block())
+    assert [w for w in s.writes if w[0] == "builtin_model"] == []
+    # `state()` builds the block more than once: the migration must survive that, or the card never sees it
+    first = svc.state()["builtin"]
+    assert first["model"] == "3.5-2b"
+    assert first["migrated_from"] == old
+    assert s.data["builtin_model"] == "3.5-2b"
+    second = svc.builtin()
+    assert second["model"] == "3.5-2b"
+    assert second["migrated_from"] == old            # the old name is kept for this process
+    assert [w for w in s.writes if w[0] == "builtin_model"] == [("builtin_model", "3.5-2b")]
+    db.close()
+
+
+def test_a_legacy_key_is_kept_when_the_worker_publishes_no_block(tmp_path):
+    """C1: with no block there are no rows to compare against, so the migration is not safe either — the saved
+    key stays untouched, nothing is written, and the honest answer is the offline reason (not `model_missing`)."""
+    svc, s, _store, db = service(tmp_path, settings=FakeSettings(builtin_model="7b"))
+    b = svc.builtin()
+    assert b["available"] is False and b["reason"] == BUILTIN_OFFLINE
+    assert b["model"] == "7b" and b["migrated_from"] is None and b["model_missing"] is False
+    assert (b["n_ctx_min"], b["n_ctx_max"], b["n_ctx_step"]) == (8192, 65536, 256)
+    assert b["models"] == [] and b["max_fitting_n_ctx"] is None
+    assert s.writes == [] and s.data["builtin_model"] == "7b"
+    assert svc.builtin_ready() == (False, BUILTIN_OFFLINE)
+    db.close()
+
+
+async def test_a_worker_that_lists_legacy_keys_keeps_the_saved_legacy_key(tmp_path):
+    """C1: a worker that publishes `3b`/`7b` and no `3.5-2b` is **not** migrated. Migrating there would point the
+    saved choice at a row that does not exist (every clean-up a 409) and re-migrate on every read, because the
+    only listed row writes `3b` back. `3b` against `{"3b"}` is a normal, working choice."""
+    svc, s, _store, db = service(tmp_path, settings=FakeSettings(builtin_model="3b", text_model_source="builtin"),
+                                 builtin_block=lambda: legacy_block())
+    b = svc.builtin()
+    assert [m["key"] for m in b["models"]] == ["3b", "7b"]
+    assert b["model"] == "3b" and b["model_missing"] is False and b["migrated_from"] is None
+    assert [w for w in s.writes if w[0] == "builtin_model"] == []
+    assert s.data["builtin_model"] == "3b"
+    # the normal ready path, not the "not offered by this worker" refusal
+    assert svc.builtin_ready() == (True, None)
+    assert svc.ready() == (True, None)
+    cfg = await svc.run_config()
+    assert (cfg["builtin_model"], cfg["builtin_model_id"]) == ("3b", "text-qwen2.5-3b-q4")
+    # and the only listed row is pickable without being re-migrated on the next read
+    svc.update({"builtin_model": "3b"})
+    assert s.data["builtin_model"] == "3b" and svc.builtin()["model_missing"] is False
+    db.close()
+
+
+async def test_a_keyless_mac_row_still_makes_the_saved_3b_work(tmp_path):
+    """C1: the owner's Mac publishes one row with no `key`, so `_builtin_key` reads it as `3b`. The saved `3b`
+    must stay exactly that — no migration, no `model_missing`, and a clean-up that resolves the real row."""
+    svc, s, _store, db = service(tmp_path, settings=FakeSettings(builtin_model="3b", text_model_source="builtin"),
+                                 builtin_block=lambda: native_block())
+    b = svc.builtin()
+    assert [m["key"] for m in b["models"]] == ["3b"]
+    assert b["model"] == "3b" and b["model_missing"] is False and b["migrated_from"] is None
+    assert s.writes == []
+    assert svc.builtin_ready() == (True, None)
+    cfg = await svc.run_config()
+    assert (cfg["builtin_model"], cfg["builtin_model_id"]) == (
+        "3b", "mlx-community/Qwen2.5-3B-Instruct-4bit")
+    db.close()
+
+
+def test_a_failed_migration_write_never_breaks_the_card(tmp_path):
+    """C1: a settings write that raises is logged and retried on the next read — `GET /api/textmodel` must never
+    become a 500 over a convenience migration."""
+    svc, s, _store, db = service(tmp_path, settings=FakeSettings(builtin_model="3b"),
+                                 builtin_block=lambda: registry_block())
+
+    def boom(key, value):
+        raise RuntimeError("disk full")
+
+    svc.write_setting = boom
+    b = svc.builtin()                                  # no exception
+    assert b["model"] == "3.5-2b" and b["migrated_from"] == "3b" and b["model_missing"] is False
+    assert s.data["builtin_model"] == "3b"             # not stored: the next read tries again
+    assert svc.builtin()["model"] == "3.5-2b"
+    db.close()
+
+
+def test_put_takes_any_key_the_worker_publishes(tmp_path):
+    svc, s, _store, db = with_block(tmp_path, registry_block())
+    svc.update({"builtin_model": "3.8-4b"})
+    assert s.data["builtin_model"] == "3.8-4b" and svc.builtin()["model"] == "3.8-4b"
+    with pytest.raises(TextModelError) as e:
+        svc.update({"builtin_model": "3.5-8b"})            # registry-shaped, but this worker has no such row
+    assert e.value.status == 422 and "does not offer a 3.5-8b model" in str(e.value)
+    with pytest.raises(TextModelError) as e:
+        svc.update({"builtin_model": "big"})
+    assert e.value.status == 422
+    with pytest.raises(TextModelError) as e:
+        svc.update({"builtin_model": 4})
+    assert e.value.status == 422
+    assert s.data["builtin_model"] == "3.8-4b"             # no refusal stored anything
+    db.close()
+
+
+def test_put_takes_a_shaped_key_when_the_worker_publishes_no_block(tmp_path):
+    svc, s, _store, db = service(tmp_path)
+    svc.update({"builtin_model": "3.5-4b"})
+    assert s.data["builtin_model"] == "3.5-4b"
+    assert svc.builtin()["model"] == "3.5-4b"              # no rows to resolve: the saved key is the answer
+    for bad in ("nope", "3.5", "3.5-4"):
+        with pytest.raises(TextModelError) as e:
+            svc.update({"builtin_model": bad})
+        assert e.value.status == 422
+    assert s.data["builtin_model"] == "3.5-4b"
+    db.close()
+
+
+async def test_a_custom_context_is_snapped_and_pushed_before_it_is_saved(tmp_path):
+    """#47g: `16400` is pushed as `16384` and stored as `16384` — the pushed and stored values never differ."""
+    pushed, refreshed = [], []
+
+    async def context(n_ctx):
+        pushed.append(n_ctx)
+        return {"ok": True, "n_ctx": n_ctx}
+
+    async def refresh():
+        refreshed.append(True)
+
+    svc, s, _store, db = with_block(tmp_path, registry_block(), builtin_context=context,
+                                    builtin_refresh=refresh)
+    out = await svc.save({"builtin_n_ctx": 16400})
+    assert pushed == [16384]
+    assert s.data["builtin_n_ctx"] == 16384
+    assert out["builtin"]["n_ctx_saved"] == 16384
+    assert refreshed == [True]
+    db.close()
+
+
+@pytest.mark.parametrize("bad", [70000, 8000, 65536 + 256, True, "16384", 16384.0])
+async def test_a_context_out_of_range_is_refused_and_never_clamped(tmp_path, bad):
+    pushed = []
+
+    async def context(n_ctx):
+        pushed.append(n_ctx)
+        return {"ok": True}
+
+    svc, s, _store, db = with_block(tmp_path, registry_block(), builtin_context=context)
+    with pytest.raises(TextModelError) as e:
+        await svc.save({"builtin_n_ctx": bad})
+    assert e.value.status == 422 and str(e.value) == BUILTIN_CTX_SENTENCE
+    assert pushed == [] and s.data["builtin_n_ctx"] is None
+    db.close()
+
+
+async def test_the_context_push_names_the_saved_model(tmp_path):
+    """#47/W4: the fit is costed for the row the next clean-up will load, so a 9B that cannot hold 64K is
+    refused instead of being costed as the 2B. The saved card key travels with the push."""
+    pushed = []
+
+    async def context(n_ctx, model=None):
+        pushed.append((n_ctx, model))
+        return {"ok": True, "n_ctx": n_ctx}
+
+    svc, s, _store, db = with_block(tmp_path, registry_block(), builtin_context=context,
+                                    settings=FakeSettings(builtin_model="3.5-4b"))
+    await svc.save({"builtin_n_ctx": 32768})
+    assert pushed == [(32768, "3.5-4b")]
+    assert s.data["builtin_n_ctx"] == 32768
+    db.close()
+
+
+async def test_the_context_push_sends_no_model_when_nothing_is_saved(tmp_path):
+    """A card with no saved key has no row to cost: the push is the old `{"n_ctx": …}` shape (and a hook from
+    before the argument is called the old way)."""
+    pushed = []
+
+    async def context(n_ctx):
+        pushed.append(n_ctx)
+        return {"ok": True}
+
+    svc, _s, _store, db = with_block(tmp_path, registry_block(), builtin_context=context)
+    await svc.save({"builtin_n_ctx": 16384})
+    assert pushed == [16384]
+    db.close()
+
+
+def test_the_context_presets_and_every_256_step_are_accepted_unchanged(tmp_path):
+    svc, _s, _store, db = with_block(tmp_path, registry_block())
+    for value in (8192, 16384, 32768, 65536, 8192 + 256):
+        assert svc._check_context(value) == value
+    assert svc._check_context(16400) == 16384
+    with pytest.raises(TextModelError):
+        svc._check_context(70000)                          # refused, never clamped to 65536
     db.close()
 
 
@@ -953,6 +1358,9 @@ async def test_openai_compat_worker_forwards_the_block_and_the_text_routes():
     assert (await w.text_unload())["loaded"] is False
     assert (await w.text_context(8192))["n_ctx"] == 8192
     assert seen[-1] == ("POST", "http://w.local:9000/text/context", {"n_ctx": 8192})
+    # #47/W4: a named model is posted too, so the worker costs the fit for that row (never sent when unnamed)
+    assert (await w.text_context(32768, model="3.5-9b"))["n_ctx"] == 32768
+    assert seen[-1] == ("POST", "http://w.local:9000/text/context", {"n_ctx": 32768, "model": "3.5-9b"})
     assert (await w.text_delete("text-qwen2.5-3b-q4"))["removed"] == "text-qwen2.5-3b-q4"
     assert [s[0] for s in seen[-5:]] == ["POST", "POST", "POST", "POST", "DELETE"]
     await w.aclose()
@@ -995,6 +1403,9 @@ async def test_native_worker_client_text_routes():
     assert (await w.text_unload())["ok"] is True
     assert (await w.text_context(16384))["ok"] is True
     assert seen[-1][1] == "/text/context" and seen[-1][2] == {"n_ctx": 16384}
+    # #47/W4: the named card key rides along so the worker costs the fit for that row
+    assert (await w.text_context(32768, model="3.5-2b"))["ok"] is True
+    assert seen[-1][1] == "/text/context" and seen[-1][2] == {"n_ctx": 32768, "model": "3.5-2b"}
     with pytest.raises(WorkerBusy):
         await w.text_delete("text-qwen2.5-3b-q4")
     await w.aclose()
@@ -1135,31 +1546,30 @@ async def test_api_builtin_errors_pass_the_workers_code_and_numbers(h):
     assert body["error"].startswith("Not enough VRAM")
 
 
-async def test_api_put_refuses_7b_below_16gb_with_the_cards_sentence(h):
-    h.worker.text_block = cuda_block(total_mb=12288, band="room", reason="12.0 GB VRAM · both models fit")
+async def test_api_put_takes_a_blocked_registry_row_and_warns(h):
+    """#47/Q2 = A through the route: a row this card cannot hold is saved (200) with its reason in the state."""
+    h.worker.text_block = registry_block()
     await h.svc.health.refresh()
-    r = await h.client.put("/api/textmodel", json={"builtin_model": "7b"})
-    assert r.status_code == 409
-    assert r.json()["error"] == "7B needs 16 GB VRAM — this card has 12.0 GB."
-    assert (await h.client.get("/api/settings")).json()["builtin_model"] is None
-    # a 16 GB card takes it, and the state round-trips
-    h.worker.text_block = cuda_block(total_mb=16384, band="room", reason="16.0 GB VRAM · both models fit")
-    await h.svc.health.refresh()
-    r = await h.client.put("/api/textmodel", json={"builtin_model": "7b"})
-    assert r.status_code == 200 and r.json()["builtin"]["model"] == "7b"
-    assert (await h.client.get("/api/settings")).json()["builtin_model"] == "7b"
-    assert (await h.client.put("/api/textmodel", json={"builtin_model": "9b"})).status_code == 422
+    r = await h.client.put("/api/textmodel", json={"builtin_model": "3.5-9b"})
+    assert r.status_code == 200, r.text
+    body = r.json()["builtin"]
+    assert body["model"] == "3.5-9b"
+    row = next(m for m in body["models"] if m["key"] == "3.5-9b")
+    assert row["unverified_on_card"] is True
+    assert row["disabled_reason"] == "qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB."
+    assert (await h.client.get("/api/settings")).json()["builtin_model"] == "3.5-9b"
+    # registry-shaped but not published by this worker, and plain garbage, are both 422
+    for bad in ("3.5-8b", "not-a-key"):
+        r = await h.client.put("/api/textmodel", json={"builtin_model": bad})
+        assert r.status_code == 422, bad
+        assert "does not offer" in r.json()["error"] or "model key" in r.json()["error"]
+    assert (await h.client.get("/api/settings")).json()["builtin_model"] == "3.5-9b"
     assert (await h.client.put("/api/textmodel", json={"builtin_n_ctx": 4000})).status_code == 422
     assert (await h.client.put("/api/textmodel", json={"unload_whisper": "no"})).status_code == 422
-    # round trip through the API, then back to the worker's default
+    # the swap tick and the context still round-trip through the API (band `swap`: off is a risk)
     r = await h.client.put("/api/textmodel", json={"unload_whisper": False, "builtin_n_ctx": 8192})
     body = r.json()["builtin"]
-    assert body["unload_whisper"] is False and body["n_ctx_saved"] == 8192
-    assert body["risk"] is False                       # `room`: the switch is not needed
-    h.worker.text_block = cuda_block(band="swap", unload_default=True)      # an 8 GB card: off is a risk
-    await h.svc.health.refresh()
-    body = (await h.client.get("/api/textmodel")).json()["builtin"]
-    assert body["unload_whisper"] is False and body["risk"] is True
+    assert body["unload_whisper"] is False and body["n_ctx_saved"] == 8192 and body["risk"] is True
     body = (await h.client.put("/api/textmodel", json={"unload_whisper": None,
                                                        "builtin_n_ctx": None})).json()["builtin"]
     assert body["n_ctx_saved"] is None and body["unload_whisper"] is True
@@ -1318,13 +1728,27 @@ async def test_api_put_pushes_the_context_to_the_worker(h):
     assert b["n_ctx"] == 32768                                    # the worker really switched
     assert b["context_pending"] is False
     assert (await h.client.get("/api/settings")).json()["builtin_n_ctx"] == 32768
+    # #47g: a custom size is snapped to a 256-token step in the push and in what is stored
+    h.worker.text_context_calls.clear()
+    b = (await h.client.put("/api/textmodel", json={"builtin_n_ctx": 16400})).json()["builtin"]
+    assert h.worker.text_context_calls == [16384]
+    assert b["n_ctx_saved"] == 16384 and b["context_pending"] is False
+    assert (await h.client.get("/api/settings")).json()["builtin_n_ctx"] == 16384
     # clearing the preference does not push anything: the worker keeps the context it runs
     h.worker.text_context_calls.clear()
     b = (await h.client.put("/api/textmodel", json={"builtin_n_ctx": None})).json()["builtin"]
     assert h.worker.text_context_calls == []
-    assert b["n_ctx_saved"] is None and b["n_ctx"] == 32768
+    assert b["n_ctx_saved"] is None and b["n_ctx"] == 16384
     assert (await h.client.put("/api/textmodel", json={"builtin_n_ctx": 4096})).status_code == 422
+    assert (await h.client.put("/api/textmodel", json={"builtin_n_ctx": 70000})).status_code == 422
     assert h.worker.text_context_calls == []
+    # #47/W4: the push names the saved card key (the row the next clean-up loads), so the worker costs its fit
+    h.worker.text_context_models.clear()
+    await h.client.put("/api/textmodel", json={"builtin_model": "3b"})
+    h.worker.text_context_calls.clear()
+    await h.client.put("/api/textmodel", json={"builtin_n_ctx": 8192})
+    assert h.worker.text_context_calls == [8192]
+    assert h.worker.text_context_models == ["3b"]
 
 
 async def test_a_refused_context_is_not_saved(h):
@@ -1334,12 +1758,20 @@ async def test_a_refused_context_is_not_saved(h):
     r = await h.client.put("/api/textmodel", json={"builtin_n_ctx": 8192})
     assert r.status_code == 409 and "transcription" in r.json()["error"]
     assert (await h.client.get("/api/settings")).json()["builtin_n_ctx"] is None
+    # #47g: the 507 keeps the numbers the card needs to offer `Turn on Unload Whisper` / a smaller context
     h.worker.text_context_error = WorkerStatusError(
         "worker 507: vram_insufficient", 507,
-        {"error": "vram_insufficient", "need_mb": 4567, "free_mb": 700, "holders": [],
-         "message": "Not enough VRAM to load the clean-up model."})
+        {"error": "vram_insufficient", "need_mb": 4567, "free_mb": 700, "peak_mb": 5230, "whisper_mb": 1500,
+         "released_mb": 1500, "band": "swap", "n_ctx": 32768, "max_fitting_n_ctx": 16384, "holders": [],
+         "message": "Not enough VRAM to load the clean-up model at 32K."})
     r = await h.client.put("/api/textmodel", json={"builtin_n_ctx": 32768})
-    assert r.status_code == 507 and r.json()["need_mb"] == 4567
+    assert r.status_code == 507
+    body = r.json()
+    assert body["need_mb"] == 4567 and body["free_mb"] == 700
+    assert body["max_fitting_n_ctx"] == 16384 and body["peak_mb"] == 5230
+    assert body["whisper_mb"] == 1500 and body["released_mb"] == 1500
+    assert body["band"] == "swap" and body["n_ctx"] == 32768
+    assert body["error"] == "Not enough VRAM to load the clean-up model at 32K."
     assert (await h.client.get("/api/settings")).json()["builtin_n_ctx"] is None
 
 

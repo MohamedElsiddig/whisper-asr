@@ -53,6 +53,7 @@ class FakeWorker:
         self.text_unloads = 0
         self.text_route_error: Exception | None = None   # raise it from any /text/* lifecycle route
         self.text_context_calls: list[int] = []          # #44f: the Context selector's push
+        self.text_context_models: list[str | None] = []  # #47: the card key each push named (None = not sent)
         self.text_context_error: Exception | None = None
         self.text_download_state = {"status": "idle", "model_id": None, "bytes": 0, "total": None, "error": None}
         # P3.7: repo ids of the models downloaded on this fake worker
@@ -148,9 +149,11 @@ class FakeWorker:
         self._text_route()
         return {"ok": True, "loaded": False, "freed_mb": 3212, "was_loaded": True}
 
-    async def text_context(self, n_ctx):
-        """#44f: the worker really switches (its block's `n_ctx` is what a clean-up runs with)."""
+    async def text_context(self, n_ctx, model=None):
+        """#44f: the worker really switches (its block's `n_ctx` is what a clean-up runs with). `model` = the
+        card key the app asked to cost the fit against (#47), recorded so a test can assert it was sent."""
         self.text_context_calls.append(n_ctx)
+        self.text_context_models.append(model)
         if self.text_context_error is not None:
             raise self.text_context_error
         block = self._text_block()

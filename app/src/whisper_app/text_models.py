@@ -57,9 +57,21 @@ BUILTIN_DOWNLOAD_FIRST = "Download the built-in clean-up model first (System →
 BUILTIN_NO_DOWNLOAD = ("This worker can't download the built-in model — copy it into the worker's models folder "
                        "and restart the worker.")
 BUILTIN_RUNTIME = "The worker cannot run a built-in clean-up model right now (its runtime is not installed)."
-# #44: the two models the card offers, and the context choices it may save (owner decision 44f).
-BUILTIN_SIZES = ("3b", "7b")
-BUILTIN_CTX = (8192, 16384, 32768)
+# #47: the rows (and their keys) come from the worker's registry — the app no longer names a model pair.
+# These are only the **saved** values an older app could have written; each migrates to the registry's
+# DEFAULT_ID (`3.5-2b`, owner answer Q3), persisted once so the choice never points at a row that is gone.
+BUILTIN_MIGRATION_TARGET = "3.5-2b"
+BUILTIN_LEGACY_KEYS = frozenset({
+    "3b", "7b", "2.5-3b", "2.5-7b", "qwen2.5-3b", "qwen2.5-7b",
+    "qwen2.5-3b-instruct", "qwen2.5-7b-instruct", "text-qwen2.5-3b-q4", "text-qwen2.5-7b-q4"})
+# A registry-shaped key (`3.5-2b`, `3.8-9b`): accepted when the worker publishes no block to check against.
+BUILTIN_KEY_RE = re.compile(r"^[0-9]+\.[0-9]+-[0-9]+b$")
+# #47g: the context is any 256-token step in this range — the fixed 44f list (8K/16K/32K) is superseded.
+# A value is snapped down to a step, never clamped: out of range is a 422 with the worker's own sentence.
+BUILTIN_CTX_MIN = 8192
+BUILTIN_CTX_MAX = 65536
+BUILTIN_CTX_STEP = 256
+BUILTIN_CTX_SENTENCE = ("n_ctx must be between 8192 and 65536 tokens, in steps of 256")
 BUILTIN_BANDS = ("off", "swap", "room", "unknown")
 _SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*b(?![a-z0-9])", re.IGNORECASE)
 NO_MODEL = "No model selected."
@@ -150,29 +162,62 @@ def _int_or_none(v):
     return int(n) if n is not None else None
 
 
+def _int_or(v, default: int) -> int:
+    """`v` as an int, or `default` when the worker omits it (or sends something that is not a number)."""
+    n = _int_or_none(v)
+    return n if n is not None else default
+
+
 def _text_or_none(v):
     return (v.strip() or None) if isinstance(v, str) else None
 
 
 def _builtin_key(row: dict) -> str:
-    """The card's name for a worker model row: `3b` / `7b` (the value `PUT /api/textmodel` accepts).
-    Read from the worker's own id/label (`text-qwen2.5-3b-q4`, `qwen2.5-7b-instruct`), never guessed."""
+    """The card's name for a worker model row — the value `PUT /api/textmodel` accepts (#47).
+
+    The worker's own `key` (`3.5-2b`) is authoritative. Only a worker **from before #47** (no `key` on the
+    row) falls back to reading its id/label (`text-qwen2.5-3b-q4`, `qwen2.5-7b-instruct` -> `3b`/`7b`).
+    """
+    key = row.get("key")
+    if isinstance(key, str) and key.strip():
+        return key.strip()
     m = _SIZE_RE.search(f"{row.get('id') or ''} {row.get('label') or ''}")
     return f"{m.group(1).lower()}b" if m else str(row.get("id") or "")
 
 
-def _needs_sentence(key: str, min_total_mb, total_mb, mem_kind) -> str:
-    """The #44b copy, exactly: `7B needs 16 GB VRAM — this card has 12.0 GB.` (a Mac says unified memory)."""
+def _is_legacy_builtin_key(value: str | None) -> bool:
+    """True for a saved key from before #47 (`3b`, `7b`, `qwen2.5-3b-instruct`, `text-qwen2.5-7b-q4`, ...).
+
+    Such a key is **never** rewritten on its own: the migration to `BUILTIN_MIGRATION_TARGET` happens only
+    once the worker's own rows are known and they list the target (`_builtin_from_block`). A Mac worker — its
+    one row has no `key`, so it reads as `3b` — and a CUDA worker that has not been rebuilt both publish the
+    legacy keys instead; rewriting there would point the saved choice at a row that does not exist and turn
+    every built-in clean-up into a 409 (C1)."""
+    return value in BUILTIN_LEGACY_KEYS
+
+
+def _needs_sentence(label: str, min_total_mb, total_mb, mem_kind) -> str:
+    """The #44b copy with #47c's wording, naming the row (never an upper-cased key like `3.5-9B`):
+    `qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB.` (a Mac says unified memory)."""
     kind = "unified memory" if mem_kind == "unified" else "VRAM"
-    needed = f"{round(min_total_mb / 1024)} GB" if min_total_mb else "more memory"
+    needed = f"{round(min_total_mb / 1024)} GB" if _num(min_total_mb) else "more memory"
+    at_least = "at least " if _num(min_total_mb) else ""
     has = f"{total_mb / 1024:.1f} GB" if _num(total_mb) else "an unknown amount"
-    return f"{key.upper()} needs {needed} {kind} — this card has {has}."
+    return f"{label} needs {at_least}{needed} {kind} — this card has {has}."
+
+
+def _model_missing_sentence(key: str | None) -> str:
+    """W3: the saved key this worker no longer offers. Never "download it" (there is nothing to download) and
+    never another model in its place: the owner (or the automatic clean-up) has to pick one the worker lists."""
+    return f"The saved clean-up model ({key}) is not offered by this worker — pick another one."
 
 
 def _error_payload(body: dict) -> dict:
-    """The worker's numbers for a failed built-in call, so the card can show its red block (#44d)."""
+    """The worker's numbers for a failed built-in call, so the card can show its red block (#44d) — and, for a
+    refused context (#47g), offers `Turn on Unload Whisper` / `Use a smaller context` from them."""
     out = {}
-    for k in ("need_mb", "free_mb", "holders", "message", "detail"):
+    for k in ("need_mb", "free_mb", "peak_mb", "whisper_mb", "released_mb", "band", "n_ctx",
+              "max_fitting_n_ctx", "holders", "message", "detail"):
         if body.get(k) is not None:
             out[k] = body[k]
     return out
@@ -208,9 +253,10 @@ class TextModelService:
         (or None); the app forwards `band`/`reason`/the numbers and never recomputes a threshold.
         `builtin_fn(system, user, max_tokens, timeout, model=, unload_whisper=)` -> text;
         `builtin_action(action, model_id)` runs one worker route (`download`/`cancel`/`unload`/`delete`);
-        `builtin_context(n_ctx)` pushes the context (#44f: the worker drops a resident model, so the next
-        clean-up really runs at the new size) and `builtin_refresh()` re-reads /health so a route answers with
-        the post-action state.
+        `builtin_context(n_ctx, model=None)` pushes the context (#44f, custom sizes since #47g: the worker
+        drops a resident model, so the next clean-up really runs at the new size) and `builtin_refresh()`
+        re-reads /health so a route answers with the post-action state. `model` is the card key to cost the
+        fit against — a hook that predates it is still called with `n_ctx` alone when nothing is saved.
         `builtin_state()` -> (available, reason) for when there is **no block at all** (worker offline, or a
         worker that predates the block); `builtin_info()` -> the selected model, for the clean-up's display
         row. `http_transport` is the httpx transport for the local sources (tests inject a mock)."""
@@ -229,6 +275,10 @@ class TextModelService:
         self.http_transport = http_transport
         self.clock = clock
         self._cache: dict[tuple, tuple[float, dict]] = {}
+        # #47: the legacy key this app migrated the saved choice away from. Kept for the process (a `state()`
+        # builds the block twice, and a reload would otherwise never see the one-time line); the card decides
+        # whether to show it — it only applies while the migrated target is not installed.
+        self._migrated_from: str | None = None
 
     # ---------------------------------------------------------------- one run's model (#46c)
     def _builtin_row_for(self, value: str | None) -> tuple[dict, dict | None]:
@@ -248,6 +298,16 @@ class TextModelService:
         saved/default model. A local model override is checked against that server's own list (**a probe
         happens only for an override**), a built-in key against the worker's block, and a cloud provider id
         against the saved providers. `base_url` is not overridable per run (the clean-up route refuses it).
+
+        `override` is True when the caller asked for something **for this run** (a source, a model or a
+        provider id): that resolved config is what the run uses. `picked` is True only when it named a
+        **model** (a card key or a provider row): that is the "explicit pick" of #47/Q2 = A. A bare
+        `{"source": "builtin"}` names no model, so the saved row still decides and a blocked one stays a 409.
+        The automatic/background clean-up (`cleanup.auto` -> `start(job_id)` with no arguments) never sets
+        either, so it resolves exactly the saved choice: an explicit per-run pick of a row the worker refuses on
+        this card is returned with `risk`/`warning` (the worker's own 507 is the real failure), while the same
+        row as the saved choice stays a 409 with its `disabled_reason`.
+        W3: a saved key the worker no longer lists is never replaced by another row — it is a 409 naming it.
         """
         if source is not None and source not in SOURCES:
             raise TextModelError(422, f"source must be one of {', '.join(SOURCES)}")
@@ -262,10 +322,14 @@ class TextModelService:
         if provider_id is not None and src != "cloud":
             raise TextModelError(422, "provider_id only applies to the cloud source")
         override = source is not None or bool(model) or provider_id is not None
+        picked = bool(model) or provider_id is not None
         same = src == saved["source"]
         cfg = {"source": src, "model": None, "model_label": None, "provider_id": None, "base_url": None,
                "builtin_model": None, "builtin_model_id": None, "n_ctx": None, "unload_whisper": None,
-               "provider_row": None, "cloud_allowed": bool(saved["cloud_allowed"]), "override": override}
+               "provider_row": None, "cloud_allowed": bool(saved["cloud_allowed"]), "override": override,
+               "picked": picked,
+               # #47/Q2 = A: only a per-run pick of a row this card has no pass for sets these (see below)
+               "risk": False, "warning": None}
         if src in LOCAL:
             base_url = (saved["base_url"] if same and saved["base_url"]
                         else (self._urls().get(src) or DEFAULT_BASE_URL[src]))
@@ -291,10 +355,23 @@ class TextModelService:
             if model and row is None:
                 keys = ", ".join(sorted(m["key"] for m in b["models"])) or "none"
                 raise TextModelError(422, f"unknown built-in model: {model!r}; this worker offers {keys}")
+            if row is None and b.get("model_missing"):
+                # W3: the saved key this worker stopped listing. Never substitute the default row: a run would
+                # then use a model the owner never picked, and say nothing.
+                raise TextModelError(409, _model_missing_sentence(b["model"]))
             if row is None:
                 raise TextModelError(409, BUILTIN_DOWNLOAD_FIRST)
             if row.get("disabled_reason"):
-                raise TextModelError(409, row["disabled_reason"])
+                if not picked:
+                    # the saved choice, an automatic/background clean-up and a bare `{"source": "builtin"}`
+                    # (no model named) never force a model on a card the worker says cannot hold it:
+                    # readiness means "can run now" (#47c/Q2 = A, W1)
+                    raise TextModelError(409, row["disabled_reason"])
+                # #47/Q2 = A: an **explicit per-run pick** of a row this card has no pass for is honoured with
+                # its warning. The worker's own pre-flight is the honest failure path (a real 507), never a
+                # made-up one here — the app adds no VRAM arithmetic.
+                cfg["risk"] = True
+                cfg["warning"] = row["disabled_reason"]
             if not row["installed"]:
                 raise TextModelError(409, BUILTIN_DOWNLOAD_FIRST)
             cfg.update(model=row["label"], model_label=row["label"], builtin_model=row["key"],
@@ -362,18 +439,44 @@ class TextModelService:
 
     def _builtin_settings(self) -> dict:
         """The app's own half of the built-in (#44): the saved model key, the switch (None = band default) and
-        the context preference. Never the band — that is the worker's."""
+        the context preference. Never the band — that is the worker's.
+
+        `model` is the **raw** saved key. A pre-registry key (`3b`, `text-qwen2.5-7b-q4`, ...) is migrated to
+        the registry's `3.5-2b` only where the worker's rows are known (`_builtin_from_block`): a worker that
+        still publishes the legacy keys keeps them as a normal, working choice. `migrated_from` is the old name
+        of a migration that was **actually applied** (kept for this process), which is what lets the card say
+        `Downloading qwen3.5-2b… clean-ups still use qwen2.5-3b.` while the target is not installed."""
+
         s = self.settings_fn() or {}
-        model = s.get("builtin_model")
-        model = model if model in BUILTIN_SIZES else None
+        raw = s.get("builtin_model")
+        model = raw.strip() if isinstance(raw, str) else None
         unload = s.get("unload_whisper")
         if isinstance(unload, int) and not isinstance(unload, bool) and unload in (0, 1):
             unload = bool(unload)
         unload = unload if isinstance(unload, bool) else None
         n_ctx = s.get("builtin_n_ctx")
-        if isinstance(n_ctx, bool) or n_ctx not in BUILTIN_CTX:
+        # #47g: the saved context is any 256-token step in the range (an old 8192/16384/32768 is unchanged)
+        if (isinstance(n_ctx, bool) or not isinstance(n_ctx, int)
+                or not BUILTIN_CTX_MIN <= n_ctx <= BUILTIN_CTX_MAX):
             n_ctx = None
-        return {"model": model, "unload": unload, "n_ctx": n_ctx}
+        else:
+            n_ctx = n_ctx // BUILTIN_CTX_STEP * BUILTIN_CTX_STEP
+        return {"model": model or None, "migrated_from": self._migrated_from, "unload": unload, "n_ctx": n_ctx}
+
+    def _migrate_builtin_key(self, old: str) -> None:
+        """#47/Q3: rewrite one saved pre-registry key to the registry's `3.5-2b`, once.
+
+        Only called when this worker's own rows list the target (see `_builtin_from_block`), so the value that
+        is written is always a row that exists here. A failed write never breaks the card — `GET /api/textmodel`
+        must not become a 500 over a convenience migration: it is logged and simply retried on the next read."""
+        self._migrated_from = old
+        if self.write_setting is None:
+            return
+        try:
+            self.write_setting("builtin_model", BUILTIN_MIGRATION_TARGET)
+        except Exception:
+            log.warning("could not save the migrated built-in model key (%s -> %s); retrying on the next read",
+                        old, BUILTIN_MIGRATION_TARGET, exc_info=True)
 
     def _builtin_error(self) -> dict | None:
         raw = self.read_setting("builtin_last_error", None) if self.read_setting is not None else None
@@ -398,7 +501,11 @@ class TextModelService:
     def _builtin_from_block(self, block: dict, saved: dict) -> dict:
         """The contract's `builtin` object: the worker's block, normalised, plus the four things the app owns
         (`available`, the saved `model` key, the effective `unload_whisper`, and the `download_reason` sentence
-        for a worker with no download route). No threshold is recomputed."""
+        for a worker with no download route) and `model_missing` (W3: a saved key the worker stopped listing).
+        No threshold is recomputed.
+
+        #47: the rows (and their order, their `key` and their `suggested` flag) are the worker registry's; the
+        app forwards them field for field and never sorts, hides, disables or re-scores one."""
         band = block.get("band") if block.get("band") in BUILTIN_BANDS else "unknown"
         total = _int_or_none(block.get("total_mb"))
         mem_kind = _text_or_none(block.get("mem_kind"))
@@ -407,33 +514,58 @@ class TextModelService:
             if not isinstance(raw, dict) or not raw.get("id"):
                 continue
             key = _builtin_key(raw)
+            label = _text_or_none(raw.get("label")) or raw["id"]
             min_total = _int_or_none(raw.get("min_total_mb"))
-            disabled = None
-            if key in BUILTIN_SIZES:
-                # `allowed` is the worker's own answer; only a block without it falls back to the row's floor.
-                if raw.get("allowed") is False or (raw.get("allowed") is None and min_total and total
-                                                    and total < min_total):
-                    disabled = _needs_sentence(key, min_total, total, mem_kind)
+            # `allowed` is the worker's own verdict on this card; absent = a worker from before it existed.
+            allowed = raw.get("allowed") if isinstance(raw.get("allowed"), bool) else None
             dl = raw.get("download") if isinstance(raw.get("download"), dict) else {}
             models.append({
-                "id": raw["id"], "label": _text_or_none(raw.get("label")) or raw["id"],
-                "key": key, "default": bool(raw.get("default")),
+                "id": raw["id"], "label": label, "key": key, "default": bool(raw.get("default")),
                 "quant": _text_or_none(raw.get("quant")),
                 "size_bytes": _int_or_none(raw.get("size_bytes")),
                 "peak_mb": _int_or_none(raw.get("peak_mb")),
                 "need_mb": _int_or_none(raw.get("need_mb")),
                 "kv_mb": _int_or_none(raw.get("kv_mb")),
                 "min_total_mb": min_total,
+                # #47: the registry's own facts, forwarded untouched (the card formats them, never derives them)
+                "suggested": bool(raw.get("suggested")),
+                "suggest_min_total_mb": _int_or_none(raw.get("suggest_min_total_mb")),
+                "community": bool(raw.get("community")),
+                "experimental": bool(raw.get("experimental")),
+                "languages": _text_or_none(raw.get("languages")),
+                "thinking_default": bool(raw.get("thinking_default")),
+                "requires_strip": bool(raw.get("requires_strip")),
+                "disk_mb": _int_or_none(raw.get("disk_mb")),
+                "kv_mb_per_1k": _int_or_none(raw.get("kv_mb_per_1k")),
+                "allowed": allowed,
                 "installed": bool(raw.get("installed")),
                 "download": {"status": _text_or_none(dl.get("status")) or "idle",
                              "bytes": _int_or_none(dl.get("bytes")) or 0,
                              "total": _int_or_none(dl.get("total")),
                              "error": _text_or_none(dl.get("error"))},
-                **({"disabled_reason": disabled} if disabled else {}),
+                # #47c: one sentence, only when the worker itself says this card cannot hold the row.
+                **({"disabled_reason": _needs_sentence(label, min_total, total, mem_kind)}
+                   if allowed is False else {}),
+                # #47/Q2 = A: a row this card has no pass for is still **selectable** (an explicit pick is the
+                # owner's call) — the card shows the warning, the backend never refuses the choice.
+                "unverified_on_card": allowed is False,
             })
         keys = {m["key"] for m in models}
-        default_key = next((m["key"] for m in models if m["default"]), models[0]["key"] if models else None)
-        chosen = saved["model"] if saved["model"] in keys else default_key
+        default = next((m for m in models if m["default"]), models[0] if models else None)
+        # #47/Q3 + C1: a saved pre-registry key becomes `3.5-2b` **only** when this worker's own rows list
+        # that target — i.e. the worker is registry-aware. A Mac worker (its single row carries no `key`, so it
+        # reads as `3b`) or a CUDA worker that has not been rebuilt publishes the legacy keys instead: there the
+        # saved key is kept untouched and written nowhere, and `3b` against `{"3b"}` is a normal, working choice.
+        saved_key = saved["model"]
+        if _is_legacy_builtin_key(saved_key) and BUILTIN_MIGRATION_TARGET in keys:
+            self._migrate_builtin_key(saved_key)
+            saved_key = BUILTIN_MIGRATION_TARGET
+        # W3: a **saved** key is never replaced by another model — not even when the worker stopped listing it
+        # (a registry that dropped the row, an older worker): `model_missing` says so, and `builtin_ready()` /
+        # `run_config()` refuse it. Only with nothing saved does the worker's `default` row (else the first row)
+        # decide.
+        model_missing = bool(saved_key) and saved_key not in keys
+        chosen = saved_key or (default["key"] if default is not None else None)
         unload_default = block.get("unload_default")
         unload_default = unload_default if isinstance(unload_default, bool) else None
         unload = unload_default if saved["unload"] is None else saved["unload"]
@@ -467,6 +599,12 @@ class TextModelService:
                 "safe_batch_chars": _int_or_none(runtime.get("safe_batch_chars")),
             },
             "n_ctx": n_ctx,
+            # #47g: the range a custom context may use (the worker's, with the app's own bounds as the
+            # fallback for a worker that predates them) and the largest context this card could hold.
+            "n_ctx_min": _int_or(block.get("n_ctx_min"), BUILTIN_CTX_MIN),
+            "n_ctx_max": _int_or(block.get("n_ctx_max"), BUILTIN_CTX_MAX),
+            "n_ctx_step": _int_or(block.get("n_ctx_step"), BUILTIN_CTX_STEP),
+            "max_fitting_n_ctx": _int_or_none(block.get("max_fitting_n_ctx")),
             "n_ctx_saved": saved["n_ctx"],      # the app's preference; `n_ctx` above is what the worker runs
             # True when the saved preference is not what the worker runs (it was pushed and refused, the worker
             # was away, or it restarted without the push): the card says the choice is saved but not applied.
@@ -480,6 +618,12 @@ class TextModelService:
                 for o in block.get("context_options") or [] if isinstance(o, dict)],
             "models": models,
             "model": chosen,
+            # W3: a saved key this worker no longer offers. The card can render it without parsing a sentence,
+            # and both the readiness check and an automatic clean-up refuse instead of running another model.
+            "model_missing": model_missing,
+            # #47/Q3: the legacy saved key this card was migrated from (None once the new key is stored), so
+            # the card can say the old model still does the clean-ups until the new one is downloaded.
+            "migrated_from": self._migrated_from,
             "loaded": _text_or_none(block.get("loaded")),
             "evicted_whisper": bool(block.get("evicted_whisper")),
             "unload_whisper": unload,
@@ -503,8 +647,14 @@ class TextModelService:
             "whisper_mb": None, "whisper_worst_mb": None, "headroom_mb": None,
             "runtime": {"name": None, "installed": False, "error": None, "n_ctx": None, "n_ctx_options": [],
                         "max_input_chars": None, "safe_batch_chars": None},
-            "n_ctx": None, "n_ctx_saved": saved["n_ctx"], "context_options": [],
-            "models": [], "model": saved["model"], "loaded": None, "evicted_whisper": False,
+            "n_ctx": None, "n_ctx_min": BUILTIN_CTX_MIN, "n_ctx_max": BUILTIN_CTX_MAX,
+            "n_ctx_step": BUILTIN_CTX_STEP, "max_fitting_n_ctx": None,
+            "n_ctx_saved": saved["n_ctx"], "context_options": [],
+            "models": [], "model": saved["model"], "migrated_from": saved.get("migrated_from"),
+            # no block = no rows to compare the saved key against: "missing" would be a guess, so it is False
+            # and `reason` (offline / no block) is the honest answer.
+            "model_missing": False,
+            "loaded": None, "evicted_whisper": False,
             "unload_whisper": saved["unload"], "unload_default": None, "risk": False,
             "download_supported": True, "download_reason": None, "context_pending": bool(saved["n_ctx"]),
             "error": None, "error_detail": None,
@@ -533,6 +683,10 @@ class TextModelService:
             return False, b["reason"] or BUILTIN_OFFLINE
         if not b["supported"]:
             return False, BUILTIN_RUNTIME
+        if b.get("model_missing"):
+            # W3: the saved key this worker no longer offers. Not a Download (there is no such row to fetch)
+            # and never the default row's readiness — that would claim a model the owner did not pick.
+            return False, _model_missing_sentence(b["model"])
         row = self.builtin_row(b)
         if row is None:
             return False, BUILTIN_DOWNLOAD_FIRST
@@ -641,7 +795,12 @@ class TextModelService:
         and back does not lose a custom URL; an explicit `""` restores that source's default.
 
         The built-in's context is the one field with a **remote** half: `builtin_n_ctx` is pushed to the worker
-        by `save()` before it is stored, because the worker's `n_ctx` is what a clean-up actually runs at."""
+        by `save()` before it is stored, because the worker's `n_ctx` is what a clean-up actually runs at.
+
+        #47: `builtin_model` is any key the worker's registry publishes (no hard-coded pair any more), and the
+        context is any 256-token step in `BUILTIN_CTX_MIN..MAX`. A row this card cannot hold is still saved —
+        the card warns about it, and the auto-run refuses it (`builtin_ready`).
+        """
         current = self.config()
         new = dict(current)
         urls = self._urls()
@@ -669,23 +828,31 @@ class TextModelService:
                 if not isinstance(fields[key], bool):
                     raise TextModelError(422, f"{key} must be true or false")
                 new[key] = fields[key]
-        # #44: the built-in's own three settings. `None` clears each back to the worker's default.
+        # #44/#47: the built-in's own three settings. `None` clears each back to the worker's default.
         builtin = self._builtin_settings()
         builtin_model, builtin_unload, builtin_ctx = builtin["model"], builtin["unload"], builtin["n_ctx"]
         touched: dict = {}
         if "builtin_model" in fields:
             value = fields["builtin_model"]
             if value is not None:
-                if value not in BUILTIN_SIZES:
-                    raise TextModelError(422, f"builtin_model must be one of {', '.join(BUILTIN_SIZES)} or null")
+                if not isinstance(value, str):
+                    raise TextModelError(422, "builtin_model must be a string or null")
+                value = value.strip()
+                # #47: any key the worker publishes. With no block to check against (worker offline, or a
+                # worker from before #47) a registry-shaped key — or an old name, which migrates on read — is
+                # accepted; that is the only honest answer without a registry to compare with.
                 block = self._block()
                 if block is not None:
                     card = self._builtin_from_block(block, builtin)
-                    row = self.builtin_row(card, value)
-                    if row is None:
-                        raise TextModelError(422, f"this worker does not offer a {value.upper()} model")
-                    if row.get("disabled_reason"):
-                        raise TextModelError(409, row["disabled_reason"])
+                    if self.builtin_row(card, value) is None:
+                        offered = ", ".join(m["key"] for m in card["models"]) or "none"
+                        raise TextModelError(
+                            422, f"this worker does not offer a {value} model; it offers {offered}")
+                elif not (BUILTIN_KEY_RE.match(value) or value in BUILTIN_LEGACY_KEYS):
+                    raise TextModelError(422, "builtin_model must be a model key like 3.5-2b, or null")
+                # a row this card cannot hold is still kept as the choice (#47/Q2 = A): the state's
+                # `disabled_reason`/`unverified_on_card` say so, and the card shows the warning. It is never
+                # a 409 here — refusing the pick would leave the owner unable to record it at all.
             builtin_model = value
             touched["builtin_model"] = value
         if "unload_whisper" in fields:
@@ -698,8 +865,8 @@ class TextModelService:
                 self._set_builtin_error(None)   # the fix the red block asks for was just applied
         if "builtin_n_ctx" in fields:
             value = fields["builtin_n_ctx"]
-            if value is not None and (isinstance(value, bool) or value not in BUILTIN_CTX):
-                raise TextModelError(422, "builtin_n_ctx must be 8192, 16384, 32768 or null")
+            if value is not None:
+                value = self._check_context(value)     # snapped to a 256-token step, never clamped
             builtin_ctx = value
             touched["builtin_n_ctx"] = value
         if new["source"] in LOCAL:
@@ -731,27 +898,45 @@ class TextModelService:
         Pushing first is deliberate: a worker that refuses (409 busy, 507 not enough VRAM, 400 unknown) leaves
         nothing saved, so `builtin_n_ctx` can never claim a context the worker is not running. An unreachable
         worker is not an error — the preference is saved and the state's `builtin.context_pending` says it is
-        not applied yet."""
+        not applied yet.
+
+        #47g: the value is snapped to a 256-token step **before** the push, so what the worker is asked for and
+        what is stored are the same number (and it can never hold a shape the worker would reject)."""
         value = fields.get("builtin_n_ctx")
         if value is not None:
-            self._check_context(value)
-            await self.push_context(value)
+            snapped = self._check_context(value)
+            await self.push_context(snapped)
+            fields = {**fields, "builtin_n_ctx": snapped}
         return self.update(fields)
 
     @staticmethod
     def _check_context(value) -> int:
-        if isinstance(value, bool) or not isinstance(value, int) or value not in BUILTIN_CTX:
-            raise TextModelError(422, "builtin_n_ctx must be 8192, 16384, 32768 or null")
-        return value
+        """The snapped-down context (#47g): any 256-token step in 8192..65536. Anything else — a bool, a
+        numeric string, a float, a value out of range — is a 422 with the worker's own sentence. A value is
+        **never clamped**: a typed 70000 stays refused instead of silently becoming 65536."""
+        if (isinstance(value, bool) or not isinstance(value, int)
+                or not BUILTIN_CTX_MIN <= value <= BUILTIN_CTX_MAX):
+            raise TextModelError(422, BUILTIN_CTX_SENTENCE)
+        return value // BUILTIN_CTX_STEP * BUILTIN_CTX_STEP
 
-    async def push_context(self, n_ctx: int) -> dict | None:
-        """Ask the worker to run the built-in at `n_ctx` (#44f), then refresh /health so the state is the
-        worker's answer. Raises TextModelError with the worker's status when it refuses; a worker that cannot
-        be reached is logged and ignored (the saved preference is still the owner's choice)."""
+    async def push_context(self, n_ctx: int, model: str | None = None) -> dict | None:
+        """Ask the worker to run the built-in at `n_ctx` (#44f, any 256-token step since #47g), then refresh
+        /health so the state is the worker's answer. Raises TextModelError with the worker's status when it
+        refuses — a 507 keeps `max_fitting_n_ctx`/`peak_mb`/`whisper_mb`/`band`/`n_ctx` in the payload so the
+        card can offer `Turn on Unload Whisper` / `Use a smaller context`; a worker that cannot be reached is
+        logged and ignored (the saved preference is still the owner's choice).
+
+        `model` is the card key the next clean-up will load (absent = the saved one), so the worker costs the
+        fit against **that** row and context: a 9B that cannot hold 64K is refused instead of being costed as
+        the 2B. A worker from before the field ignores it (it only reads `n_ctx`), so no version check is
+        needed; a 400 unknown-model is our own key being wrong and must surface."""
         if self.builtin_context_fn is None:
             return None
+        if model is None:
+            model = self._builtin_settings()["model"]
         try:
-            out = await self.builtin_context_fn(n_ctx)
+            out = (await self.builtin_context_fn(n_ctx, model=model) if model
+                   else await self.builtin_context_fn(n_ctx))
         except WorkerBusy as e:
             raise TextModelError(409, str(e)) from e
         except WorkerStatusError as e:

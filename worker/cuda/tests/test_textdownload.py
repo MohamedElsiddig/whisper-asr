@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the text-model download routes (#44 stage 2): progress, cancel, sha256, the 7B gate, removal.
+"""Tests for the text-model download routes (#44 stage 2): progress, cancel, sha256, the card gate, removal.
 
     cd worker/cuda
     docker run --rm -v "$PWD:/work" -w /work --entrypoint /usr/src/.venv/bin/python3 \
@@ -22,10 +22,10 @@ import server
 import textdownloader
 import textmodels
 
-# The real registry, captured before any test patches it (the 7B gate tests the shipped pins).
+# The real registry, captured before any test patches it (the card-gate tests use the shipped pins).
 REAL_MODELS = dict(textmodels.MODELS)
 REAL_ALIASES = dict(textmodels.ALIASES)
-SEVEN_ID = "text-qwen2.5-7b-q4"
+NINE_ID = "text-qwen3.5-9b-q4"          # the biggest row: gated at the 12 GB band (12 000 MB)
 
 DATA = b"GGUF" + bytes(range(256)) * 4          # 1028 bytes, hashed for real
 SHA = hashlib.sha256(DATA).hexdigest()
@@ -302,36 +302,45 @@ class DownloadTest(unittest.TestCase):
         self.assertEqual((state["status"], state["model_id"]), ("running", SECOND_ID))
         self.assertIsNone(state["finished_at"])
 
-    # ---------------------------------------------------------------- the 7B gate
-    def test_7b_is_refused_on_a_12_gb_card_in_the_cards_words(self):
-        downloader = textdownloader.TextDownloader(self.transport, card_total=lambda: 12282)
+    # ---------------------------------------------------------------- the card gate
+    def test_the_9b_is_refused_on_an_8_gb_card_in_the_cards_words(self):
+        downloader = textdownloader.TextDownloader(self.transport, card_total=lambda: 8188)
         with patch.object(textmodels, "MODELS", {**REAL_MODELS, FAKE_ID: FAKE}):
-            with patch.object(textmodels, "ALIASES", {**REAL_ALIASES, "7b": SEVEN_ID}):
+            with patch.object(textmodels, "ALIASES", {**REAL_ALIASES, "3.5-9b": NINE_ID}):
                 with self.assertRaises(textdownloader.TextDownloadRefused) as ctx:
-                    downloader.start(SEVEN_ID)
-        self.assertEqual(str(ctx.exception), "7B needs 16 GB VRAM — this card has 12.0 GB.")
+                    downloader.start(NINE_ID)
+        self.assertEqual(str(ctx.exception),
+                         "qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB.")
         self.assertEqual(self.transport.opened, [])             # nothing was fetched
 
-    def test_the_7b_is_allowed_at_16_gb(self):
-        downloader = textdownloader.TextDownloader(self.transport, card_total=lambda: 16384)
+    def test_the_9b_is_allowed_at_12_gb(self):
+        downloader = textdownloader.TextDownloader(self.transport, card_total=lambda: 12282)
         with patch.object(textmodels, "MODELS", {**REAL_MODELS, FAKE_ID: FAKE}):
-            with patch.object(downloader, "_run"):              # do not fetch 4.7 GB here
-                state = downloader.start(SEVEN_ID)
+            with patch.object(downloader, "_run"):              # do not fetch 5.3 GB here
+                state = downloader.start(NINE_ID)
         self.assertEqual(state["status"], "running")
+        downloader.cancel()
+
+    def test_a_row_below_its_own_floor_is_refused_with_its_own_label(self):
+        """#47: every row is gated by its own `min_total_mb`, not just the biggest one — and says its own name."""
+        downloader = textdownloader.TextDownloader(self.transport, card_total=lambda: 4096)
+        with self.assertRaises(textdownloader.TextDownloadRefused) as ctx:
+            downloader.start(FAKE_ID)
+        self.assertEqual(str(ctx.exception), "fake-1 needs at least 6 GB VRAM — this card has 4.0 GB.")
+        self.assertEqual(self.transport.opened, [])
+
+    def test_the_2b_is_allowed_on_the_owners_8_gb_card(self):
+        downloader = textdownloader.TextDownloader(self.transport, card_total=lambda: 8188)
+        with patch.object(textmodels, "MODELS", REAL_MODELS):
+            with patch.object(downloader, "_run"):           # do not fetch 1.2 GiB here
+                state = downloader.start("text-qwen3.5-2b-q4")
+        self.assertEqual((state["status"], state["model_id"]), ("running", "text-qwen3.5-2b-q4"))
         downloader.cancel()
 
     def test_an_unreadable_card_does_not_block_a_download(self):
         downloader = textdownloader.TextDownloader(self.transport, card_total=lambda: None)
         with patch.object(downloader, "_run"):
             downloader.start(FAKE_ID)
-        downloader.cancel()
-
-    def test_the_3b_is_not_gated_like_the_7b(self):
-        """Only the 7B has a card rule; the 3B is offered on every card and the band decides its use."""
-        downloader = textdownloader.TextDownloader(self.transport, card_total=lambda: 4096)
-        with patch.object(downloader, "_run"):
-            state = downloader.start(FAKE_ID)
-        self.assertEqual(state["status"], "running")
         downloader.cancel()
 
     # ---------------------------------------------------------------- removal
@@ -447,15 +456,28 @@ class DownloadRouteTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("unknown text model", body["error"])
 
-    def test_7b_refusal_is_409_on_the_route(self):
-        downloader = textdownloader.TextDownloader(self.transport, card_total=lambda: 12282)
+    def test_the_9b_refusal_is_409_on_the_route(self):
+        downloader = textdownloader.TextDownloader(self.transport, card_total=lambda: 8188)
         with patch.object(server, "TEXT_DOWNLOAD", downloader):
             with patch.object(textmodels, "MODELS", {**REAL_MODELS, FAKE_ID: FAKE}):
-                with patch.object(textmodels, "ALIASES", {**REAL_ALIASES, "7b": SEVEN_ID}):
-                    status, body = self.call(server.text_download, {"model_id": "7b"})
+                with patch.object(textmodels, "ALIASES", {**REAL_ALIASES, "3.5-9b": NINE_ID}):
+                    status, body = self.call(server.text_download, {"model_id": "3.5-9b"})
         self.assertEqual(status, 409)
         self.assertIs(body["refused"], True)
-        self.assertEqual(body["error"], "7B needs 16 GB VRAM — this card has 12.0 GB.")
+        self.assertEqual(body["error"],
+                         "qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB.")
+
+    def test_a_retired_2_5_name_downloads_the_2b_and_is_not_gated(self):
+        """The old `7b` name resolves to the 2B (#47), so an existing setting still works and is not refused."""
+        downloader = textdownloader.TextDownloader(self.transport, card_total=lambda: 8188)
+        with patch.object(server, "TEXT_DOWNLOAD", downloader):
+            with patch.object(textmodels, "MODELS", REAL_MODELS):
+                with patch.object(textmodels, "ALIASES", REAL_ALIASES):
+                    with patch.object(downloader, "_run"):
+                        status, body = self.call(server.text_download, {"model_id": "7b"})
+        self.assertEqual(status, 202, body)
+        self.assertEqual(body["download"]["model_id"], "text-qwen3.5-2b-q4")
+        downloader.cancel()
 
     def test_cancel_with_nothing_running_is_409(self):
         status, body = self.call(server.text_download_cancel)

@@ -76,7 +76,7 @@ class TranscriptionWorker(Protocol):
     async def text_download(self, model_id: str | None = None) -> dict: ...
     async def text_cancel_download(self) -> dict: ...
     async def text_unload(self) -> dict: ...
-    async def text_context(self, n_ctx: int) -> dict: ...
+    async def text_context(self, n_ctx: int, model: str | None = None) -> dict: ...
     async def text_delete(self, model_id: str | None = None) -> dict: ...
     async def aclose(self) -> None: ...
 
@@ -211,11 +211,18 @@ class WorkerClient:
                                                 timeout=httpx.Timeout(30.0))
         return self._text_or_raise(status, body)
 
-    async def text_context(self, n_ctx: int) -> dict:
-        """#44f: the built-in's context (8192/16384/32768). The worker drops a resident model so the next
-        clean-up loads at the new size, and answers `{ok, n_ctx, previous_n_ctx, unloaded, evicted_whisper,
-        text_model}`. 400 an unknown value, 409 while a transcription holds the GPU."""
-        status, body = await self._text_request("POST", "/text/context", json={"n_ctx": int(n_ctx)},
+    async def text_context(self, n_ctx: int, model: str | None = None) -> dict:
+        """#44f: the built-in's context (any 256-token step since #47g). The worker drops a resident model so
+        the next clean-up loads at the new size, and answers `{ok, n_ctx, previous_n_ctx, unloaded,
+        evicted_whisper, text_model}`. 400 an unknown value, 409 while a transcription holds the GPU.
+
+        `model` (#47) is the card key to cost the fit against — without it the worker costs the worker's default
+        row instead. It is only sent when named: a worker from before the field ignores it, so no version
+        detection is needed, and an unknown key is a 400 that must surface (our own key is wrong)."""
+        payload = {"n_ctx": int(n_ctx)}
+        if model:
+            payload["model"] = model
+        status, body = await self._text_request("POST", "/text/context", json=payload,
                                                 timeout=httpx.Timeout(30.0))
         return self._text_or_raise(status, body)
 
@@ -615,11 +622,17 @@ class OpenAICompatWorker:
                              timeout=httpx.Timeout(30.0))
         return self._text_result(r)
 
-    async def text_context(self, n_ctx: int) -> dict:
-        """#44f: push the built-in's context (8192/16384/32768) — the worker drops a resident GGUF, so the next
-        clean-up really loads at the new size, and answers with its fresh `text_model` block. 400 an unknown
-        value, 409 while a transcription holds the GPU, 503 a runtime that was never initialised."""
-        r = await self._send("POST", self._origin() + "/text/context", json={"n_ctx": int(n_ctx)}, auth=False,
+    async def text_context(self, n_ctx: int, model: str | None = None) -> dict:
+        """#44f: push the built-in's context (any 256-token step since #47g) — the worker drops a resident
+        GGUF, so the next clean-up really loads at the new size, and answers with its fresh `text_model` block.
+        400 an unknown value, 409 while a transcription holds the GPU, 503 a runtime that was never initialised.
+
+        `model` (#47) = the card key whose VRAM fit the worker must cost; sent only when named (a worker from
+        before the field ignores it)."""
+        payload = {"n_ctx": int(n_ctx)}
+        if model:
+            payload["model"] = model
+        r = await self._send("POST", self._origin() + "/text/context", json=payload, auth=False,
                              timeout=httpx.Timeout(30.0))
         return self._text_result(r)
 

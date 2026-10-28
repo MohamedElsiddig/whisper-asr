@@ -121,6 +121,11 @@ interface Settings {
   text_model_provider_id: string | null;   // cloud only: a providers row (null = the first usable one)
   text_model_cloud_allowed: boolean;       // default false (D3): the cloud switch; a confirm is still needed
   cleanup_auto: boolean;       // default false (D8: manual). On = clean up every finished job; never cloud
+  builtin_model: string | null;   // #44/#47: the saved built-in registry key ("3.5-2b", …); null = the worker's
+                                  // default. A legacy key ("3b", "text-qwen2.5-7b-q4") is migrated on read
+  unload_whisper: boolean | null; // #44: null = the band's default (true on a swap card)
+  builtin_n_ctx: number | null;   // #44f/#47g: the saved context (8192–65536, a 256-token step); null = the
+                                  // worker's default
   access_password_set: boolean;  // read-only: is the app-wide access password set (see "Authentication")?
 }
 // PUT /api/settings?dry_run=1 → { would_delete: { audio: n, transcripts: n, documents: n } } so the UI can confirm before shrinking a window.
@@ -1265,7 +1270,7 @@ then the file joins the normal queue: same worker, same transcript, same History
 - **Version:** `/api/health` carries `ytdlp_version` (cached once at boot; `null` when the binary is
   missing) for the dialog footer.
 
-## Text model + Clean up (P3.8 S5, backend built 2026-10-23; UI = design changes 37/38; #46 pair page + per-run model, backend 2026-10-26)
+## Text model + Clean up (P3.8 S5, backend built 2026-10-23; UI = design changes 37/38; #46 pair page + per-run model, backend 2026-10-26; #47 built-in registry, worker+app+web built 2026-10-28)
 The transcript is cleaned up by a **selectable text model** that fixes names, terms, capitalisation and
 punctuation only. A clean-up is a **second copy** (`cleanups`): the stored `segments` are never touched, so
 `Remove` or a failed run leaves the job exactly as it was (owner decision D8 = manual; D9 = exports and
@@ -1281,8 +1286,9 @@ documents follow the Original/Cleaned switch).
   `refresh=1` bypasses the cache). `test` is the only call that costs anything.
 - **The built-in is decided by the card, not the platform (#44, supersedes "Built-in runs on the Mac").** The
   default worker's `/health` carries a `text_model` block; `GET /api/textmodel`'s `builtin` object forwards it
-  (`band` `off|swap|room|unknown`, `reason`, the memory figures, the model rows, the context options) and the
-  **app never recomputes a band or a threshold**. `available` is the app's own answer — the block exists and the
+  (`band` `off|swap|room|unknown`, `reason`, the memory figures, the model rows — the worker's registry keys,
+  order and `suggested` flag, #47 — and the context options) and the **app never recomputes a band or a
+  threshold**. `available` is the app's own answer — the block exists and the
   worker says `swap` or `room`; a card with no room (`off`), unreadable memory (`unknown`), an offline worker
   ("The worker is not answering…") or a worker that publishes no block ("This worker does not report a built-in
   text model…") is `available: false` with that reason. A model still to download, or a runtime that cannot load
@@ -1296,13 +1302,13 @@ documents follow the Original/Cleaned switch).
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
 | GET | `/api/textmodel` | | `TextModelState` — the saved choice, `ready`/`reason`, the four sources, the `builtin` block. No request |
-| PUT | `/api/textmodel` | partial `{source?, base_url?, model?, provider_id?, cloud_allowed?, cleanup_auto?, builtin_model?, unload_whisper?, builtin_n_ctx?}` | `TextModelState` (saves on change, no Save button). 422 bad source/URL/model/provider, non-bool switch, an unknown built-in key or context; **409** a `7b` on a card under 16 GB (the card's sentence); for `builtin_n_ctx` the **worker's** status: 409 busy, 507 not enough VRAM (with its numbers), 502 an unexpected failure — and then nothing was saved |
+| PUT | `/api/textmodel` | partial `{source?, base_url?, model?, provider_id?, cloud_allowed?, cleanup_auto?, builtin_model?, unload_whisper?, builtin_n_ctx?}` | `TextModelState` (saves on change, no Save button). 422 a bad source/URL/model/provider, a non-bool `cloud_allowed`/`cleanup_auto`/`unload_whisper`, a non-string `builtin_model`, a `builtin_model` longer than 32 characters or one this worker does not publish (when it publishes a block), a `builtin_n_ctx` that is not a whole number or is outside 8192–65536 (`n_ctx must be between 8192 and 65536 tokens, in steps of 256`); for `builtin_n_ctx` the **worker's** status: 409 busy, 507 not enough VRAM (with its numbers), 502 an unexpected failure — and then nothing was saved. A `builtin_model` the worker lists but this card cannot run is **saved** (200, with the row's `disabled_reason`), never a 409 |
 | GET | `/api/textmodel/models?source=lmstudio\|ollama\|builtin\|cloud` | `refresh=1` | `TextModelProbe` (detection + model list). 422 unknown source; 409 for cloud without a key |
 | POST | `/api/textmodel/test` | optional `{confirm_cloud?: true, source?: "lmstudio"\|"ollama"\|"builtin"\|"cloud", model?, provider_id?}` | `{ok, source, model, sec, error}` — a failed test is a result (200), not an HTTP error; 409 when the cloud is off **or** `confirm_cloud` is missing for a cloud test; 422 an unknown `source`, `provider_id`, `model` or a source that makes no sense. `source`/`model`/`provider_id` test one picker row **without saving it** (#46c); `source="builtin"` → the worker's `POST /text/generate` (a tiny prompt) |
-| POST | `/api/textmodel/builtin/download` | `{model?: "3b"\|"7b"}` (absent = the saved choice) | **202** `TextModelState`. 409 the worker's refusal (busy, already downloading, a 7B under 16 GB), 507 VRAM with its numbers, 422 an unknown key |
+| POST | `/api/textmodel/builtin/download` | `{model?: "<registry key>"}` — `3.5-2b`, `3.5-4b`, `3.5-9b`, `3.8-4b`, `3.8-9b` (max 32 chars; absent = the saved choice) | **202** `TextModelState`. 422 a key this worker does not publish; 409 the worker's refusal — another download is running, or this card is below the row's own `min_total_mb` (`qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB.`) |
 | POST | `/api/textmodel/builtin/download/cancel` | — | `TextModelState`; 409 when nothing is running (the worker's own code) |
 | POST | `/api/textmodel/builtin/unload` | — | `TextModelState`; 409 when the GPU stays busy |
-| DELETE | `/api/textmodel/builtin/model` | `?model=3b\|7b` (absent = the saved choice) | `TextModelState`; 409 while it is loaded/downloading or the GPU stays busy, 404 not installed — the worker's code, passed through |
+| DELETE | `/api/textmodel/builtin/model` | `?model=<registry key>` (max 32 chars; absent = the saved choice) | `TextModelState`; 422 a key this worker does not publish, 409 while it is loaded/downloading or the GPU stays busy, 404 not installed — the worker's code, passed through |
 | POST | `/api/jobs/{id}/cleanup` | optional `{source?, model?, provider_id?, confirm_cloud?}` | `Job` (202). 404 unknown job/A-B run; 409 not finished, already running, no text model, or the cloud needs its switch + confirm; 422 a bad/unknown `source`, `provider_id` or built-in `model`, or any `base_url` (a per-run URL is refused — change it in System → Wording) |
 | GET | `/api/jobs/{id}/cleanup` | | `Cleanup` + `runs` (newest 10) + `runs_total` (polling; the job payload and SSE `job` events carry the same object without the run log). 404 unknown job or no clean-up |
 | POST | `/api/jobs/{id}/cleanup/cancel` | — | `Job` (202): stops the run and **keeps** the previous copy and its attribution; the run row ends `cancelled`; 409 when nothing is running (a first run stopped this way leaves no copy, `status="cancelled"`) |
@@ -1333,19 +1339,43 @@ interface BuiltinTextModel {    // every number is the worker's; the app adds av
              n_ctx_options: number[]; max_input_chars: number | null; safe_batch_chars: number | null };
   n_ctx: number | null;         // what the worker actually runs (TEXT_N_CTX on the CUDA worker; the Mac's
                                 // /text/context budget, 16K by default)
-  n_ctx_saved: 8192 | 16384 | 32768 | null;   // the app's saved preference (null = the worker's default)
+  n_ctx_min: number;            // #47g: the range a custom context may use — the worker's own
+  n_ctx_max: number;            // (8192 / 65536 / 256 here), the app's bounds as the fallback for a worker
+  n_ctx_step: number;           // that predates them
+  max_fitting_n_ctx: number | null;   // the largest step the card's free memory (+ what a swap releases)
+                                      // could hold; null = it could not be sized
+  n_ctx_saved: number | null;   // the app's saved preference (8192–65536, a 256-token step; null = the
+                                // worker's default). The presets are still `context_options`
   context_pending: boolean;     // the saved preference is not what the worker runs (refused while away, or the
                                 // worker restarted): saved, not applied
   download_supported: boolean;  // false on a worker with no download route (the Mac): the card must not offer one
   context_options: { n_ctx: number; kv_mb: number | null; total_mb: number | null;
-                     default: boolean; active: boolean }[];
-  models: { id: string; label: string; key: "3b" | "7b" | string; default: boolean;
+                     default: boolean; active: boolean }[];   // the presets (8K/16K/32K), each costed
+  models: { id: string; label: string; key: string; default: boolean;   // key = the worker's registry key
             quant: string | null; size_bytes: number | null; peak_mb: number | null; need_mb: number | null;
-            kv_mb: number | null; min_total_mb: number | null; installed: boolean;
+            kv_mb: number | null; min_total_mb: number | null;
+            suggested: boolean;             // the worker's own flag, on exactly one row or none
+            suggest_min_total_mb: number | null;   // the card size from which this row may be Suggested; 0 = never
+            community: boolean; experimental: boolean;   // a community distill / not trusted silently
+            languages: string | null;       // the row's honest coverage ("English only"), else null
+            thinking_default: boolean; requires_strip: boolean;   // a reasoning model (#47)
+            disk_mb: number | null;         // what Download / Remove shows: the file on disk, else the pinned size
+            kv_mb_per_1k: number | null;    // the KV cost of 1 024 more tokens (Custom… extrapolates from it)
+            allowed: boolean | null;        // the worker's verdict for this card (null = a worker from before it)
+            installed: boolean;
             download: { status: "idle" | "running" | "done" | "failed" | "cancelled";
                         bytes: number; total: number | null; error: string | null };
-            disabled_reason?: string }[];
-  model: "3b" | "7b" | null;    // the saved (or the worker's default) choice; `models[].id` is the worker's id
+            disabled_reason?: string;       // present only when allowed === false: the row's own sentence
+            unverified_on_card: boolean }[];   // true iff allowed === false; the row is still selectable
+  model: string | null;         // the saved (or the worker's default) registry key; `models[].id` is the worker's id
+  model_missing: boolean;       // W3: true when the **saved** key is not in `models` (the worker dropped the row,
+                                // or this card talks to a worker that lists other keys). The saved key is never
+                                // replaced by another row, and `builtin_ready()` is false with "The saved clean-up
+                                // model (<key>) is not offered by this worker — pick another one."
+  migrated_from: string | null; // #47: the legacy saved key this app migrated away from (`3b`,
+                                // `text-qwen2.5-7b-q4`); set **only** when the migration was really applied — i.e.
+                                // the worker lists `3.5-2b` — and kept for the life of the **process** (a restart
+                                // loses it; the stored key is already new). The card decides whether to show it
   loaded: string | null;        // the resident GGUF's id
   evicted_whisper: boolean;     // the last generate released Whisper (the next transcription reloads it)
   unload_whisper: boolean | null;   // the effective switch: the saved value, else the band's default
@@ -1421,11 +1451,13 @@ interface CleanedSegment {        // JobDetail.segments_cleaned, aligned with se
   model for **this run only**, resolved by the same `run_config` the card's Test uses. It never writes the
   saved Text model (`PUT /api/textmodel` is the only writer, e.g. the picker's `Make it my default`). Absent
   fields = the saved/default pick for that source; a local `model` is checked against that server's own model
-  list (**a probe happens only for an override**), a built-in `model` is a card key (`3b`/`7b`, the worker's
-  id or its label) checked against the worker's block (`422` unknown, `409` the card's sentence when it cannot
-  run here), and a cloud `provider_id` against the saved providers (`422` unknown). `base_url` is **not**
-  overridable per run (`422`). The cloud switch is the saved setting and the confirm is asked for the
-  **resolved** source. With no override the call and the saved configuration behave exactly as before.
+  list (**a probe happens only for an override**), a built-in `model` is a registry key (`3.5-2b`, `3.8-9b`,
+  … — the worker's id or its label are accepted too) checked against the worker's block (`422` a key this worker
+  does not publish; `409` when the card is not eligible, the runtime is missing, the row is blocked on this card
+  (`disabled_reason`) or the model is not installed), and a cloud `provider_id` against the saved providers
+  (`422` unknown). `base_url` is **not** overridable per run (`422`). The cloud switch is the saved setting and
+  the confirm is asked for the **resolved** source. With no override the call and the saved configuration behave
+  exactly as before.
 - **One copy + a metadata run log (#46d/46f, A3).** `cleanup_runs` keeps one row per attempt (`status`
   `running|done|failed|cancelled`, the source/model/label/base URL it used, the Whisper `transcript_model` it
   was aligned to, batches, lines/words changed, error, seconds, started/finished). Every run is kept for the
@@ -1446,7 +1478,7 @@ interface CleanedSegment {        // JobDetail.segments_cleaned, aligned with se
   - **built-in** — the default worker's last `/health` `text_model` block. The copy is not ready when the card
     is not eligible (the worker's own `reason`, e.g. "The worker is not answering…"), when its model row is
     gone or `installed: false` (`"<model> isn't on this machine any more."`), or when the row is disabled for
-    this card (`disabled_reason`, e.g. the 7B VRAM sentence).
+    this card (`disabled_reason`, e.g. the 9B VRAM sentence).
   - **cloud** — the saved providers table: a removed provider row or a row with no API key gives its own
     sentence.
   - **LM Studio / Ollama** — never probed from a job read (detection stays on demand), so the copy stays
@@ -1515,25 +1547,45 @@ interface CleanedSegment {        // JobDetail.segments_cleaned, aligned with se
   **written only** through `PUT /api/textmodel` (which validates them); `PUT /api/settings` ignores them. The
   per-source base URLs are kept in an internal `text_model_base_urls` map, so switching LM Studio ↔ Ollama and
   back restores a custom URL; `base_url: ""` restores the selected source's default.
-- **The built-in's own three settings (#44)** follow the same rule: `builtin_model` (`"3b"|"7b"|null`),
-  `unload_whisper` (`true|false|null`) and `builtin_n_ctx` (`8192|16384|32768|null`) are read through
-  `GET /api/settings` and written only through `PUT /api/textmodel`; `null` clears each back to the worker's
-  default. **A context choice is pushed, not just saved** (44f): `PUT {builtin_n_ctx: n}` calls the default
-  worker's `POST /text/context` **first** — the worker drops a resident model, so the next clean-up really loads
-  at the new size ("Changing the context reloads the model") — then stores it and answers with the state read
-  from the worker. A worker refusal (409 busy, 507 with `need_mb`/`free_mb`, 502) is passed through and
-  **nothing is saved**; a worker that cannot be reached — or one from before this route, which answers 404 — is
-  not an error: the preference is saved and `builtin.context_pending` is `true` while `builtin.n_ctx` stays what
-  the worker runs. `builtin_n_ctx: null` pushes nothing (the worker keeps the context it has).
-- **Built-in guards and errors (#44).** `builtin_model: "7b"` on a card whose `total_mb` is under the model
-  row's `min_total_mb` (16 000 MB) is refused **409** with exactly
-  `7B needs 16 GB VRAM — this card has 12.0 GB.` (`unified memory` on a Mac, never `VRAM`). An unreadable card
-  (`total_mb: null`) is not refused — the worker decides at load time. `unload_whisper: false` on a `swap` card
-  is **accepted** and reported as `risk: true` (the card shows the amber "may fail" line). A worker **507**
-  (`vram_insufficient`) keeps its status and passes `need_mb`/`free_mb`/`holders`/`message` through in the error
-  body; a background clean-up that hit one is remembered and re-published as `builtin.error` +
-  `error_detail`, cleared by a successful generate or by turning `unload_whisper` on. A worker **409** (busy,
-  loaded, downloading) and **404** (not installed) are passed through with the worker's own code.
+- **The built-in's own three settings (#44, #47)** follow the same rule: `builtin_model` (any registry key the
+  worker publishes — `3.5-2b`, `3.5-4b`, `3.5-9b`, `3.8-4b`, `3.8-9b` — or `null` = the worker's default),
+  `unload_whisper` (`true|false|null`) and `builtin_n_ctx` (a whole number 8192–65536, `null` = the worker's
+  default) are read through `GET /api/settings` and written only through `PUT /api/textmodel`; `null` clears each
+  back to the worker's default. A **saved legacy key** (`3b`, `7b`, `2.5-3b`, `2.5-7b`, `qwen2.5-*`,
+  `text-qwen2.5-*`) is migrated to `3.5-2b` and written back **once**, on the first read after the upgrade —
+  but **only when the worker's own rows list `3.5-2b`** (i.e. the worker is registry-aware). A Mac worker (its
+  single row carries no `key`, so it reads as `3b`) or a CUDA worker that has not been rebuilt publishes the
+  legacy keys instead: there the saved key is kept and nothing is written, so `3b` against a worker that lists
+  `3b` is a normal, working choice (and a failed write is logged and retried, never a 500). The old name is
+  published as `builtin.migrated_from` for the life of the app process (a restart loses it, the stored key is
+  already the new one; the card decides whether to show it). A legacy key sent to `PUT` is accepted only when
+  the worker publishes **no** block (with a block it is 422 — the card sends the row's `key`); accepted, it is
+  stored as given (and migrated on a later read only if that worker lists `3.5-2b`).
+  `builtin_model` is **at most 32 characters**.
+  **A context choice is pushed, not just saved** (44f, custom values since 47g): `PUT {builtin_n_ctx: n}` snaps
+  `n` **down** to a 256-token step first (16 400 → 16 384; never clamped, and out of range is 422 with the
+  sentence above), then calls the default worker's `POST /text/context` **before** storing — with the saved
+  card key in the body (`{n_ctx, model}`), so the worker costs the fit **for the row the next clean-up will
+  load** — the worker drops a resident model, so the next clean-up really loads at the new size ("Changing the
+  context reloads the model") — and answers with the state read from the worker. A worker refusal (409 busy, 507
+  with `need_mb`/`free_mb`/`peak_mb`/`max_fitting_n_ctx`, 502) is passed through and **nothing is saved**; a
+  worker that cannot be reached — or one from before this route, which answers 404 — is not an error: the
+  preference is saved and `builtin.context_pending` is `true` while `builtin.n_ctx` stays what the worker runs.
+  `builtin_n_ctx: null` pushes nothing (the worker keeps the context it has).
+- **Built-in guards and errors (#44, #47).** A `builtin_model` the worker does not publish is **422** (`this
+  worker does not offer a …, it offers …`); with **no** block at all (worker offline, or one from before #47) a
+  registry-shaped key (`^[0-9]+\.[0-9]+-[0-9]+b$`) or a legacy name is accepted. A key the worker lists but this
+  card cannot run is **saved, not refused**: the row carries `allowed: false`, `disabled_reason` (the row's own
+  sentence, `qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB.`, `unified memory` on a Mac)
+  and `unverified_on_card: true`, the card shows the warning, and an auto-run still refuses it
+  (`builtin_ready`). An unreadable card (`total_mb: null`) is likewise not refused — the worker decides at load
+  time. `unload_whisper: false` on a `swap` card is **accepted** and reported as `risk: true` (the card shows the
+  amber "may fail" line). A worker **507** (`vram_insufficient`) keeps its status and passes `need_mb`/`free_mb`/
+  `holders`/`message` through in the error body; a background clean-up that hit one is remembered and
+  re-published as `builtin.error` + `error_detail`, cleared by a successful generate or by turning
+  `unload_whisper` on. A worker **409** (busy, loaded, downloading) and **404** (not installed) are passed
+  through with the worker's own code, and so is a **502** from a reasoning row that answered with nothing
+  usable.
 - **A local base URL always ends in `/v1`** (LM Studio and Ollama serve their OpenAI-compatible API there).
   `http://host:1234`, `http://host:1234/` and `http://host:1234/v1/` are all normalised to
   `http://host:1234/v1` — at save and when read — and the normalised value is what `TextModelState.base_url`
@@ -1570,7 +1622,7 @@ interface CleanedSegment {        // JobDetail.segments_cleaned, aligned with se
   same figures as the CUDA worker). A resident model is dropped on a change so the next clean-up starts at the
   new budget; Whisper is never released (unified memory), so `evicted_whisper` is always false.
 
-### CUDA worker: built-in text model routes (#44, stage 2 built 2026-10-24, C1 context fix 2026-10-24)
+### CUDA worker: built-in text model routes (#44, stage 2 built 2026-10-24, C1 context fix 2026-10-24, #47 registry + custom context 2026-10-28)
 
 The same `POST /text/generate`, plus the lifecycle and download routes the CUDA worker owns. The **worker**
 decides the band from the card's memory (see the `text_model` block in `/health`); the app only renders it.
@@ -1579,12 +1631,12 @@ volume), never the Hugging Face cache.
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| POST | `/text/generate` | `{system, user, max_tokens?, model?, unload_whisper?}` | `{text, model, sec, evicted_whisper, risk}` |
-| POST | `/text/context` | `{n_ctx: 8192\|16384\|32768}` | `{ok, n_ctx, previous_n_ctx, unloaded, evicted_whisper: false, text_model}`; 400 an unknown value, 409 busy |
+| POST | `/text/generate` | `{system, user, max_tokens?, model?, unload_whisper?}` | `{text, model, sec, evicted_whisper, risk, stripped}`; **502** when a reasoning row answered with nothing usable (#47) |
+| POST | `/text/context` | `{n_ctx: <int, 8192–65536>, model?: "<registry key>"}` — `n_ctx` snapped down to a 256-token step; `model` = the row whose VRAM fit must be costed (absent = the worker's default row) | `{ok, n_ctx, requested, snapped, previous_n_ctx, unloaded, evicted_whisper: false, text_model, message?}`; 400 not an integer / outside the range / an unknown `model`, 409 busy, 507 the context does not fit this card |
 | POST | `/text/unload` | — | `{ok, loaded: false, freed_mb, was_loaded}` (idempotent) |
-| POST | `/text/download` | `{model_id?}` (`model` accepted) | 202 `{download: {status, model_id, bytes, total, error, started_at, finished_at}}`; **200** when it was already installed (nothing fetched) |
+| POST | `/text/download` | `{model_id?}` (`model` accepted) — a registry key, a label, an id or a retired name (which resolves to `3.5-2b`) | 202 `{download: {status, model_id, bytes, total, error, started_at, finished_at}}`; **200** when it was already installed (nothing fetched); **409** a row this card can never run; **400** a name this worker does not know |
 | POST | `/text/download/cancel` | — | `{download: …}`; 409 when nothing is running |
-| DELETE | `/text/model` | `{model_id?}` | `{ok, removed}`; 404 when the folder is not there (a folder holding only a `.part` is removed, 200), 409 while loaded/downloading or when the GPU stays busy for 2 s |
+| DELETE | `/text/model` | `{model_id?}` (a retired name resolves to `3.5-2b`, so deleting it removes the 2B) | `{ok, removed}`; 400 a name this worker does not know, 404 when the folder is not there (a folder holding only a `.part` is removed, 200), 409 while loaded/downloading or when the GPU stays busy for 2 s |
 
 - **`/text/generate`** runs on a worker thread, takes the **same `_model_lock` as a transcription** and waits at
   most `TEXT_WAIT_S` (default **20 s**) for it: the model is never loaded or run next to a running transcription.
@@ -1592,31 +1644,89 @@ volume), never the Hugging Face cache.
   which is what makes an 8 GB card work; `false` on `room`). An explicit `false` on a `swap` card is **honoured**
   and answers `risk: true`; `evicted_whisper` says whether this request released Whisper (the next transcription
   then pays its ~4 s reload). One GGUF is resident at a time: asking for another unloads the first.
+  `model` is a registry key, the worker's id, its label or a retired name (which resolves to `3.5-2b`); an
+  unknown one is **400**.
+- **Reasoning rows (#47).** A row with `requires_strip: true` (the two `3.8` community distills) writes a
+  thinking block before its answer, so: (a) the reply budget is **half** the free room
+  (`max_reply_tokens(..., requires_strip=True)`), which is what the `max_tokens` 413 is measured against; and
+  (b) the block is **stripped** from the reply before it is returned — from `<think…>` to its `</think…>`
+  (case-insensitive; an unterminated block is dropped to the end). `stripped: true` only when a reasoning block
+  was actually removed from the reply (`false` on every other row, and on a `requires_strip` row whose answer
+  carried no block). **502** with the row named when stripping leaves no `[n]` line
+  (`<label> is a reasoning model — it wrote a thinking block and no [n] lines, so there is nothing to use. Pick a
+  non-reasoning clean-up model.`) and **502** when the answer is empty
+  (`<label> answered with no text — try another clean-up model.`) — never an empty "cleaned" line.
+- **The registry (#47).** `text_model.models` is the worker's own list, in the worker's order (the default row
+  first), and the card renders it as given — it never sorts, hides or re-scores a row. The five keys are
+  `3.5-2b` (default), `3.5-4b`, `3.5-9b`, `3.8-4b`, `3.8-9b`; **no Qwen2.5 row exists any more**. Every retired
+  name (`3b`, `7b`, `2.5-3b`, `2.5-7b`, `qwen2.5-*`, `text-qwen2.5-*`, the HF repo paths) still **resolves to
+  `3.5-2b`** so an old saved setting cannot dead-select, but no 2.5 file is ever loaded or downloaded again.
+  Each row carries `id, key, label, quant, repo, size_bytes, disk_mb, peak_mb, need_mb, kv_mb, kv_mb_per_1k,
+  min_total_mb, suggest_min_total_mb, licence, runtime, community, experimental, languages, thinking_default,
+  requires_strip, installed, verified, checksum_checked, loaded, default, allowed, path, download, suggested`.
+  `suggested` is **computed by the worker** on **at most one** row (the largest `size_bytes` among the rows that
+  are `allowed` here and whose `suggest_min_total_mb` this card reaches; a floor of `0` means never Suggested, so
+  the 9B and the reasoning rows are never Suggested). When no row qualifies every row reads `suggested: false`;
+  the block carries no reason field for that state. `allowed` is the worker's verdict on this card — `false` when
+  the card is `off` (too small, or `total - Whisper` under the headroom) **or** when the card's total is below
+  the row's own floor (the 2B/4B rows read `min_total_mb`, 6 000 MB; the 9B rows read the 12 000 MB
+  `large_total_mb` band) — and such a row is still **listed** and still selectable with the app's warning.
+  `disk_mb` is the file really on disk when installed, else the pinned size — the size every Download/Remove
+  line shows, never a client estimate. There is deliberately **no** `Legacy` group and no hidden fallback row.
 - **Context (`TEXT_N_CTX` 8192 / 16384 / 32768, default 16384; `POST /text/context` sets it).** It is the
   llama.cpp context of the loaded GGUF and the single source of every derived limit — the longest accepted
-  `user` and the reply ceiling. `/health` publishes `text_model.n_ctx`, `text_model.max_input_chars` (the hard
-  413 bound with an empty system: 15 360 / 31 744 / 64 512 characters), `text_model.safe_batch_chars` (what
-  the console batches to so the `1024 + len // 2` reply still fits: 6 912 / 15 104 / 31 488 — both figures
-  shrink by half a character per character of `system`), `text_model.context_options:
-  [{n_ctx, kv_mb, total_mb, default, active}]` and `text_model.runtime.n_ctx`/`n_ctx_options`, so the console
-  renders `16K · +0.6 GB` from the worker's numbers. KV costs are **measured** on the real 3B GGUF
-  (2623 / 3171 / 4291 MB loaded at 8K / 16K / 32K, ~71 KB per token — llama.cpp's real allocation is about
-  twice the naive f16 two-tensor figure, and the 507 pre-flight uses the measured number): 3B `kv_mb`
-  576 / 1152 / 2304, peak `base_mb + kv_mb` 2636 / 3212 / 4364 MB; the 7B is an estimate at the same
-  per-KV-element cost, 896 / 1792 / 3584 MB. A request that does not fit the active context is **413, never
-  truncated**, and the app splits its batches to `max_input_chars`.
-  `POST /text/context` is what the console's Context selector pushes (44f): it takes the same `_model_lock` as
-  a transcription (409 `busy: the GPU is transcribing right now; change the context when the job finishes`),
-  **unloads a resident GGUF** — llama.cpp fixes its context at load time, so the next clean-up really loads at
-  the new size — sets `n_ctx` and answers the fresh `text_model` block with `previous_n_ctx` and
+  `user` and the reply ceiling. Any whole 256-token step from **8192 to 65536** is accepted (#47g, superseding
+  the fixed 44f list); the three presets stay as the quick choices. `/health` publishes `text_model.n_ctx`,
+  `text_model.n_ctx_min` / `n_ctx_max` / `n_ctx_step` (8192 / 65536 / 256) and
+  `text_model.max_fitting_n_ctx` (the largest step this card's free memory — plus the Whisper weights a swap
+  would release, when the band's default unloads it — could hold; `null` when it cannot be sized),
+  `text_model.max_input_chars` (the hard 413 bound with an empty system: 15 360 / 31 744 / 64 512 characters at
+  8K / 16K / 32K), `text_model.safe_batch_chars` (what the console batches to so the `1024 + len // 2` reply
+  still fits: 6 912 / 15 104 / 31 488 — both figures shrink by half a character per character of `system`),
+  `text_model.context_options: [{n_ctx, kv_mb, total_mb, default, active}]` (the presets, each with its KV
+  cost) and `text_model.runtime.{n_ctx, n_ctx_options, n_ctx_default, n_ctx_min, n_ctx_max, n_ctx_step,
+  max_input_chars, safe_batch_chars}`, so the console renders `16K · +0.6 GB` from the worker's numbers.
+  Footprints are the registry's own: `kv_mb_per_1k` is the KV cost of 1 024 tokens (2B 48, 4B 64, 9B 96 MB), so
+  `kv_mb` is 384 / 768 / 1 536 (2B), 512 / 1 024 / 2 048 (4B) and 768 / 1 536 / 3 072 (9B) MB at 8K / 16K / 32K,
+  and `peak_mb = base_mb + kv_mb` (2B 2 134 / 2 518 / 3 286). `need_mb = peak_mb + runtime_reserve_mb`
+  (`TEXT_RUNTIME_RESERVE_MB`, 1 700) is what a load asks for. A request that does not fit the active context is
+  **413, never truncated**; the console batches to `safe_batch_chars` (see the note on reasoning rows below).
+  `POST /text/context` is what the console's Context selector and its `Custom…` field push (44f, 47g):
+  `{"n_ctx": <int>, "model": "<registry key>"}` — `n_ctx`: a **bool, a float, a numeric string, or a value
+  outside 8 192–65 536** is **400**
+  `{"error": "n_ctx must be between 8192 and 65536 tokens, in steps of 256"}`; a value that is not a whole
+  256-token block is **snapped down** (16 400 → 16 384) and answered with `snapped: true` and
+  `message: "n_ctx 16400 was snapped down to 16384 (256-token blocks)."`. **Never clamped**: 65 537 is refused
+  even though 65 536 would be legal. `model` is the **optional** row whose VRAM fit must be costed — a registry
+  key, the worker's id, its label or a retired name (resolved exactly like `/text/generate`; an unknown one is
+  **400** `unknown text model: …`); absent = the worker's default row. The app always sends the saved card key,
+  so a 9B that cannot hold 64K is refused instead of being costed as the 2B; **a named model is always
+  fit-checked, even at an unchanged `n_ctx`** (naming a row is a fresh question about that row), while the same
+  `n_ctx` with no model stays the cheap no-op described next. The route takes the same `_model_lock` as a
+  transcription (409 `busy: the GPU is transcribing right now; change the context when the job finishes`) and
+  **a value equal to the running one is never checked against the card** — an unchanged re-push succeeds, so an
+  app that sends its saved choice after a restart cannot be locked out by the card's state at that moment. Only
+  a **change** is checked, before it is applied: the context adds KV cache, so a value whose `peak_mb` does not
+  fit (free VRAM + the Whisper weights a swap would release) is **507** with
+  `{error, detail, message, n_ctx, band, peak_mb, need_mb, free_mb, whisper_mb, released_mb,
+  max_fitting_n_ctx, holders: [{name, mb}]}` — `error`/`detail`/`message` are the same sentence, e.g.
+  `Not enough VRAM for a 32K context: it needs 3286 MB and this card has 2100 MB free.` (with
+  `… this card has N MB free after unloading Whisper.` when a swap releases, or
+  `… it needs N MB. The card's free memory could not be read.` when `free_mb` is `null`) — and **the old
+  context is kept**. A change **unloads a resident GGUF** (llama.cpp fixes its context at load time, so the next
+  clean-up really loads at the new size) and answers the fresh `text_model` block with `previous_n_ctx` and
   `unloaded`. It never releases Whisper (`evicted_whisper: false`): nothing is loaded by a context change, and
-  the next `/text/generate` decides that. `TEXT_N_CTX` is only the startup default; the pushed value lives in
-  the process and is lost on a restart (the app then reports `context_pending`).
-- **Errors:** `400` malformed body / unknown model / `max_tokens` not a positive integer, `413` `system` over
-  8 000 characters, `user` over the active context's budget, or a `max_tokens` that leaves no room for the
-  reply (the message names the real limits), `409` `{"error": "busy: the GPU is transcribing right now; clean up
-  when the job finishes", "busy": true}` after the wait, `503` `text_model_not_found: <path>`, `500` on a
-  generation error, and **`507`** when the VRAM does not fit: `{error: "vram_insufficient", need_mb, free_mb,
+  the next `/text/generate` decides that. `TEXT_N_CTX` is only the startup default and still has to be one of
+  the three presets (anything else is ignored with one warning and 16 384 is used); the pushed value lives in the
+  process and is lost on a restart. The block publishes **no** `n_ctx_saved`: the saved preference is the app's
+  own field (`builtin.n_ctx_saved`), and a mismatch with `n_ctx` is what the app reports as `context_pending`.
+- **Errors:** `400` malformed body / unknown `model` / `max_tokens` not a positive integer / a `/text/context`
+  `n_ctx` that is not an integer or is out of range, `413` `system` over 8 000 characters, `user` over the active
+  context's budget, or a `max_tokens` that leaves no room for the reply (the message names the real limits; the
+  reply ceiling is **halved** for a `requires_strip` row), `409` `{"error": "busy: the GPU is transcribing right
+  now; clean up when the job finishes", "busy": true}` after the wait, `502` a reasoning row that left nothing
+  usable (see above), `503` `text_model_not_found: <path>`, `500` on a generation error, and **`507`** when the
+  VRAM does not fit: `{error: "vram_insufficient", need_mb, free_mb,
   holders: [{name, mb}], message, detail?}` where `message` is the card's #44d copy (`Not enough VRAM to load
   the clean-up model. Whisper holds 1.5 GB of this card's 8.0 GB.`). On a `swap` card whose free VRAM cannot be
   read (`nvidia-smi` timed out, a ggml allocation failure would abort the process) it is also 507, with
@@ -1629,17 +1739,26 @@ volume), never the Hugging Face cache.
   **any** way out except the rename — cancel, a network error, a full disk, a short or over-long body, a
   checksum mismatch — deletes the `.part`: no gigabytes left behind. A mismatch, a short file or a missing file
   leaves no marker and reports `failed`; `cancel` closes the stream and reports `cancelled`. One download at a
-  time; a retry skips the shards this process already fetched and verified (the 7B has two).
-- **Refusals:** the 7B is refused below 16 000 MB total with `409 {"error": "7B needs 16 GB VRAM — this card has
-  12.0 GB.", "refused": true}` (the card's own wording); a card whose memory cannot be read is not refused.
-  `DELETE` holds the GPU lock for its loaded-re-check plus `rmtree` (at most `TEXT_DELETE_WAIT_S`, 2 s, then
-  409) so it cannot pull a GGUF out from under a load; it answers 409 while the model is loaded (`unload it
-  first`) or downloading, and 500 (never a fake `ok`) when the volume is read-only. Removing a model resets the
-  download row to `idle`.
-- **Storage:** `TEXT_MODELS_DIR` (default `/models/text`); `TEXT_MODEL` picks the default row (3B by default);
-  `TEXT_N_CTX` the context (8192/16384/32768, anything else is ignored with one warning and 16384 is used);
+  time; a retry skips the files this process already fetched and verified.
+- **Refusals (#47):** the gate is **per row**, on that row's own `min_total_mb`, with the row's **label** in the
+  sentence: `<label> needs at least <N> GB VRAM — this card has <X.X> GB.`, e.g.
+  `409 {"error": "qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB.", "refused": true}`.
+  Every row below its own floor is refused (the 2B on a 4 GB card too:
+  `… needs at least 6 GB VRAM — this card has 4.0 GB.`); a card
+  whose memory cannot be read is not refused. `DELETE` holds the GPU lock for its loaded-re-check plus `rmtree`
+  (at most `TEXT_DELETE_WAIT_S`, 2 s, then 409) so it cannot pull a GGUF out from under a load; it answers 409
+  while the model is loaded (`unload it first`) or downloading, and 500 (never a fake `ok`) when the volume is
+  read-only. Removing a model resets the download row to `idle`.
+- **Storage:** `TEXT_MODELS_DIR` (default `/models/text`); `TEXT_MODEL` picks the default row (`3.5-2b` by
+  default; any key, label, id or retired name resolves through the alias table); `TEXT_N_CTX` the startup context
+  (one of 8192/16384/32768, anything else is ignored with one warning and 16384 is used);
   `TEXT_MIN_TOTAL_MB`/`TEXT_TIGHT_TOTAL_MB`/`TEXT_LARGE_TOTAL_MB`/`TEXT_HEADROOM_MB`/`TEXT_RUNTIME_RESERVE_MB`
   override the bands; `TEXT_IDLE_UNLOAD_MIN` (5) the idle unload.
+- **Batch size on a reasoning row (open):** `text_model.safe_batch_chars` is computed for a **non**-reasoning row
+  (`safe_input_chars(..., requires_strip=False)`), and the worker publishes no strip-aware figure. A row with
+  `requires_strip: true` must be batched to 60 % of it (`STRIP_INPUT_FACTOR`) **and** must ask for at most the
+  halved reply ceiling, or the worker answers 413 at a small context (at 8K a 6 000-character batch leaves
+  2 348 reply tokens against the 4 024 the clean-up asks for). No client does this yet.
 
 ## Line editing + suggestions (P3.8 S6, backend built 2026-10-23; UI = design changes 39/40)
 One transcript line can be corrected in place. **Only a finished job's original transcript is editable**:
@@ -2245,7 +2364,7 @@ curl -fsSL http://192.168.1.50:8010/api/worker/install.sh | sh -s -- \
   or state file would still be sent to the builder — run it before publishing, together with
   `python3 scripts/check_build_context.py --self-test`.
 
-Published: `mohamedelsiddig/whisper-asr-cuda-worker:latest` and `:2026-10-28-slim`, digest `sha256:4e8e315de6c8c49092b669471c177ac0895b9cb488b0de8c70a7cc84c17069e5` (6.12 GB uncompressed, 3.21 GB compressed, linux/amd64; the 10.5 GB `:2026-10-28` full image was deleted from the registry on 2026-10-28). The built-in text model's CUDA kernels are compiled for **sm_89** only, so a worker on another GPU family needs that image rebuilt **on the build host** (only it has `whisper-asr:cuda`) with that `CMAKE_CUDA_ARCHITECTURES`, then pushed again. No models, `.env` or data are baked in: `/models` holds only the empty `text/` volume directory and weights download at runtime. The app image is not published.
+Published: `mohamedelsiddig/whisper-asr-cuda-worker:latest` and `:2026-10-28-slim`, digest `sha256:4e8e315de6c8c49092b669471c177ac0895b9cb488b0de8c70a7cc84c17069e5` (6.12 GB uncompressed, 3.21 GB compressed, linux/amd64; the 10.5 GB `:2026-10-28` full image was deleted from the registry on 2026-10-28). The built-in text model's CUDA kernels are compiled for **sm_89** (Ada) only: `worker/cuda/Dockerfile.api` takes `--build-arg CUDA_ARCHS=` / compose `${CUDA_ARCHS:-89}`, and `worker/agent/install.sh` reads the card's compute capability (`nvidia-smi --query-gpu=compute_cap`) and builds with it, so a non-Ada worker machine compiles its own image (it needs `whisper-asr:cuda`, i.e. `worker/cuda/Dockerfile.base`) instead of a multi-arch one being published; Whisper runs on any NVIDIA card, only the built-in clean-up needs matching kernels. No models, `.env` or data are baked in: `/models` holds only the empty `text/` volume directory and weights download at runtime. The app image is not published.
 
 Refused **before** any command is shown, because the other machine could never call back:
 - `409` app published on loopback only (`APP_BIND` is `127.0.0.1`/`localhost` and the request did not come
@@ -2395,7 +2514,7 @@ POSIX `sh`, `set -eu`. Flags: `--code`, `--app`, `--repo DIR`, `--port N`, `--im
   so a fresh machine cannot build it and must be given `--image <published worker image>` — without either it
   gets one sentence naming `--image` instead of a half-done install, and with `--image` nothing is built here.
   Until the app knows the published tag, the owner adds `--image` to the printed command by hand:
-  Published: `mohamedelsiddig/whisper-asr-cuda-worker:latest` and `:2026-10-28-slim`, digest `sha256:4e8e315de6c8c49092b669471c177ac0895b9cb488b0de8c70a7cc84c17069e5` (6.12 GB uncompressed, 3.21 GB compressed, linux/amd64; the 10.5 GB `:2026-10-28` full image was deleted from the registry on 2026-10-28). The built-in text model's CUDA kernels are compiled for **sm_89** only, so a worker on another GPU family needs that image rebuilt **on the build host** (only it has `whisper-asr:cuda`) with that `CMAKE_CUDA_ARCHITECTURES`, then pushed again. No models, `.env` or data are baked in: `/models` holds only the empty `text/` volume directory and weights download at runtime. The app image is not published.
+  Published: `mohamedelsiddig/whisper-asr-cuda-worker:latest` and `:2026-10-28-slim`, digest `sha256:4e8e315de6c8c49092b669471c177ac0895b9cb488b0de8c70a7cc84c17069e5` (6.12 GB uncompressed, 3.21 GB compressed, linux/amd64; the 10.5 GB `:2026-10-28` full image was deleted from the registry on 2026-10-28). The built-in text model's CUDA kernels are compiled for **sm_89** (Ada) only: `worker/cuda/Dockerfile.api` takes `--build-arg CUDA_ARCHS=` / compose `${CUDA_ARCHS:-89}`, and `worker/agent/install.sh` reads the card's compute capability (`nvidia-smi --query-gpu=compute_cap`) and builds with it, so a non-Ada worker machine compiles its own image (it needs `whisper-asr:cuda`, i.e. `worker/cuda/Dockerfile.base`) instead of a multi-arch one being published; Whisper runs on any NVIDIA card, only the built-in clean-up needs matching kernels. No models, `.env` or data are baked in: `/models` holds only the empty `text/` volume directory and weights download at runtime. The app image is not published.
   The image itself carries no `.env`, model weights, recordings or transcripts (`scripts/check_build_context.py`).
   The ready callback waits **60 s** (the app verifies the worker from its side first, W2), every other callback
   25 s. The issued token is passed to `curl` as a header argument, so it is visible to `ps` on that machine for

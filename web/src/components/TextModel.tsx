@@ -29,10 +29,19 @@ import {
   activeContext,
   builtinFromResponse,
   canDownload,
+  chipFor,
   contextChoices,
   contextNote,
+  ctxCustomLabel,
+  ctxFit,
+  ctxInRange,
+  ctxLabel,
+  ctxRange,
+  ctxRangeSentence,
+  ctxRangeText,
+  ctxRefusalText,
   ctxOptionLabel,
-  disabledModelReason,
+  distillNote,
   downloadFailure,
   downloadLine,
   downloadPercent,
@@ -43,12 +52,17 @@ import {
   isResident,
   isVramShort,
   looksLikeTextState,
-  modelDisabledReason,
+  migrationLine,
   modelFacts,
+  modelMissingLine,
   modelStatusWord,
+  optionLabel,
   primaryModel,
+  reasonLines,
+  residentCostLine,
   runningContext,
   runtimeErrorText,
+  savedRow,
   unavailableReason,
   verdictLine,
   whisperLine,
@@ -67,6 +81,8 @@ import { builtinCancelDownload, builtinDownload, builtinTest, normaliseTest } fr
  */
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** A plain JSON object — an error body the panel can read fields from, never an array or a string. */
+const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 function Dot({ state }: { state: "ok" | "off" | "na" }) {
   return <span className={`tmdot ${state}`} aria-hidden="true" />;
@@ -159,6 +175,8 @@ export function TextModelCard() {
   const [saveErr, setSaveErr] = useState<{ patch: TextModelPatch; text: string } | null>(null);
   /** The last save's own sentence, so the Built-in panel can show `quiet` failures in its own row. */
   const lastSaveError = useRef<string | null>(null);
+  /** 47g: the same failure's status and parsed body — a worker 507's numbers and message, never a bare code. */
+  const lastSaveFailure = useRef<{ status: number; message: string; body: Record<string, unknown> | null } | null>(null);
   const alive = useRef(true);
   /** When this card last read `/api/textmodel` itself: its own answer is fresher than a residency beat. */
   const lastOwnRead = useRef(0);
@@ -240,6 +258,7 @@ export function TextModelCard() {
     if (optimistic) setState((cur) => (cur ? { ...cur, ...optimistic } : cur));
     setSaveErr(null);
     lastSaveError.current = null;
+    lastSaveFailure.current = null;
     setTested(null);
     setBusy(true);
     const run = saveChain.current.then(async (): Promise<boolean> => {
@@ -256,6 +275,10 @@ export function TextModelCard() {
       } catch (e) {
         if (!alive.current) return false;
         lastSaveError.current = errText(e);
+        lastSaveFailure.current =
+          e instanceof ApiError
+            ? { status: e.status, message: e.message, body: isRec(e.body) ? e.body : null }
+            : null;
         // A superseded save never puts its old value back: the newer answer is what the card shows.
         if (ticket === saveLatest.current) setState((cur) => (cur ? { ...cur, ...before } : cur));
         if (!quiet) setSaveErr({ patch, text: `Couldn't save the text model. ${lastSaveError.current}` });
@@ -275,6 +298,24 @@ export function TextModelCard() {
     if (!b) return "The built-in model is not available on this card.";
     const ok = await save(patch, optimistic ? { builtin: { ...b, ...optimistic } } : undefined, true);
     return ok ? null : (lastSaveError.current ?? "Couldn't save the built-in model.");
+  }
+
+  /**
+   * 47g: the Context row's typed value. Same serialised PUT, but the answer keeps the status and the body —
+   * a 507's sentence and numbers are what the panel offers both ways out with, and a 422 stays a field error.
+   */
+  async function saveCtx(nCtx: number): Promise<CtxSaveResult> {
+    const b = state?.builtin;
+    if (!b) return { ok: false, status: null, message: "The built-in model is not available on this card.", body: null };
+    const ok = await save({ builtin_n_ctx: nCtx }, { builtin: { ...b, nCtxSaved: nCtx } }, true);
+    if (ok) return { ok: true, status: null, message: null, body: null };
+    const f = lastSaveFailure.current;
+    return {
+      ok: false,
+      status: f?.status ?? null,
+      message: f?.message ?? lastSaveError.current,
+      body: f?.body ?? null,
+    };
   }
 
   /** Re-read the card's own state, without the loading state or a probe (Refresh / download progress). */
@@ -712,7 +753,9 @@ export function TextModelCard() {
               builtin={state.builtin}
               testError={currentTest && !currentTest.ok ? currentTest.error : null}
               busy={busy}
+              gpuBusy={gpuBusy}
               onPatch={saveBuiltin}
+              onSaveCtx={saveCtx}
               onAction={runBuiltinAction}
               onPickSource={(id) => void pickSource(id)}
             />
@@ -860,12 +903,26 @@ export function TextModelCard() {
 
 // ---------------------------------------------------------------------------------------- Built-in panel
 
+/**
+ * What saving a typed context answered (#47g). A worker 507 keeps the old context and needs the two ways
+ * out; the app's own 422 is a field error inside the panel. Both carry the numbers the sentence quotes.
+ */
+interface CtxSaveResult {
+  ok: boolean;
+  status: number | null;
+  message: string | null;
+  body: Record<string, unknown> | null;
+}
+
 interface BuiltinPanelProps {
   builtin: BuiltinState | null;
   /** The last Test's sentence when it failed: a worker 507 is the card's red block, not only the footer ✗. */
   testError: string | null;
   busy: boolean;
+  /** The GPU is transcribing: a Remove/Download would 409 or queue, so the card greys those actions. */
+  gpuBusy: boolean;
   onPatch: (patch: BuiltinPatch, optimistic?: Partial<BuiltinState>) => Promise<string | null>;
+  onSaveCtx: (nCtx: number) => Promise<CtxSaveResult>;
   onAction: (run: () => Promise<unknown>) => Promise<string | null>;
   onPickSource: (id: TextModelSource) => void;
 }
@@ -890,7 +947,7 @@ const confirmSubject = (b: BuiltinState) => `${b.band}|${b.model}|${b.unloadWhis
  * is a real checkbox that asks before it is turned off, and the Context options carry the worker's measured
  * KV cost. Nothing here costs anything until Download or the header's Test is pressed.
  */
-function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSource }: BuiltinPanelProps) {
+function BuiltinPanel({ builtin, testError, busy, gpuBusy, onPatch, onSaveCtx, onAction, onPickSource }: BuiltinPanelProps) {
   const [confirmOff, setConfirmOff] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -902,6 +959,16 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
   /** The `confirmSubject` the question was asked against; null when nothing is open. */
   const confirmAsked = useRef<string | null>(null);
   const confirmNow = builtin ? confirmSubject(builtin) : null;
+  /** 47g: the `Custom…` panel — closed, open (its own number field), with the applied value untouched. */
+  const [ctxOpen, setCtxOpen] = useState(false);
+  /** The number in `K`, exactly as typed: never clamped, never rounded here (the app snaps on save). */
+  const [ctxDraft, setCtxDraft] = useState("");
+  /** The app's own 422 (a value outside the range): a field error inside the panel, not the red block. */
+  const [ctxFieldError, setCtxFieldError] = useState<string | null>(null);
+  /** A worker 507: the saved context did not move, and the two ways out are offered beside the row. */
+  const [ctxRefused, setCtxRefused] = useState<{ text: string; previous: number | null } | null>(null);
+  const [ctxSaving, setCtxSaving] = useState(false);
+  const ctxSelectRef = useRef<HTMLSelectElement | null>(null);
 
   /**
    * A Refresh, a download poll, a save's answer or another tab can replace `builtin` under an open confirm:
@@ -938,7 +1005,12 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
   const room = builtin.band === "room";
   const gpu = gpuLabel(builtin);
   const verdict = verdictLine(builtin);
-  const model = primaryModel(builtin);
+  /**
+   * 47a: the row the **saved** choice names, strictly. When the payload lists no such key the select keeps the
+   * owner's choice and the row-level lines are omitted — `primaryModel` is never shown as if it were saved.
+   */
+  const model = savedRow(builtin);
+  const savedKey = builtin.model || model?.key || "";
   const phase = model ? downloadPhase(model) : "idle";
   const pct = model ? downloadPercent(model.download) : null;
   /**
@@ -958,7 +1030,16 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
    */
   const statusWord = model ? modelStatusWord(model, builtin.loaded) : "";
   const modelResident = !!model && isResident(model, builtin.loaded);
-  const sevenb = disabledModelReason(builtin);
+  /** 47c: one line per cause (never one per row), and the chip describes the **selected** row only (47b). */
+  const reasons = reasonLines(builtin);
+  const chip = model ? chipFor(model) : null;
+  const distill = model ? distillNote(model) : null;
+  /** 47i: a listed row that is not what this card recommends keeps its place and says what it costs. */
+  const costLine = model ? residentCostLine(model, builtin) : null;
+  const migrated = model ? migrationLine(builtin, model) : null;
+  /** #47 follow-up: the saved key is no longer offered by this worker (the select keeps it selected). */
+  const missing = modelMissingLine(builtin);
+  const unverified = !!model && (model.allowed === false || model.unverifiedOnCard);
   const facts = model ? modelFacts(model, builtin) : "";
   const choices = contextChoices(builtin);
   const ctxNow = activeContext(builtin);
@@ -971,6 +1052,26 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
     builtin.contextPending && ctxRunning != null && choices.some((o) => o.nCtx === ctxRunning) ? ctxRunning : ctxNow;
   /** W2: the saved context the worker has not applied is said in words, never shown as if it were running. */
   const ctxNote = contextNote(builtin);
+  /**
+   * 47g: a context the presets do not carry (a typed one the worker accepted) is its own option — the
+   * applied value is never hidden behind `Custom…`.
+   */
+  const ctxCustom = ctxShown != null && !choices.some((o) => o.nCtx === ctxShown) ? ctxShown : null;
+  const ctxLimits = ctxRange(builtin);
+  const ctxPanelOpen = ctxOpen;
+  const ctxTyped = ctxDraft.trim() === "" ? NaN : Number(ctxDraft) * 1024;
+  const ctxValid = ctxInRange(builtin, ctxTyped);
+  /**
+   * Review W5: the verdict is a **free-VRAM-with-unload** one (the worker's 507 basis), never the card's
+   * total — and with no readable free figure the card gives no verdict and never disables on a guess.
+   */
+  const ctxEst = model && ctxValid ? ctxFit(model, builtin, ctxTyped) : null;
+  const ctxOverCard = !!ctxEst?.over;
+  /**
+   * 47g + review: `Apply` also waits for an idle GPU — the worker reloads the model on that save, which a
+   * running transcription would turn into the same 409 the row's Remove already greys for.
+   */
+  const ctxCanApply = ctxValid && !ctxOverCard && !ctxSaving && !busy && !gpuBusy;
   /** S1: a Python traceback becomes the owner's sentence, with the raw text kept as the tooltip. */
   const runtimeAlert = runtimeErrorText(builtin.runtime?.error);
   const effectiveOn = builtin.unloadWhisper ?? builtin.unloadDefault ?? !room;
@@ -1062,15 +1163,25 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
         {statusWord}
       </span>
     ) : phase === "downloading" ? (
-      <button type="button" className="btn sm" disabled={acting === "cancel"} onClick={() => void cancel()}>
+      <button type="button" className="btn sm" disabled={acting === "cancel" || gpuBusy} onClick={() => void cancel()}>
         {acting === "cancel" ? "Cancelling…" : "Cancel"}
       </button>
     ) : phase === "failed" ? (
-      <button type="button" className="btn sm" disabled={acting === "download" || busy} onClick={() => void download()}>
+      <button
+        type="button"
+        className="btn sm"
+        disabled={acting === "download" || busy || gpuBusy}
+        onClick={() => void download()}
+      >
         Retry download
       </button>
     ) : !model.installed ? (
-      <button type="button" className="btn sm" disabled={acting === "download" || busy} onClick={() => void download()}>
+      <button
+        type="button"
+        className="btn sm"
+        disabled={acting === "download" || busy || gpuBusy}
+        onClick={() => void download()}
+      >
         {acting === "download" ? "Starting…" : "Download"}
       </button>
     ) : (
@@ -1079,26 +1190,81 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
           <Dot state={modelResident ? "ok" : "off"} />
           {statusWord}
         </span>
-        {modelResident ? (
+        {modelResident && (
           // 26 Oct 2026: the resident clean-up model can be released without losing its files.
           <button type="button" className="btn sm" disabled={!!acting || busy} onClick={() => void unloadModel()}>
             {acting === "unload" ? "Unloading…" : "Unload"}
-          </button>
-        ) : anyDownloading ? (
-          <span className="sub tmsub">Wait for the download to finish.</span>
-        ) : (
-          <button
-            type="button"
-            className="btn sm ghost danger"
-            disabled={!!acting || busy}
-            onClick={() => setConfirmRemove(true)}
-          >
-            Remove from disk
           </button>
         )}
       </>
     )
   ) : null;
+
+  /**
+   * 47f: the quiet destructive action at the right end of the row. It only exists while the model is on disk;
+   * while it is in memory the slot above carries `Unload` and this one is greyed with the honest line; while
+   * a download runs — or the GPU is transcribing — the worker would answer 409, so it waits.
+   */
+  const removeBlocked = !model || !model.installed || !downloadable
+    ? null
+    : modelResident
+      ? "In memory — unload it to remove it."
+      : anyDownloading || phase === "downloading"
+        ? "Wait for the download to finish."
+        : null;
+  const removeAction =
+    model && model.installed && downloadable ? (
+      <button
+        type="button"
+        className="btn sm rmbtn"
+        disabled={!!removeBlocked || !!acting || busy || gpuBusy}
+        title={gpuBusy ? "The GPU is transcribing right now." : removeBlocked ?? undefined}
+        onClick={() => setConfirmRemove(true)}
+      >
+        Remove from disk
+      </button>
+    ) : null;
+
+  /** 47g: open the typed-context panel, prefilled with a value in `K` (the current context by default). */
+  function openCtx(prefill?: number | null) {
+    const nCtx = prefill ?? ctxShown ?? ctxNow ?? null;
+    setCtxDraft(nCtx != null ? String(Math.round(nCtx / 1024)) : "");
+    setCtxFieldError(null);
+    setCtxRefused(null);
+    setCtxOpen(true);
+  }
+
+  function closeCtx() {
+    setCtxOpen(false);
+    setCtxFieldError(null);
+    // Focus goes back to the select that opened the panel (never lost in a closing row).
+    requestAnimationFrame(() => ctxSelectRef.current?.focus());
+  }
+
+  /**
+   * 47g: apply a typed context. The numbers are never corrected here — the app checks the range, the worker
+   * has the last word. A 507 means the saved value did not move, so the row keeps the old context and the two
+   * ways out are offered; the app's own 422 stays a field error inside the panel.
+   */
+  async function applyCtx() {
+    if (!ctxCanApply || !builtin) return;
+    setCtxSaving(true);
+    setCtxFieldError(null);
+    const previous = ctxShown ?? ctxNow ?? null;
+    const r = await onSaveCtx(Math.round(ctxTyped));
+    setCtxSaving(false);
+    if (r.ok) {
+      setCtxOpen(false);
+      requestAnimationFrame(() => ctxSelectRef.current?.focus());
+      return;
+    }
+    if (r.status === 507) {
+      setCtxOpen(false);
+      setCtxRefused({ text: ctxRefusalText(r.message, r.body, builtin), previous });
+      return;
+    }
+    setCtxFieldError(r.message ?? "That context could not be saved.");
+  }
 
   return (
     <>
@@ -1113,30 +1279,38 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
           <>
             <dt><label htmlFor="tm-bi-model">Model</label></dt>
             <dd>
-              {model && (
+              {savedKey && (
                 <select
                   id="tm-bi-model"
                   className="sel"
-                  value={model.key}
+                  value={savedKey}
                   disabled={busy}
                   onChange={(e) => {
                     const key = e.target.value;
-                    if (key !== model.key) void apply({ builtin_model: key }, { model: key });
+                    if (key !== savedKey) void apply({ builtin_model: key }, { model: key });
                   }}
                 >
-                  {builtin.models.map((m) => {
-                    const reason = modelDisabledReason(m);
-                    return (
-                      <option key={m.key} value={m.key} disabled={!!reason} title={reason ?? undefined}>
-                        {m.label}
-                      </option>
-                    );
-                  })}
+                  {/* 47a: the worker's order, untouched — never sorted, filtered, hidden or disabled here.
+                      A blocked row stays selectable (Q2 = A) and its reason is on the card (47c). */}
+                  {builtin.models.map((m) => (
+                    <option key={m.key} value={m.key} title={m.disabledReason ?? undefined}>
+                      {optionLabel(m)}
+                    </option>
+                  ))}
+                  {/* 47a: the saved key the payload no longer lists keeps its place — never silently changed. */}
+                  {savedKey && !builtin.models.some((m) => m.key === savedKey) && (
+                    <option value={savedKey}>{savedKey}</option>
+                  )}
                 </select>
               )}
+              {chip && <span className={`pill p47chip ${chip.tone}`}>{chip.text}</span>}
               {slot}
+              {removeAction}
               {facts && <span className="sub tmsub">{facts}</span>}
-              {sevenb && <span className="sub tmsub">{sevenb}</span>}
+              {costLine && <span className="sub tmsub p47cost">{costLine}</span>}
+              {distill && <span className="sub tmsub p47dist">{distill}</span>}
+              {migrated && <span className="sub tmsub p47keep">{migrated}</span>}
+              {missing && <span className="p47warn" role="status">{missing}</span>}
               {model && downloadNote && !model.installed && (
                 <span className="sub tmsub">{downloadNote}</span>
               )}
@@ -1176,6 +1350,15 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
               {saveError && <span className="merr" role="alert">{saveError}</span>}
               {actionError && <span className="merr" role="alert">{actionError}</span>}
               {result && <span className="sub tmsub" role="status">{result}</span>}
+              {/* 47c / Q2 = A: a blocked row is selectable, and picking one says what that means. */}
+              {unverified && (
+                <span className="p47warn" role="status">Not tested on this card yet — it may be slow or fail.</span>
+              )}
+              {/* 47c: one line per cause — never one per row. */}
+              {reasons.map((line) => (
+                <span key={line} className="sub tmsub p47lim">{line}</span>
+              ))}
+              {removeBlocked && <span className="sub tmsub p47lim">{removeBlocked}</span>}
               {confirmRemove && model && (
                 <div
                   className="confirm tmc"
@@ -1207,12 +1390,19 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
                 <dd>
                   <select
                     id="tm-bi-ctx"
+                    ref={ctxSelectRef}
                     className="sel"
-                    value={ctxShown ?? ""}
+                    value={ctxOpen ? "custom" : String(ctxShown ?? "")}
                     aria-describedby="tm-bi-ctx-note"
                     disabled={busy}
                     onChange={(e) => {
-                      const n = Number(e.target.value);
+                      const v = e.target.value;
+                      // 47g: `Custom…` is a panel, not a saved value — the context the worker runs stays as it is.
+                      if (v === "custom") {
+                        openCtx();
+                        return;
+                      }
+                      const n = Number(v);
                       // The saved preference is what changes (`nCtx` is the worker's running value); compared
                       // with what the row shows, so a pending choice can be re-sent (W2).
                       if (n && n !== ctxShown) void apply({ builtin_n_ctx: n }, { nCtxSaved: n });
@@ -1221,8 +1411,103 @@ function BuiltinPanel({ builtin, testError, busy, onPatch, onAction, onPickSourc
                     {choices.map((o) => (
                       <option key={o.nCtx} value={o.nCtx}>{ctxOptionLabel(o)}</option>
                     ))}
+                    {/* 47g: an applied typed value is its own option; `Custom…` stays last so choosing it can
+                        always re-open the panel (even while the custom value is the one selected). */}
+                    {ctxCustom != null && (
+                      <option value={ctxCustom}>
+                        {model ? ctxCustomLabel(model, builtin, ctxCustom) : `${ctxLabel(ctxCustom)} (custom)`}
+                      </option>
+                    )}
+                    <option value="custom">Custom…</option>
                   </select>
                   <span id="tm-bi-ctx-note" className="sub tmsub">{ctxNote}</span>
+
+                  {ctxPanelOpen && (
+                    <div className="p47ctx">
+                      <div className="p47ctx-row">
+                        <label htmlFor="tm-bi-ctx-k">Context size</label>
+                        <span className={`num-in${ctxValid ? "" : " bad"}`}>
+                          <input
+                            id="tm-bi-ctx-k"
+                            type="number"
+                            inputMode="numeric"
+                            min={Math.round(ctxLimits.min / 1024)}
+                            max={Math.round(ctxLimits.max / 1024)}
+                            value={ctxDraft}
+                            aria-invalid={ctxValid ? undefined : true}
+                            aria-describedby="tm-bi-ctx-est"
+                            onChange={(e) => {
+                              setCtxDraft(e.target.value);
+                              setCtxFieldError(null);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                void applyCtx();
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                closeCtx();
+                              }
+                            }}
+                          />
+                        </span>
+                        <span className="p47ctx-k">K</span>
+                        <span className="p47ctx-max">{ctxRangeText(builtin)}</span>
+                      </div>
+                      <span
+                        id="tm-bi-ctx-est"
+                        className={`p47ctx-est${!ctxValid || ctxOverCard ? " bad" : ""}`}
+                        role={!ctxValid ? "alert" : undefined}
+                      >
+                        {!ctxValid && ctxDraft.trim() !== ""
+                          ? ctxRangeSentence(builtin)
+                          : ctxEst
+                            ? ctxEst.line
+                            : ctxRangeText(builtin)}
+                      </span>
+                      {/* Review W5: the worker's own 507 shape, under the line, without waiting for the 507. */}
+                      {ctxEst?.message && <span className="p47ctx-need" role="status">{ctxEst.message}</span>}
+                      {ctxEst?.hint && <span className="p47ctx-hint">{ctxEst.hint}</span>}
+                      {ctxFieldError && <span className="merr" role="alert">{ctxFieldError}</span>}
+                      <div className="p47ctx-acts">
+                        <button type="button" className="btn sm" onClick={closeCtx}>Cancel</button>
+                        <button
+                          type="button"
+                          className="btn sm primary"
+                          disabled={!ctxCanApply}
+                          title={gpuBusy ? "The GPU is transcribing right now." : undefined}
+                          onClick={() => void applyCtx()}
+                        >
+                          {ctxSaving ? "Applying…" : "Apply"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 47g: a refused load keeps the old context and offers both ways out. */}
+                  {ctxRefused && (
+                    <div className="p47ctx-fix">
+                      <span className="merr" role="alert">{ctxRefused.text}</span>
+                      <span className="cbtns">
+                        {!room && (
+                          <button
+                            type="button"
+                            className="btn sm primary"
+                            disabled={busy}
+                            onClick={() => {
+                              setCtxRefused(null);
+                              void apply({ unload_whisper: true }, { unloadWhisper: true, risk: false });
+                            }}
+                          >
+                            Turn on Unload Whisper
+                          </button>
+                        )}
+                        <button type="button" className="btn sm" onClick={() => openCtx(ctxRefused.previous)}>
+                          Use a smaller context
+                        </button>
+                      </span>
+                    </div>
+                  )}
                 </dd>
               </>
             )}

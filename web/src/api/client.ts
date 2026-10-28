@@ -7,6 +7,11 @@ export class ApiError extends Error {
     message: string,
     /** The backend's own `detail` / `error` string when the body carried one (change 39: a 4xx line save). */
     public detail: string | null = null,
+    /**
+     * The parsed error body, when the caller needs a field the sentence does not carry (#47g: a 507's
+     * `n_ctx` / `peak_mb` / the numbers its sentence quotes). `null` for an empty or non-JSON body.
+     */
+    public body: unknown = null,
   ) {
     super(message);
   }
@@ -73,7 +78,7 @@ function messageOf(body: any): string | null {
  * Read an error response once: the sentence (as before) plus the backend's plain `detail`/`error` string,
  * which a 4xx keeps for its own copy (a refused line save says why).
  */
-async function readError(res: Response): Promise<{ message: string; detail: string | null }> {
+async function readError(res: Response): Promise<{ message: string; detail: string | null; body: unknown }> {
   let body: any = null;
   try {
     body = await res.json();
@@ -81,7 +86,7 @@ async function readError(res: Response): Promise<{ message: string; detail: stri
     /* not json */
   }
   const detail = typeof body?.detail === "string" ? body.detail : typeof body?.error === "string" ? body.error : null;
-  return { message: messageOf(body) ?? `${res.status} ${res.statusText || "request failed"}`, detail };
+  return { message: messageOf(body) ?? `${res.status} ${res.statusText || "request failed"}`, detail, body };
 }
 
 async function errorMessage(res: Response): Promise<string> {
@@ -96,7 +101,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const e = await readError(res);
-    throw new ApiError(res.status, e.message, e.detail);
+    throw new ApiError(res.status, e.message, e.detail, e.body);
   }
   authListener?.(false);
   if (res.status === 204) return undefined as T;

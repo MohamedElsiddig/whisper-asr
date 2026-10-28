@@ -27,8 +27,10 @@ import textruntime
 
 OWNER_CARD_MB = 8188                 # the owner's RTX 4070 Laptop: `swap`
 ROOM_CARD_MB = 12282                 # a 12 GB card: `room`
-MODEL = "text-qwen2.5-3b-q4"
-NEED_MB = textmodels.need_mb(MODEL)  # 4567
+MODEL = textmodels.DEFAULT_ID        # the suggested 2B (#47): a plain, non-reasoning model
+NINE_ID = "text-qwen3.5-9b-q4"       # the largest row: needs the 12 GB band
+REASONING_ID = "text-qwen3.8-4b-q4"  # a community distill: writes a thinking block (`requires_strip`)
+NEED_MB = textmodels.need_mb(MODEL)  # 4218 at the 16K default
 
 
 def sparse(path: Path, size: int) -> None:
@@ -139,6 +141,7 @@ class GenerateTest(TextModelTestBase):
         self.assertGreaterEqual(body["sec"], 0)
         self.assertIs(body["evicted_whisper"], True)         # swap band: Whisper stepped aside
         self.assertIs(body["risk"], False)
+        self.assertIs(body["stripped"], False)               # a plain model: nothing to strip
         self.assertEqual(self.cache.unloads, [(None, "text model (#44 unload_whisper)")])
         self.assertEqual(self.events[0], ("load", MODEL))
         self.assertEqual(self.events[1][2], [{"role": "system", "content": "fix this"},
@@ -186,16 +189,15 @@ class GenerateTest(TextModelTestBase):
         self.assertEqual(self.events[1][3], 64)
 
     def test_switching_the_text_model_unloads_the_previous_one(self):
-        seven = "text-qwen2.5-7b-q4"
         self.install(MODEL)
-        self.install(seven)
+        self.install(NINE_ID)
         self.card, self.free_mb = 24576, 20000
         with patch.object(server, "TEXT_RUNTIME", self.runtime):
-            self.runtime.load(MODEL)                        # pretend the 3B is resident
-            status, body = self.call({"system": "s", "user": "u", "model": seven})
+            self.runtime.load(MODEL)                        # pretend the 2B is resident
+            status, body = self.call({"system": "s", "user": "u", "model": "3.5-9b"})
         self.assertEqual(status, 200)
-        self.assertEqual(body["model"], seven)
-        self.assertEqual(self.runtime.stats()["model"], seven)   # only one GGUF resident, ever
+        self.assertEqual(body["model"], NINE_ID)
+        self.assertEqual(self.runtime.stats()["model"], NINE_ID)   # only one GGUF resident, ever
 
     # ---------------------------------------------------------------- errors
     def test_vram_short_is_507_with_the_44d_copy(self):
@@ -461,11 +463,119 @@ class GenerateTest(TextModelTestBase):
         self.assertIs(block["supported"], True)
 
 
-class ContextTest(TextModelTestBase):
-    """`POST /text/context` (#44f): the console's Context selector, end to end on the worker.
+class ReasoningModelTest(TextModelTestBase):
+    """The 3.8 distills (#47): a thinking block is generated before the answer, so it is dropped here.
 
-    Changing it must really change what the next clean-up runs with — the card promises "Changing the context
-    reloads the model" — and it must never be ignored silently or accepted mid-transcription.
+    Approved copy from `p47-registry-decisions.md`: a reply that is only thinking is a 502 naming the model,
+    never a transcript line full of reasoning text. The route, not the runtime, answers 502.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.install(REASONING_ID)
+        self.install(MODEL)                     # the plain model, for the "same request" comparison
+        self.label = textmodels.get(REASONING_ID).label
+
+    def reply(self, text):
+        def generator(model, messages, max_tokens):
+            self.events.append(("generate", model["fake"], messages, max_tokens))
+            return text
+        self.runtime._generator = generator
+
+    def test_the_thinking_block_is_dropped_from_a_usable_reply(self):
+        self.reply("<think\nweigh the names\n</think>\n[1] cleaned text\n[2] more")
+        status, body = self.call({"system": "s", "user": "u", "model": REASONING_ID})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["text"], "[1] cleaned text\n[2] more")
+        self.assertIs(body["stripped"], True)
+
+    def test_answering_with_only_its_thinking_is_502(self):
+        self.reply("<think>I cannot decide</think>")
+        status, body = self.call({"system": "s", "user": "u", "model": REASONING_ID})
+        self.assertEqual(status, 502)
+        self.assertEqual(set(body), {"error"})                    # the approved sentence, nothing else
+        self.assertIn(self.label, body["error"])
+        self.assertIn("Pick a non-reasoning clean-up model", body["error"])
+
+    def test_only_a_leading_block_is_a_block(self):
+        """A `<think` inside the answer is content (an HTML transcript), never a marker: nothing is cut."""
+        self.reply("[1] we discussed the <think tag in HTML\n[2] and it is not closed")
+        status, body = self.call({"system": "s", "user": "u", "model": REASONING_ID})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["text"], "[1] we discussed the <think tag in HTML\n[2] and it is not closed")
+        self.assertIs(body["stripped"], False)                    # nothing was removed, and we say so
+
+    def test_plain_text_on_a_reasoning_row_is_not_reported_as_stripped(self):
+        """`requires_strip` is a capability, not a claim: a reply with no block gets `stripped: false`."""
+        self.reply("[1] polished line\n[2] another")
+        status, body = self.call({"system": "s", "user": "u", "model": REASONING_ID})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["text"], "[1] polished line\n[2] another")
+        self.assertIs(body["stripped"], False)
+
+    def test_an_unterminated_leading_block_with_nothing_left_is_502(self):
+        self.reply("<think\nstill weighing the names, never closing")
+        status, body = self.call({"system": "s", "user": "u", "model": REASONING_ID})
+        self.assertEqual(status, 502)
+        self.assertEqual(set(body), {"error"})
+        self.assertIn(self.label, body["error"])
+
+    def test_a_numbered_line_before_a_stray_tag_keeps_that_line(self):
+        """An unterminated `<think` after real output is content: the whole answer, `[1]` included, survives."""
+        text = "[1] kept line\n[2] more\n<think\nnever closed"
+        self.reply(text)
+        status, body = self.call({"system": "s", "user": "u", "model": REASONING_ID})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["text"], text)
+        self.assertIn("[1] kept line", body["text"])
+        self.assertIs(body["stripped"], False)
+
+    def test_strip_thinking_reports_whether_it_removed_anything(self):
+        """The runtime's own contract: `(text, stripped)` for the route, `strip_thinking` kept for callers."""
+        self.assertEqual(textruntime.strip_thinking_ex("[1] ok"), ("[1] ok", False))
+        self.assertEqual(textruntime.strip_thinking_ex("  <THINK>weighing</THINK>\n[1] ok"),
+                         ("[1] ok", True))                     # the tag name is case-insensitive
+        self.assertEqual(textruntime.strip_thinking_ex("<think>a</thinking>\n\n[1] ok"), ("[1] ok", True))
+        # a bare `Thinking:` has no reliable delimiter: it is not a block, so nothing is claimed
+        prose = "Thinking: I should keep the [1] line\n[1] kept"
+        self.assertEqual(textruntime.strip_thinking_ex(prose), (prose, False))
+        # the compatibility wrapper keeps returning just the text
+        self.assertEqual(textruntime.strip_thinking("<think>a</think>\n[1] ok"), "[1] ok")
+        with self.assertRaises(textruntime.StripFailed):
+            textruntime.strip_thinking_ex("<think>only thinking")
+
+    def test_an_empty_reply_is_502_with_the_models_name(self):
+        self.reply("   \n  ")
+        status, body = self.call({"system": "s", "user": "u"})
+        self.assertEqual(status, 502)
+        self.assertEqual(set(body), {"error"})
+        self.assertEqual(body["error"],
+                         f"{textmodels.get(MODEL).label} answered with no text — "
+                         f"try another clean-up model.")
+
+    def test_a_reasoning_model_gets_half_the_reply_room(self):
+        """The thinking is generated into the same window, so only half the free room is a reply budget."""
+        user = "x" * 6000
+        n_ctx = self.runtime.n_ctx
+        plain = textruntime.max_reply_tokens("", user, n_ctx)
+        strip = textruntime.max_reply_tokens("", user, n_ctx, requires_strip=True)
+        self.assertEqual(strip, int(plain * textruntime.STRIP_REPLY_SHARE))
+        status, body = self.call({"system": "", "user": user, "max_tokens": strip + 1,
+                                  "model": REASONING_ID})
+        self.assertEqual(status, 413)
+        self.assertIn(f"leaves {strip} tokens", body["error"])
+        # the same request on a plain model is accepted: the budget is per row, not global
+        self.reply("[1] ok")
+        status, _body = self.call({"system": "", "user": user, "max_tokens": strip + 1})
+        self.assertEqual(status, 200)
+
+
+class ContextTest(TextModelTestBase):
+    """`POST /text/context` (#44f, #47g): the console's Context select and its `Custom…` field.
+
+    Any whole 256-token block from 8K to 64K is accepted, a typed value is snapped **down** (never clamped),
+    a value the card cannot hold is a 507 that keeps the old context, and an unchanged re-push is never
+    refused — the app sends its saved choice again after every restart.
     """
 
     def post_ctx(self, body):
@@ -478,10 +588,13 @@ class ContextTest(TextModelTestBase):
         status, body = self.post_ctx({"n_ctx": 8192})
         self.assertEqual(status, 200, body)
         self.assertEqual(body["n_ctx"], 8192)
+        self.assertEqual(body["requested"], 8192)
+        self.assertIs(body["snapped"], False)
         self.assertEqual(body["previous_n_ctx"], textruntime.DEFAULT_N_CTX)
         self.assertIs(body["ok"], True)
         self.assertIs(body["unloaded"], False)              # nothing was loaded: nothing to drop
         self.assertEqual(self.runtime.n_ctx, 8192)
+        self.assertNotIn("message", body)                   # only a snapped value explains itself
         block = body["text_model"]
         self.assertEqual(block["n_ctx"], 8192)
         self.assertEqual(block["runtime"]["n_ctx"], 8192)
@@ -490,6 +603,25 @@ class ContextTest(TextModelTestBase):
         active = [o for o in block["context_options"] if o["active"]]
         self.assertEqual([o["n_ctx"] for o in active], [8192])
         self.assertEqual(block["need_mb"], textmodels.need_mb(MODEL, 8192))
+
+    def test_the_whole_range_is_accepted(self):
+        """8K to 64K, not just the three presets: the presets stay the quick picks (#47g)."""
+        for n_ctx in (8192, 8192 + 256, 24576, 32768, 65536):
+            status, body = self.post_ctx({"n_ctx": n_ctx})
+            self.assertEqual(status, 200, (n_ctx, body))
+            self.assertEqual(body["n_ctx"], n_ctx)
+        self.assertEqual(textruntime.CTX_OPTIONS, (8192, 16384, 32768))
+
+    def test_a_typed_value_is_snapped_down_and_says_so(self):
+        status, body = self.post_ctx({"n_ctx": 16400})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["requested"], 16400)
+        self.assertEqual(body["n_ctx"], 16384)              # 64 x 256, never 16640 (clamped up)
+        self.assertIs(body["snapped"], True)
+        self.assertEqual(body["message"], "n_ctx 16400 was snapped down to 16384 (256-token blocks).")
+        self.assertEqual(self.runtime.n_ctx, 16384)
+        # the previous value was already 16 384: nothing was dropped, because nothing really changed
+        self.assertIs(body["unloaded"], False)
 
     def test_a_resident_model_is_dropped_so_the_next_run_really_reloads(self):
         self.install()
@@ -516,13 +648,150 @@ class ContextTest(TextModelTestBase):
         self.assertIs(body["unloaded"], False)
         self.assertTrue(self.runtime.loaded)
 
-    def test_an_unknown_context_is_400_and_changes_nothing(self):
-        for body in ({"n_ctx": 4096}, {"n_ctx": 16385}, {"n_ctx": "16384"}, {"n_ctx": True}, {}):
+    def test_an_unchanged_re_push_is_never_refused_by_the_card(self):
+        """The app re-sends its saved choice after a restart; the card's state at that moment must not block it."""
+        self.free_mb = 50                                   # far too little for a 16K load
+        status, body = self.post_ctx({"n_ctx": textruntime.DEFAULT_N_CTX})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.runtime.n_ctx, textruntime.DEFAULT_N_CTX)
+
+    def test_an_out_of_range_or_non_integer_context_is_400_and_changes_nothing(self):
+        for body in ({"n_ctx": 65537}, {"n_ctx": 8191}, {"n_ctx": 0}, {"n_ctx": -8192},
+                     {"n_ctx": "16384"}, {"n_ctx": 16384.0}, {"n_ctx": True}, {}):
             status, out = self.post_ctx(body)
             self.assertEqual(status, 400, body)
-            self.assertIn("n_ctx must be one of", out["error"])
+            self.assertEqual(out["error"], textmodels.N_CTX_SENTENCE)
         self.assertEqual(self.post_ctx(None)[0], 400)        # no body at all
         self.assertEqual(self.runtime.n_ctx, textruntime.DEFAULT_N_CTX)
+
+    def test_a_context_that_does_not_fit_is_507_and_keeps_the_old_one(self):
+        self.free_mb = 2100                                 # + 1542 MB of Whisper = 3642 MB available
+        self.cache.loaded_models = ["large-v3"]
+        self.cache._holders = [{"name": "large-v3", "mb": 3844}]
+        status, body = self.post_ctx({"n_ctx": 65536})
+        self.assertEqual(status, 507, body)
+        peak = textmodels.peak_mb(MODEL, 65536)             # 4822: the hard check is on the peak (D1)
+        self.assertEqual(set(body), {"error", "detail", "message", "n_ctx", "band", "peak_mb", "need_mb",
+                                     "free_mb", "whisper_mb", "released_mb", "max_fitting_n_ctx",
+                                     "holders"})
+        self.assertEqual(body["n_ctx"], 65536)
+        self.assertEqual(body["band"], "swap")
+        self.assertEqual(body["peak_mb"], peak)
+        self.assertEqual(body["need_mb"], textmodels.need_mb(MODEL, 65536))
+        self.assertEqual(body["free_mb"], 2100)
+        self.assertEqual(body["whisper_mb"], 1542)
+        self.assertEqual(body["released_mb"], 1542)
+        self.assertEqual(body["max_fitting_n_ctx"],
+                         textmodels.max_fitting_n_ctx(MODEL, 2100 + 1542))
+        self.assertEqual([h["name"] for h in body["holders"]], ["large-v3"])
+        self.assertEqual(body["message"],
+                         f"Not enough VRAM for a 64K context: it needs {peak} MB and this card has "
+                         f"{2100 + 1542} MB free after unloading Whisper.")
+        self.assertEqual(body["error"], body["message"])
+        self.assertEqual(body["detail"], body["message"])
+        # nothing changed: no context, no unload
+        self.assertEqual(self.runtime.n_ctx, textruntime.DEFAULT_N_CTX)
+        self.assertEqual(self.cache.unloads, [])
+        # the GPU lock was released, so the next (fitting) change still works
+        status, _body = self.post_ctx({"n_ctx": 8192})
+        self.assertEqual(status, 200)
+
+    def test_a_named_9b_is_costed_with_its_own_peak_on_an_8_gb_card(self):
+        """#47 QA: the runtime's `n_ctx` is global, so the fit must be costed for the row that will load it —
+        the 2B's 4822 MB would accept a 64K context that the 9B's 11744 MB can never hold."""
+        self.free_mb = 2100                                 # + 1542 MB of Whisper = 3642 MB available
+        self.cache.loaded_models = ["large-v3"]
+        self.cache._holders = [{"name": "large-v3", "mb": 3844}]
+        status, body = self.post_ctx({"n_ctx": 65536, "model": "3.5-9b"})
+        self.assertEqual(status, 507, body)
+        peak = textmodels.peak_mb(NINE_ID, 65536)           # 5600 + 6144 KV = 11744
+        self.assertEqual(peak, 11744)
+        self.assertNotEqual(peak, textmodels.peak_mb(MODEL, 65536))     # the 2B would have said 4822
+        self.assertEqual(set(body), {"error", "detail", "message", "n_ctx", "band", "peak_mb", "need_mb",
+                                     "free_mb", "whisper_mb", "released_mb", "max_fitting_n_ctx",
+                                     "holders"})
+        self.assertEqual(body["n_ctx"], 65536)
+        self.assertEqual(body["peak_mb"], peak)
+        self.assertEqual(body["need_mb"], textmodels.need_mb(NINE_ID, 65536))
+        self.assertEqual(body["free_mb"], 2100)
+        self.assertEqual(body["released_mb"], 1542)
+        self.assertEqual(body["max_fitting_n_ctx"],
+                         textmodels.max_fitting_n_ctx(NINE_ID, 2100 + 1542))
+        self.assertEqual([h["name"] for h in body["holders"]], ["large-v3"])
+        self.assertEqual(body["message"],
+                         f"Not enough VRAM for a 64K context: it needs {peak} MB and this card has "
+                         f"{2100 + 1542} MB free after unloading Whisper.")
+        # nothing changed: no context, no unload, no dropped model
+        self.assertEqual(self.runtime.n_ctx, textruntime.DEFAULT_N_CTX)
+        self.assertEqual(self.cache.unloads, [])
+
+    def test_the_fitting_context_is_costed_for_the_named_row_not_the_default(self):
+        self.card, self.free_mb = ROOM_CARD_MB, 7000        # `room`: Whisper's VRAM stays Whisper's
+        status, body = self.post_ctx({"n_ctx": 65536, "model": "3.5-9b"})
+        self.assertEqual(status, 507, body)
+        self.assertEqual(body["max_fitting_n_ctx"], textmodels.max_fitting_n_ctx(NINE_ID, 7000))
+        self.assertNotEqual(body["max_fitting_n_ctx"], textmodels.max_fitting_n_ctx(MODEL, 7000))
+        self.assertEqual(textmodels.max_fitting_n_ctx(MODEL, 7000), textmodels.N_CTX_MAX)
+
+    def test_the_model_may_be_a_row_key_an_id_or_a_bare_size(self):
+        for raw, expected in (("9b", NINE_ID), ("3.5-9b", NINE_ID), ("text-qwen3.8-4b-q4", REASONING_ID),
+                              ("3.8-4b", REASONING_ID), ("qwen3.5-9b-instruct", NINE_ID)):
+            status, body = self.post_ctx({"n_ctx": 8192, "model": raw})
+            self.assertEqual(status, 200, (raw, body))
+            self.assertEqual(body["n_ctx"], 8192)
+            # `max_fitting_n_ctx` answers for the row the caller named, which is what it will load next
+            available = 8000 + 1542                        # free + the Whisper a swap releases
+            self.assertEqual(body["text_model"]["max_fitting_n_ctx"],
+                             textmodels.max_fitting_n_ctx(expected, available), raw)
+
+    def test_an_unknown_model_is_400_with_the_generate_wording(self):
+        status, body = self.post_ctx({"n_ctx": 8192, "model": "nope"})
+        self.assertEqual(status, 400, body)
+        self.assertEqual(body["error"],
+                         f"unknown text model: 'nope'; known: {', '.join(textmodels.MODELS)}")
+        self.assertEqual(self.runtime.n_ctx, textruntime.DEFAULT_N_CTX)
+
+    def test_a_named_model_is_checked_even_when_the_context_does_not_change(self):
+        """The unchanged-value shortcut belongs to the app's re-push (no model named), not to a named row."""
+        self.free_mb = 50                                   # far too little for a 16K 9B load
+        status, _body = self.post_ctx({"n_ctx": textruntime.DEFAULT_N_CTX})
+        self.assertEqual(status, 200)                       # the shortcut still holds without a model
+        status, body = self.post_ctx({"n_ctx": textruntime.DEFAULT_N_CTX, "model": "3.5-9b"})
+        self.assertEqual(status, 507, body)
+        self.assertEqual(body["peak_mb"], textmodels.peak_mb(NINE_ID, textruntime.DEFAULT_N_CTX))
+        self.assertEqual(self.runtime.n_ctx, textruntime.DEFAULT_N_CTX)
+
+    def test_a_room_card_does_not_count_whisper_whose_vram_it_keeps(self):
+        self.card, self.free_mb = ROOM_CARD_MB, 3000        # `room`: Whisper stays resident
+        self.cache.loaded_models = ["large-v3"]
+        status, body = self.post_ctx({"n_ctx": 65536})
+        self.assertEqual(status, 507, body)
+        self.assertEqual(body["band"], "room")
+        self.assertEqual(body["released_mb"], 0)
+        self.assertEqual(body["message"],
+                         f"Not enough VRAM for a 64K context: it needs "
+                         f"{textmodels.peak_mb(MODEL, 65536)} MB and this card has 3000 MB free.")
+
+    def test_an_unreadable_free_figure_is_507_with_the_note(self):
+        with patch.object(modelcache, "free_vram_mb", lambda: None):
+            status, body = self.post_ctx({"n_ctx": 65536})
+        self.assertEqual(status, 507, body)
+        self.assertIsNone(body["free_mb"])
+        self.assertIsNone(body["max_fitting_n_ctx"])
+        self.assertIn("could not be read", body["message"])
+        self.assertEqual(self.runtime.n_ctx, textruntime.DEFAULT_N_CTX)
+
+    def test_the_custom_range_is_published_on_the_block_and_the_runtime(self):
+        _status, body = self.post_ctx({"n_ctx": 8192})
+        block = body["text_model"]
+        self.assertEqual((block["n_ctx_min"], block["n_ctx_max"], block["n_ctx_step"]),
+                         (8192, 65536, 256))
+        runtime = block["runtime"]
+        self.assertEqual((runtime["n_ctx_min"], runtime["n_ctx_max"], runtime["n_ctx_step"]),
+                         (8192, 65536, 256))
+        # how far this card could go: this block's own free figure plus the Whisper a swap would release
+        self.assertEqual(block["max_fitting_n_ctx"],
+                         textmodels.max_fitting_n_ctx(MODEL, 8000 + 1542))
 
     def test_a_running_transcription_is_409_and_changes_nothing(self):
         with patch.object(server, "TEXT_WAIT_S", 0.1):

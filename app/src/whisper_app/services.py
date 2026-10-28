@@ -383,10 +383,12 @@ class Services:
             return await client.text_delete(model_id)
         raise ValueError(f"unknown built-in text model action: {action}")
 
-    async def _builtin_text_context(self, n_ctx: int) -> dict:
+    async def _builtin_text_context(self, n_ctx: int, model: str | None = None) -> dict:
         """#44f: push the built-in's context to the default worker (it drops a resident model, so the next
-        clean-up loads at the new size). `TextModelService.push_context` maps the worker's refusals."""
-        return await self.pool.default_client().text_context(n_ctx)
+        clean-up loads at the new size). `model` (#47) is the card key whose VRAM fit the worker costs, so a row
+        that cannot hold the new context is refused instead of being costed as the default one.
+        `TextModelService.push_context` maps the worker's refusals."""
+        return await self.pool.default_client().text_context(n_ctx, model=model)
 
     async def _refresh_worker_health(self) -> None:
         """Re-read the default worker's /health after a built-in action, so the route answers with the

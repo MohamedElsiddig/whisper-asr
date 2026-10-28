@@ -1,11 +1,17 @@
 """The built-in clean-up / translation text model for the CUDA worker: registry + VRAM policy.
 
-Design change #44 (approved 2026-10-24). The card decides from **this card's** memory, not the platform:
+Design change #44 (approved 2026-10-24), registry refreshed by #47 (2026-10-26). The card decides from
+**this card's** memory, not the platform:
 
     off    total < 6000 MB, or total - Whisper < 4500 MB   not available on this card
     swap   6000-11499 MB                                   only with "Unload Whisper while cleaning up"
     room   total >= 11500 MB                               Whisper and the text model both stay resident
-    7B     total >= 16000 MB                               below that the option is listed but not allowed
+
+Each registry row is gated by a band, so a row can be listed while it is not usable:
+
+    2B     min_total_mb 6000        suggested from 6000 MB (the default, and the owner's 8 GB card)
+    4B     min_total_mb 6000        suggested from 11500 MB (both models can stay resident)
+    9B     large_total_mb 12000     never suggested: picked by hand on a card that can run it
 
 `total` is the GPU's own total memory in MB (nvidia-smi reports MiB; the card renders it as GB with
 `/ 1024`). The thresholds are the owner's approved numbers and are overridable with the `TEXT_*_MB`
@@ -46,10 +52,18 @@ DEFAULT_N_CTX = 16384
 # `TEXT_N_CTX` may pick any of the three options; anything else is ignored with one warning.
 _warned_ctx: set[str] = set()
 
+# The full context range the worker accepts (#47g, owner 2026-10-26): a custom context is a whole number
+# of 256-token blocks between 8K and the model's 64K window. The presets above stay the quick choices; a
+# typed value is snapped **down** to a block (never rounded up past what the card can hold).
+N_CTX_MIN = 8192
+N_CTX_MAX = 65536
+N_CTX_STEP = 256
+N_CTX_SENTENCE = "n_ctx must be between 8192 and 65536 tokens, in steps of 256"
+
 # Owner-approved band constants (#44a, decisions 2026-10-24), in MB (= MiB, as nvidia-smi reports).
 MIN_TOTAL_MB = 6000        # below this the card cannot run a clean-up at all
 TIGHT_TOTAL_MB = 11500     # at or above this Whisper and the text model both stay resident ("room")
-LARGE_TOTAL_MB = 16000     # at or above this the 7B model is allowed (#44b)
+LARGE_TOTAL_MB = 12000     # at or above this the 9B rows are allowed (#47, the "12 GB" gate)
 HEADROOM_MB = 4500         # `total - Whisper` must leave at least this much, else the card is "off"
 RUNTIME_RESERVE_MB = 1700  # llama.cpp's CUDA context + the desktop's share, on top of the weights
 
@@ -67,13 +81,15 @@ class TextModel:
     """One downloadable GGUF. `files` is what a download must produce and what `installed()` checks.
 
     The footprint is `base_mb` (weights + llama.cpp's CUDA context/workspace) **plus** the KV cache, the
-    only part that grows with `n_ctx`. The KV figure is **measured, not the textbook one**: Qwen2.5 is GQA
-    at f16, so two tensors cost 2 × layers × kv-heads × head-dim × 2 bytes per token — 36 KB/token for the
-    3B (36 layers, 2 KV heads, head_dim 128) and 56 KB for the 7B (28 × 4 × 128) — but llama.cpp really
-    allocates ~71 KB/token for the 3B (it keeps a transposed V buffer and pads the KV width). Measured on
-    the real GGUF at 8K / 16K / 32K: 2623 / 3171 / 4291 MB above the idle card, one straight line with a
-    71 KB/token slope. Publishing the textbook number would have under-stated a 32K load by ~850 MB, and
-    `need_mb` is what the 507 pre-flight trusts, so the measured slope is the one that ships.
+    only part that grows with `n_ctx`: `kv_mb_per_1k` is the cost of 1 024 tokens from the registry (measured
+    where the GGUF is on this machine). `need_mb` is what the pre-flight trusts, so an optimistic slope would
+    under-state a 32K load by hundreds of MB.
+
+    `key` is the short name the app and the download route use (`"3.5-2b"`), explicit so nothing has to
+    parse a label to find the generation. The trailing fields are what the card shows about a row:
+    `community`/`experimental` mark a community distill, `languages` its honest language coverage,
+    `thinking_default`/`requires_strip` a reasoning model (blocked until the clean-up drops the thinking
+    block), and `suggest_min_total_mb` the card size from which this row may be Suggested (0 = never).
     """
 
     id: str
@@ -81,11 +97,18 @@ class TextModel:
     quant: str
     repo: str                  # Hugging Face repo (download allowlist)
     files: tuple[tuple[str, int, str], ...]   # (filename, bytes, sha256 from the Hub's LFS oid)
-    base_mb: int               # weights + CUDA context/workspace, no KV cache (measured, rounded up)
-    kv_mb_per_1k: int          # KV cache MB per 1 024 tokens: measured 3B, derived 7B (1.556x its KV)
+    base_mb: int               # weights + CUDA context/workspace, no KV cache
+    kv_mb_per_1k: int          # KV cache MB per 1 024 tokens (registry figure)
     licence: str
-    min_band: str = "min_total_mb"   # which threshold gates it: the 7B uses `large_total_mb`
+    key: str = ""              # short registry key (`3.5-2b`); empty for ad-hoc/test models
+    min_band: str = "min_total_mb"   # which threshold gates it: the 9B rows use `large_total_mb`
     runtime: str = "llama.cpp"
+    community: bool = False    # a community GGUF build (the card says `Community distill · English only`)
+    experimental: bool = False # usable, but not trusted silently (`experimental` chip)
+    languages: str | None = None      # the honest coverage, e.g. "English only"; None = as advertised
+    thinking_default: bool = False    # writes a reasoning block before the answer
+    requires_strip: bool = False      # needs the thinking block dropped before the text is usable
+    suggest_min_total_mb: int = 0     # card size from which this row may be Suggested; 0 = never
 
     @property
     def size_bytes(self) -> int:
@@ -104,56 +127,147 @@ class TextModel:
 
 
 # Sizes and sha256s are the Hub's own numbers (`/api/models/<repo>/tree/main?blobs=true`), so a truncated
-# or swapped file is caught by size now and by checksum after a download (stage 2). `base_mb` and
-# `kv_mb_per_1k` are the measured 3B footprint written as `base + slope x n_ctx`; the 7B is an estimate.
+# or swapped file is caught by size now and by checksum after a download. `base_mb` and `kv_mb_per_1k`
+# are the registry-refresh figures (single-file Q4_K_M, measured on the real GGUFs where possible).
+#
+# #47 (owner 2026-10-26): no Qwen2.5 row is offered any more. Their names stay in `ALIASES` so an existing
+# setting still resolves, but to the 2B — the old 2.5 files are never loaded again.
 MODELS: dict[str, TextModel] = {
-    "text-qwen2.5-3b-q4": TextModel(
-        id="text-qwen2.5-3b-q4",
-        label="qwen2.5-3b-instruct",
+    "text-qwen3.5-2b-q4": TextModel(
+        id="text-qwen3.5-2b-q4",
+        key="3.5-2b",
+        label="qwen3.5-2b-instruct",
         quant="Q4_K_M",
-        repo="Qwen/Qwen2.5-3B-Instruct-GGUF",
-        files=(("qwen2.5-3b-instruct-q4_k_m.gguf", 2_104_932_768,
-                "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d"),),
-        # 2 008 MB of weights + the CUDA context and workspace, from the measured 8K footprint
-        # (2623 MB) minus 8 × 72 MB of KV. Rounded up, so every published peak is >= the measured one.
-        base_mb=2060,
-        kv_mb_per_1k=72,       # measured 71 KB/token on the real GGUF (see the class docstring)
+        repo="unsloth/Qwen3.5-2B-GGUF",
+        files=(("Qwen3.5-2B-Q4_K_M.gguf", 1_280_835_840,
+                "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"),),
+        base_mb=1750,
+        kv_mb_per_1k=48,       # 2B: 384 / 768 / 1 536 MB at 8K / 16K / 32K
         licence="Apache-2.0",
+        community=True,
+        suggest_min_total_mb=MIN_TOTAL_MB,     # the smallest card that can run a clean-up at all
     ),
-    "text-qwen2.5-7b-q4": TextModel(
-        id="text-qwen2.5-7b-q4",
-        label="qwen2.5-7b-instruct",
+    "text-qwen3.5-4b-q4": TextModel(
+        id="text-qwen3.5-4b-q4",
+        key="3.5-4b",
+        label="qwen3.5-4b-instruct",
         quant="Q4_K_M",
-        repo="Qwen/Qwen2.5-7B-Instruct-GGUF",
-        files=(("qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf", 3_993_201_344,
-                "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db"),
-               ("qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf", 689_872_288,
-                "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a")),
-        # 4 466 MB of weights + ~0.6 GB of context/workspace (stage-1 estimate, rounded up; this model is
-        # not on the owner's disk, so it is an estimate and the card says so).
-        base_mb=5082,
-        # 72 x (28 layers x 4 KV heads x 128) / (36 x 2 x 128) = 72 x 1.556 = 112: the same measured
-        # per-KV-element cost. Estimated, not measured (the 7B weights are not downloaded here).
-        kv_mb_per_1k=112,
+        repo="unsloth/Qwen3.5-4B-GGUF",
+        files=(("Qwen3.5-4B-Q4_K_M.gguf", 2_740_937_888,
+                "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"),),
+        base_mb=3170,
+        kv_mb_per_1k=64,
         licence="Apache-2.0",
+        community=True,
+        # Suggested only where Whisper and the text model can both stay resident; below that it is
+        # listed and selectable with its real cost, never Suggested (owner answer 47i).
+        suggest_min_total_mb=TIGHT_TOTAL_MB,
+    ),
+    "text-qwen3.5-9b-q4": TextModel(
+        id="text-qwen3.5-9b-q4",
+        key="3.5-9b",
+        label="qwen3.5-9b-instruct",
+        quant="Q4_K_M",
+        repo="unsloth/Qwen3.5-9B-GGUF",
+        files=(("Qwen3.5-9B-Q4_K_M.gguf", 5_680_522_464,
+                "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"),),
+        base_mb=5600,
+        kv_mb_per_1k=96,
+        licence="Apache-2.0",
+        community=True,
+        min_band="large_total_mb",             # the 12 GB gate (12000 MB)
+        # 0 = never Suggested: the card lists it once a 12 GB card can run it, the owner picks it.
+        suggest_min_total_mb=0,
+    ),
+    "text-qwen3.8-4b-q4": TextModel(
+        id="text-qwen3.8-4b-q4",
+        key="3.8-4b",
+        label="qwen3.8-4b-distill",
+        quant="Q4_K_M",
+        repo="empero-ai/Qwen3.8-4B-Distill-GGUF",
+        files=(("Qwen3.8-4B-Q4_K_M.gguf", 2_783_446_304,
+                "dec96e8cf2e11b613bb46513dec485377f9ca5a351e71712ee0e244f287c6790"),),
+        base_mb=3170,
+        kv_mb_per_1k=64,
+        licence="Apache-2.0",
+        community=True,
+        experimental=True,
+        languages="English only",
+        thinking_default=True,
+        requires_strip=True,
+        # A reasoning distill is never Suggested, and its own floor is 0 for the same reason.
+        suggest_min_total_mb=0,
+    ),
+    "text-qwen3.8-9b-q4": TextModel(
+        id="text-qwen3.8-9b-q4",
+        key="3.8-9b",
+        label="qwen3.8-9b-distill",
+        quant="Q4_K_M",
+        repo="empero-ai/Qwen3.8-9B-Distill-GGUF",
+        files=(("Qwen3.8-9B-Q4_K_M.gguf", 5_780_090_176,
+                "df13d66021cef676f82be74053220fd75af6bf2a6a7fb77f5222ab9e50744a7a"),),
+        base_mb=5600,
+        kv_mb_per_1k=96,
+        licence="Apache-2.0",
+        community=True,
+        experimental=True,
+        languages="English only",
+        thinking_default=True,
+        requires_strip=True,
         min_band="large_total_mb",
+        suggest_min_total_mb=0,
     ),
 }
 
-DEFAULT_ID = "text-qwen2.5-3b-q4"
+DEFAULT_ID = "text-qwen3.5-2b-q4"
 
-# What the app may send (the card's `3b`/`7b` values, the label, the repo, the full id).
+# What the app may send (the card's keys, the labels, the repos, the full ids, and the retired 2.5 names).
+# A legacy name resolves to the 2B id: the 2.5 registry rows are gone, so nothing can be "dead-selected",
+# and no 2.5 file is ever loaded (the old file on disk is only offered for removal by the app).
 ALIASES = {
-    "3b": "text-qwen2.5-3b-q4",
-    "qwen2.5-3b": "text-qwen2.5-3b-q4",
-    "qwen2.5-3b-instruct": "text-qwen2.5-3b-q4",
-    "text-qwen2.5-3b-q4": "text-qwen2.5-3b-q4",
-    "qwen/qwen2.5-3b-instruct-gguf": "text-qwen2.5-3b-q4",
-    "7b": "text-qwen2.5-7b-q4",
-    "qwen2.5-7b": "text-qwen2.5-7b-q4",
-    "qwen2.5-7b-instruct": "text-qwen2.5-7b-q4",
-    "text-qwen2.5-7b-q4": "text-qwen2.5-7b-q4",
-    "qwen/qwen2.5-7b-instruct-gguf": "text-qwen2.5-7b-q4",
+    # 3.5-2B (the default)
+    "3.5-2b": "text-qwen3.5-2b-q4",
+    "qwen3.5-2b": "text-qwen3.5-2b-q4",
+    "qwen3.5-2b-instruct": "text-qwen3.5-2b-q4",
+    "text-qwen3.5-2b-q4": "text-qwen3.5-2b-q4",
+    "unsloth/qwen3.5-2b-gguf": "text-qwen3.5-2b-q4",
+    # 3.5-4B
+    "3.5-4b": "text-qwen3.5-4b-q4",
+    "qwen3.5-4b": "text-qwen3.5-4b-q4",
+    "qwen3.5-4b-instruct": "text-qwen3.5-4b-q4",
+    "text-qwen3.5-4b-q4": "text-qwen3.5-4b-q4",
+    "unsloth/qwen3.5-4b-gguf": "text-qwen3.5-4b-q4",
+    # 3.5-9B
+    "3.5-9b": "text-qwen3.5-9b-q4",
+    "qwen3.5-9b": "text-qwen3.5-9b-q4",
+    "qwen3.5-9b-instruct": "text-qwen3.5-9b-q4",
+    "text-qwen3.5-9b-q4": "text-qwen3.5-9b-q4",
+    "unsloth/qwen3.5-9b-gguf": "text-qwen3.5-9b-q4",
+    # 3.8-4B distill (experimental, English only)
+    "3.8-4b": "text-qwen3.8-4b-q4",
+    "qwen3.8-4b": "text-qwen3.8-4b-q4",
+    "qwen3.8-4b-distill": "text-qwen3.8-4b-q4",
+    "text-qwen3.8-4b-q4": "text-qwen3.8-4b-q4",
+    "empero-ai/qwen3.8-4b-distill-gguf": "text-qwen3.8-4b-q4",
+    # 3.8-9B distill
+    "3.8-9b": "text-qwen3.8-9b-q4",
+    "qwen3.8-9b": "text-qwen3.8-9b-q4",
+    "qwen3.8-9b-distill": "text-qwen3.8-9b-q4",
+    "text-qwen3.8-9b-q4": "text-qwen3.8-9b-q4",
+    "empero-ai/qwen3.8-9b-distill-gguf": "text-qwen3.8-9b-q4",
+    # Retired 2.5 names (kept so an old saved setting still resolves) -> the 2B
+    "2.5-3b": "text-qwen3.5-2b-q4",
+    "2.5-7b": "text-qwen3.5-2b-q4",
+    "3b": "text-qwen3.5-2b-q4",
+    "7b": "text-qwen3.5-2b-q4",
+    "qwen2.5-3b": "text-qwen3.5-2b-q4",
+    "qwen2.5-3b-instruct": "text-qwen3.5-2b-q4",
+    "qwen2.5-7b": "text-qwen3.5-2b-q4",
+    "qwen2.5-7b-instruct": "text-qwen3.5-2b-q4",
+    "text-qwen2.5-3b-q4": "text-qwen3.5-2b-q4",
+    "text-qwen2.5-7b-q4": "text-qwen3.5-2b-q4",
+    "qwen/qwen2.5-3b-instruct-gguf": "text-qwen3.5-2b-q4",
+    "qwen/qwen2.5-7b-instruct-gguf": "text-qwen3.5-2b-q4",
 }
 
 
@@ -162,7 +276,7 @@ class UnknownTextModel(ValueError):
 
 
 def resolve(value) -> str | None:
-    """A request's model (`3b`, `7b`, a label, a repo) -> known id, or None."""
+    """A request's model (`3.5-2b`, `7b`, a label, a repo) -> known id, or None (retired 2.5 -> the 2B)."""
     if not isinstance(value, str):
         return None
     v = value.strip()
@@ -214,8 +328,43 @@ def context_options(model_id: str | None = None, active_n_ctx: int = DEFAULT_N_C
     } for n_ctx in CTX_OPTIONS]
 
 
+def snap_n_ctx(value) -> int:
+    """A typed context -> the offered value: the whole 256-token blocks of it, never rounded up.
+
+    The range is checked **before** snapping, so 65537 is refused rather than silently becoming 65536
+    (#47g: "Never clamp"). Bools are refused too (they are `int`s in Python, but `True` is not a context).
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(N_CTX_SENTENCE)
+    if not N_CTX_MIN <= value <= N_CTX_MAX:
+        raise ValueError(N_CTX_SENTENCE)
+    return value // N_CTX_STEP * N_CTX_STEP
+
+
+def max_fitting_n_ctx(model_id: str | None = None, available_mb=None) -> int | None:
+    """The largest offered context whose `peak_mb` fits in `available_mb`, or None when 8K does not fit.
+
+    `available_mb` is what is really free for this model (after an unload, when the swap is on). None or a
+    nonsensical number is answered with None — the card says "can't be sized" rather than guessing.
+    """
+    known = get(model_id)
+    if isinstance(available_mb, bool):
+        return None
+    try:
+        available = int(available_mb)
+    except (TypeError, ValueError):
+        return None
+    if available <= 0:
+        return None
+    best = N_CTX_MAX // N_CTX_STEP * N_CTX_STEP
+    for n_ctx in range(best, N_CTX_MIN - 1, -N_CTX_STEP):
+        if known.peak_mb(n_ctx) <= available:
+            return n_ctx
+    return None
+
+
 def min_total_mb(model_id: str | None = None) -> int:
-    """The card total this model needs, from the thresholds in force (the 7B reads `large_total_mb`)."""
+    """The card total this model needs, from the thresholds in force (the 9B rows read `large_total_mb`)."""
     return thresholds()[get(model_id).min_band]
 
 
@@ -371,7 +520,8 @@ def policy(total_mb, whisper_worst_mb=None, mem_kind: str = "vram", model_id: st
 
     Two numbers, two questions: `headroom_mb` (4500) is the **card-level floor** the approved guard uses —
     "a built-in clean-up needs at least this much of the card" — while `need_mb` is **this model's** own
-    need (peak + runtime reserve: 4567 for the 3B, 7230 for the 7B). Both read as "4.5 GB" on the card.
+    need (peak + runtime reserve: 4218 for the 2B, 8836 for the 9B at the 16K default). Both read as
+    "4.5 GB" on the card.
     """
     th = thresholds()
     known = get(model_id or default_id())
@@ -414,11 +564,11 @@ def policy(total_mb, whisper_worst_mb=None, mem_kind: str = "vram", model_id: st
 
 
 def allowed(model_id: str, total_mb, whisper_worst_mb=None, n_ctx: int = DEFAULT_N_CTX) -> bool:
-    """May this model be used on a card with `total_mb` (the 7B needs 16 GB; #44b)?
+    """May this model be used on a card with `total_mb` (the 9B rows need the 12 GB band; #47)?
 
     False when the card is `off` for any reason (too small, or `total - Whisper` under the headroom) and
-    false below the model's own `min_total_mb`, so the card can say "7B needs 16 GB VRAM — this card has
-    12.0 GB." instead of failing at load time.
+    false below the model's own `min_total_mb`, so the card can say "3.5-9B needs at least 12 GB VRAM —
+    this card has 8.0 GB." instead of failing at load time.
     """
     try:
         total = int(total_mb)
@@ -429,11 +579,61 @@ def allowed(model_id: str, total_mb, whisper_worst_mb=None, n_ctx: int = DEFAULT
     return policy(total, whisper_worst_mb, model_id=model_id, n_ctx=n_ctx)["band"] in ("swap", "room")
 
 
+def no_fit_reason(rows=()) -> str:
+    """Why no row can be Suggested, naming the smallest card that could run one (#47, honest, no guess).
+
+    The card size is rendered with the same `/ 1024` the card itself uses (`_gb`), so "the smallest needs
+    5.9 GB" can never disagree with the card's own "5.9 GB VRAM" for the same threshold.
+    """
+    smallest = None
+    for row in rows or ():
+        if row.get("requires_strip"):
+            continue
+        need = int(row.get("min_total_mb") or 0)
+        if need and (smallest is None or need < smallest):
+            smallest = need
+    if smallest:
+        return (f"No built-in clean-up model fits this card — the smallest needs "
+                f"{_gb(smallest)} of GPU memory.")
+    return "No built-in clean-up model fits this card."
+
+
+def suggestion(rows, total_mb) -> tuple[str | None, str | None]:
+    """The row to Suggest on this card: `(key, None)`, or `(None, reason)` when there is none.
+
+    "Suggested" is computed here, never on the card: the largest `size_bytes` among the rows that are
+    allowed **and** whose own `suggest_min_total_mb` this card reaches. A row with a floor of 0 is never
+    Suggested (the 9B and the reasoning distills: listed, picked by hand), so a bigger model can never
+    bury the one the card actually recommends. Unknown memory and a card that fits nothing both get an
+    honest sentence instead of a default.
+    """
+    try:
+        total = int(total_mb)
+    except (TypeError, ValueError):
+        return None, UNKNOWN_REASON
+    if total <= 0:
+        return None, UNKNOWN_REASON
+    best = None
+    for row in rows or ():
+        floor = int(row.get("suggest_min_total_mb") or 0)
+        if floor <= 0 or floor > total or row.get("requires_strip") or not row.get("allowed"):
+            continue
+        if best is None or int(row.get("size_bytes") or 0) > int(best.get("size_bytes") or 0):
+            best = row
+    if best is None:
+        return None, no_fit_reason(rows)
+    return (best.get("key") or best.get("id") or None), None
+
+
 def models_info(total_mb=None, loaded=(), download: dict | None = None,
                 whisper_worst_mb=None, n_ctx: int = DEFAULT_N_CTX) -> list[dict]:
     """One row per model for `/health` and `/api/system` (`download` is the text downloader's state).
 
     A row only carries the download state of **its own** model; another model's progress is not this row's.
+    `suggested` is set on exactly one row (or none) from `suggestion()`: the worker decides, the card never
+    scores the list itself (#47). The suggested row is published **first** (design 47b: the chip belongs on
+    the top row, so it can never sit second on a card where a bigger model is the recommendation); every
+    other row keeps the registry's stable order.
     """
     out = []
     for model_id in ids():
@@ -442,18 +642,33 @@ def models_info(total_mb=None, loaded=(), download: dict | None = None,
         state = dict(download or IDLE_DOWNLOAD)
         if state.get("model_id") not in (None, model_id):
             state = dict(IDLE_DOWNLOAD)
+        size_bytes = size_on_disk(model_id) if present else known.size_bytes
         out.append({
             "id": known.id,
+            "key": known.key or known.id,
             "label": known.label,
             "quant": known.quant,
             "repo": known.repo,
-            "size_bytes": size_on_disk(model_id) if present else known.size_bytes,
+            "size_bytes": size_bytes,
+            # What the card shows next to "Download"/"Remove from disk": the file on disk when it is
+            # installed, else the pinned size (#47f: the size always comes from here, never a client guess).
+            # `size_bytes` itself is unchanged; it can be None where `installed()` was stubbed, so the
+            # pinned size is the honest fallback rather than a crash in `/health`.
+            "disk_mb": int(round((size_bytes or known.size_bytes) / MB)),
             "peak_mb": known.peak_mb(n_ctx),
             "need_mb": known.need_mb(n_ctx),
             "kv_mb": known.kv_mb(n_ctx),
+            # The cost of 1 024 more tokens: what the card's "Custom…" context panel extrapolates from.
+            "kv_mb_per_1k": known.kv_mb_per_1k,
             "min_total_mb": min_total_mb(model_id),
+            "suggest_min_total_mb": known.suggest_min_total_mb,
             "licence": known.licence,
             "runtime": known.runtime,
+            "community": known.community,
+            "experimental": known.experimental,
+            "languages": known.languages,
+            "thinking_default": known.thinking_default,
+            "requires_strip": known.requires_strip,
             "installed": present,
             # `verified` = every file is at its pinned size; "checksum verified" is never claimed from
             # sizes alone — `checksum_checked` needs the downloader's sha256 marker.
@@ -464,5 +679,12 @@ def models_info(total_mb=None, loaded=(), download: dict | None = None,
             "allowed": allowed(model_id, total_mb, whisper_worst_mb, n_ctx),
             "path": str(path(model_id)),
             "download": state,
+            "suggested": False,
         })
+    suggested, _reason = suggestion(out, total_mb)
+    for row in out:
+        row["suggested"] = row["key"] == suggested
+    # 47b: the Suggested row is the card's headline, so it is published first. `sorted` is stable, so the
+    # rest keep the registry order and a 2B-suggested card (the owner's) is left exactly as it was.
+    out.sort(key=lambda row: 0 if row["suggested"] else 1)
     return out

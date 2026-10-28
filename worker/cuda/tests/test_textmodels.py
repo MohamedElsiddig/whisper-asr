@@ -92,18 +92,25 @@ class PolicyTest(unittest.TestCase):
     def test_thresholds_are_reported(self):
         p = textmodels.policy(8188)
         self.assertEqual((p["min_total_mb"], p["tight_total_mb"], p["large_total_mb"],
-                          p["headroom_mb"]), (6000, 11500, 16000, 4500))
-        self.assertEqual(p["need_mb"], textmodels.need_mb("text-qwen2.5-3b-q4"))
-        self.assertGreaterEqual(p["need_mb"], p["headroom_mb"] - 100)   # both read as "4.5 GB"
+                          p["headroom_mb"]), (6000, 11500, 12000, 4500))
+        self.assertEqual(p["need_mb"], textmodels.need_mb("text-qwen3.5-2b-q4"))
+        # the 2B's own need at the 16K default: its 2 518 MB peak + the 1 700 MB runtime reserve
+        self.assertEqual(p["need_mb"], 2518 + textmodels.RUNTIME_RESERVE_MB)
 
-    def test_7b_needs_16_gb(self):
-        self.assertTrue(textmodels.allowed("text-qwen2.5-7b-q4", 16384))
-        self.assertFalse(textmodels.allowed("text-qwen2.5-7b-q4", 12282))
-        self.assertTrue(textmodels.allowed("text-qwen2.5-3b-q4", 8188))
-        self.assertFalse(textmodels.allowed("text-qwen2.5-3b-q4", 4096))     # off band
-        self.assertFalse(textmodels.allowed("text-qwen2.5-3b-q4", None))
+    def test_9b_rows_need_the_12_gb_band(self):
+        nine = "text-qwen3.5-9b-q4"
+        distill = "text-qwen3.8-9b-q4"
+        self.assertEqual(textmodels.min_total_mb(nine), 12000)
+        self.assertEqual(textmodels.min_total_mb(distill), 12000)
+        self.assertFalse(textmodels.allowed(nine, 8188))          # the owner's 8 GB card
+        self.assertFalse(textmodels.allowed(nine, 11999))         # one MB under the band
+        self.assertTrue(textmodels.allowed(nine, 12000))          # room band, allowed
+        self.assertFalse(textmodels.allowed(distill, 8188))
+        self.assertTrue(textmodels.allowed("text-qwen3.5-2b-q4", 8188))
+        self.assertFalse(textmodels.allowed("text-qwen3.5-2b-q4", 4096))     # off band
+        self.assertFalse(textmodels.allowed("text-qwen3.5-2b-q4", None))
         # the guard also blocks a model on a card that cannot free enough of it
-        self.assertFalse(textmodels.allowed("text-qwen2.5-3b-q4", 8188, whisper_worst_mb=3844))
+        self.assertFalse(textmodels.allowed("text-qwen3.5-2b-q4", 8188, whisper_worst_mb=3844))
 
     def test_env_overrides(self):
         with patch.dict(os.environ, {"TEXT_MIN_TOTAL_MB": "10000"}):
@@ -115,8 +122,9 @@ class PolicyTest(unittest.TestCase):
             self.assertEqual(textmodels.policy(11500)["band"], "swap")
             self.assertEqual(textmodels.policy(12000)["band"], "room")
             self.assertEqual(textmodels.policy(8188, 1000)["band"], "off")  # 7188 < headroom 9000
-        with patch.dict(os.environ, {"TEXT_LARGE_TOTAL_MB": "12000"}):
-            self.assertTrue(textmodels.allowed("text-qwen2.5-7b-q4", 12282))
+        with patch.dict(os.environ, {"TEXT_LARGE_TOTAL_MB": "13000"}):
+            self.assertFalse(textmodels.allowed("text-qwen3.5-9b-q4", 12282))
+            self.assertTrue(textmodels.allowed("text-qwen3.5-9b-q4", 13000))
 
     def test_bad_env_values_fall_back_instead_of_breaking_health(self):
         with patch.dict(os.environ, {"TEXT_MIN_TOTAL_MB": "soon", "TEXT_HEADROOM_MB": "-1"}):
@@ -127,45 +135,90 @@ class PolicyTest(unittest.TestCase):
 
 
 class RegistryTest(unittest.TestCase):
+    IDS = ["text-qwen3.5-2b-q4", "text-qwen3.5-4b-q4", "text-qwen3.5-9b-q4",
+           "text-qwen3.8-4b-q4", "text-qwen3.8-9b-q4"]
+
     def test_resolve(self):
-        self.assertEqual(textmodels.resolve("3b"), "text-qwen2.5-3b-q4")
-        self.assertEqual(textmodels.resolve("7b"), "text-qwen2.5-7b-q4")
-        self.assertEqual(textmodels.resolve("qwen2.5-7b-instruct"), "text-qwen2.5-7b-q4")
-        self.assertEqual(textmodels.resolve("Qwen/Qwen2.5-3B-Instruct-GGUF"), "text-qwen2.5-3b-q4")
-        for bad in ("", None, "llama3", 7):
+        # the card's keys
+        self.assertEqual(textmodels.resolve("3.5-2b"), "text-qwen3.5-2b-q4")
+        self.assertEqual(textmodels.resolve("3.5-4b"), "text-qwen3.5-4b-q4")
+        self.assertEqual(textmodels.resolve("3.5-9b"), "text-qwen3.5-9b-q4")
+        self.assertEqual(textmodels.resolve("3.8-4b"), "text-qwen3.8-4b-q4")
+        self.assertEqual(textmodels.resolve("3.8-9b"), "text-qwen3.8-9b-q4")
+        # labels and repos
+        self.assertEqual(textmodels.resolve("qwen3.5-4b-instruct"), "text-qwen3.5-4b-q4")
+        self.assertEqual(textmodels.resolve("Qwen3.5-2B-Instruct"), "text-qwen3.5-2b-q4")
+        self.assertEqual(textmodels.resolve("unsloth/Qwen3.5-9B-GGUF"), "text-qwen3.5-9b-q4")
+        self.assertEqual(textmodels.resolve("qwen3.8-4b-distill"), "text-qwen3.8-4b-q4")
+
+    def test_every_retired_2_5_name_resolves_to_the_2b(self):
+        """The 2.5 rows are gone; an old saved setting must still point at a real, loadable model."""
+        two_b = "text-qwen3.5-2b-q4"
+        for legacy in ("2.5-3b", "2.5-7b", "3b", "7b", "qwen2.5-3b", "qwen2.5-3b-instruct",
+                       "qwen2.5-7b", "qwen2.5-7b-instruct", "text-qwen2.5-3b-q4",
+                       "text-qwen2.5-7b-q4", "qwen/qwen2.5-3b-instruct-gguf",
+                       "qwen/qwen2.5-7b-instruct-gguf", "Qwen2.5-7B-Instruct", "  3b  "):
+            self.assertEqual(textmodels.resolve(legacy), two_b, legacy)
+        self.assertNotIn("text-qwen2.5-3b-q4", textmodels.MODELS)
+        self.assertNotIn("text-qwen2.5-7b-q4", textmodels.MODELS)
+        for bad in ("", None, "llama3", 7, "3.5"):
             self.assertIsNone(textmodels.resolve(bad))
 
     def test_registry_shape(self):
-        three = textmodels.get("text-qwen2.5-3b-q4")
-        seven = textmodels.get("text-qwen2.5-7b-q4")
-        self.assertEqual(three.label, "qwen2.5-3b-instruct")
-        self.assertEqual(three.size_bytes, 2_104_932_768)
-        self.assertEqual(len(seven.files), 2)                    # the 7B GGUF is split in two shards
-        self.assertEqual(textmodels.min_total_mb("text-qwen2.5-7b-q4"), 16000)
-        self.assertEqual(textmodels.min_total_mb("text-qwen2.5-3b-q4"), 6000)
-        self.assertEqual(three.runtime, "llama.cpp")
-        self.assertEqual(textmodels.path("text-qwen2.5-3b-q4").name,
-                         "qwen2.5-3b-instruct-q4_k_m.gguf")
-        self.assertEqual(textmodels.default_id(), "text-qwen2.5-3b-q4")
-        self.assertEqual(textmodels.ids()[0], "text-qwen2.5-3b-q4")
+        self.assertEqual(list(textmodels.MODELS), self.IDS)          # exactly five rows, no 2.5
+        self.assertEqual(textmodels.DEFAULT_ID, "text-qwen3.5-2b-q4")
+        self.assertEqual(textmodels.default_id(), "text-qwen3.5-2b-q4")
+        self.assertEqual(textmodels.ids(), self.IDS)                 # default first (8 GB card)
+        two = textmodels.get("text-qwen3.5-2b-q4")
+        self.assertEqual((two.key, two.label, two.quant), ("3.5-2b", "qwen3.5-2b-instruct", "Q4_K_M"))
+        self.assertEqual((two.repo, two.size_bytes), ("unsloth/Qwen3.5-2B-GGUF", 1_280_835_840))
+        self.assertEqual(len(two.files), 1)                          # single-file Q4_K_M
+        self.assertEqual(textmodels.path(two.id).name, "Qwen3.5-2B-Q4_K_M.gguf")
+        self.assertEqual(two.licence, "Apache-2.0")
+        self.assertTrue(two.community)
+        self.assertFalse(two.experimental and two.thinking_default and two.requires_strip)
+        self.assertIsNone(two.languages)
+        self.assertEqual(two.suggest_min_total_mb, 6000)
+        self.assertEqual(two.runtime, "llama.cpp")
+        four = textmodels.get("text-qwen3.5-4b-q4")
+        self.assertEqual((four.key, four.size_bytes), ("3.5-4b", 2_740_937_888))
+        self.assertEqual(four.suggest_min_total_mb, 11500)
+        nine = textmodels.get("text-qwen3.5-9b-q4")
+        self.assertEqual((nine.key, nine.size_bytes), ("3.5-9b", 5_680_522_464))
+        self.assertEqual(nine.min_band, "large_total_mb")
+        self.assertEqual(textmodels.min_total_mb(nine.id), 12000)
+        self.assertEqual(textmodels.min_total_mb("text-qwen3.5-2b-q4"), 6000)
+        self.assertEqual(textmodels.min_total_mb("text-qwen3.5-4b-q4"), 6000)
         with self.assertRaises(textmodels.UnknownTextModel):
             textmodels.get("nope")
+
+    def test_the_3_8_rows_are_labelled_distills(self):
+        for model_id, key, size in (("text-qwen3.8-4b-q4", "3.8-4b", 2_783_446_304),
+                                    ("text-qwen3.8-9b-q4", "3.8-9b", 5_780_090_176)):
+            known = textmodels.get(model_id)
+            self.assertEqual((known.key, known.size_bytes), (key, size))
+            self.assertTrue(known.community)
+            self.assertTrue(known.experimental)
+            self.assertEqual(known.languages, "English only")
+            self.assertTrue(known.thinking_default)
+            self.assertTrue(known.requires_strip)
+            self.assertEqual(known.suggest_min_total_mb, 0)          # a reasoning distill is never Suggested
+        self.assertEqual(textmodels.min_total_mb("text-qwen3.8-9b-q4"), 12000)
+        self.assertEqual(textmodels.min_total_mb("text-qwen3.8-4b-q4"), 6000)
 
     def test_installed_checks_every_pinned_file_at_its_size(self):
         root = tempfile.mkdtemp(prefix="text-models-")
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         with patch.dict(os.environ, {"TEXT_MODELS_DIR": root}):
-            model_id = "text-qwen2.5-7b-q4"
+            model_id = "text-qwen3.5-2b-q4"
             known = textmodels.get(model_id)
             self.assertFalse(textmodels.installed(model_id))
             self.assertIsNone(textmodels.size_on_disk(model_id))
             sparse(textmodels.folder(model_id) / known.files[0][0], known.files[0][1])
-            self.assertFalse(textmodels.installed(model_id))          # second shard missing
-            sparse(textmodels.folder(model_id) / known.files[1][0], known.files[1][1])
             self.assertTrue(textmodels.installed(model_id))
             self.assertEqual(textmodels.size_on_disk(model_id), known.size_bytes)
-            # a truncated shard is not installed
-            os.truncate(textmodels.folder(model_id) / known.files[1][0], 12)
+            # a truncated file is not installed
+            os.truncate(textmodels.folder(model_id) / known.files[0][0], 12)
             self.assertFalse(textmodels.installed(model_id))
 
     def test_root_follows_the_models_volume(self):
@@ -181,26 +234,182 @@ class RegistryTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         with patch.dict(os.environ, {"TEXT_MODELS_DIR": root}):
             rows = textmodels.models_info(12282)
+            # 47b: the Suggested row is published first, so a 12 GB card leads with the 4B it recommends;
+            # everything else keeps the registry order.
             self.assertEqual([r["id"] for r in rows],
-                             ["text-qwen2.5-3b-q4", "text-qwen2.5-7b-q4"])
-            three, seven = rows
-            self.assertTrue(three["default"])
-            self.assertFalse(three["installed"])
-            self.assertFalse(three["loaded"])
-            self.assertTrue(three["allowed"])
-            self.assertFalse(seven["allowed"])           # 12 GB < 16 GB
-            self.assertEqual(three["size_bytes"], 2_104_932_768)
-            self.assertEqual(three["download"]["status"], "idle")
-            self.assertEqual(set(three), {
-                "id", "label", "quant", "repo", "size_bytes", "peak_mb", "need_mb", "kv_mb",
-                "min_total_mb", "licence", "runtime", "installed", "verified", "checksum_checked",
-                "loaded", "default", "allowed", "path", "download"})
-            known = textmodels.get("text-qwen2.5-3b-q4")
-            sparse(textmodels.path("text-qwen2.5-3b-q4"), known.size_bytes)
-            three = textmodels.models_info(12282, loaded=["text-qwen2.5-3b-q4"])[0]
-            self.assertTrue(three["installed"] and three["verified"] and three["loaded"])
+                             ["text-qwen3.5-4b-q4", "text-qwen3.5-2b-q4", "text-qwen3.5-9b-q4",
+                              "text-qwen3.8-4b-q4", "text-qwen3.8-9b-q4"])
+            four, two, nine, distill, distill_nine = rows
+            self.assertEqual([r["key"] for r in rows],
+                             ["3.5-4b", "3.5-2b", "3.5-9b", "3.8-4b", "3.8-9b"])
+            self.assertTrue(two["default"])
+            self.assertFalse(two["installed"])
+            self.assertFalse(two["loaded"])
+            self.assertTrue(two["allowed"])
+            self.assertTrue(four["allowed"])
+            self.assertTrue(nine["allowed"])                # a 12 GB card reaches the 12 GB band
+            self.assertEqual(two["size_bytes"], 1_280_835_840)
+            self.assertEqual(two["disk_mb"], 1222)              # the pinned size, in whole MB (#47a)
+            self.assertEqual(two["kv_mb_per_1k"], 48)           # the KV slope the Custom panel uses (#47g)
+            self.assertEqual(two["download"]["status"], "idle")
+            self.assertEqual(set(two), {
+                "id", "key", "label", "quant", "repo", "size_bytes", "disk_mb", "peak_mb", "need_mb",
+                "kv_mb", "kv_mb_per_1k", "min_total_mb", "suggest_min_total_mb", "licence", "runtime",
+                "community", "experimental", "languages", "thinking_default", "requires_strip", "installed",
+                "verified", "checksum_checked", "loaded", "default", "allowed", "path", "download",
+                "suggested"})
+            known = textmodels.get("text-qwen3.5-2b-q4")
+            sparse(textmodels.path("text-qwen3.5-2b-q4"), known.size_bytes)
+            # 47b: on a 12 GB card the 4B leads the list, so the 2B row is picked by key, not by index
+            two = next(r for r in textmodels.models_info(12282, loaded=["text-qwen3.5-2b-q4"])
+                       if r["key"] == "3.5-2b")
+            self.assertTrue(two["installed"] and two["verified"] and two["loaded"])
+            self.assertEqual(two["disk_mb"], 1222)              # installed: the bytes really on disk
             # the sha256 is only read after a download, so "checksum verified" is never claimed yet
-            self.assertFalse(three["checksum_checked"])
+            self.assertFalse(two["checksum_checked"])
+
+    def test_the_2b_row_on_an_8gb_card(self):
+        """The row the owner's laptop renders, field by field (the 8 GB / 16K default case)."""
+        root = tempfile.mkdtemp(prefix="text-models-")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        with patch.dict(os.environ, {"TEXT_MODELS_DIR": root}):
+            row = textmodels.models_info(OWNER_CARD_MB)[0]
+            expected = {
+                "id": "text-qwen3.5-2b-q4", "key": "3.5-2b", "label": "qwen3.5-2b-instruct",
+                "quant": "Q4_K_M", "repo": "unsloth/Qwen3.5-2B-GGUF",
+                "size_bytes": 1_280_835_840, "disk_mb": 1222, "peak_mb": 2518, "need_mb": 4218,
+                "kv_mb": 768, "kv_mb_per_1k": 48,
+                "min_total_mb": 6000, "suggest_min_total_mb": 6000, "licence": "Apache-2.0",
+                "runtime": "llama.cpp", "community": True, "experimental": False, "languages": None,
+                "thinking_default": False, "requires_strip": False, "installed": False,
+                "verified": False, "checksum_checked": False, "loaded": False, "default": True,
+                "allowed": True, "suggested": True,
+                "path": str(Path(root) / "text-qwen3.5-2b-q4" / "Qwen3.5-2B-Q4_K_M.gguf"),
+                "download": {"status": "idle", "model_id": None, "bytes": 0, "total": None,
+                             "error": None},
+            }
+            self.assertEqual(row, expected)
+
+    def test_suggested_is_computed_for_the_card(self):
+        """One row, never two: the 2B on 8 GB, the 4B on a 12 GB card, nothing when the card is off."""
+        root = tempfile.mkdtemp(prefix="text-models-")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        with patch.dict(os.environ, {"TEXT_MODELS_DIR": root}):
+            rows = textmodels.models_info(OWNER_CARD_MB)
+            self.assertEqual([r["key"] for r in rows if r["suggested"]], ["3.5-2b"])
+            four = next(r for r in rows if r["key"] == "3.5-4b")
+            self.assertTrue(four["allowed"])                 # listed and usable ...
+            self.assertFalse(four["suggested"])              # ... but not what the card recommends
+            self.assertEqual([r["key"] for r in textmodels.models_info(12282) if r["suggested"]],
+                             ["3.5-4b"])
+            self.assertEqual([r["suggested"] for r in textmodels.models_info(4096)], [False] * 5)
+            self.assertEqual([r["suggested"] for r in textmodels.models_info(None)], [False] * 5)
+            # the reasoning distills are never Suggested, even when their VRAM would allow it
+            for total in (8188, 12282, 16384, 24576):
+                suggested = [r["key"] for r in textmodels.models_info(total) if r["suggested"]]
+                self.assertEqual(len(suggested), 1, total)
+                self.assertNotIn("3.8-4b", suggested, total)
+                self.assertNotIn("3.8-9b", suggested, total)
+
+    def test_the_suggested_row_is_published_first(self):
+        """47b: the chip belongs on the top row, so a 12 GB card leads with its 4B and 8 GB is unchanged."""
+        root = tempfile.mkdtemp(prefix="text-models-")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        with patch.dict(os.environ, {"TEXT_MODELS_DIR": root}):
+            # the owner's 8 GB card: the 2B is already first, and nothing moves
+            self.assertEqual([r["key"] for r in textmodels.models_info(OWNER_CARD_MB)],
+                             ["3.5-2b", "3.5-4b", "3.5-9b", "3.8-4b", "3.8-9b"])
+            # a 12 GB card suggests the 4B: it moves to index 0, the rest keep the registry order
+            big = textmodels.models_info(12282)
+            self.assertEqual([r["key"] for r in big],
+                             ["3.5-4b", "3.5-2b", "3.5-9b", "3.8-4b", "3.8-9b"])
+            self.assertTrue(big[0]["suggested"])
+            self.assertEqual([r["key"] for r in big if r["suggested"]], ["3.5-4b"])
+            # a card that suggests nothing keeps the plain registry order
+            self.assertEqual([r["key"] for r in textmodels.models_info(4096)],
+                             ["3.5-2b", "3.5-4b", "3.5-9b", "3.8-4b", "3.8-9b"])
+            self.assertEqual([r["key"] for r in textmodels.models_info(None)],
+                             ["3.5-2b", "3.5-4b", "3.5-9b", "3.8-4b", "3.8-9b"])
+
+    def test_no_fit_reason_uses_the_cards_own_gb(self):
+        """The sentence divides by 1 024 like every other figure, so it agrees with the card's own GB."""
+        root = tempfile.mkdtemp(prefix="text-models-")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        with patch.dict(os.environ, {"TEXT_MODELS_DIR": root}):
+            rows = textmodels.models_info(4096)
+            # 6 000 MB is what the card renders as 5.9 GB (`_gb`), not 6.0
+            self.assertEqual(textmodels.no_fit_reason(rows),
+                             "No built-in clean-up model fits this card — the smallest needs "
+                             "5.9 GB of GPU memory.")
+            self.assertIn("5.9 GB", textmodels.suggestion(rows, 4096)[1])
+            # no rows at all: one honest sentence, never an exception
+            self.assertEqual(textmodels.no_fit_reason([]),
+                             "No built-in clean-up model fits this card.")
+            # a reasoning row never sets the floor (it is never Suggested)
+            self.assertEqual(textmodels.no_fit_reason([{"min_total_mb": 6000, "requires_strip": True},
+                                                      {"min_total_mb": 12000}]),
+                             "No built-in clean-up model fits this card — the smallest needs "
+                             "11.7 GB of GPU memory.")
+
+
+class ContextRangeTest(unittest.TestCase):
+    """#47g: a typed context is snapped down to a 256-token block inside 8K-64K, never clamped."""
+
+    def test_snap_n_ctx(self):
+        self.assertEqual(textmodels.snap_n_ctx(8192), 8192)
+        self.assertEqual(textmodels.snap_n_ctx(16385), 16384)
+        self.assertEqual(textmodels.snap_n_ctx(65536), 65536)
+        self.assertEqual(textmodels.snap_n_ctx(40000), 39936)          # 156 x 256, never 40192
+        for bad in (4096, 65537, 0, -8192, True, False, 16384.0, "16384", None):
+            with self.assertRaises(ValueError, msg=bad) as caught:
+                textmodels.snap_n_ctx(bad)
+            self.assertEqual(str(caught.exception), textmodels.N_CTX_SENTENCE)
+
+    def test_the_range_constants(self):
+        self.assertEqual((textmodels.N_CTX_MIN, textmodels.N_CTX_MAX, textmodels.N_CTX_STEP),
+                         (8192, 65536, 256))
+        self.assertEqual(textmodels.N_CTX_SENTENCE,
+                         "n_ctx must be between 8192 and 65536 tokens, in steps of 256")
+        # the presets are untouched: the quick choices are still 8K / 16K / 32K
+        self.assertEqual(textmodels.CTX_OPTIONS, (8192, 16384, 32768))
+
+    def test_max_fitting_n_ctx(self):
+        # the 2B: base 1750 MB + ceil(48 x n / 1024). 3 000 MB free -> 26 624 tokens (peak 2 998);
+        # one block more would be 2 6880 (peak 3 010) and would not fit.
+        two = "text-qwen3.5-2b-q4"
+        self.assertEqual(textmodels.max_fitting_n_ctx(two, 3000), 26624)
+        self.assertEqual(textmodels.max_fitting_n_ctx(two, textmodels.peak_mb(two, 26624)), 26624)
+        self.assertEqual(textmodels.max_fitting_n_ctx(two, 2134), 8192)       # exactly the 8K peak
+        self.assertIsNone(textmodels.max_fitting_n_ctx(two, 2133))            # not even 8K fits
+        self.assertIsNone(textmodels.max_fitting_n_ctx(two, 0))
+        self.assertIsNone(textmodels.max_fitting_n_ctx(two, None))
+        self.assertIsNone(textmodels.max_fitting_n_ctx(two, "lots"))
+        self.assertIsNone(textmodels.max_fitting_n_ctx(two, True))
+        self.assertEqual(textmodels.max_fitting_n_ctx(two, 99999), 65536)      # the model's own ceiling
+        self.assertEqual(textmodels.max_fitting_n_ctx(two, 4822), 65536)      # the 64K peak exactly
+        # every answer is an offered context: inside the range and on a 256-token block
+        for available in (2200, 2400, 2600, 3000, 4000, 5000):
+            n_ctx = textmodels.max_fitting_n_ctx(two, available)
+            self.assertIsNotNone(n_ctx, available)
+            self.assertEqual(n_ctx % textmodels.N_CTX_STEP, 0)
+            self.assertTrue(textmodels.N_CTX_MIN <= n_ctx <= textmodels.N_CTX_MAX)
+            self.assertLessEqual(textmodels.peak_mb(two, n_ctx), available)
+
+    def test_suggestion_reasons(self):
+        root = tempfile.mkdtemp(prefix="text-models-")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        with patch.dict(os.environ, {"TEXT_MODELS_DIR": root}):
+            rows = textmodels.models_info(OWNER_CARD_MB)
+            self.assertEqual(textmodels.suggestion(rows, OWNER_CARD_MB), ("3.5-2b", None))
+            self.assertEqual(textmodels.suggestion(rows, None), (None, textmodels.UNKNOWN_REASON))
+            self.assertEqual(textmodels.suggestion(rows, "lots"), (None, textmodels.UNKNOWN_REASON))
+            self.assertEqual(textmodels.suggestion(rows, 0), (None, textmodels.UNKNOWN_REASON))
+            self.assertEqual(textmodels.suggestion(textmodels.models_info(4096), 4096),
+                             (None, "No built-in clean-up model fits this card — the smallest needs "
+                                     "5.9 GB of GPU memory."))
+            # nothing fits on an empty registry either: still a sentence, never an exception
+            self.assertEqual(textmodels.suggestion([], 8192),
+                             (None, "No built-in clean-up model fits this card."))
 
 
 class RuntimeSkeletonTest(unittest.TestCase):
@@ -223,7 +432,7 @@ class RuntimeSkeletonTest(unittest.TestCase):
                                        loader=loader or fake_loader)
 
     def test_load_and_unload(self):
-        known = textmodels.get("text-qwen2.5-3b-q4")
+        known = textmodels.get("text-qwen3.5-2b-q4")
         sparse(textmodels.path(known.id), known.size_bytes)
         rt = self.runtime()
         self.assertFalse(rt.loaded)
@@ -240,30 +449,30 @@ class RuntimeSkeletonTest(unittest.TestCase):
     def test_load_refuses_a_model_that_is_not_on_disk(self):
         rt = self.runtime()
         with self.assertRaises(FileNotFoundError):
-            rt.load("text-qwen2.5-3b-q4")
+            rt.load("text-qwen3.5-2b-q4")
         self.assertEqual(self.loaded, [])
 
     def test_switching_models_unloads_the_old_one_first(self):
-        """Two GGUFs must never be resident: a 3B→7B switch has to release before it allocates."""
+        """Two GGUFs must never be resident: a 2B→9B switch has to release before it allocates."""
         events = []
 
         def loader(model_id):
             events.append(("load", model_id, rt.loaded))
             return object()
 
-        three = textmodels.get("text-qwen2.5-3b-q4")
-        seven = textmodels.get("text-qwen2.5-7b-q4")
-        for known in (three, seven):
+        two = textmodels.get("text-qwen3.5-2b-q4")
+        nine = textmodels.get("text-qwen3.5-9b-q4")
+        for known in (two, nine):
             for name, size, _sha in known.files:
                 sparse(textmodels.folder(known.id) / name, size)
         rt = self.runtime(loader=loader)
-        rt.load(three.id)
-        rt.load(seven.id)
-        self.assertEqual(events, [("load", three.id, False), ("load", seven.id, False)])
-        self.assertEqual(rt.stats()["model"], seven.id)
+        rt.load(two.id)
+        rt.load(nine.id)
+        self.assertEqual(events, [("load", two.id, False), ("load", nine.id, False)])
+        self.assertEqual(rt.stats()["model"], nine.id)
 
     def test_idle_unload(self):
-        known = textmodels.get("text-qwen2.5-3b-q4")
+        known = textmodels.get("text-qwen3.5-2b-q4")
         sparse(textmodels.path(known.id), known.size_bytes)
         rt = self.runtime(idle_unload_min=10)
         rt.load(known.id)
@@ -361,10 +570,12 @@ class HealthBlockTest(unittest.TestCase):
         self.assertEqual(set(block), {
             "supported", "band", "reason", "mem_kind", "gpu_name", "total_mb", "free_mb", "used_mb",
             "min_total_mb", "tight_total_mb", "large_total_mb", "headroom_mb", "need_mb", "n_ctx",
+            # #47g: the accepted custom-context range and how far this card's free VRAM reaches
+            "n_ctx_min", "n_ctx_max", "n_ctx_step", "max_fitting_n_ctx",
             "max_input_chars", "safe_batch_chars", "context_options",
             "whisper_mb", "whisper_worst_mb", "whisper_need_mb", "runtime", "model", "models",
-            "models_root", "download", "loaded", "evicted_whisper", "unload_whisper",
-            "unload_default",
+            "suggested_reason", "models_root", "download", "loaded", "evicted_whisper",
+            "unload_whisper", "unload_default",
             # 2026-10-26: the swap's other direction (a transcription dropped the text model)
             "evicted_for_transcription", "evicted_for_transcription_at"})
         self.assertEqual(system["text_model"], block)
@@ -373,10 +584,17 @@ class HealthBlockTest(unittest.TestCase):
         self.assertEqual((block["total_mb"], block["free_mb"], block["used_mb"]), (8188, 7788, 400))
         self.assertEqual(block["gpu_name"], "NVIDIA GeForce RTX 4070 Laptop GPU")
         self.assertEqual(block["mem_kind"], "vram")
-        self.assertEqual(block["model"], "text-qwen2.5-3b-q4")
+        self.assertEqual(block["model"], "text-qwen3.5-2b-q4")
         self.assertEqual([m["id"] for m in block["models"]],
-                         ["text-qwen2.5-3b-q4", "text-qwen2.5-7b-q4"])
-        self.assertFalse(block["models"][1]["allowed"])          # 8 GB card: no 7B
+                         ["text-qwen3.5-2b-q4", "text-qwen3.5-4b-q4", "text-qwen3.5-9b-q4",
+                          "text-qwen3.8-4b-q4", "text-qwen3.8-9b-q4"])
+        allowed = {m["key"]: m["allowed"] for m in block["models"]}
+        self.assertTrue(allowed["3.5-2b"])
+        self.assertTrue(allowed["3.5-4b"])                       # 8 GB card: usable, just not Suggested
+        self.assertFalse(allowed["3.5-9b"])                      # 8 GB < the 12 GB band
+        self.assertFalse(allowed["3.8-9b"])
+        self.assertEqual([m["key"] for m in block["models"] if m["suggested"]], ["3.5-2b"])
+        self.assertIsNone(block["suggested_reason"])             # a row carries the chip: no sentence
         self.assertEqual(block["download"]["status"], "idle")
         self.assertIsNone(block["loaded"])
         self.assertIs(block["unload_whisper"], True)             # swap band: on by default
@@ -385,6 +603,17 @@ class HealthBlockTest(unittest.TestCase):
         self.assertIsNone(block["evicted_for_transcription_at"])
         self.assertIsNone(block["whisper_mb"])                   # nothing resident
         self.assertEqual(block["models_root"], self.text_root)
+        # #47g: the custom-context range, and how far this card's free figure reaches (capped at the model's
+        # own 64K window whatever the card has)
+        self.assertEqual((block["n_ctx_min"], block["n_ctx_max"], block["n_ctx_step"]), (8192, 65536, 256))
+        two = textmodels.default_id()
+        self.assertEqual(block["max_fitting_n_ctx"], textmodels.max_fitting_n_ctx(two, 7788))
+        self.assertEqual(block["max_fitting_n_ctx"], 65536)
+        rows = {m["key"]: m for m in block["models"]}
+        for row in rows.values():
+            self.assertIn("disk_mb", row)
+            self.assertEqual(row["kv_mb_per_1k"], textmodels.get(row["id"]).kv_mb_per_1k)
+            self.assertEqual(row["disk_mb"], int(round(row["size_bytes"] / textmodels.MB)))
 
     def test_supported_follows_the_wired_flag(self):
         health, _system = self.block()
@@ -432,6 +661,32 @@ class HealthBlockTest(unittest.TestCase):
             self.assertEqual(block["whisper_worst_mb"], 5)          # largest installed, always
             self.assertEqual(block["band"], "swap")
 
+    def test_max_fitting_n_ctx_counts_a_swap_cards_whisper(self):
+        """#47g: on a `swap` card the Custom panel may count the Whisper a context change would release;
+        a `room` card keeps Whisper resident, so only the free figure counts."""
+        self.add_whisper("large-v3-turbo")                  # 3 MB of weights, resident below
+        two = textmodels.default_id()
+        base = server.CACHE.stats()
+        # 2 131 MB free is 3 MB short of the 2B's 8K peak (2 134 MB): the swap card reaches 8K because
+        # Whisper's 3 MB come back, the room card does not because they do not.
+        tight = dict(self.GPU, vram_free_mb=2131, vram_used_mb=6057)
+        room = dict(self.GPU, vram_total_mb=12282, vram_free_mb=2131, vram_used_mb=10151)
+        resident = dict(base, loaded_models=["large-v3-turbo"])
+        with patch.object(server.TEXT_RUNTIME, "_probe", return_value=self.probe()):
+            server.TEXT_RUNTIME.capabilities(refresh=True)
+            with patch.object(server, "_sys", lambda: dict(tight)):
+                with patch.object(server.CACHE, "stats", lambda: dict(resident)):
+                    block = server.health()["text_model"]
+            self.assertEqual((block["band"], block["whisper_mb"]), ("swap", 3))
+            self.assertEqual(block["max_fitting_n_ctx"], 8192)
+            with patch.object(server, "_sys", lambda: dict(room)):
+                with patch.object(server.CACHE, "stats", lambda: dict(resident)):
+                    block = server.health()["text_model"]
+            self.assertEqual((block["band"], block["whisper_mb"]), ("room", 3))
+            self.assertIsNone(block["max_fitting_n_ctx"])
+        self.assertEqual(textmodels.max_fitting_n_ctx(two, 2134), 8192)     # peak of 8K, exactly
+        self.assertIsNone(textmodels.max_fitting_n_ctx(two, 2131))
+
     def test_a_timed_out_nvidia_smi_does_not_flip_the_band(self):
         """The last readable card is kept: a 4 s nvidia-smi hiccup must not disable Built-in mid-session."""
         with patch.object(server, "_sys", lambda: dict(self.GPU)):
@@ -456,10 +711,29 @@ class HealthBlockTest(unittest.TestCase):
         self.assertEqual(block["reason"], textmodels.UNKNOWN_REASON)
         self.assertIsNone(block["unload_whisper"])
         self.assertFalse(any(m["allowed"] for m in block["models"]))
+        # nothing can be Suggested when the card cannot be read: the block says why, in the approved words
+        self.assertFalse(any(m["suggested"] for m in block["models"]))
+        self.assertEqual(block["suggested_reason"], textmodels.UNKNOWN_REASON)
+
+    def test_a_card_that_fits_nothing_says_why_nothing_is_suggested(self):
+        """The card renders `suggested_reason` verbatim when no row carries the chip (#47, 47b)."""
+        tiny = dict(self.GPU, vram_total_mb=4096, vram_free_mb=3600, vram_used_mb=496)
+        with patch.object(server, "_sys", lambda: dict(tiny)):
+            with patch.object(server.TEXT_RUNTIME, "_probe", return_value=self.probe()):
+                server.TEXT_RUNTIME.capabilities(refresh=True)
+                block = server.health()["text_model"]
+        self.assertEqual(block["band"], "off")
+        self.assertFalse(any(m["suggested"] for m in block["models"]))
+        self.assertEqual(block["suggested_reason"],
+                         "No built-in clean-up model fits this card — the smallest needs "
+                         "5.9 GB of GPU memory.")
+        # the plain registry order is untouched when there is no Suggested row to move up
+        self.assertEqual([m["key"] for m in block["models"]],
+                         ["3.5-2b", "3.5-4b", "3.5-9b", "3.8-4b", "3.8-9b"])
 
     def test_health_answers_while_a_text_model_loads(self):
         """The polled path must never wait on the GPU: the Whisper side already regressed on this once."""
-        known = textmodels.get("text-qwen2.5-3b-q4")
+        known = textmodels.get("text-qwen3.5-2b-q4")
         sparse(textmodels.path(known.id), known.size_bytes)
         started = threading.Event()
 
@@ -548,29 +822,31 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(textruntime.TextRuntime(threading.Lock(), n_ctx=8192).n_ctx, 8192)
 
     def test_kv_cache_and_footprint_per_context(self):
-        """Measured on the real 3B GGUF: 2623 / 3171 / 4291 MB above the idle card (8K / 16K / 32K).
+        """The 2B's published cost: 1 750 MB of base + 384 / 768 / 1 536 MB of KV (8K / 16K / 32K).
 
-        The published peaks are those numbers rounded up, so a pre-flight never under-estimates.
+        `kv_mb` is the only part that grows with the context, so the peak is one straight line and a
+        pre-flight can never under-estimate a bigger window.
         """
-        three = textmodels.get("text-qwen2.5-3b-q4")
-        seven = textmodels.get("text-qwen2.5-7b-q4")
-        self.assertEqual([three.kv_mb(n) for n in textmodels.CTX_OPTIONS], [576, 1152, 2304])
-        self.assertEqual([seven.kv_mb(n) for n in textmodels.CTX_OPTIONS], [896, 1792, 3584])
-        self.assertEqual([three.peak_mb(n) for n in textmodels.CTX_OPTIONS], [2636, 3212, 4364])
-        self.assertEqual([seven.peak_mb(n) for n in textmodels.CTX_OPTIONS], [5978, 6874, 8666])
-        for n_ctx, measured in zip(textmodels.CTX_OPTIONS, (2623, 3171, 4291)):
-            self.assertGreaterEqual(three.peak_mb(n_ctx), measured, n_ctx)   # never optimistic
+        two = textmodels.get("text-qwen3.5-2b-q4")
+        nine = textmodels.get("text-qwen3.5-9b-q4")
+        self.assertEqual([two.kv_mb(n) for n in textmodels.CTX_OPTIONS], [384, 768, 1536])
+        self.assertEqual([nine.kv_mb(n) for n in textmodels.CTX_OPTIONS], [768, 1536, 3072])
+        self.assertEqual([two.peak_mb(n) for n in textmodels.CTX_OPTIONS], [2134, 2518, 3286])
+        self.assertEqual([nine.peak_mb(n) for n in textmodels.CTX_OPTIONS], [6368, 7136, 8672])
+        for n_ctx in textmodels.CTX_OPTIONS:
+            self.assertEqual(two.peak_mb(n_ctx), two.base_mb + two.kv_mb(n_ctx))
+            self.assertLess(two.peak_mb(n_ctx), nine.peak_mb(n_ctx), n_ctx)
         # the VRAM a load needs = peak + the runtime reserve, and it follows the context
-        self.assertEqual(textmodels.need_mb("text-qwen2.5-3b-q4", 8192), 2636 + 1700)
-        self.assertEqual(textmodels.need_mb("text-qwen2.5-3b-q4"), 3212 + 1700)     # the 16K default
-        self.assertEqual(textmodels.policy(8188, n_ctx=8192)["need_mb"], 4336)
+        self.assertEqual(textmodels.need_mb("text-qwen3.5-2b-q4", 8192), 2134 + 1700)
+        self.assertEqual(textmodels.need_mb("text-qwen3.5-2b-q4"), 2518 + 1700)     # the 16K default
+        self.assertEqual(textmodels.policy(8188, n_ctx=8192)["need_mb"], 3834)
         self.assertEqual(textmodels.policy(8188, n_ctx=8192)["n_ctx"], 8192)
 
     def test_context_options_are_published_with_their_cost(self):
-        options = textmodels.context_options("text-qwen2.5-3b-q4", 16384)
+        options = textmodels.context_options("text-qwen3.5-2b-q4", 16384)
         self.assertEqual([o["n_ctx"] for o in options], [8192, 16384, 32768])
-        self.assertEqual([o["kv_mb"] for o in options], [576, 1152, 2304])
-        self.assertEqual([o["total_mb"] for o in options], [2636, 3212, 4364])
+        self.assertEqual([o["kv_mb"] for o in options], [384, 768, 1536])
+        self.assertEqual([o["total_mb"] for o in options], [2134, 2518, 3286])
         self.assertEqual([o["default"] for o in options], [False, True, False])
         self.assertEqual([o["active"] for o in options], [False, True, False])
         self.assertEqual(set(options[0]), {"n_ctx", "kv_mb", "total_mb", "default", "active"})
@@ -589,12 +865,36 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(block["runtime"]["n_ctx"], 32768)
         self.assertEqual(block["max_input_chars"], textruntime.max_user_chars("", 32768))
         self.assertEqual(block["safe_batch_chars"], textruntime.safe_input_chars("", 32768))
-        self.assertEqual([o["kv_mb"] for o in block["context_options"]], [576, 1152, 2304])
+        self.assertEqual([o["kv_mb"] for o in block["context_options"]], [384, 768, 1536])
         self.assertEqual([o["active"] for o in block["context_options"]], [False, False, True])
         # the row and the block agree: one context, one set of numbers
-        row = next(m for m in block["models"] if m["id"] == "text-qwen2.5-3b-q4")
-        self.assertEqual(row["peak_mb"], 4364)
-        self.assertEqual(block["need_mb"], 4364 + 1700)
+        row = next(m for m in block["models"] if m["id"] == "text-qwen3.5-2b-q4")
+        self.assertEqual(row["peak_mb"], 3286)
+        self.assertEqual(block["need_mb"], 3286 + 1700)
+
+    def test_the_runtime_publishes_the_custom_context_range(self):
+        """#47g: the card may type a value, so the runtime publishes what it may type."""
+        info = textruntime.TextRuntime(threading.Lock()).info()
+        self.assertEqual((info["n_ctx_min"], info["n_ctx_max"], info["n_ctx_step"]),
+                         (textmodels.N_CTX_MIN, textmodels.N_CTX_MAX, textmodels.N_CTX_STEP))
+        self.assertEqual((info["n_ctx_min"], info["n_ctx_max"], info["n_ctx_step"]), (8192, 65536, 256))
+
+    def test_a_reasoning_model_gets_less_input_and_a_smaller_reply_budget(self):
+        """#47: the thinking block is generated into the same window, so a strip row plans for it."""
+        system, n_ctx = "fix these lines", 16384
+        plain_chars = textruntime.safe_input_chars(system, n_ctx)
+        strip_chars = textruntime.safe_input_chars(system, n_ctx, requires_strip=True)
+        self.assertEqual(strip_chars, int(plain_chars * textruntime.STRIP_INPUT_FACTOR))
+        self.assertLess(strip_chars, plain_chars)
+        user = "x" * 3000
+        plain = textruntime.max_reply_tokens(system, user, n_ctx)
+        strip = textruntime.max_reply_tokens(system, user, n_ctx, requires_strip=True)
+        self.assertEqual(strip, int(plain * textruntime.STRIP_REPLY_SHARE))
+        self.assertLess(strip, plain)
+        # the defaults stay the plain model: every existing caller is unchanged
+        self.assertEqual(textruntime.max_reply_tokens(system, user, n_ctx), plain)
+        self.assertEqual(textruntime.safe_input_chars(system, n_ctx),
+                         textruntime.safe_input_chars(system, n_ctx, requires_strip=False))
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ can answer.
 import gc
 import logging
 import os
+import re
 import threading
 import time
 
@@ -49,7 +50,75 @@ MIN_REPLY_TOKENS = 256       # a prompt that leaves less than this for the answe
 MAX_SYSTEM_CHARS = 8000      # the instruction block stays small; the app's own is ~400 characters
 SAFE_REPLY_TOKENS = 1024     # the app asks for `1024 + len // 2` back (cleanup.max_tokens_for)
 
+# A reasoning model (the 3.8 distills, `textmodels.TextModel.requires_strip`) writes its thinking block first
+# and then the answer. The block is dropped before the text reaches the app (#47), and its own budget is
+# smaller, because the thinking is generated into the same context: the reply gets half the room and the
+# console batches to 60 % of the input.
+STRIP_REPLY_SHARE = 0.5
+STRIP_INPUT_FACTOR = 0.6
+
+# The thinking block: a **leading** `<think...>` and its `</think...>` (the tag name is matched
+# case-insensitively and the closing tag only has to start with `</think`). Only a leading marker counts — a
+# `<think` later in the answer is content — and a bare `Thinking` line has no reliable delimiter, so it is
+# never treated as a block (`strip_thinking_ex`).
+_THINK_OPEN = "<think"
+_THINK_CLOSE = "</think"
+_NUMBERED_LINE = re.compile(r"^\s*\[\d+\]")
+
 _warned_ctx: set[str] = set()
+
+
+class StripFailed(RuntimeError):
+    """A reasoning model answered with only its thinking block (HTTP 502).
+
+    The sentence is the card's own copy: it names the model that failed and tells the owner what to pick
+    instead, rather than handing the app a reply full of reasoning text it must not show.
+    """
+
+    def __init__(self, label: str):
+        self.label = label
+        super().__init__(f"{label} is a reasoning model — it wrote a thinking block and no [n] lines, so "
+                         f"there is nothing to use. Pick a non-reasoning clean-up model.")
+
+
+def strip_thinking_ex(text: str, label: str = "this model") -> tuple[str, bool]:
+    """Drop a **leading** reasoning block: `(text, stripped)`, or raise `StripFailed` with nothing usable.
+
+    A reasoning model writes its thinking block *before* the answer, so only a leading block is a block:
+    after `raw.lstrip()`, if the reply does not start with `<think` (case-insensitively) it is returned
+    **unchanged** and `stripped` is False. A `<think` anywhere later is content — a transcript about HTML,
+    a code sample — and is never treated as a block marker, so it can neither clip the answer nor make the
+    route claim it removed reasoning it did not remove.
+
+    A leading block is dropped up to its closing tag (`</think`, `</thinking>` — anything that starts with
+    it, up to the next `>`). An **unterminated** leading block is dropped to the end of the reply, because
+    what follows is reasoning, not output; that leaves no `[n]` line, so it raises `StripFailed` (the route
+    answers 502 naming the model) rather than handing the app prose it would paste into a transcript.
+
+    A bare `Thinking:` line is **not** treated as a block: it has no reliable delimiter, so guessing would
+    cut real text. `stripped` is False there, which is what makes the route's answer honest.
+    """
+    raw = text or ""
+    lead = raw.lstrip()
+    if not lead.lower().startswith(_THINK_OPEN):
+        return raw, False
+    start = len(raw) - len(lead)                 # the block starts after any leading whitespace
+    lowered = raw.lower()
+    close = lowered.find(_THINK_CLOSE, start)
+    if close < 0:
+        kept = raw[:start]                       # unterminated: everything after it is reasoning
+    else:
+        end = lowered.find(">", close)
+        kept = raw[:start] + (raw[end + 1:] if end >= 0 else "")
+    kept = kept.strip()
+    if not any(_NUMBERED_LINE.match(line) for line in kept.splitlines()):
+        raise StripFailed(label)
+    return kept, True
+
+
+def strip_thinking(text: str, label: str = "this model") -> str:
+    """`strip_thinking_ex` for callers that only need the text (same rules, same `StripFailed`)."""
+    return strip_thinking_ex(text, label)[0]
 
 
 def configured_n_ctx() -> int:
@@ -74,9 +143,18 @@ def prompt_tokens(system: str, user: str) -> int:
     return (len(system) + len(user) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN + CTX_MARGIN_TOKENS
 
 
-def max_reply_tokens(system: str, user: str, n_ctx: int = DEFAULT_N_CTX) -> int:
-    """The largest `max_tokens` this prompt can ask for and still keep the whole reply in `n_ctx`."""
-    return max(0, int(n_ctx) - prompt_tokens(system, user))
+def max_reply_tokens(system: str, user: str, n_ctx: int = DEFAULT_N_CTX,
+                     requires_strip: bool = False) -> int:
+    """The largest `max_tokens` this prompt can ask for and still keep the whole reply in `n_ctx`.
+
+    A reasoning model (`textmodels.TextModel.requires_strip`) generates its thinking block into the same
+    window before the answer, so only `STRIP_REPLY_SHARE` of the free room is offered as a reply budget —
+    otherwise the thinking eats the room and the `[n]` lines are cut off mid-sentence.
+    """
+    free = max(0, int(n_ctx) - prompt_tokens(system, user))
+    if requires_strip:
+        return int(free * STRIP_REPLY_SHARE)
+    return free
 
 
 def max_user_chars(system: str = "", n_ctx: int = DEFAULT_N_CTX) -> int:
@@ -85,16 +163,23 @@ def max_user_chars(system: str = "", n_ctx: int = DEFAULT_N_CTX) -> int:
     return max(0, available) * CHARS_PER_TOKEN
 
 
-def safe_input_chars(system: str = "", n_ctx: int = DEFAULT_N_CTX) -> int:
+def safe_input_chars(system: str = "", n_ctx: int = DEFAULT_N_CTX,
+                     requires_strip: bool = False) -> int:
     """The longest `user` that still leaves the reply the app asks for (`1024 + len // 2`).
 
     One user character costs one unit of `len + system / 2 + 1280 <= n_ctx`, so this is a character count
     directly, and a non-empty `system` lowers it by half its length. It is **smaller** than the hard bound
     (`max_user_chars`, which answers 413): a batch sized to that bound would be refused for its `max_tokens`
     because only `MIN_REPLY_TOKENS` would be left. This is the figure the console batches to.
+
+    A reasoning model gets `STRIP_INPUT_FACTOR` of it: the batch must leave room for its thinking block as
+    well as the answer, so it is batched smaller rather than truncated later.
     """
     head = CTX_MARGIN_TOKENS + (len(system) + 1) // 2 + SAFE_REPLY_TOKENS
-    return max(0, int(n_ctx) - head)
+    chars = max(0, int(n_ctx) - head)
+    if requires_strip:
+        return int(chars * STRIP_INPUT_FACTOR)
+    return chars
 
 
 class TextRuntime:
@@ -169,6 +254,10 @@ class TextRuntime:
             "n_ctx": self.n_ctx,
             "n_ctx_options": list(CTX_OPTIONS),
             "n_ctx_default": DEFAULT_N_CTX,
+            # The accepted range for a custom context (#47g): whole 256-token blocks, 8K to 64K.
+            "n_ctx_min": textmodels.N_CTX_MIN,
+            "n_ctx_max": textmodels.N_CTX_MAX,
+            "n_ctx_step": textmodels.N_CTX_STEP,
             "max_input_chars": max_user_chars("", self.n_ctx),
             "safe_batch_chars": safe_input_chars("", self.n_ctx),
             "error": caps.get("error"),

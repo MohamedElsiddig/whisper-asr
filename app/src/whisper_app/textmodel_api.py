@@ -21,15 +21,17 @@ from .text_models import MAX_BASE_URL_CHARS, MAX_MODEL_CHARS, TextModelError
 class TextModelPatch(BaseModel):
     """Partial: only what the card changed. `provider_id: ""` clears the chosen cloud provider.
 
-    #44: `builtin_model` `"3b"|"7b"|null` (null = the worker's default), `unload_whisper` `true|false|null`
-    (null = the band's default) and `builtin_n_ctx` `8192|16384|32768|null`. Nulls clear a setting."""
+    #44/#47: `builtin_model` is any key the worker's registry publishes (`3.5-2b`, `3.8-9b`, ... — or an
+    older `3b`/`7b`, which the service migrates) or `null` (null = the worker's default);
+    `unload_whisper` `true|false|null` (null = the band's default) and `builtin_n_ctx` a context in
+    8192..65536 (snapped to a 256-token step) or `null`. Nulls clear a setting."""
     source: str | None = None
     base_url: str | None = Field(None, max_length=MAX_BASE_URL_CHARS)
     model: str | None = Field(None, max_length=MAX_MODEL_CHARS)
     provider_id: str | None = Field(None, max_length=64)
     cloud_allowed: bool | None = None
     cleanup_auto: bool | None = None
-    builtin_model: str | None = Field(None, max_length=8)
+    builtin_model: str | None = Field(None, max_length=32)
     # Strict: `"no"` is not `false` at this boundary — the worker switch must be a real boolean.
     unload_whisper: StrictBool | None = None
     builtin_n_ctx: StrictInt | None = None
@@ -46,8 +48,9 @@ class TextModelTest(BaseModel):
 
 
 class BuiltinDownload(BaseModel):
-    """`model` is the card key `"3b"|"7b"`; absent = the saved choice (or the worker's default)."""
-    model: str | None = Field(None, max_length=8)
+    """`model` is one of the worker's registry keys (`3.5-2b`, `3.8-9b`, ...); absent = the saved choice
+    (or the worker's default)."""
+    model: str | None = Field(None, max_length=32)
 
 
 def _svc(request: Request) -> Services:
@@ -131,9 +134,9 @@ def build_router() -> APIRouter:
             return _err(e.status, str(e), e.payload)
 
     @r.delete("/builtin/model")
-    async def builtin_delete(request: Request, model: str | None = Query(None, max_length=8)):
-        """Delete an installed GGUF (the saved choice unless `?model=3b|7b`). 409 while it is loaded or
-        downloading, 404 when it is not there — the worker's code, passed through."""
+    async def builtin_delete(request: Request, model: str | None = Query(None, max_length=32)):
+        """Delete an installed GGUF (the saved choice unless `?model=<registry key>`). 409 while it is loaded
+        or downloading, 404 when it is not there — the worker's code, passed through."""
         try:
             return await _svc(request).text_models.builtin_action("delete", model)
         except TextModelError as e:

@@ -394,12 +394,16 @@ describe("26 Oct: the resident model in the top bar, and Unload", () => {
     available: true, band: "swap", reason: null, memKind: "vram", gpuName: "NVIDIA GeForce RTX 4070",
     totalMb: 8192, freeMb: 4000, needMb: 4608, whisperMb: null, whisperWorstMb: 1600, headroomMb: 400,
     runtime: null, nCtx: 16384, nCtxSaved: 16384, contextPending: false, contextOptions: [],
+    nCtxMin: 8192, nCtxMax: 65536, nCtxStep: 256, maxFittingNCtx: null, migratedFrom: null,
     models: [
       { key: "3b", id: "text-qwen2.5-3b-q4", label: "qwen2.5-3b-instruct", quant: "Q4_K_M", sizeBytes: 2 * 1024 ** 3,
-        diskMb: 2048, peakMb: 3361, needMb: 4608, kvMb: 1152, minTotalMb: 6144, installed: true,
-        download: { status: "idle", bytes: 0, total: null, error: null }, allowed: true, disabledReason: null },
+        diskMb: 2048, peakMb: 3361, needMb: 4608, kvMb: 1152, kvMbPer1k: 72, minTotalMb: 6144,
+        suggestMinTotalMb: 0, suggested: false, community: false, experimental: false, languages: null,
+        thinkingDefault: false, requiresStrip: false, installed: true,
+        download: { status: "idle", bytes: 0, total: null, error: null }, allowed: true, disabledReason: null,
+        unverifiedOnCard: false },
     ],
-    downloadSupported: true, downloadReason: null, model: "3b", loaded, evictedWhisper: false,
+    downloadSupported: true, downloadReason: null, model: "3b", modelMissing: false, loaded, evictedWhisper: false,
     unloadWhisper: true, unloadDefault: true, risk: false, error: null,
   });
   const top = (o: { loaded?: string | null; worker?: Partial<Health["worker"]>; text?: string | null } = {}) =>

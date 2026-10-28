@@ -115,3 +115,22 @@ its neighbours.
   `3.5-4b` can become Suggested, on this card it is `3.5-2b`.
 - **D1/D3/D4/D6 stand:** hard 507 on `peak_mb` with a warn on `need_mb`; 65 536 context cap; snap down to a
   multiple of 256 with the message; 5 rows.
+
+## Build notes — 2026-10-28 (implementation)
+
+**Build notes, not owner decisions.** These four points differ from the drawn copy as built; each needs an owner
+yes/no (recorded here so the mockup and the app can be brought back into line one way or the other).
+
+1. **4B cost numbers are computed, not the drawn pair.** The card reads `base_mb 3170` + `kv_mb_per_1k 64` from the
+   registry and shows **~4.1 GB at 16K · ~5.1 GB at 32K**, not the illustrative `~4.2 / ~5.8` in 47i; 47g's
+   "measured per-token slope" rule requires computing from the payload, and the 4B slope is **estimated, not
+   measured** (only the 2B ran on this card's real GPU).
+2. **Range hint says `8K to 64K — the worker's maximum`** (the D3 65 536 cap), not the mockup's
+   `— this model's own maximum`.
+3. **The 507 sentence shape changed:** shipped as
+   `Not enough VRAM for a 64K context: it needs 4822 MB and this card has 3642 MB free after unloading Whisper.`
+   instead of 47g's `Not enough VRAM to load the clean-up model at 46K. Whisper holds 1.5 GB of this card's 8.0 GB.`
+   — same information, MB rather than GB, and it names the free figure **after** the unload.
+4. **Two new 502 sentences** are not in the design: one for a reasoning model that only produced a thinking block
+   and one for an empty answer (only reachable on the 3.8 distill rows).
+

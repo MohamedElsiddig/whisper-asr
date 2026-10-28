@@ -204,15 +204,16 @@ class TextDownloader:
 
     # ---------------------------------------------------------------- internals
     def _gate(self, known: textmodels.TextModel) -> None:
-        """Refuse the 7B on a card that can never run it, in the card's own words (#44b, mockup §4).
+        """Refuse a row this card can never run, in the card's own words (#44b/#47, mockup §4).
 
-        `7B needs 16 GB VRAM — this card has 12.0 GB.` Only the 7B is gated: the 3B is listed on every card
-        (the band decides whether it can be *used*, and an `off` card has no Download action), so refusing it
-        here would invent a second copy for a button the console never shows. A card whose memory cannot be
-        read is not refused either — the band is `unknown` and the console already says so.
+        `qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB.` The sentence is the row's
+        own, and the app's `disabled_reason` says the same fact in the same words (#47 QA): it names the
+        model and its own `min_total_mb` (the 9B rows read the 12 GB band), so adding a row needs no new
+        copy here. Every row below its own floor is refused — a download that can never be used is a
+        dead end of tens of gigabytes. A card whose memory cannot be read is not refused: the band is
+        `unknown` and the console already says so.
         """
-        if known.min_band != "large_total_mb":
-            return
+        need = textmodels.min_total_mb(known.id)
         try:
             total = self._card_total()
         except Exception:  # noqa: BLE001 - nvidia-smi trouble must not block a download
@@ -220,10 +221,9 @@ class TextDownloader:
             return
         if total is None:
             return
-        need = textmodels.min_total_mb(known.id)
         if int(total) >= need:
             return
-        raise TextDownloadRefused(f"7B needs {need / 1024:.0f} GB VRAM — this card has "
+        raise TextDownloadRefused(f"{known.label} needs at least {need / 1024:.0f} GB VRAM — this card has "
                                   f"{int(total) / 1024:.1f} GB.")
 
     @staticmethod

@@ -186,14 +186,42 @@ async def test_cloud_consent_follows_the_resolved_source(h, wav, monkeypatch):
 async def test_builtin_seven_b_is_refused_with_the_cards_sentence(h, wav, monkeypatch):
     job = await finished_job(h, wav, ["hello GoDaddy"])
     await saved_model(h)
-    h.worker.text_block = gpu_block_missing_7b(h)
+    block = gpu_block_missing_7b(h)
+    # a #47 registry key on the refused row: this block lists no `3.5-2b`, so nothing is migrated here (C1);
+    # the row carries the key a registry-aware worker publishes
+    block["models"][-1] = {**block["models"][-1], "key": "3.5-9b"}
+    h.worker.text_block = block
     await h.svc.health.refresh()               # the app reads the worker's last /health block
-    r = await h.client.post(f"/api/jobs/{job['id']}/cleanup", json={"source": "builtin", "model": "7b"})
+    # #47/Q2 = A: the blocked row can be **saved** (with its warning); the clean-up that uses the saved choice
+    # refuses it, while an explicit per-run pick is the worker's own call (`run_config` adds `risk`/`warning`).
+    r = await h.client.put("/api/textmodel", json={"source": "builtin", "builtin_model": "3.5-9b"})
+    assert r.status_code == 200, r.text
+    assert r.json()["builtin"]["model"] == "3.5-9b"
+    r = await h.client.post(f"/api/jobs/{job['id']}/cleanup")
     assert r.status_code == 409
-    assert r.json()["error"] == "7B needs 16 GB VRAM — this card has 8.0 GB."
+    # #47c: the sentence names the row's label (never an upper-cased key) and says `at least`
+    assert r.json()["error"] == "qwen2.5-7b-instruct needs at least 16 GB VRAM — this card has 8.0 GB."
     # the 3B is installed on this fake worker: that pick runs, and it is the worker's own model id
     h.worker.text_reply = "[1] Hello GoDaddy"
     done = await run_cleanup(h, job["id"], {"source": "builtin", "model": "3b"})
+    assert done["cleanup"]["copy"]["model"] == "qwen2.5-3b-instruct"
+    assert h.worker.text_calls[0]["model"] == h.worker.text_model
+
+
+async def test_a_legacy_saved_key_still_runs_on_a_worker_that_lists_it(h, wav):
+    """C1 (the Mac, and a CUDA worker that has not been rebuilt): the worker publishes `3b` and no `3.5-2b`, so
+    the saved `3b` is kept **and written nowhere** — the clean-up that follows really runs instead of dying on
+    `The saved clean-up model (3.5-2b) is not offered by this worker`."""
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h)                                     # saved: LM Studio, no built-in choice yet
+    r = await h.client.put("/api/textmodel", json={"source": "builtin", "builtin_model": "3b"})
+    assert r.status_code == 200, r.text
+    b = r.json()["builtin"]
+    assert b["model"] == "3b" and b["model_missing"] is False and b["migrated_from"] is None
+    assert (await h.client.get("/api/settings")).json()["builtin_model"] == "3b"   # untouched, not migrated
+    h.worker.text_reply = "[1] Hello GoDaddy"
+    done = await run_cleanup(h, job["id"])
+    assert done["cleanup"]["status"] == "done"
     assert done["cleanup"]["copy"]["model"] == "qwen2.5-3b-instruct"
     assert h.worker.text_calls[0]["model"] == h.worker.text_model
 

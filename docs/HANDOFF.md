@@ -14,6 +14,10 @@
 > `/health` 2026-10-28 16:52 +04: app `workers_ready 1`, `online true`, `backend cuda`, `model large-v3-turbo`,
 > `model_loaded false` (idle unload, `loaded_model null`), `busy false`, 8.0 GB card, built-in
 > `llama-cpp-python` **0.3.36** (compiled from source here, `gpu_offload true`).
+> **#47:** both halves are live — the **worker** serves the 5-row registry (`3.5-2b` suggested, 9B rows gated at
+> 12 GB, context 8192–65536 step 256) and the **app** was rebuilt on the #47 changes
+> (`0890f8920d72`, 2026-10-28 17:12:12 +04), so the Wording card accepts the registry keys — see the Wording-card
+> section below.
 > **Dictation** is enabled and running (pid **2496366**), and the installed files are the repo's:
 > `~/.local/bin/whisper-dictate` md5 **`f1bc3d29…`**, `~/.local/share/whisper-dictate/dictate_core.py`
 > **`61fc6eb9…`**, `…/paste_portal.py` **`39dc68db…`** — so the all-picker Settings build (`145b057`) and the
@@ -40,6 +44,59 @@
 > docs · **`145b057` all Settings pickers · `b50bfff` immediate rebind + solo F-keys · `86794e6` rebind through
 > the helper's environment** · `710262e` chord-validator alignment + grab release on uninstall ·
 > `ccc3a0f` the redeploy-after-every-stage rule.
+
+## #47 — built-in text-model registry (2026-10-28, BUILT, LIVE)
+
+Design approved 2026-10-26 (47a–47i, Q1–Q5); implemented in all three layers in the working tree. The live
+**worker runs it** (recreated 16:43 by the parallel slim-image session) and the live **app was rebuilt on it at
+17:12:12** (`0890f8920d72`) after the owner hit the old `builtin_model must be one of 3b, 7b` validator — see
+"the Wording card now accepts the worker's model keys" below. **Not committed at writing.**
+
+- **Worker** (`worker/cuda/`: `textmodels.py`, `server.py`, `textruntime.py`, `textdownloader.py`) — a **5-row registry**
+  (Qwen3.5 2B/4B/9B, Qwen3.8 4B/9B distills); the Qwen2.5 rows are gone and their old keys are **aliases to
+  `3.5-2b`**. `suggested` is **computed by the worker** (2B on this 8 GB card) and that row is published first.
+  `/text/context` accepts **8192–65536 in 256 steps**, snaps down, never clamps, `400` outside, and `507` keeps the old
+  context with `peak_mb/need_mb/free_mb/whisper_mb/released_mb/max_fitting_n_ctx/band/holders/message`; the optional
+  `model` makes the fit cost the row that will actually load. `/text/generate` halves the reply budget for
+  `requires_strip` rows, strips a **leading** thinking block, sets `stripped` only when one was removed, `502` on
+  `StripFailed` and on an empty answer. `_gate()` refuses every row below its own floor with
+  `<label> needs at least N GB VRAM — this card has X.X GB.` Block: `n_ctx_min/max/step`, `max_fitting_n_ctx`,
+  `suggested_reason`; row: `key/disk_mb/kv_mb_per_1k/suggested/allowed/community/experimental/languages/
+  thinking_default/requires_strip/suggest_min_total_mb`.
+- **App** (`text_models.py`, `textmodel_api.py`, `worker_client.py`, `services.py`) — keys come **from the worker** (no
+  hardcoded pair). Legacy `3b`/`7b`/`qwen2.5-*` migrate to `3.5-2b` **only when the worker lists `3.5-2b`**, so a Mac
+  or a pre-#47 worker keeps its legacy key and keeps working; `migrated_from` reports the move, `model_missing` a
+  saved key no longer listed. Context 8192–65536, snapped, pushed **with the model key**, then stored. A blocked row
+  stays saved (`200` + `disabled_reason` + `unverified_on_card`) and only an **explicitly picked** model
+  (`model`/`provider_id`) may run one (with `risk`/`warning`); automatic clean-ups still refuse.
+- **Web** (`components/TextModel.tsx`, `lib/vram.ts`, `api/client.ts`, `styles.css`) — the worker's order; `Suggested`
+  straight from the payload; one reason line per cause (9B sentence merged); `experimental` /
+  `Community distill · English only` only on the reasoning distills, never on a blocked row; `Remove from disk`
+  (`Frees X GB. Your settings and the choice stay.`, loaded → `Unload`, downloading greyed); `Custom…` panel with a
+  free-VRAM-with-unload verdict (`both models fit` / `fits after Whisper is unloaded` / `needs X GB — this card has
+  Y GB` with `Apply` off), the `max_fitting_n_ctx` hint, `507` keeping the old context plus `Turn on Unload Whisper` /
+  `Use a smaller context`, `422` as a field error, `model_missing`, and the phone rules.
+- **Live worker (2026-10-28 16:52 +04):** `/health` shows **5 rows**, `3.5-2b` **suggested**, both 9B rows
+  `allowed:false` (`min_total_mb 12000`), `n_ctx_min/max/step` **8192/65536/256**, 2B **installed** (`disk_mb 1222`).
+  **The app container was rebuilt on these changes at 17:12:12 +04** (see the Wording-card section). The 2B was **measured** by the parallel
+  session (not independently re-checked): 8K/16K/32K loads used ~2168/2264/2562 MB total GPU memory (baseline
+  ~177–330 MB, i.e. ~2.0–2.2 GB for the model), each answered a clean-up prompt in <1 s, unloaded back to ~330 MB.
+- **Gates (2026-10-28):** worker `Ran 277 tests … OK`; app `1 failed, 1092 passed, 1 skipped` — only the known
+  `tests/test_mcp.py::test_document_instructions_and_save`; web 48 files / **844 tests**, `tsc -b --noEmit` clean,
+  `vite build` OK.
+- **Deviations (all still open):** (1) the design's 4B illustration `~4.2 GB at 16K · ~5.8 GB at 32K` is unreachable
+  from `base_mb 3170` + `kv_mb_per_1k 64` (~4.1 / ~5.1 GB); the card computes from the payload, as 47g's slope rule
+  requires, and the 4B slope is **estimated, not measured** (only the 2B ran on the real GPU). (2) the 47g 507
+  sentence ships as `Not enough VRAM for a 64K context: it needs 4822 MB and this card has 3642 MB free after
+  unloading Whisper.` — same information in MB, naming the free figure after the unload; **owner copy decision.**
+  (3) the range hint reads `8K to 64K — the worker's maximum`, not the mockup's `— this model's own maximum` (D3 caps
+  at 65 536). (4) `safe_batch_chars` is still strip-unaware: a 3.8 row at an 8K context can `413` a full 6 000-char
+  batch (the app still batches 6 000). (5) the two new `502` sentences (a reasoning model that only thought; an empty
+  answer) are not in the design, reachable only on the 3.8 rows — owner confirmation wanted. (6) `migrated_from` is
+  per-process (no DB flag), so the card's `Downloading … clean-ups still use qwen2.5-3b.` line disappears on restart.
+  (7) `worker/cuda/Dockerfile.api` is **another session's** slim-image work, not #47 (the compose/agent edits beside
+  it look like the same work).
+- **Next:** #48 Whisper remove polish → #49 custom HF GGUF.
 
 ## #50 S1 — remote worker setup: backend + agent script (2026-10-28, BUILT, uncommitted)
 
@@ -201,6 +258,57 @@ image down. Done, published and running.
   Whisper still runs anywhere torch does, but the built-in text model needs that family; a remote worker with
   another GPU needs a rebuild with its own `CMAKE_CUDA_ARCHITECTURES` (or add `89;86;90` there at the cost of a
   bigger `libggml-cuda.so`). Nothing else about the image is machine-specific.
+
+
+## #47 — the Wording card now accepts the worker's model keys (2026-10-28, LIVE)
+
+**The owner's live error:** the Wording card had `qwen3.5-2b-instruct` selected but the card answered
+`builtin_model must be one of 3b, 7b or null`, and the 2B file ended up removed (`Removed — 1.2 GB freed`).
+
+- **Cause:** the running app image (`a98220cf863f`, built 14:21) still had the **pre-#47** validator
+  (`BUILTIN_SIZES = ("3b", "7b")` in `text_models.py`), while the worker had been recreated on the slim image with
+  the #47 registry that publishes `3.5-2b … 3.8-9b`. The app log shows it plainly: `PUT /api/textmodel → 422` twice.
+  The working tree already carried the fix (any key the worker publishes, `BUILTIN_KEY_RE`, legacy names migrating
+  only where the worker lists the target) — it had simply never been deployed.
+- **The removal was not a side effect of the failed save:** the worker log shows one explicit
+  `DELETE /text/model` at 16:57:59 from the app (13 minutes after the 422s), i.e. a Remove action.
+- **Fixed by deploying the #47 app + web halves** (no new validation code was needed beyond what the queue already
+  had): app container **`0890f8920d72`**, created **2026-10-28 17:12:12 +04**, healthy.
+- **Verified live on `:8010`, in this order:** `GET /api/textmodel` lists exactly the worker's keys
+  (`3.5-2b, 3.5-4b, 3.5-9b, 3.8-4b, 3.8-9b`) with per-row `installed`; **`PUT {"builtin_model":"3.5-2b"}` → 200**
+  (the exact call that used to 422), saved with no error; `POST /builtin/download` → 202 and installed in ~52 s;
+  `PUT {"builtin_n_ctx":16384}` → 200 **and the worker's `/health` reports `n_ctx 16384`**; `POST /api/textmodel/test
+  {"source":"builtin"}` → `{"ok":true,"model":"qwen3.5-2b-instruct","sec":0.69}`; `DELETE /builtin/model` → **409
+  "text-qwen3.5-2b-q4 is loaded; unload it first"** (correct), then after `/builtin/unload` → **200** with the row
+  `installed: false`. Left as the owner had it: key `3.5-2b`, model installed, `n_ctx 32768`. No `422` in the app
+  log after the deploy.
+- **Gates:** app suite **1092 passed, 1 skipped, 1 failed** — only the known environmental
+  `test_mcp.py::test_document_instructions_and_save`; web **48/48 files passed** (vitest, node 22.23.4 in Docker).
+- **Not verified:** the Wording card in a browser (the web half is now live for the owner to click) and a real
+  clean-up run on a job through the app (only the card's own built-in *test* call was exercised).
+
+## #50 S5 — the kernels follow the card, not a hard-coded arch (2026-10-28)
+
+Owner decision: keep the 6.1 GB Ada image, do **not** publish a huge multi-arch one, and let the #50 remote agent
+build for the card it finds.
+
+- **`worker/cuda/Dockerfile.api`** stage 1 takes **`ARG CUDA_ARCHS=89`** and feeds it to
+  `-DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCHS}`; `89` Ada, `86` Ampere, `90` Hopper, `89;86` for two kinds of card.
+  The default keeps the published image reproducible.
+- **`worker/cuda/docker-compose.yaml`** forwards it: `build.args.CUDA_ARCHS: ${CUDA_ARCHS:-89}` (checked with
+  `docker compose config`: `"89"` by default, `"86"` with the env set).
+- **`worker/agent/install.sh`**: new `--cuda-archs ARCHS` (env `CUDA_ARCHS`) and automatic detection from
+  `nvidia-smi --query-gpu=compute_cap` (`8.6` → `86`, several cards → `89;86`), reported as
+  `CUDA arch: 86 (this card's compute capability)`; unreadable → `89` plus an honest line naming `--cuda-archs`;
+  a value that is not `digits(;digits)*` is refused with `--cuda-archs takes digits and semicolons only`. For a
+  local build it is written into `worker/cuda/.env` as `CUDA_ARCHS` so a later rebuild keeps it. When it has to use
+  the published sm_89 image on another card it says so: transcription works, Built-in clean-up cannot load there.
+- **Tests:** `worker/test_agent_install.sh` **76 passed** (was 67) — capability → `.env`, `--cuda-archs` override,
+  malformed value refused and not written, unreadable capability → 89 + sentence, the non-Ada published-image note,
+  no `CUDA_ARCHS` line when nothing is built, `--help`; `worker/test_agent_install_qa.sh` **4 passed**; `sh -n` clean.
+- **Not rebuilt here:** the published image stays the sm_89 build (the ARG defaults to it), so no new image was
+  pushed and `:latest` is unchanged. A rebuild for another arch happens on a machine that has `whisper-asr:cuda`
+  (`worker/cuda/Dockerfile.base`).
 
 
 ## #53 — the worker's own dashboard is statistics-only (2026-10-27, DONE and live)

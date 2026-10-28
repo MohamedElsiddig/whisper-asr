@@ -1,4 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getState, pollResidency, setStateForTests, stopResidencyPoll } from "../api/store";
 import type { Health, TextModelProbe, TextModelSource } from "../api/types";
@@ -211,7 +213,7 @@ describe("change 44: Built-in panel", () => {
     expect(screen.getByText("Not needed — this card holds both models.")).toBeInTheDocument();
   });
 
-  it("7B is listed but disabled, with the backend's reason on the card (not only a tooltip)", async () => {
+  it("a blocked 7B stays listed and selectable, with the backend's reason on the card (47c / Q2 = A)", async () => {
     stub({
       ...localProbes(),
       "GET /api/textmodel": () =>
@@ -222,14 +224,17 @@ describe("change 44: Built-in panel", () => {
               total_mb: 12288,
               unload_whisper: false,
               // The app/worker disables the row and sends the sentence; the card never recomputes it (W5).
-              models: [model(), model7b({ disabled_reason: "7B needs 16 GB VRAM — this card has 12.0 GB." })],
+              models: [model(), model7b({ allowed: false, disabled_reason: "7B needs 16 GB VRAM — this card has 12.0 GB." })],
             }),
           ),
         ),
     });
     render(<TextModelCard />);
     const seven = await screen.findByRole("option", { name: "qwen2.5-7b-instruct" });
-    expect(seven).toBeDisabled();
+    // #47c / owner answer Q2 = A: the card never greys a row the worker listed — picking it is allowed, and
+    // the reason is printed on the card (and kept as the option's title).
+    expect(seven).not.toBeDisabled();
+    expect(seven).toHaveAttribute("title", "7B needs 16 GB VRAM — this card has 12.0 GB.");
     expect(screen.getByText("7B needs 16 GB VRAM — this card has 12.0 GB.")).toBeInTheDocument();
   });
 
@@ -989,7 +994,7 @@ describe("26 Oct: Unload and Remove from disk for the built-in model", () => {
     expect(screen.getByRole("button", { name: "Remove from disk" })).toBeInTheDocument();
   });
 
-  it("while a built-in download runs, Remove from disk waits and says why", async () => {
+  it("while a built-in download runs, Remove from disk is greyed and says why (47f)", async () => {
     stub({
       ...localProbes(),
       "GET /api/textmodel": () =>
@@ -1003,7 +1008,8 @@ describe("26 Oct: Unload and Remove from disk for the built-in model", () => {
     });
     render(<TextModelCard />);
     expect(await screen.findByText("Wait for the download to finish.")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Remove from disk" })).toBeNull();
+    // 47f: the action stays on the row (never a disappearing control) but cannot be pressed while it waits.
+    expect(screen.getByRole("button", { name: "Remove from disk" })).toBeDisabled();
     // The installed model is still there and still not loaded — the state word stays honest.
     expect(screen.getByText("Downloaded · not loaded", { selector: ".tmst" })).toBeInTheDocument();
   });
@@ -1110,13 +1116,738 @@ describe("W2: residency is per row, not 'something is loaded'", () => {
     expect(screen.queryByRole("button", { name: "Unload" })).toBeNull();
   });
 
-  it("this model resident: the pill and the row agree, and Unload is the action", async () => {
+  it("this model resident: the pill and the row agree, Unload is the action and Remove is greyed (47f-A)", async () => {
     const resident = builtinRaw({ loaded: "text-qwen2.5-3b-q4", models: [model({ installed: true, disk_mb: 2048 }), model7b()] });
     stub({ ...localProbes(), "GET /api/textmodel": () => json(card(resident)) });
     render(<TextModelCard />);
     expect(await screen.findByText("Loaded", { selector: ".tmst" })).toBeInTheDocument();
     expect(screen.getByText("Ready · loaded", { selector: ".pill" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Unload" })).toBeInTheDocument();
+    // #47f variant A: the slot carries Unload, and Remove waits on the row until the caller unloads.
+    expect(screen.getByText("In memory — unload it to remove it.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove from disk" })).toBeDisabled();
+  });
+});
+
+/**
+ * Design change #47 (approved 2026-10-26): the built-in rows come from the worker's registry.
+ *
+ *  47a rows in the worker's order, never sorted/hidden/disabled here · 47b a chip for the **selected** row
+ *  47c one sentence per cause, blocked rows still choosable (Q2 = A) · 47i the 4B keeps its place with its
+ *  cost · 47h the distills and the 2.5 migration · 47f Remove from disk · 47g presets + `Custom…`
+ *  47e the phone rules (the pixels are the browser pass; the CSS invariants are pinned here).
+ */
+
+/** A registry row as `GET /api/textmodel` publishes it, with #47's own fields. */
+const row = (o: Record<string, unknown>) => model(o);
+
+const Q35_2B = row({
+  key: "3.5-2b",
+  id: "text-qwen3.5-2b-q4",
+  label: "qwen3.5-2b-instruct",
+  size_bytes: 1_280_835_840,
+  disk_mb: 1221,
+  peak_mb: 1750,
+  need_mb: 3450,
+  kv_mb: 768,
+  kv_mb_per_1k: 48,
+  min_total_mb: 6000,
+  suggest_min_total_mb: 6000,
+  suggested: true,
+  community: true,
+  installed: true,
+  allowed: true,
+});
+const Q35_4B = row({
+  key: "3.5-4b",
+  id: "text-qwen3.5-4b-q4",
+  label: "qwen3.5-4b-instruct",
+  size_bytes: 2_740_937_888,
+  disk_mb: 2615,
+  peak_mb: 4194,
+  need_mb: 5894,
+  kv_mb: 1024,
+  kv_mb_per_1k: 64,
+  min_total_mb: 6000,
+  suggest_min_total_mb: 11500,
+  installed: false,
+  allowed: true,
+});
+const Q35_9B = row({
+  key: "3.5-9b",
+  id: "text-qwen3.5-9b-q4",
+  label: "qwen3.5-9b-instruct",
+  size_bytes: 5_680_522_464,
+  disk_mb: 5418,
+  peak_mb: 7136,
+  need_mb: 8836,
+  kv_mb: 1536,
+  kv_mb_per_1k: 96,
+  min_total_mb: 12288,
+  suggest_min_total_mb: 0,
+  installed: false,
+  allowed: false,
+});
+const Q38_4B = row({
+  key: "3.8-4b",
+  id: "text-qwen3.8-4b-q4",
+  label: "qwen3.8-4b-distill",
+  size_bytes: 2_783_446_304,
+  disk_mb: 2655,
+  peak_mb: 4194,
+  need_mb: 5894,
+  kv_mb: 1024,
+  kv_mb_per_1k: 64,
+  min_total_mb: 6000,
+  suggest_min_total_mb: 0,
+  installed: false,
+  allowed: true,
+  community: true,
+  experimental: true,
+  languages: "English only",
+  thinking_default: true,
+  requires_strip: true,
+});
+const Q38_9B = row({
+  key: "3.8-9b",
+  id: "text-qwen3.8-9b-q4",
+  label: "qwen3.8-9b-distill",
+  size_bytes: 5_780_090_176,
+  disk_mb: 5512,
+  peak_mb: 7136,
+  need_mb: 8836,
+  kv_mb: 1536,
+  kv_mb_per_1k: 96,
+  min_total_mb: 12288,
+  suggest_min_total_mb: 0,
+  installed: false,
+  allowed: false,
+  community: true,
+  experimental: true,
+  languages: "English only",
+  thinking_default: true,
+  requires_strip: true,
+});
+
+/** The registry exactly as the worker sends it — deliberately not sorted by size or by name. */
+const REGISTRY = [Q35_4B, Q35_2B, Q35_9B, Q38_4B, Q38_9B];
+
+/** The card with #47's block fields (the range the worker publishes for a typed context). */
+const reg = (o: Record<string, unknown> = {}) =>
+  builtinRaw({ n_ctx_min: 8192, n_ctx_max: 65536, n_ctx_step: 256, models: REGISTRY, model: "3.5-2b", ...o });
+
+const optionTexts = (select: HTMLElement) =>
+  within(select)
+    .getAllByRole("option")
+    .map((o) => o.textContent);
+
+describe("#47a: the rows are the worker's registry", () => {
+  it("renders every row in the published order — never sorted, hidden or disabled by the card", async () => {
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(card(reg())) });
+    render(<TextModelCard />);
+    const select = await screen.findByLabelText("Model");
+    expect(optionTexts(select)).toEqual([
+      "qwen3.5-4b-instruct",
+      "qwen3.5-2b-instruct",
+      "qwen3.5-9b-instruct",
+      // 47h: a community distill says what it is, in the list too.
+      "qwen3.8-4b-distill · English only",
+      "qwen3.8-9b-distill · English only",
+    ]);
+    expect(select).toHaveValue("3.5-2b");
+    // 47c / Q2 = A: a blocked row stays choosable.
+    expect(screen.getByRole("option", { name: "qwen3.5-9b-instruct" })).not.toBeDisabled();
+  });
+
+  it("a saved key the payload no longer lists keeps its place instead of silently switching model", async () => {
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () => json(card(reg({ model: "2.5-3b" }))),
+    });
+    render(<TextModelCard />);
+    const select = await screen.findByLabelText("Model");
+    expect(select).toHaveValue("2.5-3b");
+    expect(within(select).getByRole("option", { name: "2.5-3b" })).toBeInTheDocument();
+    // and no other row is presented as if it were the saved one (no facts/status for a model the owner did not pick)
+    expect(screen.queryByText(/on disk ·/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Remove from disk" })).toBeNull();
+  });
+});
+
+describe("#47b: the chip describes the selected row, and is not a control", () => {
+  it("Suggested on the worker's pick — a label, never a button", async () => {
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(card(reg())) });
+    render(<TextModelCard />);
+    const chip = await screen.findByText("Suggested", { selector: ".p47chip" });
+    expect(chip).toHaveClass("sugg");
+    expect(screen.queryByRole("button", { name: "Suggested" })).toBeNull();
+    // the choice is untouched by the chip: nothing was saved by opening the card
+    expect(screen.getByLabelText("Model")).toHaveValue("3.5-2b");
+  });
+
+  it("a plain row has no chip at all (there is no Legacy tier any more)", async () => {
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(card(reg({ model: "3.5-4b" }))) });
+    render(<TextModelCard />);
+    await screen.findByLabelText("Model");
+    expect(screen.queryByText("Suggested", { selector: ".p47chip" })).toBeNull();
+    expect(screen.queryByText("Legacy", { selector: ".p47chip" })).toBeNull();
+  });
+});
+
+describe("#47c: blocked rows stay listed, one sentence per cause", () => {
+  it("two too-big rows become one merged sentence with their short names", async () => {
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(card(reg())) });
+    render(<TextModelCard />);
+    expect(
+      await screen.findByText("Not on this card: 3.5-9B and 3.8-9B need at least 12 GB VRAM — this card has 8.0 GB."),
+    ).toBeInTheDocument();
+    // one line, not one per row
+    expect(screen.getAllByText(/Not on this card:/)).toHaveLength(1);
+  });
+
+  it("one blocked row prints the backend's own sentence verbatim", async () => {
+    const only = "3.5-9B needs at least 12 GB VRAM — this card has 8.0 GB.";
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () =>
+        json(card(reg({ models: [Q35_2B, row({ ...Q35_9B, disabled_reason: only })] }))),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByText(only)).toBeInTheDocument();
+    expect(screen.queryByText(/Not on this card:/)).toBeNull();
+    // exactly one line for the one row: no derived sentence beside the payload's own
+    const lines = document.querySelectorAll(".p47lim");
+    expect(lines).toHaveLength(1);
+    expect(lines[0].textContent).toBe(only);
+  });
+
+  it("a selected row this card has not been gated for is choosable and says what that means", async () => {
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () =>
+        json(card(reg({ model: "3.5-9b", models: [Q35_2B, Q35_4B, row({ ...Q35_9B, allowed: false })] }))),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByText("Not tested on this card yet — it may be slow or fail.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Model")).toHaveValue("3.5-9b");
+  });
+
+  it("a usable distill that the worker did not pick carries experimental + its coverage", async () => {
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(card(reg({ model: "3.8-4b" }))) });
+    render(<TextModelCard />);
+    const chip = await screen.findByText("experimental", { selector: ".p47chip" });
+    expect(chip).toHaveClass("exp");
+    expect(screen.queryByText("Suggested", { selector: ".p47chip" })).toBeNull();
+    expect(screen.getByText("Community distill · English only")).toBeInTheDocument();
+  });
+
+  it("no experimental tag on a row this card cannot run — the reason lines already say why", async () => {
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () =>
+        json(
+          card(
+            reg({
+              model: "3.8-4b",
+              models: [Q35_2B, row({ ...Q38_4B, allowed: false, disabled_reason: "Not usable for clean-up yet." })],
+            }),
+          ),
+        ),
+    });
+    render(<TextModelCard />);
+    await screen.findByLabelText("Model");
+    expect(screen.queryByText("experimental", { selector: ".p47chip" })).toBeNull();
+    expect(screen.getByText("Not usable for clean-up yet.")).toBeInTheDocument();
+  });
+
+  it("the chip is the worker's `suggested`, never re-derived on the card", async () => {
+    // The payload marks a reasoning row Suggested (a worker bug, 47h): the card still shows it, unchanged.
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () =>
+        json(card(reg({ model: "3.8-4b", models: [Q35_2B, row({ ...Q38_4B, suggested: true }), Q35_9B] }))),
+    });
+    render(<TextModelCard />);
+    const chip = await screen.findByText("Suggested", { selector: ".p47chip" });
+    expect(chip).toHaveClass("sugg");
+    expect(screen.queryByText("experimental", { selector: ".p47chip" })).toBeNull();
+  });
+
+  it("`community` alone is not a distill: a 3.5 row says nothing about it", async () => {
+    // Every row is a community GGUF (`community: true`), but the note and the `· English only` suffix
+    // belong to the reasoning distills only (47h) — the selected default is a plain 3.5 row.
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(card(reg({ model: "3.5-2b" }))) });
+    render(<TextModelCard />);
+    const select = await screen.findByLabelText("Model");
+    expect(optionTexts(select)).toEqual([
+      "qwen3.5-4b-instruct",
+      "qwen3.5-2b-instruct",
+      "qwen3.5-9b-instruct",
+      "qwen3.8-4b-distill · English only",
+      "qwen3.8-9b-distill · English only",
+    ]);
+    expect(document.querySelectorAll(".p47dist")).toHaveLength(0);
+    expect(screen.queryByText(/Community distill/)).toBeNull();
+    expect(screen.getByText("Suggested", { selector: ".p47chip" })).toBeInTheDocument();
+  });
+
+  it("empty strings are absent: no empty line, chip or note", async () => {
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () =>
+        json(
+          card(
+            reg({
+              model: "3.5-2b",
+              error: "",
+              models: [
+                row({ ...Q35_2B, languages: "", disabled_reason: "", download: { status: "idle", bytes: 0, total: null, error: "" } }),
+                row({ ...Q38_4B, languages: "" }),
+              ],
+            }),
+          ),
+        ),
+    });
+    render(<TextModelCard />);
+    const select = await screen.findByLabelText("Model");
+    // nothing is quoted for a distill with no declared coverage — not even a bare "Community distill"
+    expect(optionTexts(select)).toEqual(["qwen3.5-2b-instruct", "qwen3.8-4b-distill"]);
+    expect(document.querySelectorAll(".p47dist")).toHaveLength(0);
+    expect(document.querySelectorAll(".p47lim")).toHaveLength(0);
+    expect(screen.queryByText(/Community distill/)).toBeNull();
+    expect(screen.queryByText(/^Download failed/)).toBeNull();
+  });
+});
+
+describe("#47i / #47h: the row that is not the recommendation, and the migration", () => {
+  it("the 4B keeps its place and says what it really costs at 16K and 32K", async () => {
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(card(reg({ model: "3.5-4b" }))) });
+    render(<TextModelCard />);
+    // ~4.1 GB at 16K / ~5.1 GB at 32K, costed from this row's peak_mb and its 64 MB per 1 024 tokens.
+    expect(
+      await screen.findByText("~4.1 GB at 16K · ~5.1 GB at 32K — too big to keep Whisper resident."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Suggested", { selector: ".p47chip" })).toBeNull();
+  });
+
+  it("a migrated choice that is downloading says which model the clean-ups still use", async () => {
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () =>
+        json(
+          card(
+            reg({
+              migrated_from: "3b",
+              model: "3.5-2b",
+              models: [
+                row({
+                  ...Q35_2B,
+                  installed: false,
+                  download: { status: "running", bytes: 600_000_000, total: 1_280_835_840, error: null },
+                }),
+                Q35_4B,
+              ],
+            }),
+          ),
+        ),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByText("Downloading qwen3.5-2b… clean-ups still use qwen2.5-3b.")).toBeInTheDocument();
+  });
+
+  it("a migrated choice that is not downloaded yet says nothing (47d: no nag)", async () => {
+    // The invented "Switched to … — download it" line is not part of the design. With the download idle the
+    // card has one honest thing to say — nothing.
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () =>
+        json(card(reg({ migrated_from: "3b", models: [row({ ...Q35_2B, installed: false }), Q35_4B] }))),
+    });
+    render(<TextModelCard />);
+    await screen.findByLabelText("Model");
+    expect(screen.queryByText(/Switched to/)).toBeNull();
+    expect(screen.queryByText(/Downloading qwen3\.5-2b/)).toBeNull();
+    expect(screen.queryByText(/clean-ups still use/)).toBeNull();
+  });
+
+  it("the migration line is absent once the target is installed, or when nothing was migrated", async () => {
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () =>
+        json(
+          card(
+            reg({
+              migrated_from: "3b",
+              models: [
+                row({ ...Q35_2B, installed: true, download: { status: "done", bytes: 1, total: 1, error: null } }),
+                Q35_4B,
+              ],
+            }),
+          ),
+        ),
+    });
+    render(<TextModelCard />);
+    await screen.findByLabelText("Model");
+    expect(screen.queryByText(/clean-ups still use/)).toBeNull();
+    expect(screen.queryByText(/Switched to/)).toBeNull();
+  });
+
+  it("a failed migrated download shows the failure, never a migration line", async () => {
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () =>
+        json(
+          card(
+            reg({
+              migrated_from: "3b",
+              models: [
+                row({
+                  ...Q35_2B,
+                  installed: false,
+                  download: { status: "failed", bytes: 0, total: 1_280_835_840, error: "peer reset" },
+                }),
+                Q35_4B,
+              ],
+            }),
+          ),
+        ),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByText(/peer reset/)).toBeInTheDocument();
+    expect(screen.queryByText(/clean-ups still use/)).toBeNull();
+  });
+
+  it("a saved key this worker no longer offers is named, and stays selected", async () => {
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () =>
+        json(
+          card(
+            reg({
+              model: "3.8-9b",
+              model_missing: true,
+              models: [Q35_2B, Q35_4B],
+            }),
+          ),
+        ),
+    });
+    render(<TextModelCard />);
+    expect(
+      await screen.findByText("The saved clean-up model (3.8-9b) is not offered by this worker — pick another one."),
+    ).toBeInTheDocument();
+    // 47a: the choice is never silently moved to another row
+    expect(screen.getByLabelText("Model")).toHaveValue("3.8-9b");
+  });
+
+  it("no `model_missing` line when the payload does not say so (and an absent field means false)", async () => {
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(card(reg())) });
+    render(<TextModelCard />);
+    await screen.findByLabelText("Model");
+    expect(screen.queryByText(/is not offered by this worker/)).toBeNull();
+  });
+});
+
+describe("#47f: Remove from disk on the registry rows", () => {
+  it("a transcription on the GPU greys the actions and says why", async () => {
+    act(() => setStateForTests({ health: { worker: { busy: true }, queue: { running: 0 } } as unknown as Health }));
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(card(reg())) });
+    render(<TextModelCard />);
+    expect(await screen.findByRole("button", { name: "Remove from disk" })).toBeDisabled();
+  });
+
+  it("removing the saved row frees the worker's own disk_mb and keeps the choice", async () => {
+    const f = stub({
+      ...localProbes(),
+      "GET /api/textmodel": () => json(card(reg())),
+      "DELETE /api/textmodel/builtin/model?model=3.5-2b": () =>
+        json(card(reg({ models: [row({ ...Q35_2B, installed: false, disk_mb: null }), Q35_4B] }))),
+    });
+    render(<TextModelCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove from disk" }));
+    const dlg = screen.getByRole("alertdialog", { name: "Remove qwen3.5-2b-instruct from disk" });
+    expect(dlg).toHaveTextContent("Frees 1.2 GB. Your settings and the choice stay.");
+    fireEvent.click(within(dlg).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(calls(f, "DELETE", "/api/textmodel/builtin/model?model=3.5-2b")).toHaveLength(1));
+    expect(await screen.findByText("Removed — 1.2 GB freed.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
+    // the saved choice never moves on a removal
+    expect(screen.getByLabelText("Model")).toHaveValue("3.5-2b");
+  });
+});
+
+describe("#47g: Context presets + Custom…", () => {
+  /** A row that is allowed but whose 64K load does not fit this 8 GB card (the drawn state 17). */
+  const heavy = row({
+    key: "3.5-9b",
+    id: "text-qwen3.5-9b-q4",
+    label: "qwen3.5-9b-instruct",
+    peak_mb: 7136,
+    kv_mb: 1536,
+    kv_mb_per_1k: 96,
+    min_total_mb: 12288,
+    installed: true,
+    allowed: true,
+  });
+  const withHeavy = (o: Record<string, unknown> = {}) =>
+    card(reg({ models: [heavy, Q35_2B], model: "3.5-9b", ...o }));
+
+  const openCtx = async () => {
+    const ctx = await screen.findByLabelText("Context");
+    fireEvent.change(ctx, { target: { value: "custom" } });
+    return screen.getByLabelText("Context size") as HTMLInputElement;
+  };
+
+  it("Custom… opens the panel with the worker's range and a live estimate; Apply sends K × 1024", async () => {
+    const f = stub({
+      ...localProbes(),
+      "GET /api/textmodel": () => json(withHeavy()),
+      "PUT /api/textmodel": () => json(withHeavy({ n_ctx: 20480, n_ctx_saved: 20480 })),
+    });
+    render(<TextModelCard />);
+    const input = await openCtx();
+    expect(input).toHaveValue(16);
+    expect(screen.getByText("8K to 64K — the worker's maximum")).toBeInTheDocument();
+    // 16K from this row: 5.5 GB of weights + 96 MB per 1K → +1.5 GB, 7.0 GB in all, inside the 7.4 GB this
+    // card can give it once Whisper's 1.6 GB is unloaded (6000 free + 1600) — the swap verdict, not the total.
+    expect(screen.getByText("16K · +1.5 GB (estimated) · fits after Whisper is unloaded")).toBeInTheDocument();
+    // 20K: 5.5 GB + 1.9 GB = 7.3 GB, still inside 7.4 GB
+    fireEvent.change(input, { target: { value: "20" } });
+    expect(screen.getByText("20K · +1.9 GB (estimated) · fits after Whisper is unloaded")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(1));
+    expect(body(calls(f, "PUT", "/api/textmodel")[0][1])).toEqual({ builtin_n_ctx: 20480 });
+    // the panel closes, and the applied value becomes its own option (never hidden behind `Custom…`)
+    expect(screen.queryByLabelText("Context size")).toBeNull();
+    const ctx = screen.getByLabelText("Context");
+    expect(ctx).toHaveValue("20480");
+    expect(within(ctx).getByRole("option", { name: "20K (custom) · +1.9 GB" })).toBeInTheDocument();
+  });
+
+  it("room band: both models fit, so the verdict says so and Apply stays on", async () => {
+    stub({
+      ...localProbes(),
+      // 12 GB card with Whisper resident: nothing has to be unloaded for 7.0 GB of model.
+      "GET /api/textmodel": () =>
+        json(card(reg({ band: "room", total_mb: 12288, free_mb: 10000, models: [heavy, Q35_2B], model: "3.5-9b" }))),
+    });
+    render(<TextModelCard />);
+    await openCtx();
+    expect(screen.getByText("16K · +1.5 GB (estimated) · both models fit")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled();
+  });
+
+  it("the verdict is free VRAM with Whisper unloaded — a value that only fits the card's total is refused", async () => {
+    // 24K costs 7904 MB: under the 8192 MB total, over the 7600 MB this card can give it (6000 free + 1600).
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(withHeavy()) });
+    render(<TextModelCard />);
+    const input = await openCtx();
+    fireEvent.change(input, { target: { value: "24" } });
+    expect(
+      screen.getByText("24K · +2.3 GB (estimated) · needs 7.7 GB — this card has 8.0 GB"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Not enough VRAM for a 24K context: it needs 7904 MB and this card has 7600 MB free."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
+    expect(input).toHaveValue(24);
+  });
+
+  it("a value over the card is drawn with its need and Apply off — the typed number is never corrected", async () => {
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(withHeavy()) });
+    render(<TextModelCard />);
+    const input = await openCtx();
+    fireEvent.change(input, { target: { value: "64" } });
+    expect(
+      screen.getByText("64K · +6.0 GB (estimated) · needs 11.5 GB — this card has 8.0 GB"),
+    ).toBeInTheDocument();
+    // the worker's own 507 shape, said before the 507: peak MB against the free-after-unload figure
+    expect(
+      screen.getByText("Not enough VRAM for a 64K context: it needs 11744 MB and this card has 7600 MB free."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
+    expect(input).toHaveValue(64);
+  });
+
+  it("no readable free figure: the estimate plus one honest line, and Apply is left to the worker", async () => {
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () => json(card(reg({ free_mb: null, models: [heavy, Q35_2B], model: "3.5-9b" }))),
+    });
+    render(<TextModelCard />);
+    const input = await openCtx();
+    fireEvent.change(input, { target: { value: "64" } });
+    expect(screen.getByText("64K · +6.0 GB (estimated) · this card's free memory could not be read")).toBeInTheDocument();
+    // said once, and never turned into a refusal the card cannot stand behind
+    expect(screen.getAllByText(/free memory could not be read/)).toHaveLength(1);
+    expect(screen.queryByText(/Not enough VRAM for a/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled();
+    expect(input).toHaveValue(64);
+  });
+
+  it("the worker's max_fitting_n_ctx is the panel's hint, and only above the typed value", async () => {
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () =>
+        json(
+          card(
+            reg({
+              band: "room",
+              total_mb: 12288,
+              free_mb: 12000,
+              max_fitting_n_ctx: 22912,
+              models: [heavy, Q35_2B],
+              model: "3.5-9b",
+            }),
+          ),
+        ),
+    });
+    render(<TextModelCard />);
+    const input = await openCtx();
+    // 16K is under the worker's maximum: nothing to say
+    expect(screen.queryByText(/This card can hold up to/)).toBeNull();
+    fireEvent.change(input, { target: { value: "24" } });
+    expect(screen.getByText("This card can hold up to 22K.")).toBeInTheDocument();
+  });
+
+  it("a gallery copy of the card with no max_fitting_n_ctx says nothing (null is not a hint)", async () => {
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(withHeavy({ max_fitting_n_ctx: null })) });
+    render(<TextModelCard />);
+    const input = await openCtx();
+    fireEvent.change(input, { target: { value: "32" } });
+    expect(screen.queryByText(/This card can hold up to/)).toBeNull();
+  });
+
+  it("a transcription on the GPU greys Apply and says why — the row's own sentence", async () => {
+    act(() => setStateForTests({ health: { worker: { busy: true }, queue: { running: 0 } } as unknown as Health }));
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(withHeavy()) });
+    render(<TextModelCard />);
+    const input = await openCtx();
+    fireEvent.change(input, { target: { value: "20" } });
+    const apply = screen.getByRole("button", { name: "Apply" });
+    expect(apply).toBeDisabled();
+    expect(apply).toHaveAttribute("title", "The GPU is transcribing right now.");
+  });
+
+  it("out of range says the app's own sentence and disables Apply, without clamping the field", async () => {
+    stub({ ...localProbes(), "GET /api/textmodel": () => json(withHeavy()) });
+    render(<TextModelCard />);
+    const input = await openCtx();
+    fireEvent.change(input, { target: { value: "70" } });
+    // the backend's own sentence, punctuation included (no trailing full stop)
+    expect(screen.getByText("n_ctx must be between 8192 and 65536 tokens, in steps of 256")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
+    expect(input).toHaveValue(70);
+    expect(input).toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("a worker 507 keeps the previous context and offers Unload Whisper", async () => {
+    const sentence =
+      "Not enough VRAM to load the clean-up model at 24K. Whisper holds 1.5 GB of this card's 8.0 GB.";
+    const f = stub({
+      ...localProbes(),
+      "GET /api/textmodel": () => json(withHeavy()),
+      "PUT /api/textmodel": () =>
+        json(
+          {
+            error: "not_enough_vram",
+            message: sentence,
+            n_ctx: 24576,
+            peak_mb: 7904,
+            need_mb: 9604,
+            free_mb: 6144,
+            whisper_mb: 1536,
+            released_mb: 1536,
+            max_fitting_n_ctx: 22912,
+            band: "swap",
+          },
+          507,
+        ),
+    });
+    render(<TextModelCard />);
+    const input = await openCtx();
+    // 20K passes the card's own check (7.3 GB of the 7.4 GB it can give it) and the worker still refuses it
+    fireEvent.change(input, { target: { value: "20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(await screen.findByText(sentence)).toBeInTheDocument();
+    // the context did not move: the select still shows the value the worker runs
+    expect(screen.getByLabelText("Context")).toHaveValue("16384");
+    // the 507 is the card's block, not a field error inside a closed panel
+    expect(screen.queryByLabelText("Context size")).toBeNull();
+    // the way out turns the existing switch on, through the same PUT
+    fireEvent.click(screen.getByRole("button", { name: "Use a smaller context" }));
+    expect(screen.getByLabelText("Context size")).toHaveValue(16);
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(await screen.findByText(sentence)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Turn on Unload Whisper" }));
+    await waitFor(() => expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(3));
+    expect(body(calls(f, "PUT", "/api/textmodel")[2][1])).toEqual({ unload_whisper: true });
+  });
+
+  it("an app 422 stays a field error inside the panel — never the red block", async () => {
+    const sentence = "n_ctx must be between 8192 and 65536 tokens, in steps of 256";
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () => json(withHeavy()),
+      "PUT /api/textmodel": () => json({ error: sentence }, 422),
+    });
+    render(<TextModelCard />);
+    const input = await openCtx();
+    fireEvent.change(input, { target: { value: "20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(await screen.findByText(sentence)).toBeInTheDocument();
+    // the panel is still open with the typed value; nothing claims the context changed
+    expect(screen.getByLabelText("Context size")).toHaveValue(20);
+    expect(screen.queryByRole("button", { name: "Use a smaller context" })).toBeNull();
+    // while the panel is open the select shows `Custom…` (47g cell 16); Cancel puts the running value back
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByLabelText("Context size")).toBeNull();
+    expect(screen.getByLabelText("Context")).toHaveValue("16384");
+  });
+
+  it("an applied custom context is its own option, not hidden behind Custom…", async () => {
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () =>
+        json(withHeavy({ n_ctx: 40960, n_ctx_saved: 40960, context_pending: false })),
+    });
+    render(<TextModelCard />);
+    const ctx = await screen.findByLabelText("Context");
+    expect(ctx).toHaveValue("40960");
+    expect(within(ctx).getByRole("option", { name: "40K (custom) · +3.8 GB" })).toBeInTheDocument();
+    // `Custom…` is still beside it, so the panel can always be re-opened from the applied value
+    expect(within(ctx).getByRole("option", { name: "Custom…" })).toBeInTheDocument();
+  });
+});
+
+describe("#47e: the phone rules (the pixels are the browser pass)", () => {
+  const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+  const phone = css.slice(css.indexOf("@media (max-width: 700px) {\n  /* 47e:"));
+
+  it("the chip is 22 px on a desktop, 24 px and on its own line at 390", () => {
+    expect(css).toContain(".tmodel .kv dd > .p47chip { flex: none; height: 22px;");
+    expect(phone).toContain(
+      ".tmodel .kv dd > .p47chip { margin-left: 0; flex-basis: 100%; width: fit-content; height: 24px; font-size: 12px; }",
+    );
+  });
+
+  it("the select is full width and 40 px, the action 36 px at the right — nothing forces a sideways scroll", () => {
+    expect(css).toContain("#tm-bi-model, #tm-bi-ctx { width: 100%; max-width: none; height: 40px;");
+    // 36 px on the status line, not a full-width bar: the button no longer claims the row
+    expect(phone).toContain(
+      ".tmodel .kv dd > .btn.rmbtn { flex: none; margin-left: 0; height: 36px; justify-content: flex-end; padding-right: 4px; }",
+    );
+    expect(css).not.toMatch(/\.btn\.rmbtn \{[^}]*flex: 1 0 100%/);
+    // ...and the status word's own auto margin is what pushes that pair to the right end of the line
+    expect(css).toContain(".tmodel .kv dd > .btn,\n.tmodel .kv dd > .tmst { margin-left: auto; }");
+    // the confirm is the full-width one, its two buttons splitting the row
+    expect(css).toContain(".tmodel .kv dd > .confirm { flex-basis: 100%;");
+    expect(css).toContain(".confirm .cbtns { width: 100%; } .confirm .cbtns .btn { flex: 1; }");
+    // the row wraps instead of overflowing, and its value column may shrink
+    expect(css).toContain(".kv dd { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }");
+  });
+
+  it("the Custom… panel is full width with 36 px buttons, never a modal", () => {
+    expect(css).toContain(".p47ctx { flex-basis: 100%;");
+    expect(phone).toContain(".p47ctx-acts .btn { height: 36px; flex: 1 1 auto; }");
   });
 });

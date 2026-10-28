@@ -19,15 +19,18 @@ Built-in text model (#44): the decision lives in the additive `text_model` block
 and the model rows). `textmodels.policy()` owns the bands; the app only renders them. Its own routes:
 
   POST   /text/generate            {"system","user","max_tokens"?,"model"?,"unload_whisper"?}
-  POST   /text/context             {"n_ctx": 8192|16384|32768} -> the fresh `text_model` block
+  POST   /text/context             {"n_ctx": <8192-65536, step 256>, "model"?} -> the fresh `text_model` block
   POST   /text/unload              -> {"ok", "loaded": false, "freed_mb"}
   POST   /text/download            {"model_id"?} -> the text download state
   POST   /text/download/cancel     -> the text download state
   DELETE /text/model               {"model_id"?} -> {"ok", "removed"}
 
-`/text/context` (#44f) is what the console's Context selector pushes: it validates the choice against
-`textmodels.CTX_OPTIONS`, drops a resident GGUF (so the next clean-up really loads at the new size) and answers
-the new block. `/text/generate` takes the same `_model_lock`, so the change is refused (409) mid-transcription.
+`/text/context` (#44f, #47g) is what the console's Context selector and its `Custom…` field push: a value in
+range is snapped **down** to a 256-token block (never clamped), checked against this card's VRAM for **the row
+named in `model`** (507 with the card's numbers, previous context kept) and a resident GGUF is dropped (so the
+next clean-up really loads at the new size). The `n_ctx` is global, so a fit costed on the default row would
+accept a 64K context a 9B cannot hold (#47 QA). `/text/generate` takes the same `_model_lock`, so the change is
+refused (409) mid-transcription.
 
 `/text/generate` runs on a worker thread and takes the same `_model_lock` as a transcription, so Whisper
 and the text model are never running together. On a `swap` card it releases Whisper first (that is what
@@ -1030,12 +1033,39 @@ def _free_vram(tight: bool) -> int | None:
     return _last_free["free_mb"]
 
 
-def _text_model() -> dict:
+def _context_model(raw) -> str | None:
+    """`/text/context`'s optional `model` -> a registry id, or None when this worker does not know it.
+
+    `textmodels.resolve` first (the shared aliases: keys, labels, ids, the retired 2.5 names), then the id or
+    the row `key` as typed, and finally a bare size (`9b`) for the one non-experimental row of that size — a
+    script may type `9b` where the console sends the row's key (`3.5-9b`, which wins over the 3.8 distill).
+    """
+    resolved = textmodels.resolve(raw)
+    if resolved in textmodels.MODELS:
+        return resolved
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip().lower()
+    for known in textmodels.MODELS.values():
+        if value in (known.id.lower(), known.key.lower()):
+            return known.id
+    if value.endswith("b") and value[:-1].isdigit():
+        rows = [known for known in textmodels.MODELS.values() if known.key.lower().endswith(f"-{value}")]
+        preferred = [known for known in rows if not known.experimental]
+        rows = preferred or rows
+        return rows[0].id if len(rows) == 1 else None
+    return None
+
+
+def _text_model(fitting_for: str | None = None) -> dict:
     """The additive `text_model` block in /health and /api/system (design #44a–c).
 
     The **worker** owns the thresholds; the app only renders `band`/`reason`, so two copies of the
     numbers can never disagree. `supported` stays false until stage 2 registers `POST /text/generate`
     (`textruntime.WIRED`), because offering Built-in before it can answer would be a dead button.
+
+    `fitting_for` is a registry id whose `max_fitting_n_ctx` this block should publish instead of the default
+    row's (#47: `/text/context` named a model, so "how far could this card go" must answer for that one).
     """
     info = _sys()
     total, gpu_name = _card(info)
@@ -1044,6 +1074,19 @@ def _text_model() -> dict:
     n_ctx = TEXT_RUNTIME.n_ctx
     p = textmodels.policy(total, worst_mb, mem_kind="vram", n_ctx=n_ctx)
     download = TEXT_DOWNLOAD.snapshot()          # status/bytes/total/error, live bytes while running
+    free_mb = info.get("vram_free_mb")
+    # What a bigger context could actually use on this card, for the console's Context row (#47g): the free
+    # figure this block publishes, plus the Whisper weights a swap would give back when the band's default
+    # really unloads it. None when the free figure could not be read — the card then says "can't be sized"
+    # rather than extrapolating from a guess.
+    available_mb = None if free_mb is None else int(free_mb) + (
+        int(resident_mb or 0) if p["unload_default"] else 0)
+    rows = textmodels.models_info(total, [stats["model"]] if stats["model"] else [],
+                                 download, worst_mb, n_ctx)
+    # The reason the card shows when no row is Suggested (`None` when one is): read back from the chips that
+    # were just decided, so the sentence and the list can never disagree about this card.
+    suggested_reason = (None if any(row["suggested"] for row in rows)
+                        else textmodels.suggestion(rows, total)[1])
     return {
         "supported": TEXT_RUNTIME.ready(),
         "band": p["band"],
@@ -1051,7 +1094,7 @@ def _text_model() -> dict:
         "mem_kind": p["mem_kind"],
         "gpu_name": gpu_name,
         "total_mb": p["total_mb"],
-        "free_mb": info.get("vram_free_mb"),
+        "free_mb": free_mb,
         "used_mb": info.get("vram_used_mb"),
         "min_total_mb": p["min_total_mb"],
         "tight_total_mb": p["tight_total_mb"],
@@ -1059,6 +1102,13 @@ def _text_model() -> dict:
         "headroom_mb": p["headroom_mb"],
         "need_mb": p["need_mb"],
         "n_ctx": n_ctx,
+        # The accepted range for a custom context (#47g): whole 256-token blocks from 8K to 64K. The presets
+        # in `context_options` stay the quick picks; these three are what tells the card what it may type.
+        "n_ctx_min": textmodels.N_CTX_MIN,
+        "n_ctx_max": textmodels.N_CTX_MAX,
+        "n_ctx_step": textmodels.N_CTX_STEP,
+        "max_fitting_n_ctx": textmodels.max_fitting_n_ctx(fitting_for or textmodels.default_id(),
+                                                          available_mb),
         # The longest `user` this worker accepts at the active context with an empty system prompt (the
         # hard bound: past it is 413) and the smaller figure the console should batch to, which still
         # leaves the `1024 + len // 2` reply the app asks for. Both shrink by half a character per
@@ -1072,8 +1122,10 @@ def _text_model() -> dict:
         "whisper_need_mb": worst_need,
         "runtime": TEXT_RUNTIME.info(),
         "model": textmodels.default_id(),
-        "models": textmodels.models_info(total, [stats["model"]] if stats["model"] else [],
-                                         download, worst_mb, n_ctx),
+        "models": rows,
+        # Why no model is Suggested on this card (the smallest card that could run one, or "unknown
+        # memory"); None when a row carries the chip. `models_info` publishes that row first.
+        "suggested_reason": suggested_reason,
         "models_root": str(textmodels.root()),
         "download": download,
         "loaded": stats["model"],
@@ -1668,7 +1720,9 @@ def text_generate(body: dict | None = Body(default=None)):
     400 a malformed body, 409 `busy: ...` when the GPU stayed busy, 503 `text_model_not_found`, 507 with
     `need_mb`/`free_mb`/`holders`/`message` when the VRAM does not fit or cannot be read on a tight card,
     500 on a generation error. `413` (never a silent truncation) when the body does not fit the active
-    `n_ctx`: a longer `user`, or a `max_tokens` that leaves no room for the reply.
+    `n_ctx`: a longer `user`, or a `max_tokens` that leaves no room for the reply. `502` when a reasoning
+    model (#47) answered with only its thinking block, or with nothing at all, and `stripped` is true only
+    when a leading thinking block was really removed from a usable reply.
     """
     if not isinstance(body, dict):
         return JSONResponse({"error": 'expected {"system", "user", "max_tokens"}'}, status_code=400)
@@ -1689,15 +1743,6 @@ def text_generate(body: dict | None = Body(default=None)):
     max_tokens = body.get("max_tokens", 1024)
     if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
         return JSONResponse({"error": "max_tokens must be a positive integer"}, status_code=400)
-    ceiling = textruntime.max_reply_tokens(system, user, n_ctx)
-    if max_tokens > ceiling:
-        return JSONResponse({"error": f"max_tokens {max_tokens} does not fit: this model's {n_ctx}-token "
-                                      f"context leaves {ceiling} tokens for the reply after a "
-                                      f"{len(system) + len(user)}-character prompt"}, status_code=413)
-
-    unload = body.get("unload_whisper", None)
-    if unload is not None and not isinstance(unload, bool):
-        return JSONResponse({"error": "unload_whisper must be true, false or null"}, status_code=400)
 
     raw = body.get("model")
     if raw in (None, ""):
@@ -1707,9 +1752,20 @@ def text_generate(body: dict | None = Body(default=None)):
         if model_id not in textmodels.MODELS:
             return JSONResponse({"error": f"unknown text model: {raw!r}; known: "
                                           f"{', '.join(textmodels.MODELS)}"}, status_code=400)
+    row = textmodels.get(model_id)
+    strip = row.requires_strip
+    ceiling = textruntime.max_reply_tokens(system, user, n_ctx, requires_strip=strip)
+    if max_tokens > ceiling:
+        return JSONResponse({"error": f"max_tokens {max_tokens} does not fit: this model's {n_ctx}-token "
+                                      f"context leaves {ceiling} tokens for the reply after a "
+                                      f"{len(system) + len(user)}-character prompt"}, status_code=413)
+
+    unload = body.get("unload_whisper", None)
+    if unload is not None and not isinstance(unload, bool):
+        return JSONResponse({"error": "unload_whisper must be true, false or null"}, status_code=400)
 
     try:
-        return _text_generate(system, user, max_tokens, model_id, unload)
+        out = _text_generate(system, user, max_tokens, model_id, unload)
     except TextBusy as exc:
         return JSONResponse({"error": str(exc), "busy": True}, status_code=409)
     except TextModelMissing as exc:
@@ -1724,23 +1780,120 @@ def text_generate(body: dict | None = Body(default=None)):
     except Exception as exc:  # noqa: BLE001
         log.exception("text generation failed")
         return JSONResponse({"error": f"{type(exc).__name__}: {exc}"[:500]}, status_code=500)
+    # A reasoning model (#47) writes its thinking block before the answer: it is dropped here, so the app
+    # never pastes reasoning text into a transcript. A reply that is only thinking, or nothing at all, is a
+    # 502 with the model named — never an empty "cleaned" line. `stripped` reports what really happened:
+    # True only when a leading reasoning block was removed, so a `requires_strip` row that answered with no
+    # block (or with a `<think` inside the text) is never described as stripped.
+    stripped = False
+    if strip:
+        try:
+            out["text"], stripped = textruntime.strip_thinking_ex(out["text"], row.label)
+        except textruntime.StripFailed as exc:
+            log.warning("text model %s answered without a usable line: %s", model_id, exc)
+            return JSONResponse({"error": str(exc)}, status_code=502)
+    if not out["text"].strip():
+        return JSONResponse({"error": f"{row.label} answered with no text — try another clean-up model."},
+                            status_code=502)
+    out["stripped"] = stripped
+    return out
+
+
+def _ctx_label(n_ctx: int) -> str:
+    """`32768` -> `32K`, the way the card's Context select names it."""
+    return f"{int(n_ctx) // 1024}K"
+
+
+def _text_context_refusal(n_ctx: int, model_id: str | None = None) -> JSONResponse | None:
+    """507 when this context cannot fit the card for **this model**, else None (D1: the check is `peak_mb`).
+
+    `model_id` is the row the next clean-up will load (#47 QA): the 2B's peak understates a 9B's by GBs, so
+    costing the default row would accept a 64K context that then dies at load. None = the default row.
+
+    Caller holds `_model_lock`. Nothing is changed here: the check runs before the value is applied, so a
+    refused change leaves the previous context exactly as it was.
+    """
+    model_id = model_id or textmodels.default_id()
+    info = _sys()
+    total, _name = _card(info)
+    resident_mb, worst_mb, _need = _whisper_sizes()
+    p = textmodels.policy(total, worst_mb, n_ctx=n_ctx)
+    band = p["band"]
+    peak = textmodels.peak_mb(model_id, n_ctx)
+    # Only a band whose default is "unload Whisper" gives its weights back; a room card keeps Whisper
+    # resident, and an off/unknown card has no switch at all.
+    release = int(resident_mb or 0) if p["unload_default"] else 0
+    free = _free_vram(tight=band != "room")
+    available = None if free is None else int(free) + release
+    if available is not None and peak <= available:
+        return None
+    size = _ctx_label(n_ctx)
+    if free is None:
+        # The live figure timed out and this band may not load blind: say so rather than print a number.
+        message = (f"Not enough VRAM for a {size} context: it needs {peak} MB."
+                   f" The card's free memory could not be read.")
+    elif release:
+        message = (f"Not enough VRAM for a {size} context: it needs {peak} MB and this card has "
+                   f"{available} MB free after unloading Whisper.")
+    else:
+        message = (f"Not enough VRAM for a {size} context: it needs {peak} MB and this card has "
+                   f"{free} MB free.")
+    body = {
+        "error": message,
+        "detail": message,
+        "message": message,
+        "n_ctx": int(n_ctx),
+        "band": band,
+        "peak_mb": peak,
+        "need_mb": textmodels.need_mb(model_id, n_ctx),
+        "free_mb": free,
+        "whisper_mb": resident_mb,
+        "released_mb": release,
+        "max_fitting_n_ctx": textmodels.max_fitting_n_ctx(model_id, available),
+        "holders": _text_holders(),
+    }
+    log.warning("context %s refused on a %s card: peak %s MB, free %s MB, released %s MB",
+                n_ctx, band, peak, free, release)
+    return JSONResponse(body, status_code=507)
 
 
 @app.post("/text/context")
 def text_context(body: dict | None = Body(default=None)):
-    """Set the built-in's context (#44f) — what the console's Context selector pushes.
+    """Set the built-in's context — the console's Context selector and its `Custom…` field (#44f, #47g).
 
-    `{"n_ctx": 8192|16384|32768}`; anything else is 400 (never silently ignored). A resident GGUF is dropped,
-    because llama.cpp's context is fixed at load time: the next clean-up then really loads at the new size
-    (that is the card's "Changing the context reloads the model"). Refused 409 while a transcription holds the
-    GPU — the same lock — and 503 when the runtime was never initialised.
+    `{"n_ctx": <int>, "model"?: <registry key|id|label>}`: any whole 256-token block from 8 192 to 65 536. A
+    typed value is **snapped down** to a block (16 400 -> 16 384) and reported as such, never clamped;
+    anything outside the range, or not an integer, is 400 with one sentence, and an unknown `model` is 400
+    with the same wording `/text/generate` uses.
+
+    The fit is costed against **the row named** (absent/empty = the default row, `textmodels.default_id()`),
+    because the runtime's `n_ctx` is global and the next clean-up may load the 9B or a 3.8 row: costing the
+    2B would accept a 64K context that a 9B cannot hold (#47 QA). A change is checked against the card first:
+    the context adds KV cache, so a value whose `peak_mb` does not fit the free VRAM (plus the Whisper weights
+    a swap would release) is 507 with this card's numbers and **the old context is kept**. An unchanged
+    re-push that names no model is never refused, so the app can send its saved choice again after a restart
+    without being locked out by the card's state at that moment; naming a model always checks it, even at an
+    unchanged `n_ctx`. A resident GGUF is dropped when the value really changes, because llama.cpp's context
+    is fixed at load time. 409 while a transcription holds the GPU (the same lock as a clean-up).
     """
     if not isinstance(body, dict):
-        return JSONResponse({"error": 'expected {"n_ctx": 8192|16384|32768}'}, status_code=400)
-    n_ctx = body.get("n_ctx")
-    if isinstance(n_ctx, bool) or not isinstance(n_ctx, int) or n_ctx not in textmodels.CTX_OPTIONS:
-        return JSONResponse({"error": f"n_ctx must be one of "
-                                      f"{', '.join(str(n) for n in textmodels.CTX_OPTIONS)}"}, status_code=400)
+        return JSONResponse({"error": textmodels.N_CTX_SENTENCE}, status_code=400)
+    requested = body.get("n_ctx")
+    try:
+        n_ctx = textmodels.snap_n_ctx(requested)
+    except ValueError:
+        return JSONResponse({"error": textmodels.N_CTX_SENTENCE}, status_code=400)
+    raw = body.get("model")
+    if raw in (None, ""):
+        named = None                                # the default row: keep the unchanged-value shortcut
+        model_id = textmodels.default_id()
+    else:
+        model_id = _context_model(raw)
+        if model_id is None:
+            return JSONResponse({"error": f"unknown text model: {raw!r}; known: "
+                                          f"{', '.join(textmodels.MODELS)}"}, status_code=400)
+        named = model_id
+    snapped = n_ctx != requested
     acquired = _model_lock.acquire(timeout=max(0.0, TEXT_WAIT_S))
     if not acquired:
         return JSONResponse({"error": "busy: the GPU is transcribing right now; change the context when the "
@@ -1749,20 +1902,30 @@ def text_context(body: dict | None = Body(default=None)):
         previous = TEXT_RUNTIME.n_ctx
         was_loaded = TEXT_RUNTIME.loaded
         unloaded = False
-        if previous != n_ctx:
+        if previous != n_ctx or named is not None:
+            refused = _text_context_refusal(n_ctx, model_id)
+            if refused is not None:
+                return refused
             # Drop the GGUF before changing n_ctx: llama.cpp fixes its context at load time, so keeping the
             # resident model would leave the published block describing a model that is not the one running.
             # Whisper is *not* released: nothing is loaded here, and the next /text/generate decides that.
-            if was_loaded:
-                unloaded = TEXT_RUNTIME.unload(f"context change {previous} -> {n_ctx}")
-            TEXT_RUNTIME.n_ctx = n_ctx
+            if previous != n_ctx:
+                if was_loaded:
+                    unloaded = TEXT_RUNTIME.unload(f"context change {previous} -> {n_ctx}")
+                TEXT_RUNTIME.n_ctx = n_ctx
     finally:
         _model_lock.release()
     log.info("text model context %s -> %s (n_ctx=%s, %s)", previous, n_ctx, TEXT_RUNTIME.n_ctx,
              "model dropped" if unloaded else "nothing loaded")
-    # `evicted_whisper` is always false here: a context change never needs Whisper's VRAM (nothing loads).
-    return {"ok": True, "n_ctx": TEXT_RUNTIME.n_ctx, "previous_n_ctx": previous, "unloaded": unloaded,
-            "evicted_whisper": False, "text_model": _text_model()}
+    out = {"ok": True, "n_ctx": TEXT_RUNTIME.n_ctx, "requested": requested, "snapped": snapped,
+           "previous_n_ctx": previous, "unloaded": unloaded,
+           # `evicted_whisper` is always false here: a context change never needs Whisper's VRAM.
+           "evicted_whisper": False, "text_model": _text_model(named)}
+    if snapped:
+        # The card shows this line: a typed 16 400 became 16 384, and that is what the next run uses.
+        out["message"] = (f"n_ctx {requested} was snapped down to {n_ctx} "
+                          f"({textmodels.N_CTX_STEP}-token blocks).")
+    return out
 
 
 @app.post("/text/unload")

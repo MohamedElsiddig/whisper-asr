@@ -23,26 +23,47 @@ export interface BuiltinDownload {
 }
 
 export interface BuiltinModelRow {
-  /** The value `PUT /api/textmodel` and the download route take as `model` ("3b" / "7b"). */
+  /** The value `PUT /api/textmodel` and the download route take as `model` ("3.5-2b" / "3.5-9b"). */
   key: string;
-  /** The worker's own model id ("text-qwen2.5-3b-q4"). */
+  /** The worker's own model id ("text-qwen3.5-2b-q4"). */
   id: string;
-  /** What the select shows ("qwen2.5-3b-instruct"). */
+  /** What the select shows ("qwen3.5-2b-instruct"). */
   label: string;
   quant: string | null;
   sizeBytes: number | null;
   /** Bytes actually on disk (the worker's `disk_mb`, real folder size) — what Remove would free. */
   diskMb: number | null;
-  /** Loaded cost at the default context, when the worker publishes it per model. */
+  /** Loaded cost at the context the worker runs, when the worker publishes it per model. */
   peakMb: number | null;
   needMb: number | null;
   kvMb: number | null;
+  /** The measured KV cost of 1 024 more tokens: the slope 47g's `Custom…` estimate extrapolates from. */
+  kvMbPer1k: number | null;
   minTotalMb: number | null;
+  /** The card total from which this row may be Suggested; 0 or null = never (the 9B / the 3.8 rows). */
+  suggestMinTotalMb: number | null;
+  /** The worker's own pick for **this** card (only ever true on a row it also allows); the card never scores. */
+  suggested: boolean;
+  /** A community GGUF build: the card says `Community distill · English only` (#47h). */
+  community: boolean;
+  /** Usable but not trusted silently: the `experimental` chip (#47h). */
+  experimental: boolean;
+  /** The worker's honest language coverage, e.g. "English only"; null = as advertised. */
+  languages: string | null;
+  /** It writes a reasoning block before the answer. */
+  thinkingDefault: boolean;
+  /** The worker drops that block before the text is used, so the row is usable (#47c). */
+  requiresStrip: boolean;
   installed: boolean;
   download: BuiltinDownload;
   /** The backend's own answer for this card when it sends one; `disabledReason` is the sentence beside it. */
   allowed: boolean | null;
   disabledReason: string | null;
+  /**
+   * An explicitly picked row this card has not been gated for (Q2 = A). It stays **selectable** and the
+   * card warns (`Not tested on this card yet — it may be slow or fail.`) instead of greying it out.
+   */
+  unverifiedOnCard: boolean;
 }
 
 export interface BuiltinContextOption {
@@ -83,7 +104,15 @@ export interface BuiltinState {
   /** The saved context is **not** what the worker runs: refused while it was away, or it restarted (W2). */
   contextPending: boolean;
   contextOptions: BuiltinContextOption[];
+  /** The typed-context range the worker accepts (#47g): 8 192 / 65 536 / 256 unless it publishes its own. */
+  nCtxMin: number | null;
+  nCtxMax: number | null;
+  nCtxStep: number | null;
+  /** The largest context whose peak still fits in this card's free memory; null = the worker can't size it. */
+  maxFittingNCtx: number | null;
   models: BuiltinModelRow[];
+  /** The retired key the app migrated away from (a 2.5 setting → the 2B); null when nothing moved (#47h). */
+  migratedFrom: string | null;
   /**
    * The app's answer to "can this worker fetch the model?" — `false` on the native Mac worker, which has no
    * `/text/download` route. Absent means "yes": the app forwards `download_supported is not False`, so an
@@ -94,6 +123,11 @@ export interface BuiltinState {
   downloadReason: string | null;
   /** The saved choice ("3b" / "7b"). */
   model: string;
+  /**
+   * #47: the saved key is **not offered by this worker** any more (it stopped listing that row). The card
+   * keeps the saved key selected and says so in one line; absent means `false`.
+   */
+  modelMissing: boolean;
   loaded: string | null;
   evictedWhisper: boolean;
   /** The **effective** value (null while the band default decides). */
@@ -113,7 +147,8 @@ export interface BuiltinPatch {
 export const BUILTIN_PATCH_KEYS: (keyof BuiltinPatch)[] = ["builtin_model", "unload_whisper", "builtin_n_ctx"];
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
-const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
+/** A non-blank string, trimmed; `""` and whitespace are `null` — never a field that renders an empty line. */
+const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 const num = (v: unknown): number | null => (typeof v === "number" && isFinite(v) ? v : null);
 const bool = (v: unknown): boolean => v === true;
 
@@ -174,12 +209,21 @@ export function normaliseBuiltin(raw: unknown): BuiltinState | null {
             peakMb: num(m.peak_mb),
             needMb: num(m.need_mb),
             kvMb: num(m.kv_mb),
+            kvMbPer1k: num(m.kv_mb_per_1k),
             minTotalMb: num(m.min_total_mb),
+            suggestMinTotalMb: num(m.suggest_min_total_mb),
+            suggested: bool(m.suggested),
+            community: bool(m.community),
+            experimental: bool(m.experimental),
+            languages: str(m.languages),
+            thinkingDefault: bool(m.thinking_default),
+            requiresStrip: bool(m.requires_strip),
             // The download's own status is the truth; `installed` covers a model already on disk.
             installed: bool(m.installed) || /^(done|complete|installed)$/.test(download.status),
             download,
             allowed: typeof m.allowed === "boolean" ? m.allowed : null,
             disabledReason: str(m.disabled_reason),
+            unverifiedOnCard: bool(m.unverified_on_card),
           },
         ];
       })
@@ -209,10 +253,17 @@ export function normaliseBuiltin(raw: unknown): BuiltinState | null {
     nCtxSaved: num(raw.n_ctx_saved),
     contextPending: bool(raw.context_pending),
     contextOptions,
+    nCtxMin: num(raw.n_ctx_min),
+    nCtxMax: num(raw.n_ctx_max),
+    nCtxStep: num(raw.n_ctx_step),
+    maxFittingNCtx: num(raw.max_fitting_n_ctx),
     models,
+    migratedFrom: str(raw.migrated_from),
     downloadSupported: raw.download_supported !== false,
     downloadReason: str(raw.download_reason),
     model: str(raw.model) ?? models[0]?.id ?? "",
+    // Absent on every payload older than #47's follow-up: only an explicit `true` means "stopped offering it".
+    modelMissing: typeof raw.model_missing === "boolean" ? raw.model_missing : false,
     loaded: str(raw.loaded),
     evictedWhisper: bool(raw.evicted_whisper),
     unloadWhisper: typeof raw.unload_whisper === "boolean" ? raw.unload_whisper : null,
@@ -381,6 +432,350 @@ export function freedLabel(diskMb: number | null | undefined, sizeBytes: number 
   if (diskMb != null && diskMb > 0) return `${fmtMb(diskMb)} GB`;
   if (sizeBytes != null && sizeBytes > 0) return `${fmtGB(sizeBytes)} GB`;
   return null;
+}
+
+/**
+ * The registry's short name for a row (#47c/Q4): `key` is what the worker publishes (`3.5-9b`), so the
+ * merged sentence can say `3.5-9B and 3.8-9B` without the card knowing a single model name. A row without a
+ * key falls back to its label's own family, and a row with neither is its label.
+ */
+export function shortName(m: BuiltinModelRow): string {
+  const key = m.key.trim();
+  const src = /\d/.test(key) ? key : m.label;
+  const size = src.match(/(\d+(?:\.\d+)?)\s*b(?![a-z0-9])/i);
+  if (!size) return m.label;
+  const gen = src.match(/(\d+\.\d+)-/);
+  return gen ? `${gen[1]}-${size[1]}B` : `${size[1]}B`;
+}
+
+export type BuiltinChipTone = "sugg" | "exp";
+export interface BuiltinChip {
+  text: string;
+  tone: BuiltinChipTone;
+}
+
+/**
+ * The 22 px chip beside the select (#47b): it describes **the selected row** and is never a button.
+ *
+ * **The worker decides `Suggested`.** The card takes the published flag as it is and never re-scores the list
+ * (47a/Q4) — no extra `requires_strip` / `allowed` conditions here. If the worker marks a row it should not
+ * have marked, that is a worker bug to fix there; refusing it on the card would hide it.
+ *
+ * A row the worker calls `experimental` (or one whose reasoning block it has to strip) carries that chip
+ * instead — but only while the row is usable: on a row the worker marks `allowed: false` a tag describing
+ * how it behaves once it runs is noise, and the card's own reason lines already say why it cannot. Every
+ * other row has no chip — there is no `Legacy` tier any more.
+ */
+export function chipFor(m: BuiltinModelRow): BuiltinChip | null {
+  if (m.suggested) return { text: "Suggested", tone: "sugg" };
+  if (m.allowed === false) return null;
+  if (m.experimental || m.requiresStrip) return { text: "experimental", tone: "exp" };
+  return null;
+}
+
+/**
+ * #47h: a **reasoning distill** — the 3.8 rows. `community: true` is set on every row (they are all community
+ * GGUFs), so it can never be the gate for the distill copy: only `experimental` plus a reasoning trait (a
+ * block to strip, or a declared language coverage) makes a row one.
+ */
+export function isReasoningDistill(m: BuiltinModelRow): boolean {
+  return m.experimental === true && (m.requiresStrip || !!m.languages?.trim());
+}
+
+/** `Community distill · English only` (47h) — only on a reasoning distill, from its own declared coverage. */
+export function distillNote(m: BuiltinModelRow): string | null {
+  const languages = m.languages?.trim();
+  if (!m.community || !isReasoningDistill(m) || !languages) return null;
+  return `Community distill · ${languages}`;
+}
+
+/** The option text: the worker's label, plus its honest coverage in the list (`· English only`, 47h). */
+export function optionLabel(m: BuiltinModelRow): string {
+  const languages = m.languages?.trim();
+  if (!m.community || !isReasoningDistill(m) || !languages || /english/i.test(m.label)) return m.label;
+  return `${m.label} · ${languages}`;
+}
+
+/**
+ * The row the **saved** choice names, strictly. `null` when the payload does not list that key any more —
+ * the card then keeps the owner's choice in the select instead of silently showing another model (47a).
+ */
+export function savedRow(b: BuiltinState): BuiltinModelRow | null {
+  return b.models.find((m) => m.key === b.model) ?? b.models.find((m) => m.id === b.model) ?? null;
+}
+
+/** Every row this card cannot run (`allowed: false`), in the worker's order. */
+export function blockedRows(b: BuiltinState): BuiltinModelRow[] {
+  return b.models.filter((m) => m.allowed === false);
+}
+
+/** `3.5-9B needs at least 12 GB VRAM — this card has 8.0 GB.` — from the row's own `min_total_mb`. */
+function needSentence(m: BuiltinModelRow, b: BuiltinState): string | null {
+  if (m.minTotalMb == null || b.totalMb == null) return null;
+  const need = Math.round(m.minTotalMb / 1024);
+  return `${shortName(m)} needs at least ${need} GB ${memWord(b.memKind)} — this card has ${fmtMb(b.totalMb)} GB.`;
+}
+
+/**
+ * One blocked row's sentence.
+ *
+ * The payload's own `disabled_reason` wins **verbatim** — the app wrote it for this card, and a second,
+ * derived sentence beside it would be two claims about one row. Only when the payload blocked the row
+ * (`allowed: false`) and sent no sentence does the card derive one from the figures it published.
+ */
+export function rowReason(m: BuiltinModelRow, b: BuiltinState): string | null {
+  const own = m.disabledReason?.trim();
+  if (own) return own;
+  if (m.allowed === false) return needSentence(m, b) ?? modelDisabledReason(m);
+  return null;
+}
+
+/** `A, B and C` — the merged sentence's list of short names. */
+function nameList(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/**
+ * One line **per cause**, never one per row (#47c/Q4). Rows this card is too small for are merged into a
+ * single sentence with their short names; every other blocked row contributes its own sentence, deduplicated
+ * so an identical reason is never printed twice. A single blocked row is simply its own sentence.
+ */
+export function reasonLines(b: BuiltinState): string[] {
+  const blocked = blockedRows(b);
+  if (!blocked.length) return [];
+  const total = b.totalMb;
+  const tooBig = total == null ? [] : blocked.filter((m) => m.minTotalMb != null && m.minTotalMb > total);
+  const lines: string[] = [];
+  if (tooBig.length === 1) {
+    const one = rowReason(tooBig[0], b);
+    if (one) lines.push(one);
+  } else if (tooBig.length > 1) {
+    const need = Math.round(Math.max(...tooBig.map((m) => m.minTotalMb!)) / 1024);
+    lines.push(
+      `Not on this card: ${nameList(tooBig.map(shortName))} need at least ${need} GB ${memWord(b.memKind)} — this card has ${fmtMb(total)} GB.`,
+    );
+  }
+  for (const m of blocked) {
+    if (tooBig.includes(m)) continue;
+    const line = rowReason(m, b);
+    if (line && !lines.includes(line)) lines.push(line);
+  }
+  return lines;
+}
+
+/**
+ * 47i: a row that is listed and usable but is **not** what this card recommends — the 4B on an 8 GB card —
+ * keeps its place and says what it really costs at a full window. The figures are the row's own `peak_mb`
+ * plus its published per-1 024-token slope; nothing is hardcoded.
+ */
+export function residentCostLine(m: BuiltinModelRow, b: BuiltinState): string | null {
+  if (m.suggested || m.requiresStrip || m.allowed === false) return null;
+  if (m.peakMb == null || b.totalMb == null) return null;
+  if (m.suggestMinTotalMb == null || m.suggestMinTotalMb <= 0 || m.suggestMinTotalMb <= b.totalMb) return null;
+  const slope = m.kvMbPer1k;
+  const base =
+    slope != null ? m.peakMb - slope * ((runningContext(b) ?? 16384) / 1024) : null;
+  const at16 = base != null && slope != null ? Math.round(base + slope * 16) : m.peakMb;
+  const at32 = base != null && slope != null ? Math.round(base + slope * 32) : null;
+  const head = `~${fmtMb(at16)} GB at 16K`;
+  const tail = at32 != null ? ` · ~${fmtMb(at32)} GB at 32K` : "";
+  return `${head}${tail} — too big to keep Whisper resident.`;
+}
+
+/** `qwen3.5-2b` — the model's name without the `-instruct` / `-distill` packaging suffix. */
+export function bareName(label: string): string {
+  return label.replace(/-(instruct|distill)(?![a-z])/gi, "");
+}
+
+/**
+ * The retired key the app migrated from, named for the owner: a saved `3b`/`7b` was a Qwen2.5 key (the only
+ * generation #47 retires), so the sentence can say `clean-ups still use qwen2.5-3b.` A full id or label the
+ * app published is used as it is.
+ */
+export function legacyName(from: string): string {
+  const v = from.trim();
+  if (/qwen/i.test(v)) return bareName(v.replace(/\.gguf$/i, "").split("/").pop() ?? v);
+  const size = v.match(/^(\d+(?:\.\d+)?)b$/i);
+  return size ? `qwen2.5-${size[1]}b` : v;
+}
+
+/**
+ * 47h/47i: what the card says while a migrated choice is not on disk yet. **One** approved sentence, and only
+ * while it is true: the target row is not installed **and** its download is running. At every other moment
+ * (nothing migrated, already installed, idle, failed) the card says nothing at all — 47d is "no nag", so there
+ * is no "switched, download it" line and no call to action.
+ */
+export function migrationLine(b: BuiltinState, m: BuiltinModelRow): string | null {
+  if (!b.migratedFrom || m.installed) return null;
+  if (downloadPhase(m) !== "downloading") return null;
+  return `Downloading ${bareName(m.label)}… clean-ups still use ${legacyName(b.migratedFrom)}.`;
+}
+
+/**
+ * #47 follow-up: the saved key is no longer offered by this worker. One line under the select; the select
+ * keeps the saved key selected (47a — the choice is never silently moved).
+ */
+export function modelMissingLine(b: BuiltinState): string | null {
+  if (!b.modelMissing) return null;
+  const key = b.model.trim() || "the saved model";
+  return `The saved clean-up model (${key}) is not offered by this worker — pick another one.`;
+}
+
+// ------------------------------------------------------------------ 47g · Context: presets + Custom…
+
+/** The typed-context range, from the worker's own fields (8 192 / 65 536 / 256 when it sends none). */
+export interface CtxRange {
+  min: number;
+  max: number;
+  step: number;
+}
+
+export function ctxRange(b: BuiltinState): CtxRange {
+  return { min: b.nCtxMin ?? 8192, max: b.nCtxMax ?? 65536, step: b.nCtxStep ?? 256 };
+}
+
+/** `8K to 64K — the worker's maximum` (47g). */
+export function ctxRangeText(b: BuiltinState): string {
+  const r = ctxRange(b);
+  return `${ctxLabel(r.min)} to ${ctxLabel(r.max)} — the worker's maximum`;
+}
+
+/**
+ * `n_ctx must be between 8192 and 65536 tokens, in steps of 256` — the app's own 422 sentence, shown exactly
+ * as the backend writes it (`text_models.py::BUILTIN_CTX_SENTENCE`, `textmodels.py::N_CTX_SENTENCE`): no
+ * trailing full stop, so a 422 and the field error can never differ by punctuation.
+ */
+export function ctxRangeSentence(b: BuiltinState): string {
+  const r = ctxRange(b);
+  return `n_ctx must be between ${r.min} and ${r.max} tokens, in steps of ${r.step}`;
+}
+
+/** A typed context the worker accepts: inside the range. A value off the 256 grid is sent as typed (47g). */
+export function ctxInRange(b: BuiltinState, nCtx: number): boolean {
+  const r = ctxRange(b);
+  return isFinite(nCtx) && nCtx >= r.min && nCtx <= r.max;
+}
+
+/** What a typed context costs, costed from the row's measured slope — `null` when it cannot be costed. */
+export function ctxEstimate(m: BuiltinModelRow, b: BuiltinState, nCtx: number): { kvMb: number; totalMb: number } | null {
+  if (m.kvMbPer1k == null || m.peakMb == null || !isFinite(nCtx) || nCtx <= 0) return null;
+  const runK = (runningContext(b) ?? 16384) / 1024;
+  const base = m.peakMb - m.kvMbPer1k * runK;
+  const kvMb = (m.kvMbPer1k * nCtx) / 1024;
+  return { kvMb, totalMb: Math.round(base + kvMb) };
+}
+
+/**
+ * The memory this card can really give the clean-up model (review W5), which is what the worker's own 507
+ * compares against: the live `free_mb` **plus** what turning Whisper off gives back on the swap band.
+ *
+ * `free_mb` is preferred whenever the worker publishes it; the card total (minus that same share when the
+ * swap applies) only stands in when the live figure could not be read — and that figure is a guess, so it
+ * never supports a verdict (see `CtxFit.live`).
+ */
+export interface CtxBudget {
+  availableMb: number;
+  /** True when the figure is the worker's live `free_mb` — the only one a verdict may rest on. */
+  live: boolean;
+}
+
+export function ctxBudget(b: BuiltinState): CtxBudget | null {
+  // Only the swap band gives Whisper's share back; a room card keeps both models resident.
+  const release = b.band === "swap" ? b.whisperWorstMb ?? 0 : 0;
+  if (b.freeMb != null) return { availableMb: b.freeMb + release, live: true };
+  if (b.totalMb != null) return { availableMb: b.totalMb - release, live: false };
+  return null;
+}
+
+/** Every field the `Custom…` panel prints about a typed context, costed from the payload only. */
+export interface CtxFit {
+  /** The estimate line: `<k>K · +<kv> GB (estimated)`, with the verdict or the honest "cannot read" tail. */
+  line: string;
+  /** The whole cost of the model at the typed context, in MB (`null` when the row cannot be priced). */
+  peakMb: number | null;
+  /** The MB this card can give it, and whether that figure is live (a verdict needs `live`). */
+  availableMb: number | null;
+  live: boolean;
+  /** The tail after `(estimated)`: `both models fit` / `fits after Whisper is unloaded` / the shortfall. */
+  verdict: string | null;
+  /** Known **not** to fit: `Apply` is off and the typed value is never corrected. */
+  over: boolean;
+  /** The sentence under the line when it is known not to fit (the worker's own 507 shape). */
+  message: string | null;
+  /** `This card can hold up to 22K.` when the worker published a maximum below the typed value. */
+  hint: string | null;
+}
+
+const FREE_UNREADABLE = "this card's free memory could not be read";
+
+/** `This card can hold up to 22K.` — the worker's own `max_fitting_n_ctx`, only when the typed value is above it. */
+function ctxHint(b: BuiltinState, nCtx: number): string | null {
+  const max = b.maxFittingNCtx;
+  if (max == null || !Number.isInteger(max)) return null;
+  if (!isFinite(nCtx) || nCtx <= max) return null;
+  return `This card can hold up to ${ctxLabel(max)}.`;
+}
+
+/**
+ * 47g + review W5: everything the typed-context panel says about the number in its field.
+ *
+ * The verdict is a **free-VRAM-with-unload** one (`ctxBudget`), never the card's total: a 24K load that fits
+ * 8.0 GB of capacity but not the 7.4 GB this card can actually give it is `over`, and `Apply` is off. With no
+ * readable free figure the card prints the estimate plus one honest line and leaves the decision to the
+ * worker, because guessing there would either block a load that fits or promise one that 507s.
+ *
+ * The label always says `(estimated)`: only the worker can call a value measured, and it does that with its
+ * own context option.
+ */
+export function ctxFit(m: BuiltinModelRow, b: BuiltinState, nCtx: number): CtxFit {
+  const label = ctxLabel(nCtx);
+  const est = ctxEstimate(m, b, nCtx);
+  const budget = ctxBudget(b);
+  const hint = ctxHint(b, nCtx);
+  const peakMb = est?.totalMb ?? null;
+  const availableMb = budget ? Math.round(budget.availableMb) : null;
+  const live = !!budget?.live;
+  const base = { peakMb, availableMb, live, over: false, message: null, hint, verdict: null as string | null };
+  if (!est) return { ...base, line: `${label} · can't be sized on this card` };
+  const cost = `+${(est.kvMb / 1024).toFixed(1)} GB`;
+  if (!budget || !budget.live) {
+    // The live figure timed out (or the worker never sent one): say so once, and never disable on a guess.
+    return { ...base, line: `${label} · ${cost} (estimated) · ${FREE_UNREADABLE}` };
+  }
+  if (est.totalMb > budget.availableMb) {
+    const verdict = `needs ${fmtMb(est.totalMb)} GB — this card has ${fmtMb(b.totalMb ?? budget.availableMb)} GB`;
+    return {
+      ...base,
+      line: `${label} · ${cost} (estimated) · ${verdict}`,
+      verdict,
+      over: true,
+      message: `Not enough VRAM for a ${label} context: it needs ${Math.round(est.totalMb)} MB and this card has ${availableMb} MB free.`,
+    };
+  }
+  const fits = b.band === "room" ? "both models fit" : b.band === "swap" ? "fits after Whisper is unloaded" : null;
+  return { ...base, line: `${label} · ${cost} (estimated)${fits ? ` · ${fits}` : ""}`, verdict: fits };
+}
+
+/** The applied value when it is not one of the presets: `40K (custom) · +2.3 GB`. */
+export function ctxCustomLabel(m: BuiltinModelRow, b: BuiltinState, nCtx: number): string {
+  const est = ctxEstimate(m, b, nCtx);
+  const cost = est ? ` · +${(est.kvMb / 1024).toFixed(1)} GB` : "";
+  return `${ctxLabel(nCtx)} (custom)${cost}`;
+}
+
+/**
+ * The 507 sentence for a refused context (47g): the worker's own message when it reads as a sentence,
+ * otherwise the same sentence built from the numbers it sent. Never a bare error code.
+ */
+export function ctxRefusalText(message: string | null, body: Record<string, unknown> | null, b: BuiltinState): string {
+  const raw = (message ?? "").trim();
+  if (raw && /\s/.test(raw)) return raw;
+  const inner = (str(body?.message) ?? str(body?.error) ?? "").trim();
+  if (inner && /\s/.test(inner)) return inner;
+  const nCtx = num(body?.n_ctx);
+  const head = `Not enough VRAM to load the clean-up model${nCtx != null ? ` at ${ctxLabel(nCtx)}` : ""}.`;
+  return [head, whisperLine(b, "holds")].filter(Boolean).join(" ");
 }
 
 export type DownloadPhase = "idle" | "downloading" | "failed" | "cancelled" | "done";

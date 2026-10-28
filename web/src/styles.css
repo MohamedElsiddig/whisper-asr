@@ -2312,6 +2312,51 @@ table.dt td.muted { color: var(--muted); }
   .p44fix .btn { margin-left: 0; width: 100%; height: 36px; }
 }
 
+/* ===================== CHANGE 47 (approved 2026-10-26): the built-in registry row =====================
+   The worker owns the rows, the reasons and the numbers; these are only the shapes #47 adds — the 22 px
+   chip, the quiet destructive action and the typed-context panel. Everything else reuses the card's own
+   `.kv .sel .pill .sub .confirm .num-in .btn` shapes. */
+.tmodel .kv dd > .p47chip { flex: none; height: 22px; padding: 0 8px; font-size: 11.5px; }
+.p47chip.sugg { background: var(--primary-soft); border: 1px solid var(--primary-soft-border); color: var(--primary); font-weight: 600; }
+.p47chip.exp { background: var(--amber-soft); border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--border)); color: var(--amber); font-weight: 600; }
+/* One muted line per cause, full width under the row (47c). */
+.tmodel .kv dd > .p47lim { flex-basis: 100%; margin-top: 1px; }
+.p47dist, .p47keep { color: var(--text-2); }
+.p47cost { color: var(--amber); font-weight: 600; }
+/* Q2 = A: a blocked row can still be chosen, and the card says what that means. */
+.p47warn { flex-basis: 100%; color: var(--amber); font-size: 11.5px; font-weight: 600; }
+/* 47f: quiet at rest, red on hover/focus — never red-on-white noise in an idle row. */
+.tmodel .kv dd > .btn.rmbtn { margin-left: 0; border-color: transparent; background: none; box-shadow: none; color: var(--muted); padding: 0 8px; }
+.tmodel .kv dd > .btn.rmbtn:hover:not(:disabled):not([aria-disabled=true]) { background: var(--red-soft); border-color: color-mix(in srgb, var(--red) 35%, transparent); color: var(--red); }
+.tmodel .kv dd > .btn.rmbtn:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; color: var(--red); }
+.tmodel .kv dd > .btn.rmbtn:disabled { background: none; border-color: transparent; color: var(--faint); }
+/* 47g: the typed context — one inline panel in the Context row, never a modal. */
+.p47ctx { flex-basis: 100%; display: flex; flex-direction: column; gap: 7px; margin-top: 2px; padding: 10px 11px;
+  border: 1px solid var(--border); border-radius: var(--r-ctl); background: var(--inset); }
+.p47ctx-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.p47ctx-row > label { font-size: 11.5px; font-weight: 600; color: var(--text-2); }
+.p47ctx .num-in input { font-family: var(--mono); font-feature-settings: normal; }
+.p47ctx-k { margin-left: -4px; font-size: 11.5px; color: var(--muted); }
+.p47ctx-max { font-size: 11px; color: var(--muted); }
+.p47ctx-est { font-size: 11.5px; color: var(--text-2); }
+.p47ctx-est.bad { color: var(--red); font-weight: 600; }
+/* Review W5: the shortfall sentence (the worker's 507 shape, said before the 507) and the card's own max. */
+.p47ctx-need { font-size: 11.5px; color: var(--red); }
+.p47ctx-hint { font-size: 11.5px; color: var(--muted); }
+.p47ctx-acts { display: flex; gap: 8px; justify-content: flex-end; }
+.p47ctx-fix { flex-basis: 100%; display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+.p47ctx-fix .cbtns { display: flex; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 700px) {
+  /* 47e: label above value, chip on its own line, a 36 px action at the right of the status line. */
+  .tmodel .kv dd > .p47chip { margin-left: 0; flex-basis: 100%; width: fit-content; height: 24px; font-size: 12px; }
+  /* 47f/47e: 36 px at the right of the status line — not a full-width bar (the confirm is the full-width one). */
+  .tmodel .kv dd > .btn.rmbtn { flex: none; margin-left: 0; height: 36px; justify-content: flex-end; padding-right: 4px; }
+  .p47ctx-acts .btn { height: 36px; flex: 1 1 auto; }
+  .p47ctx-max { flex-basis: 100%; }
+  .p47ctx .num-in input { width: 84px; text-align: left; }
+  .p47ctx-fix .cbtns .btn { height: 36px; flex: 1 1 auto; }
+}
+
 /* ===================== Change 46 (approved 2026-10-26): cleaned vs original ===================== */
 /* The card, grid and toolbar are Compare's (`.card.cmp`, `.cstrip`, `.ctool`, `.cgrid`, `.crow`, `.ctag`,
    `.dw`, `.clab`, `.foot`); everything new here is prefixed `cp` or scoped to `.cpair`. */
