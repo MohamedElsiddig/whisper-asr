@@ -452,9 +452,9 @@ repo
 NO_IMAGE=1
 out=$(run_agent --code KITE-7M42 --repo "$T/repo"); rc=$?
 NO_IMAGE=0
-check "no local image and no --image: one sentence naming --image" \
-  '[ "$rc" != 0 ] && printf "%s" "$out" | grep -q -- "pass --image" && printf "%s" "$out" | grep -q "can.t be built here"' "$out"
-check "that failure starts no container" '! has "$T/docker.log" "up -d"'
+check "no local image and no --image: pulls the published image" \
+  '[ "$rc" = 0 ] && has "$T/docker.log" "pull whisper-asr-api" && has "$T/repo/worker/cuda/.env" "WORKER_IMAGE=mohamedelsiddig/whisper-asr-cuda-worker:latest"' "$out"
+check "the published fallback never builds locally" '! has "$T/docker.log" " build" && has "$T/docker.log" "up -d --no-build"'
 
 # WORKER_IMAGE is the env spelling of the same flag.
 new_state

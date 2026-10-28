@@ -146,11 +146,11 @@ so it is unchanged).
   `WORKER_IMAGE` unset and the given tag with it, and the root compose does the same for `APP_IMAGE`.
 - **Open**: the published tag does not exist yet; the app's printed `command` still carries no `--image` —
   wiring the tag into `POST /api/workers/setup` (a setting + `--image` in `command`) is the follow-up once the
-  owner sends `<PUBLISHED_IMAGE>:<TAG>`; and the app **must be rebuilt** (`docker compose up -d --build app`)
+  owner sends `mohamedelsiddig/whisper-asr-cuda-worker:latest`; and the app **must be rebuilt** (`docker compose up -d --build app`)
   before the new `install.sh` is served — deliberately not done in this stage. No second machine has pulled a
   published image yet, so that path is unproven end to end.
 
-TODO(owner): publish whisper-asr-api + whisper-asr-app and fill in <PUBLISHED_IMAGE>:<TAG>
+TODO(owner): push mohamedelsiddig/whisper-asr-cuda-worker (latest + 2026-10-28) once Docker is logged in; the app image stays local
 
 ## #53 — the worker's own dashboard is statistics-only (2026-10-27, DONE and live)
 
@@ -165,7 +165,7 @@ but #45 was already the P8 pill/bubble pass.
   the whole `#/` router — transcription is the app at `:8010`.
 - **Brand/rail →** `http://<hostname>:8010/` in a new tab (`?app=…` override is remembered). The `/docs` link was
   dropped: `/docs` is token-protected and a plain link cannot send the header.
-- **Token:** a gate on first load, `localStorage["whisper-asr-worker-token"]`, `X-Worker-Token` on every call, never
+- **Token:** a gate on first load, `localStorage["whisper-asr-cuda-worker-token"]`, `X-Worker-Token` on every call, never
   in a URL, a log line or the console. A wrong paste is refused in place (toast + inline copy) and **never
   overwrites a working token**; a 401 for a credential that is no longer current is ignored.
 - **API (`worker/cuda/server.py`, additive only):** `/api/stats` gained `active` (in-flight `phase`, `audio_s`,

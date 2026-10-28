@@ -76,6 +76,7 @@ APP=""
 REPO=""
 REPO_ARG=""
 PORT="$DEFAULT_PORT"
+DEFAULT_PUBLISHED_IMAGE=mohamedelsiddig/whisper-asr-cuda-worker:latest
 IMAGE=${WORKER_IMAGE:-}    # #50 S3: a *published* worker image (empty = the local whisper-asr-api:local)
 IMAGE_REF_MAX=255          # a registry reference is far shorter; refuse a pasted blob before it reaches the .env
 WORKER_NAME_TAKEN=0        # 1 when an existing worker container/identity already publishes $PORT (update in place)
@@ -429,6 +430,11 @@ check_linux() {
     fail "That checkout's worker/cuda/docker-compose.yaml is too old for --image (it never reads WORKER_IMAGE) — update the checkout (git pull), then run the command again."
   fi
   note "Checkout: $REPO"
+  # A machine with neither the local tag nor the base image cannot build it: use the published image.
+  if [ -z "$IMAGE" ] && ! image_present whisper-asr-api:local && ! image_present whisper-asr:cuda; then
+    IMAGE=$DEFAULT_PUBLISHED_IMAGE
+    note "No local whisper-asr-api:local or whisper-asr:cuda here — using the published image $IMAGE"
+  fi
   identity_check
   require_disk "$REPO/worker/cuda"
   if [ "$WORKER_NAME_TAKEN" = 1 ]; then

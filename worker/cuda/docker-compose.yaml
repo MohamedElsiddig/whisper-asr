@@ -34,7 +34,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.api
-    image: ${WORKER_IMAGE:-whisper-asr-api:local}
+    image: ${WORKER_IMAGE:-mohamedelsiddig/whisper-asr-cuda-worker:latest}
     container_name: ${WORKER_NAME:-whisper-asr-api}
     restart: unless-stopped
 

@@ -67,7 +67,7 @@ bare `.env` only covers the context root, which is why the nested one has its ow
 `python3 scripts/check_build_context.py` fails the gate if a sentinel secret or state file would still be sent
 (`--self-test` checks the checker). Re-run it before publishing.
 
-TODO(owner): publish whisper-asr-api + whisper-asr-app and fill in <PUBLISHED_IMAGE>:<TAG>
+TODO(owner): push mohamedelsiddig/whisper-asr-cuda-worker (latest + 2026-10-28) once Docker is logged in; the app image stays local
 
 ## Usage
 
@@ -118,7 +118,7 @@ area, no request log, no exports, no history. The page itself needs no token; th
   "This worker asks for its token before it reports anything. Paste it once — this browser remembers it." —
   with **Save token** (`Checking…`, or `Try again` after a rejection). A typed token stays a draft until the
   worker answers `200`; only then is it stored in this browser, in `localStorage` under
-  `whisper-asr-worker-token`, and sent as `X-Worker-Token` on every API call from then on. A wrong paste is
+  `whisper-asr-cuda-worker-token`, and sent as `X-Worker-Token` on every API call from then on. A wrong paste is
   handled by what this browser already holds:
   **with no working credential** (first visit, or the saved token was rotated on the worker) the gate stays,
   answers `That token was not accepted. Check WORKER_TOKEN on the worker and paste it again.`, keeps the typed
