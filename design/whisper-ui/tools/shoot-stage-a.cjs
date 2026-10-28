@@ -3,7 +3,7 @@
 const { chromium } = require(process.env.PLAYWRIGHT || "playwright");
 const fs = require("fs");
 const path = require("path");
-const OUT = path.join(__dirname, "..", "review-out", "stage-a");
+const OUT = path.join(__dirname, "..", "review-out", "stage-54");
 const APP = process.env.APP_URL || "http://host.docker.internal:8010";
 const sizes = [{ name: "2560", w: 1280, h: 720 }, { name: "390", w: 390, h: 844 }];
 (async () => {
