@@ -62,6 +62,29 @@ FAILED_MESSAGE = "Clean up failed — the original transcript is unchanged."
 _NO_COPY = object()           # `_public(copy=…)` sentinel: the list path does not compute an attribution
 
 
+def _capitalised(sentence: str) -> str:
+    """A carried sentence after the full stop, capitalised — unless it opens with a `host:port`.
+
+    An LM Studio/Ollama failure names the server first (`host.docker.internal:1234 did not answer…`), and
+    capitalising that would mangle the address into `Host.docker.internal:1234` (S4). Everything else keeps the
+    existing rule: `the model returned no text` -> `The model returned no text`."""
+    if not sentence:
+        return sentence
+    head = sentence.split(maxsplit=1)[0]
+    if ":" in head and "/" not in head:          # a `host:port`, never a word
+        return sentence
+    return f"{sentence[:1].upper()}{sentence[1:]}"
+
+
+def load_failure_message(sentence: str) -> str:
+    """#54: the run's `error` when the text model could not be **loaded**, so no batch was ever sent.
+
+    The unchanged-original lead, then the app's own sentence (`LM Studio at <host> could not load <model>: …`),
+    capitalised after the full stop — the same shape `_failure_message` gives a failed batch's sentence."""
+    sentence = (sentence or "").strip()
+    return f"{FAILED_MESSAGE} {_capitalised(sentence)}" if sentence else FAILED_MESSAGE
+
+
 class CleanupError(Exception):
     """A user-facing failure with an HTTP status (404 unknown job, 409 not ready / already running)."""
 
@@ -696,11 +719,28 @@ class CleanupService:
         # an override is handed to generate() as the resolved configuration: this run uses that model, and
         # nothing is saved. No override keeps the old call shape (the saved settings decide).
         extra = {"config": cfg} if cfg.get("override") else {}
-        batches = plan_batches(segs, self.max_chars)
-        texts: dict[int, str] = {}
-        failed = 0
-        reasons: list[str] = []      # each failed batch's own sentence, for the run's error (below)
+        # #54: the **whole** run holds the LM Studio model's residency (Whisper released, the model loaded only
+        # if it was not already), and the `finally` below ends it — so a 7-batch run loads once and unloads once,
+        # and a failed or cancelled run still lets go of the instance we created.
         try:
+            token = await self.text_models.begin_run(cfg)
+        except TextModelError as e:
+            # the model could not be loaded, so no batch was ever sent: the app's own sentence says why, the
+            # original transcript is untouched, and the run row is closed instead of staying "running".
+            self._fail(job_id, run_id, load_failure_message(str(e)), sec=round(time.monotonic() - t0, 3))
+            return
+        except Exception as e:                       # never leave a job stuck on "running"
+            log.exception("clean-up %s: could not prepare the text model", job_id)
+            self._fail(job_id, run_id, f"{FAILED_MESSAGE} (internal error: {type(e).__name__})",
+                       sec=round(time.monotonic() - t0, 3))
+            return
+        try:
+            # #54/W3: everything after `begin_run` is inside the guard, so nothing that raises here can leak the
+            # scope (the `finally` below always ends it).
+            batches = plan_batches(segs, self.max_chars)
+            texts: dict[int, str] = {}
+            failed = 0
+            reasons: list[str] = []      # each failed batch's own sentence, for the run's error (below)
             for n, batch in enumerate(batches, 1):
                 user = user_message(batch, language)
                 try:
@@ -755,6 +795,10 @@ class CleanupService:
             log.exception("clean-up crashed for %s", job_id)
             self._fail(job_id, run_id, f"{FAILED_MESSAGE} (internal error: {type(e).__name__})",
                        sec=round(time.monotonic() - t0, 3))
+        finally:
+            # #54: the last hold on an LM Studio model unloads the instance **we** loaded. Runs on every exit
+            # path — success, a failed run, a cancel, and even the aborted/deleted case that re-raises.
+            await self.text_models.end_run(token)
 
     @staticmethod
     def _failure_message(reasons: list[str], batches: int, failed: int) -> str:
@@ -766,14 +810,14 @@ class CleanupService:
         way. Mixed reasons keep the generic line with the count. The count is kept whenever there was more than
         one part, so a big transcript still says how much of it failed.
 
-        The carried sentence follows a full stop, so its **first character** is capitalised ("the model returned
-        no text" would otherwise read "… unchanged. the model returned no text"). Nothing else is touched.
+        The carried sentence follows a full stop, so its first character is capitalised ("the model returned no
+        text" would otherwise read "… unchanged. the model returned no text") — never when it opens with a
+        `host:port`, which capitalising would mangle (`_capitalised`). Nothing else is touched.
         """
         tail = f" ({failed} of {batches} parts)" if batches > 1 else ""
         unique = {r.strip().rstrip(".") for r in reasons if r and r.strip()}
         if len(unique) == 1:
-            reason = unique.pop()
-            return f"{FAILED_MESSAGE} {reason[:1].upper()}{reason[1:]}{tail}."
+            return f"{FAILED_MESSAGE} {_capitalised(unique.pop())}{tail}."
         return f"{FAILED_MESSAGE} The text model stopped answering{tail}."
 
     def _fail(self, job_id: str, run_id: str | None, error: str, *, sec: float | None = None,

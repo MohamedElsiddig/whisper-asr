@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getState, setStateForTests } from "../api/store";
-import type { Settings, TextModelProbe, TextModelSource, TextModelState } from "../api/types";
+import type { Health, Settings, TextModelProbe, TextModelSource, TextModelState } from "../api/types";
 import { TextModelCard } from "../components/TextModel";
 
 const json = (body: unknown, status = 200) =>
@@ -68,14 +68,49 @@ const localProbes = (lm: Partial<TextModelProbe> = {}, ol: Partial<TextModelProb
   "GET /api/textmodel/models?source=ollama": () => json(probe("ollama", { running: false, models: [], ...ol })),
 });
 
+/** #54: the worker row the card reads for "is the worker online" (and its Whisper figure). */
+const health = (w: Partial<Health["worker"]> = {}, extra: Partial<Health> = {}): Health =>
+  ({
+    status: "healthy",
+    error: null,
+    worker: { online: true, model_loaded: true, model_path: "/m", model_id: "large-v3-turbo", ...w },
+    ...extra,
+  }) as unknown as Health;
+
+/** `GET /api/textmodel` as the backend answers it: the card's state plus the worker's `builtin` block. */
+const card = (o: Partial<TextModelState> = {}, builtin: Record<string, unknown> | null = null) => ({
+  ...state(o),
+  ...(builtin ? { builtin } : {}),
+});
+/** Whisper's resident cost on the worker, as the Built-in block reports it (1536 MB → "1.5 GB"). */
+const WHISPER_1536 = { whisper_mb: 1536, whisper_worst_mb: 2944 };
+const LM_OLD = { supported: false, loaded: null, model: null };
+const LM_NEW = { supported: true, loaded: true, model: "qwen2.5-7b-instruct" };
+const LM_FOOT =
+  "Loaded for a clean-up and unloaded when the run ends — unless you loaded it yourself. Only the transcript lines go to that machine.";
+const LM_FOOT_OLD = "Only the transcript lines go to that machine.";
+const LM_FOOT_GENERIC = "Clean up sends the transcript lines to this model. Nothing else leaves this machine.";
+/** #54d: the sub-copy per state — resident, not resident (worker's worst case only), and no figure at all. */
+const WHY_RESIDENT = "Whisper gives back 1.5 GB on the worker while the clean-up runs; the next transcription reloads it (about 4 s).";
+const WHY_UP_TO = "Whisper is not loaded right now; it gives back up to 2.9 GB while the clean-up runs.";
+const WHY_NO_FIGURE = "Whisper is unloaded while the clean-up runs; the next transcription reloads it (about 4 s).";
+/** A worker between jobs: `whisper_mb` is null, so only the worst case is known. */
+const WHISPER_WORST_ONLY = { whisper_mb: null, whisper_worst_mb: 2944 };
+/** #54: an unanswered probe — `supported` is reported, but not as `true`. */
+const LM_UNKNOWN = { supported: null, loaded: null, model: null };
+const OLD_TITLE = "LM Studio 0.4.0 or later is needed";
+const OLD_BODY =
+  "This LM Studio is older than 0.4.0, so the app can't load or unload the model through its API — clean-ups still work as before. Update LM Studio, or keep the model loaded yourself.";
+const UNLOAD_LABEL = "Unload Whisper while cleaning up";
+
 beforeEach(() => {
   localStorage.clear();
-  act(() => setStateForTests({ settings: null, providers: [] }));
+  act(() => setStateForTests({ settings: null, providers: [], health: null }));
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  act(() => setStateForTests({ settings: null, providers: [] }));
+  act(() => setStateForTests({ settings: null, providers: [], health: null }));
 });
 
 const seg = () => screen.getByRole("group", { name: "Text model source" });
@@ -101,14 +136,14 @@ describe("change 37: Text model card", () => {
   });
 
   it("LM Studio detected: Ready, the base URL, Running, the model and the footnote", async () => {
-    stub({ ...localProbes(), "GET /api/textmodel": () => json(state()) });
+    stub({ ...localProbes({ residency: LM_NEW }), "GET /api/textmodel": () => json(state()) });
     render(<TextModelCard />);
     expect(await screen.findByText("Ready")).toBeInTheDocument();
     expect(await screen.findByText("Running")).toBeInTheDocument();
     expect(screen.getByLabelText("Base URL")).toHaveValue("http://host.docker.internal:1234/v1");
     expect(screen.getByRole("button", { name: "LM Studio model: qwen2.5-7b-instruct" })).toBeInTheDocument();
     expect(screen.getByText("32k context · loaded")).toBeInTheDocument();
-    expect(screen.getByText("Clean up sends the transcript lines to this model. Nothing else leaves this machine.")).toBeInTheDocument();
+    expect(screen.getByText(LM_FOOT)).toBeInTheDocument();
     // the dots are spelled out for a screen reader, never colour alone
     expect(within(seg()).getByRole("button", { name: "LM Studio, detected" })).toHaveAttribute("aria-pressed", "true");
     expect(within(seg()).getByRole("button", { name: "Ollama, not running" })).toBeInTheDocument();
@@ -654,5 +689,237 @@ describe("change 37: Text model card", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Cloud model: gpt-4o-mini" }));
     await screen.findByRole("listbox", { name: "Cloud models" });
     expect(f.mock.calls.some(([u]) => String(u) === "/api/textmodel/models?source=cloud")).toBe(true);
+  });
+});
+
+/**
+ * #54: LM Studio 0.4.0 can load and unload a model through its own API, so the card can promise a run-scoped
+ * model — and offer the worker's Whisper offload to a model that lives on another machine. An older server
+ * (its `/api/v1/*` 404s) is said plainly instead of promising something it cannot do.
+ */
+describe("#54: LM Studio residency", () => {
+  it("0.4.0+: the footer promises the load/unload and the switch quotes the worker's own figure", async () => {
+    act(() => setStateForTests({ health: health() }));
+    stub({
+      ...localProbes({ residency: LM_NEW }),
+      "GET /api/textmodel": () => json(card({ unload_whisper: true }, WHISPER_1536)),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByText(LM_FOOT)).toBeInTheDocument();
+    const tick = await screen.findByRole("checkbox", { name: UNLOAD_LABEL });
+    expect(tick).toBeChecked();
+    expect(screen.getByText(WHY_RESIDENT)).toBeInTheDocument();
+    expect(screen.queryByText(OLD_TITLE)).toBeNull();
+    expect(screen.queryByText(LM_FOOT_OLD)).toBeNull();
+  });
+
+  it("the switch writes the one saved setting, and turning it off asks nothing", async () => {
+    act(() => setStateForTests({ health: health() }));
+    const f = stub({
+      ...localProbes({ residency: LM_NEW }),
+      "GET /api/textmodel": () => json(card({ unload_whisper: true }, WHISPER_1536)),
+      "PUT /api/textmodel": (init) => json(card({ unload_whisper: body(init).unload_whisper }, WHISPER_1536)),
+    });
+    render(<TextModelCard />);
+    const tick = await screen.findByRole("checkbox", { name: UNLOAD_LABEL });
+    expect(tick).toBeChecked();
+    fireEvent.click(tick);
+    await waitFor(() => expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(1));
+    expect(body(calls(f, "PUT", "/api/textmodel")[0][1])).toEqual({ unload_whisper: false });
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: UNLOAD_LABEL })).not.toBeChecked());
+    // the model is on another machine: no VRAM dialog, and never two same-named checkboxes
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getAllByRole("checkbox", { name: UNLOAD_LABEL })).toHaveLength(1);
+    // ticking it back on writes the same one field
+    fireEvent.click(screen.getByRole("checkbox", { name: UNLOAD_LABEL }));
+    await waitFor(() => expect(calls(f, "PUT", "/api/textmodel")).toHaveLength(2));
+    expect(body(calls(f, "PUT", "/api/textmodel")[1][1])).toEqual({ unload_whisper: true });
+  });
+
+  it("a worker that reports no Whisper figure gets the sentence without a number", async () => {
+    act(() => setStateForTests({ health: health() }));
+    // No top-level `unload_whisper` (a backend older than #54) and no `whisper_mb`: the switch still reads the
+    // one saved setting from the Built-in block, and the sub-copy never invents a figure.
+    stub({
+      ...localProbes({ residency: LM_NEW }),
+      "GET /api/textmodel": () => json(card({}, { unload_whisper: true })),
+    });
+    render(<TextModelCard />);
+    const tick = await screen.findByRole("checkbox", { name: UNLOAD_LABEL });
+    expect(tick).toBeChecked();
+    expect(screen.getByText(WHY_NO_FIGURE)).toBeInTheDocument();
+    // never the made-up figure
+    expect(screen.queryByText(/1\.5 GB on the worker/)).toBeNull();
+  });
+
+  it("Whisper not resident: the sub-copy says «up to», never a definite figure", async () => {
+    act(() => setStateForTests({ health: health() }));
+    // Review W5: `whisper_worst_mb` is the worker's worst case, not memory Whisper holds — a definite
+    // "gives back 2.9 GB" would claim memory that is not resident.
+    stub({
+      ...localProbes({ residency: LM_NEW }),
+      "GET /api/textmodel": () => json(card({ unload_whisper: true }, { ...WHISPER_WORST_ONLY, unload_whisper: true, unload_default: true })),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByRole("checkbox", { name: UNLOAD_LABEL })).toBeChecked();
+    expect(screen.getByText(WHY_UP_TO)).toBeInTheDocument();
+    expect(screen.queryByText(WHY_RESIDENT)).toBeNull();
+  });
+
+  it("never-saved (`null`) reads off even when the Built-in band defaults to on", async () => {
+    act(() => setStateForTests({ health: health() }));
+    // Review C1: the backend always sends the key and sends `null` when the owner never saved it; its release
+    // condition is `saved is True`, so a run frees nothing. Inheriting the Built-in default would tick a switch
+    // whose effect never happens.
+    stub({
+      ...localProbes({ residency: LM_NEW }),
+      "GET /api/textmodel": () => json(card({ unload_whisper: null }, { ...WHISPER_1536, unload_whisper: true, unload_default: true })),
+    });
+    render(<TextModelCard />);
+    const tick = await screen.findByRole("checkbox", { name: UNLOAD_LABEL });
+    expect(tick).not.toBeChecked();
+    // the sub-copy still quotes what the run would free, because Whisper is resident
+    expect(screen.getByText(WHY_RESIDENT)).toBeInTheDocument();
+  });
+
+  it("a non-boolean saved value reads off too", async () => {
+    act(() => setStateForTests({ health: health() }));
+    stub({
+      ...localProbes({ residency: LM_NEW }),
+      "GET /api/textmodel": () => json(card({ unload_whisper: "yes" as unknown as boolean }, { ...WHISPER_1536, unload_default: true })),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByRole("checkbox", { name: UNLOAD_LABEL })).not.toBeChecked();
+  });
+
+  it("saved `false` reads off, and an absent key still falls back to the Built-in value", async () => {
+    act(() => setStateForTests({ health: health() }));
+    // The three shapes the backend can send: `false` (saved off), `null` (never saved) and the key missing
+    // entirely (a backend older than #54). Only the last one may inherit the Built-in block.
+    stub({
+      ...localProbes({ residency: LM_NEW }),
+      "GET /api/textmodel": () => json(card({ unload_whisper: false }, { ...WHISPER_1536, unload_default: true })),
+    });
+    const first = render(<TextModelCard />);
+    expect(await screen.findByRole("checkbox", { name: UNLOAD_LABEL })).not.toBeChecked();
+    first.unmount();
+
+    stub({
+      ...localProbes({ residency: LM_NEW }),
+      "GET /api/textmodel": () => json(card({}, { ...WHISPER_1536, unload_default: true })),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByRole("checkbox", { name: UNLOAD_LABEL })).toBeChecked();
+  });
+
+  it("an unanswered probe promises nothing: the generic footnote, no load/unload claim", async () => {
+    act(() => setStateForTests({ health: health() }));
+    // Review S2: `supported: null` is "the backend did not say" — the card cannot promise an unload it has no
+    // evidence for, and it is not old either, so neither the #54 line nor the 0.4.0 note appears.
+    stub({
+      ...localProbes({ residency: LM_UNKNOWN }),
+      "GET /api/textmodel": () => json(card({ unload_whisper: true }, WHISPER_1536)),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByText(LM_FOOT_GENERIC)).toBeInTheDocument();
+    expect(screen.queryByText(LM_FOOT)).toBeNull();
+    expect(screen.queryByText(OLD_TITLE)).toBeNull();
+  });
+
+  it("older than 0.4.0: the note says so, the footer shortens, and the switch is hidden", async () => {
+    act(() => setStateForTests({ health: health() }));
+    stub({
+      ...localProbes({ residency: LM_OLD }),
+      "GET /api/textmodel": () => json(card({ unload_whisper: true }, WHISPER_1536)),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByText(OLD_TITLE)).toBeInTheDocument();
+    expect(screen.getByText(OLD_BODY)).toBeInTheDocument();
+    expect(screen.getByText(LM_FOOT_OLD)).toBeInTheDocument();
+    expect(screen.queryByText(LM_FOOT)).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: UNLOAD_LABEL })).toBeNull();
+    // the note is real text directly under the Base URL / Model rows (.tmnote, the shipped shape)
+    const note = document.querySelector(".tmnote")!;
+    expect(note).toHaveTextContent(OLD_TITLE);
+    expect(note).toHaveTextContent(OLD_BODY);
+  });
+
+  it("no switch when the server is not running, nor when the worker is offline", async () => {
+    act(() => setStateForTests({ health: health() }));
+    stub({
+      ...localProbes({ residency: LM_NEW, running: false, models: [] }),
+      "GET /api/textmodel": () => json(card({ unload_whisper: true }, WHISPER_1536)),
+    });
+    const first = render(<TextModelCard />);
+    expect(await screen.findByText("Not running")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: UNLOAD_LABEL })).toBeNull();
+    expect(screen.queryByText(LM_FOOT)).toBeNull();
+    first.unmount();
+
+    act(() => setStateForTests({ health: health({ online: false }, { status: "worker_offline" }) }));
+    stub({
+      ...localProbes({ residency: LM_NEW }),
+      "GET /api/textmodel": () => json(card({ unload_whisper: true }, WHISPER_1536)),
+    });
+    render(<TextModelCard />);
+    expect(await screen.findByText(LM_FOOT)).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: UNLOAD_LABEL })).toBeNull();
+  });
+
+  it("Ollama, Built-in and Cloud keep their own footnote and get no LM Studio note", async () => {
+    act(() =>
+      setStateForTests({
+        health: health(),
+        providers: [{ id: "openai", kind: "openai", label: "OpenAI", base_url: null, model: "gpt-4o-mini", has_key: true, key_hint: "sk-…", is_default: true, enabled: true, last_test: null }],
+      }),
+    );
+    stub({
+      ...localProbes({}, { running: true, models: [{ id: "llama3.2", name: "llama3.2", context_tokens: null, loaded: false }] }),
+      "GET /api/textmodel": () => json(card({ source: "ollama", base_url: "http://host.docker.internal:11434/v1", model: "llama3.2" })),
+    });
+    const first = render(<TextModelCard />);
+    expect(
+      await screen.findByText("Clean up sends the transcript lines to this model. Nothing else leaves this machine."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: UNLOAD_LABEL })).toBeNull();
+    expect(screen.queryByText(OLD_TITLE)).toBeNull();
+    first.unmount();
+
+    const builtinRaw = {
+      available: true,
+      band: "swap",
+      mem_kind: "vram",
+      total_mb: 8192,
+      whisper_mb: 1536,
+      models: [{ key: "3b", id: "3b", label: "qwen2.5-3b-instruct", size_bytes: 2 * 1024 ** 3, peak_mb: 3276, installed: true, download: { status: "idle", bytes: 0, total: 0, error: null } }],
+      model: "3b",
+      loaded: null,
+      unload_whisper: true,
+      unload_default: true,
+    };
+    stub({
+      ...localProbes({ running: false }, { running: false }),
+      "GET /api/textmodel": () => json({
+        ...state({ source: "builtin", model: "", sources: sources({ builtin: true }) }),
+        builtin: builtinRaw,
+      }),
+    });
+    const second = render(<TextModelCard />);
+    expect(
+      await screen.findByText("Loaded when a clean-up starts and unloaded after 5 minutes idle. Nothing leaves this machine."),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("checkbox", { name: UNLOAD_LABEL })).toHaveLength(1); // the Built-in's own tick, once
+    second.unmount();
+
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () => json(card({ source: "cloud", model: "gpt-4o-mini", provider_id: "openai", cloud_allowed: true })),
+    });
+    render(<TextModelCard />);
+    expect(
+      await screen.findByText("Your provider key is used. Nothing is sent until you allow it here and confirm each clean-up."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: UNLOAD_LABEL })).toBeNull();
+    expect(screen.queryByText(OLD_TITLE)).toBeNull();
   });
 });

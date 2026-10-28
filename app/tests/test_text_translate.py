@@ -5,6 +5,9 @@ Dictation into a chosen target language: English targets use Whisper's translate
 through this route. The text model is always a fake `generate()` here — no test reaches LM Studio, Ollama, the
 Mac worker or a paid provider.
 """
+import json
+
+import httpx
 import pytest
 
 from whisper_app.text_models import TextModelError
@@ -312,3 +315,126 @@ def test_max_tokens_grows_with_the_text_and_is_capped():
     assert max_tokens_for("") == 512
     assert max_tokens_for("x" * 200) == 612
     assert max_tokens_for("x" * MAX_TEXT_CHARS) == 8192
+
+
+# ---------------------------------------------------------------- #54: a translation is a residency scope
+def lm_studio(models=("qwen2.5-7b-instruct",), *, loaded=(), events=None):
+    """LM Studio's own `/api/v1` API for a translation (#54): the model list, `load` and `unload`.
+
+    Appends `("load" | "unload", payload)` to `events` (shared with a monkeypatched `Worker.unload`, so a test can
+    assert what happened first). `generate()` is still a fake here — this is about the scope around the call.
+    """
+    state = {"loaded": {k: [f"inst-{k}"] for k in loaded}}
+
+    def handler(request):
+        path = request.url.path
+        if not path.startswith("/api/"):
+            raise AssertionError(f"a translation must not call {path}")
+        if path.endswith("/api/v1/models"):
+            return httpx.Response(200, json={"models": [
+                {"key": k, "loaded_instances": [{"id": i} for i in state["loaded"].get(k, [])]} for k in models]})
+        body = json.loads(request.content or b"{}")
+        if path.endswith("/models/load"):
+            events.append(("load", body))
+            state["loaded"].setdefault(body["model"], []).append(f"new-{body['model']}")
+            return httpx.Response(200, json={"instance_id": f"new-{body['model']}", "status": "loaded"})
+        events.append(("unload", body))
+        return httpx.Response(200, json={"instance_id": body.get("instance_id")})
+
+    return httpx.MockTransport(handler)
+
+
+async def test_a_translation_releases_whisper_then_loads_and_unloads_the_model(h, monkeypatch):
+    events = []
+
+    async def release():
+        events.append(("whisper", None))
+        return {}
+
+    monkeypatch.setattr(h.worker, "unload", release)
+    await h.client.put("/api/textmodel", json={"unload_whisper": True})
+    calls = await configure(h, monkeypatch, reply="Bonjour")
+    monkeypatch.setattr(h.svc.text_models, "http_transport", lm_studio(events=events))
+
+    r = await translate(h, text=TEXT, target="fr", source="en")
+    assert r.status_code == 200 and r.json()["text"] == "Bonjour"
+    assert [e[0] for e in events] == ["whisper", "load", "unload"]     # released **before** the load
+    assert events[1][1] == {"model": "qwen2.5-7b-instruct"}
+    assert events[2][1] == {"instance_id": "new-qwen2.5-7b-instruct"}
+    assert len(calls) == 1                                            # the one translation
+
+
+async def test_the_switch_off_keeps_whisper_warm_and_still_manages_the_model(h, monkeypatch):
+    events = []
+
+    async def release():
+        events.append(("whisper", None))
+        return {}
+
+    monkeypatch.setattr(h.worker, "unload", release)
+    await configure(h, monkeypatch, reply="Bonjour")
+    monkeypatch.setattr(h.svc.text_models, "http_transport", lm_studio(events=events))
+
+    assert (await translate(h, text=TEXT, target="fr", source="en")).status_code == 200
+    assert [e[0] for e in events] == ["load", "unload"]               # the model still comes and goes
+    assert h.worker.unloads == 0                                      # None is the built-in's default: not "on"
+
+
+async def test_a_model_the_owner_loaded_is_left_alone_by_a_translation(h, monkeypatch):
+    events = []
+    await h.client.put("/api/textmodel", json={"unload_whisper": True})
+    await configure(h, monkeypatch, reply="Bonjour")
+    monkeypatch.setattr(h.svc.text_models, "http_transport",
+                        lm_studio(loaded=("qwen2.5-7b-instruct",), events=events))
+
+    assert (await translate(h, text=TEXT, target="fr", source="en")).status_code == 200
+    assert events == []                                               # no load, no unload, nothing else
+
+
+async def test_a_translation_on_builtin_touches_no_lm_studio_api(h, monkeypatch):
+    async def release():
+        raise AssertionError("a built-in translation must not release Whisper")
+
+    monkeypatch.setattr(h.worker, "unload", release)
+    await h.client.put("/api/textmodel", json={"unload_whisper": True})
+    calls = await configure(h, monkeypatch, reply="Bonjour", source="builtin", model="")
+
+    def boom(request):
+        raise AssertionError("a built-in translation must not call LM Studio")
+
+    monkeypatch.setattr(h.svc.text_models, "http_transport", httpx.MockTransport(boom))
+    r = await translate(h, text=TEXT, target="fr", source="en")
+    assert r.status_code == 200 and r.json()["engine"] == "builtin"
+    assert len(calls) == 1
+
+
+async def test_a_translation_on_cloud_touches_no_lm_studio_api(h, monkeypatch):
+    async def release():
+        raise AssertionError("a cloud translation must not release Whisper")
+
+    monkeypatch.setattr(h.worker, "unload", release)
+    h.svc.providers.create(kind="openai_compatible", base_url="http://p.local/v1", model="deepseek", api_key="k")
+    await h.client.put("/api/textmodel", json={"cloud_allowed": True, "unload_whisper": True})
+    calls = await configure(h, monkeypatch, reply="Bonjour", source="cloud", model="deepseek")
+
+    def boom(request):
+        raise AssertionError("a cloud translation must not call LM Studio")
+
+    monkeypatch.setattr(h.svc.text_models, "http_transport", httpx.MockTransport(boom))
+    r = await translate(h, text=TEXT, target="fr", source="en")
+    assert r.status_code == 200 and r.json()["engine"] == "cloud"
+    assert len(calls) == 1
+
+
+async def test_a_translation_whose_model_will_not_load_is_the_contract_502(h, monkeypatch):
+    def handler(request):
+        if request.url.path.endswith("/api/v1/models"):
+            return httpx.Response(200, json={"models": [{"key": "qwen2.5-7b-instruct", "loaded_instances": []}]})
+        return httpx.Response(500, json={"error": "failed to load model"})
+
+    calls = await configure(h, monkeypatch, reply="Bonjour")
+    monkeypatch.setattr(h.svc.text_models, "http_transport", httpx.MockTransport(handler))
+    r = await translate(h, text=TEXT, target="fr", source="en")
+    assert r.status_code == 502
+    assert r.json()["error"].startswith("Couldn't translate — LM Studio at host.docker.internal:1234 could not load")
+    assert calls == []                                                # no translation was ever sent

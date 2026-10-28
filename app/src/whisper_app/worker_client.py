@@ -549,7 +549,17 @@ class OpenAICompatWorker:
         return await self.health()
 
     async def unload(self) -> dict:
-        return {}
+        """Free the resident Whisper model so another model can have the VRAM (#54: an LM Studio clean-up).
+
+        Our CUDA worker has no `/unload`: it drops one resident model at a time, so /health names the model that
+        is in memory and it is unloaded by id (the worker reloads it on the next transcription). A plain
+        OpenAI-compatible server publishes no model list at all: nothing is sent there and `{}` is the answer.
+        The worker's own refusals (409 while it is transcribing) are the caller's to log — this is best effort."""
+        h = await self.health()
+        loaded = h.get("loaded_model")
+        if not loaded or not h.get("models"):
+            return {}
+        return await self.unload_model(loaded)
 
     def _download_result(self, r: httpx.Response) -> dict:
         if r.status_code == 401:

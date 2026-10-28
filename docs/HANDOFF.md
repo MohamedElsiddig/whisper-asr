@@ -45,6 +45,46 @@
 > the helper's environment** · `710262e` chord-validator alignment + grab release on uninstall ·
 > `ccc3a0f` the redeploy-after-every-stage rule.
 
+## #54 — LM Studio model residency (2026-10-28, BUILT)
+
+The Wording card's LM Studio source now manages the model the way the Built-in does, using LM Studio's own REST API
+(0.4.0+). Behaviour, in order, for a **clean-up run** and for a **translation**:
+
+1. **Free Whisper first** when the saved `Unload Whisper while cleaning up` switch is on (`POST /unload` on a native
+   worker, `POST /models/{id}/unload` on the CUDA worker — that path was a no-op before and is now real). Whisper
+   reloads on the next transcription. The card's **Test** never frees Whisper.
+2. `GET <root>/api/v1/models`; if the configured model has **no** `loaded_instances`, `POST /api/v1/models/load
+   {model}` and remember the returned `instance_id` as **ours**. An already-loaded model is the owner's: never
+   loaded again, never unloaded, never given `ttl`.
+3. Run the **whole** clean-up (one load/unload per run, not per batch). Our chat requests carry
+   `ttl = model_idle_unload_min × 60` (default 300) **only when we loaded the model** — a safety net if our own
+   unload fails, not a user-visible timer.
+4. In a `finally` (success, failure, cancel) `POST /api/v1/models/unload {instance_id}` — by id, only ours, and only
+   when the last concurrent hold on `(base_url, model)` ends. The unload lands while the hold and the lock are still
+   held, so a new run cannot adopt a dying instance; the count is dropped in an outer `finally` so a second
+   cancellation cannot leave a phantom hold.
+5. A cancel or a timeout **during** the load is recovered: the load is shielded, then a shielded recovery re-reads
+   the list and unloads an instance that appeared for a model we saw as not loaded (never a pre-existing one).
+6. LM Studio older than 0.4.0 (`/api/v1/*` 404): exactly today's behaviour, no load/unload/ttl, reported as
+   `residency.supported: false` in the probe so the card says so plainly.
+
+- **Files:** `app/src/whisper_app/lmstudio.py` (new client: `api_root` `/v1` → `/api/v1`, list/load/unload, timeouts
+  5/10/180/10 s, credentials scrubbed from every sentence), `text_models.py` (residency manager, `ttl`, probe
+  `residency {supported, loaded, model}`), `cleanup.py` (run scope + the `finally`), `translate.py` (a translation
+  is a residency scope too), `services.py`/`worker_client.py` (the real `unload()`), `main.py` (transport seam).
+- **Card:** footer `Loaded for a clean-up and unloaded when the run ends — unless you loaded it yourself. Only the
+  transcript lines go to that machine.` only when the probe proves residency; the older-server note
+  (`LM Studio 0.4.0 or later is needed`, `.tmnote`) plus `Only the transcript lines go to that machine.` and no
+  Whisper tick in that state; an `Unload Whisper while cleaning up` tick for LM Studio whose sub-copy has the three
+  chosen states (resident figure / "up to" when not resident / no figure). A present `null` `unload_whisper` reads
+  **off** (only a backend that omits the key falls back to the Built-in's value).
+- **Gates:** app **1167 passed / 1 skipped / 1 known `test_mcp` failure**; web **48 files / 875 tests**, tsc clean,
+  vite build OK; independent QA (own fake LM Studio on a real port) proved ownership, order, concurrency, the
+  old-server path, the cancel/leak recovery and the card's tick states; a read-only probe of the real LM Studio box
+  returned `residency.supported: true, loaded: false` with every model unloaded.
+- **Not done / known:** a non-English dictation now costs a Whisper release + LM load + unload + Whisper reload;
+  `supported: null` (unreachable) keeps the generic footer; nothing in the card quantifies that cost.
+
 ## C1 — evdev press/release listener for true hold-to-talk (2026-10-28, BUILT, no UI)
 
 Stage C1 of the native hold helper. **No Settings row yet** (C2); the mode is read from

@@ -233,6 +233,9 @@ async def test_a_thinking_model_answers_on_the_retry_and_the_cleanup_succeeds(h,
     calls = []
 
     def handler(request):
+        if request.url.path.startswith("/api/"):
+            # #54: this LM Studio has no `/api/v1` residency API — the model is left exactly as it is
+            return httpx.Response(404, json={"error": "not found"})
         body = json.loads(request.content)
         calls.append(body)
         if "reasoning_effort" in body:

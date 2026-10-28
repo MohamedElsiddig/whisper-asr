@@ -49,7 +49,7 @@ class IngestError(Exception):
 
 class Services:
     def __init__(self, settings: Settings, worker: TranscriptionWorker | None = None,
-                 provider_clients: ProviderClients | None = None, worker_transport=None):
+                 provider_clients: ProviderClients | None = None, worker_transport=None, text_transport=None):
         self.settings = settings
         os.makedirs(settings.data_dir, exist_ok=True)
         self.db = Database(settings.db_path)
@@ -122,7 +122,11 @@ class Services:
             builtin_action=self._builtin_text_action, builtin_context=self._builtin_text_context,
             builtin_refresh=self._refresh_worker_health,
             custom_inspect=self._text_custom_inspect, custom_add=self._text_custom_add,
-            custom_remove=self._text_custom_delete)
+            custom_remove=self._text_custom_delete,
+            # #54: an LM Studio model is loaded only when nothing is loaded; Whisper gives its VRAM back first.
+            # The worker client owns how that is done (`POST /unload` on a native worker, the resident model's
+            # own unload route on our CUDA worker).
+            whisper_unload=lambda: self.pool.default_client().unload(), http_transport=text_transport)
         self.cleanup = CleanupService(self.db, self.store, self.text_models, self.runner.publish)
         self.store.cleanup = self.cleanup
         # P3.8 S6: saved line edits — the stored text, the search index, learning and the clean-up's stale mark.

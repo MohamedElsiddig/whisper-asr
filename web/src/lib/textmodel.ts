@@ -7,7 +7,7 @@
  *                             or the provider's model list) — never called for the cloud on page load
  * This module normalises both, so the card never guesses a shape.
  */
-import type { Provider, ProviderModel, Settings, TextModelProbe, TextModelSource, TextModelState, TextModelSourceInfo, TextModelTest } from "../api/types";
+import type { Provider, ProviderModel, Settings, TextModelProbe, TextModelResidency, TextModelSource, TextModelState, TextModelSourceInfo, TextModelTest } from "../api/types";
 import type { HostPlatform } from "./platform";
 import { downloadPercent, downloadPhase, isResident, isVramShort, normaliseBuiltin, primaryModel, type BuiltinState } from "./vram";
 
@@ -68,6 +68,7 @@ export function normaliseState(raw: unknown, settings?: Settings | null, platfor
       reason: str(row?.reason) ?? (id === "builtin" && !available ? BUILTIN_REASON : null),
     };
   });
+  const builtin = normaliseBuiltin(r.builtin);
   return {
     source,
     base_url: str(r.base_url),
@@ -75,10 +76,19 @@ export function normaliseState(raw: unknown, settings?: Settings | null, platfor
     provider_id: str(r.provider_id) ?? str(settings?.text_model_provider_id),
     cloud_allowed: bool(r.cloud_allowed) || bool(settings?.text_model_cloud_allowed),
     cleanup_auto: bool(r.cleanup_auto) || bool(settings?.cleanup_auto),
+    // #54: the switch is one saved app setting, not a Built-in field. Two different gaps, two different answers:
+    //   · absent key  — a backend older than #54, which answers it only inside `builtin`; that block is the fallback
+    //     (never a guessed default), so the card keeps working against an older app;
+    //   · present, not a boolean — the backend always sends the key and sends `null` when the owner never saved it.
+    //     Its release condition is `saved is True`, so a run frees nothing: the tick must read **off**, not inherit
+    //     the Built-in band's default (that would tick a switch whose effect never happens).
+    unload_whisper: "unload_whisper" in r
+      ? r.unload_whisper === true
+      : (builtin?.unloadWhisper ?? builtin?.unloadDefault ?? null),
     ready: bool(r.ready),
     reason: str(r.reason),
     sources,
-    builtin: normaliseBuiltin(r.builtin),
+    builtin,
   };
 }
 
@@ -108,9 +118,23 @@ export function normaliseProbe(raw: unknown): TextModelProbe | null {
     fetched_at: str(raw.fetched_at) ?? "",
     source_kind: str(raw.source_kind) === "worker" ? "worker" : str(raw.source_kind) === "provider" ? "provider" : "local",
     base_url: str(raw.base_url) ?? undefined,
+    residency: residencyOf(raw.residency),
     info: isObj(raw.info) ? (raw.info as TextModelProbe["info"]) : undefined,
     provider_id: str(raw.provider_id) ?? undefined,
     provider_label: str(raw.provider_label) ?? undefined,
+  };
+}
+
+/**
+ * #54: the server's residency API as a shape the card can read without guessing. Null when the backend sent
+ * none; inside it, `null` means "the backend did not say", which is never the same as `false`.
+ */
+function residencyOf(raw: unknown): TextModelResidency | null {
+  if (!isObj(raw)) return null;
+  return {
+    supported: typeof raw.supported === "boolean" ? raw.supported : null,
+    loaded: typeof raw.loaded === "boolean" ? raw.loaded : null,
+    model: str(raw.model),
   };
 }
 

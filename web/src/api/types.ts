@@ -433,10 +433,25 @@ export interface TextModelState {
   provider_id: string | null;
   cloud_allowed: boolean;
   cleanup_auto: boolean;
+  /**
+   * #54: the one saved "Unload Whisper while cleaning up" setting, whichever source is selected. Optional:
+   * a backend older than #54 answers only the Built-in's own `builtin.unload_whisper`.
+   */
+  unload_whisper?: boolean | null;
   /** Can a clean-up run with this configuration right now (before any detection). */
   ready: boolean;
   reason: string | null;
   sources: TextModelSourceInfo[];
+}
+/**
+ * #54: whether this local server can load/unload a model through its own API (LM Studio 0.4.0+ exposes
+ * `/api/v1/models`; an older one 404s, so its models are only ever the ones the owner loaded by hand).
+ * `supported` is null for a backend that does not report it at all — never read as "old".
+ */
+export interface TextModelResidency {
+  supported: boolean | null;
+  loaded: boolean | null;
+  model: string | null;
 }
 /**
  * GET /api/textmodel/models?source=: one source detected on demand (a local HTTP GET, the worker's cached
@@ -453,6 +468,8 @@ export interface TextModelProbe {
   fetched_at: string;
   source_kind: "local" | "worker" | "provider";
   base_url?: string;
+  /** #54: the server's residency API, when it reports one (LM Studio 0.4.0+). */
+  residency?: TextModelResidency | null;
   info?: {
     available?: boolean;
     installed?: boolean;

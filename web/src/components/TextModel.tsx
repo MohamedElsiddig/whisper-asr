@@ -66,6 +66,7 @@ import {
   unavailableReason,
   verdictLine,
   whisperLine,
+  whisperShare,
   type BuiltinPatch,
   type BuiltinState,
 } from "../lib/vram";
@@ -498,6 +499,40 @@ export function TextModelCard() {
   const localModels = probeModels(probeNow);
   const cloudAvailable = !!state && sourceInfo(state, "cloud").available;
   const isLocal = source === "lmstudio" || source === "ollama";
+  /**
+   * #54: an LM Studio older than 0.4.0 has no `/api/v1/models`, so nothing can load or unload the model
+   * through its API — clean-ups still run against whatever the owner loaded by hand. `supported === false` is
+   * the only evidence of that; a probe that has not answered yet (or a backend that does not report it) is
+   * never read as old.
+   */
+  const lmOldServer = source === "lmstudio" && localRunning && probeNow?.residency?.supported === false;
+  /**
+   * `supported === null` is "the backend did not say" (no probe answer yet, or no residency block): the card must
+   * not promise a load/unload it has no evidence for. Only an explicit `true` earns the new footer line.
+   */
+  const lmResidency = source === "lmstudio" && probeNow?.residency?.supported === true;
+  /**
+   * #54: "Unload Whisper while cleaning up" is not a Built-in-only idea — with the clean-up model on another
+   * machine, the only memory involved is Whisper's on the worker. The switch is the app's one saved setting
+   * (`state.unload_whisper`, falling back to the Built-in block on a backend older than #54), and the
+   * sub-copy quotes the worker's own figure: a card that reports none gets a sentence without a number.
+   */
+  const workerOnline = !!health?.worker?.online && health?.status !== "worker_offline";
+  const whisperCost = state?.builtin ? whisperShare(state.builtin) : null;
+  const unloadSaved =
+    state?.unload_whisper ?? state?.builtin?.unloadWhisper ?? state?.builtin?.unloadDefault ?? null;
+  const showUnloadTick = source === "lmstudio" && localRunning && !lmOldServer && workerOnline;
+  /**
+   * #54d: the sub-copy says what is actually given back. A definite figure only for memory Whisper holds right
+   * now (`whisperShare.resident`, i.e. the worker's `whisper_mb`); while it is not loaded the worker only knows
+   * its worst case, so the sentence says "up to". The two non-resident sentences are the shipped #44 wording,
+   * verbatim; the resident one is the shipped sentence plus "on the worker" (the memory is freed on that machine).
+   */
+  const unloadWhy = !state?.builtin
+    ? "Whisper is unloaded while the clean-up runs; the next transcription reloads it (about 4 s)."
+    : whisperCost?.resident
+      ? `Whisper gives back ${whisperCost.gb} GB on the worker while the clean-up runs; the next transcription reloads it (about 4 s).`
+      : whisperLine(state.builtin, "unload");
   /** A local server's list is the truth: another source's saved id is never shown as a "custom id". */
   const modelShown = state?.model
     ? isLocal && probeNow?.running && !probeNow.models.some((m) => m.id === state.model)
@@ -584,6 +619,15 @@ export function TextModelCard() {
     if (source === "builtin") {
       if (!builtinEligible) return "";
       return "Loaded when a clean-up starts and unloaded after 5 minutes idle. Nothing leaves this machine.";
+    }
+    if (source === "lmstudio") {
+      // #54: the app loads the model for the run and unloads it after, so the promise is about the API, not
+      // about a model the owner keeps resident. It is only made when the server said `supported: true`; an
+      // older LM Studio can only ever be unloaded by its owner, and an unanswered probe proves nothing.
+      if (!localRunning) return "";
+      if (lmOldServer) return "Only the transcript lines go to that machine.";
+      if (lmResidency) return "Loaded for a clean-up and unloaded when the run ends — unless you loaded it yourself. Only the transcript lines go to that machine.";
+      return "Clean up sends the transcript lines to this model. Nothing else leaves this machine.";
     }
     if (probeNow && !probeNow.running) return "";
     return "Clean up sends the transcript lines to this model. Nothing else leaves this machine.";
@@ -722,6 +766,12 @@ export function TextModelCard() {
                   )}
                 </dd>
               </dl>
+              {lmOldServer && (
+                <Note title="LM Studio 0.4.0 or later is needed">
+                  This LM Studio is older than 0.4.0, so the app can&apos;t load or unload the model through its
+                  API — clean-ups still work as before. Update LM Studio, or keep the model loaded yourself.
+                </Note>
+              )}
               {localRunning && localModels.length === 0 && (
                 <div className="tmnote">
                   <Icon name="alert" />
@@ -742,6 +792,31 @@ export function TextModelCard() {
                   <span className="cbtns">
                     <button type="button" className="btn sm" onClick={() => void probe(source, true)}>Retry</button>
                   </span>
+                </div>
+              )}
+              {/* #54: the same switch the Built-in panel offers, worded for a model on another machine. The
+                  Built-in panel never renders beside this one, so its same-named tick is never duplicated. */}
+              {showUnloadTick && (
+                <div className="p44tick">
+                  <label>
+                    <span className="sw2">
+                      <input
+                        type="checkbox"
+                        checked={unloadSaved === true}
+                        disabled={busy}
+                        aria-label="Unload Whisper while cleaning up"
+                        onChange={(e) => {
+                          const on = e.target.checked;
+                          // Turning it off needs no confirm here: the model is on another machine, so no
+                          // clean-up can fail for want of Whisper's VRAM on this card.
+                          void save({ unload_whisper: on }, { unload_whisper: on });
+                        }}
+                      />
+                      <i aria-hidden="true" />
+                    </span>
+                    <span>Unload Whisper while cleaning up</span>
+                  </label>
+                  <p className="p44why">{unloadWhy}</p>
                 </div>
               )}
             </>

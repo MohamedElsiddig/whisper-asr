@@ -59,6 +59,9 @@ class FakeWorker:
         self.text_context_models: list[str | None] = []  # #47: the card key each push named (None = not sent)
         self.text_context_error: Exception | None = None
         self.text_download_state = {"status": "idle", "model_id": None, "bytes": 0, "total": None, "error": None}
+        # #54: the Whisper model released before an LM Studio clean-up (`POST /unload`)
+        self.unloads = 0
+        self.unload_fail: Exception | None = None
         # #49: custom GGUF models from Hugging Face (the worker fetches, verifies and stores them)
         self.custom_inspect_calls: list[dict] = []
         self.custom_add_calls: list[dict] = []
@@ -172,6 +175,14 @@ class FakeWorker:
         self.text_unloads += 1
         self._text_route()
         return {"ok": True, "loaded": False, "freed_mb": 3212, "was_loaded": True}
+
+    async def unload(self):
+        """#54: `POST /unload` (the native worker's route) — the reservation freed before an LM Studio model is
+        loaded. `unload_fail` makes it raise, so a test can prove the clean-up carries on without it."""
+        self.unloads += 1
+        if self.unload_fail is not None:
+            raise self.unload_fail
+        return {"ok": True, "loaded": False}
 
     async def text_context(self, n_ctx, model=None):
         """#44f: the worker really switches (its block's `n_ctx` is what a clean-up runs with). `model` = the
@@ -324,6 +335,12 @@ def fake_worker():
     return FakeWorker()
 
 
+def no_local_text_server(request):
+    """#54: no LM Studio/Ollama in a test. The text-model sources get this by default, so a clean-up's residency
+    check (or a probe a test did not stub) fails like an unreachable server instead of leaving the box."""
+    raise httpx.ConnectError("no local text server in tests", request=request)
+
+
 class Harness:
     def __init__(self, app, client, worker):
         self.app, self.client, self.worker = app, client, worker
@@ -377,10 +394,11 @@ async def make_harness(settings, fake_worker):
     """Factory: build an app (optionally with provider client mocks) and run its lifespan."""
     opened = []
 
-    async def make(provider_clients=None, worker=None, settings_override=None, worker_transport=None):
+    async def make(provider_clients=None, worker=None, settings_override=None, worker_transport=None,
+                   text_transport=httpx.MockTransport(no_local_text_server)):
         w = worker or fake_worker
         app = create_app(settings_override or settings, worker=w, provider_clients=provider_clients,
-                         worker_transport=worker_transport)
+                         worker_transport=worker_transport, text_transport=text_transport)
         life = await Lifespan(app).__aenter__()
         client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:9000")
         opened.append((life, client))

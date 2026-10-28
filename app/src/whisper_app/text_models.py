@@ -25,7 +25,18 @@ A local server that *thinks* before answering (LM Studio's `qwen3.5-2b`: HTTP 20
 `finish_reason: "length"`, every token in `message.reasoning_content`) is retried **once** with
 `reasoning_effort: "none"`; only if that also has no answer does the call fail, naming the model and the fix.
 The field is never sent on the first attempt, so a server that does not know it cannot reject the request.
+
+#54: an LM Studio model on this network is given the same lifecycle the built-in has, through its own
+`/api/v1` REST API (`lmstudio.py`). Before a clean-up/translation run, `begin_run` releases Whisper on the
+worker (when `unload_whisper` is on) and loads the model **only if it is not loaded already**; the run's
+`finally` calls `end_run`, which unloads only the instance **we** created, when the last run using it ends. A
+call made outside a run (the card's Test, `/v1/text/translate`) does the same load → call → unload for itself.
+`ttl` (the idle-unload setting, in seconds) rides on our own chat requests as a safety net if our unload fails,
+so the owner never waits on a timer. A server older than 0.4.0 (404/405 on `/api/v1`) is left exactly as it was
+— and says so on the card through the probe's `residency` field. Two runs on the same model share one load and
+unload once; two different models never wait for each other.
 """
+import asyncio
 import logging
 import re
 import time
@@ -34,6 +45,7 @@ from urllib.parse import urlparse, urlunparse
 import httpx
 
 from .ids import now_iso
+from .lmstudio import LmStudioClient, LmStudioError, LmStudioUnsupported, is_loaded, loaded_instances
 from .providers import ProviderError, ProviderNeedsKey, ProviderStore
 from .worker_client import WorkerBusy, WorkerError, WorkerOffline, WorkerStatusError, WorkerTimeout
 
@@ -49,6 +61,10 @@ LOCAL_KEY = {"lmstudio": "lm-studio"}
 DETECT_TTL_SEC = 60.0          # detection is cached this long; `Refresh` passes refresh=True
 DETECT_TIMEOUT_SEC = 4.0
 TEST_TIMEOUT_SEC = 30.0
+# #54: the LM Studio chat requests carry `ttl` = this setting × 60, the same idle window the built-in's card
+# quotes. 5 is `config.Settings.model_idle_unload_min`'s own default (a caller that omits the key means 5), and
+# 0 means "no timer": the ttl is left out entirely.
+IDLE_UNLOAD_DEFAULT_MIN = 5
 MAX_BASE_URL_CHARS = 500
 MAX_MODEL_CHARS = 200
 BUILTIN_OFFLINE = "The worker is not answering, so Built-in has nothing to run on."
@@ -120,7 +136,12 @@ class TextModelError(Exception):
 
 
 def _netloc(url: str) -> str:
-    return urlparse(url).netloc or url
+    """`host:port` of a URL, **without** any credential in it: `http://user:pass@host:1234/v1` -> `host:1234`.
+
+    Every sentence and log line that names a Base URL goes through here, so a password typed into one is never
+    echoed back to the console or into a log."""
+    host = urlparse(url).netloc or url
+    return host.rsplit("@", 1)[-1]
 
 
 def _origin(url: str) -> str:
@@ -324,7 +345,8 @@ class TextModelService:
     def __init__(self, settings_fn, providers: ProviderStore, clients, *, write_setting, read_setting=None,
                  builtin_fn=None, builtin_state=None, builtin_info=None, builtin_block=None,
                  builtin_action=None, builtin_context=None, builtin_refresh=None, http_transport=None,
-                 custom_inspect=None, custom_add=None, custom_remove=None, clock=time.monotonic):
+                 custom_inspect=None, custom_add=None, custom_remove=None, whisper_unload=None,
+                 clock=time.monotonic):
         """`settings_fn` -> the runtime settings dict; `write_setting(key, value)` / `read_setting(key, default)`
         persist/read one setting (the per-source base URLs live under `text_model_base_urls`);
         `clients` = ProviderClients (cloud only).
@@ -344,7 +366,11 @@ class TextModelService:
         #49: `custom_inspect(repo, revision=)` / `custom_add(body)` / `custom_remove(model_id)` are the three
         worker routes for a custom GGUF from Hugging Face; the worker downloads, verifies and stores it, and
         the app only forwards. `custom_add` answers `(status, body)` so the app can keep the worker's 202
-        ("a download started") versus 200 ("already in the list" / "another download is running")."""
+        ("a download started") versus 200 ("already in the list" / "another download is running").
+
+        #54: `whisper_unload()` frees the GPU worker's Whisper model (`POST /unload` on a native worker, or the
+        resident model's own unload route on our CUDA worker) before an LM Studio model is loaded, so the two
+        never fight for the same VRAM. It is best-effort: a failure is logged and the run goes on."""
         self.settings_fn = settings_fn
         self.write_setting = write_setting
         self.read_setting = read_setting
@@ -360,6 +386,7 @@ class TextModelService:
         self.custom_inspect_fn = custom_inspect
         self.custom_add_fn = custom_add
         self.custom_remove_fn = custom_remove
+        self.whisper_unload = whisper_unload
         self.http_transport = http_transport
         self.clock = clock
         self._cache: dict[tuple, tuple[float, dict]] = {}
@@ -367,6 +394,17 @@ class TextModelService:
         # builds the block twice, and a reload would otherwise never see the one-time line); the card decides
         # whether to show it — it only applies while the migrated target is not installed.
         self._migrated_from: str | None = None
+        # #54: LM Studio residency, keyed by `(base URL, model)` — the same model key on two servers is two
+        # different models. `_resident` holds only the instance **we** loaded (never the owner's);
+        # `_scoped` counts the live holds (a run, or one self-managed call) so the last one unloads and the
+        # batch calls inside a run never load or unload again. One lock per model, so two different models
+        # never wait for each other's load.
+        self._resident: dict[tuple, dict] = {}
+        self._scoped: dict[tuple, int] = {}
+        self._res_locks: dict[tuple, asyncio.Lock] = {}
+        # #54/W4: whether a **run** already released Whisper for this scope (a Test or a translation may have
+        # opened it first), so a run that joins still releases once and a second run does not ask again.
+        self._whisper_released: dict[tuple, bool] = {}
 
     # ---------------------------------------------------------------- one run's model (#46c)
     def _builtin_row_for(self, value: str | None) -> tuple[dict, dict | None]:
@@ -502,6 +540,10 @@ class TextModelService:
             "provider_id": s.get("text_model_provider_id") or None,
             "cloud_allowed": bool(s.get("text_model_cloud_allowed", False)),
             "cleanup_auto": bool(s.get("cleanup_auto", False)),
+            # #54: the one saved "Unload Whisper while cleaning up" switch, so the LM Studio panel can render the
+            # same tick the Built-in panel shows. `null` = never set (the Built-in then uses its band default,
+            # exposed as `builtin.unload_whisper`; an LM Studio run releases nothing).
+            "unload_whisper": self._builtin_settings()["unload"],
         }
 
     # ---------------------------------------------------------------- the built-in (#44: worker-owned bands)
@@ -1186,6 +1228,273 @@ class TextModelService:
                 log.warning("could not refresh the worker health after the context change", exc_info=True)
         return out if isinstance(out, dict) else None
 
+    # ---------------------------------------------------------------- #54: LM Studio residency (one run's model)
+    def _residency_key(self, cfg) -> tuple[str, str] | None:
+        """(the server's base URL, the model) for an LM Studio config, or None for any other source.
+
+        Only LM Studio has the `/api/v1` load/unload API and the `ttl` field; Ollama, Built-in and the cloud
+        keep their own behaviour (the built-in releases Whisper **inside** the worker, with its own switch)."""
+        if (cfg or {}).get("source") != "lmstudio":
+            return None
+        model = (cfg.get("model") or "").strip()
+        base_url = _normalise_base_url(cfg.get("base_url") or DEFAULT_BASE_URL["lmstudio"])
+        if not model or not base_url:
+            return None
+        return (base_url, model)
+
+    def _ttl_sec(self) -> int | None:
+        """`ttl` for our own LM Studio chat requests: the existing idle-unload setting, in seconds, else None.
+
+        This is the safety net behind our own unload — never a timer the owner is told to wait on, and never a
+        second setting. `0` (and anything that is not a positive number) means "send no ttl at all"."""
+        value = (self.settings_fn() or {}).get("model_idle_unload_min", IDLE_UNLOAD_DEFAULT_MIN)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            return None
+        return int(value * 60)
+
+    def _residency_lock(self, key: tuple) -> asyncio.Lock:
+        lock = self._res_locks.get(key)
+        if lock is None:
+            lock = self._res_locks[key] = asyncio.Lock()
+        return lock
+
+    def _lmstudio(self, base_url: str) -> LmStudioClient:
+        return LmStudioClient(base_url, transport=self.http_transport)
+
+    async def _release_whisper(self) -> bool:
+        """Free the worker's Whisper before an LM Studio model is loaded (#54, the `unload_whisper` switch).
+
+        Answers True when the release really happened (the worker accepted it), so a scope remembers it and a
+        later run joining the same scope does not ask again. Best effort by design: a worker that is away, busy
+        or has nothing loaded must never fail the run — the next transcription reloads Whisper anyway. Only a
+        saved `True` counts as on: the setting's `None` is the built-in's "band default", which says nothing
+        about another server's VRAM."""
+        if self.whisper_unload is None or self._builtin_settings()["unload"] is not True:
+            return False
+        try:
+            await self.whisper_unload()
+        except Exception as e:
+            log.warning("text model: could not release Whisper on the worker before the LM Studio call (%s: %s)",
+                        type(e).__name__, e)
+            return False
+        log.info("text model: released Whisper on the worker before the LM Studio call")
+        return True
+
+    async def _residency_start(self, key: tuple) -> dict | None:
+        """Read the server's own model list and load the model **only if it is not loaded already**.
+
+        Answers the entry to keep (`{instance_id, loaded_by_us}`), or None when there is nothing to manage: an
+        LM Studio older than 0.4.0, a server that does not answer, or a model it does not list — in all three
+        the call runs exactly as it did before #54 and the chat request's own error is the honest one. A load
+        the server refuses (or that times out, or that is cancelled) is the one failure raised here, as a
+        `TextModelError` naming the server and the model — after the instance it created is unloaded again
+        (`_recover_load`), so a cancel can never leave a model behind that the next run would mistake for the
+        owner's."""
+        base_url, model = key
+        client = self._lmstudio(base_url)
+        try:
+            rows = await client.list_models()
+        except LmStudioUnsupported:
+            log.info("text model: %s has no /api/v1 model API (LM Studio < 0.4.0); %s is left as it is",
+                     _netloc(base_url), model)
+            return None
+        except LmStudioError as e:
+            log.warning("text model: could not read %s's model list (%s); %s is left as it is",
+                        _netloc(base_url), e, model)
+            return None
+        row = next((r for r in rows if r.get("key") == model), None)
+        if row is None:
+            log.info("text model: %s does not list %s; its state is left as it is", _netloc(base_url), model)
+            return None
+        if is_loaded(row):
+            log.info("text model: %s is already loaded on %s — it is the owner's, so it is never unloaded here",
+                     model, _netloc(base_url))
+            return None
+        # What the server had **before** we asked: only an instance that is not in this set can be one we
+        # created, so a model the owner loads while we are waiting is never touched either.
+        before = {inst["id"] for inst in loaded_instances(row)}
+        known: dict = {}                            # the load's own answer, filled even when we are cancelled
+        try:
+            instance_id = await self._load_model(client, model, known)
+        except asyncio.CancelledError:
+            # The cancel must not leak: the load still ran to its answer, so its `instance_id` is in `known` and
+            # exactly that instance is unloaded — never the owner's, who may have loaded the model meanwhile.
+            await self._run_to_end(self._recover_load(client, model, before, known.get("instance_id")))
+            raise
+        except LmStudioError as e:
+            # A refused load created nothing; a timeout has no body at all; an answer that names no instance
+            # cannot be unloaded by id — the last two fall back to the list.
+            await self._run_to_end(self._recover_load(client, model, before, known.get("instance_id")))
+            raise TextModelError(502, str(e)) from e
+        log.info("text model: loaded %s on %s for this run (%s)", model, _netloc(base_url), instance_id)
+        return {"instance_id": instance_id, "loaded_by_us": True}
+
+    async def _hold(self, cfg, *, release_whisper: bool) -> dict | None:
+        """Take a hold on the model's residency and answer the scope token (None for any other source).
+
+        The token is answered even when there is nothing to manage, because a run must **hold** the scope: that
+        is what stops each of its batches from probing the server again. `release_whisper` is only used by a
+        real run (a Test press must not wipe the owner's warm Whisper model) — and a run that **joins** a scope
+        somebody else opened still does it, once: the Test (or a translation) may hold a model that was loaded
+        while Whisper was still resident (W4)."""
+        key = self._residency_key(cfg)
+        if key is None:
+            return None
+        async with self._residency_lock(key):       # one load per model; another model never waits for it
+            if self._scoped.get(key):
+                # a run (or a call) already holds this model: join it. Its own load decided whether we own the
+                # instance, and only the last hold unloads.
+                self._scoped[key] += 1
+                try:
+                    if release_whisper and not self._whisper_released.get(key):
+                        if await self._release_whisper():
+                            self._whisper_released[key] = True
+                except BaseException:                # a cancel inside the release must not leave the count up
+                    self._drop_hold(key)
+                    raise
+                return {"key": key}
+            self._scoped[key] = 1
+            try:
+                if release_whisper and await self._release_whisper():
+                    self._whisper_released[key] = True
+                entry = await self._residency_start(key)
+            except BaseException:
+                self._drop_hold(key)
+                raise
+            if entry is not None:
+                self._resident[key] = entry
+            return {"key": key}
+
+    async def _load_model(self, client: LmStudioClient, model: str, known: dict) -> str:
+        """`POST {root}/models/load` in a task of its own, so a cancel or a timeout cannot lose the answer.
+
+        The load keeps running in that task whatever happens to the caller: a cancel still waits for it here
+        (the instance exists on the server by then, and only the answer names it), so `_recover_load` can unload
+        it. A caller that cancels therefore gets its `CancelledError` back **after** the load finished — never
+        before the instance exists. `known` is filled with the server's `instance_id` as soon as it arrives, so
+        even the cancel path unloads **exactly** that instance and never guesses from the list (F3)."""
+        task = asyncio.create_task(client.load_model(model), name=f"lmstudio-load-{model}")
+        try:
+            instance_id = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            try:
+                known["instance_id"] = await asyncio.shield(task)   # the answer is the only handle on it
+            except Exception:
+                pass                                # no id: the caller's recovery reads the list instead
+            raise
+        known["instance_id"] = instance_id
+        return instance_id
+
+    async def _recover_load(self, client: LmStudioClient, model: str, before: set[str],
+                            instance_id: str | None = None) -> None:
+        """Unload the instance a cancelled, refused or timed-out load left behind.
+
+        **With an id** (the load answered, even if the caller was cancelled) exactly that one instance is
+        unloaded and nothing else: the owner may have loaded the same model while our load was in flight, and
+        that instance must survive (F3). An id that was already there before our call is never unloaded, and an
+        id the server no longer lists is simply gone — no second guess.
+
+        **Without an id** (a timeout has no body; an answer that names nothing) the server's own list is the only
+        truth: any instance of **this** model that was not there before the call is taken to be ours, and a
+        pre-existing instance is never touched. Never raises — this runs on the way out of a failure, and a
+        second error must not replace the first one."""
+        try:
+            if instance_id:
+                if instance_id in before:
+                    log.warning("text model: %s reported an instance that was already loaded before our call "
+                                "(%s); it is left alone", _netloc(client.root), instance_id)
+                    return
+                try:
+                    await client.unload_model(instance_id)
+                except LmStudioError as e:
+                    log.info("text model: the instance %s a lost load of %s left on %s is gone or refused (%s)",
+                             instance_id, model, _netloc(client.root), e)
+                else:
+                    log.info("text model: unloaded %s on %s — it was created by a load that did not finish",
+                             model, _netloc(client.root))
+                return
+            rows = await client.list_models()
+            row = next((r for r in rows if r.get("key") == model), None)
+            for inst in loaded_instances(row):
+                if inst["id"] in before:
+                    continue
+                await client.unload_model(inst["id"])
+                log.info("text model: unloaded %s on %s — it was created by a load that did not finish",
+                         model, _netloc(client.root))
+        except Exception as e:                  # the original failure is the honest one to report
+            log.warning("text model: could not clean up after the %s load on %s (%s: %s)",
+                        model, _netloc(client.root), type(e).__name__, e)
+
+    @staticmethod
+    async def _run_to_end(coro) -> None:
+        """Await `coro` to the end even while this task is being cancelled: a cancel must never leave an
+        instance of ours loaded, and the work is bounded by the client's own timeouts."""
+        task = asyncio.ensure_future(coro)
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue                        # a second cancel changes nothing: keep waiting for the cleanup
+
+    def _ttl_for(self, key: tuple | None) -> int | None:
+        """The `ttl` for a chat request: only while the call is covered by an instance **we** loaded."""
+        entry = self._resident.get(key) if key is not None else None
+        return self._ttl_sec() if entry is not None and entry.get("loaded_by_us") else None
+
+    async def begin_run(self, cfg: dict) -> dict | None:
+        """#54: start one clean-up/translation run on this config — Whisper released (when the switch is on),
+        the LM Studio model loaded only if it was not loaded, and the instance remembered when it is ours.
+
+        Returns the token `end_run` needs, or None for any source other than LM Studio. A raise here means the
+        run never started (the model could not be loaded), which `CleanupService._run` records as its error."""
+        return await self._hold(cfg, release_whisper=True)
+
+    async def end_run(self, token: dict | None) -> None:
+        """End the scope `begin_run`/`_hold` started; the last hold unloads the instance **we** loaded.
+
+        The unload happens **before** the hold is released and while the model's lock is still held, so a run
+        starting at that moment cannot read the list, adopt our dying instance and put `ttl` on something it does
+        not own (W1) — it waits, then loads a fresh one. The count always comes down, even when the caller is
+        cancelled while waiting for the lock or during the unload (W2: a leaked count would mean that model is
+        never unloaded again), and the unload itself is run to the end under a second cancel. It never raises:
+        it is called from a `finally`, and never unloads an instance we did not create."""
+        if not isinstance(token, dict) or token.get("key") is None:
+            return
+        key = token["key"]
+        try:
+            async with self._residency_lock(key):
+                entry = self._resident.get(key)
+                if self._scoped.get(key, 0) <= 1 and entry is not None and entry.get("loaded_by_us"):
+                    # our last hold: unload first, then let go (the count is still 1 here)
+                    await self._run_to_end(self._unload_quietly(key, entry.get("instance_id")))
+        except asyncio.CancelledError:
+            log.info("text model: the LM Studio scope for %s ended while its unload was still running", key[1])
+        except Exception:
+            log.warning("text model: could not release the LM Studio run scope for %s", key[1], exc_info=True)
+        finally:
+            self._drop_hold(key)
+
+    def _drop_hold(self, key: tuple) -> None:
+        """One hold fewer; the last one forgets the instance and whether Whisper was released for this scope."""
+        left = self._scoped.get(key, 0) - 1
+        if left > 0:
+            self._scoped[key] = left
+        else:
+            self._scoped.pop(key, None)
+            self._resident.pop(key, None)
+            self._whisper_released.pop(key, None)
+
+    async def _unload_quietly(self, key: tuple, instance_id: str) -> None:
+        """Unload one instance of ours. A failure is logged and dropped: the run has already finished, and the
+        chat requests' `ttl` is the safety net that still frees it."""
+        try:
+            await self._lmstudio(key[0]).unload_model(instance_id)
+        except LmStudioError as e:
+            log.warning("text model: could not unload %s on %s (%s); its ttl will free it",
+                        key[1], _netloc(key[0]), e)
+        else:
+            log.info("text model: unloaded %s on %s — the run is over", key[1], _netloc(key[0]))
+
     # ---------------------------------------------------------------- detection (on demand)
     async def probe(self, source: str, refresh: bool = False) -> dict:
         """Detect one source and list its models. `source` must be one of SOURCES (422)."""
@@ -1249,7 +1558,7 @@ class TextModelService:
             out = {"source": source, "available": True, "running": False, "models": [], "cached": False,
                    "detail": f"No answer from {_netloc(base_url)} — is the local server on?",
                    "error": type(e).__name__, "base_url": base_url, "fetched_at": now_iso(),
-                   "source_kind": "local"}
+                   "source_kind": "local", **self._residency_unknown(source, cfg["model"])}
             self._cache[key] = (self.clock(), out)
             return out
         if r.status_code >= 400:
@@ -1260,11 +1569,13 @@ class TextModelService:
                        "detail": f"{_netloc(base_url)} is running, but {base_url}/models answered "
                                  f"{r.status_code} — check the Base URL (LM Studio and Ollama serve their "
                                  f"OpenAI API under /v1).",
-                       "base_url": base_url, "fetched_at": now_iso(), "source_kind": "local"}
+                       "base_url": base_url, "fetched_at": now_iso(), "source_kind": "local",
+                       **self._residency_unknown(source, cfg["model"])}
             else:
                 out = {"source": source, "available": True, "running": False, "models": [], "cached": False,
                        "detail": f"{_netloc(base_url)} answered {r.status_code}", "base_url": base_url,
-                       "fetched_at": now_iso(), "source_kind": "local"}
+                       "fetched_at": now_iso(), "source_kind": "local",
+                       **self._residency_unknown(source, cfg["model"])}
             self._cache[key] = (self.clock(), out)
             return out
         try:
@@ -1273,8 +1584,24 @@ class TextModelService:
             models = []
         out = {"source": source, "available": True, "running": True, "models": models, "cached": False, "detail": None,
                "base_url": base_url, "fetched_at": now_iso(), "source_kind": "local"}
+        if source == "lmstudio":
+            # #54: the two things the card cannot infer — whether this server has the `/api/v1` model API at all
+            # (LM Studio < 0.4.0 answers 404 there), and whether the saved model is loaded right now. One extra
+            # request, only on this probe: `GET /api/textmodel` stays request-free.
+            out["residency"] = await self._lmstudio(base_url).residency(cfg["model"] or None)
         self._cache[key] = (self.clock(), out)
         return out
+
+    def _residency_unknown(self, source: str, model: str | None) -> dict:
+        """#54: the probe's `residency` when the server could not be asked at all (`null`s, never a guess) — and
+        no such field for any other source. No request: the probe already has its own `detail` for a dead
+        server, and a Base URL that answers somewhere else is not evidence about `/api/v1`.
+
+        `model` is the caller's already-read saved choice for the probed source (never a second `config()` read),
+        so the card is told which model the unknown state is about."""
+        if source != "lmstudio":
+            return {}
+        return {"residency": {"supported": None, "loaded": None, "model": (model or "").strip() or None}}
 
     async def _answers_at_root(self, base_url: str, headers: dict) -> bool:
         """True when the server answers at its root (`http://host:port/`): LM Studio's page, Ollama's
@@ -1480,26 +1807,42 @@ class TextModelService:
     async def _generate_local(self, system, user, cfg, max_tokens, timeout) -> str:
         """One completion from LM Studio/Ollama. A 200 with empty `content` is not trusted straight away: a
         thinking model puts its whole answer in `reasoning_content` and stops on the token limit (measured
-        with LM Studio's `qwen3.5-2b`), so the request is retried once with reasoning off before it fails."""
+        with LM Studio's `qwen3.5-2b`), so the request is retried once with reasoning off before it fails.
+
+        #54: for LM Studio, a call made **outside** a clean-up run (the card's Test, `/v1/text/translate`, a
+        document) holds the model for itself — load if needed, call, unload — so nothing we loaded is left
+        behind. Inside a run the scope is already held by `begin_run`, which is why the batches never load or
+        unload again; `ttl` rides on our own requests either way."""
         model = cfg["model"]
         if not model:
             raise TextModelError(409, NO_MODEL)
         base_url = _normalise_base_url(cfg["base_url"] or DEFAULT_BASE_URL[cfg["source"]])
         headers = {"Authorization": f"Bearer {LOCAL_KEY[cfg['source']]}"} if cfg["source"] in LOCAL_KEY else {}
-        body = {"model": model, "messages": [{"role": "system", "content": system},
-                                             {"role": "user", "content": user}],
-                "max_tokens": max(1, int(max_tokens)), "temperature": 0, "stream": False}
-        first = await self._chat_once(base_url, headers, body, timeout)
-        text = first["content"]
-        if isinstance(text, str) and text.strip():
-            return text
-        reasoning = first["reasoning"]
-        thought_only = isinstance(reasoning, str) and bool(reasoning.strip())
-        starved = first["finish_reason"] == "length"
-        if not (thought_only or starved):         # empty for some other reason: no retry will help
-            raise TextModelError(502, "the model returned no text")
-        text = await self._retry_without_reasoning(base_url, headers, body, timeout, model)
-        if text is not None:
-            log.info("text model %s: answered only on the retry without reasoning", model)
-            return text
-        raise TextModelError(502, self._no_answer_sentence(cfg["source"], model, reasoning))
+        key = self._residency_key(cfg)
+        token = None
+        if key is not None and not self._scoped.get(key):
+            token = await self._hold(cfg, release_whisper=False)
+        try:
+            body = {"model": model, "messages": [{"role": "system", "content": system},
+                                                 {"role": "user", "content": user}],
+                    "max_tokens": max(1, int(max_tokens)), "temperature": 0, "stream": False}
+            ttl = self._ttl_for(key)
+            if ttl:                               # only while the instance in memory is the one we loaded
+                body["ttl"] = ttl
+            first = await self._chat_once(base_url, headers, body, timeout)
+            text = first["content"]
+            if isinstance(text, str) and text.strip():
+                return text
+            reasoning = first["reasoning"]
+            thought_only = isinstance(reasoning, str) and bool(reasoning.strip())
+            starved = first["finish_reason"] == "length"
+            if not (thought_only or starved):     # empty for some other reason: no retry will help
+                raise TextModelError(502, "the model returned no text")
+            text = await self._retry_without_reasoning(base_url, headers, body, timeout, model)
+            if text is not None:
+                log.info("text model %s: answered only on the retry without reasoning", model)
+                return text
+            raise TextModelError(502, self._no_answer_sentence(cfg["source"], model, reasoning))
+        finally:
+            if token is not None:
+                await self.end_run(token)

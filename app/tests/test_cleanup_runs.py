@@ -18,6 +18,7 @@ from whisper_app.db import Database
 from whisper_app.jobs import JobStore
 from whisper_app.models import MODELS
 from whisper_app.text_models import TextModelError
+from whisper_app.worker_client import WorkerOffline
 
 
 # ---------------------------------------------------------------- helpers
@@ -764,3 +765,205 @@ async def test_no_cleanup_path_writes_the_original_segments(h, wav, monkeypatch)
 
     assert (await h.client.delete(f"/api/jobs/{job['id']}/cleanup")).status_code == 204
     assert digest(job["id"]) == original
+
+
+# ---------------------------------------------------------------- #54: the LM Studio model's residency
+def lm_studio(models, *, loaded=(), reply="[1] fixed line\n", gate=None):
+    """A whole LM Studio on one mock transport: the OpenAI-compatible API the run calls, plus its own
+    `/api/v1/models|load|unload` (#54). Records every call as `("list"|"load"|"unload"|"chat", payload)`.
+
+    `loaded` = the models the owner already has in memory; `gate` (an `asyncio.Event`) holds every chat answer
+    until it is set, so a test can look at a run that is in flight. No network: this is the only server.
+    """
+    state = {"loaded": {k: [f"inst-{k}"] for k in loaded}}
+    calls = []
+
+    async def handler(request):
+        path = request.url.path
+        if path.startswith("/api/"):
+            if path.endswith("/api/v1/models"):
+                calls.append(("list", None))
+                return httpx.Response(200, json={"models": [
+                    {"key": k, "loaded_instances": [{"id": i, "config": {}} for i in state["loaded"].get(k, [])]}
+                    for k in models]})
+            body = json.loads(request.content or b"{}")
+            if path.endswith("/models/load"):
+                calls.append(("load", body))
+                state["loaded"].setdefault(body["model"], []).append(f"new-{body['model']}")
+                return httpx.Response(200, json={"instance_id": f"new-{body['model']}", "status": "loaded"})
+            calls.append(("unload", body))
+            for ids in state["loaded"].values():
+                if body.get("instance_id") in ids:
+                    ids.remove(body["instance_id"])
+            return httpx.Response(200, json={"instance_id": body.get("instance_id")})
+        if path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": m} for m in models]})
+        calls.append(("chat", json.loads(request.content or b"{}")))
+        if gate is not None:
+            await gate.wait()
+        return httpx.Response(200, json={"choices": [{"message": {"content": reply}}]})
+
+    return httpx.MockTransport(handler), calls
+
+
+def seven_lines():
+    return [f"line {i}" for i in range(1, 8)]
+
+
+async def test_an_lmstudio_run_loads_once_sends_the_ttl_and_unloads_once(h, wav, monkeypatch):
+    """The owner's shape: 7 batches, one load, one unload at the very end, `ttl` on every chat request."""
+    job = await finished_job(h, wav, seven_lines())
+    await saved_model(h, model="lfm3-1.7b")
+    h.svc.cleanup.max_chars = 30                       # one line per batch -> exactly 7
+    transport, calls = lm_studio(["lfm3-1.7b"])
+    monkeypatch.setattr(h.svc.text_models, "http_transport", transport)
+
+    done = await run_cleanup(h, job["id"])
+    assert done["cleanup"]["status"] == "done" and done["cleanup"]["batches"] == 7
+    chats = [c[1] for c in calls if c[0] == "chat"]
+    assert len(chats) == 7 and all(c["ttl"] == 300 for c in chats)     # model_idle_unload_min 5 * 60
+    assert [c[0] for c in calls].count("load") == 1
+    assert [c[0] for c in calls].count("unload") == 1
+    assert calls[-1] == ("unload", {"instance_id": "new-lfm3-1.7b"})
+
+
+async def test_a_model_the_owner_loaded_is_never_loaded_unloaded_or_given_a_ttl(h, wav, monkeypatch):
+    job = await finished_job(h, wav, seven_lines())
+    await saved_model(h, model="lfm3-1.7b")
+    h.svc.cleanup.max_chars = 30
+    transport, calls = lm_studio(["lfm3-1.7b"], loaded=("lfm3-1.7b",))
+    monkeypatch.setattr(h.svc.text_models, "http_transport", transport)
+
+    done = await run_cleanup(h, job["id"])
+    assert done["cleanup"]["status"] == "done"
+    assert [c[0] for c in calls] == ["list"] + ["chat"] * 7            # read once, never touched
+    assert all("ttl" not in c[1] for c in calls if c[0] == "chat")
+
+
+async def test_a_run_that_cannot_load_fails_with_the_sentence_and_unloads_nothing(h, wav, monkeypatch):
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h, model="lfm3-1.7b")
+
+    def handler(request):
+        if request.url.path.endswith("/api/v1/models"):
+            return httpx.Response(200, json={"models": [{"key": "lfm3-1.7b", "loaded_instances": []}]})
+        return httpx.Response(500, json={"error": "failed to load model"})
+
+    monkeypatch.setattr(h.svc.text_models, "http_transport", httpx.MockTransport(handler))
+    done = await run_cleanup(h, job["id"])
+    assert done["cleanup"]["status"] == "failed"
+    assert done["cleanup"]["error"] == ("Clean up failed — the original transcript is unchanged. "
+                                        "LM Studio at host.docker.internal:1234 could not load lfm3-1.7b: "
+                                        "failed to load model")
+    run = (await h.client.get(f"/api/jobs/{job['id']}/cleanup")).json()["runs"][0]
+    assert run["status"] == "failed" and "could not load" in run["error"]
+    assert done["cleanup"]["copy"] is None                             # nothing was ever stored
+
+
+async def test_a_failed_run_still_unloads_the_instance_we_loaded(h, wav, monkeypatch):
+    job = await finished_job(h, wav, ["hello GoDaddy", "the budget line"])
+    await saved_model(h, model="lfm3-1.7b")
+    transport, calls = lm_studio(["lfm3-1.7b"], reply="no numbered lines at all\n")
+    monkeypatch.setattr(h.svc.text_models, "http_transport", transport)
+    done = await run_cleanup(h, job["id"])
+    assert done["cleanup"]["status"] == "failed"           # every batch was unusable
+    assert [c[0] for c in calls].count("load") == 1
+    assert [c[0] for c in calls].count("unload") == 1      # the finally ran anyway
+
+
+async def test_a_cancelled_run_still_unloads_the_instance_we_loaded(h, wav, monkeypatch):
+    job = await finished_job(h, wav, ["hello GoDaddy", "the budget line"])
+    await saved_model(h, model="lfm3-1.7b")
+    gate = asyncio.Event()
+    transport, calls = lm_studio(["lfm3-1.7b"], gate=gate)
+    monkeypatch.setattr(h.svc.text_models, "http_transport", transport)
+    assert (await h.client.post(f"/api/jobs/{job['id']}/cleanup")).status_code == 202
+    await asyncio.sleep(0.05)                              # in flight: loaded, waiting on the first answer
+    assert [c[0] for c in calls][:2] == ["list", "load"]
+    assert (await h.client.post(f"/api/jobs/{job['id']}/cleanup/cancel")).status_code == 202
+    gate.set()
+    await asyncio.sleep(0.05)
+    assert calls[-1] == ("unload", {"instance_id": "new-lfm3-1.7b"})
+    assert [c[0] for c in calls].count("unload") == 1
+
+
+async def test_an_unload_that_fails_leaves_the_run_done(h, wav, monkeypatch):
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h, model="lfm3-1.7b")
+    transport, calls = lm_studio(["lfm3-1.7b"])
+    inner = transport.handler
+
+    async def handler(request):
+        if request.url.path.endswith("/api/v1/models/unload"):
+            calls.append(("unload", json.loads(request.content or b"{}")))
+            return httpx.Response(503, json={"error": "busy"})
+        return await inner(request)
+
+    monkeypatch.setattr(h.svc.text_models, "http_transport", httpx.MockTransport(handler))
+    done = await run_cleanup(h, job["id"])
+    assert done["cleanup"]["status"] == "done" and done["cleanup"]["error"] is None
+    assert [c[0] for c in calls].count("unload") == 1
+
+
+async def test_whisper_is_released_before_the_load_only_when_the_switch_is_on(h, wav, monkeypatch):
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h, model="lfm3-1.7b")
+    transport, calls = lm_studio(["lfm3-1.7b"])
+    monkeypatch.setattr(h.svc.text_models, "http_transport", transport)
+    await run_cleanup(h, job["id"])
+    assert h.worker.unloads == 0                           # None is the built-in's default: not "on" here
+
+    await h.client.put("/api/textmodel", json={"unload_whisper": True})
+    done = await run_cleanup(h, job["id"])
+    assert done["cleanup"]["status"] == "done"
+    assert h.worker.unloads == 1                           # released on the worker, before the load
+    assert [c[0] for c in calls][-4:] == ["list", "load", "chat", "unload"]
+
+
+async def test_a_failed_whisper_release_never_fails_the_run(h, wav, monkeypatch):
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await saved_model(h, model="lfm3-1.7b")
+    transport, calls = lm_studio(["lfm3-1.7b"])
+    monkeypatch.setattr(h.svc.text_models, "http_transport", transport)
+
+    async def away():
+        raise WorkerOffline("worker is away")
+
+    monkeypatch.setattr(h.worker, "unload", away)
+    await h.client.put("/api/textmodel", json={"unload_whisper": True})
+    done = await run_cleanup(h, job["id"])
+    assert done["cleanup"]["status"] == "done"
+    assert [c[0] for c in calls].count("load") == 1
+
+
+async def test_the_builtin_source_never_touches_lm_studios_api(h, wav, monkeypatch):
+    job = await finished_job(h, wav, ["hello GoDaddy"])
+    await h.client.put("/api/textmodel", json={"source": "builtin"})
+    monkeypatch.setattr(h.svc.text_models, "generate", text_model())      # the fake worker's own model
+
+    def boom(request):
+        raise AssertionError("a built-in clean-up must not call LM Studio")
+
+    monkeypatch.setattr(h.svc.text_models, "http_transport", httpx.MockTransport(boom))
+    done = await run_cleanup(h, job["id"])
+    assert done["cleanup"]["status"] == "done"
+    assert done["cleanup"]["copy"]["source"] == "builtin"
+    assert h.worker.unloads == 0          # the worker releases Whisper itself, with its own switch
+
+
+async def test_two_runs_of_the_same_model_share_one_load_and_the_last_unloads(h, wav, monkeypatch):
+    job_a = await finished_job(h, wav, ["hello GoDaddy"])
+    job_b = await finished_job(h, wav, ["hello Nvidia"])
+    await saved_model(h, model="lfm3-1.7b")
+    gate = asyncio.Event()
+    transport, calls = lm_studio(["lfm3-1.7b"], gate=gate)
+    monkeypatch.setattr(h.svc.text_models, "http_transport", transport)
+    assert (await h.client.post(f"/api/jobs/{job_a['id']}/cleanup")).status_code == 202
+    assert (await h.client.post(f"/api/jobs/{job_b['id']}/cleanup")).status_code == 202
+    await asyncio.sleep(0.05)
+    assert [c[0] for c in calls].count("load") == 1        # one instance, both runs
+    gate.set()
+    await h.svc.cleanup.wait(job_a["id"])
+    await h.svc.cleanup.wait(job_b["id"])
+    assert [c[0] for c in calls].count("load") == 1
+    assert [c[0] for c in calls].count("unload") == 1      # once, when the second run ended

@@ -3,18 +3,21 @@
 Every HTTP call goes through an injected `httpx.MockTransport`; cloud generation uses a fake ProviderClients,
 so no test reaches LM Studio/Ollama or a paid provider.
 """
+import asyncio
 import json
 
 import httpx
 import pytest
 
 from conftest import CUSTOM_ID
+from whisper_app import lmstudio
 from whisper_app.db import Database
 from whisper_app.providers import ProviderStore
 from whisper_app.text_models import (BUILTIN_CTX_SENTENCE, BUILTIN_DOWNLOAD_FIRST, BUILTIN_NO_BLOCK,
                                      BUILTIN_NO_DOWNLOAD, BUILTIN_OFFLINE, BUILTIN_RUNTIME, CLOUD_TEST_CONFIRM,
                                      CUSTOM_LICENCE_REQUIRED, CUSTOM_NO_ROUTE, CUSTOM_TIMEOUT, DEFAULT_BASE_URL,
                                      NO_MODEL, NO_PROVIDER, TextModelError, TextModelService)
+from whisper_app.worker_client import WorkerOffline
 
 DEFAULTS = {"text_model_source": "lmstudio", "text_model_base_url": "", "text_model_name": "",
             "text_model_provider_id": None, "text_model_cloud_allowed": False, "cleanup_auto": False,
@@ -62,6 +65,77 @@ def recorder(body, status=200):
         return httpx.Response(status, json=body)
 
     return httpx.MockTransport(handler), calls
+
+
+def urls(calls) -> list[str]:
+    """Every recorded request URL, in order (`recorder`) or the plain URLs (`router`)."""
+    return [c["url"] if isinstance(c, dict) else c for c in calls]
+
+
+def v1_list_calls(calls) -> list[str]:
+    """Only the OpenAI-compatible list calls (`…/v1/models`) — #54 adds one `/api/v1/models` residency read to
+    every LM Studio probe and every self-managed LM Studio call, so counts here name what they count."""
+    return [u for u in urls(calls) if u.endswith("/v1/models") and "/api/v1/" not in u]
+
+
+def lmstudio_v1(rows=None, *, loaded=()):
+    """A MockTransport for LM Studio's own `/api/v1` API (#54): the model list, `load` and `unload`.
+
+    `rows` = the model keys it offers (default: whatever `loaded` names); `loaded` = the keys that already have a
+    `loaded_instances` entry (i.e. the owner's own model). Records every call as `("list" | "load" | "unload",
+    payload)`. One `load` per model key is remembered, so a test sees the real ownership question (a model we
+    loaded is loaded on the next read), and an `unload` forgets one of that key's instances."""
+    state = {"loaded": {k: [f"inst-{k}"] for k in loaded}}
+    calls = []
+
+    def handler(request):
+        path = request.url.path
+        if path.endswith("/api/v1/models"):
+            calls.append(("list", None))
+            return httpx.Response(200, json={"models": [
+                {"key": k, "format": "gguf", "max_context_length": 32768,
+                 "loaded_instances": [{"id": i, "config": {"context_length": 4096}}
+                                      for i in state["loaded"].get(k, [])]}
+                for k in (rows if rows is not None else state["loaded"])]})
+        body = json.loads(request.content or b"{}")
+        if path.endswith("/models/load"):
+            calls.append(("load", body))
+            state["loaded"].setdefault(body["model"], []).append(f"new-{body['model']}")
+            return httpx.Response(200, json={"instance_id": f"new-{body['model']}", "status": "loaded",
+                                             "load_time_seconds": 1.2})
+        if path.endswith("/models/unload"):
+            calls.append(("unload", body))
+            for ids in state["loaded"].values():
+                if body.get("instance_id") in ids:
+                    ids.remove(body["instance_id"])
+            return httpx.Response(200, json={"instance_id": body.get("instance_id")})
+        calls.append(("other", path))
+        return httpx.Response(404, json={"error": "not found"})
+
+    return httpx.MockTransport(handler), calls
+
+
+def chat_transport(models=None, loaded=(), *, status=200, content="cleaned"):
+    """A whole LM Studio: the OpenAI-compatible API the app calls, plus its own `/api/v1` residency API (#54).
+
+    `models` = the keys it offers (default: whatever `loaded` names), `loaded` = the instances the **owner**
+    already has in memory. Answers `/v1/models`, `/v1/chat/completions` and `/api/v1/models|load|unload`."""
+    keys = list(models) if models is not None else list(loaded)
+    residency, res_calls = lmstudio_v1(rows=keys, loaded=loaded)
+    chat_calls = []
+
+    def handler(request):
+        path = request.url.path
+        if path.startswith("/api/"):
+            return residency.handler(request)
+        if path.endswith("/chat/completions"):
+            chat_calls.append({"url": str(request.url), "json": json.loads(request.content or b"{}")})
+            return httpx.Response(status, json={"choices": [{"message": {"content": content}}]})
+        if path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": k, "context_length": 32768} for k in keys]})
+        return httpx.Response(404, json={"error": "not found"})
+
+    return httpx.MockTransport(handler), chat_calls, res_calls
 
 
 def router(routes):
@@ -305,7 +379,8 @@ async def test_probe_uses_the_saved_url_of_each_source(tmp_path):
     await svc.probe("ollama")
     assert calls[-1]["url"] == "http://b.local:2/v1/models"
     await svc.probe("lmstudio")
-    assert calls[-1]["url"] == "http://a.local:1/v1/models"
+    # the OpenAI-compatible list, then the `/api/v1` read that tells the card the model's state (#54)
+    assert urls(calls[-2:]) == ["http://a.local:1/v1/models", "http://a.local:1/api/v1/models"]
     db.close()
 
 
@@ -325,7 +400,9 @@ async def test_base_url_without_v1_lists_the_models_and_is_never_doubled(tmp_pat
     assert out["base_url"] == expected
     assert out["running"] is True and out["detail"] is None
     assert [m["id"] for m in out["models"]] == ["qwen2.5-7b-instruct"]
-    assert calls == [expected + "/models"]                               # one call, no doubled /v1
+    assert calls[0] == expected + "/models"                              # one list call, no doubled /v1
+    # #54: the residency read (`…/api/v1/models`) is asked from the same server, never from a doubled path
+    assert urls(calls)[1] == lmstudio.api_root(expected) + "/models"
     db.close()
 
 
@@ -372,7 +449,9 @@ async def test_generate_uses_the_normalised_v1_url(tmp_path):
     svc, _s, _store, db = service(tmp_path, transport=transport)
     svc.update({"base_url": "http://192.168.1.50:1234", "model": "qwen2.5-7b-instruct"})
     assert await svc.generate("s", "u") == "ok"
-    assert calls == ["http://192.168.1.50:1234/v1/chat/completions"]
+    # an LM Studio with no `/api/v1` (a 404 here) is left as it was before #54: one chat call, no ttl, no load
+    assert calls == ["http://192.168.1.50:1234/api/v1/models",       # the residency read, refused: nothing to do
+                     "http://192.168.1.50:1234/v1/chat/completions"]
     db.close()
 
 
@@ -445,9 +524,9 @@ async def test_detection_is_cached_and_refresh_bypasses_the_cache(tmp_path):
     svc, _s, _store, db = service(tmp_path, transport=transport)
     await svc.probe("lmstudio")
     again = await svc.probe("lmstudio")
-    assert again["cached"] is True and len(calls) == 1
+    assert again["cached"] is True and len(v1_list_calls(calls)) == 1     # the /api/v1 read is cached with it
     await svc.probe("lmstudio", refresh=True)
-    assert len(calls) == 2
+    assert len(v1_list_calls(calls)) == 2
     assert await svc.models("lmstudio") == [{"id": "a", "name": "a", "context_tokens": None, "loaded": None}]
     db.close()
 
@@ -504,11 +583,16 @@ async def test_generate_local_errors_are_friendly(tmp_path):
 
 
 def thinking_server(answers):
-    """A MockTransport for an LM Studio that thinks: each request takes the next `answers` entry, which is
-    `("reasoning", text)`, `("content", text)` or `("status", code, body)`. Records every request body."""
+    """A MockTransport for an LM Studio that thinks: each chat request takes the next `answers` entry, which is
+    `("reasoning", text)`, `("content", text)` or `("status", code, body)`. Records every chat request body.
+
+    #54: LM Studio's own `/api/v1` residency read answers 404 here (a server older than 0.4.0), so these tests
+    keep exercising exactly the chat calls they name; only chat bodies are recorded."""
     calls = []
 
     def handler(request):
+        if request.url.path.endswith("/api/v1/models") or not request.content:
+            return httpx.Response(404, json={"error": "not found"})
         body = json.loads(request.content)
         calls.append(body)
         step = answers[min(len(calls) - 1, len(answers) - 1)]
@@ -587,10 +671,15 @@ async def test_a_retry_the_server_refuses_reports_the_reasoning_problem(tmp_path
 
 
 def flaky_retry_server(failure):
-    """A server that thinks on the first request and then fails the retry with `failure` (an httpx exception)."""
+    """A server that thinks on the first chat and then fails the retry with `failure` (an httpx exception).
+
+    #54: its own `/api/v1` residency API answers 404 (a server from before 0.4.0), and only chat bodies are
+    recorded — the residency read is not a chat."""
     calls = []
 
     def handler(request):
+        if request.url.path.startswith("/api/"):
+            return httpx.Response(404, json={"error": "not found"})
         calls.append(json.loads(request.content))
         if len(calls) == 1:
             return httpx.Response(200, json={"choices": [{"message": {"content": "",
@@ -779,7 +868,8 @@ async def test_test_reports_a_result_never_raises_a_call_error(tmp_path):
     svc.update({"model": "qwen2.5-7b-instruct"})
     out = await svc.test()
     assert out["ok"] is True and out["source"] == "lmstudio" and out["model"] == "qwen2.5-7b-instruct"
-    assert len(calls) == 1 and calls[0]["json"]["max_tokens"] == 8
+    chat = [c for c in calls if c["url"].endswith("/chat/completions")]
+    assert len(chat) == 1 and chat[0]["json"]["max_tokens"] == 8
     db.close()
 
 
@@ -805,6 +895,448 @@ async def test_cloud_test_needs_the_confirm(tmp_path):
     assert clients.calls == []                      # nothing left the machine
     out = await svc.test(confirm_cloud=True)
     assert out["ok"] is True and len(clients.calls) == 1
+    db.close()
+
+
+# ---------------------------------------------------------------- #54: LM Studio model residency
+async def until(check, tries: int = 300):
+    """Wait (short sleeps) until `check()` is true — the only timing these residency tests need."""
+    for _ in range(tries):
+        if check():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the app did not reach the expected state in time")
+
+
+async def test_an_already_loaded_model_is_never_loaded_unloaded_nor_given_a_ttl(tmp_path):
+    """A model the owner loaded himself is read, never touched: no load, no unload, and no `ttl` either."""
+    transport, chats, res = chat_transport(loaded=("lfm3-1.7b",))
+    svc, _s, _store, db = service(tmp_path, transport=transport)
+    svc.update({"source": "lmstudio", "model": "lfm3-1.7b"})
+    assert await svc.generate("s", "u") == "cleaned"
+    assert res == [("list", None)]                 # one read of the list, nothing else
+    assert len(chats) == 1 and "ttl" not in chats[0]["json"]
+    db.close()
+
+
+async def test_our_own_load_is_unloaded_once_and_the_chat_carries_the_ttl(tmp_path):
+    """Loaded only because it was not loaded: the instance is ours, so it goes when the call ends, and the
+    chat carries `ttl` (the idle setting, in seconds) as the safety net."""
+    transport, chats, res = chat_transport(models=["lfm3-1.7b"])
+    svc, s, _store, db = service(tmp_path, transport=transport)
+    s.set("model_idle_unload_min", 5)
+    svc.update({"source": "lmstudio", "model": "lfm3-1.7b"})
+    assert await svc.generate("s", "u") == "cleaned"
+    assert [c[0] for c in res] == ["list", "load", "unload"]
+    assert res[1][1] == {"model": "lfm3-1.7b"}
+    assert res[2][1] == {"instance_id": "new-lfm3-1.7b"}
+    assert chats[0]["json"]["ttl"] == 300
+    db.close()
+
+
+@pytest.mark.parametrize("minutes,ttl", [(0, None), (1, 60), (5, 300), (12.5, 750)])
+async def test_the_ttl_is_the_idle_unload_setting_and_absent_when_it_is_zero(tmp_path, minutes, ttl):
+    transport, chats, _res = chat_transport(models=["lfm3-1.7b"])
+    svc, s, _store, db = service(tmp_path, transport=transport)
+    s.set("model_idle_unload_min", minutes)
+    svc.update({"source": "lmstudio", "model": "lfm3-1.7b"})
+    await svc.generate("s", "u")
+    assert chats[0]["json"].get("ttl") == ttl
+    db.close()
+
+
+async def test_a_load_the_server_refuses_is_one_sentence_and_nothing_is_unloaded(tmp_path):
+    paths = []
+
+    def handler(request):
+        paths.append(request.url.path)
+        if request.url.path.endswith("/api/v1/models"):
+            return httpx.Response(200, json={"models": [{"key": "lfm3-1.7b", "loaded_instances": []}]})
+        return httpx.Response(400, json={"error": "failed to load model (out of memory)"})
+
+    svc, _s, _store, db = service(tmp_path, transport=httpx.MockTransport(handler))
+    svc.update({"source": "lmstudio", "model": "lfm3-1.7b"})
+    with pytest.raises(TextModelError) as e:
+        await svc.generate("s", "u")
+    assert e.value.status == 502
+    assert str(e.value) == ("LM Studio at host.docker.internal:1234 could not load lfm3-1.7b: "
+                            "failed to load model (out of memory)")
+    assert "/api/v1/models/unload" not in paths and "/v1/chat/completions" not in paths
+    db.close()
+
+
+async def test_an_unload_that_fails_does_not_fail_the_call(tmp_path):
+    def handler(request):
+        if request.url.path.endswith("/api/v1/models"):
+            return httpx.Response(200, json={"models": [{"key": "lfm3-1.7b", "loaded_instances": []}]})
+        if request.url.path.endswith("/models/load"):
+            return httpx.Response(200, json={"instance_id": "inst-1", "status": "loaded"})
+        if request.url.path.endswith("/models/unload"):
+            return httpx.Response(500, json={"error": "busy"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "cleaned"}}]})
+
+    svc, _s, _store, db = service(tmp_path, transport=httpx.MockTransport(handler))
+    svc.update({"source": "lmstudio", "model": "lfm3-1.7b"})
+    assert await svc.generate("s", "u") == "cleaned"     # the answer stands; `ttl` frees it later
+    db.close()
+
+
+async def test_two_concurrent_runs_share_one_load_and_the_last_one_unloads(tmp_path):
+    transport, _chats, res = chat_transport(models=["lfm3-1.7b"])
+    svc, _s, _store, db = service(tmp_path, transport=transport)
+    cfg = {**svc.config(), "source": "lmstudio", "model": "lfm3-1.7b"}
+    first, second = await asyncio.gather(svc.begin_run(cfg), svc.begin_run(cfg))
+    assert [c[0] for c in res] == ["list", "load"]        # one load for both runs
+    assert first["key"] == second["key"] == ("http://host.docker.internal:1234/v1", "lfm3-1.7b")
+    # S5: the token carries the scope and nothing else (no dead `ttl` field); the ttl itself is on the chat
+    await svc.end_run(first)
+    assert [c[0] for c in res] == ["list", "load"]        # the second run still holds it: nothing unloaded
+    await svc.end_run(second)
+    assert [c[0] for c in res] == ["list", "load", "unload"]
+    db.close()
+
+
+async def test_a_different_model_is_never_waited_on_by_another(tmp_path):
+    """A run on one model never touches (or unloads) another model's instance."""
+    transport, _chats, res = chat_transport(models=["lfm3-1.7b", "qwen3.5-2b"], loaded=("qwen3.5-2b",))
+    svc, _s, _store, db = service(tmp_path, transport=transport)
+    ours = {**svc.config(), "source": "lmstudio", "model": "lfm3-1.7b"}
+    theirs = {**svc.config(), "model": "qwen3.5-2b"}
+    a = await svc.begin_run(ours)
+    b = await svc.begin_run(theirs)
+    assert [c[0] for c in res] == ["list", "load", "list"]      # the owner's model is read, never loaded
+    await svc.end_run(a)
+    assert [c[0] for c in res] == ["list", "load", "list", "unload"]
+    assert res[-1][1] == {"instance_id": "new-lfm3-1.7b"}        # only the instance we created
+    await svc.end_run(b)
+    assert [c[0] for c in res] == ["list", "load", "list", "unload"]    # the owner's model stays loaded
+    db.close()
+
+
+async def test_a_second_run_of_the_same_model_does_not_read_the_list_again(tmp_path):
+    """The model is already held by the first run, so its batches (and a second run) never probe again."""
+    transport, _chats, res = chat_transport(models=["lfm3-1.7b"])
+    svc, _s, _store, db = service(tmp_path, transport=transport)
+    cfg = {**svc.config(), "source": "lmstudio", "model": "lfm3-1.7b"}
+    token = await svc.begin_run(cfg)
+    assert await svc._generate_local("s", "u", cfg, 64, 30) == "cleaned"     # a batch inside the run
+    assert [c[0] for c in res] == ["list", "load"]
+    await svc.end_run(token)
+    assert [c[0] for c in res] == ["list", "load", "unload"]
+    db.close()
+
+
+async def test_an_old_lm_studio_is_left_alone_and_the_probe_says_unsupported(tmp_path):
+    def handler(request):
+        if request.url.path.startswith("/api/"):
+            return httpx.Response(404, json={"error": "Not Found"})
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "lfm3-1.7b"}]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "cleaned"}}]})
+
+    svc, _s, _store, db = service(tmp_path, transport=httpx.MockTransport(handler))
+    svc.update({"source": "lmstudio", "model": "lfm3-1.7b"})
+    out = await svc.probe("lmstudio")
+    assert out["residency"] == {"supported": False, "loaded": None, "model": "lfm3-1.7b"}
+    # today's behaviour: the call goes out unchanged, no load, no unload, no ttl
+    assert await svc.generate("s", "u") == "cleaned"
+    db.close()
+
+
+async def test_the_probe_says_whether_the_saved_model_is_loaded(tmp_path):
+    transport, _chats, _res = chat_transport(models=["lfm3-1.7b", "qwen3.5-2b"], loaded=("qwen3.5-2b",))
+    svc, _s, _store, db = service(tmp_path, transport=transport)
+    svc.update({"source": "lmstudio", "model": "lfm3-1.7b"})
+    assert (await svc.probe("lmstudio"))["residency"] == {"supported": True, "loaded": False,
+                                                          "model": "lfm3-1.7b"}
+    svc.update({"model": "qwen3.5-2b"})
+    assert (await svc.probe("lmstudio", refresh=True))["residency"] == {"supported": True, "loaded": True,
+                                                                        "model": "qwen3.5-2b"}
+    db.close()
+
+
+async def test_an_unreachable_server_leaves_the_residency_unknown(tmp_path):
+    def down(request):
+        raise httpx.ConnectError("connection refused")
+
+    svc, _s, _store, db = service(tmp_path, transport=httpx.MockTransport(down))
+    out = await svc.probe("lmstudio")                 # the probe's own sentence, never a raise
+    assert out["running"] is False
+    assert out["residency"] == {"supported": None, "loaded": None, "model": None}
+    db.close()
+
+
+async def test_a_cancel_during_the_load_never_unloads_an_instance_the_owner_loaded_meanwhile(tmp_path):
+    """F3: the cancel path still has the load's answer, so exactly **our** instance goes — the owner may load
+    the same model by hand while our load is in flight, and that one must survive."""
+    calls: list = []
+    loaded: list[str] = []
+    answering = asyncio.Event()
+
+    async def handler(request):
+        path = request.url.path
+        if path.endswith("/api/v1/models"):
+            calls.append("list")
+            return httpx.Response(200, json={"models": [
+                {"key": "lfm3-1.7b", "loaded_instances": [{"id": i} for i in loaded]}]})
+        body = json.loads(request.content or b"{}")
+        if path.endswith("/models/load"):
+            calls.append(("load", body))
+            loaded.append("inst-ours")              # our load
+            loaded.append("inst-owner")             # and the owner loads the same model meanwhile
+            await answering.wait()
+            return httpx.Response(200, json={"instance_id": "inst-ours", "status": "loaded"})
+        calls.append(("unload", body))
+        loaded.remove(body["instance_id"])
+        return httpx.Response(200, json={"instance_id": body["instance_id"]})
+
+    svc, _s, _store, db = service(tmp_path, transport=httpx.MockTransport(handler))
+    cfg = {**svc.config(), "source": "lmstudio", "model": "lfm3-1.7b"}
+    task = asyncio.create_task(svc.begin_run(cfg))
+    await until(lambda: ("load" in [c[0] for c in calls if isinstance(c, tuple)]))
+    task.cancel()
+    answering.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    # exactly one unload, of the id our load answered with — no second list, no set difference
+    assert [c for c in calls if isinstance(c, tuple)] == [("load", {"model": "lfm3-1.7b"}),
+                                                          ("unload", {"instance_id": "inst-ours"})]
+    assert loaded == ["inst-owner"]                 # the owner's instance is untouched
+    db.close()
+
+
+async def test_a_lost_load_answer_never_unloads_an_instance_that_was_there_before(tmp_path):
+    """F3: without an id (a timeout, an answer naming nothing) the list is all we have — and it must not touch
+    an id that was already loaded before our call."""
+    calls: list = []
+    loaded = ["inst-owner", "inst-ours"]
+
+    async def handler(request):
+        path = request.url.path
+        if path.endswith("/api/v1/models"):
+            calls.append("list")
+            return httpx.Response(200, json={"models": [
+                {"key": "lfm3-1.7b", "loaded_instances": [{"id": i} for i in loaded]}]})
+        body = json.loads(request.content or b"{}")
+        calls.append(("unload", body))
+        loaded.remove(body["instance_id"])
+        return httpx.Response(200, json={"instance_id": body["instance_id"]})
+
+    client = lmstudio.LmStudioClient("http://host.docker.internal:1234/v1",
+                                     transport=httpx.MockTransport(handler))
+    svc, _s, _store, db = service(tmp_path, transport=client.transport)
+    # the pre-load list held the owner's instance: it must never be the one we unload
+    await svc._recover_load(client, "lfm3-1.7b", before={"inst-owner"})
+    assert loaded == ["inst-owner"] and calls[-1] == ("unload", {"instance_id": "inst-ours"})
+    db.close()
+
+
+async def test_a_cancel_during_the_load_unloads_the_instance_it_created(tmp_path):
+    """F1: the load keeps running after the cancel, so its instance is found in the list and unloaded — never
+    leaked into the next run as "the owner's"."""
+    calls: list = []
+    loaded: list[str] = []
+    answering = asyncio.Event()
+
+    async def handler(request):
+        path = request.url.path
+        if path.endswith("/api/v1/models"):
+            calls.append("list")
+            return httpx.Response(200, json={"models": [
+                {"key": "lfm3-1.7b", "loaded_instances": [{"id": i} for i in loaded]}]})
+        body = json.loads(request.content or b"{}")
+        if path.endswith("/models/load"):
+            calls.append(("load", body))
+            loaded.append("inst-1")                 # the server creates it, then is slow to answer
+            await answering.wait()
+            return httpx.Response(200, json={"instance_id": "inst-1", "status": "loaded"})
+        calls.append(("unload", body))
+        loaded.remove(body["instance_id"])
+        return httpx.Response(200, json={"instance_id": body["instance_id"]})
+
+    svc, _s, _store, db = service(tmp_path, transport=httpx.MockTransport(handler))
+    cfg = {**svc.config(), "source": "lmstudio", "model": "lfm3-1.7b"}
+    task = asyncio.create_task(svc.begin_run(cfg))
+    await until(lambda: ("load" in [c[0] for c in calls if isinstance(c, tuple)]))
+    task.cancel()
+    answering.set()                                 # the answer arrives after the cancel
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert [c for c in calls if c == ("unload", {"instance_id": "inst-1"})]
+    assert loaded == []                             # nothing left on the server
+    assert svc._resident == {} and svc._scoped == {}
+    db.close()
+
+
+async def test_a_load_timeout_unloads_the_instance_the_server_created(tmp_path):
+    """A timeout has no body, so the list is the only way to find (and free) what the load created."""
+    calls: list = []
+    loaded: list[str] = []
+
+    def handler(request):
+        path = request.url.path
+        if path.endswith("/api/v1/models"):
+            calls.append("list")
+            return httpx.Response(200, json={"models": [
+                {"key": "lfm3-1.7b", "loaded_instances": [{"id": i} for i in loaded]}]})
+        body = json.loads(request.content or b"{}")
+        if path.endswith("/models/load"):
+            loaded.append("inst-1")                 # it did load; the client never hears about it
+            raise httpx.ReadTimeout("timed out")
+        calls.append(("unload", body))
+        loaded.clear()
+        return httpx.Response(200, json={"instance_id": body["instance_id"]})
+
+    svc, _s, _store, db = service(tmp_path, transport=httpx.MockTransport(handler))
+    svc.update({"source": "lmstudio", "model": "lfm3-1.7b"})
+    with pytest.raises(TextModelError) as e:
+        await svc.generate("s", "u")
+    assert e.value.status == 502 and "did not answer within 180 s" in str(e.value)
+    assert [c for c in calls if c == ("unload", {"instance_id": "inst-1"})]
+    assert loaded == []
+    db.close()
+
+
+async def test_a_cancel_while_the_model_is_already_loaded_leaves_the_owners_instance_alone(tmp_path):
+    """The owner's own instance is never a candidate: nothing is loaded, so nothing may be unloaded."""
+    calls: list[str] = []
+    reading = asyncio.Event()
+
+    async def handler(request):
+        calls.append(request.url.path)
+        await reading.wait()                        # a slow list, with the owner's model already in memory
+        return httpx.Response(200, json={"models": [
+            {"key": "lfm3-1.7b", "loaded_instances": [{"id": "inst-owner"}]}]})
+
+    svc, _s, _store, db = service(tmp_path, transport=httpx.MockTransport(handler))
+    cfg = {**svc.config(), "source": "lmstudio", "model": "lfm3-1.7b"}
+    task = asyncio.create_task(svc.begin_run(cfg))
+    await until(lambda: bool(calls))
+    task.cancel()
+    reading.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert calls == ["/api/v1/models"]              # no load, no unload
+    db.close()
+
+
+async def test_a_load_that_names_no_instance_fails_and_is_still_freed(tmp_path):
+    """F2: an answer without an `instance_id` fails the run (no chat, so no ttl) — the list still frees it."""
+    calls: list = []
+    loaded: list[str] = []
+
+    def handler(request):
+        path = request.url.path
+        if path.endswith("/api/v1/models"):
+            calls.append("list")
+            return httpx.Response(200, json={"models": [
+                {"key": "lfm3-1.7b", "loaded_instances": [{"id": i} for i in loaded]}]})
+        body = json.loads(request.content or b"{}")
+        if path.endswith("/models/load"):
+            loaded.append("inst-1")
+            return httpx.Response(200, json={"status": "loaded"})          # no instance_id: nothing to unload by
+        calls.append(("unload", body))
+        loaded.clear()
+        return httpx.Response(200, json={"instance_id": body["instance_id"]})
+
+    svc, _s, _store, db = service(tmp_path, transport=httpx.MockTransport(handler))
+    svc.update({"source": "lmstudio", "model": "lfm3-1.7b"})
+    with pytest.raises(TextModelError) as e:
+        await svc.generate("s", "u")
+    assert e.value.status == 502
+    assert str(e.value) == ("LM Studio at host.docker.internal:1234 loaded lfm3-1.7b but did not name "
+                            "the instance, so it may stay loaded until LM Studio frees it.")
+    assert not [c for c in calls if c == "chat"]    # no chat was sent: no ttl applies to this instance
+    assert [c for c in calls if c == ("unload", {"instance_id": "inst-1"})]
+    assert loaded == []
+    db.close()
+
+
+async def test_the_card_test_never_releases_whisper_but_still_loads_and_unloads(tmp_path):
+    """#54: a ping must not wipe the owner's warm Whisper model — a Test manages only the LM Studio model."""
+    events = []
+
+    async def whisper_unload():
+        events.append("worker:/unload")
+        return {}
+
+    transport, chats, res = chat_transport(models=["lfm3-1.7b"])
+    svc, s, _store, db = service(tmp_path, transport=transport, whisper_unload=whisper_unload)
+    s.set("unload_whisper", True)
+    svc.update({"source": "lmstudio", "model": "lfm3-1.7b"})
+    out = await svc.test()
+    assert out["ok"] is True
+    assert "worker:/unload" not in events                     # no release: a Test is not a run
+    assert [c[0] for c in res] == ["list", "load", "unload"]  # the model itself is still handled
+    assert chats[0]["json"]["ttl"] == 300
+    db.close()
+
+
+async def test_whisper_is_released_before_the_load_only_when_the_switch_is_on(tmp_path):
+    events = []
+
+    async def whisper_unload():
+        events.append("worker:/unload")
+        return {}
+
+    inner, _chats, _res = chat_transport(models=["lfm3-1.7b"])
+
+    def handler(request):
+        events.append(request.url.path)
+        return inner.handler(request)
+
+    svc, s, _store, db = service(tmp_path, transport=httpx.MockTransport(handler),
+                                 whisper_unload=whisper_unload)
+    svc.update({"source": "lmstudio", "model": "lfm3-1.7b"})
+    cfg = {**svc.config(), "source": "lmstudio", "model": "lfm3-1.7b"}
+    await svc.end_run(await svc.begin_run(cfg))
+    assert "worker:/unload" not in events                 # None is the built-in's default: not "on" here
+    events.clear()
+    s.set("unload_whisper", True)
+    await svc.end_run(await svc.begin_run(cfg))
+    assert events[:2] == ["worker:/unload", "/api/v1/models"]      # released **before** the list and the load
+    db.close()
+
+
+async def test_a_whisper_release_that_fails_never_fails_the_run(tmp_path):
+    async def whisper_unload():
+        raise WorkerOffline("worker is not answering")
+
+    transport, _chats, res = chat_transport(models=["lfm3-1.7b"])
+    svc, s, _store, db = service(tmp_path, transport=transport, whisper_unload=whisper_unload)
+    s.set("unload_whisper", True)
+    svc.update({"source": "lmstudio", "model": "lfm3-1.7b"})
+    assert await svc.generate("s", "u") == "cleaned"
+    assert [c[0] for c in res] == ["list", "load", "unload"]
+    db.close()
+
+
+def test_the_saved_unload_whisper_switch_is_published_for_any_source(tmp_path):
+    """The LM Studio panel renders the same tick the Built-in panel shows: one saved setting, `null` when the
+    owner never set it (the Built-in's own effective value stays in `builtin.unload_whisper`)."""
+    svc, s, _store, db = service(tmp_path)
+    assert svc.state()["unload_whisper"] is None
+    svc.update({"unload_whisper": True})
+    assert svc.state()["unload_whisper"] is True
+    s.set("text_model_source", "lmstudio")
+    assert svc.config()["unload_whisper"] is True
+    svc.update({"unload_whisper": None})
+    assert svc.state()["unload_whisper"] is None
+    db.close()
+
+
+async def test_only_lmstudio_has_a_residency_scope(tmp_path):
+    """The built-in releases Whisper inside the worker (its own switch), and Ollama/the cloud have no
+    `/api/v1`: `begin_run` answers None and nothing is read or unloaded."""
+    def boom(request):
+        raise AssertionError("#54 must not make a request for this source")
+
+    svc, _s, _store, db = service(tmp_path, transport=httpx.MockTransport(boom))
+    for cfg in ({"source": "builtin", "model": "3b", "base_url": None},
+                {"source": "ollama", "model": "qwen2.5:7b", "base_url": DEFAULT_BASE_URL["ollama"]},
+                {"source": "cloud", "model": "gpt-x", "base_url": None}):
+        assert await svc.begin_run(cfg) is None
+        await svc.end_run(None)
     db.close()
 
 
@@ -1458,12 +1990,15 @@ async def test_api_models_route_detects_on_demand(h, monkeypatch):
     assert r.status_code == 200
     body = r.json()
     assert body["running"] is True and body["models"][0]["id"] == "qwen2.5-7b-instruct"
-    assert len(calls) == 1
+    # #54: the probe also answers the card's `residency` (this mock answers the route but lists nothing, and no
+    # model is saved yet)
+    assert body["residency"] == {"supported": True, "loaded": None, "model": None}
+    assert len(v1_list_calls(calls)) == 1
     # the cache: a second call does not hit the server
     assert (await h.client.get("/api/textmodel/models?source=lmstudio")).json()["cached"] is True
-    assert len(calls) == 1
+    assert len(v1_list_calls(calls)) == 1
     r = await h.client.get("/api/textmodel/models?source=lmstudio&refresh=1")
-    assert r.json()["cached"] is False and len(calls) == 2
+    assert r.json()["cached"] is False and len(v1_list_calls(calls)) == 2
     assert (await h.client.get("/api/textmodel/models?source=nope")).status_code == 422
     # built-in: from the worker's health, no HTTP
     r = await h.client.get("/api/textmodel/models?source=builtin")
@@ -1481,7 +2016,10 @@ async def test_api_test_route(h, monkeypatch):
     await h.client.put("/api/textmodel", json={"model": "qwen2.5-7b-instruct"})
     r = await h.client.post("/api/textmodel/test")
     assert r.status_code == 200 and r.json()["ok"] is True
-    assert len(calls) == 1
+    # #54: the test is one LM Studio call outside a run, so it holds the model for itself (a residency read
+    # first) — exactly one chat is sent
+    assert [c["url"] for c in calls if c["url"].endswith("/chat/completions")] == [
+        DEFAULT_BASE_URL["lmstudio"] + "/chat/completions"]
 
 
 async def test_api_get_carries_the_builtin_block_and_asks_the_worker_nothing(h):
@@ -2311,3 +2849,246 @@ async def test_the_worker_client_speaks_the_custom_routes():
     with pytest.raises(WorkerTimeout):
         await w.text_custom_inspect("unsloth/Qwen3.5-4B-GGUF")
     await w.aclose()
+
+
+# ---------------------------------------------------------------- #54 review: the hold, the cancel, the switch
+def residency_transport(loaded: list[str], calls: list, *, gate: dict | None = None):
+    """A minimal LM Studio `/api/v1` server whose unload can be held open (`gate["unload"]`), for the tests that
+    look at a scope while it is being released."""
+    gate = gate or {}
+
+    async def handler(request):
+        path = request.url.path
+        if path.endswith("/api/v1/models"):
+            calls.append("list")
+            return httpx.Response(200, json={"models": [
+                {"key": "lfm3-1.7b", "loaded_instances": [{"id": i} for i in loaded]}]})
+        body = json.loads(request.content or b"{}")
+        if path.endswith("/models/load"):
+            calls.append("load")
+            instance = f"inst-{len([c for c in calls if c == 'load'])}"
+            loaded.append(instance)
+            return httpx.Response(200, json={"instance_id": instance, "status": "loaded"})
+        calls.append("unload")
+        if gate.get("unload") is not None:
+            gate["unload"].set()
+            await gate["start"].wait()
+        loaded.remove(body["instance_id"])
+        return httpx.Response(200, json={"instance_id": body["instance_id"]})
+
+    return httpx.MockTransport(handler)
+
+
+async def test_a_run_that_starts_during_the_unload_never_adopts_the_dying_instance(tmp_path):
+    """W1: the unload lands while the hold and the lock are still in place, so a competing run reads the list
+    only afterwards — and then loads its own instance instead of adopting one that is being killed."""
+    loaded: list[str] = []
+    calls: list = []
+    gate = {"unload": asyncio.Event(), "start": asyncio.Event()}
+    svc, _s, _store, db = service(tmp_path, transport=residency_transport(loaded, calls, gate=gate))
+    cfg = {**svc.config(), "source": "lmstudio", "model": "lfm3-1.7b"}
+    first = await svc.begin_run(cfg)
+    ending = asyncio.create_task(svc.end_run(first))
+    await until(lambda: gate["unload"].is_set())        # the unload is in flight; the lock is still held
+    starting = asyncio.create_task(svc.begin_run(cfg))
+    await asyncio.sleep(0.05)
+    assert calls == ["list", "load", "unload"]          # the new run is waiting, not reading the list
+    gate["start"].set()
+    await ending
+    second = await starting
+    assert calls == ["list", "load", "unload", "list", "load"]   # a fresh instance of its own
+    await svc.end_run(second)
+    assert calls[-1] == "unload" and loaded == []
+    db.close()
+
+
+async def test_a_cancel_during_the_unload_still_releases_the_hold(tmp_path):
+    """W2: a second cancel (cancel, then delete) must not leave the refcount raised for ever."""
+    loaded: list[str] = []
+    calls: list = []
+    gate = {"unload": asyncio.Event(), "start": asyncio.Event()}
+    svc, _s, _store, db = service(tmp_path, transport=residency_transport(loaded, calls, gate=gate))
+    cfg = {**svc.config(), "source": "lmstudio", "model": "lfm3-1.7b"}
+    token = await svc.begin_run(cfg)
+    ending = asyncio.create_task(svc.end_run(token))
+    await until(lambda: gate["unload"].is_set())
+    ending.cancel()
+    ending.cancel()                                      # the second cancel while the unload waits
+    gate["start"].set()
+    try:
+        await ending
+    except asyncio.CancelledError:
+        pass
+    assert svc._scoped == {} and svc._resident == {}     # the hold is gone, whatever happened
+    assert loaded == []                                  # and the instance really went
+    again = await svc.begin_run(cfg)                     # that model is not dead for the process
+    assert again["key"] is not None
+    await svc.end_run(again)
+    db.close()
+
+
+async def test_a_run_joining_the_held_model_still_releases_whisper_once(tmp_path):
+    """W4: the card's Test can hold the model first (it never releases Whisper); the clean-up that joins it
+    must still release Whisper — once."""
+    events: list[str] = []
+
+    async def whisper_unload():
+        events.append("whisper")
+        return {}
+
+    transport, _chats, res = chat_transport(models=["lfm3-1.7b"])
+    svc, s, _store, db = service(tmp_path, transport=transport, whisper_unload=whisper_unload)
+    s.set("unload_whisper", True)
+    svc.update({"source": "lmstudio", "model": "lfm3-1.7b"})
+    cfg = {**svc.config(), "source": "lmstudio", "model": "lfm3-1.7b"}
+    test_token = await svc._hold(cfg, release_whisper=False)     # what the card's Test does
+    assert events == [] and [c[0] for c in res] == ["list", "load"]
+    run = await svc.begin_run(cfg)
+    assert events == ["whisper"]                                  # the run that joins releases it
+    second = await svc.begin_run(cfg)
+    assert events == ["whisper"]                                  # a second run does not ask again
+    for token in (test_token, run, second):
+        await svc.end_run(token)
+    assert [c[0] for c in res].count("load") == 1 and [c[0] for c in res].count("unload") == 1
+    db.close()
+
+
+async def test_a_cancel_inside_the_joined_release_does_not_leak_the_hold(tmp_path):
+    """W2, the join path: a cancel while the run releases Whisper must give its count back (the Test that holds
+    the scope keeps its own, and the last one still unloads)."""
+    started = asyncio.Event()
+
+    async def whisper_unload():
+        started.set()
+        await asyncio.Event().wait()             # never returns: the cancel arrives here
+
+    transport, _chats, res = chat_transport(models=["lfm3-1.7b"])
+    svc, s, _store, db = service(tmp_path, transport=transport, whisper_unload=whisper_unload)
+    s.set("unload_whisper", True)
+    svc.update({"source": "lmstudio", "model": "lfm3-1.7b"})
+    cfg = {**svc.config(), "source": "lmstudio", "model": "lfm3-1.7b"}
+    test_token = await svc._hold(cfg, release_whisper=False)
+    joining = asyncio.create_task(svc.begin_run(cfg))
+    await until(lambda: started.is_set())
+    joining.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await joining
+    key = test_token["key"]
+    assert svc._scoped == {key: 1}               # the run's count is gone; the Test still holds it
+    await svc.end_run(test_token)
+    assert svc._scoped == {} and svc._resident == {}
+    assert [c[0] for c in res].count("unload") == 1
+    db.close()
+
+
+async def test_a_base_url_credential_never_reaches_a_sentence(tmp_path):
+    """S6: a password typed into the Base URL stays out of every sentence and log line."""
+    assert lmstudio.netloc("http://owner:secret@192.168.1.50:1234/v1") == "192.168.1.50:1234"
+
+    def down(request):
+        raise httpx.ConnectError("refused")
+
+    svc, _s, _store, db = service(tmp_path, transport=httpx.MockTransport(down))
+    svc.update({"source": "lmstudio", "model": "lfm3-1.7b",
+                "base_url": "http://owner:secret@192.168.1.50:1234/v1"})
+    out = await svc.probe("lmstudio")
+    assert "secret" not in out["detail"] and "owner" not in out["detail"]
+    assert out["detail"] == "No answer from 192.168.1.50:1234 — is the local server on?"
+    db.close()
+
+
+# ---------------------------------------------------------------- #54/S1: the worker client's unload
+CUDA_HEALTH = {"status": "ok", "backend": "cuda", "device": "cuda", "models_root": "/models", "max_loaded": 2}
+
+
+def compat_worker(handler):
+    from whisper_app.worker_client import OpenAICompatWorker
+    return OpenAICompatWorker("http://w.local:9000/v1", None, "large-v3-turbo",
+                              transport=httpx.MockTransport(handler))
+
+
+async def test_unload_frees_the_resident_model_of_a_model_managing_worker():
+    """S1: the CUDA worker has no `/unload`; its resident model is unloaded by id, so another model can have the
+    VRAM (the worker reloads it on the next transcription)."""
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path))
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "large-v3-turbo"}]})
+        if request.url.path == "/health":
+            return httpx.Response(200, json={**CUDA_HEALTH, "loaded_models": ["large-v3-turbo"],
+                                             "models": [{"id": "large-v3-turbo", "loaded": True}]})
+        if request.url.path == "/api/system":
+            return httpx.Response(200, json={"vram_used_mb": 100, "vram_total_mb": 8188})
+        if request.url.path == "/models/large-v3-turbo/unload":
+            return httpx.Response(200, json={"ok": True, "was_loaded": True})
+        return httpx.Response(404, json={"error": "not found"})
+
+    w = compat_worker(handler)
+    assert (await w.unload())["was_loaded"] is True
+    assert seen.count(("POST", "/models/large-v3-turbo/unload")) == 1
+    await w.aclose()
+
+
+async def test_unload_sends_nothing_to_a_plain_openai_server():
+    """A plain OpenAI-compatible server publishes no model list: there is no route to send and nothing to free."""
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path))
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "whisper-1"}]})
+        return httpx.Response(404, json={"error": "not found"})
+
+    w = compat_worker(handler)
+    assert await w.unload() == {}
+    assert [p for _m, p in seen if p.startswith("/models/")] == []
+    await w.aclose()
+
+
+async def test_unload_sends_nothing_when_no_model_is_resident():
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path))
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "large-v3-turbo"}]})
+        if request.url.path == "/health":
+            return httpx.Response(200, json={**CUDA_HEALTH, "loaded_models": [],
+                                             "models": [{"id": "large-v3-turbo", "loaded": False}]})
+        if request.url.path == "/api/system":
+            return httpx.Response(200, json={"vram_total_mb": 8188})
+        return httpx.Response(404, json={"error": "not found"})
+
+    w = compat_worker(handler)
+    assert await w.unload() == {}
+    assert [p for _m, p in seen if p.startswith("/models/")] == []
+    await w.aclose()
+
+
+async def test_unload_propagates_the_workers_busy_and_its_offline():
+    from whisper_app.worker_client import WorkerBusy, WorkerOffline
+
+    def busy(request):
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "large-v3-turbo"}]})
+        if request.url.path == "/health":
+            return httpx.Response(200, json={**CUDA_HEALTH, "loaded_models": ["large-v3-turbo"],
+                                             "models": [{"id": "large-v3-turbo", "loaded": True}]})
+        if request.url.path == "/api/system":
+            return httpx.Response(200, json={"vram_total_mb": 8188})
+        return httpx.Response(409, json={"error": "busy: transcription in progress"})
+
+    w = compat_worker(busy)
+    with pytest.raises(WorkerBusy):
+        await w.unload()
+    await w.aclose()
+
+    def offline(request):
+        raise httpx.ConnectError("refused")
+
+    w2 = compat_worker(offline)
+    with pytest.raises(WorkerOffline):
+        await w2.unload()
+    await w2.aclose()

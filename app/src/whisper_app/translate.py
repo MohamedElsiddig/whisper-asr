@@ -26,6 +26,11 @@ the owner speaks is the user message; nothing else is sent. The answer is cleane
 fence and a fully-quoted wrapper — never of anything inside it — and an empty answer is a 502, never empty text.
 
 Tests replace `TextModelService.generate`, so no test reaches LM Studio, Ollama, the Mac or a paid provider.
+
+#54: the call is wrapped in a **residency scope** (`TextModelService.begin_run`/`end_run`), so a translation on an
+LM Studio source loads its model only when nothing is loaded, unloads the instance it created when the call ends,
+and releases the worker's Whisper first when "Unload Whisper while cleaning up" is on — the same lifecycle a
+clean-up run has. The card's Test button deliberately does not do the Whisper release.
 """
 import logging
 import re
@@ -212,7 +217,13 @@ async def translate(request: Request, body: TranslateRequest):
     if not ready:
         return _err(409, NO_MODEL_MESSAGE, reason)
     system = system_prompt(target, _terms(svc.vocabulary))
+    # #54: one translation is a run of its own — the same residency a clean-up has. Before the call the worker
+    # releases Whisper (when "Unload Whisper while cleaning up" is on) and an LM Studio model is loaded only if
+    # it was not loaded; when the call ends the instance **we** loaded is unloaded. The resolved config is the
+    # one the call below uses (`generate()` re-reads the same saved choice), so the scope always matches it.
+    token = None
     try:
+        token = await text_models.begin_run(config)
         reply = await text_models.generate(system, text, max_tokens=max_tokens_for(text), timeout=TIMEOUT_SEC)
     except TextModelError as e:
         why = _reason(e)
@@ -222,6 +233,8 @@ async def translate(request: Request, body: TranslateRequest):
         log.exception("text translation into %s crashed", target)
         why = f"the text model failed ({type(e).__name__})"
         return _err(502, _FAILED + why, why)
+    finally:
+        await text_models.end_run(token)
     out = clean_reply(reply)
     if not out:
         return _err(502, _FAILED + "the model returned no text", "the model returned no text")

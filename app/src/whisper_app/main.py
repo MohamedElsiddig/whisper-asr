@@ -36,7 +36,7 @@ MCP_ORIGINS = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
 
 def create_app(settings: Settings | None = None, worker: TranscriptionWorker | None = None,
                provider_clients: ProviderClients | None = None, start_background: bool = True,
-               worker_transport=None) -> FastAPI:
+               worker_transport=None, text_transport=None) -> FastAPI:
     settings = settings or Settings()
     # The container always listens on 0.0.0.0; APP_BIND is how the host publishes it (docker-compose.yml, .env).
     bind = (os.environ.get("APP_BIND") or "127.0.0.1").strip()
@@ -44,7 +44,8 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
         log.warning("the app is published on %s with AUTH_TRUST_LOOPBACK on: anything reaching this container's "
                     "loopback (network_mode: host, or a process in the same network namespace) skips the access "
                     "password. Set AUTH_TRUST_LOOPBACK=0 there.", bind)
-    services = Services(settings, worker=worker, provider_clients=provider_clients, worker_transport=worker_transport)
+    services = Services(settings, worker=worker, provider_clients=provider_clients, worker_transport=worker_transport,
+                        text_transport=text_transport)
     mcp = build_mcp(LocalBackend(services))
     mcp_app = mcp.streamable_http_app(
         streamable_http_path="/mcp",
