@@ -97,8 +97,60 @@ restarted or rebuilt, so the live app still predates it.
   `worker/cuda/README.md` pointer, one `README.md` line.
 - **Not verified / known gaps**: no real second machine existed, so the CUDA install path ran only against
   stubbed `docker`/`curl`/`nvidia-smi` and a fake checkout; **`whisper-asr-api:local` is not distributable yet**
-  (it derives from `whisper-asr:cuda`), so a fresh machine without either image is told so instead of installing;
-  the setup store is in memory (an app restart cancels an in-flight setup); the web half is S2.
+  (it derives from `whisper-asr:cuda`), so a fresh machine without either image is told so instead of installing
+  — **S3 below makes a published tag usable (`--image`)**; the setup store is in memory (an app restart cancels
+  an in-flight setup); the web half was S2, since built.
+
+## #50 S3 — a published image can be plugged in (2026-10-28, BUILT, uncommitted)
+
+The owner publishes the worker/app images himself; this stage makes a published tag usable without blocking on
+it. **Nothing was committed, rebuilt, restarted or pushed**, so the live app still serves the previous
+`install.sh` and the live worker still runs `whisper-asr-api:local` (its compose resolves `WORKER_IMAGE` unset,
+so it is unchanged).
+
+- **Agent** `worker/agent/install.sh`: `--image <repo/name:tag>` (env `WORKER_IMAGE`), validated as an image
+  reference (charset + 255-char limit, so a pasted blob never reaches the `.env` or a command line) and written
+  into `worker/cuda/.env` as `WORKER_IMAGE=…`. With it the agent runs `docker compose pull whisper-asr-api` and
+  then `up -d --no-build`, and **never builds**; a failed pull is one sentence naming the registry/login, and a
+  checkout whose compose file predates `WORKER_IMAGE` is refused (pulling a published image and then starting the
+  local one would look like success).
+  Without it the path is the old one plus one honest line ("a fresh machine can't build
+  `whisper-asr-api:local` — pass `--image`"). A machine with neither local image now gets a sentence naming
+  `--image` (it used to say `docker save`). `--uninstall` also recognises the published image; on macOS
+  `--image` is reported as ignored (the native worker runs from the checkout).
+- **Compose**: `worker/cuda/docker-compose.yaml` → `image: ${WORKER_IMAGE:-whisper-asr-api:local}`, and
+  `docker-compose.yml` → `image: ${APP_IMAGE:-whisper-asr-app:latest}` so `docker compose pull app` works once
+  the console image is published. Both defaults are what this machine already runs.
+- **Build context — a real leak, fixed.** A bare `.env` in the root `.dockerignore` matches the context **root
+  only**, so `worker/cuda/.env` (**the live worker token**) and `.env.bak` were being sent to the builder —
+  together with `Downloads/`, nested `__pycache__` and any `.gguf`; `worker/cuda/.dockerignore` let
+  `.env`/`.env.bak`/`__pycache__` through as well. Both files now use `**/.env`, `**/.env.*`,
+  `**/*.env.bak`, `**/*.gguf`, `**/__pycache__`, `Downloads`/`**/Downloads` (root) and the same for this folder.
+  Proven with `FROM scratch` + `COPY . /ctx` + `docker export` on a sentinel context: 6 leaks with the old
+  rules, none now.
+- **Check** `scripts/check_build_context.py`: docker mode is authoritative and offline (builds the sentinel
+  context, exports it, lists what Docker really kept — no registry, no base image), `--static` reasons from the
+  rules alone, and `--self-test` runs the matcher against the pre-fix rules and *expects* the leak. It asserts
+  **27** forbidden paths are absent (both `.env`/`.env.bak`, `.gguf`, models, data, audio, shots, `run/`,
+  `Downloads/`, `qa/`, `design/`, `node_modules`, `__pycache__`) **and** that **12** inputs the Dockerfiles copy
+  still ship.
+- **Docs**: `docs/API-CONTRACT.md` (remote section: `--image`, `WORKER_IMAGE`, `APP_IMAGE`, the no-secrets
+  statement, the owner TODO), `worker/cuda/README.md`, `README.md`, and this file.
+- **Tests**: `sh worker/test_agent_install.sh` → **67 passed** (was 52; +15: the image lands in the `.env`,
+  pull + `up -d --no-build`, never a build, a fresh machine with only `--image`, absent `--image` keeps
+  `whisper-asr-api:local` and pulls nothing, the honest line, the refusal naming `--image`, an old checkout
+  refusing `--image`, `WORKER_IMAGE` from the environment, a bad value refused without echoing it, macOS
+  ignores it, `--help` lists it);
+  `sh worker/test_agent_install_qa.sh` → **4 passed**; `sh -n` clean on the agent and both test scripts;
+  `docker compose -f worker/cuda/docker-compose.yaml config` resolves `whisper-asr-api:local` with
+  `WORKER_IMAGE` unset and the given tag with it, and the root compose does the same for `APP_IMAGE`.
+- **Open**: the published tag does not exist yet; the app's printed `command` still carries no `--image` —
+  wiring the tag into `POST /api/workers/setup` (a setting + `--image` in `command`) is the follow-up once the
+  owner sends `<PUBLISHED_IMAGE>:<TAG>`; and the app **must be rebuilt** (`docker compose up -d --build app`)
+  before the new `install.sh` is served — deliberately not done in this stage. No second machine has pulled a
+  published image yet, so that path is unproven end to end.
+
+TODO(owner): publish whisper-asr-api + whisper-asr-app and fill in <PUBLISHED_IMAGE>:<TAG>
 
 ## #53 — the worker's own dashboard is statistics-only (2026-10-27, DONE and live)
 

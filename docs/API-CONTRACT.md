@@ -2178,7 +2178,7 @@ paths are validated against fixed allowlists and written from fixed templates.
 
 
 
-## Remote worker setup (#50 · S1, backend built 2026-10-28; UI = S2)
+## Remote worker setup (#50 · S1 backend + agent, S2 wizard, both built 2026-10-28; S3 = published images)
 
 The console can set a worker up on **another machine** without touching it: the app prints one command and a
 one-time code, that machine runs the command (`worker/agent/install.sh`, served by this app), installs and starts
@@ -2190,7 +2190,7 @@ app                                  other machine
  |  POST /api/workers/setup            |
  |  -> code KITE-7M42, 30 min          |
  |  (owner copies the command there)   |
- |                                     |  sh install.sh --code … --app …
+ |                                     |  sh install.sh --code … --app … [--image …]
  |  POST /api/worker/pair  (code)  <---+  consumes the code, prints the phases
  |  -> token (app-issued)              |
  |                                 <---+  writes WORKER_TOKEN into its .env, starts the worker
@@ -2221,6 +2221,31 @@ never contains either.
 ```
 The code's alphabet drops `I` and `O` (they read as 1/0 in a copied command): `^[A-HJ-NP-Z]{4}-[A-HJ-NP-Z2-9]{4}$`.
 `target` decides the worker kind: `nvidia` → `openai_compatible` (`…/v1`), `mac` → `native`.
+
+**A published worker image (#50 S3).** The printed `command` carries no image: it is what works on a machine
+that already has `whisper-asr-api:local` (or `whisper-asr:cuda` to build it from). Add the published image on
+that machine's side, by hand, until the app itself knows the tag:
+
+```
+curl -fsSL http://192.168.1.50:8010/api/worker/install.sh | sh -s -- \
+  --code KITE-7M42 --app http://192.168.1.50:8010 --image <PUBLISHED_WORKER_IMAGE>
+```
+
+- `--image` (or `WORKER_IMAGE=` in the agent's environment) is validated as an image reference, written into
+  `worker/cuda/.env` as `WORKER_IMAGE=<value>`, then `docker compose pull whisper-asr-api` and
+  `up -d --no-build` — **nothing is built on that machine**, so one without the base image works.
+- `worker/cuda/docker-compose.yaml` resolves `image: ${WORKER_IMAGE:-whisper-asr-api:local}`: without the flag
+  this machine's local image is used exactly as before and `up -d` still builds it when missing.
+- The **app** side is the same hook: `docker-compose.yml` resolves
+  `image: ${APP_IMAGE:-whisper-asr-app:latest}`, so `APP_IMAGE=<published app image> docker compose pull app`
+  runs a published console instead of building one.
+- **No `.env`, no model weights, no recordings, no transcripts are baked into either image.** Both
+  `.dockerignore` files exclude them (a bare `.env` only covers the context root, so the nested
+  `worker/cuda/.env` has its own rule) and `python3 scripts/check_build_context.py` fails if a sentinel secret
+  or state file would still be sent to the builder — run it before publishing, together with
+  `python3 scripts/check_build_context.py --self-test`.
+
+TODO(owner): publish whisper-asr-api + whisper-asr-app and fill in <PUBLISHED_IMAGE>:<TAG>
 
 Refused **before** any command is shown, because the other machine could never call back:
 - `409` app published on loopback only (`APP_BIND` is `127.0.0.1`/`localhost` and the request did not come
@@ -2336,13 +2361,13 @@ that call's own single-use credential (constant-time compare, rate limited, 30 m
 
 ### The agent script (`worker/agent/install.sh`)
 
-POSIX `sh`, `set -eu`. Flags: `--code`, `--app`, `--repo DIR`, `--port N`, `--allow-packages`, `--uninstall`,
-`--purge`, `--dry-run`, `--help`.
+POSIX `sh`, `set -eu`. Flags: `--code`, `--app`, `--repo DIR`, `--port N`, `--image IMAGE`, `--allow-packages`,
+`--uninstall`, `--purge`, `--dry-run`, `--help` (`WORKER_IMAGE` in the environment supplies `--image`).
 
 | | Linux (CUDA worker) | macOS (native MLX worker) |
 |---|---|---|
 | Checked | Docker, compose plugin, daemon running, `nvidia-smi`, driver ≥ **525**, nvidia runtime in `docker info`, free disk ≥ **~6 GB**, port free, a checkout, **and no other worker holding this one's identity** | Python ≥ **3.9**, free disk, port free, a checkout |
-| Installed | nothing outside the checkout: writes `worker/cuda/.env` (**0600**: `WORKER_TOKEN`, `WORKER_PORT`, `WORKER_NAME`, `WORKER_PROJECT`, `WHISPER_BIND=0.0.0.0`, `WORKER_HOST_BIND=0.0.0.0`) and `docker compose up -d` | `python3 -m venv .worker-env` + `pip install mlx-whisper huggingface_hub`, then the worker in the background (`run/worker.pid`, `run/worker.log`) |
+| Installed | nothing outside the checkout: writes `worker/cuda/.env` (**0600**: `WORKER_TOKEN`, `WORKER_PORT`, `WORKER_NAME`, `WORKER_PROJECT`, plus `WORKER_IMAGE=<published image>` when `--image` is given, `WHISPER_BIND=0.0.0.0`, `WORKER_HOST_BIND=0.0.0.0`) and `docker compose up -d` — or `compose pull` + `up -d --no-build` with `--image` | `python3 -m venv .worker-env` + `pip install mlx-whisper huggingface_hub`, then the worker in the background (`run/worker.pid`, `run/worker.log`) |
 | Verified | `GET /health` with the token, `POST /download` (the model is fetched now, not on the first job) with a live **`pct`/MB tick per poll** (`"download":{"status":…,"bytes":…,"total":…}`), `GET /v1/models` | `GET /health` with the token |
 
 - **It never adopts another worker (C1, review 2026-10-28).** The worker is the `whisper-asr-api` container in
@@ -2365,12 +2390,16 @@ POSIX `sh`, `set -eu`. Flags: `--code`, `--app`, `--repo DIR`, `--port N`, `--al
   command is idempotent instead of failing.
 - `--uninstall` stops the container / process and removes the `.env` this script wrote; **models, job data and
   transcripts stay** unless `--purge`. It never pairs and never needs a code.
-- The honest limits are printed by the console too: plain HTTP on the LAN, and **the CUDA worker image is not
-  distributable yet** (`whisper-asr-api:local` derives from `whisper-asr:cuda`); a machine that has neither image
-  gets that sentence instead of a half-done install. The ready callback waits **60 s** (the app verifies the
-  worker from its side first, W2), every other callback 25 s. The issued token is passed to `curl` as a header
-  argument, so it is visible to `ps` on that machine for one request — it is that machine's own token, never the
-  app's `WORKER_TOKEN`, and the app never logs it.
+- The honest limits are printed by the console too: plain HTTP on the LAN, and **the local image
+  `whisper-asr-api:local` is not distributable** (it derives from `whisper-asr:cuda`, which is not published),
+  so a fresh machine cannot build it and must be given `--image <published worker image>` — without either it
+  gets one sentence naming `--image` instead of a half-done install, and with `--image` nothing is built here.
+  Until the app knows the published tag, the owner adds `--image` to the printed command by hand:
+  `TODO(owner): publish whisper-asr-api + whisper-asr-app and fill in <PUBLISHED_IMAGE>:<TAG>`.
+  The image itself carries no `.env`, model weights, recordings or transcripts (`scripts/check_build_context.py`).
+  The ready callback waits **60 s** (the app verifies the worker from its side first, W2), every other callback
+  25 s. The issued token is passed to `curl` as a header argument, so it is visible to `ps` on that machine for
+  one request — it is that machine's own token, never the app's `WORKER_TOKEN`, and the app never logs it.
 - `--help` is printed from the script itself, so it also works when the script arrives on stdin (`curl … | sh`).
 
 ### Not in this stage

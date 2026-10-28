@@ -37,15 +37,37 @@ an HttpOnly session cookie (12 h). The token field stays for a direct visit. Onl
 every other client (Hermes, scripts) should call the app on `https://app.local/v1`, which holds the token.
 
 **Setting this worker up from the app (#50 S1, built 2026-10-28):** on another machine you no longer have to
-install by hand. The app prints one command (`curl …/api/worker/install.sh | sh -s -- --code … --app …`); that
-machine runs `worker/agent/install.sh`, which checks Docker / compose / driver / toolkit / disk / port, gets a
+install by hand. The app prints one command (`curl …/api/worker/install.sh | sh -s -- --code … --app … [--image …]`);
+that machine runs `worker/agent/install.sh`, which checks Docker / compose / driver / toolkit / disk / port, gets a
 token **issued by the app** (never `WORKER_TOKEN` copied from this repo), writes it into `worker/cuda/.env`
 (mode 600), starts `docker compose up -d` here, waits for `/health` with the token, downloads the model, and
 reports its address back so the app can add the row. The six live steps and the failure sentences are in
 `docs/API-CONTRACT.md` → "Remote worker setup (#50 · S1)". `--uninstall` (never a code) stops the container and
 removes the `.env` it wrote; the model cache and `./data` stay unless `--purge`. Limits of this stage: the app
-UI is S2, and `whisper-asr-api:local` still derives from `whisper-asr:cuda`, so a machine without either image
-is told so instead of being set up halfway.
+UI is S2, and `whisper-asr-api:local` still derives from `whisper-asr:cuda`.
+
+**A machine that cannot build the local image (#50 S3, built 2026-10-28):** `whisper-asr-api:local` derives from
+the undistributed `whisper-asr:cuda`, so a fresh machine cannot build it. Give the agent a **published** image:
+
+```sh
+curl -fsSL http://192.168.1.50:8010/api/worker/install.sh | sh -s -- \
+  --code KITE-7M42 --app http://192.168.1.50:8010 --image <PUBLISHED_WORKER_IMAGE>
+```
+
+`--image` (or `WORKER_IMAGE=` in its environment) is written into this folder's `.env` as `WORKER_IMAGE=<value>`;
+the agent then runs `docker compose pull whisper-asr-api` and `up -d --no-build`, so **nothing is built on that
+machine**. The compose file resolves `image: ${WORKER_IMAGE:-whisper-asr-api:local}`, so leaving `WORKER_IMAGE`
+unset keeps today's behaviour here (`up -d` builds from `whisper-asr:cuda` when the local image is missing).
+The **app** image is pulled the same way once published: `APP_IMAGE=<published app image> docker compose pull app`
+(`docker-compose.yml` → `image: ${APP_IMAGE:-whisper-asr-app:latest}`).
+
+Nothing secret or large is baked into either image: both `.dockerignore` files exclude `.env`/`.env.bak` (this
+folder's token!), `.gguf` weights, `models/`, `data/`, `audio/`, `shots/`, `run/` and `Downloads/` — note that a
+bare `.env` only covers the context root, which is why the nested one has its own rule — and
+`python3 scripts/check_build_context.py` fails the gate if a sentinel secret or state file would still be sent
+(`--self-test` checks the checker). Re-run it before publishing.
+
+TODO(owner): publish whisper-asr-api + whisper-asr-app and fill in <PUBLISHED_IMAGE>:<TAG>
 
 ## Usage
 

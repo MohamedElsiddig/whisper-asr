@@ -99,7 +99,10 @@ case "$1" in
       *Runtimes*) echo '{"nvidia":{}}' ;;
     esac
     exit 0 ;;
-  image) exit 0 ;;
+  image)
+    # FAKE_NO_IMAGE=1: a fresh machine — neither whisper-asr-api:local nor whisper-asr:cuda is present.
+    if [ "${FAKE_NO_IMAGE:-0}" = 1 ]; then exit 1; fi
+    exit 0 ;;
   compose)
     case "${2:-}" in
       version)
@@ -108,7 +111,7 @@ case "$1" in
           exit 1
         fi
         echo "Docker Compose version v2.24.0" ;;
-      up|down|build) echo "compose ${2} (stub)" ;;
+      up|down|build|pull) echo "compose ${2} (stub)" ;;
     esac
     exit 0 ;;
 esac
@@ -149,7 +152,9 @@ chmod +x "$T"/full/* "$T"/nodocker/* "$T"/nogpu/*
 repo() {
   rm -rf "$T/repo"
   mkdir -p "$T/repo/worker/cuda/models" "$T/repo/worker/cuda/data"
-  : > "$T/repo/worker/cuda/docker-compose.yaml"
+  # The real file resolves the image from WORKER_IMAGE (#50 S3); the agent refuses --image without it.
+  printf 'services:\n  whisper-asr-api:\n    image: ${WORKER_IMAGE:-whisper-asr-api:local}\n' \
+    > "$T/repo/worker/cuda/docker-compose.yaml"
   : > "$T/repo/worker/cuda/Dockerfile.api"
   : > "$T/repo/worker/cuda/models/model.bin"
   : > "$T/repo/worker/cuda/data/jobs.jsonl"
@@ -166,6 +171,7 @@ run_agent() {  # extra args...
   env PATH="$RUN_PATH" HOME="$T/home" TMPDIR="$T/tmp" \
     FAKE_STATE="$T/state" FAKE_CURL_LOG="$T/curl.log" FAKE_DOCKER_LOG="$T/docker.log" \
     FAKE_PKG_LOG="$T/pkg.log" FAKE_PS="${PS_FILE:-}" FAKE_BUSY_PORTS="${BUSY_PORTS:-}" \
+    FAKE_NO_IMAGE="${NO_IMAGE:-0}" \
     AGENT_DF="$T/stubs/df" AGENT_PKG_CMD="${PKG_CMD:-}" \
     AGENT_ADVERTISE_URL="${ADVERTISE:-http://192.168.1.60:9000}" AGENT_SLEEP=0.01 \
     AGENT_HEALTH_TRIES=5 AGENT_DOWNLOAD_TRIES=5 \
@@ -407,10 +413,90 @@ check "the issued token replaces it, and the old one is gone from .env" \
 check "the ready callback allows 60 s: the app verifies the worker before answering" \
   'grep -q "^MAXTIME 60$" "$T/curl.log"' "$(grep -c "^MAXTIME 60$" "$T/curl.log" 2>/dev/null)"
 
-# ============================================================ 12. --help works when piped (curl | sh)
+# ============================================================ 12. a published image (#50 S3, --image)
+new_state
+repo
+out=$(run_agent --code KITE-7M42 --repo "$T/repo" --image ghcr.io/example/whisper-asr-api:1.0.0); rc=$?
+check "--image writes WORKER_IMAGE into the worker .env" \
+  'has "$T/repo/worker/cuda/.env" "WORKER_IMAGE=ghcr.io/example/whisper-asr-api:1.0.0"' \
+  "$(cat "$T/repo/worker/cuda/.env" 2>/dev/null)"
+check "--image pulls the published image and starts it with --no-build" \
+  '[ "$rc" = 0 ] && has "$T/docker.log" "compose -f $T/repo/worker/cuda/docker-compose.yaml pull whisper-asr-api" && has "$T/docker.log" "up -d --no-build"' \
+  "$(cat "$T/docker.log" 2>/dev/null)"
+check "--image never builds a local image" '! has "$T/docker.log" "build whisper-asr-api"' "$(cat "$T/docker.log")"
+check "--image says the image is pulled, not built" 'printf "%s" "$out" | grep -q "pulled, not built here"' "$out"
+
+# The same flag on a machine that has neither local image: pull works, nothing is built.
+new_state
+repo
+NO_IMAGE=1
+out=$(run_agent --code KITE-7M42 --repo "$T/repo" --image ghcr.io/example/whisper-asr-api:1.0.0); rc=$?
+NO_IMAGE=0
+check "a fresh machine with only --image finishes the install" '[ "$rc" = 0 ] && printf "%s" "$out" | grep -q "Worker ready"' "$out"
+
+# Without --image nothing changes: the local default is used and nothing is pulled.
+new_state
+repo
+out=$(run_agent --code KITE-7M42 --repo "$T/repo"); rc=$?
+check "without --image no WORKER_IMAGE line is written" '! has "$T/repo/worker/cuda/.env" "WORKER_IMAGE"' \
+  "$(cat "$T/repo/worker/cuda/.env" 2>/dev/null)"
+check "without --image nothing is pulled and compose starts the local default without --no-build" \
+  '[ "$rc" = 0 ] && ! has "$T/docker.log" "pull" && has "$T/docker.log" "up -d" && ! has "$T/docker.log" "--no-build"' \
+  "$(cat "$T/docker.log" 2>/dev/null)"
+check "without --image one line says a fresh machine can't build the local image" \
+  'printf "%s" "$out" | grep -q "a fresh machine can.t build"' "$out"
+
+# A fresh machine without --image is told what to do, and starts nothing.
+new_state
+repo
+NO_IMAGE=1
+out=$(run_agent --code KITE-7M42 --repo "$T/repo"); rc=$?
+NO_IMAGE=0
+check "no local image and no --image: one sentence naming --image" \
+  '[ "$rc" != 0 ] && printf "%s" "$out" | grep -q -- "pass --image" && printf "%s" "$out" | grep -q "can.t be built here"' "$out"
+check "that failure starts no container" '! has "$T/docker.log" "up -d"'
+
+# WORKER_IMAGE is the env spelling of the same flag.
+new_state
+repo
+out=$(env WORKER_IMAGE=ghcr.io/example/whisper-asr-api:2.0.0 PATH="$RUN_PATH" HOME="$T/home" TMPDIR="$T/tmp" \
+  FAKE_STATE="$T/state" FAKE_CURL_LOG="$T/curl.log" FAKE_DOCKER_LOG="$T/docker.log" FAKE_PKG_LOG="$T/pkg.log" \
+  AGENT_DF="$T/stubs/df" AGENT_ADVERTISE_URL="http://192.168.1.60:9000" AGENT_SLEEP=0.01 \
+  sh "$SCRIPT" --app http://192.168.1.50:8010 --code KITE-7M42 --repo "$T/repo" 2>&1); rc=$?
+check "WORKER_IMAGE in the environment works like --image" \
+  '[ "$rc" = 0 ] && has "$T/repo/worker/cuda/.env" "WORKER_IMAGE=ghcr.io/example/whisper-asr-api:2.0.0"' \
+  "$(cat "$T/repo/worker/cuda/.env" 2>/dev/null)"
+
+# A stale checkout that does not read WORKER_IMAGE must not appear to accept --image.
+new_state
+repo
+printf 'services:\n  whisper-asr-api:\n    image: whisper-asr-api:local\n' > "$T/repo/worker/cuda/docker-compose.yaml"
+out=$(run_agent --code KITE-7M42 --repo "$T/repo" --image ghcr.io/example/whisper-asr-api:1.0.0); rc=$?
+check "an old checkout refuses --image instead of starting the local image" \
+  '[ "$rc" != 0 ] && printf "%s" "$out" | grep -q "too old for --image" && ! has "$T/docker.log" "pull"' "$out"
+
+# A value that is not an image reference never reaches the .env or a compose command line.
+new_state
+repo
+out=$(run_agent --code KITE-7M42 --repo "$T/repo" --image 'x;rm -rf /'); rc=$?
+check "a bad --image is refused before anything is written" \
+  '[ "$rc" != 0 ] && printf "%s" "$out" | grep -q "must be an image reference" && [ ! -f "$T/repo/worker/cuda/.env" ]' "$out"
+check "the refusal never echoes the shell part back" '! printf "%s" "$out" | grep -q "rm -rf"'
+
+# macOS runs the native worker: an image reference means nothing there.
+new_state
+out=$(env PATH="$RUN_PATH" HOME="$T/home" TMPDIR="$T/tmp" FAKE_STATE="$T/state" \
+  FAKE_CURL_LOG="$T/curl.log" FAKE_DOCKER_LOG="$T/docker.log" FAKE_PY=3.9.6 \
+  AGENT_UNAME_S=Darwin AGENT_DF="$T/stubs/df" AGENT_SLEEP=0.01 \
+  sh "$SCRIPT" --app http://192.168.1.50:8010 --code KITE-7M42 --repo "$T/repo" \
+    --image ghcr.io/example/whisper-asr-api:1.0.0 2>&1); rc=$?
+check "on a Mac --image is reported as ignored, not silently used" \
+  'printf "%s" "$out" | grep -q -- "--image is ignored on this Mac"' "$out"
+
+# ============================================================ 13. --help works when piped (curl | sh)
 out=$(cat "$SCRIPT" | sh -s -- --help 2>&1); rc=$?
 check "--help works when the script arrives on stdin (curl | sh)" \
-  '[ "$rc" = 0 ] && printf "%s" "$out" | grep -q "Flags:" && printf "%s" "$out" | grep -q -- "--allow-packages"' "$out"
+  '[ "$rc" = 0 ] && printf "%s" "$out" | grep -q "Flags:" && printf "%s" "$out" | grep -q -- "--allow-packages" && printf "%s" "$out" | grep -q -- "--image"' "$out"
 
 echo ""
 echo "agent install: $PASS passed, $FAIL failed"

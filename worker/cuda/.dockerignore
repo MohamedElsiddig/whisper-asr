@@ -1,5 +1,26 @@
-# Keep the 1.6 GB model cache and real transcripts out of the build context.
+# Build context = worker/cuda (Dockerfile.api).
+#
+# Never ship machine state: the agent-issued worker token (`.env` / `.env.bak`, written by the app's
+# `worker/agent/install.sh`), the 1.6 GB model cache, real transcripts, the built-in text model's GGUF
+# weights (#44), recordings and dashboard screenshots. `scripts/check_build_context.py` proves it.
+# A bare name matches one level (Docker matches the path relative to this folder), which is why the
+# nested `.env` needs its own line here too.
+
+.env
+.env.*
+**/.env
+**/.env.*
+**/*.env.bak
+
 models
 data
 audio
 shots
+**/*.gguf
+**/models
+**/data
+
+__pycache__
+**/__pycache__
+*.log
+**/*.log

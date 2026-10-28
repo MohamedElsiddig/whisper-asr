@@ -7,7 +7,9 @@ x-app: &app
     dockerfile: app/Dockerfile
     args:
       SKIP_WEB: ${SKIP_WEB:-0}
-  image: whisper-asr-app:latest
+  # Published app image (#50 S3): `APP_IMAGE` names the image to run, so a published tag can be pulled with
+  # `docker compose pull app` instead of built here. Unset = today's local build (`whisper-asr-app:latest`).
+  image: ${APP_IMAGE:-whisper-asr-app:latest}
   env_file: .env
   environment:
     HOST_HOME: ${HOME}

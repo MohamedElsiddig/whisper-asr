@@ -12,6 +12,10 @@
 #   --app URL          the app's own URL (the address the app printed in the command)
 #   --repo DIR         the checkout to install from (default: $PWD, then WHISPER_REPO, then ~/.whisper-asr)
 #   --port N           host port for the worker (default 9000)
+#   --image IMAGE      run a *published* worker image instead of the local one (`--image ghcr.io/you/
+#                      whisper-asr-api:1.0`; env WORKER_IMAGE). It is written to the worker's `.env` as
+#                      WORKER_IMAGE, pulled, and the container is started with --no-build. Required on a machine
+#                      that has no `whisper-asr-api:local` and no `whisper-asr:cuda` to build it from.
 #   --allow-packages   let this script install its own missing system packages; without it the exact
 #                      commands are printed and nothing outside the worker's folder is touched (50b)
 #   --uninstall        stop and remove what this script created; models, data and transcripts are kept
@@ -34,9 +38,9 @@
 #
 # Honest limits, stated here because the console says them too:
 #   * Plain HTTP on the LAN: the code and the worker token travel unencrypted. Nothing leaves your network.
-#   * The CUDA worker's image is built from `whisper-asr:cuda`, which is not distributed yet. If this machine has
-#     neither image, the run stops with that sentence instead of failing halfway (publishing the image is the
-#     next stage; until then `docker save` | `docker load`, or a checkout on the GPU box itself).
+#   * The local image `whisper-asr-api:local` is built from `whisper-asr:cuda`, which is not distributed, so a
+#     fresh machine cannot build it. Pass `--image <published worker image>` there; without it the run only
+#     works where one of the two local images already exists, and says so instead of failing halfway.
 #   * Docker itself is never installed here (it is a daemon, not a package to slip in): the command is printed
 #     and the run stops.
 #   * macOS runs the native MLX worker on the CPU when there is no NVIDIA GPU: about 1x realtime, not
@@ -72,6 +76,8 @@ APP=""
 REPO=""
 REPO_ARG=""
 PORT="$DEFAULT_PORT"
+IMAGE=${WORKER_IMAGE:-}    # #50 S3: a *published* worker image (empty = the local whisper-asr-api:local)
+IMAGE_REF_MAX=255          # a registry reference is far shorter; refuse a pasted blob before it reaches the .env
 WORKER_NAME_TAKEN=0        # 1 when an existing worker container/identity already publishes $PORT (update in place)
 
 usage() {
@@ -83,12 +89,23 @@ Runs on the OTHER machine; the app prints the one-line command that starts it:
 
   curl -fsSL http://<app>:8010/api/worker/install.sh | sh -s -- --code KITE-7M42 --app http://<app>:8010
 
+On a machine that has no whisper-asr-api:local (it cannot be built without whisper-asr:cuda), add the
+published image — there is nothing to build there:
+
+  curl -fsSL http://<app>:8010/api/worker/install.sh | sh -s -- --code KITE-7M42 --app http://<app>:8010 \
+    --image ghcr.io/you/whisper-asr-api:1.0
+
 Flags:
   --code CODE        the one-time code the app printed (single use, 30 minutes)
   --app URL          the app's own URL (the address the app printed in the command)
   --port N           host port for the worker (default 9000). Any other port also gets its own container and
                      compose project (whisper-asr-api-<port> / whisper-asr-<port>), so a worker already running
                      at :9000 is never adopted or replaced.
+  --image IMAGE      run a published worker image instead of the local one, e.g.
+                       --image ghcr.io/you/whisper-asr-api:1.0
+                     It is written into the worker's .env (WORKER_IMAGE), pulled, and started with --no-build.
+                     A machine that has neither whisper-asr-api:local nor whisper-asr:cuda needs this: it
+                     cannot build the local image. Also read from WORKER_IMAGE.
   --repo DIR         the checkout to install from (default: $PWD, WHISPER_REPO, then ~/.whisper-asr)
   --allow-packages   install this script's own missing system packages (off by default: the exact commands are
                      printed and nothing outside the worker's folder is touched)
@@ -143,6 +160,7 @@ while [ $# -gt 0 ]; do
     --app) [ $# -ge 2 ] || die "--app needs a value"; APP=$2; shift 2 ;;
     --repo) [ $# -ge 2 ] || die "--repo needs a value"; REPO_ARG=$2; shift 2 ;;
     --port) [ $# -ge 2 ] || die "--port needs a value"; PORT=$2; shift 2 ;;
+    --image) [ $# -ge 2 ] || die "--image needs a value"; IMAGE=$2; shift 2 ;;
     --allow-packages) ALLOW_PACKAGES=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --purge) PURGE=1; shift ;;
@@ -152,6 +170,19 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$PORT" in ''|*[!0-9]*) die "--port must be a number, not '$PORT'" ;; esac
+# #50 S3: --image lands in the worker's `.env` (one KEY=value line) and on a compose command line, so it is
+# validated here: registry/name/tag characters only, no quoting, no newline, no shell metacharacter. A bad value
+# is echoed back with anything but those characters removed.
+case "$IMAGE" in
+  "") ;;
+  *[!A-Za-z0-9._:/@-]*) bad_image=$(printf '%s' "$IMAGE" | tr -cd 'A-Za-z0-9._:/@-')
+    die "--image must be an image reference like ghcr.io/you/whisper-asr-api:1.0, not '$bad_image'" ;;
+  *[A-Za-z0-9]*) ;;
+  *) die "--image needs a registry/repository name, not '$IMAGE'" ;;
+esac
+if [ "${#IMAGE}" -gt "$IMAGE_REF_MAX" ]; then
+  die "--image is longer than $IMAGE_REF_MAX characters — that is not an image reference"
+fi
 case "$APP" in
   "") [ "$UNINSTALL" = 1 ] || die "--app is required (the address the app printed in the command)" ;;
   http://*|https://*) APP=${APP%/} ;;
@@ -392,6 +423,11 @@ check_linux() {
   if [ ! -f "$REPO/worker/cuda/docker-compose.yaml" ]; then
     fail "That checkout has no worker/cuda/docker-compose.yaml, so the CUDA worker can't be started from it — run the command from a full checkout of this repository."
   fi
+  # #50 S3: `--image` is only honoured by a compose file that reads WORKER_IMAGE. On an older checkout the pull
+  # would succeed and the container would still start the local image — say it here instead.
+  if [ -n "$IMAGE" ] && ! grep -q 'WORKER_IMAGE' "$REPO/worker/cuda/docker-compose.yaml" 2>/dev/null; then
+    fail "That checkout's worker/cuda/docker-compose.yaml is too old for --image (it never reads WORKER_IMAGE) — update the checkout (git pull), then run the command again."
+  fi
   note "Checkout: $REPO"
   identity_check
   require_disk "$REPO/worker/cuda"
@@ -417,6 +453,9 @@ check_mac() {
   fi
   note "Python $py"
   note "This Mac has no NVIDIA GPU: the worker runs on the CPU and is much slower (about 1x realtime)."
+  if [ -n "$IMAGE" ]; then
+    note "--image is ignored on this Mac: the native worker runs from the checkout, not from an image"
+  fi
   if ! detect_repo; then
     fail "No worker checkout found here — this stage needs one: clone or copy the repository onto that Mac, then run the command again (or pass --repo DIR)."
   fi
@@ -442,7 +481,13 @@ write_linux_env() {  # the compose env, next to the compose file (that is where 
 WORKER_TOKEN=$token
 WORKER_PORT=$PORT
 WORKER_NAME=$env_name
-WORKER_PROJECT=$env_project
+WORKER_PROJECT=$env_project"
+  if [ -n "$IMAGE" ]; then
+    # #50 S3: read by worker/cuda/docker-compose.yaml as `image: ${WORKER_IMAGE:-whisper-asr-api:local}`.
+    content="$content
+WORKER_IMAGE=$IMAGE"
+  fi
+  content="$content
 # 0.0.0.0: the app reaches this worker from another machine (the token, not the bind, protects the port).
 WHISPER_BIND=0.0.0.0
 WORKER_HOST_BIND=0.0.0.0"
@@ -456,7 +501,11 @@ WORKER_HOST_BIND=0.0.0.0"
     note "Kept the existing $env_file as .env.bak (it was not written by this agent)"
   fi
   if [ "$DRY" = 1 ]; then
-    say "+ write $env_file (mode 600: WORKER_TOKEN=<issued>, WORKER_PORT=$PORT, WORKER_NAME=$env_name)"
+    if [ -n "$IMAGE" ]; then
+      say "+ write $env_file (mode 600: WORKER_TOKEN=<issued>, WORKER_PORT=$PORT, WORKER_NAME=$env_name, WORKER_IMAGE=$IMAGE)"
+    else
+      say "+ write $env_file (mode 600: WORKER_TOKEN=<issued>, WORKER_PORT=$PORT, WORKER_NAME=$env_name)"
+    fi
     return 0
   fi
   old_umask=$(umask)
@@ -497,14 +546,31 @@ health_ok() {  # the worker answers /health *with* the issued token
   [ "$h_code" = 200 ]
 }
 
+image_present() {  # image-ref: is it already on this machine?
+  docker image inspect "$1" >/dev/null 2>&1
+}
+
 start_linux() {
   compose="$REPO/worker/cuda/docker-compose.yaml"
-  if ! docker image inspect whisper-asr-api:local >/dev/null 2>&1; then
-    if docker image inspect whisper-asr:cuda >/dev/null 2>&1; then
+  if [ -n "$IMAGE" ]; then
+    # #50 S3: a published image. Never build here: this machine may have no whisper-asr:cuda, and a compose build
+    # would quietly replace the published image with a locally built one. Pull first (the image tag in the .env
+    # is what compose resolves), then start without building.
+    note "Image: $IMAGE (published — pulled, not built here)"
+    if ! run docker compose -f "$compose" pull whisper-asr-api; then
+      fail "Couldn't pull the worker image $IMAGE — check the name and tag, and that this machine can reach its registry (docker login if it is private), then run the command again."
+    fi
+    run docker compose -f "$compose" up -d --no-build
+    note "Container started from $IMAGE"
+    return 0
+  fi
+  note "No --image given: this run uses whisper-asr-api:local, which a fresh machine can't build (it needs the undistributed whisper-asr:cuda) — pass --image <published worker image> there."
+  if ! image_present whisper-asr-api:local; then
+    if image_present whisper-asr:cuda; then
       note "Building the worker image (first run: several minutes)"
       run docker compose -f "$compose" build whisper-asr-api
     else
-      fail "The worker image isn't on that machine and can't be built here — this build can't download whisper-asr:cuda yet: copy it over (docker save | docker load) or run the agent on the GPU machine itself, then try again."
+      fail "The worker image isn't on that machine and can't be built here — pass --image <published worker image> (or copy whisper-asr:cuda / whisper-asr-api:local over with docker save | docker load), then run the command again."
     fi
   fi
   run docker compose -f "$compose" up -d
@@ -691,7 +757,12 @@ do_uninstall() {
   fi
   if [ "$OS" = Linux ]; then
     compose="$REPO/worker/cuda/docker-compose.yaml"
-    if has docker && docker image inspect whisper-asr-api:local >/dev/null 2>&1; then
+    have_image=0
+    if has docker; then
+      image_present whisper-asr-api:local && have_image=1
+      if [ "$have_image" = 0 ] && [ -n "$IMAGE" ]; then image_present "$IMAGE" && have_image=1; fi
+    fi
+    if [ "$have_image" = 1 ]; then
       run docker compose -f "$compose" down || say "Couldn't stop the container; remove it by hand if it is still up."
     fi
     env_file="$REPO/worker/cuda/.env"

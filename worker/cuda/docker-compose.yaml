@@ -4,9 +4,15 @@
 #
 # All paths/ports are overridable so this can run from any checkout and next to other services:
 #   WORKER_PORT   host port (default 9000)
+#   WORKER_IMAGE  the image to run (default whisper-asr-api:local, built here from whisper-asr:cuda)
 #   MODELS_DIR    faster-whisper cache, 1.6 GB (default ./models — git-ignored)
 #   DATA_DIR      jobs.jsonl + uploads (default ./data — git-ignored, holds real transcripts)
 #   WORKER_NAME   container name (default whisper-asr-api)
+#
+# WORKER_IMAGE (#50 S3): `worker/agent/install.sh --image <repo/name:tag>` writes it into this folder's `.env`
+# and then runs `docker compose pull` + `up -d --no-build`, so a machine that cannot build from whisper-asr:cuda
+# runs a published image instead. Left unset nothing changes on this machine: `whisper-asr-api:local` is used and
+# `docker compose up -d` still builds it from whisper-asr:cuda when it is missing.
 #
 # The built-in clean-up / translation model (#44) keeps its GGUF weights in $MODELS_DIR/text, so they
 # survive an image rebuild; the runtime (llama.cpp) is inside the image, never on the host.
@@ -28,7 +34,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.api
-    image: whisper-asr-api:local
+    image: ${WORKER_IMAGE:-whisper-asr-api:local}
     container_name: ${WORKER_NAME:-whisper-asr-api}
     restart: unless-stopped
 

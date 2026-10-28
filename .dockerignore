@@ -1,3 +1,14 @@
+# Build context = the repository root (docker-compose.yml: build.context = ., Dockerfile app/Dockerfile).
+#
+# Nothing secret and nothing large may leave this machine: no `.env` (the app's or the worker's token file),
+# no model weights / cache, no recordings or transcripts, no generated output. A remote builder uploads this
+# whole context, so an ignore rule is a privacy boundary, not a size optimisation.
+# `scripts/check_build_context.py` proves these rules by building a sentinel context — add a line there when
+# you add a path here.
+#
+# NOTE: Docker matches these patterns against the path *relative to the context root* with Go's
+# filepath.Match rules, so a bare `.env` only covers the ROOT `.env`. Anything nested needs `**/`.
+
 **/node_modules
 **/__pycache__
 **/.pytest_cache
@@ -5,10 +16,24 @@
 web/dist
 run
 design
-.env
 qa
-# the CUDA worker's cache/transcripts live in the tree on a Linux host: never send 1.6 GB to the daemon
+
+# Secrets and machine state (never baked into an image):
+.env
+**/.env
+**/.env.*
+!**/.env.example
+**/*.env.bak
+
+# Model weights: the built-in text model (#44) keeps its GGUFs in the mounted cache, never in the image.
+**/*.gguf
+
+# The CUDA worker's cache/transcripts live in the tree on a Linux host: never send 1.6 GB to the daemon.
 worker/cuda/models
 worker/cuda/data
 worker/cuda/audio
 worker/cuda/shots
+
+# Machine-local folders that must never follow a checkout:
+Downloads
+**/Downloads
