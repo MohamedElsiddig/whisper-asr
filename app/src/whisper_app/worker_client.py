@@ -62,6 +62,18 @@ class WorkerStatusError(WorkerError):
 MODEL_REMOVE_FIELDS = ("disk_mb", "can_remove", "remove_blocked_reason", "remove_reason")
 
 
+def _text_strict_or_raise(status: int, body: dict) -> dict:
+    """#49: the answer to one `/text/custom/*` call, with **every** >= 400 kept as a `WorkerStatusError`.
+
+    The built-in's `_text_or_raise` turns a 409 into `WorkerBusy` (busy = retry later, nothing else to say).
+    A custom-model 409 is a *named* refusal — a cap, a model still in memory, a download in flight — so the
+    card needs the worker's own `code` and sentence, and the app maps the status itself. A 404/503 **without**
+    a `code` is not a refusal at all: it is a worker from before #49, which has no such route."""
+    if status >= 400:
+        raise WorkerStatusError(f"worker {status}: {body.get('error', '')}", status, body)
+    return body
+
+
 class TranscriptionWorker(Protocol):
     async def health(self) -> dict: ...
     async def set_config(self, idle_unload_min: float) -> dict: ...
@@ -78,6 +90,9 @@ class TranscriptionWorker(Protocol):
     async def text_unload(self) -> dict: ...
     async def text_context(self, n_ctx: int, model: str | None = None) -> dict: ...
     async def text_delete(self, model_id: str | None = None) -> dict: ...
+    async def text_custom_inspect(self, repo: str, revision: str | None = None) -> dict: ...
+    async def text_custom_add(self, body: dict) -> tuple[int, dict]: ...
+    async def text_custom_delete(self, model_id: str) -> dict: ...
     async def aclose(self) -> None: ...
 
 
@@ -231,6 +246,35 @@ class WorkerClient:
                                                 json={"model_id": model_id} if model_id else {},
                                                 timeout=httpx.Timeout(15.0))
         return self._text_or_raise(status, body)
+
+    # --- #49: custom GGUF models from Hugging Face (the worker fetches and verifies them) ---
+    async def text_custom_inspect(self, repo: str, revision: str | None = None) -> dict:
+        """`POST /text/custom/inspect`: resolve a repository (id or huggingface.co URL) and list its
+        single-file GGUFs — nothing is downloaded. Reading a big repo's tree and GGUF headers takes a while,
+        so this is the one text route with a 60 s budget. The worker's own 422/404/409/502 passes through."""
+        payload = {"repo": repo}
+        if revision:
+            payload["revision"] = revision
+        status, body = await self._text_request("POST", "/text/custom/inspect", json=payload,
+                                                timeout=httpx.Timeout(60.0, connect=5.0))
+        return _text_strict_or_raise(status, body)
+
+    async def text_custom_add(self, body: dict) -> tuple[int, dict]:
+        """`POST /text/custom/model`: register one file and start its download. Answers `(status, body)`:
+        **202** when a download really started, **200** when the entry already existed, another download is
+        running (`warning: "Wait for the download to finish."`) or this worker already refused one for it
+        (`warning`: that sentence) — the app keeps the distinction, so the card knows whether to show a
+        progress line. A licence, architecture or cap refusal is 422/409 with the worker's own sentence."""
+        status, out = await self._text_request("POST", "/text/custom/model", json=body,
+                                               timeout=httpx.Timeout(180.0, connect=5.0))
+        return status, _text_strict_or_raise(status, out)
+
+    async def text_custom_delete(self, model_id: str) -> dict:
+        """`DELETE /text/custom/model`: drop the entry (`Remove from list`). The worker answers 409 while the
+        model is in memory, downloading, or still on disk (`Remove it from disk first.`)."""
+        status, body = await self._text_request("DELETE", "/text/custom/model", params={"model": model_id},
+                                                timeout=httpx.Timeout(30.0))
+        return _text_strict_or_raise(status, body)
 
     async def _text_request(self, method: str, path: str, **kw) -> tuple[int, dict]:
         """Return (status, body) instead of raising on >=400, so the caller can pass the worker's own code and
@@ -641,6 +685,52 @@ class OpenAICompatWorker:
                              json={"model_id": model_id} if model_id else {}, auth=False,
                              timeout=httpx.Timeout(15.0))
         return self._text_result(r)
+
+    # --- #49: custom GGUF models — the same `/text/custom/*` routes, kept for parity with the block above ---
+    async def text_custom_inspect(self, repo: str, revision: str | None = None) -> dict:
+        payload = {"repo": repo}
+        if revision:
+            payload["revision"] = revision
+        status, body = await self._text_custom_request(
+            "POST", "/text/custom/inspect", json=payload, timeout=httpx.Timeout(60.0, connect=5.0))
+        return _text_strict_or_raise(status, body)
+
+    async def text_custom_add(self, body: dict) -> tuple[int, dict]:
+        """202 = the download really started, 200 = already in the list / another download running
+        (`warning`). The app keeps that distinction (see `WorkerClient.text_custom_add`)."""
+        status, out = await self._text_custom_request(
+            "POST", "/text/custom/model", json=body, timeout=httpx.Timeout(180.0, connect=5.0))
+        return status, _text_strict_or_raise(status, out)
+
+    async def text_custom_delete(self, model_id: str) -> dict:
+        status, body = await self._text_custom_request(
+            "DELETE", "/text/custom/model", params={"model": model_id}, timeout=httpx.Timeout(30.0))
+        return _text_strict_or_raise(status, body)
+
+    async def _text_custom_request(self, method: str, path: str, **kw) -> tuple[int, dict]:
+        """One `/text/custom/*` call, like `_send` plus one difference: a **read timeout** is `WorkerTimeout`,
+        not a lost connection — reading a big repository's tree and GGUF headers legitimately takes a while,
+        and the app answers 504 ("try again") instead of 503 ("the worker is not answering")."""
+        try:
+            r = await self._client.request(method, self._origin() + path, **kw)
+        except httpx.ReadTimeout as e:
+            raise WorkerTimeout(f"{self.base_url}{path} timed out") from e
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            raise WorkerOffline(f"unreachable at {self.base_url}: {type(e).__name__}") from e
+        except httpx.TransportError as e:
+            raise WorkerOffline(f"connection to {self.base_url} lost: {type(e).__name__}") from e
+        if r.status_code == 401:
+            raise WorkerAuthError(f"{self.base_url} rejected the token (401)")
+        return r.status_code, self._text_body(r)
+
+    @staticmethod
+    def _text_body(r: httpx.Response) -> dict:
+        """The JSON body of one text route, as a dict — the strict helper needs the worker's own `code`."""
+        try:
+            body = r.json()
+        except ValueError:
+            body = {"error": r.text[:300]}
+        return body if isinstance(body, dict) else {"error": str(body)[:300]}
 
     async def detect(self, pcm_path: str, start_byte: int, length: int, model: str | None = None) -> dict:
         """Transcribe the window with verbose_json and no prompt, and read `language` (no probability)."""

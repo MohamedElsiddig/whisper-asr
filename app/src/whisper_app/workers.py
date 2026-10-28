@@ -309,6 +309,17 @@ class NoWorker:
     async def text_delete(self, *a, **kw) -> dict:
         raise WorkerOffline(self.reason)
 
+    # #49: the custom-model routes. A pool with no worker row would otherwise answer the card with an
+    # AttributeError (a 500); every call has to fail as "not reachable" like its siblings.
+    async def text_custom_inspect(self, *a, **kw) -> dict:
+        raise WorkerOffline(self.reason)
+
+    async def text_custom_add(self, *a, **kw) -> tuple[int, dict]:
+        raise WorkerOffline(self.reason)
+
+    async def text_custom_delete(self, *a, **kw) -> dict:
+        raise WorkerOffline(self.reason)
+
     async def aclose(self) -> None:
         pass
 

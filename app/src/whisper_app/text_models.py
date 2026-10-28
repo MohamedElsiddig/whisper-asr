@@ -35,7 +35,7 @@ import httpx
 
 from .ids import now_iso
 from .providers import ProviderError, ProviderNeedsKey, ProviderStore
-from .worker_client import WorkerBusy, WorkerError, WorkerStatusError
+from .worker_client import WorkerBusy, WorkerError, WorkerOffline, WorkerStatusError, WorkerTimeout
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +57,24 @@ BUILTIN_DOWNLOAD_FIRST = "Download the built-in clean-up model first (System →
 BUILTIN_NO_DOWNLOAD = ("This worker can't download the built-in model — copy it into the worker's models folder "
                        "and restart the worker.")
 BUILTIN_RUNTIME = "The worker cannot run a built-in clean-up model right now (its runtime is not installed)."
+# #49: custom GGUF models from Hugging Face. Two app sentences the card renders as they are; a worker that
+# has no `/text/custom/*` route answers a bare 404/503 (no `code`), which is the first one.
+CUSTOM_NO_ROUTE = "Custom models need a worker update — update the worker to add models."
+CUSTOM_TIMEOUT = "The worker took too long to read the repository — try again."
+# #49/W2: the licence tick is consent, so it is checked as `is True` — never coerced (a `"false"` string is
+# truthy, and a `bool(...)` there would record consent the owner never gave). The HTTP boundary already takes
+# a `StrictBool`; this is the service's own guard, and the card cannot reach it (its primary is disabled).
+CUSTOM_LICENCE_REQUIRED = "licence_ack must be true"
+# #49: the app's bounds on what it forwards. What the values *mean* — an id or a huggingface.co URL, a
+# `/tree/<rev>` suffix — and every size/licence/checksum rule stays in the worker. `file` and `revision` are
+# deliberately looser than the worker's own limits (a 200-byte file name, a 200-character revision), so the
+# app never refuses a value the worker would accept (W3: a sub-folder file, a long branch name).
+CUSTOM_REPO_CHARS = 512
+CUSTOM_FILE_CHARS = 256
+CUSTOM_REVISION_CHARS = 256
+MODEL_KEY_CHARS = 64         # a model key or a custom id (`custom-<slug>-<sha8>` is ~34 characters)
+# A custom model's id: `custom-<slug>-<sha256[:8]>` (~34 characters), the worker's own `key` for the row.
+CUSTOM_KEY_RE = re.compile(r"^custom-[a-z0-9._-]{1,48}-[0-9a-f]{8}$")
 # #47: the rows (and their keys) come from the worker's registry — the app no longer names a model pair.
 # These are only the **saved** values an older app could have written; each migrates to the registry's
 # DEFAULT_ID (`3.5-2b`, owner answer Q3), persisted once so the choice never points at a row that is gone.
@@ -223,6 +241,68 @@ def _error_payload(body: dict) -> dict:
     return out
 
 
+def _custom_block(raw) -> dict:
+    """#49: the worker's custom-model budget, forwarded — never recomputed here (the caps are the worker's).
+
+    A worker from before #49 (or the native Mac worker, which has no download route at all) publishes no
+    block: `supported: false` with zeroes, so the card hides `Add model…` instead of guessing at the caps.
+    `supported` is a real boolean on the wire, so it is read as `is True` (a `"false"` string must not read
+    as support), and the architecture list only from a list. `warning` is the app's own transient field: the
+    sentence the last add answered with (null everywhere else — it is never stored)."""
+    raw = raw if isinstance(raw, dict) else {}
+    arches = raw.get("supported_architectures")
+    return {
+        "supported": raw.get("supported") is True,
+        "used_mb": _int_or(raw.get("used_mb"), 0),
+        "total_mb": _int_or(raw.get("total_mb"), 0),
+        "models": _int_or(raw.get("models"), 0),
+        "max_models": _int_or(raw.get("max_models"), 0),
+        "max_file_mb": _int_or(raw.get("max_file_mb"), 0),
+        "free_disk_mb": _int_or_none(raw.get("free_disk_mb")),
+        "supported_architectures": [a for a in arches if isinstance(a, str) and a.strip()]
+        if isinstance(arches, list) else [],
+        "warning": None,
+    }
+
+
+def _check_custom_text(value, name: str, limit: int) -> str:
+    """One forwarded value (the repository, the file, the revision): trimmed, never empty, never over the
+    worker's own limit. What the value *means* — an id, a URL, a `/tree/<rev>` suffix — is the worker's job."""
+    if not isinstance(value, str):
+        raise TextModelError(422, f"{name} must be a string")
+    value = value.strip()
+    if not value:
+        raise TextModelError(422, f"{name} is required")
+    if len(value) > limit:
+        raise TextModelError(422, f"{name} must be at most {limit} characters")
+    return value
+
+
+def _check_custom_source(source) -> str:
+    """#49a: Hugging Face is the only source in v1 (`ModelScope` is a `Coming soon` card). The app refuses
+    anything else here rather than forwarding a source the worker cannot have an adapter for."""
+    if source is None:
+        return "hf"
+    if not isinstance(source, str) or source.strip().lower() != "hf":
+        raise TextModelError(422, "source must be hf")
+    return "hf"
+
+
+def _custom_error(e: WorkerStatusError) -> TextModelError:
+    """A custom-model call the worker refused (#49): the worker's own status, `code` and sentence.
+
+    One mapping is the app's: a **404/503 without a `code`** is not a refusal at all — it is a worker from
+    before #49, which has no `/text/custom/*` route (FastAPI answers a bare `{"detail": "Not Found"}`), so
+    the card says to update the worker instead of claiming a repository is missing."""
+    status, body = e.status, e.body
+    code = _text_or_none(body.get("code"))
+    if status in (404, 503) and code is None:
+        return TextModelError(409, CUSTOM_NO_ROUTE)
+    message = (_text_or_none(body.get("error")) or _text_or_none(body.get("message"))
+               or _text_or_none(body.get("detail")) or str(e))
+    return TextModelError(status, message, {"code": code} if code else None)
+
+
 def _models_from_payload(data) -> list[dict]:
     """OpenAI-format `{data: [{id, ...}]}` (LM Studio, Ollama) -> [{id, name, context_tokens, loaded}]."""
     items = data.get("data", data.get("models", [])) if isinstance(data, dict) else data
@@ -244,7 +324,7 @@ class TextModelService:
     def __init__(self, settings_fn, providers: ProviderStore, clients, *, write_setting, read_setting=None,
                  builtin_fn=None, builtin_state=None, builtin_info=None, builtin_block=None,
                  builtin_action=None, builtin_context=None, builtin_refresh=None, http_transport=None,
-                 clock=time.monotonic):
+                 custom_inspect=None, custom_add=None, custom_remove=None, clock=time.monotonic):
         """`settings_fn` -> the runtime settings dict; `write_setting(key, value)` / `read_setting(key, default)`
         persist/read one setting (the per-source base URLs live under `text_model_base_urls`);
         `clients` = ProviderClients (cloud only).
@@ -259,7 +339,12 @@ class TextModelService:
         fit against — a hook that predates it is still called with `n_ctx` alone when nothing is saved.
         `builtin_state()` -> (available, reason) for when there is **no block at all** (worker offline, or a
         worker that predates the block); `builtin_info()` -> the selected model, for the clean-up's display
-        row. `http_transport` is the httpx transport for the local sources (tests inject a mock)."""
+        row. `http_transport` is the httpx transport for the local sources (tests inject a mock).
+
+        #49: `custom_inspect(repo, revision=)` / `custom_add(body)` / `custom_remove(model_id)` are the three
+        worker routes for a custom GGUF from Hugging Face; the worker downloads, verifies and stores it, and
+        the app only forwards. `custom_add` answers `(status, body)` so the app can keep the worker's 202
+        ("a download started") versus 200 ("already in the list" / "another download is running")."""
         self.settings_fn = settings_fn
         self.write_setting = write_setting
         self.read_setting = read_setting
@@ -272,6 +357,9 @@ class TextModelService:
         self.builtin_action_fn = builtin_action
         self.builtin_context_fn = builtin_context
         self.builtin_refresh = builtin_refresh
+        self.custom_inspect_fn = custom_inspect
+        self.custom_add_fn = custom_add
+        self.custom_remove_fn = custom_remove
         self.http_transport = http_transport
         self.clock = clock
         self._cache: dict[tuple, tuple[float, dict]] = {}
@@ -519,6 +607,9 @@ class TextModelService:
             # `allowed` is the worker's own verdict on this card; absent = a worker from before it existed.
             allowed = raw.get("allowed") if isinstance(raw.get("allowed"), bool) else None
             dl = raw.get("download") if isinstance(raw.get("download"), dict) else {}
+            # #49: a custom row is a normal row plus its provenance (repo, the commit it was pinned to, its
+            # licence and architecture). `group` is the worker's word; the app never derives it differently.
+            is_custom = bool(raw.get("custom")) or raw.get("group") == "custom"
             models.append({
                 "id": raw["id"], "label": label, "key": key, "default": bool(raw.get("default")),
                 "quant": _text_or_none(raw.get("quant")),
@@ -548,7 +639,28 @@ class TextModelService:
                    if allowed is False else {}),
                 # #47/Q2 = A: a row this card has no pass for is still **selectable** (an explicit pick is the
                 # owner's call) — the card shows the warning, the backend never refuses the choice.
-                "unverified_on_card": allowed is False,
+                # #49: a custom row is `unverified_on_card` even on a card that can hold it — nothing has
+                # measured it here (its peak is an estimate, its KV slope unknown), so the card says so. The
+                # worker's own flag wins when it sends one.
+                "unverified_on_card": (raw["unverified_on_card"]
+                                       if isinstance(raw.get("unverified_on_card"), bool)
+                                       else (allowed is False or is_custom)),
+                # #49: which list the row belongs to (`Custom` is a group in the same `<select>`), and the
+                # provenance a custom row adds. `blocked_reason` is the worker's own sentence for a file it
+                # would refuse (too big, split, unsupported architecture) — the app never writes one.
+                "custom": is_custom,
+                "group": "custom" if is_custom else "builtin",
+                "repo": _text_or_none(raw.get("repo")),
+                "revision": _text_or_none(raw.get("revision")),
+                "licence_name": _text_or_none(raw.get("licence_name")),
+                "licence_url": _text_or_none(raw.get("licence_url")),
+                "arch": _text_or_none(raw.get("arch")),
+                "context_length": _int_or_none(raw.get("context_length")),
+                "blocked_reason": _text_or_none(raw.get("blocked_reason")),
+                # 49c: the figure above is an estimate until the first real load measures it, and for a
+                # hybrid architecture llama.cpp's KV cost is not derivable at all (`vram_unknown`).
+                "vram_estimated": bool(raw.get("vram_estimated")),
+                "vram_unknown": bool(raw.get("vram_unknown")),
             })
         keys = {m["key"] for m in models}
         default = next((m for m in models if m["default"]), models[0] if models else None)
@@ -617,6 +729,9 @@ class TextModelService:
                  "active": bool(o.get("active"))}
                 for o in block.get("context_options") or [] if isinstance(o, dict)],
             "models": models,
+            # #49: the custom-model budget and whether this worker can add one at all (`supported: false`
+            # for a Mac or a worker from before #49 — the card then hides `Add model…`).
+            "custom": _custom_block(block.get("custom")),
             "model": chosen,
             # W3: a saved key this worker no longer offers. The card can render it without parsing a sentence,
             # and both the readiness check and an automatic clean-up refuse instead of running another model.
@@ -651,7 +766,8 @@ class TextModelService:
             "n_ctx": None, "n_ctx_min": BUILTIN_CTX_MIN, "n_ctx_max": BUILTIN_CTX_MAX,
             "n_ctx_step": BUILTIN_CTX_STEP, "max_fitting_n_ctx": None,
             "n_ctx_saved": saved["n_ctx"], "context_options": [],
-            "models": [], "model": saved["model"], "migrated_from": saved.get("migrated_from"),
+            "models": [], "custom": _custom_block(None),
+            "model": saved["model"], "migrated_from": saved.get("migrated_from"),
             # no block = no rows to compare the saved key against: "missing" would be a guess, so it is False
             # and `reason` (offline / no block) is the honest answer.
             "model_missing": False,
@@ -739,6 +855,105 @@ class TextModelService:
             except Exception:                  # a stale snapshot is better than a failed action
                 log.warning("could not refresh the worker health after %s", action, exc_info=True)
         return self.state()
+
+    # ---------------------------------------------------------------- #49: custom models (worker-owned)
+    def custom_supported(self) -> bool:
+        """Can this worker add a custom GGUF at all? Its own `custom` block says so: a Mac (no download route)
+        and a worker from before #49 publish none, so the card hides `Add model…` instead of offering a route
+        that answers 404."""
+        return bool(self.builtin().get("custom", {}).get("supported"))
+
+    async def custom_inspect(self, repo, revision=None, source=None) -> dict:
+        """POST /api/textmodel/custom/inspect (49b): resolve `repo` and list its single-file GGUFs.
+
+        Nothing is downloaded, nothing is saved. The worker's payload is forwarded field for field — the
+        licence, the sizes, each file's sha256 and its `blocked_reason` are its own facts, never re-derived
+        here. `repo` may be an id (`owner/name`) or a `huggingface.co` URL (with an optional `/tree/<rev>`):
+        the worker normalises and pins it."""
+        repo = _check_custom_text(repo, "repo", CUSTOM_REPO_CHARS)
+        revision = _check_custom_text(revision, "revision", CUSTOM_REVISION_CHARS) if revision else None
+        _check_custom_source(source)
+        self._require_custom()                 # the request is valid; this worker just has no such route
+        return await self._custom_call(self.custom_inspect_fn, repo, revision=revision)
+
+    async def custom_add(self, repo, file, revision=None, licence_ack=False, source=None) -> tuple[int, dict]:
+        """POST /api/textmodel/custom/model (49c/49d/49f): add the chosen file, start its download and answer
+        with the refreshed state.
+
+        Answers **`(status, state)`**: 202 only when the worker really started a download, else 200 — the
+        worker's own distinction (already in the list, another download running, or a refusal it remembers).
+        Its `warning` sentence rides along in `builtin.custom.warning`, so the card can say why no progress
+        line appeared (`Wait for the download to finish.`). It is not stored: a later `GET` answers null.
+
+        The licence tick, the caps (12 GiB per file / 24 GiB total / 5 models), the architecture and the
+        checksum are the **worker's** decisions. 49/Q3: adding a model never selects it — nothing here writes
+        `builtin_model`, the new row is simply selectable. `licence_ack` is consent, so it must be exactly
+        `True` (W2) and is forwarded as given."""
+        repo = _check_custom_text(repo, "repo", CUSTOM_REPO_CHARS)
+        file = _check_custom_text(file, "file", CUSTOM_FILE_CHARS)
+        revision = _check_custom_text(revision, "revision", CUSTOM_REVISION_CHARS) if revision else None
+        if licence_ack is not True:
+            raise TextModelError(422, CUSTOM_LICENCE_REQUIRED)
+        self._require_custom()
+        body = {"source": _check_custom_source(source), "repo": repo, "file": file, "licence_ack": True}
+        if revision:
+            body["revision"] = revision
+        status, out = await self._custom_call(self.custom_add_fn, body)
+        await self._refresh_after_custom("add")
+        state = self.state()
+        state["builtin"]["custom"] = {**state["builtin"]["custom"],
+                                      "warning": _text_or_none(out.get("warning"))}
+        return (202 if status == 202 else 200), state
+
+    async def custom_remove(self, model) -> dict:
+        """DELETE /api/textmodel/custom/model (49e): `Remove from list` — drops the entry, never the file
+        (`DELETE /api/textmodel/builtin/model` is `Remove from disk`). The worker refuses 409 while the model
+        is in memory, downloading, or still on disk, and 400 an id it does not know."""
+        model = _check_custom_text(model, "model", MODEL_KEY_CHARS)
+        self._require_custom()
+        await self._custom_call(self.custom_remove_fn, model)
+        await self._refresh_after_custom("remove")
+        return self.state()
+
+    def _require_custom(self) -> None:
+        """#49: a worker that **answered /health** and publishes no `custom` support (the Mac, or a worker from
+        before #49) is refused with the update sentence before the request, exactly as its own missing route
+        would be. No block at all means no worker (or one that is not answering) — that is the client's
+        `WorkerOffline` and the 503 "The worker is not answering…", not this. The input has already been
+        validated, so a malformed request is still a 422 rather than a 409 about the worker."""
+        if self._block() is not None and not self.custom_supported():
+            raise TextModelError(409, CUSTOM_NO_ROUTE)
+
+    async def _custom_call(self, fn, *args, **kwargs):
+        """One worker route for a custom model, with the four answers the card renders (#49): a worker with no
+        such route (409, `Custom models need a worker update…`), a read timeout (504, `The worker took too
+        long to read the repository — try again.`), an unreachable worker (503, the Built-in offline sentence),
+        and every other status/sentence/code exactly as the worker sent it. Returns whatever the hook returns
+        (`custom_add`'s hook answers `(status, body)`)."""
+        if fn is None:
+            raise TextModelError(409, CUSTOM_NO_ROUTE)
+        try:
+            return await fn(*args, **kwargs)
+        except WorkerTimeout as e:
+            raise TextModelError(504, CUSTOM_TIMEOUT) from e
+        except WorkerOffline as e:
+            raise TextModelError(503, BUILTIN_OFFLINE) from e
+        except WorkerStatusError as e:
+            raise _custom_error(e) from e
+        except WorkerBusy as e:
+            raise TextModelError(409, str(e)) from e
+        except WorkerError as e:
+            raise TextModelError(502, str(e)) from e
+
+    async def _refresh_after_custom(self, action: str) -> None:
+        """Answer with the post-action state: re-read the worker's /health first (the new row and its download
+        live there). A stale snapshot is better than a failed action, so a refresh error is only logged."""
+        if self.builtin_refresh is None:
+            return
+        try:
+            await self.builtin_refresh()
+        except Exception:
+            log.warning("could not refresh the worker health after a custom model %s", action, exc_info=True)
 
     def sources(self) -> list[dict]:
         """The four source buttons with their at-a-glance state. No request: Built-in comes from the default
@@ -842,6 +1057,8 @@ class TextModelService:
                 # #47: any key the worker publishes. With no block to check against (worker offline, or a
                 # worker from before #47) a registry-shaped key — or an old name, which migrates on read — is
                 # accepted; that is the only honest answer without a registry to compare with.
+                # #49: a custom row's key is its own id (`custom-<slug>-<sha8>`, ~34 characters), accepted the
+                # same way — against the published rows when there is a block, by shape when there is not.
                 block = self._block()
                 if block is not None:
                     card = self._builtin_from_block(block, builtin)
@@ -849,7 +1066,8 @@ class TextModelService:
                         offered = ", ".join(m["key"] for m in card["models"]) or "none"
                         raise TextModelError(
                             422, f"this worker does not offer a {value} model; it offers {offered}")
-                elif not (BUILTIN_KEY_RE.match(value) or value in BUILTIN_LEGACY_KEYS):
+                elif not (BUILTIN_KEY_RE.match(value) or CUSTOM_KEY_RE.match(value)
+                          or value in BUILTIN_LEGACY_KEYS):
                     raise TextModelError(422, "builtin_model must be a model key like 3.5-2b, or null")
                 # a row this card cannot hold is still kept as the choice (#47/Q2 = A): the state's
                 # `disabled_reason`/`unverified_on_card` say so, and the card shows the warning. It is never
@@ -947,6 +1165,13 @@ class TextModelService:
             if e.status in (404, 405):
                 # a worker from before /text/context: keep the preference, apply it once the worker is updated
                 log.warning("this worker has no /text/context route; the context preference is saved only")
+                return None
+            if e.status == 409 and e.body.get("code") == "context_unknown":
+                # #49/W4: a custom row whose VRAM this worker cannot cost (a hybrid SSM GGUF). The context is
+                # still the owner's preference and is stored; `context_pending` says it is not applied. A
+                # **real** 409 (busy, in memory) has no `code` and stays a failure below.
+                log.warning("this worker cannot cost the context of a custom model (%s); the preference is "
+                            "saved only", e.body.get("model") or "model")
                 return None
             status = e.status if e.status in (400, 409, 413, 500, 503, 507) else 502
             message = e.body.get("message") or e.body.get("error") or str(e)

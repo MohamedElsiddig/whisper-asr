@@ -279,7 +279,7 @@ Extends the #47 `builtin.models[]` row shape with `custom: true`, `licence`, `re
 |---|---|---|
 | `POST /api/textmodel/custom/inspect` `{source:"hf", repo}` | validate + list | `{repo, revision, licence:{id,name,url}, files:[{name,size,quant,arch,context,single,blocked_reason}], disk:{used_mb,total_mb,models}}` — 422/404 with the verbatim sentences |
 | `POST /api/textmodel/custom/model` `{source, repo, file, revision, licence_ack:true}` | add + start the download | the same `builtin` block the card already polls |
-| `DELETE /api/textmodel/custom/model?id=` | `Remove from list` / after `Remove from disk` | the `builtin` block |
+| `DELETE /api/textmodel/custom/model?model=<id>` | `Remove from list` / after `Remove from disk` | the `builtin` block |
 | existing `/builtin/download`, `/builtin/download/cancel`, `/builtin/model`, `/builtin/unload` | download / stop / remove the file / free VRAM | unchanged |
 
 The added model's id is `custom-<slug>-<sha256[:8]>` (stable across renames); the card's `<select>` value is that

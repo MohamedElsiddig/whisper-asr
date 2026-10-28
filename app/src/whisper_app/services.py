@@ -120,7 +120,9 @@ class Services:
             builtin_fn=self._builtin_text_generate, builtin_state=self._builtin_text_state,
             builtin_info=self._builtin_text_info, builtin_block=self._builtin_text_block,
             builtin_action=self._builtin_text_action, builtin_context=self._builtin_text_context,
-            builtin_refresh=self._refresh_worker_health)
+            builtin_refresh=self._refresh_worker_health,
+            custom_inspect=self._text_custom_inspect, custom_add=self._text_custom_add,
+            custom_remove=self._text_custom_delete)
         self.cleanup = CleanupService(self.db, self.store, self.text_models, self.runner.publish)
         self.store.cleanup = self.cleanup
         # P3.8 S6: saved line edits — the stored text, the search index, learning and the clean-up's stale mark.
@@ -394,6 +396,21 @@ class Services:
         """Re-read the default worker's /health after a built-in action, so the route answers with the
         post-action state (a download that just started, a model that just went)."""
         await self.health.refresh()
+
+    # --- #49: custom GGUF models from Hugging Face (the worker fetches, verifies and stores them) ---
+    async def _text_custom_inspect(self, repo: str, revision: str | None = None) -> dict:
+        """Resolve one repository and list its single-file GGUFs. Nothing is downloaded here; the worker's
+        own payload (`repo, revision, licence, files, disk, warnings`) is forwarded as it is."""
+        return await self.pool.default_client().text_custom_inspect(repo, revision=revision)
+
+    async def _text_custom_add(self, body: dict) -> tuple[int, dict]:
+        """Register one file and start its download (`licence_ack` is the required tick). `(status, body)` is
+        the worker's own answer — 202 for a download that started, 200 plus a `warning` otherwise."""
+        return await self.pool.default_client().text_custom_add(body)
+
+    async def _text_custom_delete(self, model_id: str) -> dict:
+        """Drop a custom entry from the list (`Remove from list`); the file is `DELETE /text/model`."""
+        return await self.pool.default_client().text_custom_delete(model_id)
 
     def sweep_now(self) -> dict[str, list[str]]:
         return retention.sweep(self.store, self.runtime_settings(), data_dir=self.settings.data_dir,

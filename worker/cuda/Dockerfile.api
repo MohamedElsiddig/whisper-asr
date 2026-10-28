@@ -84,7 +84,7 @@ ENV TEXT_MODELS_DIR=/models/text \
     TEXT_N_CTX=16384
 
 WORKDIR /work
-COPY models.py modelcache.py downloader.py textmodels.py textruntime.py textdownloader.py /work/
+COPY models.py modelcache.py downloader.py textmodels.py textruntime.py textdownloader.py textcustom.py /work/
 COPY server.py /work/server.py
 COPY static /work/static
 

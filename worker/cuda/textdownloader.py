@@ -1,14 +1,27 @@
 """Downloads for the built-in text model's GGUFs: one at a time, cancellable, sha256-verified.
 
 Unlike the Whisper downloader (which hands a repo to `huggingface_hub` in a child process and lets the
-Hub cache lay the files out), a GGUF is fetched **file by file** from the repo's `resolve/main/<file>` URL
-into `TEXT_MODELS_DIR/<model_id>/`. That is what makes three things possible:
+Hub cache lay the files out), a GGUF is fetched **file by file** from the repo's
+`resolve/<pinned revision>/<file>` URL into `TEXT_MODELS_DIR/<model_id>/`. That is what makes three things
+possible:
 
   - a `.part` file that `POST /text/download/cancel` can delete without touching anything else;
   - a real progress bar (`bytes` on disk / the pinned `total`, never a number read from the network);
   - a **sha256 check of the whole file before it is renamed into place**, from the pins in
-    `textmodels.MODELS`. A truncated, swapped or half-written model can never look installed, because a
-    mismatched upload is deleted and the download is reported failed.
+    `textmodels.MODELS` (a custom row pins its file the same way, #49). A truncated, swapped or
+    half-written model can never look installed, because a mismatched upload is deleted and the download is
+    reported failed.
+
+The URL uses the row's **own revision** (#49, 49f): a built-in row has none and reads `main`, while a custom
+row carries the commit sha resolved when it was added, so a later push to that repository cannot change what
+this machine downloads. The file name is percent-quoted (a repository may name a file with a space).
+
+A custom row is not gated by the card's VRAM (#49 Q5): the file downloads fine on an `off` card, it just
+cannot run there yet. It **is** probed by `textcustom.verify_loadable()` once the bytes are on disk — in a
+child process, so a GGUF this worker's llama.cpp refuses cannot take the worker down — and a definite refusal
+records `load_refused` on the entry and removes the unusable file, reporting the sentence in this row's
+`error` (the row then answers `409` to a `Retry`). A probe that gives **no answer** (timeout, unimportable
+wheel) touches nothing: a verified download is never deleted over silence.
 
 State (same shape as the Whisper downloader, so the console keeps one progress component):
 
@@ -19,18 +32,23 @@ import logging
 import os
 import shutil
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from urllib.parse import quote
 
+import textcustom
 import textmodels
 
 log = logging.getLogger("asr-api.textdownload")
 
 CHUNK = 1024 * 1024
-HUB_URL = "https://huggingface.co/{repo}/resolve/main/{name}"
+HUB_URL = "https://huggingface.co/{repo}/resolve/{revision}/{name}"
+DEFAULT_REVISION = "main"
 
 # Failure copy (approved mockup §4). The download row shows it verbatim.
 CHECKSUM_ERROR = "Download failed — the file didn't match its checksum."
 SIZE_ERROR = "Download failed — the file is not the size the model should be."
+WRITE_ERROR = "Couldn't write the file — {reason}."      # #49: a custom row's disk failure, in words
 
 
 class TextDownloadBusy(RuntimeError):
@@ -43,6 +61,10 @@ class TextDownloadRefused(PermissionError):
 
 class _Cancelled(RuntimeError):
     """Internal: the download loop noticed `cancel()` and stopped."""
+
+
+class _WriteFailed(OSError):
+    """Internal: the bytes could not be written to the volume (not a network failure)."""
 
 
 def _now() -> str:
@@ -100,6 +122,18 @@ class TextDownloader:
         if st["status"] == "running" and st["model_id"]:
             st["bytes"] = self._bytes(st["model_id"])
         return st
+
+    @contextmanager
+    def guarded_state(self):
+        """Hold the state lock and yield the current state: for a caller that must check "is it
+        downloading?" and act on it atomically against `start()`.
+
+        `DELETE /text/custom/model` uses this so a download cannot be started between its check and the
+        removal of the entry (the new run would then write into a folder whose row is gone, #49 W2). The
+        body must not call `snapshot()`/`start()`/`remove()` — the lock is not reentrant.
+        """
+        with self._lock:
+            yield dict(self._state)
 
     @staticmethod
     def _bytes(model_id: str) -> int:
@@ -212,7 +246,17 @@ class TextDownloader:
         copy here. Every row below its own floor is refused — a download that can never be used is a
         dead end of tens of gigabytes. A card whose memory cannot be read is not refused: the band is
         `unknown` and the console already says so.
+
+        A **custom** row (#49 Q5) is never gated by the card's VRAM: the owner may download a model on a card
+        that cannot run it yet (the file is useful later, on this machine or another), and the row says
+        `allowed: false`. It **is** refused when the worker already knows it cannot load it — a recorded
+        probe refusal or an unsupported architecture (#49 W4) — with the row's own sentence, so `Retry
+        download` cannot loop into a file that will be deleted again.
         """
+        if known.custom:
+            if known.blocked_reason:
+                raise TextDownloadRefused(known.blocked_reason)
+            return
         need = textmodels.min_total_mb(known.id)
         try:
             total = self._card_total()
@@ -252,24 +296,45 @@ class TextDownloader:
 
         Every way out except the rename deletes the `.part`: without that a network error or a full disk
         left the bigger part of a 2 GB model in the volume, and nothing would ever clean it up.
+
+        The URL carries the row's **pinned revision** (#49, 49f): `main` for a built-in row, the commit sha
+        the owner's model was added at for a custom one, so a later push cannot swap the file under it.
         """
         known = textmodels.get(model_id)
+        # Defence in depth for W6: `hf_tree`, `add` and `entries()` all validate the name before a row can
+        # even exist, so an unsafe one here is a corrupted store, not a user error — an internal assert
+        # (never a message a row would render as if it were the file's fault).
+        assert textcustom.valid_file_name(name), f"internal: unsafe model file name {name!r}"
         dest = textmodels.folder(model_id) / name
         part = dest.with_suffix(dest.suffix + ".part")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        url = HUB_URL.format(repo=known.repo, name=name)
+        url = HUB_URL.format(repo=quote(known.repo, safe="/"),
+                             revision=quote(str(known.revision or DEFAULT_REVISION), safe=""),
+                             name=quote(name))
         try:
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                # A volume that cannot be written is not a network problem: #49 names it in the card's own
+                # words instead of leaking a Python errno sentence into the row.
+                raise _WriteFailed(str(exc) or type(exc).__name__) from exc
             _net_total, chunks = self._transport.open(url)
+            try:
+                handle = open(part, "wb")
+            except OSError as exc:
+                raise _WriteFailed(str(exc) or type(exc).__name__) from exc
             digest = hashlib.sha256()
             written = 0
-            with open(part, "wb") as fh:
+            with handle as fh:
                 for chunk in chunks:
                     if self._cancel_requested:
                         raise _Cancelled()
                     if not chunk:
                         continue
-                    fh.write(chunk)
-                    fh.flush()      # the progress bar reads `st_size` from disk, so do not sit on bytes
+                    try:
+                        fh.write(chunk)
+                        fh.flush()  # the progress bar reads `st_size` from disk, so do not sit on bytes
+                    except OSError as exc:
+                        raise _WriteFailed(str(exc) or type(exc).__name__) from exc
                     digest.update(chunk)
                     written += len(chunk)
                     if written > size:
@@ -289,8 +354,13 @@ class TextDownloader:
             raise
 
     def _run(self, model_id: str, run_id: int) -> None:
-        known = textmodels.get(model_id)
+        # Resolved **inside** the try: an entry can be removed between `start()` and this thread's first
+        # statement, and an exception escaping here would skip the `finally` below — leaving the downloader
+        # `status:"running"` with a thread handle set, i.e. every later start refused until a cancel or a
+        # worker restart. The generic handler marks that run failed and the `finally` clears the handle.
+        known = None
         try:
+            known = textmodels.get(model_id)
             fetched = self._verified.setdefault(model_id, set())
             for name, size, sha in known.files:
                 dest = textmodels.folder(model_id) / name
@@ -301,6 +371,10 @@ class TextDownloader:
                 self._fetch(model_id, name, size, sha)
                 fetched.add(name)
             textmodels.record_checksums(model_id)
+            if known.custom:
+                # #49: the bytes exist now, so this worker's own llama.cpp can be asked whether it can open
+                # them (in a child process: a bad GGUF must not abort the worker).
+                textcustom.verify_loadable(model_id)
             self._verified.pop(model_id, None)     # done: a later re-download verifies from scratch
             with self._lock:
                 # Only my own run may write the outcome: a stale run that ends after a newer one started would
@@ -313,16 +387,30 @@ class TextDownloader:
                 else:
                     self._state.update(status="done", bytes=self._bytes(model_id), finished_at=_now())
             log.info("text download %s finished: %s", model_id, self._state["status"])
+        except textcustom.LoadRefused as exc:
+            # A file this worker demonstrably cannot load is not kept: it would be 2-5 GB that can never
+            # run here, and the row would offer a download that "succeeds" into a dead model.
+            log.warning("text download %s: this worker's llama.cpp refused the file (%s)", model_id,
+                        exc.detail)
+            shutil.rmtree(textmodels.folder(model_id), ignore_errors=True)
+            self._verified.pop(model_id, None)
+            with self._lock:
+                if self._run_id == run_id and self._state["status"] != "cancelled":
+                    self._state.update(status="failed", error=exc.message[:500], finished_at=_now())
         except _Cancelled:
             log.info("text download %s cancelled", model_id)
         except Exception as exc:  # noqa: BLE001 - network, disk, checksum: report it, never crash the worker
             log.warning("text download %s failed: %s: %s", model_id, type(exc).__name__, exc)
+            if isinstance(exc, _WriteFailed) and known is not None and known.custom:
+                message = WRITE_ERROR.format(reason=str(exc).strip().rstrip("."))
+            else:
+                message = f"{exc}"
             with self._lock:
                 if self._run_id != run_id:
                     # A newer run owns the state now; this failure is old news and must not be reported as theirs.
                     log.warning("text download %s: ignoring a late failure from an older run", model_id)
                 elif self._state["status"] != "cancelled":
-                    self._state.update(status="failed", error=f"{exc}"[:500], finished_at=_now())
+                    self._state.update(status="failed", error=message[:500], finished_at=_now())
         finally:
             with self._lock:
                 cancelling = self._cancel_requested

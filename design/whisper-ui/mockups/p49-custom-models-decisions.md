@@ -101,6 +101,28 @@ Every question was answered with the **recommended** option. The owner approved 
 8. **The 520 px dialog** — keep the shipped modal width (**recommended**, it is the app's own dialog), or widen
    step 3 to 620 px so the file rows fit on one line?
 
+## Build notes — 2026-10-28 (implementation)
+
+1. **The delete route's query parameter is `?model=`, not `?id=`** (spec §7 corrected): both halves and the
+   contract use `model`, matching the other text-model routes. Recorded here so the web half is not built from the
+   old spelling.
+2. **`.incoming/<sha>.part` is not used**: downloads keep the existing in-folder `<file>.gguf.part` quarantine (the
+   downloader already counts, cancels and sweeps it), same volume, same atomic rename. No second staging dir.
+3. **The repository field also accepts a full `https://huggingface.co/<org>/<repo>` URL**, optionally
+   `/tree/<rev>` (owner addition 2026-10-28), normalised to repo + revision; a direct `.gguf` URL and any other
+   host are refused with their own sentences.
+4. **The arch gate is the image's own table**: `SUPPORTED_ARCHITECTURES` is derived from the built `libllama.so`
+   (`LLM_ARCH_NAMES`, llama.cpp 0.25.3 / lib 0.5.0 inside `llama-cpp-python 0.3.36`) and a test re-derives it, so a
+   rebuilt worker fails the test instead of publishing a false "does not support X".
+5. **A probe result is not a sentence about the architecture when the header named none** — that case uses
+   `This worker's llama.cpp could not load <file> — try another quant, or update the worker.`
+6. **New copy not in the approved spec** (truthful, shipped; listed for the owner's yes/no): the two inspect
+   warnings (`The GGUF header of N file(s) could not be read…`, `Only the first N GGUF files were read.`),
+   `Hugging Face doesn't publish a checksum for this file, so it can't be verified.` (non-LFS files),
+   `This model's memory use isn't known, so the context can't be checked against this card.` (409, `context_unknown`),
+   `Custom models need a worker update — update the worker to add models.`, `The worker took too long to read the
+   repository — try again.`, and the load-failed sentence in 5.
+
 ## Owner answers
 
 **Approved 2026-10-26 — every recommendation, nothing modified.** Recorded here in the owner's terms; the

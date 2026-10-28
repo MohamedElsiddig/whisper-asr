@@ -17,10 +17,13 @@ ENV_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY", "OPENAI_M
             "API_KEY", "APP_PASSWORD", "AUTH_PBKDF2_ITERATIONS", "AUTH_TRUST_LOOPBACK", "AUTH_MAX_FAILURES",
             "APP_BIND")
 
+# #49: a custom model's card key — `custom-<slug>-<sha256[:8]>`, 34 characters, so the old 32-character
+# `builtin_model` bound would have refused every custom row. Shared with the tests that assert forwarding.
+CUSTOM_ID = "custom-unsloth-qwen3.5-4b-0a1b2c3d"
+
 
 class FakeWorker:
     """Stands in for WorkerClient (same async interface)."""
-
     def __init__(self):
         self.online = True
         self.busy_times = 0
@@ -56,6 +59,27 @@ class FakeWorker:
         self.text_context_models: list[str | None] = []  # #47: the card key each push named (None = not sent)
         self.text_context_error: Exception | None = None
         self.text_download_state = {"status": "idle", "model_id": None, "bytes": 0, "total": None, "error": None}
+        # #49: custom GGUF models from Hugging Face (the worker fetches, verifies and stores them)
+        self.custom_inspect_calls: list[dict] = []
+        self.custom_add_calls: list[dict] = []
+        self.custom_delete_calls: list[str] = []
+        self.custom_error: Exception | None = None        # raise it from any /text/custom/* route
+        self.custom_add_busy = False                      # the worker answers 200 + `warning` instead of 202
+        self.custom_inspect_body: dict = {
+            "source": "hf", "repo": "unsloth/Qwen3.5-4B-GGUF",
+            "repo_url": "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF",
+            "revision": "7f3c1a2d4e5f60718293a4b5c6d7e8f901234567", "revision_short": "7f3c1a2",
+            "requested_revision": "main",
+            "licence": {"id": "apache-2.0", "name": "Apache-2.0", "url": "https://www.apache.org/licenses/LICENSE-2.0"},
+            "arch_supported": True,
+            "files": [{"name": "Qwen3.5-4B-Q4_K_M.gguf", "size": 2_600_000_000, "size_mb": 2480,
+                       "quant": "Q4_K_M", "arch": "qwen35", "context": 262144, "single": True,
+                       "sha256": "0a1b2c3d" * 8, "header_read": True, "id": CUSTOM_ID,
+                       "installed": False, "blocked_code": None, "blocked_reason": None}],
+            "disk": {"used_mb": 0, "total_mb": 24576, "models": 0, "max_models": 5, "max_file_mb": 12288,
+                     "free_disk_mb": 90000},
+            "warnings": [],
+        }
         # P3.7: repo ids of the models downloaded on this fake worker
         self.installed = {"mlx-community/whisper-large-v3-turbo", "mlx-community/whisper-large-v3-mlx"}
         self.legacy = False      # a worker from before P3.7: /health has no `models` (ignores X-Options model)
@@ -167,6 +191,58 @@ class FakeWorker:
         self.text_delete_calls.append(model_id)
         self._text_route()
         return {"ok": True, "removed": model_id}
+
+    # #49: the custom-model routes. `text_custom_add`/`_delete` really change `text_block`, so the app's
+    # post-action /health refresh (and therefore the state it answers with) is the worker's own answer.
+    @staticmethod
+    def _custom_row(installed: bool, download: dict | None = None) -> dict:
+        return {"id": CUSTOM_ID, "key": CUSTOM_ID, "label": "Qwen3.5-4B-Q4_K_M", "custom": True,
+                "group": "custom", "repo": "unsloth/Qwen3.5-4B-GGUF", "revision": "7f3c1a2",
+                "licence_name": "Apache-2.0", "licence_url": "https://www.apache.org/licenses/LICENSE-2.0",
+                "arch": "qwen35", "context_length": 262144, "blocked_reason": None,
+                "vram_estimated": True, "vram_unknown": False, "quant": "Q4_K_M",
+                "size_bytes": 2_600_000_000, "peak_mb": 3700, "need_mb": 4912, "kv_mb": 1024,
+                "min_total_mb": None, "installed": installed, "default": False, "allowed": True,
+                "unverified_on_card": True, "suggested": False,
+                "download": download or {"status": "idle", "bytes": 0, "total": None, "error": None}}
+
+    def _with_custom_rows(self, rows: list[dict]) -> dict:
+        """The current block with exactly `rows` under `Custom`, and a budget that matches them."""
+        block = self._text_block()
+        block["models"] = [m for m in block.get("models") or [] if not m.get("custom")] + rows
+        used = sum(int((m.get("size_bytes") or 0) / 1_000_000) for m in rows if m.get("installed"))
+        block["custom"] = {"supported": True, "used_mb": used, "total_mb": 24576, "models": len(rows),
+                           "max_models": 5, "max_file_mb": 12288, "free_disk_mb": 90000,
+                           "supported_architectures": ["qwen35", "qwen2", "llama"]}
+        self.text_block = block
+        return block
+
+    async def text_custom_inspect(self, repo, revision=None):
+        self.custom_inspect_calls.append({"repo": repo, "revision": revision})
+        self._custom_route()
+        return dict(self.custom_inspect_body)
+
+    async def text_custom_add(self, body):
+        """`(status, body)` like the real clients: 202 when the download started, or (with
+        `custom_add_busy`) the worker's 200 + `warning` for another download already running."""
+        self.custom_add_calls.append(dict(body))
+        self._custom_route()
+        running = {"status": "running", "bytes": 1_100_000_000, "total": 2_600_000_000, "error": None}
+        block = self._with_custom_rows([self._custom_row(False, running)])
+        if self.custom_add_busy:
+            return 200, {"ok": True, "added": True, "download": running,
+                         "warning": "Wait for the download to finish.", "text_model": dict(block)}
+        return 202, {"ok": True, "added": True, "download": running, "text_model": dict(block)}
+
+    async def text_custom_delete(self, model_id):
+        self.custom_delete_calls.append(model_id)
+        self._custom_route()
+        block = self._with_custom_rows([])
+        return {"ok": True, "removed": model_id, "text_model": dict(block)}
+
+    def _custom_route(self):
+        if self.custom_error is not None:
+            raise self.custom_error
 
     async def set_config(self, idle):
         self.config_calls.append(idle)

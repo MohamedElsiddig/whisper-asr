@@ -25,6 +25,12 @@ and the model rows). `textmodels.policy()` owns the bands; the app only renders 
   POST   /text/download/cancel     -> the text download state
   DELETE /text/model               {"model_id"?} -> {"ok", "removed"}
 
+Custom models from Hugging Face (#49, owner-approved 2026-10-26; `textcustom.py` owns them):
+
+  POST   /text/custom/inspect      {"source"?, "repo", "revision"?} -> the repository's GGUF files
+  POST   /text/custom/model        {"repo", "file", "revision", "licence_ack": true} -> 202 + download
+  DELETE /text/custom/model        ?model=<id> -> drop the entry (the file is `DELETE /text/model`)
+
 `/text/context` (#44f, #47g) is what the console's Context selector and its `Custom…` field push: a value in
 range is snapped **down** to a 256-token block (never clamped), checked against this card's VRAM for **the row
 named in `model`** (507 with the card's numbers, previous context kept) and a resident GGUF is dropped (so the
@@ -107,6 +113,7 @@ from fastapi.staticfiles import StaticFiles
 
 import modelcache
 import models
+import textcustom
 import textdownloader
 import textmodels
 import textruntime
@@ -1041,16 +1048,17 @@ def _context_model(raw) -> str | None:
     script may type `9b` where the console sends the row's key (`3.5-9b`, which wins over the 3.8 distill).
     """
     resolved = textmodels.resolve(raw)
-    if resolved in textmodels.MODELS:
+    if resolved in textmodels.registry():
         return resolved
     if not isinstance(raw, str):
         return None
     value = raw.strip().lower()
-    for known in textmodels.MODELS.values():
+    for known in textmodels.registry().values():
         if value in (known.id.lower(), known.key.lower()):
             return known.id
     if value.endswith("b") and value[:-1].isdigit():
-        rows = [known for known in textmodels.MODELS.values() if known.key.lower().endswith(f"-{value}")]
+        rows = [known for known in textmodels.registry().values()
+                if known.key.lower().endswith(f"-{value}")]
         preferred = [known for known in rows if not known.experimental]
         rows = preferred or rows
         return rows[0].id if len(rows) == 1 else None
@@ -1126,6 +1134,9 @@ def _text_model(fitting_for: str | None = None) -> dict:
         # Why no model is Suggested on this card (the smallest card that could run one, or "unknown
         # memory"); None when a row carries the chip. `models_info` publishes that row first.
         "suggested_reason": suggested_reason,
+        # #49: the custom-model caps and budget (additive). Its `models` counts the entries in the list;
+        # the rows themselves are in `models` above, added after every built-in row.
+        "custom": textcustom.custom_block(),
         "models_root": str(textmodels.root()),
         "download": download,
         "loaded": stats["model"],
@@ -1749,10 +1760,14 @@ def text_generate(body: dict | None = Body(default=None)):
         model_id = textmodels.default_id()
     else:
         model_id = textmodels.resolve(raw) or (raw.strip() if isinstance(raw, str) else None)
-        if model_id not in textmodels.MODELS:
+        if model_id not in textmodels.registry():
             return JSONResponse({"error": f"unknown text model: {raw!r}; known: "
-                                          f"{', '.join(textmodels.MODELS)}"}, status_code=400)
+                                          f"{', '.join(textmodels.registry())}"}, status_code=400)
     row = textmodels.get(model_id)
+    if row.blocked_reason:
+        # #49 S6: a row this worker knows it cannot load (unsupported architecture, or a recorded probe
+        # refusal) is refused with its own sentence, never handed to the loader to fail on the GPU.
+        return JSONResponse({"error": row.blocked_reason, "code": "blocked"}, status_code=422)
     strip = row.requires_strip
     ceiling = textruntime.max_reply_tokens(system, user, n_ctx, requires_strip=strip)
     if max_tokens > ceiling:
@@ -1810,6 +1825,9 @@ def _text_context_refusal(n_ctx: int, model_id: str | None = None) -> JSONRespon
     `model_id` is the row the next clean-up will load (#47 QA): the 2B's peak understates a 9B's by GBs, so
     costing the default row would accept a 64K context that then dies at load. None = the default row.
 
+    A custom row (#49 W3) publishes no peak at all, so it is answered **409** with one honest sentence
+    ("can't be checked") rather than a 507 built from a fabricated footprint.
+
     Caller holds `_model_lock`. Nothing is changed here: the check runs before the value is applied, so a
     refused change leaves the previous context exactly as it was.
     """
@@ -1819,6 +1837,21 @@ def _text_context_refusal(n_ctx: int, model_id: str | None = None) -> JSONRespon
     resident_mb, worst_mb, _need = _whisper_sizes()
     p = textmodels.policy(total, worst_mb, n_ctx=n_ctx)
     band = p["band"]
+    if textmodels.get(model_id).vram_unknown:
+        # #49 W3: a custom row publishes no peak, so there is nothing honest to compare with this card's
+        # free memory. Answer 409 "can't be checked" instead of a 507 built from a fabricated peak (the
+        # file size is a floor for `min_total_mb`, not a load footprint). `code` tells the app this is not
+        # a busy worker: it must keep the owner's context preference instead of discarding it, because
+        # nothing was refused about the value itself.
+        message = textcustom.CONTEXT_UNKNOWN
+        log.warning("context %s not costed: %s has no known footprint", n_ctx, model_id)
+        return JSONResponse({
+            "error": message, "detail": message, "message": message,
+            "code": textcustom.CONTEXT_UNKNOWN_CODE,
+            "n_ctx": int(n_ctx), "model": model_id, "band": band,
+            "peak_mb": None, "need_mb": None, "max_fitting_n_ctx": None,
+            "vram_unknown": True, "holders": _text_holders(),
+        }, status_code=409)
     peak = textmodels.peak_mb(model_id, n_ctx)
     # Only a band whose default is "unload Whisper" gives its weights back; a room card keeps Whisper
     # resident, and an off/unknown card has no switch at all.
@@ -1870,7 +1903,8 @@ def text_context(body: dict | None = Body(default=None)):
     because the runtime's `n_ctx` is global and the next clean-up may load the 9B or a 3.8 row: costing the
     2B would accept a 64K context that a 9B cannot hold (#47 QA). A change is checked against the card first:
     the context adds KV cache, so a value whose `peak_mb` does not fit the free VRAM (plus the Whisper weights
-    a swap would release) is 507 with this card's numbers and **the old context is kept**. An unchanged
+    a swap would release) is 507 with this card's numbers and **the old context is kept**; a custom row (whose
+    footprint is unknown, #49) is 409 with one sentence instead. An unchanged
     re-push that names no model is never refused, so the app can send its saved choice again after a restart
     without being locked out by the card's state at that moment; naming a model always checks it, even at an
     unchanged `n_ctx`. A resident GGUF is dropped when the value really changes, because llama.cpp's context
@@ -1891,7 +1925,7 @@ def text_context(body: dict | None = Body(default=None)):
         model_id = _context_model(raw)
         if model_id is None:
             return JSONResponse({"error": f"unknown text model: {raw!r}; known: "
-                                          f"{', '.join(textmodels.MODELS)}"}, status_code=400)
+                                          f"{', '.join(textmodels.registry())}"}, status_code=400)
         named = model_id
     snapped = n_ctx != requested
     acquired = _model_lock.acquire(timeout=max(0.0, TEXT_WAIT_S))
@@ -1952,7 +1986,7 @@ def _text_model_arg(body: dict | None) -> str | None:
     if raw in (None, ""):
         return textmodels.default_id()
     resolved = textmodels.resolve(raw) or (raw.strip() if isinstance(raw, str) else None)
-    return resolved if resolved in textmodels.MODELS else None
+    return resolved if resolved in textmodels.registry() else None
 
 
 @app.post("/text/download")
@@ -1968,7 +2002,7 @@ def text_download(body: dict | None = Body(default=None)):
     if model_id is None:
         raw = (body or {}).get("model_id") or (body or {}).get("model")
         return JSONResponse({"error": f"unknown text model: {raw!r}; known: "
-                                      f"{', '.join(textmodels.MODELS)}"}, status_code=400)
+                                      f"{', '.join(textmodels.registry())}"}, status_code=400)
     try:
         state = TEXT_DOWNLOAD.start(model_id)
     except textmodels.UnknownTextModel as exc:
@@ -2002,7 +2036,7 @@ def text_model_delete(body: dict | None = Body(default=None)):
     if model_id is None:
         raw = (body or {}).get("model_id") or (body or {}).get("model")
         return JSONResponse({"error": f"unknown text model: {raw!r}; known: "
-                                      f"{', '.join(textmodels.MODELS)}"}, status_code=400)
+                                      f"{', '.join(textmodels.registry())}"}, status_code=400)
     if not _model_lock.acquire(timeout=max(0.0, TEXT_DELETE_WAIT_S)):
         return JSONResponse({"error": "busy: the GPU is transcribing right now", "busy": True},
                             status_code=409)
@@ -2020,6 +2054,115 @@ def text_model_delete(body: dict | None = Body(default=None)):
         return JSONResponse({"error": str(exc)}, status_code=500)
     finally:
         _model_lock.release()
+
+
+@app.post("/text/custom/inspect")
+def text_custom_inspect(body: dict | None = Body(default=None)):
+    """Validate a public Hugging Face GGUF repository and list its files (#49, steps 2 and 3).
+
+    Body `{source?, repo, revision?}` (a `repo` may also be `https://huggingface.co/<owner>/<name>` or
+    `.../tree/<rev>`) -> `{source, repo, repo_url, revision, revision_short, requested_revision, licence,
+    arch_supported, files[], disk, warnings}`. `disk.total_mb` is the **cap**, not free space.
+
+    Errors carry the approved sentence and a `code`: 400 a source that is not Hugging Face, 422 a file link
+    (`file_url`), another host (`host`) or a malformed id (`bad_repo`), 404 no public repository (`no_repo`),
+    422 no GGUF at all (`no_gguf`), 502 Hugging Face did not answer (`unreachable`). Nothing is fetched that
+    the caller typed, and nothing is written. Declared `def`: Starlette runs it on a worker thread, so the
+    Hugging Face round-trips and the header reads never stall the event loop.
+    """
+    if body is not None and not isinstance(body, dict):
+        return JSONResponse({"error": 'expected {"repo": "owner/name"}'}, status_code=400)
+    body = body or {}
+    try:
+        return textcustom.inspect(repo=body.get("repo"), revision=body.get("revision"),
+                                  source=body.get("source") or "hf")
+    except textcustom.CustomError as exc:
+        return _custom_error(exc)
+
+
+@app.post("/text/custom/model")
+def text_custom_add(body: dict | None = Body(default=None)):
+    """Add one GGUF to the list and start its download (#49, step 4).
+
+    Body `{source?, repo, file, revision, licence_ack: true}`. The entry is stored **before** the download
+    starts (so a failure leaves a row to retry from) and adding never selects the model. 202 when a download
+    started, 200 when the entry already existed or another download is running (`warning` says to wait), and
+    the refusals above plus 409 `cap_file`/`cap_models`/`cap_bytes`, 422 `licence_ack`/`file_gone`/
+    `no_licence`/`split`/`arch`, 500 `volume`.
+    """
+    if not isinstance(body, dict):
+        return JSONResponse({"error": 'expected {"repo", "file", "revision", "licence_ack"}'},
+                            status_code=400)
+    try:
+        entry, added = textcustom.add(body)
+    except textcustom.CustomError as exc:
+        return _custom_error(exc)
+    out = {"ok": True, "added": added, "model_id": entry["id"]}
+    try:
+        state = TEXT_DOWNLOAD.start(entry["id"])
+    except textdownloader.TextDownloadBusy:
+        # Another model is downloading (or the last one is still stopping): the entry is in the list and
+        # the console shows the named progress line, so this is a 200 with the reason, not an error.
+        out.update(download={"status": "running"}, warning=textcustom.BUSY)
+        out["text_model"] = _text_model()
+        return JSONResponse(out, status_code=200)
+    except (textdownloader.TextDownloadRefused, textmodels.UnknownTextModel) as exc:
+        # Two deterministic cases, not a race: re-adding an entry this worker already refused a download
+        # for (its `load_refused` is still authoritative, `TextDownloadRefused`), and an entry removed by a
+        # concurrent `DELETE /text/custom/model` between `add()` and this call (`UnknownTextModel`). The
+        # entry is in the list either way, so answer 200 with the reason and never pretend it started.
+        log.warning("could not start the download of %s: %s", entry["id"], exc)
+        out.update(download={"status": "idle"}, warning=str(exc))
+        out["text_model"] = _text_model()
+        return JSONResponse(out, status_code=200)
+    out["download"] = state
+    out["text_model"] = _text_model()
+    return JSONResponse(out, status_code=200 if state.get("status") == "done" else 202)
+
+
+@app.delete("/text/custom/model")
+def text_custom_delete(model: str = "", body: dict | None = Body(default=None)):
+    """Drop a custom entry from the list — **not** its file (#49, 49e).
+
+    `DELETE /text/custom/model?model=<id>` (or a `{model_id}` body) -> `{ok, removed, text_model}`. 409 while
+    the model is in memory (`In memory — unload it to remove it.`), downloading (`Wait for the download to
+    finish.`) or still on disk (`Remove it from disk first.`); 400 for an id this worker does not offer or a
+    built-in row. Takes the GPU lock like `DELETE /text/model`, so "is it loaded?" cannot race a load.
+    """
+    if body is not None and not isinstance(body, dict):
+        return JSONResponse({"error": 'expected ?model=<id> or {"model_id": "<id>"}'}, status_code=400)
+    raw = model or (body or {}).get("model_id") or (body or {}).get("model") or ""
+    if not isinstance(raw, str) or not raw.strip():
+        return JSONResponse({"error": 'expected ?model=<id> or {"model_id": "<id>"}'}, status_code=400)
+    model_id = textmodels.resolve(raw) or raw.strip()
+    if model_id not in textmodels.registry():
+        return JSONResponse({"error": f"unknown text model: {raw!r}; this worker offers "
+                                      f"{', '.join(textmodels.registry())}"}, status_code=400)
+    if not _model_lock.acquire(timeout=max(0.0, TEXT_DELETE_WAIT_S)):
+        return JSONResponse({"error": "busy: the GPU is transcribing right now", "busy": True},
+                            status_code=409)
+    try:
+        # #49 W2: hold the downloader's own state lock across "is it downloading?" and the removal, so a
+        # download cannot be started in between and then write into a folder whose entry is gone.
+        with TEXT_DOWNLOAD.guarded_state() as state:
+            downloading = (state.get("status") == "running" and state.get("model_id") == model_id)
+            out = textcustom.remove_from_list(model_id, loaded=TEXT_RUNTIME.stats()["model"] == model_id,
+                                              downloading=downloading)
+    except textcustom.CustomError as exc:
+        return _custom_error(exc)
+    except OSError as exc:                    # a read-only volume: say so, never fake success
+        log.warning("could not remove a custom text model: %s", exc)
+        return JSONResponse({"error": str(exc)}, status_code=500)
+    finally:
+        _model_lock.release()
+    out["text_model"] = _text_model()
+    return out
+
+
+def _custom_error(exc: textcustom.CustomError) -> JSONResponse:
+    """One refusal shape for the custom routes: the approved sentence plus a code to branch on."""
+    log.info("custom model refused (%s): %s", exc.code, exc.message)
+    return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
 
 
 @app.post("/v1/audio/transcriptions")
@@ -2251,6 +2394,12 @@ def _startup() -> None:
     _log_security()
     threading.Thread(target=_idle_loop, daemon=True, name="idle-unload").start()
     _text_probe()
+    # #49: a worker killed mid-download left a `.part` behind; nothing else would ever remove it. Startup
+    # is the one moment no download can be running, so this can never pull a file from under a stream.
+    try:
+        textmodels.sweep_partials()
+    except Exception:  # noqa: BLE001 - a messy volume must not stop the worker from starting
+        log.warning("could not sweep the partial text-model files", exc_info=True)
     if PRELOAD:
         threading.Thread(target=_preload, daemon=True, name="preload").start()
     if models.resolve(DEFAULT_MODEL) is None:

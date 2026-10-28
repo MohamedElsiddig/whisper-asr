@@ -442,6 +442,69 @@ text model are never running together):
   unless that route is called.
 - Idle unload after `TEXT_IDLE_UNLOAD_MIN` (5) minutes; `TEXT_MODEL` picks the default row.
 
+### Custom models from Hugging Face (#49, owner-approved 2026-10-26)
+
+`textcustom.py` adds the GGUF files the owner adds himself. They are stored in `custom.json` **next to the
+weights** (`/models/text/custom.json`, on the same volume), merged into the registry at read time, and listed
+after every built-in row with `custom: true` / `group: "custom"`.
+
+- `POST /text/custom/inspect {source?, repo, revision?}` → the repository's files, the licence and the caps.
+  `repo` takes `owner/name`, `https://huggingface.co/owner/name` or `.../name/tree/<rev>`; a file link
+  (`/resolve/…`, `*.gguf`) and any other host are refused with their own sentence, and **nothing the caller
+  typed is ever fetched**. Blocked rows stay in `files` with the approved reason (too big / split / no
+  checksum / unsupported architecture / not a text model). A **vision projector** (`mmproj-*.gguf`, which
+  carries `general.architecture: clip` — a real architecture) or any other non-`model` `general.type` is
+  blocked with `blocked_code: "not_model"` and refused by `POST /text/custom/model` (422), so a 0.6-1.3 GB
+  projector can never be downloaded and then deleted by the post-download probe. 404 for no public repo, 422
+  for no GGUF, 502 when the Hub does not answer.
+- `POST /text/custom/model {repo, file, revision, licence_ack: true}` → `202` and the download starts. The
+  entry is written **before** the download, is pinned to the commit sha resolved at add time (49f), and adding
+  never selects the model. Caps: **12 GiB per file, 24 GiB in total, 5 models**, each with its own sentence
+  and env-overridable with `TEXT_CUSTOM_MAX_FILE_MB`, `TEXT_CUSTOM_TOTAL_MB`, `TEXT_CUSTOM_MAX_MODELS`
+  (a cap is printed as it is: `12 GB` for the default, `1 MB` or `1.5 GB` for an override, and `1 custom
+  model` rather than `1 custom models`).
+  A repository that names no licence cannot be added; `other` + `license_name` is allowed through the tick.
+- `DELETE /text/custom/model?model=<id>` (`Remove from list`) drops the entry only, and answers 409 while the
+  model is in memory (`In memory — unload it to remove it.`), downloading (`Wait for the download to
+  finish.`) or still on disk (`Remove it from disk first.`). `Remove from disk` stays `DELETE /text/model`.
+  The check and the removal happen under the downloader's own state lock, so a download cannot be started
+  between them. Every store mutation is one locked read → re-check → write, so concurrent adds cannot lose
+  an entry or both pass a cap (the caps are re-checked against the store, not against what the request read).
+- A custom row never publishes an invented peak: `vram_unknown`/`vram_estimated` are true and
+  `peak_mb`/`need_mb`/`kv_mb`/`kv_mb_per_1k` are `null`. Its `min_total_mb` is the **file's own size**, a
+  lower bound the card's band gate can use (a 5 GB GGUF is refused on a 4 GB card), and a `/text/context`
+  change for it answers **409** with `code:"context_unknown"` and `This model's memory use isn't known, so
+  the context can't be checked against this card.` instead of a 507 built from a fabricated peak (the code is
+  what lets the app keep the owner's choice rather than treating it as a busy worker, whose 409 has
+  `busy:true` and no code). It is never Suggested, and it is not
+  gated by the card at download time (Q5: the file downloads on an `off` card, it just cannot run there).
+- The GGUF header (architecture, `<arch>.context_length`) is read with one bounded ranged request (≤ **2 MiB**
+  per file, 64 KiB windows, 12 files per inspect) and only GGUF **v2/v3** is parsed — v1 uses 32-bit counts
+  and lengths, so it is refused rather than misread. `SUPPORTED_ARCHITECTURES` is this image's llama.cpp
+  **0.25.3 / lib 0.5.0** table (`TEXT_SUPPORTED_ARCHES` replaces it; `tests/test_textcustom.py` re-derives it
+  from `libllama.so` and skips when the library is absent).
+- The authoritative check is a **vocab-only load in a child process** at the end of a custom download
+  (`PROBE_TIMEOUT_S = 30`). The child reports through its exit code (0 = loaded, 2 = the wheel is unusable,
+  3 = the model was refused, 4 = no answer for a resource reason such as out-of-memory), so an error message
+  that merely mentions an import cannot be misread. A definite refusal records `load_refused` on the entry
+  (with the architecture and whether that table knew it), deletes the unusable file and reports the sentence
+  — the row then answers `409` to a `Retry` instead of downloading again. A refusal recorded by a worker
+  whose table **lacked** that architecture is ignored once this worker supports it (the row becomes
+  retryable and a successful probe clears the record). A probe that **gives no answer** (timeout,
+  unimportable wheel, out-of-memory) changes nothing: a verified download is never deleted over silence.
+- All Hub traffic goes through one `Http` class: `requests.Session(trust_env=False)` (no proxy/.netrc), an
+  explicit ≤ 5-hop redirect loop that checks every `Location` host **before** fetching it (huggingface.co and
+  its CDN suffixes only), `Accept-Encoding: identity`, a 12 MiB JSON cap, and ranged reads that require
+  `206` with a `Content-Range` starting at the requested offset.
+- `/health` and `/api/system` gain `text_model.custom` (`used_mb`/`total_mb` (the **cap**)/`models`/
+  `max_models`/`max_file_mb`/`free_disk_mb`/`supported_architectures`), and every custom row carries
+  `custom`, `group`, `revision`, `arch`, `context_length`, `licence_name`, `licence_url`,
+  `vram_estimated`, `vram_unknown` and `blocked_reason`.
+- On startup every `*.part` under `TEXT_MODELS_DIR` is deleted (a worker killed mid-download used to leave
+  one behind for ever), and the store is written to a temp file, fsynced and `os.replace`d; a corrupt
+  `custom.json` is logged and read as "no custom models" (never a 500 on `/health`). An entry without a
+  40-hex pinned revision, a safe relative `.gguf` file name, or a sha256 is ignored.
+
 ```bash
 # worker tests (no GPU, no network): a throwaway container, never `docker compose up`
 cd worker/cuda

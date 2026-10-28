@@ -8,11 +8,13 @@ import json
 import httpx
 import pytest
 
+from conftest import CUSTOM_ID
 from whisper_app.db import Database
 from whisper_app.providers import ProviderStore
 from whisper_app.text_models import (BUILTIN_CTX_SENTENCE, BUILTIN_DOWNLOAD_FIRST, BUILTIN_NO_BLOCK,
                                      BUILTIN_NO_DOWNLOAD, BUILTIN_OFFLINE, BUILTIN_RUNTIME, CLOUD_TEST_CONFIRM,
-                                     DEFAULT_BASE_URL, NO_MODEL, NO_PROVIDER, TextModelError, TextModelService)
+                                     CUSTOM_LICENCE_REQUIRED, CUSTOM_NO_ROUTE, CUSTOM_TIMEOUT, DEFAULT_BASE_URL,
+                                     NO_MODEL, NO_PROVIDER, TextModelError, TextModelService)
 
 DEFAULTS = {"text_model_source": "lmstudio", "text_model_base_url": "", "text_model_name": "",
             "text_model_provider_id": None, "text_model_cloud_allowed": False, "cleanup_auto": False,
@@ -826,6 +828,11 @@ def test_the_builtin_block_is_the_workers_forwarded(tmp_path):
         "suggested": False, "suggest_min_total_mb": None, "community": False, "experimental": False,
         "languages": None, "thinking_default": False, "requires_strip": False, "disk_mb": None,
         "kv_mb_per_1k": None, "unverified_on_card": False,
+        # #49's additive fields: this worker publishes no `custom` block and no provenance, so every row is a
+        # builtin row with nothing custom about it (again: empty/false, never invented)
+        "custom": False, "group": "builtin", "repo": None, "revision": None, "licence_name": None,
+        "licence_url": None, "arch": None, "context_length": None, "blocked_reason": None,
+        "vram_estimated": False, "vram_unknown": False,
         "download": {"status": "idle", "bytes": 0, "total": None, "error": None}}
     # the 7B is listed but refused by the worker's own `allowed:false`, with the #47c sentence (the row's
     # label, never an upper-cased key)
@@ -1827,3 +1834,480 @@ def test_an_unknown_worker_context_is_pending_not_applied(tmp_path):
     block["n_ctx"] = 16384                                 # another context: not applied
     assert svc.builtin()["context_pending"] is True
     db.close()
+
+
+# ---------------------------------------------------------------- #49: custom GGUF models from Hugging Face
+def custom_block(**over) -> dict:
+    """A #47 registry block plus what #49 adds: the `custom` budget and one installed custom row.
+
+    The custom row is the worker's own shape (`group: "custom"`, its provenance, its estimated peak) so this
+    file asserts forwarding, not a second opinion: every number below is one the app must repeat untouched.
+    """
+    block = registry_block(**over)
+    block["custom"] = {"supported": True, "used_mb": 2480, "total_mb": 24576, "models": 1, "max_models": 5,
+                       "max_file_mb": 12288, "free_disk_mb": 90000,
+                       "supported_architectures": ["qwen35", "qwen2", "llama"]}
+    block["models"] = block["models"] + [{
+        "id": CUSTOM_ID, "key": CUSTOM_ID, "label": "Qwen3.5-4B-Q4_K_M", "custom": True, "group": "custom",
+        "repo": "unsloth/Qwen3.5-4B-GGUF", "revision": "7f3c1a2d4e5f60718293a4b5c6d7e8f901234567",
+        "licence_name": "Apache-2.0", "licence_url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "arch": "qwen35", "context_length": 262144, "blocked_reason": None, "vram_estimated": True,
+        "vram_unknown": False, "quant": "Q4_K_M", "size_bytes": 2_600_000_000, "peak_mb": 3700,
+        "need_mb": 4912, "kv_mb": 1024, "min_total_mb": None, "installed": True, "default": False,
+        "allowed": True, "unverified_on_card": True, "suggested": False,
+        "download": {"status": "idle", "bytes": 0, "total": None, "error": None}}]
+    return block
+
+
+def custom_weather(**over) -> dict:
+    """The `custom` block the app returns: the worker's, plus the app's own transient `warning` (null here)."""
+    return {"supported": True, "used_mb": 2480, "total_mb": 24576, "models": 1, "max_models": 5,
+            "max_file_mb": 12288, "free_disk_mb": 90000,
+            "supported_architectures": ["qwen35", "qwen2", "llama"], "warning": None}
+
+
+async def custom_ready(h):
+    """The fake worker's block as a #49 worker publishes it (custom models supported), refreshed into /health."""
+    h.worker.text_block = custom_block()
+    await h.svc.health.refresh()
+
+
+def test_a_worker_from_before_49_publishes_an_unsupported_custom_block(tmp_path):
+    """No `custom` block (a Mac, or a CUDA worker from before #49): the card hides `Add model…` — never a
+    guess at the caps, and never a route the worker does not have."""
+    svc, _s, _store, db = with_block(tmp_path, registry_block())
+    assert svc.builtin()["custom"] == {
+        "supported": False, "used_mb": 0, "total_mb": 0, "models": 0, "max_models": 0, "max_file_mb": 0,
+        "free_disk_mb": None, "supported_architectures": [], "warning": None}
+    assert svc.custom_supported() is False
+    db.close()
+
+
+def test_no_block_at_all_publishes_the_same_unsupported_custom_block(tmp_path):
+    svc, _s, _store, db = service(tmp_path)
+    assert svc.builtin()["custom"]["supported"] is False
+    assert svc.custom_supported() is False
+    db.close()
+
+
+def test_the_custom_block_and_its_rows_are_forwarded_field_for_field(tmp_path):
+    svc, _s, _store, db = with_block(tmp_path, custom_block())
+    b = svc.builtin()
+    assert svc.custom_supported() is True
+    assert b["custom"] == custom_weather()
+    custom = next(m for m in b["models"] if m["custom"])
+    assert custom["key"] == CUSTOM_ID and len(CUSTOM_ID) == 34
+    assert custom["group"] == "custom" and custom["label"] == "Qwen3.5-4B-Q4_K_M"
+    assert custom["repo"] == "unsloth/Qwen3.5-4B-GGUF"
+    assert custom["revision"] == "7f3c1a2d4e5f60718293a4b5c6d7e8f901234567"
+    assert custom["licence_name"] == "Apache-2.0"
+    assert custom["licence_url"] == "https://www.apache.org/licenses/LICENSE-2.0"
+    assert custom["arch"] == "qwen35" and custom["context_length"] == 262144
+    assert custom["vram_estimated"] is True and custom["vram_unknown"] is False
+    assert custom["blocked_reason"] is None
+    # 49c: nothing has measured it on this card, so the worker's own flag is kept even though allowed is True
+    assert custom["unverified_on_card"] is True and custom["allowed"] is True
+    # a registry row is unchanged: builtin group, no provenance
+    row = next(m for m in b["models"] if m["key"] == "3.5-2b")
+    assert row["custom"] is False and row["group"] == "builtin" and row["repo"] is None
+    db.close()
+
+
+def test_custom_support_is_read_as_a_real_boolean_and_the_architecture_list_as_a_list(tmp_path):
+    """A `"false"` string is not support (a `bool()` made it true), and a bare string is not a list of
+    architectures — both are dropped rather than half-forwarded."""
+    block = custom_block()
+    block["custom"] = {**block["custom"], "supported": "false", "supported_architectures": "qwen35"}
+    svc, _s, _store, db = with_block(tmp_path, block)
+    assert svc.builtin()["custom"]["supported"] is False
+    assert svc.builtin()["custom"]["supported_architectures"] == []
+    assert svc.custom_supported() is False
+    # the real boolean and a real list pass through untouched
+    svc2, _s2, _store2, db2 = with_block(tmp_path, custom_block())
+    assert svc2.builtin()["custom"]["supported"] is True
+    assert svc2.builtin()["custom"]["supported_architectures"] == ["qwen35", "qwen2", "llama"]
+    db.close()
+    db2.close()
+
+
+def test_a_custom_id_is_accepted_by_shape_when_the_worker_publishes_no_block(tmp_path):
+    """With no block to check against (a Mac, or a worker from before #49) the shape is the only check — and a
+    custom id is ~34 characters, well past the old 32-character bound."""
+    svc, s, _store, db = service(tmp_path)
+    svc.update({"builtin_model": CUSTOM_ID})
+    assert s.data["builtin_model"] == CUSTOM_ID
+    for bad in ("custom-../../x", "custom-a/b-01234567", "custom-abc-0123456", "custom-abc-0123456789",
+                "/etc/passwd"):
+        with pytest.raises(TextModelError) as e:
+            svc.update({"builtin_model": bad})
+        assert e.value.status == 422, bad
+    assert s.data["builtin_model"] == CUSTOM_ID              # a refused value is never stored
+    db.close()
+
+
+async def test_api_put_takes_a_custom_model_and_it_becomes_the_choice(h):
+    """The 34-character id round-trips through PUT (it would 422 on the old 32-character bound) and the row is
+    a normal, selectable model — a custom row is not second-class once it is installed."""
+    await custom_ready(h)
+    r = await h.client.put("/api/textmodel", json={"builtin_model": CUSTOM_ID})
+    assert r.status_code == 200, r.text
+    b = r.json()["builtin"]
+    assert b["model"] == CUSTOM_ID and b["model_missing"] is False
+    assert (await h.client.get("/api/settings")).json()["builtin_model"] == CUSTOM_ID
+    await h.client.put("/api/textmodel", json={"source": "builtin"})
+    state = (await h.client.get("/api/textmodel")).json()
+    assert state["ready"] is True and state["reason"] is None
+    # a custom id this worker does not publish is still 422 (the block is the authority)
+    r = await h.client.put("/api/textmodel", json={"builtin_model": "custom-nope-0a1b2c3d"})
+    assert r.status_code == 422 and "does not offer" in r.json()["error"]
+
+
+async def test_api_put_refuses_a_path_like_value(h):
+    await custom_ready(h)
+    for bad in ("custom-../../x", "custom-a/b-01234567"):
+        r = await h.client.put("/api/textmodel", json={"builtin_model": bad})
+        assert r.status_code == 422, bad
+
+
+async def test_api_custom_inspect_forwards_the_repository_and_the_workers_payload(h):
+    """49b: the id *and* a huggingface.co URL (with `?revision=`) are forwarded untouched — the worker is the
+    only place that normalises them and pins the commit."""
+    await custom_ready(h)
+    url = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF"
+    r = await h.client.post("/api/textmodel/custom/inspect",
+                            json={"repo": url, "revision": "7f3c1a2", "source": "hf"})
+    assert r.status_code == 200, r.text
+    assert h.worker.custom_inspect_calls == [{"repo": url, "revision": "7f3c1a2"}]
+    body = r.json()
+    assert body["repo"] == "unsloth/Qwen3.5-4B-GGUF" and body["revision_short"] == "7f3c1a2"
+    assert body["licence"]["name"] == "Apache-2.0"
+    assert body["files"][0]["name"] == "Qwen3.5-4B-Q4_K_M.gguf"
+    assert body["files"][0]["id"] == CUSTOM_ID and body["files"][0]["blocked_reason"] is None
+    assert body["disk"]["max_file_mb"] == 12288
+
+
+async def test_api_custom_inspect_passes_the_workers_errors_through(h):
+    """The worker's own status, sentence and `code` reach the card — a 404 for a missing repo is not the
+    "worker needs an update" 409, because it carries a `code`."""
+    from whisper_app.worker_client import WorkerStatusError
+
+    await custom_ready(h)
+    repo_404 = ("Hugging Face has no public x/y — it may not exist, be private, or need signing in, which "
+                "this worker doesn't do.")
+    h.worker.custom_error = WorkerStatusError("worker 404: no such repo", 404,
+                                              {"error": repo_404, "code": "repo_not_found"})
+    r = await h.client.post("/api/textmodel/custom/inspect", json={"repo": "x/y"})
+    assert r.status_code == 404
+    body = r.json()
+    assert body["error"] == repo_404 and body["detail"] == repo_404
+    assert body["code"] == "repo_not_found"
+
+    bad_id = "That isn't a repository id. Use owner/name, like unsloth/Qwen3.5-4B-GGUF."
+    h.worker.custom_error = WorkerStatusError("worker 422: bad id", 422,
+                                              {"error": bad_id, "code": "bad_repo"})
+    r = await h.client.post("/api/textmodel/custom/inspect", json={"repo": "x"})
+    assert r.status_code == 422 and r.json()["error"] == bad_id and r.json()["code"] == "bad_repo"
+
+    cap = "You can add up to 5 custom models — remove one first."
+    h.worker.custom_error = WorkerStatusError("worker 409: cap", 409, {"error": cap, "code": "cap_models"})
+    r = await h.client.post("/api/textmodel/custom/model",
+                            json={"repo": "x/y", "file": "a.gguf", "licence_ack": True})
+    assert r.status_code == 409 and r.json()["error"] == cap and r.json()["code"] == "cap_models"
+
+
+async def test_api_custom_add_answers_202_when_the_download_started(h):
+    """W1: 202 is only for a download that really started. 49/Q3: adding a model is not switching — the saved
+    choice is untouched and `builtin_model` is never written."""
+    await custom_ready(h)
+    before = (await h.client.get("/api/settings")).json()["builtin_model"]
+    r = await h.client.post("/api/textmodel/custom/model",
+                            json={"repo": "unsloth/Qwen3.5-4B-GGUF", "file": "Qwen3.5-4B-Q4_K_M.gguf",
+                                  "revision": "7f3c1a2", "licence_ack": True})
+    assert r.status_code == 202, r.text
+    assert h.worker.custom_add_calls == [{"source": "hf", "repo": "unsloth/Qwen3.5-4B-GGUF",
+                                          "file": "Qwen3.5-4B-Q4_K_M.gguf", "licence_ack": True,
+                                          "revision": "7f3c1a2"}]
+    b = r.json()["builtin"]
+    row = next(m for m in b["models"] if m["custom"])
+    assert row["key"] == CUSTOM_ID and row["download"]["status"] == "running"
+    assert row["installed"] is False
+    assert b["custom"]["models"] == 1 and b["custom"]["supported"] is True
+    assert b["custom"]["warning"] is None                 # nothing to say: the download is running
+    # the effective model is still the worker's default row, and nothing was saved
+    assert before is None and b["model"] == "3.5-2b" and b["model_missing"] is False
+    assert (await h.client.get("/api/settings")).json()["builtin_model"] == before
+    # a custom row is an ordinary row for the built-in routes: `Retry download` and `Remove from disk` name
+    # its id, exactly like a registry key
+    r = await h.client.post("/api/textmodel/builtin/download", json={"model": CUSTOM_ID})
+    assert r.status_code == 202 and h.worker.text_download_calls == [CUSTOM_ID]
+    r = await h.client.delete(f"/api/textmodel/builtin/model?model={CUSTOM_ID}")
+    assert r.status_code == 200 and h.worker.text_delete_calls == [CUSTOM_ID]
+
+
+async def test_api_custom_add_answers_200_and_keeps_the_workers_warning(h):
+    """W1: a 200 from the worker (another download is running) is a 200 here, with its sentence in
+    `builtin.custom.warning` so the card can say why no progress line appeared. The entry is in the list."""
+    await custom_ready(h)
+    h.worker.custom_add_busy = True
+    r = await h.client.post("/api/textmodel/custom/model",
+                            json={"repo": "unsloth/Qwen3.5-4B-GGUF", "file": "Qwen3.5-4B-Q4_K_M.gguf",
+                                  "licence_ack": True})
+    assert r.status_code == 200, r.text
+    b = r.json()["builtin"]
+    assert b["custom"]["warning"] == "Wait for the download to finish."
+    assert next(m for m in b["models"] if m["custom"])["key"] == CUSTOM_ID
+    # the warning is the answer to that one call, never stored: the next read has none
+    assert (await h.client.get("/api/textmodel")).json()["builtin"]["custom"]["warning"] is None
+
+
+async def test_a_truthy_non_boolean_licence_tick_is_not_consent(tmp_path):
+    """W2: `1`, `"true"` and `"yes"` are all truthy — `bool()` recorded consent nobody gave. Only `True`
+    adds, and the check runs before the worker is asked (no hook is wired here)."""
+    svc, _s, _store, db = service(tmp_path)
+    for bad in (1, "true", "yes", None, False):
+        with pytest.raises(TextModelError) as e:
+            await svc.custom_add(repo="x/y", file="a.gguf", licence_ack=bad)
+        assert e.value.status == 422 and str(e.value) == CUSTOM_LICENCE_REQUIRED, bad
+    db.close()
+
+
+async def test_api_custom_add_writes_no_setting(h, monkeypatch):
+    """49/Q3 again, from the database's side: an add must not touch `builtin_model` (or anything else)."""
+    await custom_ready(h)
+    writes = []
+    real = h.svc.db.set_setting
+
+    def spy(key, value):
+        writes.append((key, value))
+        return real(key, value)
+
+    monkeypatch.setattr(h.svc.db, "set_setting", spy)
+    r = await h.client.post("/api/textmodel/custom/model",
+                            json={"repo": "unsloth/Qwen3.5-4B-GGUF", "file": "Qwen3.5-4B-Q4_K_M.gguf",
+                                  "licence_ack": True})
+    assert r.status_code == 202, r.text
+    assert [w for w in writes if w[0] == "builtin_model"] == []
+
+
+async def test_api_custom_remove_drops_the_entry_not_the_file(h):
+    """49e: `Remove from list`. The worker's 409 (in memory / downloading / still on disk) is its own
+    sentence, passed through with its `code`."""
+    from whisper_app.worker_client import WorkerStatusError
+
+    await custom_ready(h)
+    await h.client.post("/api/textmodel/custom/model",
+                        json={"repo": "unsloth/Qwen3.5-4B-GGUF", "file": "Qwen3.5-4B-Q4_K_M.gguf",
+                              "licence_ack": True})
+    r = await h.client.delete(f"/api/textmodel/custom/model?model={CUSTOM_ID}")
+    assert r.status_code == 200, r.text
+    assert h.worker.custom_delete_calls == [CUSTOM_ID]
+    assert [m for m in r.json()["builtin"]["models"] if m["custom"]] == []
+    assert r.json()["builtin"]["custom"]["models"] == 0
+
+    h.worker.custom_error = WorkerStatusError("worker 409: on disk", 409,
+                                              {"error": "Remove it from disk first.", "code": "on_disk"})
+    r = await h.client.delete(f"/api/textmodel/custom/model?model={CUSTOM_ID}")
+    assert r.status_code == 409 and r.json()["error"] == "Remove it from disk first."
+    assert r.json()["code"] == "on_disk"
+    # the model id is required, and bounded like the other keys
+    assert (await h.client.delete("/api/textmodel/custom/model")).status_code == 422
+    assert (await h.client.delete(f"/api/textmodel/custom/model?model={'c' * 65}")).status_code == 422
+
+
+async def test_api_custom_errors_map_to_the_three_app_sentences(h):
+    """A worker with no `/text/custom/*` route (a bare 404/503, no `code`) is a 409 "needs a worker update"; a
+    read timeout is a 504 "try again"; an unreachable worker is the Built-in offline sentence. A 400/404 that
+    carries no `code` for another reason is the worker's own answer, and a 502 keeps its sentence and `code`."""
+    from whisper_app.worker_client import WorkerBusy, WorkerOffline, WorkerStatusError, WorkerTimeout
+
+    await custom_ready(h)
+    h.worker.custom_error = WorkerStatusError("worker 404: Not Found", 404, {"detail": "Not Found"})
+    r = await h.client.post("/api/textmodel/custom/inspect", json={"repo": "x/y"})
+    assert r.status_code == 409 and r.json()["error"] == CUSTOM_NO_ROUTE
+
+    h.worker.custom_error = WorkerStatusError("worker 503: unavailable", 503,
+                                              {"detail": "Service Unavailable"})
+    r = await h.client.post("/api/textmodel/custom/inspect", json={"repo": "x/y"})
+    assert r.status_code == 409 and r.json()["error"] == CUSTOM_NO_ROUTE
+
+    # a 400 without a `code` is a malformed body, not a missing route: the worker's own sentence, status kept
+    h.worker.custom_error = WorkerStatusError(
+        "worker 400: expected", 400, {"error": 'expected {"repo": "owner/name"}'})
+    r = await h.client.post("/api/textmodel/custom/inspect", json={"repo": "x/y"})
+    assert r.status_code == 400 and r.json()["error"] == 'expected {"repo": "owner/name"}'
+    assert "code" not in r.json()
+
+    # a 503 **with** a code is a real worker answer, not a missing route
+    h.worker.custom_error = WorkerStatusError(
+        "worker 503: huggingface_unreachable", 503,
+        {"error": "Hugging Face didn't answer — check this machine's connection.",
+         "code": "huggingface_unreachable"})
+    r = await h.client.post("/api/textmodel/custom/inspect", json={"repo": "x/y"})
+    assert r.status_code == 503
+    assert r.json()["error"] == "Hugging Face didn't answer — check this machine's connection."
+    assert r.json()["code"] == "huggingface_unreachable"
+
+    # 502: Hugging Face answered something unusable — the worker's sentence and code, never a 500 of ours
+    h.worker.custom_error = WorkerStatusError(
+        "worker 502: unreachable", 502,
+        {"error": "Hugging Face answered 502.", "code": "unreachable"})
+    r = await h.client.post("/api/textmodel/custom/inspect", json={"repo": "x/y"})
+    assert r.status_code == 502 and r.json()["error"] == "Hugging Face answered 502."
+    assert r.json()["code"] == "unreachable"
+
+    h.worker.custom_error = WorkerTimeout("worker call timed out at w.local/text/custom/inspect")
+    r = await h.client.post("/api/textmodel/custom/inspect", json={"repo": "x/y"})
+    assert r.status_code == 504 and r.json()["error"] == CUSTOM_TIMEOUT
+
+    h.worker.custom_error = WorkerOffline("worker unreachable at w.local:9001")
+    r = await h.client.post("/api/textmodel/custom/inspect", json={"repo": "x/y"})
+    assert r.status_code == 503 and r.json()["error"] == BUILTIN_OFFLINE
+
+    h.worker.custom_error = WorkerBusy("busy: a transcription is running")
+    r = await h.client.post("/api/textmodel/custom/inspect", json={"repo": "x/y"})
+    assert r.status_code == 409 and "transcription" in r.json()["error"]
+
+
+async def test_api_custom_routes_on_a_pool_with_no_worker_answer_503(h):
+    """C1: a fresh app-only install has no worker row at all, so the pool's client is `NoWorker`. The three
+    routes must answer the documented 503 — not a 500 AttributeError from a missing method."""
+    h.svc.db.execute("DELETE FROM workers")
+    h.svc.health.online, h.svc.health.last = False, {}
+    assert h.svc.workers.rows() == []
+    assert h.svc.text_models.builtin()["custom"]["supported"] is False
+
+    r = await h.client.post("/api/textmodel/custom/inspect", json={"repo": "x/y"})
+    assert r.status_code == 503 and r.json()["error"] == BUILTIN_OFFLINE, r.text
+    r = await h.client.post("/api/textmodel/custom/model",
+                            json={"repo": "x/y", "file": "a.gguf", "licence_ack": True})
+    assert r.status_code == 503 and r.json()["error"] == BUILTIN_OFFLINE, r.text
+    r = await h.client.delete(f"/api/textmodel/custom/model?model={CUSTOM_ID}")
+    assert r.status_code == 503 and r.json()["error"] == BUILTIN_OFFLINE, r.text
+
+
+async def test_api_custom_routes_validate_the_boundary(h):
+    """The app bounds what it forwards and never invents a worker sentence for a repository it cannot parse:
+    the id/URL rules stay in the worker, which is also where the licence and the checksum live. Validation
+    runs before the capability check, so a bad request is a 422 even on a worker with no custom support."""
+    assert (await h.client.post("/api/textmodel/custom/inspect", json={})).status_code == 422
+    assert (await h.client.post("/api/textmodel/custom/inspect",
+                                json={"repo": "x" * 513})).status_code == 422
+    assert (await h.client.post("/api/textmodel/custom/inspect",
+                                json={"repo": "x/y", "source": "modelscope"})).status_code == 422
+    assert (await h.client.post("/api/textmodel/custom/model",
+                                json={"repo": "x/y", "file": "a.gguf",
+                                      "licence_ack": "yes"})).status_code == 422
+    # W2: a missing tick is refused by the app, before the worker is asked (no support is published here)
+    r = await h.client.post("/api/textmodel/custom/model", json={"repo": "x/y", "file": "a.gguf"})
+    assert r.status_code == 422 and r.json()["error"] == CUSTOM_LICENCE_REQUIRED
+    # W3: the limits match the worker's (a 200-byte file name, a 200-character revision), so the app never
+    # 422s a value the worker would take
+    assert (await h.client.post("/api/textmodel/custom/model",
+                                json={"repo": "x/y", "file": "f" * 257,
+                                      "licence_ack": True})).status_code == 422
+    assert (await h.client.post("/api/textmodel/custom/inspect",
+                                json={"repo": "x/y", "revision": "r" * 257})).status_code == 422
+    assert h.worker.custom_inspect_calls == [] and h.worker.custom_add_calls == []
+
+
+async def test_a_native_mac_worker_refuses_custom_routes_with_the_app_sentence(h):
+    """The Mac's path is unchanged: its row still reads as `3b`, Built-in is still available, and the custom
+    area says `supported: false`. A custom route is refused with the update sentence **before** the worker is
+    asked (it has no such route), never a 500."""
+    h.worker.text_block = native_block()
+    await h.svc.health.refresh()
+    state = (await h.client.get("/api/textmodel")).json()
+    b = state["builtin"]
+    assert b["available"] is True and b["model"] == "3b"
+    assert b["custom"]["supported"] is False
+    assert b["models"][0]["custom"] is False and b["models"][0]["group"] == "builtin"
+    assert b["models"][0]["installed"] is True and b["models"][0]["label"] == "Qwen2.5-3B-Instruct-4bit"
+    assert b["download_supported"] is False and b["download_reason"] == BUILTIN_NO_DOWNLOAD
+    assert (await h.client.get("/api/health")).json()["features"]["builtin_text_model"] is True
+    r = await h.client.post("/api/textmodel/custom/inspect", json={"repo": "x/y"})
+    assert r.status_code == 409 and r.json()["error"] == CUSTOM_NO_ROUTE
+    assert h.worker.custom_inspect_calls == []          # the Mac is never sent a route it does not have
+
+
+async def test_a_context_the_worker_cannot_cost_is_saved_and_pending(h):
+    """W4: `POST /text/context` on a `vram_unknown` custom row answers 409 `context_unknown`. That is not a
+    failure — the preference is stored and `context_pending` says it is not applied — while a genuine 409
+    (busy) is still a failure and saves nothing."""
+    from whisper_app.worker_client import WorkerBusy, WorkerStatusError
+
+    block = custom_block()
+    block["models"][-1]["vram_unknown"] = True
+    block["models"][-1]["kv_mb_per_1k"] = None
+    h.worker.text_block = block
+    await h.svc.health.refresh()
+    await h.client.put("/api/textmodel", json={"builtin_model": CUSTOM_ID})
+
+    h.worker.text_context_error = WorkerStatusError(
+        "worker 409: context_unknown", 409,
+        {"error": "This model's VRAM cannot be estimated on this card.", "code": "context_unknown",
+         "model": CUSTOM_ID})
+    r = await h.client.put("/api/textmodel", json={"builtin_n_ctx": 32768})
+    assert r.status_code == 200, r.text
+    b = r.json()["builtin"]
+    # the worker still runs 16K (its block says so): saved, not applied
+    assert b["n_ctx_saved"] == 32768 and b["n_ctx"] == 16384 and b["context_pending"] is True
+    settings = (await h.client.get("/api/settings")).json()
+    assert settings["builtin_n_ctx"] == 32768 and settings["builtin_model"] == CUSTOM_ID
+
+    # a genuine 409 is still a refusal: nothing is saved, and the old preference stays
+    h.worker.text_context_error = WorkerBusy("busy: a transcription is running")
+    r = await h.client.put("/api/textmodel", json={"builtin_n_ctx": 8192})
+    assert r.status_code == 409 and "transcription" in r.json()["error"]
+    assert (await h.client.get("/api/settings")).json()["builtin_n_ctx"] == 32768
+
+
+async def test_the_worker_client_speaks_the_custom_routes():
+    """The CUDA worker is an `OpenAICompatWorker`; the Mac's is a `WorkerClient`. Both must send the three
+    routes the same way, keep the add's 202/200 answer (W1), and keep a refusal's status **and** body (a 409
+    here is not `WorkerBusy`)."""
+    from whisper_app.worker_client import (OpenAICompatWorker, WorkerClient, WorkerStatusError,
+                                           WorkerTimeout)
+
+    seen = []
+
+    def handler(request):
+        seen.append({"method": request.method, "path": request.url.path,
+                     "query": request.url.query.decode(),
+                     "json": json.loads(request.content) if request.content else None})
+        if request.method == "DELETE":
+            return httpx.Response(409, json={"error": "Remove it from disk first.", "code": "on_disk"})
+        if request.url.path == "/text/custom/model":
+            return httpx.Response(200, json={"ok": True, "added": True, "download": {"status": "running"},
+                                             "warning": "Wait for the download to finish."})
+        return httpx.Response(200, json={"repo": "unsloth/Qwen3.5-4B-GGUF", "files": []})
+
+    for w in (OpenAICompatWorker("http://w.local:9000/v1", None, None,
+                                 transport=httpx.MockTransport(handler)),
+              WorkerClient("http://w.local:9001", "token", transport=httpx.MockTransport(handler))):
+        seen.clear()
+        assert (await w.text_custom_inspect("unsloth/Qwen3.5-4B-GGUF", revision="7f3c1a2"))["repo"]             == "unsloth/Qwen3.5-4B-GGUF"
+        assert seen[-1]["path"] == "/text/custom/inspect"
+        assert seen[-1]["json"] == {"repo": "unsloth/Qwen3.5-4B-GGUF", "revision": "7f3c1a2"}
+        # no revision named -> the field is not sent at all (the worker's own default decides)
+        await w.text_custom_inspect("unsloth/Qwen3.5-4B-GGUF")
+        assert seen[-1]["json"] == {"repo": "unsloth/Qwen3.5-4B-GGUF"}
+        # W1: the worker's own 200 and its `warning` come back as they are (never a blanket 202)
+        status, body = await w.text_custom_add({"repo": "unsloth/Qwen3.5-4B-GGUF", "file": "a.gguf",
+                                                "licence_ack": True})
+        assert status == 200 and body["warning"] == "Wait for the download to finish."
+        assert seen[-1]["path"] == "/text/custom/model"
+        assert seen[-1]["json"] == {"repo": "unsloth/Qwen3.5-4B-GGUF", "file": "a.gguf", "licence_ack": True}
+        with pytest.raises(WorkerStatusError) as e:
+            await w.text_custom_delete(CUSTOM_ID)
+        assert e.value.status == 409 and e.value.body["code"] == "on_disk"
+        assert seen[-1]["method"] == "DELETE" and seen[-1]["path"] == "/text/custom/model"
+        assert seen[-1]["query"] == f"model={CUSTOM_ID}"
+        await w.aclose()
+
+    def slow(request):
+        raise httpx.ReadTimeout("too slow", request=request)
+
+    w = OpenAICompatWorker("http://w.local:9000/v1", None, None, transport=httpx.MockTransport(slow))
+    with pytest.raises(WorkerTimeout):
+        await w.text_custom_inspect("unsloth/Qwen3.5-4B-GGUF")
+    await w.aclose()

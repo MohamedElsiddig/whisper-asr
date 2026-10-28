@@ -1270,7 +1270,7 @@ then the file joins the normal queue: same worker, same transcript, same History
 - **Version:** `/api/health` carries `ytdlp_version` (cached once at boot; `null` when the binary is
   missing) for the dialog footer.
 
-## Text model + Clean up (P3.8 S5, backend built 2026-10-23; UI = design changes 37/38; #46 pair page + per-run model, backend 2026-10-26; #47 built-in registry, worker+app+web built 2026-10-28)
+## Text model + Clean up (P3.8 S5, backend built 2026-10-23; UI = design changes 37/38; #46 pair page + per-run model, backend 2026-10-26; #47 built-in registry, worker+app+web built 2026-10-28; #49 custom GGUF models from Hugging Face, app half built 2026-10-28)
 The transcript is cleaned up by a **selectable text model** that fixes names, terms, capitalisation and
 punctuation only. A clean-up is a **second copy** (`cleanups`): the stored `segments` are never touched, so
 `Remove` or a failed run leaves the job exactly as it was (owner decision D8 = manual; D9 = exports and
@@ -1302,13 +1302,16 @@ documents follow the Original/Cleaned switch).
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
 | GET | `/api/textmodel` | | `TextModelState` — the saved choice, `ready`/`reason`, the four sources, the `builtin` block. No request |
-| PUT | `/api/textmodel` | partial `{source?, base_url?, model?, provider_id?, cloud_allowed?, cleanup_auto?, builtin_model?, unload_whisper?, builtin_n_ctx?}` | `TextModelState` (saves on change, no Save button). 422 a bad source/URL/model/provider, a non-bool `cloud_allowed`/`cleanup_auto`/`unload_whisper`, a non-string `builtin_model`, a `builtin_model` longer than 32 characters or one this worker does not publish (when it publishes a block), a `builtin_n_ctx` that is not a whole number or is outside 8192–65536 (`n_ctx must be between 8192 and 65536 tokens, in steps of 256`); for `builtin_n_ctx` the **worker's** status: 409 busy, 507 not enough VRAM (with its numbers), 502 an unexpected failure — and then nothing was saved. A `builtin_model` the worker lists but this card cannot run is **saved** (200, with the row's `disabled_reason`), never a 409 |
+| PUT | `/api/textmodel` | partial `{source?, base_url?, model?, provider_id?, cloud_allowed?, cleanup_auto?, builtin_model?, unload_whisper?, builtin_n_ctx?}` | `TextModelState` (saves on change, no Save button). 422 a bad source/URL/model/provider, a non-bool `cloud_allowed`/`cleanup_auto`/`unload_whisper`, a non-string `builtin_model`, a `builtin_model` longer than 64 characters or one this worker does not publish (when it publishes a block), a `builtin_n_ctx` that is not a whole number or is outside 8192–65536 (`n_ctx must be between 8192 and 65536 tokens, in steps of 256`); for `builtin_n_ctx` the **worker's** status: 409 busy, 507 not enough VRAM (with its numbers), 502 an unexpected failure — and then nothing was saved. A `builtin_model` the worker lists but this card cannot run is **saved** (200, with the row's `disabled_reason`), never a 409 |
 | GET | `/api/textmodel/models?source=lmstudio\|ollama\|builtin\|cloud` | `refresh=1` | `TextModelProbe` (detection + model list). 422 unknown source; 409 for cloud without a key |
 | POST | `/api/textmodel/test` | optional `{confirm_cloud?: true, source?: "lmstudio"\|"ollama"\|"builtin"\|"cloud", model?, provider_id?}` | `{ok, source, model, sec, error}` — a failed test is a result (200), not an HTTP error; 409 when the cloud is off **or** `confirm_cloud` is missing for a cloud test; 422 an unknown `source`, `provider_id`, `model` or a source that makes no sense. `source`/`model`/`provider_id` test one picker row **without saving it** (#46c); `source="builtin"` → the worker's `POST /text/generate` (a tiny prompt) |
-| POST | `/api/textmodel/builtin/download` | `{model?: "<registry key>"}` — `3.5-2b`, `3.5-4b`, `3.5-9b`, `3.8-4b`, `3.8-9b` (max 32 chars; absent = the saved choice) | **202** `TextModelState`. 422 a key this worker does not publish; 409 the worker's refusal — another download is running, or this card is below the row's own `min_total_mb` (`qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB.`) |
+| POST | `/api/textmodel/builtin/download` | `{model?: "<registry key>"}` — `3.5-2b`, `3.5-4b`, `3.5-9b`, `3.8-4b`, `3.8-9b`, or a custom model's id (max 64 chars; absent = the saved choice) | **202** `TextModelState`. 422 a key this worker does not publish; 409 the worker's refusal — another download is running, or this card is below the row's own `min_total_mb` (`qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB.`) |
 | POST | `/api/textmodel/builtin/download/cancel` | — | `TextModelState`; 409 when nothing is running (the worker's own code) |
 | POST | `/api/textmodel/builtin/unload` | — | `TextModelState`; 409 when the GPU stays busy |
-| DELETE | `/api/textmodel/builtin/model` | `?model=<registry key>` (max 32 chars; absent = the saved choice) | `TextModelState`; 422 a key this worker does not publish, 409 while it is loaded/downloading or the GPU stays busy, 404 not installed — the worker's code, passed through |
+| DELETE | `/api/textmodel/builtin/model` | `?model=<registry key>` (max 64 chars; absent = the saved choice) | `TextModelState`; 422 a key this worker does not publish, 409 while it is loaded/downloading or the GPU stays busy, 404 not installed — the worker's code, passed through |
+| POST | `/api/textmodel/custom/inspect` | `{source?: "hf", repo, revision?}` — `repo` an id or a `huggingface.co` URL (≤ 512 chars), `revision` ≤ 256 | `CustomInspect` — the worker's own payload (`repo, repo_url, revision, revision_short, requested_revision, licence, arch_supported, files[], disk, warnings`). 422/404/409/502 with the worker's sentence; **409** `Custom models need a worker update — update the worker to add models.` when the worker publishes no custom support (and for a bare worker 404/503 with no `code`) |
+| POST | `/api/textmodel/custom/model` | `{source?: "hf", repo, file, revision?, licence_ack: true}` — `file` ≤ 256 chars, `revision` ≤ 256, `licence_ack` a real boolean (and exactly `true`: a falsy or truthy non-boolean tick is 422 `licence_ack must be true`, never coerced) | **202** `TextModelState` when the worker really started a download; **200** with the same state when the entry already existed, another download is running, or the worker remembers refusing one — the worker's sentence is then in `builtin.custom.warning` (`Wait for the download to finish.`), which is the answer to that one call and null on every later `GET`. 422 no licence tick / no licence named / unsupported architecture / file gone, 409 a cap (`cap_file` / `cap_models` / `cap_bytes`, loaded, downloading), 500 the volume, 502 Hugging Face — the worker's sentence and `code`, passed through. **Never writes `builtin_model`** (adding is not switching) |
+| DELETE | `/api/textmodel/custom/model` | `?model=<custom id>` (max 64 chars, required) | `TextModelState` — `Remove from list` (the entry only; `DELETE /builtin/model` removes the file). 409 while loaded (`In memory — unload it to remove it.`), downloading (`Wait for the download to finish.`) or still on disk (`Remove it from disk first.`), 400 an id this worker does not know |
 | POST | `/api/jobs/{id}/cleanup` | optional `{source?, model?, provider_id?, confirm_cloud?}` | `Job` (202). 404 unknown job/A-B run; 409 not finished, already running, no text model, or the cloud needs its switch + confirm; 422 a bad/unknown `source`, `provider_id` or built-in `model`, or any `base_url` (a per-run URL is refused — change it in System → Wording) |
 | GET | `/api/jobs/{id}/cleanup` | | `Cleanup` + `runs` (newest 10) + `runs_total` (polling; the job payload and SSE `job` events carry the same object without the run log). 404 unknown job or no clean-up |
 | POST | `/api/jobs/{id}/cleanup/cancel` | — | `Job` (202): stops the run and **keeps** the previous copy and its attribution; the run row ends `cancelled`; 409 when nothing is running (a first run stopped this way leaves no copy, `status="cancelled"`) |
@@ -1366,7 +1369,22 @@ interface BuiltinTextModel {    // every number is the worker's; the app adds av
             download: { status: "idle" | "running" | "done" | "failed" | "cancelled";
                         bytes: number; total: number | null; error: string | null };
             disabled_reason?: string;       // present only when allowed === false: the row's own sentence
-            unverified_on_card: boolean }[];   // true iff allowed === false; the row is still selectable
+            unverified_on_card: boolean;    // #47: true iff allowed === false; the row is still selectable.
+                                            // #49: a custom row is always true (nothing has measured it here)
+            // #49: a custom row (added from Hugging Face) is a normal row plus its provenance. Absent from a
+            // worker from before #49 => false/"builtin"/null everywhere.
+            custom: boolean;                // the worker's own flag
+            group: "builtin" | "custom";    // the list group; `Custom` renders as its own <optgroup>
+            repo: string | null;            // "unsloth/Qwen3.5-4B-GGUF"
+            revision: string | null;        // the commit sha pinned when it was added (never a moving `main`)
+            licence_name: string | null;    // "Apache-2.0"; a repo with no named licence can never be added
+            licence_url: string | null;
+            arch: string | null;            // the GGUF's architecture ("qwen35"), as its header says
+            context_length: number | null;  // the context the file was trained at (256K here), not the loaded one
+            blocked_reason: string | null;  // the worker's own refusal for this card/file, else null
+            vram_estimated: boolean;        // 49c: `peak_mb` is an estimate until the first real load measures it
+            vram_unknown: boolean }[];      // a hybrid architecture llama.cpp cannot cost: no peak at all
+  custom: CustomModels;         // #49: the custom-model budget (see "Custom GGUF models from Hugging Face")
   model: string | null;         // the saved (or the worker's default) registry key; `models[].id` is the worker's id
   model_missing: boolean;       // W3: true when the **saved** key is not in `models` (the worker dropped the row,
                                 // or this card talks to a worker that lists other keys). The saved key is never
@@ -1385,6 +1403,18 @@ interface BuiltinTextModel {    // every number is the worker's; the app adds av
   error_detail: { code: string | null; message: string; need_mb: number | null; free_mb: number | null;
                   holders: { name: string; mb: number }[] } | null;
 }
+interface CustomModels {          // #49: the worker's custom-model budget; never recomputed by the app
+  supported: boolean;             // exactly `true` on the wire: false on a Mac, or a worker from before #49
+                                  // (hide `Add model…`)
+  used_mb: number;                // what the custom files take on disk (0 when there are none)
+  total_mb: number;               // the budget (24 GiB unless the worker overrides it)
+  models: number; max_models: number;   // 5
+  max_file_mb: number;            // 12 GiB: a bigger single GGUF is refused before a byte is fetched
+  free_disk_mb: number | null;    // what the volume has left; null when the worker cannot read it
+  supported_architectures: string[];   // what this worker's llama.cpp can load right now
+  warning: string | null;         // the sentence the **last add** answered with (`Wait for the download to
+                                  // finish.`, or the worker's refusal); a later GET always answers null
+}
 interface TextModelProbe {
   source: string; available: boolean; running: boolean;
   models: { id: string; name: string; context_tokens: number | null; loaded: boolean | null;
@@ -1395,6 +1425,22 @@ interface TextModelProbe {
   cached: boolean; fetched_at: string; source_kind: "local" | "worker" | "provider";
   band?: "off" | "swap" | "room" | "unknown";   // source=builtin: the worker's band, as in `builtin.band`
   base_url?: string; info?: object; provider_id?: string; provider_label?: string;
+}
+interface CustomInspect {         // POST /api/textmodel/custom/inspect — the worker's own answer, forwarded
+  source: "hf"; repo: string; repo_url: string;
+  revision: string;               // the resolved commit sha (49f: `main` is pinned at inspect/add time)
+  revision_short: string; requested_revision: string | null;
+  licence: { id: string | null; name: string | null; url: string | null; named: boolean };
+  arch_supported: boolean;
+  files: { name: string; size: number; size_mb: number; quant: string | null; arch: string | null;
+           context: number | null; single: boolean; sha256: string | null; header_read: boolean;
+           id: string | null; installed: boolean;   // id = the `custom-…` key the row will get (null: no sha256)
+           blocked_code: "split" | "cap_file" | "no_sha" | "arch" | null;
+           blocked_reason: string | null;
+           used_after_mb: number; models_after: number }[];   // the budget step 4 shows
+  disk: { used_mb: number; total_mb: number; models: number; max_models: number;
+          max_file_mb: number; free_disk_mb: number | null };
+  warnings: string[];
 }
 interface Cleanup {
   status: "running" | "done" | "failed" | "stale" | "cancelled";
@@ -1570,7 +1616,8 @@ interface CleanedSegment {        // JobDetail.segments_cleaned, aligned with se
   already the new one; the card decides whether to show it). A legacy key sent to `PUT` is accepted only when
   the worker publishes **no** block (with a block it is 422 — the card sends the row's `key`); accepted, it is
   stored as given (and migrated on a later read only if that worker lists `3.5-2b`).
-  `builtin_model` is **at most 32 characters**.
+  `builtin_model` is **at most 64 characters** (a custom model's key is `custom-<slug>-<sha8>`, ~34 — the old
+  32-character bound refused every custom row before the service saw it).
   **A context choice is pushed, not just saved** (44f, custom values since 47g): `PUT {builtin_n_ctx: n}` snaps
   `n` **down** to a 256-token step first (16 400 → 16 384; never clamped, and out of range is 422 with the
   sentence above), then calls the default worker's `POST /text/context` **before** storing — with the saved
@@ -1580,6 +1627,8 @@ interface CleanedSegment {        // JobDetail.segments_cleaned, aligned with se
   with `need_mb`/`free_mb`/`peak_mb`/`max_fitting_n_ctx`, 502) is passed through and **nothing is saved**; a
   worker that cannot be reached — or one from before this route, which answers 404 — is not an error: the
   preference is saved and `builtin.context_pending` is `true` while `builtin.n_ctx` stays what the worker runs.
+  The same applies to a **409 `code: "context_unknown"`** (#49: a custom row whose VRAM this worker cannot
+  cost) — saved, `context_pending: true`, no failed save; a 409 **without** that code is still a refusal.
   `builtin_n_ctx: null` pushes nothing (the worker keeps the context it has).
 - **Built-in guards and errors (#44, #47).** A `builtin_model` the worker does not publish is **422** (`this
   worker does not offer a …, it offers …`); with **no** block at all (worker offline, or one from before #47) a
@@ -1641,11 +1690,14 @@ volume), never the Hugging Face cache.
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | POST | `/text/generate` | `{system, user, max_tokens?, model?, unload_whisper?}` | `{text, model, sec, evicted_whisper, risk, stripped}`; **502** when a reasoning row answered with nothing usable (#47) |
-| POST | `/text/context` | `{n_ctx: <int, 8192–65536>, model?: "<registry key>"}` — `n_ctx` snapped down to a 256-token step; `model` = the row whose VRAM fit must be costed (absent = the worker's default row) | `{ok, n_ctx, requested, snapped, previous_n_ctx, unloaded, evicted_whisper: false, text_model, message?}`; 400 not an integer / outside the range / an unknown `model`, 409 busy, 507 the context does not fit this card |
+| POST | `/text/context` | `{n_ctx: <int, 8192–65536>, model?: "<registry key>"}` — `n_ctx` snapped down to a 256-token step; `model` = the row whose VRAM fit must be costed (absent = the worker's default row) | `{ok, n_ctx, requested, snapped, previous_n_ctx, unloaded, evicted_whisper: false, text_model, message?}`; 400 not an integer / outside the range / an unknown `model`, 409 busy, 409 **`code: "context_unknown"`** when a custom row's footprint cannot be estimated (nothing is changed — the app saves the preference, `context_pending: true`), 507 the context does not fit this card |
 | POST | `/text/unload` | — | `{ok, loaded: false, freed_mb, was_loaded}` (idempotent) |
 | POST | `/text/download` | `{model_id?}` (`model` accepted) — a registry key, a label, an id or a retired name (which resolves to `3.5-2b`) | 202 `{download: {status, model_id, bytes, total, error, started_at, finished_at}}`; **200** when it was already installed (nothing fetched); **409** a row this card can never run; **400** a name this worker does not know |
 | POST | `/text/download/cancel` | — | `{download: …}`; 409 when nothing is running |
 | DELETE | `/text/model` | `{model_id?}` (a retired name resolves to `3.5-2b`, so deleting it removes the 2B) | `{ok, removed}`; 400 a name this worker does not know, 404 when the folder is not there (a folder holding only a `.part` is removed, 200), 409 while loaded/downloading or when the GPU stays busy for 2 s |
+| POST | `/text/custom/inspect` | `{source?, repo, revision?}` — `repo` an id or a `huggingface.co` URL (`/tree/<rev>` pins a revision) | `{source: "hf", repo, repo_url, revision, revision_short, requested_revision, licence: {id, name, url, named}, arch_supported, files: [{name, size, size_mb, quant, arch, context, single, sha256, header_read, id, installed, blocked_code, blocked_reason, used_after_mb, models_after}], disk: {used_mb, total_mb, models, max_models, max_file_mb, free_disk_mb}, warnings}`; nothing is fetched or written. 400 a `source` that is not Hugging Face, 422 a file link / another host / a malformed id / no GGUF / no sha256, 404 no public repository, 502 Hugging Face did not answer — each with `{error, code}` (`file_url`, `host`, `bad_repo`, `no_gguf`, `no_sha`, `no_repo`, `unreachable`) |
+| POST | `/text/custom/model` | `{source?, repo, file, revision, licence_ack: true}` | **202** `{ok, added, model_id, download, text_model}` when a download really started; **200** with the same body plus `warning` when the entry already existed / another download is running (`Wait for the download to finish.`) / the worker remembers refusing one; 409 `cap_file`/`cap_models`/`cap_bytes`/loaded/downloading, 422 `licence_ack`/`no_licence`/`file_gone`/`split`/`arch`/`no_sha`, 500 `volume` |
+| DELETE | `/text/custom/model` | `?model=<custom id>` (or a `{model_id}` body) | `{ok, removed, text_model}` — the entry only, never the file (`DELETE /text/model` is that). 409 `loaded` (`In memory — unload it to remove it.`), downloading (`Wait for the download to finish.`) or on disk (`Remove it from disk first.`); 400 `not_custom`/an unknown id |
 
 - **`/text/generate`** runs on a worker thread, takes the **same `_model_lock` as a transcription** and waits at
   most `TEXT_WAIT_S` (default **20 s**) for it: the model is never loaded or run next to a running transcription.
@@ -1666,13 +1718,18 @@ volume), never the Hugging Face cache.
   non-reasoning clean-up model.`) and **502** when the answer is empty
   (`<label> answered with no text — try another clean-up model.`) — never an empty "cleaned" line.
 - **The registry (#47).** `text_model.models` is the worker's own list, in the worker's order (the default row
-  first), and the card renders it as given — it never sorts, hides or re-scores a row. The five keys are
+  first), and the card renders it as given — it never sorts, hides or re-scores a row. The five built-in keys are
   `3.5-2b` (default), `3.5-4b`, `3.5-9b`, `3.8-4b`, `3.8-9b`; **no Qwen2.5 row exists any more**. Every retired
   name (`3b`, `7b`, `2.5-3b`, `2.5-7b`, `qwen2.5-*`, `text-qwen2.5-*`, the HF repo paths) still **resolves to
   `3.5-2b`** so an old saved setting cannot dead-select, but no 2.5 file is ever loaded or downloaded again.
-  Each row carries `id, key, label, quant, repo, size_bytes, disk_mb, peak_mb, need_mb, kv_mb, kv_mb_per_1k,
-  min_total_mb, suggest_min_total_mb, licence, runtime, community, experimental, languages, thinking_default,
-  requires_strip, installed, verified, checksum_checked, loaded, default, allowed, path, download, suggested`.
+  A **custom model** the owner added (#49) is listed in the same array after them, with `custom: true`,
+  `group: "custom"` and the provenance fields named below — it is a normal row in every other respect.
+  Each built-in row carries `id, key, label, quant, repo, size_bytes, disk_mb, peak_mb, need_mb, kv_mb,
+  kv_mb_per_1k, min_total_mb, suggest_min_total_mb, licence, runtime, community, experimental, languages,
+  thinking_default, requires_strip, installed, verified, checksum_checked, loaded, default, allowed, path,
+  download, suggested`; #49 adds `custom, group, revision, arch, context_length, licence_name, licence_url,
+  vram_estimated, vram_unknown, blocked_reason` (false/`"builtin"`/null on a built-in row, and their real
+  values on a custom one — see "Custom GGUF models from Hugging Face").
   `suggested` is **computed by the worker** on **at most one** row (the largest `size_bytes` among the rows that
   are `allowed` here and whose `suggest_min_total_mb` this card reaches; a floor of `0` means never Suggested, so
   the 9B and the reasoning rows are never Suggested). When no row qualifies every row reads `suggested: false`;
@@ -1772,6 +1829,67 @@ volume), never the Hugging Face cache.
   `requires_strip: true` must be batched to 60 % of it (`STRIP_INPUT_FACTOR`) **and** must ask for at most the
   halved reply ceiling, or the worker answers 413 at a small context (at 8K a 6 000-character batch leaves
   2 348 reply tokens against the 4 024 the clean-up asks for). No client does this yet.
+
+### Custom GGUF models from Hugging Face (#49, app half built 2026-10-28)
+
+A custom model is a **GGUF from a public Hugging Face repo** that the worker downloads, checksum-verifies and
+stores beside the built-in ones. Once added it is an ordinary row — same `models[]` array, same
+`builtin_model` key, same `Download` / `Remove from disk` / context rules — with `custom: true` and
+`group: "custom"` (49a–49g approved 2026-10-26). **The app owns no rule here**: the caps, the licence reader, the
+GGUF header (architecture, trained context) and the checksum are all the worker's, and the app forwards them
+field for field. Nothing in this half fetches anything.
+
+- **The source is Hugging Face only.** `source` is optional and may only be `hf` (`422 source must be hf`);
+  ModelScope is a `Coming soon` card in the UI and has no adapter.
+- **Repository formats the app forwards untouched** (the worker normalises and validates them, 49b): an id —
+  `unsloth/Qwen3.5-4B-GGUF` — or a `huggingface.co` URL, with an optional `/tree/<rev>` that pins a branch, tag
+  or sha (`https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/tree/main`). A **direct `.gguf` file URL is not
+  accepted**, in v1 or later: the size ceiling and the licence must be known *before* a byte is fetched, and the
+  repo id is on the same page as the file. The app only bounds the length (≤ 512 characters) and never parses
+  the value itself, so a worker sentence about a bad id (`That isn't a repository id. Use owner/name, like
+  unsloth/Qwen3.5-4B-GGUF.`) is the one the card shows.
+- **Revision pinned at add time (49f).** `inspect` resolves `main` → a commit sha and returns it as `revision`;
+  the add stores that sha, and the model's id carries the file's sha256 prefix:
+  `custom-<slug>-<sha256[:8]>` (~34 characters — which is why `builtin_model` is bounded at 64). A later push to
+  the repo cannot change what this machine runs.
+- **Caps, all the worker's** (49d; env-overridable there): **12 GiB per file**, **24 GiB for all custom models**,
+  **5 models**. Each has its own sentence and its own `code`, e.g. `Too big for one file — the limit is 12 GB.`,
+  `Custom models are using 24 GB of 24 GB — remove one to add another.`, `You can add up to 5 custom models —
+  remove one first.` The app reports the numbers from `builtin.custom`, never a computed one.
+- **Licence (49c).** The tick is required: `licence_ack` must be exactly `true` (the HTTP boundary takes a
+  `StrictBool`, so `"yes"` is a 422; the service checks `is True` itself, so a truthy `"false"`/`1` can never be
+  read as consent, and the value is forwarded unchanged). A repo that names no licence cannot be added; `other`
+  with a `license_name` is allowed through the tick. The peak VRAM stays `estimated` (`vram_estimated: true`)
+  until the first real load measures it, and is absent altogether for an architecture llama.cpp cannot cost
+  (`vram_unknown: true`) — the app never invents one. Pushing a context for such a row answers 409
+  `context_unknown`: that is **not** a failed save — the preference is stored and `builtin.context_pending`
+  says it is not applied (a genuine 409 busy is still a failure).
+- **Adding is not switching (49/Q3).** `POST .../custom/model` never writes `builtin_model`: the new row is
+  selectable but not selected, and the card's green `Added — <model> is ready to use.` says it is available.
+  The route keeps the **worker's own add answer**: **202** only when a download really started, **200** when the
+  entry already existed, another download is running, or the worker remembers refusing one — the worker's
+  sentence then rides in `builtin.custom.warning` (`Wait for the download to finish.`) for that one answer, so
+  the card can say why no progress line appeared. It is never stored.
+- **Two removals, two meanings (49e).** `DELETE /api/textmodel/custom/model` is `Remove from list` (entry only) and
+  `DELETE /api/textmodel/builtin/model` is `Remove from disk` (file only, entry kept). Both are refused while the
+  model is loaded or downloading; `Remove from list` is additionally refused while the file is still on disk.
+- **A worker from before #49** (or the native Mac worker) publishes no `custom` block, so
+  `builtin.custom.supported` is `false` and the card hides `Add model…`. Calling the routes anyway is safe: a
+  worker that answered `/health` without custom support is a **409**
+  `Custom models need a worker update — update the worker to add models.` before any request, and so is a bare
+  404/503 **without a `code`** — never "the repository is missing". A 404/503/400 **with** a `code` is the
+  worker's own answer and passes through. With **no worker at all** (a fresh app-only install) the routes answer
+  **503** `The worker is not answering, so Built-in has nothing to run on.`
+- **Errors.** The worker's status, sentence and `code` are passed through as they are (`error` and `detail` carry
+  the same sentence, `code` the worker's own code, e.g. `repo_not_found`, `cap_models`, `on_disk`). Two are the
+  app's: **504** `The worker took too long to read the repository — try again.` (the inspect's 60 s read timeout)
+  and **503** `The worker is not answering, so Built-in has nothing to run on.` (worker unreachable).
+- **Boundary validation** (422): a missing/empty `repo` or `file`, a `repo` over 512 / `file` over 256 /
+  `revision` over 256 characters (looser than the worker's own 200-byte file name and 200-character revision,
+  so the app never refuses a value the worker would take), a `licence_ack` that is not a real `true`
+  (`licence_ack must be true`), a `source` that is not `hf`, and a
+  delete with no `model` (or one over 64 characters). A malformed request is always a 422, even on a worker
+  with no custom support (the capability check comes after validation).
 
 ## Line editing + suggestions (P3.8 S6, backend built 2026-10-23; UI = design changes 39/40)
 One transcript line can be corrected in place. **Only a finished job's original transcript is editable**:

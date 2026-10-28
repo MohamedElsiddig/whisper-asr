@@ -257,7 +257,10 @@ class RegistryTest(unittest.TestCase):
                 "kv_mb", "kv_mb_per_1k", "min_total_mb", "suggest_min_total_mb", "licence", "runtime",
                 "community", "experimental", "languages", "thinking_default", "requires_strip", "installed",
                 "verified", "checksum_checked", "loaded", "default", "allowed", "path", "download",
-                "suggested"})
+                "suggested",
+                # #49: additive, and every default here is "not a custom model"
+                "custom", "group", "revision", "arch", "context_length", "licence_name", "licence_url",
+                "vram_estimated", "vram_unknown", "blocked_reason"})
             known = textmodels.get("text-qwen3.5-2b-q4")
             sparse(textmodels.path("text-qwen3.5-2b-q4"), known.size_bytes)
             # 47b: on a 12 GB card the 4B leads the list, so the 2B row is picked by key, not by index
@@ -287,6 +290,10 @@ class RegistryTest(unittest.TestCase):
                 "path": str(Path(root) / "text-qwen3.5-2b-q4" / "Qwen3.5-2B-Q4_K_M.gguf"),
                 "download": {"status": "idle", "model_id": None, "bytes": 0, "total": None,
                              "error": None},
+                # #49: the additive custom-model fields, all empty on a built-in row
+                "custom": False, "group": None, "revision": None, "arch": None, "context_length": None,
+                "licence_name": None, "licence_url": None, "vram_estimated": False,
+                "vram_unknown": False, "blocked_reason": None,
             }
             self.assertEqual(row, expected)
 
@@ -577,9 +584,18 @@ class HealthBlockTest(unittest.TestCase):
             "whisper_mb", "whisper_worst_mb", "whisper_need_mb", "runtime", "model", "models",
             "suggested_reason", "models_root", "download", "loaded", "evicted_whisper",
             "unload_whisper", "unload_default",
+            # #49: the custom-model caps and budget (additive)
+            "custom",
             # 2026-10-26: the swap's other direction (a transcription dropped the text model)
             "evicted_for_transcription", "evicted_for_transcription_at"})
         self.assertEqual(system["text_model"], block)
+        # the custom block is a cap/budget block, not a list of models (those are in `models` below)
+        self.assertEqual(set(block["custom"]), {"supported", "used_mb", "total_mb", "models", "max_models",
+                                                "max_file_mb", "free_disk_mb",
+                                                "supported_architectures"})
+        self.assertEqual((block["custom"]["models"], block["custom"]["max_models"]), (0, 5))
+        self.assertEqual(block["custom"]["total_mb"], 24 * 1024)
+        self.assertEqual(block["custom"]["max_file_mb"], 12 * 1024)
         self.assertEqual(block["band"], "swap")
         self.assertEqual(block["reason"], "8.0 GB VRAM · fits if Whisper is unloaded")
         self.assertEqual((block["total_mb"], block["free_mb"], block["used_mb"]), (8188, 7788, 400))

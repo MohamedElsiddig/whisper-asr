@@ -24,6 +24,14 @@ on the host: the owner's rule is that a feature runs in Docker (2026-10-24).
 
 This file is the decision, the registry and the files on disk. Loading and generation live in
 `textruntime.py`; the downloader in `textdownloader.py`; the routes in `server.py` (`/text/*`, stage 2).
+
+#49 (owner-approved 2026-10-26) adds a second source of rows: the **custom** GGUF models the owner adds from
+Hugging Face. They live in `custom.json` next to the weights (`textcustom.py` owns that file, its caps and its
+Hugging Face calls) and are merged in here through `registry()`, so every lookup site (`get`, `installed`,
+`path`, `ids`, the downloader, the routes) sees one list. A custom row is always `custom=True`,
+`vram_unknown=True` (llama.cpp's KV cost is not derivable for every architecture, so no peak is invented),
+`suggest_min_total_mb=0` (never Suggested: the owner picked it), and its `min_total_mb` is its own file size
+(a lower bound), never a threshold from the band table.
 """
 import json
 import logging
@@ -90,6 +98,12 @@ class TextModel:
     `community`/`experimental` mark a community distill, `languages` its honest language coverage,
     `thinking_default`/`requires_strip` a reasoning model (blocked until the clean-up drops the thinking
     block), and `suggest_min_total_mb` the card size from which this row may be Suggested (0 = never).
+
+    #49 adds the custom rows' fields: `custom`/`group` (the list's `Custom` group), `revision` (the pinned
+    commit), `arch`/`context_length` (read from the GGUF header), `licence_name`/`licence_url` (the Hub's
+    `license_name`/`license_link`), `vram_estimated`/`vram_unknown` (no peak is published for a custom row),
+    and `blocked_reason` (the sentence that says why this worker can't load it, e.g. an architecture its
+    llama.cpp does not support). Built-in rows keep every default here, so nothing about them changes.
     """
 
     id: str
@@ -109,6 +123,17 @@ class TextModel:
     thinking_default: bool = False    # writes a reasoning block before the answer
     requires_strip: bool = False      # needs the thinking block dropped before the text is usable
     suggest_min_total_mb: int = 0     # card size from which this row may be Suggested; 0 = never
+    # --- #49: custom rows only (a built-in row keeps every default) -------------------------------
+    custom: bool = False              # added by the owner from Hugging Face (textcustom.py)
+    revision: str | None = None       # the pinned commit sha (`main` was resolved at add time)
+    arch: str | None = None           # `general.architecture` from the GGUF header
+    context_length: int | None = None # the model's trained context (GGUF `<arch>.context_length`)
+    licence_name: str | None = None   # the Hub's `license_name` (`other` + qwen-research, e.g.)
+    licence_url: str | None = None    # the Hub's `license_link`
+    vram_estimated: bool = False      # the footprint is an estimate (custom rows: no KV slope known)
+    vram_unknown: bool = False        # no peak can be published at all (peak/need/kv are null)
+    blocked_reason: str | None = None # why this worker cannot load it, in the approved words (or None)
+    group: str | None = None          # the list group the card renders (`Custom`), None = built-in
 
     @property
     def size_bytes(self) -> int:
@@ -302,16 +327,44 @@ def default_id() -> str:
     return resolve(raw) or DEFAULT_ID
 
 
+def _custom_rows() -> list[TextModel]:
+    """The custom rows from `custom.json` (#49), or an empty list when there are none.
+
+    Imported **inside** the call: `textcustom` imports this module for `TextModel`/`root()`, so a module-level
+    import would be a cycle. A broken or missing store is already answered with `[]` by `textcustom` itself,
+    so nothing here can fail `/health` because of a hand-edited JSON file.
+    """
+    try:
+        import textcustom
+        return textcustom.custom_models()
+    except Exception:  # noqa: BLE001 - a store that cannot be read is "no custom models", never a 500
+        log.warning("could not read the custom text models; offering the built-ins only", exc_info=True)
+        return []
+
+
+def registry() -> dict[str, TextModel]:
+    """Every model this worker offers: the built-ins, then the owner's custom rows (#49).
+
+    A custom row can never shadow a built-in id (the ids differ by the `custom-` prefix), and the merge is
+    ordered so the built-ins keep their published order.
+    """
+    out = dict(MODELS)
+    for known in _custom_rows():
+        out.setdefault(known.id, known)
+    return out
+
+
 def get(model_id: str | None) -> TextModel:
-    known = MODELS.get(model_id or "")
+    rows = registry()
+    known = rows.get(model_id or "")
     if known is None:
-        raise UnknownTextModel(f"unknown text model: {model_id!r}; known: {', '.join(MODELS)}")
+        raise UnknownTextModel(f"unknown text model: {model_id!r}; known: {', '.join(rows)}")
     return known
 
 
 def ids() -> list[str]:
-    """Every model to report: the default first, then the rest."""
-    return list(dict.fromkeys([default_id(), *MODELS]))
+    """Every model to report: the default first, then the built-ins, then the custom rows by `added_at`."""
+    return list(dict.fromkeys([default_id(), *MODELS, *(row.id for row in _custom_rows())]))
 
 
 def need_mb(model_id: str | None = None, n_ctx: int = DEFAULT_N_CTX) -> int:
@@ -357,9 +410,12 @@ def max_fitting_n_ctx(model_id: str | None = None, available_mb=None) -> int | N
     """The largest offered context whose `peak_mb` fits in `available_mb`, or None when 8K does not fit.
 
     `available_mb` is what is really free for this model (after an unload, when the swap is on). None or a
-    nonsensical number is answered with None — the card says "can't be sized" rather than guessing.
+    nonsensical number is answered with None — the card says "can't be sized" rather than guessing. A custom
+    row (#49) is always None: its KV slope is unknown, so any context figure would be invented.
     """
     known = get(model_id)
+    if known.vram_unknown:
+        return None
     if isinstance(available_mb, bool):
         return None
     try:
@@ -376,8 +432,18 @@ def max_fitting_n_ctx(model_id: str | None = None, available_mb=None) -> int | N
 
 
 def min_total_mb(model_id: str | None = None) -> int:
-    """The card total this model needs, from the thresholds in force (the 9B rows read `large_total_mb`)."""
-    return thresholds()[get(model_id).min_band]
+    """The card total this model needs.
+
+    A built-in row reads its own band (the 9B rows read `large_total_mb`). A custom row (#49) answers with
+    its **file size in MB**, rounded up: the weights are the one part of its footprint this worker really
+    knows, so it is an honest lower bound the card's band gate can use — a 5 GB GGUF is refused on a 4 GB
+    card instead of being offered and dying at load. It is **not** a peak: `peak_mb`/`need_mb`/`kv_mb` stay
+    `null` for a custom row (`vram_unknown`), and a context change for it is "can't be checked" (409).
+    """
+    known = get(model_id)
+    if known.custom:
+        return max(1, int(known.base_mb))
+    return thresholds()[known.min_band]
 
 
 # ---------------------------------------------------------------- files on disk
@@ -422,6 +488,30 @@ def size_on_disk(model_id: str) -> int | None:
         except OSError:
             pass
     return total or None
+
+
+def sweep_partials(root_dir=None) -> int:
+    """Delete every `*.part` under the text models root; returns how many were removed (#49, boot only).
+
+    A `.part` is a quarantined download: a worker that was killed mid-download left one behind and nothing
+    would ever clean it up (the size check ignores it, so the volume would quietly shrink). Called once at
+    startup, when no download can be running, so it can never pull a file out from under a live stream.
+    """
+    base = Path(root_dir) if root_dir else root()
+    removed = 0
+    for dirpath, _dirs, files in os.walk(base):
+        for name in files:
+            if not name.endswith(".part"):
+                continue
+            try:
+                os.unlink(os.path.join(dirpath, name))
+                removed += 1
+            except OSError:
+                log.warning("could not remove the partial file %s", os.path.join(dirpath, name),
+                            exc_info=True)
+    if removed:
+        log.info("removed %d partial text-model file(s) under %s", removed, base)
+    return removed
 
 
 # ---------------------------------------------------------------- checksums
@@ -599,7 +689,7 @@ def no_fit_reason(rows=()) -> str:
     """
     smallest = None
     for row in rows or ():
-        if row.get("requires_strip"):
+        if row.get("requires_strip") or row.get("custom"):
             continue
         need = int(row.get("min_total_mb") or 0)
         if need and (smallest is None or need < smallest):
@@ -628,7 +718,8 @@ def suggestion(rows, total_mb) -> tuple[str | None, str | None]:
     best = None
     for row in rows or ():
         floor = int(row.get("suggest_min_total_mb") or 0)
-        if floor <= 0 or floor > total or row.get("requires_strip") or not row.get("allowed"):
+        if (floor <= 0 or floor > total or row.get("requires_strip") or row.get("custom")
+                or not row.get("allowed")):
             continue
         if best is None or int(row.get("size_bytes") or 0) > int(best.get("size_bytes") or 0):
             best = row
@@ -645,7 +736,12 @@ def models_info(total_mb=None, loaded=(), download: dict | None = None,
     `suggested` is set on exactly one row (or none) from `suggestion()`: the worker decides, the card never
     scores the list itself (#47). The suggested row is published **first** (design 47b: the chip belongs on
     the top row, so it can never sit second on a card where a bigger model is the recommendation); every
-    other row keeps the registry's stable order.
+    other row keeps the registry's stable order. The custom rows (#49) come last, after every built-in.
+
+    A custom row publishes `custom`/`group`/`revision`/`arch`/`context_length`/`licence_name`/`licence_url`
+    and `blocked_reason`; its `peak_mb`/`need_mb`/`kv_mb`/`kv_mb_per_1k` are **null** (`vram_unknown`),
+    because llama.cpp's KV cost cannot be derived for every architecture and an invented peak on this card is
+    worse than "estimated" (#49c). `vram_estimated` is true on those rows for the same reason.
     """
     out = []
     for model_id in ids():
@@ -655,6 +751,7 @@ def models_info(total_mb=None, loaded=(), download: dict | None = None,
         if state.get("model_id") not in (None, model_id):
             state = dict(IDLE_DOWNLOAD)
         size_bytes = size_on_disk(model_id) if present else known.size_bytes
+        unknown_vram = bool(known.vram_unknown)
         out.append({
             "id": known.id,
             "key": known.key or known.id,
@@ -667,11 +764,12 @@ def models_info(total_mb=None, loaded=(), download: dict | None = None,
             # `size_bytes` itself is unchanged; it can be None where `installed()` was stubbed, so the
             # pinned size is the honest fallback rather than a crash in `/health`.
             "disk_mb": int(round((size_bytes or known.size_bytes) / MB)),
-            "peak_mb": known.peak_mb(n_ctx),
-            "need_mb": known.need_mb(n_ctx),
-            "kv_mb": known.kv_mb(n_ctx),
+            "peak_mb": None if unknown_vram else known.peak_mb(n_ctx),
+            "need_mb": None if unknown_vram else known.need_mb(n_ctx),
+            "kv_mb": None if unknown_vram else known.kv_mb(n_ctx),
             # The cost of 1 024 more tokens: what the card's "Custom…" context panel extrapolates from.
-            "kv_mb_per_1k": known.kv_mb_per_1k,
+            # Zero/`None` for a custom row, whose KV slope this worker does not know.
+            "kv_mb_per_1k": None if unknown_vram else known.kv_mb_per_1k,
             "min_total_mb": min_total_mb(model_id),
             "suggest_min_total_mb": known.suggest_min_total_mb,
             "licence": known.licence,
@@ -681,6 +779,17 @@ def models_info(total_mb=None, loaded=(), download: dict | None = None,
             "languages": known.languages,
             "thinking_default": known.thinking_default,
             "requires_strip": known.requires_strip,
+            # --- #49 (additive; every built-in row answers custom=False / None / False here) -----------
+            "custom": known.custom,
+            "group": known.group,
+            "revision": known.revision,
+            "arch": known.arch,
+            "context_length": known.context_length,
+            "licence_name": known.licence_name,
+            "licence_url": known.licence_url,
+            "vram_estimated": known.vram_estimated,
+            "vram_unknown": unknown_vram,
+            "blocked_reason": known.blocked_reason,
             "installed": present,
             # `verified` = every file is at its pinned size; "checksum verified" is never claimed from
             # sizes alone — `checksum_checked` needs the downloader's sha256 marker.
@@ -688,7 +797,9 @@ def models_info(total_mb=None, loaded=(), download: dict | None = None,
             "checksum_checked": checksum_checked(model_id),
             "loaded": model_id in set(loaded or ()),
             "default": model_id == default_id(),
-            "allowed": allowed(model_id, total_mb, whisper_worst_mb, n_ctx),
+            # The VRAM verdict **and** the load gate: a custom row this worker's llama.cpp cannot load
+            # (`blocked_reason`) is never "allowed", so the console cannot offer it as usable.
+            "allowed": allowed(model_id, total_mb, whisper_worst_mb, n_ctx) and not known.blocked_reason,
             "path": str(path(model_id)),
             "download": state,
             "suggested": False,

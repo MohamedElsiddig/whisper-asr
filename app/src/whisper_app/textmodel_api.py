@@ -9,13 +9,19 @@ The **built-in** (#44) is the worker's: `GET`'s `builtin` object forwards the de
 `text_model` block (band, figures, models, context). The four `/builtin/*` routes are the only ones that ask
 the worker to download, unload or delete — each answers with the post-action state, and the worker's own
 status and numbers are passed through (409 busy/downloading, 507 VRAM, 404 absent).
+
+#49 adds three routes for a custom GGUF from Hugging Face (`/custom/inspect`, `/custom/model` and
+`/custom/model` DELETE). They are pure passthroughs: the worker parses the repository, reads the licence and
+the GGUF header, enforces the caps and verifies the checksum, and the app forwards its payload, its status,
+its sentence and its `code`.
 """
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from .services import Services
-from .text_models import MAX_BASE_URL_CHARS, MAX_MODEL_CHARS, TextModelError
+from .text_models import (CUSTOM_FILE_CHARS, CUSTOM_REPO_CHARS, CUSTOM_REVISION_CHARS, MAX_BASE_URL_CHARS,
+                          MAX_MODEL_CHARS, MODEL_KEY_CHARS, TextModelError)
 
 
 class TextModelPatch(BaseModel):
@@ -24,14 +30,17 @@ class TextModelPatch(BaseModel):
     #44/#47: `builtin_model` is any key the worker's registry publishes (`3.5-2b`, `3.8-9b`, ... — or an
     older `3b`/`7b`, which the service migrates) or `null` (null = the worker's default);
     `unload_whisper` `true|false|null` (null = the band's default) and `builtin_n_ctx` a context in
-    8192..65536 (snapped to a 256-token step) or `null`. Nulls clear a setting."""
+    8192..65536 (snapped to a 256-token step) or `null`. Nulls clear a setting.
+
+    #49: a custom model's key is its own id (`custom-<slug>-<sha8>`, ~34 characters), so the bound is 64 —
+    the old 32 refused every custom row before the service ever saw it."""
     source: str | None = None
     base_url: str | None = Field(None, max_length=MAX_BASE_URL_CHARS)
     model: str | None = Field(None, max_length=MAX_MODEL_CHARS)
     provider_id: str | None = Field(None, max_length=64)
     cloud_allowed: bool | None = None
     cleanup_auto: bool | None = None
-    builtin_model: str | None = Field(None, max_length=32)
+    builtin_model: str | None = Field(None, max_length=MODEL_KEY_CHARS)
     # Strict: `"no"` is not `false` at this boundary — the worker switch must be a real boolean.
     unload_whisper: StrictBool | None = None
     builtin_n_ctx: StrictInt | None = None
@@ -48,9 +57,28 @@ class TextModelTest(BaseModel):
 
 
 class BuiltinDownload(BaseModel):
-    """`model` is one of the worker's registry keys (`3.5-2b`, `3.8-9b`, ...); absent = the saved choice
-    (or the worker's default)."""
-    model: str | None = Field(None, max_length=32)
+    """`model` is one of the worker's registry keys (`3.5-2b`, `3.8-9b`, ...) or a custom model's id; absent =
+    the saved choice (or the worker's default)."""
+    model: str | None = Field(None, max_length=MODEL_KEY_CHARS)
+
+
+class CustomInspect(BaseModel):
+    """#49, step 2: which repository. `repo` is an id (`owner/name`) or a `huggingface.co` URL — the worker
+    normalises it and pins a `/tree/<rev>`; the app only bounds the length. `source` is `hf` (the only source
+    in v1); `revision` pins one branch/tag/sha instead of the repo's `main`."""
+    source: str | None = Field(None, max_length=32)
+    repo: str = Field(..., max_length=CUSTOM_REPO_CHARS)
+    revision: str | None = Field(None, max_length=CUSTOM_REVISION_CHARS)
+
+
+class CustomAdd(BaseModel):
+    """#49, step 4: add the chosen file and start its download. `licence_ack` is the required tick — a real
+    boolean, never `"yes"`; the licence, caps, architecture and checksum refusals are the worker's own."""
+    source: str | None = Field(None, max_length=32)
+    repo: str = Field(..., max_length=CUSTOM_REPO_CHARS)
+    file: str = Field(..., max_length=CUSTOM_FILE_CHARS)
+    revision: str | None = Field(None, max_length=CUSTOM_REVISION_CHARS)
+    licence_ack: StrictBool = False
 
 
 def _svc(request: Request) -> Services:
@@ -134,11 +162,51 @@ def build_router() -> APIRouter:
             return _err(e.status, str(e), e.payload)
 
     @r.delete("/builtin/model")
-    async def builtin_delete(request: Request, model: str | None = Query(None, max_length=32)):
+    async def builtin_delete(request: Request, model: str | None = Query(None, max_length=MODEL_KEY_CHARS)):
         """Delete an installed GGUF (the saved choice unless `?model=<registry key>`). 409 while it is loaded
         or downloading, 404 when it is not there — the worker's code, passed through."""
         try:
             return await _svc(request).text_models.builtin_action("delete", model)
+        except TextModelError as e:
+            return _err(e.status, str(e), e.payload)
+
+    # --- #49: custom GGUF models from Hugging Face (the worker fetches, verifies and stores them) ---
+    @r.post("/custom/inspect")
+    async def custom_inspect(request: Request, body: CustomInspect):
+        """Resolve a repository and list its single-file GGUFs — nothing is downloaded (49b).
+
+        The worker's own payload is forwarded (`repo`, `repo_url`, the pinned `revision`, `licence`, `files`
+        with each one's `blocked_reason`, `disk`, `warnings`). 422/404/409/502 carry its sentence; a 409
+        `Custom models need a worker update …` means the worker has no `/text/custom` routes yet."""
+        try:
+            return await _svc(request).text_models.custom_inspect(
+                repo=body.repo, revision=body.revision, source=body.source)
+        except TextModelError as e:
+            return _err(e.status, str(e), e.payload)
+
+    @r.post("/custom/model")
+    async def custom_add(request: Request, body: CustomAdd):
+        """Add the chosen file and start its download (49c/49d/49f).
+
+        **202** with the post-action state when the worker really started a download; **200** with the same
+        state when the entry already existed, another download is running, or the worker remembers refusing
+        one for it — the worker's own `warning` sentence is then in `builtin.custom.warning` (e.g. `Wait for
+        the download to finish.`). It never changes the saved model (49/Q3). A missing licence tick, a cap,
+        an unsupported architecture or a file that moved is 422/409 with the worker's sentence."""
+        try:
+            status, state = await _svc(request).text_models.custom_add(
+                repo=body.repo, file=body.file, revision=body.revision,
+                licence_ack=body.licence_ack, source=body.source)
+        except TextModelError as e:
+            return _err(e.status, str(e), e.payload)
+        return JSONResponse(state, status_code=status)
+
+    @r.delete("/custom/model")
+    async def custom_delete(request: Request, model: str = Query(..., max_length=MODEL_KEY_CHARS)):
+        """`Remove from list` (49e): drop the entry, never the file (`DELETE /builtin/model` does that). The
+        worker refuses 409 while the model is in memory, downloading, or still on disk."""
+        try:
+            return await _svc(request).text_models.custom_remove(model)
         except TextModelError as e:
             return _err(e.status, str(e), e.payload)
 
