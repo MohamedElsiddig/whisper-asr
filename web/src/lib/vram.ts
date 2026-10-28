@@ -1132,7 +1132,12 @@ export function customGroup(rows: BuiltinModelRow[]): BuiltinModelRow[] {
   return rows.filter((m) => m.custom);
 }
 
-/** The licence the card names for a custom row: the Hub's display name first, its id second. */
+/**
+ * The licence the card names for a custom row: the Hub's display name when it has one, else the licence **id**
+ * the worker forwarded (`licence_name: null` with `licence: "apache-2.0"` is a normal payload — you have to be
+ * signed in for the Hub to expand the display name). Shown exactly as the worker gave it, never re-cased: the
+ * card does not own that string.
+ */
 export function licenceText(m: BuiltinModelRow): string | null {
   return m.licenceName ?? m.licence;
 }

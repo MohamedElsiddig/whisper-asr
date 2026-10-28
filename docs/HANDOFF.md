@@ -65,6 +65,16 @@ The Wording card's Built-in panel can now add a public Hugging Face GGUF as a no
 - **Gates:** web **50 files / 953 tests**, `tsc` clean, `vite build` OK. Live captures at 2560×1440 and 390×844,
   light + dark, steps 1–4 (`review-out/b2/`, gitignored): no horizontal scroll, the body scrolls, the footer stays,
   the 390 header keeps `Add a model` whole (it used to ellipsise to `Add a …`; fixed in CSS).
+- **Live E2E (2026-10-29, deploy `51bea39d2106`):** added `Qwen/Qwen2.5-0.5B-Instruct-GGUF`
+  `qwen2.5-0.5b-instruct-q4_k_m.gguf` (0.5 GB) **through the dialog** — inspect 5.9 s, licence tick, `Add model`
+  → download finished in **22 s**, `Added — … is ready to use.`, the saved clean-up model stayed on the built-in
+  2B. The row carried `licence: apache-2.0` (the Hub names no display name), `arch: qwen2`, a 32K trained
+  context and `needs a first load to size`. Selecting it and running a clean-up on a real job returned
+  **done 1/1** (the arch gate and the load path are real). `Remove from disk` kept the entry and freed the
+  bytes; `Remove from list` then removed it (`custom.models 0`, `used_mb 0`); the owner's saved source was
+  restored to LM Studio. Removing while the model was still resident (the runtime keeps it for its idle
+  window) first answered the **older** `/text/model` 409 sentence (`… is loaded; unload it first`) instead of
+  `In memory — unload it to remove it.` — the one copy inconsistency left open (D6).
 - **Copy notes (owner yes/no owed, recorded in `p49-custom-models-decisions.md`):** a custom row says
   `needs a first load to size` instead of the drawn `(estimated)` figure (the worker never publishes a peak), step 4's
   `This card` line reuses the saved model's band verdict unless the file alone exceeds the card, and a few new

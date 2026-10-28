@@ -345,6 +345,16 @@ describe("#49: the custom rows the card renders", () => {
     expect(customFacts(notOnDisk.models[1])).toBe("2.6 GB · not on disk yet · Apache-2.0");
   });
 
+  it("D1: the licence survives when the Hub names no display name — the id is printed as given", () => {
+    // `cardData.license` can be a bare SPDX tag with no `license_name`; the row must not lose its licence.
+    const b = normaliseBuiltin(raw([builtinRow, { ...customRow, licence: "apache-2.0", licence_name: null }]))!;
+    expect(b.models[1].licenceName).toBeNull();
+    expect(customFacts(b.models[1])).toBe("2.6 GB on disk · 3.7 GB when loaded (estimated) · llama.cpp · apache-2.0");
+    // No display name and no id at all: the facts simply end at the runtime (nothing invented).
+    const bare = normaliseBuiltin(raw([builtinRow, { ...customRow, licence: null, licence_name: null }]))!;
+    expect(customFacts(bare.models[1])).toBe("2.6 GB on disk · 3.7 GB when loaded (estimated) · llama.cpp");
+  });
+
   it("groups the custom rows after the built-ins, in the worker's order", () => {
     const b = normaliseBuiltin(raw([builtinRow, customRow, { ...customRow, key: "custom-b-0000aaaa", id: "custom-b-0000aaaa", label: "B" }]))!;
     expect(customGroup(b.models).map((m) => m.label)).toEqual(["Qwen3.5-4B-Q4_K_M", "B"]);

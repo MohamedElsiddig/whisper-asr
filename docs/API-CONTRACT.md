@@ -1381,6 +1381,8 @@ interface BuiltinTextModel {    // every number is the worker's; the app adds av
             group: "builtin" | "custom";    // the list group; `Custom` renders as its own <optgroup>
             repo: string | null;            // "unsloth/Qwen3.5-4B-GGUF"
             revision: string | null;        // the commit sha pinned when it was added (never a moving `main`)
+            licence: string | null;         // #49: the Hub's SPDX id ("apache-2.0"); the card's fallback when
+                                            // `licence_name` is null (a repo that names only an id)
             licence_name: string | null;    // "Apache-2.0"; a repo with no named licence can never be added
             licence_url: string | null;
             arch: string | null;            // the GGUF's architecture ("qwen35"), as its header says

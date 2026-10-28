@@ -428,6 +428,39 @@ describe("#49 B2: the four-step dialog", () => {
     expect(screen.getByRole("button", { name: "Add model" })).toBeDisabled();
   });
 
+  it("D2: the header chevron and the footer `Back` are distinct — exactly one control named `Back`", async () => {
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () => json(card()),
+      "POST /api/textmodel/custom/inspect": () => json(inspectRaw()),
+    });
+    render(<TextModelCard />);
+    await screen.findByText("NVIDIA GeForce RTX 4070 Laptop GPU");
+    openDialog();
+
+    // Step 2: the footer carries `Back`, the header chevron names what it does — one `Back`, one chevron.
+    const step2 = screen.getAllByRole("button", { name: "Back" });
+    expect(step2).toHaveLength(1);
+    expect(step2[0].closest(".lf")).not.toBeNull();
+    const chevron = screen.getByRole("button", { name: "Back to the previous step" });
+    expect(chevron.closest(".lh")).not.toBeNull();
+
+    // The chevron is a real control and goes back one step (to step 1, where there is no `Back` at all).
+    fireEvent.click(chevron);
+    expect(screen.getByText("Step 1 of 4 · Source")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+
+    // Walk to step 3: still exactly one `Back`, and it is the footer's.
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await typeRepo(REPO);
+    await screen.findByText("Which file?");
+    const backs = screen.getAllByRole("button", { name: "Back" });
+    expect(backs).toHaveLength(1);
+    expect(backs[0]).toHaveClass("btn", "ghost");
+    expect(backs[0].closest(".lf")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Back to the previous step" })).toBeInTheDocument();
+  });
+
   it("the worker's own refusal is shown verbatim, beside the field", async () => {
     stub({
       ...localProbes(),
@@ -514,6 +547,14 @@ describe("#49 B2: the seven row states (§4)", () => {
     expect(screen.queryByRole("button", { name: "Remove from list" })).toBeNull();
     // A custom row is never measured on this card: the shipped #47c sentence says so.
     expect(screen.getByText("Not tested on this card yet — it may be slow or fail.")).toBeInTheDocument();
+  });
+
+  it("D1: the row keeps its licence when the Hub sends the id only (no display name)", async () => {
+    savedCustom({ licence: "apache-2.0", licence_name: null });
+    render(<TextModelCard />);
+    expect(
+      await screen.findByText("2.6 GB on disk · 3.7 GB when loaded (estimated) · llama.cpp · apache-2.0"),
+    ).toBeInTheDocument();
   });
 
   it("loaded: Unload, Remove from disk greyed, and `In memory — unload it to remove it.`", async () => {

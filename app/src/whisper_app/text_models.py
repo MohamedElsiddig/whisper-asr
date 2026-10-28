@@ -694,6 +694,10 @@ class TextModelService:
                 "group": "custom" if is_custom else "builtin",
                 "repo": _text_or_none(raw.get("repo")),
                 "revision": _text_or_none(raw.get("revision")),
+                # #49: the Hub's SPDX id (`apache-2.0`) rides along with the display name and the licence page.
+                # The id is the row's fallback when the Hub names no display name (`licence_name` null), so a
+                # row without it would read as having no licence at all.
+                "licence": _text_or_none(raw.get("licence")),
                 "licence_name": _text_or_none(raw.get("licence_name")),
                 "licence_url": _text_or_none(raw.get("licence_url")),
                 "arch": _text_or_none(raw.get("arch")),

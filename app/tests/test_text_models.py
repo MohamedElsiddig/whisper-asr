@@ -1362,7 +1362,8 @@ def test_the_builtin_block_is_the_workers_forwarded(tmp_path):
         "kv_mb_per_1k": None, "unverified_on_card": False,
         # #49's additive fields: this worker publishes no `custom` block and no provenance, so every row is a
         # builtin row with nothing custom about it (again: empty/false, never invented)
-        "custom": False, "group": "builtin", "repo": None, "revision": None, "licence_name": None,
+        "custom": False, "group": "builtin", "repo": None, "revision": None, "licence": None,
+        "licence_name": None,
         "licence_url": None, "arch": None, "context_length": None, "blocked_reason": None,
         "vram_estimated": False, "vram_unknown": False,
         "download": {"status": "idle", "bytes": 0, "total": None, "error": None}}
@@ -2388,6 +2389,7 @@ def custom_block(**over) -> dict:
     block["models"] = block["models"] + [{
         "id": CUSTOM_ID, "key": CUSTOM_ID, "label": "Qwen3.5-4B-Q4_K_M", "custom": True, "group": "custom",
         "repo": "unsloth/Qwen3.5-4B-GGUF", "revision": "7f3c1a2d4e5f60718293a4b5c6d7e8f901234567",
+        "licence": "apache-2.0",
         "licence_name": "Apache-2.0", "licence_url": "https://www.apache.org/licenses/LICENSE-2.0",
         "arch": "qwen35", "context_length": 262144, "blocked_reason": None, "vram_estimated": True,
         "vram_unknown": False, "quant": "Q4_K_M", "size_bytes": 2_600_000_000, "peak_mb": 3700,
@@ -2438,6 +2440,7 @@ def test_the_custom_block_and_its_rows_are_forwarded_field_for_field(tmp_path):
     assert custom["group"] == "custom" and custom["label"] == "Qwen3.5-4B-Q4_K_M"
     assert custom["repo"] == "unsloth/Qwen3.5-4B-GGUF"
     assert custom["revision"] == "7f3c1a2d4e5f60718293a4b5c6d7e8f901234567"
+    assert custom["licence"] == "apache-2.0"
     assert custom["licence_name"] == "Apache-2.0"
     assert custom["licence_url"] == "https://www.apache.org/licenses/LICENSE-2.0"
     assert custom["arch"] == "qwen35" and custom["context_length"] == 262144
@@ -2448,6 +2451,26 @@ def test_the_custom_block_and_its_rows_are_forwarded_field_for_field(tmp_path):
     # a registry row is unchanged: builtin group, no provenance
     row = next(m for m in b["models"] if m["key"] == "3.5-2b")
     assert row["custom"] is False and row["group"] == "builtin" and row["repo"] is None
+    db.close()
+
+
+def test_a_custom_row_keeps_the_licence_id_when_the_hub_names_no_display_name(tmp_path):
+    """QA: a repository usually carries the SPDX id (`licence: "apache-2.0"`) but often no display name
+    (`licence_name: null`). The card falls back to the id, so a row that dropped it read as having no licence
+    at all (`… · llama.cpp`). The id is forwarded exactly as the worker sends it, and a row that publishes none
+    stays null — the app never derives one from the name or the repo."""
+    block = custom_block()
+    raw = next(m for m in block["models"] if m.get("custom"))
+    raw.update({"licence": "apache-2.0", "licence_name": None, "licence_url": None})
+    svc, _s, _store, db = with_block(tmp_path, block)
+    custom = next(m for m in svc.builtin()["models"] if m["custom"])
+    assert custom["licence"] == "apache-2.0"
+    assert custom["licence_name"] is None and custom["licence_url"] is None
+    # an explicit null, then no field at all (a worker from before #49): both are None, never an invented id
+    raw["licence"] = None
+    assert next(m for m in svc.builtin()["models"] if m["custom"])["licence"] is None
+    raw.pop("licence")
+    assert next(m for m in svc.builtin()["models"] if m["custom"])["licence"] is None
     db.close()
 
 

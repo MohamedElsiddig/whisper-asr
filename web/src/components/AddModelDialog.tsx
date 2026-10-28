@@ -267,7 +267,9 @@ export function AddModelDialog({ custom, card, onAdd, onAdded, onClose, trigger 
       <div className="li-dlg cm-dlg" role="dialog" aria-modal="true" aria-labelledby="cm-h" ref={dlg}>
         <div className="lh">
           {step > 1 && (
-            <button type="button" className="iconbtn cm-backbtn" aria-label="Back" onClick={back}>
+            /* The footer already carries `Back`; this chevron says what it does, so the dialog never exposes
+               two controls with the same accessible name (QA D2) and both stay reachable. */
+            <button type="button" className="iconbtn cm-backbtn" aria-label="Back to the previous step" onClick={back}>
               <Icon name="chev" />
             </button>
           )}
