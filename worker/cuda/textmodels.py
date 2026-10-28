@@ -81,9 +81,9 @@ class TextModel:
     """One downloadable GGUF. `files` is what a download must produce and what `installed()` checks.
 
     The footprint is `base_mb` (weights + llama.cpp's CUDA context/workspace) **plus** the KV cache, the
-    only part that grows with `n_ctx`: `kv_mb_per_1k` is the cost of 1 024 tokens from the registry (measured
-    where the GGUF is on this machine). `need_mb` is what the pre-flight trusts, so an optimistic slope would
-    under-state a 32K load by hundreds of MB.
+    only part that grows with `n_ctx`: `kv_mb_per_1k` is the cost of 1 024 tokens (the 2B's slope is measured
+    on this card, 2026-10-28; the other rows are estimates). `need_mb` is what the pre-flight trusts, so an
+    optimistic slope would under-state a 32K load by hundreds of MB.
 
     `key` is the short name the app and the download route use (`"3.5-2b"`), explicit so nothing has to
     parse a label to find the generation. The trailing fields are what the card shows about a row:
@@ -127,8 +127,20 @@ class TextModel:
 
 
 # Sizes and sha256s are the Hub's own numbers (`/api/models/<repo>/tree/main?blobs=true`), so a truncated
-# or swapped file is caught by size now and by checksum after a download. `base_mb` and `kv_mb_per_1k`
-# are the registry-refresh figures (single-file Q4_K_M, measured on the real GGUFs where possible).
+# or swapped file is caught by size now and by checksum after a download. `base_mb` and `kv_mb_per_1k` are the
+# registry-refresh figures (single-file Q4_K_M).
+#
+# Measured 2026-10-28 (RTX 4070 Laptop, 8 188 MB, 205 MB idle): llama.cpp (llama-cpp-python 0.3.36) loading the
+# 2B and answering one clean-up batch used this much above idle, total from `nvidia-smi`:
+#
+#     n_ctx   8 192   16 384   32 768   65 536
+#     used    1 840    1 936    2 234    3 194 MB     (8K -> 64K adds 1 354 MB, ~24 MB per 1 024 tokens)
+#
+# so the 2B carries `kv_mb_per_1k = 24`. Its `base_mb` stays 1 750 although the measured intercept is ~1 647:
+# the conservative intercept keeps `peak_mb` above the real load at every context (1 942 / 2 134 / 2 518 / 3 286
+# predicted vs 1 840 / 1 936 / 2 234 / 3 194 measured, i.e. +100 to +290 MB of headroom). The 4B, 9B and 3.8
+# rows are **unmeasured estimates, deliberately conservative, and their slopes are not scaled from the 2B's**:
+# only the 2B has been loaded on a real GPU, so a real load of one of them should replace its figures here.
 #
 # #47 (owner 2026-10-26): no Qwen2.5 row is offered any more. Their names stay in `ALIASES` so an existing
 # setting still resolves, but to the 2B — the old 2.5 files are never loaded again.
@@ -142,7 +154,7 @@ MODELS: dict[str, TextModel] = {
         files=(("Qwen3.5-2B-Q4_K_M.gguf", 1_280_835_840,
                 "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"),),
         base_mb=1750,
-        kv_mb_per_1k=48,       # 2B: 384 / 768 / 1 536 MB at 8K / 16K / 32K
+        kv_mb_per_1k=24,       # 2B: 192 / 384 / 768 MB at 8K / 16K / 32K (measured 2026-10-28)
         licence="Apache-2.0",
         community=True,
         suggest_min_total_mb=MIN_TOTAL_MB,     # the smallest card that can run a clean-up at all
@@ -520,7 +532,7 @@ def policy(total_mb, whisper_worst_mb=None, mem_kind: str = "vram", model_id: st
 
     Two numbers, two questions: `headroom_mb` (4500) is the **card-level floor** the approved guard uses —
     "a built-in clean-up needs at least this much of the card" — while `need_mb` is **this model's** own
-    need (peak + runtime reserve: 4218 for the 2B, 8836 for the 9B at the 16K default). Both read as
+    need (peak + runtime reserve: 3834 for the 2B, 8836 for the 9B at the 16K default). Both read as
     "4.5 GB" on the card.
     """
     th = thresholds()
