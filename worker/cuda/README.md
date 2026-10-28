@@ -67,7 +67,15 @@ bare `.env` only covers the context root, which is why the nested one has its ow
 `python3 scripts/check_build_context.py` fails the gate if a sentinel secret or state file would still be sent
 (`--self-test` checks the checker). Re-run it before publishing.
 
-Published: `mohamedelsiddig/whisper-asr-cuda-worker:latest` / `:2026-10-28`, digest `sha256:489125043b60c3e821c14eee5f6dbd5f3ab11024bb57dc0afd4e9d6163e2fab0`; the app image stays local
+Published: `mohamedelsiddig/whisper-asr-cuda-worker:latest` = `:2026-10-28-slim`, digest `sha256:4e8e315de6c8c49092b669471c177ac0895b9cb488b0de8c70a7cc84c17069e5` (**6.12 GB** uncompressed / 3.21 GB compressed, linux/amd64); the 10.5 GB `:2026-10-28` image was deleted from the registry; the app image stays local. The built-in text model in it is compiled for **sm_89** (Ada, RTX 40-series): on another GPU family it has to be rebuilt **on the build host** (only it has `whisper-asr:cuda`) with that `CMAKE_CUDA_ARCHITECTURES` and pushed again
+
+**Why it is 6.12 GB and not 10.5:** the published `llama-cpp-python` cu124 wheel bundles CUDA kernels for every
+architecture (~6.6 GB unpacked). `Dockerfile.api` now builds it in a throwaway `nvidia/cuda:12.4.0-devel` stage with
+`-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=89` and copies only that wheel into the final image; the toolchain never
+reaches the shipped layers and nothing is compiled on the host. That build links `libnccl.so.2`, which the CUDA base
+does not ship — `nvidia-nccl-cu12` is installed for it (without it `import llama_cpp` fails). Verified 2026-10-28 on
+the RTX 4070 Laptop: 2B GGUF downloaded and verified in 48 s, `/text/generate` 0.7–0.9 s at 8K/16K/32K (`nvidia-smi`
+177 → 2 168 / 2 264 / 2 562 MB), `/text/unload` back to 330 MB, transcription of a real recording unchanged.
 
 ## Usage
 
@@ -355,9 +363,9 @@ Model cache lives in `./models` (3.1 GB, gitignored) so recreates don't re-downl
 
 ## Built-in text model (#44, stages 1–2)
 
-The clean-up / translation model (Qwen2.5-3B-Instruct Q4_K_M by default, 7B only on a ≥ 16 GB card) runs
-**inside this image** with llama.cpp (`llama-cpp-python==0.3.16`, pinned prebuilt CUDA wheel) — nothing is
-installed on the host. Weights are GGUF files under `./models/text` (= `/models/text`, `TEXT_MODELS_DIR`),
+The clean-up / translation model (which one is the #47 registry's call — Qwen3.5 2B by default) runs
+**inside this image** with llama.cpp (`llama-cpp-python==0.3.36`, **compiled from source for sm_89** in the
+first stage of `Dockerfile.api`) — nothing is installed on the host. Weights are GGUF files under `./models/text` (= `/models/text`, `TEXT_MODELS_DIR`),
 so a rebuild never re-downloads them.
 
 `GET /health` and `GET /api/system` carry an additive `text_model` block: `band`

@@ -2,6 +2,39 @@
 # No model download here: faster-whisper pulls from the mounted HF cache in /models.
 # No host toolchain: the frontend is plain HTML/CSS/JS, so there is nothing to compile
 # and nothing installed on the laptop beyond Docker itself.
+#
+# ---------------------------------------------------------------------------------------------
+# Stage 1 — build llama.cpp's Python bindings for exactly one CUDA architecture.
+#
+# The built-in clean-up / translation text model (#44, owner decision 2026-10-24) runs llama.cpp
+# inside this image, never on the host. `llama-cpp-python`'s published cu124 wheel bundles the CUDA
+# libs for *every* architecture it supports, which unpacked to ~6.6 GB and made the worker image
+# 10.5 GB. Compiling it ourselves with `-DCMAKE_CUDA_ARCHITECTURES=89` (Ada / RTX 40-series, the
+# laptop's GPU) produces the same bindings in ~200 MB of CUDA kernels instead.
+#
+# The whole toolchain lives in this throwaway stage: the final image gets one wheel, no nvcc and
+# no CUDA headers. Rebuild with a different `CMAKE_CUDA_ARCHITECTURES` (e.g. `86` for Ampere,
+# `90` for Hopper, or `89;86` for two kinds of card) to run on another GPU.
+#
+# `GGML_CUDA=on` links `libnccl.so.2` (the devel image ships NCCL 2.20.5 via apt); stage 2 installs
+# the matching runtime, see the comment there.
+# ---------------------------------------------------------------------------------------------
+FROM nvidia/cuda:12.4.0-devel-ubuntu22.04 AS llama-builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential cmake git ninja-build python3-dev python3-pip libgomp1 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV CMAKE_ARGS="-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=89" \
+    FORCE_CMAKE=1
+
+RUN python3 -m pip wheel --no-cache-dir --no-deps llama-cpp-python==0.3.36 -w /wheels
+
+# ---------------------------------------------------------------------------------------------
+# Stage 2 — the worker image itself.
+# ---------------------------------------------------------------------------------------------
 FROM whisper-asr:cuda
 
 ENV PYTHONUNBUFFERED=1 \
@@ -15,27 +48,28 @@ ENV PYTHONUNBUFFERED=1 \
 RUN /usr/src/.venv/bin/pip install --no-cache-dir \
       fastapi==0.115.6 uvicorn==0.34.0 python-multipart==0.0.20 requests==2.34.2
 
-# The built-in clean-up / translation text model (#44, owner decision 2026-10-24): llama.cpp inside this
-# image, never on the host. Pinned prebuilt CUDA wheel, so there is no nvcc and no 20-minute source build.
-#   - `nvidia-cuda-runtime-cu12`: the wheel links libcudart.so.12 but does not bundle it; the base image
-#     only ships cuBLAS/cuDNN (found by the stage-1 spike: "libcudart.so.12: cannot open shared object").
-#     Installed from PyPI in its own step, so the third-party wheel URL below can never supply it.
-#   - `libgomp1`: libllama.so links the OpenMP runtime (0.3.36 bundles it; 0.3.16 does not).
-# 0.3.36 rather than 0.3.16 (V0 spike 2026-10-26, #44 registry refresh): the vendored llama.cpp in 0.3.16
-# predates the `qwen35` architecture, so a Qwen3.5 GGUF cannot be loaded at all. 0.3.36 is the smallest
-# release whose llama.cpp knows `qwen35` and it is still a prebuilt cu124 CUDA wheel; the cost is image size
-# (~+6.6 GB unpacked), which is why the registry decides the model list, not the wheel.
-# Weights are NOT baked in: they live in TEXT_MODELS_DIR (/models/text = worker/cuda/models/text, a volume).
+# `libgomp1`: libllama.so links the OpenMP runtime.
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-RUN /usr/src/.venv/bin/pip install --no-cache-dir nvidia-cuda-runtime-cu12==12.9.79
-
-# Pinned by URL as well as by version: one artefact from the project's own release page, nothing else.
+# `nvidia-cuda-runtime-cu12`: the bindings link libcudart.so.12 but do not bundle it; the base image
+# only ships cuBLAS/cuDNN (found by the stage-1 spike: "libcudart.so.12: cannot open shared object").
+# `nvidia-nccl-cu12`: `GGML_CUDA=on` also links libnccl.so.2 (it is what the devel image had at build
+# time). Without it `import llama_cpp` dies on "libnccl.so.2: cannot open shared object file" — the
+# first slim attempt (5.70 GB) failed exactly there. 2.20.5 is the version the linker saw; 2.26.5 is
+# a later 2.x that keeps the same ABI. Installed from PyPI in its own step, so a third-party wheel URL
+# can never supply them.
 RUN /usr/src/.venv/bin/pip install --no-cache-dir \
-      https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.36-cu124/llama_cpp_python-0.3.36-py3-none-manylinux_2_35_x86_64.whl
+      nvidia-cuda-runtime-cu12==12.9.79 nvidia-nccl-cu12==2.26.5
 
-ENV LD_LIBRARY_PATH=/usr/src/.venv/lib/python3.11/site-packages/nvidia/cuda_runtime/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/cublas/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/cudnn/lib:$LD_LIBRARY_PATH
+# The bindings built in stage 1, plus the runtime deps llama-cpp-python declares. Weights are NOT
+# baked in: they live in TEXT_MODELS_DIR (/models/text = worker/cuda/models/text, a volume).
+COPY --from=llama-builder /wheels /tmp/wheels
+RUN /usr/src/.venv/bin/pip install --no-cache-dir /tmp/wheels/*.whl \
+      numpy typing-extensions diskcache jinja2 \
+    && rm -rf /tmp/wheels
+
+ENV LD_LIBRARY_PATH=/usr/src/.venv/lib/python3.11/site-packages/nvidia/cuda_runtime/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/cublas/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/cudnn/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/nccl/lib:$LD_LIBRARY_PATH
 
 ENV TEXT_MODELS_DIR=/models/text \
     TEXT_IDLE_UNLOAD_MIN=5 \

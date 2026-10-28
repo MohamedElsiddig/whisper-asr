@@ -2245,7 +2245,7 @@ curl -fsSL http://192.168.1.50:8010/api/worker/install.sh | sh -s -- \
   or state file would still be sent to the builder — run it before publishing, together with
   `python3 scripts/check_build_context.py --self-test`.
 
-Published: `mohamedelsiddig/whisper-asr-cuda-worker:latest` and `:2026-10-28`, digest `sha256:489125043b60c3e821c14eee5f6dbd5f3ab11024bb57dc0afd4e9d6163e2fab0` (10.48 GB, linux/amd64). No models, `.env` or data are baked in: `/models` holds only the empty `text/` volume directory and weights download at runtime. The app image is not published.
+Published: `mohamedelsiddig/whisper-asr-cuda-worker:latest` and `:2026-10-28-slim`, digest `sha256:4e8e315de6c8c49092b669471c177ac0895b9cb488b0de8c70a7cc84c17069e5` (6.12 GB uncompressed, 3.21 GB compressed, linux/amd64; the 10.5 GB `:2026-10-28` full image was deleted from the registry on 2026-10-28). The built-in text model's CUDA kernels are compiled for **sm_89** only, so a worker on another GPU family needs that image rebuilt **on the build host** (only it has `whisper-asr:cuda`) with that `CMAKE_CUDA_ARCHITECTURES`, then pushed again. No models, `.env` or data are baked in: `/models` holds only the empty `text/` volume directory and weights download at runtime. The app image is not published.
 
 Refused **before** any command is shown, because the other machine could never call back:
 - `409` app published on loopback only (`APP_BIND` is `127.0.0.1`/`localhost` and the request did not come
@@ -2395,7 +2395,7 @@ POSIX `sh`, `set -eu`. Flags: `--code`, `--app`, `--repo DIR`, `--port N`, `--im
   so a fresh machine cannot build it and must be given `--image <published worker image>` — without either it
   gets one sentence naming `--image` instead of a half-done install, and with `--image` nothing is built here.
   Until the app knows the published tag, the owner adds `--image` to the printed command by hand:
-  `Published: `mohamedelsiddig/whisper-asr-cuda-worker:latest` and `:2026-10-28`, digest `sha256:489125043b60c3e821c14eee5f6dbd5f3ab11024bb57dc0afd4e9d6163e2fab0` (10.48 GB, linux/amd64). No models, `.env` or data are baked in: `/models` holds only the empty `text/` volume directory and weights download at runtime. The app image is not published.`.
+  Published: `mohamedelsiddig/whisper-asr-cuda-worker:latest` and `:2026-10-28-slim`, digest `sha256:4e8e315de6c8c49092b669471c177ac0895b9cb488b0de8c70a7cc84c17069e5` (6.12 GB uncompressed, 3.21 GB compressed, linux/amd64; the 10.5 GB `:2026-10-28` full image was deleted from the registry on 2026-10-28). The built-in text model's CUDA kernels are compiled for **sm_89** only, so a worker on another GPU family needs that image rebuilt **on the build host** (only it has `whisper-asr:cuda`) with that `CMAKE_CUDA_ARCHITECTURES`, then pushed again. No models, `.env` or data are baked in: `/models` holds only the empty `text/` volume directory and weights download at runtime. The app image is not published.
   The image itself carries no `.env`, model weights, recordings or transcripts (`scripts/check_build_context.py`).
   The ready callback waits **60 s** (the app verifies the worker from its side first, W2), every other callback
   25 s. The issued token is passed to `curl` as a header argument, so it is visible to `ps` on that machine for

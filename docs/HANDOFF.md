@@ -8,12 +8,12 @@
 > `Remove from disk`), the **live-refresh fixes** (`eec4f40`) and the app-side chord work of `b50bfff` +
 > `710262e` (a solo F-key is accepted; `Ctrl+Print` is valid; the key inside a modifier chord is normalised
 > before the installer sees it).
-> **CUDA worker** `whisper-asr-api` = **`aa413e79…`**, created **2026-10-27 15:10:58 +04**, restarted **18:01:27 +04**
-> (dashboard #53, below), healthy on `:9000`,
+> **CUDA worker** `whisper-asr-api` = **`a74fafb34902`**, created **2026-10-28 16:43:54 +04** on the **slim worker
+> image** (`whisper-asr-api:local` = the published 6.12 GB build, #50 S4 below), healthy on `:9000`,
 > `restart: unless-stopped`, bind-mounted from `worker/cuda/` (its code is only re-read by a new process).
-> `/health` at 02:15: `workers_ready 1`, `online true`, `backend cuda`, `model large-v3-turbo`,
-> **`model_loaded false`** (`loaded_model null`), `busy false`, 8.0 GB card; it still runs
-> `llama-cpp-python` **0.3.16**.
+> `/health` 2026-10-28 16:52 +04: app `workers_ready 1`, `online true`, `backend cuda`, `model large-v3-turbo`,
+> `model_loaded false` (idle unload, `loaded_model null`), `busy false`, 8.0 GB card, built-in
+> `llama-cpp-python` **0.3.36** (compiled from source here, `gpu_offload true`).
 > **Dictation** is enabled and running (pid **2496366**), and the installed files are the repo's:
 > `~/.local/bin/whisper-dictate` md5 **`f1bc3d29…`**, `~/.local/share/whisper-dictate/dictate_core.py`
 > **`61fc6eb9…`**, `…/paste_portal.py` **`39dc68db…`** — so the all-picker Settings build (`145b057`) and the
@@ -150,7 +150,58 @@ so it is unchanged).
   before the new `install.sh` is served — deliberately not done in this stage. No second machine has pulled a
   published image yet, so that path is unproven end to end.
 
-Published: `mohamedelsiddig/whisper-asr-cuda-worker:latest` / `:2026-10-28`, digest `sha256:489125043b60c3e821c14eee5f6dbd5f3ab11024bb57dc0afd4e9d6163e2fab0`; the app image stays local
+Published: `mohamedelsiddig/whisper-asr-cuda-worker:latest` = `:2026-10-28-slim`, digest `sha256:4e8e315de6c8c49092b669471c177ac0895b9cb488b0de8c70a7cc84c17069e5` (**6.12 GB** uncompressed / 3.21 GB compressed, linux/amd64); the 10.5 GB `:2026-10-28` image was deleted from the registry; the app image stays local. The built-in text model in it is compiled for **sm_89** (Ada, RTX 40-series): on another GPU family it has to be rebuilt **on the build host** (only it has `whisper-asr:cuda`) with that `CMAKE_CUDA_ARCHITECTURES` and pushed again
+
+## #50 S4 — the worker image is slim: **6.12 GB** instead of 10.5 GB (2026-10-28, BUILT, published, live)
+
+The owner's order: build llama.cpp with CUDA **in Docker, never on the host**, to cut the published worker
+image down. Done, published and running.
+
+- **Build** `worker/cuda/Dockerfile.api` is now two stages. **Stage 1** `nvidia/cuda:12.4.0-devel-ubuntu22.04`
+  installs build-essential/cmake/git/ninja/python3-dev/libgomp1 and runs
+  `CMAKE_ARGS="-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=89" FORCE_CMAKE=1 python3 -m pip wheel --no-deps
+  llama-cpp-python==0.3.36` (~11 min here, 457 MB wheel). **Stage 2** is the old `FROM whisper-asr:cuda`
+  worker, unchanged except that it installs `nvidia-cuda-runtime-cu12==12.9.79` **and `nvidia-nccl-cu12==2.26.5`**
+  (that build links `libnccl.so.2`; the first slim attempt at 5.70 GB died on exactly that at `import
+  llama_cpp`), then copies in and installs the wheel + numpy/typing-extensions/diskcache/jinja2. The compiler
+  never reaches a shipped layer.
+- **Size** **6.12 GB** uncompressed (was 10.48), **3.21 GB** compressed on the registry (was 3.79). The 457 MB
+  wheel COPY layer is the remaining obvious waste (~0.5 GB) — removable by installing into a target dir in the
+  builder instead, left alone here to keep the recipe the one that was verified.
+- **Verified in a one-off container** (`--gpus all`, own models/data dirs, never the live worker): `import
+  llama_cpp` → 0.3.36 on Python 3.11, `libnccl.so.2` resolved from the venv; `/models` empty except the empty
+  `text/`, **no `.env`, no `*.gguf`, no data**; `/health` 401 without the token and 200 with it; the 2B GGUF
+  downloaded and sha256-verified in **48 s**; `/text/generate` at 8K/16K/32K answered in 0.7–0.9 s with
+  `nvidia-smi` 177 → 2 168 / 2 264 / 2 562 MB; `/text/unload` freed 2 232 MB (back to 330 MB); a real recording
+  transcribed in the same container.
+- **Published** `mohamedelsiddig/whisper-asr-cuda-worker:latest` and `:2026-10-28-slim`, digest
+  `sha256:4e8e315de6c8c49092b669471c177ac0895b9cb488b0de8c70a7cc84c17069e5`. The old 10.5 GB **`:2026-10-28`**
+  tag was **deleted from Docker Hub** (API `DELETE` → 204, `GET` → 404); the remaining remote tags are `latest`
+  and `2026-10-28-slim`, both on that digest.
+- **Live worker** recreated on it (`docker compose --env-file ../../.env up -d --force-recreate --no-build`,
+  `WORKER_IMAGE=whisper-asr-api:local` → the slim image), container **`a74fafb34902`** created
+  **2026-10-28 16:43:54 +04**, healthy: `/health` 401/200 with the token, `large-v3-turbo` and `large-v3`
+  installed, `text_model.supported: true` (llama.cpp 0.3.36, `gpu_offload: true`), a real recording transcribed
+  (811 chars), built-in clean-up answered 0.75 s and **evicted Whisper** (`evicted_whisper: true`), the next
+  transcription reloaded Whisper normally, `/text/unload` freed 1 934 MB, the dashboard answers 200 and the app
+  reports `workers_ready: 1`.
+- **The 2B GGUF is now installed** at `worker/cuda/models/text/text-qwen3.5-2b-q4/` (1.28 GB, copied from the QA
+  container so the built-in clean-up works on the live worker without a second download).
+- **Local cleanup**: removed `whisper-asr-api:local`'s old 10.5 GB image `5511eafe7ac2`, `whisper-asr-api:slim3`
+  (10.5 GB), `whisper-asr-api:textstage2` (5.86 GB), `whisper-asr-api:slimtest` (5.7 GB) and the extra
+  `slimtest2` tag → `docker system df` images **34.68 GB → 28.65 GB** (≈6.0 GB reclaimed). `whisper-asr:cuda`
+  (3.91 GB) and `nvidia/cuda:12.4.0-devel` (7.22 GB) stay: they are what a rebuild needs.
+- **Rebuild hardening still owed (reviewer, 2026-10-28) — none of it changes the published image:** pin the
+  builder base by digest (`nvidia/cuda:12.4.0-devel-ubuntu22.04@sha256:28326fef…`, the digest this build used,
+  so a republished tag cannot silently change the NCCL the wheel links), assert the wheel really is a CUDA build
+  (`test -f …/llama_cpp/lib/libggml-cuda.so` after the install — today only the GPU QA proves it), and pin
+  `numpy/typing-extensions/diskcache/jinja2` (they resolve to the base image's versions today, but nothing holds
+  them). The 457 MB wheel layer can be dropped by installing into a target dir in stage 1 and copying the result.
+- **Caveat, and the one decision left:** the kernels are built for **sm_89 only** (the laptop's Ada card).
+  Whisper still runs anywhere torch does, but the built-in text model needs that family; a remote worker with
+  another GPU needs a rebuild with its own `CMAKE_CUDA_ARCHITECTURES` (or add `89;86;90` there at the cost of a
+  bigger `libggml-cuda.so`). Nothing else about the image is machine-specific.
+
 
 ## #53 — the worker's own dashboard is statistics-only (2026-10-27, DONE and live)
 
@@ -174,7 +225,8 @@ but #45 was already the P8 pill/bubble pass.
   access log drops only `GET`+`200` on `/api/stats` and `/api/system` (every 4xx/5xx and every other path still logs).
 - **Deploy:** `static/` is bind-mounted (a reload is enough); `server.py` needs `docker restart whisper-asr-api` —
   never `docker compose up` in `worker/cuda/` (it would drop `WORKER_TOKEN`). Deployed by restart, container
-  `aa413e79…` created 15:10:58 +04 / started 18:01:27 +04, `restarts 0`; `/health` without the token = **401**, the
+  `aa413e79…` created 15:10:58 +04 / started 18:01:27 +04, `restarts 0` (superseded 2026-10-28 by
+  `a74fafb34902` on the slim image — #50 S4); `/health` without the token = **401**, the
   app's worker row = `ready` (5–7 ms). The baked `whisper-asr-api:local` image still carries the old page and
   `server.py`; a rebuild on the GPU box bakes this stage.
 - **Verified:** worker suite **210 tests OK**; live — **39 `/api/stats` + 2 `/api/system` in 20 s** (2/s, no
