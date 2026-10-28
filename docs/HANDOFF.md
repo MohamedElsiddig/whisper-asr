@@ -98,19 +98,23 @@ Design approved 2026-10-26 (47a–47i, Q1–Q5); implemented in all three layers
   `1 failed, 1092 passed, 1 skipped` — only the known
   `tests/test_mcp.py::test_document_instructions_and_save`; web 48 files / **844 tests**, `tsc -b --noEmit` clean,
   `vite build` OK.
-- **Deviations (all still open):** (1) the design's 4B illustration `~4.2 GB at 16K · ~5.8 GB at 32K` is unreachable
+- **Deviations:** (1) the design's 4B illustration `~4.2 GB at 16K · ~5.8 GB at 32K` is unreachable
   from `base_mb 3170` + `kv_mb_per_1k 64` (~4.1 / ~5.1 GB); the card computes from the payload, as 47g's slope rule
   requires, and the 4B slope is **estimated, not measured** (only the 2B ran on the real GPU). (2) the 47g 507
   sentence ships as `Not enough VRAM for a 64K context: it needs 3286 MB and this card has 3242 MB free after
-  unloading Whisper.` — same information in MB, naming the free figure after the unload; **owner copy decision.**
-  (3) the range hint reads `8K to 64K — the worker's maximum`, not the mockup's `— this model's own maximum` (D3 caps
-  at 65 536). (4) `safe_batch_chars` is still strip-unaware: a 3.8 row at an 8K context can `413` a full 6 000-char
+  unloading Whisper.` — same information in MB, naming the free figure after the unload. (3) the range hint reads
+  `8K to 64K — the worker's maximum`, not the mockup's `— this model's own maximum` (D3 caps at 65 536).
+  (4) `safe_batch_chars` is still strip-unaware: a 3.8 row at an 8K context can `413` a full 6 000-char
   batch (the app still batches 6 000). (5) the two new `502` sentences (a reasoning model that only thought; an empty
-  answer) are not in the design, reachable only on the 3.8 rows — owner confirmation wanted. (6) `migrated_from` is
-  per-process (no DB flag), so the card's `Downloading … clean-ups still use qwen2.5-3b.` line disappears on restart.
-  (7) `worker/cuda/Dockerfile.api` is **another session's** slim-image work, not #47 (the compose/agent edits beside
-  it look like the same work).
-- **Next:** #48 Whisper remove polish → #49 custom HF GGUF.
+  answer) are not in the design, reachable only on the 3.8 rows. (6) `migrated_from` is per-process (no DB flag), so
+  the card's download line disappears on restart. (7) `worker/cuda/Dockerfile.api` is **another session's**
+  slim-image work, not #47 (the compose/agent edits beside it look like the same work).
+  **Owner answers 2026-10-28:** the **Arabic quality concern is accepted** — his mixed colloquial/MSA audio was
+  normalised correctly, so `3.5-2b` stays Suggested with no prompt change; **deviations (1)(2)(3)(5) stay as
+  shipped**, because the computed/truthful wording wins over the drawn copy wherever they disagree. Still open:
+  (4) the strip-unaware batch size, and (6) the per-process `migrated_from` latch. Both are recorded in
+  `design/whisper-ui/mockups/p47-registry-decisions.md` under "Owner answers — 2026-10-28".
+- **Next:** **#49** custom Hugging Face GGUF models (design approved, in build).
 
 ## #47 — live verification and quality gate (2026-10-28, this session)
 

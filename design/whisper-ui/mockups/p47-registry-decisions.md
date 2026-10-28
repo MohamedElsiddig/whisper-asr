@@ -134,3 +134,13 @@ yes/no (recorded here so the mockup and the app can be brought back into line on
 4. **Two new 502 sentences** are not in the design: one for a reasoning model that only produced a thinking block
    and one for an empty answer (only reachable on the 3.8 distill rows).
 
+## Owner answers — 2026-10-28 (after the live run)
+
+- **Arabic quality — accepted, no change.** The 2B's rewrite of Egyptian colloquial into MSA (`ممكن تبعت` →
+  `يمكنني إرسال`) was not a defect: his test audio mixed a colloquial sentence with an original MSA one, so
+  normalising to MSA was correct. **`3.5-2b` stays the Suggested row; no model swap, no prompt change, and no
+  chasing colloquial output.**
+- **Build notes 1–4 above — keep the computed/truthful wording.** Where the drawn mockup and the shipped sentence
+  disagree, the **shipped** sentence wins when it is the truthful one. Each difference stays recorded above; nothing
+  is reverted to the drawn copy.
+
