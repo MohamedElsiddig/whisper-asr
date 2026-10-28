@@ -67,7 +67,7 @@ bare `.env` only covers the context root, which is why the nested one has its ow
 `python3 scripts/check_build_context.py` fails the gate if a sentinel secret or state file would still be sent
 (`--self-test` checks the checker). Re-run it before publishing.
 
-TODO(owner): push mohamedelsiddig/whisper-asr-cuda-worker (latest + 2026-10-28) once Docker is logged in; the app image stays local
+Published: `mohamedelsiddig/whisper-asr-cuda-worker:latest` / `:2026-10-28`, digest `sha256:489125043b60c3e821c14eee5f6dbd5f3ab11024bb57dc0afd4e9d6163e2fab0`; the app image stays local
 
 ## Usage
 

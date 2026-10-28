@@ -150,7 +150,7 @@ so it is unchanged).
   before the new `install.sh` is served — deliberately not done in this stage. No second machine has pulled a
   published image yet, so that path is unproven end to end.
 
-TODO(owner): push mohamedelsiddig/whisper-asr-cuda-worker (latest + 2026-10-28) once Docker is logged in; the app image stays local
+Published: `mohamedelsiddig/whisper-asr-cuda-worker:latest` / `:2026-10-28`, digest `sha256:489125043b60c3e821c14eee5f6dbd5f3ab11024bb57dc0afd4e9d6163e2fab0`; the app image stays local
 
 ## #53 — the worker's own dashboard is statistics-only (2026-10-27, DONE and live)
 
