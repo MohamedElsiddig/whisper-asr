@@ -1,4 +1,4 @@
-import type { Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick } from "./types";
+import type { Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 
 export class ApiError extends Error {
@@ -230,6 +230,15 @@ export const api = {
    */
   workerDashboardTicket: (id: string) =>
     req<WorkerDashboardTicket>(`/api/workers/${encodeURIComponent(id)}/dashboard-ticket`, { method: "POST" }),
+  /**
+   * #50 S2: set a worker up on another machine. The POST prints one command and one single-use code; the
+   * wizard polls the progress route at 1 s (50i) and `cancel` drops this app's interest in the code.
+   */
+  startWorkerSetup: (target: WorkerSetupTarget, name?: string, signal?: AbortSignal) =>
+    req<WorkerSetupCreated>("/api/workers/setup", { ...json("POST", name ? { target, name } : { target }), signal }),
+  workerSetup: (id: string) => req<WorkerSetupProgress>(`/api/workers/setup/${encodeURIComponent(id)}`),
+  cancelWorkerSetup: (id: string) =>
+    req<WorkerSetupProgress>(`/api/workers/setup/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   setRouting: (r: Routing) => req<Routing>("/api/workers/routing", json("PUT", r)),
   cancelDownload: (id: string) => req<unknown>(`/api/workers/${encodeURIComponent(id)}/download/cancel`, { method: "POST" }),
   downloadModel: (id: string, modelId: string) => req<unknown>(`/api/workers/${encodeURIComponent(id)}/download`, json("POST", { model_id: modelId })),

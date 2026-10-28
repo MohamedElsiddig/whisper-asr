@@ -760,6 +760,53 @@ export interface WorkerDashboardTicket {
   worker: { id: string; name: string };
 }
 
+// ---- #50 S2: the remote-worker setup wizard (POST /api/workers/setup + the 1 s progress poll).
+/** `nvidia` is the CUDA/Docker worker; `mac` is the Python/MLX worker. */
+export type WorkerSetupTarget = "nvidia" | "mac";
+
+/** What `POST /api/workers/setup` answers once: the code and the one command printed for the other machine. */
+export interface WorkerSetupCreated {
+  id: string;
+  target: WorkerSetupTarget;
+  name: string;
+  /** The pairing secret shown once (`KITE-7M42`); never the worker token. */
+  code: string;
+  expires_at: string;
+  expires_in_s: number;
+  app_url: string;
+  command: string;
+  plain_http: boolean;
+  /** The server's own plain-HTTP-on-the-LAN sentence. */
+  note: string;
+}
+
+export interface WorkerSetupStep {
+  n: number;
+  name: string;
+  state: "done" | "current" | "pending" | "failed" | string;
+  detail: string | null;
+}
+
+/** `GET /api/workers/setup/{id}`: the card renders this and never derives a step itself (50i). */
+export interface WorkerSetupProgress {
+  id: string;
+  target: WorkerSetupTarget;
+  name: string;
+  phase: string;
+  step: number;
+  steps: WorkerSetupStep[];
+  detail: string | null;
+  pct: number | null;
+  log_tail: string[];
+  elapsed_s: number;
+  machine: Record<string, string> | null;
+  worker: { id: string; name: string; url: string | null; status: string } | null;
+  /** The server's own sentence, on `failed` / `cancelled` / `expired`. */
+  error: string | null;
+  expires_at: string;
+  expires_in_s: number;
+}
+
 // ---- Change 27a (decision 29): host helper + "This machine" card. GET /api/host, POST /api/host/actions.
 export type HostWorkerState = "ready" | "not_set_up" | "setting_up" | "stopped" | "error";
 export type HostActionKind = "detect" | "setup" | "start" | "stop" | "uninstall" | "start_gpu";

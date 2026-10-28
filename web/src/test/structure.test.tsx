@@ -494,3 +494,19 @@ describe("iPad platform layer: no text inflation, safe areas, dynamic height", (
     expect(html).not.toContain("maximum-scale");
   });
 });
+
+/** #50 S2 (QA D2): the wizard's phone Copy button must beat the generic `.btn.sm` phone rule. */
+describe("#50 S2: the wizard's phone Copy button", () => {
+  it("is 46 px with a selector that outranks .btn.sm", () => {
+    const sel = ".w50 .btn.w50-copy";
+    const at = css.indexOf(`${sel} {`);
+    expect(at).toBeGreaterThan(-1);
+    const block = css.slice(at, css.indexOf("}", at));
+    expect(block).toContain("height: 46px");
+    expect(block).toContain("font-size: 14px");
+    expect(block).toContain("width: 100%");
+    // 3 classes vs `.btn.sm`'s 2: the phone sheet wins regardless of source order.
+    const classes = (s: string) => (s.match(/\./g) ?? []).length;
+    expect(classes(sel)).toBeGreaterThan(classes(".btn.sm"));
+  });
+});

@@ -353,8 +353,12 @@ and P7 are done.
   `POST /api/worker/pair` (code → app-issued token, one use, rate-limited, verified from the app before a row is
   created, never default), `POST …/cancel`, `GET /api/worker/install.sh`, and `worker/agent/install.sh`
   (NVIDIA Docker or macOS MLX, print-only packages, `--uninstall/--purge/--dry-run`, download ticks). Built and
-  tested (app 48 setup tests, agent 52 + 4 checks, full app 1065 with the known `test_mcp` failure); the wizard
-  UI (S2) is next and `whisper-asr-api:local` is not yet distributable, so a fresh machine is told so.
+  tested (app 48 setup tests, agent 52 + 4 checks, full app 1065 with the known `test_mcp` failure). **S2, the
+  wizard UI, is built too** (`web/src/components/WorkerSetup.tsx`): the chooser, the one command + expiring
+  code, **1 s live progress** with ● Live / Reconnecting… and the step/log/elapsed detail, Cancel, the done row
+  with `Make it the default` (never automatic), the unchanged manual form and `Set up this machine`; no token is
+  ever rendered. Web 808 tests, 28 browser captures at 2560/390. `whisper-asr-api:local` is still not
+  distributable, so a fresh machine is told so until the image is published.
 ## Remaining work, in order
 
 1. **Portal S1–S4 + the Settings/shortcut batch — DONE, deployed and owner-verified; one test left.**

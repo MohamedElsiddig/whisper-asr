@@ -4,7 +4,8 @@ import { api } from "../api/client";
 import { applyJobEvent, setStateForTests, stopResidencyPoll } from "../api/store";
 import type { Health, HostInfo, WorkerInfo } from "../api/types";
 import type { BuiltinState } from "../lib/vram";
-import { ModelBanner, validateWorker, WorkersCard, WorkerSelect } from "../components/Workers";
+import { ModelBanner, WorkersCard, WorkerSelect } from "../components/Workers";
+import { validateWorker } from "../components/WorkerForm";
 import { TopBar } from "../components/Shell";
 import { Kpis } from "../components/Kpis";
 import { SystemPage } from "../pages/System";
@@ -113,6 +114,9 @@ describe("workers", () => {
     render(<WorkersCard />);
     fireEvent.click(screen.getByRole("button", { name: "Add worker" }));
     expect(screen.getByRole("button", { name: "Add worker" })).toHaveClass("addbtn");
+    // #50 S2: Add worker opens the chooser; the shipped form is one click away, unchanged (50e).
+    fireEvent.click(screen.getByRole("radio", { name: /I already run a worker/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Studio PC" } });
     fireEvent.change(screen.getByLabelText("URL"), { target: { value: "http://10.0.0.5:9000/v1" } });
     fireEvent.click(screen.getByRole("button", { name: "Test connection" }));

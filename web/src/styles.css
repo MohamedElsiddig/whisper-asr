@@ -2643,3 +2643,114 @@ table.dt td.muted { color: var(--muted); }
   .card.job .speed { height: 40px; }
   .segs li.smark .smt { min-height: 40px; padding: 0 8px; display: inline-flex; align-items: center; }
 }
+
+/* ===================== #50 S2 (approved 50a–50i): remote worker setup wizard ===================== */
+/* The dialog is the app's own `.li-dlg` (520 px, bottom sheet ≤700). Only `.w50-*` is new. */
+.w50 .lh .iconbtn { margin-left: 6px; }
+.w50 .lh h3 { margin-right: auto; }
+.w50 .lb { padding-bottom: 12px; }
+.w50-h { margin: 0 0 4px; font-size: 14px; font-weight: 600; letter-spacing: -.005em; color: var(--text); overflow-wrap: anywhere; }
+.w50-sub { margin: 0 0 12px; font-size: 12px; line-height: 1.55; color: var(--muted); overflow-wrap: anywhere; }
+.w50-lbl { font-size: 11.5px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.w50-step { margin-left: 0; padding: 1px 8px; border: 1px solid var(--border); border-radius: var(--r-pill);
+  background: var(--inset); font-size: 10.5px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+
+/* 50a — the chooser: two radio cards and the quiet link */
+.w50-src { display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; margin-bottom: 8px;
+  border: 1px solid var(--border); border-radius: var(--r-ctl); background: var(--surface); cursor: pointer; }
+.w50-src:hover { background: var(--inset); }
+.w50-src.on { border-color: var(--primary); background: var(--primary-soft); }
+.w50-src:focus-within { outline: 2px solid var(--primary); outline-offset: 2px; }
+.w50-src input { width: 15px; height: 15px; margin: 3px 0 0; flex: none; accent-color: var(--primary); }
+.w50-src-t { flex: 1 1 auto; min-width: 0; }
+.w50-src-t b { display: block; font-size: 13px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.w50-src.on .w50-src-t b { color: var(--primary); }
+.w50-src-t small { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
+.w50-eta { flex: none; margin-left: auto; text-align: right; font-size: 11px; line-height: 1.5; color: var(--faint); }
+.w50-target { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: -2px 0 10px; }
+.w50-link { display: inline-flex; gap: 5px; padding: 2px 0; border: 0; background: none; font-size: 12px; font-weight: 600;
+  color: var(--primary); cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+.w50-link:hover { text-decoration: underline; }
+
+/* 50b — the command, the code and its expiry */
+.w50-cmdwrap { position: relative; margin: 0 0 10px; }
+.w50-cmd { margin: 0; padding: 10px 68px 10px 11px; max-height: 170px; overflow: auto;
+  background: var(--inset); border: 1px solid var(--border); border-radius: var(--r-ctl); color: var(--text);
+  font: 11.5px/1.6 var(--mono); font-feature-settings: normal; white-space: pre-wrap; overflow-wrap: anywhere; }
+.w50-copy { position: absolute; top: 6px; right: 6px; }
+.w50-copyfail { margin: 6px 0 0; font-size: 11.5px; font-weight: 600; color: var(--red); }
+.w50-coderow { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+.w50-code { font-size: 13px; font-weight: 700; letter-spacing: .06em; color: var(--text); }
+.w50-exp { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.w50-exp.low { color: var(--amber); font-weight: 600; }
+.w50-wait { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; font-size: 12px; color: var(--text-2); }
+
+/* notes: neutral by default, amber where the copy is a caution */
+.w50-note { margin: 10px 0 0; padding: 8px 10px; border-radius: var(--r-ctl); border: 1px solid var(--border);
+  background: var(--inset); font-size: 11.5px; line-height: 1.5; color: var(--text-2); overflow-wrap: anywhere; }
+.w50-note.amber { background: var(--amber-soft); border-color: color-mix(in srgb, var(--amber) 34%, var(--border)); }
+.w50-ok { margin: 10px 0 0; padding: 8px 10px; border-radius: var(--r-ctl); background: var(--green-soft);
+  color: var(--green-ink); font-size: 11.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.w50-facts { margin: 0 0 4px; padding-left: 18px; font-size: 12px; line-height: 1.55; color: var(--text-2); }
+.w50-facts li { margin: 2px 0; overflow-wrap: anywhere; }
+
+/* 50c — the six steps, the live pill and the log tail */
+.w50-name { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.w50-live { display: inline-flex; align-items: center; gap: 5px; height: 19px; padding: 0 8px; border-radius: var(--r-pill);
+  background: var(--green-soft); color: var(--green-ink); font-size: 10.5px; font-weight: 700; letter-spacing: .04em; }
+.w50-live.wait { background: var(--amber-soft); color: var(--amber); }
+.w50-live .dot { width: 6px; height: 6px; }
+.w50-steps { list-style: none; margin: 0 0 10px; padding: 0; }
+.w50-steps li { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding: 3px 0; min-width: 0; font-size: 12px; color: var(--faint); }
+.w50-g { width: 14px; height: 14px; flex: none; display: grid; place-items: center; font-size: 8px;
+  border: 1.5px solid var(--border-strong); border-radius: 50%; }
+.w50-steps li.done { color: var(--green-ink); }
+.w50-steps li.done .w50-g { border-color: var(--green); background: var(--green-soft); }
+.w50-steps li.now { color: var(--text); font-weight: 600; }
+.w50-steps li.now .w50-g { border-color: var(--primary); }
+.w50-steps li.now .spin { width: 9px; height: 9px; border-width: 1.5px; }
+.w50-steps li.bad { color: var(--red); font-weight: 600; }
+.w50-sname { min-width: 0; overflow-wrap: anywhere; }
+.w50-sdetail { margin-left: auto; min-width: 0; text-align: right; font-size: 11px; font-weight: 400; color: var(--muted); overflow-wrap: anywhere; }
+.w50-log { margin: 0 0 10px; padding: 8px 10px; max-height: 96px; overflow: auto;
+  background: var(--inset); border: 1px solid var(--border); border-radius: var(--r-ctl); color: var(--text-2);
+  font: 10.5px/1.6 var(--mono); font-feature-settings: normal; white-space: pre-wrap; overflow-wrap: anywhere; }
+.w50-clock { font-size: 11px; color: var(--muted); }
+
+/* 50d — the done row */
+.w50-done { display: flex; align-items: center; gap: 10px; padding: 10px 11px; margin-bottom: 10px;
+  border: 1px solid var(--border); border-radius: var(--r-ctl); background: var(--inset); }
+.w50-fic { width: 26px; height: 26px; flex: none; display: grid; place-items: center; border-radius: 7px;
+  background: var(--red-soft); color: var(--red); font-weight: 700; }
+.w50-fic.ok { background: var(--green-soft); color: var(--green-ink); }
+.w50-done-t { flex: 1 1 auto; min-width: 0; }
+.w50-done-t b { display: block; font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
+.w50-done-m { display: block; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.w50-done-x { flex: none; margin-left: auto; font-size: 11px; color: var(--muted); }
+
+/* failures: the server's sentence, never a stack trace; nothing is a toast */
+.w50-fail { display: flex; align-items: flex-start; gap: 10px; padding: 2px 0 10px; }
+.w50-fail p { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--text); overflow-wrap: anywhere; }
+
+/* the shipped form stacks inside the 520 px dialog; its fields are untouched */
+.w50 .wform { grid-template-columns: minmax(0, 1fr); margin-top: 4px; }
+.w50 .lf { flex-wrap: wrap; }
+
+/* 50d: a worker added by the wizard is highlighted briefly in the list */
+.wlist > li.fresh .wrow { background: var(--green-soft); box-shadow: inset 3px 0 var(--green); }
+
+@media (max-width: 700px) {
+  /* 50h: the bottom sheet wraps the command and puts Copy under it, full width, 46 px. */
+  .w50-h { font-size: 15px; }
+  .w50-cmd { padding: 10px 11px; max-height: 160px; }
+  .w50 .btn.w50-copy { position: static; width: 100%; height: 46px; margin-top: 8px; font-size: 14px; }
+  .w50-src { padding: 12px; }
+  .w50-eta { display: none; } /* the target switch below carries the same timings */
+  .w50-target { flex-direction: column; align-items: stretch; }
+  .w50-target .seg { width: 100%; }
+  .w50-target .seg button { flex: 1; height: 40px; }
+  .w50-clock { flex: 1 1 100%; }
+  .w50-steps li { align-items: flex-start; }
+  .w50-sdetail { margin-left: 0; text-align: left; flex: 1 1 100%; padding-left: 23px; }
+  .w50-done { align-items: flex-start; }
+}
