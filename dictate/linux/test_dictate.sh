@@ -504,6 +504,28 @@ expect "max duration types the text" "$(cat "$T/typed.txt")" "hello from dictati
 files_left "max duration cleans up"
 recorder_gone "max duration stops the recorder"
 
+echo "== hold mode: the app owns the chord, this script says so and stays a toggle (#48 C2)"
+reset
+mkdir -p "$T/state/whisper-asr"
+printf '{"mode": "hold", "requested": "hold", "chords": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}, "hold_available": true, "written_at": 1}\n' \
+  >"$T/state/whisper-asr/shortcuts.json"
+PATH=$BIN:$TOOLS XDG_RUNTIME_DIR=$T/run XDG_CONFIG_HOME=$T/cfg XDG_STATE_HOME=$T/state HOME=$T/home \
+  "$SCRIPT" >"$T/out" 2>"$T/err"
+RC=$?
+expect "hold mode: the press still starts a take" "$RC" "0"
+expect_has "hold mode: stderr says the running app is needed" "$T/err" \
+  "hold mode needs the running app; using a toggle take"
+expect "hold mode: the note is the script's only extra output" "$(cat "$T/out")" ""
+dictate
+expect "hold mode: the toggle take completes" "$RC" "0"
+expect "hold mode: the text is still typed" "$(cat "$T/typed.txt")" "hello from dictation"
+rm -f "$T/state/whisper-asr/shortcuts.json"
+reset
+PATH=$BIN:$TOOLS XDG_RUNTIME_DIR=$T/run XDG_CONFIG_HOME=$T/cfg XDG_STATE_HOME=$T/state HOME=$T/home \
+  "$SCRIPT" >"$T/out" 2>"$T/err"
+expect "toggle mode: no hold note" "$(cat "$T/err")" ""
+expect "toggle mode: the press starts as before" "$RC" "0"
+
 echo "== dictate.conf.example stays sourceable and documents the new keys"
 (
   # shellcheck disable=SC1090,SC1091

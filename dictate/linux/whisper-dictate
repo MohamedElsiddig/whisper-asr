@@ -24,11 +24,12 @@ Single instance: the Gio app id plus $XDG_RUNTIME_DIR/whisper-asr/dictate.sock. 
 `dictate.sh`) forwards its verb and exits 0. With no display the app degrades to `dictate.sh`'s headless
 take, so a shortcut still works over SSH.
 
-Hold to talk (design #48, stage C1): when `~/.local/state/whisper-asr/shortcuts.json` says `hold`, the
-app reads `/dev/input/event*` itself (`dictate_evdev.py`) so the chord's *release* can end the take —
+Hold to talk (design #48, stages C1 + C2): when `~/.local/state/whisper-asr/shortcuts.json` says `hold`,
+the app reads `/dev/input/event*` itself (`dictate_evdev.py`) so the chord's *release* can end the take —
 KDE's global shortcuts only report the press. It never grabs the device, so the chord keys still reach
 the focused window; `toggle` mode never opens `/dev/input` at all. The mode changes without a restart:
-the file is re-read every 2 s.
+the file is re-read every 2 s. The installer is the only writer of that file; Settings → Shortcut →
+Shortcut mode asks the app for the change and then follows the file (never its own control).
 
 On KDE Wayland the app pastes through KDE's Remote Desktop portal (`paste_portal.py`, design #45 45f):
 at app start, or from Settings → Allow now, it asks for a keyboard-only grant once and remembers it, and
@@ -65,11 +66,15 @@ if __name__ == "__main__":
             raise SystemExit(1)
         raise SystemExit(_core.selftest(app_file=APP_FILE))
 
+import contextlib                                                    # noqa: E402
 import dataclasses                                                    # noqa: E402
+import http.client                                                    # noqa: E402
 import json                                                           # noqa: E402
 import shutil                                                         # noqa: E402
 import threading                                                      # noqa: E402
 import time                                                           # noqa: E402
+import urllib.error                                                   # noqa: E402
+import urllib.request                                                 # noqa: E402
 
 # The pill's keep-above / move() only work on the X11 backend, and this session is Wayland with
 # XWayland. Set before Gtk is imported, as design #42 §6 requires.
@@ -1196,6 +1201,177 @@ class PillWindow(Gtk.Window):
         self.app.pill_destroyed()
 
 
+# --------------------------------------------------------------------------- shortcut mode (design #48 C2)
+# Settings → Shortcut → Shortcut mode moves the two chords between KDE (toggle) and this app's own
+# /dev/input listener (hold). The installer is the only writer of shortcuts.json and the app re-reads it
+# every 2 s, so a save asks the app (through the host helper) and then waits for the file to agree: the
+# file is the truth, never the control.
+DICTATE_INFO_PATH = "/api/dictate"
+DICTATE_ACTIONS_PATH = "/api/dictate/actions"
+MODE_POLL_SEC = 0.5            # how often a save asks whether the host published the new mode yet
+MODE_SETTLE_SEC = 180.0        # above the installer's worst case: 120 s elevator + ~15 s shortcuts + helper
+SHORTCUT_MODE_ITEMS = (("hold", "Hold to talk"), ("toggle", "Press to start and stop"))
+LISTENER_STATES = ("off", "ready", "no-permission", "failed")
+# The approved copy, one sentence per state (never two: the row has one hint line).
+HOLD_SENTENCE = "Hold {chord} and speak — let go to stop. The keys still reach the app you're in."
+TOGGLE_SENTENCE = "Press {chord} to start, press again to stop."
+NO_KEYBOARD_ACCESS = ("Whisper Dictate can't read the keyboard on this machine (your user isn't in the "
+                      "input group), so Dictation uses Press to start and stop. Hold needs one sign-out "
+                      "after keyboard access is granted.")
+HOLD_FAILED = "Hold to talk isn't running — {reason}. Dictation still works with Press to start and stop."
+FALLBACK_SENTENCE = ("Keyboard access wasn't granted, so Dictation is set to Press to start and stop — "
+                     "press again to stop.")
+HOLD_UNAVAILABLE = ("Hold to talk couldn't take over the shortcut — Dictation stays on Press to start "
+                    "and stop.")
+
+
+def read_listener_state(path: str | None = None) -> dict:
+    """`listener.json` as the hint needs it: `{state, devices, reason}`; absent or another run's = off."""
+    target = path or core.listener_state_path()
+    off = {"state": "off", "devices": 0, "reason": ""}
+    try:
+        with open(target, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return off
+    if not isinstance(data, dict):
+        return off
+    if data.get("pid") not in (None, os.getpid()):
+        return off                                     # a record from another run: this process has none
+    state_word = str(data.get("state") or "off")
+    if state_word not in LISTENER_STATES:
+        state_word = "off"
+    try:
+        devices = max(0, int(data.get("devices") or 0))
+    except (TypeError, ValueError):
+        devices = 0
+    reason = data.get("reason")
+    if not isinstance(reason, str):
+        reason = ""
+    return {"state": state_word, "devices": devices, "reason": " ".join(reason.split())[:300]}
+
+
+def hint_state(state: dict | None) -> dict:
+    """The state the hint reads: a file from before C2 carries no access measurement, and its mode is Press."""
+    out = dict(state or {})
+    if not out.get("written_at"):
+        out["hold_available"] = True
+    return out
+
+
+def shortcut_mode_hint(state: dict | None, listener: dict | None = None) -> str:
+    """The one sentence under the Shortcut mode row — the copy the owner approved, one per state."""
+    state = state or {}
+    mode = str(state.get("mode") or "toggle")
+    requested = str(state.get("requested") or mode)
+    chords = state.get("chords") if isinstance(state.get("chords"), dict) else {}
+    chord = chords.get("dictate") or core.DEFAULT_SHORTCUTS["dictate"]
+    word = str((listener or {}).get("state") or "off")
+    if mode == "hold":
+        if word == "no-permission":
+            return NO_KEYBOARD_ACCESS
+        if word == "failed":
+            reason = " ".join(str((listener or {}).get("reason") or "").split()) or \
+                "the key listener stopped"
+            return HOLD_FAILED.format(reason=reason)
+        return HOLD_SENTENCE.format(chord=chord)
+    if not state.get("hold_available") and requested == "hold":
+        return FALLBACK_SENTENCE          # the grant was asked for and did not take: say so plainly
+    if not state.get("hold_available") or word == "no-permission":
+        return NO_KEYBOARD_ACCESS
+    return TOGGLE_SENTENCE.format(chord=chord)
+
+
+def app_json(config, path: str, body: dict | None = None,
+             timeout: float = core.HEALTH_TIMEOUT) -> tuple[int, object, str]:
+    """One JSON call to the app: `(status, data, error)`; an unreachable app is an error, never an exception."""
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    request = urllib.request.Request(config.app_url + path, data=data,
+                                     method="POST" if data is not None else "GET")
+    request.add_header("Accept", "application/json")
+    if data is not None:
+        request.add_header("Content-Type", "application/json")
+    if config.password:
+        request.add_header("Authorization", f"Bearer {config.password}")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = int(getattr(response, "status", 200))
+            payload = response.read(1024 * 1024)
+    except urllib.error.HTTPError as exc:
+        try:
+            payload = exc.read(1024 * 1024)
+        except Exception:                                    # noqa: BLE001 — a body is a bonus
+            payload = b""
+        finally:
+            with contextlib.suppress(Exception):
+                exc.close()
+        parsed = None
+        try:
+            parsed = json.loads(payload.decode("utf-8", "replace"))
+        except (ValueError, UnicodeDecodeError):
+            parsed = None
+        message = ""
+        if isinstance(parsed, dict):
+            message = str(parsed.get("detail") or parsed.get("error") or "")
+        return int(exc.code), parsed, message or f"The app answered HTTP {exc.code}."
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError):
+        return 0, None, f"Can't reach {config.app_url}"
+    try:
+        parsed = json.loads(payload.decode("utf-8", "replace"))
+    except (ValueError, UnicodeDecodeError):
+        parsed = None
+    return status, parsed, ""
+
+
+def set_shortcut_mode(config, mode: str) -> dict:
+    """POST `set_shortcuts` with only the mode; the installer keeps the chords it has. `{ok, id, error}`."""
+    status, data, error = app_json(config, DICTATE_ACTIONS_PATH,
+                                   {"action": "set_shortcuts", "mode": mode})
+    if error:
+        return {"ok": False, "id": None, "error": error}
+    if not 200 <= status < 300:
+        return {"ok": False, "id": None, "error": f"The app refused the change (HTTP {status})."}
+    aid = data.get("id") if isinstance(data, dict) else None
+    return {"ok": True, "id": aid, "error": ""}
+
+
+def change_shortcut_mode(config, mode: str, *, settle: float = MODE_SETTLE_SEC,
+                         sleep=time.sleep) -> dict:
+    """Ask for the new mode and wait until `GET /api/dictate` reports it; `{ok, fallback, error}`.
+
+    The action runs on the host (two installer steps), so the wait is on the published state rather than on
+    the 202. It ends early, not at the deadline, when the action failed — or finished and left the mode it was
+    given, which is the installer's honest clamp (no keyboard access, or KDE would not release the chords).
+    """
+    posted = set_shortcut_mode(config, mode)
+    if not posted["ok"]:
+        return {"ok": False, "fallback": False, "error": posted["error"]}
+    deadline = time.monotonic() + max(0.0, settle)
+    last_error = ""
+    while True:
+        status, data, error = app_json(config, DICTATE_INFO_PATH)
+        if error:
+            last_error = error
+        elif 200 <= status < 300 and isinstance(data, dict):
+            if data.get("shortcut_mode") == mode:
+                return {"ok": True, "fallback": False, "error": ""}
+            action = data.get("action") if isinstance(data.get("action"), dict) else {}
+            if posted["id"] and action.get("id") == posted["id"]:
+                if action.get("status") == "failed":
+                    return {"ok": False, "fallback": False,
+                            "error": str(action.get("error") or "the installer failed")}
+                if action.get("status") == "done":
+                    return {"ok": False, "fallback": True, "error": "",
+                            "mode": data.get("shortcut_mode"),
+                            "hold_available": bool(data.get("hold_available"))}
+        else:
+            last_error = f"The app answered HTTP {status}."
+        if time.monotonic() >= deadline:
+            return {"ok": False, "fallback": False,
+                    "error": last_error or "the app didn't switch in time"}
+        sleep(MODE_POLL_SEC)
+
+
 # --------------------------------------------------------------------------- settings window
 class SettingsWindow(Gtk.Window):
     """500 px, one column, no tabs: Connection, Dictation, Shortcut, footer."""
@@ -1318,6 +1494,16 @@ class SettingsWindow(Gtk.Window):
         self._row(form, "When to paste", "The chord the app presses for you.", self.paste_chord)
 
         form.pack_start(self._section("Shortcut"), False, False, 0)
+        # Design #48 C2: who owns the two chords. The picker is the same popover control as Model/Language (the
+        # KDE ComboBoxText bug), and the hint under it follows the state the installer published.
+        self.shortcut_state = core.read_shortcuts_state()
+        self.listener_state = read_listener_state()
+        self.shortcut_mode_saved = self.shortcut_state.get("mode", "toggle")
+        self.shortcut_mode = self._menu_picker(
+            "shortcut_mode", SHORTCUT_MODE_ITEMS, self.shortcut_mode_saved,
+            on_pick=self._on_shortcut_mode_picked)
+        self.shortcut_hint = self._row(form, "Shortcut mode", self._shortcut_hint_text(),
+                                       self.shortcut_mode)
         self._shortcut_row(form, "Dictate", "whisper-dictate --toggle")
         self._shortcut_row(form, "Translate", "whisper-dictate --translate")
         hint = Gtk.Label(xalign=0.0, label="KDE: System Settings → Shortcuts → Add Command. "
@@ -1659,6 +1845,15 @@ class SettingsWindow(Gtk.Window):
         """The seconds only mean something while the checkbox is on."""
         self.silence_sec.set_sensitive(item.get_active())
 
+    # -- the shortcut mode row (design #48 C2) -----------------------------------
+    def _shortcut_hint_text(self) -> str:
+        """The one sentence for the state the installer published and the listener is in."""
+        return shortcut_mode_hint(hint_state(self.shortcut_state), self.listener_state)
+
+    def _on_shortcut_mode_picked(self, _value=None) -> None:
+        """The picker moved: show that mode's sentence at once (Save still has to apply it)."""
+        self.shortcut_hint.set_text(self._shortcut_hint_text())
+
     # -- the KDE paste row -------------------------------------------------------
     def _refresh_paste_row(self):
         """Follow the app's portal state without ever blocking on it (a 500 ms poll)."""
@@ -1783,8 +1978,52 @@ class SettingsWindow(Gtk.Window):
             self.show_banner(f"Could not write {core.config_path()}: {exc.strerror or exc}", "error")
             return
         self.app.apply_config(config)
+        wanted = self._picker_value("shortcut_mode")
+        if wanted != self.shortcut_mode_saved:
+            # The mode is not a config key: it lives in shortcuts.json, written by the host installer. Wait for it
+            # before closing, so a refusal can put the control back and say why.
+            self._save_shortcut_mode(config, wanted)
+            return
         self.show_banner(f"Saved — takes now go to {config.host_port()}.", "ok")
         GLib.timeout_add(1500, self._close_after_save)
+
+    def _save_shortcut_mode(self, config, mode: str) -> None:
+        """Ask the app to switch the mode, off the GTK thread; `_mode_done` applies the answer."""
+        self.save_button.set_sensitive(False)
+        self.set_test("Applying…", "")
+        self.show_banner("Saved — applying the shortcut mode. This can take a few seconds.", "info")
+
+        def work():
+            result = change_shortcut_mode(config, mode)
+            GLib.idle_add(self._mode_done, mode, result)
+
+        threading.Thread(target=work, daemon=True, name="dictate-mode").start()
+
+    def _mode_done(self, mode: str, result: dict):
+        """The file is the truth: follow it, and put the control back when it did not move."""
+        self.save_button.set_sensitive(True)
+        self.shortcut_state = core.read_shortcuts_state()
+        self.listener_state = read_listener_state()
+        self.shortcut_mode_saved = self.shortcut_state.get("mode", "toggle")
+        if not result.get("ok"):
+            self._set_picker_value("shortcut_mode", self.shortcut_mode_saved)
+            self.shortcut_hint.set_text(self._shortcut_hint_text())
+            if result.get("fallback"):
+                # The action finished and the installer clamped the mode: no keyboard access, or KDE would not let
+                # go of the chords. Say which one, in the installer's own words rather than "didn't switch in time".
+                sentence = FALLBACK_SENTENCE if not result.get("hold_available") else HOLD_UNAVAILABLE
+                self.show_banner(sentence, "error")
+                return False
+            self.show_banner(f"Couldn't change the shortcut mode — {result.get('error')}", "error")
+            return False
+        self._set_picker_value("shortcut_mode", self.shortcut_mode_saved)
+        self.app._watch_shortcuts()               # start/stop the listener from the file, now
+        self.listener_state = read_listener_state()
+        self.shortcut_hint.set_text(self._shortcut_hint_text())
+        self.set_test("", "")
+        self.show_banner(f"Saved — takes now go to {self.app.config.host_port()}.", "ok")
+        GLib.timeout_add(1500, self._close_after_save)
+        return False
 
     def _close_after_save(self):
         self.close()

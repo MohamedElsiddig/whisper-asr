@@ -8,7 +8,8 @@
 # Protocol (files under run/helper/; the app writes requests/ through its only writable bind mount):
 #   requests/<id>.json  {"id": "<id>", "action": "<action>", "reuse_env": true|false, "target": "<id>"}
 #                       and, for the dictation actions (change 42i): "app_url", "shortcuts": {"dictate",
-#                       "translate"}, "autostart", "remove_settings"
+#                       "translate"}, "autostart", "remove_settings" and, for enable/set_shortcuts, "mode"
+#                       ("hold"|"toggle": who owns the two shortcut chords — design #48 C2)
 #   status/<id>.json    {id, action, status, steps: [{key, label, status}], error, started_at, finished_at}
 #   logs/<id>.log       the action's output (the app shows its tail)
 #   host.json           the detect result (at start and after every action);  alive: heartbeat, epoch seconds
@@ -201,6 +202,7 @@ label() {
     detect) echo "Detecting this machine" ;; start_gpu) echo "Starting GPU worker" ;;
     # change 42i (dictation setup card): these labels are what the card renders, verbatim
     packages) echo "System packages" ;;
+    permission) echo "Keyboard access" ;;
     app) echo "Whisper Dictate app" ;; menu_entry) echo "Application menu entry" ;;
     shortcuts) echo "Shortcuts" ;; autostart) echo "Autostart" ;;
     start) echo "Start" ;; stop) echo "Stop" ;; settings) echo "Settings" ;;
@@ -214,10 +216,10 @@ steps_for() {
     setup) echo "check_python create_env install start_worker" ;;
     start) echo "start_worker" ;; stop) echo "stop_worker" ;; uninstall) echo "stop_worker remove_env" ;;
     detect) echo "detect" ;; start_gpu) echo "start_gpu" ;;
-    dictate_enable) echo "packages app menu_entry shortcuts autostart start" ;;
+    dictate_enable) echo "packages permission app menu_entry shortcuts autostart start" ;;
     dictate_turn_off) echo "stop shortcuts autostart" ;;
     dictate_uninstall) echo "stop app menu_entry shortcuts autostart settings" ;;
-    dictate_shortcuts) echo "shortcuts" ;; dictate_autostart) echo "autostart" ;;
+    dictate_shortcuts) echo "permission shortcuts" ;; dictate_autostart) echo "autostart" ;;
     dictate_open) echo "open_app" ;; dictate_open_settings) echo "open" ;;
   esac
 }
@@ -244,9 +246,16 @@ set_step() {  # key status
 step_cmd() {  # step reuse
   _dm=$(dictate_mode "$A_ACTION")                 # change 42i: dictation steps live in their own installer
   if [ -n "$_dm" ]; then
-    DICTATE_APP_URL="$D_APP_URL" DICTATE_CHORD_DICTATE="$D_CHORD_D" DICTATE_CHORD_TRANSLATE="$D_CHORD_T" \
-      DICTATE_AUTOSTART="$D_AUTOSTART" DICTATE_REMOVE_SETTINGS="$D_REMOVE_SETTINGS" \
-      sh "$DICTATE" step "$_dm" "$1"
+    # `env` with one NAME=value argument each: the chords are only exported when the request carried them, so the
+    # installer can tell "no pair" (keep the installed one) from "an empty pair" (refuse it).
+    _step=$1
+    set -- "DICTATE_APP_URL=$D_APP_URL" "DICTATE_AUTOSTART=$D_AUTOSTART" \
+      "DICTATE_REMOVE_SETTINGS=$D_REMOVE_SETTINGS" "DICTATE_SHORTCUT_MODE=$D_MODE"
+    if [ "$D_CHORDS" = 1 ]; then
+      set -- "$@" "DICTATE_CHORD_DICTATE=$D_CHORD_D" "DICTATE_CHORD_TRANSLATE=$D_CHORD_T"
+    fi
+    set -- "$@" sh "$DICTATE" step "$_dm" "$_step"
+    env "$@"
     return $?
   fi
   case "$1" in
@@ -314,7 +323,7 @@ cleanup() {  # created: remove a .worker-env/ that this setup created (cancel or
 # --- requests ---
 CUR_PID=""; CUR_ID=""
 # change 42i: the dictation payload of the action this process runs (set in the _action branch)
-D_APP_URL=""; D_CHORD_D=""; D_CHORD_T=""; D_AUTOSTART=1; D_REMOVE_SETTINGS=0
+D_APP_URL=""; D_CHORD_D=""; D_CHORD_T=""; D_AUTOSTART=1; D_REMOVE_SETTINGS=0; D_MODE=""; D_CHORDS=0
 
 reject() {  # id action error
   A_ID=$1; A_ACTION=$2; A_STATUS=failed; A_ERROR=$3; A_STEPS=""; A_STARTED=$(now_iso); A_FINISHED=$A_STARTED
@@ -361,18 +370,25 @@ handle() {  # file pass(cancel|other)
   if [ -n "$CUR_ID" ]; then reject "$id" "$action" "another action is running"; return; fi
   reuse=0
   printf '%s' "$body" | grep -q '"reuse_env"[[:space:]]*:[[:space:]]*true' && reuse=1
-  d_app=""; d_chord_d=""; d_chord_t=""; d_auto=1; d_remove=0
+  d_app=""; d_chord_d=""; d_chord_t=""; d_auto=1; d_remove=0; d_mode=""; d_chords=0
   if [ -n "$(dictate_mode "$action")" ]; then
     d_app=$(vfield app_url)
     d_chord_d=$(vfield dictate)
     d_chord_t=$(vfield translate)
+    # A pair is passed on only when the request carried one: an empty-but-set chord would otherwise read as "the
+    # caller sent an empty pair" and be refused instead of falling back to the installed chords (design #48 C2's
+    # mode-only edit relies on this).
+    if printf '%s' "$body" | grep -q '"shortcuts"'; then d_chords=1; fi
     if printf '%s' "$body" | grep -q '"autostart"'; then d_auto=$(tfield autostart); fi
     d_remove=$(tfield remove_settings)
+    # design #48 C2: who owns the chords. Only the two fixed words are accepted; anything else (a hand-written
+    # request) is ignored, exactly like the installer ignores it, so the state file keeps what it had.
+    case "$(vfield mode)" in hold|toggle) d_mode=$(vfield mode) ;; *) d_mode="" ;; esac
   fi
   A_ID=$id; A_ACTION=$action; A_STATUS=running; A_ERROR=""; A_STARTED=$(now_iso); A_FINISHED=""; A_STEPS=""
   for k in $(steps_for "$action"); do A_STEPS="$A_STEPS $k=pending"; done
   write_action
-  sh "$SELF" _action "$id" "$action" "$reuse" "$d_app" "$d_chord_d" "$d_chord_t" "$d_auto" "$d_remove" &
+  sh "$SELF" _action "$id" "$action" "$reuse" "$d_app" "$d_chord_d" "$d_chord_t" "$d_auto" "$d_remove" "$d_mode" "$d_chords" &
   CUR_PID=$!; CUR_ID=$id
   log "started $id: $action (pid $CUR_PID)"
 }
@@ -456,6 +472,7 @@ case "${1:-}" in
   _action)
     valid_id "${2:-}" && allowed "${3:-}" || exit 2
     D_APP_URL=${5:-}; D_CHORD_D=${6:-}; D_CHORD_T=${7:-}; D_AUTOSTART=${8:-1}; D_REMOVE_SETTINGS=${9:-0}
+    D_MODE=${10:-}; D_CHORDS=${11:-0}
     run_action "$2" "$3" "${4:-0}" ;;
   *)
     echo "usage: $0 start|stop|status|run"; exit 2 ;;

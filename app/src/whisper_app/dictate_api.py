@@ -19,8 +19,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StrictBool
 
-from .host import (APP_URL_RE, DICTATE_ACTIONS, DICTATE_FROM_API, HostError, canonical_chord, chord_error,
-                   clash_error, chords_clash, valid_chord)
+from .host import (APP_URL_RE, DICTATE_ACTIONS, DICTATE_FROM_API, SHORTCUT_MODES, HostError, canonical_chord,
+                   chord_error, clash_error, chords_clash, valid_chord)
 from .host_api import check_origin
 from .services import Services
 
@@ -42,6 +42,9 @@ class ActionBody(BaseModel):
     # Strict: the only destructive flag in this API must not be coerced from "yes"/"1"/"on". Only the JSON
     # literal true/false (or absence) is accepted, as on /api/history/clear.
     remove_settings: StrictBool | None = None
+    # Design #48 C2: who owns the two chords — "hold" (the app's own /dev/input listener) or "toggle" (KDE). On
+    # enable and set_shortcuts only; absent means "keep what the host remembers".
+    mode: str | None = None
 
 
 def _svc(request: Request) -> Services:
@@ -98,12 +101,18 @@ def build_router() -> APIRouter:
             return _err(422, "shortcuts is only for enable or set_shortcuts")
         if body.autostart is not None and body.action not in ("enable", "set_autostart"):
             return _err(422, "autostart is only for enable or set_autostart")
-        if body.action == "set_shortcuts" and body.shortcuts is None:
+        if body.mode is not None and body.action not in ("enable", "set_shortcuts"):
+            return _err(422, "mode is only for enable or set_shortcuts")
+        if body.mode is not None and body.mode not in SHORTCUT_MODES:
+            return _err(422, '"mode" must be "hold" or "toggle"')
+        if body.action == "set_shortcuts" and body.shortcuts is None and body.mode is None:
+            # A pair *or* a mode: the Settings row changes the mode alone and the installer keeps the installed
+            # chords (the host file is the truth). With neither there is nothing to do.
             return _err(422, "set_shortcuts needs both shortcuts (dictate and translate)")
         if body.action == "set_autostart" and body.autostart is None:
             return _err(422, "set_autostart needs autostart")
         shortcuts = None
-        if body.shortcuts is not None or body.action == "set_shortcuts":
+        if body.shortcuts is not None:
             # canonical_chord: `f8`/`print` are accepted, but the installer writes X-KDE-Shortcuts verbatim, so
             # send the spelling KDE expects. This is the one place a chord enters — for enable and set_shortcuts.
             shortcuts = {}
@@ -125,7 +134,7 @@ def build_router() -> APIRouter:
         try:
             aid = _svc(request).host.start_dictate(
                 DICTATE_FROM_API[body.action], shortcuts=shortcuts, autostart=autostart,
-                remove_settings=bool(body.remove_settings), app_url=app_url(request))
+                remove_settings=bool(body.remove_settings), app_url=app_url(request), mode=body.mode)
         except HostError as e:
             return _err(e.status, str(e))
         return JSONResponse({"id": aid}, status_code=202)

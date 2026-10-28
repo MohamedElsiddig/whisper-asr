@@ -8,8 +8,20 @@
 #   sh worker/dictate-install.sh stop                 stop it
 #   sh worker/dictate-install.sh layout               print the paths (debugging)
 # Modes: enable | turn_off | uninstall | set_shortcuts | set_autostart | open | open_settings.
-# Steps: packages app menu_entry shortcuts autostart start | stop | shortcuts | autostart | settings | open |
-# open_settings (packages runs first, only for enable: the app needs its runtime components to start).
+# Steps: packages permission app menu_entry shortcuts autostart start | stop | permission shortcuts | autostart |
+# settings | open | open_settings (packages runs first, only for enable: the app needs its runtime components to
+# start; permission follows it: Hold to talk needs the input group).
+# Shortcut mode (design #48 stage C2): `toggle` is the default — KDE owns the two chords on the hidden entries.
+# `hold` means the app's own /dev/input listener owns them instead: the hidden entries are written with no
+# X-KDE-Shortcuts and KGlobalAccel lets go of the live grabs (clear_shortcuts, no sign-out). The mode and the
+# chords live in ~/.local/state/whisper-asr/shortcuts.json (0600), written here only, never in dictate.conf: the
+# web card runs in the container and cannot write host config, and a shell rewrite of the 0600 config (it holds
+# PASSWORD) is risk with no gain. Hold is clamped twice: by keyboard access (hold_available: this user is in the
+# `input` group and at least one /dev/input/event* opens and is a keyboard by the listener's own
+# KEY_A/KEY_Z/KEY_ENTER rule), and by KGlobalAccel actually letting go — the live grabs are released and CONFIRMED
+# before `hold` is written, because a chord owned by both KDE's `--toggle` and the listener would start two takes.
+# When either clamp refuses, the install still succeeds as toggle and records what was asked (requested: hold), so
+# the next Enable after a sign-in retries hold.
 # Every step is idempotent and nothing already installed is rolled back when a step fails: the helper marks
 # that step failed, leaves the later ones pending and shows the path in the action's error. Retry re-runs
 # the whole action.
@@ -39,6 +51,12 @@
 # DICTATE_PKG_DRY_RUN=1 (print the install command instead of running it) are the system-packages step's hooks —
 # tests always stub the package manager and never run a real one. DICTATE_PKG and DICTATE_PKEXEC must each be a
 # single word (no arguments in the value): the elevator is word-split when the install command is built (S6).
+# The shortcut mode (design #48 C2) has its own hooks: DICTATE_SHORTCUT_MODE=hold|toggle is what the request asked
+# for (empty = keep what shortcuts.json remembers, else toggle), DICTATE_INPUT_DIR is the folder with the event*
+# devices (default /dev/input; a test never opens the owner's keyboards), DICTATE_USERMOD is the usermod the
+# permission step runs (default: PATH, then /usr/sbin) and DICTATE_LISTENER_STOP_WAIT_SEC bounds the wait for the
+# app to stop its listener before KDE takes the chords back (default 6). Tests stub `id` as well, so group
+# membership is never this machine's.
 # Starting the app also has hooks: DICTATE_LOGINCTL (the loginctl to ask — an empty value disables discovery) and
 # DICTATE_X11_SOCKETS (the folder holding the X server sockets, default /tmp/.X11-unix; a socket is only used when
 # this user owns it and something answers on it — DICTATE_PYTHON connects to it, xdotool is the fallback). Tests
@@ -67,6 +85,9 @@ STATE="$STATE_HOME/whisper-asr"
 RECORD="$STATE/installed.json"
 PIDF="$STATE/dictate.pid"
 LOGF="$STATE/dictate.log"
+SHORTCUTS="$STATE/shortcuts.json"            # the mode + chords (design #48 C2): written here, read by the app
+LISTENER="$STATE/listener.json"              # the app's key listener health (written by the app, read here)
+INPUT_DIR="${DICTATE_INPUT_DIR:-/dev/input}" # test hook: where the event* devices are
 KDESYCO="${DICTATE_KBUILDSYCOCA:-kbuildsycoca6}"
 PYTHON="${DICTATE_PYTHON:-python3}"          # test hook: the interpreter that must import gi/Gtk (a stub in tests)
 PKGCMD="${DICTATE_PKG:-}"                    # test hook: the package manager to use. ONE word (a name or a path):
@@ -76,11 +97,22 @@ PKG_DRY_RUN="${DICTATE_PKG_DRY_RUN:-0}"      # test hook: 1 -> print the install
 
 CHORD_D=${DICTATE_CHORD_DICTATE:-}
 CHORD_T=${DICTATE_CHORD_TRANSLATE:-}
+# A chord that was *sent* is validated as given, even an empty one (an explicit `"dictate": ""` must be refused,
+# not quietly replaced by the installed chord). `${VAR+set}` is how `sh` tells "empty" from "not there".
+if [ -n "${DICTATE_CHORD_DICTATE+set}" ]; then CHORD_D_SET=1; else CHORD_D_SET=0; fi
+if [ -n "${DICTATE_CHORD_TRANSLATE+set}" ]; then CHORD_T_SET=1; else CHORD_T_SET=0; fi
 APP_URL=${DICTATE_APP_URL:-}
 WANT_AUTOSTART=${DICTATE_AUTOSTART:-1}
 REMOVE_SETTINGS=${DICTATE_REMOVE_SETTINGS:-0}
 DEFAULT_D="Meta+Alt+D"
 DEFAULT_T="Meta+Alt+T"
+# Design #48 C2: toggle is the default; hold is the app's own key listener. `requested` remembers what the owner
+# asked for even when the session had to fall back (the input group only applies to a new login), so the next
+# Enable after signing in gets hold without the owner setting it again.
+DEFAULT_SHORTCUT_MODE=toggle
+# How long a switch back to KDE waits for the app to stop its listener first (its own tick is 2 s). Bounded: the
+# step must never sit in a wait loop. DICTATE_LISTENER_STOP_WAIT_SEC is a test hook.
+LISTENER_STOP_WAIT_SEC=${DICTATE_LISTENER_STOP_WAIT_SEC:-6}
 # Owner decision 2026-10-27 (A): the dictate and translate chords must differ. KDE keeps one grab per chord and
 # silently drops the second registration, so an identical pair leaves one key dead with no error anywhere. The
 # app answers this sentence as a 422 (app/src/whisper_app/host.py CHORD_CLASH) — keep the two copies identical.
@@ -267,6 +299,123 @@ chord_or() {  # requested existing-chord default -> the first usable chord
   printf '%s' "$3"
 }
 
+# --- the shortcut mode + its state file (design #48 C2) ------------------------------------------------
+# shortcuts.json is the one place the mode and the chords live; the app re-reads it every 2 s (its listener is
+# started/stopped from it), so the file — not the request — is the truth once a step has written it.
+state_field() {  # key -> its string value in shortcuts.json ("" when the file is absent, odd or has no such key)
+  # One line, written below from a fixed template; a broken/truncated file must read as "nothing" (toggle), never
+  # take a chord away from KDE with nothing in its place.
+  [ -f "$SHORTCUTS" ] || return 0
+  sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$SHORTCUTS" 2>/dev/null | head -n 1
+}
+
+requested_mode() {  # -> REQUESTED_MODE: the request, else what the file remembers, else the mode in force
+  # This is the *intent* (`requested` in the file records it): an Enable honours it so a fallback is retried after
+  # signing in. Whether a particular step may use it is `desired_mode`'s decision.
+  REQUESTED_MODE=""
+  case "${DICTATE_SHORTCUT_MODE:-}" in
+    hold|toggle) REQUESTED_MODE=$DICTATE_SHORTCUT_MODE ;;
+    "") ;;
+    *) echo "ignoring an invalid shortcut mode from the request" >&2 ;;
+  esac
+  if [ -z "$REQUESTED_MODE" ]; then
+    _rm=$(state_field requested)
+    case "$_rm" in hold|toggle) REQUESTED_MODE=$_rm ;; esac
+  fi
+  if [ -z "$REQUESTED_MODE" ]; then
+    _rm=$(state_field mode)                 # a file from before `requested` existed: its mode is the intent
+    case "$_rm" in hold|toggle) REQUESTED_MODE=$_rm ;; esac
+  fi
+  [ -n "$REQUESTED_MODE" ] || REQUESTED_MODE=$DEFAULT_SHORTCUT_MODE
+}
+
+desired_mode() {  # -> REQUESTED_MODE: what this operation may actually install
+  requested_mode
+  if [ "${MODE:-}" = set_shortcuts ] && [ -z "${DICTATE_SHORTCUT_MODE:-}" ]; then
+    # A chord edit is not a mode choice (owner-visible: changing the shortcut must not move the ownership of the
+    # key). Keep the mode that is in force — not `requested`, which would silently switch a fallback install (or one
+    # whose sign-out never happened) to hold behind the owner's back.
+    _dm=$(state_field mode)
+    case "$_dm" in hold|toggle) REQUESTED_MODE=$_dm ;; esac
+  fi
+}
+
+input_devices_readable() {  # 0 when at least one event device opens and is a keyboard
+  # The same heuristic the listener uses (`dictate_evdev`: KEY_A, KEY_Z and KEY_ENTER in EVIOCGBIT(EV_KEY)), so a
+  # mouse-only grant does not report "keyboard access" — but done in ONE $PYTHON call for the folder (a POSIX
+  # shell cannot call an ioctl, and one process per device would make every 5 s status poll expensive).
+  # A device whose bits cannot be read (a plain file, an odd node) counts when it opens: the listener decides.
+  _idn=$("$PYTHON" - "$INPUT_DIR" <<'PYEOF' 2>/dev/null
+import array, fcntl, glob, os, sys
+
+KEY_A, KEY_Z, KEY_ENTER = 30, 44, 28
+SIZE = (0x2ff + 8) // 8                              # the key bitmap EVIOCGBIT(EV_KEY) fills
+REQ = (2 << 30) | (SIZE << 16) | (0x45 << 8) | 0x21  # _IOC(_IOC_READ, 'E', 0x20 + EV_KEY, SIZE)
+
+
+def keyboard(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return False                                 # not readable for this user
+    try:
+        bits = array.array("B", [0] * SIZE)
+        try:
+            fcntl.ioctl(fd, REQ, bits, True)
+        except OSError:
+            return True                              # cannot tell: an openable event node is enough
+        return all(bits[code // 8] & (1 << (code % 8)) for code in (KEY_A, KEY_Z, KEY_ENTER))
+    finally:
+        os.close(fd)
+
+
+print(sum(1 for path in sorted(glob.glob(os.path.join(sys.argv[1], "event*"))) if keyboard(path)))
+PYEOF
+)
+  case "${_idn:-}" in
+    ''|*[!0-9]*)
+      # No python or a broken probe: fall back to "an event device opens", the answer this check gave before.
+      for _idv in "$INPUT_DIR"/event*; do
+        [ -e "$_idv" ] || continue
+        if ( : < "$_idv" ) 2>/dev/null; then return 0; fi
+      done
+      return 1 ;;
+    0) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+hold_available() {  # 0 when this user may read the keyboard: in the `input` group and an event keyboard opens
+  # Memoised within one process: `status` asks once for the card and once for the file it writes, and the answer
+  # cannot change while that process runs. Each installer step is its own process, so a new login is seen.
+  case "${HOLD_PROBED:-}" in 1) return 0 ;; 0) return 1 ;; esac
+  HOLD_PROBED=0
+  # /dev/input/event* is 0660 root:input; the group is granted by the permission step and applies to a new login.
+  _hag=$(id -nG 2>/dev/null)
+  [ -n "$_hag" ] || _hag=$(id -Gn 2>/dev/null)
+  case " ${_hag:-} " in *" input "*) ;; *) return 1 ;; esac
+  input_devices_readable || return 1
+  HOLD_PROBED=1
+  return 0
+}
+
+effective_mode() {  # -> EFFECTIVE_MODE: what the entries and the file will actually say, clamped by access
+  # No half-switched state: menu_entry and shortcuts both derive from this, so the entries and the listener can
+  # never disagree about who owns the chords.
+  desired_mode
+  EFFECTIVE_MODE=$REQUESTED_MODE
+  if [ "$EFFECTIVE_MODE" = hold ] && ! hold_available; then EFFECTIVE_MODE=toggle; fi
+}
+
+write_shortcuts_state() {  # mode dictate-chord translate-chord
+  # 0600 and atomic (write_text). `requested` records what was asked, `mode` what was installed; `hold_available`
+  # is measured here, so a card can explain a fallback without guessing.
+  ensure_dir "$STATE"
+  requested_mode
+  _ws_hold=0; hold_available && _ws_hold=1
+  write_text "$SHORTCUTS" 0600 "{\"mode\": $(jstr "$1"), \"requested\": $(jstr "$REQUESTED_MODE"), \"chords\": {\"dictate\": $(jstr "$2"), \"translate\": $(jstr "$3")}, \"hold_available\": $(jbool $_ws_hold), \"written_at\": $(date +%s)}"
+}
+
 # --- shortcuts ---
 # 1-4 modifiers from {Meta, Ctrl, Alt, Shift} (no duplicates) + exactly one final key ([A-Za-z0-9], F1-F24,
 # Print, Pause or ScrollLock), at most 40 characters. A chord may also be a single *safe* key with no modifier at
@@ -346,10 +495,16 @@ chords_clash() {  # dictate-chord translate-chord -> 0 when both are the same sh
 resolve_enable_pair() {  # -> PAIR_DICTATE, PAIR_TRANSLATE: the pair an `enable` would write
   # The request's chords, else what is already installed, else the defaults — exactly the resolution step_shortcuts
   # applies, kept in one place so the clash guard cannot check a different pair than the step that writes it.
+  # In hold mode the hidden entries carry no chord, so the remembered pair in shortcuts.json is the only record of
+  # the owner's chords: read it before the defaults, or a re-enable would silently reset them.
   PAIR_DICTATE=$CHORD_D
   PAIR_TRANSLATE=$CHORD_T
   [ -n "$PAIR_DICTATE" ] || PAIR_DICTATE=$(existing_dictate_chord)
   [ -n "$PAIR_TRANSLATE" ] || PAIR_TRANSLATE=$(existing_chord "$TENTRY")
+  _rep=$(state_field dictate)
+  [ -n "$PAIR_DICTATE" ] || { valid_chord "$_rep" && PAIR_DICTATE=$_rep; }
+  _rep=$(state_field translate)
+  [ -n "$PAIR_TRANSLATE" ] || { valid_chord "$_rep" && PAIR_TRANSLATE=$_rep; }
   [ -n "$PAIR_DICTATE" ] || PAIR_DICTATE=$DEFAULT_D
   [ -n "$PAIR_TRANSLATE" ] || PAIR_TRANSLATE=$DEFAULT_T
 }
@@ -413,10 +568,11 @@ kde_override() {  # entry-path -> the chord kglobalshortcutsrc remembers for it 
 }
 
 kde_forget() {  # entry-path: drop the remembered override so a stale chord cannot come back
-  have_cmd "$KWRITECONFIG" || return 0
+  # Returns the tool's status: hold mode's confirmed release treats a failure here as a failure (a surviving
+  # override would bring the chord back at the next sign-in, and its entry no longer carries it).
+  have_cmd "$KWRITECONFIG" || return 1
   run_short 2 "$KWRITECONFIG" --file kglobalshortcutsrc \
     --group services --group "${1##*/}" --key _launch --delete >/dev/null 2>&1
-  return 0
 }
 
 kde_save() {  # entry-path chord: record the chord as the override, so `kreadconfig6` names what is in force
@@ -444,9 +600,53 @@ kde_erase() {  # entry-path: stop this entry firing at all (a pre-fix install ke
   # runs, and the grab outlives its entry in KGlobalAccel — so Meta+Ctrl+D / Meta+Alt+T stayed held by components
   # that no longer existed until sign-out and could not be reused (found in review, 2026-10-27). The action id is
   # built from the fixed entry name (kde_action_id falls back to the basename), so the release works without it.
-  # Only a registration that exists is released: a read never creates one.
+  # Only a registration that exists is released: a read never creates one. Best effort — `kde_release` is the
+  # confirmed variant hold mode needs before it may claim the chords.
   if [ -n "$(kde_now "$1")" ]; then kde_set "$1" 0; fi
   kde_forget "$1"
+}
+
+kde_release() {  # entry-path: send the release unconditionally and confirm it; 0 only when nothing is held
+  # Hold mode may only publish `hold` when KDE really let go: a chord held by both KGlobalAccel (its `--toggle`)
+  # and the app's listener starts two takes and stops each other. So unlike kde_erase this always sends
+  # setShortcut 0 — a wedged or just-restarted KGlobalAccel can report "no key" while it still holds the grab, so
+  # the read alone is not proof — and it only returns 0 when the reply and the read-back agree.
+  _kr_err="${TMPDIR:-/tmp}/dictate-release.$$"
+  _kr_out=$(run_short 3 "$DBUS_SEND" --session --print-reply --dest=org.kde.kglobalaccel /kglobalaccel \
+    org.kde.KGlobalAccel.setShortcut "$(kde_action_id "$1")" array:int32:0 uint32:6 2>"$_kr_err")
+  _kr_rc=$?
+  if [ "$_kr_rc" != 0 ]; then
+    # An action KGlobalAccel does not know (a fresh install, an entry it has not re-read yet, an entry that was
+    # just deleted) holds nothing: that is a release, not a failure — measured live on KWin 6.8.1, which answers
+    # NoSuchComponent for a moment after the entries are rewritten. Anything else means "cannot tell", which for
+    # hold mode has to mean "could not release".
+    if grep -qE 'NoSuchComponent|UnknownMethod|UnknownObject|UnknownInterface' "$_kr_err" 2>/dev/null; then
+      rm -f "$_kr_err" 2>/dev/null || true
+      kde_forget "$1" || true
+      return 0
+    fi
+    RELEASE_WHY=$(tail -n 1 "$_kr_err" 2>/dev/null | cut -c 1-120)
+    RELEASE_WHY=${RELEASE_WHY:-"KGlobalAccel didn't answer the release (exit $_kr_rc)"}
+    rm -f "$_kr_err" 2>/dev/null || true
+    return 1
+  fi
+  rm -f "$_kr_err" 2>/dev/null || true
+  # setShortcut returns `ai` (busctl introspect: setShortcut in as/ai/u -> ai). Any key other than 0 in the reply
+  # means KGlobalAccel kept it; an empty array means it set nothing, which the read-back below settles.
+  case "$_kr_out" in
+    *"int32 0"*) ;;
+    *"int32 "*) RELEASE_WHY="KGlobalAccel kept a key on ${1##*/}"; return 1 ;;
+  esac
+  _kr_now=$(kde_now "$1")
+  case "${_kr_now:-}" in
+    ""|0) ;;
+    *) RELEASE_WHY="KGlobalAccel still reports key $_kr_now on ${1##*/}"; return 1 ;;
+  esac
+  if ! kde_forget "$1"; then
+    RELEASE_WHY="couldn't forget the saved chord of ${1##*/}"
+    return 1
+  fi
+  return 0
 }
 
 qt_chord_int() {  # chord -> the Qt key int KGlobalAccel stores (key code | modifier bits); 1 when unknown
@@ -565,22 +765,61 @@ rebind_shortcuts() {  # dictate-chord translate-chord: make the pair live now (K
   return 0
 }
 
-clear_shortcuts() {  # turn_off/uninstall: release both chords and forget their config groups
+clear_shortcuts() {  # release both chords; 0 only when the release is confirmed (see kde_release)
+  # Returns 1 when the grabs could not be proven released: hold mode refuses to publish `hold` then, and
+  # turn_off/uninstall say so instead of claiming the chords are free. "Not a KDE session" is success — nothing
+  # grabs chords globally there.
+  RELEASE_WHY=""
   if ! kde_rebind_available; then
-    note "shortcuts: live rebind skipped ($REBIND_WHY) — nothing was released"
-    if [ "$REBIND_WHY" != "not a KDE session" ]; then
-      # The forgotten override is read from kglobalshortcutsrc by its fixed entry name, so the .desktop files are
-      # not needed (uninstall removes them first) — a stale chord must not come back at the next sign-in.
-      for _rbe in "$ENTRY" "$DENTRY" "$TENTRY"; do kde_forget "$_rbe"; done
+    if [ "$REBIND_WHY" = "not a KDE session" ]; then
+      note "shortcuts: not a KDE session — nothing holds the chords"
+      return 0
     fi
-    return 0
+    RELEASE_WHY=$REBIND_WHY
+    note "shortcuts: the chords could not be released ($REBIND_WHY)"
+    # The forgotten override is read from kglobalshortcutsrc by its fixed entry name, so the .desktop files are
+    # not needed (uninstall removes them first) — a stale chord must not come back at the next sign-in.
+    for _rbe in "$ENTRY" "$DENTRY" "$TENTRY"; do kde_forget "$_rbe"; done
+    return 1
   fi
-  # No existence check: see kde_erase — uninstall's menu_entry step already deleted the entries, and their grabs
-  # must still be released or the owner cannot use those chords again until sign-out.
-  for _cle in "$ENTRY" "$DENTRY" "$TENTRY"; do
-    kde_erase "$_cle"
+  if ! have_cmd "$KWRITECONFIG"; then
+    RELEASE_WHY="kwriteconfig6 not found"
+    note "shortcuts: the chords could not be released ($RELEASE_WHY)"
+    return 1
+  fi
+  # The two hidden entries are the chord owners: their release is what has to be proven ("both entries"). The
+  # visible one may still carry a pre-fix chord, so it is cleaned up too — best effort, never part of the
+  # confirmation, because no chord is ever registered on it by this version.
+  _cls_ok=0
+  for _cle in "$DENTRY" "$TENTRY"; do
+    kde_release "$_cle" || _cls_ok=1
   done
-  return 0
+  kde_erase "$ENTRY"
+  if [ "$_cls_ok" = 0 ]; then
+    note "shortcuts: KGlobalAccel released the chords"
+  else
+    note "shortcuts: the chord release wasn't confirmed (${RELEASE_WHY:-unknown reason})"
+  fi
+  return "$_cls_ok"
+}
+
+wait_listener_stopped() {  # toggle direction: let the app stop its listener before KDE takes the chord back
+  # The app stops its listener on its own 2 s tick, and rebind_shortcuts then gives the chord to KDE at once: a
+  # press in that window would run `--toggle` on top of a live listener take. Bounded, and only when the app
+  # really reports a running listener (listener_json is freshness-checked against that app's pid).
+  listener_json
+  case "$LISTENER_JSON" in *"\"state\": \"ready\""*) ;; *) return 0 ;; esac
+  _wls_deadline=$(( $(date +%s) + LISTENER_STOP_WAIT_SEC ))
+  while [ "$(date +%s)" -le "$_wls_deadline" ]; do
+    sleep 0.25
+    listener_json
+    case "$LISTENER_JSON" in
+      *"\"state\": \"ready\""*) ;;
+      *) note "shortcuts: the app stopped its key listener; KDE can take the chords back"; return 0 ;;
+    esac
+  done
+  note "shortcuts: the app still reports its key listener after ${LISTENER_STOP_WAIT_SEC}s — KDE takes the chords back anyway"
+  return 1
 }
 
 # --- the three menu entries (fixed templates; chords are validated first) ---
@@ -1025,6 +1264,75 @@ step_packages() {
   return 0
 }
 
+# --- keyboard access (Hold to talk needs the input group: design #48 C2) -----------------------------
+# /dev/input/event* is 0660 root:input, so the app's listener can only read it when this user is in `input`. The
+# card's Enable must not send the owner to a terminal, so this step asks once, through the same elevator the
+# packages step uses, and is honest about when it takes effect: a group change applies to a NEW login. Nothing is
+# granted when the owner chose Press to start and stop — those keys are never read.
+usermod_cmd() {  # -> the usermod to run (test hook DICTATE_USERMOD); 1 when there is none
+  if [ -n "${DICTATE_USERMOD:-}" ]; then printf '%s' "$DICTATE_USERMOD"; return 0; fi
+  if have_cmd usermod; then command -v usermod; return 0; fi
+  for _uc in /usr/sbin/usermod /sbin/usermod; do
+    if [ -x "$_uc" ]; then printf '%s' "$_uc"; return 0; fi
+  done
+  return 1
+}
+
+grant_keyboard_access() {  # user: one attempt through the first elevator; 0 when it ran
+  # One attempt only: a second password window for the same yes/no is a nuisance, and the card's wait budget has to
+  # cover the worst case (the elevator gives up after 120 s). A failure is reported by step_permission.
+  _ga_user=$1
+  _ga_um=$(usermod_cmd) || return 1
+  pkg_elevator_candidates || return 1
+  _ga_cand=${PKG_ELEV_CANDIDATES%% *}
+  _ga_elev=$(pkg_elevator_words "$_ga_cand")
+  note "keyboard access: adding $_ga_user to the input group with $(pkg_elevator_label "$_ga_cand")"
+  _ga_out="${TMPDIR:-/tmp}/dictate-permission.$$"
+  # $_ga_elev is deliberately unquoted (see pkg_install): "sudo -n" has to split, and root adds nothing.
+  run_short 120 $_ga_elev "$_ga_um" -aG input "$_ga_user" >"$_ga_out" 2>&1
+  _ga_rc=$?
+  if [ "$_ga_rc" = 0 ]; then
+    rm -f "$_ga_out" 2>/dev/null || true
+    return 0
+  fi
+  _ga_tail=$(tail -n 6 "$_ga_out" 2>/dev/null)
+  rm -f "$_ga_out" 2>/dev/null || true
+  if [ -n "$_ga_tail" ]; then printf '%s\n' "$_ga_tail"; fi      # the tool's own words land in the step log
+  note "keyboard access: the attempt through $(pkg_elevator_name "$_ga_cand") failed (exit $_ga_rc)"
+  return 1
+}
+
+step_permission() {  # enable/set_shortcuts: one honest answer about Hold to talk's keyboard access
+  case "$MODE" in enable|set_shortcuts) ;; *) die "wrong step: permission is not part of $MODE" ;; esac
+  requested_mode
+  if hold_available; then
+    note "keyboard access: yes — this user is in the input group and can read $(pretty "$INPUT_DIR")/event*, so Hold to talk works"
+    return 0
+  fi
+  if [ "$REQUESTED_MODE" != hold ]; then
+    note "keyboard access: not needed — Press to start and stop never reads the keyboard (only Hold to talk does)"
+    return 0
+  fi
+  _pa_user=$(id -un 2>/dev/null)
+  case "$_pa_user" in
+    ""|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*)
+      note "keyboard access: couldn't tell this user's name, so Hold to talk needs the input group by hand — Dictation uses Press to start and stop"
+      return 0 ;;
+  esac
+  if ! usermod_cmd >/dev/null; then
+    note "keyboard access: usermod isn't installed, so Hold to talk needs the input group by hand — Dictation uses Press to start and stop"
+    return 0
+  fi
+  if grant_keyboard_access "$_pa_user"; then
+    # Still not available in this process: the group applies to a new login. The entries and the file therefore say
+    # toggle for now; `requested` keeps hold, so the next Enable after signing in gets it.
+    note "keyboard access: granted — it applies at the next sign-in, so Dictation uses Press to start and stop until then"
+    return 0
+  fi
+  note "keyboard access: not granted — Dictation uses Press to start and stop; Hold to talk needs this user in the input group (sudo usermod -aG input $_pa_user), then sign out and back in"
+  return 0
+}
+
 # --- steps ---
 write_record() {
   ensure_dir "$STATE"
@@ -1115,29 +1423,45 @@ step_menu_entry() {
   # Owner decision 2026-10-27 (A): `enable` must refuse an identical pair before it writes a single entry. The
   # helper runs menu_entry before shortcuts, so the lock in that step alone left both hidden entries on disk with
   # the clashing pair (QA, 2026-10-27). Resolved the same way the shortcuts step resolves it.
+  _me_hold=0
   if [ "$MODE" = enable ]; then
+    effective_mode                              # hold -> the hidden entries carry no chord (the listener owns it)
+    [ "$EFFECTIVE_MODE" = hold ] && _me_hold=1
     resolve_enable_pair
     refuse_enable_clash "$PAIR_DICTATE" "$PAIR_TRANSLATE"
   fi
   ensure_dir "$APPS"
   # Read the installed chords BEFORE the visible entry is rewritten: a pre-fix install kept the dictate chord there.
-  _mcd=$(chord_or "$CHORD_D" "$(existing_dictate_chord)" "$DEFAULT_D")
-  _mct=$(chord_or "$CHORD_T" "$(existing_chord "$TENTRY")" "$DEFAULT_T")
+  if [ "$_me_hold" = 1 ]; then
+    _mcd=""; _mct=""                            # KDE must not fire a verb at all: the app reads the keys itself
+  else
+    _mcd=$(chord_or "$CHORD_D" "$(existing_dictate_chord)" "$DEFAULT_D")
+    _mct=$(chord_or "$CHORD_T" "$(existing_chord "$TENTRY")" "$DEFAULT_T")
+  fi
   write_text "$ENTRY" 0644 "$(entry_app)"
   write_text "$DENTRY" 0644 "$(entry_dictate "$_mcd")"
   write_text "$TENTRY" 0644 "$(entry_translate "$_mct")"
   note "wrote $(pretty "$ENTRY"), $(pretty "$DENTRY") and $(pretty "$TENTRY")"
+  if [ "$_me_hold" = 1 ]; then
+    note "menu entries: no chord on the hidden entries — Hold to talk reads the keyboard itself"
+  fi
 }
 
 step_shortcuts() {
   case "$MODE" in
     enable|set_shortcuts)
-      _cd=$CHORD_D
-      _ct=$CHORD_T
-      if [ "$MODE" = enable ]; then                       # re-enable keeps whatever is installed
+      effective_mode                                      # hold needs keyboard access; clamped here, once
+      # A pair counts as "sent" only when both chords arrived (the helper exports neither when the request carried
+      # no shortcuts): then it is validated as given, even an empty one. A mode-only request resolves the pair.
+      _explicit=0
+      if [ "$CHORD_D_SET" = 1 ] && [ "$CHORD_T_SET" = 1 ]; then _explicit=1; fi
+      if [ "$MODE" = set_shortcuts ] && [ "$_explicit" = 1 ]; then
+        _cd=$CHORD_D; _ct=$CHORD_T
+      else
+        # enable, or a mode-only set_shortcuts (the Settings row): the request, else the installed chords, else the
+        # pair remembered in shortcuts.json (hold mode leaves none on the entries), else the defaults.
         resolve_enable_pair
-        _cd=$PAIR_DICTATE
-        _ct=$PAIR_TRANSLATE
+        _cd=$PAIR_DICTATE; _ct=$PAIR_TRANSLATE
       fi
       valid_chord "$_cd" || die "invalid shortcut: $_cd"
       valid_chord "$_ct" || die "invalid shortcut: $_ct"
@@ -1145,29 +1469,77 @@ step_shortcuts() {
       # leaving one key dead with no error anywhere. Refused before a single entry is written, on the pair that is
       # about to be written (for enable that is the installed/default pair when the request carries none). `enable`
       # is guarded one step earlier too, in step_menu_entry, which runs before this one and writes the entries.
+      # Hold mode keeps the lock: the listener cannot tell two identical chords apart either.
       chords_clash "$_cd" "$_ct" && die "$CHORD_CLASH"
       ensure_dir "$APPS"
-      write_text "$ENTRY" 0644 "$(entry_app)"            # the visible entry never carries a chord
-      write_text "$DENTRY" 0644 "$(entry_dictate "$_cd")"
-      write_text "$TENTRY" 0644 "$(entry_translate "$_ct")"
-      refresh_menu
-      rebind_shortcuts "$_cd" "$_ct"                      # live grab: a changed chord must work at once
-      note "shortcuts: $_cd · $_ct" ;;
+      write_text "$ENTRY" 0644 "$(entry_app)"             # the visible entry never carries a chord
+      if [ "$EFFECTIVE_MODE" = hold ]; then
+        # One owner per chord, proven before anything is published: the release is confirmed first, and only then
+        # do the chord-less entries and `mode: hold` go in. KDE's `--toggle` firing on top of the listener would
+        # start two takes and stop each other, so a release that cannot be confirmed means toggle for this session
+        # (the state folder is checked before the release, so a read-only folder cannot leave the chords released
+        # and nothing published — "Nothing else was changed" has to stay true).
+        ensure_dir "$STATE"
+        _publish_hold=0
+        if clear_shortcuts; then
+          _publish_hold=1
+          _hold_note="shortcuts: Hold to talk — KDE's chords released; Whisper Dictate reads $_cd · $_ct itself"
+        elif [ "$(state_field mode)" = hold ]; then
+          # Hold was already published, so KDE let go at that switch: a release that cannot be re-confirmed now
+          # says nothing new, and handing the chords back to KDE would leave them dead until the next sign-in
+          # (the live rebind that would re-bind them is exactly what this session cannot do). Stay hold.
+          _publish_hold=1
+          _hold_note="shortcuts: Hold to talk — the release couldn't be re-confirmed (${RELEASE_WHY:-unknown reason}), so the chords stay the app's; Whisper Dictate reads $_cd · $_ct itself"
+        fi
+        if [ "$_publish_hold" = 1 ]; then
+          write_text "$DENTRY" 0644 "$(entry_dictate "")"
+          write_text "$TENTRY" 0644 "$(entry_translate "")"
+          refresh_menu
+          write_shortcuts_state hold "$_cd" "$_ct"
+          note "$_hold_note"
+        else
+          # Honest fallback: the chords stay KDE's, with the pair on the entries again.
+          write_text "$DENTRY" 0644 "$(entry_dictate "$_cd")"
+          write_text "$TENTRY" 0644 "$(entry_translate "$_ct")"
+          refresh_menu
+          rebind_shortcuts "$_cd" "$_ct"
+          write_shortcuts_state toggle "$_cd" "$_ct"
+          note "shortcuts: Hold to talk isn't available — KDE still holds the chords (${RELEASE_WHY:-unknown reason}), so Press to start and stop stays on ($_cd · $_ct)"
+        fi
+      else
+        write_text "$DENTRY" 0644 "$(entry_dictate "$_cd")"
+        write_text "$TENTRY" 0644 "$(entry_translate "$_ct")"
+        refresh_menu
+        # The other direction: publish toggle first, so the app stops its listener, and only then hand the chord
+        # back to KDE — its `--toggle` must never land on top of a live listener take.
+        write_shortcuts_state toggle "$_cd" "$_ct"
+        wait_listener_stopped
+        rebind_shortcuts "$_cd" "$_ct"                    # live grab: a changed chord must work at once
+        note "shortcuts: $_cd · $_ct"
+      fi ;;
     turn_off)
       ensure_dir "$APPS"
+      ensure_dir "$STATE"                                 # the file is written after the release: check it first
+      resolve_enable_pair                                 # keep the pair for the next Enable (read before the rewrite)
       write_text "$ENTRY" 0644 "$(entry_app)"             # the app and its menu entry stay installed
-      clear_shortcuts                                     # let go of both grabs before the entries go
+      clear_shortcuts || true                             # let go of both grabs before the entries go (noted if not confirmed)
       if ! rm -f "$DENTRY" "$TENTRY" 2>/dev/null; then
         die "Couldn't remove $(pretty "$DENTRY") or $(pretty "$TENTRY") — the folder is read-only. Nothing else was changed."
       fi
       refresh_menu
+      write_shortcuts_state toggle "$PAIR_DICTATE" "$PAIR_TRANSLATE"   # nothing owns the chords now
       note "chords cleared; the hidden dictate and translate entries were removed" ;;
     uninstall)
-      clear_shortcuts
+      clear_shortcuts || true                             # best effort: uninstalling must still finish
       if ! (rm -f "$ENTRY" "$DENTRY" "$TENTRY") 2>/dev/null; then
         die "Couldn't remove the menu entries in $(pretty "$APPS") — the folder is read-only."
       fi
       refresh_menu
+      # The mode/chords and the listener health describe an app that is gone; dictate.conf (the owner's settings)
+      # stays unless `settings` is asked to remove it.
+      if ! rm -f "$SHORTCUTS" "$LISTENER" 2>/dev/null; then
+        die "Couldn't remove $(pretty "$SHORTCUTS") — the folder is read-only."
+      fi
       note "no shortcut registration left" ;;
     *)
       die "wrong step: shortcuts is not part of $MODE" ;;
@@ -1521,10 +1893,51 @@ status_json() {
   [ "$_inst" = 1 ] || _ver=""          # a kept install record is not a claim that the app is installed
   read_translate_target                # read-only: the second dictate key's target language
   read_app_url                         # config truth: the address the running app actually posts to
-  printf '{"installed": %s, "version": %s, "running": %s, "autostart": %s, "shortcuts": {"dictate": %s, "translate": %s}, "kde_ok": %s, "app_url": %s, "detected_at": "%s", "translate_target": "%s", "kde_settings": %s}\n' \
+  # Design #48 C2: the mode in force (the file is the truth), whether hold is possible on this machine at all, and
+  # who owns the two chords right now — the listener (hold), KDE (toggle, chorded hidden entry), or nobody (off).
+  _smode=$(state_field mode)
+  case "$_smode" in hold|toggle) ;; *) _smode=$DEFAULT_SHORTCUT_MODE ;; esac
+  _hok=0; hold_available && _hok=1
+  listener_json
+  # `chords_owned: listener` only while the listener really reads the keyboard: in hold mode with a failed or
+  # not-yet-started listener nobody owns the chords (KDE let go, this app isn't listening), and claiming otherwise
+  # would tell the card a key works that does not.
+  _owned=none
+  if [ "$_smode" = hold ]; then
+    case "$LISTENER_JSON" in
+      *"\"state\": \"ready\""*) _owned=listener ;;
+    esac
+  elif valid_chord "$(existing_chord "$DENTRY")"; then
+    _owned=kde
+  fi
+  printf '{"installed": %s, "version": %s, "running": %s, "autostart": %s, "shortcuts": {"dictate": %s, "translate": %s}, "kde_ok": %s, "app_url": %s, "detected_at": "%s", "translate_target": "%s", "kde_settings": %s, "shortcut_mode": %s, "hold_available": %s, "chords_owned": %s, "listener": %s}\n' \
     "$(jbool $_inst)" "$(jstr "$_ver")" "$(jbool $_run)" "$(jbool $_auto)" \
     "$(jstr "$(existing_chord "$DENTRY")")" "$(jstr "$(existing_chord "$TENTRY")")" "$(jbool $_kde)" \
-    "$(jstr "$APP_URL_EFFECTIVE")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TRANSLATE_TARGET" "$(jbool $_kdeset)"
+    "$(jstr "$APP_URL_EFFECTIVE")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TRANSLATE_TARGET" "$(jbool $_kdeset)" \
+    "$(jstr "$_smode")" "$(jbool $_hok)" "$(jstr "$_owned")" "$LISTENER_JSON"
+}
+
+listener_json() {  # -> LISTENER_JSON: the app's listener health, only when it belongs to the app that is running
+  # The app writes listener.json on every listener start/stop/failure; a record from an earlier run (or from a
+  # process that is no longer there) must never be shown as if hold mode were live.
+  LISTENER_JSON='{"state": "off", "devices": 0, "reason": "the app is not running"}'
+  _lj_app=$(running_pid)
+  [ -n "$_lj_app" ] || return 0
+  if [ ! -f "$LISTENER" ]; then
+    LISTENER_JSON='{"state": "off", "devices": 0, "reason": "the listener has not started yet"}'
+    return 0
+  fi
+  _lj_pid=$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$LISTENER" 2>/dev/null | head -n 1)
+  if [ "$_lj_pid" != "$_lj_app" ]; then
+    LISTENER_JSON='{"state": "off", "devices": 0, "reason": "from an earlier run"}'
+    return 0
+  fi
+  _lj_state=$(sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$LISTENER" 2>/dev/null | head -n 1)
+  case "$_lj_state" in ready|off|no-permission|failed) ;; *) _lj_state=off ;; esac
+  _lj_dev=$(sed -n 's/.*"devices"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$LISTENER" 2>/dev/null | head -n 1)
+  case "${_lj_dev:-}" in ''|*[!0-9]*) _lj_dev=0 ;; esac
+  _lj_reason=$(sed -n 's/.*"reason"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$LISTENER" 2>/dev/null | head -n 1)
+  LISTENER_JSON="{\"state\": $(jstr "$_lj_state"), \"devices\": $_lj_dev, \"reason\": $(jstr "$_lj_reason")}"
 }
 
 # An address the app derived from its own Host header must look like one before it reaches the config.
@@ -1540,6 +1953,7 @@ case "${1:-}" in
       *) echo "unknown mode: $MODE" >&2; exit 2 ;; esac
     case "$STEP" in
       packages) step_packages ;;
+      permission) step_permission ;;
       app) step_app ;;
       menu_entry) step_menu_entry ;;
       shortcuts) step_shortcuts ;;
@@ -1557,7 +1971,8 @@ case "${1:-}" in
   stop) step_stop ;;
   layout)
     printf '%s\n' "bin=$BIN" "share=$SHARE" "entry=$ENTRY" "dictate_entry=$DENTRY" "translate_entry=$TENTRY" \
-      "autostart=$AUTOSTART" "config=$CONF" "state=$STATE" "source=$SRC" "kbuildsycoca6=$KDESYCO" ;;
+      "autostart=$AUTOSTART" "config=$CONF" "state=$STATE" "shortcuts=$SHORTCUTS" "listener=$LISTENER" \
+      "input=$INPUT_DIR" "source=$SRC" "kbuildsycoca6=$KDESYCO" ;;
   *)
     echo "usage: $0 step <mode> <step> | status | start [--settings] | stop | layout" >&2; exit 2 ;;
 esac

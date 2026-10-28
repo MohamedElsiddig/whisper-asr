@@ -1684,11 +1684,12 @@ class AppModuleTests(unittest.TestCase):
                          "set_max_content_height", "TARGET_MENU_HEIGHT", "row-activated",
                          "key-press-event", "Gtk.Entry"):
             self.assertIn(expected, picker)
-        # The three dropdowns are built by the one helper, and the form reads the stored value.
+        # The dropdowns are built by the one helper, and the form reads the stored value. (Shortcut mode joined
+        # them in design #48 C2: same popover, so the same KDE ComboBoxText bug cannot come back through it.)
         builder = inspect.getsource(app.SettingsWindow.__init__)
-        for name in ("model", "language", "paste_chord"):
+        for name in ("model", "language", "paste_chord", "shortcut_mode"):
             self.assertIn(f"self.{name} = self._menu_picker(", builder)
-        self.assertEqual(builder.count("_menu_picker("), 3)
+        self.assertEqual(builder.count("_menu_picker("), 4)
         form = inspect.getsource(app.SettingsWindow.read_form)
         for name in ("model", "language", "paste_chord"):
             self.assertIn(f'self._picker_value("{name}")', form)
@@ -4982,7 +4983,14 @@ def gui_probe(display: str) -> int:
                         rows.append(first.get_text())
             assert rows == ["App URL", "Password", "Model", "Language", "Max seconds",
                             "Translate target", "Stop after silence", "Mic bubble",
-                            "Paste at the cursor", "When to paste", "Dictate", "Translate"], rows
+                            "Paste at the cursor", "When to paste", "Shortcut mode",
+                            "Dictate", "Translate"], rows
+            # design #48 C2: the mode row is a popover like the others, and its hint is the toggle sentence
+            # (no shortcuts.json in this sandbox means a plain toggle install).
+            assert isinstance(window.shortcut_mode, Gtk.MenuButton), type(window.shortcut_mode)
+            assert window._picker_value("shortcut_mode") == "toggle", window.shortcut_mode_saved
+            assert window.shortcut_hint.get_text() == \
+                "Press Meta+Alt+D to start, press again to stop.", window.shortcut_hint.get_text()
             # 45f: the paste row starts as "ask KDE", and the chord defaults to Ctrl+V.
             assert window.paste_value.get_text() == "Not allowed yet", window.paste_value.get_text()
             assert window.paste_button.get_label() == "Allow now", window.paste_button.get_label()
@@ -6326,6 +6334,350 @@ class HoldAppTests(unittest.TestCase):
         self.assertEqual(app._shortcut_mode, "hold")
         app.quit_app()
         self.assertEqual(app.notified, [])
+
+
+class ShortcutModeSettingsTests(unittest.TestCase):
+    """Settings → Shortcut → Shortcut mode (design #48 C2) — the HTTP ask, the copy, and the save path.
+
+    No window is built and no display is needed: the fake app is a real HTTP server on 127.0.0.1, and the
+    window is a stand-in whose methods the save path calls. The GTK class itself is only checked by the
+    headless Broadway pass (that is where the picker is drawn).
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import gi                                    # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("PyGObject is not installed — the app module needs GTK3")
+        cls.app = app_module()
+
+    def setUp(self):
+        self._sandbox = core.sandbox()
+        self.box = self._sandbox.__enter__()
+
+    def tearDown(self):
+        self._sandbox.__exit__(None, None, None)
+
+    def config(self, url: str, password: str = "") -> core.Config:
+        """A config for the fake server only — a test must never reach the app that is really running."""
+        return core.Config(app_url=url, password=password, exists=True)
+
+    # -- the copy ---------------------------------------------------------------
+    def test_every_hint_state_has_one_sentence(self):
+        app = self.app
+        hold = {"mode": "hold", "requested": "hold", "hold_available": True,
+                "chords": {"dictate": "Ctrl+F9"}, "written_at": 1.0}
+        self.assertEqual(app.shortcut_mode_hint(hold, {"state": "ready"}),
+                         "Hold Ctrl+F9 and speak — let go to stop. The keys still reach the app "
+                         "you're in.")
+        toggle = dict(hold, mode="toggle", requested="toggle")
+        self.assertEqual(app.shortcut_mode_hint(toggle, {"state": "off"}),
+                         "Press Ctrl+F9 to start, press again to stop.")
+        # The mode is hold but the listener could not read the keyboard: the file is the truth, and the
+        # sentence says what happens instead.
+        self.assertEqual(app.shortcut_mode_hint(hold, {"state": "no-permission"}),
+                         app.NO_KEYBOARD_ACCESS)
+        self.assertEqual(app.shortcut_mode_hint(hold, {"state": "failed", "reason": "no keyboard was found"}),
+                         "Hold to talk isn't running — no keyboard was found. Dictation still works "
+                         "with Press to start and stop.")
+        # Asked for Hold and the grant did not take: the fallback sentence, not the generic one.
+        asked = dict(toggle, requested="hold", hold_available=False)
+        self.assertEqual(app.shortcut_mode_hint(asked, {"state": "off"}), app.FALLBACK_SENTENCE)
+        no_access = dict(toggle, hold_available=False)
+        self.assertEqual(app.shortcut_mode_hint(no_access, {"state": "off"}), app.NO_KEYBOARD_ACCESS)
+
+    def test_a_file_from_before_c2_is_a_plain_toggle(self):
+        """No written_at = no measurement: the hint must not claim the keyboard is unreadable."""
+        state = core.read_shortcuts_state(os.path.join(self.box.home, "nope.json"))
+        self.assertEqual(self.app.shortcut_mode_hint(self.app.hint_state(state)), self.app.TOGGLE_SENTENCE.format(
+            chord=core.DEFAULT_SHORTCUTS["dictate"]))
+
+    def test_the_reason_is_cleaned_and_never_empty(self):
+        hold = {"mode": "hold", "hold_available": True, "chords": {}, "written_at": 1.0}
+        self.assertIn("the key listener stopped",
+                      self.app.shortcut_mode_hint(hold, {"state": "failed", "reason": "  "}))
+        self.assertIn("no device",
+                      self.app.shortcut_mode_hint(hold, {"state": "failed", "reason": "no\n device"}))
+
+    # -- listener.json ----------------------------------------------------------
+    def test_the_listener_record_is_read_and_freshness_checked(self):
+        path = core.listener_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"state": "ready", "devices": 2, "reason": "", "pid": os.getpid()}, handle)
+        self.assertEqual(self.app.read_listener_state(),
+                         {"state": "ready", "devices": 2, "reason": ""})
+        with open(path, "w", encoding="utf-8") as handle:      # another run's record: not this process
+            json.dump({"state": "ready", "devices": 2, "pid": 1}, handle)
+        self.assertEqual(self.app.read_listener_state()["state"], "off")
+        with open(path, "w", encoding="utf-8") as handle:      # an unknown word: off, never a promise
+            json.dump({"state": "READY", "devices": -4, "reason": 9, "pid": os.getpid()}, handle)
+        self.assertEqual(self.app.read_listener_state(),
+                         {"state": "off", "devices": 0, "reason": ""})
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        self.assertEqual(self.app.read_listener_state()["state"], "off")
+        os.unlink(path)
+        self.assertEqual(self.app.read_listener_state()["state"], "off")
+
+    # -- the HTTP ask -----------------------------------------------------------
+    def test_the_request_carries_the_mode_and_nothing_else(self):
+        with FakeDictateApp() as fake:
+            fake.mode = "hold"
+            result = self.app.change_shortcut_mode(self.config(fake.url, password="s3cret"), "hold",
+                                                   settle=2.0, sleep=lambda _s: None)
+            self.assertTrue(result["ok"], result)
+            post = [r for r in fake.requests if r["method"] == "POST"][0]
+            self.assertEqual(json.loads(post["body"]),
+                             {"action": "set_shortcuts", "mode": "hold"})
+            self.assertEqual(post["headers"].get("authorization"), "Bearer s3cret")
+            self.assertEqual([r["path"] for r in fake.requests][-1], "/api/dictate")
+
+    def test_a_refusal_returns_the_apps_own_sentence(self):
+        with FakeDictateApp() as fake:
+            fake.post_code = 422
+            fake.post_detail = '"mode" must be "hold" or "toggle"'
+            result = self.app.change_shortcut_mode(self.config(fake.url), "hold", settle=1.0,
+                                                   sleep=lambda _s: None)
+            self.assertFalse(result["ok"])
+            self.assertIn('"mode" must be "hold" or "toggle"', result["error"])
+            self.assertEqual(len(fake.requests), 1)                      # no polling after a refusal
+
+    def test_a_failed_installer_action_stops_the_wait(self):
+        with FakeDictateApp() as fake:
+            fake.action = {"id": "aid", "status": "failed", "error": "Shortcuts failed: invalid shortcut: "}
+            result = self.app.change_shortcut_mode(self.config(fake.url), "hold", settle=2.0,
+                                                   sleep=lambda _s: None)
+            self.assertFalse(result["ok"])
+            self.assertFalse(result["fallback"])
+            self.assertEqual(result["error"], "Shortcuts failed: invalid shortcut: ")
+
+    def test_a_finished_action_that_left_the_mode_reports_the_fallback(self):
+        """The installer clamps hold to toggle (no keyboard access, or KDE would not let go): say so at once."""
+        with FakeDictateApp() as fake:
+            fake.mode = "toggle"
+            fake.hold_available = False
+            fake.action = {"id": "aid", "status": "done", "error": None}
+            result = self.app.change_shortcut_mode(self.config(fake.url), "hold", settle=5.0,
+                                                   sleep=lambda _s: None)
+            self.assertFalse(result["ok"])
+            self.assertTrue(result["fallback"])
+            self.assertEqual(result["mode"], "toggle")
+            self.assertFalse(result["hold_available"])
+            # ... and the wait ended there, not at the deadline: one POST and a short poll, not five seconds.
+            self.assertLess(len(fake.requests), 6, fake.requests)
+
+    def test_the_settle_budget_covers_the_installers_worst_case(self):
+        """`permission` may wait 120 s for the elevator and `shortcuts` ~15 s: the dialog must outlast both."""
+        self.assertGreaterEqual(self.app.MODE_SETTLE_SEC, 150)
+
+    def test_a_mode_that_never_arrives_times_out(self):
+        with FakeDictateApp() as fake:
+            fake.mode = "toggle"
+            result = self.app.change_shortcut_mode(self.config(fake.url), "hold", settle=0.05,
+                                                   sleep=lambda _s: None)
+            self.assertFalse(result["ok"])
+            self.assertIn("didn't switch", result["error"])
+
+    def test_an_unreachable_app_is_one_sentence(self):
+        config = core.Config(app_url=core.closed_port_url(), exists=True)
+        result = self.app.change_shortcut_mode(config, "hold", settle=0.2, sleep=lambda _s: None)
+        self.assertFalse(result["ok"])
+        self.assertIn("Can't reach", result["error"])
+
+    # -- the save path ----------------------------------------------------------
+    def test_save_posts_the_mode_and_waits_instead_of_closing(self):
+        window = FakeSettingsWindow(self.app, self.config(core.closed_port_url()), chosen="hold", saved="toggle")
+        with mock.patch.object(self.app.GLib, "timeout_add", lambda *_a: 0):
+            self.app.SettingsWindow._on_save(window)
+        self.assertEqual(window.applied, [window.config.app_url])
+        self.assertEqual(window.mode_posts, [("hold", window.config_called)])
+        self.assertFalse(window.closes, "the window must stay open until the mode is applied")
+
+    def test_save_without_a_mode_change_closes_as_it_always_did(self):
+        window = FakeSettingsWindow(self.app, self.config(core.closed_port_url()), chosen="toggle", saved="toggle")
+        scheduled = []
+        with mock.patch.object(self.app.GLib, "timeout_add",
+                               lambda ms, fn: scheduled.append((ms, fn)) or 0):
+            self.app.SettingsWindow._on_save(window)
+        self.assertEqual(window.mode_posts, [])
+        self.assertEqual([fn for _ms, fn in scheduled], [window._close_after_save])
+
+    def test_a_refused_mode_puts_the_control_back(self):
+        window = FakeSettingsWindow(self.app, self.config(core.closed_port_url()), chosen="hold", saved="toggle")
+        self.app.SettingsWindow._mode_done(window, "hold", {"ok": False, "error": "the app refused it"})
+        self.assertEqual(window.picked, [("shortcut_mode", "toggle")])
+        self.assertIn("Couldn't change the shortcut mode — the app refused it", window.banner)
+        self.assertFalse(window.closes)
+        self.assertFalse(window.listener_watched)
+
+    def test_a_clamped_mode_reports_the_fallback_not_a_timeout(self):
+        """The action finished and left toggle: the owner gets the access sentence, not 'didn't switch in time'."""
+        window = FakeSettingsWindow(self.app, self.config(core.closed_port_url()), chosen="hold", saved="toggle")
+        self.app.SettingsWindow._mode_done(window, "hold", {"ok": False, "fallback": True, "error": "",
+                                                            "mode": "toggle", "hold_available": False})
+        self.assertEqual(window.picked, [("shortcut_mode", "toggle")])
+        self.assertEqual(window.banner, self.app.FALLBACK_SENTENCE)
+        self.assertNotIn("in time", window.banner)
+        self.assertFalse(window.listener_watched)
+
+    def test_a_hold_that_could_not_own_the_chords_says_so(self):
+        """Keyboard access is fine, so the reason is KDE: a different sentence, never the access one."""
+        window = FakeSettingsWindow(self.app, self.config(core.closed_port_url()), chosen="hold", saved="toggle")
+        self.app.SettingsWindow._mode_done(window, "hold", {"ok": False, "fallback": True, "error": "",
+                                                            "mode": "toggle", "hold_available": True})
+        self.assertEqual(window.banner, self.app.HOLD_UNAVAILABLE)
+        self.assertEqual(window.picked, [("shortcut_mode", "toggle")])
+
+    def test_an_applied_mode_follows_the_file_and_starts_the_listener(self):
+        path = core.shortcuts_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"mode": "hold", "requested": "hold", "hold_available": True, "written_at": 1.0,
+                       "chords": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}}, handle)
+        window = FakeSettingsWindow(self.app, self.config(core.closed_port_url()), chosen="hold", saved="toggle")
+        scheduled = []
+        with mock.patch.object(self.app.GLib, "timeout_add",
+                               lambda ms, fn: scheduled.append((ms, fn)) or 0):
+            self.app.SettingsWindow._mode_done(window, "hold", {"ok": True, "error": ""})
+        self.assertEqual(window.picked, [("shortcut_mode", "hold")])     # the file is the truth
+        self.assertTrue(window.listener_watched)
+        self.assertEqual(window.shortcut_mode_saved, "hold")
+        self.assertEqual([fn for _ms, fn in scheduled], [window._close_after_save])
+        self.assertIn("Hold Meta+Alt+D and speak", window.hint)
+
+
+class FakeDictateApp:
+    """`/api/dictate` + `/api/dictate/actions` on 127.0.0.1 — the smallest stand-in for the real app."""
+
+    def __init__(self):
+        self.requests = []
+        self.mode = "toggle"
+        self.hold_available = True
+        self.post_code = 202
+        self.post_detail = "nope"
+        self.action = None
+        self._server = None
+        self._thread = None
+        self.url = ""
+
+    def start(self) -> str:
+        import http.server
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_args):
+                pass
+
+            def _reply(self, code: int, payload: dict) -> None:
+                raw = json.dumps(payload).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):                      # noqa: N802
+                outer.requests.append({"method": "GET", "path": self.path,
+                                       "headers": {k.lower(): v for k, v in self.headers.items()},
+                                       "body": b""})
+                self._reply(200, {"shortcut_mode": outer.mode,
+                                  "hold_available": outer.hold_available,
+                                  "action": outer.action})
+
+            def do_POST(self):                     # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length)
+                outer.requests.append({"method": "POST", "path": self.path,
+                                       "headers": {k.lower(): v for k, v in self.headers.items()},
+                                       "body": body})
+                if outer.post_code >= 300:
+                    self._reply(outer.post_code, {"detail": outer.post_detail})
+                    return
+                self._reply(202, {"id": "aid"})
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server.daemon_threads = True
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        return self.url
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, *_exc):
+        self.stop()
+
+
+class FakeSettingsWindow:
+    """What SettingsWindow._on_save / _mode_done touch, with no GTK object at all."""
+
+    def __init__(self, app, config, *, chosen: str, saved: str):
+        self.app_module = app
+        self.config = config
+        self.chosen, self.saved = chosen, saved
+        self.shortcut_mode_saved = saved
+        self.shortcut_state = core.read_shortcuts_state()
+        self.listener_state = {"state": "off", "devices": 0, "reason": ""}
+        self.banner = ""
+        self.tone = ""
+        self.test_line = ""
+        self.hint = ""
+        self.closes = False
+        self.applied, self.mode_posts, self.picked, self.listener_watched = [], [], [], False
+        self.config_called = None
+        self.save_button = SimpleNamespace(set_sensitive=lambda _v: None)
+        self.shortcut_hint = SimpleNamespace(set_text=self._set_hint)
+        self.app = SimpleNamespace(
+            config=config,
+            apply_config=lambda cfg: (self.applied.append(cfg.app_url), setattr(self, "config_called", cfg)),
+            _watch_shortcuts=lambda: setattr(self, "listener_watched", True),
+        )
+
+    def _set_hint(self, text):
+        self.hint = text
+
+    def _shortcut_hint_text(self):
+        return self.app_module.shortcut_mode_hint(
+            self.app_module.hint_state(self.shortcut_state), self.listener_state)
+
+    def read_form(self):
+        return self.config
+
+    def _picker_value(self, name):
+        return self.chosen
+
+    def _set_picker_value(self, name, value):
+        self.picked.append((name, value))
+        self.chosen = value
+        self.shortcut_hint.set_text(self._shortcut_hint_text())
+
+    def _save_shortcut_mode(self, config, mode):
+        self.mode_posts.append((mode, config))
+
+    def show_banner(self, text, tone):
+        self.banner, self.tone = text, tone
+
+    def set_test(self, text, tone=""):
+        self.test_line = text
+
+    def _close_after_save(self):
+        self.closes = True
+        return False
 
 
 class ListenerProbeTests(unittest.TestCase):

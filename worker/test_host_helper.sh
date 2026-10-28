@@ -283,6 +283,52 @@ check "service: a failing import never fails the install" \
   '[ "$rc" = 0 ] && [ -f "$UNIT" ] && has "$T/systemctl.calls" "^--user start whisper-asr-helper.service$" && echo "$out" | grep -q "could not import"' \
   "rc=$rc out=$out"
 
+# --- design #48 C2: the shortcut mode rides through the helper to the installer ---
+# The card sends "mode": "hold"|"toggle" on enable/set_shortcuts. The helper must pass it as environment (never as a
+# command line), run the new `permission` step right after `packages`, and label it for the card. The installer is a
+# recorder here, so nothing is installed and no real chords or groups are touched.
+cat > "$T/repo/worker/stub-dictate.sh" <<'EOF'
+#!/bin/sh
+[ "${1:-}" = status ] && { echo '{}'; exit 0; }
+echo "$3 $2|mode=${DICTATE_SHORTCUT_MODE-<unset>}|chords=${DICTATE_CHORD_DICTATE-<unset>}/${DICTATE_CHORD_TRANSLATE-<unset>}" \
+  >> "${FAKE_DICTATE_CALLS:?}"
+exit 0
+EOF
+chmod +x "$T/repo/worker/stub-dictate.sh"
+export FAKE_DICTATE_CALLS="$T/dictate.calls"
+: > "$FAKE_DICTATE_CALLS"
+helper stop >/dev/null 2>&1 || true
+HELPER_DICTATE_SH="$T/repo/worker/stub-dictate.sh" helper start >/dev/null
+wait_for 5 test -s "$H/alive"
+request dict-enable01 '{"id":"dict-enable01","action":"dictate_enable","mode":"hold","autostart":true}'
+wait_for 10 done_any dict-enable01
+check "mode: enable runs the seven steps, permission right after packages" \
+  '[ "$(grep -o "\"key\": \"[a-z_]*\"" "$H/status/dict-enable01.json" | sed "s/\"key\": \"//; s/\"//" | tr "\n" " ")" = "packages permission app menu_entry shortcuts autostart start " ]' \
+  "$(cat "$H/status/dict-enable01.json" 2>/dev/null)"
+check "mode: the permission step is labelled Keyboard access" \
+  'has "$H/status/dict-enable01.json" "\"key\": \"permission\", \"label\": \"Keyboard access\""'
+check "mode: hold is handed to the installer as an environment variable" \
+  'has "$FAKE_DICTATE_CALLS" "^permission enable|mode=hold|" && has "$FAKE_DICTATE_CALLS" "^shortcuts enable|mode=hold|"' \
+  "$(cat "$FAKE_DICTATE_CALLS" 2>/dev/null)"
+check "mode: enable without a pair exports no chord at all (the installer keeps the installed one)" \
+  '! has "$FAKE_DICTATE_CALLS" "^shortcuts enable|mode=hold|chords=[^<]"' "$(cat "$FAKE_DICTATE_CALLS" 2>/dev/null)"
+request dict-enable02 '{"id":"dict-enable02","action":"dictate_enable","shortcuts":{"dictate":"F9","translate":"Ctrl+F9"}}'
+wait_for 10 done_any dict-enable02
+check "mode: enable with a pair exports both chords (and no mode it was not given)" \
+  'has "$FAKE_DICTATE_CALLS" "^shortcuts enable|mode=|chords=F9/Ctrl+F9$"' "$(cat "$FAKE_DICTATE_CALLS" 2>/dev/null)"
+request dict-mode02 '{"id":"dict-mode02","action":"dictate_shortcuts","mode":"toggle"}'
+wait_for 10 done_any dict-mode02
+check "mode: a mode-only set_shortcuts is two steps and exports no chord" \
+  '[ "$(grep -o "\"key\": \"[a-z_]*\"" "$H/status/dict-mode02.json" | sed "s/\"key\": \"//; s/\"//" | tr "\n" " ")" = "permission shortcuts " ] && has "$FAKE_DICTATE_CALLS" "^shortcuts set_shortcuts|mode=toggle|chords=<unset>/<unset>$"' \
+  "$(cat "$H/status/dict-mode02.json" 2>/dev/null) $(cat "$FAKE_DICTATE_CALLS" 2>/dev/null)"
+request dict-badmode1 '{"id":"dict-badmode1","action":"dictate_shortcuts","mode":"sideways","shortcuts":{"dictate":"F8","translate":"Ctrl+F8"}}'
+wait_for 10 done_any dict-badmode1
+check "mode: an unknown mode is ignored, never passed on" \
+  'status_is dict-badmode1 done && has "$FAKE_DICTATE_CALLS" "^shortcuts set_shortcuts|mode=|chords=F8/Ctrl+F8$"' \
+  "$(cat "$FAKE_DICTATE_CALLS" 2>/dev/null)"
+helper stop >/dev/null
+unset HELPER_DICTATE_SH
+
 # --- change 42i (dictation setup card): worker/dictate-install.sh, driven by this helper in its own temp HOME ---
 # Its own script so the installer cases stay readable; it exits non-zero when anything fails.
 if ! sh "$(dirname "$SRC")/test_dictate_install.sh"; then

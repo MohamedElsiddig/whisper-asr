@@ -185,26 +185,42 @@ built on KGlobalAccel. In **hold** mode the app therefore reads the keyboard its
 same `whisper-dictate` process opens `/dev/input/event*` (pure stdlib — `struct`/`fcntl`/`select`, no
 `python-evdev`, no root, no systemd, no uinput, no udev rule, no second daemon) and ends the take on the
 **main key's release**. Toggle is the default and is byte-for-byte what it was; hold mode is switched on
-by the mode in `shortcuts.json` (`dictate/linux/dictate_evdev.py` is the listener; writing that file —
-the installer step, the KDE chord hand-over and the Settings row — is the next stage, C2. Until it
-lands, nothing writes `shortcuts.json` and every install keeps behaving as a toggle).
+by the mode in `shortcuts.json` — from **Settings → Shortcut → Shortcut mode**, or by the card's Enable.
 
 - **Where the choice lives:** `~/.local/state/whisper-asr/shortcuts.json`, written by
-  `worker/dictate-install.sh` (stage C2) — `{mode: "toggle"|"hold", requested, chords: {dictate,
-  translate}, hold_available, written_at}`. It is not in `dictate.conf`: the web card runs inside the
-  app's container and cannot write host config, and a shell rewrite of the 0600 config (it holds the
-  password) is risk with no gain. The app re-reads the file every 2 s, so a change applies without a
-  restart (a change made *during* a take waits for that take to end). A missing, truncated or unknown
-  file means `toggle` — never a chord that is held by neither KDE nor this app. **Do not hand-write this
-  file yet:** until stage C2 hands the chord over (KDE's hidden entries drop their `X-KDE-Shortcuts` and
-  the listener owns the key), KDE still owns it — setting `hold` by hand would leave KDE's press firing
-  `whisper-dictate --toggle` *and* the listener starting a take, and the two would race.
+  `worker/dictate-install.sh` only — `{mode: "toggle"|"hold", requested, chords: {dictate, translate},
+  hold_available, written_at}`. It is not in `dictate.conf`: the web card runs inside the app's container
+  and cannot write host config, and a shell rewrite of the 0600 config (it holds the password) is risk
+  with no gain. The app re-reads the file every 2 s, so a change applies without a restart (a change made
+  *during* a take waits for that take to end). A missing, truncated or unknown file means `toggle` — never
+  a chord that is held by neither KDE nor this app. Do not hand-write it: the installer also hands the
+  chord over in KDE (below), and setting `hold` by hand would leave KDE's press firing `--toggle` *and*
+  the listener starting a take, and the two would race.
+- **One owner per mode.** `toggle`: KDE owns both chords — the hidden `.desktop` entries carry
+  `X-KDE-Shortcuts` and are bound through KGlobalAccel. `hold`: the listener owns them — the installer
+  writes the two hidden entries **without** `X-KDE-Shortcuts` and releases the live grabs through
+  KGlobalAccel (`setShortcut … 0` plus the remembered override), so no sign-out is needed and KDE presses
+  nothing on its own. That release is **confirmed before `hold` is published**: the call must be accepted,
+  no key may be read back and the saved chord must be forgotten. When it cannot be confirmed (no session
+  bus, a wedged KGlobalAccel) the install still succeeds but says `toggle` with `requested: hold` and one
+  honest sentence — `Hold to talk isn't available — KDE still holds the chords (…), so Press to start and
+  stop stays on (…)` — because a chord owned by both KDE's `--toggle` and the listener would start two
+  takes that stop each other. Going back to toggle publishes `toggle` first, waits (bounded, ~6 s) for the
+  app to stop its listener, and only then hands the chord to KDE. `requested` remembers what was asked for
+  even when the session fell back, so the next Enable after signing in gets hold without setting it again —
+  but a chord-only edit never changes the mode.
+
 - **The permission, and what it means.** `/dev/input/event*` is `0660 root:input`, so the user must be in
   the **`input`** group (`sudo usermod -aG input "$USER"`, then log out and back in — a group change
   applies to new sessions only). Be clear about the cost: a process that can read evdev can see **every
   keystroke of every application**, including passwords typed elsewhere. That is why it is only ever
-  done in hold mode, by the app you installed, on your own machine. If no keyboard can be opened the
-  listener reports `no-permission` and nothing is read, and the log says to add the group.
+  done in hold mode, by the app you installed, on your own machine. The installer asks once, through the
+  same pkexec/passwordless-sudo path Enable uses for packages (step **Keyboard access**, next to System
+  packages), and never asks when the owner chose Press to start and stop. If the group is not in effect
+  yet (it needs a sign-out) the install falls back to toggle for that session and records
+  `requested: hold`, so the next Enable after signing in gets hold. If no keyboard can be opened the
+  listener reports `no-permission` and nothing is read; Settings says exactly that, and the log says to
+  add the group.
 - **No grab, so nothing is swallowed.** `EVIOCGRAB` is never called (the module's tests assert the ioctl
   recorder never sees `0x40044590`). Reading an evdev device does not consume events for anyone else:
   the chord keys still reach the focused window, and an ordinary `D` still types a `D`. The chord is a
@@ -226,17 +242,29 @@ lands, nothing writes `shortcuts.json` and every install keeps behaving as a tog
   `press`/`release` verdict) for ten seconds. It starts no take and types nothing — but it prints every
   key you press while it runs, so run it yourself and press nothing secret. No device is grabbed.
 - **Headless stays a toggle.** `dictate.sh` (SSH, a no-display fallback, the keyboard-shortcut entry on a
-  machine without the app) has no listener: a press starts, a press stops, exactly as before. Hold mode
-  needs the running app; KDE's press does nothing on its own in hold mode, which is why quitting says
-  `Dictation is off until Whisper Dictate starts again.`
+  machine without the app) has no listener: a press starts, a press stops, exactly as before. In hold mode
+  the chord belongs to the running app, so a press that reaches the script instead prints `hold mode needs
+  the running app; using a toggle take` on stderr and does the toggle it always did — no new config key,
+  no new exit code. Quitting says `Dictation is off until Whisper Dictate starts again.`
+- **Settings → Shortcut → Shortcut mode** is Hold to talk / Press to start and stop, with one sentence
+  under it: the hold hint (`Hold <chord> and speak — let go to stop. The keys still reach the app you're
+  in.`), the toggle hint, the no-keyboard-access sentence, or `Hold to talk isn't running — <reason>.
+  Dictation still works with Press to start and stop.` Save posts the change to the app (`set_shortcuts`
+  with `mode`), waits for `GET /api/dictate` to report it, then re-reads `shortcuts.json` and starts or
+  stops the listener itself. A refusal puts the control back and says why — the file is the truth, never
+  the control.
 - **Verify / diagnose:** `whisper-dictate --self-test` includes the listener's pure checks (the chord
   rules, and that nothing in it opens `/dev/input`); the key table against
   `/usr/include/linux/input-event-codes.h` is checked by the test suite, not by `--self-test`. The app
   writes `~/.local/state/whisper-asr/listener.json` (0600) on every start, stop and failure:
   `{"state": "ready"|"off"|"no-permission"|"failed", "devices": N, "reason": "…", "pid": P, "at": T}`.
-  The log says `hold: the shortcut's release ends the take (N keyboard(s), …)` when it is live, and a
-  start that failed (no `input` group yet, no keyboard yet) is retried every 30 s on the same 2 s tick,
-  so fixing the permission or plugging a keyboard in needs no restart.
+  `worker/dictate-install.sh status` publishes it (with `shortcut_mode`, `hold_available` and
+  `chords_owned`: `listener` while hold is in force **and** the listener reports `ready`, `kde` while the
+  hidden entry carries the chord, `none` when dictation is off or nobody holds the key) through
+  `run/helper/dictate.json`, so the card shows the same words Settings does. The log says `hold: the
+  shortcut's release ends the take (N keyboard(s), …)` when it is live, and a start that failed (no
+  `input` group yet, no keyboard yet) is retried every 30 s on the same 2 s tick, so fixing the
+  permission or plugging a keyboard in needs no restart.
 
 ## Pasting on KDE Wayland (the Remote Desktop portal)
 

@@ -153,6 +153,37 @@ The Wording card's LM Studio source now manages the model the way the Built-in d
 - **Not done / known:** a non-English dictation now costs a Whisper release + LM load + unload + Whisper reload;
   `supported: null` (unreachable) keeps the generic footer; nothing in the card quantifies that cost.
 
+## C2 — hold-to-talk wired into Settings and the installer (2026-10-29, BUILT)
+
+The listener from C1 is now a real, selectable mode. **Toggle stays the default**; hold is a choice in the app's
+Settings (`Shortcut mode · Hold to talk / Press to start and stop`) and via the one-click Enable flow
+(`POST /api/dictate/actions {action:"enable", mode:"hold"}`).
+
+- **One owner per chord.** In hold the installer writes the two hidden `.desktop` entries **without**
+  `X-KDE-Shortcuts` and **only after a confirmed release** of KDE's grabs (`setShortcut … 0` sent
+  unconditionally, the reply/read-back checked, the saved override forgotten); if the release cannot be
+  confirmed it writes `mode: toggle, requested: hold`, keeps the chorded entries, rebinds, and says so — never
+  "chords released". Toggle restores the entries and rebinds; before rebinding it waits (≤6 s) for the app to
+  report the listener stopped, so a live take cannot be stopped by KDE's own `--toggle`.
+- **Keyboard access.** A `permission` step (after `packages`) checks the `input` group **and** a readable
+  keyboard (the listener's own `KEY_A/Z/ENTER` rule), attempts one `usermod -aG input` through the existing
+  elevator when hold is wanted without access, then honestly falls back to toggle (the group needs a sign-in).
+- **State** lives in `~/.local/state/whisper-asr/shortcuts.json` (0600, atomic, installer-only):
+  `{mode, requested, chords, hold_available, written_at}`. A chord-only edit keeps the current mode; only
+  `enable` honours a remembered `requested: hold`. `turn_off` writes toggle; `uninstall` removes the file.
+- **API:** `GET /api/dictate` adds `shortcut_mode`, `hold_available`, `chords_owned` (`listener` only while the
+  listener is ready), `listener {state, devices, reason}`; `POST /api/dictate/actions` accepts `mode` (422
+  otherwise) and a mode-only `set_shortcuts`.
+- **Copy:** hold hint `Hold <chord> and speak — let go to stop. The keys still reach the app you're in.`;
+  toggle hint `Press <chord> to start, press again to stop.`; no access `Whisper Dictate can't read the keyboard
+  on this machine …`; listener failed `Hold to talk isn't running — <reason>. …`; KDE refusal
+  `Hold to talk couldn't take over the shortcut — Dictation stays on Press to start and stop.`
+- **Gates:** installer **308**, helper **65**, dictate **383**, self-test **82**, `test_dictate.sh` **108**, app
+  dictate/host **205** (+ full suite 1192/1 skipped/1 known `test_mcp` at the app half).
+- **Only a physical session can prove:** the confirmed `setShortcut` release against the real KGlobalAccel (the
+  introspected signature is used), the 6 s listener stop with the real app, the `pkexec` dialog, `usermod` +
+  sign-in, and a real press-and-release take.
+
 ## C1 — evdev press/release listener for true hold-to-talk (2026-10-28, BUILT, no UI)
 
 Stage C1 of the native hold helper. **No Settings row yet** (C2); the mode is read from

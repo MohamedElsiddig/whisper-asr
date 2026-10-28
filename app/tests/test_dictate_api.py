@@ -74,7 +74,10 @@ async def test_dictate_state_without_a_helper(h):
     assert r.json() == {"platform": "unknown", "helper": {"online": False}, "installed": False, "version": None,
                         "running": False, "autostart": False,
                         "shortcuts": {"dictate": None, "translate": None}, "kde_ok": False, "kde_settings": False,
-                        "app_url": None, "translate_target": "en", "action": None}
+                        "app_url": None, "translate_target": "en", "action": None,
+                        # design #48 C2: no helper file at all still describes a plain toggle install
+                        "shortcut_mode": "toggle", "hold_available": False, "chords_owned": "none",
+                        "listener": {"state": "off", "devices": 0, "reason": None}}
 
 
 async def test_dictate_state_from_the_helper_files(h, helper):
@@ -116,6 +119,48 @@ async def test_dictate_state_tolerates_an_empty_or_odd_dictate_json(h, helper):
     assert body["kde_settings"] is False                                  # absent: the link is disabled
 
 
+@pytest.mark.parametrize("published,expected", [("hold", "hold"), ("toggle", "toggle"), ("HOLD", "toggle"),
+                                                ("", "toggle"), (7, "toggle"), (None, "toggle")])
+async def test_shortcut_mode_is_published_and_validated(h, helper, published, expected):
+    """design #48 C2: the mode the installer wrote reaches the card, and an odd value never claims hold."""
+    helper.alive()
+    helper.dictate(installed=True, shortcut_mode=published, hold_available=True)
+    body = (await h.client.get("/api/dictate")).json()
+    assert body["shortcut_mode"] == expected
+    assert body["hold_available"] is True
+
+
+@pytest.mark.parametrize("published,expected", [("listener", "listener"), ("kde", "kde"), ("none", "none"),
+                                                  ("LISTENER", None), (7, None)])
+async def test_chords_owned_is_published_and_falls_back(h, helper, published, expected):
+    """`chords_owned` says who holds the two chords; an unknown value is derived from the mode and the chords."""
+    helper.alive()
+    helper.dictate(installed=True, shortcut_mode="hold", chords_owned=published, shortcuts=CHORDS)
+    body = (await h.client.get("/api/dictate")).json()
+    assert body["chords_owned"] == (expected or ("listener" if body["shortcut_mode"] == "hold" else "kde"))
+    helper.dictate(installed=True, shortcut_mode="toggle", chords_owned=published, shortcuts=CHORDS)
+    body = (await h.client.get("/api/dictate")).json()
+    assert body["chords_owned"] == (expected or "kde")                     # chords present: KDE owns them
+    helper.dictate(installed=True, shortcut_mode="toggle", chords_owned=published, shortcuts={"dictate": None,
+                                                                                             "translate": None})
+    body = (await h.client.get("/api/dictate")).json()
+    assert body["chords_owned"] == (expected or "none")                    # nothing installed: nobody does
+
+
+async def test_the_listener_block_is_normalised(h, helper):
+    """A half-written listener record must not make the card promise hold to talk."""
+    helper.alive()
+    helper.dictate(installed=True, listener={"state": "ready", "devices": 2, "reason": None})
+    assert (await h.client.get("/api/dictate")).json()["listener"] == {
+        "state": "ready", "devices": 2, "reason": None}
+    helper.dictate(installed=True, listener={"state": "BANG", "devices": -1, "reason": 7})
+    assert (await h.client.get("/api/dictate")).json()["listener"] == {
+        "state": "off", "devices": 0, "reason": None}
+    helper.dictate(installed=True, listener="ready")
+    assert (await h.client.get("/api/dictate")).json()["listener"] == {
+        "state": "off", "devices": 0, "reason": None}
+
+
 # ------------------------------------------------------------------ POST validation
 @pytest.mark.parametrize("body", [
     {"action": "install"},
@@ -133,6 +178,13 @@ async def test_dictate_state_tolerates_an_empty_or_odd_dictate_json(h, helper):
     {"action": "open_settings", "remove_settings": True},                            # no payload at all
     {"action": "open_settings", "shortcuts": CHORDS},
     {"action": "open_settings", "autostart": False},
+    # design #48 C2: the mode is for the two actions that write the chords, and only the two fixed words
+    {"action": "turn_off", "mode": "hold"},
+    {"action": "uninstall", "mode": "toggle"},
+    {"action": "set_autostart", "autostart": True, "mode": "hold"},
+    {"action": "enable", "mode": "sideways"},
+    {"action": "set_shortcuts", "mode": "HOLD", "shortcuts": CHORDS},
+    {"action": "enable", "mode": 1},
     # W5: remove_settings is strict — no string/number coercion on a destructive flag
     {"action": "uninstall", "remove_settings": "yes"},
     {"action": "uninstall", "remove_settings": "true"},
@@ -412,10 +464,11 @@ async def test_enable_request(h, helper):
                                    "shortcuts": CHORDS, "autostart": True}
     a = (await h.client.get(f"/api/dictate/actions/{aid}")).json()          # queued, not picked up yet
     assert a["status"] == "queued" and a["action"] == "dictate_enable"
-    assert [s["key"] for s in a["steps"]] == ["packages", "app", "menu_entry", "shortcuts", "autostart", "start"]
-    assert [s["label"] for s in a["steps"]] == ["System packages", "Whisper Dictate app", "Application menu entry",
-                                                "Shortcuts", "Autostart", "Start"]
-    assert [s["status"] for s in a["steps"]] == ["pending"] * 6 and a["error"] is None
+    assert [s["key"] for s in a["steps"]] == ["packages", "permission", "app", "menu_entry", "shortcuts",
+                                              "autostart", "start"]
+    assert [s["label"] for s in a["steps"]] == ["System packages", "Keyboard access", "Whisper Dictate app",
+                                                "Application menu entry", "Shortcuts", "Autostart", "Start"]
+    assert [s["status"] for s in a["steps"]] == ["pending"] * 7 and a["error"] is None
     body = (await h.client.get("/api/dictate")).json()
     assert body["action"] == {"id": aid, "action": "dictate_enable", "status": "queued", "error": None,
                               "steps": a["steps"]}
@@ -517,6 +570,36 @@ async def test_shortcut_and_autostart_requests(h, helper):
     helper.pick_up()
     r = await h.client.post("/api/dictate/actions", json={"action": "open"})
     assert helper.request(r.json()["id"]) == {"id": r.json()["id"], "action": "dictate_open"}
+
+
+async def test_set_shortcuts_without_a_pair_is_allowed_with_a_mode(h, helper):
+    """design #48 C2: settings changes only the mode; the installer keeps the chords it has."""
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions", json={"action": "set_shortcuts", "mode": "hold"})
+    assert r.status_code == 202, r.text
+    body = helper.request(r.json()["id"])
+    assert body == {"id": r.json()["id"], "action": "dictate_shortcuts", "mode": "hold"}
+    assert "shortcuts" not in body                     # the installer resolves the pair, never the app
+    a = (await h.client.get(f"/api/dictate/actions/{body['id']}")).json()
+    assert [s["key"] for s in a["steps"]] == ["permission", "shortcuts"]
+
+
+@pytest.mark.parametrize("action,payload,expected", [
+    ("enable", {"mode": "hold"},
+     {"action": "dictate_enable", "app_url": "http://127.0.0.1:9000", "mode": "hold", "autostart": True}),
+    ("enable", {"mode": "toggle"},
+     {"action": "dictate_enable", "app_url": "http://127.0.0.1:9000", "mode": "toggle", "autostart": True}),
+    ("enable", {},          # no mode: keep what the host remembers
+     {"action": "dictate_enable", "app_url": "http://127.0.0.1:9000", "autostart": True}),
+    ("set_shortcuts", {"mode": "toggle", "shortcuts": CHORDS},
+     {"action": "dictate_shortcuts", "mode": "toggle", "shortcuts": CHORDS}),
+])
+async def test_mode_is_forwarded(h, helper, action, payload, expected):
+    helper.alive()
+    r = await h.client.post("/api/dictate/actions", json={"action": action, **payload})
+    assert r.status_code == 202, r.text
+    aid = r.json()["id"]
+    assert helper.request(aid) == {"id": aid, **expected}
 
 
 async def test_a_failed_action_is_reported_with_its_step(h, helper):

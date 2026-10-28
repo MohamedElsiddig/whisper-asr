@@ -31,12 +31,19 @@ DICTATE_ACTIONS = ("dictate_enable", "dictate_turn_off", "dictate_uninstall", "d
 DICTATE_FROM_API = {"enable": "dictate_enable", "turn_off": "dictate_turn_off", "uninstall": "dictate_uninstall",
                     "set_shortcuts": "dictate_shortcuts", "set_autostart": "dictate_autostart", "open": "dictate_open",
                     "open_settings": "dictate_open_settings"}
-DICTATE_DEFAULT_SHORTCUTS = {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}
 # The languages the second dictate key may translate into: the owner's dictate.conf TRANSLATE_TARGET (read by
 # worker/dictate-install.sh) — one allowlist, mirrored there and in dictate/linux. Unknown -> "en".
 TRANSLATE_TARGETS = ("en", "ar", "fr", "es", "de", "it", "pt", "nl", "tr", "ru", "uk", "pl", "fa", "ur", "hi",
                      "zh", "ja", "ko", "he", "sv", "id", "cs", "ro", "el", "vi", "th")
 DEFAULT_TRANSLATE_TARGET = "en"
+# Design #48 C2: toggle is the default; hold means the app's own /dev/input listener owns the two chords instead of
+# KDE. `chords_owned` names the current owner, `listener.state` is the app's own health word (it writes
+# ~/.local/state/whisper-asr/listener.json). Every value is normalised on the way out: a missing or odd helper
+# file must never make the card's mode control lie.
+SHORTCUT_MODES = ("hold", "toggle")
+DEFAULT_SHORTCUT_MODE = "toggle"
+CHORD_OWNERS = ("listener", "kde", "none")
+LISTENER_STATES = ("off", "ready", "no-permission", "failed")
 APP_URL_RE = re.compile(r"^https?://[A-Za-z0-9.:\-]{3,80}$")
 CHORD_MODS = ("Meta", "Ctrl", "Alt", "Shift")
 # The final key of a chord: any letter or digit, an F-key, or one of the safe keys below — `Meta+Alt+Print` is a
@@ -146,16 +153,17 @@ STEPS = {
     "start": ("start_worker",), "stop": ("stop_worker",), "uninstall": ("stop_worker", "remove_env"),
     "detect": ("detect",), "start_gpu": ("start_gpu",),
     # change 42i: dictation setup card — keys and labels are what the card renders, verbatim
-    "dictate_enable": ("packages", "app", "menu_entry", "shortcuts", "autostart", "start"),
+    "dictate_enable": ("packages", "permission", "app", "menu_entry", "shortcuts", "autostart", "start"),
     "dictate_turn_off": ("stop", "shortcuts", "autostart"),
     "dictate_uninstall": ("stop", "app", "menu_entry", "shortcuts", "autostart", "settings"),
-    "dictate_shortcuts": ("shortcuts",), "dictate_autostart": ("autostart",), "dictate_open": ("open_app",),
+    "dictate_shortcuts": ("permission", "shortcuts"), "dictate_autostart": ("autostart",),
+    "dictate_open": ("open_app",),
     "dictate_open_settings": ("open",),
 }
 LABELS = {"check_python": "Checking Python", "create_env": "Creating environment", "install": "Installing mlx-whisper",
           "start_worker": "Starting worker", "stop_worker": "Stopping worker", "remove_env": "Removing environment",
           "detect": "Detecting this machine", "start_gpu": "Starting GPU worker",
-          "packages": "System packages",
+          "packages": "System packages", "permission": "Keyboard access",
           "app": "Whisper Dictate app", "menu_entry": "Application menu entry", "shortcuts": "Shortcuts",
           "autostart": "Autostart", "start": "Start", "stop": "Stop", "settings": "Settings",
           "open": "Keyboard settings", "open_app": "Open app"}
@@ -289,14 +297,18 @@ class HostHelper:
         return aid
 
     def start_dictate(self, action: str, *, shortcuts: dict | None = None, autostart: bool | None = None,
-                      remove_settings: bool = False, app_url: str | None = None) -> str:
+                      remove_settings: bool = False, app_url: str | None = None,
+                      mode: str | None = None) -> str:
         """change 42i: queue one dictation installer action. Only the fields the helper understands are written.
 
         The payload is built here, field by field: nothing from the request is passed through by name, so a
-        caller can never widen what the helper receives.
+        caller can never widen what the helper receives. `mode` (design #48 C2) is the shortcut owner — "hold" or
+        "toggle" — and only for the two actions that write the chords.
         """
         if action not in DICTATE_ACTIONS:
             raise HostError(422, f"action must be one of {', '.join(DICTATE_FROM_API)}")
+        if mode is not None and mode not in SHORTCUT_MODES:
+            raise HostError(422, '"mode" must be "hold" or "toggle"')
         if not self.online():
             raise HostError(503, "the host helper is offline (it starts with make up)")
         running = self.busy()
@@ -304,15 +316,15 @@ class HostHelper:
             raise HostError(409, f"another action is running ({running['action']})")
         aid = ulid().lower()
         body: dict = {"id": aid, "action": action}
-        # `set_shortcuts` always carries the pair (the API refuses it without). `enable` carries shortcuts only when
-        # the caller sent them: sending the defaults here overwrote an installed chord (the installer then never
-        # reached its own migration), so with no shortcuts the request leaves the key out and the installer keeps
-        # the installed chord — hidden entry, else a pre-fix visible entry, else the default.
-        if action == "dictate_shortcuts":
-            chords = shortcuts or DICTATE_DEFAULT_SHORTCUTS
-            body["shortcuts"] = {"dictate": chords["dictate"], "translate": chords["translate"]}
-        elif action == "dictate_enable" and shortcuts:
+        # `set_shortcuts` carries the pair only when the caller sent one (the API refuses it with neither a pair
+        # nor a mode); `enable` carries shortcuts only when the caller sent them, because sending the defaults here
+        # overwrote an installed chord (the installer then never reached its own migration). With no pair the
+        # request leaves the key out and the installer keeps the installed chord — hidden entry, else the pair
+        # remembered in shortcuts.json, else the defaults.
+        if action in ("dictate_shortcuts", "dictate_enable") and shortcuts:
             body["shortcuts"] = {"dictate": shortcuts["dictate"], "translate": shortcuts["translate"]}
+        if action in ("dictate_enable", "dictate_shortcuts") and mode:
+            body["mode"] = mode
         if action in ("dictate_enable", "dictate_autostart"):
             body["autostart"] = True if autostart is None else bool(autostart)
         if action == "dictate_uninstall":
@@ -320,7 +332,7 @@ class HostHelper:
         if action == "dictate_enable" and app_url:
             body["app_url"] = app_url
         self._write_request(body)
-        log.info("dictation action %s: %s", aid, action)
+        log.info("dictation action %s: %s%s", aid, action, f" (mode {mode})" if mode else "")
         return aid
 
     def action(self, aid: str) -> dict | None:
@@ -373,11 +385,32 @@ class HostHelper:
         target = d.get("translate_target")
         if not isinstance(target, str) or target not in TRANSLATE_TARGETS:
             target = DEFAULT_TRANSLATE_TARGET
+        # Design #48 C2: the mode in force, whether hold is possible on this machine, who owns the chords now, and
+        # the app's own listener health. All four are normalised: a helper from before C2 (or a half-written file)
+        # publishes none of them, and the card must still get a truthful toggle install.
+        mode = d.get("shortcut_mode")
+        if mode not in SHORTCUT_MODES:
+            mode = DEFAULT_SHORTCUT_MODE
+        chords = {"dictate": s(sc.get("dictate")), "translate": s(sc.get("translate"))}
+        owned = d.get("chords_owned")
+        if owned not in CHORD_OWNERS:
+            owned = ("listener" if mode == "hold"
+                     else "kde" if (chords["dictate"] or chords["translate"]) else "none")
+        lst = d.get("listener") if isinstance(d.get("listener"), dict) else {}
+        state = lst.get("state")
+        if state not in LISTENER_STATES:
+            state = "off"
+        devices = lst.get("devices")
+        if not isinstance(devices, int) or isinstance(devices, bool) or devices < 0:
+            devices = 0
         return {"installed": bool(d.get("installed")), "version": s(d.get("version")),
                 "running": bool(d.get("running")), "autostart": bool(d.get("autostart")),
-                "shortcuts": {"dictate": s(sc.get("dictate")), "translate": s(sc.get("translate"))},
+                "shortcuts": chords,
                 "kde_ok": bool(d.get("kde_ok")), "kde_settings": bool(d.get("kde_settings")),
-                "app_url": s(d.get("app_url")), "translate_target": target}
+                "app_url": s(d.get("app_url")), "translate_target": target,
+                "shortcut_mode": mode, "hold_available": bool(d.get("hold_available")),
+                "chords_owned": owned,
+                "listener": {"state": state, "devices": devices, "reason": s(lst.get("reason"))}}
 
     def _action_view(self, a: dict) -> dict:
         """The compact action shape the card polls (no log tail)."""

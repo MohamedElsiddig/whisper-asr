@@ -3,7 +3,9 @@
 #
 # Toggle dictation from a KDE/GNOME keyboard shortcut: press once to start recording, press the same
 # shortcut again to stop. The audio is posted to the local app, the text is typed at the cursor with
-# `wtype`, and the recording is deleted. Wayland has no hold-to-talk, so it is a toggle.
+# `wtype`, and the recording is deleted. This script has no key listener of its own, so it is always a
+# toggle: on a machine set to Hold to talk the chord belongs to the running app (design #48), and a press
+# that reaches this script instead says so on stderr and still works as a toggle.
 #
 #   dictate.sh              start / stop dictation (language auto-detected, text in the spoken language)
 #   dictate.sh --translate  start / stop dictation into English (POST /v1/audio/translations)
@@ -493,6 +495,18 @@ if [ "$AUTO" = 0 ]; then
     log "forwarded the press ($verb) to the running app"
     exit 0
   fi
+fi
+
+# Design #48 C2: in hold mode the listening app owns the chords, so a press this script sees means the app
+# is not running: hold cannot work here. It stays a toggle, and says so once (stderr, never the transcript).
+# The state file is read, never written; no new config key, no new exit code.
+shortcut_mode() {
+  f=${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/whisper-asr/shortcuts.json
+  [ -f "$f" ] || return 0
+  sed -n 's/.*"mode"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p' "$f" 2>/dev/null | head -n 1
+}
+if [ "$AUTO" = 0 ] && [ "$CANCEL" = 0 ] && [ "$(shortcut_mode)" = hold ]; then
+  echo "hold mode needs the running app; using a toggle take" >&2
 fi
 
 take_lock

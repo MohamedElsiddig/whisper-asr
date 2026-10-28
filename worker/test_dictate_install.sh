@@ -100,6 +100,22 @@ elif [ -n "${entry:-}" ]; then echo "dbus $method $entry" >> "${FAKE_SEQ:?}"
 else echo "dbus $method" >> "${FAKE_SEQ:?}"; fi
 case "$method" in
   setShortcut)
+    # design #48 C2: the order record — what shortcuts.json says at the instant of the call, so a test can prove
+    # `mode: hold` is never published before the release is confirmed.
+    _mode=$(sed -n 's/.*"mode"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p' "${FAKE_SHORTCUTS:-/nonexistent}" 2>/dev/null | head -n 1)
+    echo "$entry $key mode=${_mode:-none}" >> "${FAKE_ORDER:?}"
+    # FAKE_DBUS_SET_RC models a KGlobalAccel that refuses the call (an error reply): the release cannot be confirmed.
+    if [ "${FAKE_DBUS_SET_RC:-0}" != 0 ] && [ "${key:-0}" = 0 ]; then
+      echo "Error org.freedesktop.DBus.Error.Failed: fake refusal" >&2
+      exit "${FAKE_DBUS_SET_RC}"
+    fi
+    # FAKE_DBUS_SET_UNKNOWN=1 models the moment after a fresh install, when KGlobalAccel has not re-read the new
+    # entries yet and answers NoSuchComponent (measured live on KWin 6.8.1): an action it does not know holds
+    # nothing, so that must count as released.
+    if [ "${FAKE_DBUS_SET_UNKNOWN:-0}" = 1 ] && [ "${key:-0}" = 0 ]; then
+      echo "Error org.kde.kglobalaccel.NoSuchComponent: fake unknown action" >&2
+      exit 1
+    fi
     # FAKE_DBUS_SET_REFUSALS=n: the entry's action is not in KGlobalAccel's table yet, so the first n non-zero sets
     # are accepted with an empty reply and bind nothing — measured live on KWin 6.8.1 (2026-10-27) after turn_off
     # deleted the .desktop entries: no D-Bus error, no key, until KGlobalAccel had re-read the entries.
@@ -201,6 +217,8 @@ export HELPER_POLL_SEC=0.2 DICTATE_SRC="$T/src" DICTATE_KBUILDSYCOCA="$T/bin/kbu
 export DICTATE_DBUS_SEND="$T/bin/dbus-send" DICTATE_KWRITECONFIG="$T/bin/kwriteconfig6" \
   DICTATE_KREADCONFIG="$T/bin/kreadconfig6"
 export FAKE_SEQ="$T/seq" FAKE_DBUS_KEYS="$T/dbus.keys" FAKE_KGSRC="$T/kglobalshortcutsrc"
+export FAKE_ORDER="$T/dbus.order" FAKE_SHORTCUTS="$T/home/.local/state/whisper-asr/shortcuts.json"
+: > "$FAKE_ORDER"
 export FAKE_APP_LOG="$T/app.log" FAKE_APP_PIDF="$T/app.pid" FAKE_SYCOCA_CALLS="$T/sycoca.calls"
 export FAKE_APP_ENV="$T/app.env"
 unset RUN_DIR
@@ -235,6 +253,25 @@ for u in sh sed tr head cat cut date mkdir chmod mv cp rm ls sleep id wc grep ta
          timeout ps kill sort; do
   p=$(command -v "$u" 2>/dev/null) && ln -sf "$p" "$T/tools/$u"
 done
+
+# --- design #48 C2: a stub `id`, so group membership is a fixture and never this machine's ---
+# The installer's hold mode needs the user in the `input` group; reading the owner's real groups would make the
+# suite depend on the box it runs on. `-nG`/`-Gn` answer from FAKE_ID_GROUPS; everything else is the real id.
+REAL_ID=$(command -v id)
+cat > "$T/bin/id" <<EOF
+#!/bin/sh
+case "\${1:-}" in
+  -nG|-Gn) cat "\${FAKE_ID_GROUPS:?}" 2>/dev/null ;;
+  *) exec "$REAL_ID" "\$@" ;;
+esac
+EOF
+chmod +x "$T/bin/id"
+export FAKE_ID_GROUPS="$T/groups"
+printf 'realuser wheel\n' > "$FAKE_ID_GROUPS"       # no `input`: hold is not available unless a case says so
+# ... and an empty device folder, so nothing here ever opens the owner's keyboards
+export DICTATE_INPUT_DIR="$T/input"
+mkdir -p "$DICTATE_INPUT_DIR"
+export PATH="$T/bin:$PATH"
 
 cat > "$T/langcheck.py" <<'PYEOF'
 """The five dictation language lists must not drift (change 42i): same 26 codes, same English names."""
@@ -303,7 +340,7 @@ fresh_home() {  # a clean slate: no app, no config, no entries (the helper must 
   rm -rf "$T/home"
   mkdir -p "$T/home"
   : > "$FAKE_APP_LOG"; : > "$FAKE_SYCOCA_CALLS"; : > "$FAKE_APP_ENV"
-  : > "$FAKE_SEQ"; : > "$FAKE_KGSRC"
+  : > "$FAKE_SEQ"; : > "$FAKE_KGSRC"; : > "$FAKE_ORDER"
   rm -rf "$FAKE_DBUS_KEYS"; mkdir -p "$FAKE_DBUS_KEYS"
   start_helper
 }
@@ -312,15 +349,17 @@ fresh_home() {  # a clean slate: no app, no config, no entries (the helper must 
 fresh_home
 check "the state command writes nothing into a fresh HOME" '[ ! -e "$T/home/.local" ] && [ ! -e "$T/home/.config" ]' \
   "$(ls -a "$T/home" 2>/dev/null)"
-check "dictate.json exists at helper start" '[ -s "$H/dictate.json" ] && has "$H/dictate.json" "\"installed\": false"'
+wait_for 5 test -s "$H/dictate.json"
+check "dictate.json exists at helper start" '[ -s "$H/dictate.json" ] && has "$H/dictate.json" "\"installed\": false"' \
+  "$(cat "$H/dictate.json" 2>/dev/null) $(cat "$H/helper.log" 2>/dev/null | tail -3)"
 
 act dictate-en01 dictate_enable ',"app_url":"http://127.0.0.1:8010","shortcuts":{"dictate":"Meta+Alt+D","translate":"Meta+Alt+T"},"autostart":true'
 wait_for 15 done_any dictate-en01
 check "enable: done" 'status_is dictate-en01 done' "$(cat "$H/status/dictate-en01.json" 2>/dev/null)"
-check "enable: the six steps, in order, with the card's labels" \
-  '[ "$(grep -o "\"key\": \"[a-z_]*\"" "$H/status/dictate-en01.json" | sed "s/\"key\": \"//; s/\"//" | tr "\n" " ")" = "packages app menu_entry shortcuts autostart start " ]' \
+check "enable: the seven steps, in order, with the card's labels" \
+  '[ "$(grep -o "\"key\": \"[a-z_]*\"" "$H/status/dictate-en01.json" | sed "s/\"key\": \"//; s/\"//" | tr "\n" " ")" = "packages permission app menu_entry shortcuts autostart start " ]' \
   "$(cat "$H/status/dictate-en01.json")"
-check "enable: labels are the approved copy" 'has "$H/status/dictate-en01.json" "\"key\": \"packages\", \"label\": \"System packages\"" && has "$H/status/dictate-en01.json" "\"key\": \"app\", \"label\": \"Whisper Dictate app\"" && has "$H/status/dictate-en01.json" "\"key\": \"menu_entry\", \"label\": \"Application menu entry\""'
+check "enable: labels are the approved copy" 'has "$H/status/dictate-en01.json" "\"key\": \"packages\", \"label\": \"System packages\"" && has "$H/status/dictate-en01.json" "\"key\": \"permission\", \"label\": \"Keyboard access\"" && has "$H/status/dictate-en01.json" "\"key\": \"app\", \"label\": \"Whisper Dictate app\"" && has "$H/status/dictate-en01.json" "\"key\": \"menu_entry\", \"label\": \"Application menu entry\""'
 check "enable: the system-packages step ran (dry run here) and installed nothing" \
   'has "$H/logs/dictate-en01.log" "system packages: " && [ ! -s "$FAKE_PKG_CALLS" ]' \
   "log: $(sed -n "/system packages/p" "$H/logs/dictate-en01.log" 2>/dev/null); calls: $(cat "$FAKE_PKG_CALLS" 2>/dev/null)"
@@ -396,7 +435,9 @@ check "enable again: dictate.json publishes the config address" 'has "$H/dictate
 act dictate-sc01 dictate_shortcuts ',"shortcuts":{"dictate":"Meta+Ctrl+9","translate":"Ctrl+Shift+F5"}'
 wait_for 15 done_any dictate-sc01
 check "set_shortcuts: done" 'status_is dictate-sc01 done' "$(cat "$H/status/dictate-sc01.json")"
-check "set_shortcuts: one step only" '[ "$(grep -o "\"key\": \"[a-z_]*\"" "$H/status/dictate-sc01.json" | wc -l | tr -d " ")" = 1 ]'
+check "set_shortcuts: the permission step, then the shortcuts" \
+  '[ "$(grep -o "\"key\": \"[a-z_]*\"" "$H/status/dictate-sc01.json" | tr "\n" " ")" = "\"key\": \"permission\" \"key\": \"shortcuts\" " ]' \
+  "$(cat "$H/status/dictate-sc01.json")"
 check "set_shortcuts: all three entries rewritten, the visible one without a chord" \
   'has "$DENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+9$" && has "$TENTRY" "^X-KDE-Shortcuts=Ctrl+Shift+F5$" && ! has "$ENTRY" "X-KDE-Shortcuts=" && has "$DENTRY" "^Exec=\"$APP_BIN\" --toggle$"'
 check "set_shortcuts: dictate.json follows" 'has "$H/dictate.json" "\"dictate\": \"Meta+Ctrl+9\"" && has "$H/dictate.json" "\"translate\": \"Ctrl+Shift+F5\""'
@@ -872,7 +913,7 @@ check "uninstall with the entries already gone: no grab is left behind" \
 DBUS_SESSION_BUS_ADDRESS= sh "$T/repo/worker/dictate-install.sh" step uninstall shortcuts > "$T/un-gone2.txt" 2>&1
 rc=$?
 check "uninstall with the entries gone and no bus: the overrides are still forgotten, no D-Bus call" \
-  '[ "$rc" = 0 ] && has "$T/un-gone2.txt" "shortcuts: live rebind skipped (no session bus)" && ! has "$FAKE_SEQ" "^dbus " && [ "$(grep -c "^kwrite delete " "$FAKE_SEQ")" = 3 ]' \
+  '[ "$rc" = 0 ] && has "$T/un-gone2.txt" "shortcuts: the chords could not be released (no session bus)" && ! has "$FAKE_SEQ" "^dbus " && [ "$(grep -c "^kwrite delete " "$FAKE_SEQ")" = 3 ]' \
   "$(cat "$T/un-gone2.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
 
 # The token note is earned, not decorative: with no token the step must not claim it removed one, and
@@ -1182,6 +1223,311 @@ check "packages: the step exists only for enable (turn_off refuses it)" \
   '! HOME="$T/home" PATH="$T/stubs:$T/tools" DICTATE_PYTHON="$T/stubs/python3" /bin/sh "$T/repo/worker/dictate-install.sh" step turn_off packages' \
   "$(HOME="$T/home" PATH="$T/stubs:$T/tools" /bin/sh "$T/repo/worker/dictate-install.sh" step turn_off packages 2>&1)"
 
+
+# =========================================================== shortcut mode: toggle vs hold (design #48 C2)
+# Toggle stays the default: KDE owns the two chords on the hidden entries. Hold means the app's own /dev/input
+# listener owns them instead, so the same step must write the hidden entries with NO X-KDE-Shortcuts and make
+# KGlobalAccel let go of the live grabs (no sign-out), then record the mode and the chords in shortcuts.json
+# (0600) — the only file the app reads. Hold is clamped by keyboard access: the user must be in the `input` group
+# and an event device must open. Group membership comes from the stub `id` (above), the devices from
+# DICTATE_INPUT_DIR, so neither depends on the machine this suite runs on.
+STATE_FILE="$HOME/.local/state/whisper-asr/shortcuts.json"
+shortcuts_mode_field() {  # key
+  sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$STATE_FILE" 2>/dev/null | head -n 1
+}
+groups_with_input() { printf 'realuser wheel input\n' > "$FAKE_ID_GROUPS"; }
+groups_without_input() { printf 'realuser wheel\n' > "$FAKE_ID_GROUPS"; }
+device_readable() { printf 'event device\n' > "$DICTATE_INPUT_DIR/event0"; }
+device_none() { rm -f "$DICTATE_INPUT_DIR"/* 2>/dev/null; true; }
+
+cat > "$T/bin/usermod" <<'EOF'
+#!/bin/sh
+# stub usermod (design #48 C2): records the command; FAKE_USERMOD_RC models a refused/absent privilege
+echo "usermod $*" >> "${FAKE_USERMOD_CALLS:?}"
+exit "${FAKE_USERMOD_RC:-0}"
+EOF
+chmod +x "$T/bin/usermod"
+# ... and a pkexec that runs the command (the usermod recorder), so no privileged tool is ever reached: a real
+# `usermod -aG input` would change the owner's account, so both hooks stay stubbed for the whole file.
+cp "$T/pkg/pkexec" "$T/bin/pkexec.sh"
+export FAKE_USERMOD_CALLS="$T/usermod.calls" FAKE_ELEV_CALLS="$T/elev.calls"
+export DICTATE_USERMOD="$T/bin/usermod" DICTATE_PKEXEC="$T/bin/pkexec.sh"
+: > "$FAKE_USERMOD_CALLS"; : > "$FAKE_ELEV_CALLS"
+
+fresh_home
+groups_with_input
+device_readable
+: > "$FAKE_SEQ"
+# A toggle install's grabs are what hold mode has to let go of: seed them (and their remembered chords), or the
+# release has nothing to release and this case would pass by accident.
+printf '402653252' > "$FAKE_DBUS_KEYS/whisper-dictate-dictate.desktop"
+printf '402653268' > "$FAKE_DBUS_KEYS/whisper-dictate-translate.desktop"
+printf '[services][whisper-dictate-dictate.desktop]\n_launch=Meta+Alt+D\n[services][whisper-dictate-translate.desktop]\n_launch=Meta+Alt+T\n' \
+  > "$FAKE_KGSRC"
+act dictate-hd01 dictate_enable ',"app_url":"http://127.0.0.1:8010","shortcuts":{"dictate":"Meta+Alt+D","translate":"Meta+Alt+T"},"autostart":true,"mode":"hold"'
+wait_for 20 done_any dictate-hd01
+check "hold: enable is done" 'status_is dictate-hd01 done' "$(cat "$H/status/dictate-hd01.json" 2>/dev/null)"
+check "hold: the permission step reports the keyboard is readable" \
+  'has "$H/logs/dictate-hd01.log" "keyboard access: yes"' "$(sed -n "/keyboard access/p" "$H/logs/dictate-hd01.log" 2>/dev/null)"
+check "hold: the two hidden entries carry NO chord (the listener owns them)" \
+  '[ -f "$DENTRY" ] && [ -f "$TENTRY" ] && ! has "$DENTRY" "X-KDE-Shortcuts=" && ! has "$TENTRY" "X-KDE-Shortcuts=" && ! has "$ENTRY" "X-KDE-Shortcuts="' \
+  "$(cat "$DENTRY" "$TENTRY" 2>/dev/null)"
+check "hold: the hidden entries still start the two verbs" \
+  'has "$DENTRY" "^Exec=\"$APP_BIN\" --toggle$" && has "$TENTRY" "^Exec=\"$APP_BIN\" --translate$"'
+check "hold: KGlobalAccel let go of both grabs (no sign-out needed)" \
+  'has "$FAKE_SEQ" "^dbus setShortcut whisper-dictate-dictate.desktop 0$" && has "$FAKE_SEQ" "^dbus setShortcut whisper-dictate-translate.desktop 0$" && has "$FAKE_SEQ" "^kwrite delete services\]\[whisper-dictate-dictate.desktop$" && has "$FAKE_SEQ" "^kwrite delete services\]\[whisper-dictate-translate.desktop$"' \
+  "$(cat "$FAKE_SEQ" 2>/dev/null)"
+check "hold: the step says who owns the chords" \
+  'has "$H/logs/dictate-hd01.log" "shortcuts: Hold to talk — KDE'"'"'s chords released; Whisper Dictate reads Meta+Alt+D · Meta+Alt+T itself"' \
+  "$(cat "$H/logs/dictate-hd01.log" 2>/dev/null)"
+check "hold: shortcuts.json is 0600 and carries mode, requested, both chords and the access fact" \
+  '[ "$(ls -l "$STATE_FILE" | cut -c1-10)" = "-rw-------" ] && [ "$(shortcuts_mode_field mode)" = hold ] && [ "$(shortcuts_mode_field requested)" = hold ] && [ "$(shortcuts_mode_field dictate)" = "Meta+Alt+D" ] && [ "$(shortcuts_mode_field translate)" = "Meta+Alt+T" ] && has "$STATE_FILE" "\"hold_available\": true"' \
+  "$(cat "$STATE_FILE" 2>/dev/null) $(ls -l "$STATE_FILE" 2>/dev/null)"
+check "hold: nothing was published before the release (no setShortcut saw mode=hold)" \
+  '[ -s "$FAKE_ORDER" ] && ! has "$FAKE_ORDER" "mode=hold" && has "$FAKE_ORDER" "^whisper-dictate-dictate.desktop 0 mode=" && has "$FAKE_ORDER" "^whisper-dictate-translate.desktop 0 mode="' \
+  "$(cat "$FAKE_ORDER" 2>/dev/null)"
+check "hold: it is one line of JSON with a written_at" 'has "$STATE_FILE" "\"written_at\": " && [ "$(wc -l < "$STATE_FILE" | tr -d " ")" = 1 ]'
+check "hold: dictate.json publishes the mode, the access fact and the listener" \
+  'has "$H/dictate.json" "\"shortcut_mode\": \"hold\"" && has "$H/dictate.json" "\"hold_available\": true" && has "$H/dictate.json" "\"listener\": {\"state\": " ' \
+  "$(cat "$H/dictate.json" 2>/dev/null)"
+check "hold: chords_owned is nobody until the listener really runs (the fake app writes no listener.json)" \
+  'has "$H/dictate.json" "\"chords_owned\": \"none\""' "$(cat "$H/dictate.json" 2>/dev/null)"
+
+# The listener's own file is only believed when it belongs to the app that is running right now.
+APP_PID=$(cat "$FAKE_APP_PIDF" 2>/dev/null)
+mkdir -p "$HOME/.local/state/whisper-asr"
+printf '{"at": 1.0, "devices": 2, "pid": %s, "reason": "", "state": "ready"}\n' "${APP_PID:-0}" \
+  > "$HOME/.local/state/whisper-asr/listener.json"
+check "listener: a fresh ready record from the running app is published" \
+  'sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"listener\": {\"state\": \"ready\", \"devices\": 2, \"reason\": null}"' \
+  "$(sh "$T/repo/worker/dictate-install.sh" status)"
+check "listener: only a ready listener owns the chords in hold mode" \
+  'sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"chords_owned\": \"listener\""' \
+  "$(sh "$T/repo/worker/dictate-install.sh" status)"
+printf '{"at": 1.0, "devices": 2, "pid": 1, "reason": "from a crash", "state": "ready"}\n' \
+  > "$HOME/.local/state/whisper-asr/listener.json"
+check "listener: a record from another pid reads as off, never as ready" \
+  'sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"listener\": {\"state\": \"off\", \"devices\": 0, \"reason\": \"from an earlier run\"}"' \
+  "$(sh "$T/repo/worker/dictate-install.sh" status)"
+rm -f "$HOME/.local/state/whisper-asr/listener.json"
+check "listener: no file at all reads as off with a reason" \
+  'sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"state\": \"off\", \"devices\": 0, \"reason\": \"the listener has not started yet\""' \
+  "$(sh "$T/repo/worker/dictate-install.sh" status)"
+
+# A chord-only edit is not a mode choice: while hold is in force it must stay hold (and keep the pair), and a
+# toggle install that remembers `requested: hold` must not be switched to hold behind the owner's back.
+act dictate-hd01b dictate_shortcuts ',"shortcuts":{"dictate":"Meta+Ctrl+8","translate":"Ctrl+Shift+F6"}'
+wait_for 20 done_any dictate-hd01b
+check "hold: a chord-only edit keeps the mode and the listener's ownership" \
+  'status_is dictate-hd01b done && [ "$(shortcuts_mode_field mode)" = hold ] && [ "$(shortcuts_mode_field dictate)" = "Meta+Ctrl+8" ] && [ "$(shortcuts_mode_field translate)" = "Ctrl+Shift+F6" ] && ! has "$DENTRY" "X-KDE-Shortcuts=" && ! has "$TENTRY" "X-KDE-Shortcuts="' \
+  "$(cat "$STATE_FILE" 2>/dev/null) $(grep -h "^X-KDE-Shortcuts=" "$DENTRY" "$TENTRY" 2>/dev/null)"
+check "hold: the chord edit says the listener reads the new pair" \
+  'has "$H/logs/dictate-hd01b.log" "Whisper Dictate reads Meta+Ctrl+8 · Ctrl+Shift+F6 itself"' \
+  "$(cat "$H/logs/dictate-hd01b.log" 2>/dev/null)"
+
+# Already hold, and now the session bus is gone: KDE let go when hold was published, so a release that cannot be
+# re-confirmed says nothing new — and sending the chords back to KDE would leave them dead until the next sign-in
+# (the live rebind that would re-bind them is exactly what this session cannot do). Stay hold.
+DBUS_SESSION_BUS_ADDRESS= DICTATE_CHORD_DICTATE=Meta+Ctrl+8 DICTATE_CHORD_TRANSLATE=Ctrl+Shift+F6 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/hold-nobus-edit.txt" 2>&1
+_rc=$?
+check "hold: a chord edit without a session bus stays hold (the release was confirmed before)" \
+  '[ "$_rc" = 0 ] && [ "$(shortcuts_mode_field mode)" = hold ] && [ "$(shortcuts_mode_field dictate)" = "Meta+Ctrl+8" ] && has "$T/hold-nobus-edit.txt" "couldn'"'"'t be re-confirmed (no session bus), so the chords stay the app'"'"'s" && ! has "$DENTRY" "X-KDE-Shortcuts="' \
+  "$(cat "$T/hold-nobus-edit.txt") $(cat "$STATE_FILE" 2>/dev/null)"
+
+# hold -> toggle: the chords go back on the entries and KGlobalAccel takes them again; the mode-only request (the
+# Settings row sends no chords) must keep the owner's pair.
+: > "$FAKE_SEQ"
+act dictate-hd02 dictate_shortcuts ',"mode":"toggle"'
+wait_for 20 done_any dictate-hd02
+check "hold -> toggle: done" 'status_is dictate-hd02 done' "$(cat "$H/status/dictate-hd02.json" 2>/dev/null)"
+check "hold -> toggle: the entries carry the chords again" \
+  'has "$DENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+8$" && has "$TENTRY" "^X-KDE-Shortcuts=Ctrl+Shift+F6$"' \
+  "$(grep -h "^X-KDE-Shortcuts=" "$DENTRY" "$TENTRY" 2>/dev/null)"
+check "hold -> toggle: KGlobalAccel was handed both chords back" \
+  'has "$FAKE_SEQ" "^dbus setShortcut whisper-dictate-dictate.desktop " && has "$FAKE_SEQ" "^dbus setShortcut whisper-dictate-translate.desktop "' \
+  "$(cat "$FAKE_SEQ" 2>/dev/null)"
+check "hold -> toggle: the file says toggle and the request is recorded as toggle" \
+  '[ "$(shortcuts_mode_field mode)" = toggle ] && [ "$(shortcuts_mode_field requested)" = toggle ] && [ "$(shortcuts_mode_field dictate)" = "Meta+Ctrl+8" ]' \
+  "$(cat "$STATE_FILE" 2>/dev/null)"
+check "hold -> toggle: the mode-only request kept the chords (it never sent a pair)" \
+  'has "$H/logs/dictate-hd02.log" "shortcuts: Meta+Ctrl+8 · Ctrl+Shift+F6"' "$(cat "$H/logs/dictate-hd02.log")"
+check "toggle: chords_owned is KDE again" \
+  'sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"chords_owned\": \"kde\""' \
+  "$(sh "$T/repo/worker/dictate-install.sh" status)"
+
+# W1: KDE must not get the chord back while the listener is still taking it — the switch waits (bounded) for the
+# app to report that its listener stopped, and only then rebinds. A listener that never stops is waited for once,
+# with a note, and then the rebind goes ahead: the step can never sit in this wait.
+APP_PID2=$(pgrep -f -- "$APP_BIN" | head -n 1)
+mkdir -p "$HOME/.local/state/whisper-asr"
+printf '{"at": 1.0, "devices": 1, "pid": %s, "reason": "", "state": "ready"}\n' "${APP_PID2:-0}" \
+  > "$HOME/.local/state/whisper-asr/listener.json"
+: > "$FAKE_SEQ"
+DICTATE_LISTENER_STOP_WAIT_SEC=1 DICTATE_CHORD_DICTATE=Meta+Alt+D DICTATE_CHORD_TRANSLATE=Meta+Alt+T \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/toggle-wait.txt" 2>&1
+check "toggle: a listener that is still ready is waited for, then the chords go back (with a note)" \
+  'has "$T/toggle-wait.txt" "the app still reports its key listener after 1s — KDE takes the chords back anyway" && has "$T/toggle-wait.txt" "shortcuts: KGlobalAccel rebound" && has "$FAKE_SEQ" "^dbus setShortcut whisper-dictate-dictate.desktop " && has "$DENTRY" "^X-KDE-Shortcuts=Meta+Alt+D$"' \
+  "$(cat "$T/toggle-wait.txt") $(cat "$FAKE_SEQ" 2>/dev/null)"
+rm -f "$HOME/.local/state/whisper-asr/listener.json"
+
+# No `input` group and hold asked for: one attempt through the elevator, honest fallback for this session, and the
+# request is remembered so the next Enable after signing in gets hold.
+fresh_home
+groups_without_input
+device_readable
+: > "$FAKE_SEQ"; : > "$T/elev.calls"; : > "$FAKE_USERMOD_CALLS"
+DICTATE_SHORTCUT_MODE=hold \
+  sh "$T/repo/worker/dictate-install.sh" step enable permission > "$T/perm-fallback.txt" 2>&1 < /dev/null
+_rc=$?
+check "permission: hold requested without the input group -> one usermod through the elevator" \
+  '[ "$_rc" = 0 ] && [ "$(cat "$FAKE_USERMOD_CALLS")" = "usermod -aG input '"$(id -un)"'" ] && has "$T/elev.calls" "^pkexec "' \
+  "$(cat "$T/perm-fallback.txt" 2>/dev/null) $(cat "$FAKE_USERMOD_CALLS" 2>/dev/null) $(cat "$T/elev.calls" 2>/dev/null)"
+check "permission: it says the group applies at the next sign-in" \
+  'has "$T/perm-fallback.txt" "keyboard access: granted — it applies at the next sign-in"' "$(cat "$T/perm-fallback.txt")"
+
+act dictate-hd03 dictate_enable ',"app_url":"http://127.0.0.1:8010","shortcuts":{"dictate":"Meta+Ctrl+9","translate":"Ctrl+Shift+F5"},"autostart":true,"mode":"hold"'
+wait_for 20 done_any dictate-hd03
+check "no input group: enable still succeeds (falls back to toggle)" 'status_is dictate-hd03 done' \
+  "$(cat "$H/status/dictate-hd03.json" 2>/dev/null)"
+check "no input group: the entries keep the chords, KDE owns them" \
+  'has "$DENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+9$" && has "$TENTRY" "^X-KDE-Shortcuts=Ctrl+Shift+F5$"' \
+  "$(grep -h "^X-KDE-Shortcuts=" "$DENTRY" "$TENTRY" 2>/dev/null)"
+check "no input group: the file says toggle, requested hold, access false" \
+  '[ "$(shortcuts_mode_field mode)" = toggle ] && [ "$(shortcuts_mode_field requested)" = hold ] && has "$STATE_FILE" "\"hold_available\": false"' \
+  "$(cat "$STATE_FILE" 2>/dev/null)"
+check "no input group: the log says why and what it did" \
+  'has "$H/logs/dictate-hd03.log" "keyboard access: granted — it applies at the next sign-in, so Dictation uses Press to start and stop until then"' \
+  "$(sed -n "/keyboard access/p" "$H/logs/dictate-hd03.log" 2>/dev/null)"
+check "no input group: nothing claims the listener owns the chords" \
+  'sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"shortcut_mode\": \"toggle\"" && sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"chords_owned\": \"kde\""'
+
+# Toggle asked for and no access: no usermod at all (those keys are never read).
+: > "$FAKE_USERMOD_CALLS"
+groups_without_input
+DICTATE_SHORTCUT_MODE=toggle sh "$T/repo/worker/dictate-install.sh" step enable permission \
+  > "$T/perm-toggle.txt" 2>&1 < /dev/null
+check "permission: toggle never asks for the input group" \
+  '[ ! -s "$FAKE_USERMOD_CALLS" ] && has "$T/perm-toggle.txt" "keyboard access: not needed"' \
+  "$(cat "$T/perm-toggle.txt") $(cat "$FAKE_USERMOD_CALLS" 2>/dev/null)"
+
+# A group that is granted but a machine with no readable device is still no access (both facts are required).
+groups_with_input
+device_none
+DICTATE_SHORTCUT_MODE=hold DICTATE_USERMOD="$T/bin/usermod" sh "$T/repo/worker/dictate-install.sh" step enable permission \
+  > "$T/perm-nodev.txt" 2>&1 < /dev/null
+check "permission: the group alone is not access (no readable event device)" \
+  'has "$T/perm-nodev.txt" "keyboard access:" && ! has "$T/perm-nodev.txt" "keyboard access: yes"' \
+  "$(cat "$T/perm-nodev.txt")"
+
+# The pair is still validated in hold mode: two identical chords are refused before anything is written.
+device_readable
+_before=$(cat "$STATE_FILE" 2>/dev/null)
+DICTATE_SHORTCUT_MODE=hold DICTATE_CHORD_DICTATE=F8 DICTATE_CHORD_TRANSLATE=f8 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/hold-clash.txt" 2>&1
+_rc=$?
+check "hold: an identical pair is refused before the file changes" \
+  '[ "$_rc" != 0 ] && has "$T/hold-clash.txt" "ERROR '"$CLASH_TEXT"'" && [ "$(cat "$STATE_FILE" 2>/dev/null)" = "$_before" ]' \
+  "$(cat "$T/hold-clash.txt") $(cat "$STATE_FILE" 2>/dev/null)"
+
+# turn_off from hold: nothing owns the chords afterwards, and the pair is kept for the next Enable.
+act dictate-hd04 dictate_turn_off ',"mode":"hold"'
+wait_for 20 done_any dictate-hd04
+check "turn_off from hold: done" 'status_is dictate-hd04 done' "$(cat "$H/status/dictate-hd04.json" 2>/dev/null)"
+check "turn_off from hold: the file says toggle and keeps the pair" \
+  '[ "$(shortcuts_mode_field mode)" = toggle ] && [ "$(shortcuts_mode_field requested)" = hold ] && [ "$(shortcuts_mode_field dictate)" = "Meta+Ctrl+9" ] && [ "$(shortcuts_mode_field translate)" = "Ctrl+Shift+F5" ]' \
+  "$(cat "$STATE_FILE" 2>/dev/null)"
+check "turn_off from hold: the hidden entries are gone, so nobody owns the chords" \
+  '[ ! -e "$DENTRY" ] && [ ! -e "$TENTRY" ] && sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"chords_owned\": \"none\""'
+
+# uninstall removes the file (a mode left behind would start a listener for an app that is gone).
+act dictate-hd05 dictate_uninstall
+wait_for 20 done_any dictate-hd05
+check "uninstall: shortcuts.json is removed with the app" '[ ! -e "$STATE_FILE" ]' "$(ls "$HOME/.local/state/whisper-asr" 2>/dev/null)"
+check "uninstall: status falls back to toggle with no owner" \
+  'sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"shortcut_mode\": \"toggle\"" && sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"chords_owned\": \"none\""'
+groups_without_input
+device_none
+
+# ---------------------------------------------------------- hold is published only on a confirmed release
+# A chord owned by both KGlobalAccel (its `--toggle`) and the listener starts two takes that stop each other. A
+# release that cannot be proven therefore means toggle for this session: the file says so, the entries keep the
+# chords and the step says one honest sentence — never "chords released".
+fresh_home
+groups_with_input
+device_readable
+: > "$FAKE_ORDER"
+DBUS_SESSION_BUS_ADDRESS= DICTATE_SHORTCUT_MODE=hold \
+  DICTATE_CHORD_DICTATE=Meta+Alt+D DICTATE_CHORD_TRANSLATE=Meta+Alt+T \
+  sh "$T/repo/worker/dictate-install.sh" step enable shortcuts > "$T/hold-nobus.txt" 2>&1
+_rc=$?
+check "hold without a session bus: the step succeeds but the mode is not published" \
+  '[ "$_rc" = 0 ] && [ "$(shortcuts_mode_field mode)" = toggle ] && [ "$(shortcuts_mode_field requested)" = hold ]' \
+  "$(cat "$T/hold-nobus.txt") $(cat "$STATE_FILE" 2>/dev/null)"
+check "hold without a session bus: one honest sentence, never 'chords released'" \
+  'has "$T/hold-nobus.txt" "KDE still holds the chords (no session bus)" && ! has "$T/hold-nobus.txt" "chords released"' \
+  "$(cat "$T/hold-nobus.txt")"
+check "hold without a session bus: KDE keeps the chords (the entries carry them again)" \
+  'has "$DENTRY" "^X-KDE-Shortcuts=Meta+Alt+D$" && has "$TENTRY" "^X-KDE-Shortcuts=Meta+Alt+T$"' \
+  "$(grep -h "^X-KDE-Shortcuts=" "$DENTRY" "$TENTRY" 2>/dev/null)"
+check "hold without a session bus: nothing was published before the failure" \
+  '[ ! -s "$FAKE_ORDER" ] || ! has "$FAKE_ORDER" "mode=hold"' "$(cat "$FAKE_ORDER" 2>/dev/null)"
+check "hold without a session bus: the status reports toggle with KDE owning the chords" \
+  'sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"shortcut_mode\": \"toggle\"" && sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"chords_owned\": \"kde\""'
+
+# KGlobalAccel answers with an error (a wedged or restarting service): the same fallback, with its own reason.
+: > "$FAKE_ORDER"
+FAKE_DBUS_SET_RC=1 DICTATE_KDE_SETTLE_SEC=1 DICTATE_SHORTCUT_MODE=hold \
+  DICTATE_CHORD_DICTATE=Meta+Alt+D DICTATE_CHORD_TRANSLATE=Meta+Alt+T \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/hold-refused.txt" 2>&1
+check "hold: a release KGlobalAccel refuses is not published either" \
+  '[ "$(shortcuts_mode_field mode)" = toggle ] && has "$T/hold-refused.txt" "the chord release wasn'"'"'t confirmed (Error org.freedesktop.DBus.Error.Failed: fake refusal)" && ! has "$T/hold-refused.txt" "chords released"' \
+  "$(cat "$T/hold-refused.txt") $(cat "$STATE_FILE" 2>/dev/null)"
+check "hold: nothing saw mode=hold at a KGlobalAccel call" \
+  '[ ! -s "$FAKE_ORDER" ] || ! has "$FAKE_ORDER" "mode=hold"' "$(cat "$FAKE_ORDER" 2>/dev/null)"
+
+# W3: a chord-only edit keeps the mode the file is in. The file here says toggle while remembering
+# `requested: hold` — the old code honoured that and silently switched to hold on a chord change.
+DICTATE_CHORD_DICTATE=Meta+Ctrl+7 DICTATE_CHORD_TRANSLATE=Ctrl+Shift+F7 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/pair-only.txt" 2>&1
+check "a chord-only edit keeps the file's mode (no switch to hold on a remembered request)" \
+  '[ "$(shortcuts_mode_field mode)" = toggle ] && [ "$(shortcuts_mode_field requested)" = hold ] && has "$DENTRY" "^X-KDE-Shortcuts=Meta+Ctrl+7$" && has "$TENTRY" "^X-KDE-Shortcuts=Ctrl+Shift+F7$"' \
+  "$(cat "$T/pair-only.txt") $(cat "$STATE_FILE" 2>/dev/null)"
+
+# A fresh install: KGlobalAccel has not re-read the new entries yet and answers NoSuchComponent. An action it does
+# not know holds nothing, so that is a release — not a reason to demote hold (measured live on KWin 6.8.1).
+fresh_home
+groups_with_input
+device_readable
+: > "$FAKE_SEQ"
+FAKE_DBUS_SET_UNKNOWN=1 DICTATE_SHORTCUT_MODE=hold \
+  DICTATE_CHORD_DICTATE=Meta+Alt+D DICTATE_CHORD_TRANSLATE=Meta+Alt+T \
+  sh "$T/repo/worker/dictate-install.sh" step enable shortcuts > "$T/hold-unknown.txt" 2>&1
+_rc=$?
+check "hold: an action KGlobalAccel does not know yet counts as released" \
+  '[ "$_rc" = 0 ] && [ "$(shortcuts_mode_field mode)" = hold ] && has "$T/hold-unknown.txt" "KDE'"'"'s chords released"' \
+  "$(cat "$T/hold-unknown.txt") $(cat "$STATE_FILE" 2>/dev/null)"
+
+# Not a KDE session at all: nothing grabs chords globally, so there is nothing to release and hold is published.
+fresh_home
+groups_with_input
+device_readable
+XDG_CURRENT_DESKTOP=GNOME DICTATE_SHORTCUT_MODE=hold \
+  DICTATE_CHORD_DICTATE=Meta+Alt+D DICTATE_CHORD_TRANSLATE=Meta+Alt+T \
+  sh "$T/repo/worker/dictate-install.sh" step enable shortcuts > "$T/hold-gnome.txt" 2>&1
+check "hold on a non-KDE desktop: nothing holds the chords, so hold is published" \
+  '[ "$(shortcuts_mode_field mode)" = hold ] && has "$T/hold-gnome.txt" "not a KDE session — nothing holds the chords" && has "$T/hold-gnome.txt" "chords released"' \
+  "$(cat "$T/hold-gnome.txt") $(cat "$STATE_FILE" 2>/dev/null)"
+
+# The device check uses the listener's own "is it a keyboard" rule (KEY_A/KEY_Z/KEY_ENTER), so a readable mouse is
+# not keyboard access either.
+printf '#!/bin/sh\ncat >/dev/null; echo 0\n' > "$T/bin/py-nokeys"
+chmod +x "$T/bin/py-nokeys"
+check "permission: an openable device that is not a keyboard is not access" \
+  'DICTATE_PYTHON="$T/bin/py-nokeys" sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"hold_available\": false"' \
+  "$(DICTATE_PYTHON="$T/bin/py-nokeys" sh "$T/repo/worker/dictate-install.sh" status)"
+check "permission: the real probe still sees this suite's readable device" \
+  'sh "$T/repo/worker/dictate-install.sh" status | grep -q "\"hold_available\": true"'
 
 # =========================================================== TRANSLATE_TARGET (read-only state, change 42i)
 # The second dictate key's target language lives in the owner's config; the card shows the name for this code.

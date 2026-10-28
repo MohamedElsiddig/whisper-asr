@@ -2228,7 +2228,7 @@ paths are validated against fixed allowlists and written from fixed templates.
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | GET | `/api/dictate` | | state of the installed app + the latest installer action (below) |
-| POST | `/api/dictate/actions` | `{action, shortcuts?, autostart?, remove_settings?}` | `202 {id}`; `403`, `409`, `422`, `503` |
+| POST | `/api/dictate/actions` | `{action, shortcuts?, autostart?, remove_settings?, mode?}` | `202 {id}`; `403`, `409`, `422`, `503` |
 | GET | `/api/dictate/actions/{id}` | | one action's `{id, action, status, steps, error, log_tail}`; `404` (`GET /api/host/actions/{id}` answers the same) |
 
 ```jsonc
@@ -2242,6 +2242,12 @@ paths are validated against fixed allowlists and written from fixed templates.
   "kde_settings": true,                     // a KDE shortcut editor is installed
   "app_url": "http://127.0.0.1:8010",       // the installed dictate.conf's APP_URL
   "translate_target": "en",                 // the second key's language (allowlist, default "en")
+  "shortcut_mode": "toggle",                // "hold" | "toggle" (design #48 C2; unknown/absent = "toggle")
+  "hold_available": true,                   // this user is in the `input` group and an event keyboard opens
+  "chords_owned": "kde",                    // "listener" (hold, listener ready) | "kde" | "none"
+  "listener": { "state": "off",             // "off" | "ready" | "no-permission" | "failed"
+                "devices": 0,               // keyboards the listener opened (0 unless ready)
+                "reason": null },           // the app's own sentence (null when blank)
   "action": { "id": "01j…", "action": "dictate_enable", "status": "done",
               "steps": [{ "key": "app", "label": "Whisper Dictate app", "status": "done" }, /* … */],
               "error": null } }
@@ -2261,16 +2267,24 @@ paths are validated against fixed allowlists and written from fixed templates.
   `app_url` and `translate_target`
   are read from the installed app's own config, `~/.config/whisper-asr/dictate.conf` (the install record's
   `app_url` is only the fallback), so the card shows the address and language the app actually uses. An unknown
-  `translate_target` reports `"en"`. The API never writes a host file and makes no request to the host on this
-  GET, so polling it is free.
+  `translate_target` reports `"en"`.
+  `shortcut_mode`, `hold_available` and `chords_owned` come from the mode the installer wrote
+  (`~/.local/state/whisper-asr/shortcuts.json`) and from who really holds the chords; `listener` is the app's own
+  `~/.local/state/whisper-asr/listener.json`, published only while that file belongs to the app that is running (a
+  record from an earlier run, or from a process that is gone, reads `{"state": "off", "devices": 0, "reason": "the
+  app is not running" | "from an earlier run" | "the listener has not started yet"}`). `chords_owned` is
+  `"listener"` only when the mode is `hold` **and** the listener reports `ready` — a hold install whose listener
+  failed owns nothing; `"none"` when dictation is off. Every one of the four is normalised: a helper from before
+  design #48 C2 publishes none of them and the card still gets `toggle`/`none`/`off`. The API never writes a host
+  file and makes no request to the host on this GET, so polling it is free.
 - **Actions** (`POST /api/dictate/actions`, `extra="forbid"`, one at a time):
 
 | `action` | What the helper does | Payload |
 |---|---|---|
-| `enable` | first installs whatever the app needs from a fixed package table (only the missing components — see **System packages** below), then installs the app, the three menu entries (one visible, the two hidden chord entries) and the autostart entry, registers the chords, seeds the config **only if it does not exist** (with `APP_URL` from the page that installed it, scheme included — see **`app_url`** below; an existing config — `PASSWORD`, `MODEL`, `LANGUAGE`, `MAX_SECONDS`, `TRANSLATE_TARGET`, `AUTO_STOP_SILENCE`, `SILENCE_SEC`, `SILENCE_RMS`, `SHOW_MIC_BUBBLE` — is never overwritten), then starts the app | `shortcuts?`, `autostart?` (**default `true`** — decision 42i-d) |
-| `turn_off` | stops the app, deletes the two hidden chord entries (`whisper-dictate-dictate.desktop`, `whisper-dictate-translate.desktop`) and leaves the visible entry without a chord; the app and the visible entry stay installed, so re-enabling is instant | — |
-| `uninstall` | stops the app, removes app + shared files, all three entries, the autostart entry; the config is **kept** unless `remove_settings: true` | `remove_settings?` |
-| `set_shortcuts` | rewrites all three entries with the new chords (the visible one stays chordless) + refreshes the KDE menu cache | `shortcuts` (**required**) |
+| `enable` | first installs whatever the app needs from a fixed package table (only the missing components — see **System packages** below), asks once for keyboard access when `mode` is `hold` (see **Shortcut mode** below), then installs the app, the three menu entries (one visible, the two hidden chord entries) and the autostart entry, registers the chords, seeds the config **only if it does not exist** (with `APP_URL` from the page that installed it, scheme included — see **`app_url`** below; an existing config — `PASSWORD`, `MODEL`, `LANGUAGE`, `MAX_SECONDS`, `TRANSLATE_TARGET`, `AUTO_STOP_SILENCE`, `SILENCE_SEC`, `SILENCE_RMS`, `SHOW_MIC_BUBBLE` — is never overwritten), then starts the app | `shortcuts?`, `autostart?` (**default `true`** — decision 42i-d), `mode?` |
+| `turn_off` | stops the app, deletes the two hidden chord entries (`whisper-dictate-dictate.desktop`, `whisper-dictate-translate.desktop`) and leaves the visible entry without a chord; the app and the visible entry stay installed, so re-enabling is instant. Writes `mode: "toggle"` and keeps the pair for the next Enable | — |
+| `uninstall` | stops the app, removes app + shared files, all three entries, the autostart entry and `shortcuts.json`; the config is **kept** unless `remove_settings: true` | `remove_settings?` |
+| `set_shortcuts` | rewrites all three entries with the new chords (the visible one stays chordless) + refreshes the KDE menu cache. With `mode` and no `shortcuts` it changes only who owns the chords and keeps the installed pair | `shortcuts` **or** `mode` (one of the two) |
 | `set_autostart` | writes or removes `~/.config/autostart/whisper-dictate.desktop` | `autostart` (**required**) |
 | `open` | starts the installed app with `--settings` (a note only when it already runs) | — |
 | `open_settings` | opens KDE's own keyboard-shortcut editor, detached; returns as soon as it is spawned (with the same session display as `start`, and a failure when it could not open a window — see below). Fails with `Couldn't open the shortcut settings — systemsettings isn't installed.` when no editor exists | — |
@@ -2313,8 +2327,10 @@ paths are validated against fixed allowlists and written from fixed templates.
 - **Payload rules** (all `422`, before anything is queued): `shortcuts` is only for `enable`/`set_shortcuts`
   (`"shortcuts is only for enable or set_shortcuts"`), `autostart` only for `enable`/`set_autostart`
   (`"autostart is only for enable or set_autostart"`), `remove_settings` only for `uninstall`
-  (`"remove_settings is only for uninstall"`), `set_shortcuts` needs both chords
-  (`"set_shortcuts needs both shortcuts (dictate and translate)"`), `set_autostart` needs the flag
+  (`"remove_settings is only for uninstall"`), `mode` only for `enable`/`set_shortcuts` (`"mode is only for enable
+  or set_shortcuts"`) and only as `"hold"` or `"toggle"` (`"\"mode\" must be \"hold\" or \"toggle\""`),
+  `set_shortcuts` needs **either** both chords (`"set_shortcuts needs both shortcuts (dictate and translate)"`)
+  **or** a `mode` (the Settings row changes only the owner), `set_autostart` needs the flag
   (`"set_autostart needs autostart"`). An unknown `action` is `422 "action must be one of enable, turn_off,
   uninstall, set_shortcuts, set_autostart, open, open_settings"`.
 - **Chord grammar:** 1–4 modifiers from `Meta`, `Ctrl`, `Alt`, `Shift` (no duplicates), then exactly one final key
@@ -2352,21 +2368,39 @@ paths are validated against fixed allowlists and written from fixed templates.
   the request carries none) and fails with the same sentence, so a `set_shortcuts` action's `error` reads
   `"Shortcuts failed: That combination is already used by Dictate/Translate — choose another."` On the `enable`
   path the same pair is checked one step **earlier**, at the top of the `menu_entry` step: the steps run
-  `packages` → `app` → `menu_entry` → `shortcuts`, so a lock only in `shortcuts` would leave both hidden
-  `.desktop` entries already rewritten with the clashing pair (found in QA, 2026-10-27). A clashing `enable`
+  `packages` → `permission` → `app` → `menu_entry` → `shortcuts`, so a lock only in `shortcuts` would leave both
+  hidden `.desktop` entries already rewritten with the clashing pair (found in QA, 2026-10-27). A clashing `enable`
   therefore fails at `menu_entry` — `"Application menu entry failed: That combination is already used by
   Dictate/Translate — choose another."` — with no menu entry written, no menu-cache rebuild and no KGlobalAccel
-  call (the earlier `packages`/`app` steps have already run; an invalid chord is still reported by `shortcuts`
-  as `"invalid shortcut: …"`, since the guard only adds the clash refusal). `turn_off` and `uninstall` are
-  unaffected.
+  call (the earlier `packages`/`permission`/`app` steps have already run; an invalid chord is still reported by
+  `shortcuts` as `"invalid shortcut: …"`, since the guard only adds the clash refusal). `turn_off` and `uninstall`
+  are unaffected.
+- **Shortcut mode (design #48 C2).** `mode: "toggle"` (the default) means KDE owns the two chords: the hidden
+  entries carry `X-KDE-Shortcuts` and are bound through KGlobalAccel. `mode: "hold"` means the running app's own
+  `/dev/input` listener owns them instead: the hidden entries are written **without** a chord and KGlobalAccel is
+  made to release the live grabs, so no sign-out is needed and KDE presses nothing on its own. The mode, the pair
+  and what the owner asked for live in `~/.local/state/whisper-asr/shortcuts.json` (0600, written only by the
+  installer): `{mode, requested, chords: {dictate, translate}, hold_available, written_at}`; the app re-reads it
+  every 2 s and starts/stops its listener from it, so the **file is the truth**, never a control in the UI. Hold is
+  clamped by keyboard access — the user must be in the `input` group **and** a `/dev/input/event*` keyboard must
+  open (the listener's own `KEY_A`/`KEY_Z`/`KEY_ENTER` heuristic) — and the release is clamped by KGlobalAccel:
+  hold is published **only when the release is confirmed** (`setShortcut <id> 0` accepted, nothing read back, the
+  saved chord forgotten). Otherwise the action still succeeds but the file says `mode: "toggle"` with
+  `requested: "hold"` and the step log says `Hold to talk isn't available — KDE still holds the chords (…), so
+  Press to start and stop stays on (…)`; after a sign-in a new Enable retries hold on its own. Switching back to
+  toggle publishes `mode: "toggle"` first, waits (bounded, ~6 s) for the app to stop its listener, and only then
+  hands the chords back to KDE, so KDE's `--toggle` can never land on a live listener take. A chord-only
+  `set_shortcuts` never changes the mode (it keeps the file's `mode`); `turn_off` writes `toggle`; `uninstall`
+  removes the file. `dictate.sh` (the headless toggle) says `hold mode needs the running app; using a toggle take`
+  on stderr when it is pressed in hold mode.
 - **Steps** (each `steps[].status` is `pending` | `running` | `done` | `failed`; labels are rendered verbatim):
 
 | `action` | Steps (key → label) |
 |---|---|
-| `enable` | `packages` System packages → `app` Whisper Dictate app → `menu_entry` Application menu entry → `shortcuts` Shortcuts → `autostart` Autostart → `start` Start |
+| `enable` | `packages` System packages → `permission` Keyboard access → `app` Whisper Dictate app → `menu_entry` Application menu entry → `shortcuts` Shortcuts → `autostart` Autostart → `start` Start |
 | `turn_off` | `stop` Stop → `shortcuts` Shortcuts → `autostart` Autostart |
 | `uninstall` | `stop` Stop → `app` Whisper Dictate app → `menu_entry` Application menu entry → `shortcuts` Shortcuts → `autostart` Autostart → `settings` Settings |
-| `set_shortcuts` | `shortcuts` Shortcuts |
+| `set_shortcuts` | `permission` Keyboard access → `shortcuts` Shortcuts |
 | `set_autostart` | `autostart` Autostart |
 | `open` | `open_app` Open app |
 | `open_settings` | `open` Keyboard settings |
