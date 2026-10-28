@@ -1083,6 +1083,10 @@ step_app() {
     install_file "$SRC/paste_portal.py" "$SHARE/paste_portal.py" 0644 \
       || die "Couldn't write $(pretty "$SHARE/paste_portal.py") — the folder is read-only. Nothing else was changed."
   fi
+  if [ -f "$SRC/dictate_evdev.py" ]; then  # hold to talk: the /dev/input listener (design #48); optional too
+    install_file "$SRC/dictate_evdev.py" "$SHARE/dictate_evdev.py" 0644 \
+      || die "Couldn't write $(pretty "$SHARE/dictate_evdev.py") — the folder is read-only. Nothing else was changed."
+  fi
   if [ -d "$SRC/icons" ]; then
     ensure_dir "$SHARE/icons"
     for _f in "$SRC"/icons/*; do

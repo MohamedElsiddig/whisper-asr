@@ -45,6 +45,82 @@
 > the helper's environment** · `710262e` chord-validator alignment + grab release on uninstall ·
 > `ccc3a0f` the redeploy-after-every-stage rule.
 
+## C1 — evdev press/release listener for true hold-to-talk (2026-10-28, BUILT, no UI)
+
+Stage C1 of the native hold helper. **No Settings row yet** (C2); the mode is read from
+`~/.local/state/whisper-asr/shortcuts.json` only, and nothing writes that file until C2 hands the chord over.
+
+- **`dictate/linux/dictate_evdev.py`** (new, pure stdlib, no GTK): the key table (verified against
+  `/usr/include/linux/input-event-codes.h` and against `parse_chord`'s vocabulary in **both** directions),
+  device scan (`EV_KEY` + `KEY_A/Z/ENTER`, `O_RDONLY|O_NONBLOCK|O_CLOEXEC`, **never `EVIOCGRAB`**), a
+  `ChordMatcher` with a **global per-key refcount across devices** (this box reports one keystroke on two fds —
+  two NuPhy devices, three Razer dongles and a RustDesk UInput keyboard all look like keyboards), autorepeat
+  ignored, release only on the main key, **per-chord latch**, `SYN_DROPPED` flush, `ENODEV`/missed-up recovery,
+  and two bindings (dictate/translate); an `EvdevListener` thread with a real `select` loop, self-pipe wake,
+  partial-read buffering and a 2 s hotplug rescan that only opens new paths.
+- **`whisper-dictate`**: lazy import, listener started only when the state file says `hold`, events marshalled
+  through `GLib.idle_add`, `_hold` is now an owner string (`bubble`/`listener`), a failed start is retried every
+  30 s without rewriting `listener.json`, `listener.json` health (0600, atomic), quit notification only when a
+  listener actually ran, and `--listener-probe [--seconds N]` (enumerate/print events, starts no take, types
+  nothing).
+- **Installer**: `worker/dictate-install.sh` now installs `dictate_evdev.py` beside the core (a missing module
+  silently dropped hold mode before).
+- **Gates:** dictate suite **366 OK**, `--self-test` **82 passed**, portal bus **2 OK**, `test_dictate.sh`
+  **101 passed**, installer **256 passed**, host helper **58 passed**. A live `--listener-probe` enumerated 10
+  keyboards read-only (no grab, no take, exit 0).
+- **Open / C2 must-do:** the chord ownership switch (KDE stops owning the chord in hold mode), the Settings
+  row + card states, the app `/api/dictate` mode field, and `dictate.sh`'s "hold needs the app" note. Security
+  note: the `input` group lets any process of this user read every keystroke; the listener is user-space,
+  read-only, no grab, no daemon — the README says so. Not live-tested with a real chord press (the owner's
+  probe is the safe check).
+
+## #49 B1 — custom GGUF models from Hugging Face: worker + app API (2026-10-28, BUILT, no UI)
+
+Stage 1 of #49 (design approved 2026-10-26, 49a–49g + Q1–Q8 all "recommended"; owner addition: the repo field
+accepts an id **or** a `https://huggingface.co/<org>/<repo>` URL, optionally `/tree/<rev>`). **No web UI yet** —
+that is B2. Weights are downloaded at runtime into the text-models volume; nothing enters the image or the host.
+
+- **Worker** (`worker/cuda/textcustom.py`, new): `parse_repo` (id / URL / `/tree/<rev>`, trailing `/`, `.git`) with
+  three distinct refusals (file link, other host, malformed id); an HF client (`/api/models/<repo>[?revision]`,
+  tree with LFS `oid`=sha256) over `requests.Session(trust_env=False)` with an explicit ≤5-hop redirect loop that
+  host-checks **each** `Location` before fetching (huggingface.co / `.hf.co` suffix only), identity encoding, a
+  12 MiB JSON cap, and ranged reads that require `206` + `Content-Range` at the offset; a GGUF v2/v3 KV reader
+  (arch-prefixed keys, 2 MiB budget); a `custom.json` store (0600, `RLock`, tmp+fsync+replace, unknown keys kept,
+  corrupt JSON read as empty) and `inspect`/`add`/`remove_from_list`/`usage_mb`.
+- **Arch gate is the image's own**: `SUPPORTED_ARCHITECTURES` (153 names) is derived from the built
+  `libllama.so` (`LLM_ARCH_NAMES`, llama.cpp 0.25.3 / lib 0.5.0 inside `llama-cpp-python 0.3.36`) plus 5 names the
+  linker folded into longer strings; `ArchTableTest` re-derives it and fails on drift. A child-process
+  `vocab_only` probe runs after a download: exit 0 = ok, 3/abort = **refused** (file removed, refusal persisted),
+  2/4/timeout = **unavailable** (file kept — a timeout is never a verdict).
+- **Routes**: `POST /text/custom/inspect`, `POST /text/custom/model` (202 started / 200 already-listed or
+  download-busy + `warning`), `DELETE /text/custom/model?model=`. Caps 12 GiB/file, 24 GiB total, 5 models
+  (`TEXT_CUSTOM_MAX_FILE_MB/_TOTAL_MB/_MAX_MODELS`). `POST /text/context` on a `vram_unknown` custom row is
+  **409 `context_unknown`** (nothing changes). Custom rows appear in `/health` `text_model.models` with
+  `custom:true`, appended after the built-ins, never `Suggested`, `suggest_min_total_mb: 0`,
+  `min_total_mb` = file size, `vram_unknown`/`estimated` with null peaks; a `text_model.custom` block carries
+  `supported/used_mb/total_mb/models/max_models/max_file_mb/free_disk_mb/supported_architectures`.
+- **Downloader**: the weights URL uses the **pinned revision** (not `main`), a custom row may download on an `off`
+  band (Q5), and a refused/`unwritable` path produces `Couldn't write the file — …` / the arch sentence.
+- **App** (`worker_client.py`, `services.py`, `text_models.py`, `textmodel_api.py`): three passthroughs (60/180/30 s;
+  `_text_strict_or_raise` keeps a 409's body), `inspect` forwarded verbatim, `add` answers 202 only when a download
+  really started and forwards the worker's `warning`, `remove` refreshes `/health` and returns `state()`; adding
+  never writes `builtin_model`; `custom-…` keys accepted by `PUT /api/textmodel` and `max_length` raised 32 → 64;
+  a worker without the routes (Mac/native/pre-#49) publishes `custom.supported:false`; a no-worker app answers
+  **503** (the three methods now exist on `NoWorker`). `push_context` treats `context_unknown` as "save it,
+  `context_pending`" instead of a failed save.
+- **Gates:** worker **395 tests OK**; app **1114 passed / 1 skipped / 1 known `test_mcp` failure** (full suite),
+  `test_text_models.py` **117+ passed**; `docker compose config --quiet` OK. Live API QA on a throwaway worker
+  (real 0.4 GB Hub model) — see the QA section below.
+- **New copy (truthful, shipped; owner yes/no owed):** the file-link and other-host refusals, `no_sha`,
+  `tick`, `volume`, `on_disk`, the two inspect `warnings[]`, `context_unknown`, the load-failed sentence, the app's
+  worker-update/504 sentences. All are recorded in `design/whisper-ui/mockups/p49-custom-models-decisions.md`
+  ("Build notes — 2026-10-28").
+- **Known limits:** a custom model's footprint is unknown until its first real load (only a size lower bound is
+  gated), `inspect` reads at most 12 GGUF headers, and a non-LFS GGUF cannot be checksum-verified (refused).
+- **Deploy note:** the worker bind-mounts every module, so a **container recreate** is enough for the tree; the
+  published `whisper-asr-cuda-worker:latest` still lacks `textcustom.py` until it is rebuilt (remote installs from
+  that image would not have #49). **Next:** LM Studio residency (#54), then the B2 web dialog/rows.
+
 ## Stage A — #47 polish (2026-10-28, BUILT, uncommitted at writing)
 
 The two gaps the #47 live run left open. Owner: "no invented copy" for the warning — the worker's own sentence is

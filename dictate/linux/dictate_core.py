@@ -551,6 +551,144 @@ def format_chord(chord) -> str:
     return "+".join(chord)
 
 
+# --------------------------------------------------------------------------- shortcut state (C1)
+# What `worker/dictate-install.sh` writes when the owner does not choose a chord; the probe falls
+# back to these so it works before the first Enable dictation. The installer is the source of truth.
+DEFAULT_SHORTCUTS = {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}
+SHORTCUT_MODES = ("toggle", "hold")
+
+
+def shortcuts_state_path() -> str:
+    """`~/.local/state/whisper-asr/shortcuts.json`: the shortcut mode and chords (written by the installer)."""
+    return os.path.join(state_dir(), "shortcuts.json")
+
+
+def listener_state_path() -> str:
+    """`~/.local/state/whisper-asr/listener.json`: the key listener's health, for the dictation card."""
+    return os.path.join(state_dir(), "listener.json")
+
+
+def _atomic_write(path: str, text: str) -> None:
+    """Same-dir temp file, 0600, fsync, os.replace — the shape `Config.save` already uses."""
+    directory = os.path.dirname(path) or "."
+    _ensure_dir(directory)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=f".{os.path.basename(path)}.", suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    with contextlib.suppress(OSError):
+        dir_fd = os.open(directory, os.O_DIRECTORY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+
+
+def read_shortcuts_state(path: str | None = None) -> dict:
+    """The shortcut mode and chords; absent, unreadable or half-written means `toggle`.
+
+    The file is `{mode, requested, chords: {dictate, translate}, hold_available, written_at}`, written
+    by the installer (C2). Every field is normalised here because this runs from a 2 s poll: a broken
+    file must never take the chord away from KDE and leave nothing in its place.
+    """
+    state = {"mode": "toggle", "requested": "toggle", "chords": {}, "hold_available": False,
+             "written_at": 0.0}
+    target = path or shortcuts_state_path()
+    try:
+        with open(target, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return state
+    if not isinstance(data, dict):
+        return state
+    mode = str(data.get("mode") or "").lower()
+    if mode in SHORTCUT_MODES:
+        state["mode"] = mode
+    requested = str(data.get("requested") or "").lower()
+    state["requested"] = requested if requested in SHORTCUT_MODES else state["mode"]
+    chords = data.get("chords")
+    if isinstance(chords, dict):
+        state["chords"] = {name: text for name, text in chords.items()
+                           if isinstance(name, str) and isinstance(text, str) and text.strip()}
+    state["hold_available"] = bool(data.get("hold_available"))
+    try:
+        state["written_at"] = float(data.get("written_at") or 0.0)
+    except (TypeError, ValueError):
+        state["written_at"] = 0.0
+    return state
+
+
+def write_listener_state(fields, path: str | None = None) -> str:
+    """Write `listener.json` (0600, atomic): `state`, `devices`, `reason`, `pid`, `at`."""
+    target = path or listener_state_path()
+    given = dict(fields or {})
+    state = str(given.get("state") or "off")
+    if state not in ("off", "ready", "no-permission", "failed"):
+        raise ValueError(f"not a listener state: {state!r}")
+    try:
+        devices = max(0, int(given.get("devices") or 0))
+    except (TypeError, ValueError):
+        devices = 0
+    try:
+        pid = int(given.get("pid") or 0)
+    except (TypeError, ValueError):
+        pid = 0
+    try:
+        at = float(given["at"]) if "at" in given else time.time()
+    except (TypeError, ValueError):
+        at = time.time()
+    data = {"state": state, "devices": devices, "reason": " ".join(str(given.get("reason") or "").split())[:300],
+            "pid": pid, "at": at}
+    _atomic_write(target, json.dumps(data, sort_keys=True) + "\n")
+    return target
+
+
+DICTATE_ACTION_PATH = "/api/dictate/listener"
+
+
+def post_dictate_action(payload, config: "Config | None" = None, path: str = DICTATE_ACTION_PATH,
+                        timeout: int = HEALTH_TIMEOUT, logger=log) -> bool:
+    """POST one small JSON report about the listener to the app (the native app → server link).
+
+    The route and its storage belong to C2 (the dictation card); hold mode works without it, so a
+    missed report is one log line, never something the owner has to see.
+    """
+    try:
+        config = config or Config.load()
+    except ConfigError as exc:
+        logger(f"dictate: cannot report the listener state ({exc})")
+        return False
+    body = json.dumps(dict(payload or {})).encode("utf-8")
+    request = urllib.request.Request(config.app_url + path, data=body, method="POST")
+    request.add_header("Content-Type", "application/json")
+    request.add_header("Accept", "application/json")
+    if config.password:
+        request.add_header("Authorization", f"Bearer {config.password}")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = int(getattr(response, "status", 200))
+    except urllib.error.HTTPError as exc:
+        with contextlib.suppress(Exception):
+            exc.close()
+        logger(f"dictate: the app refused the listener report (HTTP {exc.code})")
+        return False
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
+        logger(f"dictate: the app didn't answer the listener report ({exc.__class__.__name__})")
+        return False
+    if not 200 <= status < 300:
+        logger(f"dictate: the app refused the listener report (HTTP {status})")
+        return False
+    return True
+
+
 # --------------------------------------------------------------------------- processes / lock
 def pid_alive(pid) -> bool:
     """A zombie counts as dead: its parent may never reap it."""
@@ -2150,6 +2288,14 @@ def selftest(app_file: str | None = None, stream=None) -> int:
             suffix = f" ({detail})" if detail != "" else ""
             print(f"FAIL  {label}{suffix}", file=out)
 
+    def refuses(action) -> bool:
+        """True when `action` is rejected the explicit way (a ValueError), never by silence."""
+        try:
+            action()
+        except (ValueError, OSError):
+            return True
+        return False
+
     print(f"whisper-dictate self-test {VERSION}", file=out)
 
     # ---- config, shortcuts, layout, icons, socket (no recorder) ----------------
@@ -2303,6 +2449,101 @@ def selftest(app_file: str | None = None, stream=None) -> int:
         except SocketBusy:
             check("a live app is never replaced", True)
         takeover.close()
+
+        # ---- hold to talk (#48 C1): the state files and the pure listener, never a real device ----
+        check("no shortcuts.json means toggle mode", read_shortcuts_state()["mode"] == "toggle")
+        check("no shortcuts.json lists no chords", read_shortcuts_state()["chords"] == {})
+        state_file = os.path.join(state_dir(), "shortcuts.json")
+        with open(state_file, "w", encoding="utf-8") as handle:
+            json.dump({"mode": "hold", "requested": "hold",
+                       "chords": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"},
+                       "hold_available": True, "written_at": 1.0}, handle)
+        os.chmod(state_file, 0o600)
+        hold = read_shortcuts_state()
+        check("shortcuts.json is read back", hold["mode"] == "hold" and hold["hold_available"]
+              and hold["chords"]["dictate"] == "Meta+Alt+D", hold)
+        with open(state_file, "w", encoding="utf-8") as handle:
+            handle.write('{"mode": "h')                      # a half-written file
+        check("a half-written shortcuts.json means toggle", read_shortcuts_state()["mode"] == "toggle")
+        os.unlink(state_file)
+        written = write_listener_state({"state": "ready", "devices": 2, "reason": "", "pid": 1})
+        check("listener.json is written 0600",
+              stat.S_IMODE(os.stat(written).st_mode) == 0o600, oct(os.stat(written).st_mode))
+        with open(written, encoding="utf-8") as handle:
+            reported = json.load(handle)
+        check("listener.json carries state, devices and a timestamp",
+              reported["state"] == "ready" and reported["devices"] == 2 and reported["at"] > 0,
+              reported)
+        check("an unknown listener state is refused", refuses(lambda: write_listener_state(
+            {"state": "weird"})))
+
+        try:
+            here = os.path.dirname(os.path.abspath(__file__))
+            if here not in sys.path:
+                sys.path.insert(0, here)
+            import dictate_evdev as evdev_module
+        except ImportError as exc:
+            print(f"SKIP  dictate_evdev.py is not installed ({exc}); hold to talk stays a toggle",
+                  file=out)
+        else:
+            saved = (evdev_module._open, evdev_module._ioctl, evdev_module._read, evdev_module._glob)
+            opened, ioctls, globbed = [], [], []
+
+            def fake_open(path, flags):
+                opened.append((path, flags))
+                return 100 + len(opened)
+
+            def fake_ioctl(fd, request, buffer):
+                ioctls.append((fd, request))
+                if request == evdev_module.EVIOCGNAME:
+                    buffer[:8] = b"Fake KB\0"
+                elif request == evdev_module.eviocgbit(0, evdev_module._EV_BIT_LEN):
+                    buffer[evdev_module.EV_KEY >> 3] |= 1 << (evdev_module.EV_KEY & 7)
+                elif request == evdev_module.eviocgbit(evdev_module.EV_KEY,
+                                                       evdev_module._KEY_BIT_LEN):
+                    for code in (30, 44, 28):              # KEY_A, KEY_Z, KEY_ENTER
+                        buffer[code >> 3] |= 1 << (code & 7)
+                elif request == evdev_module.EVIOCGVERSION:
+                    buffer[:4] = (1 << 16).to_bytes(4, "little")
+                return buffer
+
+            def fake_glob(pattern):
+                globbed.append(pattern)
+                return [os.path.join(box.root, "input", "event0")]
+
+            try:
+                evdev_module._open, evdev_module._ioctl = fake_open, fake_ioctl
+                evdev_module._glob = fake_glob
+                devices, reason = evdev_module.scan(os.path.join(box.root, "input"))
+                check("a fake keyboard device is found", len(devices) == 1 and reason == "",
+                      (devices, reason))
+                check("the device name is read with EVIOCGNAME",
+                      devices and devices[0].name == "Fake KB", devices)
+                check("every open is read-only and never grabs",
+                      all((flags & (os.O_WRONLY | os.O_RDWR)) == 0 for _p, flags in opened)
+                      and evdev_module.EVIOCGRAB not in [request for _fd, request in ioctls],
+                      (opened, ioctls))
+                check("/dev/input is never opened by the self-test",
+                      all(not pattern.startswith("/dev/input") for pattern in globbed), globbed)
+                evdev_module.close_devices(devices)
+
+                matcher = evdev_module.ChordMatcher({"dictate": ("Meta", "Alt", "D")})
+                armed = []
+                for code in (125, 56, 32):                 # Meta, Alt, D — any modifier order
+                    armed += matcher.feed("event0", evdev_module.EV_KEY, code, 1)
+                check("the chord arms from any modifier order",
+                      [event.kind for event in armed] == ["press"], armed)
+                check("autorepeat never fires a second take",
+                      matcher.feed("event0", evdev_module.EV_KEY, 32, 2) == [])
+                stopped = matcher.feed("event0", evdev_module.EV_KEY, 32, 0)
+                check("the main key's release ends the take once",
+                      [event.kind for event in stopped] == ["release"]
+                      and matcher.feed("event0", evdev_module.EV_KEY, 32, 0) == [], stopped)
+                check("a key the table does not know is refused",
+                      refuses(lambda: evdev_module.chord_codes(("Ctrl", "Hyper"))))
+            finally:
+                (evdev_module._open, evdev_module._ioctl, evdev_module._read,
+                 evdev_module._glob) = saved
 
     # ---- takes against a fake app ---------------------------------------------
     with sandbox() as box:

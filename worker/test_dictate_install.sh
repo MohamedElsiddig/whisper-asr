@@ -64,6 +64,7 @@ EOF
 chmod +x "$T/src/whisper-dictate"
 printf '# shared recorder/POST/vocabulary code\n' > "$T/src/dictate_core.py"
 printf '# KDE portal spike (optional module)\n' > "$T/src/paste_portal.py"
+printf '# hold to talk: the /dev/input listener (optional module)\n' > "$T/src/dictate_evdev.py"
 printf '#!/bin/sh\necho fake headless take\n' > "$T/src/dictate.sh"
 chmod +x "$T/src/dictate.sh"
 printf '<svg xmlns="http://www.w3.org/2000/svg"/>\n' > "$T/src/icons/whisper-dictate-idle-symbolic.svg"
@@ -324,6 +325,8 @@ check "enable: the system-packages step ran (dry run here) and installed nothing
   'has "$H/logs/dictate-en01.log" "system packages: " && [ ! -s "$FAKE_PKG_CALLS" ]' \
   "log: $(sed -n "/system packages/p" "$H/logs/dictate-en01.log" 2>/dev/null); calls: $(cat "$FAKE_PKG_CALLS" 2>/dev/null)"
 check "enable: app installed 0755 in ~/.local/bin" '[ -x "$APP_BIN" ] && [ -f "$SHARE/dictate_core.py" ] && [ -f "$SHARE/paste_portal.py" ] && [ -f "$SHARE/icons/whisper-dictate-idle-symbolic.svg" ]'
+check "enable: the hold-to-talk listener module is installed beside the core (a missing one silently drops hold mode)" \
+  '[ -f "$SHARE/dictate_evdev.py" ] && [ ! -x "$SHARE/dictate_evdev.py" ]' "$(ls -l "$SHARE" 2>/dev/null)"
 check "enable: dictate.sh installed next to the app (the no-display fallback looks there)" '[ -x "$HOME/.local/bin/dictate.sh" ]' "$(ls -l "$HOME/.local/bin" 2>/dev/null)"
 check "enable: three menu entries were written" '[ -f "$ENTRY" ] && [ -f "$DENTRY" ] && [ -f "$TENTRY" ]' "$(ls "$APPS" 2>/dev/null)"
 check "enable: the visible entry opens the app and carries NO chord (a chord here launched the app with no verb)" \

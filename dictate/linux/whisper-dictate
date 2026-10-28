@@ -14,6 +14,8 @@ Entry points
     whisper-dictate --quit       stop the running app
     whisper-dictate --no-pill    no floating window (tray + notifications only)
     whisper-dictate --self-test  fake-driven engine + socket test, no display needed
+    whisper-dictate --listener-probe [--seconds N]
+                                 print the keyboards and every key event (hold mode's own check)
     whisper-dictate --portal-test [--restore] [--no-paste]
                                  the S0 KDE portal spike (owner-run only: it opens the KDE dialog)
     whisper-dictate --version
@@ -21,6 +23,12 @@ Entry points
 Single instance: the Gio app id plus $XDG_RUNTIME_DIR/whisper-asr/dictate.sock. A second invocation (or
 `dictate.sh`) forwards its verb and exits 0. With no display the app degrades to `dictate.sh`'s headless
 take, so a shortcut still works over SSH.
+
+Hold to talk (design #48, stage C1): when `~/.local/state/whisper-asr/shortcuts.json` says `hold`, the
+app reads `/dev/input/event*` itself (`dictate_evdev.py`) so the chord's *release* can end the take —
+KDE's global shortcuts only report the press. It never grabs the device, so the chord keys still reach
+the focused window; `toggle` mode never opens `/dev/input` at all. The mode changes without a restart:
+the file is re-read every 2 s.
 
 On KDE Wayland the app pastes through KDE's Remote Desktop portal (`paste_portal.py`, design #45 45f):
 at app start, or from Settings → Allow now, it asks for a keyboard-only grant once and remembers it, and
@@ -119,6 +127,8 @@ BUBBLE_SIZE = 56                  # the idle hold-to-dictate bubble, a circle at
 SIZE_CHECK_MS = 300               # one post-map size check per mode change
 IDLE_WATCH_MS = 2000              # the idle bubble's health watch: ~0.5 Hz, never the 100 ms ticker
 REPAIR_BACKOFF = 2.0              # a repair that keeps failing retries this slowly, never at 10 Hz
+SHORTCUT_WATCH_MS = 2000          # how often shortcuts.json is re-read (mode + chords + retry)
+LISTENER_RETRY_SEC = 30.0         # a listener that failed to start is retried this slowly, not every 2 s
 PILL_GAP = 72
 DONE_HIDE = 5.0
 PASTE_HIDE = 8.0                  # a paste/copy the user may have to redo: the error dwell, not 5 s
@@ -209,7 +219,8 @@ window.pill-window { background-color: transparent; }
 
 # --------------------------------------------------------------------------- pure helpers
 USAGE = """usage: whisper-dictate [--toggle|--translate|--cancel|--settings|--quit]
-                       [--no-pill] [--self-test] [--portal-test [--restore] [--no-paste]]
+                       [--no-pill] [--self-test] [--listener-probe [--seconds N]]
+                       [--portal-test [--restore] [--no-paste]]
                        [--version]
 
   (no option)   start the app: tray icon + the mic bubble while idle
@@ -220,6 +231,11 @@ USAGE = """usage: whisper-dictate [--toggle|--translate|--cancel|--settings|--qu
   --quit        stop the running app
   --no-pill     no floating window (tray + notifications only)
   --self-test   run the fake-driven engine and socket checks
+  --listener-probe
+                print the keyboards hold mode can read; with --seconds N, print every key event too
+                (it starts no take and types nothing — every key you press is printed, so run it
+                yourself)
+  --seconds N   with --listener-probe: how long to watch /dev/input for (default: just list them)
   --portal-test the S0 KDE portal spike: one consent dialog and two paste chords (owner-run only)
   --restore     with --portal-test: prove a stored grant opens the session with no dialog
   --no-paste    with --portal-test: skip the two paste chords (the dialog and grant only)
@@ -235,6 +251,8 @@ class Args:
     portal_test: bool = False
     restore: bool = False
     no_paste: bool = False
+    listener_probe: bool = False
+    seconds: float = 0.0
     unknown: list[str] = dataclasses.field(default_factory=list)
 
 
@@ -244,7 +262,11 @@ _VERB_FLAGS = {"--toggle": "toggle", "--translate": "translate", "--cancel": "ca
 
 def parse_args(argv) -> Args:
     args = Args()
-    for token in argv:
+    tokens = list(argv)
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
         if token in _VERB_FLAGS:
             verb = _VERB_FLAGS[token]
             if verb not in args.verbs:
@@ -257,6 +279,17 @@ def parse_args(argv) -> Args:
             args.portal_test = True
         elif token == "--restore":
             args.restore = True
+        elif token == "--listener-probe":
+            args.listener_probe = True
+        elif token == "--seconds" or token.startswith("--seconds="):
+            value = token.split("=", 1)[1] if "=" in token else (
+                tokens[index] if index < len(tokens) else "")
+            if "=" not in token:
+                index += 1
+            try:
+                args.seconds = max(0.0, float(value))
+            except ValueError:
+                args.unknown.append(f"--seconds {value}".strip())
         elif token in ("-h", "--help"):
             args.help = True
         elif token in ("--version", "-V", "--self-test"):
@@ -1796,7 +1829,8 @@ class DictateApp(Gtk.Application):
         self._hide_total = 0.0
         self._paused = False
         self._pinned = False
-        self._hold = False                       # a bubble press started the take (release stops it)
+        self._hold = ""                          # "" | "bubble" | "listener": who started the take
+                                                 # (that owner's release is the one that stops it)
         self._silence = None                     # core.SilenceTracker while an auto-stop take runs
         self._auto_stopped = False
         self._transcribe_started = 0.0
@@ -1817,6 +1851,16 @@ class DictateApp(Gtk.Application):
         self._paste_deferred = False             # the dialog was asked for during a take
         self._paste_wait_since = 0.0
         self._paste_slow_source = None
+        # Hold to talk (#48 stage C1): the evdev listener, driven by shortcuts.json alone.
+        self.listener = None                     # dictate_evdev.EvdevListener while it runs
+        self._evdev_module = None
+        self._evdev_import_failed = False
+        self._shortcut_mode = "toggle"
+        self._listener_wanted = None             # (signature, mode, chords) the listener matches
+        self._shortcuts_deferred = False         # a change arrived mid-take; apply it afterwards
+        self._shortcuts_source = None            # the 2 s GLib timeout that re-reads shortcuts.json
+        self._listener_retry_at = 0.0            # monotonic deadline for retrying a failed start
+        self._listener_record = None             # the last listener.json content written
 
     # -- bootstrap ---------------------------------------------------------------
     def _log(self, message, secret=None, **_kw):
@@ -1885,6 +1929,12 @@ class DictateApp(Gtk.Application):
             return
         self._cleaned = True
         self._stop_idle_watch()
+        if self._shortcuts_source is not None:
+            source, self._shortcuts_source = self._shortcuts_source, None
+            GLib.source_remove(source)
+        # #48 C1: stop the key listener before the socket/pid go, and say so in listener.json.
+        self._stop_listener()
+        self._write_listener_state("off", 0, "the app stopped")
         self._close_paste_session()
         if self.server is not None:
             self.server.close()
@@ -2046,16 +2096,20 @@ class DictateApp(Gtk.Application):
         """Holding the bubble starts a take; `bubble_released` stops it."""
         if self.state in ("listening", "transcribing", "limit-reached"):
             return
-        self._hold = True
+        self._hold = "bubble"
         self.start_take(self._take_mode())
         # A start that failed (config, recorder) leaves nothing to release: the release is a no-op.
-        self._hold = self.state == "listening"
+        self._hold = "bubble" if self.state == "listening" else ""
 
     def bubble_released(self):
-        """Releasing the bubble stops the take the hold started, unless it already ended."""
-        if not self._hold:
+        """Releasing the bubble stops the take the bubble's hold started, unless it already ended.
+
+        A take the evdev listener owns (hold mode) is not the bubble's: releasing the mouse must not
+        stop it, and `_hold` names the owner precisely so this cannot happen by accident.
+        """
+        if self._hold != "bubble":
             return
-        self._hold = False
+        self._hold = ""
         if self.state == "listening":
             self.stop_take()
 
@@ -2063,6 +2117,175 @@ class DictateApp(Gtk.Application):
     def _bubble_enabled(no_pill: bool, show_mic_bubble: bool) -> bool:
         """The bubble needs a pill window and the setting; `--no-pill` always wins."""
         return bool(show_mic_bubble) and not no_pill
+
+    # -- hold to talk (the shortcut's release, #48 stage C1) ----------------------
+    def evdev_module(self):
+        """`dictate_evdev`, or None when this install has no module (an install from before #48).
+
+        Imported lazily like `paste_portal`: the app is a Gio/GTK program, and a broken or missing
+        module must never stop dictation — toggle mode is untouched.
+        """
+        if self._evdev_module is None and not self._evdev_import_failed:
+            try:
+                import dictate_evdev as module
+            except ImportError as exc:                   # pragma: no cover — install drift
+                self._evdev_import_failed = True
+                self._log(f"hold: dictate_evdev.py is not installed ({exc}); the shortcut stays a "
+                          "toggle")
+            else:
+                self._evdev_module = module
+        return self._evdev_module
+
+    def shortcuts_signature(self):
+        """`(mtime_ns, size)` of shortcuts.json, or None — what a cheap change check needs."""
+        try:
+            info = os.stat(core.shortcuts_state_path())
+        except OSError:
+            return None
+        return (info.st_mtime_ns, info.st_size)
+
+    def _watch_shortcuts(self):
+        """Every 2 s: re-read shortcuts.json and restart the listener when the mode or a chord changed.
+
+        The read is deliberate, not only the stat: the installer can rewrite the file within one
+        filesystem timestamp tick, and a changed *mode* must apply whatever the signature says. A start
+        that failed (no permission yet, no keyboard yet) is retried every `LISTENER_RETRY_SEC` on this
+        same tick, so a group change or a keyboard plugged in later recovers without a restart.
+        """
+        state = core.read_shortcuts_state()
+        wanted = (self.shortcuts_signature(), state.get("mode"), state.get("chords"))
+        if wanted != self._listener_wanted:
+            if self._apply_shortcuts(state):
+                self._listener_wanted = wanted
+                self._shortcuts_deferred = False
+        elif (self.listener is None and self._listener_retry_at
+              and time.monotonic() >= self._listener_retry_at):
+            self._apply_shortcuts(state)
+        return True                                      # keep the GLib timeout
+
+    def _apply_shortcuts(self, state) -> bool:
+        """Make the listener match `state`; False when a running take made this wait for the next tick."""
+        if self._hold == "listener" and self.state == "listening":
+            if not self._shortcuts_deferred:
+                self._shortcuts_deferred = True
+                self._log("hold: the shortcut changed during a take; it applies when the take ends")
+            return False
+        self._stop_listener()
+        self._listener_retry_at = 0.0
+        mode = str(state.get("mode") or "toggle")
+        self._shortcut_mode = mode
+        if mode != "hold":
+            self._write_listener_state("off", 0, "toggle mode")
+            return True
+        module = self.evdev_module()
+        if module is None:
+            self._write_listener_state("failed", 0, "dictate_evdev.py is not installed")
+            return True
+        chords = dict(state.get("chords") or {})
+        if not chords:
+            self._write_listener_state("failed", 0,
+                                       f"no shortcut in {core.shortcuts_state_path()}")
+            return True
+        bindings = {}
+        for name in ("dictate", "translate"):
+            text = chords.get(name)
+            if not text:
+                continue
+            try:
+                bindings[name] = core.parse_chord(str(text))
+            except ValueError as exc:
+                sentence = f"the {name} shortcut {text!r} is not usable: {exc}"
+                self._log(f"hold: {sentence}")
+                self._write_listener_state("failed", 0, sentence)
+                return True
+        if not bindings:
+            self._write_listener_state("failed", 0, f"no usable shortcut in "
+                                                    f"{core.shortcuts_state_path()}")
+            return True
+        listener = module.EvdevListener(
+            bindings, sink=lambda events: GLib.idle_add(self._listener_events, events),
+            logger=self._log)
+        try:
+            count = listener.start()
+        except (module.EvdevError, OSError) as exc:
+            # A missing permission or a keyboard plugged in later can both be fixed while the app runs,
+            # so this is retried on the watch tick — not every 2 s (that would spin threads), and the
+            # same sentence is never written to listener.json twice.
+            self._listener_retry_at = time.monotonic() + LISTENER_RETRY_SEC
+            if isinstance(exc, module.EvdevError):
+                self._log(f"hold: {exc}")
+                self._write_listener_state(
+                    "no-permission" if exc.kind == "no-permission" else "failed", 0, str(exc))
+            else:                                        # a surprise from /dev/input: stay a toggle
+                self._log(f"hold: the listener did not start ({exc.strerror or exc})")
+                self._write_listener_state("failed", 0, f"the listener did not start: "
+                                                        f"{exc.strerror or exc}")
+            return True
+        self.listener = listener
+        self._write_listener_state("ready", count, "")
+        self._log(f"hold: the shortcut's release ends the take ({count} keyboard(s), "
+                  f"{', '.join(sorted(bindings))})")
+        return True
+
+    def _stop_listener(self):
+        listener, self.listener = self.listener, None
+        if listener is None:
+            return
+        try:
+            listener.stop()
+        except Exception as exc:                         # noqa: BLE001 — a stop must never crash the app
+            self._log(f"hold: the listener did not stop cleanly ({exc.__class__.__name__}: {exc})")
+            return
+        self._log("hold: the listener stopped")
+
+    def _write_listener_state(self, state: str, devices: int = 0, reason: str = "") -> None:
+        """`listener.json`: the one honest answer to "is hold mode working?" (the card reads it).
+
+        Written on a transition only: the retry tick (and every 2 s poll) must not keep rewriting the
+        file with the same sentence, because `at` would then mean nothing.
+        """
+        record = (state, int(devices), reason)
+        if record == self._listener_record:
+            return
+        self._listener_record = record
+        try:
+            core.write_listener_state({"state": state, "devices": int(devices), "reason": reason,
+                                       "pid": os.getpid(), "at": time.time()})
+        except (OSError, ValueError) as exc:
+            self._log(f"hold: cannot write {os.path.basename(core.listener_state_path())} ({exc})")
+
+    def _listener_events(self, events):
+        """The listener's verdicts, on the GTK thread (the sink wraps this in `GLib.idle_add`)."""
+        if self._quitting:
+            return False
+        for event in events:
+            if event.kind == "press":
+                self._listener_pressed(event)
+            elif event.kind == "release":
+                self._listener_released(event)
+        return False
+
+    def _listener_pressed(self, event):
+        """A chord went down: start a take, unless something else already owns the app's state."""
+        if self.state != "idle":
+            # The matcher keeps its own active chord, so the matching release is still consumed.
+            self._log(f"hold: the {event.name} chord arrived while {self.state}; ignored")
+            return
+        self._hold = "listener"
+        self.start_take("translate" if event.name == "translate" else "dictate")
+        if self.state != "listening":
+            self._hold = ""                 # the start failed: there is nothing to release
+            return
+        self._log(f"hold: {event.name} chord held")
+
+    def _listener_released(self, event):
+        """The chord's main key came up: end the take the listener started, once."""
+        if self._hold != "listener":
+            return
+        self._hold = ""
+        self._log(f"hold: {event.name} chord released ({event.reason})")
+        if self.state == "listening":
+            self.stop_take()
 
     # -- first run ---------------------------------------------------------------
     def _first_actions(self):
@@ -2079,6 +2302,10 @@ class DictateApp(Gtk.Application):
             # D6: the one consent moment, at rest. Called even when the verb that started us began a
             # take: `_paste_open_async` defers its own Start() until the take is over.
             self._paste_open_async("app start")
+        # #48 C1: hold mode only, and only when shortcuts.json says so. toggle mode never reads
+        # /dev/input. The first call is the start decision; the timer keeps it in step with the file.
+        self._watch_shortcuts()
+        self._shortcuts_source = GLib.timeout_add(SHORTCUT_WATCH_MS, self._watch_shortcuts)
         return False
 
     def _show_first_run(self):
@@ -2138,7 +2365,7 @@ class DictateApp(Gtk.Application):
         else:
             self.state = "transcribing"
         self._silence = None
-        self._hold = False
+        self._hold = ""
         self._duration = self.engine.elapsed()
         self._transcribe_started = time.monotonic()
         self._last_transcribe_second = -1
@@ -2175,7 +2402,7 @@ class DictateApp(Gtk.Application):
         self.engine.cancel()
         self.engine = None
         self.state = "idle"
-        self._hold = False
+        self._hold = ""
         self._silence = None
         self.collapse_pill()
         self._refresh_tray()
@@ -2892,6 +3119,10 @@ class DictateApp(Gtk.Application):
         if self.settings is not None:
             self.settings.destroy()
             self.settings = None
+        if self._shortcut_mode == "hold" and self.listener is not None:
+            # The chord's release is read by this process: with it gone KDE's press does nothing.
+            # Only when the listener really runs — a hold mode that never started reads nothing.
+            self._notify("Dictation is off until Whisper Dictate starts again.", 4000)
         self._cleanup_runtime()
         self.quit()
 
@@ -2922,6 +3153,41 @@ def portal_test(restore: bool = False, paste: bool = True) -> int:
     return paste_portal.selftest(restore=restore, paste=paste, clipboard=set_clipboard)
 
 
+def listener_probe(seconds: float = 0.0) -> int:
+    """`--listener-probe`: prove the chord's press *and* release reach this process (#48 C1).
+
+    It starts no take and types nothing; with `--seconds N` it prints every key event it reads, so
+    the owner can see the chord's down and up. Nothing here ever grabs a device.
+    """
+    try:
+        import dictate_evdev as module
+    except ImportError as exc:                                    # pragma: no cover — install drift
+        print(f"whisper-dictate: --listener-probe needs dictate_evdev.py ({exc})", file=sys.stderr)
+        return core.EXIT_USAGE
+    state = core.read_shortcuts_state()
+    chords = dict(core.DEFAULT_SHORTCUTS)
+    chords.update(state.get("chords") or {})
+    bindings = {}
+    for name in ("dictate", "translate"):
+        text = chords.get(name)
+        if not text:
+            continue
+        try:
+            bindings[name] = core.parse_chord(str(text))
+        except ValueError as exc:
+            print(f"whisper-dictate: the {name} shortcut {text!r} is not usable: {exc}",
+                  file=sys.stderr)
+    if not bindings:
+        print("whisper-dictate: no usable shortcut to watch", file=sys.stderr)
+        return core.EXIT_USAGE
+    print(f"mode: {state.get('mode')} (shortcuts.json) · "
+          + " · ".join(f"{name} {core.format_chord(chord)}" for name, chord in sorted(bindings.items())))
+    if state.get("mode") != "hold":
+        print("whisper-dictate: the mode is toggle, so the running app does not use this listener "
+              "yet", file=sys.stderr)
+    return core.EXIT_OK if module.probe(seconds, bindings) == 0 else core.EXIT_USAGE
+
+
 def main(argv) -> int:
     args = parse_args(argv[1:])
     if args.help:
@@ -2933,6 +3199,9 @@ def main(argv) -> int:
     if args.no_paste and not args.portal_test:
         print("whisper-dictate: --no-paste only works with --portal-test", file=sys.stderr)
         return core.EXIT_USAGE
+    if args.seconds and not args.listener_probe:
+        print("whisper-dictate: --seconds only works with --listener-probe", file=sys.stderr)
+        return core.EXIT_USAGE
     if args.unknown:
         print(f"whisper-dictate: unknown option: {args.unknown[0]}", file=sys.stderr)
         print(USAGE, end="", file=sys.stderr)
@@ -2941,6 +3210,10 @@ def main(argv) -> int:
     # The S0 spike owns the process: before the single-instance forward and before any window.
     if args.portal_test:
         return portal_test(restore=args.restore, paste=not args.no_paste)
+
+    # #48 C1: the probe owns the process too — it must never forward to (or disturb) the live app.
+    if args.listener_probe:
+        return listener_probe(args.seconds)
 
     # A live app owns the runtime: forward the verbs over the command socket and exit 0.
     if core.send_verb("status") is not None:

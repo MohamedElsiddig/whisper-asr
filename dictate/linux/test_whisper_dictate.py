@@ -14,10 +14,13 @@ import importlib.util
 import io
 import json
 import os
+import re
 import select
 import shutil
 import socket
 import stat
+import string
+import struct
 import subprocess
 import sys
 import threading
@@ -32,6 +35,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import dictate_core as core                                             # noqa: E402
+import dictate_evdev as evdev                                           # noqa: E402
 
 def _write_wav(path: str, samples, rate: int = 16000) -> None:
     """A real 16-bit mono WAV, so the level meter reads it the way pw-record writes."""
@@ -5426,6 +5430,966 @@ class GuiWindowProbeTests(SandboxCase):
         for name in self.CHECKS:
             self.assertIn(f"PASS {name}", output)
         self.assertNotIn("FAIL ", output)
+
+
+# --------------------------------------------------------------------------- hold to talk (#48 C1)
+HEADER_KEYCODES = "/usr/include/linux/input-event-codes.h"
+
+# Our canonical name -> the header's own #define for it. Everything a hold chord can name is listed,
+# so the table in dictate_evdev.py is checked against the kernel's header rather than against itself.
+_KEYCODE_SOURCES = {
+    "Meta": ("KEY_LEFTMETA", "KEY_RIGHTMETA"),
+    "Ctrl": ("KEY_LEFTCTRL", "KEY_RIGHTCTRL"),
+    "Alt": ("KEY_LEFTALT", "KEY_RIGHTALT"),
+    "Shift": ("KEY_LEFTSHIFT", "KEY_RIGHTSHIFT"),
+    "Space": ("KEY_SPACE",), "Tab": ("KEY_TAB",), "Escape": ("KEY_ESC",),
+    "Enter": ("KEY_ENTER",), "Backspace": ("KEY_BACKSPACE",), "Delete": ("KEY_DELETE",),
+    "Insert": ("KEY_INSERT",), "Home": ("KEY_HOME",), "End": ("KEY_END",),
+    "PageUp": ("KEY_PAGEUP",), "PageDown": ("KEY_PAGEDOWN",), "Up": ("KEY_UP",),
+    "Down": ("KEY_DOWN",), "Left": ("KEY_LEFT",), "Right": ("KEY_RIGHT",),
+    "Print": ("KEY_SYSRQ",), "Pause": ("KEY_PAUSE",), "ScrollLock": ("KEY_SCROLLLOCK",),
+    "CapsLock": ("KEY_CAPSLOCK",), "Menu": ("KEY_MENU",),
+    "Mediaplay": ("KEY_PLAYPAUSE",), "Medianext": ("KEY_NEXTSONG",),
+    "Mediaprev": ("KEY_PREVIOUSSONG",), "Mediastop": ("KEY_STOPCD",),
+    "Volumeup": ("KEY_VOLUMEUP",), "Volumedown": ("KEY_VOLUMEDOWN",), "Mute": ("KEY_MUTE",),
+    "-": ("KEY_MINUS",), "=": ("KEY_EQUAL",), "[": ("KEY_LEFTBRACE",), "]": ("KEY_RIGHTBRACE",),
+    ";": ("KEY_SEMICOLON",), "'": ("KEY_APOSTROPHE",), "`": ("KEY_GRAVE",),
+    "\\": ("KEY_BACKSLASH",), ",": ("KEY_COMMA",), ".": ("KEY_DOT",), "/": ("KEY_SLASH",),
+}
+for _letter in string.ascii_uppercase:
+    _KEYCODE_SOURCES[_letter] = (f"KEY_{_letter}",)
+for _digit in string.digits:
+    _KEYCODE_SOURCES[_digit] = (f"KEY_{_digit}",)
+for _number in range(1, 25):
+    _KEYCODE_SOURCES[f"F{_number}"] = (f"KEY_F{_number}",)
+del _letter, _digit, _number
+
+
+def header_key_codes(path: str = HEADER_KEYCODES) -> dict:
+    """`{"KEY_A": 30, …}` straight from the kernel's uapi header (the numbers, not our copy)."""
+    codes = {}
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            match = re.match(r"#define\s+(KEY_[A-Z0-9_]+)\s+(\d+)\b", line)
+            if match:
+                codes[match.group(1)] = int(match.group(2))
+    return codes
+
+
+class EvdevKeycodeTests(unittest.TestCase):
+    """The key table is the kernel's, spelled the way `parse_chord` spells a chord."""
+
+    def test_every_entry_matches_the_header(self):
+        if not os.path.exists(HEADER_KEYCODES):
+            self.skipTest(f"{HEADER_KEYCODES} is not installed here")
+        header = header_key_codes()
+        missing = sorted(name for name, sources in _KEYCODE_SOURCES.items()
+                         if any(source not in header for source in sources))
+        self.assertEqual(missing, [], f"not in {HEADER_KEYCODES}")
+        for name, sources in _KEYCODE_SOURCES.items():
+            self.assertEqual(evdev.KEYCODES[name], tuple(header[source] for source in sources), name)
+
+    def test_the_table_and_the_map_agree_both_ways(self):
+        self.assertEqual(sorted(evdev.KEYCODES), sorted(_KEYCODE_SOURCES))
+        for name, codes in evdev.KEYCODES.items():
+            self.assertTrue(codes, name)
+            self.assertTrue(all(isinstance(code, int) and 0 < code <= evdev.KEY_MAX for code in codes),
+                            name)
+
+    def test_the_table_covers_the_core_vocabulary_and_nothing_else(self):
+        """Both ways: every key `parse_chord` can emit has a code, and every code is such a key."""
+        names = set(evdev.KEYCODES)
+        for modifier in core._MODIFIERS.values():
+            self.assertIn(modifier, names, modifier)
+            self.assertEqual(len(evdev.KEYCODES[modifier]), 2, f"{modifier}: left and right")
+        for letter in string.ascii_uppercase:
+            self.assertIn(letter, names, letter)
+        for digit in string.digits:
+            self.assertIn(digit, names, digit)
+        for number in range(1, 25):
+            self.assertIn(f"F{number}", names, number)
+            self.assertTrue(core.is_solo_key(f"F{number}"))
+        for named in core._NAMED_KEYS:
+            canonical = core.parse_chord(f"Ctrl+{named}")[-1]
+            self.assertIn(canonical, names, named)
+        for name in names:
+            if name in core._MODIFIERS.values() or name in string.ascii_uppercase \
+                    or name in string.digits:
+                continue
+            self.assertEqual(core.parse_chord(f"Ctrl+{name}")[-1], name, name)
+
+    def test_modifiers_are_a_group_and_the_key_is_last(self):
+        groups = evdev.chord_codes(("Meta", "Alt", "D"))
+        self.assertEqual(groups, (frozenset({125, 126}), frozenset({56, 100}), frozenset({32})))
+        self.assertEqual(evdev.chord_codes(("F8",)), (frozenset({66}),))
+        self.assertEqual(evdev.chord_codes(("Shift", "Print")), (frozenset({42, 54}),
+                                                                 frozenset({99})))
+
+    def test_an_unknown_key_is_a_clear_error(self):
+        for chord in ((), ("Hyper",), ("Meta",), ("D", "Meta"), ("Ctrl", "Hyper")):
+            with self.assertRaises(ValueError, msg=chord) as caught:
+                evdev.chord_codes(chord)
+            self.assertTrue(str(caught.exception), chord)
+
+    def test_the_struct_size_and_the_grab_number(self):
+        self.assertIn(evdev.EVENT_SIZE, (16, 24))
+        self.assertEqual(struct.calcsize(evdev.EVENT_FORMAT), evdev.EVENT_SIZE)
+        self.assertEqual(evdev.EVIOCGRAB, 0x40044590)
+        self.assertEqual(evdev.EVIOCGNAME & 0xFF, 0x06)
+        self.assertEqual(evdev.eviocgbit(1, 96) & 0xFF, 0x21)
+
+
+class ChordMatcherTests(unittest.TestCase):
+    """The chord state machine, driven exactly as the listener drives it (no device, no thread)."""
+
+    DOWN, UP, REPEAT = 1, 0, 2
+
+    def setUp(self):
+        self.matcher = evdev.ChordMatcher({"dictate": ("Meta", "Alt", "D"),
+                                           "translate": ("Ctrl", "Alt", "T")})
+
+    def feed(self, device, code, value):
+        return self.matcher.feed(device, evdev.EV_KEY, code, value)
+
+    def arm(self, device="kbd", codes=(125, 56, 32)):
+        events = []
+        for code in codes:
+            events += self.feed(device, code, self.DOWN)
+        return events
+
+    def kinds(self, events):
+        return [event.kind for event in events]
+
+    def test_press_then_release(self):
+        events = self.arm()
+        self.assertEqual(self.kinds(events), ["press"])
+        self.assertEqual(events[0].name, "dictate")
+        self.assertEqual(self.matcher.active, "dictate")
+        released = self.feed("kbd", 32, self.UP)
+        self.assertEqual(self.kinds(released), ["release"])
+        self.assertIsNone(self.matcher.active)
+
+    def test_the_modifier_order_does_not_matter(self):
+        for order in ((125, 56, 32), (56, 32, 125), (32, 125, 56), (126, 100, 32)):
+            matcher = evdev.ChordMatcher({"dictate": ("Meta", "Alt", "D")})
+            events = []
+            for code in order:
+                events += matcher.feed("kbd", evdev.EV_KEY, code, 1)
+            self.assertEqual([event.kind for event in events], ["press"], order)
+
+    def test_autorepeat_is_ignored(self):
+        self.arm()
+        self.assertEqual(self.feed("kbd", 32, self.REPEAT), [])
+        self.assertEqual(self.kinds(self.feed("kbd", 32, self.UP)), ["release"])
+
+    def test_a_modifier_release_never_stops_the_take(self):
+        self.arm()
+        self.assertEqual(self.feed("kbd", 125, self.UP), [])
+        self.assertEqual(self.feed("kbd", 56, self.UP), [])
+        self.assertEqual(self.matcher.active, "dictate")
+        self.assertEqual(self.kinds(self.feed("kbd", 32, self.UP)), ["release"])
+
+    def test_the_main_key_stops_exactly_once(self):
+        self.arm()
+        self.assertEqual(self.kinds(self.feed("kbd", 32, self.UP)), ["release"])
+        self.assertEqual(self.feed("kbd", 32, self.UP), [])
+        self.assertEqual(self.feed("kbd", 32, self.UP), [])
+
+    def test_one_keystroke_reported_by_two_devices_is_one_press(self):
+        self.assertEqual(self.feed("event9", 125, self.DOWN), [])
+        self.assertEqual(self.feed("event10", 125, self.DOWN), [])
+        self.assertEqual(self.feed("event9", 56, self.DOWN), [])
+        self.assertEqual(self.feed("event10", 56, self.DOWN), [])
+        self.assertEqual(self.kinds(self.feed("event9", 32, self.DOWN)), ["press"])
+        self.assertEqual(self.feed("event10", 32, self.DOWN), [])          # the duplicate
+        self.assertEqual(self.feed("event9", 32, self.UP), [])             # still held on event10
+        self.assertEqual(self.kinds(self.feed("event10", 32, self.UP)), ["release"])
+
+    def test_a_device_that_vanishes_mid_take_releases_the_chord(self):
+        self.arm("kbd")
+        events = self.matcher.drop("kbd")
+        self.assertEqual([event.kind for event in events], ["release"])
+        self.assertEqual(events[0].reason, "enod")
+        self.assertIsNone(self.matcher.active)
+
+    def test_a_device_that_vanishes_without_the_chord_changes_nothing(self):
+        self.assertEqual(self.matcher.drop("kbd"), [])
+
+    def test_syn_dropped_flushes_the_held_state_and_releases(self):
+        self.arm()
+        events = self.matcher.feed("kbd", evdev.EV_SYN, evdev.SYN_DROPPED, 0)
+        self.assertEqual([event.kind for event in events], ["release"])
+        self.assertEqual(events[0].reason, "syn-dropped")
+        self.assertEqual(self.matcher.held, {})
+        self.assertEqual(self.matcher._latched, set())
+        # and the same chord works again afterwards
+        self.assertEqual(self.kinds(self.arm()), ["press"])
+
+    def test_recover_catches_a_missed_key_up(self):
+        self.arm()
+        del self.matcher.held[32]                    # the key-up never arrived
+        events = self.matcher.recover(time.monotonic())
+        self.assertEqual([event.kind for event in events], ["release"])
+        self.assertEqual(events[0].reason, "missed-up")
+        self.assertIsNone(self.matcher.active)
+        self.assertEqual(self.matcher.recover(time.monotonic()), [])
+
+    def test_recover_leaves_a_live_chord_alone(self):
+        self.arm()
+        self.assertEqual(self.matcher.recover(time.monotonic()), [])
+        self.assertEqual(self.matcher.active, "dictate")
+
+    def test_the_latch_prevents_a_second_take_while_the_chord_is_held(self):
+        self.arm()
+        self.assertEqual(self.kinds(self.feed("kbd", 32, self.UP)), ["release"])
+        # the modifiers are still down: the chord must not fire again from a re-press of the key
+        self.assertEqual(self.feed("kbd", 32, self.DOWN), [])
+        self.assertIsNone(self.matcher.active)
+        self.assertEqual(self.feed("kbd", 32, self.UP), [])
+        self.assertEqual(self.feed("kbd", 56, self.UP), [])
+        self.assertEqual(self.feed("kbd", 125, self.UP), [])              # all keys up: latch clears
+        self.assertEqual(self.matcher._latched, set())
+        self.assertEqual(self.kinds(self.arm()), ["press"])
+
+    def test_one_binding_at_a_time(self):
+        events = self.arm(codes=(97, 100, 20))                            # Ctrl+Alt+T
+        self.assertEqual([event.name for event in events], ["translate"])
+        self.assertEqual(self.feed("kbd", 20, self.UP)[0].name, "translate")
+        self.assertEqual(self.feed("kbd", 97, self.UP), [])
+        self.assertEqual(self.feed("kbd", 100, self.UP), [])
+        self.assertEqual([event.name for event in self.arm()], ["dictate"])
+
+    def test_the_other_chord_fires_while_the_first_is_still_latched(self):
+        """The latch is per chord: a slow modifier release from the dictate take must not eat translate."""
+        self.assertEqual(self.kinds(self.arm()), ["press"])               # Meta+Alt+D fires
+        self.assertEqual(self.kinds(self.feed("kbd", 32, self.UP)), ["release"])
+        # Meta (125) and Alt (56) are still down, and the listener is still latched on dictate.
+        self.assertEqual(self.matcher._latched, {"dictate"})
+        self.assertEqual(self.feed("kbd", 29, self.DOWN), [])             # + Ctrl
+        fired = self.feed("kbd", 20, self.DOWN)                           # + T = Meta+Ctrl+Alt+T
+        self.assertEqual([(event.kind, event.name) for event in fired], [("press", "translate")])
+        # Both are latched now: neither can re-fire until its own keys are up.
+        self.assertEqual(self.matcher._latched, {"dictate", "translate"})
+        self.assertEqual(self.feed("kbd", 32, self.DOWN), [])
+        self.assertEqual(self.feed("kbd", 32, self.UP), [])
+        self.assertEqual(self.kinds(self.feed("kbd", 20, self.UP)), ["release"])
+        for code in (125, 56, 29):
+            self.assertEqual(self.feed("kbd", code, self.UP), [])
+        self.assertEqual(self.matcher._latched, set())
+        self.assertEqual(self.kinds(self.arm()), ["press"])
+
+    def test_the_more_specific_chord_wins(self):
+        matcher = evdev.ChordMatcher({"dictate": ("Meta", "D"), "translate": ("Ctrl", "Meta", "D")})
+        events = []
+        for code in (125, 29, 32):
+            events += matcher.feed("kbd", evdev.EV_KEY, code, 1)
+        self.assertEqual([event.name for event in events], ["translate"])
+
+    def test_a_chord_needs_a_binding(self):
+        with self.assertRaises(ValueError):
+            evdev.ChordMatcher({})
+
+    def test_other_event_types_are_ignored(self):
+        self.assertEqual(self.feed("kbd", 32, self.DOWN), [])
+        self.assertEqual(self.matcher.feed("kbd", 0x02, 32, 1), [])        # EV_REL
+        self.assertEqual(self.matcher.feed("kbd", evdev.EV_SYN, 0, 0), [])  # SYN_REPORT
+
+
+class FakeInputs:
+    """Patch `dictate_evdev`'s four seams with real pipes, so the listener's select loop is real.
+
+    Nothing here opens `/dev/input`: `_glob` lists made-up paths, `_open` returns a pipe's read end and
+    `_ioctl` answers the capability bits a keyboard would.
+    """
+
+    def __init__(self, count: int = 1, deny: bool = False):
+        self.paths = [f"/nowhere/input/event{index}" for index in range(count)]
+        self.pipes = {}
+        self.opens = []
+        self.ioctls = []
+        self.globs = []
+        self.deny = deny
+        self.read_error = None          # an errno for _read to raise instead of reading
+        self.saved = None
+        for path in self.paths:
+            self.pipes[path] = os.pipe()
+            os.set_blocking(self.pipes[path][0], False)
+
+    # -- seams -------------------------------------------------------------------
+    def open(self, path, flags):
+        self.opens.append((path, flags))
+        if self.deny:
+            raise PermissionError(13, "Permission denied", path)
+        read_fd, _write_fd = self.pipes[path]
+        return os.dup(read_fd)                      # a fresh fd per open, like the kernel
+
+    def ioctl(self, fd, request, buffer):
+        self.ioctls.append((fd, request))
+        if request == evdev.EVIOCGNAME:
+            buffer[:8] = b"Fake KB\0"
+        elif request == evdev.eviocgbit(0, evdev._EV_BIT_LEN):
+            buffer[evdev.EV_KEY >> 3] |= 1 << (evdev.EV_KEY & 7)
+        elif request == evdev.eviocgbit(evdev.EV_KEY, evdev._KEY_BIT_LEN):
+            for code in (30, 44, 28):               # KEY_A, KEY_Z, KEY_ENTER
+                buffer[code >> 3] |= 1 << (code & 7)
+        elif request == evdev.EVIOCGVERSION:
+            buffer[:4] = (1 << 16).to_bytes(4, "little")
+        return buffer
+
+    def read(self, fd, size):
+        if self.read_error is not None:
+            raise OSError(self.read_error, os.strerror(self.read_error))
+        return os.read(fd, size)
+
+    def glob(self, pattern):
+        self.globs.append(pattern)
+        return list(self.paths)
+
+    # -- lifecycle ---------------------------------------------------------------
+    def install(self, test):
+        self.saved = (evdev._open, evdev._ioctl, evdev._read, evdev._glob)
+        evdev._open, evdev._ioctl, evdev._read, evdev._glob = (
+            self.open, self.ioctl, self.read, self.glob)
+        test.addCleanup(self.restore)
+
+    def restore(self):
+        (evdev._open, evdev._ioctl, evdev._read, evdev._glob) = self.saved
+        for read_fd, write_fd in self.pipes.values():
+            for fd in (read_fd, write_fd):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    # -- driving -----------------------------------------------------------------
+    def write(self, type_, code, value, path=None):
+        os.write(self.pipes[path or self.paths[0]][1],
+                 struct.pack(evdev.EVENT_FORMAT, 0, 0, type_, code, value))
+
+    def key(self, code, value, path=None):
+        self.write(evdev.EV_KEY, code, value, path)
+
+    def add_path(self, path: str):
+        self.pipes[path] = os.pipe()
+        os.set_blocking(self.pipes[path][0], False)
+        self.paths.append(path)
+        return path
+
+    def drop_path(self, path: str):
+        self.paths.remove(path)
+
+    def grabbed(self):
+        return [request for _fd, request in self.ioctls if request == evdev.EVIOCGRAB]
+
+
+def eventually(predicate, timeout: float = 3.0, interval: float = 0.02) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(interval)
+    return bool(predicate())
+
+
+class EvdevListenerTests(unittest.TestCase):
+    """The thread, the real select loop, partial reads, hotplug and a stop that always returns."""
+
+    def make(self, bindings=None, inputs=None, **kwargs):
+        fake = inputs if inputs is not None else FakeInputs()
+        fake.install(self)
+        events, logs = [], []
+        listener = evdev.EvdevListener(bindings or {"dictate": ("Meta", "Alt", "D")},
+                                       sink=events.extend, logger=logs.append,
+                                       tick=0.05, rescan=0.1, **kwargs)
+        self.addCleanup(listener.stop)
+        return fake, listener, events, logs
+
+    def test_the_chord_starts_and_stops_a_take(self):
+        fake, listener, events, logs = self.make()
+        self.assertEqual(listener.start(), 1)
+        fake.key(125, 1)
+        fake.key(56, 1)
+        fake.key(32, 1)
+        self.assertTrue(eventually(lambda: [event.kind for event in events] == ["press"]), logs)
+        fake.key(32, 0)
+        self.assertTrue(eventually(lambda: [event.kind for event in events] == ["press", "release"]),
+                        logs)
+        self.assertIn("hold: listening on", logs[0])
+
+    def test_an_event_split_across_two_reads_is_put_back_together(self):
+        fake, listener, events, logs = self.make()
+        listener.start()
+        payload = struct.pack(evdev.EVENT_FORMAT, 0, 0, evdev.EV_KEY, 32, 1)
+        fake.key(125, 1)
+        fake.key(56, 1)
+        os.write(fake.pipes[fake.paths[0]][1], payload[:7])
+        time.sleep(0.15)
+        self.assertEqual(events, [], "half an event must not be read as one")
+        os.write(fake.pipes[fake.paths[0]][1], payload[7:])
+        self.assertTrue(eventually(lambda: [event.kind for event in events] == ["press"]), logs)
+
+    def test_hotplug_adds_and_drops_a_device(self):
+        fake, listener, events, logs = self.make()
+        listener.start()
+        self.assertEqual(listener.device_count, 1)
+        fake.add_path("/nowhere/input/event9")
+        self.assertTrue(eventually(lambda: listener.device_count == 2), logs)
+        fake.key(125, 1, path="/nowhere/input/event9")
+        fake.key(56, 1, path="/nowhere/input/event9")
+        fake.key(32, 1, path="/nowhere/input/event9")
+        self.assertTrue(eventually(lambda: [event.kind for event in events] == ["press"]), logs)
+        fake.drop_path("/nowhere/input/event9")
+        self.assertTrue(eventually(lambda: listener.device_count == 1), logs)
+        self.assertTrue(eventually(lambda: [event.kind for event in events] == ["press", "release"]),
+                        logs)
+        self.assertEqual(events[-1].reason, "enod")
+
+    def test_a_device_error_releases_the_chord(self):
+        fake, listener, events, logs = self.make()
+        listener.start()
+        fake.key(125, 1)
+        fake.key(56, 1)
+        fake.key(32, 1)
+        self.assertTrue(eventually(lambda: len(events) == 1), logs)
+        fake.read_error = 19                                     # ENODEV
+        fake.key(0, 1)                                           # the HUP a removed device gives
+        self.assertTrue(eventually(lambda: len(events) == 2), logs)
+        self.assertEqual((events[-1].kind, events[-1].reason), ("release", "enod"))
+
+    def test_stop_returns_at_once(self):
+        fake, listener, events, logs = self.make()
+        listener.start()
+        self.assertTrue(listener.running)
+        started = time.monotonic()
+        listener.stop()
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertFalse(listener.running)
+        self.assertEqual(listener.device_count, 0)
+
+    def test_stop_before_start_is_harmless(self):
+        _fake, listener, _events, _logs = self.make()
+        listener.stop()
+        listener.stop()
+        self.assertFalse(listener.running)
+
+    def test_no_grab_and_only_read_only_opens(self):
+        fake, listener, _events, _logs = self.make()
+        listener.start()
+        fake.key(125, 1)
+        time.sleep(0.1)
+        listener.stop()
+        self.assertEqual(fake.grabbed(), [], "EVIOCGRAB would take the keys from the focused app")
+        self.assertTrue(fake.opens)
+        for path, flags in fake.opens:
+            self.assertEqual(flags & (os.O_WRONLY | os.O_RDWR), 0, (path, flags))
+            self.assertTrue(flags & os.O_NONBLOCK, (path, flags))
+            self.assertTrue(flags & os.O_CLOEXEC, (path, flags))
+        self.assertTrue(all(not path.startswith("/dev/input") for path in [p for p, _f in fake.opens]))
+        self.assertNotIn(evdev.EVIOCGRAB, [request for _fd, request in fake.ioctls])
+
+    def test_no_keyboard_is_an_explicit_error(self):
+        fake = FakeInputs(count=0)
+        fake.install(self)
+        listener = evdev.EvdevListener({"dictate": ("Meta", "Alt", "D")}, sink=lambda _e: None)
+        with self.assertRaises(evdev.EvdevError) as caught:
+            listener.start()
+        self.assertEqual(caught.exception.kind, "failed")
+        self.assertIn("no keyboard", str(caught.exception))
+
+    def test_no_permission_is_its_own_error(self):
+        fake = FakeInputs(count=1, deny=True)
+        fake.install(self)
+        listener = evdev.EvdevListener({"dictate": ("Meta", "Alt", "D")}, sink=lambda _e: None)
+        with self.assertRaises(evdev.EvdevError) as caught:
+            listener.start()
+        self.assertEqual(caught.exception.kind, "no-permission")
+        self.assertIn("input group", str(caught.exception))
+
+    def test_a_failing_sink_is_logged_and_the_listener_keeps_going(self):
+        fake, listener, _events, logs = self.make()
+
+        def broken(_events):
+            raise RuntimeError("boom")
+
+        listener.sink = broken
+        listener.start()
+        fake.key(125, 1)
+        fake.key(56, 1)
+        fake.key(32, 1)
+        self.assertTrue(eventually(lambda: any("the event sink failed" in line for line in logs)),
+                        logs)
+        self.assertTrue(listener.running)
+
+
+class ShortcutStateFileTests(SandboxCase):
+    """`shortcuts.json` and `listener.json`: 0600, atomic, and never a reason to crash."""
+
+    def test_absent_shortcuts_json_means_toggle(self):
+        state = core.read_shortcuts_state()
+        self.assertEqual(state["mode"], "toggle")
+        self.assertEqual(state["chords"], {})
+
+    def test_a_written_file_round_trips(self):
+        path = core.shortcuts_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"mode": "hold", "requested": "hold",
+                       "chords": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"},
+                       "hold_available": True, "written_at": 12.5}, handle)
+        state = core.read_shortcuts_state()
+        self.assertEqual(state["mode"], "hold")
+        self.assertTrue(state["hold_available"])
+        self.assertEqual(state["chords"], {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"})
+        self.assertEqual(state["written_at"], 12.5)
+
+    def test_a_broken_file_never_takes_the_shortcut_away(self):
+        path = core.shortcuts_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        for raw in ("", "{", "[]", '{"mode": "HOLD"', '{"mode": "weird", "chords": {"d": 1}}'):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(raw)
+            state = core.read_shortcuts_state()
+            self.assertEqual(state["mode"], "toggle", raw)
+            self.assertEqual(state["chords"], {}, raw)
+
+    def test_requested_defaults_to_the_mode(self):
+        path = core.shortcuts_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"mode": "hold"}, handle)
+        self.assertEqual(core.read_shortcuts_state()["requested"], "hold")
+
+    def test_listener_json_is_private_atomic_and_complete(self):
+        path = core.write_listener_state({"state": "ready", "devices": 3, "reason": "",
+                                          "pid": os.getpid(), "at": 7.0})
+        self.assertEqual(path, core.listener_state_path())
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual(data, {"state": "ready", "devices": 3, "reason": "", "pid": os.getpid(),
+                                "at": 7.0})
+        core.write_listener_state({"state": "off", "reason": "  toggle\n mode  "})
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual((data["state"], data["reason"]), ("off", "toggle mode"))
+        self.assertGreater(data["at"], 0)
+        leftovers = [name for name in os.listdir(os.path.dirname(path)) if name.endswith(".tmp")]
+        self.assertEqual(leftovers, [])
+
+    def test_an_unknown_listener_state_is_refused(self):
+        with self.assertRaises(ValueError):
+            core.write_listener_state({"state": "almost"})
+
+    def test_post_dictate_action_talks_to_the_app(self):
+        fake = core.FakeApp()
+        fake.start()
+        self.addCleanup(fake.stop)
+        config = self.make_config(fake.url, password="s3cret")
+        self.assertTrue(core.post_dictate_action({"state": "ready", "devices": 2}, config))
+        request = fake.requests[-1]
+        self.assertEqual(request["path"], core.DICTATE_ACTION_PATH)
+        self.assertEqual(request["headers"]["authorization"], "Bearer s3cret")
+        self.assertEqual(json.loads(request["body"]), {"state": "ready", "devices": 2})
+        fake.code = 503
+        self.assertFalse(core.post_dictate_action({"state": "ready"}, config))
+
+    def test_post_dictate_action_survives_an_unreachable_app(self):
+        config = self.make_config(core.closed_port_url())
+        self.assertFalse(core.post_dictate_action({"state": "ready"}, config))
+
+
+class FakeEvdevListener:
+    """The listener's surface as the app uses it (no thread, no device)."""
+
+    instances = []
+
+    def __init__(self, bindings, sink, logger=None, **_kwargs):
+        self.bindings = bindings
+        self.sink = sink
+        self.logger = logger
+        self.started = 0
+        self.stopped = 0
+        FakeEvdevListener.instances.append(self)
+
+    def start(self):
+        if FakeEvdevListener.fail is not None:
+            raise FakeEvdevListener.fail
+        self.started += 1
+        return 2
+
+    def stop(self):
+        self.stopped += 1
+
+
+FakeEvdevListener.fail = None
+
+
+class FakeEvdevModule:
+    """`dictate_evdev` as the app imports it — the real exception class, a recording listener."""
+
+    EvdevError = evdev.EvdevError
+    EvdevListener = FakeEvdevListener
+
+
+class HoldAppTests(unittest.TestCase):
+    """The app's hold-to-talk wiring, driven on a real DictateApp with a fake listener."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import gi                                    # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("PyGObject is not installed — the app module needs GTK3")
+        cls.app = app_module()
+
+    def setUp(self):
+        self._sandbox = core.sandbox()
+        self.box = self._sandbox.__enter__()
+        FakeEvdevListener.instances = []
+        FakeEvdevListener.fail = None
+
+    def tearDown(self):
+        FakeEvdevListener.fail = None
+        self._sandbox.__exit__(None, None, None)
+
+    def make_app(self):
+        instance = self.app.DictateApp([])
+        instance.config = core.Config(app_url="http://127.0.0.1:8010", exists=True)
+        instance.config.save()
+        instance.no_pill = True
+        instance._evdev_module = FakeEvdevModule()
+        instance.started, instance.stopped, instance.notified = [], 0, []
+        instance._notify = lambda body, *_a, **_k: instance.notified.append(body)
+
+        def start_take(mode="dictate"):
+            instance.started.append(mode)
+            instance.state = "listening"
+
+        def stop_take(limit=False):
+            instance.stopped += 1
+            instance.state = "transcribing"
+
+        instance.start_take = start_take
+        instance.stop_take = stop_take
+        return instance
+
+    def write_shortcuts(self, mode="hold", dictate="Meta+Alt+D", translate="Meta+Alt+T",
+                        hold_available=True):
+        path = core.shortcuts_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        payload = {"mode": mode, "requested": mode, "hold_available": hold_available,
+                   "written_at": time.time(), "chords": {}}
+        if dictate:
+            payload["chords"]["dictate"] = dictate
+        if translate:
+            payload["chords"]["translate"] = translate
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+        return path
+
+    def listener_state(self):
+        with open(core.listener_state_path(), encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def event(self, kind, name="dictate"):
+        return evdev.Event(kind, name, "test")
+
+    # -- the mode ----------------------------------------------------------------
+    def test_first_actions_starts_the_listener_and_the_watch(self):
+        app = self.make_app()
+        self.write_shortcuts()
+        app.show_idle_bubble = lambda: False
+        app._paste_open_async = lambda *_a, **_k: False
+        app._first_actions()
+        self.assertEqual(len(FakeEvdevListener.instances), 1)
+        self.assertIsNotNone(app._shortcuts_source)
+        app._cleanup_runtime()
+        self.assertEqual(FakeEvdevListener.instances[0].stopped, 1)
+        self.assertIsNone(app._shortcuts_source)
+
+    def test_first_actions_in_toggle_mode_starts_nothing(self):
+        app = self.make_app()
+        self.write_shortcuts(mode="toggle")
+        app.show_idle_bubble = lambda: False
+        app._paste_open_async = lambda *_a, **_k: False
+        app._first_actions()
+        self.assertEqual(FakeEvdevListener.instances, [])
+        app._cleanup_runtime()
+
+    def test_toggle_mode_never_starts_the_listener(self):
+        app = self.make_app()
+        self.write_shortcuts(mode="toggle")
+        app._watch_shortcuts()
+        self.assertEqual(FakeEvdevListener.instances, [])
+        self.assertEqual(self.listener_state()["state"], "off")
+
+    def test_hold_mode_starts_the_listener_with_both_chords(self):
+        app = self.make_app()
+        self.write_shortcuts()
+        app._watch_shortcuts()
+        self.assertEqual(len(FakeEvdevListener.instances), 1)
+        listener = FakeEvdevListener.instances[0]
+        self.assertEqual(listener.started, 1)
+        self.assertEqual(listener.bindings, {"dictate": ("Meta", "Alt", "D"),
+                                             "translate": ("Meta", "Alt", "T")})
+        state = self.listener_state()
+        self.assertEqual((state["state"], state["devices"], state["pid"]),
+                         ("ready", 2, os.getpid()))
+
+    def test_no_permission_is_reported_and_nothing_runs(self):
+        app = self.make_app()
+        FakeEvdevListener.fail = evdev.EvdevError("no-permission", "the user is not in input")
+        self.write_shortcuts()
+        app._watch_shortcuts()
+        state = self.listener_state()
+        self.assertEqual(state["state"], "no-permission")
+        self.assertIn("input", state["reason"])
+        self.assertIsNone(app.listener)
+
+    def test_an_unusable_chord_is_reported_instead_of_starting(self):
+        app = self.make_app()
+        self.write_shortcuts(dictate="Meta+Hyper")
+        app._watch_shortcuts()
+        state = self.listener_state()
+        self.assertEqual(state["state"], "failed")
+        self.assertIn("not usable", state["reason"])
+        self.assertEqual(FakeEvdevListener.instances, [])
+
+    def test_a_missing_module_leaves_a_toggle(self):
+        app = self.make_app()
+        app._evdev_module = None
+        app._evdev_import_failed = True
+        self.write_shortcuts()
+        app._watch_shortcuts()
+        self.assertEqual(self.listener_state()["state"], "failed")
+        self.assertIsNone(app.listener)
+
+    def test_a_changed_mode_stops_the_listener_without_a_restart(self):
+        app = self.make_app()
+        self.write_shortcuts()
+        app._watch_shortcuts()
+        listener = FakeEvdevListener.instances[0]
+        self.write_shortcuts(mode="toggle")
+        app._watch_shortcuts()
+        self.assertEqual(listener.stopped, 1)
+        self.assertIsNone(app.listener)
+        self.assertEqual(self.listener_state()["state"], "off")
+
+    def test_a_changed_chord_restarts_the_listener(self):
+        app = self.make_app()
+        self.write_shortcuts()
+        app._watch_shortcuts()
+        first = FakeEvdevListener.instances[0]
+        self.write_shortcuts(dictate="Ctrl+Shift+F9")
+        app._watch_shortcuts()
+        self.assertEqual(first.stopped, 1)
+        self.assertEqual(len(FakeEvdevListener.instances), 2)
+        self.assertEqual(FakeEvdevListener.instances[1].bindings["dictate"],
+                         ("Ctrl", "Shift", "F9"))
+
+    def test_an_unchanged_file_does_not_restart_anything(self):
+        app = self.make_app()
+        self.write_shortcuts()
+        app._watch_shortcuts()
+        for _ in range(3):
+            app._watch_shortcuts()
+        self.assertEqual(len(FakeEvdevListener.instances), 1)
+        self.assertEqual(FakeEvdevListener.instances[0].started, 1)
+
+    def test_a_failed_start_is_retried_after_the_retry_window(self):
+        app = self.make_app()
+        FakeEvdevListener.fail = evdev.EvdevError("no-permission", "the user is not in input")
+        self.write_shortcuts()
+        app._watch_shortcuts()
+        self.assertEqual(len(FakeEvdevListener.instances), 1)
+        app._watch_shortcuts()                            # inside the window: no new attempt
+        self.assertEqual(len(FakeEvdevListener.instances), 1)
+        self.assertIsNone(app.listener)
+        FakeEvdevListener.fail = None                     # the group was added / the keyboard plugged in
+        app._listener_retry_at = time.monotonic() - 1      # 30 s later
+        app._watch_shortcuts()
+        self.assertEqual(len(FakeEvdevListener.instances), 2)
+        self.assertIsNotNone(app.listener)
+        state = self.listener_state()
+        self.assertEqual((state["state"], state["devices"]), ("ready", 2))
+
+    def test_a_retry_that_fails_again_does_not_rewrite_listener_json(self):
+        app = self.make_app()
+        FakeEvdevListener.fail = evdev.EvdevError("no-permission", "the user is not in input")
+        self.write_shortcuts()
+        app._watch_shortcuts()
+        before = os.stat(core.listener_state_path()).st_mtime_ns
+        time.sleep(0.01)
+        app._listener_retry_at = time.monotonic() - 1
+        app._watch_shortcuts()
+        self.assertEqual(len(FakeEvdevListener.instances), 2, "the retry did run")
+        self.assertEqual(os.stat(core.listener_state_path()).st_mtime_ns, before,
+                         "the same sentence must not be rewritten every retry")
+
+    def test_a_change_mid_take_waits_for_the_take(self):
+        app = self.make_app()
+        self.write_shortcuts()
+        app._watch_shortcuts()
+        app._hold = "listener"
+        app.state = "listening"
+        self.write_shortcuts(dictate="Ctrl+Shift+F9")
+        app._watch_shortcuts()
+        self.assertEqual(len(FakeEvdevListener.instances), 1)
+        self.assertTrue(app._shortcuts_deferred)
+        app._hold = ""
+        app.state = "idle"
+        app._watch_shortcuts()
+        self.assertEqual(len(FakeEvdevListener.instances), 2)
+
+    # -- the chord's press and release -------------------------------------------
+    def test_the_press_starts_a_take_and_the_release_stops_it(self):
+        app = self.make_app()
+        app._listener_events([self.event("press")])
+        self.assertEqual(app.started, ["dictate"])
+        self.assertEqual(app._hold, "listener")
+        app._listener_events([self.event("release")])
+        self.assertEqual(app.stopped, 1)
+        self.assertEqual(app._hold, "")
+        app._listener_events([self.event("release")])            # a second release changes nothing
+        self.assertEqual(app.stopped, 1)
+
+    def test_the_translate_chord_uses_the_translate_mode(self):
+        app = self.make_app()
+        app._listener_events([self.event("press", "translate")])
+        self.assertEqual(app.started, ["translate"])
+
+    def test_a_press_outside_idle_is_ignored_and_its_release_consumed(self):
+        for state in ("listening", "transcribing", "limit-reached", "paste-waiting"):
+            app = self.make_app()
+            app.state = state
+            app._listener_events([self.event("press")])
+            self.assertEqual(app.started, [], state)
+            self.assertFalse(app._hold, state)
+            app._listener_events([self.event("release")])
+            self.assertEqual(app.stopped, 0, state)
+
+    def test_a_release_without_our_press_does_nothing(self):
+        app = self.make_app()
+        app.state = "listening"
+        app._hold = "bubble"
+        app._listener_events([self.event("release")])
+        self.assertEqual(app.stopped, 0)
+        self.assertEqual(app._hold, "bubble")
+
+    def test_a_failed_start_leaves_nothing_to_release(self):
+        app = self.make_app()
+        app.start_take = lambda mode="dictate": None                  # stays idle
+        app._listener_events([self.event("press")])
+        self.assertEqual(app._hold, "")
+        app._listener_events([self.event("release")])
+        self.assertEqual(app.stopped, 0)
+
+    def test_the_bubble_and_the_listener_do_not_steal_each_others_take(self):
+        app = self.make_app()
+        host = HoldHost()
+        self.app.DictateApp.bubble_pressed(host)
+        self.assertEqual(host._hold, "bubble")
+        app._hold = "bubble"
+        app.state = "listening"
+        app._listener_events([self.event("press")])                 # ignored: not idle
+        self.assertEqual(app.started, [])
+        app._listener_events([self.event("release")])
+        self.assertEqual(app.stopped, 0)
+        app._hold = "listener"
+        self.app.DictateApp.bubble_released(host)
+        self.assertEqual(app._hold, "listener")
+
+    # -- quitting ----------------------------------------------------------------
+    def test_quitting_in_hold_mode_stops_the_listener_and_says_so(self):
+        app = self.make_app()
+        self.write_shortcuts()
+        app._watch_shortcuts()
+        listener = FakeEvdevListener.instances[0]
+        app.quit_app()
+        self.assertEqual(listener.stopped, 1)
+        self.assertIn("Dictation is off until Whisper Dictate starts again.", app.notified)
+        self.assertEqual(self.listener_state()["state"], "off")
+
+    def test_quitting_in_toggle_mode_sends_no_notification(self):
+        app = self.make_app()
+        self.write_shortcuts(mode="toggle")
+        app._watch_shortcuts()
+        app.quit_app()
+        self.assertEqual(app.notified, [])
+
+    def test_a_hold_mode_that_never_started_says_nothing_on_quit(self):
+        """The sentence is only true when the listener was really reading the keyboard."""
+        app = self.make_app()
+        FakeEvdevListener.fail = evdev.EvdevError("no-permission", "the user is not in input")
+        self.write_shortcuts()
+        app._watch_shortcuts()
+        self.assertEqual(app._shortcut_mode, "hold")
+        app.quit_app()
+        self.assertEqual(app.notified, [])
+
+
+class ListenerProbeTests(unittest.TestCase):
+    """`--listener-probe`: parsing and dispatch, with the device layer faked (never a real device)."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import gi                                    # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("PyGObject is not installed — the app module needs GTK3")
+        cls.app = app_module()
+
+    def setUp(self):
+        self._sandbox = core.sandbox()
+        self.box = self._sandbox.__enter__()
+
+    def tearDown(self):
+        self._sandbox.__exit__(None, None, None)
+
+    def test_the_flags_are_parsed(self):
+        args = self.app.parse_args(["--listener-probe", "--seconds", "3"])
+        self.assertTrue(args.listener_probe)
+        self.assertEqual(args.seconds, 3.0)
+        self.assertEqual(self.app.parse_args(["--listener-probe", "--seconds=1.5"]).seconds, 1.5)
+        self.assertEqual(self.app.parse_args(["--listener-probe"]).seconds, 0.0)
+
+    def test_a_bad_seconds_value_is_an_unknown_option(self):
+        args = self.app.parse_args(["--listener-probe", "--seconds", "soon"])
+        self.assertTrue(args.unknown)
+
+    def test_seconds_alone_is_a_usage_error(self):
+        self.assertEqual(self.app.main([APP_FILE, "--seconds", "2"]), core.EXIT_USAGE)
+
+    def test_the_probe_prints_the_chords_and_starts_no_take(self):
+        called = {}
+
+        def fake_probe(seconds, bindings):
+            called["seconds"], called["bindings"] = seconds, bindings
+            return 0
+
+        with mock.patch.object(evdev, "probe", fake_probe), \
+                mock.patch.object(sys, "stdout", io.StringIO()), \
+                mock.patch.object(sys, "stderr", io.StringIO()):
+            code = self.app.main([APP_FILE, "--listener-probe", "--seconds", "2"])
+        self.assertEqual(code, core.EXIT_OK)
+        self.assertEqual(called["seconds"], 2.0)
+        self.assertEqual(called["bindings"], {"dictate": ("Meta", "Alt", "D"),
+                                              "translate": ("Meta", "Alt", "T")})
+        self.assertFalse(os.path.exists(core.pid_path()), "the probe must not touch the live app")
+
+    def test_a_hold_chord_from_shortcuts_json_is_the_one_watched(self):
+        path = core.shortcuts_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"mode": "hold", "chords": {"dictate": "Ctrl+F9",
+                                                  "translate": "Meta+Alt+T"}}, handle)
+        called = {}
+        with mock.patch.object(evdev, "probe",
+                               lambda seconds, bindings: called.update(bindings=bindings) or 0), \
+                mock.patch.object(sys, "stdout", io.StringIO()), \
+                mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(self.app.main([APP_FILE, "--listener-probe"]), core.EXIT_OK)
+        self.assertEqual(called["bindings"]["dictate"], ("Ctrl", "F9"))
 
 
 if __name__ == "__main__":

@@ -48,6 +48,7 @@ dictate/linux/whisper-dictate --quit
 
 Arguments: `--toggle`, `--translate`, `--cancel`, `--settings`, `--quit`, `--no-pill` (tray +
 notifications only), `--self-test` (fake-driven engine and socket checks, no display needed),
+`--listener-probe [--seconds N]` (the keyboards hold mode reads; see *Hold to talk* below),
 `--portal-test [--restore] [--no-paste]` (the KDE portal spike below), `--version`.
 
 - **No focus, always on top.** GTK3 toplevel launched with `GDK_BACKEND=x11` (the Wayland session runs
@@ -64,8 +65,9 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   re-maps it itself: the take's tick during a take, a 2 s watch at rest. It logs `pill window
   recreated` / `pill window re-shown` (one line per repair attempt, at most every 2 s, so a window
   that cannot be recovered never floods the log). A KDE `.desktop` shortcut only reports the
-  key *press*, so holding the shortcut cannot work; the bubble
-  is the hold-to-talk surface instead. Press starts a take (in the tray's translate mode when that is
+  key *press*, so in **toggle** mode holding the shortcut cannot work and the bubble
+  is the hold-to-talk surface instead; **hold** mode reads the keyboard itself so the chord's release
+  ends the take (see *Hold to talk* below). Press starts a take (in the tray's translate mode when that is
   on), release stops and transcribes; if the take already ended (silence auto-stop, the 300 s limit,
   cancel) the release does nothing. Tooltip `Hold to dictate`. `SHOW_MIC_BUBBLE=off` (Settings →
   Dictation → Mic bubble) keeps the old behaviour for the idle state: no window until a take starts.
@@ -140,7 +142,10 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
 - **Not verified yet:** a real press by the owner of a *changed* KDE shortcut (a synthetic `xdotool` F8 take
   plus the KGlobalAccel read-back proved the rebind here), a real microphone take through the pill, holding the
   bubble on the real session (its press/release and the collapse back; the sizes it asks for and the
-  post-map retry are covered headlessly, the actual KWin geometry is not), the silence auto-stop on real
+  post-map retry are covered headlessly, the actual KWin geometry is not), a real hold of the shortcut
+  in hold mode (the listener reads this box's keyboards — 10 pass the "is it a keyboard" test — but
+  whether the NuPhy reports one keystroke twice and the KWin hold/release timing still need the owner's
+  own press; nothing in the test suite opens `/dev/input`), the silence auto-stop on real
   speech and room noise, the real `/v1/text/translate` endpoint and text model, and the visual look on
   the KDE panel/desktop — all of that needs the owner's desktop.
 - **Tests:** `python3 -I dictate/linux/test_whisper_dictate.py` — no display, mic, app or Docker (temp
@@ -154,7 +159,13 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   the bubble/hold decisions (press starts, release stops, release after an auto-stop is a no-op, hidden
   when the setting is off), the quiet countdown's copy and its tick, the socket verbs (including stale-socket takeover and second-instance
   forwarding), the installed-layout resolver, the icon fallback, log hygiene and the typing chain
-  (`wtype` → `xdotool` → clipboard/Ctrl+V, with fake helpers and `DISPLAY` cleared).
+  (`wtype` → `xdotool` → clipboard/Ctrl+V, with fake helpers and `DISPLAY` cleared). Hold to talk is
+  covered without a device: the key table is checked against `/usr/include/linux/input-event-codes.h`
+  and against `parse_chord`'s own vocabulary both ways, the chord rules (autorepeat, a modifier released
+  first, one release per take, one keystroke reported by two devices, a vanished device, `SYN_DROPPED`,
+  a missed key-up, the latch, two chords) are driven through the matcher, and the listener runs over real
+  pipes with its four device seams patched — so the select loop, partial reads, hotplug, `stop()` under a
+  second and "no `EVIOCGRAB`, every open `O_RDONLY`" are real checks with `/dev/input` never opened.
   The GTK windows are constructed in a **headless Broadway child process** (`broadwayd`, no X/Wayland,
   the child refuses to draw if GTK opens anything but Broadway): it checks that the bubble's disc and
   mic glyph keep their contrast in a light and a dark theme (and fall back to a dark disc with a light
@@ -166,6 +177,66 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   form round-trip survives Save. The real KWin geometry and the look under
   the owner's Plasma theme still need the desktop session; `whisper-dictate --self-test` additionally
   runs the fake-driven engine sequence from the app itself.
+
+## Hold to talk (the shortcut's own release)
+
+KDE reports only the key **press** of a global shortcut, so "hold the shortcut, speak, let go" cannot be
+built on KGlobalAccel. In **hold** mode the app therefore reads the keyboard itself: a thread inside the
+same `whisper-dictate` process opens `/dev/input/event*` (pure stdlib — `struct`/`fcntl`/`select`, no
+`python-evdev`, no root, no systemd, no uinput, no udev rule, no second daemon) and ends the take on the
+**main key's release**. Toggle is the default and is byte-for-byte what it was; hold mode is switched on
+by the mode in `shortcuts.json` (`dictate/linux/dictate_evdev.py` is the listener; writing that file —
+the installer step, the KDE chord hand-over and the Settings row — is the next stage, C2. Until it
+lands, nothing writes `shortcuts.json` and every install keeps behaving as a toggle).
+
+- **Where the choice lives:** `~/.local/state/whisper-asr/shortcuts.json`, written by
+  `worker/dictate-install.sh` (stage C2) — `{mode: "toggle"|"hold", requested, chords: {dictate,
+  translate}, hold_available, written_at}`. It is not in `dictate.conf`: the web card runs inside the
+  app's container and cannot write host config, and a shell rewrite of the 0600 config (it holds the
+  password) is risk with no gain. The app re-reads the file every 2 s, so a change applies without a
+  restart (a change made *during* a take waits for that take to end). A missing, truncated or unknown
+  file means `toggle` — never a chord that is held by neither KDE nor this app. **Do not hand-write this
+  file yet:** until stage C2 hands the chord over (KDE's hidden entries drop their `X-KDE-Shortcuts` and
+  the listener owns the key), KDE still owns it — setting `hold` by hand would leave KDE's press firing
+  `whisper-dictate --toggle` *and* the listener starting a take, and the two would race.
+- **The permission, and what it means.** `/dev/input/event*` is `0660 root:input`, so the user must be in
+  the **`input`** group (`sudo usermod -aG input "$USER"`, then log out and back in — a group change
+  applies to new sessions only). Be clear about the cost: a process that can read evdev can see **every
+  keystroke of every application**, including passwords typed elsewhere. That is why it is only ever
+  done in hold mode, by the app you installed, on your own machine. If no keyboard can be opened the
+  listener reports `no-permission` and nothing is read, and the log says to add the group.
+- **No grab, so nothing is swallowed.** `EVIOCGRAB` is never called (the module's tests assert the ioctl
+  recorder never sees `0x40044590`). Reading an evdev device does not consume events for anyone else:
+  the chord keys still reach the focused window, and an ordinary `D` still types a `D`. The chord is a
+  shortcut — the same modifiers still work in other apps while it is held.
+- **The chord must not be a plain letter.** A bare letter or digit would type into the window you are
+  in, so `parse_chord` refuses it (only `F1`–`F24`, `Print`, `Pause` and `ScrollLock` work alone). Hold
+  mode uses the same chords as toggle: `Meta+Alt+D` dictates, `Meta+Alt+T` translates.
+- **One chord key ends the take.** Every modifier plus the main key arm the chord, in any order; left and
+  right modifiers are the same key, and `Alt` also matches AltGr (as KDE does). Releasing a modifier
+  never stops a take — only the main key does — and each chord is latched until every one of its own keys
+  is up, so holding it never fires twice while a modifier still held from one take never blocks the other
+  chord. Autorepeat is ignored. If the kernel drops events (`SYN_DROPPED`)
+  the held state is flushed and an active take is stopped; if a device disappears (`ENODEV`) the take it
+  broke is stopped too. This box reports one keystroke on several interfaces at once (the NuPhy dongle on
+  two event nodes, three Razer dongles and a RustDesk virtual keyboard also pass the "is it a keyboard"
+  test), so a key is counted per device and a press only fires on 0 → 1 — one physical press is one take.
+- **Check it without dictating:** `whisper-dictate --listener-probe` lists the keyboards hold mode would
+  read; `--listener-probe --seconds 10` also prints every key event it sees (including the chord's
+  `press`/`release` verdict) for ten seconds. It starts no take and types nothing — but it prints every
+  key you press while it runs, so run it yourself and press nothing secret. No device is grabbed.
+- **Headless stays a toggle.** `dictate.sh` (SSH, a no-display fallback, the keyboard-shortcut entry on a
+  machine without the app) has no listener: a press starts, a press stops, exactly as before. Hold mode
+  needs the running app; KDE's press does nothing on its own in hold mode, which is why quitting says
+  `Dictation is off until Whisper Dictate starts again.`
+- **Verify / diagnose:** `whisper-dictate --self-test` includes the listener's pure checks (the chord
+  rules, and that nothing in it opens `/dev/input`); the key table against
+  `/usr/include/linux/input-event-codes.h` is checked by the test suite, not by `--self-test`. The app
+  writes `~/.local/state/whisper-asr/listener.json` (0600) on every start, stop and failure:
+  `{"state": "ready"|"off"|"no-permission"|"failed", "devices": N, "reason": "…", "pid": P, "at": T}`.
+  The log says `hold: the shortcut's release ends the take (N keyboard(s), …)` when it is live, and a
+  start that failed (no `input` group yet, no keyboard yet) is retried every 30 s on the same 2 s tick,
+  so fixing the permission or plugging a keyboard in needs no restart.
 
 ## Pasting on KDE Wayland (the Remote Desktop portal)
 
