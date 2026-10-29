@@ -230,13 +230,21 @@ by the mode in `shortcuts.json` — from **Settings → Shortcut → Shortcut mo
   mode uses the same chords as toggle: `Meta+Alt+D` dictates, `Meta+Alt+T` translates.
 - **One chord key ends the take.** Every modifier plus the main key arm the chord, in any order; left and
   right modifiers are the same key, and `Alt` also matches AltGr (as KDE does). Releasing a modifier
-  never stops a take — only the main key does — and each chord is latched until every one of its own keys
-  is up, so holding it never fires twice while a modifier still held from one take never blocks the other
-  chord. Autorepeat is ignored. If the kernel drops events (`SYN_DROPPED`)
+  never stops a take — only the main key does — and a chord stays latched only while its **main key** is
+  down: holding it never fires twice, a modifier still held from one take never blocks the other chord,
+  and a modifier whose key-up was lost cannot wedge the shortcut (the next press of the main key fires
+  again; before 2026-10-29 one missed modifier key-up left the chord dead until the app restarted).
+  Autorepeat is ignored. If the kernel drops events (`SYN_DROPPED`)
   the held state is flushed and an active take is stopped; if a device disappears (`ENODEV`) the take it
   broke is stopped too. This box reports one keystroke on several interfaces at once (the NuPhy dongle on
   two event nodes, three Razer dongles and a RustDesk virtual keyboard also pass the "is it a keyboard"
   test), so a key is counted per device and a press only fires on 0 → 1 — one physical press is one take.
+- **Every take ends ready for the next press.** A finished result (`Done`, `Copied`, `Nothing heard`, …) is
+  a pill message, not a state the app stays in: the message dwells, and the next chord press starts a new
+  take exactly as the KDE toggle key does. When the dwell ends (hidden, or collapsed back to the bubble)
+  the app settles to `idle`, so the tray and the pill agree. Before 2026-10-29 the state stayed
+  `done-pasted`/`nothing-heard`/… and every later press was logged `arrived while …; ignored` — the
+  shortcut looked dead until a restart.
 - **Check it without dictating:** `whisper-dictate --listener-probe` lists the keyboards hold mode would
   read; `--listener-probe --seconds 10` also prints every key event it sees (including the chord's
   `press`/`release` verdict) for ten seconds. It starts no take and types nothing — but it prints every

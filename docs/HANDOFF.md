@@ -125,6 +125,27 @@ The Wording card's LM Studio source now manages the model the way the Built-in d
 - **Not done / known:** a non-English dictation now costs a Whisper release + LM load + unload + Whisper reload;
   `supported: null` (unreachable) keeps the generic footer; nothing in the card quantifies that cost.
 
+## Hold mode: every take ends ready for the next press (2026-10-29, BUILT, live)
+
+Owner report: after the first take the chord stopped working; a chord edit needed an app restart, then worked once.
+Reproduced live in hold mode: every later press logged `hold: the dictate chord arrived while done-pasted; ignored`.
+
+- **Root cause:** `_apply_result` leaves `state` at the result (`done-pasted`, `nothing-heard`, …) and only *arms* a
+  pill hide; nothing reset it, and `_listener_pressed` required `idle`. The KDE `--toggle` path ignores the state,
+  which is why toggle kept working. Every terminal state was affected (17 of them).
+- **Fix:** `_listener_pressed` blocks only the live states (`listening`, `transcribing`, `limit-reached`), the same
+  rule `_toggle` uses, and settles a finished result (`_settle_result`: idle, clear the dwell, refresh the tray) —
+  also from `hide_pill`/`collapse_pill` and immediately under `--no-pill`. **Latch:** a chord stays latched only
+  while its **main key** is down, so a lost modifier key-up cannot wedge it; a duplicate main-key press is still one
+  press. The chord **watch was already correct** — a chord-only edit restarts the running listener (proved before
+  the fix); what the owner saw was the stuck state, and a restart only "fixed" it by resetting to idle.
+- **Tests (red first):** 11 new failures before the change (the repeat-press subTests across 8 terminal states, the
+  hide/collapse settle, the missed-modifier latch); the chord-change restart test passed before and after. Now
+  **397** dictate tests OK, self-test 82, `test_dictate.sh` 108, installer 315, helper 65.
+- **Live proof (hold, installed build, pid 3250766):** **three takes in a row** (no ignored press), then a chord
+  change to `Meta+Shift+D` **without a restart** → two takes fired on the new chord, the old `Meta+Ctrl+D` did
+  nothing; restoring `Meta+Ctrl+D` fired again without a restart. Session left in **hold** (ready, 10 devices).
+
 ## Dictation card fixes (2026-10-29, BUILT, live)
 
 Three owner-reported defects, each reproduced on the live app/session before the fix.

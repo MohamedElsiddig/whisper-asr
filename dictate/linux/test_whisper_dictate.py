@@ -1426,6 +1426,7 @@ def bubble_host(app, show_mic_bubble: bool = True, no_pill: bool = False, state:
     host._restore_pill = lambda: app.DictateApp._restore_pill(host)
     host._arm_hide = lambda seconds: setattr(host, "_hide_at", seconds)
     host._collapse_to_bubble = lambda: app.DictateApp._collapse_to_bubble(host)
+    host._settle_result = lambda: app.DictateApp._settle_result(host)
     host._paste_rearm = lambda: None
     host._watch_pill = lambda: app.DictateApp._watch_pill(host)
     host._start_ticker = lambda: setattr(host, "_ticker", 1)
@@ -5679,15 +5680,33 @@ class ChordMatcherTests(unittest.TestCase):
         self.assertEqual(self.matcher.recover(time.monotonic()), [])
         self.assertEqual(self.matcher.active, "dictate")
 
-    def test_the_latch_prevents_a_second_take_while_the_chord_is_held(self):
+    def test_a_missed_modifier_key_up_does_not_wedge_the_chord(self):
+        """Owner-reported 2026-10-29: one lost modifier key-up left the chord dead until the app restarted.
+
+        A chord may only stay latched while its MAIN key is down. A modifier whose key-up never arrived stays
+        "held" in the matcher, and requiring every key of the chord to be up kept that shortcut latched forever.
+        """
         self.arm()
         self.assertEqual(self.kinds(self.feed("kbd", 32, self.UP)), ["release"])
-        # the modifiers are still down: the chord must not fire again from a re-press of the key
-        self.assertEqual(self.feed("kbd", 32, self.DOWN), [])
-        self.assertIsNone(self.matcher.active)
-        self.assertEqual(self.feed("kbd", 32, self.UP), [])
-        self.assertEqual(self.feed("kbd", 56, self.UP), [])
-        self.assertEqual(self.feed("kbd", 125, self.UP), [])              # all keys up: latch clears
+        # The modifiers' key-ups never arrive (a dropped event — not a device removal, which `drop` handles).
+        self.assertIn(125, self.matcher.held)
+        self.assertIn(56, self.matcher.held)
+        self.assertEqual(self.matcher.recover(time.monotonic()), [])
+        self.assertNotIn("dictate", self.matcher._latched)
+        events = []
+        for code in (125, 56, 32):                  # a full press again: Meta is still "held" (a no-op), D is new
+            events += self.feed("kbd", code, self.DOWN)
+        self.assertEqual([(event.kind, event.name) for event in events], [("press", "dictate")])
+
+    def test_a_duplicate_press_while_the_main_key_is_held_is_one_take(self):
+        """The latch holds while the MAIN key is down: a second interface's press is not a second take."""
+        self.arm()
+        self.assertEqual(self.matcher._latched, {"dictate"})
+        self.assertEqual(self.feed("kbd2", 32, self.DOWN), [])            # the same key through another interface
+        self.assertEqual(self.kinds(self.feed("kbd", 32, self.UP)), [])   # still held on kbd2
+        self.assertEqual(self.kinds(self.feed("kbd2", 32, self.UP)), ["release"])
+        # The main key is up, so the latch is gone — the modifiers may still be held (a slow release) and the
+        # chord must still fire again.
         self.assertEqual(self.matcher._latched, set())
         self.assertEqual(self.kinds(self.arm()), ["press"])
 
@@ -5703,15 +5722,15 @@ class ChordMatcherTests(unittest.TestCase):
         """The latch is per chord: a slow modifier release from the dictate take must not eat translate."""
         self.assertEqual(self.kinds(self.arm()), ["press"])               # Meta+Alt+D fires
         self.assertEqual(self.kinds(self.feed("kbd", 32, self.UP)), ["release"])
-        # Meta (125) and Alt (56) are still down, and the listener is still latched on dictate.
-        self.assertEqual(self.matcher._latched, {"dictate"})
+        # Meta (125) and Alt (56) are still down. Dictate's latch went with its main key, and that is exactly what
+        # lets the sibling chord fire with a modifier left over from the first take.
+        self.assertEqual(self.matcher._latched, set())
         self.assertEqual(self.feed("kbd", 29, self.DOWN), [])             # + Ctrl
         fired = self.feed("kbd", 20, self.DOWN)                           # + T = Meta+Ctrl+Alt+T
         self.assertEqual([(event.kind, event.name) for event in fired], [("press", "translate")])
-        # Both are latched now: neither can re-fire until its own keys are up.
-        self.assertEqual(self.matcher._latched, {"dictate", "translate"})
-        self.assertEqual(self.feed("kbd", 32, self.DOWN), [])
-        self.assertEqual(self.feed("kbd", 32, self.UP), [])
+        # Translate's own main key is down: a duplicate press of it is not a second take.
+        self.assertEqual(self.matcher._latched, {"translate"})
+        self.assertEqual(self.feed("kbd", 20, self.DOWN), [])
         self.assertEqual(self.kinds(self.feed("kbd", 20, self.UP)), ["release"])
         for code in (125, 56, 29):
             self.assertEqual(self.feed("kbd", code, self.UP), [])
@@ -6134,6 +6153,103 @@ class HoldAppTests(unittest.TestCase):
     def event(self, kind, name="dictate"):
         return evdev.Event(kind, name, "test")
 
+    # -- a finished take must not lock the next press -----------------------------
+    def test_a_press_after_a_finished_take_starts_a_new_take(self):
+        """Owner-reported 2026-10-29: one take, then every press logged 'arrived while done-pasted; ignored'.
+
+        A finished result keeps its state for the pill's dwell. Only a LIVE take may block a press — exactly what
+        the KDE `--toggle` path already did — and the old result state must settle to `idle` first.
+        """
+        for outcome in ("done-pasted", "done-typed", "done-copied", "paste-denied", "nothing-heard",
+                        "app-unreachable", "busy", "config-error"):
+            with self.subTest(outcome=outcome):
+                FakeEvdevListener.instances = []
+                app = self.make_app()
+                self.write_shortcuts()
+                app._watch_shortcuts()
+                app._listener_events([self.event("press")])
+                self.assertEqual(app.started, ["dictate"])
+                app._listener_events([self.event("release")])
+                self.assertEqual(app.stopped, 1)
+                app.state = outcome                      # what a finished take leaves behind
+                seen = []
+                inner = app.start_take
+                app.start_take = lambda mode="dictate": (seen.append(app.state), inner(mode))[1]
+                app._listener_events([self.event("press")])
+                self.assertEqual(app.started, ["dictate", "dictate"], outcome)
+                self.assertEqual(seen, ["idle"], "the result state must settle before the take starts")
+                app._cleanup_runtime()
+
+    def test_a_live_take_still_blocks_a_press(self):
+        """The mirror rule must not turn a press during a take into a second take."""
+        app = self.make_app()
+        self.write_shortcuts()
+        app._watch_shortcuts()
+        app._listener_events([self.event("press")])
+        app.state = "listening"
+        app._listener_events([self.event("press")])
+        self.assertEqual(app.started, ["dictate"])
+        app.state = "transcribing"
+        app._listener_events([self.event("press")])
+        self.assertEqual(app.started, ["dictate"])
+        app._cleanup_runtime()
+
+    def test_a_result_with_no_window_settles_at_once(self):
+        """`--no-pill`: there is no dwell to show, so the state must not stay `done-typed` (the same defect)."""
+        app = self.make_app()
+        app._apply_result(core.Result("done-typed", text="hello"))
+        self.assertEqual(app.state, "idle")
+        self.assertEqual(app.last_text, "hello")
+
+    def test_hiding_the_pill_settles_a_finished_take_to_idle(self):
+        """The dwell is over: the tray and the pill agree that the app is at rest again."""
+        app = self.make_app()
+        app.state = "done-pasted"
+        app._hide_at = 123.0
+        app._hide_total = 5.0
+        app.hide_pill()
+        self.assertEqual(app.state, "idle")
+        self.assertEqual(app._hide_at, 0.0)
+        self.assertEqual(app._hide_total, 0.0)
+
+    def test_collapsing_to_the_bubble_settles_a_finished_take_to_idle(self):
+        app = self.make_app()                            # no_pill: nothing to draw, the state still settles
+        app.state = "done-copied"
+        app.collapse_pill()
+        self.assertEqual(app.state, "idle")
+
+    # -- a chord change reaches the running listener ------------------------------
+    def test_a_chord_change_restarts_the_running_listener(self):
+        """The installer rewrites shortcuts.json: the running listener must be rebuilt from the new chords."""
+        app = self.make_app()
+        self.write_shortcuts(dictate="Meta+Alt+D", translate="Meta+Alt+T")
+        app._watch_shortcuts()
+        self.assertEqual(len(FakeEvdevListener.instances), 1)
+        first = FakeEvdevListener.instances[0]
+        app.state = "done-pasted"                        # the state the owner was stuck in when they edited
+        self.write_shortcuts(dictate="Meta+Ctrl+D", translate="Meta+Alt+T")
+        os.utime(core.shortcuts_state_path(), (time.time() + 5, time.time() + 5))
+        app._watch_shortcuts()
+        self.assertEqual(first.stopped, 1, "the old listener kept the old chords")
+        self.assertEqual(len(FakeEvdevListener.instances), 2)
+        second = FakeEvdevListener.instances[1]
+        self.assertEqual(second.bindings["dictate"], ("Meta", "Ctrl", "D"))
+        self.assertEqual(second.bindings["translate"], ("Meta", "Alt", "T"))
+        # On the rebuilt listener the OLD chord does nothing and the new one fires.
+        stale = evdev.ChordMatcher(second.bindings)
+        for code in (125, 56, 32):                       # Meta+Alt+D
+            self.assertEqual(stale.feed("kbd", evdev.EV_KEY, code, 1), [],
+                             "the old chord must not fire on the new listener")
+        fresh = evdev.ChordMatcher(second.bindings)
+        fired = []
+        for code in (125, 29, 32):                       # Meta+Ctrl+D
+            fired += fresh.feed("kbd", evdev.EV_KEY, code, 1)
+        self.assertEqual([(event.kind, event.name) for event in fired], [("press", "dictate")])
+        # ... and the app itself takes the next press again (the edit is not a restart-only change).
+        app._listener_events([self.event("press")])
+        self.assertEqual(app.started, ["dictate"])
+        app._cleanup_runtime()
+
     # -- the mode ----------------------------------------------------------------
     def test_first_actions_starts_the_listener_and_the_watch(self):
         app = self.make_app()
@@ -6298,8 +6414,9 @@ class HoldAppTests(unittest.TestCase):
         app._listener_events([self.event("press", "translate")])
         self.assertEqual(app.started, ["translate"])
 
-    def test_a_press_outside_idle_is_ignored_and_its_release_consumed(self):
-        for state in ("listening", "transcribing", "limit-reached", "paste-waiting"):
+    def test_a_press_during_a_live_take_is_ignored_and_its_release_consumed(self):
+        """Only a live take blocks a press — the same rule `_toggle` uses."""
+        for state in ("listening", "transcribing", "limit-reached"):
             app = self.make_app()
             app.state = state
             app._listener_events([self.event("press")])
@@ -6307,6 +6424,14 @@ class HoldAppTests(unittest.TestCase):
             self.assertFalse(app._hold, state)
             app._listener_events([self.event("release")])
             self.assertEqual(app.stopped, 0, state)
+
+    def test_a_press_while_the_paste_consent_is_waiting_starts_a_take(self):
+        """`paste-waiting` is not a live take: `_toggle` starts one there, so the hold path does too."""
+        app = self.make_app()
+        app.state = "paste-waiting"
+        app._listener_events([self.event("press")])
+        self.assertEqual(app.started, ["dictate"])
+        app._cleanup_runtime()
 
     def test_a_release_without_our_press_does_nothing(self):
         app = self.make_app()

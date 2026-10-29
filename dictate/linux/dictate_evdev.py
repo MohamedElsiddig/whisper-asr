@@ -279,10 +279,18 @@ class ChordMatcher:
         return None
 
     def _unlatch_if_up(self):
+        """A chord stays latched only while its MAIN key is down.
+
+        The main key's release is what ends a take, so once it is up the chord must be able to fire again — even
+        when a modifier's key-up was never delivered (a dropped event, a device that vanished without ENODEV).
+        Requiring *every* key of the chord to be up let one missed modifier wedge that shortcut until the app
+        restarted (owner-reported, 2026-10-29). A single physical press still fires once: a second interface of the
+        same keyboard re-pressing the key is one press (`held`), and while the main key is down the latch holds.
+        """
         if not self._latched:
             return
         self._latched = {name for name in self._latched
-                         if any(self._down(group) for group in self.bindings[name])}
+                         if self._down(self.bindings[name][-1])}
 
 
 # --------------------------------------------------------------------------- ioctl seams

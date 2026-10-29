@@ -2557,11 +2557,18 @@ class DictateApp(Gtk.Application):
         return False
 
     def _listener_pressed(self, event):
-        """A chord went down: start a take, unless something else already owns the app's state."""
-        if self.state != "idle":
+        """A chord went down: start a take unless a take is live — exactly what `_toggle` allows.
+
+        A finished result keeps its state for the pill's dwell (`done-pasted`, `nothing-heard`, …). Owner-reported
+        2026-10-29: after one take every later press logged `arrived while done-pasted; ignored` and the shortcut
+        looked dead until the app restarted. Only a LIVE take may block a press; the old result settles to `idle`
+        first, so the tray and the pill agree.
+        """
+        if self.state in LIVE_STATES:
             # The matcher keeps its own active chord, so the matching release is still consumed.
             self._log(f"hold: the {event.name} chord arrived while {self.state}; ignored")
             return
+        self._settle_result()
         self._hold = "listener"
         self.start_take("translate" if event.name == "translate" else "dictate")
         if self.state != "listening":
@@ -2698,6 +2705,20 @@ class DictateApp(Gtk.Application):
         self.collapse_pill()
         self._refresh_tray()
 
+    def _settle_result(self):
+        """A finished result is a pill message, not a state: at rest the app is `idle` again.
+
+        Called before a new hold take and when the pill's dwell ends (hidden, or collapsed to the bubble), so the
+        tray, `show_idle_bubble` and the next press all agree. A live take is never touched.
+        """
+        if self.state == "idle" or self.state in LIVE_STATES:
+            return
+        self.state = "idle"
+        self._hide_at = 0.0
+        self._hide_total = 0.0
+        self._pinned = False
+        self._refresh_tray()
+
     def _apply_result(self, result: core.Result):
         self.state = result.outcome if result.outcome != "text" else "transcribing"
         self._auto_stopped = False
@@ -2718,6 +2739,11 @@ class DictateApp(Gtk.Application):
         if model.drain:
             self._arm_hide(model.drain)
         self._paste_rearm()
+        if not self._pill_visible():
+            # Nothing dwells without a window (`--no-pill`, or a window that could not be created): the
+            # notification already carried the message, so the app is at rest at once — never stuck in the result
+            # state (the same defect as a hold press arriving while `done-pasted`).
+            self._settle_result()
 
     def _announce(self, result: core.Result):
         outcome = result.outcome
@@ -2880,6 +2906,7 @@ class DictateApp(Gtk.Application):
         """The pill's time is up: back to the bubble, or really hidden when the bubble is off."""
         if self.state in LIVE_STATES:
             return
+        self._settle_result()                    # the result message is over: at rest again (tray included)
         if not self._collapse_to_bubble():
             self.hide_pill()
         self._pinned = False
@@ -2892,6 +2919,7 @@ class DictateApp(Gtk.Application):
         self._hide_at = 0.0
         self._hide_total = 0.0
         self._pinned = False
+        self._settle_result()                    # the message is over: the app is at rest (tray included)
         self._paste_rearm()                      # hidden is at rest too (bubble off, `--no-pill`)
 
     def _arm_hide(self, seconds: float):
