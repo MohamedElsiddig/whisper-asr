@@ -125,6 +125,41 @@ The Wording card's LM Studio source now manages the model the way the Built-in d
 - **Not done / known:** a non-English dictation now costs a Whisper release + LM load + unload + Whisper reload;
   `supported: null` (unreachable) keeps the generic footer; nothing in the card quantifies that cost.
 
+## #55 Linux dictate — Voice-bars tray icons + the L1-revised GTK Settings (2026-10-29, BUILT, installed)
+
+Two approved designs implemented as drawn (`design/whisper-ui/decisions.md` 55a, `p55-mac-dictate.md` 55c-gtk
+"L1 revised"); `dictate/linux/` only, no shared host/app/web file touched.
+
+- **Icons (#55a).** The four tray SVGs are replaced with the approved Voice-bars geometry (copied, not redrawn —
+  pixel-identical at 288 px under Qt), `translating` and `offline` are added, and the chooser maps six states:
+  idle, recording, the transcribing dots, square + arrow while a translate take runs (also while it transcribes),
+  dimmed bars + slash when the app is unreachable, bars + `!` on error. Colour is `currentColor`, so Plasma tints it;
+  a duplicate main-key press is still one press. The mode comes from the take actually running, not the tray toggle.
+- **Settings (#55c-gtk).** `Gtk.Stack` + `Gtk.StackSidebar` with **Connection · Shortcuts · Language & Model ·
+  Recording · Paste · Access**; an `!` on Access only while the paste grant or hold keyboard access is genuinely
+  missing (a missing `shortcuts.json` now reads "not measured", not a warning). A rounded status card on every page
+  (running · connected · model · latency · grant · keyboard access · the two KDE chords · Test connection) and the
+  design's rounded grouped boxes (`Gtk.Frame.wd-group` > `Gtk.ListBox.wd-boxed`, inset hairlines via
+  `set_header_func`), switches for the on/off rows, **Close / Apply** with Apply staying open (KDE convention).
+  Close still **hides** and never destroys (the 29 Oct fix); Apply restores the connection card; reopening re-reads
+  every field so an abandoned edit can never be saved later. Every #42d/#45h/C2 field and sentence is kept.
+  The window is **692 px** wide (500 content + a 168 px sidebar; a stack sidebar cannot fit 500), height unchanged,
+  no page needs the old 768 px scroll. CSS is the approved sheet in one provider at APPLICATION priority; the only
+  substitution is the status green/amber pair (the approved `@success_color` measured **1.99:1** on light), with the
+  mockup's own `#1d7a3c`/`#a25a00` light and `#5fd38d`/`#f5b356` dark pairs — **4.60–9.90:1** across Breeze light,
+  Adwaita light/dark and the owner's palette. Subtitles 4.94 / 6.64 / 6.20.
+- **Tests:** native **406** (incl. a 27-check Broadway probe: pages/fields, rounded tree, page heights ≤ 500, status
+  card, `!` states, switches→config, Apply stays open, Apply re-probes, Close hides, reopen re-reads, dark switching,
+  ATK names, the poll stopping on hide), `--self-test` **82**, `test_dictate.sh` **108**, installer **315**.
+- **Probe-safety incident (recorded):** a review probe called `core.sandbox().__enter__()` without holding the
+  generator, so `Config.save()` wrote the owner's real `dictate.conf` once (it reset `PASTE_CHORD`; restored to
+  `shift+insert`, the value the last real paste used). The probe harness now holds the sandbox across the whole run
+  and fails loudly if `HOME` is not inside it; the real file's md5/mtime are unchanged across the direct probe and the
+  full suite.
+- **Still needs the owner's session:** the window under real KWin decorations, Breeze light/dark palettes at his font
+  size/scale, and a real panel capture of the new tray icons (the light/dark contact sheets were rendered with Breeze
+  ink instead of switching his theme).
+
 ## Hold mode: every take ends ready for the next press (2026-10-29, BUILT, live)
 
 Owner report: after the first take the chord stopped working; a chord edit needed an app restart, then worked once.
