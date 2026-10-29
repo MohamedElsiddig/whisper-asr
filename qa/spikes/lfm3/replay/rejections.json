@@ -1,0 +1,334 @@
+{
+  "accepted_audio_shape": null,
+  "arabic": {
+    "attempts": [
+      {
+        "chars": 0,
+        "error_type": "error_string",
+        "id": "a1",
+        "looks": "empty",
+        "status": 400
+      },
+      {
+        "chars": 0,
+        "error_type": "error_string",
+        "id": "a2",
+        "looks": "empty",
+        "status": 400
+      },
+      {
+        "chars": 0,
+        "error_type": "invalid_request",
+        "id": "c1",
+        "looks": "empty",
+        "status": 400
+      }
+    ],
+    "clip_seconds": 5.6,
+    "reading": "Identical schema rejection as English - the audio never reaches the model, so the Arabic question cannot be answered through LM Studio."
+  },
+  "attempts": [
+    {
+      "audio_part": {
+        "input_audio": {
+          "data": "<b64 raw>",
+          "format": "wav"
+        },
+        "type": "input_audio"
+      },
+      "chars": 0,
+      "error_message": "Invalid 'content': 'content' objects must have a 'type' field that is either 'text' or 'image_url'.",
+      "error_type": "error_string",
+      "id": "a1",
+      "latency_ms": 4,
+      "looks": "empty",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "status": 400
+    },
+    {
+      "audio_part": {
+        "input_audio": {
+          "data": "data:audio/wav;base64,<b64>",
+          "format": "wav"
+        },
+        "type": "input_audio"
+      },
+      "chars": 0,
+      "error_message": "Invalid 'content': 'content' objects must have a 'type' field that is either 'text' or 'image_url'.",
+      "error_type": "error_string",
+      "id": "a2",
+      "latency_ms": 3,
+      "looks": "empty",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "status": 400
+    },
+    {
+      "audio_part": {
+        "audio_url": {
+          "url": "data:audio/wav;base64,<b64>"
+        },
+        "type": "audio_url"
+      },
+      "chars": 0,
+      "error_message": "Invalid 'content': 'content' objects must have a 'type' field that is either 'text' or 'image_url'.",
+      "error_type": "error_string",
+      "id": "b1",
+      "latency_ms": 2,
+      "looks": "empty",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "status": 400
+    },
+    {
+      "audio_part": {
+        "data_url": "data:audio/wav;base64,<b64>",
+        "type": "audio"
+      },
+      "chars": 0,
+      "error_message": "{\"message\": \"Invalid discriminator value. Expected 'text' | 'image'\", \"type\": \"invalid_request\", \"code\": \"invalid_union\", \"param\": \"input\"}",
+      "error_type": "invalid_request",
+      "id": "c1",
+      "latency_ms": 3,
+      "looks": "empty",
+      "method": "POST",
+      "path": "/api/v1/chat",
+      "status": 400
+    },
+    {
+      "audio_part": {
+        "input_audio": {
+          "data": "<b64 raw>",
+          "format": "wav"
+        },
+        "type": "input_audio"
+      },
+      "chars": 0,
+      "error_message": "{\"message\": \"Invalid discriminator value. Expected 'text' | 'image'\", \"type\": \"invalid_request\", \"code\": \"invalid_union\", \"param\": \"input\"}",
+      "error_type": "invalid_request",
+      "id": "c2",
+      "latency_ms": 3,
+      "looks": "empty",
+      "method": "POST",
+      "path": "/api/v1/chat",
+      "status": 400
+    },
+    {
+      "audio_part": {
+        "file": {
+          "data_url": "data:audio/wav;base64,<b64>"
+        },
+        "type": "file"
+      },
+      "chars": 0,
+      "error_message": "{\"message\": \"Invalid discriminator value. Expected 'text' | 'image'\", \"type\": \"invalid_request\", \"code\": \"invalid_union\", \"param\": \"input\"}",
+      "error_type": "invalid_request",
+      "id": "c3",
+      "latency_ms": 2,
+      "looks": "empty",
+      "method": "POST",
+      "path": "/api/v1/chat",
+      "status": 400
+    },
+    {
+      "audio_part": {
+        "input_audio": {
+          "data": "<b64 raw>",
+          "format": "wav"
+        },
+        "type": "input_audio"
+      },
+      "chars": 0,
+      "error_message": "{\"message\": \"Invalid type for 'input'.\", \"type\": \"invalid_request_error\", \"param\": \"input\", \"code\": \"invalid_union\"}",
+      "error_type": "invalid_request_error",
+      "id": "d1",
+      "latency_ms": 2,
+      "looks": "empty",
+      "method": "POST",
+      "path": "/v1/responses",
+      "status": 400
+    },
+    {
+      "audio_part": "multipart/form-data, file=<wav>",
+      "chars": 0,
+      "error_message": "{\"message\": \"Unsupported Media Type. POST requests must use 'application/json'\", \"type\": \"invalid_request_error\", \"code\": \"unsupported_media_type\"}",
+      "error_type": "invalid_request_error",
+      "id": "e1",
+      "latency_ms": 1,
+      "looks": "empty",
+      "method": "POST",
+      "path": "/v1/audio/transcriptions",
+      "status": 415
+    },
+    {
+      "audio_part": {
+        "image_url": {
+          "url": "data:audio/wav;base64,<b64>"
+        },
+        "type": "image_url"
+      },
+      "chars": 0,
+      "error_message": "'url' field must be a base64 encoded image.",
+      "error_type": "error_string",
+      "id": "f1",
+      "latency_ms": 2,
+      "looks": "empty",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "status": 400
+    }
+  ],
+  "conclusion": "no_audio_input_path",
+  "controls": {
+    "attempt": "a2",
+    "audio_heard": false,
+    "reading": "The text-only request answers 200 with text - the model happily invents an answer when no audio is attached. So a 200 + text is NOT evidence of transcription; the audio part is what gets rejected.",
+    "silence": {
+      "chars": 0,
+      "status": 400
+    },
+    "text_only": {
+      "chars": 27,
+      "latency_ms": 9375,
+      "looks": "transcript",
+      "status": 200
+    },
+    "with_audio": {
+      "chars": 0,
+      "status": 400
+    }
+  },
+  "for_the_mac_fake_lm_studio": "Refuse audio exactly like the real box: an OpenAI-compatible content part other than text/image_url is HTTP 400 {\"error\": \"Invalid 'content': 'content' objects must have a 'type' field that is either 'text' or 'image_url'.\"}; the native /api/v1/chat content union is text|image (HTTP 400 invalid_request/invalid_union, param input); a WAV behind image_url is HTTP 400 \"'url' field must be a base64 encoded image.\"; POST /v1/audio/transcriptions is not a route (HTTP 415 \"Unsupported Media Type. POST requests must use 'application/json'\"). Do not build an audio path against LM Studio.",
+  "load_sweep": {
+    "baseline_mib": 266,
+    "context_summary": {
+      "20480": {
+        "max_delta_mib": 3217,
+        "mean_delta_mib": 3217.0,
+        "runs": 5
+      },
+      "8192": {
+        "max_delta_mib": 3061,
+        "mean_delta_mib": 3061.0,
+        "runs": 5
+      }
+    },
+    "defaults": {
+      "context_checkpoints": 32,
+      "context_length": 128000,
+      "eval_batch_size": 2048,
+      "flash_attention": true,
+      "offload_kv_cache_to_gpu": true,
+      "parallel": 4,
+      "physical_batch_size": 512
+    },
+    "echo_load_config_supported": true,
+    "prompt_template": {
+      "chars": 9328,
+      "mentions_audio": true,
+      "mentions_image": true,
+      "sha": "8769fc2ac036"
+    },
+    "runs": [
+      {
+        "context": 8192,
+        "idle_mib": 266,
+        "load_seconds": 1.18,
+        "settle_ms": 2,
+        "variant": "bare",
+        "vram_delta_mib": 3061,
+        "vram_mib": 3327
+      },
+      {
+        "context": 8192,
+        "idle_mib": 266,
+        "load_seconds": 1.19,
+        "settle_ms": 2,
+        "variant": "flash_attention",
+        "vram_delta_mib": 3061,
+        "vram_mib": 3327
+      },
+      {
+        "context": 8192,
+        "idle_mib": 266,
+        "load_seconds": 1.208,
+        "settle_ms": 2,
+        "variant": "offload_kv_cache_to_gpu",
+        "vram_delta_mib": 3061,
+        "vram_mib": 3327
+      },
+      {
+        "context": 8192,
+        "idle_mib": 266,
+        "load_seconds": 1.279,
+        "settle_ms": 2,
+        "variant": "eval_batch_size",
+        "vram_delta_mib": 3061,
+        "vram_mib": 3327
+      },
+      {
+        "context": 8192,
+        "idle_mib": 266,
+        "load_seconds": 1.178,
+        "settle_ms": 2,
+        "variant": "all_three",
+        "vram_delta_mib": 3061,
+        "vram_mib": 3327
+      },
+      {
+        "context": 20480,
+        "idle_mib": 266,
+        "load_seconds": 1.243,
+        "settle_ms": 2,
+        "variant": "bare",
+        "vram_delta_mib": 3217,
+        "vram_mib": 3483
+      },
+      {
+        "context": 20480,
+        "idle_mib": 266,
+        "load_seconds": 1.199,
+        "settle_ms": 1,
+        "variant": "flash_attention",
+        "vram_delta_mib": 3217,
+        "vram_mib": 3483
+      },
+      {
+        "context": 20480,
+        "idle_mib": 266,
+        "load_seconds": 1.203,
+        "settle_ms": 1,
+        "variant": "offload_kv_cache_to_gpu",
+        "vram_delta_mib": 3217,
+        "vram_mib": 3483
+      },
+      {
+        "context": 20480,
+        "idle_mib": 266,
+        "load_seconds": 1.178,
+        "settle_ms": 1,
+        "variant": "eval_batch_size",
+        "vram_delta_mib": 3217,
+        "vram_mib": 3483
+      },
+      {
+        "context": 20480,
+        "idle_mib": 266,
+        "load_seconds": 1.222,
+        "settle_ms": 2,
+        "variant": "all_three",
+        "vram_delta_mib": 3217,
+        "vram_mib": 3483
+      }
+    ]
+  },
+  "machine": "laptop, 8 GB card, LM Studio on the LAN box",
+  "measured": "2026-10-29",
+  "notes": [
+    "LM Studio reports lfm3-audio-2b as type vlm, arch lfm3 (/api/v0/models) - vision, not audio.",
+    "The model's own chat template (echoed by echo_load_config) DOES carry <|audio|> tags for content parts typed audio/audio_url/input_audio, so the model could take audio; the server's request schema cannot deliver it.",
+    "LM Studio JIT-loads the model BEFORE validating the body: a rejected (400) request can still leave an instance loaded. The box must be re-checked and our instance unloaded after ad-hoc probes, not only inside the driving script."
+  ],
+  "stage": "L1b / P10 S0b - LFM3-Audio route discovery"
+}
