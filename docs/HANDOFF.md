@@ -1857,6 +1857,13 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
   Assistant Wyoming listeners — English :10300 LFM3-Audio with Turbo fallback, Arabic :10302 **Large-v3**, owner
   confirmed) — recommended to run on the **laptop's** app (Docker Desktop on the Mac hides the caller IP); its S0b LFM3
   spike needs the laptop's LM Studio.
+- **File boundary for the P8 Mac build (29 Oct):** the Mac session owns `dictate/mac/`, the darwin branch of
+  `scripts/install-helper-service.sh`, the new `worker/dictate-install-mac.sh`, and the darwin parts of
+  `worker/host-helper.sh`, `app/src/whisper_app/host.py`, `dictate_api.py` and `web/src/components/DictationCard.tsx`.
+  The laptop's icon + GTK Settings jobs only need `dictate/linux/` (icons, `whisper-dictate`, `dictate_core.py`) —
+  please don't change the four shared files above in that batch; if one must change, say so in HANDOFF first.
+  `dictate.conf` stays one format: Linux keeps unknown keys on save (it already does), so the Mac-only keys
+  `MIC_DEVICE`, `RESTORE_CLIPBOARD`, `LAUNCH_AT_LOGIN` never break the Linux app.
 - Sync through the private GitHub repo: pull before starting, and don't edit an area the other session owns.
 
 ## Public GitHub repo (2026-10-22)
