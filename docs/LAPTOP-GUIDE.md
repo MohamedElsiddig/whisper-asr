@@ -660,7 +660,7 @@ owner-accepted 29 Oct):** copy the official llama.cpp binary (the pinned `server
 image** and run it as a **child process** supervised by the worker; delete the `llama-cpp-python` wheel (885 MB). One
 VRAM owner, unload = stop the child (~0.1 s), same `/health` rows and `/text/*` contract. Not A (a separate container:
 model switch = process restart, two VRAM owners). Check the binary's CUDA runtime libraries match the worker base
-image (or ship them alongside). **Mac** writes the worker change with fake tests. **LAPTOP REQUIRED:** build + recreate on the GPU, verify the existing built-in
+image (or ship them alongside). **Models must be downloadable by the worker itself** (owner, 30 Oct): the pinned official GGUF + mmproj fetched via System → Workers & models (hash check, progress, present/remove) — LM Studio's copy is only an optional shortcut, so a new Linux worker works from scratch. **Mac** writes the worker change with fake tests. **LAPTOP REQUIRED:** build + recreate on the GPU, verify the existing built-in
 models still load and answer, an `lfm3` model now loads, VRAM swaps behave, image size before/after. Starts after
 L1c's results (they confirm the image tag works on this card) and after P8.
 
