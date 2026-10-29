@@ -1900,6 +1900,13 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
   please don't change the four shared files above in that batch; if one must change, say so in HANDOFF first.
   `dictate.conf` stays one format: Linux keeps unknown keys on save (it already does), so the Mac-only keys
   `MIC_DEVICE`, `RESTORE_CLIPBOARD`, `LAUNCH_AT_LOGIN` never break the Linux app.
+- **LAPTOP SESSION: START WITH `docs/LAPTOP-GUIDE.md` (owner, 29 Oct).** It is the step-by-step guide for every laptop
+  stage — L1 Parakeet spike, L2 CUDA Parakeet engine, L3 Wyoming spike, then L4–L11 the full P10 build (Wyoming
+  listeners, Smart GPU sharing, LM Studio proxy, UI network switch, Connections card, 56m tab merge), which is
+  **gated on the owner's approval of the #56 mockups** (recorded and pushed from the Mac). Roles per agent, golden
+  rules, lock lines, sanitize commands, the results block (`## Laptop results`) and the cross-machine handshake are in
+  it. **All P10 / Home Assistant / proxy mockups are designed on the Mac** with the owner; the laptop only builds what
+  is approved and files a `## Design requests` entry when something is missing. The details below stay as reference.
 - **For the laptop (Linux) session — next tasks, owner-assigned 29 Oct (start when the owner says so):**
   1. **P11 Parakeet v2 — S0-L spike, then S1a CUDA engine.** Plan: `docs/PARAKEET-PLAN.md` (owner approved all 16
      decisions, section 10). S0-L (S): a throwaway image `FROM whisper-asr-api:local` + `onnx-asr==0.12.0` +

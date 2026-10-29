@@ -574,7 +574,7 @@ Connections** tab.
 
 | Stage | What | Roles | Tests | Effort |
 |---|---|---|---|---|
-| **S0a spike: Wyoming** | Minimal reader/writer plus two listeners (EN `:10300`, AR `:10302`) in `make dev` with a temporary range publish. Check: (1) the `wyoming` 1.10.2 client gets `Info` with the right `languages` and a `Transcript`; (2) the **peer IP seen in the container** for a LAN client on the Mac and on the laptop; (3) a range publish on a specific LAN IP under Docker Desktop; (4) which ports in 10300–10319 are free on both hosts. Optional: the owner adds the EN listener in HA once. Spike code is not merged as is. | backend-dev, qa-engineer | Library client; one ~5 s clip | **S** |
+| **S0a spike: Wyoming** | Minimal reader/writer plus two listeners (EN `:10310`, AR `:10312` — owner decision 5: migration ports while the old HA services keep 10300/10302) in a **standalone spike container** (not `make dev`, which stops the live app on the laptop) with a temporary range publish on the LAN address. Check: (1) the `wyoming` 1.10.2 client gets `Info` with the right `languages` and a `Transcript`; (2) the **peer IP seen in the container** for a LAN client on the Mac and on the laptop; (3) a range publish on a specific LAN IP under Docker Desktop; (4) which ports in 10300–10320 are free on both hosts. Optional: the owner adds the EN listener in HA once. Spike code is not merged as is. | backend-dev, qa-engineer | Library client; one ~5 s clip | **S** |
 | **S0b spike: LFM3-Audio route** (on the laptop, can run beside S0a) | Find which LM Studio 0.4.26 endpoint takes audio (4.2), get the owner's prompt, measure latency for 3/5/10 s English clips, the ctx cost per second, the `/api/v1` load/unload with `context_length`, and **the VRAM held at 8192 vs 20480 ctx with the full load config recorded**, alone and next to Large-v3 and next to Turbo. Output: go or park for S7. | backend-dev (owner runs LM Studio) | Scripted calls; no paid calls | **S** |
 | **S1 core + Whisper engine** | Final `wyoming.py` (caps), `utterance.py`, per-connection state machine, allowlist, caps, format conversion, error events, recent ring, no text in logs. One listener from a fixture row. | backend-dev → qa-engineer → code-reviewer | `test_wyoming_protocol.py`, `test_wyoming_server.py` | **M** |
 | **S2 listeners + API + publish + History** | `wyoming_listeners` table and `ListenerStore` validation; `WyomingManager` that starts/stops one listener at a time; `/api/wyoming*` CRUD and test; refuse rule; Mac peer warning; `create_finished` and KPI exclusion; `deploy/compose.wyoming.yml`; `.env.example`; API-CONTRACT section. | backend-dev → qa-engineer → code-reviewer | `test_wyoming_api.py`; multi-listener tests | **M–L** |
@@ -706,6 +706,14 @@ The result table goes into HANDOFF and decides the engine of the English listene
 
 ## 12. Owner decisions (with recommendations)
 
+> **Owner, 29 Oct — all settings from the UI, no `.env` editing.** The network part (publishing the Wyoming range
+> and the proxy port, and the bind address) is done from the card: a switch **"Let Home Assistant reach this machine"**
+> with a picker of this machine's network addresses (detected by the host helper) and an optional port range. Applying
+> it runs a new allowlisted host-helper action (e.g. `wyoming_network`) that writes the `.env` keys (`COMPOSE_FILE`,
+> `WYOMING_BIND`, `WYOMING_PORTS`, the proxy port) and recreates the app container, with live progress like the #50
+> setup card ("Restarting the app — about 10 s"), refusing while a job runs (or asking to wait). Turning it off reverts
+> to 127.0.0.1. Listeners, engines, allowlists, GPU sharing and the proxy were already UI-only.
+
 > **Owner, 29 Oct — added: optional LM Studio conversation proxy (later P10 stage, after Smart).** A *small* service: a
 > separate listener inside the app container on its own port (**owner, 29 Oct: default 10320**, published on its own in
 > `deploy/compose.wyoming.yml` next to the 10300–10309 range, same `WYOMING_BIND`; never the web app's
@@ -722,6 +730,16 @@ The result table goes into HANDOFF and decides the engine of the English listene
 > unload models", off by default; when on, they pass through and the Smart sharing is told (state refreshed, never
 > unload mid-answer). **Download / delete / settings: blocked** (404). LM Studio's own :1234 is untouched. S0a logs
 > which endpoints the Local LLMs plugin actually calls.
+> **Proxy on both platforms (owner, 29 Oct: must work on Mac and Linux).** It lives in the shared app container, so
+> it is the same code on both. Per-OS points, each with a test: (1) **reaching LM Studio** — the app already uses
+> `host.docker.internal` (compose `extra_hosts: host-gateway`), which works on Docker Desktop (Mac) and on Linux; on
+> Linux LM Studio must accept the Docker bridge (its "Serve on local network" / bind 0.0.0.0, as Clean up already
+> needs today) — the card checks this and says so plainly; (2) **who is calling** — on the Mac, Docker Desktop shows
+> every caller as its gateway, so the IP allowlist can't tell clients apart: the **API key is always required** and is
+> the real gate on both OSes, the allowlist is an extra layer that works on Linux; (3) **publishing 10320** — the same
+> UI "Network access" flow on both (Docker Desktop publishes to the Mac's address, Linux to the chosen interface).
+> QA runs the proxy end-to-end on **both** machines (models, a streamed chat with a tool call, a blocked load, 1234
+> refused as the port) before it's marked done.
 
 > **Owner, 29 Oct — added: "Share the GPU with LM Studio" per listener, default Smart.** Home Assistant's Local LLMs plugin
 > calls LM Studio directly after our transcript, so the app acts around its own transcription: **Off** (never touch
