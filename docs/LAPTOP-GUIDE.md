@@ -655,10 +655,12 @@ laptop files a `DR-` entry if the probe changes the options). **Don't build the 
 
 ### L13 — worker built-in text model on the official llama.cpp image (M) — after L1c (owner, 29 Oct)
 
-Plan only until L1c reports. **Mac** writes the worker change (`worker/cuda/`: the built-in text model talks to a
-pinned official llama.cpp server companion container instead of the vendored build; load/unload stays under the
-worker's control so Whisper/Parakeet and the text model never share the 8 GB uncontrolled; same `/health` rows and
-`/text/*` contract) with fake tests. **LAPTOP REQUIRED:** build + recreate on the GPU, verify the existing built-in
+Plan only until L1c reports, and only if L1c shows LFM3-Audio is useful. **Approach B (laptop's recommendation,
+owner-accepted 29 Oct):** copy the official llama.cpp binary (the pinned `server-cuda-b11960`+ build) **into the worker
+image** and run it as a **child process** supervised by the worker; delete the `llama-cpp-python` wheel (885 MB). One
+VRAM owner, unload = stop the child (~0.1 s), same `/health` rows and `/text/*` contract. Not A (a separate container:
+model switch = process restart, two VRAM owners). Check the binary's CUDA runtime libraries match the worker base
+image (or ship them alongside). **Mac** writes the worker change with fake tests. **LAPTOP REQUIRED:** build + recreate on the GPU, verify the existing built-in
 models still load and answer, an `lfm3` model now loads, VRAM swaps behave, image size before/after. Starts after
 L1c's results (they confirm the image tag works on this card) and after P8.
 
