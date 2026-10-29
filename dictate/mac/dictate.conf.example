@@ -1,0 +1,45 @@
+# Whisper Dictate — macOS config. Same file and format as the Linux app's dictate.conf:
+#   ~/.config/whisper-asr/dictate.conf, mode 0600 (chmod 600 …; the app refuses a group/world-readable file —
+#   it may hold the password). Plain `KEY=value` shell assignments. The Settings window writes this file;
+#   lines it does not own (comments, unknown keys, the Linux-only PASTE_PORTAL / PASTE_CHORD) are kept as written.
+
+# Where the app listens (no trailing slash). This Mac's app is on 9000; the laptop's is on 8010.
+APP_URL=http://127.0.0.1:9000
+
+# The app's access password, if one is set in Settings. Leave empty when the app is open.
+PASSWORD=
+
+# Whisper model for dictation: large-v3-turbo (fast) or large-v3 (slower, more accurate).
+MODEL=large-v3-turbo
+
+# auto, ar or en. auto lets Whisper detect the language of each take.
+LANGUAGE=auto
+
+# Safety stop: a recording is transcribed automatically after this many seconds. 0 = no limit.
+MAX_SECONDS=300
+
+# Where ⌃⌥T translates into. en = fast (Whisper's own translate); any other code transcribes first, then
+# translates with the text model (System → Wording).
+TRANSLATE_TARGET=en
+
+# Stop and transcribe by itself once you have spoken and then gone quiet. on/off.
+# SILENCE_SEC is how long the quiet has to last (0 = never stop by itself); SILENCE_RMS is the level that
+# counts as speech (0.01 is about -40 dBFS — lower it for a very quiet microphone, raise it for a noisy room).
+AUTO_STOP_SILENCE=on
+SILENCE_SEC=2.5
+SILENCE_RMS=0.01
+
+# The round mic bubble at the bottom of the screen while idle. Hold it to dictate, release to stop.
+SHOW_MIC_BUBBLE=on
+
+# --- Mac-only (the Linux app keeps these lines untouched) ---
+
+# The microphone: a CoreAudio device UID (Settings → Recording, or `WhisperDictate --list-devices`).
+# Empty = the system default input. A device that is unplugged falls back to the default.
+MIC_DEVICE=
+
+# After pasting with ⌘V, put back what was on the clipboard before (only if nothing else changed it). on/off.
+RESTORE_CLIPBOARD=on
+
+# Start Whisper Dictate when you log in (a LaunchAgent written by the console's Dictation card). on/off.
+LAUNCH_AT_LOGIN=on

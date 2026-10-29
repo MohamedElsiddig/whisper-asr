@@ -19,7 +19,7 @@ ifeq ($(APP_TLS_PORT),)
 APP_TLS_PORT := 8443
 endif
 
-.PHONY: helper-start helper-stop init up up-tls down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker reset-password tls
+.PHONY: helper-start helper-stop init up up-tls down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker reset-password tls dictate-test
 
 init:  ## create .env (with a random WORKER_TOKEN), run/ and ~/Downloads/whisper-asr
 	@mkdir -p run/helper/requests "$(HOME)/Downloads/whisper-asr"
@@ -122,6 +122,16 @@ reset-password:  ## clear the app-wide access password (recovery: forgotten pass
 test: init  ## pytest inside the app image (no live paid API calls)
 	docker compose build app
 	docker compose run --rm --no-deps -T app pytest
+
+# The Mac dictation core (P8 G1-S1): host swiftc from the Command Line Tools (nothing installed, no TCC prompt,
+# no live app), then the Linux half of the shared dictate.conf/shortcut vectors in a throwaway Python container
+# (no network). Docker down is a failure — the two halves only prove parity together; SKIP_LINUX=1 skips it.
+dictate-test:  ## Swift DictateCore tests (CLT swiftc) + the Linux shared-vector test in Docker (SKIP_LINUX=1 to skip)
+	@bash dictate/mac/test.sh
+	@if [ "$(SKIP_LINUX)" = 1 ]; then echo "dictate-test: SKIP_LINUX=1 — the Linux shared-vector test did not run"; \
+	elif ! docker info >/dev/null 2>&1; then \
+	  echo "dictate-test: Docker is not running — start it, or SKIP_LINUX=1 to skip the Linux shared-vector test" >&2; exit 1; \
+	else docker run --rm --network none -v "$(CURDIR)/dictate:/d:ro" python:3.12-slim python3 -I -B /d/linux/test_shared_vectors.py; fi
 
 clean:  ## down + delete the whisper-data volume (jobs, transcripts, audio, provider keys)
 	@read -r -p "Delete all jobs, transcripts, audio and stored provider keys? [y/N] " a; [ "$$a" = y ] || { echo aborted; exit 1; }

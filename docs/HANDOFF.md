@@ -1902,6 +1902,13 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
   `MIC_DEVICE`, `RESTORE_CLIPBOARD`, `LAUNCH_AT_LOGIN` never break the Linux app.
 ## Mac results
 
+### G1-S1 — PASSED (29 Oct) — Mac dictation core (`dictate/mac/Sources/DictateCore`)
+Swift 6 core: shared `dictate.conf` (Linux-only keys and comments kept byte for byte), chords (⌃⌥D / ⌃⌥T), take state
+machine, API client with cached vocabulary, typed errors with Linux wording. `make dictate-test`: 117 Swift tests +
+13 Linux vector tests. **For the laptop:** shared test vectors now live in `dictate/testdata/`, checked on both sides;
+one NEW file in your area, `dictate/linux/test_shared_vectors.py` (no existing Linux file changed) — if you change the
+Linux config or chord parser, run it (`make dictate-test`, or the file alone in Docker) so the two apps don't drift.
+
 ### G2-S0 + G2-S0b — PASSED (29 Oct 15:54 +04) — helper autostart on macOS
 The host helper now starts at login through a LaunchAgent (`local.whisper-asr.helper`) that runs a tiny signed launcher,
 `~/Applications/Whisper ASR Helper.app` (bundle id `local.whisper-asr.helper-launcher`, signed with the local
