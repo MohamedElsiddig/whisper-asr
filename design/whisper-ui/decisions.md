@@ -698,3 +698,5 @@ optional LM Studio token; HA's key never goes upstream. The proxy card (56n) gai
 "LM Studio token" field — mockup update needed before `MU56` builds it.
 
 **Owner, 29 Oct — Tailscale in the 56b address list: no.** Tailscale was only used for the Mac peer-IP test from the office; at home HA and the machines share one subnet. VPN addresses stay greyed in 56b as approved.
+
+**Owner, 29 Oct — translate uses Large-v3 (A).** Whisper large-v3-turbo was trained on transcription only, so the translate task with Turbo returned the original-language text (seen on Mac and Linux). The server now runs every Whisper translate (`/v1/audio/translations`, task=translate, the dictation translate key into English) on **Large-v3** when the chosen/final model is Turbo, with a note on the result; other targets keep transcribe → text model. Rejected: B (Turbo + LM Studio translation).
