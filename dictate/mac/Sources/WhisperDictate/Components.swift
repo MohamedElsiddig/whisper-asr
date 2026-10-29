@@ -1,0 +1,329 @@
+// Whisper Dictate (macOS) — SwiftUI building blocks shared by Settings (55c D1) and the first-run window (55d):
+// grouped rounded cards with inset hairlines, label + hint rows, chips, the brand tile, the permission rows.
+// No @State anywhere (a macro the Command Line Tools cannot expand): view state lives in @Observable models.
+import AppKit
+import DictateCore
+import DictateDevices
+import DictateUI
+import SwiftUI
+
+/// A bold group heading over a rounded card (System Settings grouping).
+struct SettingsGroup<Content: View>: View {
+    var title: String?
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let title {
+                Text(title).font(.system(size: 13, weight: .semibold)).padding(.leading, 4)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            VStack(spacing: 0) { content }
+                .background(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).fill(Theme.card.color))
+                .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                    .strokeBorder(Theme.cardBorder.color, lineWidth: 1))
+        }
+    }
+}
+
+/// The inset hairline between two rows.
+struct RowDivider: View {
+    var body: some View { Rectangle().fill(Theme.separator.color).frame(height: 1).padding(.leading, 12) }
+}
+
+/// Title + hint on the left, the control on the right; an error line under it when there is one.
+struct Row<Control: View>: View {
+    var title: String
+    var hint: String? = nil
+    var error: String? = nil
+    var dimmed = false
+    @ViewBuilder var control: Control
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 13))
+                    if let hint {
+                        Text(hint).font(.system(size: 11)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(minWidth: 180, alignment: .leading)
+                .layoutPriority(1)
+                Spacer(minLength: 8)
+                control
+            }
+            if let error {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11)).foregroundStyle(Theme.error.color)
+                    .accessibilityLabel("Not saved: \(error)")
+            }
+        }
+        .opacity(dimmed ? 0.55 : 1)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(minHeight: Theme.rowMinHeight)
+    }
+}
+
+/// A one-line note under a card (icon + text, optional button).
+struct Footnote<Trailing: View>: View {
+    var symbol: String
+    var text: String
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(text).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            trailing
+        }
+        .padding(.horizontal, 6)
+    }
+}
+
+/// The Voice bars mark on the brand tile (the app icon's art, any size).
+struct BrandTile: View {
+    var size: CGFloat = 56
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                .fill(LinearGradient(colors: [Theme.brandStart.color, Theme.brandEnd.color],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+            VoiceBars().stroke(.white, style: StrokeStyle(lineWidth: max(1.5, size * 0.055), lineCap: .round))
+                .frame(width: size * 0.5, height: size * 0.5)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The five bars of the brand glyph (Shell.tsx: M2 7v2 M5 5v6 M8 3v10 M11 5v6 M14 7v2 on a 16-unit box).
+struct VoiceBars: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let u = min(r.width, r.height) / 16
+        for (x, y0, y1) in [(2.0, 7.0, 9.0), (5, 5, 11), (8, 3, 13), (11, 5, 11), (14, 7, 9)] {
+            p.move(to: CGPoint(x: r.minX + x * u, y: r.minY + y0 * u))
+            p.addLine(to: CGPoint(x: r.minX + x * u, y: r.minY + y1 * u))
+        }
+        return p
+    }
+}
+
+/// A small coloured tile with a white SF Symbol (sidebar pages, permission rows).
+struct SymbolTile: View {
+    var symbol: String
+    var color: NSColor
+    var size: CGFloat = 20
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous).fill(color.color)
+            Image(systemName: symbol).font(.system(size: size * 0.55, weight: .semibold)).foregroundStyle(.white)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+@MainActor func toneColor(_ t: ChipTone) -> Color {
+    switch t {
+    case .ok: return Theme.ok.color
+    case .warn: return Theme.warn.color
+    case .error: return Theme.error.color
+    case .neutral: return .primary
+    }
+}
+
+/// One status chip; a click opens its page.
+struct ChipView: View {
+    var chip: StatusChip
+    var open: (SettingsPage) -> Void
+
+    var body: some View {
+        Button(action: { open(chip.page) }) {
+            HStack(spacing: 5) {
+                switch chip.symbol {
+                case .dot: Circle().fill(toneColor(chip.tone)).frame(width: 7, height: 7)
+                case .check: Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
+                case .warning: Image(systemName: "exclamationmark.triangle").font(.system(size: 10, weight: .semibold))
+                case .none: EmptyView()
+                }
+                if !chip.lead.isEmpty { Text(chip.lead).font(.system(size: 11.5, weight: .bold)).padding(.trailing, 2) }
+                Text(chip.text).font(.system(size: 11.5, weight: chip.tone == .neutral ? .regular : .medium))
+                    .lineLimit(1).fixedSize()
+            }
+            .fixedSize()
+            .foregroundStyle(toneColor(chip.tone))
+            .padding(.horizontal, 9)
+            .frame(height: 22)
+            .background(Capsule(style: .circular).fill(Theme.chip.color))
+            .overlay(Capsule(style: .circular).strokeBorder(Theme.chipBorder.color, lineWidth: 1))
+            .contentShape(Capsule(style: .circular))
+        }
+        .buttonStyle(.plain)
+        .help("Open \(chip.page.title)")
+        .accessibilityLabel("\(chip.lead) \(chip.text). Opens \(chip.page.title).")
+    }
+}
+
+/// 55c D1: the status header on every Settings page.
+struct StatusHeaderView: View {
+    var header: StatusHeader
+    var open: (SettingsPage) -> Void
+    var test: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 16) {
+            BrandTile(size: 52)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    Text("Whisper Dictate").font(.system(size: 16, weight: .bold))
+                    HStack(spacing: 5) {
+                        Circle().fill(toneColor(header.stateTone)).frame(width: 7, height: 7)
+                        Text(header.state).font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(toneColor(header.stateTone))
+                    .accessibilityElement(children: .combine)
+                }
+                ForEach(Array(header.rows.enumerated()), id: \.offset) { _, row in
+                    HStack(spacing: 6) { ForEach(row) { ChipView(chip: $0, open: open) } }
+                }
+            }
+            Spacer(minLength: 8)
+            Button("Test Connection", action: test).controlSize(.regular)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: Theme.headerRadius, style: .continuous).fill(Theme.card.color))
+        .overlay(RoundedRectangle(cornerRadius: Theme.headerRadius, style: .continuous)
+            .strokeBorder(Theme.cardBorder.color, lineWidth: 1))
+    }
+}
+
+// MARK: 55d permission rows (first-run window and Settings → Permissions)
+
+struct PermissionRowView: View {
+    var row: PermissionRow
+    var press: (PermissionButton) -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            SymbolTile(symbol: symbol, color: tile, size: 30)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.title).font(.system(size: 13, weight: .medium))
+                Text(LocalizedStringKey(row.why)).font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            status
+            if let b = row.button {
+                if row.prominent {
+                    Button(b.title) { press(b) }.buttonStyle(.borderedProminent).disabled(!row.buttonEnabled)
+                } else {
+                    Button(b.title) { press(b) }.disabled(!row.buttonEnabled)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(minHeight: 58)
+        .accessibilityElement(children: .contain)
+    }
+
+    var symbol: String {
+        switch row.kind {
+        case .microphone: return "mic.fill"
+        case .accessibility: return "accessibility"
+        case .inputMonitoring: return "keyboard"
+        }
+    }
+
+    var tile: NSColor {
+        switch row.kind {
+        case .microphone: return Theme.micTile
+        case .accessibility: return Theme.axTile
+        case .inputMonitoring: return Theme.imTile
+        }
+    }
+
+    @ViewBuilder var status: some View {
+        HStack(spacing: 4) {
+            switch row.status {
+            case .allowed: Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
+            case .notAllowed, .restart: Image(systemName: "exclamationmark.triangle").font(.system(size: 10, weight: .semibold))
+            case .notAsked: Image(systemName: "circle").font(.system(size: 9, weight: .semibold))
+            case .waiting: Spinner(size: 11)
+            case .notNeeded: Image(systemName: "minus").font(.system(size: 10, weight: .semibold))
+            }
+            Text(row.status.word).font(.system(size: 12, weight: .medium))
+        }
+        .foregroundStyle(statusColor)
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(row.title): \(row.status.word)")
+    }
+
+    var statusColor: Color {
+        switch row.status {
+        case .allowed: return Theme.ok.color
+        case .notAllowed: return row.kind == .microphone ? Theme.error.color : Theme.warn.color
+        case .restart: return Theme.warn.color
+        case .notAsked, .waiting, .notNeeded: return .secondary
+        }
+    }
+}
+
+struct PermissionRowsCard: View {
+    var content: PermissionsContent
+    var press: (PermissionButton) -> Void
+
+    var body: some View {
+        SettingsGroup(title: nil) {
+            ForEach(Array(content.rows.enumerated()), id: \.element.id) { i, row in
+                if i > 0 { RowDivider() }
+                PermissionRowView(row: row, press: press)
+            }
+        }
+    }
+}
+
+/// What a permission button does (shared by both windows).
+@MainActor func perform(_ b: PermissionButton, _ actions: DictateActions) {
+    switch b {
+    case .allowMicrophone: actions.requestMicrophone()
+    case .openMicrophoneSettings: actions.openPrivacy("Privacy_Microphone")
+    case .openAccessibilitySettings: actions.openAccessibility()
+    case .restart: actions.restart()
+    }
+}
+
+/// The on/off switch of every Settings row (review round 2): blue track with the knob right when on, a plain grey
+/// track with the knob left when off — unambiguous in any window state (the system switch draws "on" grey and
+/// knob-right in a window that is not key, which reads as off).
+struct SettingsSwitch: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let on = configuration.isOn
+        return Button(action: { configuration.isOn.toggle() }) {
+            ZStack(alignment: on ? .trailing : .leading) {
+                Capsule(style: .circular)
+                    .fill(on ? Theme.selection.color : Theme.switchOff.color)
+                    .overlay(Capsule(style: .circular).strokeBorder(on ? Color.clear : Theme.chipBorder.color, lineWidth: 1))
+                    .frame(width: 38, height: 22)
+                Circle()
+                    .fill(Color.white)
+                    .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
+                    .frame(width: 18, height: 18)
+                    .padding(2)
+            }
+            .frame(width: 38, height: 22)
+            .contentShape(Capsule(style: .circular))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityValue(on ? "on" : "off")
+    }
+}

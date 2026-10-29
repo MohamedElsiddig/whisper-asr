@@ -43,7 +43,9 @@ targets, silence auto-stop, bubble/pill states #42/#45, hold/toggle C1/C2, `--se
   - **New, Mac-only (per machine):** `MIC_DEVICE` (CoreAudio device UID; empty = system default),
     `RESTORE_CLIPBOARD` (`on`/`off`, default on). Documented in a new `dictate/mac/dictate.conf.example`.
 - State files (same paths as Linux so the helper code stays parallel): `~/.local/state/whisper-asr/shortcuts.json`
-  `{mode, requested, chords, hold_available, written_at}` (written by the installer only; the app watches it),
+  `{mode, requested, chords, hold_available, written_at}` (written by the installer **and, on the Mac, by the app
+  itself** — Settings → Shortcuts and the menu's Shortcut Mode, same shape, 0600, atomic; owner 29 Oct, option A. The
+  installer merges into an existing file instead of replacing it; the app watches it),
   `~/.local/state/whisper-asr/dictate.log`, and a new `~/.local/state/whisper-asr/permissions.json`
   `{microphone, accessibility, at, pid}` (`granted|denied|not_determined`, written by the app).
 - Single instance: Unix socket in `$TMPDIR/whisper-asr/dictate.sock`; verbs `--toggle --translate --settings --quit
@@ -68,8 +70,8 @@ targets, silence auto-stop, bubble/pill states #42/#45, hold/toggle C1/C2, `--se
   SwiftUI without `#Preview` (S0 confirms the macro plugins work with plain `swiftc`).
 - Notifications: `UNUserNotificationCenter` for errors only when the pill is off (owner decision 8).
 - Bundle: `~/Applications/Whisper Dictate.app`, `LSUIElement`, `NSMicrophoneUsageDescription`, bundle id
-  `local.whisper-asr.dictate`, ad-hoc `codesign -s - --options runtime`. Build output `dictate/mac/build/`
-  (git-ignored). **Always launched through LaunchServices (`open -b …`) or launchd, never as a child of a shell**:
+  `local.whisper-asr.dictate`, ad-hoc `codesign -s - --options runtime`. Build output `dictate/mac/build.noindex/`
+  (git-ignored; `.noindex` keeps Spotlight from listing the build copies). **Always launched through LaunchServices (`open -b …`) or launchd, never as a child of a shell**:
   otherwise TCC attributes the microphone/Accessibility prompts to Terminal or the helper.
 
 **Stages**
@@ -80,7 +82,7 @@ targets, silence auto-stop, bubble/pill states #42/#45, hold/toggle C1/C2, `--se
 | **G1-S1 core** | Pure-Foundation module `DictateCore`: config read/write (0600, quoting, unknown keys kept), chord grammar + darwin rule, translate-target table, WAV writer, RMS/silence detector, multipart builder, API client over an injectable transport, the take state machine (states from #42/#45 + the hold settle rule). | `dictate/mac/Sources/DictateCore/*.swift` | Swift Testing (or `swiftc` runner) via `make dictate-test`; **shared vectors** `dictate/testdata/{conf,chords}.json` read by both this suite and a new Python test in `dictate/linux/` so the two parsers cannot drift | M |
 | **G1-S2 devices** | Recorder (AVAudioEngine + device picker), Carbon hotkeys toggle/hold, paste + clipboard restore, permission preflight/prompt and `permissions.json`. | `Sources/WhisperDictate/{Recorder,Hotkeys,Paster,Permissions}.swift` | `--self-test` (no mic/keys: fake recorder, fake hotkey events, fake pasteboard, an in-process `NWListener` fake app answering the 4 routes; mirrors Linux's 82 checks); manual real-device script in README | M |
 | **G1-S3 UI** | Status item + menu, bubble/pill panel and its states, Settings window (all config keys + mic picker + mode), first-run permissions sheet. **After ui-ux-designer approval.** | `Sources/WhisperDictate/{StatusItem,Pill,Bubble,Settings,Onboarding}.swift` | self-test drives every pill state; screenshots via `screencapture` of the real app at 2× for the design review (light/dark) | L |
-| **G1-S4 packaging** | `make dictate` (build + sign into `dictate/mac/build/`), `make dictate-test`, Info.plist, single-instance socket + verbs, `--status` JSON, `--version`, README. | `Makefile`, `dictate/mac/{build.sh,Info.plist,README.md,dictate.conf.example}`, `.gitignore` | build smoke in `test_dictate_install_mac.sh` (stubbed swiftc) + one real build | S |
+| **G1-S4 packaging** | `make dictate` (build + sign into `dictate/mac/build.noindex/`), `make dictate-test`, Info.plist, single-instance socket + verbs, `--status` JSON, `--version`, README. | `Makefile`, `dictate/mac/{build.sh,Info.plist,README.md,dictate.conf.example}`, `.gitignore` | build smoke in `test_dictate_install_mac.sh` (stubbed swiftc) + one real build | S |
 
 ---
 

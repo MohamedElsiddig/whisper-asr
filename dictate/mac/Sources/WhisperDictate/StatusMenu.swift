@@ -1,0 +1,172 @@
+// Whisper Dictate (macOS) — #55a (approved 29 Oct): the status item (seven Voice-bars template icons) and its
+// menu — `Whisper Dictate · <state>`, Start Dictation ⌃⌥D, Translate into <target> ⌃⌥T, the last transcript +
+// Copy Last Transcript, Shortcut Mode ›, Open Whisper ASR, Settings… ⌘,, Quit Whisper Dictate ⌘Q; Stop and
+// Transcribe + Cancel esc while recording; Can't reach the app + Try Again while the app does not answer. The
+// words come from DictateUI.MenuContent; the items are kept and updated in place, so an open menu ticks.
+import AppKit
+import DictateCore
+import DictateUI
+
+@MainActor final class StatusMenu: NSObject, NSMenuDelegate {
+    struct Handlers {
+        var dictate: () -> Void = {}
+        var translate: () -> Void = {}
+        var cancel: () -> Void = {}
+        var tryAgain: () -> Void = {}
+        var copyLast: () -> Void = {}
+        var retryLast: () -> Void = {}
+        var setMode: (ShortcutMode) -> Void = { _ in }
+        var restart: () -> Void = {}
+        var openConsole: () -> Void = {}
+        var openSettings: () -> Void = {}
+    }
+
+    let menu = NSMenu()
+    var handlers = Handlers()
+    private(set) var content: MenuContent? = nil
+
+    let header = NSMenuItem(title: "Whisper Dictate · Idle", action: nil, keyEquivalent: "")
+    let offlineTitle = NSMenuItem(title: "Can't reach the app", action: nil, keyEquivalent: "")
+    let offlineDetail = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    let tryAgain = NSMenuItem(title: "Try Again", action: #selector(onTryAgain), keyEquivalent: "")
+    let dictate = NSMenuItem(title: "Start Dictation", action: #selector(onDictate), keyEquivalent: "")
+    /// No key equivalent on purpose (review S7): esc in an open menu only closes it. "esc" is drawn in the
+    /// shortcut column by a right tab stop; the esc hot key is suspended while the menu is open.
+    let cancel = NSMenuItem(title: "Cancel", action: #selector(onCancel), keyEquivalent: "")
+    let translate = NSMenuItem(title: "Translate into English", action: #selector(onTranslate), keyEquivalent: "")
+    let lastSep = NSMenuItem.separator()
+    let lastHeader = NSMenuItem(title: "Last transcript", action: nil, keyEquivalent: "")
+    let lastQuote = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    let copyLast = NSMenuItem(title: "Copy Last Transcript", action: #selector(onCopyLast), keyEquivalent: "")
+    /// Owner B2 (B): while a failed take can be retried.
+    let retryLast = NSMenuItem(title: "Retry Last Take", action: #selector(onRetryLast), keyEquivalent: "")
+    let modeSep = NSMenuItem.separator()
+    let mode = NSMenuItem(title: "Shortcut Mode", action: nil, keyEquivalent: "")
+    let modeToggle = NSMenuItem(title: UIText.modeTitle(.toggle), action: #selector(onModeToggle), keyEquivalent: "")
+    let modeHold = NSMenuItem(title: UIText.modeTitle(.hold), action: #selector(onModeHold), keyEquivalent: "")
+    let restartSep = NSMenuItem.separator()
+    let restart = NSMenuItem(title: MenuContent.restartTitle, action: #selector(onRestart), keyEquivalent: "")
+    let console = NSMenuItem(title: "Open Whisper ASR", action: #selector(onConsole), keyEquivalent: "")
+    let settings = NSMenuItem(title: "Settings…", action: #selector(onSettings), keyEquivalent: ",")
+    let quit = NSMenuItem(title: "Quit Whisper Dictate", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+    override init() {
+        super.init()
+        menu.autoenablesItems = false
+        menu.delegate = self
+        let tab = NSMutableParagraphStyle()
+        tab.tabStops = [NSTextTab(textAlignment: .right, location: 230)]
+        let title = NSMutableAttributedString(string: "Cancel", attributes: [.font: NSFont.menuFont(ofSize: 0), .paragraphStyle: tab])
+        title.append(NSAttributedString(string: "\tesc", attributes: [.font: NSFont.menuFont(ofSize: 0), .paragraphStyle: tab,
+                                                                       .foregroundColor: NSColor.secondaryLabelColor]))
+        cancel.attributedTitle = title
+        cancel.setAccessibilityLabel("Cancel, esc")
+        for i in [tryAgain, dictate, cancel, translate, copyLast, retryLast, modeToggle, modeHold, restart, console, settings] { i.target = self }
+        for i in [header, offlineTitle, offlineDetail, lastHeader, lastQuote] { i.isEnabled = false }
+        lastHeader.attributedTitle = NSAttributedString(string: "Last transcript", attributes: [
+            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold),
+            .foregroundColor: NSColor.secondaryLabelColor])
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+        sub.addItem(modeToggle)
+        sub.addItem(modeHold)
+        mode.submenu = sub
+        for i in [header, offlineTitle, offlineDetail, tryAgain, NSMenuItem.separator(), dictate, cancel, translate,
+                  lastSep, lastHeader, lastQuote, retryLast, copyLast, modeSep, mode, restartSep, restart, NSMenuItem.separator(),
+                  console, settings, NSMenuItem.separator(), quit] {
+            menu.addItem(i)
+        }
+    }
+
+    /// The chords shown next to the two actions (display only: the hot keys themselves are Carbon's).
+    func setChords(dictate d: Chord, translate t: Chord?) {
+        Self.setKey(dictate, d)
+        Self.setKey(translate, t)
+    }
+
+    static func setKey(_ item: NSMenuItem, _ chord: Chord?) {
+        guard let chord, let key = keyEquivalent(chord.key) else {
+            item.keyEquivalent = ""
+            item.keyEquivalentModifierMask = []
+            return
+        }
+        var mask: NSEvent.ModifierFlags = []
+        for m in chord.mods {
+            switch m {
+            case .ctrl: mask.insert(.control)
+            case .alt: mask.insert(.option)
+            case .shift: mask.insert(.shift)
+            case .meta: mask.insert(.command)
+            }
+        }
+        item.keyEquivalent = key
+        item.keyEquivalentModifierMask = mask
+    }
+
+    /// The NSMenuItem key equivalent for a chord key ("D" → "d", F13 → NSF13FunctionKey, Space → " ").
+    static func keyEquivalent(_ key: String) -> String? {
+        if key.count == 1 { return key.lowercased() }
+        if key.hasPrefix("F"), let n = Int(key.dropFirst()), (1...35).contains(n), let u = UnicodeScalar(0xF704 + n - 1) {
+            return String(Character(u))
+        }
+        let named: [String: Int] = ["Space": 0x20, "Enter": 0x0D, "Tab": 0x09, "Escape": 0x1B, "Backspace": 0x08,
+                                    "Delete": 0xF728, "Home": 0xF729, "End": 0xF72B, "PageUp": 0xF72C, "PageDown": 0xF72D,
+                                    "Left": 0xF702, "Right": 0xF703, "Up": 0xF700, "Down": 0xF701, "Insert": 0xF727]
+        return named[key].flatMap(UnicodeScalar.init).map { String(Character($0)) }
+    }
+
+    func update(_ c: MenuContent) {
+        content = c
+        header.isHidden = c.header == nil
+        header.title = c.header ?? ""
+        let off = c.offline != nil
+        offlineTitle.isHidden = !off
+        offlineDetail.isHidden = !off
+        tryAgain.isHidden = !off
+        if let o = c.offline {
+            let t = NSMutableAttributedString(string: "● ", attributes: [.foregroundColor: NSColor.systemRed,
+                                                                         .font: NSFont.menuFont(ofSize: 0)])
+            t.append(NSAttributedString(string: o.title, attributes: [.font: NSFont.menuFont(ofSize: 0),
+                                                                      .foregroundColor: NSColor.labelColor]))
+            offlineTitle.attributedTitle = t
+            offlineDetail.attributedTitle = NSAttributedString(string: o.detail, attributes: [
+                .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.secondaryLabelColor])
+        }
+        dictate.title = c.dictate.title
+        dictate.isEnabled = c.dictate.enabled
+        translate.title = c.translate.title
+        translate.isEnabled = c.translate.enabled
+        cancel.isHidden = !c.showCancel
+        let last = c.lastQuote != nil
+        for i in [lastHeader, lastQuote, copyLast] { i.isHidden = !last }
+        retryLast.isHidden = !c.showRetry
+        lastSep.isHidden = !(last || c.showRetry)
+        lastQuote.title = c.lastQuote ?? ""
+        modeSep.isHidden = !c.showShortcutMode
+        mode.isHidden = !c.showShortcutMode
+        modeToggle.state = c.mode == .toggle ? .on : .off
+        modeHold.state = c.mode == .hold ? .on : .off
+        restart.isHidden = c.restart == nil
+        restartSep.isHidden = c.restart == nil
+        restart.isEnabled = c.restart?.enabled ?? false
+    }
+
+    @objc private func onDictate() { handlers.dictate() }
+    @objc private func onTranslate() { handlers.translate() }
+    @objc private func onCancel() { handlers.cancel() }
+    @objc private func onTryAgain() { handlers.tryAgain() }
+    @objc private func onCopyLast() { handlers.copyLast() }
+    @objc private func onRetryLast() { handlers.retryLast() }
+    @objc private func onModeToggle() { handlers.setMode(.toggle) }
+    @objc private func onModeHold() { handlers.setMode(.hold) }
+    @objc private func onRestart() { handlers.restart() }
+    @objc private func onConsole() { handlers.openConsole() }
+    @objc private func onSettings() { handlers.openSettings() }
+
+    var onOpen: () -> Void = {}
+    var onWillOpen: () -> Void = {}
+    var onDidClose: () -> Void = {}
+    func menuNeedsUpdate(_ menu: NSMenu) { onOpen() }
+    func menuWillOpen(_ menu: NSMenu) { onWillOpen() }
+    func menuDidClose(_ menu: NSMenu) { onDidClose() }
+}

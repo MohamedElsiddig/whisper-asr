@@ -1,6 +1,6 @@
 // Whisper Dictate (macOS) — the device layer wired to one TakeCoordinator: microphone, paste, hot keys,
-// permissions and the dictate.conf / shortcuts.json watcher. S3 (UI) builds one of these, sets
-// `take.onChange` for the pill BEFORE `start()` (HotKeyCenter chains onto it), and adds the windows.
+// permissions and the dictate.conf / shortcuts.json watcher. S3 (UI) builds one of these, registers its
+// observers on the take (`take.observe`, any order) and calls `start()`.
 // Every dependency is injectable, so `--self-test` and the tests run it with fakes (no mic, keys, TCC).
 import AppKit
 import DictateCore
@@ -30,6 +30,10 @@ import Foundation
     public let permissions: PermissionMonitor
     public let watcher: FileChangeWatcher
     public let deviceWatcher = AudioDeviceWatcher()
+    /// The input list the recorder picks from (S3's microphone picker reads the same source).
+    public let devices: any AudioDeviceSource
+    /// The microphone changed or vanished mid-take; the take has already been ended (`TakeCoordinator.interrupt`).
+    public var onInterrupted: (@MainActor (String) -> Void)? = nil
     /// dictate.conf was reloaded (S3 refreshes Settings) / could not be (S3 shows why).
     public var onConfigReload: (@MainActor (Result<DictateConfig, ConfigError>) -> Void)? = nil
     public private(set) var started = false
@@ -43,6 +47,7 @@ import Foundation
                 tickInterval: Double = 0.1) {
         self.paths = paths
         self.logger = logger
+        self.devices = devices
         logger.secret = config.password
         let log = logger.closure
         recorder = AudioRecorder(capture: capture, devices: devices, permissions: probe, tickInterval: tickInterval, log: log)
@@ -59,10 +64,17 @@ import Foundation
         recorder.take = take
         paster.afterDecision = { [weak self] in self?.permissions.refresh() }
         recorder.onMicrophoneUndetermined = { [weak self] in self?.permissions.refresh() }
+        // S2 review S5: a device that changes or vanishes mid-take ends the take with what it has (transcribed),
+        // instead of waiting on a dead input until the limit.
+        recorder.onInterrupted = { [weak self] why in
+            guard let self else { return }
+            self.take.interrupt(why)
+            self.onInterrupted?(why)
+        }
         log("devices: repeat window \(String(format: "%.2f", window)) s")
     }
 
-    /// Register the shortcuts, start the permission monitor and the watchers. Call after S3 set `take.onChange`.
+    /// Register the shortcuts, start the permission monitor and the watchers. Observers may be added before or after.
     public func start() {
         guard !started else { return }
         started = true

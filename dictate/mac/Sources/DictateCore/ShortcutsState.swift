@@ -1,6 +1,11 @@
-// Whisper Dictate (macOS) — ~/.local/state/whisper-asr/shortcuts.json, written by the installer only
+// Whisper Dictate (macOS) — ~/.local/state/whisper-asr/shortcuts.json
 // (`{mode, requested, chords: {dictate, translate}, hold_available, written_at}`); dictate_core.py
 // `read_shortcuts_state`. Absent, unreadable or half-written means toggle with the default chords.
+// Writers (owner, 29 Oct, option A): the installer AND, on the Mac, the app itself — Settings → Shortcuts and the
+// menu's Shortcut Mode `save` the same shape (0600, atomic; `hold_available` is always true on the Mac: Carbon
+// reports the release) and the watcher applies it. The Mac app owns its hot keys, so the installer's status reports
+// `chords_owned: "app"` there; that field is the installer's, never written into this file. G2-S1's installer must
+// merge into an existing file (keep the app's chords and mode), not replace it.
 import Foundation
 
 public struct ShortcutsState: Equatable, Sendable {
@@ -9,14 +14,23 @@ public struct ShortcutsState: Equatable, Sendable {
     public var chords: [String: String] = [:]
     public var holdAvailable = false
     public var writtenAt = 0.0
+    /// Top-level keys this app does not know (another writer's), kept on save (review S6: merge, not replace).
+    public var extra: [String: JSONValue] = [:]
 
     public init() {}
 
-    /// The chord for `name`, falling back to the Mac default when missing or not valid on macOS.
+    /// The chord for `name`, falling back to the Mac default when missing, not valid on macOS, or refused as a
+    /// hot key (`Chord.hotKeyRefusal`: ⌘V, ⇧D … from a hand edit or another writer).
     public func chord(_ name: TakeMode) -> Chord {
         let fallback = name == .translate ? Chord.defaultTranslate : Chord.defaultDictate
-        if let text = chords[name.rawValue], let c = try? Chord.parse(text) { return c }
+        if let text = chords[name.rawValue], let c = try? Chord.parse(text), c.hotKeyRefusal == nil { return c }
         return try! Chord.parse(fallback)
+    }
+
+    /// A chord in the file that is valid but refused as a hot key (and replaced by the default), with why.
+    public func refusal(_ name: TakeMode) -> (chord: String, why: String)? {
+        guard let text = chords[name.rawValue], let c = try? Chord.parse(text), let why = c.hotKeyRefusal else { return nil }
+        return (text, why)
     }
 
     /// The two chords to register. Translate falls back to its default when it would be the same hot key as
@@ -28,6 +42,50 @@ public struct ShortcutsState: Equatable, Sendable {
         if !t.sameHotKey(as: d) { return (d, t) }
         let fallback = try! Chord.parse(Chord.defaultTranslate)
         return (d, fallback.sameHotKey(as: d) ? nil : fallback)
+    }
+
+    /// The same state with one chord changed (storage spelling, e.g. "Ctrl+Alt+D").
+    public func with(_ name: TakeMode, chord: String) -> ShortcutsState {
+        var s = self
+        s.chords[name.rawValue] = chord
+        return s
+    }
+
+    /// The same state in another mode (`requested` follows: the Mac can always hold).
+    public func with(mode: ShortcutMode) -> ShortcutsState {
+        var s = self
+        s.mode = mode
+        s.requested = mode
+        return s
+    }
+
+    /// The file's JSON: `{chords: {dictate, translate}, hold_available, mode, requested, written_at}`. Both chords
+    /// are always written, each as `chord(_:)` reads it: a missing, invalid or refused chord is written as that
+    /// action's default. A translate chord that is the same key as dictate is written as stored (not `resolved()`):
+    /// registration resolves the clash, and the owner's own choice is not rewritten behind their back. The app's
+    /// writers (ShortcutWriter) never save such a pair — Settings refuses it.
+    public func encode(now: Double = Date().timeIntervalSince1970) -> Data {
+        var obj: [String: Any] = extra.mapValues(\.any)
+        let ours: [String: Any] = [
+            "mode": mode.rawValue, "requested": requested.rawValue,
+            "chords": ["dictate": chord(.dictate).storage, "translate": chord(.translate).storage],
+            "hold_available": true, "written_at": now.rounded(),
+        ]
+        for (k, v) in ours { obj[k] = v }
+        var d = (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])) ?? Data("{}".utf8)
+        d.append(0x0A)
+        return d
+    }
+
+    /// Write atomically (0600). The app's watcher picks it up within a second; callers may also apply it at once.
+    /// Unknown top-level keys already in the file on disk are kept (another writer may add some).
+    public func save(path: String = DictatePaths.shortcuts, now: Double = Date().timeIntervalSince1970) throws(FileError) {
+        var merged = self
+        if let data = FileManager.default.contents(atPath: path) {
+            // Keys this app does not own: the file's current value wins over the copy read earlier (S-d).
+            for (k, v) in Self.parse(data).extra { merged.extra[k] = v }
+        }
+        try AtomicFile.write(merged.encode(now: now), to: path)
     }
 
     public static func load(path: String = DictatePaths.shortcuts) -> ShortcutsState {
@@ -63,6 +121,8 @@ public struct ShortcutsState: Equatable, Sendable {
             }
         }
         s.holdAvailable = truthy(json["hold_available"])
+        let known: Set<String> = ["mode", "requested", "chords", "hold_available", "written_at"]
+        for (k, v) in json where !known.contains(k) { if let j = JSONValue(v) { s.extra[k] = j } }
         if let n = json["written_at"] as? NSNumber { s.writtenAt = n.doubleValue }
         else if let t = json["written_at"] as? String, let d = Double(t) { s.writtenAt = d }
         return s
@@ -77,6 +137,34 @@ public struct ShortcutsState: Equatable, Sendable {
         case let a as [Any]: return !a.isEmpty
         case let d as [String: Any]: return !d.isEmpty
         default: return false
+        }
+    }
+}
+
+/// A JSON value kept as-is (Sendable, Equatable) — for keys of shortcuts.json this app does not own.
+public indirect enum JSONValue: Equatable, Sendable {
+    case string(String), number(Double), bool(Bool), null, array([JSONValue]), object([String: JSONValue])
+
+    init?(_ v: Any) {
+        switch v {
+        case let s as String: self = .string(s)
+        case let n as NSNumber:
+            self = CFGetTypeID(n) == CFBooleanGetTypeID() ? .bool(n.boolValue) : .number(n.doubleValue)
+        case is NSNull: self = .null
+        case let a as [Any]: self = .array(a.compactMap(JSONValue.init))
+        case let d as [String: Any]: self = .object(d.compactMapValues(JSONValue.init))
+        default: return nil
+        }
+    }
+
+    var any: Any {
+        switch self {
+        case let .string(s): return s
+        case let .number(n): return n
+        case let .bool(b): return b
+        case .null: return NSNull()
+        case let .array(a): return a.map(\.any)
+        case let .object(o): return o.mapValues(\.any)
         }
     }
 }

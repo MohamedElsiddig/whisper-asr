@@ -77,6 +77,15 @@ public struct ChordStatus: Equatable, Sendable {
     public var status: Int32               // OSStatus (0 = ok)
     public var message: String             // "" when registered
 
+    public init(name: String, chord: String, display: String, registered: Bool, status: Int32, message: String) {
+        self.name = name
+        self.chord = chord
+        self.display = display
+        self.registered = registered
+        self.status = status
+        self.message = message
+    }
+
     public var json: [String: Any] {
         ["name": name, "chord": chord, "display": display, "registered": registered, "status": Int(status), "message": message]
     }
@@ -99,6 +108,7 @@ public struct ChordStatus: Equatable, Sendable {
     private let log: @Sendable (String) -> Void
     private var registered: (dictate: Chord?, translate: Chord?) = (nil, nil)
     private var installed = false
+    private var observer: TakeObserverToken? = nil
 
     public init(backend: (any HotKeyBackend)? = nil, log: @escaping @Sendable (String) -> Void = { _ in }) {
         self.backend = backend ?? CarbonHotKeys()
@@ -112,15 +122,13 @@ public struct ChordStatus: Equatable, Sendable {
         max(TakeCoordinator.defaultRepeatWindow, (keyRepeatDelay.isFinite ? keyRepeatDelay : 0) + 0.3)
     }
 
-    /// Route events to `take` and follow its phase for Escape. Keeps any onChange already set (S3's pill).
+    /// Route events to `take` and follow its phase for Escape (an observer of the take: `onChange` and every other
+    /// observer stay as they are, whatever order they were set in).
     public func attach(_ take: TakeCoordinator) {
+        if let old = self.take, let token = observer { old.removeObserver(token) }
         self.take = take
         take.shortcutMode = shortcuts.mode
-        let previous = take.onChange
-        take.onChange = { [weak self] t in
-            self?.phaseChanged(t.phase)
-            previous?(t)
-        }
+        observer = take.observe { [weak self] t in self?.phaseChanged(t.phase) }
     }
 
     /// Register the chords of `state` (install the handler on first use). Unchanged chords are not touched, so
@@ -133,6 +141,13 @@ public struct ChordStatus: Equatable, Sendable {
         }
         shortcuts = state
         take?.shortcutMode = state.mode
+        // A chord the Mac refuses as a hot key (⌘V, ⇧D … from a hand edit or another writer) is skipped: the action
+        // keeps its default (ShortcutsState.chord), the same rule as Settings' recorder.
+        for name in [TakeMode.dictate, .translate] {
+            if let r = state.refusal(name) {
+                log("hotkeys: \(name.rawValue) \(r.chord) from shortcuts.json refused (\(r.why)) — using the default")
+            }
+        }
         let want = state.resolved()
         if !installed {
             statuses = [failedStatus("dictate", want.dictate, "the hot key handler could not be installed"),
@@ -181,9 +196,15 @@ public struct ChordStatus: Equatable, Sendable {
         onStatusChange?(statuses)
     }
 
-    /// Escape is a hot key only while listening.
+    /// While the menu-bar menu is open, esc belongs to the menu (it closes it) and must not cancel the take
+    /// (review S7): the app sets this from menuWillOpen / menuDidClose.
+    public var escapeSuspended = false {
+        didSet { if escapeSuspended != oldValue { phaseChanged(take?.phase ?? .idle) } }
+    }
+
+    /// Escape is a hot key only while listening (and the menu is closed).
     public func phaseChanged(_ phase: TakePhase) {
-        let want = phase == .listening
+        let want = phase == .listening && !escapeSuspended
         guard want != escapeRegistered else { return }
         if want {
             let st = backend.register(id: Self.escapeID, keyCode: KeyCodes.code(for: "Escape")!, modifiers: 0)

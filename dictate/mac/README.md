@@ -2,33 +2,35 @@
 
 `docs/P8-MAC-PLAN.md` is the plan; design #55 in `design/whisper-ui/decisions.md` is the approved UI. G1-S4 packages
 this tree as the real `Whisper Dictate.app` (`make dictate`, `make dictate-install`); until the owner swaps it in
-(below), the menu-bar app in use is still the spike (`spike/`, built by `spike/build.sh` into `build/Whisper Dictate.app`).
+(below), the menu-bar app in use is still the spike (`spike/`, built by `spike/build.sh` into `build.noindex/Whisper Dictate.app`).
 
 | Path | What |
 |---|---|
 | `Sources/DictateCore/` | **G1-S1, done.** Pure Foundation, Swift 6 language mode (strict concurrency), no AppKit: `dictate.conf` (same format as Linux), chords, translate targets, WAV + level meter + silence auto-stop, HTTP client for the app, the take state machine (`TakeCoordinator`) with injectable recorder / paster / clock / transport, `shortcuts.json` reader, log. |
 | `Sources/DictateDevices/` | **G1-S2, done.** The real devices behind the core's protocols, Swift 6 (no Swift 5 islands): `AudioRecorder` (AVAudioEngine → 16 kHz mono s16, `MIC_DEVICE` with fallback to the default, virtual/aggregate inputs hidden from the picker, levels + ~100 ms tick to the take), `Paster` (⌘V via CGEvent, clipboard restore after 400 ms, `.copied` without access), `HotKeyCenter` (Carbon press + release from `shortcuts.json`, per-chord status, esc only while listening), `PermissionMonitor` (+ AccessWatch "Restart to finish", `permissions.json`), `FileChangeWatcher`, `DeviceSession` (all of it wired to one `TakeCoordinator`). |
 | `Sources/DictateTestSupport/` | `FakeApp`: an in-process fake of the app on 127.0.0.1 (Network.framework), and `DeviceFakes` (capture, devices, TCC probe, pasteboard, ⌘V poster, hot-key backend). Used by the tests and by `--self-test`. |
-| `Sources/WhisperDictate/` | **G1-S4.** The app: entry point + headless flags (`--self-test`, `--list-devices`, `--permissions`, `--record-test <seconds>`, `--version`, `--render-icons`, `--render-app-icon`), single-instance guard, `AppDelegate` (one `DeviceSession`, status item with the #55a Voice-bars icon, menu Start Dictation / Translate / Quit), `Icons.swift` (status + app icon, ported from the spike). G1-S3 adds the full menu, pill, Settings and permissions window at the `S3:` hooks. |
+| `Sources/DictateUI/` | **G1-S3.** The windows' logic, headless (Foundation + Observation, no AppKit/SwiftUI): pill copy per take state (`PillContent`, the Linux `pill_model` with ⌘V + the Mac states), menu items (`MenuContent`) and the seven icon states (`StatusIconKind`), Settings' status header + the 55d permission rows (`StatusHeader`, `PermissionsContent`), the shortcut recorder rules (`ShortcutCapture`), `SettingsModel` (every field → `dictate.conf` through DictateCore, apply at once), `ConnectionMonitor` (`/api/health`), and the observable `DictateModel` every window reads. |
+| `Sources/WhisperDictate/` | The app: entry point + headless flags (`--self-test`, `--list-devices`, `--permissions`, `--record-test <seconds>`, `--version`, `--render-icons`, `--render-ui`, `--render-app-icon`), single-instance guard, `AppDelegate` (one `DeviceSession` → `DictateModel`; the take followed through `take.observe`), **G1-S3:** `StatusMenu.swift` (#55a menu), `Icons.swift` (the seven Voice-bars template icons), `Pill.swift` (#55b pill + mic bubble panel), `Settings.swift` (#55c D1 + the #58a Clean up placeholder), `Onboarding.swift` (#55d first-run window), `Components.swift`, `Theme.swift` (tokens), `RenderUI.swift` (offscreen captures), `AppIcon.swift` (also compiled into the helper launcher's icon). |
 | `Sources/DictateDevices/SingleInstance.swift` | **G1-S4.** `InstanceLock` (flock on `~/.local/state/whisper-asr/dictate.lock`) + older-instance check; the relaunch handoff (`--relaunched-from <pid>`). |
-| `build.sh` | **G1-S4.** Builds and signs `build/app/Whisper Dictate.app` (`make dictate`). |
+| `build.sh` | **G1-S4.** Builds and signs `build.noindex/app/Whisper Dictate.app` (`make dictate`). All Mac build output lives in `build.noindex/`: Spotlight never indexes a folder ending in `.noindex`, so the build copies never show up next to the installed apps (`.metadata_never_index` is ignored by current macOS). |
 | `install.sh`, `test_install.sh`, `test_install_review.sh`, `test_build.sh` | **G1-S4.** Atomic copy to `~/Applications` (`make dictate-install`) and the tests of install.sh and of build.sh's skip logic (stand-in bundles / stubbed swiftc in temp dirs). |
-| `Tests/DictateCoreTests/`, `Tests/DictateDevicesTests/` | Swift Testing suites (no microphone, hot key, pasteboard, display or TCC prompt; network only to 127.0.0.1). |
-| `test.sh` | Builds the five modules with the Command Line Tools' `swiftc` (macOS 27 target, like the app), runs both suites and `WhisperDictate --self-test`. |
+| `Tests/DictateCoreTests/`, `Tests/DictateDevicesTests/`, `Tests/DictateUITests/` | Swift Testing suites (no microphone, hot key, pasteboard, display or TCC prompt; network only to 127.0.0.1). |
+| `test.sh` | Builds the six modules with the Command Line Tools' `swiftc` (macOS 27 target, like the app), runs both suites and `WhisperDictate --self-test`. |
 | `dictate.conf.example` | The Mac config, documenting the Mac-only keys. |
-| `spike/` | G1-S0 spike (throwaway, owner-tested; its build is `build/Whisper Dictate.app`). Never changed or rebuilt by S1–S4. |
+| `spike/` | G1-S0 spike (throwaway, owner-tested; its build is `build.noindex/Whisper Dictate.app`). Never changed or rebuilt by S1–S4. |
 | `../testdata/` | Shared vectors: `conf.json`, `chords.json` and the round-trip files, read by this suite and by `dictate/linux/test_shared_vectors.py`. |
 
 ## Tests
 
 ```sh
 make dictate-test                         # Swift suites + --self-test + install test (host swiftc, nothing installed) + Linux vectors in Docker
-dictate/mac/test.sh                       # Swift only (~25 s incl. build): 137 core + 77 device tests, 83 self-test checks
+dictate/mac/test.sh                       # Swift only (~60 s incl. build): 151 core + 118 device + 80 UI tests, 91 self-test checks
+dictate/mac/build.noindex/test/WhisperDictate --render-ui design/whisper-ui/review-out/p55-built   # the windows offscreen, light + dark
 dictate/mac/test_install.sh               # install.sh against a temp Applications dir (stand-in bundles, no build)
 dictate/mac/test_install_review.sh        # install.sh signing guard, install lock, swap rollback
 dictate/mac/test_build.sh                 # build.sh skip logic with a stubbed swiftc (temp copy of the tree)
 dictate/mac/test.sh --filter TakeTests    # one suite (no self-test)
-dictate/mac/build/test/WhisperDictate --self-test     # the device self-test alone
+dictate/mac/build.noindex/test/WhisperDictate --self-test     # the device self-test alone
 REGEN=1 dictate/mac/test.sh               # rewrite ../testdata/conf-mac-saved.conf (review the diff)
 ```
 
@@ -78,8 +80,8 @@ translation re-pastes the kept translated text. Dictate and translate chords tha
 ## Device layer (G1-S2)
 
 `DeviceSession` builds the recorder, paster, hot keys and permission monitor around one `TakeCoordinator`
-(repeat window `max(1.0, NSEvent.keyRepeatDelay + 0.3)`). S3 sets `take.onChange` for the pill, then calls
-`start()`: it registers the chords from `shortcuts.json` (`ShortcutsState.resolved()`), writes
+(repeat window `max(1.0, NSEvent.keyRepeatDelay + 0.3)`). Everything that follows the take registers with
+`take.observe` (an ordered observer list; `onChange` stays as one extra listener), then the app calls `start()`: it registers the chords from `shortcuts.json` (`ShortcutsState.resolved()`), writes
 `permissions.json`, and polls `shortcuts.json` / `dictate.conf` once a second (stat signature; atomic saves
 replace the inode). Only a chord that changed (or failed last time) is re-registered, so a held key keeps its
 release while the other chord or the mode changes. A `shortcuts.json` that does not parse keeps the current
@@ -90,8 +92,12 @@ the settings already loaded.
   `onMicrophoneUndetermined` (the recorder never prompts; S3's first-run sheet asks). A fresh `AVAudioEngine`
   per take. `MIC_DEVICE` is a CoreAudio UID; unplugged, or failing to start → the system default
   (`lastChoice == .fallback`; `lastFallback` says `.notConnected` or `.failedToStart`, for the pill). Multichannel
-  inputs are mixed down to mono. A device change mid-take is logged and reported (`onInterrupted`);
-  the take keeps what it recorded.
+  inputs are mixed down to mono. A device change mid-take (`AVAudioEngineConfigurationChange`, watched from before
+  `engine.start()`, e.g. a Bluetooth headset switching to its call profile as the take starts) **restarts the
+  capture** on `MIC_DEVICE` — or the system default when it is gone — into the same buffer, so the take goes on
+  with every sample kept (`onRestarted`). Only when no input can be started, or after 3 restarts in one take, does
+  the take end (`TakeCoordinator.interrupt`, stop reason `interrupted`): what was recorded is transcribed and
+  `DeviceSession.onInterrupted` reports it.
 - **Paste**: with Accessibility **and** post-event access, ⌘V is posted and the previous clipboard comes back
   after 400 ms if nobody changed it (two pastes in a row restore the owner's original). Only that ⌘V carrier
   is marked `org.nspasteboard.TransientType` (clipboard managers skip it). Without access the text stays on the
@@ -111,10 +117,54 @@ the settings already loaded.
 - **Replies** are read up to 4 MB (`URLSessionTransport.maxReplyBytes`, Linux's cap); past it the download is
   cancelled and the take ends `http-error` as on Linux.
 
+## Windows (G1-S3, designs #55a–d + #58a approved 29 Oct)
+
+- **Menu-bar extra (#55a):** seven template icons (idle, recording, transcribing, translating, cleaning — used from
+  GS-5 —, error until the next press, ⊘ while the app does not answer). Menu: `Whisper Dictate · <state>`,
+  Start Dictation / Stop and Transcribe + Cancel (esc), Translate into <target>, Last transcript + Copy Last
+  Transcript (memory only), Shortcut Mode › Press to Start and Stop / Hold to Talk, Restart Whisper Dictate to
+  finish (only when macOS needs it, enabled when idle), Open Whisper ASR, Settings… ⌘,, Quit ⌘Q; offline:
+  `Can't reach the app` + `127.0.0.1:9000 — is Whisper ASR running?` + Try Again. The connection is
+  `GET /api/health` at launch, every 30 s while it answers, every 10 s while it does not, and after a take.
+- **Pill + bubble (#55b):** one non-activating `NSPanel` (never key, all Spaces, over full-screen apps),
+  bottom-centre of the screen with the pointer, 24 pt above the visible frame. 300 × 56 pill while a take runs and
+  for its result (pasted / copied / errors 8 s, hover pins), the 56 × 56 Voice-bars bubble at rest when
+  `SHOW_MIC_BUBBLE` is on (press and hold to dictate). Hovering a recording pill turns the level slot into ×
+  (Cancel · esc). Retry = option B (current `APP_URL`/`PASSWORD`); with nothing kept (nothing heard, the mic did not
+  start) it starts a new take in the same mode. `Microphone is off` → Open: the first-run window when never asked,
+  else System Settings. A microphone fallback (`MIC_DEVICE` unplugged or failing) shows on line 2 for the first 4 s
+  (`Using MacBook Pro Microphone`, the reason as the tooltip); a device change mid-take restarts the capture, and
+  only a take that could not go on ends with `Microphone changed · 3.2 s of audio`.
+- **Retry after fixing Settings (owner B2, both):** when Settings saves a new `APP_URL` or `PASSWORD` while the last
+  take failed with something to retry (audio kept, a transcript to translate, text to paste), the pill shows
+  `Settings changed` / `Retry the last take?` with Retry and × (8 s); the menu shows `Retry Last Take` above Copy
+  Last Transcript for as long as such a take exists (gone once retried, or replaced by a new take).
+- **Settings (#55c D1):** sidebar General · Shortcuts · Language & Model · Clean up · Recording · Paste ·
+  Permissions, the status header on every page (chips open their page; Test Connection). No Save: switches and
+  pickers write their own key to `dictate.conf` at once, a text field on Return (and every field on a page switch or
+  leaving the window) — a change writes only its field, so a half-typed address is never saved by another switch;
+  the App URL must be http(s) with a host and an optional port 1–65535; a bad value
+  keeps the last good one in the file and says why under the field. The password stays in the 0600 file. The
+  microphone list is `AudioDevices.pickable` and follows hot-plug. Clean up (#58a) shows its controls disabled
+  until GS-5.
+- **Shortcuts on the Mac are the app's own:** the recorders (click, press the keys; esc cancels — the hot keys are
+  released while a field listens) and Shortcut Mode write `shortcuts.json` (same shape as the installer's, 0600,
+  atomic) and apply at once. Refused: the other shortcut's key, ⌥ / ⌥⇧ alone, a bare letter; a chord another app
+  holds (Carbon -9878) is rolled back with `That combination is used by another app — try another.` Also refused
+  on the Mac (not on Linux): ⇧ alone with a key (`⇧D` would take every capital D) and ⌘ / ⌘⇧ with a key (standard
+  Mac shortcuts; ⌘V is how the app pastes).
+- **Launch at login** writes `LAUNCH_AT_LOGIN`; the LaunchAgent itself comes with the console install (G2-S1), so
+  the hint says it takes effect then. **Restore clipboard** puts the old clipboard back 0.4 s after the paste.
+- **First-run window (#55d):** opens at launch only when the Microphone was never asked (or when a take finds it
+  so); Allow Microphone… is the only prompt, Accessibility opens System Settings and shows `Waiting…` until it
+  arrives (live, 1 s poll), Input Monitoring is `Not needed`; Restart Whisper Dictate appears when macOS needs it.
+- **Captures:** `WhisperDictate --render-ui <dir>` draws every window offscreen from sample data (no screen
+  recording, no prompt); `design/whisper-ui/review-out/p55-built/compare.html` pairs them with the mockups.
+
 ## Build and install (G1-S4)
 
 ```sh
-make dictate            # dictate/mac/build.sh → dictate/mac/build/app/Whisper Dictate.app (skipped when unchanged)
+make dictate            # dictate/mac/build.sh → dictate/mac/build.noindex/app/Whisper Dictate.app (skipped when unchanged)
 make dictate-install    # + dictate/mac/install.sh → ~/Applications/Whisper Dictate.app
 open -b local.whisper-asr.dictate          # launch it (never run the binary from a shell)
 dictate/mac/build.sh --print-hash          # the source hash sealed in Contents/Resources/source-hash
@@ -163,9 +213,7 @@ dictate/mac/build.sh --print-hash          # the source hash sealed in Contents/
   session; if the launch fails, the old instance takes the lock and its hot keys back and keeps running.
 - **Launch at login** is a LaunchAgent the host helper writes in G2-S1 (`local.whisper-asr.dictate.plist`,
   `/usr/bin/open -b local.whisper-asr.dictate`); nothing in S4 writes it.
-- **Not yet (G1-S3 / G2-S1):** the full #55a menu, pill, Settings, first-run permissions window; the
-  single-instance socket verbs and `--status` JSON the installer will use. Until the permissions window exists, a
-  take that finds the Microphone permission not asked yet asks once (from the launched app, so TCC names it).
+- **Not yet (G2-S1):** the single-instance socket verbs and `--status` JSON the installer will use.
 
 ### Swap the spike for the real app (owner, once)
 
@@ -175,7 +223,7 @@ dictate/mac/build.sh --print-hash          # the source hash sealed in Contents/
    LaunchServices). The Voice-bars icon appears; `tail ~/.local/state/whisper-asr/dictate.log` shows
    `launch pid=… version=0.1.0 (…)`.
 
-**Rollback:** menu → **Quit**, then `open dictate/mac/build/"Whisper Dictate.app"` (the spike's build is never
+**Rollback:** menu → **Quit**, then `open dictate/mac/build.noindex/"Whisper Dictate.app"` (the spike's build is never
 touched by S4). To remove the real app: `rm -rf ~/Applications/"Whisper Dictate.app"`.
 
 ### Manual real-device checklist (owner, after the swap; never from a shell)
@@ -205,7 +253,7 @@ TCC attributes a process started from a shell to the terminal, so everything her
    dotted DNS name (e.g. `gpu-laptop.lan`), try it too [`app-unreachable`, log `macOS blocks plain http to
    gpu-laptop.lan: use its IP address, …`]. Set it back.
 8. **Microphone fallback:** set `MIC_DEVICE` to a USB mic, unplug it, dictate [recorded from the built-in mic, log
-   `MIC_DEVICE … is not connected — system default (…)`]. `dictate/mac/build/test/WhisperDictate --list-devices`
+   `MIC_DEVICE … is not connected — system default (…)`]. `dictate/mac/build.noindex/test/WhisperDictate --list-devices`
    (no prompt) lists the built-in and USB mics, Teams/aggregate inputs `hidden`.
 9. **Restart to finish (relaunch handover):** Accessibility off → dictate [`done-copied`, text on the clipboard];
    switch it on while the app runs [menu shows **Restart Whisper Dictate to finish**, `restart_needed: true` in

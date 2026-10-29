@@ -19,3 +19,4 @@ worker/cuda/audio/
 
 # native Mac dictation app (swiftc build output)
 dictate/mac/build/
+dictate/mac/build.noindex/

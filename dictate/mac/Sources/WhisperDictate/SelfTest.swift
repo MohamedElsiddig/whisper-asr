@@ -9,6 +9,7 @@ import CoreAudio
 import DictateCore
 import DictateDevices
 import DictateTestSupport
+import DictateUI
 import Foundation
 
 final class LineBox: @unchecked Sendable {
@@ -48,6 +49,7 @@ final class LineBox: @unchecked Sendable {
         await session()
         await replyCap()
         packaging()
+        await windows()
         print("\n\(passed) passed, \(failed.count) failed")
         if !failed.isEmpty { print("failed: " + failed.joined(separator: "; ")) }
         return failed.isEmpty ? 0 : 1
@@ -71,6 +73,54 @@ final class LineBox: @unchecked Sendable {
         check("a second launch is refused at once", InstanceLock(path: lock.path).acquire() == .held(by: getpid()))
         lock.release()
         check("the relaunch flag names the old pid", SingleInstance.relaunchedFrom([SingleInstance.relaunchFlag, "4242"], me: 1) == 4242)
+    }
+
+    /// G1-S3: the windows' content follows the real coordinator — every pill state reached through a session with
+    /// fakes, the seven icons distinct, the pill controller's observer added next to the hot keys'.
+    func windows() async {
+        print("windows (G1-S3)")
+        let prints = StatusIcon.allCases.compactMap { $0.fingerprint() }
+        check("the seven menu-bar icons draw and differ", prints.count == 7 && Set(prints).count == 7)
+        check("every icon is a template image", StatusIcon.allCases.allSatisfy { $0.image.isTemplate })
+        let app = FakeApp()
+        guard let url = try? await app.start() else { check("fake app starts", false); return }
+        defer { app.stop() }
+        var cfg = DictateConfig()
+        cfg.appURL = url
+        cfg.maxSeconds = 0
+        let dir = scratch + "/windows"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let cap = FakeCapture()
+        let s = DeviceSession(config: cfg, paths: .init(config: dir + "/dictate.conf", shortcuts: dir + "/shortcuts.json", permissions: nil),
+                              logger: DeviceLogger(path: nil), capture: cap, devices: FakeDevices.standard, probe: FakeProbe(),
+                              pasteboard: FakePasteboard(), poster: FakeKeyPoster(), hotKeyBackend: FakeHotKeyBackend(), keyRepeatDelay: 0.5)
+        let model = DictateModel(settings: SettingsModel(path: dir + "/dictate.conf"))
+        let pill = PillController(take: s.take, app: model)
+        var titles: [String] = []
+        s.take.observe { _ in
+            let c = PillContent.make(pill.input())
+            if titles.last != c.title { titles.append(c.title) }
+        }
+        s.start()
+        check("the pill observes next to the hot keys (two observers)", s.take.observerCount == 2)
+        s.take.pressed(.menu(.dictate))
+        await cap.feed(speech(16_000))
+        s.take.pressed(.menu(.dictate))
+        _ = await until(5) { s.take.phase.isTerminal }
+        check("a take walks the pill through listening → Transcribing… → Done · pasted",
+              titles.first == "00:00" && titles.contains("Transcribing…") && titles.last == "Done · pasted", "\(titles)")
+        check("the done pill offers Copy and an 8 s dwell", PillContent.make(pill.input()).action == .copy && PillContent.make(pill.input()).dwell == 8)
+        app.update { $0.password = "right-one" }
+        titles = []
+        s.take.pressed(.menu(.dictate))
+        await cap.feed(speech(16_000))
+        s.take.pressed(.menu(.dictate))
+        _ = await until(5) { s.take.phase.isTerminal }
+        check("a 401 ends at Wrong password / Open", titles.last == "Wrong password" && PillContent.make(pill.input()).action == .openSettings(.general), "\(titles)")
+        check("…and the menu header says so", { var i = MenuContent.Input(); i.phase = s.take.phase; return MenuContent.make(i).header }() == "Whisper Dictate · Wrong password")
+        s.take.pressed(.menu(.dictate))
+        check("hover cancel: cancel() discards the take", s.take.cancel() && s.take.phase == .idle)
+        s.stop()
     }
 
     /// Wait (yielding the main actor, so main-queue timers and level hops run) until `cond` or `timeout`.

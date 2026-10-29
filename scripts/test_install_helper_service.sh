@@ -187,7 +187,7 @@ check "install: launchd's stdout and stderr go to ~/Library/Logs/whisper-asr/hel
 check "install: the log directory exists before launchd opens the log" '[ -d "$REPO/run/helper" ]'
 check "install: the repo path is XML-escaped (& -> &amp;)" 'has "$PLIST" "my repo &amp; co" && ! has "$PLIST" "my repo & co"'
 check "launcher: built once and installed into ~/Applications (not Documents), with its source hash" \
-  '[ -x "$LEXE" ] && [ "$(cat "$LAPP/Contents/Resources/source-hash")" = h1 ] && [ "$(grep -c "^build --out $REPO/dictate/mac/build$" "$T/build.calls")" = 1 ] && echo "$out" | grep -q "installed $LAPP"' \
+  '[ -x "$LEXE" ] && [ "$(cat "$LAPP/Contents/Resources/source-hash")" = h1 ] && [ "$(grep -c "^build --out $REPO/dictate/mac/build.noindex$" "$T/build.calls")" = 1 ] && echo "$out" | grep -q "installed $LAPP"' \
   "$(cat "$T/build.calls" 2>/dev/null) | $out"
 check "launcher: no temp copy left in ~/Applications" '[ "$(ls -A "$HOME_S/Applications")" = "Whisper ASR Helper.app" ]' "$(ls -A "$HOME_S/Applications")"
 check "install: bootstrap gui/<uid> <plist>" 'has "$FAKE_LAUNCHCTL_CALLS" "^bootstrap $DOMAIN $PLIST$"' "$(cat "$FAKE_LAUNCHCTL_CALLS")"

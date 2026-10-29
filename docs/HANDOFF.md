@@ -2116,6 +2116,19 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 
 ## Mac results
 
+### G1-S3 — Mac windows: menu, pill, Settings, first-run permissions (2026-10-29 23:00 +04, BUILT + installed, owner screen test pending)
+- Installed `~/Applications/Whisper Dictate.app` 0.1.0 (202610291850), same designated requirement (TCC grants kept).
+- Four fix rounds after review + QA: pill hover can't stick (PillModel), a mic/device change restarts capture into
+  the same take (capture epoch, 3-restart cap, the pill names the mic actually used), Settings keeps outside edits and
+  never overwrites an unreadable or deleted dictate.conf, ⌘/⌘⇧/⇧+key shortcuts refused (also from shortcuts.json),
+  shortcuts.json keeps keys it doesn't own, Retry (owner B2: the "Settings changed — Retry the last take?" pill offer +
+  "Retry Last Take" menu item), "esc" label, Launch at login off state.
+- Checks: `make dictate-test` core 151 / devices 118 / UI 80, self-test 91, install 22+14, build 9, Linux vectors 13;
+  helper suites green; qa-engineer PASS (2 passes), code-reviewer committable (3 passes).
+- Open, minor (goes into GS-5): after an unreadable dictate.conf is fixed in an editor, a field's "Fix dictate.conf
+  first" hint stays until that field is saved again.
+- Next (Mac): GS-5 Mac clean-up client → GS-7 GPU-sharing card + 56n4 token → G2-S1 installer → G2-S2 Dictation card.
+
 ### G1-S4 — PASSED, OWNER-TESTED (29 Oct 18:30) — the real Mac app replaces the spike
 `make dictate` / `make dictate-install` → `~/Applications/Whisper Dictate.app` (0.1.0), signed with the local identity —
 same designated requirement as the spike, so Microphone + Accessibility carried over with no prompt. Single instance,

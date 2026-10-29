@@ -121,6 +121,21 @@ public struct Chord: Equatable, Sendable {
 
     public static func isValid(_ text: String) -> Bool { (try? parse(text)) != nil }
 
+    /// Why this valid chord must not become a global hot key on the Mac (G1-S3 W5/B3), nil = fine. The grammar (and
+    /// the shared vectors) still accept these; only registration refuses them — from Settings and from shortcuts.json
+    /// alike. ⇧ alone with a key is typing (a global ⇧D takes every capital D); ⌘ or ⌘⇧ with a key is a standard
+    /// Mac shortcut, and ⌘V is how the paster pastes. F-keys (and Print/Pause/ScrollLock) stay allowed.
+    public var hotKeyRefusal: String? {
+        let m = Set(mods)
+        if Chord.isSoloKey(key) { return nil }
+        if m == [.shift] { return "\(display) is how you type — add ⌃, ⌥ or ⌘." }
+        if m.contains(.meta), m.isSubset(of: [.meta, .shift]) {
+            if key == "V" && m == [.meta] { return "⌘V is how Whisper Dictate pastes — pick another." }
+            return "\(display) is a standard Mac shortcut — add ⌃ or ⌥."
+        }
+        return nil
+    }
+
     /// True when both register the same Carbon hot key (key code + modifiers): e.g. `F13` and `Print`, or
     /// `Ctrl+Alt+D` and `Alt+Ctrl+D`. macOS would deliver only one of them.
     public func sameHotKey(as other: Chord) -> Bool {

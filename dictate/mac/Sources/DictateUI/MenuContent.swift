@@ -1,0 +1,149 @@
+// Whisper Dictate (macOS) — the menu-bar extra (#55a, approved 29 Oct): which icon, and what the menu says, for
+// a take state + the app connection. Title Case per Apple HIG, the Linux `tray_labels` words.
+import DictateCore
+import Foundation
+
+/// The app's answer to `GET /api/health` (Settings' header, the menu's offline block, the icon).
+public enum ConnectionState: Equatable, Sendable {
+    case unknown
+    case checking
+    case connected(model: String, milliseconds: Int)
+    case wrongPassword
+    case unreachable
+    /// Answered, but not 2xx.
+    case http(String)
+
+    public var isUnreachable: Bool { self == .unreachable }
+    public var isConnected: Bool { if case .connected = self { return true }; return false }
+}
+
+/// The seven menu-bar template icons (`p55-icons/bars/*.svg` + `p58-icons/cleaning.svg`).
+public enum StatusIconKind: String, CaseIterable, Sendable {
+    case idle, recording, transcribing, translating, cleaning, error, offline
+
+    /// A translate take shows the arrow for its whole life (recording, transcribing, translating); an app that
+    /// does not answer shows ⊘ until it does; a failed take shows `!` until the next press.
+    public static func kind(phase: TakePhase, mode: TakeMode, connection: ConnectionState) -> StatusIconKind {
+        if phase.isLive && mode == .translate { return .translating }
+        switch phase {
+        case .listening, .limitReached: return .recording
+        case .transcribing, .typing: return .transcribing
+        case .translating: return .translating
+        case .failed(.unreachable): return .offline
+        case .failed: return .error
+        case .idle, .pasted, .copied: return connection.isUnreachable ? .offline : .idle
+        }
+    }
+
+    public var accessibilityLabel: String {
+        switch self {
+        case .idle: return "Whisper Dictate"
+        case .recording: return "Whisper Dictate — recording"
+        case .transcribing: return "Whisper Dictate — transcribing"
+        case .translating: return "Whisper Dictate — translating"
+        case .cleaning: return "Whisper Dictate — cleaning up"
+        case .error: return "Whisper Dictate — the last take failed"
+        case .offline: return "Whisper Dictate — can't reach the app"
+        }
+    }
+}
+
+public struct MenuItemState: Equatable, Sendable {
+    public var title: String
+    public var enabled: Bool
+    public init(_ title: String, enabled: Bool) {
+        self.title = title
+        self.enabled = enabled
+    }
+}
+
+public struct MenuContent: Equatable, Sendable {
+    /// `Whisper Dictate · Idle` (nil while offline: the offline block replaces it).
+    public var header: String?
+    /// `Can't reach the app` + `127.0.0.1:9000 — is Whisper ASR running?` + `Try Again`.
+    public var offline: (title: String, detail: String)?
+    public var dictate: MenuItemState
+    public var translate: MenuItemState
+    /// `Cancel  esc` (only while recording).
+    public var showCancel: Bool
+    /// `Last transcript` + quote + `Copy Last Transcript` (nil = nothing this session, or offline).
+    public var lastQuote: String?
+    /// Owner B2 (B): `Retry Last Take` above Copy Last Transcript while a failed take can be retried.
+    public var showRetry: Bool
+    public var showShortcutMode: Bool
+    public var mode: ShortcutMode
+    /// `Restart Whisper Dictate to finish` (AccessWatch); enabled only when no take is live.
+    public var restart: MenuItemState?
+
+    public static func == (a: MenuContent, b: MenuContent) -> Bool {
+        a.header == b.header && a.offline?.title == b.offline?.title && a.offline?.detail == b.offline?.detail
+            && a.dictate == b.dictate && a.translate == b.translate && a.showCancel == b.showCancel
+            && a.lastQuote == b.lastQuote && a.showRetry == b.showRetry && a.showShortcutMode == b.showShortcutMode && a.mode == b.mode
+            && a.restart == b.restart
+    }
+
+    public struct Input: Sendable {
+        public var phase: TakePhase = .idle
+        public var mode: TakeMode = .dictate
+        /// The take's target while live, else the configured one.
+        public var target: String = TranslateTargets.defaultCode
+        public var elapsed: Double = 0
+        public var connection: ConnectionState = .unknown
+        public var appURL: String = DictateConfig.defaultAppURL
+        public var lastText: String = ""
+        public var shortcutMode: ShortcutMode = .toggle
+        public var needsRestart = false
+        /// `TakeCoordinator.canRetry`.
+        public var canRetry = false
+        public init() {}
+    }
+
+    public static func make(_ i: Input) -> MenuContent {
+        let translateTitle = "Translate into \(TranslateTargets.name(i.target))"
+        let offline = !i.phase.isLive && (i.connection.isUnreachable || i.phase == .failed(.unreachable(appURL: "", detail: ""))
+                                          || { if case .failed(.unreachable) = i.phase { return true }; return false }())
+        let restart = i.needsRestart ? MenuItemState(AccessWatch_restartTitle, enabled: !i.phase.isLive) : nil
+        if offline {
+            return MenuContent(header: nil,
+                               offline: ("Can't reach the app", "\(UIText.hostPort(i.appURL)) — is Whisper ASR running?"),
+                               dictate: MenuItemState("Start Dictation", enabled: false),
+                               translate: MenuItemState(translateTitle, enabled: false),
+                               showCancel: false, lastQuote: nil, showRetry: i.canRetry, showShortcutMode: false,
+                               mode: i.shortcutMode, restart: restart)
+        }
+        var header = "Whisper Dictate · Idle"
+        var dictate = MenuItemState("Start Dictation", enabled: true)
+        var translate = MenuItemState(translateTitle, enabled: true)
+        var cancel = false
+        switch i.phase {
+        case .listening:
+            header = "Whisper Dictate · Recording \(UIText.mmss(i.elapsed))"
+            cancel = true
+            if i.mode == .dictate {
+                dictate = MenuItemState("Stop and Transcribe", enabled: true)
+                translate.enabled = false
+            } else {
+                translate = MenuItemState("Stop and Translate", enabled: true)
+                dictate.enabled = false
+            }
+        case .limitReached, .transcribing, .typing, .translating:
+            let word = i.phase == .translating ? "Translating…" : "Transcribing…"
+            header = "Whisper Dictate · \(word)"
+            if i.mode == .dictate { dictate = MenuItemState(word, enabled: false); translate.enabled = false }
+            else { translate = MenuItemState(word, enabled: false); dictate.enabled = false }
+        case .failed:
+            header = "Whisper Dictate · \(PillContent.make(PillInput(phase: i.phase)).title)"
+        case .idle, .pasted, .copied:
+            break
+        }
+        let quote = UIText.quote(i.lastText)
+        return MenuContent(header: header, offline: nil, dictate: dictate, translate: translate, showCancel: cancel,
+                           lastQuote: quote.isEmpty ? nil : quote, showRetry: i.canRetry && !i.phase.isLive,
+                           showShortcutMode: true, mode: i.shortcutMode, restart: restart)
+    }
+
+    /// = `AccessWatch.restartTitle` (DictateDevices); repeated here so the menu logic stays Foundation-only.
+    public static let restartTitle = "Restart Whisper Dictate to finish"
+}
+
+private let AccessWatch_restartTitle = MenuContent.restartTitle

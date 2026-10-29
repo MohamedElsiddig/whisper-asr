@@ -88,3 +88,54 @@ struct ReviewFixTests {
                 == "the app has no transcription worker online — is the GPU worker up? (make status)")
     }
 }
+
+/// G1-S3 review round 2 (S2): a double Retry of a failed paste pastes once.
+@Suite("review round 2: paste retry") @MainActor
+struct PasteRetryTwiceTests {
+    @Test func aSecondRetryBeforeTheFirstRunsIsRefused() async {
+        let rig = Rig { $0.translateTarget = "ar" }
+        rig.paster.error = .pasteFailed(detail: "secure input")
+        await rig.dictate(.key(.translate))
+        #expect(rig.take.phase.name == "typing-failed" && rig.take.keptText != nil)
+        rig.paster.error = nil
+        let before = rig.paster.delivered.count
+        #expect(rig.take.retry())
+        #expect(rig.take.phase == .typing, "live at once")
+        #expect(!rig.take.retry(), "the second click is refused")
+        await rig.take.waitForWork()
+        #expect(rig.take.phase == .pasted && rig.paster.delivered.count == before + 1)
+        #expect(rig.take.history == ["typing", "done-pasted"], "\(rig.take.history)")
+    }
+}
+
+/// G1-S3 review round 2 (S6 + bug 2): shortcuts.json keeps another writer's keys, and a refused hot key in the file
+/// falls back to the action's default.
+@Suite("review round 2: shortcuts.json")
+struct ShortcutsFileRoundTwoTests {
+    @Test func unknownTopLevelKeysAreKeptOnSave() throws {
+        let dir = NSTemporaryDirectory() + "dictate-sj-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let path = dir + "/shortcuts.json"
+        try Data(#"{"mode":"toggle","chords":{"dictate":"Ctrl+Alt+D"},"installer":{"version":3,"steps":["a",true,null]},"note":"x"}"#.utf8)
+            .write(to: URL(fileURLWithPath: path))
+        try ShortcutsState.load(path: path).with(mode: .hold).save(path: path, now: 1)
+        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as! [String: Any]
+        #expect(json["mode"] as? String == "hold" && json["note"] as? String == "x")
+        let inst = json["installer"] as? [String: Any]
+        #expect((inst?["version"] as? NSNumber)?.intValue == 3 && (inst?["steps"] as? [Any])?.count == 3)
+        // A fresh state saved over the file (Restore Defaults) keeps them too.
+        try ShortcutsState().save(path: path, now: 2)
+        let again = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as! [String: Any]
+        #expect(again["note"] as? String == "x" && again["mode"] as? String == "toggle")
+    }
+
+    @Test func refusedChordsFallBackToTheDefault() throws {
+        let s = ShortcutsState().with(.dictate, chord: "Meta+V").with(.translate, chord: "Shift+D")
+        #expect(s.chord(.dictate).storage == Chord.defaultDictate && s.chord(.translate).storage == Chord.defaultTranslate)
+        #expect(s.refusal(.dictate)?.why == "⌘V is how Whisper Dictate pastes — pick another.")
+        #expect(s.refusal(.translate)?.why == "⇧D is how you type — add ⌃, ⌥ or ⌘.")
+        #expect(ShortcutsState().with(.dictate, chord: "Ctrl+Meta+V").refusal(.dictate) == nil)
+        #expect(try Chord.parse("Shift+F5").hotKeyRefusal == nil && Chord.isValid("Shift+D"), "the grammar is unchanged")
+    }
+}

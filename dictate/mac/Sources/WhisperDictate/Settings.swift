@@ -1,0 +1,538 @@
+// Whisper Dictate (macOS) — Settings, direction D1 (#55c, approved 29 Oct): a System-Settings-style sidebar
+// (General · Shortcuts · Language & Model · Clean up · Recording · Paste · Permissions) and the status header on
+// every page. Changes apply at once (no Save): every field writes ~/.config/whisper-asr/dictate.conf through
+// SettingsModel (0600, the Linux format); shortcuts and the mode write shortcuts.json. The Clean up page (#58a) is
+// present with its controls disabled until the clean-up client lands (next stage, GS-5).
+import AppKit
+import DictateCore
+import DictateDevices
+import DictateUI
+import Observation
+import SwiftUI
+
+/// Settings → Shortcuts' recorder state (which field listens, the last message per field).
+@MainActor @Observable final class ShortcutEditor {
+    var recording: TakeMode? = nil
+    var messages: [TakeMode: String] = [:]
+    @ObservationIgnored var monitor: Any? = nil
+    @ObservationIgnored var actions: () -> DictateActions = { DictateActions() }
+
+    func start(_ name: TakeMode) {
+        stop()
+        messages[name] = nil
+        recording = name
+        actions().pauseHotKeys(true)
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            let code = UInt32(event.keyCode)
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue
+            let consumed = MainActor.assumeIsolated { self?.key(code: code, flags: NSEvent.ModifierFlags(rawValue: flags)) ?? false }
+            return consumed ? nil : event
+        }
+    }
+
+    func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        if recording != nil {
+            recording = nil
+            actions().pauseHotKeys(false)
+        }
+    }
+
+    /// One key press while a field listens: esc cancels; anything else is checked and saved.
+    /// True = the press was for the field (swallowed).
+    private func key(code: UInt32, flags: NSEvent.ModifierFlags) -> Bool {
+        guard let name = recording else { return false }
+        if code == ShortcutCapture.escapeKeyCode && flags.intersection([.control, .option, .command, .shift]).isEmpty {
+            stop()
+            return true
+        }
+        guard let storage = ShortcutCapture.storage(keyCode: code, control: flags.contains(.control),
+                                                    option: flags.contains(.option), shift: flags.contains(.shift),
+                                                    command: flags.contains(.command)) else {
+            messages[name] = "That key can't be a shortcut on a Mac — try another."
+            return true
+        }
+        stop()
+        messages[name] = actions().setShortcut(name, storage)
+        return true
+    }
+}
+
+struct SettingsRoot: View {
+    @Bindable var app: DictateModel
+    @Bindable var s: SettingsModel
+    @Bindable var editor: ShortcutEditor
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text(app.page.title).font(.system(size: 17, weight: .bold)).accessibilityAddTraits(.isHeader)
+                    StatusHeaderView(header: app.header, open: { app.page = $0 }, test: { app.actions.testConnection() })
+                    if let e = s.fileError {
+                        Label(e, systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12)).foregroundStyle(Theme.error.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    page
+                    Footnote(symbol: "doc.text", text: "Settings file ~/.config/whisper-asr/dictate.conf — the same file and keys as the Linux app.") {
+                        Button("Show in Finder") { app.actions.showSettingsFile() }.controlSize(.small)
+                    }
+                }
+                .padding(.horizontal, 22)
+                .padding(.top, 22)
+                .padding(.bottom, 24)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .background(Theme.windowBackground.color)
+        }
+        .frame(minWidth: Theme.settingsSize.width, minHeight: 480)
+        .background(Theme.windowBackground.color)
+    }
+
+    var sidebar: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(SettingsPage.allCases) { p in
+                Button(action: { editor.stop(); s.commit(); app.page = p }) {
+                    HStack(spacing: 8) {
+                        SymbolTile(symbol: Self.symbol(p), color: Theme.tile(p))
+                        Text(p.title).font(.system(size: 13))
+                        Spacer(minLength: 4)
+                        if p == .permissions && app.permissionsNeedAttention {
+                            Text("!").font(.system(size: 11, weight: .heavy)).foregroundStyle(.white)
+                                .frame(width: 16, height: 16).background(Circle().fill(Theme.warn.color))
+                                .accessibilityLabel("needs attention")
+                        }
+                    }
+                    .foregroundStyle(app.page == p ? Color.white : Color.primary)
+                    .padding(.horizontal, 8)
+                    .frame(height: 30)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(app.page == p ? Theme.selection.color : Color.clear))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(app.page == p ? [.isSelected] : [])
+            }
+            Spacer()
+            Text("Whisper Dictate \(app.version)").font(.system(size: 10)).foregroundStyle(.secondary).padding(.leading, 8)
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 40)          // under the traffic lights (full-size content view)
+        .padding(.bottom, 12)
+        .frame(width: Theme.sidebarWidth)
+        .background(Theme.sidebarBackground.color)
+    }
+
+    static func symbol(_ p: SettingsPage) -> String {
+        switch p {
+        case .general: return "gearshape.fill"
+        case .shortcuts: return "keyboard"
+        case .languageModel: return "globe"
+        case .cleanup: return "sparkles"
+        case .recording: return "mic.fill"
+        case .paste: return "doc.on.clipboard"
+        case .permissions: return "checkmark.shield.fill"
+        }
+    }
+
+    @ViewBuilder var page: some View {
+        switch app.page {
+        case .general: GeneralPage(app: app, s: s)
+        case .shortcuts: ShortcutsPage(app: app, editor: editor)
+        case .languageModel: LanguagePage(s: s)
+        case .cleanup: CleanupPage(app: app)
+        case .recording: RecordingPage(app: app, s: s)
+        case .paste: PastePage(app: app, s: s)
+        case .permissions: PermissionsPage(app: app)
+        }
+    }
+}
+
+// MARK: pages
+
+struct GeneralPage: View {
+    @Bindable var app: DictateModel
+    @Bindable var s: SettingsModel
+
+    var body: some View {
+        SettingsGroup(title: "Connection") {
+            Row(title: "App URL", hint: "Where Whisper ASR runs.", error: s.errors[.appURL]) {
+                TextField("http://127.0.0.1:9000", text: $s.appURL)
+                    .textFieldStyle(.roundedBorder).frame(width: 240)
+                    .onSubmit { s.commit([.appURL]) }
+                    .accessibilityLabel("App URL")
+            }
+            RowDivider()
+            Row(title: "Password", hint: "Only if the app has one. Stored 0600 in ~/.config/whisper-asr/dictate.conf.",
+                error: s.errors[.password]) {
+                SecureField("None", text: $s.password)
+                    .textFieldStyle(.roundedBorder).frame(width: 240)
+                    .onSubmit { s.commit([.password]) }
+                    .accessibilityLabel("Password")
+            }
+        }
+        SettingsGroup(title: "Startup") {
+            Row(title: "Launch at login",
+                hint: "Starts with your Mac, in the menu bar. Takes effect when Whisper Dictate is installed from the console.") {
+                SwiftUI.Toggle("", isOn: $s.launchAtLogin).toggleStyle(SettingsSwitch()).labelsHidden()
+                    .onChange(of: s.launchAtLogin) { s.commit([.launchAtLogin]) }
+                    .accessibilityLabel("Launch at login")
+            }
+        }
+    }
+}
+
+struct ShortcutField: View {
+    var name: TakeMode
+    var chord: Chord?
+    @Bindable var editor: ShortcutEditor
+    var isDefault: Bool
+    var reset: () -> Void
+
+    var body: some View {
+        let listening = editor.recording == name
+        HStack(spacing: 4) {
+            Button(action: { listening ? editor.stop() : editor.start(name) }) {
+                Text(listening ? "Type a shortcut…" : (chord?.display ?? "Not set"))
+                    .font(.system(size: 13, weight: listening ? .regular : .medium))
+                    .foregroundStyle(listening ? Color.secondary : Color.primary)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(listening ? "Press the new keys · esc cancels" : "Click, then press the new keys")
+            .accessibilityLabel("\(name == .dictate ? "Dictate" : "Translate") shortcut, \(chord?.display ?? "not set")")
+            .accessibilityHint("Press to record a new shortcut")
+            // The mockup's clear button, inside the field: back to the default (⌃⌥D / ⌃⌥T).
+            Button(action: reset) {
+                Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+            .disabled(isDefault || listening)
+            .opacity(isDefault ? 0.45 : 1)
+            .help(isDefault ? "This is the default" : "Use the default")
+            .accessibilityLabel("Use the default shortcut")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .frame(width: 128, height: 26)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.card.color))
+        .overlay(RoundedRectangle(cornerRadius: 6)
+            .strokeBorder(listening ? Theme.selection.color : Theme.chipBorder.color, lineWidth: listening ? 2 : 1))
+    }
+}
+
+struct ShortcutsPage: View {
+    @Bindable var app: DictateModel
+    @Bindable var editor: ShortcutEditor
+
+    var body: some View {
+        let d = app.dictateChord, t = app.translateChord
+        SettingsGroup(title: "Shortcuts") {
+            Row(title: "Dictate", hint: "Start and stop a take.",
+                error: editor.messages[.dictate] ?? app.shortcutProblem(.dictate)) {
+                ShortcutField(name: .dictate, chord: d, editor: editor, isDefault: d.storage == Chord.defaultDictate,
+                              reset: { editor.messages[.dictate] = app.actions.setShortcut(.dictate, Chord.defaultDictate) })
+            }
+            RowDivider()
+            Row(title: "Translate", hint: "A take translated into the target (\(TranslateTargets.name(app.config.translateTarget))).",
+                error: editor.messages[.translate] ?? app.shortcutProblem(.translate)) {
+                ShortcutField(name: .translate, chord: t, editor: editor, isDefault: t?.storage == Chord.defaultTranslate,
+                              reset: { editor.messages[.translate] = app.actions.setShortcut(.translate, Chord.defaultTranslate) })
+            }
+            RowDivider()
+            Row(title: "Shortcut mode", hint: UIText.modeHint(app.shortcuts.mode, chord: d.display)) {
+                Picker("", selection: Binding(get: { app.shortcuts.mode }, set: { app.actions.setMode($0) })) {
+                    Text(UIText.modeSentence(.toggle)).tag(ShortcutMode.toggle)
+                    Text(UIText.modeSentence(.hold)).tag(ShortcutMode.hold)
+                }
+                .labelsHidden().frame(width: 210)
+                .accessibilityLabel("Shortcut mode")
+            }
+        }
+        VStack(alignment: .trailing, spacing: 10) {
+            Text("Hold to talk: *Hold \(d.display) and speak — let go to stop.* · A taken combination: *That combination is used by another app — try another.*")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Restore Defaults") { editor.messages = [:]; app.actions.resetShortcuts() }
+        }
+        .padding(.horizontal, 6)
+    }
+}
+
+struct LanguagePage: View {
+    @Bindable var s: SettingsModel
+    /// The three pickers share one width, right-aligned (the mockup).
+    static let pickerWidth: CGFloat = 200
+
+    var body: some View {
+        SettingsGroup(title: "Language & Model") {
+            Row(title: "Model", hint: "Used for every take.", error: s.errors[.model]) {
+                HStack(spacing: 6) {
+                    if s.modelChoice == SettingsModel.otherModel {
+                        TextField("model name", text: $s.customModel).textFieldStyle(.roundedBorder).frame(width: 150)
+                            .onSubmit { s.commit([.model]) }
+                            .accessibilityLabel("Model name")
+                    }
+                    Picker("", selection: $s.modelChoice) {
+                        ForEach(SettingsModel.modelPresets, id: \.self) { Text($0).tag($0) }
+                        Text("Other…").tag(SettingsModel.otherModel)
+                    }
+                    .labelsHidden().frame(width: Self.pickerWidth)
+                    .onChange(of: s.modelChoice) { if s.modelChoice != SettingsModel.otherModel { s.commit([.model]) } }
+                    .accessibilityLabel("Model")
+                }
+            }
+            RowDivider()
+            Row(title: "Language", hint: "Auto detects each take.") {
+                Picker("", selection: $s.language) {
+                    ForEach(s.languageOptions, id: \.code) { Text($0.name).tag($0.code) }
+                }
+                .labelsHidden().frame(width: Self.pickerWidth)
+                .onChange(of: s.language) { s.commit([.language]) }
+                .accessibilityLabel("Language")
+            }
+            RowDivider()
+            Row(title: "Translate target", hint: "Where the second shortcut translates into.") {
+                Picker("", selection: $s.target) {
+                    ForEach(TranslateTargets.ordered, id: \.code) { Text($0.name).tag($0.code) }
+                }
+                .labelsHidden().frame(width: Self.pickerWidth)
+                .onChange(of: s.target) { s.commit([.target]) }
+                .accessibilityLabel("Translate target")
+            }
+        }
+        Text("Model: large-v3-turbo · large-v3 · Other… (type a name). Language: Auto · Arabic · English. Target: English, then the 25 others A–Z (English is Whisper's own translate; the others use the app's text model).")
+            .font(.system(size: 11)).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 6)
+    }
+}
+
+/// #58a — present, disabled until the clean-up client lands (GS-5). Shows the approved controls at their defaults.
+struct CleanupPage: View {
+    @Bindable var app: DictateModel
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "sparkles").foregroundStyle(Theme.tile(.cleanup).color)
+            Text("Clean up is coming in the next stage — these controls are not active yet. Takes are pasted as spoken.")
+                .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.chip.color))
+        .accessibilityElement(children: .combine)
+        SettingsGroup(title: "Clean up dictated text") {
+            Row(title: "Clean up", hint: "After transcription the text model tidies the words, then they're pasted.") {
+                Picker("", selection: .constant(0)) {
+                    Text("Off").tag(0); Text("On").tag(1); Text("Only the translate key").tag(2)
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 290).disabled(true)
+                .accessibilityLabel("Clean up, coming in the next stage")
+            }
+            RowDivider()
+            Row(title: "Style", hint: "Punctuation and capitals; removes um, uh and stutters. No rewording.\ne.g. “um so we uh we meet tuesday” → “So we meet Tuesday.”", dimmed: true) {
+                Picker("", selection: .constant(0)) {
+                    Text("Light").tag(0); Text("Standard").tag(1); Text("Formal").tag(2)
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 230).disabled(true)
+                .accessibilityLabel("Style, coming in the next stage")
+            }
+            RowDivider()
+            Row(title: "If the text model is slow", hint: "Paste the text as spoken after this many seconds.", dimmed: true) {
+                HStack(spacing: 6) {
+                    TextField("", text: .constant("15")).textFieldStyle(.roundedBorder).frame(width: 52)
+                        .multilineTextAlignment(.trailing).disabled(true)
+                    Text("s").foregroundStyle(.secondary)
+                }
+                .accessibilityLabel("Timeout 15 seconds, coming in the next stage")
+            }
+        }
+        SettingsGroup(title: "Text model") {
+            Row(title: "Text model", hint: "Chosen in Whisper ASR → System → Wording.") {
+                Text("Open Wording ↗").font(.system(size: 13)).foregroundStyle(.tertiary)
+                    .accessibilityLabel("Open Wording, coming in the next stage")
+            }
+            RowDivider()
+            Row(title: "GPU sharing", hint: "Smart — frees Whisper only when the text model doesn't fit.\nAlways swap: before every clean-up · Off: never · same setting as System → Wording.") {
+                Picker("", selection: .constant(1)) {
+                    Text("Off").tag(0); Text("Smart").tag(1); Text("Always swap").tag(2)
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 240).disabled(true)
+                .accessibilityLabel("GPU sharing, coming in the next stage")
+            }
+        }
+        Footnote(symbol: "book.closed", text: "Dictionary terms are kept, and a take that is only your dictionary list is never pasted.") {
+            EmptyView()
+        }
+    }
+}
+
+struct RecordingPage: View {
+    @Bindable var app: DictateModel
+    @Bindable var s: SettingsModel
+
+    var body: some View {
+        SettingsGroup(title: "Recording") {
+            Row(title: "Microphone", hint: "Unplugged? The take uses the system default and the pill says so.") {
+                HStack(spacing: 6) {
+                    Image(systemName: "mic").foregroundStyle(.secondary).accessibilityHidden(true)
+                    Picker("", selection: $s.micDevice) {
+                        ForEach(SettingsModel.micOptions(app.devices, selected: s.micDevice)) { Text($0.label).tag($0.id) }
+                    }
+                    .labelsHidden().fixedSize()
+                    .onChange(of: s.micDevice) { s.commit([.micDevice]) }
+                    .accessibilityLabel("Microphone")
+                }
+            }
+            RowDivider()
+            Row(title: "Stop after silence", hint: "Stops by itself after you stop speaking. 0 = never.", error: s.errors[.silenceSec]) {
+                HStack(spacing: 8) {
+                    SwiftUI.Toggle("", isOn: $s.autoStop).toggleStyle(SettingsSwitch()).labelsHidden()
+                        .onChange(of: s.autoStop) { s.commit([.autoStop]) }
+                        .accessibilityLabel("Stop after silence")
+                    TextField("", text: $s.silenceSec).textFieldStyle(.roundedBorder).frame(width: 56)
+                        .multilineTextAlignment(.trailing).disabled(!s.autoStop)
+                        .onSubmit { s.commit([.silenceSec]) }
+                        .accessibilityLabel("Seconds of silence")
+                    Stepper("", value: Binding(get: { Double(s.silenceSec.replacingOccurrences(of: ",", with: ".")) ?? 2.5 },
+                                               set: { s.silenceSec = ShellConf.formatG(($0 * 10).rounded() / 10); s.commit([.silenceSec]) }),
+                            in: 0...600, step: 0.5)
+                        .labelsHidden().disabled(!s.autoStop)
+                        .accessibilityLabel("Seconds of silence, step 0.5")
+                    Text("seconds").foregroundStyle(.secondary)
+                }
+            }
+            RowDivider()
+            Row(title: "Max seconds", hint: "Stops and transcribes at the limit. 0 = no limit.", error: s.errors[.maxSeconds]) {
+                HStack(spacing: 4) {
+                    TextField("", text: $s.maxSeconds).textFieldStyle(.roundedBorder).frame(width: 64)
+                        .multilineTextAlignment(.trailing)
+                        .onSubmit { s.commit([.maxSeconds]) }
+                        .accessibilityLabel("Max seconds")
+                    Stepper("", value: Binding(get: { Int(s.maxSeconds) ?? 300 },
+                                               set: { s.maxSeconds = String(max(0, $0)); s.commit([.maxSeconds]) }),
+                            in: 0...86_400, step: 30)
+                        .labelsHidden()
+                        .accessibilityLabel("Max seconds, step 30")
+                }
+            }
+            RowDivider()
+            Row(title: "Mic bubble", hint: "Hold it to dictate; release to stop.") {
+                SwiftUI.Toggle("", isOn: $s.showBubble).toggleStyle(SettingsSwitch()).labelsHidden()
+                    .onChange(of: s.showBubble) { s.commit([.showBubble]) }
+                    .accessibilityLabel("Mic bubble")
+            }
+        }
+    }
+}
+
+struct PastePage: View {
+    @Bindable var app: DictateModel
+    @Bindable var s: SettingsModel
+
+    var body: some View {
+        SettingsGroup(title: "Paste") {
+            Row(title: "Paste at the cursor", hint: "Presses ⌘V for you in the app you were in.") {
+                if app.permissions.canPaste {
+                    Label("On", systemImage: "checkmark").font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.ok.color)
+                } else {
+                    Label("Off", systemImage: "exclamationmark.triangle").font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.warn.color)
+                }
+            }
+            if !app.permissions.canPaste {
+                RowDivider()
+                HStack(spacing: 8) {
+                    Label(app.needsRestart ? "Accessibility is on — restart Whisper Dictate to finish"
+                                           : "Accessibility is off — text is copied instead",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.system(size: 12)).foregroundStyle(Theme.warn.color)
+                    Spacer()
+                    if app.needsRestart {
+                        Button("Restart Whisper Dictate") { app.actions.restart() }.disabled(app.takeLive)
+                    } else {
+                        Button("Open System Settings") { app.actions.openAccessibility() }
+                    }
+                }
+                .padding(.horizontal, 12).padding(.vertical, 9)
+            }
+            RowDivider()
+            Row(title: "Restore clipboard", hint: "Puts back what you had copied, 0.4 s after pasting.") {
+                SwiftUI.Toggle("", isOn: $s.restoreClipboard).toggleStyle(SettingsSwitch()).labelsHidden()
+                    .onChange(of: s.restoreClipboard) { s.commit([.restoreClipboard]) }
+                    .accessibilityLabel("Restore clipboard")
+            }
+        }
+    }
+}
+
+struct PermissionsPage: View {
+    @Bindable var app: DictateModel
+
+    var body: some View {
+        PermissionRowsCard(content: app.permissionsContent, press: { perform($0, app.actions) })
+        Footnote(symbol: "info.circle", text: "Each one is asked once. Change them later in System Settings → Privacy & Security.") {
+            EmptyView()
+        }
+    }
+}
+
+// MARK: window
+
+@MainActor final class SettingsWindowController: NSObject, NSWindowDelegate {
+    let app: DictateModel
+    let editor = ShortcutEditor()
+    private(set) var window: NSWindow? = nil
+
+    init(app: DictateModel) {
+        self.app = app
+        super.init()
+        editor.actions = { [weak app] in app?.actions ?? DictateActions() }
+    }
+
+    func makeWindow() -> NSWindow {
+        if let window { return window }
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: Theme.settingsSize),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                         backing: .buffered, defer: false)
+        w.title = "Whisper Dictate Settings"
+        w.titleVisibility = .hidden
+        w.titlebarAppearsTransparent = true
+        w.isReleasedWhenClosed = false
+        w.contentMinSize = NSSize(width: Theme.settingsSize.width, height: 480)
+        w.contentView = NSHostingView(rootView: SettingsRoot(app: app, s: app.settings, editor: editor))
+        w.setContentSize(Theme.settingsSize)
+        w.center()
+        w.setFrameAutosaveName("WhisperDictateSettings")
+        w.delegate = self
+        window = w
+        return w
+    }
+
+    func show(_ page: SettingsPage? = nil) {
+        if let page { app.page = page }
+        // A window already open keeps what is being typed (outside edits merge in, W2); a closed one starts fresh.
+        if !(window?.isVisible ?? false) { app.settings.reload() }
+        let w = makeWindow()
+        NSApp.activate()
+        w.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        editor.stop()
+        app.settings.commit()          // a field still being typed in is saved (or keeps its message)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        editor.stop()
+        app.settings.commit()
+    }
+}

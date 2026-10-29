@@ -32,8 +32,13 @@ ok() { PASS=$((PASS + 1)); echo "ok   $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "FAIL $1"; [ -n "${2:-}" ] && printf '     %s\n' "$2"; }
 check() { if eval "$2"; then ok "$1"; else bad "$1" "${3:-}"; fi; }
 waitfor() { _i=0; while [ $_i -lt $(( $2 * 20 )) ]; do eval "$1" && return 0; sleep 0.05; _i=$((_i + 1)); done; return 1; }
-REAL_SNAP() { { ls -lA "$HOME/Library/LaunchAgents" "$HOME/Applications" "$HOME/Library/Logs/whisper-asr" 2>/dev/null; cat "$HOME/Library/Logs/whisper-asr/helper-launcher.state" 2>/dev/null; } | cksum; }
+# The owner's real helper may be running (it writes ~/Library/Logs/whisper-asr and helper-launcher.state on its own),
+# and the real apps may be installed: snapshot only LaunchAgents + Applications, and compare whisper entries
+# before/after (none NEW), instead of requiring none at all.
+REAL_SNAP() { ls -lA "$HOME/Library/LaunchAgents" "$HOME/Applications" 2>/dev/null | cksum; }
+REAL_WHISPER() { ls "$HOME/Library/LaunchAgents" "$HOME/Applications" 2>/dev/null | grep -i whisper | LC_ALL=C sort; }
 REAL_BEFORE=$(REAL_SNAP)
+REAL_WHISPER_BEFORE=$(REAL_WHISPER)
 
 # fake launchd: KeepAlive{SuccessfulExit=false}, throttle 1 s; stops when $LD/unload exists
 cat > "$LD/supervise.sh" <<'EOF'
@@ -269,7 +274,7 @@ export FAKE_LD="$LD"
 svc() { env HOME="$HOME_R" LAUNCHER_SIGN_ID=- HELPER_LAUNCHCTL="$BIN/launchctl" PATH="$BIN:$PATH" HELPER_TCC_WAIT=20 "$@" \
   sh "$R/scripts/install-helper-service.sh"; }
 LAPP="$HOME_R/Applications/Whisper ASR Helper.app"; LEXE="$LAPP/Contents/MacOS/WhisperASRHelper"
-BAPP="$R/dictate/mac/build/Whisper ASR Helper.app"
+BAPP="$R/dictate/mac/build.noindex/Whisper ASR Helper.app"
 cdh() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
 fstamp() { stat -f '%i %m' "$1"; }
 out=$(svc 2>&1); rc=$?
@@ -321,7 +326,7 @@ out=$(svc 2>&1); rc=$?
 check "I6 next normal install: the launcher I5 kept (verifies, current hash) is used as is, not reinstalled" \
   '[ "$rc" = 0 ] && codesign --verify --strict "$LAPP" && ! echo "$out" | grep -q "installed $LAPP" && waitfor "[ \$(nhelpers) = 1 ]" 10' "rc=$rc out=$out"
 # I5's bad build is still the build output (it fails its own verify): rebuild it, so I9 starts from a current one
-LAUNCHER_SIGN_ID=- sh "$R/dictate/mac/helper-launcher/build.sh" --out "$R/dictate/mac/build" >/dev/null 2>&1
+LAUNCHER_SIGN_ID=- sh "$R/dictate/mac/helper-launcher/build.sh" --out "$R/dictate/mac/build.noindex" >/dev/null 2>&1
 cat > "$W/fail-build.sh" <<'EOF'
 #!/bin/sh
 [ "$1" = --print-hash ] && { echo other-hash; exit 0; }
@@ -369,9 +374,9 @@ waitfor '[ "$(nhelpers) " = "0 " ]' 10
 echo "== safety"
 check "safety: the fake launchctl only saw our label / gui domain" \
   '! grep -v -e "local.whisper-asr.helper" -e "^bootstrap gui/$(id -u) " "$LD/calls" | grep -q .' "$(cat "$LD/calls")"
-check "safety: real ~/Library/LaunchAgents, ~/Applications, ~/Library/Logs/whisper-asr unchanged" '[ "$(REAL_SNAP)" = "$REAL_BEFORE" ]'
-check "safety: no whisper entries in the real LaunchAgents / Applications / Logs" \
-  '! ls "$HOME/Library/LaunchAgents" "$HOME/Applications" 2>/dev/null | grep -qi whisper && [ ! -e "$HOME/Library/Logs/whisper-asr" ]'
+check "safety: real ~/Library/LaunchAgents and ~/Applications unchanged" '[ "$(REAL_SNAP)" = "$REAL_BEFORE" ]'
+check "safety: no NEW whisper entries in the real LaunchAgents / Applications" \
+  '[ "$(REAL_WHISPER)" = "$REAL_WHISPER_BEFORE" ]' "before: $REAL_WHISPER_BEFORE | after: $(REAL_WHISPER)"
 check "safety: no helper of this scratch repo left running" '[ "$(nhelpers)" = 0 ]' "$(helpers)"
 echo "rehearsal: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

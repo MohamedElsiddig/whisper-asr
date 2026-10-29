@@ -7,7 +7,7 @@
 # A certificate-signed install is never replaced by an ad-hoc build (that would reset the Microphone and
 # Accessibility grants) unless DICTATE_ALLOW_ADHOC=1; a different certificate is installed with a warning.
 # Never launches, quits or registers anything; a running copy keeps its old code until it is quit and reopened.
-#   dictate/mac/install.sh            install dictate/mac/build/app/Whisper Dictate.app
+#   dictate/mac/install.sh            install dictate/mac/build.noindex/app/Whisper Dictate.app
 # Env: DICTATE_APP_SRC (the bundle to install), DICTATE_APPS_DIR (default ~/Applications; tests use a temp dir),
 #      DICTATE_ALLOW_ADHOC=1 (allow ad-hoc over certificate-signed), DICTATE_LOCK_WAIT (seconds, default 120).
 set -euo pipefail
@@ -15,7 +15,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 NAME="Whisper Dictate"
 BUNDLE_ID="local.whisper-asr.dictate"
-SRC="${DICTATE_APP_SRC:-$HERE/build/app/$NAME.app}"
+SRC="${DICTATE_APP_SRC:-$HERE/build.noindex/app/$NAME.app}"
 APPS_DIR="${DICTATE_APPS_DIR:-$HOME/Applications}"
 DEST="$APPS_DIR/$NAME.app"
 LOCK="$APPS_DIR/.$NAME.install.lock"

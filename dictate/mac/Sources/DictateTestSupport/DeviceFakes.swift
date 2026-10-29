@@ -49,6 +49,10 @@ import Foundation
     public func feedLate(_ samples: [Int16]) { sink?(samples) }
 
     public func interrupted(_ why: String) { interrupt?(why) }
+
+    /// The interruption sink of the CURRENT capture start, kept by the caller: calling it after a restart is a
+    /// notification still queued from the capture that was replaced (one device change can post several).
+    public func interruptSink() -> (@Sendable (String) -> Void)? { interrupt }
 }
 
 public struct FakeDevices: AudioDeviceSource {

@@ -1,6 +1,6 @@
 #!/bin/bash
 # G1-S4 review S6: build.sh's skip logic with a stubbed swiftc and iconutil, on a temp copy of build.sh + Sources
-# (the real tree and dictate/mac/build are never touched). Ad-hoc signing (DICTATE_SIGN_ID=-), so no keychain.
+# (the real tree and dictate/mac/build.noindex are never touched). Ad-hoc signing (DICTATE_SIGN_ID=-), so no keychain.
 # Covers: first build, unchanged → skipped (swiftc not run), a changed source → rebuilt, a tampered bundle →
 # rebuilt, a bundle signed differently from what this build would use → rebuilt, --print-hash.
 set -euo pipefail
@@ -11,7 +11,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$T/mac" "$T/bin"
 cp "$HERE/build.sh" "$T/mac/"
 cp -R "$HERE/Sources" "$T/mac/Sources"
-APP="$T/mac/build/app/Whisper Dictate.app"
+APP="$T/mac/build.noindex/app/Whisper Dictate.app"
 CALLS="$T/swiftc.calls"
 
 # swiftc stub: writes its -o output; the "executable" is a script that answers --render-app-icon and --version.
@@ -41,14 +41,14 @@ build() {
 calls() { wc -l < "$CALLS" | tr -d ' '; }
 
 echo "build.sh"
-ok "first build makes a signed bundle" 'build && codesign --verify --strict "$APP" && [[ $(calls) -eq 4 ]]'
+ok "first build makes a signed bundle" 'build && codesign --verify --strict "$APP" && [[ $(calls) -eq 5 ]]'
 ok "the bundle carries the source hash" '[[ "$(cat "$APP/Contents/Resources/source-hash")" == "$(build --print-hash && cat "$T/out")" ]]'
 ok "unchanged → skipped, swiftc not run" 'build && grep -q "up to date" "$T/out" && [[ $(calls) -eq 0 ]]'
 
 h1="$(build --print-hash && cat "$T/out")"
 echo "// changed" >> "$T/mac/Sources/DictateCore/Log.swift"
 ok "--print-hash follows the sources" '[[ "$(build --print-hash && cat "$T/out")" != "$h1" ]]'
-ok "a changed source → rebuilt" 'build && ! grep -q "up to date" "$T/out" && [[ $(calls) -eq 4 ]]'
+ok "a changed source → rebuilt" 'build && ! grep -q "up to date" "$T/out" && [[ $(calls) -eq 5 ]]'
 
 echo tampered >> "$APP/Contents/Resources/source-hash"
 ok "a tampered bundle → rebuilt" 'build && ! grep -q "up to date" "$T/out" && codesign --verify --strict "$APP"'

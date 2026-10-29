@@ -59,6 +59,13 @@ public enum Trigger: Equatable, Hashable, Sendable {
 
 public enum StopReason: String, Sendable {
     case user, holdRelease = "hold-release", silence, limit
+    /// The input device changed or vanished mid-take (S3: the take ends with what was recorded).
+    case interrupted
+}
+
+/// A registration in the coordinator's observer list (`TakeCoordinator.observe`).
+public struct TakeObserverToken: Hashable, Sendable {
+    let id: Int
 }
 
 public enum TakePhase: Equatable, Sendable {
@@ -130,7 +137,12 @@ public struct TakeResult: Equatable, Sendable {
     /// Applies to the next take (a running take keeps the config it started with).
     public var config: DictateConfig
     public var shortcutMode: ShortcutMode = .toggle
+    /// One extra listener, called before the observers (kept for the tests and the self-test). Code that needs
+    /// the phase (hot keys, pill, menu, icon) registers with `observe(_:)` instead: every observer is called on
+    /// every transition in registration order, so nobody depends on who set `onChange` last.
     public var onChange: (@MainActor (TakeCoordinator) -> Void)? = nil
+    private var observers: [(TakeObserverToken, @MainActor (TakeCoordinator) -> Void)] = []
+    private var nextObserver = 0
 
     private let recorder: any TakeRecorder
     private let paster: any TextPaster
@@ -170,7 +182,41 @@ public struct TakeResult: Equatable, Sendable {
         self.repeatWindow = repeatWindow
     }
 
+    // MARK: observers
+
+    /// Call `f` on every transition (after `onChange`), in registration order. Keep the token to remove it.
+    /// Observers read the take; they must not press, release, cancel, retry or settle it from inside the callback
+    /// (a transition would re-enter the list mid-walk and later observers would see the phase out of order) — hop to
+    /// the next main-queue turn for that. Adding or removing observers from a callback is safe (the walk uses a copy).
+    @discardableResult
+    public func observe(_ f: @escaping @MainActor (TakeCoordinator) -> Void) -> TakeObserverToken {
+        nextObserver += 1
+        let token = TakeObserverToken(id: nextObserver)
+        observers.append((token, f))
+        return token
+    }
+
+    public func removeObserver(_ token: TakeObserverToken) {
+        observers.removeAll { $0.0 == token }
+    }
+
+    public var observerCount: Int { observers.count }
+
     // MARK: introspection
+
+    /// A failed take that Retry can still finish (owner B2, 29 Oct: the menu's Retry Last Take and the pill's
+    /// "Settings changed" offer): its audio is kept (app unreachable, wrong password, worker offline, …), or its
+    /// transcript can be translated again, or its text pasted again. False once retried, cancelled or replaced.
+    public var canRetry: Bool {
+        guard case let .failed(e) = phase else { return false }
+        if keptAudio != nil { return true }
+        if case .translateFailed = e { return !lastTranscript.isEmpty }
+        if case .pasteFailed = e { return keptText != nil }
+        return false
+    }
+
+    /// The settings the current (or last) take started with: model, language, APP_URL for the pill.
+    public var takeSettings: DictateConfig { takeConfig }
 
     public func elapsed() -> Double { phase == .listening ? max(0, clock.now() - startedAt) : frozen }
 
@@ -225,6 +271,17 @@ public struct TakeResult: Equatable, Sendable {
         checkLimit()
     }
 
+    /// The microphone changed or vanished mid-take (S2 review S5): end the take with what was recorded, as a stop
+    /// would, so it is transcribed instead of hanging on a dead device. Only while listening; false otherwise.
+    @discardableResult
+    public func interrupt(_ why: String) -> Bool {
+        guard phase == .listening else { return false }
+        log("input interrupted (\(why)) — transcribing what was recorded")
+        holdOwner = nil
+        stop(.interrupted)
+        return true
+    }
+
     /// Discard a recording. Only while listening (the POST is already in once transcribing, #42a).
     @discardableResult
     public func cancel() -> Bool {
@@ -253,9 +310,12 @@ public struct TakeResult: Equatable, Sendable {
     public func retry() -> Bool {
         if case .failed(.pasteFailed) = phase, keptAudio == nil, let text = keptText {
             history = []
+            // Live at once (review round 2, as the audio branch goes to .transcribing): a second Retry before the
+            // task runs finds a live take and is refused, so the text is never pasted twice.
+            transition(.typing)
             let gen = nextGeneration()
             let transcript = lastTranscript
-            work = Task { await self.deliver(text, transcript: transcript, audio: nil, gen) }
+            work = Task { await self.deliver(text, transcript: transcript, audio: nil, gen, alreadyTyping: true) }
             return true
         }
         guard case .failed = phase, let audio = keptAudio else { return false }
@@ -416,8 +476,9 @@ public struct TakeResult: Equatable, Sendable {
         }
     }
 
-    private func deliver(_ text: String, transcript: String, audio: RecordedAudio?, _ gen: Int) async {
-        transition(.typing)
+    private func deliver(_ text: String, transcript: String, audio: RecordedAudio?, _ gen: Int,
+                         alreadyTyping: Bool = false) async {
+        if !alreadyTyping { transition(.typing) }
         do {
             let how = try await paster.deliver(text, restoreClipboard: takeConfig.restoreClipboard)
             guard gen == generation else { return }
@@ -462,5 +523,8 @@ public struct TakeResult: Equatable, Sendable {
         return generation
     }
 
-    private func changed() { onChange?(self) }
+    private func changed() {
+        onChange?(self)
+        for (_, f) in observers { f(self) }
+    }
 }

@@ -1,14 +1,16 @@
-// Whisper Dictate (macOS) — the menu-bar host process (G1-S4, minimal): one DeviceSession + its TakeCoordinator,
-// an NSStatusItem with the Voice-bars template icon, and three menu items (Start Dictation, Translate, Quit).
-// G1-S3 replaces the menu with the full #55a menu and adds the pill, Settings and the first-run permissions
-// window; the hooks for that are marked `S3:` below. Launch it through LaunchServices (`open -b
-// local.whisper-asr.dictate`) or launchd, never from a shell: TCC would attribute the prompts to the terminal.
+// Whisper Dictate (macOS) — the menu-bar host process: one DeviceSession (take, recorder, paste, hot keys,
+// permissions, watchers) and the G1-S3 windows around it — the #55a status item + menu, the #55b pill and mic
+// bubble, #55c D1 Settings and the #55d first-run permissions window. Everything a window shows is copied into one
+// observable DictateModel; the take is followed through its observer list (`take.observe`), never by chaining
+// `onChange`. Launch it through LaunchServices (`open -b local.whisper-asr.dictate`) or launchd, never from a
+// shell: TCC would attribute the prompts to the terminal.
 import AppKit
 import DictateCore
 import DictateDevices
+import DictateUI
 import Foundation
 
-@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The single-instance lock, held for the whole run once acquired.
     let lock: InstanceLock
     /// `--relaunched-from <pid>`: the instance that started this one and is about to quit.
@@ -17,11 +19,15 @@ import Foundation
     let logger = DeviceLogger()
     private(set) var session: DeviceSession? = nil
     private var item: NSStatusItem? = nil
-    private let dictateItem = NSMenuItem(title: "Start Dictation", action: #selector(startDictation), keyEquivalent: "")
-    private let translateItem = NSMenuItem(title: "Translate", action: #selector(startTranslation), keyEquivalent: "")
-    /// Shown only while macOS needs a restart to hand over post-event access (AccessWatch, `restart_needed`).
-    private let restartItem = NSMenuItem(title: AccessWatch.restartTitle, action: #selector(restart), keyEquivalent: "")
-    private var askedMicrophone = false
+    private let statusMenu = StatusMenu()
+    private var model: DictateModel? = nil
+    private var connection: ConnectionMonitor? = nil
+    private var pill: PillController? = nil
+    private var settingsWindow: SettingsWindowController? = nil
+    private var permissionsWindow: PermissionsWindowController? = nil
+    private var menuTicker: Timer? = nil
+    private var shortcuts: ShortcutWriter? = nil
+    private var iconKind: StatusIconKind? = nil
 
     init(lock: InstanceLock, relaunchedFrom: pid_t?) {
         self.lock = lock
@@ -79,78 +85,357 @@ import Foundation
     private func startSession() {
         let info = Bundle.main.infoDictionary ?? [:]
         logger("launch pid=\(getpid()) bundle=\(Bundle.main.bundleIdentifier ?? "-") version=\(info["CFBundleShortVersionString"] ?? "?") (\(info["CFBundleVersion"] ?? "?"))")
+        var configError: String? = nil
         let config: DictateConfig
         do {
             config = try DictateConfig.load()
         } catch {
-            // S3: show why in Settings. The watcher applies the file once it is readable again.
+            // Settings shows why; the watcher applies the file once it is readable again.
             logger("dictate.conf not loaded: \(error.description) — using the defaults")
+            configError = error.description
             config = DictateConfig()
         }
         let session = DeviceSession(config: config, logger: logger)
         self.session = session
-        // S3: the pill attaches here (set take.onChange BEFORE start(); HotKeyCenter chains onto it).
-        session.take.onChange = { [weak self] take in self?.takeChanged(take) }
-        session.permissions.onRestartOffer = { [weak self] in self?.refreshMenu() }   // S3: the restart sheet
+        shortcuts = ShortcutWriter(session: session, log: { [logger] in logger($0) })
+
+        let model = DictateModel(settings: SettingsModel(path: session.paths.config))
+        model.config = config
+        model.configError = configError
+        model.version = info["CFBundleShortVersionString"] as? String ?? "dev"
+        model.devices = session.devices.inputs()
+        model.permissions = session.permissions.snapshot
+        self.model = model
+        model.actions = makeActions()
+        model.settings.onSaved = { [weak self] saved, connectionChanged in self?.settingsSaved(saved, connectionChanged) }
+
+        let connection = ConnectionMonitor(config: { [weak session] in session?.take.config ?? DictateConfig() })
+        connection.onChange = { [weak self] s in
+            self?.model?.connection = s
+            self?.refreshChrome()
+        }
+        self.connection = connection
+
+        let pill = PillController(take: session.take, app: model)
+        pill.model.onAction = { [weak self] a in self?.pillAction(a) }
+        pill.micNotice = { [weak session] in session.flatMap(Self.micNotice) }
+        self.pill = pill
+        settingsWindow = SettingsWindowController(app: model)
+        let perms = PermissionsWindowController(app: model)
+        perms.onClose = { [weak self] in self?.model?.waitingForAccessibility = false }
+        permissionsWindow = perms
+
+        // The take, through the observer list (HotKeyCenter registers its own observer in start()).
+        session.take.observe { [weak self] take in self?.takeChanged(take) }
+        session.recorder.onLevel = { [weak pill] rms in pill?.level(rms) }
         let undetermined = session.recorder.onMicrophoneUndetermined
         session.recorder.onMicrophoneUndetermined = { [weak self] in
             undetermined?()
-            self?.askMicrophoneOnce()                        // S3: the first-run permissions window asks instead
+            self?.logger("permissions: microphone not asked yet — opening the first-run window")
+            self?.permissionsWindow?.show()
         }
+        session.onInterrupted = { [weak self] why in self?.logger("take: input interrupted (\(why)) — ended the take") }
+        session.permissions.onChange = { [weak self] snap in self?.permissionsChanged(snap) }
+        session.permissions.onRestartOffer = { [weak self, weak session] in
+            guard let snap = session?.permissions.snapshot else { return }
+            self?.permissionsChanged(snap)
+        }
+        session.hotkeys.onStatusChange = { [weak self] statuses in self?.hotkeysChanged(statuses) }
+        session.onConfigReload = { [weak self] result in self?.configReloaded(result) }
+        session.deviceWatcher.onChange = { [weak self] in
+            guard let self, let session = self.session else { return }
+            self.model?.devices = session.devices.inputs()
+        }
+
+        installMainMenu()
         installStatusItem()
         session.start()
+        hotkeysChanged(session.hotkeys.statuses)
+        permissionsChanged(session.permissions.snapshot)
+        connection.start()
+        pill.takeChanged()                                 // the bubble at rest (SHOW_MIC_BUBBLE)
+        if PermissionsContent.shouldOpenAtLaunch(session.permissions.snapshot) {
+            logger("permissions: microphone not asked yet — opening the first-run window")
+            perms.show()
+        }
     }
 
     func applicationWillTerminate(_ note: Notification) {
+        connection?.stop()
         session?.stop()
         logger("quit pid=\(getpid())")
     }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     // MARK: status item + menu
 
     private func installStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = StatusIcon.idle.image
-        let menu = NSMenu()
-        menu.delegate = self
-        menu.autoenablesItems = false
-        for i in [dictateItem, translateItem, restartItem] { i.target = self }
-        menu.addItem(dictateItem)
-        menu.addItem(translateItem)
-        menu.addItem(restartItem)
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit Whisper Dictate", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-        item.menu = menu
+        item.button?.setAccessibilityLabel(StatusIconKind.idle.accessibilityLabel)
+        statusMenu.handlers = StatusMenu.Handlers(
+            dictate: { [weak self] in self?.session?.take.pressed(.menu(.dictate)) },
+            translate: { [weak self] in self?.session?.take.pressed(.menu(.translate)) },
+            cancel: { [weak self] in _ = self?.session?.take.cancel() },
+            tryAgain: { [weak self] in self?.testConnection() },
+            copyLast: { [weak self] in self?.copy(self?.model?.lastText ?? "") },
+            retryLast: { [weak self] in if let take = self?.session?.take { self?.retry(take) } },
+            setMode: { [weak self] m in self?.shortcuts?.setMode(m) },
+            restart: { [weak self] in self?.restart() },
+            openConsole: { [weak self] in self?.openConsole() },
+            openSettings: { [weak self] in self?.settingsWindow?.show() })
+        statusMenu.onOpen = { [weak self] in self?.refreshChrome() }
+        statusMenu.onWillOpen = { [weak self] in self?.menuOpened(true) }
+        statusMenu.onDidClose = { [weak self] in self?.menuOpened(false) }
+        item.menu = statusMenu.menu
         self.item = item
-        refreshMenu()
+        refreshChrome()
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) { refreshMenu() }
-
-    /// Titles follow the take: a live take is stopped by the item that started it.
-    private func refreshMenu() {
-        guard let take = session?.take else { return }
-        let listening = take.phase == .listening          // a menu press stops only while listening
-        let busy = take.phase.isLive && !listening
-        dictateItem.title = listening && take.mode == .dictate ? "Stop Dictation" : "Start Dictation"
-        translateItem.title = listening && take.mode == .translate ? "Stop Translation" : "Translate"
-        dictateItem.isEnabled = !busy && !(listening && take.mode != .dictate)
-        translateItem.isEnabled = !busy && !(listening && take.mode != .translate)
-        restartItem.isHidden = !(session?.permissions.needsRestart ?? false)
-        restartItem.isEnabled = !take.phase.isLive
+    /// The icon and the menu, from the take + connection + permissions.
+    private func refreshChrome() {
+        guard let session, let model else { return }
+        let take = session.take
+        let kind = StatusIconKind.kind(phase: take.phase, mode: take.mode, connection: model.connection)
+        if kind != iconKind {
+            iconKind = kind
+            item?.button?.image = StatusIcon(kind).image
+            item?.button?.setAccessibilityLabel(kind.accessibilityLabel)
+        }
+        var i = MenuContent.Input()
+        i.phase = take.phase
+        i.mode = take.mode
+        i.target = take.phase.isLive ? take.target : take.config.translateTarget
+        i.elapsed = take.elapsed()
+        i.connection = model.connection
+        i.appURL = take.config.appURL
+        i.lastText = model.lastText
+        i.shortcutMode = session.hotkeys.shortcuts.mode
+        i.needsRestart = session.permissions.needsRestart
+        i.canRetry = take.canRetry
+        let c = MenuContent.make(i)
+        if c != statusMenu.content { statusMenu.update(c) }
     }
 
     private func takeChanged(_ take: TakeCoordinator) {
-        item?.button?.image = (take.phase == .listening || take.phase == .limitReached ? StatusIcon.recording : .idle).image
+        guard let model else { return }
         logger("take: \(take.phase.name)")
-        refreshMenu()
+        model.phase = take.phase
+        model.mode = take.mode
+        if case .pasted = take.phase, let t = take.last?.text { model.lastText = t }
+        if case .copied = take.phase, let t = take.last?.text { model.lastText = t }
+        connection?.observe(take.phase)
+        pill?.takeChanged()
+        refreshChrome()
     }
 
-    @objc private func startDictation() { session?.take.pressed(.menu(.dictate)) }
-    @objc private func startTranslation() { session?.take.pressed(.menu(.translate)) }
+    /// The menu opened or closed: esc belongs to the menu while it is open (it closes it, never cancels the take,
+    /// review S7), and the `Recording 00:12` header ticks only while it is open (S5).
+    private func menuOpened(_ open: Bool) {
+        session?.hotkeys.escapeSuspended = open
+        menuTicker?.invalidate()
+        menuTicker = nil
+        guard open else { return }
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refreshChrome() } }
+        RunLoop.main.add(t, forMode: .common)
+        menuTicker = t
+    }
+
+    private func permissionsChanged(_ snap: PermissionSnapshot) {
+        guard let model, let session else { return }
+        model.permissions = snap
+        model.needsRestart = session.permissions.needsRestart
+        if snap.canPaste { model.waitingForAccessibility = false }
+        refreshChrome()
+    }
+
+    private func hotkeysChanged(_ statuses: [ChordStatus]) {
+        guard let model, let session else { return }
+        model.chordStatuses = statuses
+        model.shortcuts = session.hotkeys.shortcuts
+        let r = session.hotkeys.shortcuts.resolved()
+        statusMenu.setChords(dictate: r.dictate, translate: r.translate)
+        refreshChrome()
+    }
+
+    private func configReloaded(_ result: Result<DictateConfig, ConfigError>) {
+        guard let model else { return }
+        switch result {
+        case let .success(c):
+            let before = model.config
+            model.config = c
+            model.configError = nil
+            // A change made outside Settings (the console, an editor, the other app): `saved` follows the file and the
+            // fields you are not editing take it, so Settings never writes an old value back (review W2).
+            model.settings.external(c)
+            if c.appURL != before.appURL || c.password != before.password { connection?.configChanged() }
+            pill?.configChanged()
+        case let .failure(e):
+            model.configError = e.description
+        }
+        refreshChrome()
+    }
+
+    /// Settings saved dictate.conf: apply it to the next take now (the watcher would within a second).
+    private func settingsSaved(_ saved: DictateConfig, _ connectionChanged: Bool) {
+        guard let session else { return }
+        logger("settings: dictate.conf saved")
+        // The reload reaches configReloaded, which re-checks the connection when APP_URL / PASSWORD changed.
+        session.reload(session.paths.config)
+        // Owner B2 (A): the fix for a failed take was probably this — offer to retry it with the new settings.
+        if PillContent.offersRetry(connectionChanged: connectionChanged, canRetry: session.take.canRetry) {
+            logger("settings: the address or password changed — offering Retry for the last take")
+            pill?.offerRetry()
+        }
+        refreshChrome()
+    }
+
+    // MARK: actions
+
+    private func makeActions() -> DictateActions {
+        var a = DictateActions()
+        a.startDictation = { [weak self] in self?.session?.take.pressed(.menu(.dictate)) }
+        a.startTranslation = { [weak self] in self?.session?.take.pressed(.menu(.translate)) }
+        a.cancel = { [weak self] in _ = self?.session?.take.cancel() }
+        a.testConnection = { [weak self] in self?.testConnection() }
+        a.openSettings = { [weak self] page in self?.settingsWindow?.show(page) }
+        a.openConsole = { [weak self] in self?.openConsole() }
+        a.showSettingsFile = { [weak self] in self?.showSettingsFile() }
+        a.requestMicrophone = { [weak self] in self?.requestMicrophone() }
+        a.openPrivacy = { anchor in PermissionPrompts.openPrivacyPane(anchor) }
+        a.openAccessibility = { [weak self] in self?.openAccessibility() }
+        a.restart = { [weak self] in self?.restart() }
+        a.setShortcut = { [weak self] name, storage in self?.shortcuts?.set(name, storage) }
+        a.resetShortcuts = { [weak self] in self?.shortcuts?.reset() }
+        a.setMode = { [weak self] m in self?.shortcuts?.setMode(m) }
+        a.pauseHotKeys = { [weak self] pause in self?.shortcuts?.pause(pause) }
+        a.closePermissions = { [weak self] in self?.permissionsWindow?.close() }
+        return a
+    }
+
+    private func pillAction(_ a: PillAction) {
+        guard let take = session?.take else { return }
+        switch a {
+        case .stop:
+            if take.phase == .listening { take.pressed(.menu(take.mode)) }
+        case .copy:
+            copy(take.last?.text ?? model?.lastText ?? "")
+        case .retry:
+            retry(take)
+        case let .openSettings(page):
+            settingsWindow?.show(page)
+        case .openMicrophone:
+            if session?.permissions.snapshot.microphone == .notDetermined { permissionsWindow?.show() }
+            else { PermissionPrompts.openPrivacyPane("Privacy_Microphone") }
+        }
+    }
+
+    /// Retry (55b, owner option B): re-send the kept audio / re-translate / re-paste with the CURRENT APP_URL and
+    /// PASSWORD; when nothing was kept (nothing heard, the microphone failed), start a new take in the same mode.
+    private func retry(_ take: TakeCoordinator) {
+        guard !take.phase.isLive else { return }          // a second click while the retry is already sending
+        if case .failed(.translateFailed) = take.phase, take.retryTranslate() { return }
+        if take.retry() { return }
+        let mode = take.last?.mode ?? take.mode
+        take.settle()
+        take.pressed(.menu(mode))
+    }
+
+    private func copy(_ text: String) {
+        guard !text.isEmpty else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        logger("copied \(text.count) characters (menu / pill)")
+    }
+
+    private func testConnection() {
+        guard let connection else { return }
+        Task { await connection.check() }
+    }
+
+    private func openConsole() {
+        guard let url = URL(string: session?.take.config.appURL ?? DictateConfig.defaultAppURL) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    private func showSettingsFile() {
+        let path = session?.paths.config ?? DictatePaths.config
+        if FileManager.default.fileExists(atPath: path) {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        } else {
+            NSWorkspace.shared.open(URL(fileURLWithPath: (path as NSString).deletingLastPathComponent))
+        }
+    }
+
+    private func requestMicrophone() {
+        logger("permissions: asking for the microphone (first-run window)")
+        PermissionPrompts.requestMicrophone { [weak self] ok in
+            self?.logger("permissions: microphone \(ok ? "granted" : "denied")")
+            self?.session?.permissions.refresh()
+        }
+    }
+
+    private func openAccessibility() {
+        logger("permissions: opening System Settings → Accessibility")
+        if session?.permissions.snapshot.accessibility == false { PermissionPrompts.promptAccessibility() }
+        PermissionPrompts.openPrivacyPane("Privacy_Accessibility")
+        model?.waitingForAccessibility = true
+        session?.permissions.refresh()
+    }
+
+    // MARK: microphone notice
+
+    /// The pill's line when the take did not record from MIC_DEVICE (S2: `lastChoice` / `lastFallback`).
+    static func micNotice(_ session: DeviceSession) -> (line: String, detail: String)? {
+        guard let fallback = session.recorder.lastFallback else { return nil }
+        let to = session.recorder.lastChoice?.device?.name
+        switch fallback {
+        case .notConnected: return PillContent.micNotice(missingNotConnected: true, failedDevice: nil, fallbackName: to)
+        case let .failedToStart(device, _): return PillContent.micNotice(missingNotConnected: false, failedDevice: device, fallbackName: to)
+        }
+    }
+
+    // MARK: main menu (Settings and the first-run window need ⌘C/⌘V/⌘W while they are key)
+
+    private func installMainMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu(title: "Whisper Dictate")
+        let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsFromMenu), keyEquivalent: ",")
+        settings.target = self
+        appMenu.addItem(settings)
+        appMenu.addItem(.separator())
+        appMenu.addItem(NSMenuItem(title: "Quit Whisper Dictate", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+        let redo = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(redo)
+        edit.addItem(.separator())
+        edit.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        edit.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        edit.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        edit.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editItem.submenu = edit
+        main.addItem(editItem)
+        let windowItem = NSMenuItem()
+        let window = NSMenu(title: "Window")
+        window.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        window.addItem(NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
+        windowItem.submenu = window
+        main.addItem(windowItem)
+        NSApp.mainMenu = main
+    }
+
+    @objc private func openSettingsFromMenu() { settingsWindow?.show() }
 
     /// "Restart Whisper Dictate to finish" (review S9): Relauncher passes `--relaunched-from <pid>`, so the new
-    /// instance's single-instance guard waits for this one to quit instead of exiting.
+    /// instance's single-instance guard waits for this one to quit instead of exiting. Only when no take is live.
     @objc private func restart() {
         guard let session, !session.take.phase.isLive else { return }
         let lock = self.lock
@@ -161,17 +446,5 @@ import Foundation
             if case let .held(pid) = lock.acquire() { self?.logger("relaunch: lock now held by pid \(pid.map(String.init) ?? "?")") }
             session.hotkeys.apply(ShortcutsState.load(path: session.paths.shortcuts))
         }, log: logger.closure)
-    }
-
-    /// The recorder never prompts. Until S3's first-run window exists, a take that finds the Microphone permission
-    /// not yet asked asks once (the user just pressed dictate, from the launched .app, so TCC names this app).
-    private func askMicrophoneOnce() {
-        guard !askedMicrophone else { return }
-        askedMicrophone = true
-        logger("permissions: microphone not asked yet — asking")
-        PermissionPrompts.requestMicrophone { [weak self] ok in
-            self?.logger("permissions: microphone \(ok ? "granted" : "denied")")
-            self?.session?.permissions.refresh()
-        }
     }
 }

@@ -1,0 +1,243 @@
+// Whisper Dictate (macOS) — Settings D1's status header (55c, approved 29 Oct) and the 55d permission rows:
+// state word, chips (connection, microphone, accessibility, the two shortcuts), the sidebar's `!`, and the
+// first-run window's rows. Pure; every chip says its state in words and a shape, never by colour alone.
+import DictateCore
+import DictateDevices
+import Foundation
+
+public enum ChipTone: Equatable, Sendable { case ok, warn, error, neutral }
+
+public enum ChipSymbol: Equatable, Sendable {
+    case dot          // ●
+    case check        // ✓
+    case warning      // ⚠
+    case none
+}
+
+public struct StatusChip: Equatable, Sendable, Identifiable {
+    public var id: String
+    /// Bold lead (`⌃⌥D`), may be empty.
+    public var lead: String
+    public var text: String
+    public var tone: ChipTone
+    public var symbol: ChipSymbol
+    /// The page a click on the chip opens.
+    public var page: SettingsPage
+
+    public init(id: String, lead: String = "", text: String, tone: ChipTone, symbol: ChipSymbol, page: SettingsPage) {
+        self.id = id
+        self.lead = lead
+        self.text = text
+        self.tone = tone
+        self.symbol = symbol
+        self.page = page
+    }
+}
+
+public struct StatusHeader: Equatable, Sendable {
+    public var state: String
+    public var stateTone: ChipTone
+    /// Rows of chips as drawn: connection · permissions · shortcuts.
+    public var rows: [[StatusChip]]
+
+    public struct Input: Sendable {
+        public var phase: TakePhase = .idle
+        public var connection: ConnectionState = .unknown
+        public var appURL = DictateConfig.defaultAppURL
+        public var permissions = PermissionSnapshot(microphone: .granted, accessibility: true, postEvent: true)
+        public var needsRestart = false
+        public var dictate = "⌃⌥D"
+        public var translate = "⌃⌥T"
+        /// A chord that could not be registered (its message), per shortcut.
+        public var dictateProblem: String? = nil
+        public var translateProblem: String? = nil
+        public var mode: ShortcutMode = .toggle
+        public var target = TranslateTargets.defaultCode
+        public var configError: String? = nil
+        public init() {}
+    }
+
+    public static func make(_ i: Input) -> StatusHeader {
+        let conn: StatusChip
+        switch i.connection {
+        case let .connected(model, ms):
+            conn = StatusChip(id: "conn", text: "Connected · \(model) · \(ms) ms", tone: .ok, symbol: .dot, page: .general)
+        case .wrongPassword:
+            conn = StatusChip(id: "conn", text: "Wrong password", tone: .error, symbol: .warning, page: .general)
+        case .unreachable:
+            conn = StatusChip(id: "conn", text: "Can't reach \(UIText.hostPort(i.appURL))", tone: .error, symbol: .warning,
+                              page: .general)
+        case let .http(why):
+            conn = StatusChip(id: "conn", text: UIText.oneLine(why), tone: .warn, symbol: .warning, page: .general)
+        case .checking, .unknown:
+            conn = StatusChip(id: "conn", text: "Checking \(UIText.hostPort(i.appURL))…", tone: .neutral, symbol: .none,
+                              page: .general)
+        }
+        let mic: StatusChip
+        switch i.permissions.microphone {
+        case .granted: mic = StatusChip(id: "mic", text: "Microphone", tone: .ok, symbol: .check, page: .permissions)
+        case .denied: mic = StatusChip(id: "mic", text: "Microphone · off", tone: .error, symbol: .warning, page: .permissions)
+        case .notDetermined:
+            mic = StatusChip(id: "mic", text: "Microphone · not asked yet", tone: .warn, symbol: .warning, page: .permissions)
+        }
+        let ax: StatusChip
+        if i.permissions.canPaste {
+            ax = StatusChip(id: "ax", text: "Accessibility", tone: .ok, symbol: .check, page: .permissions)
+        } else if i.needsRestart {
+            ax = StatusChip(id: "ax", text: "Accessibility · restart to finish", tone: .warn, symbol: .warning, page: .permissions)
+        } else {
+            ax = StatusChip(id: "ax", text: "Accessibility · copies instead", tone: .warn, symbol: .warning, page: .permissions)
+        }
+        let d = StatusChip(id: "dictate", lead: i.dictate,
+                           text: i.dictateProblem.map { "· \($0)" } ?? "· \(UIText.modeSentence(i.mode))",
+                           tone: i.dictateProblem == nil ? .neutral : .error,
+                           symbol: i.dictateProblem == nil ? .none : .warning, page: .shortcuts)
+        let t = StatusChip(id: "translate", lead: i.translate,
+                           text: i.translateProblem.map { "· \($0)" } ?? "→ \(TranslateTargets.name(i.target))",
+                           tone: i.translateProblem == nil ? .neutral : .error,
+                           symbol: i.translateProblem == nil ? .none : .warning, page: .shortcuts)
+
+        let (state, tone): (String, ChipTone)
+        if i.configError != nil {
+            (state, tone) = ("Settings file not read", .error)
+        } else {
+            switch i.phase {
+            case .listening, .limitReached: (state, tone) = ("Recording", .ok)
+            case .transcribing, .typing: (state, tone) = ("Transcribing…", .ok)
+            case .translating: (state, tone) = ("Translating…", .ok)
+            default:
+                if i.permissions.microphone != .granted { (state, tone) = ("Needs the microphone", .error) }
+                else if i.connection.isUnreachable { (state, tone) = ("Can't reach the app", .error) }
+                else if i.connection == .wrongPassword { (state, tone) = ("Wrong password", .error) }
+                else { (state, tone) = ("Ready", .ok) }
+            }
+        }
+        return StatusHeader(state: state, stateTone: tone, rows: [[conn], [mic, ax], [d, t]])
+    }
+
+    /// The sidebar's `!` on Permissions: a permission dictation needs is missing (Accessibility too: without it
+    /// takes end at `Copied`).
+    public static func permissionsNeedAttention(_ p: PermissionSnapshot, needsRestart: Bool) -> Bool {
+        p.microphone != .granted || !p.canPaste || needsRestart
+    }
+}
+
+// MARK: 55d rows
+
+public enum PermissionStatus: Equatable, Sendable {
+    case allowed, notAllowed, notAsked, waiting, notNeeded, restart
+
+    public var word: String {
+        switch self {
+        case .allowed: return "Allowed"
+        case .notAllowed: return "Not allowed"
+        case .notAsked: return "Not asked yet"
+        case .waiting: return "Waiting…"
+        case .notNeeded: return "Not needed"
+        case .restart: return "Restart to finish"
+        }
+    }
+}
+
+public enum PermissionButton: Equatable, Sendable {
+    case allowMicrophone          // the system prompt (first time only)
+    case openMicrophoneSettings   // after a denial
+    case openAccessibilitySettings
+    case restart                  // AccessWatch: macOS hands post-event access over at launch only
+
+    public var title: String {
+        switch self {
+        case .allowMicrophone: return "Allow Microphone…"
+        case .openMicrophoneSettings, .openAccessibilitySettings: return "Open System Settings"
+        case .restart: return "Restart Whisper Dictate"
+        }
+    }
+}
+
+public struct PermissionRow: Equatable, Sendable, Identifiable {
+    public enum Kind: String, Sendable { case microphone, accessibility, inputMonitoring }
+    public var kind: Kind
+    public var id: String { kind.rawValue }
+    public var title: String
+    public var why: String
+    public var status: PermissionStatus
+    public var button: PermissionButton?
+    /// The button is the row's main action (filled blue in the mockup).
+    public var prominent: Bool
+    public var buttonEnabled: Bool
+}
+
+public struct PermissionsContent: Equatable, Sendable {
+    public var title: String
+    public var subtitle: String
+    public var rows: [PermissionRow]
+    public var done: Bool
+    /// `Done` is enabled once the microphone is allowed; `Later` is hidden when everything is set.
+    public var doneEnabled: Bool
+    public var showLater: Bool
+
+    public struct Input: Sendable {
+        public var permissions = PermissionSnapshot(microphone: .notDetermined, accessibility: false, postEvent: false)
+        /// The owner opened System Settings for Accessibility and it is not granted yet.
+        public var waitingForAccessibility = false
+        public var needsRestart = false
+        /// A take is live: restarting would lose it (the button waits).
+        public var takeLive = false
+        public var dictateChord = "⌃⌥D"
+        public var bubble = true
+        public init() {}
+    }
+
+    public static let micWhy = "To hear you while you dictate. Required."
+    public static let axWhy = "To paste the text where your cursor is. Without it, the text is copied and you press ⌘V."
+    public static let axWhyAllowed = "Pastes the text where your cursor is."
+    /// Markdown: **bold** as drawn in the mockup (the views render `why` as Markdown).
+    public static let axWaiting = "Turn on **Whisper Dictate** in the list, then come back — this updates by itself."
+    public static let imWhy = "Only for Hold to talk on a single key such as Fn."
+
+    public static func make(_ i: PermissionsContent.Input) -> PermissionsContent {
+        let p = i.permissions
+        let mic: PermissionRow
+        switch p.microphone {
+        case .granted:
+            mic = PermissionRow(kind: .microphone, title: "Microphone", why: micWhy, status: .allowed, button: nil,
+                                prominent: false, buttonEnabled: false)
+        case .notDetermined:
+            mic = PermissionRow(kind: .microphone, title: "Microphone", why: micWhy, status: .notAsked,
+                                button: .allowMicrophone, prominent: true, buttonEnabled: true)
+        case .denied:
+            mic = PermissionRow(kind: .microphone, title: "Microphone", why: micWhy, status: .notAllowed,
+                                button: .openMicrophoneSettings, prominent: true, buttonEnabled: true)
+        }
+        let ax: PermissionRow
+        if p.canPaste {
+            // The mockup: the short line once everything is set, the full reason while the window still asks.
+            let done = p.microphone == .granted
+            ax = PermissionRow(kind: .accessibility, title: "Accessibility", why: done ? axWhyAllowed : axWhy, status: .allowed,
+                               button: nil, prominent: false, buttonEnabled: false)
+        } else if i.needsRestart {
+            ax = PermissionRow(kind: .accessibility, title: "Accessibility",
+                               why: "macOS applies the Accessibility permission after a restart." + (i.takeLive ? " The button waits for this take to finish." : ""),
+                               status: .restart, button: .restart, prominent: true, buttonEnabled: !i.takeLive)
+        } else if i.waitingForAccessibility {
+            ax = PermissionRow(kind: .accessibility, title: "Accessibility", why: axWaiting, status: .waiting,
+                               button: .openAccessibilitySettings, prominent: false, buttonEnabled: true)
+        } else {
+            ax = PermissionRow(kind: .accessibility, title: "Accessibility", why: axWhy, status: .notAllowed,
+                               button: .openAccessibilitySettings, prominent: p.microphone == .granted, buttonEnabled: true)
+        }
+        let im = PermissionRow(kind: .inputMonitoring, title: "Input Monitoring", why: imWhy, status: .notNeeded,
+                               button: nil, prominent: false, buttonEnabled: false)
+        let done = p.microphone == .granted && p.canPaste
+        let hint = i.bubble ? "Press \(i.dictateChord) anywhere to dictate, or hold the mic bubble."
+                            : "Press \(i.dictateChord) anywhere to dictate."
+        return PermissionsContent(
+            title: done ? "You're set" : "Two permissions, then you're set",
+            subtitle: done ? hint : "Each one is asked once. Change them later in System Settings → Privacy & Security.",
+            rows: [mic, ax, im], done: done, doneEnabled: p.microphone == .granted, showLater: !done)
+    }
+
+    /// The first-run window opens by itself only when the microphone was never asked (a fresh install), or a take
+    /// just found it not asked; a denial or a missing Accessibility is shown in Settings → Permissions instead.
+    public static func shouldOpenAtLaunch(_ p: PermissionSnapshot) -> Bool { p.microphone == .notDetermined }
+}

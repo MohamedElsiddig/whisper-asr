@@ -1,0 +1,280 @@
+// Whisper Dictate (macOS) — Settings' editable fields (55c D1, approved 29 Oct): every field writes the shared
+// ~/.config/whisper-asr/dictate.conf through DictateCore (0600, atomic, other lines kept — the Linux format), and
+// changes apply at once (no Save): switches and pickers on change, text fields when you press Return, switch
+// page, change another setting or leave the window — never on a typing pause (a half-typed APP_URL would be used). The password stays in that 0600 file, not the Keychain (owner, 29 Oct).
+import DictateCore
+import DictateDevices
+import Foundation
+import Observation
+
+public struct MicOption: Equatable, Sendable, Identifiable {
+    /// The MIC_DEVICE value ("" = system default).
+    public var id: String
+    public var label: String
+}
+
+public enum SettingsField: String, CaseIterable, Sendable {
+    case appURL, password, model, language, target, autoStop, silenceSec, maxSeconds, showBubble, micDevice
+    case restoreClipboard, launchAtLogin, file
+}
+
+@MainActor @Observable public final class SettingsModel {
+    nonisolated public static let modelPresets = ["large-v3-turbo", "large-v3"]
+    nonisolated public static let otherModel = "__other__"
+    nonisolated public static let languages: [(code: String, name: String)] = [("auto", "Auto"), ("ar", "Arabic"), ("en", "English")]
+
+    // The fields (strings while edited; numbers checked on commit).
+    public var appURL = ""
+    public var password = ""
+    /// A preset, or `otherModel` with `customModel`.
+    public var modelChoice = "large-v3-turbo"
+    public var customModel = ""
+    public var language = "auto"
+    public var target = TranslateTargets.defaultCode
+    public var autoStop = true
+    public var silenceSec = "2.5"
+    public var maxSeconds = "300"
+    public var showBubble = true
+    public var micDevice = ""
+    public var restoreClipboard = true
+    public var launchAtLogin = true
+
+    /// Field → why it was not saved (shown under the field; the file keeps the last good value).
+    public private(set) var errors: [SettingsField: String] = [:]
+    /// The file could not be read (mode, syntax) or written.
+    public private(set) var fileError: String? = nil
+    /// dictate.conf could not be READ (a group/world-readable mode, a bad value such as MAX_SECONDS=abc). The fields
+    /// then show the defaults, so nothing may be written until the file is fixed and reloaded (round 4, W-A): a save
+    /// would replace the owner's APP_URL and PASSWORD with the defaults. Separate from a failed write.
+    public private(set) var loadFailed = false
+    public static let fixFileFirst = "Fix dictate.conf first (see above)"
+    public private(set) var saves = 0
+    /// The config the fields were loaded from (and last saved).
+    public private(set) var saved = DictateConfig()
+
+    @ObservationIgnored public let path: String
+    /// After every successful save (the app applies it to the next take and re-checks the connection).
+    @ObservationIgnored public var onSaved: (@MainActor (DictateConfig, _ connectionChanged: Bool) -> Void)? = nil
+
+    public init(path: String = DictatePaths.config) {
+        self.path = path
+        reload()
+    }
+
+    /// Re-read the file into every field (Settings opens while it was closed). Field messages are kept (S3).
+    public func reload() {
+        do {
+            load(try DictateConfig.load(path: path))
+            fileError = nil
+            loadFailed = false
+        } catch {
+            load(DictateConfig())
+            fileError = error.description
+            loadFailed = true
+        }
+    }
+
+    public func load(_ c: DictateConfig) {
+        saved = c
+        apply(Fields(c))
+    }
+
+    /// The file changed on disk (the watcher: the console, an editor, the other app) while Settings may be open
+    /// (review W2): `saved` always follows the file, and every field you are not editing takes the new value, so
+    /// the next commit never writes an old value back. A field you changed and have not committed keeps your edit.
+    public func external(_ c: DictateConfig) {
+        let old = Fields(saved), new = Fields(c), now = Fields(self)
+        saved = c
+        apply(now.merging(old: old, new: new))
+        fileError = nil
+    }
+
+    /// The fields as plain values (what is compared to find the ones being edited).
+    struct Fields: Equatable {
+        var appURL, password, modelChoice, customModel, language, target, silenceSec, maxSeconds, micDevice: String
+        var autoStop, showBubble, restoreClipboard, launchAtLogin: Bool
+
+        init(_ c: DictateConfig) {
+            appURL = c.appURL
+            password = c.password
+            if SettingsModel.modelPresets.contains(c.model) { modelChoice = c.model; customModel = "" }
+            else { modelChoice = SettingsModel.otherModel; customModel = c.model }
+            language = c.language
+            target = TranslateTargets.normalise(c.translateTarget)
+            silenceSec = ShellConf.formatG(c.silenceSec)
+            maxSeconds = String(c.maxSeconds)
+            micDevice = c.micDevice
+            autoStop = c.autoStopSilence
+            showBubble = c.showMicBubble
+            restoreClipboard = c.restoreClipboard
+            launchAtLogin = c.launchAtLogin
+        }
+
+        @MainActor init(_ m: SettingsModel) {
+            appURL = m.appURL; password = m.password; modelChoice = m.modelChoice; customModel = m.customModel
+            language = m.language; target = m.target; silenceSec = m.silenceSec; maxSeconds = m.maxSeconds
+            micDevice = m.micDevice; autoStop = m.autoStop; showBubble = m.showBubble
+            restoreClipboard = m.restoreClipboard; launchAtLogin = m.launchAtLogin
+        }
+
+        /// Per field: still equal to the old file value (not edited) → the new file value; edited → kept.
+        func merging(old: Fields, new: Fields) -> Fields {
+            func pick<T: Equatable>(_ k: KeyPath<Fields, T>) -> T { self[keyPath: k] == old[keyPath: k] ? new[keyPath: k] : self[keyPath: k] }
+            var out = self
+            out.appURL = pick(\.appURL); out.password = pick(\.password)
+            // The model is one value spread over two fields: take both from the same side.
+            if modelChoice == old.modelChoice && customModel == old.customModel {
+                out.modelChoice = new.modelChoice; out.customModel = new.customModel
+            }
+            out.language = pick(\.language); out.target = pick(\.target); out.silenceSec = pick(\.silenceSec)
+            out.maxSeconds = pick(\.maxSeconds); out.micDevice = pick(\.micDevice); out.autoStop = pick(\.autoStop)
+            out.showBubble = pick(\.showBubble); out.restoreClipboard = pick(\.restoreClipboard)
+            out.launchAtLogin = pick(\.launchAtLogin)
+            return out
+        }
+    }
+
+    private func apply(_ f: Fields) {
+        if appURL != f.appURL { appURL = f.appURL }
+        if password != f.password { password = f.password }
+        if modelChoice != f.modelChoice { modelChoice = f.modelChoice }
+        if customModel != f.customModel { customModel = f.customModel }
+        if language != f.language { language = f.language }
+        if target != f.target { target = f.target }
+        if silenceSec != f.silenceSec { silenceSec = f.silenceSec }
+        if maxSeconds != f.maxSeconds { maxSeconds = f.maxSeconds }
+        if micDevice != f.micDevice { micDevice = f.micDevice }
+        if autoStop != f.autoStop { autoStop = f.autoStop }
+        if showBubble != f.showBubble { showBubble = f.showBubble }
+        if restoreClipboard != f.restoreClipboard { restoreClipboard = f.restoreClipboard }
+        if launchAtLogin != f.launchAtLogin { launchAtLogin = f.launchAtLogin }
+    }
+
+    public var model: String { modelChoice == Self.otherModel ? customModel : modelChoice }
+
+    /// The language picker: Auto · Arabic · English, plus a code set elsewhere (kept, never dropped).
+    public var languageOptions: [(code: String, name: String)] {
+        Self.languages.contains(where: { $0.code == language }) ? Self.languages
+            : Self.languages + [(language, language.uppercased())]
+    }
+
+    /// The App URL check (QA B6): http or https, a host, an optional port 1–65535, nothing after the path.
+    public static func checkAppURL(_ raw: String) -> String? {
+        let url = ShellConf_trim(raw)
+        if url.contains(where: { $0.isNewline }) { return "One line only" }
+        let example = "Use a full address, e.g. http://127.0.0.1:9000"
+        guard let c = URLComponents(string: url), let scheme = c.scheme?.lowercased(), scheme == "http" || scheme == "https"
+        else { return example }
+        guard let host = c.host, !host.isEmpty else { return example }
+        if let port = c.port, !(1...65535).contains(port) { return "The port must be 1–65535" }
+        if c.query != nil || c.fragment != nil || c.user != nil { return example }
+        return nil
+    }
+
+    /// Check and write. `only` = the fields to take from the window (a switch, a picker, the field you pressed
+    /// Return in); the others stay as the file has them, so a half-typed address is never written by another
+    /// change (QA B6). nil = every field (closing the window, a page switch). A field that doesn't check keeps the
+    /// last good value in the file and says why; the others are still saved.
+    @discardableResult
+    public func commit(_ only: Set<SettingsField>? = nil) -> Bool {
+        let take = only ?? Set(SettingsField.allCases)
+        // Review round 2: the watcher reports an outside edit only ~1 s later. Read the file now, so a save made
+        // inside that second builds on what is on disk and never writes an old APP_URL / PASSWORD back.
+        // Not while the file is unreadable: nothing is written over it (W-A).
+        if loadFailed {
+            if let disk = try? DictateConfig.load(path: path) {
+                external(disk)                // fixed on disk meanwhile: its values, plus what was changed here
+                loadFailed = false
+                fileError = nil
+            } else {
+                for f in take where f != .file { errors[f] = Self.fixFileFirst }
+                return false
+            }
+        }
+        // A file deleted while Settings is open keeps the settings already loaded (as DeviceSession.reload does,
+        // S-a): the defaults are not merged in, and this save writes the file again from what was loaded.
+        if let disk = try? DictateConfig.load(path: path), disk != saved, disk.exists || !saved.exists { external(disk) }
+        var next = saved
+        var errs = errors
+        for f in take { errs[f] = nil }
+
+        if take.contains(.appURL) {
+            if let why = Self.checkAppURL(appURL) { errs[.appURL] = why } else { next.appURL = ShellConf_trim(appURL) }
+        }
+        if take.contains(.password) {
+            if password.contains(where: { $0.isNewline }) || password.contains("\0") {
+                errs[.password] = "The password can't contain a line break"
+            } else {
+                next.password = password
+            }
+        }
+        if take.contains(.model) {
+            let m = ShellConf_trim(model)
+            if m.isEmpty { errs[.model] = "Type a model name, or pick one" } else { next.model = m }
+        }
+        if take.contains(.language) { next.language = language }
+        if take.contains(.target) { next.translateTarget = TranslateTargets.normalise(target) }
+        if take.contains(.autoStop) { next.autoStopSilence = autoStop }
+        if take.contains(.silenceSec) {
+            if let v = Double(silenceSec.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)),
+               v.isFinite, v >= 0, v <= 600 {
+                next.silenceSec = v
+            } else {
+                errs[.silenceSec] = "Seconds from 0 to 600 (0 = never stop)"
+            }
+        }
+        if take.contains(.maxSeconds) {
+            if let n = Int(maxSeconds.trimmingCharacters(in: .whitespaces)), n >= 0 {
+                next.maxSeconds = n
+            } else {
+                errs[.maxSeconds] = "Whole seconds, 0 or more (0 = no limit)"
+            }
+        }
+        if take.contains(.showBubble) { next.showMicBubble = showBubble }
+        if take.contains(.micDevice) { next.micDevice = micDevice }
+        if take.contains(.restoreClipboard) { next.restoreClipboard = restoreClipboard }
+        if take.contains(.launchAtLogin) { next.launchAtLogin = launchAtLogin }
+        errors = errs
+
+        var check = next
+        do { try check.validate(path: path) } catch {
+            fileError = error.description
+            return false
+        }
+        let ok = take.allSatisfy { errs[$0] == nil }
+        // Nothing changed: no write (opening Settings never creates or touches the file by itself).
+        guard check != saved else { return ok }
+        let connectionChanged = check.appURL != saved.appURL || check.password != saved.password
+        do {
+            try check.save(path: path)
+        } catch {
+            fileError = error.description
+            return false
+        }
+        fileError = nil
+        saved = check
+        saves += 1
+        onSaved?(check, connectionChanged)
+        return ok
+    }
+
+    // MARK: lists
+
+    /// `System default (MacBook Pro Microphone)` first, then the pickable inputs (virtual/aggregate hidden, the
+    /// configured one kept); a configured device that is unplugged stays in the list, marked.
+    public static func micOptions(_ devices: [InputDevice], selected: String) -> [MicOption] {
+        let def = devices.first(where: \.isDefault)
+        var out = [MicOption(id: "", label: "System default" + (def.map { " (\($0.name))" } ?? ""))]
+        for d in AudioDevices.pickable(devices, keepUID: selected) {
+            out.append(MicOption(id: d.uid, label: d.name.isEmpty ? d.uid : d.name))
+        }
+        if !selected.isEmpty, !devices.contains(where: { $0.uid == selected }) {
+            out.append(MicOption(id: selected, label: "Saved microphone (not connected — the default is used)"))
+        }
+        return out
+    }
+}
+
+/// Python `str.strip()` is internal to DictateCore; for a field, plain whitespace trimming is enough (the
+/// config's own `validate` applies the exact rule on save).
+func ShellConf_trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }

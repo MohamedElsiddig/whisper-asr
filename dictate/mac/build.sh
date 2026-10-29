@@ -5,7 +5,7 @@
 # (--render-app-icon) + /usr/bin/iconutil, hardened runtime + the audio-input entitlement, signed with the login
 # keychain's "Whisper Dictate Local" identity (designated requirement = bundle id + that certificate, the same as
 # the spike's, so the Microphone and Accessibility grants carry over), else ad-hoc with a warning.
-# Output: dictate/mac/build/app/Whisper Dictate.app — never the spike's dictate/mac/build/Whisper Dictate.app.
+# Output: dictate/mac/build.noindex/app/Whisper Dictate.app — never the spike's dictate/mac/build.noindex/Whisper Dictate.app.
 # Installs nothing and never launches the app (install.sh copies it to ~/Applications).
 #   dictate/mac/build.sh [--out <dir>] [--force]   skipped when the bundle's sealed source hash is current
 #   dictate/mac/build.sh --print-hash              the source hash (install.sh / the installer compare it)
@@ -15,7 +15,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-OUT="$HERE/build/app"
+OUT="$HERE/build.noindex/app"
 FORCE=0
 PRINT_HASH=0
 while [[ $# -gt 0 ]]; do
@@ -34,7 +34,7 @@ BUNDLE_ID="local.whisper-asr.dictate"        # = the spike's: TCC keys the grant
 VERSION="0.1.0"
 MIN_OS="27.0"                                # macOS 27 APIs (AVAudioInputNode.withAudioUnit, throwing installTap)
 SWIFTC="${DICTATE_SWIFTC:-swiftc}"
-MODULES=(DictateCore DictateDevices DictateTestSupport WhisperDictate)
+MODULES=(DictateCore DictateDevices DictateUI DictateTestSupport WhisperDictate)
 
 list() { find "$HERE/Sources/$1" -name '*.swift' | LC_ALL=C sort; }
 SOURCES=()
@@ -99,11 +99,11 @@ rm -rf "$WORK" "$APP"
 mkdir -p "$WORK" "$APP/Contents/MacOS" "$APP/Contents/Resources"
 COMMON=(-swift-version 6 -target "$TARGET" -parse-as-library -O -I "$WORK")
 FRAMEWORKS=(-framework AppKit -framework AVFoundation -framework CoreAudio -framework Carbon
-            -framework ApplicationServices -framework Network)
+            -framework ApplicationServices -framework Network -framework SwiftUI)
 
 # Static libraries: one executable, no dylibs in the bundle to sign or to find at run time.
 libs=()
-for m in DictateCore DictateDevices DictateTestSupport; do
+for m in DictateCore DictateDevices DictateUI DictateTestSupport; do
   files=(); while IFS= read -r f; do files+=("$f"); done < <(list "$m")
   echo "build: $m (${#files[@]} files, Swift 6)"
   "$SWIFTC" "${COMMON[@]}" -module-name "$m" -emit-library -static -emit-module \

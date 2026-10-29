@@ -1,5 +1,5 @@
-// Whisper Dictate (macOS) — entry point. No flag: the menu-bar app (G1-S4: status item + Start Dictation /
-// Translate / Quit; G1-S3 adds the full menu, pill and Settings). Launch it with `open -b local.whisper-asr.dictate`
+// Whisper Dictate (macOS) — entry point. No flag: the menu-bar app (status item + #55a menu, #55b pill and mic
+// bubble, #55c Settings, #55d first-run permissions window). Launch it with `open -b local.whisper-asr.dictate`
 // or launchd, never from a shell (TCC would attribute the prompts to the terminal).
 // None of the flags (except --record-test) starts NSApplication, opens the microphone, registers a hot key, touches the pasteboard,
 // shows a window or prompts (TCC):
@@ -13,7 +13,9 @@
 //                           Launch it through the bundle so the app's own Microphone grant applies:
 //                           open -a ~/Applications/"Whisper Dictate.app" --args --record-test 2
 //   --version               "Whisper Dictate <CFBundleShortVersionString> (<CFBundleVersion>)" ("dev" outside the bundle)
-//   --render-icons <dir>    the idle/recording template PNGs at 2× (design review)
+//   --render-icons <dir>    the seven menu-bar template PNGs at 2× (design review)
+//   --render-ui <dir>       G1-S3: the pill, bubble, menu (facsimile), Settings pages and first-run window drawn
+//                           offscreen from [sample] data, light + dark, 2× (design review; no window is shown)
 //   --render-app-icon <dir> <dir>/AppIcon.iconset (16…1024 px) for iconutil; prints its path (build.sh)
 // Internal: `--relaunched-from <pid>` (Relauncher) makes the single-instance guard wait for that pid to quit.
 import AppKit
@@ -22,7 +24,7 @@ import DictateDevices
 import Foundation
 
 @main struct WhisperDictateMain {
-    static let usage = "usage: WhisperDictate [--self-test | --list-devices | --permissions | --record-test <seconds> | --version | --render-icons <dir> | --render-app-icon <dir>]"
+    static let usage = "usage: WhisperDictate [--self-test | --list-devices | --permissions | --record-test <seconds> | --version | --render-icons <dir> | --render-ui <dir> | --render-app-icon <dir>]"
 
     @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
@@ -59,6 +61,10 @@ import Foundation
                     fail("cannot write \(dir)/\(icon.rawValue)@2x.png")
                 }
             }
+            exit(0)
+        } else if args.contains("--render-ui") {
+            guard let dir = value(args, "--render-ui") else { fail("--render-ui needs a directory") }
+            do { for p in try RenderUI.run(dir: dir) { print(p) } } catch { fail("cannot render the UI: \(error)") }
             exit(0)
         } else if args.contains("--render-app-icon") {
             guard let dir = value(args, "--render-app-icon") else { fail("--render-app-icon needs a directory") }

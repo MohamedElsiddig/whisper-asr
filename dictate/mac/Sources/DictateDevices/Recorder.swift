@@ -114,14 +114,18 @@ public final class Resampler: @unchecked Sendable {
             input.installTap(onBus: 0, bufferSize: frames, format: nil, block: block)
         }
         engine.prepare()
+        // Watch for a configuration change BEFORE starting (review W1): a Bluetooth headset switching to its call
+        // profile right as the engine starts must reach the recorder, which restarts the capture.
+        let obs = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
+                                                         queue: nil) { _ in onInterrupted("the input device changed or was unplugged") }
         do {
             try engine.start()
         } catch {
+            NotificationCenter.default.removeObserver(obs)
             input.removeTap(onBus: 0)
             throw .recorderFailed(detail: error.localizedDescription)
         }
-        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
-                                                          queue: nil) { _ in onInterrupted("the input device changed or was unplugged") }
+        observer = obs
         self.engine = engine
     }
 
@@ -208,8 +212,15 @@ final class SampleBuffer: @unchecked Sendable {
     public var onLevel: (@MainActor (Double) -> Void)? = nil
     /// Microphone not asked yet: S3 shows the first-run sheet / asks (the recorder never prompts).
     public var onMicrophoneUndetermined: (@MainActor () -> Void)? = nil
-    /// The device changed or vanished mid-take (the take keeps what it has).
+    /// The input changed mid-take and the capture could NOT be restarted (no input left, or it kept failing): the
+    /// session ends the take with what it has. A change the recorder recovers from is `onRestarted` instead.
     public var onInterrupted: (@MainActor (String) -> Void)? = nil
+    /// The input changed mid-take (a headset switching profile, a device unplugged) and the capture was restarted
+    /// on the same device or the system default; the samples recorded so far are kept.
+    public var onRestarted: (@MainActor (String) -> Void)? = nil
+    /// Restarts allowed per take before a change ends it (a device that keeps flapping).
+    public static let maxRestarts = 3
+    public private(set) var restarts = 0
     /// How the last take chose its device (S3: "<MIC_DEVICE> is unplugged — using the system default").
     public private(set) var lastChoice: DeviceChoice? = nil
     /// Why the last take fell back, when it did (S3 words the pill from it).
@@ -231,6 +242,8 @@ final class SampleBuffer: @unchecked Sendable {
     private let buffer = SampleBuffer()
     private var timer: (any DispatchSourceTimer)? = nil
     private var generation = 0
+    /// MIC_DEVICE of the running take (a restart picks the same device again, or the default).
+    private var currentUID = ""
 
     public init(capture: (any AudioCapture)? = nil, devices: any AudioDeviceSource = SystemAudioDevices(),
                 permissions: any PermissionProbe = SystemPermissionProbe(), tickInterval: Double = 0.1,
@@ -261,6 +274,8 @@ final class SampleBuffer: @unchecked Sendable {
         var choice = AudioDevices.select(uid: deviceUID, in: all)
         lastChoice = nil
         lastFallback = nil
+        restarts = 0
+        currentUID = deviceUID
         if case .fallback = choice { lastFallback = .notConnected }
         guard let device = choice.device else {
             log("recorder: no input device (\(all.count) listed)")
@@ -298,9 +313,15 @@ final class SampleBuffer: @unchecked Sendable {
 
     // MARK: internals
 
+    /// Every capture start gets a new epoch (review round 2): one device change can post several configuration
+    /// notifications (a Bluetooth profile switch does), and the ones still queued from the capture that was just
+    /// replaced must not restart the fresh one — they would also use up the restart budget.
+    private var captureEpoch = 0
+
     private func begin(_ device: InputDevice, _ gen: Int) throws(DictateError) {
+        captureEpoch += 1
         try capture.start(deviceID: device.id, onSamples: Self.sampleSink(buffer, gen, self),
-                          onInterrupted: Self.interruptSink(gen, self))
+                          onInterrupted: Self.interruptSink(gen, captureEpoch, self))
     }
 
     private func halt() {
@@ -325,10 +346,57 @@ final class SampleBuffer: @unchecked Sendable {
         take?.level(rms)
     }
 
-    fileprivate func interrupted(_ why: String, gen: Int) {
+    fileprivate func interrupted(_ why: String, gen: Int, epoch: Int) {
         guard gen == generation, isRunning else { return }
-        log("recorder: \(why) — the take keeps what was recorded")
+        guard epoch == captureEpoch else {
+            log("recorder: \(why) — from the capture already replaced; ignored")
+            return
+        }
+        if restart(why, gen) { return }
+        log("recorder: \(why) — no input to go on with; the take keeps what was recorded")
         onInterrupted?(why)
+    }
+
+    /// Review W1: a configuration change stops the engine; start a fresh capture on MIC_DEVICE (or the system
+    /// default when it is gone) into the same buffer, so the take goes on. False = nothing could be restarted.
+    private func restart(_ why: String, _ gen: Int) -> Bool {
+        guard restarts < Self.maxRestarts else {
+            log("recorder: \(why) — \(restarts) restarts already this take, ending it")
+            capture.stop()
+            return false
+        }
+        restarts += 1
+        capture.stop()
+        let all = devices.inputs()
+        let choice = AudioDevices.select(uid: currentUID, in: all)
+        var candidates: [InputDevice] = []
+        if let d = choice.device { candidates.append(d) }
+        let def = all.first(where: \.isDefault)
+        if let def, !candidates.contains(where: { $0.id == def.id }) { candidates.append(def) }
+        var failed: (name: String, detail: String)? = nil
+        for device in candidates {
+            do {
+                try begin(device, gen)
+                // The pill words the notice from these (QA bug 1): name the device actually recording now.
+                if device.id == choice.device?.id {
+                    lastChoice = choice
+                    // Back on the saved mic (replugged, or it starts this time): no fallback any more (round 3).
+                    if case .fallback = choice { lastFallback = .notConnected } else { lastFallback = nil }
+                } else {
+                    // MIC_DEVICE is listed but did not start: the default took over.
+                    lastChoice = .fallback(missingUID: currentUID, to: device)
+                    if let failed { lastFallback = .failedToStart(device: failed.name, detail: failed.detail) }
+                    else { lastFallback = .notConnected }
+                }
+                log("recorder: \(why) — restarted on \(device.name), keeping what was recorded")
+                onRestarted?(why)
+                return true
+            } catch {
+                log("recorder: restart on \(device.name) failed (\(error.message))")
+                if failed == nil { failed = (device.name, error.message) }
+            }
+        }
+        return false
     }
 
     /// Built outside the main actor (runs on the audio thread): store, then hop to main with the level.
@@ -340,9 +408,9 @@ final class SampleBuffer: @unchecked Sendable {
         }
     }
 
-    nonisolated static func interruptSink(_ gen: Int, _ owner: AudioRecorder) -> @Sendable (String) -> Void {
+    nonisolated static func interruptSink(_ gen: Int, _ epoch: Int, _ owner: AudioRecorder) -> @Sendable (String) -> Void {
         { [weak owner] why in
-            DispatchQueue.main.async { MainActor.assumeIsolated { owner?.interrupted(why, gen: gen) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { owner?.interrupted(why, gen: gen, epoch: epoch) } }
         }
     }
 }

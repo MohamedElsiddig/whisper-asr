@@ -1,0 +1,380 @@
+// `--render-ui <dir>`: the G1-S3 windows drawn offscreen from sample data, light and dark, 2×, for the design
+// review against the approved #55/#58 mockups. Views are rendered with NSView.cacheDisplay in windows that are never
+// ordered on screen: no screen recording, no status item, no hot key, no TCC prompt, nothing written outside
+// <dir> (the sample dictate.conf lives in a temp directory). All transcripts and devices here are [sample] data.
+// The real NSMenu cannot be drawn offscreen, so the menu sheet is a facsimile laid out from DictateUI.MenuContent
+// (the same words and states the real menu shows).
+import AppKit
+import DictateCore
+import DictateDevices
+import DictateUI
+import SwiftUI
+
+@MainActor enum RenderUI {
+    static let sampleText = "[sample] Moving the review to Thursday at ten, and Sara will send the agenda."
+
+    static func run(dir: String) throws -> [String] {
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.prohibited)
+        let tmp = NSTemporaryDirectory() + "whisper-dictate-render-\(getpid())"
+        try FileManager.default.createDirectory(atPath: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        var sample = DictateConfig()
+        sample.password = "sample-password"
+        try sample.save(path: tmp + "/dictate.conf")
+
+        var written: [String] = []
+        for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            func out(_ base: String) -> String { "\(dir)/\(base)-\(name).png" }
+            try write(IconSheet(), appearance, out("55a-icons")); written.append(out("55a-icons"))
+            try write(MenuSheet(), appearance, out("55a-menu")); written.append(out("55a-menu"))
+            try write(PillSheet(), appearance, out("55b-pill")); written.append(out("55b-pill"))
+            for page in SettingsPage.allCases {
+                let m = model(tmp: tmp)
+                m.page = page
+                let editor = ShortcutEditor()
+                let view = SettingsRoot(app: m, s: m.settings, editor: editor)
+                    .frame(width: Theme.settingsSize.width, height: page == .cleanup ? 820 : 700)
+                let base = "55c-settings-\(page.rawValue)"
+                try write(view, appearance, out(base)); written.append(out(base))
+            }
+            // Round 3: a switch in its OFF state (Launch at login off), next to the on state of the General page.
+            do {
+                let m = model(tmp: tmp)
+                m.page = .general
+                m.settings.launchAtLogin = false
+                let view = SettingsRoot(app: m, s: m.settings, editor: ShortcutEditor())
+                    .frame(width: Theme.settingsSize.width, height: 700)
+                try write(view, appearance, out("55c-settings-general-switch-off"))
+                written.append(out("55c-settings-general-switch-off"))
+            }
+            for (state, setup) in permissionStates {
+                let m = model(tmp: tmp)
+                setup(m)
+                try write(PermissionsWindowView(app: m), appearance, out("55d-permissions-\(state)"))
+                written.append(out("55d-permissions-\(state)"))
+            }
+        }
+        return written
+    }
+
+    /// The sample model: connected, ⌃⌥D / ⌃⌥T, Accessibility missing (as the mockup's header), two sample mics.
+    static func model(tmp: String) -> DictateModel {
+        let m = DictateModel(settings: SettingsModel(path: tmp + "/dictate.conf"))
+        m.config = m.settings.saved
+        m.connection = .connected(model: "large-v3-turbo", milliseconds: 96)
+        m.permissions = PermissionSnapshot(microphone: .granted, accessibility: false, postEvent: false)
+        m.chordStatuses = [
+            ChordStatus(name: "dictate", chord: "Ctrl+Alt+D", display: "⌃⌥D", registered: true, status: 0, message: ""),
+            ChordStatus(name: "translate", chord: "Ctrl+Alt+T", display: "⌃⌥T", registered: true, status: 0, message: ""),
+        ]
+        m.devices = [InputDevice(id: 1, uid: "BuiltInMicrophoneDevice", name: "MacBook Pro Microphone", isDefault: true, transport: 0x626C746E),
+                     InputDevice(id: 2, uid: "usb-sample", name: "[sample] USB Microphone", isDefault: false, transport: 0x75736220)]
+        m.version = "0.1.0"
+        m.lastText = sampleText
+        return m
+    }
+
+    static let permissionStates: [(String, (DictateModel) -> Void)] = [
+        ("1-fresh", { $0.permissions = PermissionSnapshot(microphone: .notDetermined, accessibility: false, postEvent: false) }),
+        ("2-waiting", { $0.permissions = PermissionSnapshot(microphone: .granted, accessibility: false, postEvent: false)
+                        $0.waitingForAccessibility = true }),
+        ("3-done", { $0.permissions = PermissionSnapshot(microphone: .granted, accessibility: true, postEvent: true) }),
+        ("4-mic-denied", { $0.permissions = PermissionSnapshot(microphone: .denied, accessibility: true, postEvent: true) }),
+        ("5-restart", { $0.permissions = PermissionSnapshot(microphone: .granted, accessibility: true, postEvent: false)
+                        $0.needsRestart = true }),
+    ]
+
+    static func write<V: View>(_ view: V, _ appearance: NSAppearance.Name, _ path: String) throws {
+        let host = NSHostingView(rootView: view)
+        let size = host.fittingSize
+        let w = KeyRenderWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        w.appearance = NSAppearance(named: appearance)
+        w.colorSpace = .sRGB
+        w.contentView = host
+        host.frame = NSRect(origin: .zero, size: size)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        host.layoutSubtreeIfNeeded()
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw AppIconError(description: "no bitmap for \(path)") }
+        host.cacheDisplay(in: host.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else { throw AppIconError(description: "no png for \(path)") }
+        try png.write(to: URL(fileURLWithPath: path))
+    }
+}
+
+/// Drawn as the key window (switches and the default button in their active colours, as on screen).
+private final class KeyRenderWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+    override var isMainWindow: Bool { true }
+    override var canBecomeKey: Bool { true }
+}
+
+// MARK: sheets
+
+private struct Caption: View {
+    var title: String
+    var note: String = ""
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(title).font(.system(size: 11, weight: .semibold))
+            if !note.isEmpty { Text("· " + note).font(.system(size: 11)).foregroundStyle(.secondary) }
+        }
+    }
+}
+
+private struct Backdrop: View {
+    @Environment(\.colorScheme) var scheme
+    var body: some View {
+        LinearGradient(colors: scheme == .dark ? [Theme.rgb(0x1E2A4A).color, Theme.rgb(0x3A2638).color]
+                                               : [Theme.rgb(0xBFD0F2).color, Theme.rgb(0xF0D6C6).color],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+}
+
+private struct SheetTitle: View {
+    var tag: String
+    var title: String
+    var note: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(tag).font(.system(size: 12, weight: .bold)).padding(.horizontal, 6).padding(.vertical, 2)
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.link.color, lineWidth: 1))
+                    .foregroundStyle(Theme.link.color)
+                Text(title).font(.system(size: 16, weight: .bold))
+            }
+            Text(note).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// #55a: the seven template icons, as the menu bar tints them (black on light, white on dark), 18 pt and 4×.
+private struct IconSheet: View {
+    @Environment(\.colorScheme) var scheme
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SheetTitle(tag: "55a", title: "Menu-bar icons — BUILT (drawn by the app from the bars SVGs)",
+                       note: "Template images: macOS tints them, so each state is a shape. Left: 18 pt as in the menu bar; right: 4×.")
+            ForEach(StatusIcon.allCases, id: \.rawValue) { icon in
+                HStack(spacing: 18) {
+                    Text(icon.rawValue.capitalized).font(.system(size: 12, weight: .semibold)).frame(width: 110, alignment: .leading)
+                    Text(icon.kind.accessibilityLabel).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 250, alignment: .leading)
+                    HStack(spacing: 12) {
+                        Image(systemName: "wifi").font(.system(size: 13))
+                        Image(nsImage: icon.image).renderingMode(.template).foregroundStyle(scheme == .dark ? .white : .black)
+                        Text("10:42").font(.system(size: 13, weight: .medium))
+                    }
+                    .padding(.horizontal, 10).frame(height: 26)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(scheme == .dark ? Theme.rgb(0x1C1C2E).color : Theme.rgb(0xE8ECF5).color))
+                    Image(nsImage: icon.image).renderingMode(.template).resizable().interpolation(.high)
+                        .foregroundStyle(scheme == .dark ? .white : .black).frame(width: 72, height: 72)
+                        .padding(4).background(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.separator.color))
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 720, alignment: .leading)
+        .background(Theme.windowBackground.color)
+    }
+}
+
+/// #55a menus (facsimile of the NSMenu, from MenuContent): idle, recording, no app connection, plus the mode submenu.
+private struct MenuSheet: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            SheetTitle(tag: "55a", title: "The menu — BUILT (facsimile from MenuContent)",
+                       note: "macOS draws the real NSMenu (it cannot be captured offscreen); these boxes lay out the exact items, words, shortcuts and enabled states the app sets.")
+            HStack(alignment: .top, spacing: 18) {
+                menu("Idle", idle)
+                menu("Recording", recording)
+                menu("No app connection", offline)
+            }
+            HStack(alignment: .top, spacing: 18) {
+                menu("Transcribing", transcribing)
+                menu("After a failed take (audio kept)", failed)
+                VStack(alignment: .leading, spacing: 6) {
+                    Caption(title: "Shortcut Mode ›")
+                    MenuBox(rows: [.item("Press to Start and Stop", "", true, true), .item("Hold to Talk", "", true, false)])
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 1060, alignment: .leading)
+        .background(Backdrop())
+    }
+
+    func menu(_ title: String, _ c: MenuContent) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Caption(title: title)
+            MenuBox(rows: MenuBox.rows(c, dictate: "⌃⌥D", translate: "⌃⌥T"))
+        }
+    }
+
+    static func input(_ phase: TakePhase) -> MenuContent.Input {
+        var i = MenuContent.Input()
+        i.phase = phase
+        i.lastText = RenderUI.sampleText
+        i.connection = .connected(model: "large-v3-turbo", milliseconds: 96)
+        i.elapsed = 12
+        return i
+    }
+    var idle: MenuContent { MenuContent.make(Self.input(.idle)) }
+    var recording: MenuContent { MenuContent.make(Self.input(.listening)) }
+    var transcribing: MenuContent { MenuContent.make(Self.input(.transcribing)) }
+    var failed: MenuContent {
+        var i = Self.input(.failed(.wrongPassword(configPath: "")))
+        i.canRetry = true
+        return MenuContent.make(i)
+    }
+    var offline: MenuContent {
+        var i = Self.input(.idle)
+        i.connection = .unreachable
+        return MenuContent.make(i)
+    }
+}
+
+private struct MenuBox: View {
+    enum R: Hashable {
+        case header(String)
+        case offline(String, String)
+        case item(String, String, Bool, Bool)     // title, key, enabled, checked
+        case small(String)
+        case sep
+        case sub(String)
+    }
+    var rows: [R]
+
+    static func rows(_ c: MenuContent, dictate: String, translate: String) -> [R] {
+        var r: [R] = []
+        if let h = c.header { r.append(.header(h)) }
+        if let o = c.offline { r += [.offline(o.title, o.detail), .item("Try Again", "", true, false)] }
+        r.append(.sep)
+        r.append(.item(c.dictate.title, dictate, c.dictate.enabled, false))
+        if c.showCancel { r.append(.item("Cancel", "esc", true, false)) }
+        r.append(.item(c.translate.title, translate, c.translate.enabled, false))
+        if c.lastQuote != nil || c.showRetry { r.append(.sep) }
+        if let q = c.lastQuote { r += [.small("Last transcript"), .item(q, "", false, false)] }
+        if c.showRetry { r.append(.item("Retry Last Take", "", true, false)) }
+        if c.lastQuote != nil { r.append(.item("Copy Last Transcript", "", true, false)) }
+        if c.showShortcutMode { r += [.sep, .sub("Shortcut Mode")] }
+        if let rs = c.restart { r += [.sep, .item(rs.title, "", rs.enabled, false)] }
+        r += [.sep, .item("Open Whisper ASR", "", true, false), .item("Settings…", "⌘,", true, false), .sep,
+              .item("Quit Whisper Dictate", "⌘Q", true, false)]
+        return r
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                switch row {
+                case let .header(t): Text(t).font(.system(size: 13)).foregroundStyle(.secondary).padding(.horizontal, 14).frame(height: 24)
+                case let .offline(t, d):
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 5) { Circle().fill(Color.red).frame(width: 7, height: 7); Text(t).font(.system(size: 13)) }
+                        Text(d).font(.system(size: 11)).foregroundStyle(.secondary)
+                    }.padding(.horizontal, 14).padding(.vertical, 3)
+                case let .item(t, k, en, check):
+                    HStack {
+                        Text(check ? "✓" : "").font(.system(size: 12)).frame(width: 10)
+                        Text(t).font(.system(size: 13)).lineLimit(1)
+                        Spacer(minLength: 24)
+                        Text(k).font(.system(size: 13)).foregroundStyle(.secondary)
+                    }
+                    .foregroundStyle(en ? Color.primary : Color.secondary.opacity(0.7))
+                    .padding(.leading, 4).padding(.trailing, 14).frame(height: 24)
+                case let .small(t): Text(t).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).padding(.horizontal, 14).frame(height: 20)
+                case .sep: Rectangle().fill(Theme.separator.color).frame(height: 1).padding(.horizontal, 10).padding(.vertical, 5)
+                case let .sub(t):
+                    HStack { Text(t).font(.system(size: 13)); Spacer(); Text("›").foregroundStyle(.secondary) }
+                        .padding(.horizontal, 14).frame(height: 24)
+                }
+            }
+        }
+        .padding(.vertical, 6)
+        .frame(width: 320)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card.color.opacity(0.96)))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.cardBorder.color))
+        .shadow(color: .black.opacity(0.2), radius: 10, y: 4)
+    }
+}
+
+/// #55b: every pill state with the approved copy, the hover cancel, the unplugged-mic notice, and the bubble.
+private struct PillSheet: View {
+    struct Case { var title: String; var note: String; var input: PillInput; var hover = false; var levels: [Double] = [0.02, 0.05, 0.09, 0.05, 0.03]
+        var content: PillContent? = nil }
+
+    static var cases: [Case] {
+        func i(_ p: TakePhase, _ f: (inout PillInput) -> Void = { _ in }) -> PillInput {
+            var x = PillInput(phase: p)
+            x.elapsed = 12
+            x.text = RenderUI.sampleText
+            f(&x)
+            return x
+        }
+        return [
+            Case(title: "Listening", note: "Dictate · Arabic", input: i(.listening) { $0.language = "ar" }),
+            Case(title: "Listening · translate", note: "", input: i(.listening) { $0.mode = .translate; $0.elapsed = 7 }),
+            Case(title: "Quiet countdown", note: "#45d", input: i(.listening) { $0.elapsed = 15; $0.quiet = 1.2 }),
+            Case(title: "Hover → cancel", note: "× · tooltip Cancel · esc", input: i(.listening), hover: true),
+            Case(title: "Microphone unplugged", note: "first 4 s of the take", input: i(.listening) { $0.elapsed = 1; $0.micNotice = "Using MacBook Pro Microphone" }),
+            Case(title: "Transcribing", note: "", input: i(.transcribing) { $0.elapsed = 7.8 }),
+            Case(title: "Auto-stopped", note: "#45d", input: i(.transcribing) { $0.elapsed = 3.2; $0.stopReason = .silence }),
+            Case(title: "Translating", note: "non-English target", input: i(.translating) { $0.mode = .translate; $0.target = "ar" }),
+            Case(title: "Done · pasted", note: "8 s · tooltip", input: i(.pasted)),
+            Case(title: "Copied", note: "no Accessibility · 8 s", input: i(.copied)),
+            Case(title: "Nothing heard", note: "Retry = a new take", input: i(.failed(.noSpeech)) { $0.elapsed = 0.4 }),
+            Case(title: "App unreachable", note: "Retry re-sends", input: i(.failed(.unreachable(appURL: "", detail: "")))),
+            Case(title: "Wrong password", note: "Open → Settings", input: i(.failed(.wrongPassword(configPath: "")))),
+            Case(title: "Microphone denied", note: "Open", input: i(.failed(.microphoneDenied))),
+            Case(title: "Couldn't translate", note: "Retry re-translates", input: i(.failed(.translateFailed(detail: "no text model on the app")))),
+            Case(title: "Limit reached", note: "", input: i(.transcribing) { $0.elapsed = 300; $0.stopReason = .limit }),
+            Case(title: "Settings changed", note: "owner B2 · Retry + × after a new address/password", input: i(.idle),
+                 content: .retryOffer),
+        ]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SheetTitle(tag: "55b", title: "Recording pill and mic bubble — BUILT",
+                       note: "The app's own PillView (300 × 56) and BubbleView (56 × 56), drawn offscreen; the line under a result is the dwell running out. [sample] text.")
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(340), spacing: 8, alignment: .topLeading), count: 3), alignment: .leading, spacing: 4) {
+                ForEach(Array(Self.cases.enumerated()), id: \.offset) { _, c in
+                    VStack(alignment: .leading, spacing: -6) {
+                        PillView(model: Self.model(c))
+                        Caption(title: c.title, note: c.note).padding(.leading, Theme.shadowRoom + 4)
+                    }
+                }
+                VStack(alignment: .leading, spacing: -6) {
+                    HStack(spacing: 0) {
+                        BubbleRep().frame(width: Theme.bubbleSize + 2 * Theme.shadowRoom, height: Theme.bubbleSize + 2 * Theme.shadowRoom)
+                        Text(PillContent.bubbleTooltip).font(.system(size: 11)).padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(Theme.card.color))
+                    }
+                    Caption(title: "Mic bubble at rest", note: "56 × 56 · hold to dictate").padding(.leading, Theme.shadowRoom + 4)
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 1100, alignment: .leading)
+        .background(Backdrop())
+    }
+
+    static func model(_ c: Case) -> PillModel {
+        let m = PillModel()
+        m.content = c.content ?? PillContent.make(c.input)
+        m.hovering = c.hover
+        m.levels = c.levels
+        m.drain = 0.62
+        return m
+    }
+}
+
+private struct BubbleRep: NSViewRepresentable {
+    func makeNSView(context: Context) -> BubbleView {
+        BubbleView(frame: NSRect(x: 0, y: 0, width: Theme.bubbleSize + 2 * Theme.shadowRoom,
+                                 height: Theme.bubbleSize + 2 * Theme.shadowRoom))
+    }
+    func updateNSView(_ nsView: BubbleView, context: Context) {}
+}

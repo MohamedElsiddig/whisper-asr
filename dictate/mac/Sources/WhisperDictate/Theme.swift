@@ -1,0 +1,89 @@
+// Whisper Dictate (macOS) — design tokens for the G1-S3 windows (#55b pill, #55c D1 Settings, #55d permissions),
+// taken from the approved mockups (design/whisper-ui/mockups/p55-*.html). Every colour is a light/dark pair
+// (dynamic NSColor), text colours keep ≥ 4.5:1 on their surface in both appearances; sizes in points.
+import AppKit
+import DictateUI
+import SwiftUI
+
+@MainActor enum Theme {
+    // MARK: sizes
+    static let pillSize = NSSize(width: 300, height: 56)
+    static let bubbleSize: CGFloat = 56
+    /// Transparent room around the pill / bubble for its shadow (the panel is that much larger).
+    static let shadowRoom: CGFloat = 14
+    /// 55b placement A: the pill's bottom edge this far above the screen's visibleFrame (clears the Dock).
+    static let pillGap: CGFloat = 24
+    static let stopButton: CGFloat = 36
+    static let cancelButton: CGFloat = 32
+    static let drainWidth: CGFloat = 260
+    static let settingsSize = NSSize(width: 840, height: 620)
+    static let sidebarWidth: CGFloat = 200
+    static let permissionsWidth: CGFloat = 620
+    static let cardRadius: CGFloat = 10
+    static let headerRadius: CGFloat = 12
+    static let rowMinHeight: CGFloat = 44
+
+    // MARK: colours
+
+    nonisolated static func dynamic(_ light: UInt32, _ dark: UInt32, alpha: CGFloat = 1, darkAlpha: CGFloat? = nil) -> NSColor {
+        NSColor(name: nil) { @Sendable a in
+            let isDark = a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            return rgb(isDark ? dark : light, alpha: isDark ? (darkAlpha ?? alpha) : alpha)
+        }
+    }
+
+    nonisolated static func rgb(_ hex: UInt32, alpha: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
+                blue: CGFloat(hex & 0xff) / 255, alpha: alpha)
+    }
+
+    /// Text tones (on the window, card and chip surfaces): light 4.9–6.4:1, dark 5.3–8.1:1.
+    static let ok = dynamic(0x1A7F37, 0x4AC26B)
+    static let warn = dynamic(0x9A5B00, 0xE3A33B)
+    static let error = dynamic(0xC0271F, 0xFF7B72)
+    static let link = dynamic(0x0A66D8, 0x5AA7FF)
+
+    /// Surfaces.
+    static let windowBackground = dynamic(0xF2F2F4, 0x1E1E20)
+    static let sidebarBackground = dynamic(0xE9E9EC, 0x262628)
+    static let card = dynamic(0xFFFFFF, 0x2C2C2E)
+    static let cardBorder = dynamic(0x000000, 0xFFFFFF, alpha: 0.08, darkAlpha: 0.10)
+    static let separator = dynamic(0x000000, 0xFFFFFF, alpha: 0.08, darkAlpha: 0.10)
+    static let chip = dynamic(0x000000, 0xFFFFFF, alpha: 0.05, darkAlpha: 0.08)
+    static let chipBorder = dynamic(0x000000, 0xFFFFFF, alpha: 0.08, darkAlpha: 0.10)
+    static let selection = dynamic(0x0A66D8, 0x2F7CF6)
+    /// The off track of the Settings switch (3:1 against the card in both appearances, knob left).
+    static let switchOff = dynamic(0x000000, 0xFFFFFF, alpha: 0.18, darkAlpha: 0.24)
+
+    /// The pill / bubble HUD (#45: shell + rim + shadow; follows Light/Dark).
+    static let hud = dynamic(0xF7F7F8, 0x2A2A2D, alpha: 0.98)
+    static let hudRim = dynamic(0x000000, 0xFFFFFF, alpha: 0.16, darkAlpha: 0.20)
+    static let stopRed = rgb(0xE5484D)
+    static let translateBlue = dynamic(0x2F6FEB, 0x5AA7FF)
+    static let pillButton = dynamic(0xFFFFFF, 0x3A3A3D)
+    static let drain = dynamic(0x000000, 0xFFFFFF, alpha: 0.22, darkAlpha: 0.28)
+
+    /// Sidebar page tiles (System Settings style), white glyphs on these.
+    static func tile(_ page: DictateUIPage) -> NSColor {
+        switch page {
+        case .general, .shortcuts: return rgb(0x8E8E93)
+        case .languageModel: return rgb(0x2F7CF6)
+        case .cleanup: return rgb(0xA855F7)
+        case .recording: return rgb(0xF59E0B)
+        case .paste: return rgb(0x34A853)
+        case .permissions: return rgb(0x6366F1)
+        }
+    }
+
+    static let brandStart = AppIcon.gradientStart
+    static let brandEnd = AppIcon.gradientEnd
+    static let micTile = rgb(0xF59E0B)
+    static let axTile = rgb(0x2F7CF6)
+    static let imTile = rgb(0x8E8E93)
+}
+
+typealias DictateUIPage = DictateUI.SettingsPage
+
+extension NSColor {
+    var color: Color { Color(nsColor: self) }
+}

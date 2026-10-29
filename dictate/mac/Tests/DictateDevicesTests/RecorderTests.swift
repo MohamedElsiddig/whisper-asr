@@ -36,7 +36,9 @@ struct RecorderTests {
     @Test func interruptionIsReportedOnlyForTheRunningTake() async throws {
         let (r, c) = make()
         var why: [String] = []
-        r.onInterrupted = { why.append($0) }
+        // G1-S3 review W1: a change the recorder can recover from restarts the capture (onRestarted); only one it
+        // cannot is reported as onInterrupted (the session then ends the take).
+        r.onRestarted = { why.append($0) }
         try r.start(deviceUID: "")
         c.interrupted("the input device changed or was unplugged")
         for _ in 0..<50 where why.isEmpty { try? await Task.sleep(nanoseconds: 2_000_000) }

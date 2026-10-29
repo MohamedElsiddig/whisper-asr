@@ -1,5 +1,5 @@
 #!/bin/bash
-# G1-S0 spike build: swiftc (Command Line Tools only) → "Whisper Dictate.app" in dictate/mac/build/,
+# G1-S0 spike build: swiftc (Command Line Tools only) → "Whisper Dictate.app" in dictate/mac/build.noindex/,
 # Info.plist via plutil, AppIcon.icns drawn by the binary itself (--render-app-icon) + /usr/bin/iconutil,
 # ad-hoc signed (codesign -s -, hardened runtime + audio-input entitlement).
 # Rebuilds only when the sources or this script change (each ad-hoc rebuild is a new cdhash for TCC);
@@ -8,7 +8,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-OUT="$(cd "$HERE/.." && pwd)/build"
+OUT="$(cd "$HERE/.." && pwd)/build.noindex"
 FORCE=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
