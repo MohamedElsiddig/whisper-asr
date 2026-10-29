@@ -778,3 +778,19 @@ Also in the same commit:
    Under the re-split the laptop runs L1 → L1b → L3 → L2 now, and L4–L10 as the Mac's RV entries arrive. (Plans'
    decision 1 "after #55" is superseded for these stages.)
 5. ~~Correct WYOMING-PLAN §9 to 10310/10312.~~ **Done by the Mac (29 Oct).**
+
+## 7. Troubleshooting (laptop)
+
+### LM Studio can't load any model — missing temp folder
+**Symptom:** every load fails, including a JIT load from another tool, with a temp-dir error such as
+`ENOENT … mkdtemp` / `Failed to create temporary directory`. `/api/v1/models` still lists the models and reports
+`loaded_instances: []`, so it looks like the model is simply not loading.
+**Cause:** LM Studio's internal scratch folder is missing (`~/.lmstudio/.internal/temp`).
+**Fix (on the machine running LM Studio):**
+```sh
+mkdir -p ~/.lmstudio/.internal/temp
+```
+then retry the load. Verified on the laptop 2026-10-30: nothing would load — not from the app and not through Hermes'
+JIT path — until that folder existed. Create it with the same user that runs LM Studio, and check the same path on the
+Mac if a load ever fails there.
+

@@ -15,6 +15,39 @@
 
 ## Laptop results
 
+### Translate into English — laptop deploy + endpoint test (2026-10-30 01:05 +04, app `34d273a8fcb0`)
+Gate: "Redeploy the app for the translate fix … then test Meta+Alt+T with Arabic speech" (owner, 30 Oct) · Deploy: `docker compose up -d --build app` → app **`34d273a8fcb0`**, created 2026-10-30 00:53 UTC, healthy on `:8010`; worker `b68905fefac7` untouched.
+
+Tested the endpoint the chord calls (`POST /v1/audio/translations`), with the 5.6 s Arabic clip and an Arabic TTS sample — **not** the physical `Meta+Alt+T` (that needs the owner's voice):
+
+| case | HTTP | wall | detected | out chars | path |
+|---|---|---|---|---|---|
+| Arabic clip, no model | 200 | 2.54 s | **en (p=1.00)** | 62 (latin 50 / arabic 0) | pass-through "already English" |
+| Arabic clip, `model=large-v3` | 200 | 1.98 s | en | 62 | identical to the above |
+| Arabic clip, `language=ar` forced | 200 | 0.73 s | ar | **0** | filler filter removed the only segment |
+| English clip | 200 | 2.33 s | en | 71 | byte-identical to plain `/v1/audio/transcriptions` |
+| Arabic TTS sample (4.8 s) | 200 | 3.53 s | ar | 53 | **fallback** `translated by Whisper large-v3 (text model unavailable)` |
+| Arabic TTS sample (4.96 s) | 200 | 7.15 s | ar | 70 | same fallback, cold |
+
+**Two real defects found (filed for the Mac):** the text-model branch never serves on this card — LM Studio logs `model_load_failed / failed to allocate buffer for kv cache` for `lfm3-1.7b-BF16` while the worker's Large-v3 sits at 3,939 MiB, and no eviction is attempted even though `unload_whisper: true`; and the "already English" pass-through runs **before** the English guard, so an Arabic take auto-detected as `en` returns transliteration instead of a translation. Also: the 409 is `model_not_installed`, not the `large_v3_required` the plan named (docs drift; the app's own two tests prove the path: `test_no_text_model_and_no_large_v3_is_a_clear_409`, `test_a_plain_server_is_never_used_for_the_backup` → 2 passed inside the live container).
+
+Cleanup: the 9 test jobs were deleted (job set restored 38 = 38, same ids), worker idle-unloads Large-v3 again, both containers healthy.
+
+### L12 step 1 — single-key probe (read-only, 2026-10-30 01:05 +04)
+Host kernel 6.18.55-2-cachyos-lts, Plasma on Wayland. Keyboard **ASUSTek N-KEY Device** (`0b05:19b6`) exposed as **three** evdev nodes (event3/4/15) plus a **virtual `RustDesk UInput Keyboard` (event23)** that advertises 569/569 codes and must be ignored — the running app holds 4 fds (3/4/15/23) and dedupes by per-key refcount. With the NuPhy dongle attached the app has logged up to **10** keyboard nodes (the dongle was disconnected at probe time).
+
+| candidate | kernel sees | `KEY_*` (code) | KDE status | usable alone |
+|---|---|---|---|---|
+| **Fn** | **no** | `KEY_FN` 464 only on the virtual node; Fn combos arrive as targets (`KEY_FN_F5` 470, `KEY_FN_ESC` 465) | n/a (firmware-level) | **no** |
+| **Right Ctrl** | yes | `KEY_RIGHTCTRL` 97 | free (no bare-modifier binding; KGlobalAccel can't bind one) | **yes** |
+| **Right Alt** | yes | `KEY_RIGHTALT` 100 | free (AltGr only with other keys) | **yes** |
+| **Right Super/Meta** | yes | `KEY_RIGHTMETA` 126 | **taken** — `activate application launcher = Meta` (lone Meta opens it) | **no**, unless rebound |
+| **Menu/Context** | yes | `KEY_COMPOSE` 127 (event3/4/15), `KEY_MENU` 139 (event4) | no global binding, but the focused app opens its context menu on every lone press | with caveat |
+| **Copilot** | not in this kernel | no `KEY_COPILOT`; nearest `KEY_ASSISTANT` 583 / `KEY_VOICECOMMAND` 582 exist only in a broad HID map | n/a | **no evidence** |
+| *(bonus)* Right Shift | yes | `KEY_RIGHTSHIFT` 54 | free (sticky keys off) | yes |
+
+Method: `EVIOCGBIT` capability dump via the repo's own `dictate_evdev` helpers (never `EVIOCGRAB`, no writes, no event injection), `/proc/bus/input/devices`, open fds from `/proc/<pid>/fd`, `~/.config/kglobalshortcutsrc` plus the live KGlobalAccel registry (24 components). **Not proven read-only:** which of the three physical nodes actually carries a press (needs one real key press or `--listener-probe`). Code note: `dictate_core.parse_chord` today rejects a lone modifier; `shortcuts.json` is `mode: hold`, chords `Meta+Ctrl+D` / `Meta+Alt+T`, listener live.
+
 ### L1c — LFM3-Audio on llama.cpp b11960 — PASSED (2026-10-30 00:40 +04, commit `7974cc4`)
 Gate: "GPU window: go now … Use server-cuda-b11960 only … Q8_0 + F16 mmproj already in LM Studio's folder, read-only … Never Q4" (owner, 30 Oct) · Verifies: laptop build · Live before/after: app `fabac4e0810c` and worker `b68905fefac7` unchanged; GPU 185 MiB; LM Studio untouched (0 loaded); spike container + the 4.36 GB image removed.
 
@@ -2074,7 +2107,7 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
     taken away. **Laptop: stop any local, unpushed L4+ work** (old P10 build, L2b, #57 screens) now, do not push it,
     and tell the owner what is there (`git status`, `git stash list`) so the Mac can reuse anything useful.
   - Status lines: `Mac: P8 Mac G1-S2 DONE 4d40304 → next G1-S4; P10/P11 app side (MW1…) after the owner's go` ·
-    `Laptop: L1 · L1b (parked) · L1c DONE (TTS GO on Q8_0; LFM3 ASR/voice-assistant parked) · L3 · L2+L6 DONE → next: the Mac's RV entries (L4/L5/L7/L8/L9), L10 GTK, L11`.
+    `Laptop: L1 · L1b (parked) · L1c (TTS GO) · L3 · L2+L6 DONE · translate deployed (2 defects filed: BUG-1/2) · L12 step 1 DONE → waiting on GS-6 (L10), MW2 (L4), the Mac's L13 change; GTK CURRENT captures in progress`.
 - **This Mac (main session), updated 23 Oct:** **P8 Mac part only — the Swift `Whisper Dictate` menu-bar app** (`dictate/mac/`, `make dictate`, host-helper `dictate_start/stop`, Dictation switch on This machine). **On hold until the owner says start.** Plus Mac ops (pulls, deploys, data recovery). Does not touch P3.8 files. Also owns the real-Mac checks under **"For the Mac agent"** at the top of this file (the native worker's `text_model` block and `POST /text/context` have never run on a real Mac).
 - **P3.8 session (other agent, 23 Oct):** P3.8 S1–S7 (vocabulary, quiet speech, search, link import, Clean up + text model, line editing, semantic search). The P8 Linux part goes to whoever the owner assigns.
 - **Home laptop (Linux, RTX 4070), separate Claude session — historical (22 Oct; P7 is done, the current split is the
@@ -2148,6 +2181,21 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 (The Mac adds `RV-<n>` entries here, newest first, format in `docs/LAPTOP-GUIDE.md` section 5. None yet.)
 
 ## Bugs for the Mac
+
+### BUG-1 — translate pass-through runs before the English guard — open (2026-10-30 01:05 +04, laptop)
+Seen: Arabic clip (5.6 s) → `POST /v1/audio/translations` → 200, detected `en` p=1.00, 62 chars out, 0 Arabic-script chars (Latin transliteration); `audio_translate.translate_audio` short-circuits on `job["language"] == "en"` before `english_guard`.
+Expected: a take whose source is not English must be translated (text model → Large-v3), or at least pass the guard before the "already English" return.
+Live state: still live, harmless (nothing destructive) — but the translate chord can paste transliteration instead of English.
+Blocks: the laptop's `Meta+Alt+T` acceptance for non-English speech.
+### BUG-2 — the translate text-model branch never serves while Whisper is resident — open (2026-10-30 01:05 +04, laptop)
+Seen: Arabic TTS samples → 200 via `translated by Whisper large-v3 (text model unavailable)`; LM Studio log `model_load_failed / Failed to initialize the context: failed to allocate buffer for kv cache` for `lfm3-1.7b-BF16` with the GPU at 3,939 MiB (worker Large-v3 from the same take). `unload_whisper: true` and `/api/textmodel` `ready: true`, but neither app nor worker log shows an eviction before the load.
+Expected: the translate path should free Whisper (as #54 does for clean-ups) before asking LM Studio to load, or report the fallback with a reason rather than a silent "text model unavailable".
+Live state: still live; every non-English take on this 8 GB card uses Large-v3.
+Blocks: the designed "text model first" behaviour on the laptop.
+### BUG-3 (docs, not code) — the 409 code differs from the plan — open (2026-10-30)
+Seen: `grep -rn large_v3_required` → no match; the real code is `model_not_installed` (body: "Translating into English needs large-v3 (large-v3-turbo can't translate), and it isn't downloaded on …").
+Expected: HANDOFF/plan wording should name `model_not_installed`.
+Blocks: nothing (documentation accuracy).
 (The laptop adds `BUG-<n>` entries here, newest first, format in `docs/LAPTOP-GUIDE.md` section 5. None yet.)
 
 > **NEVER force-push (owner rule; incident 29 Oct ~19:50).** A laptop force-push that rewrote its own L1b commits to
