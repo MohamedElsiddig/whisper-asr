@@ -653,6 +653,15 @@ laptop files a `DR-` entry if the probe changes the options). **Don't build the 
 - Agents: architect → backend-dev (core/evdev) + frontend-dev (GTK) → qa-engineer → code-reviewer; owner test on the
   real keyboard. Results block `L12` in HANDOFF; push without force.
 
+### L13 — worker built-in text model on the official llama.cpp image (M) — after L1c (owner, 29 Oct)
+
+Plan only until L1c reports. **Mac** writes the worker change (`worker/cuda/`: the built-in text model talks to a
+pinned official llama.cpp server companion container instead of the vendored build; load/unload stays under the
+worker's control so Whisper/Parakeet and the text model never share the 8 GB uncontrolled; same `/health` rows and
+`/text/*` contract) with fake tests. **LAPTOP REQUIRED:** build + recreate on the GPU, verify the existing built-in
+models still load and answer, an `lfm3` model now loads, VRAM swaps behave, image size before/after. Starts after
+L1c's results (they confirm the image tag works on this card) and after P8.
+
 ### L11 — P10 S5: end-to-end QA + HA cut-over — LAPTOP REQUIRED + owner
 
 **Gate.** L4–L9 PASSED (L10 is independent), owner go, owner's hands on HA.
