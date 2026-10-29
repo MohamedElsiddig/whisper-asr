@@ -2131,7 +2131,7 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 - Checks: make test 1513 passed; qa-engineer PASS (E2E on an isolated instance with real recordings; 4 bugs fixed); code-reviewer committable ×2. Follow-ups queued: retention sweep vs held audio, auto clean-up on the source transcript, restart orphan, docs wording.
 - **LAPTOP REQUIRED:** redeploy the laptop app after pulling (`docker compose up -d --build app`), then Meta+Alt+T on Arabic speech pastes English.
 
-### GS-5 — Mac dictation clean-up client (2026-10-30, BUILT + installed, owner test pending)
+### GS-5 — Mac dictation clean-up client (2026-10-30, BUILT + installed, **OWNER-VERIFIED** 30 Oct: clean-up, As spoken, Standard style)
 - Installed `Whisper Dictate.app` 0.1.0 (202610291951), same designated requirement.
 - dictate.conf `CLEANUP` (off/on/translate-only), `CLEANUP_STYLE`, `CLEANUP_TIMEOUT_SEC` (shared vectors
   `dictate/testdata/cleanup.json` — GS-6 must mirror them on Linux); pill "Cleaning up…", "As spoken", paste as
