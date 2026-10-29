@@ -81,7 +81,7 @@ class GatedWhisper:
 
 
 class GatedCache:
-    """Just the two things `_acquire_whisper` and the GPU paths use from `ModelCache`."""
+    """Just the things `_acquire` and the GPU paths use from `ModelCache`."""
 
     idle_unload_min = 5.0
 
@@ -89,9 +89,12 @@ class GatedCache:
         self.load_gate = load_gate
         self.whisper = whisper
 
-    def acquire(self, model_id):
+    def acquire(self, model_id, audio_s=None):
         self.load_gate.wait(5)
         return self.whisper
+
+    def loaded_ids(self):
+        return ["large-v3-turbo"]
 
     def stats(self):
         return {"loaded_models": ["large-v3-turbo"], "max_loaded": 1, "idle_unload_min": 5.0}
@@ -129,7 +132,7 @@ class QueueCache:
         self.entries = list(entries)               # [(load_gate | None, whisper), ...]
         self.calls = 0
 
-    def acquire(self, model_id):
+    def acquire(self, model_id, audio_s=None):
         self.calls += 1
         gate, whisper = self.entries.pop(0)
         if gate is not None and not gate.wait(5):

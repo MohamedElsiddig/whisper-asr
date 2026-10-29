@@ -15,6 +15,32 @@
 
 ## Laptop results
 
+### L2 — P11 S1a: CUDA Parakeet engine — PASSED (2026-10-29 21:40 +04, commit `<sha>`)
+Gate: "do #1 and #2 and push after you finish" + "proceed with the window nothing is using the vram" (owner, 29 Oct) · Verifies: laptop build · Live before: worker `ba3e605f8d17`/2026-10-28 22:51 · **Live after: worker `b68905fefac7`/2026-10-29 21:17:41**, app `2bd7d595cdf6` unchanged.
+
+| check | result |
+|---|---|
+| image | **7,008,318,893 B (7.01 GB)** = +884.7 MB over the base; Parakeet pin layer 885 MB from `docker history` |
+| runtime in the live container | `onnxruntime 1.22.0`, `onnx-asr 0.12.0`, CUDA EP available; startup probe `cuda_built: true` |
+| `/health` rows | Parakeet: `engine=parakeet`, `languages=["en"]`, `licence=cc-by-4.0`, `provider=cuda`, `present` after download, `need_mb 3800`, `last_load_ms 1401` · Whisper rows: `engine=whisper`, `languages=null`, `licence=mit` (`last_load_ms` 704 / 1092) |
+| `/download` | **202** → fetched 2.51 GB fp32 + Silero VAD, `present: true` in ~2 min |
+| English `/v1` (parakeet) | **200**, 2.11 s cold (includes the load), 49 chars |
+| Arabic → `language=ar` | **400 `language_unsupported`** (before any GPU work) |
+| translate → `/v1/audio/translations` | **400 `task_unsupported`** |
+| Hermes shape (`model=whisper-1`) | **200** unchanged |
+| Whisper regression, clean sequential A/B (old `pre-p11` container vs new, same clip/file) | **identical**: turbo/en `34e5ee89` / 43 chars on both, twice each. The earlier "before hashes" recorded by the implementer were **mislabeled** (the `ar` file had been sent with `language=en`); re-run from scratch |
+| L6 fields (the Mac's `59a2219` needs) | `need_mb` (2442 / 3844 / 3800) and `last_load_ms` now real on every row |
+| L6 8 GB swap, post-recreate | **A** (unload LM `qwen3.8-4b` → Arabic `/v1` cold-loads Large-v3): p50 **1.645 s**, max 2.792 s (2/3 ≤ 2 s; the overrun is the first, coldest run) · **B** (unload Large-v3 3.67 GB → load qwen): p50 **1.866 s**, max 1.872 s, 3/3 · echoed config `context_length 45056`, `flash_attention true`, `kv offload true`, `eval_batch_size 2048` |
+| cleanup | LM Studio **0 loaded**, worker `loaded_models []`, GPU 285 MiB, app 200, live worker healthy |
+
+Decision settled: **`PARAKEET_PROVIDER=cuda`** (fp32) is live; VAD is mandatory (no-VAD returns empty text on most clips ≥4 s); a long Parakeet run reserves 5,450 MB and evicts Whisper + the built-in text model first, else an honest 507; the CPU provider is a separate cache with its own lock and never appears in `loaded_models`/VRAM.
+
+Changed files: `worker/cuda/{parakeet.py (new), models.py, modelcache.py, server.py, downloader.py, Dockerfile.api, docker-compose.yaml, README.md}`, `worker/cuda/tests/{test_parakeet.py (new), test_server.py, test_swap.py, test_dashboard_stats.py, test_textgenerate.py, test_textmodels.py}`, `docs/API-CONTRACT.md` (Parakeet section) · Tests: CUDA suite **438 passed** on the new image (3 runs), `check_build_context.py` OK, reviewer ran the suite independently
+Checklist: P11 row updated (S1a live) · checklist republish pending (Mac)
+Bugs filed: none · Laptop fixes: none outside `worker/cuda/`
+Open / warnings recorded, not blockers (review): `unload(None)` from the text-model path can drop a **CPU** Parakeet engine outside its lock (cpu provider only); a missing VAD would make `onnx_asr` fetch from the Hub inside the lock; `whisper_mb`/`evicted_whisper` still count a resident **cuda** Parakeet as Whisper; `/models/{id}/unload` reads `nvidia-smi` twice for a CPU-resident model; the download progress denominator ignores `allow_patterns`
+For the Mac: `S1a DONE · row keys = engine, languages, licence, provider (+ the existing set) · engine:"parakeet", languages:["en"], licence:"cc-by-4.0", provider:"cuda", need_mb 3800 (cuda short) / 5450 (cuda long), 0 (cpu) · last_load_ms real · worker id parakeet-tdt-0.6b-v2 · image 7.01 GB · VAD mandatory · long GPU run evicts Whisper first` — check S1b/`MR` fakes against it and push the `RV` for L8
+
 ### L3 — P10 S0a: Wyoming spike — PASSED (2026-10-29 20:20 +04, commit `00366a9`)
 #### L3 follow-up — the HA Local LLMs plugin, measured live (2026-10-29 21:05 +04, owner-run)
 The owner pointed his Home Assistant's **Local LLMs** plugin (v0.4.12, "Generic OpenAI" backend) at the spike's `:10320` stub and used the Assist pipeline once, so the plugin's real surface is now measured instead of assumed.
@@ -2003,8 +2029,7 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
     taken away. **Laptop: stop any local, unpushed L4+ work** (old P10 build, L2b, #57 screens) now, do not push it,
     and tell the owner what is there (`git status`, `git stash list`) so the Mac can reuse anything useful.
   - Status lines: `Mac: P8 Mac G1-S2 DONE 4d40304 → next G1-S4; P10/P11 app side (MW1…) after the owner's go` ·
-    `Laptop: L1 · L1b (parked) · L3 DONE → L2 (CUDA Parakeet engine) + L6 (GPU-sharing check) in progress, one worker-recreate window`.
-  - LOCK worker/cuda/** — laptop — L2 — since 2026-10-29 21:10 +04
+    `Laptop: L1 · L1b (parked) · L3 · L2 + L6 DONE (Parakeet live on the CUDA worker, new worker fields verified) → next: the Mac's RV entries (L4/L5/L7/L8/L9), L10 GTK wiring, L11`.
 - **This Mac (main session), updated 23 Oct:** **P8 Mac part only — the Swift `Whisper Dictate` menu-bar app** (`dictate/mac/`, `make dictate`, host-helper `dictate_start/stop`, Dictation switch on This machine). **On hold until the owner says start.** Plus Mac ops (pulls, deploys, data recovery). Does not touch P3.8 files. Also owns the real-Mac checks under **"For the Mac agent"** at the top of this file (the native worker's `text_model` block and `POST /text/context` have never run on a real Mac).
 - **P3.8 session (other agent, 23 Oct):** P3.8 S1–S7 (vocabulary, quiet speech, search, link import, Clean up + text model, line editing, semantic search). The P8 Linux part goes to whoever the owner assigns.
 - **Home laptop (Linux, RTX 4070), separate Claude session — historical (22 Oct; P7 is done, the current split is the

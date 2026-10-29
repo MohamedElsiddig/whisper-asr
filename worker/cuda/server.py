@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""OpenAI-compatible transcription API + dashboard, backed by faster-whisper on the GPU.
+"""OpenAI-compatible transcription API + dashboard, backed by faster-whisper (and, on English, Parakeet).
 
 OpenAI surface (unchanged, Hermes STT depends on this):
   GET  /health
   GET  /v1/models
   POST /v1/audio/transcriptions
-  POST /v1/audio/translations
+  POST /v1/audio/translations       (Whisper only: Parakeet answers 400 task_unsupported)
+
+Two engines (P11 S1a, `models.engine()`): Whisper in every language, and Parakeet TDT 0.6B v2 for English.
+`_infer` picks its path from the model, `_lock_for` decides which lock a request takes — CPU Parakeet has
+its own, so an English command answers while a meeting chunk is still running — and `_engine_refusal`
+answers `400 language_unsupported` / `400 task_unsupported` before the upload is even read.
 
 Model management (this worker's own, at the origin):
   POST /download                    -> {"model_id": id} start a Hugging Face snapshot download
@@ -42,7 +47,7 @@ refused (409) mid-transcription.
 and the text model are never running together. On a `swap` card it releases Whisper first (that is what
 makes an 8 GB card usable); with `unload_whisper:false` it does not, and answers `risk:true` so the app can
 show the confirm copy. The swap is **bidirectional** (2026-10-26): every transcription drops a resident text
-model before Whisper loads (`_acquire_whisper`, and `ModelCache`'s pre-flight as the fallback), so the
+model before Whisper loads (`_acquire`, and `ModelCache`'s pre-flight as the fallback), so the
 clean-up model can never starve a transcription. `/health`'s `text_model.evicted_for_transcription` and the
 transcription response's `evicted_text_model` tell the app when that happened.
 
@@ -113,6 +118,7 @@ from fastapi.staticfiles import StaticFiles
 
 import modelcache
 import models
+import parakeet
 import textcustom
 import textdownloader
 import textmodels
@@ -172,6 +178,10 @@ STARTED_AT = time.time()
 
 app = FastAPI(title="local-whisper-api", version="1.2")
 _model_lock = threading.Lock()      # one GPU, so loads and transcriptions serialise
+# Parakeet on the **CPU** provider holds RAM, not VRAM (P11 S1a): it runs behind this lock instead of
+# `_model_lock`, so an English dictation command answers while a Large-v3 meeting chunk is still running.
+# The two are disjoint by design — `models.runs_on_cpu()` decides which one a request takes.
+_parakeet_lock = threading.Lock()
 # Serialises "delete a model folder" against "start a download of it" (#48): the downloader writes into the
 # very folder a DELETE removes, and neither route should see the other's half-finished work.
 _models_fs_lock = threading.Lock()
@@ -516,7 +526,7 @@ def _evict_text_for_transcription() -> bool:
 
 
 CACHE = ModelCache(_model_lock, DEVICE, COMPUTE, max_loaded=MAX_LOADED, idle_unload_min=IDLE_UNLOAD_MIN,
-                   sibling_unload=_evict_text_for_transcription)
+                   sibling_unload=_evict_text_for_transcription, cpu_lock=_parakeet_lock)
 DOWNLOAD = Downloader()
 TEXT_DOWNLOAD = textdownloader.TextDownloader(card_total=lambda: _card(_sys())[0])
 
@@ -779,18 +789,22 @@ def _remove_state(model_id: str, on_disk: int | None, loaded: set[str]) -> tuple
     return True, None, None
 
 
-def _models_info(stats: dict | None = None) -> list[dict]:
+def _models_info() -> list[dict]:
     """One row per known model for /health and /api/system: the native worker's shape, plus #48's four
-    remove keys (`disk_mb`, `can_remove`, `remove_blocked_reason`, `remove_reason`)."""
-    stats = stats or CACHE.stats()
-    loaded = set(stats["loaded_models"])
+    remove keys (`disk_mb`, `can_remove`, `remove_blocked_reason`, `remove_reason`) and P11's engine keys.
+
+    `engine`/`languages`/`licence` are on every row (PARAKEET-PLAN §5: the app routes on them, and only a
+    Parakeet row carries `provider`). `loaded` comes from `loaded_ids()` — a CPU Parakeet is resident
+    without holding VRAM, so `loaded_models` (the card's list) would under-report it.
+    """
+    loaded = set(CACHE.loaded_ids())
     out = []
     for model_id in models.ids():
         present = models.present(model_id)
         expected = models.size_bytes(model_id)
         on_disk = models.folder_bytes(model_id)          # the folder's real bytes, one walk, present or stale
         can_remove, blocked, reason = _remove_state(model_id, on_disk, loaded)
-        out.append({
+        row = {
             "id": model_id,
             "name": models.name(model_id),
             "present": present,
@@ -807,8 +821,43 @@ def _models_info(stats: dict | None = None) -> list[dict]:
             # how long its last load took, so the app's GPU sharing decides and reports with real numbers
             "need_mb": CACHE.need_mb(model_id),
             "last_load_ms": CACHE.last_load_ms(model_id),
-        })
+            # P11 (additive): which engine runs this model, in which languages, under which licence.
+            # `languages: null` means "unrestricted" (every Whisper model); `["en"]` is English only.
+            "engine": models.engine(model_id),
+            "languages": list(models.languages(model_id) or []) or None,
+            "licence": models.licence(model_id),
+        }
+        if row["engine"] == "parakeet":
+            row["provider"] = models.parakeet_provider()      # "cuda" | "cpu"
+        out.append(row)
     return out
+
+
+def _engine_refusal(served: str, language: str, task: str, translating: bool) -> JSONResponse | None:
+    """`400` for a request the chosen engine cannot serve, or None when it can.
+
+    Parakeet is **English only** and has no translate task (PARAKEET-PLAN §4.2). The app routes Arabic and
+    the translate chord to a Whisper model; this worker is the backstop, so the answer is explicit instead of
+    a transcript in the wrong language: `language_unsupported` for any code but `en`/empty, and
+    `task_unsupported` for `/v1/audio/translations` or `task=translate`. The code rides in
+    `error.code` (this route's OpenAI error shape) **and** at the top level, so a client that reads either
+    finds it. Called before `file.read()`: a refused request never touches the disk.
+    """
+    if models.engine(served) != "parakeet":
+        return None
+
+    def _refuse(code: str, message: str) -> JSONResponse:
+        return JSONResponse({"error": {"message": message, "type": "invalid_request_error", "code": code},
+                             "code": code, "model": served}, status_code=400)
+
+    if translating or (task or "").strip().lower() == "translate":
+        return _refuse("task_unsupported",
+                       f"{models.name(served)} is English only and cannot translate; use a Whisper model")
+    code = (language or "").strip().lower()
+    if code not in ("", "en"):
+        return _refuse("language_unsupported",
+                       f"{models.name(served)} is English only (language={code} was requested)")
+    return None
 
 
 def _model_not_installed(exc: models.NotInstalled) -> JSONResponse:
@@ -819,18 +868,32 @@ def _model_not_installed(exc: models.NotInstalled) -> JSONResponse:
     )
 
 
-def _acquire_whisper(model_id: str) -> tuple[object, bool]:
-    """The loaded Whisper model for a transcription, releasing the clean-up model first. Caller holds `_model_lock`.
+def _lock_for(model_id: str) -> threading.Lock:
+    """The lock that owns this model's inference.
 
-    Proactive (the 2026-10-26 fix): the text model is evicted *before* the VRAM pre-flight reads free memory,
-    so a card whose clean-up model is resident is never told `vram_insufficient` — Whisper fits because the
-    sibling stepped aside. Defensive: `ModelCache`'s pre-flight holds the same callback, so an entry point that
-    forgot this call still cannot OOM because of the sibling. Returns `(model, evicted_text_model)`; the flag
-    is per request (the fallback inside `acquire` counts too) and rides along in the response.
+    CPU Parakeet (`models.runs_on_cpu`) has its own lock and never takes the GPU's: an English command must
+    not queue behind a meeting chunk. Everything else — Whisper, and Parakeet on the CUDA provider — is GPU
+    work and serialises on `_model_lock`.
     """
+    return _parakeet_lock if models.runs_on_cpu(model_id) else _model_lock
+
+
+def _acquire(model_id: str, audio_s: float | None = None) -> tuple[object, bool]:
+    """The loaded model for a transcription, releasing the clean-up model first when it needs the card.
+
+    Caller holds `_lock_for(model_id)`. Proactive (the 2026-10-26 fix): the text model is evicted *before* the
+    VRAM pre-flight reads free memory, so a card whose clean-up model is resident is never told
+    `vram_insufficient` — the transcription fits because the sibling stepped aside. Defensive:
+    `ModelCache`'s pre-flight holds the same callback, so an entry point that forgot this call still cannot
+    OOM because of the sibling. A CPU model needs no VRAM at all, so it neither evicts the text model nor
+    reports an eviction. Returns `(model, evicted_text_model)`; the flag is per request and rides along in
+    the response. `audio_s` is the clip's length when it is known before the load (Parakeet long audio).
+    """
+    if models.runs_on_cpu(model_id):
+        return CACHE.acquire(model_id), False
     before = TEXT_RUNTIME.evictions_for_transcription
     _evict_text_for_transcription()
-    model = CACHE.acquire(model_id)
+    model = CACHE.acquire(model_id, audio_s=audio_s)
     return model, TEXT_RUNTIME.evictions_for_transcription > before
 
 
@@ -888,7 +951,7 @@ def _run(job_id: str, path: str, language: str, task: str, prompt: str, temperat
             meta = {"job_id": job_id, "source": "job", "model": DEFAULT_MODEL, "task": kind,
                     "t0": t0, "started_at": started_at}
             live = _in_flight(**meta)       # the dashboard shows "loading model" until segments arrive
-            wm, evicted_text = _acquire_whisper(DEFAULT_MODEL)
+            wm, evicted_text = _acquire(DEFAULT_MODEL)
             temp_kwargs = {"temperature": temp_val} if temp_val is not None else {}
             segments_iter, info = wm.transcribe(
                 path,
@@ -999,7 +1062,10 @@ def _whisper_sizes() -> tuple[int | None, int | None, int | None]:
     - `need`: the largest model's `ModelCache.need_mb()` (weights + CUDA context), the 507 pre-flight
       figure, not what a swap releases.
     """
-    installed = [mid for mid in models.ids() if models.present(mid)]
+    # Whisper only (P11): Parakeet is not part of the clean-up model's swap band — it is not a Whisper
+    # model whose weights a swap gives back, and counting its 2.5 GB would move the band's thresholds.
+    installed = [mid for mid in models.ids()
+                 if models.engine(mid) == "whisper" and models.present(mid)]
     if not installed:
         return None, None, None
     worst = max(installed, key=lambda mid: models.weights_bytes(mid) or 0)
@@ -1172,7 +1238,7 @@ def api_system():
         "queue": max(waiting, 0),
         "max_upload_mb": MAX_UPLOAD_MB,
         "jobs_retained": len(_order),
-        "models": _models_info(stats),
+        "models": _models_info(),
         "loaded_models": stats["loaded_models"],
         "max_loaded": stats["max_loaded"],
         "idle_unload_min": stats["idle_unload_min"],
@@ -1275,34 +1341,53 @@ def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_v
     `models.NotInstalled` (404) and anything the loader/transcriber raises.
     """
     global _waiting
-    _waiting += 1
-    queued = True
+    engine = models.engine(served)
+    # A CPU model holds RAM, not the card: it never waits behind a Whisper chunk and is not part of the GPU
+    # queue, so it neither counts in `_waiting` nor holds `_model_lock` (P11 S1a).
+    gpu = not models.runs_on_cpu(served)
+    # Parakeet plans its VRAM by the clip's length: a 900 s chunk needs 5,450 MB where a command needs 3,800
+    # (L1), and a wrong guess is either a needless eviction or an OOM. An unreadable duration is planned as
+    # the long case — the honest 507 beats letting CUDA abort the worker.
+    audio_s = None
+    if engine == "parakeet" and gpu:
+        audio_s = parakeet.audio_seconds(path)
+        if audio_s is None:
+            audio_s = modelcache.PARAKEET_LONG_AUDIO_S + 1
+    if gpu:
+        _waiting += 1
+    queued = gpu
     t0 = time.time()
     live = None                         # our `active` snapshot once published; see `_clear_active`
     try:
-        with _model_lock:
-            _waiting -= 1
-            queued = False
+        with _lock_for(served):
+            if queued:
+                _waiting -= 1
+                queued = False
             kind = "translate" if task == "translate" else "transcribe"
             meta = {"job_id": job_id, "source": "api", "model": served, "task": kind,
                     "t0": t0, "started_at": _now()}
             live = _in_flight(**meta)       # the dashboard shows "loading model" until segments arrive
-            wm, evicted_text = _acquire_whisper(served)
-            temp_kwargs = {"temperature": temp_val} if temp_val is not None else {}
-            segments_iter, info = wm.transcribe(
-                path,
-                language=(language or None),
-                task=kind,
-                beam_size=BEAM,
-                **temp_kwargs,
-                initial_prompt=(prompt or None),
-                vad_filter=VAD,
-                vad_parameters={"min_silence_duration_ms": 500},
-                condition_on_previous_text=False,
-                compression_ratio_threshold=2.4,
-                log_prob_threshold=-1.0,
-                no_speech_threshold=0.6,
-            )
+            wm, evicted_text = _acquire(served, audio_s=audio_s)
+            if engine == "parakeet":
+                # English only, no prompt, no translate: `_parakeet_refusal` has already answered 400 for
+                # anything else, and the engine swallows the kwargs it cannot use by design.
+                segments_iter, info = wm.transcribe(path)
+            else:
+                temp_kwargs = {"temperature": temp_val} if temp_val is not None else {}
+                segments_iter, info = wm.transcribe(
+                    path,
+                    language=(language or None),
+                    task=kind,
+                    beam_size=BEAM,
+                    **temp_kwargs,
+                    initial_prompt=(prompt or None),
+                    vad_filter=VAD,
+                    vad_parameters={"min_silence_duration_ms": 500},
+                    condition_on_previous_text=False,
+                    compression_ratio_threshold=2.4,
+                    log_prob_threshold=-1.0,
+                    no_speech_threshold=0.6,
+                )
             segments = list(_track(segments_iter, audio_s=info.duration, **meta))
             if CACHE.idle_unload_min == 0:
                 CACHE.unload(served, "idle_unload_min=0")
@@ -1440,7 +1525,7 @@ def health():
         "device": DEVICE,
         "compute_type": COMPUTE,
         "loaded": bool(stats["loaded_models"]),
-        "models": _models_info(stats),
+        "models": _models_info(),
         "loaded_models": stats["loaded_models"],
         "max_loaded": stats["max_loaded"],
         "idle_unload_min": stats["idle_unload_min"],
@@ -1531,18 +1616,21 @@ def model_delete(model_id: str):
     if known is None:
         return JSONResponse({"error": f"model_not_found: {model_id}", "model_not_found": True,
                              "model_id": model_id, "known": list(models.KNOWN)}, status_code=404)
-    if not _model_lock.acquire(timeout=max(0.0, MODEL_DELETE_WAIT_S)):
+    lock = _lock_for(known)               # P11: a CPU Parakeet is guarded by `_parakeet_lock`
+    gpu = not models.runs_on_cpu(known)
+    if not lock.acquire(timeout=max(0.0, MODEL_DELETE_WAIT_S)):
         return JSONResponse({"error": "busy: the GPU is transcribing right now; remove models when the job "
                                       "finishes", "busy": True, "reason": "transcribing",
                              "message": REMOVE_JOB_RUNNING}, status_code=409)
     try:
         # A job that queued *behind* the lock while we waited for it is about to run and would lose its
         # model. `_transcribing()` cannot answer here — we hold the lock, so its `.locked()` half is ours.
-        if _waiting > 0:
+        # `_waiting` only counts GPU requests, so it says nothing about a CPU model (P11).
+        if gpu and _waiting > 0:
             return JSONResponse({"error": "busy: the GPU has a transcription queued; remove models when the "
                                           "job finishes", "busy": True, "reason": "transcribing",
                                  "message": REMOVE_JOB_RUNNING}, status_code=409)
-        if known in CACHE.stats()["loaded_models"]:
+        if CACHE.is_loaded(known):
             return JSONResponse({"error": f"model_loaded: {known} is in VRAM; it unloads after "
                                           f"{CACHE.idle_unload_min:g} minutes idle, then remove it",
                                  "model_loaded": True, "model_id": known, "reason": "in_use",
@@ -1567,7 +1655,7 @@ def model_delete(model_id: str):
                 return JSONResponse({"error": f"could not remove {known}: {exc}"}, status_code=500)
             DOWNLOAD.forget(known)                  # `done` would otherwise describe bytes that are gone
     finally:
-        _model_lock.release()
+        lock.release()
     freed_mb = int(round(freed / modelcache.MB))
     log.info("removed model %s from disk (%d bytes, %s MB freed)", known, freed, freed_mb)
     # Re-probe instead of patching a cached list: the next `/health`, `/api/system` and `text_model` block
@@ -1596,19 +1684,22 @@ def model_unload(model_id: str):
     if known is None:
         return JSONResponse({"error": f"model_not_found: {model_id}", "model_not_found": True,
                              "model_id": model_id, "known": list(models.KNOWN)}, status_code=404)
-    if not _model_lock.acquire(timeout=max(0.0, MODEL_UNLOAD_WAIT_S)):
+    # The model's own lock (P11): a CPU Parakeet runs behind `_parakeet_lock`, so taking the GPU's would
+    # neither wait for it nor stop it being dropped mid-request.
+    lock = _lock_for(known)
+    if not lock.acquire(timeout=max(0.0, MODEL_UNLOAD_WAIT_S)):
         return JSONResponse({"error": "busy: the GPU is transcribing right now; unload it when the job "
                                       "finishes", "busy": True, "reason": "transcribing",
                              "model_id": known}, status_code=409)
     try:
-        loaded = known in CACHE.stats()["loaded_models"]
+        loaded = CACHE.is_loaded(known)
         before = modelcache.free_vram_mb()
         if loaded:
             CACHE.unload(known, "requested (POST /models/{id}/unload)")
         after = modelcache.free_vram_mb()
         freed = (after - before) if (loaded and before is not None and after is not None) else 0
     finally:
-        _model_lock.release()
+        lock.release()
     log.info("unload %s: %s (%d MB freed)", known, "released" if loaded else "was not resident", max(0, freed))
     return {"ok": True, "unloaded": known, "was_loaded": loaded, "freed_mb": max(0, freed),
             "models": _models_info()}
@@ -2172,6 +2263,7 @@ def _custom_error(exc: textcustom.CustomError) -> JSONResponse:
 @app.post("/v1/audio/transcriptions")
 @app.post("/v1/audio/translations")
 async def transcribe(
+    request: Request,
     file: UploadFile = File(...),
     model: str = Form(default=""),
     language: str = Form(default=""),
@@ -2187,6 +2279,13 @@ async def transcribe(
     except models.NotInstalled as exc:
         log.info("request for a model that is not installed: %s", exc)
         return _model_not_installed(exc)
+
+    # Both decorators share this function, so the path says whether a translation was asked for.
+    refused = _engine_refusal(served, language, task,
+                              translating=request.url.path.endswith("/translations"))
+    if refused is not None:
+        log.info("refused: %s, language=%r, task=%r", served, language, task)
+        return refused
 
     raw = await file.read()
     if not raw:
@@ -2393,11 +2492,27 @@ def _text_probe() -> None:
         log.exception("text runtime probe failed")
 
 
+def _parakeet_probe() -> None:
+    """One line about the second engine (P11 S1a): provider, which file set, the ONNX Runtime providers.
+
+    Never loads weights and never fails the boot: an image without onnx-asr, or a card whose CUDA EP cannot
+    load, must still serve Whisper.
+    """
+    try:
+        provider = models.parakeet_provider()
+        info = parakeet.ParakeetEngine.probe(provider)
+        log.info("parakeet: present=%s provider=%s files=%s probe=%s",
+                 models.present(models.PARAKEET_ID), provider, models.parakeet_quantization(), info)
+    except Exception:  # noqa: BLE001 - a broken engine must not stop the worker from starting
+        log.warning("parakeet probe failed", exc_info=True)
+
+
 @app.on_event("startup")
 def _startup() -> None:
     _log_security()
     threading.Thread(target=_idle_loop, daemon=True, name="idle-unload").start()
     _text_probe()
+    _parakeet_probe()
     # #49: a worker killed mid-download left a `.part` behind; nothing else would ever remove it. Startup
     # is the one moment no download can be running, so this can never pull a file from under a stream.
     try:

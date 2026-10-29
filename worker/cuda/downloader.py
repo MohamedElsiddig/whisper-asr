@@ -1,13 +1,17 @@
 """Model downloads for the CUDA worker: one at a time, cancellable, into the Hugging Face cache.
 
-The actual fetch is `huggingface_hub.snapshot_download(repo, cache_dir=MODELS_ROOT)` run in a **child
-process**, so `POST /download/cancel` can terminate a slow download without touching the API process.
+The actual fetch is `huggingface_hub.snapshot_download(...)` run in a **child process**, so
+`POST /download/cancel` can terminate a slow download without touching the API process. One model may need
+more than one repo — Parakeet brings its Silero VAD along — so the child gets the whole list of specs as
+JSON and runs them in order (`models.download_specs`); the per-model `allow_patterns` keep a Parakeet
+download to the file set its provider will load (the repo holds both, 3.17 GB together).
 `HF_HUB_DISABLE_XET=1` keeps the child on the plain HTTP protocol, whose `.incomplete` blobs make
 "bytes on disk / total from the Hub" an honest progress bar.
 
 State (same shape as the native worker's):
     {status: idle|running|done|cancelled|failed, model_id, bytes, total, error, started_at, finished_at}
 """
+import json
 import logging
 import os
 import shutil
@@ -20,11 +24,14 @@ import models
 
 log = logging.getLogger("asr-api.download")
 
-# The child's whole body: the repo and the cache root arrive as argv, so nothing of ours is imported there.
+# The child's whole body: the download specs (JSON) and the cache root arrive as argv, so nothing of ours
+# is imported there. `models.download_specs()` already carries each repo's `allow_patterns`.
 CHILD = (
-    "import sys\n"
+    "import json, sys\n"
     "from huggingface_hub import snapshot_download\n"
-    "snapshot_download(repo_id=sys.argv[1], cache_dir=sys.argv[2])\n"
+    "specs = json.loads(sys.argv[1])\n"
+    "for spec in specs:\n"
+    "    snapshot_download(cache_dir=sys.argv[2], **spec)\n"
 )
 
 
@@ -52,8 +59,9 @@ def hub_total(repo: str) -> int | None:
 
 
 class Downloader:
-    """Owns the download state. `runner(repo, cache_root) -> (returncode, stderr)` performs one download;
-    it is a child process here and a stub in tests."""
+    """Owns the download state. `runner(specs, cache_root) -> (returncode, stderr)` performs one model's
+    downloads (`[{"repo_id": ..., "allow_patterns": [...]}, ...]`); it is a child process here and a stub
+    in tests."""
 
     def __init__(self, runner=None):
         self._lock = threading.Lock()
@@ -100,8 +108,11 @@ class Downloader:
         if known is None:
             raise models.UnknownModel(f"unknown model: {model_id!r}; known: {', '.join(models.KNOWN)}")
         if not models.downloadable(known):
+            # Name every repo the download needs: a Parakeet model also brings its Silero VAD, so "the model
+            # is in the list" is not enough and the message has to say what is missing.
             raise DownloadNotAllowed(
-                f"model_id not allowed; allowed: {', '.join(models.download_allowlist())}")
+                f"model_id not allowed; needs {', '.join(models.download_repos(known))}; "
+                f"allowed: {', '.join(models.download_allowlist())}")
 
         dest = models.repo_dir(known)
         with self._lock:
@@ -157,18 +168,19 @@ class Downloader:
         if os.path.realpath(dest).startswith(root):
             shutil.rmtree(dest, ignore_errors=True)
 
-    def _download_child(self, repo: str, cache_root: str) -> tuple[int, str]:
-        """Run one download in a child process (terminable from `cancel`)."""
+    def _download_child(self, specs: list[dict], cache_root: str) -> tuple[int, str]:
+        """Run one model's downloads in a child process (terminable from `cancel`)."""
         env = {**os.environ, "HF_HUB_DISABLE_XET": "1"}
         proc = subprocess.Popen(
-            [sys.executable, "-c", CHILD, repo, cache_root],
+            [sys.executable, "-c", CHILD, json.dumps(specs), cache_root],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=env,
         )
         with self._lock:
             self._proc = proc
             cancelled = self._cancel_requested    # `cancel()` ran before the process was registered
         if cancelled:
-            log.info("download %s was cancelled before its process registered; terminating it", repo)
+            log.info("download %s was cancelled before its process registered; terminating it",
+                     ", ".join(spec["repo_id"] for spec in specs))
             proc.terminate()
         try:
             _, err = proc.communicate()
@@ -178,15 +190,22 @@ class Downloader:
         return proc.returncode, err or ""
 
     def _run(self, model_id: str) -> None:
-        repo = models.repo(model_id)
+        specs = models.download_specs(model_id)
         try:
-            total = hub_total(repo)
+            # Every repo this model needs counts towards the progress bar's total (the VAD is 2 MB, so in
+            # practice this is the ASR repo's figure).
+            total = None
+            for spec in specs:
+                size = hub_total(spec["repo_id"])
+                if size:
+                    total = (total or 0) + size
             with self._lock:
                 if self._state["status"] != "running":
                     return
                 self._state["total"] = total
-            log.info("download %s (%s) -> %s", model_id, repo, models.repo_dir(model_id))
-            code, err = self._runner(repo, models.MODELS_ROOT)
+            log.info("download %s (%s) -> %s", model_id, ", ".join(s["repo_id"] for s in specs),
+                     models.repo_dir(model_id))
+            code, err = self._runner(specs, models.MODELS_ROOT)
             with self._lock:
                 if self._state["status"] == "cancelled":
                     return

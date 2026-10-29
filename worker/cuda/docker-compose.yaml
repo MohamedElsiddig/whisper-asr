@@ -59,7 +59,12 @@ services:
       WHISPER_COMPUTE: ${WHISPER_COMPUTE:-float16}
       WHISPER_MAX_LOADED: ${WHISPER_MAX_LOADED:-1}
       WHISPER_IDLE_UNLOAD_MIN: ${WHISPER_IDLE_UNLOAD_MIN:-5}
-      WHISPER_DOWNLOAD_ALLOWLIST: ${WHISPER_DOWNLOAD_ALLOWLIST:-mobiuslabsgmbh/faster-whisper-large-v3-turbo,Systran/faster-whisper-large-v3}
+      # P11: the Parakeet rows are in the default too, together with the Silero VAD its download fetches
+      # (`istupakov/silero-vad-onnx`): a list without that repo answers 403 for the Parakeet model, by design.
+      WHISPER_DOWNLOAD_ALLOWLIST: ${WHISPER_DOWNLOAD_ALLOWLIST:-mobiuslabsgmbh/faster-whisper-large-v3-turbo,Systran/faster-whisper-large-v3,istupakov/parakeet-tdt-0.6b-v2-onnx,istupakov/silero-vad-onnx}
+      # P11 S1a: `cuda` loads the fp32 file set on the CUDA EP (26 ms p50 on a 5 s clip, 134x realtime on
+      # 900 s — L1 decision 4); `cpu` loads int8 and needs no VRAM at all (own lock, never waits for Whisper).
+      PARAKEET_PROVIDER: ${PARAKEET_PROVIDER:-cuda}
       WHISPER_MODEL_DIR: /models
       HF_HOME: /models
       DATA_DIR: /data
@@ -83,6 +88,7 @@ services:
       - ./models.py:/work/models.py:ro
       - ./modelcache.py:/work/modelcache.py:ro
       - ./downloader.py:/work/downloader.py:ro
+      - ./parakeet.py:/work/parakeet.py:ro
       - ./textmodels.py:/work/textmodels.py:ro
       - ./textruntime.py:/work/textruntime.py:ro
       - ./textdownloader.py:/work/textdownloader.py:ro

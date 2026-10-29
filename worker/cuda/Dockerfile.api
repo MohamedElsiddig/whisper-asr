@@ -77,14 +77,38 @@ RUN /usr/src/.venv/bin/pip install --no-cache-dir /tmp/wheels/*.whl \
       numpy typing-extensions diskcache jinja2 \
     && rm -rf /tmp/wheels
 
-ENV LD_LIBRARY_PATH=/usr/src/.venv/lib/python3.11/site-packages/nvidia/cuda_runtime/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/cublas/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/cudnn/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/nccl/lib:$LD_LIBRARY_PATH
+# Parakeet TDT 0.6B v2 (P11 S1a): the English engine, on onnx-asr + ONNX Runtime. The base image already
+# carries onnx-asr 0.11.0 and the CPU `onnxruntime` wheel (nothing here adds a second CUDA runtime): this
+# layer moves it to the tested pin and the **CUDA 12 / cuDNN 9** ORT build, which links the base's own
+# cuBLAS 12.9 / cuDNN 9.27 / cudart 12.9.
+#
+# `pip uninstall -y onnxruntime` runs in the *same* layer as the GPU wheel: one onnxruntime package, no
+# stale dist-info, and `onnx-asr` sees it satisfied. `--no-deps`: numpy, huggingface_hub and av are all in
+# the base, and nothing else may arrive by accident.
+#
+# cuFFT + cuRAND are the only two libs the base lacks and ORT 1.22.0's CUDA provider needs (`ldd` on
+# `libonnxruntime_providers_cuda.so` showed `missing libcurand.so.10`/`libcufft.so.11`); NVRTC 12.9.86 is
+# already installed, so pinning it is a 0-byte no-op — but its `lib` directory is **not** on the base's
+# LD_LIBRARY_PATH, so the ENV below must add it (measured: dropping it makes the EP report
+# `missing_libnvrtc.so.12`). Never 1.27+: that is the CUDA 13 line and would duplicate the runtime.
+#
+# Nothing is baked: the fp32 weights (2.51 GB) and the Silero VAD (2 MB) download at runtime into /models.
+# Measured cost: +884.7 MB (L1), owner-approved.
+RUN /usr/src/.venv/bin/pip uninstall -y onnxruntime \
+    && /usr/src/.venv/bin/pip install --no-cache-dir --no-deps \
+         onnx-asr==0.12.0 onnxruntime-gpu==1.22.0 \
+    && /usr/src/.venv/bin/pip install --no-cache-dir --no-deps \
+         nvidia-cufft-cu12==11.3.3.83 nvidia-curand-cu12==10.3.9.90
+
+ENV LD_LIBRARY_PATH=/usr/src/.venv/lib/python3.11/site-packages/nvidia/cufft/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/curand/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/cuda_nvrtc/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/cuda_runtime/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/cublas/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/cudnn/lib:/usr/src/.venv/lib/python3.11/site-packages/nvidia/nccl/lib:$LD_LIBRARY_PATH
 
 ENV TEXT_MODELS_DIR=/models/text \
     TEXT_IDLE_UNLOAD_MIN=5 \
-    TEXT_N_CTX=16384
+    TEXT_N_CTX=16384 \
+    PARAKEET_PROVIDER=cuda
 
 WORKDIR /work
-COPY models.py modelcache.py downloader.py textmodels.py textruntime.py textdownloader.py textcustom.py /work/
+COPY models.py modelcache.py downloader.py parakeet.py textmodels.py textruntime.py textdownloader.py textcustom.py /work/
 COPY server.py /work/server.py
 COPY static /work/static
 

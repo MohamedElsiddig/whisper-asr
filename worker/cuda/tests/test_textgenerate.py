@@ -54,6 +54,9 @@ class FakeCache:
     def holders(self):
         return list(self._holders)
 
+    def loaded_ids(self):                           # P11: a row's `loaded` is any resident model
+        return list(self.loaded_models)
+
     def need_mb(self, model_id):                    # GS-2: /health rows publish these two (additive)
         return 1000
 

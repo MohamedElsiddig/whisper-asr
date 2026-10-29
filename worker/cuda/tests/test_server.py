@@ -18,6 +18,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import downloader
@@ -25,18 +26,20 @@ import modelcache
 import models
 import server
 
-# Same repos as production, tiny sizes so a "model" is three small files.
+# Same repos as production, tiny sizes so a "model" is three small files. `models.Model` (not a bare
+# 4-tuple) so the registry's engine fields (`engine`, `languages`, `licence`) behave as in production.
 SMALL = {
-    "large-v3-turbo": ("mobiuslabsgmbh/faster-whisper-large-v3-turbo", "large-v3-turbo", 40, 40),
-    "large-v3": ("Systran/faster-whisper-large-v3", "large-v3", 60, 60),
-    "tiny-test": ("acme/whisper-tiny-test", "tiny-test", 20, 20),
+    "large-v3-turbo": models.Model("mobiuslabsgmbh/faster-whisper-large-v3-turbo", "large-v3-turbo", 40, 40,
+                                   licence="mit"),
+    "large-v3": models.Model("Systran/faster-whisper-large-v3", "large-v3", 60, 60, licence="mit"),
+    "tiny-test": models.Model("acme/whisper-tiny-test", "tiny-test", 20, 20),
 }
 
 
 def make_model(root, model_id, known=None, rev="rev1"):
     """Write a complete HF cache snapshot for `model_id` under `root`."""
     known = known or models.KNOWN
-    repo, _name, _total, weights = known[model_id]
+    repo, _name, _total, weights = known[model_id][:4]
     folder = Path(root) / f"models--{repo.replace('/', '--')}" / "snapshots" / rev
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "config.json").write_text("{}")
@@ -89,6 +92,13 @@ class FakeWhisper:
         if self.delay:
             time.sleep(self.delay)
         return iter([Seg(0.0, 1.0, " hello world")]), Info()
+
+
+class FakeRequest:
+    """Only `url.path` is read (it tells `/v1/audio/translations` from `/transcriptions`)."""
+
+    def __init__(self, path="/v1/audio/transcriptions"):
+        self.url = SimpleNamespace(path=path)
 
 
 class Upload:
@@ -202,7 +212,7 @@ class WorkerTest(unittest.TestCase):
 
     async def transcribe_async(self, model="", response_format="json", data=b"RIFF" + b"\0" * 64):
         return await server.transcribe(
-            file=Upload(data), model=model, language="", prompt="",
+            FakeRequest(), file=Upload(data), model=model, language="", prompt="",
             response_format=response_format, temperature="", task="transcribe",
         )
 
@@ -372,7 +382,10 @@ class WorkerTest(unittest.TestCase):
                                     "downloadable", "disk_mb", "can_remove",
                                     "remove_blocked_reason", "remove_reason",
                                     # GS-2 (additive): the app's GPU sharing numbers
-                                    "need_mb", "last_load_ms"})
+                                    "need_mb", "last_load_ms",
+                                    # P11 (additive): the engine, its languages and licence. `provider`
+                                    # rides only on a Parakeet row, so it is not in a Whisper row's set.
+                                    "engine", "languages", "licence"})
         self.assertTrue(row["present"] and row["loaded"] and row["default"])
         self.assertEqual(row["need_mb"], server.CACHE.need_mb("large-v3-turbo"))
         self.assertGreater(row["need_mb"], modelcache.VRAM_OVERHEAD_MB - 1)
@@ -601,10 +614,11 @@ class WorkerTest(unittest.TestCase):
         started, finish = threading.Event(), threading.Event()
         calls = []
 
-        def runner(repo, root):
-            calls.append(repo)
-            Path(root, "models--" + repo.replace("/", "--"), "blobs").mkdir(parents=True, exist_ok=True)
-            Path(root, "models--" + repo.replace("/", "--"), "blobs", "part.incomplete").write_bytes(b"x" * 10)
+        def runner(specs, root):
+            calls.extend(spec["repo_id"] for spec in specs)
+            folder = Path(root, "models--" + specs[0]["repo_id"].replace("/", "--"), "blobs")
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "part.incomplete").write_bytes(b"x" * 10)
             started.set()
             finish.wait(5)
             make_model(root, "large-v3")
@@ -638,7 +652,7 @@ class WorkerTest(unittest.TestCase):
     def test_download_present_is_done_without_network(self):
         make_model(self.root, "large-v3")
         called = []
-        self.set_downloader(lambda repo, root: called.append(repo) or (0, ""))
+        self.set_downloader(lambda specs, root: called.extend(s["repo_id"] for s in specs) or (0, ""))
         with patch.object(downloader, "hub_total") as total:
             res = server.download_model({"model_id": "large-v3"})
         self.assertEqual(res.status_code, 202)
@@ -649,7 +663,7 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(called, [])
 
     def test_download_403_outside_the_allowlist(self):
-        def runner(repo, root):
+        def runner(specs, root):
             return 0, ""
 
         self.set_downloader(runner)
@@ -661,8 +675,9 @@ class WorkerTest(unittest.TestCase):
         started = threading.Event()
         release = threading.Event()
 
-        def runner(repo, root):
-            partial = Path(root, "models--" + repo.replace("/", "--"), "blobs", "part.incomplete")
+        def runner(specs, root):
+            partial = Path(root, "models--" + specs[0]["repo_id"].replace("/", "--"), "blobs",
+                           "part.incomplete")
             partial.parent.mkdir(parents=True, exist_ok=True)
             partial.write_bytes(b"x" * 10)
             started.set()
@@ -783,7 +798,7 @@ class WorkerTest(unittest.TestCase):
     def test_remove_a_downloading_model_is_409_and_spares_the_others(self):
         started, release = threading.Event(), threading.Event()
 
-        def runner(repo, root):
+        def runner(specs, root):
             started.set()
             release.wait(5)
             return 0, ""
@@ -962,8 +977,8 @@ class WorkerTest(unittest.TestCase):
         """`whisper_worst_mb` (and so the band) is computed from disk on every call — no stale list."""
         mib = 1024 * 1024
         big = {**SMALL,
-               "large-v3-turbo": (SMALL["large-v3-turbo"][0], "large-v3-turbo", 2 * mib, 2 * mib),
-               "large-v3": (SMALL["large-v3"][0], "large-v3", 3 * mib, 3 * mib)}
+               "large-v3-turbo": models.Model(SMALL["large-v3-turbo"].repo, "large-v3-turbo", 2 * mib, 2 * mib),
+               "large-v3": models.Model(SMALL["large-v3"].repo, "large-v3", 3 * mib, 3 * mib)}
         with patch.object(models, "KNOWN", big):
             make_model(self.root, "large-v3-turbo", known=big)
             make_model(self.root, "large-v3", known=big)

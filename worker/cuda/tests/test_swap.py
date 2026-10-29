@@ -23,7 +23,7 @@ import models
 import server
 import textmodels
 import textruntime
-from test_server import FakeWhisper, SMALL, Upload, make_model
+from test_server import FakeRequest, FakeWhisper, SMALL, Upload, make_model
 
 MODEL = "text-qwen2.5-3b-q4"
 
@@ -131,7 +131,7 @@ class SwapTest(unittest.TestCase):
     def transcribe(self, model=""):
         async def run():
             return await server.transcribe(
-                file=Upload(), model=model, language="", prompt="",
+                FakeRequest(), file=Upload(), model=model, language="", prompt="",
                 response_format="json", temperature="", task="transcribe",
             )
         return asyncio.run(run())
@@ -279,12 +279,17 @@ class SwapTest(unittest.TestCase):
             out["loaded_models"] = list(self.cache.__dict__.get("_resident") or [])
             return out
 
+        def resident():
+            return list(self.cache.__dict__.get("_resident") or [])
+
         def unload(mid=None, reason="requested"):
             self.cache.unloads.append((mid, reason))
             self.cache.__dict__["_resident"] = []
             return True
 
         self.cache.stats = stats
+        self.cache.loaded_ids = resident          # P11: `loaded` is any resident model, not VRAM only
+        self.cache.is_loaded = lambda mid: mid in resident()
         self.cache.unload = unload
         return self.cache
 

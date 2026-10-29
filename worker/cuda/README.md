@@ -16,7 +16,7 @@ the mounted HuggingFace cache under `./models`).
 | Method | Path                      | Notes                                                        |
 |--------|---------------------------|--------------------------------------------------------------|
 | POST   | `/v1/audio/transcriptions` | Groq/OpenAI field names: `file`, `model`, `language`, `prompt`, `response_format`, `temperature` |
-| POST   | `/v1/audio/translations`  | Translates to English                                        |
+| POST   | `/v1/audio/translations`  | Translates to English (Whisper only: Parakeet answers `400 task_unsupported`) |
 | GET    | `/v1/models`              | Lists the resident model                                      |
 | GET    | `/health`                 | `{"status":"ok","model":...,"device":"cuda",...}`, plus the `text_model` block |
 | POST   | `/text/generate`          | Clean-up / translation through the built-in text model (#44)  |
@@ -376,6 +376,58 @@ Model cache lives in `./models` (3.1 GB, gitignored) so recreates don't re-downl
   `LD_LIBRARY_PATH` to the venv's `nvidia/cublas/lib`, `nvidia/cudnn/lib` and `nvidia/cuda_runtime/lib`;
   without it the base image's whisper (or llama.cpp) fails at import.
 - **No diarization** — no speaker labels, regardless of provider.
+- **Parakeet is English only.** `language=ar` (or any code but `en`/empty) and `task=translate` answer
+  `400 language_unsupported` / `400 task_unsupported` on that model — by design, see "Parakeet (P11)" below.
+  The app routes non-English audio to Whisper; this worker is the backstop.
+
+## Parakeet (P11 S1a, built 2026-10-29)
+
+**Parakeet TDT 0.6B v2 by NVIDIA — CC-BY-4.0** (`istupakov/parakeet-tdt-0.6b-v2-onnx`, a CUDA/numpy ONNX
+conversion of `nvidia/parakeet-tdt-0.6b-v2`), run **inside this image** through `onnx-asr 0.12.0` +
+`onnxruntime-gpu 1.22.0` (ONNX Runtime's CUDA 12 / cuDNN 9 build, on the base image's own cuBLAS/cuDNN).
+It is the second engine beside faster-whisper and appears as the model id `parakeet-tdt-0.6b-v2` (aliases
+`parakeet-v2`, `parakeet`, the repo id). English only. The Silero VAD (`istupakov/silero-vad-onnx`, MIT,
+2 MB) is downloaded **with** it and is part of "installed": without VAD the model is not considered present.
+
+```bash
+# what this worker will run, and on what
+curl -s -H "X-Worker-Token: $WORKER_TOKEN" http://127.0.0.1:9000/health | python3 -I -c \
+  'import json,sys; print([m for m in json.load(sys.stdin)["models"] if m["engine"] == "parakeet"])'
+# download the provider's file set (fp32 on cuda, int8 on cpu) + the VAD
+curl -s -X POST -H "X-Worker-Token: $WORKER_TOKEN" -H 'content-type: application/json' \
+  -d '{"model_id":"parakeet-tdt-0.6b-v2"}' http://127.0.0.1:9000/download        # 202; 400 unknown, 403 not allowlisted
+# transcribe (English), and the two refusals
+curl -s -H "X-Worker-Token: $WORKER_TOKEN" -F file=@clip.wav -F model=parakeet-tdt-0.6b-v2 \
+  http://127.0.0.1:9000/v1/audio/transcriptions                                  # 200
+curl -s -o /dev/null -w '%{http_code}\n' -H "X-Worker-Token: $WORKER_TOKEN" -F file=@ar.wav \
+  -F model=parakeet-tdt-0.6b-v2 -F language=ar http://127.0.0.1:9000/v1/audio/transcriptions   # 400
+```
+
+**`PARAKEET_PROVIDER`** (compose default `cuda`, from L1's decision 4) picks the file set and the execution
+providers — `cuda` loads **fp32** (2.51 GB, `encoder-model.onnx` + its `.data`) on `CUDAExecutionProvider`
+with the CPU EP as the fallback for unsupported ops; `cpu` loads **int8** (661 MB) on the CPU EP only.
+Measured 2026-10-29 here: fp32/CUDA peaks at **3.7 GB** of VRAM for a command and up to **5.4 GB** on a 900 s
+chunk (that is why a long Parakeet run evicts Whisper first and answers `507 vram_insufficient` with
+`detail: "parakeet_long_audio"` instead of letting CUDA abort); `int8`/CPU uses **no VRAM at all**, lives in
+its own single-slot cache and its own lock (`_parakeet_lock`), so an English dictation command answers while
+a Large-v3 meeting chunk is still running.
+
+**Two findings from building this stage — do not "simplify" them away:**
+
+1. **VAD is mandatory, and it must be fed short windows.** Without Silero, onnx-asr's TDT decoder silently
+   returns an **empty** transcript (no exception, no warning) on most inputs from ~4 s up — int8 *and* fp32.
+   Merging past 100 ms of silence (the Whisper path's 500 ms) therefore makes it worse, not better: a 5 s
+   clip became one 3.7 s segment and decoded to 0 characters.
+2. **`batch_size=1` is a correctness setting.** onnx-asr decodes up to 8 VAD segments in one padded batch by
+   default; on this model that both **drops** segments (10 s clip: 48 chars batched vs 69 one at a time) and
+   **changes** text of segments it does return. One 900 s chunk = 238 segments, 14,897 chars, **17.3 s wall
+   (52× realtime)** at batch 1 on fp32/CUDA — above the 15× bar with margin. A segment that still decodes to
+   nothing is retried in halves (down to ~1 s) before it is treated as silence.
+
+The **download allowlist must contain both repos** — `istupakov/parakeet-tdt-0.6b-v2-onnx` **and**
+`istupakov/silero-vad-onnx` — or `POST /download` answers `403` (the compose default lists both). Nothing is
+baked: the weights download at runtime into `./models`, like Whisper's. Rebuilding this worker grows the
+image by **+0.88 GB** (6.12 → 7.01 GB), owner-approved.
 
 ## Built-in text model (#44, stages 1–2)
 
@@ -526,7 +578,9 @@ docker stop text-stage2-check
 - `docker-compose.yaml` — service definition (GPU, port 9000, healthcheck)
 - `Dockerfile.api` — derived image: base `whisper-asr:cuda` + fastapi/uvicorn + the llama.cpp wheel
 - `server.py` — the API (bind-mounted read-only into the container)
-- `models.py`, `modelcache.py`, `downloader.py` — Whisper models: registry, LRU cache + VRAM pre-flight, downloads
+- `models.py`, `modelcache.py`, `downloader.py` — the model registry (engine, languages, licence, file sets),
+  the LRU cache + VRAM pre-flight (and the CPU-only slot for Parakeet), and downloads
+- `parakeet.py` — the Parakeet engine (onnx-asr): load/unload, VAD + segments, the empty-decode retry (P11)
 - `textmodels.py`, `textruntime.py`, `textdownloader.py` — text-model registry, VRAM policy, llama.cpp
   runtime (load/generate/unload/idle) and the sha256-verified downloader (#44)
 - `static/` — this worker's own dashboard at `/` (plain HTML/CSS/JS, no build step): live statistics only —

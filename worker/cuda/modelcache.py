@@ -1,15 +1,21 @@
-"""Loaded faster-whisper models for the CUDA worker: LRU, idle unload and a VRAM pre-flight.
+"""Loaded models for the CUDA worker: LRU, idle unload and a VRAM pre-flight.
 
-One GPU, so `ModelCache.gpu` is the process-wide lock: every load and every inference holds it, which
-keeps two models from being loaded or run at the same time. `_meta` only guards the dict, so `/health`
-stays answerable while a model loads.
+Two engines (`models.engine()`), two kinds of memory:
 
-Capacity: `max_loaded` models stay resident and a load always evicts the LRU *before* it starts, so the
-owner's rule "never two CUDA models at once" (`WHISPER_MAX_LOADED=1`) also holds during the load itself.
+* **GPU models** (Whisper, and Parakeet when `PARAKEET_PROVIDER=cuda`) share `self.gpu`, the process-wide
+  lock: every load and every inference holds it, which keeps two models from being loaded or run at the
+  same time. `_meta` only guards the dicts, so `/health` stays answerable while a model loads. Capacity:
+  `max_loaded` models stay resident and a load always evicts the LRU *before* it starts, so the owner's
+  rule "never two CUDA models at once" (`WHISPER_MAX_LOADED=1`) also holds during the load itself.
+* **CPU models** (Parakeet on the CPU provider) hold RAM, not VRAM. They live in their own single-slot
+  `_cpu_cache` behind their own lock (`self.cpu`) and are invisible to everything that describes the card:
+  never in `loaded_models`/`loaded_bytes`, never a victim of the pre-flight, never evicting Whisper — and
+  never waiting behind a Whisper chunk, which is what makes an English dictation command answer while a
+  meeting chunk is still running.
 
-Sizing: faster-whisper's weights plus a CUDA context / ctranslate2 workspace. Before a load we ask
-`nvidia-smi` for the free VRAM, evict the least recently used model when it is short, and only then
-raise `VRAMInsufficient` (HTTP 507) instead of letting CUDA abort the process.
+Sizing: Whisper's weights plus a CUDA context / ctranslate2 workspace; Parakeet's measured fp32 peaks.
+Before a load we ask `nvidia-smi` for the free VRAM, evict the least recently used model when it is short,
+and only then raise `VRAMInsufficient` (HTTP 507) instead of letting CUDA abort the process.
 """
 import gc
 import logging
@@ -23,11 +29,18 @@ from datetime import datetime, timezone
 from faster_whisper import WhisperModel
 
 import models
+import parakeet
 
 log = logging.getLogger("asr-api.models")
 
 VRAM_OVERHEAD_MB = 900          # CUDA context + ctranslate2 workspace on top of the weights
 MB = 1024 * 1024
+# Parakeet's own peaks, measured in L1 with `nvidia-smi` on the owner's 8,188 MB card: fp32 on the CUDA
+# EP peaked at 3,767 MiB for a 5 s clip and 5,361 MiB for a 900 s one. The second figure is why a long
+# Parakeet run is planned apart from a command: next to a resident large-v3 the same clip OOMed at 7,663.
+PARAKEET_CUDA_MB = 3_800
+PARAKEET_LONG_MB = 5_450
+PARAKEET_LONG_AUDIO_S = 120.0
 # Load failures that mean "the GPU could not take this model" rather than "the model files are wrong".
 _CUDA_MARKERS = ("cuda", "cublas", "cudnn", "cufft", "curand", "nccl", "out of memory", "out-of-memory",
                  "device-side", "no kernel image", "invalid device")
@@ -74,34 +87,57 @@ is_cuda_error = _is_cuda_error
 
 
 class ModelCache:
-    """Up to `max_loaded` models stay loaded (LRU), each unloaded after `idle_unload_min` idle minutes."""
+    """Up to `max_loaded` GPU models (LRU), each unloaded after `idle_unload_min` idle minutes, plus one
+    CPU model in `_cpu_cache` (see the module docstring)."""
 
     def __init__(self, gpu_lock: threading.Lock, device: str, compute_type: str,
                  max_loaded: int = 1, idle_unload_min: float = 5.0,
-                 loader=None, free_mb=None, sibling_unload=None):
+                 loader=None, free_mb=None, sibling_unload=None,
+                 cpu_lock=None, parakeet_loader=None):
         self.gpu = gpu_lock
         self.device = device
         self.compute_type = compute_type
         self.max_loaded = max(1, int(max_loaded))
         self.idle_unload_min = float(idle_unload_min)
         self._meta = threading.Lock()
-        self._cache: "OrderedDict[str, WhisperModel]" = OrderedDict()   # least recently used first
+        self._cache: "OrderedDict[str, object]" = OrderedDict()        # VRAM, least recently used first
+        self._cpu_cache: "OrderedDict[str, object]" = OrderedDict()    # RAM, one slot, never a victim
         self._used: dict[str, float] = {}
         self._load_ms: dict[str, int] = {}     # GS-2: each model's last load time (GPU sharing's reload hint)
         self._loader = loader or self._load
+        self._parakeet_loader = parakeet_loader or self._load_parakeet
         self._free_mb = free_mb or free_vram_mb
         # A model outside this cache that also holds VRAM and may be dropped when Whisper does not fit (the
         # built-in clean-up model, #44). It must **not** take `gpu`: the pre-flight already holds it, and a
         # sibling that re-acquired the same lock would deadlock. Returns True when it really released a model.
         self._sibling_unload = sibling_unload
+        # The lock that owns a CPU model's inference (`server._parakeet_lock`). Defaults to a private one so
+        # a cache built in a test still serialises its CPU model instead of sharing it with nothing.
+        self.cpu = cpu_lock or threading.Lock()
         self.started = time.time()
 
     # ---------------------------------------------------------------- loading
     def _load(self, path: str) -> WhisperModel:
         return WhisperModel(path, device=self.device, compute_type=self.compute_type)
 
-    def need_mb(self, model_id: str) -> int:
-        """Weights plus the CUDA context: what a load needs free before it starts."""
+    def _load_parakeet(self, path: str):
+        """onnx-asr engine for the files at `path`; the VAD comes from its own cache folder."""
+        return parakeet.ParakeetEngine(path, models.parakeet_provider(),
+                                       vad_path=models.vad_snapshot()).load()
+
+    def need_mb(self, model_id: str, audio_s: float | None = None) -> int:
+        """What a load (or a run of `audio_s` seconds) needs free before it starts.
+
+        Whisper: weights plus the CUDA context. Parakeet: **0** on the CPU provider (it holds RAM instead),
+        L1's measured fp32 peak on CUDA — 3,800 MB for a normal clip, 5,450 MB for long audio, which is the
+        case that OOMed beside a resident large-v3 and therefore has to plan for the whole card.
+        """
+        if models.engine(model_id) == "parakeet":
+            if models.runs_on_cpu(model_id):
+                return 0
+            if audio_s is not None and audio_s > PARAKEET_LONG_AUDIO_S:
+                return PARAKEET_LONG_MB
+            return PARAKEET_CUDA_MB
         weights = models.weights_bytes(model_id) or 0
         return int(weights / MB) + VRAM_OVERHEAD_MB
 
@@ -109,6 +145,20 @@ class ModelCache:
         """How long the last load of `model_id` took in this process (None before the first one)."""
         with self._meta:
             return self._load_ms.get(model_id)
+
+    def is_loaded(self, model_id: str) -> bool:
+        """Resident either way: in VRAM or (Parakeet on the CPU) in RAM."""
+        with self._meta:
+            return model_id in self._cache or model_id in self._cpu_cache
+
+    def loaded_ids(self) -> list[str]:
+        """Every resident model: the VRAM ones first, then the CPU ones.
+
+        `stats()["loaded_models"]` deliberately stays VRAM-only (what the card holds, what the 507 names);
+        a row's `loaded` is this list.
+        """
+        with self._meta:
+            return [*self._cache, *self._cpu_cache]
 
     def holders(self) -> list[dict]:
         """The models currently holding VRAM, largest first (for the 507 body)."""
@@ -140,15 +190,16 @@ class ModelCache:
             log.info("max_loaded=%d reached; unloading %s before loading %s", self.max_loaded, victim, incoming)
             self.unload(victim, f"LRU (max {self.max_loaded} loaded, making room for {incoming})")
 
-    def _make_room(self, model_id: str) -> None:
-        """Free-VRAM pre-flight: evict LRU models until `model_id` fits, or raise 507. Caller holds `gpu`.
+    def _ensure_free(self, need: int, keep: str, detail: str | None = None) -> None:
+        """Free-VRAM pre-flight: evict LRU models until `need` MB is free, or raise 507. Caller holds `gpu`.
 
         When this cache has nothing left to drop, the optional `sibling_unload` gets **one** chance to free
         the other model on the card (the built-in clean-up model). It is the defensive half of the swap: a
         transcription path that forgot to release the sibling proactively still cannot OOM because of it.
         A sibling that frees nothing (or raises) leaves the honest 507 in place.
         """
-        need = self.need_mb(model_id)
+        if need <= 0:                          # a CPU model: nothing on the card is involved
+            return
         tried_sibling = False
         while True:
             free = self._free_mb()
@@ -156,9 +207,9 @@ class ModelCache:
                 return
             if free >= need:
                 return
-            victim = self._lru_victim(model_id)
+            victim = self._lru_victim(keep)
             if victim is not None:
-                log.info("vram: %d MB free, %d MB needed for %s; unloading %s", free, need, model_id, victim)
+                log.info("vram: %d MB free, %d MB needed for %s; unloading %s", free, need, keep, victim)
                 self.unload(victim, "vram pre-flight")
                 continue
             if not tried_sibling and self._sibling_unload is not None:
@@ -170,29 +221,44 @@ class ModelCache:
                     freed = False
                 if freed:
                     log.info("vram: %d MB free, %d MB needed for %s; the sibling was unloaded",
-                             free, need, model_id)
+                             free, need, keep)
                     continue
-            raise VRAMInsufficient(need, free, self.holders())
+            raise VRAMInsufficient(need, free, self.holders(), detail=detail)
 
-    def acquire(self, model_id: str) -> WhisperModel:
-        """The loaded model, loading it first if needed. Caller must hold `self.gpu`."""
+    def acquire(self, model_id: str, audio_s: float | None = None):
+        """The loaded model, loading it first if needed.
+
+        Caller must hold `self.gpu` for a GPU model, or `self.cpu` for a CPU one (`models.runs_on_cpu`): the
+        two locks are disjoint, so an English command on the CPU provider never waits for a Whisper chunk.
+        `audio_s` is the clip's length when the caller knows it before loading (Parakeet's long-audio case).
+        """
+        if models.runs_on_cpu(model_id):
+            return self._acquire_cpu(model_id)
+
         with self._meta:
             wm = self._cache.get(model_id)
             if wm is not None:
                 self._cache.move_to_end(model_id)
                 self._used[model_id] = time.time()
-                return wm
+            else:
+                wm = None
+        if wm is not None:
+            # Resident, but a long clip needs more of the card than the load did: reserve the difference.
+            extra = self.need_mb(model_id, audio_s) - self.need_mb(model_id)
+            self._ensure_free(extra, model_id, self._detail(model_id, audio_s))
+            return wm
 
         path = models.snapshot(model_id)
         if path is None:
             raise models.NotInstalled(model_id)
 
-        need = self.need_mb(model_id)
+        need = self.need_mb(model_id, audio_s)
+        detail = self._detail(model_id, audio_s)
         self._evict_for_capacity(model_id)      # a slot first: never load next to a model we must drop anyway
-        self._make_room(model_id)
+        self._ensure_free(need, model_id, detail)
         t0 = time.time()
         try:
-            wm = self._loader(str(path))
+            wm = self._loader_for(model_id)(str(path))
         except Exception as exc:  # noqa: BLE001 - a CUDA failure must become a 507, not a dead worker
             gc.collect()
             if not _is_cuda_error(exc):
@@ -210,29 +276,87 @@ class ModelCache:
             self._used[model_id] = time.time()
         return wm
 
+    def _loader_for(self, model_id: str):
+        """The injected/default loader for this model's engine (the test seam is Whisper's)."""
+        return self._parakeet_loader if models.engine(model_id) == "parakeet" else self._loader
+
+    @staticmethod
+    def _detail(model_id: str, audio_s: float | None) -> str | None:
+        """The 507's `detail`: names the one case where the card's whole budget was the reason."""
+        if models.engine(model_id) == "parakeet" and not models.runs_on_cpu(model_id) \
+                and audio_s is not None and audio_s > PARAKEET_LONG_AUDIO_S:
+            return "parakeet_long_audio"
+        return None
+
+    def _acquire_cpu(self, model_id: str):
+        """The CPU model, loading it first if needed. Caller holds `self.cpu`; no VRAM is involved."""
+        with self._meta:
+            model = self._cpu_cache.get(model_id)
+            if model is not None:
+                self._cpu_cache.move_to_end(model_id)
+                self._used[model_id] = time.time()
+                return model
+
+        path = models.snapshot(model_id)
+        if path is None:
+            raise models.NotInstalled(model_id)
+        t0 = time.time()
+        model = self._parakeet_loader(str(path))      # a CPU model is always Parakeet (models.runs_on_cpu)
+        elapsed = time.time() - t0
+        # One slot: the previous CPU model is dropped before the new one is published, so RAM never holds
+        # two copies and `_used` never describes a model that is gone.
+        for stale in [mid for mid in self._cpu_cache if mid != model_id]:
+            self.unload(stale, f"replaced by {model_id} (one CPU slot)")
+        with self._meta:
+            self._load_ms[model_id] = int(elapsed * 1000)
+            self._cpu_cache[model_id] = model
+            self._cpu_cache.move_to_end(model_id)
+            self._used[model_id] = time.time()
+        log.info("loaded %s (CPU, no VRAM) from %s in %.1fs", model_id, path, elapsed)
+        return model
+
     # ---------------------------------------------------------------- unloading
     def unload(self, model_id: str | None = None, reason: str = "requested") -> bool:
-        """Drop one model, or all of them. Caller must hold `gpu` (or hold nothing, when idle)."""
+        """Drop one model, or all of them. Caller must hold the model's own lock (or hold nothing, when idle).
+
+        An engine that owns sessions (`ParakeetEngine`) is told to drop them here: dropping our reference
+        alone would leave the ORT sessions (and the CUDA arena they hold) alive until gc runs.
+        """
         with self._meta:
             ids = [mid for mid in self._cache if model_id in (None, mid)]
-            for mid in ids:
-                self._cache.pop(mid, None)
+            dropped = [self._cache.pop(mid) for mid in ids]
+            cpu_ids = [mid for mid in self._cpu_cache if model_id in (None, mid)]
+            dropped += [self._cpu_cache.pop(mid) for mid in cpu_ids]
+            for mid in [*ids, *cpu_ids]:
                 self._used.pop(mid, None)
+        ids += cpu_ids
         if not ids:
             return False
-        gc.collect()                               # ctranslate2 releases the CUDA buffers on destruction
+        for model in dropped:
+            release = getattr(model, "unload", None)
+            if callable(release):
+                try:
+                    release()
+                except Exception:  # noqa: BLE001 - a broken teardown must not keep the slot
+                    log.exception("unloading %s: the engine's own teardown failed", model_id)
+        gc.collect()                               # ctranslate2/ORT release their device buffers on destruction
         log.info("unloaded %s (%s)", ", ".join(ids), reason)
         return True
 
     def maybe_idle_unload(self) -> list[str]:
-        """Unload models idle for `idle_unload_min`; skipped while a request holds the GPU."""
+        """Unload models idle for `idle_unload_min`; skipped while a request holds their lock."""
+        done = self._idle_unload(self._cache, self.gpu)
+        done += self._idle_unload(self._cpu_cache, self.cpu)
+        return done
+
+    def _idle_unload(self, cache: dict, lock: threading.Lock) -> list[str]:
         idle_s = self.idle_unload_min * 60
         now = time.time()
         with self._meta:
-            due = [mid for mid in self._cache if now - self._used.get(mid, now) >= idle_s]
+            due = [mid for mid in cache if now - self._used.get(mid, now) >= idle_s]
         if not due:
             return []
-        if not self.gpu.acquire(blocking=False):
+        if not lock.acquire(blocking=False):
             return []
         done = []
         try:
@@ -243,7 +367,7 @@ class ModelCache:
                 if self.unload(mid, f"idle {(now - self._used.get(mid, now)) / 60:.1f} min"):
                     done.append(mid)
         finally:
-            self.gpu.release()
+            lock.release()
         return done
 
     # ---------------------------------------------------------------- info
@@ -261,6 +385,7 @@ class ModelCache:
         return v
 
     def stats(self) -> dict:
+        """The card's models (`loaded_models`/`loaded_bytes` are VRAM only: see `loaded_ids()`)."""
         with self._meta:
             loaded = list(self._cache)
             last = max(self._used.values()) if self._used else None

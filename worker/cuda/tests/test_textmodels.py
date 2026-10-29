@@ -531,9 +531,9 @@ class HealthBlockTest(unittest.TestCase):
         self.text_root = os.path.join(self.root, "text")
         # whisper models: 3 MB weights = 3 MB of "VRAM", enough to see the subtraction
         self.known = {
-            "large-v3-turbo": ("acme/turbo", "large-v3-turbo", 3 * textmodels.MB,
-                               3 * textmodels.MB),
-            "large-v3": ("acme/large", "large-v3", 5 * textmodels.MB, 5 * textmodels.MB),
+            "large-v3-turbo": models.Model("acme/turbo", "large-v3-turbo", 3 * textmodels.MB,
+                                           3 * textmodels.MB),
+            "large-v3": models.Model("acme/large", "large-v3", 5 * textmodels.MB, 5 * textmodels.MB),
         }
         self.patches = [
             patch.object(models, "MODELS_ROOT", self.root),
@@ -553,7 +553,7 @@ class HealthBlockTest(unittest.TestCase):
         self.addCleanup(server._last_card.update, last_card)
 
     def add_whisper(self, model_id):
-        repo, _name, total, weights = self.known[model_id]
+        repo, _name, total, weights = self.known[model_id][:4]
         folder = Path(models.repo_dir(model_id)) / "snapshots" / "rev1"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "config.json").write_text("{}")
@@ -789,7 +789,8 @@ class HealthBlockTest(unittest.TestCase):
         self.assertEqual(set(row), {"id", "name", "present", "loaded", "size_bytes", "default",
                                     "downloadable", "disk_mb", "can_remove",
                                     "remove_blocked_reason", "remove_reason",     # #48 added these four
-                                    "need_mb", "last_load_ms"})                   # GS-2 added these two
+                                    "need_mb", "last_load_ms",                    # GS-2 added these two
+                                    "engine", "languages", "licence"})            # P11 added these three
         self.assertIn("text_model", system)
         self.assertEqual(system["model"], "large-v3-turbo")
 

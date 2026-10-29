@@ -800,6 +800,68 @@ touched, and the next job reloads the model.
   gains `evicted_for_transcription` / `evicted_for_transcription_at`, and a transcription response gains
   `evicted_text_model`; both additive.
 
+## Parakeet (P11 S1a, CUDA worker built 2026-10-29)
+
+The CUDA worker runs **two engines**: faster-whisper (every language) and **Parakeet TDT 0.6B v2** (English
+only, `engine: "parakeet"`). This section is the worker-side contract the app (P11 S2, design #57) is written
+against — additive everywhere: an app that does not know Parakeet sees exactly the payloads it saw before.
+
+**Model id.** `parakeet-tdt-0.6b-v2` (aliases `parakeet-v2`, `parakeet`, `istupakov/parakeet-tdt-0.6b-v2-onnx`).
+Repo `istupakov/parakeet-tdt-0.6b-v2-onnx` (a conversion of `nvidia/parakeet-tdt-0.6b-v2`), licence
+**CC-BY-4.0**, languages `["en"]`. The Silero VAD (`istupakov/silero-vad-onnx`, MIT) is part of the download
+and part of "installed": `present: false` until both are on disk.
+
+**`GET /health` / `GET /api/system` → `models[]`.** Every row gains three keys; only the Parakeet row gains a
+fourth:
+
+```ts
+engine: "whisper" | "parakeet";
+languages: string[] | null;        // null = unrestricted (Whisper), ["en"] = English only
+licence: string | null;            // "mit" (both Whisper rows), "cc-by-4.0" (Parakeet); null = unknown id
+provider?: "cuda" | "cpu";         // Parakeet row only: which file set and execution providers are active
+```
+
+`loaded` stays a per-row boolean and is true for a resident CPU Parakeet too, while `loaded_models` keeps its
+old meaning — the models **holding VRAM** (a CPU Parakeet holds RAM: it is not in that list, not in
+`loaded_bytes`, and never a victim of the 507 pre-flight).
+
+**`POST /v1/audio/transcriptions` and `/v1/audio/translations`.** `model` accepts the Parakeet id. The worker
+is strict where the app routes:
+
+| request (model = Parakeet) | answer |
+|---|---|
+| `language` empty or `en` (any case), `task=transcribe` | `200`, segments with VAD start/end, `language: "en"` |
+| `language` any other code | **`400`** `{"error": {message, type: "invalid_request_error", code: "language_unsupported"}, "code": "language_unsupported", "model"}` |
+| `POST /v1/audio/translations`, or `task=translate` | **`400`** the same shape with `code: "task_unsupported"` |
+
+The code is in `error.code` (this route's usual OpenAI shape) **and** at the top level, so a client may read
+either. Both refusals happen **before** the upload is read: no temp file, no job record, no GPU work. The
+prompt is accepted and ignored (a transducer takes no word list): the app sets `vocab_skipped`.
+A response adds no keys beyond the existing ones (`text`, `task`, `language`, `duration`,
+`processing_seconds`, `model`, `evicted_text_model`, and `served_by_note` when the model fell back).
+
+**`POST /download {model_id: "parakeet-tdt-0.6b-v2"}`** → `202`, and it fetches **both** repos: the model's
+provider file set (`fp32` on `PARAKEET_PROVIDER=cuda`, `int8` on `cpu`, with `allow_patterns` so a 3.17 GB repo
+downloads 2.51 GB or 0.66 GB) and the Silero VAD. `403` unless **both** repos are in
+`WHISPER_DOWNLOAD_ALLOWLIST` (the compose default lists them); `400` unknown id; `409` a download is running.
+`DELETE /models/{id}` deletes the model's own folder (the 2 MB VAD stays: shared, not a row); `POST
+/models/{id}/unload` drops the sessions and gives the VRAM back (measured: 3,756 → 434 MiB).
+
+**VRAM (8 GB card, measured 2026-10-29).** fp32/CUDA: `3,800 MB` for a load, `5,450 MB` when the clip is
+longer than 120 s (a 900 s chunk peaked at 5,361 MiB; beside a resident Large-v3 the same clip OOMed at
+7,663 MiB). A long Parakeet run therefore evicts Whisper (and the built-in text model) first and, when the
+card still cannot take it, answers `507 {"error": "vram_insufficient", "need_mb": 5450, "free_mb": …,
+"holders": […], "detail": "parakeet_long_audio"}`. The `need_mb` row key publishes the 3,800 MB load figure.
+`cpu` provider: `need_mb: 0`, no `nvidia-smi` call, no eviction.
+
+**Two locks.** Whisper and a `cuda` Parakeet serialise on the GPU lock; a **`cpu` Parakeet has its own**
+(`_parakeet_lock`), so an English command answers while a meeting chunk is still running. `/api/system`'s
+`queue` and `/health`'s busy states keep counting GPU work only.
+
+**Not in this stage:** the app's routing (detect → fallback with `model_note`, Compare 409, Live
+`english_only`, the settings, `vocab_skipped` on the job) is P11 S2 on the Mac side; the Mac worker's own
+Parakeet engine is S1b. The DB columns for `model_note`/`vocab_skipped` land with S2.
+
 ## Language detection (decision 2a)
 - With `language=auto` (also when omitted on `/v1`, `/openai/v1` and MCP), the app detects **once per job** before chunking. It uses ~30 s starting
   just before the first speech (leading silence is skipped by RMS), **without the prompt**. Every chunk then runs with that language fixed, and the
