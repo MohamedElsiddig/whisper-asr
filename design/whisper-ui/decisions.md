@@ -610,3 +610,34 @@ Parakeet v2 · Whisper Turbo · Whisper Large-v3 · LFM3-Audio (English only on 
 | 56n | **Conversation proxy (LM Studio)**: a small card under Home Assistant. On/off (off by default), port `10320` (refuses `1234`, the Wording base-URL port, 9000/9001/10200/10201 and listener ports: "That's LM Studio's own port — pick another one (e.g. 10320)."), same allowlist rules + warnings, API key shown once then masked + `Rotate key`, "Uses your LM Studio settings from System → Wording" + read-only base URL, Model `Use the model Home Assistant asks for` / `Always use:` + picker, one GPU line (follows Smart), passed-through list + "Download, delete and settings are never passed through.", switch `Let Home Assistant load and unload models` (off), HA copy block (URL + key), last turns; errors LM Studio down · model not found · 401 count. | M | **approved 2026-10-29** | Owner: "approved for all". |
 
 Recommended order: 56m (decides where 56a lands) → 56a → 56b → 56c → 56d → 56e → 56f → 56h → 56g → 56i → 56j → 56k → 56l → 56n.
+
+## #57 — English fast engines (Parakeet v2 + LFM3-Audio) — approved 2026-10-29
+
+Design only, 2026-10-29: nothing built, committed or written to the live app (captures abort every non-GET request). Spec
+`mockups/p57-english-engines.md`, sheet `mockups/p57-english-engines.html`, prototype `changes/57-english-engines.js`, captures
+`review-out/p57-english-engines/` (2560×1440 + 390×844, 2×, light + dark). Parakeet / LFM3 rows, states and model values are
+**[sample]**; transcript lines masked; laptop rows drawn on the Mac page. Behaviour is fixed by `docs/PARAKEET-PLAN.md` §10 and
+`docs/WYOMING-PLAN.md` §12; the HA engine picker is **56e** (approved) and is only referenced.
+
+| # | Change | Effort | Decision | Owner's note |
+|---|---|---|---|---|
+| 57a | **Model rows**: `Parakeet v2` (`English only` chip, `2.5 GB` / laptop CPU `0.7 GB`, `fastest · English recordings`, `NVIDIA Parakeet TDT 0.6B v2 · CC-BY-4.0`, Download / Unload / Remove as the other rows) and `LFM3-Audio` (`English only` + `LM Studio` chips, `3.3 GB` at 20K, `fast · English · no timestamps`, not loaded / loaded in LM Studio + `Unload` (ours only, #54), no Download/Remove, shown only when LM Studio has it). Laptop: `Runs on [CPU · GPU]` sub-line with the VRAM consequence. | M | **approved 2026-10-29** | Owner: "approved" (as drawn). |
+| 57b | **Job page fallback note**: one neutral strip under the header — `Asked for Parakeet v2 · Arabic detected · transcribed with Large-v3` / `Asked for LFM3-Audio · LM Studio wasn't running · transcribed with Large-v3`; the meta line keeps the model that ran. | S | **approved 2026-10-29** | Owner: "approved" (as drawn). |
+| 57c | **Transcribe → Options picker + English guard**: Model select grouped `Any language` / `English only` (`Parakeet v2 (English only)`, `LFM3-Audio (English only)` (the 220 px select cuts longer labels)); note by language — Auto `English → Parakeet v2 · anything else → Large-v3. Change`, Arabic `Arabic uses Large-v3 — Parakeet v2 is English only.`, English none; summary line follows. | S | **approved 2026-10-29** | Owner: "approved" (as drawn). |
+| 57d | **Default radios + fallback picker**: `Parakeet v2 (English)` in Final and Live; with Parakeet as Final, `Other languages use [Large-v3 ▾]` (`parakeet_fallback_model`); LFM3 not a default. | S | **approved 2026-10-29** | Owner: "approved" (as drawn). |
+| 57e | **Compare B picker**: `Compare with [model ▾]` (installed models except A); Parakeet/LFM3 disabled on a non-English job (`English only — this recording is Arabic`), LFM3 always (`no timestamps — can't be lined up by time`); `Run <model>`. | M | **approved 2026-10-29** | Owner: "approved" (as drawn). |
+| 57f | **Live**: segment gains `Parakeet v2`; disabled unless the language is English (`Parakeet v2: set the language to English to use it live`); leaving English puts Live on Turbo. LFM3 not offered live. | S | **approved 2026-10-29** | Owner: "approved" (as drawn). |
+| 57g | **Dictionary note**: card footer `Whisper models use these words, and LFM3-Audio gets them as spelling hints. Parakeet v2 can't take a word list.`; Parakeet job `Dictionary not used — Parakeet v2 can't take a word list.`; Options names field read-only with the reason. | S | **approved 2026-10-29** | Owner: "approved" (as drawn). |
+| 57h | **Error / empty states**: add-on missing (`make setup-parakeet` + Copy command), not on the worker (`update the worker`), not enough VRAM on GPU (`Run it on the CPU`), LM Studio not running, LFM3 not loaded (`Load`), LFM3 absent (row hidden), picker options greyed with the reason. | S | **approved 2026-10-29** | Owner: "approved" (as drawn). |
+| 57i | **History**: Model column shows `Parakeet v2`, `LFM3-Audio`, `Large-v3` + `fallback from Parakeet v2`; filter adds both + `Fell back to Whisper`. | S | **approved 2026-10-29** | Owner: "approved" (as drawn). |
+| 57j | **Phone 390**: rows reflow (chips wrap under the id), `Runs on` on its own line, notes inside the Options sheet, menus kept inside the viewport; `scrollWidth = 390` in every state. | S | **approved 2026-10-29** | Owner: "approved" (as drawn). |
+| 57k | **API page** (text only): model ids table gains `parakeet-tdt-0.6b-v2 · English only · no prompt`. | S | **approved 2026-10-29** | Owner: "approved" (as drawn). |
+
+Recommended order: 57a → 57c → 57b → 57d → 57g → 57h → 57f → 57e → 57i → 57j → 57k.
+
+
+**Owner, 29 Oct — #57 approved as drawn.** Open questions settled with the drawn option: (1) "Runs on CPU / GPU" is one
+choice on the model row, which a Home Assistant listener may override (56d3); (2) the LFM3 licence line uses the exact
+licence name from Liquid AI's model card — verified at build time, never a placeholder; (3) LFM3 size shown as memory at
+20K context (3.3 GB, owner figure, re-measured in L1b); (4) LFM3 placement as drawn; (5) Parakeet may be the default Live
+model, non-English falls back to Turbo; (6) note strips keep the icon.
