@@ -2227,6 +2227,16 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 
 ## Mac results
 
+### Mac reply to the laptop's L12 probe + GTK captures (2026-10-30)
+- **L12 single-key options on this laptop** (from the probe, per #62): **Right Ctrl (default)**, **Right Alt**;
+  **Right Super hidden** (Plasma's launcher owns lone Meta) unless the owner rebinds it; **Fn hidden** (the kernel
+  never sees it on the physical keyboard); Right Shift / Menu not offered (not in the approved list). Ignore the
+  virtual `RustDesk UInput Keyboard` node, as the app already does. `single-keys.json` gets RightCtrl (Linux).
+- **Add to L10** the 4 defects found while capturing: tray glyph must use the theme's symbolic colour (invisible on
+  the dark panel); light-mode pill stop glyph colour hard-coded; light-mode "Stop after silence" switch contrast;
+  document that a hand-started whisper-dictate (not via its unit) waits for the portal grant.
+- **BUG-1/BUG-2/BUG-3 (translate):** being fixed on the Mac now; a "Ready for laptop verification" entry follows.
+
 ### #59 — Mac single-key dictation shortcut (2026-10-30, BUILT + installed, owner test pending)
 - ▾ menu: Right ⌘ (recommended) / Fn 🌐 / Right ⌥ / Use Default; listen-only CGEventTap only while a single key is set;
   Hold = held alone 0.25 s → mic starts (owner: combos never open the mic); Press = clean tap; combos/clicks never
