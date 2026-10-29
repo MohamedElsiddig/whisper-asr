@@ -231,6 +231,11 @@ finish, retry later.
 
 ### L1 — P11 S0-L: Parakeet spike (S)
 
+> **Image size (owner, 29 Oct):** follow `docs/PARAKEET-PLAN.md` §3.3 "Image-size rules" — CPU int8 uses the plain
+> `onnxruntime` wheel, never a second CUDA runtime, `--no-cache-dir --no-deps` pins, nothing baked, and report the
+> Parakeet layer size from `docker history`. Targets: CPU ≤ +150 MB, GPU ≤ +400 MB over 6.12 GB; above → stop and ask.
+
+
 **Goal.** Settle PARAKEET decision 4 (CPU int8 vs GPU fp32) and the image pins. Measure: ORT CUDA major (cu12 vs
 cu13) vs the base's cuBLAS 12.9 / cuDNN 9; missing libs; image size delta from 6.12 GB; fp32 CUDA VRAM peak alone and
 next to a resident Large-v3; latency int8 CPU vs fp32 CUDA on 3/5/10 s English clips; ×realtime on a 15-min chunk
@@ -294,6 +299,11 @@ verdict is within 10 % of a threshold; the live worker gets a request during the
 ---
 
 ### L2 — P11 S1a: CUDA Parakeet engine (M)
+
+> **Image size (owner, 29 Oct):** follow `docs/PARAKEET-PLAN.md` §3.3 "Image-size rules" — CPU int8 uses the plain
+> `onnxruntime` wheel, never a second CUDA runtime, `--no-cache-dir --no-deps` pins, nothing baked, and report the
+> Parakeet layer size from `docker history`. Targets: CPU ≤ +150 MB, GPU ≤ +400 MB over 6.12 GB; above → stop and ask.
+
 
 **Goal.** `parakeet-tdt-0.6b-v2` selectable in the CUDA worker: own CPU-Parakeet lock; strict
 `400 language_unsupported` / `task_unsupported`; `/health` rows gain `engine`, `languages`, `licence`, `provider`;

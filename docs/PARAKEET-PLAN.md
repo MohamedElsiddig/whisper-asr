@@ -186,6 +186,21 @@ Owner rule: never install on the host, and use only the existing env. P8 G3 appr
 
 ### 3.3 Laptop: the CUDA worker image
 
+**Image-size rules for Parakeet (owner, 29 Oct — keep the slim image slim; lessons from the #50 S4 shrink 10.48 → 6.12 GB):**
+1. **CPU int8 (the expected decision 4) installs the plain `onnxruntime` CPU wheel (~15–20 MB), not `onnxruntime-gpu`
+   (~256 MB + CUDA libs).** Only if S0-L picks GPU fp32 does `onnxruntime-gpu` come in.
+2. **Never bundle a second CUDA runtime.** If GPU is chosen, the ORT build must link the base's existing cuBLAS 12.9 /
+   cuDNN 9 (check `NEEDED` sonames); add only the small missing `nvidia-*-cu12` libs (like `cudart`/NCCL for llama.cpp),
+   never a wheel that ships its own CUDA. A CUDA-13 ORT (≈ +1 GB duplicate libs) is a stop-and-ask.
+3. **`pip install --no-cache-dir --no-deps` with explicit pins** for `onnx-asr` and its real runtime deps (numpy is
+   already in the venv; no torch, no NeMo, no extras), into the existing venv — one layer, no leftover wheel files
+   (install straight from the wheel, don't `COPY` it into the final stage first).
+4. **Nothing baked:** Parakeet weights (int8 ≈ 650 MB) and the Silero VAD download at runtime into `/models`, like Whisper;
+   `scripts/check_build_context.py` must still pass.
+5. **Measure and report** with `docker image inspect -f '{{.Size}}'` and `docker history --no-trunc` (the Parakeet layer
+   alone). **Targets: CPU path ≤ +150 MB over 6.12 GB; GPU path ≤ +400 MB.** Over that → stop and ask the owner.
+
+
 - `Dockerfile.api` stage 2 adds `onnx-asr==0.12.0` and `onnxruntime-gpu==<pin from S0-L>`. If S0-L shows they are
   needed, it also adds `nvidia-cufft-cu12`/`nvidia-curand-cu12` and the matching `LD_LIBRARY_PATH` entries.
 - **CUDA major:** a CUDA-12 ORT build that sits on the base's cuBLAS 12.9 / cuDNN 9.27 wheels. Rejected: a CUDA-13
