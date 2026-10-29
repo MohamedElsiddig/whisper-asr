@@ -110,17 +110,20 @@ def one_load(model: str, extra: dict, idle_mib: int | None) -> dict:
     # an unchanged VRAM number could mean "the option costs nothing" or "the option was ignored".
     payload = route_probe.load_model(model, {**extra, "echo_load_config": True})
     instance = payload.get("instance_id") or payload.get("id")
-    applied = compact(echoed_config(payload))
     record: dict = {
         "load_seconds": payload.get("load_time_seconds"),
-        "load_config": applied,
-        "load_config_keys": sorted(applied.keys()),
+        "load_config": {},
+        "load_config_keys": [],
         "vram_mib": None,
         "vram_delta_mib": None,
         "samples": 0,
         "idle_mib": idle_mib,
     }
     try:
+        # Inside the `try`: anything that raises here must still unload by id in the `finally`.
+        applied = compact(echoed_config(payload))
+        record["load_config"] = applied
+        record["load_config_keys"] = sorted(applied.keys())
         mib, samples = peak_mib()
         record["vram_mib"] = mib
         record["samples"] = samples

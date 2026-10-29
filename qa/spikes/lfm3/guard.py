@@ -11,7 +11,10 @@ What it asserts (all five, in this order, cheap reads only):
    A model we did not load is never unloaded; we just stop.
 2. **The model under test exists** — the key from `--expect-model` (default `lfm3-audio-2b`).
 3. **The worker is idle** — `GET {WORKER_STATS_URL}/api/stats` (`X-Worker-Token`): `active` is null
-   and `queue` is empty. This is what keeps a Whisper transcription from starting under us.
+   and `queue` is zero. This is what keeps a Whisper transcription from starting under us. The
+   worker reports `queue` as an **int count** (`worker/cuda/server.py`), not a list, so the count is
+   normalised by `queued_count()` (which also accepts a list shape) — reading it as a list used to
+   raise `TypeError` exactly when a job was queued.
 4. **The app has nothing running** — `GET {APP_URL}/api/jobs?status=running|queued` both return
    no items.
 5. **The card is free** — `nvidia-smi --query-gpu=memory.used` is at most `--max-mib` (400).
@@ -27,6 +30,7 @@ model file name, no transcript text. Progress goes to stderr.
 
 Exit: **0** all five hold, **4** at least one does not (the JSON says which, and the caller must
 stop), **64** usage/environment. `check()` is importable: `load_sweep.py` reuses it between loads.
+`--self-check` exercises `queued_count()` on fake `/api/stats` payloads and touches nothing.
 """
 
 from __future__ import annotations
@@ -89,6 +93,21 @@ def gpu_used_mib() -> int | None:
         if line.isdigit():
             values.append(int(line))
     return max(values) if values else None
+
+
+def queued_count(queue: object) -> int:
+    """How many jobs the worker says are queued, from either `/api/stats` shape.
+
+    The CUDA worker reports `queue` as an **int count**; an earlier shape was a list. Treating the
+    int as a list raised `TypeError` precisely when a job was queued, i.e. the guard crashed instead
+    of aborting with `worker_queue_not_empty`.
+    """
+    if isinstance(queue, int):
+        return queue
+    try:
+        return len(queue or [])
+    except TypeError:  # an unexpected scalar: "something is there" still means busy
+        return 1 if queue else 0
 
 
 def root() -> str:
@@ -156,11 +175,11 @@ def check(
             else:
                 active = stats.get("active")
                 report["worker_active"] = bool(active)
-                queue = stats.get("queue") or []
-                report["worker_queue"] = len(queue)
+                queued = queued_count(stats.get("queue"))
+                report["worker_queue"] = queued
                 if active:
                     violations.append("worker_busy")
-                if queue:
+                if queued:
                     violations.append("worker_queue_not_empty")
         except (OSError, ValueError) as error:
             violations.append(f"worker_unreachable:{type(error).__name__}")
@@ -189,13 +208,44 @@ def check(
     return report
 
 
+# Fake `/api/stats` payloads -> expected queued count. No network, no box, no env.
+SELF_CHECK_QUEUES: tuple[tuple[str, object, int], ...] = (
+    ("int_zero", 0, 0),
+    ("int_queued", 2, 2),
+    ("list_empty", [], 0),
+    ("list_queued", [{"id": "a"}, {"id": "b"}], 2),
+    ("null", None, 0),
+    ("absent", Ellipsis, 0),
+)
+
+
+def self_check() -> int:
+    """Exercise `queued_count()` on the shapes `/api/stats` has used. Prints one JSON line."""
+    cases = []
+    failed = []
+    for name, queue, expected in SELF_CHECK_QUEUES:
+        stats = {} if queue is Ellipsis else {"queue": queue}
+        got = queued_count(stats.get("queue"))
+        ok = got == expected
+        cases.append({"case": name, "expected": expected, "got": got, "ok": ok})
+        if not ok:
+            failed.append(name)
+    print(json.dumps({"self_check": not failed, "cases": cases, "failed": failed}, sort_keys=True))
+    return 0 if not failed else 1
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(add_help=True)
     parser.add_argument("--expect-model", default=DEFAULT_MODEL)
     parser.add_argument("--max-mib", type=int, default=DEFAULT_MAX_MIB)
     parser.add_argument("--allow-loaded", action="store_true",
                         help="only assert `model_present` (used between a sweep's load and unload)")
+    parser.add_argument("--self-check", action="store_true",
+                        help="test queued_count() on fake stats payloads; contacts nothing")
     args = parser.parse_args(argv)
+
+    if args.self_check:
+        return self_check()
 
     report = check(expect_model=args.expect_model, max_mib=args.max_mib,
                    require_empty_box=not args.allow_loaded)

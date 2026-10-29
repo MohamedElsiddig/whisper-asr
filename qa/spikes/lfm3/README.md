@@ -38,6 +38,7 @@ export WORKER_STATS_URL=http://127.0.0.1:9000                   # the CUDA worke
 export APP_URL=http://127.0.0.1:8010
 
 python3 -I guard.py                       # 0 = go, 4 = abort (do not run a phase)
+python3 -I guard.py --self-check          # offline: the /api/stats queue shapes; touches nothing
 docker run --rm --network none \
   -v ~/lfm3-spike:/spike -v ~/lfm3-spike/in:/src:ro -v "$PWD/qa/spikes/lfm3":/tools:ro \
   --entrypoint /bin/sh whisper-asr-app:latest /tools/clips.sh \
@@ -52,14 +53,17 @@ no published port, no `--network host`, `--rm` only, no image built.
 ## Guarantees the scripts enforce
 
 * **`guard.py` before every phase and between phases.** LM Studio `0` loaded instances and the
-  model under test present; worker `/api/stats` `active` empty **and** `queue` empty; app
+  model under test present; worker `/api/stats` `active` empty **and** `queue` zero (the worker
+  reports `queue` as an int count, not a list — `queued_count()` accepts both); app
   `/api/jobs?status=running|queued` both empty; `nvidia-smi memory.used` ≤ 400 MiB. Anything else
   → exit **4** and the phase does not run. An unverifiable precondition (missing env, unreachable
   service) is a violation, never a silent pass.
 * **Residency.** Load only when the box is empty, keep the returned `instance_id`, unload **by
   that id** in a `finally`. Never unload by model name, never unload an instance we did not load,
   never touch a model the owner loaded himself.
-* **`ttl: 300` on every inference request**, so a JIT-loaded model cannot outlive the run.
+* **`ttl: 300` on every OpenAI-compatible inference request**, so a JIT-loaded model cannot outlive
+  the run. The native `/api/v1/chat` route **rejects `ttl`** (`Unrecognized key(s) in object: 'ttl'`),
+  so native calls rely on the explicit unload instead (`replay/rejections.json`, `g1`).
 * **Foreign activity stops the run**: before every attempt and every sweep load, the only loaded
   instance must be ours and the worker must still be idle; otherwise unload ours and exit **5**.
 * **Re-check the box after any ad-hoc probe.** LM Studio JIT-loads the model *before* it validates
@@ -144,11 +148,18 @@ Mac's LFM3 engine (`MR`) and any app/web/worker code are out of scope here.
 ## Result (measured 2026-10-29)
 
 **There is no audio input path in this LM Studio.** Every shape in the table above is refused
-before inference (see `replay/rejections.json` for the exact requests, statuses and messages), the
-box has no `/v1/audio/transcriptions` route, and its media pipeline only decodes images
-(`'url' field must be a base64 encoded image`). `/api/v0/models` classifies `lfm3-audio-2b` as
+before inference (see `replay/rejections.json` for the exact requests, statuses and messages) and
+the box has no `/v1/audio/transcriptions` route. `/api/v0/models` classifies `lfm3-audio-2b` as
 `type: vlm, arch: lfm3` — vision. The model's own chat template *does* carry `<|audio|>` for
 audio-typed parts, so the block is LM Studio's request schema, not the model.
+
+**Images do not work on this box either, but that is a separate verdict.** A valid PNG behind
+`image_url` passes the schema and is then refused by the **engine** (`image input is not supported —
+hint: … you may need to provide the mmproj`), i.e. the model is loaded without its multimodal
+projector — recorded as `engine_image_unsupported` (`f2`) in `replay/rejections.json`. It is **not**
+the audio verdict and it does not open a retry path: audio is refused one layer **earlier**, by the
+request schema (`content` parts must be `text` or `image_url`; the native union is `text|image`),
+before any projector is consulted, so fitting an mmproj cannot make LM Studio accept audio.
 
 The trap this spike was built for is real: a **text-only** request to the same endpoint answers
 `200` with text on this model, so "200 + words" would have looked like a working transcription
@@ -157,7 +168,9 @@ route. Only the audio part is rejected.
 Load cost on the 8 GB card (`nvidia-smi`, idle 266 MiB): 8192 context → 3327 MiB total
 (+3061), 20480 → 3483 MiB (+3217); `flash_attention` and `offload_kv_cache_to_gpu` default to
 `true` on this version, so the only knob that moved was `eval_batch_size` (2048 → 512, 0 MiB), and
-the default 128000 context → 4849 MiB. The owner's ~3.3 GB at 20k is the **total**, not an extra
-option. Numbers, not conclusions, live in `replay/rejections.json`.
+the default 128000 context → ≈4,850 MiB (one observation each, not part of the sweep table: see
+`load_sweep.default_context_load` in `replay/rejections.json` for the method and the two reads). The
+owner's ~3.3 GB at 20k is the **total**, not an extra option. Numbers, not conclusions, live in
+`replay/rejections.json`.
 
 LFM3 is therefore parked as the plan says: stop and ask the owner.

@@ -202,6 +202,18 @@
   "for_the_mac_fake_lm_studio": "Refuse audio exactly like the real box: an OpenAI-compatible content part other than text/image_url is HTTP 400 {\"error\": \"Invalid 'content': 'content' objects must have a 'type' field that is either 'text' or 'image_url'.\"}; the native /api/v1/chat content union is text|image (HTTP 400 invalid_request/invalid_union, param input); a WAV behind image_url is HTTP 400 \"'url' field must be a base64 encoded image.\"; POST /v1/audio/transcriptions is not a route (HTTP 415 \"Unsupported Media Type. POST requests must use 'application/json'\"). Do not build an audio path against LM Studio.",
   "load_sweep": {
     "baseline_mib": 266,
+    "default_context_load": {
+      "context_length": 128000,
+      "idle_mib": 266,
+      "observations_mib": [
+        {"mib": 4849, "source": "bare default load, peak nvidia-smi memory.used while loaded"},
+        {"mib": 4853, "source": "JIT-load probe: an OpenAI-compat body refused with 400 still left a 128 K instance loaded; read from nvidia-smi"}
+      ],
+      "peak_mib_approx": 4850,
+      "method": "POST /api/v1/models/load with no context_length (bare defaults; echo_load_config confirmed context_length 128000, parallel 4) on an empty box at 266 MiB, then peak `nvidia-smi --query-gpu=memory.used` while the instance is loaded, unloaded by instance_id. Single observation each, not the sweep's 3 s sampler, so +/- a few MiB.",
+      "reading": "The default 128 K context costs ~4.85 GiB, i.e. ~1.5 GiB more than 20480. The two figures in circulation (4849 / 4853) are two reads of the same default-context load class (a bare load and a JIT-loaded instance), ~4 MiB apart from sampling noise - not two different configurations.",
+      "sweep_table": false
+    },
     "context_summary": {
       "20480": {
         "max_delta_mib": 3217,
@@ -325,10 +337,48 @@
   },
   "machine": "laptop, 8 GB card, LM Studio on the LAN box",
   "measured": "2026-10-29",
+  "non_audio_rejections": [
+    {
+      "id": "g1",
+      "label": "native_rejects_ttl",
+      "method": "POST",
+      "path": "/api/v1/chat",
+      "request_shape": "{\"model\": \"<model>\", \"ttl\": 300, \"input\": \"ping\"}",
+      "status": 400,
+      "error_type": "invalid_request",
+      "error_code": "unknown_key",
+      "error_message": "Unrecognized key(s) in object: 'ttl'",
+      "control": {
+        "request_shape": "the byte-identical body with the \"ttl\" key removed",
+        "status": 200,
+        "loaded_after": 1
+      },
+      "loaded_after": 0,
+      "reading": "Only the OpenAI-compatible layer accepts ttl; the native route refuses it, so a native call must rely on an explicit unload by instance_id. This route also validates before it loads (0 loaded after the 400, 1 after the byte-identical 200), unlike the OpenAI-compat path."
+    },
+    {
+      "id": "f2",
+      "label": "engine_image_unsupported",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "request_shape": "{\"model\": \"<model>\", \"ttl\": 300, \"messages\": [{\"role\": \"user\", \"content\": [{\"type\": \"text\", \"text\": \"Describe this image.\"}, {\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,<b64>\"}}]}], \"max_tokens\": 64}",
+      "image": {
+        "format": "png",
+        "bytes": 73,
+        "size": "2x2",
+        "valid": true
+      },
+      "status": 400,
+      "error_type": "error_string",
+      "error_message": "Engine protocol predict request returned 500: … image input is not supported - hint: if this is unexpected, you may need to provide the mmproj",
+      "reading": "A valid PNG passes the request schema and is then refused by the engine, i.e. this box has no multimodal projector configured for the model. Contrast f1, where a WAV behind image_url is refused earlier, by the schema itself. This is NOT the audio verdict: audio never reaches the engine at all, it is rejected one layer earlier by the request schema (content parts must be text or image_url), so no projector can make LM Studio accept audio. The refusal text is a console observation; it was printed, not captured to a file."
+    }
+  ],
   "notes": [
     "LM Studio reports lfm3-audio-2b as type vlm, arch lfm3 (/api/v0/models) - vision, not audio.",
     "The model's own chat template (echoed by echo_load_config) DOES carry <|audio|> tags for content parts typed audio/audio_url/input_audio, so the model could take audio; the server's request schema cannot deliver it.",
-    "LM Studio JIT-loads the model BEFORE validating the body: a rejected (400) request can still leave an instance loaded. The box must be re-checked and our instance unloaded after ad-hoc probes, not only inside the driving script."
+    "LM Studio JIT-loads the model BEFORE validating the body: a rejected (400) request can still leave an instance loaded. The box must be re-checked and our instance unloaded after ad-hoc probes, not only inside the driving script.",
+    "Images are also refused on this box, but later and for a different reason: a valid PNG passes the request schema and is then rejected by the engine (no mmproj). See non_audio_rejections f2 - it does not soften the audio conclusion, which is settled at the request-schema layer before any engine or projector is involved."
   ],
   "stage": "L1b / P10 S0b - LFM3-Audio route discovery"
 }

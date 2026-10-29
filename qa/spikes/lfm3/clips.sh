@@ -23,7 +23,8 @@
 # goes to $OUT/manifest.json (scratch, outside the repo).
 #
 # Exit: 0 cut, 2 a source is missing/unreadable/shorter than the cut (nothing partial is left
-# behind), 3 ffmpeg is absent, 64 usage.
+# behind), 3 ffmpeg is absent, 64 usage. A manifest write failure is not swallowed: it fails the
+# run (exit 1) rather than leaving a silently truncated `manifest.json` behind.
 set -eu
 
 OUT=.
@@ -135,7 +136,8 @@ fi
 
 # Source -> clip map: scratch only (--out lives outside the repo).
 {
-    printf '{\n  "generated_epoch": %s,\n  "sample_rate": 16000,\n  "channels": 1,\n  "sources": [\n'
+    printf '{\n  "generated_epoch": %s,\n  "sample_rate": 16000,\n  "channels": 1,\n  "sources": [\n' \
+        "$(date +%s)"
     printf '    {"clip": "clip-01", "source": "%s", "seconds": 3},\n' "$(json_escape "$EN")"
     printf '    {"clip": "clip-02", "source": "%s", "seconds": 5},\n' "$(json_escape "$EN")"
     printf '    {"clip": "clip-03", "source": "%s", "seconds": 10},\n' "$(json_escape "$EN")"
@@ -146,7 +148,7 @@ fi
         printf '\n'
     fi
     printf '  ]\n}\n'
-} > "$OUT/manifest.json" 2>/dev/null || true
+} > "$OUT/manifest.json"
 
 d1=$(probe_seconds "$OUT/clip-01.wav")
 d2=$(probe_seconds "$OUT/clip-02.wav")
