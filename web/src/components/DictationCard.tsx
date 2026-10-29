@@ -51,6 +51,13 @@ export const DICTATE_PENDING_TIMEOUT_MS = 60000;
 export const DICTATE_SAVED_RETRY_MS = 1500;
 /** How many reads a just-saved chord gets (7 × 1.5 s = 10.5 s) — comfortably past the helper's 5 s throttle. */
 export const DICTATE_SAVED_MAX_READS = 7;
+/**
+ * The wall-clock budget for "Saved — refreshing…" (owner, 2026-10-29: it must **always** terminate). The read
+ * budget above counts *reads*, which is not the same thing: a request that hangs, a tab the browser throttles
+ * or a chain that never re-arms would leave the row promising a refresh for as long as the tab is open. This
+ * one is time, and when it runs out the row stops promising and says what it knows (see `SavedChord.stale`).
+ */
+export const DICTATE_SAVED_GIVE_UP_MS = 10000;
 
 /**
  * An action that removed or turned the app off ends, but the read carrying that terminal action was often taken
@@ -119,7 +126,17 @@ type ShortcutKey = "dictate" | "translate";
 type Edit = { key: ShortcutKey; step: "recording" | "apply" | "conflict"; chord: string };
 type Pending = { id: string; kind: DictateActionInput["action"] };
 /** A chord the helper accepted, shown until a fresh read confirms it (dictate.json is rewritten at finish). */
-type SavedChord = { chord: string; stale: boolean };
+type SavedChord = {
+  chord: string;
+  /**
+   * The card has stopped waiting for a read to carry it (the read budget or the 10 s wall clock ran out). The
+   * chord stays on the row — that is what the owner pressed and what the helper accepted — but the line beside it
+   * stops promising a refresh and says the app has not confirmed it.
+   */
+  stale: boolean;
+  /** When it was saved, so the wall clock (not the read count) is what finally ends the wait. */
+  at: number;
+};
 /**
  * Chords the helper accepted, per row. Both rows can be pending at once (apply Dictate, then Translate before
  * the first read catches up), and the other row's chord is what the next Apply has to send.
@@ -147,6 +164,13 @@ type Settle = {
 
 /** The helper stores "dictate_enable"; the card compares the plain verb. */
 const kindOf = (a: string | null | undefined) => (a ?? "").replace(/^dictate_/, "");
+
+/**
+ * A chord the API published, or `null`. An empty or blank value is **no chord**: treating it as one would draw
+ * an empty pill and hide the row's "Not set" (owner, 2026-10-29 — the row must always say one of the two).
+ */
+const chordOf = (value: string | null | undefined): string | null =>
+  typeof value === "string" && value.trim() ? value : null;
 
 function actionError(e: unknown): string {
   if (e instanceof ApiError && e.status === 409) return "Another action is already running on this machine.";
@@ -412,7 +436,7 @@ export function DictationCard() {
         // Show what was saved — the read taken before the action ran still carries the old pair. The other
         // row's saved chord is kept: applying it next must not fall back to the stale `info` pair.
         savedReads.current = 0;
-        setSaved((cur) => ({ ...cur, [edit.key]: { chord, stale: false } }));
+        setSaved((cur) => ({ ...cur, [edit.key]: { chord, stale: false, at: Date.now() } }));
         setEditErr("");
       }
       setEdit(null);
@@ -476,14 +500,14 @@ export function DictationCard() {
       });
       return;
     }
+    // Every waiting row has already said its piece (budget or wall clock): stop asking. The chain must end.
+    if (!open.some((k) => !saved[k]!.stale)) return;
     if (savedReads.current >= DICTATE_SAVED_MAX_READS) {
-      if (keys.some((k) => !saved[k]!.stale)) {
-        setSaved((cur) => {
-          const next = { ...cur };
-          keys.forEach((k) => { next[k] = { chord: next[k]!.chord, stale: true }; });
-          return next;
-        });
-      }
+      setSaved((cur) => {
+        const next = { ...cur };
+        keys.forEach((k) => { if (cur[k] && !cur[k]!.stale) next[k] = { ...cur[k]!, stale: true }; });
+        return next;
+      });
       return;
     }
     const t = setTimeout(() => {
@@ -493,6 +517,34 @@ export function DictationCard() {
     }, DICTATE_SAVED_RETRY_MS);
     return () => clearTimeout(t);
   }, [saved, info, savedTick, load]);
+
+  /**
+   * The wall-clock half of the same promise (owner, 2026-10-29): ten seconds after a save, a row that still has
+   * not been confirmed stops saying "refreshing…", whatever the reads are doing — a request that never answers
+   * would otherwise keep the row asking for ever. It ends exactly the way the read budget does: the chord the
+   * owner picked stays on the row, `Change` comes back, and the line says the app has not confirmed it.
+   */
+  useEffect(() => {
+    const waiting = (Object.keys(saved) as ShortcutKey[]).filter((k) => !saved[k]!.stale);
+    if (!waiting.length) return;
+    const due = Math.min(...waiting.map((k) => saved[k]!.at + DICTATE_SAVED_GIVE_UP_MS));
+    const t = setTimeout(() => {
+      const now = Date.now();
+      setSaved((cur) => {
+        const next = { ...cur };
+        let changed = false;
+        for (const k of Object.keys(cur) as ShortcutKey[]) {
+          const row = cur[k];
+          if (row && !row.stale && row.at + DICTATE_SAVED_GIVE_UP_MS <= now) {
+            next[k] = { ...row, stale: true };
+            changed = true;
+          }
+        }
+        return changed ? next : cur;
+      });
+    }, Math.max(0, due - Date.now()));
+    return () => clearTimeout(t);
+  }, [saved]);
 
   /**
    * POST one action. `keepRow` is for a shortcut Apply: the typed chord and the Apply/Cancel row stay put so
@@ -557,8 +609,9 @@ export function DictationCard() {
   const autostart = autoDraft ?? info.autostart;
   const target = languageName(info.translate_target);
   const site = info.app_url ? info.app_url.replace(/^https?:\/\//, "") : null;
-  const chords = info.shortcuts.dictate && info.shortcuts.translate
-    ? `${info.shortcuts.dictate} · ${info.shortcuts.translate}`
+  const storedPairs = { dictate: chordOf(info.shortcuts.dictate), translate: chordOf(info.shortcuts.translate) };
+  const chords = storedPairs.dictate && storedPairs.translate
+    ? `${storedPairs.dictate} · ${storedPairs.translate}`
     : `${DEFAULT_CHORDS.dictate} · ${DEFAULT_CHORDS.translate}`;
 
   const view: "installing" | "removing" | "stopping" | "error" | "notset" | "off" | "ready" =
@@ -591,7 +644,7 @@ export function DictationCard() {
   // is still bound (the translate entry is still there, so it reads non-null). Editing either row would then
   // post a default over it; Enable re-registers the existing pair (the installer reads the visible entry), so it
   // is the migration action. Both chords null is Turn off, not an upgrade: the rows stay editable as before.
-  const upgrade = installed && !info.shortcuts.dictate && !!info.shortcuts.translate;
+  const upgrade = installed && !storedPairs.dictate && !!storedPairs.translate;
   const chordsLocked = locked || upgrade;
   // The host helper reports whether KDE's shortcut editor exists; without it the link would be a dead
   // end, so it is disabled and says why instead of sending open_settings.
@@ -600,16 +653,16 @@ export function DictationCard() {
   const enable = async () => {
     const body: DictateActionInput = { action: "enable" };
     // A repair keeps the chords the owner already recorded; a fresh install uses the backend defaults.
-    if (info.shortcuts.dictate && info.shortcuts.translate) {
+    if (storedPairs.dictate && storedPairs.translate) {
       // Decision A: a stored pair that shares one chord is refused here, before the request — the backend 422s it
       // and KDE would leave one of the two keys dead. Nothing to apply: say it on the rows that collide.
-      if (chordsClash(info.shortcuts.dictate, info.shortcuts.translate)) {
+      if (chordsClash(storedPairs.dictate, storedPairs.translate)) {
         setErr("");
         setEditErr("");
         setClashRows(["dictate", "translate"]);
         return;
       }
-      body.shortcuts = { dictate: info.shortcuts.dictate, translate: info.shortcuts.translate };
+      body.shortcuts = { dictate: storedPairs.dictate, translate: storedPairs.translate };
     }
     await post(body);
   };
@@ -664,7 +717,7 @@ export function DictationCard() {
     // 5 s): sending the stale one here would silently revert the chord that was just applied on the other row.
     // A default is only safe when there is nothing to migrate (Turn off cleared both, or a first-time record);
     // during the upgrade it would overwrite the chord still bound to the visible menu entry.
-    const otherChord = saved[other]?.chord ?? info.shortcuts[other] ?? (upgrade ? null : DEFAULT_CHORDS[other]);
+    const otherChord = saved[other]?.chord ?? chordOf(info.shortcuts[other]) ?? (upgrade ? null : DEFAULT_CHORDS[other]);
     if (!otherChord) {
       setEditErr("Enable dictation first — it registers both shortcuts and keeps your chords.");
       return;
@@ -799,7 +852,9 @@ export function DictationCard() {
   );
 
   const chordRow = (key: ShortcutKey, label: string) => {
-    const stored = info.shortcuts[key];
+    // The API is the truth (a reload shows the saved chord, so a save never needs an uninstall/re-add): an empty
+    // or blank value is no chord at all, and anything the API does carry is what the row shows.
+    const stored = chordOf(info.shortcuts[key]);
     const e = edit?.key === key ? edit : null;
     const s = saved[key] ?? null;
     // A conflict keeps the chord the owner just pressed on the row, so Change can be tried again.
@@ -857,7 +912,11 @@ export function DictationCard() {
                 </button>
               )}
               <span className="rowhint">
-                {s.stale ? "Saved on this machine — reload the page to see it here." : "Saved — refreshing…"}
+                {s.stale
+                  // 29 Oct 2026: "refreshing…" may not survive the budget. After it, say what is true — the
+                  // chord is on the row because the helper accepted it, and the app has not confirmed it since.
+                  ? "Saved — the app hasn't confirmed it yet. Reload the page to check."
+                  : "Saved — refreshing…"}
               </span>
             </>
           ) : (

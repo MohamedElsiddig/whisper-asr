@@ -309,6 +309,21 @@ state_field() {  # key -> its string value in shortcuts.json ("" when the file i
   sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$SHORTCUTS" 2>/dev/null | head -n 1
 }
 
+published_chord() {  # entry state-key -> the chord in force: the entry's when valid, else the state file's (hold only)
+  # In hold mode the hidden entries deliberately carry no X-KDE-Shortcuts (the app's listener owns the keys), so
+  # reading the entry alone publishes null for a chord that IS in force — the card then says "Not set" and a save
+  # can never confirm. shortcuts.json is the only record of the pair in that mode (it is rewritten on every edit).
+  # In Press mode the entries stay the truth: no chord on them means no key starts dictation, even though the file
+  # still remembers the pair that turn_off took away.
+  _pc=$(existing_chord "$1")
+  if valid_chord "$_pc"; then printf '%s' "$_pc"; return 0; fi
+  if [ "$(state_field mode)" = hold ]; then
+    _pc=$(state_field "$2")
+    if valid_chord "$_pc"; then printf '%s' "$_pc"; return 0; fi
+  fi
+  return 0                             # neither: jstr() publishes null
+}
+
 requested_mode() {  # -> REQUESTED_MODE: the request, else what the file remembers, else the mode in force
   # This is the *intent* (`requested` in the file records it): an Enable honours it so a fallback is retried after
   # signing in. Whether a particular step may use it is `desired_mode`'s decision.
@@ -1912,7 +1927,7 @@ status_json() {
   fi
   printf '{"installed": %s, "version": %s, "running": %s, "autostart": %s, "shortcuts": {"dictate": %s, "translate": %s}, "kde_ok": %s, "app_url": %s, "detected_at": "%s", "translate_target": "%s", "kde_settings": %s, "shortcut_mode": %s, "hold_available": %s, "chords_owned": %s, "listener": %s}\n' \
     "$(jbool $_inst)" "$(jstr "$_ver")" "$(jbool $_run)" "$(jbool $_auto)" \
-    "$(jstr "$(existing_chord "$DENTRY")")" "$(jstr "$(existing_chord "$TENTRY")")" "$(jbool $_kde)" \
+    "$(jstr "$(published_chord "$DENTRY" dictate)")" "$(jstr "$(published_chord "$TENTRY" translate)")" "$(jbool $_kde)" \
     "$(jstr "$APP_URL_EFFECTIVE")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TRANSLATE_TARGET" "$(jbool $_kdeset)" \
     "$(jstr "$_smode")" "$(jbool $_hok)" "$(jstr "$_owned")" "$LISTENER_JSON"
 }

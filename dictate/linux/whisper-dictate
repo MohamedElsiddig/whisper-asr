@@ -1223,6 +1223,15 @@ FALLBACK_SENTENCE = ("Keyboard access wasn't granted, so Dictation is set to Pre
                      "press again to stop.")
 HOLD_UNAVAILABLE = ("Hold to talk couldn't take over the shortcut — Dictation stays on Press to start "
                     "and stop.")
+# A mode that applied stays on screen: the sentence names the mode in force and the owner closes Settings
+# when they are done reading the hint (owner, 2026-10-29 — a window that closed itself looked like a crash).
+MODE_SAVED = "Saved — Shortcut mode is now {mode}."
+
+
+def shortcut_mode_name(mode: str) -> str:
+    """The picker's own word for a mode, so the banner and the row never disagree; unknown reads as Press."""
+    names = dict(SHORTCUT_MODE_ITEMS)
+    return names.get(str(mode), names["toggle"])
 
 
 def read_listener_state(path: str | None = None) -> dict:
@@ -1386,7 +1395,13 @@ class SettingsWindow(Gtk.Window):
         self.set_resizable(False)
         self.set_border_width(20)
         self.set_position(Gtk.WindowPosition.CENTER)
+        # Settings is often the app's only window (the idle bubble is off, or the pill is hidden), and
+        # Gtk.Application quits as soon as its last window is destroyed — closing Settings then killed the app,
+        # and with it the hold-to-talk listener, which looked like the window had crashed (owner, 2026-10-29).
+        # A close request hides instead; only Quit destroys the window. GTK3 has no hide-on-close setter
+        # (Gtk-3.0.gir here carries none — it is a GTK4 call), so the delete-event handler is the mechanism.
         self.connect("destroy", self._on_destroy)
+        self.connect("delete-event", self._on_close_request)
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.add(outer)
@@ -1966,6 +1981,29 @@ class SettingsWindow(Gtk.Window):
             self.set_test(str(result.get("message") or "Can't reach the app"), "error")
         return False
 
+    # -- showing it again --------------------------------------------------------
+    def present(self):
+        """Show the window — re-reading what someone else may have changed while it was hidden."""
+        self._refresh_from_disk()
+        super().present()
+        if self._paste_poll is None:            # the hide below stopped it; restart it for the visible window
+            self._paste_poll = GLib.timeout_add(500, self._refresh_paste_row)
+
+    def _refresh_from_disk(self) -> None:
+        """The window now outlives a close, so a reopen must not show (or save) a stale form.
+
+        The installer and the web card can change the address and the shortcut mode behind a hidden window;
+        before the window was kept, every open rebuilt it from the files, which is what this restores.
+        """
+        config = self.app._load_config()
+        self.url.set_text(config.app_url)
+        self.password.set_text(config.password)
+        self.shortcut_state = core.read_shortcuts_state()
+        self.listener_state = read_listener_state()
+        self.shortcut_mode_saved = self.shortcut_state.get("mode", "toggle")
+        self._set_picker_value("shortcut_mode", self.shortcut_mode_saved)
+        self.shortcut_hint.set_text(self._shortcut_hint_text())
+
     def _on_save(self, *_args):
         try:
             config = self.read_form()
@@ -2021,15 +2059,29 @@ class SettingsWindow(Gtk.Window):
         self.listener_state = read_listener_state()
         self.shortcut_hint.set_text(self._shortcut_hint_text())
         self.set_test("", "")
-        self.show_banner(f"Saved — takes now go to {self.app.config.host_port()}.", "ok")
-        GLib.timeout_add(1500, self._close_after_save)
+        # Stay open: the owner reads the new mode and its hint, then closes Settings themselves. Closing it for
+        # them used the window up and, in the ordinary case where it was the app's only window, looked closed.
+        self.show_banner(MODE_SAVED.format(mode=shortcut_mode_name(self.shortcut_mode_saved)), "ok")
         return False
 
     def _close_after_save(self):
-        self.close()
+        self._hide_settings()
         return False
 
+    def _hide_settings(self) -> None:
+        """Hide, never destroy: destroying the last window makes Gtk.Application quit (see `__init__`)."""
+        if self._paste_poll is not None:        # nothing to poll while the window is not on screen
+            source, self._paste_poll = self._paste_poll, None
+            GLib.source_remove(source)
+        self.hide()
+
+    def _on_close_request(self, *_args):
+        """The WM close button and `close()` hide the window; only Quit destroys it."""
+        self._hide_settings()
+        return True                               # handled: GTK must not fall through to a destroy
+
     def _on_destroy(self, *_args):
+        # Only a real destroy (Quit) gets here — a close request hides (`_on_close_request`).
         if self._paste_poll is not None:
             source, self._paste_poll = self._paste_poll, None
             GLib.source_remove(source)

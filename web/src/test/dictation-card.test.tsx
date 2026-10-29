@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api/client";
 import { setStateForTests } from "../api/store";
-import { DICTATE_ACTION_POLL_MS, DICTATE_LOG_LINES, DICTATE_PENDING_TIMEOUT_MS, DICTATE_POLL_MS, DICTATE_SAVED_MAX_READS, DICTATE_SAVED_RETRY_MS, DICTATE_STATE_MAX_READS, DICTATE_STATE_RETRY_MS, DictationCard } from "../components/DictationCard";
+import { DICTATE_ACTION_POLL_MS, DICTATE_LOG_LINES, DICTATE_PENDING_TIMEOUT_MS, DICTATE_POLL_MS, DICTATE_SAVED_GIVE_UP_MS, DICTATE_SAVED_MAX_READS, DICTATE_SAVED_RETRY_MS, DICTATE_STATE_MAX_READS, DICTATE_STATE_RETRY_MS, DictationCard } from "../components/DictationCard";
 import { chordFromKey, CHORD_CLASH, chordKey, chordsClash, isShortcutConflict, isSoloKey, languageName, sameChord } from "../lib/dictate";
 import type { DictateAction, DictateInfo, DictateStep, HostInfo } from "../api/types";
 
@@ -752,7 +752,7 @@ describe("Dictation card (42i)", () => {
       await act(async () => { vi.advanceTimersByTime(500); });
       await flush();
     }
-    expect(screen.queryByText("Saved on this machine — reload the page to see it here.")).toBeNull();
+    expect(screen.queryByText("Saved — the app hasn't confirmed it yet. Reload the page to check.")).toBeNull();
     expect(screen.getByText("Saved — refreshing…")).toBeInTheDocument();
     expect(screen.getByText("Meta+Alt+K")).toBeInTheDocument();
 
@@ -925,7 +925,9 @@ describe("Dictation card (42i)", () => {
       await act(async () => { vi.advanceTimersByTime(DICTATE_SAVED_RETRY_MS); });
       await flush();
     }
-    expect(screen.getByText("Saved on this machine — reload the page to see it here.")).toBeInTheDocument();
+    // the wait ends honestly: no promise the card cannot keep, the chord stays, Change is back
+    expect(screen.queryByText("Saved — refreshing…")).toBeNull();
+    expect(screen.getByText("Saved — the app hasn't confirmed it yet. Reload the page to check.")).toBeInTheDocument();
     expect(screen.getByText("Meta+Alt+K")).toBeInTheDocument();
     // not a dead end: the row can still be changed again
     expect(screen.getAllByRole("button", { name: "Change" })).toHaveLength(2);
@@ -934,6 +936,94 @@ describe("Dictation card (42i)", () => {
     await act(async () => { vi.advanceTimersByTime(6000); });
     await flush();
     expect(get.mock.calls.length).toBe(settled); // gives up instead of polling for ever
+  });
+
+  it("a save the API never confirms stops saying refreshing after ten seconds, even when the reads hang", async () => {
+    vi.useFakeTimers();
+    const { get } = mount({ seq: [info()] });
+    await flush();
+    fireEvent.click(screen.getAllByRole("button", { name: "Change" })[0]);
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Dictate shortcut/ }), { key: "k", metaKey: true, altKey: true });
+    let n = 0;
+    get.mockImplementation(async () => {
+      n += 1;
+      if (n === 1) return info({ action: actv({ action: "dictate_shortcuts", steps: [step("shortcuts", "Shortcuts", "running")] }) });
+      if (n === 2) return info({ action: actv({ action: "dictate_shortcuts", status: "done" }) });
+      return new Promise<DictateInfo>(() => {}); // the helper stops answering: no read ever lands again
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    await flush();
+    expect(screen.getByText("Saved — refreshing…")).toBeInTheDocument();
+
+    // Nine and a half seconds in, the helper's 5 s publish throttle is still a plausible reason: the row keeps
+    // saying "refreshing…", so the budget is not cutting a healthy wait short.
+    await act(async () => { vi.advanceTimersByTime(DICTATE_SAVED_GIVE_UP_MS - 500); });
+    await flush();
+    expect(screen.getByText("Saved — refreshing…")).toBeInTheDocument();
+
+    // Ten seconds: the wait is over. This is the wall clock, not the read budget (a hanging read would still
+    // be waiting for its seventh answer at 10.5 s). The chord the owner picked stays on its row.
+    await act(async () => { vi.advanceTimersByTime(500); });
+    await flush();
+    expect(screen.queryByText("Saved — refreshing…")).toBeNull();
+    expect(screen.getByText("Saved — the app hasn't confirmed it yet. Reload the page to check.")).toBeInTheDocument();
+    expect(screen.getByText("Meta+Alt+K")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Change" })).toHaveLength(2);
+
+    // and it stops asking: a row that said its piece is never polled for ever
+    const settled = get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    await flush();
+    expect(get.mock.calls.length).toBe(settled);
+  });
+
+  it("a read that carries the new chord by itself settles the row with no refreshing line at all", async () => {
+    vi.useFakeTimers();
+    const { get } = mount({ seq: [info()] });
+    await flush();
+    fireEvent.click(screen.getAllByRole("button", { name: "Change" })[0]);
+    fireEvent.keyDown(screen.getByRole("button", { name: /Recording the Dictate shortcut/ }), { key: "k", metaKey: true, altKey: true });
+    let n = 0;
+    get.mockImplementation(async () => {
+      n += 1;
+      if (n === 1) return info({ action: actv({ action: "dictate_shortcuts", steps: [step("shortcuts", "Shortcuts", "running")] }) });
+      // the read that ends the action already carries the saved pair (the helper republished in time)
+      return info({ action: n === 2 ? actv({ action: "dictate_shortcuts", status: "done" }) : null, shortcuts: { dictate: "Meta+Alt+K", translate: "Meta+Alt+T" } });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flush();
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    await flush();
+
+    expect(screen.getByText("Meta+Alt+K")).toBeInTheDocument();
+    expect(screen.queryByText("Saved — refreshing…")).toBeNull();
+    expect(screen.queryByText("Saved — the app hasn't confirmed it yet. Reload the page to check.")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Change" })).toHaveLength(2);
+
+    // nothing left to ask: the row is the API's own chord
+    const settled = get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    await flush();
+    expect(get.mock.calls.length).toBe(settled);
+  });
+
+  it("a reload shows the chord the API has, and an empty value is `Not set` — never an empty pill", async () => {
+    // The API is the truth: a fresh mount (a page reload) needs no uninstall/re-add to show the saved pair.
+    const first = mount({ seq: [info({ shortcuts: { dictate: "Meta+Alt+K", translate: "Ctrl+Shift+J" } })] });
+    await flush();
+    expect(screen.getByText("Meta+Alt+K")).toBeInTheDocument();
+    expect(screen.getByText("Ctrl+Shift+J")).toBeInTheDocument();
+    expect(screen.queryByText("Not set")).toBeNull();
+    expect(screen.queryByText("Saved — refreshing…")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Change" })).toHaveLength(2);
+    first.unmount();
+
+    // A worker that answers with an empty or blank value has no chord: the row says so instead of drawing one.
+    mount({ seq: [info({ shortcuts: { dictate: "", translate: "  " } })] });
+    await flush();
+    expect(screen.getAllByText("Not set")).toHaveLength(2);
   });
 
   it("a stale read after Remove never brings Ready back: Not set up at once, then confirmed by a re-read", async () => {

@@ -395,6 +395,49 @@ export function filesLine(count: number): string {
   return `${count} GGUF ${count === 1 ? "file" : "files"} · sizes from Hugging Face`;
 }
 
+/* ------------------------------------------------------------------ step 3's dead end ------------------- */
+
+/**
+ * Step 3's way out (owner, 2026-10-29, live): a repository whose **every** file this worker's llama.cpp refuses
+ * with `blocked_code: "arch"` — the vendored build has no such architecture at all, so all seven rows say the
+ * same thing and none can be picked. The rows stay (each says why); this is the sentence above them, and the one
+ * repository the note offers, which is small and one the worker's build reads.
+ */
+export const FALLBACK_REPO = "Qwen/Qwen2.5-0.5B-Instruct-GGUF";
+export const FALLBACK_LABEL = "Try Qwen2.5 0.5B";
+
+/** What the worker's build does cover, said as families rather than as an architecture list it may outgrow. */
+const SUPPORTED_FAMILIES = "It supports Qwen, Llama, Gemma, Phi, Mistral and the other families it was built with.";
+
+/** The architecture of a file the worker refused: the GGUF header's own `arch`, else its sentence's `lfm3`. */
+function archNameOf(file: CustomFile): string | null {
+  const arch = str(file.arch);
+  if (arch) return arch;
+  const m = /does not support\s+([\w.-]+)/i.exec(file.blockedReason ?? "");
+  return m ? m[1] : null;
+}
+
+/**
+ * `null` unless step 3 is a dead end of the *architecture* kind: at least one file, **no** file addable, and every
+ * refused one refused as `arch`. A `split` file or one over the size cap is a different dead end with a different
+ * way out (another quant in the same repository), so it gets no note.
+ */
+export function archDeadEnd(inspect: CustomInspect | null | undefined): { arch: string | null } | null {
+  const files = inspect?.files ?? [];
+  if (!files.length) return null;
+  if (!files.every((f) => fileBlockReason(f) && f.blockedCode === "arch")) return null;
+  return { arch: archNameOf(files[0]) };
+}
+
+/**
+ * The note's sentence. The parenthetical is the architecture's own name — `(lfm3)` — and is **omitted** when the
+ * payload does not carry it: a guess would be worse than the general sentence.
+ */
+export function archDeadEndNote(arch: string | null): string {
+  const name = arch ? ` (${arch})` : "";
+  return `This worker's llama.cpp can't load any file in this repository${name}. ${SUPPORTED_FAMILIES}`;
+}
+
 /**
  * The licence as the card names it (§6-9): the Hub's display name, or the id; `other` says so and keeps the
  * name the repository gave it (`Other — qwen-research`). `null` when the repository names none.

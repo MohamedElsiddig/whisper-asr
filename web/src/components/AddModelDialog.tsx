@@ -8,9 +8,13 @@ import {
   UNREADABLE,
   addBlocker,
   afterLine,
+  archDeadEnd,
+  archDeadEndNote,
   canAdd,
   cardLine,
   chosenFile,
+  FALLBACK_LABEL,
+  FALLBACK_REPO,
   fileBlockReason,
   fileMeta,
   fileSize,
@@ -226,6 +230,19 @@ export function AddModelDialog({ custom, card, onAdd, onAdded, onClose, trigger 
     setStep((s) => (s > 1 ? ((s - 1) as AddStep) : s));
   }
 
+  /**
+   * Step 3's dead end (owner, 2026-10-29): a repository where this worker's llama.cpp has no such architecture,
+   * so every row is refused and the dialog has no way forward. The note above the list names it and offers one
+   * small repository the build does read — back to step 2 with the field filled, and **nothing** looked up here
+   * (Continue asks the worker, as it always does).
+   */
+  function tryFallback() {
+    setError(null);
+    setInspect(null);
+    setDraft({ ...EMPTY_DRAFT, repoInput: FALLBACK_REPO });
+    setStep(2);
+  }
+
   const primary = () => {
     if (step === 1) setStep(2);
     else if (step === 2) void check();
@@ -251,6 +268,8 @@ export function AddModelDialog({ custom, card, onAdd, onAdded, onClose, trigger 
   const fieldBad = step === 2 && error !== null && ["bad_repo", "file_url", "host"].includes(error.code ?? "");
   const licence = licenceLabel(inspect?.licence ?? null);
   const after = afterLine(inspect?.disk ?? custom, file?.sizeMb ?? 0);
+  /** Step 3's architecture dead end (§ above `tryFallback`): `null` whenever any file can be added. */
+  const deadEnd = archDeadEnd(inspect);
 
   return createPortal(
     <>
@@ -378,6 +397,17 @@ export function AddModelDialog({ custom, card, onAdd, onAdded, onClose, trigger 
                 <code>{inspect.repo}</code>
                 <span>{filesLine(inspect.files.length)}</span>
               </p>
+              {/* The dead end says so once, above the rows — seven identical refusals with no way forward is not
+                  a choice. The rows stay: each one is where the worker's own sentence belongs. */}
+              {deadEnd && (
+                <div className="cm-note">
+                  <Icon name="alert" />
+                  <p>{archDeadEndNote(deadEnd.arch)}</p>
+                  <button type="button" className="btn sm cm-note-act" onClick={tryFallback}>
+                    {FALLBACK_LABEL}
+                  </button>
+                </div>
+              )}
               <div className="cm-files" role="radiogroup" aria-label="GGUF file">
                 {inspect.files.map((row) => {
                   const blocked = fileBlockReason(row);

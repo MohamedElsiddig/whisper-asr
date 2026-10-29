@@ -375,6 +375,93 @@ describe("#49 B2: the four-step dialog", () => {
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
   });
 
+  /* 29 Oct 2026, live: `LiquidAI/LFM3-1.7B-GGUF` — the worker's vendored llama.cpp has no `lfm3` at all, so every
+     row is refused with the same reason and the dialog used to be seven dead rows with no way forward. */
+  const LFM3 = "LiquidAI/LFM3-1.7B-GGUF";
+  const lfm3File = (name: string) =>
+    inspectFile({
+      name,
+      arch: "lfm3",
+      quant: name.includes("Q8") ? "Q8_0" : name.includes("Q5") ? "Q5_K_M" : "Q4_K_M",
+      size: 1.1 * GiB,
+      size_mb: 1126,
+      blocked_code: "arch",
+      blocked_reason: "This worker's llama.cpp does not support lfm3 — update the worker.",
+    });
+  const lfm3Inspect = () =>
+    json(
+      inspectRaw({
+        repo: LFM3,
+        repo_url: `https://huggingface.co/${LFM3}`,
+        files: [
+          lfm3File("LFM3-1.7B-Q4_K_M.gguf"),
+          lfm3File("LFM3-1.7B-Q5_K_M.gguf"),
+          lfm3File("LFM3-1.7B-Q8_0.gguf"),
+          lfm3File("LFM3-1.7B-Q4_0.gguf"),
+          lfm3File("LFM3-1.7B-Q6_K.gguf"),
+          lfm3File("LFM3-1.7B-F16.gguf"),
+          lfm3File("LFM3-1.7B-BF16.gguf"),
+        ],
+      }),
+    );
+
+  it("an unsupported architecture says so once above the rows and offers a repository this worker can load", async () => {
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () => json(card()),
+      "POST /api/textmodel/custom/inspect": lfm3Inspect,
+    });
+    render(<TextModelCard />);
+    await screen.findByText("NVIDIA GeForce RTX 4070 Laptop GPU");
+    openDialog();
+    await typeRepo(LFM3);
+    await screen.findByText("Which file?");
+
+    // One sentence, above the list — not seven rows of the same refusal and nothing else.
+    expect(
+      screen.getByText(
+        "This worker's llama.cpp can't load any file in this repository (lfm3). It supports Qwen, Llama, Gemma, Phi, Mistral and the other families it was built with.",
+      ),
+    ).toBeInTheDocument();
+    // The rows stay: each one is where the worker's own reason belongs.
+    const radios = screen.getAllByRole("radio");
+    expect(radios).toHaveLength(7);
+    for (const r of radios) expect(r).toBeDisabled();
+    expect(screen.getAllByText("This worker's llama.cpp does not support lfm3 — update the worker.")).toHaveLength(7);
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+
+    // The quiet way out: back to step 2 with a repository this worker reads already in the field, nothing fetched.
+    fireEvent.click(screen.getByRole("button", { name: "Try Qwen2.5 0.5B" }));
+    expect(screen.getByText("Step 2 of 4 · Repository")).toBeInTheDocument();
+    expect(screen.getByLabelText("Repository")).toHaveValue("Qwen/Qwen2.5-0.5B-Instruct-GGUF");
+    expect(screen.getByRole("button", { name: "Continue" })).not.toBeDisabled();
+    expect(screen.queryByText(/can't load any file in this repository/)).toBeNull(); // the note went with step 3
+  });
+
+  it("the note is not drawn when even one row can be added, nor for a refusal that is not about the architecture", async () => {
+    let files = [lfm3File("LFM3-1.7B-Q4_K_M.gguf"), inspectFile({ name: "Readable-Q4_K_M.gguf" })];
+    stub({
+      ...localProbes(),
+      "GET /api/textmodel": () => json(card()),
+      "POST /api/textmodel/custom/inspect": () => json(inspectRaw({ repo: LFM3, files })),
+    });
+    render(<TextModelCard />);
+    await screen.findByText("NVIDIA GeForce RTX 4070 Laptop GPU");
+    openDialog();
+    await typeRepo(LFM3);
+    await screen.findByText("Which file?");
+    expect(screen.queryByText(/can't load any file in this repository/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Continue" })).not.toBeDisabled();
+
+    // Back to step 2 with a repository whose only file is too big: its own way out is another quant, so no note.
+    files = [inspectFile({ blocked_code: "cap_file", blocked_reason: "Too big for one file — the limit is 12 GB." })];
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await typeRepo(REPO);
+    await screen.findByText("Which file?");
+    expect(screen.queryByText(/can't load any file in this repository/)).toBeNull();
+    expect(screen.getByText("Too big for one file — the limit is 12 GB.")).toBeInTheDocument();
+  });
+
   it("step 4: licence, card, disk, the pinned commit and the required tick", async () => {
     stub({
       ...localProbes(),

@@ -7,6 +7,8 @@ import {
   NO_LICENCE,
   addBlocker,
   afterLine,
+  archDeadEnd,
+  archDeadEndNote,
   budgetFull,
   budgetLine,
   canAdd,
@@ -275,6 +277,46 @@ describe("#49 step 3: the file rows", () => {
     expect(filesLine(2)).toBe("2 GGUF files · sizes from Hugging Face");
     expect(filesLine(1)).toBe("1 GGUF file · sizes from Hugging Face");
     expect(fileMeta(normaliseInspect(inspectRaw({ files: [file({ arch: null, context: null })] }))!.files[0])).toBe("");
+  });
+
+  it("step 3's dead end: every file refused for its architecture, and nothing addable", () => {
+    const lfm = (o: Record<string, unknown> = {}) =>
+      file({
+        name: "LFM3-1.7B-Q4_K_M.gguf",
+        arch: "lfm3",
+        blocked_code: "arch",
+        blocked_reason: "This worker's llama.cpp does not support lfm3 — update the worker.",
+        ...o,
+      });
+    const dead = gateOf({ files: [lfm(), lfm({ name: "LFM3-1.7B-Q5_K_M.gguf" }), lfm({ name: "LFM3-1.7B-Q8_0.gguf" })] });
+    expect(archDeadEnd(dead.inspect)).toEqual({ arch: "lfm3" });
+    expect(archDeadEndNote("lfm3")).toBe(
+      "This worker's llama.cpp can't load any file in this repository (lfm3). It supports Qwen, Llama, Gemma, Phi, Mistral and the other families it was built with.",
+    );
+
+    // Any one file that can be added is a choice, not a dead end.
+    expect(archDeadEnd(gateOf().inspect)).toBeNull();
+    expect(archDeadEnd(gateOf({ files: [lfm(), file()] }).inspect)).toBeNull();
+    // A refusal that is not about the architecture has its own way out (another quant) and gets no note.
+    expect(archDeadEnd(gateOf({ files: [lfm({ blocked_code: "cap_file", blocked_reason: "Too big for one file — the limit is 12 GB." })] }).inspect)).toBeNull();
+    // An empty list is not this dead end either.
+    expect(archDeadEnd(gateOf({ files: [] }).inspect)).toBeNull();
+    expect(archDeadEnd(null)).toBeNull();
+  });
+
+  it("the note's architecture comes from the header, else the worker's sentence, else it is left out", () => {
+    const arch = (o: Record<string, unknown>) =>
+      archDeadEnd(gateOf({ files: [file({ blocked_code: "arch", blocked_reason: "This worker's llama.cpp does not support lfm3 — update the worker.", ...o })] }).inspect);
+    expect(arch({ arch: null })?.arch).toBe("lfm3"); // from the sentence: no header arch
+    expect(arch({ arch: "lfm3" })?.arch).toBe("lfm3");
+    // The header names something else: the header is what the file is.
+    expect(arch({ arch: "lfm2" })?.arch).toBe("lfm2");
+    // Neither: the general sentence, never an invented name.
+    const unnamed = arch({ arch: null, blocked_reason: "This worker's llama.cpp could not load LFM3-Q4.gguf — try another quant, or update the worker." });
+    expect(unnamed).toEqual({ arch: null });
+    expect(archDeadEndNote(null)).toBe(
+      "This worker's llama.cpp can't load any file in this repository. It supports Qwen, Llama, Gemma, Phi, Mistral and the other families it was built with.",
+    );
   });
 });
 

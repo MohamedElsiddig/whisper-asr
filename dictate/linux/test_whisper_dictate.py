@@ -4484,6 +4484,14 @@ class FakeWindowApp:
     def settings_closed(self):
         pass
 
+    def _load_config(self):
+        """What the real app does on `open_settings`: the file is the truth, and `present` re-reads it."""
+        try:
+            self.config = core.Config.load()
+        except core.ConfigError:
+            pass
+        return self.config
+
     def log(self, *args):
         self.logs.append(args[0] if args else "")
 
@@ -5259,6 +5267,28 @@ def gui_probe(display: str) -> int:
             window.destroy()
             settle(10)
 
+    def settings_close_hides() -> None:
+        """The owner's bug (2026-10-29): closing Settings destroyed the app's last window, so the app quit."""
+        core.Config(app_url="http://127.0.0.1:8010", exists=True).validate().save()
+        window = app.SettingsWindow(FakeWindowApp(core.Config.load()))
+        destroyed = []
+        window.connect("destroy", lambda *_a: destroyed.append(1))
+        try:
+            window.present()
+            settle()
+            assert window.get_visible(), "the window did not open"
+            window.close()                            # what the window manager's close button does
+            settle()
+            assert not window.get_visible(), "the close request did not hide the window"
+            assert not destroyed, "closing Settings destroyed it — the app would quit behind it"
+            window.present()                          # the tray opens it again
+            settle()
+            assert window.get_visible(), "reopening did not show the hidden window again"
+            assert not destroyed, "reopening rebuilt the window instead of showing it"
+        finally:
+            window.destroy()
+            settle(10)
+
     checks = (
         ("bubble contrast (light)", lambda: bubble_contrast(False)),
         ("bubble contrast (dark)", lambda: bubble_contrast(True)),
@@ -5277,6 +5307,7 @@ def gui_probe(display: str) -> int:
         ("the scrollbar keeps clear of the settings form", settings_scroller),
         ("the settings rows, size and picker chevron", settings_fold_and_copy),
         ("Model, Language and When to paste stay open on a click", settings_pickers),
+        ("closing Settings hides it and never destroys the last window", settings_close_hides),
     )
     failed = 0
     for name, check in checks:
@@ -5415,7 +5446,8 @@ class GuiWindowProbeTests(SandboxCase):
               "zero silence survives the settings form",
               "the scrollbar keeps clear of the settings form",
               "the settings rows, size and picker chevron",
-              "Model, Language and When to paste stay open on a click")
+              "Model, Language and When to paste stay open on a click",
+              "closing Settings hides it and never destroys the last window")
 
     def test_the_windows_on_a_headless_broadway_display(self):
         # Broadway's socket lives in XDG_RUNTIME_DIR, so it is started here, inside the sandbox
@@ -6544,8 +6576,74 @@ class ShortcutModeSettingsTests(unittest.TestCase):
         self.assertEqual(window.picked, [("shortcut_mode", "hold")])     # the file is the truth
         self.assertTrue(window.listener_watched)
         self.assertEqual(window.shortcut_mode_saved, "hold")
-        self.assertEqual([fn for _ms, fn in scheduled], [window._close_after_save])
+        self.assertEqual(scheduled, [], "a mode that applied must not schedule a close")
+        self.assertEqual(window.banner, "Saved — Shortcut mode is now Hold to talk.")
+        self.assertEqual(window.tone, "ok")
         self.assertIn("Hold Meta+Alt+D and speak", window.hint)
+        self.assertEqual(window.destroyed, 0)
+        self.assertEqual(window.hidden, 0, "the window stays open: the owner closes it")
+
+    def test_an_applied_toggle_names_the_mode_that_is_now_in_force(self):
+        path = core.shortcuts_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"mode": "toggle", "requested": "toggle", "hold_available": True, "written_at": 1.0,
+                       "chords": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}}, handle)
+        window = FakeSettingsWindow(self.app, self.config(core.closed_port_url()), chosen="toggle", saved="hold")
+        self.app.SettingsWindow._mode_done(window, "toggle", {"ok": True, "error": ""})
+        self.assertEqual(window.banner, "Saved — Shortcut mode is now Press to start and stop.")
+        self.assertEqual(window.hint, "Press Meta+Alt+D to start, press again to stop.")
+        self.assertEqual(window.hidden + window.destroyed, 0)
+
+    def test_the_mode_saved_banner_uses_the_pickers_words(self):
+        self.assertEqual(self.app.shortcut_mode_name("hold"), "Hold to talk")
+        self.assertEqual(self.app.shortcut_mode_name("toggle"), "Press to start and stop")
+        self.assertEqual(self.app.shortcut_mode_name("nonsense"), "Press to start and stop")
+
+    # -- closing Settings -------------------------------------------------------
+    def test_closing_after_a_plain_save_hides_the_window_instead_of_destroying_it(self):
+        """Settings is often the app's only window: a destroy here makes Gtk.Application quit (owner bug)."""
+        window = FakeSettingsWindow(self.app, self.config(core.closed_port_url()), chosen="toggle", saved="toggle")
+        self.assertFalse(self.app.SettingsWindow._close_after_save(window))
+        self.assertEqual(window.hidden, 1)
+        self.assertEqual(window.destroyed, 0)
+        self.assertFalse(window.app_quit)
+
+    def test_a_close_request_hides_and_never_falls_through_to_a_destroy(self):
+        window = FakeSettingsWindow(self.app, self.config(core.closed_port_url()), chosen="toggle", saved="toggle")
+        self.assertTrue(self.app.SettingsWindow._on_close_request(window), "the event must count as handled")
+        self.assertEqual((window.hidden, window.destroyed), (1, 0))
+        self.assertFalse(window.app_quit)
+
+    def test_reopening_settings_re_reads_the_form_and_the_mode(self):
+        """The window outlives a close now, so a reopen must show what the files say — not what it showed before."""
+        path = core.shortcuts_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"mode": "hold", "requested": "hold", "hold_available": True, "written_at": 1.0,
+                       "chords": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}}, handle)
+        window = FakeSettingsWindow(self.app, self.config("http://192.168.1.50:8010"), chosen="toggle",
+                                    saved="toggle")
+        self.app.SettingsWindow._refresh_from_disk(window)
+        self.assertEqual(window.url_text, "http://192.168.1.50:8010")
+        self.assertEqual(window.shortcut_mode_saved, "hold")
+        self.assertEqual(window.picked[-1], ("shortcut_mode", "hold"))
+        self.assertIn("Hold Meta+Alt+D and speak", window.hint)
+
+    def test_settings_hides_on_a_close_request_and_never_quits_the_app(self):
+        """The GTK wiring itself (no display here): `delete-event` handles the close, and no path quits."""
+        import inspect
+        wiring = inspect.getsource(self.app.SettingsWindow.__init__)
+        self.assertIn('self.connect("delete-event", self._on_close_request)', wiring)
+        self.assertNotIn("set_hide_on_close", wiring)   # a GTK4 call: absent here, it would raise on open
+        self.assertIn("_refresh_from_disk", inspect.getsource(self.app.SettingsWindow.present))
+        for name in ("_close_after_save", "_hide_settings", "_on_close_request"):
+            source = inspect.getsource(getattr(self.app.SettingsWindow, name))
+            self.assertNotIn("quit_app", source, name)
+            self.assertNotIn(".quit(", source, name)
+            self.assertNotIn("destroy(", source, name)
+        # The applied-mode banner is a message, not a timer: nothing schedules a close from `_mode_done`.
+        self.assertNotIn("_close_after_save", inspect.getsource(self.app.SettingsWindow._mode_done))
 
 
 class FakeDictateApp:
@@ -6631,6 +6729,7 @@ class FakeSettingsWindow:
         self.config = config
         self.chosen, self.saved = chosen, saved
         self.shortcut_mode_saved = saved
+        self._paste_poll = None                 # no GLib source here: the hide path skips its removal
         self.shortcut_state = core.read_shortcuts_state()
         self.listener_state = {"state": "off", "devices": 0, "reason": ""}
         self.banner = ""
@@ -6638,14 +6737,19 @@ class FakeSettingsWindow:
         self.test_line = ""
         self.hint = ""
         self.closes = False
+        self.hidden, self.destroyed, self.app_quit = 0, 0, False
         self.applied, self.mode_posts, self.picked, self.listener_watched = [], [], [], False
         self.config_called = None
         self.save_button = SimpleNamespace(set_sensitive=lambda _v: None)
         self.shortcut_hint = SimpleNamespace(set_text=self._set_hint)
+        self.url = SimpleNamespace(set_text=lambda text: setattr(self, "url_text", text))
+        self.password = SimpleNamespace(set_text=lambda text: setattr(self, "password_text", text))
         self.app = SimpleNamespace(
             config=config,
+            _load_config=lambda: config,
             apply_config=lambda cfg: (self.applied.append(cfg.app_url), setattr(self, "config_called", cfg)),
             _watch_shortcuts=lambda: setattr(self, "listener_watched", True),
+            quit_app=lambda: setattr(self, "app_quit", True),   # a close path must never reach this
         )
 
     def _set_hint(self, text):
@@ -6678,6 +6782,20 @@ class FakeSettingsWindow:
     def _close_after_save(self):
         self.closes = True
         return False
+
+    def _hide_settings(self):
+        """The real one: it only calls `hide()`, which the recorder above counts."""
+        self.app_module.SettingsWindow._hide_settings(self)
+
+    # what a real Gtk.Window would do, recorded instead (no display in this suite)
+    def hide(self):
+        self.hidden += 1
+
+    def destroy(self):
+        self.destroyed += 1
+
+    def close(self):
+        self.closes = True
 
 
 class ListenerProbeTests(unittest.TestCase):

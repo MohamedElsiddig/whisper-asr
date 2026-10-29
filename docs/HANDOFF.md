@@ -130,6 +130,37 @@ The Wording card's LM Studio source now manages the model the way the Built-in d
 - **Not done / known:** a non-English dictation now costs a Whisper release + LM load + unload + Whisper reload;
   `supported: null` (unreachable) keeps the generic footer; nothing in the card quantifies that cost.
 
+## Dictation card fixes (2026-10-29, BUILT, live)
+
+Three owner-reported defects, each reproduced on the live app/session before the fix.
+
+- **A — "Not set" and a save that never confirmed.** Root cause: in hold mode the hidden `.desktop` entries are
+  deliberately chord-less, and `status_json()` published the chords from those entries only, so `/api/dictate`
+  carried `{dictate: null, translate: null}` even though `shortcuts.json` had them. The card then showed "Not set"
+  and its save-confirmation loop waited for a pair that could never arrive. Fix: `published_chord` publishes the
+  entry's chord when it is valid, else — **in hold mode only** — the state file's, else null (Press mode keeps the
+  entries as the truth, so a turned-off install never offers a chord that starts nothing). The card also gained a
+  wall-clock give-up: after 10 s an unconfirmed save reads `Saved — the app hasn't confirmed it yet. Reload the
+  page to check.` (the old `Saved on this machine — …` sentence was folded into it).
+- **B — the mini app looked closed after a mode switch.** The Settings window was **destroyed** after a save, which
+  could take the app's last window and let Gtk.Application quit. Now the window hides on close (`delete-event`,
+  the GTK3 mechanism — `set_hide_on_close` is GTK4 and absent here), only `quit_app` destroys it, and a successful
+  mode change keeps the window open with `Saved — Shortcut mode is now Hold to talk.` / `… Press to start and
+  stop.`; reopening re-reads the files so a hidden window cannot save a stale form.
+- **C — seven identical dead LFM3 rows.** Empirically settled: the vendored llama.cpp **cannot** load `lfm3`
+  (`llama_model_load: error loading model: unknown model architecture: 'lfm3'`, with the real
+  `LiquidAI/LFM3-1.7B-GGUF` Q4_K_M file in a one-off GPU container). The arch table was right; the dialog now says
+  so once, above the list, and offers a way forward:
+  `This worker's llama.cpp can't load any file in this repository (lfm3). It supports Qwen, Llama, Gemma, Phi,
+  Mistral and the other families it was built with.` + `Try Qwen2.5 0.5B` (fills the repo field with
+  `Qwen/Qwen2.5-0.5B-Instruct-GGUF`). Only when **every** file is blocked by arch; other dead ends get no note.
+- **Verified live:** the card shows `Meta+Ctrl+D · Meta+Alt+T` in both modes; a chord changed **from the card**
+  saved in 2 s (toggle) and 4 s (**hold**) and survived a reload; `/api/dictate` published the held chords; the app
+  process stayed alive across two mode switches (only the intentional uninstalls sent signals); the LFM3 dialog
+  showed the note, 7 disabled rows, Continue off, and the example action landed on step 2 with the repo filled
+  (2560 + 390 captures). Gates: installer **315**, dictate **389**, self-test **82**, `test_dictate.sh` **108**,
+  web **51 files / 998**, tsc clean.
+
 ## C2 — hold-to-talk wired into Settings and the installer (2026-10-29, BUILT)
 
 The listener from C1 is now a real, selectable mode. **Toggle stays the default**; hold is a choice in the app's

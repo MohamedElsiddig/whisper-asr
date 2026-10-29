@@ -1292,6 +1292,9 @@ check "hold: dictate.json publishes the mode, the access fact and the listener" 
   "$(cat "$H/dictate.json" 2>/dev/null)"
 check "hold: chords_owned is nobody until the listener really runs (the fake app writes no listener.json)" \
   'has "$H/dictate.json" "\"chords_owned\": \"none\""' "$(cat "$H/dictate.json" 2>/dev/null)"
+check "hold: dictate.json publishes the pair from shortcuts.json (the card must not say Not set)" \
+  'has "$H/dictate.json" "\"shortcuts\": {\"dictate\": \"Meta+Alt+D\", \"translate\": \"Meta+Alt+T\"}"' \
+  "$(cat "$H/dictate.json" 2>/dev/null)"
 
 # The listener's own file is only believed when it belongs to the app that is running right now.
 APP_PID=$(cat "$FAKE_APP_PIDF" 2>/dev/null)
@@ -1324,6 +1327,10 @@ check "hold: a chord-only edit keeps the mode and the listener's ownership" \
 check "hold: the chord edit says the listener reads the new pair" \
   'has "$H/logs/dictate-hd01b.log" "Whisper Dictate reads Meta+Ctrl+8 · Ctrl+Shift+F6 itself"' \
   "$(cat "$H/logs/dictate-hd01b.log" 2>/dev/null)"
+wait_for 5 has "$H/dictate.json" "\"dictate\": \"Meta+Ctrl+8\""
+check "hold: after a chord edit dictate.json publishes the new pair (a save can confirm)" \
+  'has "$H/dictate.json" "\"shortcuts\": {\"dictate\": \"Meta+Ctrl+8\", \"translate\": \"Ctrl+Shift+F6\"}"' \
+  "$(cat "$H/dictate.json" 2>/dev/null)"
 
 # Already hold, and now the session bus is gone: KDE let go when hold was published, so a release that cannot be
 # re-confirmed says nothing new — and sending the chords back to KDE would leave them dead until the next sign-in
@@ -1648,6 +1655,48 @@ check "upgrade: the translate chord and its entry are kept" 'has "$TENTRY" "^X-K
 check "upgrade: status now reports the dictate chord the shortcut actually runs" \
   'st | grep -q "\"shortcuts\": {\"dictate\": \"Meta+Ctrl+D\", \"translate\": \"Meta+Alt+T\"}"' "$(st)"
 check "upgrade: the app was installed and started by the same action" '[ -x "$APP_BIN" ] && [ -n "$(pgrep -f -- "$APP_BIN")" ]'
+
+# =========================================================== the published chords (hold mode has none on the entries)
+# In hold mode the hidden entries deliberately carry no X-KDE-Shortcuts (the app's listener owns the keys), so the
+# status published the entry's chord alone reported null for a chord that IS in force: the card showed "Not set" and
+# a chord save could never confirm. shortcuts.json is the record then; a valid chord on the entry still wins.
+chord_pair() { st | sed -n 's/.*"shortcuts": \({[^}]*}\).*/\1/p'; }
+chords_are() { [ "$(chord_pair)" = "{\"dictate\": \"$1\", \"translate\": \"$2\"}" ]; }
+chords_are_none() { [ "$(chord_pair)" = '{"dictate": null, "translate": null}' ]; }
+fresh_home
+mkdir -p "$APPS"
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Whisper Dictate' "Exec=\"$APP_BIN\" --toggle" 'NoDisplay=true' > "$DENTRY"
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Whisper Dictate — Translate' \
+  "Exec=\"$APP_BIN\" --translate" 'NoDisplay=true' > "$TENTRY"
+mkdir -p "${STATE_FILE%/*}"
+printf '{"mode": "hold", "requested": "hold", "chords": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}, "hold_available": true, "written_at": 1}\n' \
+  > "$STATE_FILE"
+check "chords: hold mode publishes the pair from shortcuts.json (the entries carry none)" \
+  'chords_are "Meta+Alt+D" "Meta+Alt+T"' "$(st)"
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Whisper Dictate' "Exec=\"$APP_BIN\" --toggle" \
+  'NoDisplay=true' 'X-KDE-Shortcuts=Ctrl+Alt+K' > "$DENTRY"
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Whisper Dictate — Translate' \
+  "Exec=\"$APP_BIN\" --translate" 'NoDisplay=true' 'X-KDE-Shortcuts=Ctrl+Alt+Y' > "$TENTRY"
+printf '{"mode": "toggle", "requested": "toggle", "chords": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}, "hold_available": true, "written_at": 1}\n' \
+  > "$STATE_FILE"
+check "chords: a valid chord on the entry wins over the state file (the entry is what KDE runs)" \
+  'chords_are "Ctrl+Alt+K" "Ctrl+Alt+Y"' "$(st)"
+# turn_off: the entries lose their chords and shortcuts.json still remembers the pair. Nothing owns a key, so the
+# file must not be presented as one of them (the card would offer a chord that starts nothing).
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Whisper Dictate' "Exec=\"$APP_BIN\" --toggle" \
+  'NoDisplay=true' > "$DENTRY"
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Whisper Dictate — Translate' \
+  "Exec=\"$APP_BIN\" --translate" 'NoDisplay=true' > "$TENTRY"
+check "chords: in Press mode an empty entry stays null even when the file remembers the pair (nothing owns it)" \
+  'chords_are_none' "$(st)"
+rm -f "$DENTRY" "$TENTRY" "$STATE_FILE"
+check "chords: neither an entry nor a state file -> null (never a guessed chord)" \
+  'chords_are_none' "$(st)"
+printf '{"mode": "hold", "requested": "hold", "chords": {"dictate": "not a chord!", "translate": "Meta+Alt+T"}, "hold_available": true, "written_at": 1}\n' \
+  > "$STATE_FILE"
+check "chords: an invalid chord in the state file is not published (null), the valid one still is" \
+  '[ "$(chord_pair)" = "{\"dictate\": null, \"translate\": \"Meta+Alt+T\"}" ]' "$(st)"
+rm -f "$STATE_FILE"
 
 # =========================================================== Open Keyboard Settings (kde_settings, change 42i)
 # The card's manual fallback opens KDE's shortcut editor. Never the owner's real systemsettings: stubs on PATH
