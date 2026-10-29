@@ -1900,6 +1900,32 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
   please don't change the four shared files above in that batch; if one must change, say so in HANDOFF first.
   `dictate.conf` stays one format: Linux keeps unknown keys on save (it already does), so the Mac-only keys
   `MIC_DEVICE`, `RESTORE_CLIPBOARD`, `LAUNCH_AT_LOGIN` never break the Linux app.
+- **For the laptop (Linux) session — next tasks, owner-assigned 29 Oct (start when the owner says so):**
+  1. **P11 Parakeet v2 — S0-L spike, then S1a CUDA engine.** Plan: `docs/PARAKEET-PLAN.md` (owner approved all 16
+     decisions, section 10). S0-L (S): a throwaway image `FROM whisper-asr-api:local` + `onnx-asr==0.12.0` +
+     `onnxruntime-gpu`, **build only**, run as `docker run --rm --gpus all --name parakeet-spike` with **no published
+     port** and its own scratch model dir, **only while the live worker is idle** — never `docker compose up` in
+     `worker/cuda/` for it. Measure: the ORT CUDA major (`NEEDED` sonames vs the cu12 wheels; we want CUDA 12 on the
+     base's cuBLAS 12.9 / cuDNN 9), missing libs, image size delta (today 6.12 GB), fp32 CUDA VRAM peak alone and next
+     to a resident Large-v3, int8 CPU vs fp32 CUDA latency on 3/5/10 s English clips and ×realtime on a 15-min chunk
+     with VAD, the Silero VAD repo id. Decision 4 rule: **CPU int8** if ≤ 500 ms per 5 s clip and ≥ 15× on the chunk,
+     else GPU fp32. Record the numbers here. S1a (M): plan section 6 file list (`worker/cuda/parakeet.py` new,
+     `models.py`, `modelcache.py`, `server.py` with its own CPU-Parakeet lock and strict Arabic/translate 400s,
+     `downloader.py`, `Dockerfile.api`, `docker-compose.yaml` `PARAKEET_PROVIDER`, `tests/test_parakeet.py`), then
+     rebuild + `--force-recreate` the real worker and one live `/v1` call. Pipeline: backend-dev → qa-engineer →
+     code-reviewer. The Mac half (S0-M) already passed: parakeet-mlx 0.5.3, 5 s clip 48 ms, 60 s 0.39 s, 10-min file
+     4.3 s, 1.2 GB resident — the Mac session owns S1b.
+  2. **P10 Wyoming / Home Assistant — S0a spike** (`docs/WYOMING-PLAN.md`, all decisions approved; section 12 also has
+     the owner's additions: per-listener **"Share the GPU with LM Studio" = Smart by default**, and an optional small
+     **LM Studio conversation proxy** with its own port/key and a model choice). S0a: HA-compatible describe/info + one
+     transcript on two ports (10310/10312 during the migration), check that the caller address of the Pi arrives as
+     itself (not a Docker gateway), and the published range. **Owner tested (29 Oct): Large-v3 and qwen3.8-4b do NOT
+     fit together on the 8 GB card**, so Smart will swap on every Arabic command (English on CPU Parakeet never
+     swaps) — measure the swap cost (unload + reload seconds both ways) in S0a; this makes the proxy's pre-loading worth
+     building. S0b (LFM3-Audio through LM Studio) only if the owner still wants LFM3 —
+     Parakeet is now the planned English engine. The #56 UI is still in design review on the Mac; don't build UI yet.
+  The Mac session builds the P8 Mac app in the meantime (`dictate/mac/`, darwin helper/installer parts) — stay out of
+  those files.
 - Sync through the private GitHub repo: pull before starting, and don't edit an area the other session owns.
 
 ## Public GitHub repo (2026-10-22)

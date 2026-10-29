@@ -706,6 +706,25 @@ The result table goes into HANDOFF and decides the engine of the English listene
 
 ## 12. Owner decisions (with recommendations)
 
+> **Owner, 29 Oct — added: optional LM Studio conversation proxy (later P10 stage, after Smart).** A *small* service: a
+> separate listener inside the app container on its own port (in the published range, e.g. 10320; not the web app's
+> port), serving only `GET /v1/models` and `POST /v1/chat/completions` (streaming passthrough), with its own API key and
+> the same per-listener allowlist rules. It **reuses the app's existing LM Studio settings** (System → Wording base URL,
+> #54 residency) — no second LM Studio config. **Model choice:** "Use the model Home Assistant asks for" (default,
+> pure passthrough) or "Always use: <picker of LM Studio models>" (the proxy rewrites `model`). It sequences the GPU
+> with the Wyoming listeners (load the LLM as soon as a transcript is ready, never unload mid-answer, know when the turn
+> ends) and logs each turn in Last requests. HA side: point the Local LLMs plugin's LM Studio URL at the proxy + key.
+
+> **Owner, 29 Oct — added: "Share the GPU with LM Studio" per listener, default Smart.** Home Assistant's Local LLMs plugin
+> calls LM Studio directly after our transcript, so the app acts around its own transcription: **Off** (never touch
+> models) · **Smart** (default: before transcribing, check free VRAM and unload LM Studio's loaded model(s) only if the
+> speech model doesn't fit; after transcribing, unload our speech model only if LM Studio needs the room) · **Always swap**
+> (unload LM Studio's models before, our speech model after). Guards: never unload a model LM Studio is currently
+> generating with (Hermes agent and others share it); optional allowlist of LM Studio models we may unload; each swap
+> logged in Last requests (model, GB freed, seconds). Reuses #54 residency (LM Studio /api/v1 load/unload, our worker
+> unload). **Owner tested 29 Oct: Large-v3 + qwen3.8-4b do NOT fit together on the 8 GB card** — Smart swaps on each Arabic command; S0a measures the swap cost.
+> Parakeet on the laptop CPU uses no VRAM, so English commands never swap. Applies optionally to /v1 and dictation too.
+
 > **Owner, 29 Oct: all 17 approved as recommended.** P10 goes after the Mac app (#55), starting with the S0a/S0b spikes; embedded in the app; own capped protocol code (`wyoming` library in tests only); served from the **laptop's** web app; old HA STT services kept during the switch with ours on 10310/10312, then retired; one published range with one bind; LAN listener with an empty allowlist refuses to start unless "Allow any" is ticked; defaults English :10300 LFM3-Audio (Turbo fallback after 5 s) and Arabic :10302 **Large-v3**; fixed language per listener; dictionary on; keep in History off; busy worker → next ready worker else "busy"; keep-warm off; last requests in memory only; LFM3 subject to the S0b spike; no zeroconf; LFM3 context 20480.
 
 1. **Go, and the slot:** P10 after the current #55 work, starting with S0a + S0b. Recommend yes.
