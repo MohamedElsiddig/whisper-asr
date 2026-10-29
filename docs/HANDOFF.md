@@ -15,7 +15,7 @@
 
 ## Laptop results
 
-### L1c — LFM3-Audio on llama.cpp b11960 — PASSED (2026-10-30 00:40 +04, commit `c2b6bda`)
+### L1c — LFM3-Audio on llama.cpp b11960 — PASSED (2026-10-30 00:40 +04, commit `7974cc4`)
 Gate: "GPU window: go now … Use server-cuda-b11960 only … Q8_0 + F16 mmproj already in LM Studio's folder, read-only … Never Q4" (owner, 30 Oct) · Verifies: laptop build · Live before/after: app `fabac4e0810c` and worker `b68905fefac7` unchanged; GPU 185 MiB; LM Studio untouched (0 loaded); spike container + the 4.36 GB image removed.
 
 Model: LM Studio's `LFM3-Audio-2B-Q8_0.gguf` (1,846,236,704 B) + `mmproj-LFM3-Audio-2B-F16.gguf` (570,846,400 B), mounted **read-only**, arch `lfm3`; the official **F16** GGUF was downloaded to the spike folder only (3.47 GB) for the Arabic re-test. `-rea off`, `-c 8192`, `-ngl all`, `127.0.0.1:10480`.
