@@ -7,6 +7,7 @@ import { healthView } from "../lib/health";
 import { machineNoun, platformDevice, useHostPlatform } from "../lib/platform";
 import { downloadWorker, managedWorker } from "../lib/models";
 import { hrefFor, useRoute, type Page } from "../lib/router";
+import { scrollTopOnPlainClick } from "../lib/scroll";
 import type { Theme } from "../lib/theme";
 import { builtinLoaded } from "../lib/vram";
 import { Icon, type IconName } from "./Icons";
@@ -46,7 +47,7 @@ export function Sidebar({ page }: { page: Page }) {
           and port it served the page from (a LAN IP, a TLS alias, loopback — whatever is in the address bar) and the
           session with it. Never an absolute URL and never assigning to `location.href` — that would reload. */}
       <a className="brand" href={hrefFor.transcribe} aria-label="Whisper ASR — home"
-         aria-describedby="brand-device" title="Back to Transcribe">
+         aria-describedby="brand-device" title="Back to Transcribe" onClick={scrollTopOnPlainClick}>
         <div className="logo" aria-hidden="true">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#fff" strokeWidth="1.6" strokeLinecap="round"><path d="M2 7v2M5 5v6M8 3v10M11 5v6M14 7v2" /></svg>
         </div>
@@ -59,7 +60,7 @@ export function Sidebar({ page }: { page: Page }) {
         {NAV.map((n, i) => (
           <Fragment key={n.page}>
             {i === SETTINGS_FROM && <div className="grp" role="presentation">Settings</div>}
-            <a href={hrefFor[n.page]} aria-current={n.page === navPage(page) ? "page" : undefined}>
+            <a href={hrefFor[n.page]} aria-current={n.page === navPage(page) ? "page" : undefined} onClick={scrollTopOnPlainClick}>
               <Icon name={n.icon} />
               {n.label}
             </a>
@@ -205,7 +206,7 @@ export function MobileTabs({ page }: { page: Page }) {
   return (
     <nav className="mtabs" aria-label="Pages (compact)">
       {NAV.map((n) => (
-        <a key={n.page} href={hrefFor[n.page]} aria-current={n.page === navPage(page) ? "page" : undefined}>
+        <a key={n.page} href={hrefFor[n.page]} aria-current={n.page === navPage(page) ? "page" : undefined} onClick={scrollTopOnPlainClick}>
           {n.label}
         </a>
       ))}

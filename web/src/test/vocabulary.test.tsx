@@ -465,7 +465,6 @@ describe("Dictionary tab (change 33, split out by change 51)", () => {
     expect(screen.queryByRole("heading", { name: "Text model" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Clean up" })).toBeNull();
     expect(window.location.hash).toBe("#/system?tab=dictionary");
-    expect(localStorage.getItem("system.tab")).toBe("dictionary");
   });
 
   it("keeps ?tab=text on Wording (text model + clean up) with no Dictionary chip", async () => {
@@ -494,12 +493,11 @@ describe("Dictionary tab (change 33, split out by change 51)", () => {
     expect(screen.getByRole("group", { name: "Text model source" })).toBeInTheDocument();
     expect(screen.queryByText("Next stage")).not.toBeInTheDocument();
     expect(window.location.hash).toBe("#/system?tab=text");
-    expect(localStorage.getItem("system.tab")).toBe("text");
   });
 
-  it("hides the chip when there are no terms and remembers the tab", async () => {
+  it("hides the chip when there are no terms", async () => {
     stub();
-    localStorage.setItem("system.tab", "dictionary");
+    window.history.replaceState(null, "", "#/system?tab=dictionary");
     render(<SystemPage />);
     expect(await screen.findByRole("tabpanel")).toHaveAttribute("id", "stpanel-dictionary");
     const tab = screen.getByRole("tab", { selected: true });

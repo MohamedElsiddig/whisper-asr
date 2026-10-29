@@ -707,13 +707,21 @@ The result table goes into HANDOFF and decides the engine of the English listene
 ## 12. Owner decisions (with recommendations)
 
 > **Owner, 29 Oct — added: optional LM Studio conversation proxy (later P10 stage, after Smart).** A *small* service: a
-> separate listener inside the app container on its own port (in the published range, e.g. 10320; not the web app's
-> port), serving only `GET /v1/models` and `POST /v1/chat/completions` (streaming passthrough), with its own API key and
+> separate listener inside the app container on its own port (**owner, 29 Oct: default 10320**, published on its own in
+> `deploy/compose.wyoming.yml` next to the 10300–10309 range, same `WYOMING_BIND`; never the web app's
+> port and **never LM Studio's own port** — LM Studio runs on the same laptop on :1234, so the form refuses 1234 and
+> whatever port the configured LM Studio base URL uses, and S0a checks the port is free), serving only `GET /v1/models` and `POST /v1/chat/completions` (streaming passthrough), with its own API key and
 > the same per-listener allowlist rules. It **reuses the app's existing LM Studio settings** (System → Wording base URL,
 > #54 residency) — no second LM Studio config. **Model choice:** "Use the model Home Assistant asks for" (default,
 > pure passthrough) or "Always use: <picker of LM Studio models>" (the proxy rewrites `model`). It sequences the GPU
 > with the Wyoming listeners (load the LLM as soon as a transcript is ready, never unload mid-answer, know when the turn
 > ends) and logs each turn in Last requests. HA side: point the Local LLMs plugin's LM Studio URL at the proxy + key.
+> **Proxy API surface (owner, 29 Oct):** always passed through: `/v1/models`, `/v1/chat/completions` (streaming + tool
+> calls), `/v1/completions`, `/v1/responses`, and LM Studio's **read-only** `/api/v0`·`/api/v1` routes (model list,
+> model info such as context length, loaded state). **Load / unload**: behind a switch "Let Home Assistant load and
+> unload models", off by default; when on, they pass through and the Smart sharing is told (state refreshed, never
+> unload mid-answer). **Download / delete / settings: blocked** (404). LM Studio's own :1234 is untouched. S0a logs
+> which endpoints the Local LLMs plugin actually calls.
 
 > **Owner, 29 Oct — added: "Share the GPU with LM Studio" per listener, default Smart.** Home Assistant's Local LLMs plugin
 > calls LM Studio directly after our transcript, so the app acts around its own transcription: **Off** (never touch

@@ -16,3 +16,6 @@ worker/cuda/models/
 worker/cuda/data/
 worker/cuda/shots/
 worker/cuda/audio/
+
+# native Mac dictation app (swiftc build output)
+dictate/mac/build/

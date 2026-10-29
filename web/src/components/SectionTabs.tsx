@@ -41,7 +41,9 @@ export function TabStrip<T extends string>({
     const next = tabs[(to + tabs.length) % tabs.length];
     if (!next) return;
     onChange(next.id);
-    refs.current[next.id]?.focus();
+    // The page decides where it scrolls on a tab change (the top, owner 2026-10-29); the browser's own
+    // scroll-into-view on focus would otherwise leave keyboard users somewhere else than a mouse click.
+    refs.current[next.id]?.focus({ preventScroll: true });
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {

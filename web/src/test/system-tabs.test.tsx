@@ -68,8 +68,7 @@ describe("router ?tab=", () => {
 });
 
 describe("System tab precedence", () => {
-  it("explicit ?tab= wins over the remembered tab", () => {
-    localStorage.setItem("system.tab", "storage");
+  it("explicit ?tab= opens that section", () => {
     expect(resolveSystemTab(undefined, "#/system?tab=workers")).toBe("workers");
   });
 
@@ -78,13 +77,12 @@ describe("System tab precedence", () => {
     expect(resolveSystemTab(undefined, "#/system?providers&tab=storage")).toBe("storage");
   });
 
-  it("bare #/system uses the remembered tab", () => {
+  it("bare #/system (the nav link) always opens This machine — a stale system.tab is ignored", () => {
     localStorage.setItem("system.tab", "storage");
-    expect(resolveSystemTab(undefined, "#/system")).toBe("storage");
+    expect(resolveSystemTab(undefined, "#/system")).toBe("machine");
   });
 
-  it("an unknown explicit id falls back to This machine, even over the remembered tab", () => {
-    localStorage.setItem("system.tab", "storage");
+  it("an unknown explicit id falls back to This machine", () => {
     expect(resolveSystemTab(undefined, "#/system?tab=bogus")).toBe("machine");
   });
 
@@ -146,7 +144,8 @@ describe("System page sections (change 32a, six tabs since change 51)", () => {
     expect(panel()).toHaveAttribute("id", "stpanel-workers");
     expect(selected()).toHaveTextContent("Workers & models");
     expect(window.location.hash).toBe("#/system?tab=workers");
-    expect(localStorage.getItem("system.tab")).toBe("workers");
+    // owner request (29 Oct 2026): the section is no longer remembered
+    expect(localStorage.getItem("system.tab")).toBeNull();
     // other panels stay mounted (their forms keep their state) but are hidden
     expect(document.getElementById("stpanel-storage")).toHaveAttribute("hidden");
     expect(screen.queryByRole("tabpanel", { name: "Storage & access" })).toBeNull();
@@ -155,14 +154,15 @@ describe("System page sections (change 32a, six tabs since change 51)", () => {
     expect(window.location.hash).toBe("#/system");
   });
 
-  it("remembers the section for the next visit", () => {
+  it("a plain visit opens This machine — a stale system.tab is ignored, and tab clicks are not remembered", () => {
     localStorage.setItem("system.tab", "docs");
     const first = render(<SystemPage />);
-    expect(panel()).toHaveAttribute("id", "stpanel-docs");
+    expect(panel()).toHaveAttribute("id", "stpanel-machine");
     fireEvent.click(screen.getByRole("tab", { name: "Storage & access" }));
     first.unmount();
+    go("#/system");
     render(<SystemPage />);
-    expect(panel()).toHaveAttribute("id", "stpanel-storage");
+    expect(panel()).toHaveAttribute("id", "stpanel-machine");
   });
 
   it("opens Documents from the legacy ?providers link and normalises the URL", () => {
@@ -179,14 +179,13 @@ describe("System page sections (change 32a, six tabs since change 51)", () => {
     expect(window.location.hash).toBe("#/system?tab=workers");
   });
 
-  it("opens Dictionary from its new deep link and remembers it", () => {
+  it("opens Dictionary from its new deep link", () => {
     go(hrefFor.systemTab("dictionary"));
     render(<SystemPage />);
     expect(panel()).toHaveAttribute("id", "stpanel-dictionary");
     expect(panel()).toHaveAccessibleName("Dictionary");
     expect(selected()).toHaveTextContent("Dictionary");
     expect(window.location.hash).toBe("#/system?tab=dictionary");
-    expect(localStorage.getItem("system.tab")).toBe("dictionary");
   });
 
   it("keeps #/system?tab=text on Wording, so old bookmarks still reach the text model", () => {
@@ -197,7 +196,6 @@ describe("System page sections (change 32a, six tabs since change 51)", () => {
     expect(selected()).toHaveTextContent("Wording");
     // a valid id, so the URL is left exactly as it was (no rewrite, no "This machine" fallback)
     expect(window.location.hash).toBe("#/system?tab=text");
-    expect(localStorage.getItem("system.tab")).toBe("text");
   });
 
   it("follows a Dictionary deep link while the page is already open", async () => {
@@ -207,7 +205,6 @@ describe("System page sections (change 32a, six tabs since change 51)", () => {
       window.location.hash = "#/system?tab=dictionary";
     });
     await waitFor(() => expect(panel()).toHaveAttribute("id", "stpanel-dictionary"));
-    expect(localStorage.getItem("system.tab")).toBe("dictionary");
   });
 
   it("follows a System link followed while the page is already open", async () => {
@@ -226,17 +223,34 @@ describe("System page sections (change 32a, six tabs since change 51)", () => {
     expect(panel()).toHaveAttribute("id", "stpanel-docs");
   });
 
-  it("keeps the URL canonical when the sidebar's bare #/system link is followed from another section", async () => {
+  it("the sidebar's bare #/system link, followed from another section, goes back to This machine", async () => {
     go("#/system?tab=docs");
     render(<SystemPage />);
     expect(panel()).toHaveAttribute("id", "stpanel-docs");
-    // The sidebar "System" link is a bare `#/system`: it remembers the section, so the URL must say which.
+    // Owner request (29 Oct 2026): the nav link always lands on This machine; the URL stays the bare one.
     await act(async () => {
       window.location.hash = "#/system";
     });
-    await waitFor(() => expect(window.location.hash).toBe("#/system?tab=docs"));
-    expect(panel()).toHaveAttribute("id", "stpanel-docs");
-    expect(selected()).toHaveTextContent("Documents");
+    await waitFor(() => expect(panel()).toHaveAttribute("id", "stpanel-machine"));
+    expect(selected()).toHaveTextContent("This machine");
+    expect(window.location.hash).toBe("#/system");
+  });
+
+  it("every tab click returns the page scroller to the top — the open tab included", () => {
+    render(
+      <div className="main">
+        <SystemPage />
+      </div>,
+    );
+    const main = document.querySelector<HTMLElement>(".main")!;
+    main.scrollTop = 640;
+    document.documentElement.scrollTop = 300; // the phone scrolls the window instead
+    fireEvent.click(screen.getByRole("tab", { name: "Documents" }));
+    expect(main.scrollTop).toBe(0);
+    expect(document.documentElement.scrollTop).toBe(0);
+    main.scrollTop = 640;
+    fireEvent.click(screen.getByRole("tab", { name: "Documents" }));
+    expect(main.scrollTop).toBe(0);
   });
 
   it("keeps a half-edited retention form when you leave the Storage section and come back", () => {
@@ -261,11 +275,9 @@ describe("System page sections (change 32a, six tabs since change 51)", () => {
 
   it("falls back to This machine for an unknown ?tab= and rewrites the URL", () => {
     go("#/system?tab=bogus");
-    localStorage.setItem("system.tab", "storage");
     render(<SystemPage />);
     expect(panel()).toHaveAttribute("id", "stpanel-machine");
     expect(window.location.hash).toBe("#/system");
-    expect(localStorage.getItem("system.tab")).toBe("machine");
   });
 
   it("moves selection and focus with ←/→ (wrapping) and Home/End", () => {

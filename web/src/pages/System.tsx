@@ -15,6 +15,7 @@ import { VocabularyCard } from "../components/Vocabulary";
 import { CleanUpCard, TextModelCard } from "../components/TextModel";
 import { setupMissing, shownWorkers } from "../lib/models";
 import { isSystemTab, type SystemTab } from "../lib/router";
+import { scrollPageTop } from "../lib/scroll";
 import { API_BASE, FALLBACK } from "../lib/constants";
 import { deletionSummary, engineOf, fmtGB, fmtLimit, fmtUptime, relTime } from "../lib/format";
 import { memoryView } from "../lib/health";
@@ -515,22 +516,12 @@ export function SettingsCard() {
   );
 }
 
-const TAB_KEY = "system.tab";
-
-/** The remembered section (per browser). */
-function rememberedSystemTab(): SystemTab | null {
-  try {
-    const v = localStorage.getItem(TAB_KEY);
-    return isSystemTab(v) ? v : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
- * Where the page opens (change 32a): explicit `?tab=` → legacy `?providers` (= Documents) →
- * remembered tab → This machine. An explicit but unknown `?tab=` wins over the remembered tab and
- * falls back to This machine (the URL is normalised on mount).
+ * Where the page opens: explicit `?tab=` → legacy `?providers` (= Documents) → This machine.
+ * Owner request (29 Oct 2026) overrides change 32a's "last tab remembered": a plain `#/system` — the sidebar and
+ * phone nav link — always opens This machine. The old `localStorage["system.tab"]` value is no longer read or
+ * written; a stale one left in a browser is ignored. An explicit but unknown `?tab=` falls back to This machine
+ * (the URL is normalised on mount).
  */
 export function resolveSystemTab(tab?: SystemTab, hash = window.location.hash): SystemTab {
   const params = new URLSearchParams(hash.split("?")[1] ?? "");
@@ -538,7 +529,7 @@ export function resolveSystemTab(tab?: SystemTab, hash = window.location.hash): 
   if (raw != null) return isSystemTab(raw) ? raw : "machine";
   if (isSystemTab(tab)) return tab;
   if (params.has("providers")) return "docs";
-  return rememberedSystemTab() ?? "machine";
+  return "machine";
 }
 
 /** `#/system` is the canonical URL for This machine; the other sections carry `?tab=<id>`. */
@@ -555,16 +546,6 @@ function writeSystemUrl(id: SystemTab) {
   }
 }
 
-/** Switching a section returns the page scroller to the top (`.main` on desktop, the window on the phone). */
-function scrollPageTop() {
-  const scroller = document.querySelector(".main");
-  if (scroller && scroller.scrollHeight > scroller.clientHeight) scroller.scrollTop = 0;
-  else {
-    document.documentElement.scrollTop = 0;
-    document.body.scrollTop = 0;
-  }
-}
-
 export function SystemPage({ tab }: { tab?: SystemTab }) {
   // Change 27a: with the host helper online, the This machine card offers setup itself (no terminal banner).
   const helperOnline = useStore((s) => !!s.host?.helper.online);
@@ -577,11 +558,6 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
 
   // replaceState (not location.hash) keeps the router asleep: the page is not re-rendered on a tab change.
   useEffect(() => {
-    try {
-      localStorage.setItem(TAB_KEY, active);
-    } catch {
-      /* private mode */
-    }
     writeSystemUrl(active);
   }, [active]);
 
@@ -594,16 +570,16 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
       if (!hash.startsWith("#/system")) return;
       const wanted = resolveSystemTab(undefined, hash);
       if (wanted !== active) setActive(wanted);
-      // Always leave a canonical URL — even when the panel already matches: a bare `#/system` opens the
-      // remembered section, so the URL has to say which one (the sidebar link would otherwise strip it).
+      // Always leave a canonical URL — even when the panel already matches (a bare `#/system` is This machine).
       writeSystemUrl(wanted);
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, [active]);
 
+  // Owner request (29 Oct 2026): every tab click lands at the top of the page, the open tab included.
   const select = (id: SystemTab) => {
-    if (id !== active) scrollPageTop();
+    scrollPageTop();
     setActive(id);
   };
 

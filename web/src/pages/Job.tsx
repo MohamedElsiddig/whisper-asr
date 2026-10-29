@@ -7,6 +7,7 @@ import { TabStrip, type SectionTab } from "../components/SectionTabs";
 import { type NewAction } from "../components/ExportBar";
 import { requestNew } from "../lib/newIntent";
 import { hrefFor, navigate, type JobTab } from "../lib/router";
+import { scrollPageTop } from "../lib/scroll";
 import { CleanupPanel } from "./CleanupPage";
 import { ComparePanel } from "./Compare";
 
@@ -71,7 +72,11 @@ export function JobPage({ jobId, tab, at }: { jobId: string; tab: JobTab; at: nu
   ];
   const active: JobTab = tab;
 
-  const go = (next: JobTab) => navigate(hrefFor.jobTab(jobId, next));
+  // Owner request (29 Oct 2026): a tab click lands at the top of the page, like the nav and the System tabs.
+  const go = (next: JobTab) => {
+    scrollPageTop();
+    navigate(hrefFor.jobTab(jobId, next));
+  };
 
   // One element per tab lives in the card; only the open one is given content, so the heavy panels are
   // still mounted lazily (nothing hidden behind the tabs is fetching or polling).

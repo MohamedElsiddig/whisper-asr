@@ -103,8 +103,8 @@ export const hrefFor = {
     `#/job/${encodeURIComponent(id)}?tab=${tab}${at != null && isFinite(at) && at >= 0 ? `&t=${Number(at.toFixed(1))}` : ""}`,
   /** Change 52b: the History page's own URL, filters included. */
   filtered: (f: Partial<HistoryFilters>) => historyHref(f),
-  /** Deep link to one System section. `hrefFor.system` stays bare on purpose: it opens the section this
-   *  browser remembers (the first one on a fresh browser), and the page then canonicalises the URL. */
+  /** Deep link to one System section. `hrefFor.system` stays bare on purpose: the nav link always opens
+   *  This machine (owner request, 29 Oct 2026); only an explicit `?tab=` opens another section. */
   systemTab: (id: SystemTab) => `#/system?tab=${id}`,
 };
 

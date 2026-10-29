@@ -572,3 +572,14 @@ prototype `changes/55e-mac-dictation-card.js`, captures `review-out/p55-mac-dict
 | 55d | **First-run permissions**: one window, Microphone (required) · Accessibility (paste; else `Copied`) · Input Monitoring (`Not needed` for ⌃⌥D hold); why + live status (polled 1 s) + `Allow Microphone…` / `Open System Settings`; `Later` / `Done`. | S–M | **approved 2026-10-29** | Owner: approved. The window icon uses the Voice bars mark (55a), not the mic. |
 | 55e | **Console Dictation card on macOS** (System → This machine): today renders nothing; the #42i card with ⌃⌥D / ⌃⌥T, Shortcut mode, Permissions (✓ / ! / –), Launch at login, uninstall keeping settings unless ticked; footer `Open Privacy & Security`. | M | **approved 2026-10-29** | Owner: approved (Mac rows: shortcuts + Change, shortcut mode, permissions, launch at login, uninstall). |
 | 55c-gtk | **Linux GTK Settings, same three directions** (owner: "also create one for the GTK app"): L1 GtkStackSidebar + status header (pick, = D1), L2 tray quick panel + All Settings (needs our own SNI; popup is medium-reliability on Plasma Wayland; radio items in the tray menu as the fallback), L3 one page + Try it. Keeps every Linux-only field (portal grant + Revoke, When to paste, KDE-owned Meta+Ctrl+D / Meta+Alt+T), the shared `dictate.conf`, Voice bars. `review-out/p55-mac-dictate/55c-gtk-settings-variants-{light,dark}.png` (+ `55c-gtk-crop-*`). | M | **approved 2026-10-29** | **Owner, 29 Oct: approved — L1 revised with rounded grouped boxes** (`review-out/p55-mac-dictate/55c-gtk-l1-rounded-*.png`, CSS `mockups/p55-gtk-rounded.css`); on/off rows use `Gtk.Switch` like the Mac (recommended); Close/Apply; built by the laptop session. |
+
+## Owner override, 2026-10-29 — System nav and scroll
+- **#32a superseded (remembered tab):** clicking **System** in the sidebar or phone bar always opens **This machine**;
+  the remembered `localStorage["system.tab"]` is no longer read or written. Explicit `?tab=` deep links and in-app
+  "Open System → …" links still open their own tab. Owner: "clicking on System should always land me on This machine page".
+- **Scroll to top:** every page selector (sidebar / phone nav links, the brand link, System tabs, transcript-hub tabs)
+  jumps the page to the top, including a click on the tab that is already open. Owner: "clicking on each page selector
+  should auto scroll to the top of the page".
+- **Transcript-hub tabs (#52c), owner 2026-10-29 — option A:** a tab click on the transcript page jumps to the
+  **very top, dashboard cards on top** like every other page selector (owner: "A, keep the dashboard on top").
+  Option B (tab strip at the top) was considered and rejected.

@@ -88,6 +88,71 @@ const mount = (tab: JobTab = "transcript", j = job()) => {
 const tabs = () => screen.getByRole("tablist");
 
 describe("52c: the transcript hub", () => {
+  it("a tab click returns the page scroller to the top (owner request, 29 Oct 2026)", async () => {
+    stub((url) => (url === "/api/jobs/j1" ? json(job()) : url.includes("/variants") ? json({ variants: [] }) : json({})));
+    mount();
+    const scroller = document.createElement("div");
+    scroller.className = "main";
+    document.body.appendChild(scroller);
+    try {
+      scroller.scrollTop = 700;
+      document.documentElement.scrollTop = 300;
+      await act(async () => {
+        fireEvent.click(within(tabs()).getByRole("tab", { name: "Summary" }));
+      });
+      expect(scroller.scrollTop).toBe(0);
+      expect(document.documentElement.scrollTop).toBe(0);
+      await waitFor(() => expect(window.location.hash).toBe("#/job/j1?tab=summary"));
+    } finally {
+      scroller.remove();
+    }
+  });
+
+  it("arrow keys end at the same place as a click: the top, with focus moved without scrolling", async () => {
+    stub((url) => (url === "/api/jobs/j1" ? json(job()) : url.includes("/variants") ? json({ variants: [] }) : json({})));
+    mount();
+    const scroller = document.createElement("div");
+    scroller.className = "main";
+    document.body.appendChild(scroller);
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    try {
+      within(tabs()).getByRole("tab", { name: "Transcript" }).focus();
+      focus.mockClear();
+      scroller.scrollTop = 700;
+      document.documentElement.scrollTop = 300;
+      await act(async () => {
+        fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+      });
+      expect(scroller.scrollTop).toBe(0);
+      expect(document.documentElement.scrollTop).toBe(0);
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+      expect(document.activeElement).toBe(within(tabs()).getByRole("tab", { name: "Compare models" }));
+    } finally {
+      focus.mockRestore();
+      scroller.remove();
+    }
+  });
+
+  it("a click on the already-open tab also returns the page scroller to the top", async () => {
+    stub((url) => (url === "/api/jobs/j1" ? json(job()) : json({})));
+    mount("summary");
+    const scroller = document.createElement("div");
+    scroller.className = "main";
+    document.body.appendChild(scroller);
+    try {
+      scroller.scrollTop = 700;
+      document.documentElement.scrollTop = 300;
+      await act(async () => {
+        fireEvent.click(within(tabs()).getByRole("tab", { name: "Summary" }));
+      });
+      expect(scroller.scrollTop).toBe(0);
+      expect(document.documentElement.scrollTop).toBe(0);
+      expect(window.location.hash).toBe("#/job/j1?tab=summary");
+    } finally {
+      scroller.remove();
+    }
+  });
+
   it("keeps the KPI cards and the runtime line, then the job header and the four tabs", () => {
     stub();
     const { container } = mount();
