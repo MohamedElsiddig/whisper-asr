@@ -16,6 +16,8 @@
 //   --render-icons <dir>    the seven menu-bar template PNGs at 2× (design review)
 //   --render-ui <dir>       G1-S3: the pill, bubble, menu (facsimile), Settings pages and first-run window drawn
 //                           offscreen from [sample] data, light + dark, 2× (design review; no window is shown)
+//   --render-p58 <dir>      GS-5: the #58 clean-up pill states, the cleaning menu, every Settings page at the
+//                           window's minimum size (Clean up on/off/no model/cloud, Hold to talk), light + dark, 2×
 //   --render-app-icon <dir> <dir>/AppIcon.iconset (16…1024 px) for iconutil; prints its path (build.sh)
 // Internal: `--relaunched-from <pid>` (Relauncher) makes the single-instance guard wait for that pid to quit.
 import AppKit
@@ -24,7 +26,7 @@ import DictateDevices
 import Foundation
 
 @main struct WhisperDictateMain {
-    static let usage = "usage: WhisperDictate [--self-test | --list-devices | --permissions | --record-test <seconds> | --version | --render-icons <dir> | --render-ui <dir> | --render-app-icon <dir>]"
+    static let usage = "usage: WhisperDictate [--self-test | --list-devices | --permissions | --record-test <seconds> | --version | --render-icons <dir> | --render-ui <dir> | --render-p58 <dir> | --render-app-icon <dir>]"
 
     @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
@@ -65,6 +67,10 @@ import Foundation
         } else if args.contains("--render-ui") {
             guard let dir = value(args, "--render-ui") else { fail("--render-ui needs a directory") }
             do { for p in try RenderUI.run(dir: dir) { print(p) } } catch { fail("cannot render the UI: \(error)") }
+            exit(0)
+        } else if args.contains("--render-p58") {
+            guard let dir = value(args, "--render-p58") else { fail("--render-p58 needs a directory") }
+            do { for p in try RenderUI.runP58(dir: dir) { print(p) } } catch { fail("cannot render the UI: \(error)") }
             exit(0)
         } else if args.contains("--render-app-icon") {
             guard let dir = value(args, "--render-app-icon") else { fail("--render-app-icon needs a directory") }

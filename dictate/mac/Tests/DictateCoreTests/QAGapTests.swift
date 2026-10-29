@@ -49,7 +49,13 @@ struct QAConfigTests {
         #expect(c.password == "new pass's" && c.model == "large-v3-turbo" && c.micDevice == "BuiltInMicrophoneDevice")
         #expect(!c.restoreClipboard && c.launchAtLogin && !c.showMicBubble && c.translateTarget == "ar")
         try c.save(path: p)
-        #expect(try String(contentsOfFile: p, encoding: .utf8) == Self.linuxModified, "byte for byte")
+        // GS-5: a file written before the clean-up keys existed gains them (defaults, appended after one blank line,
+        // like any missing shared key); every existing line stays byte for byte, and a second save changes nothing.
+        let expected = Self.linuxModified + "\nCLEANUP=off\nCLEANUP_STYLE=light\nCLEANUP_TIMEOUT_SEC=15\n"
+        #expect(try String(contentsOfFile: p, encoding: .utf8) == expected, "byte for byte")
+        var again = try DictateConfig.load(path: p)
+        try again.save(path: p)
+        #expect(try String(contentsOfFile: p, encoding: .utf8) == expected, "idempotent")
     }
 
     @Test func oddlyWrittenLinuxOnlyAndUnknownLinesSurviveByteForByte() throws {

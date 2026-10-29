@@ -29,11 +29,28 @@ public enum PillGlyph: Equatable, Sendable {
     /// The auto-stop counting (#45d: the bars turn into dots).
     case quiet
     case spinner
+    /// A state glyph (GS-5, #58b): never colour alone — the shape says what happened.
+    case symbol(PillSymbol)
     /// No level slot: the text starts at the inset (results, errors).
     case none
 }
 
 public enum PillTone: Equatable, Sendable { case normal, muted, error }
+
+/// #58b glyphs: the sparkle marks cleaned text, the struck lines raw text, the book the dictionary guard.
+public enum PillSymbol: String, Equatable, Sendable {
+    case sparkle, asSpoken, info, dictionary
+
+    /// The SF Symbol the app draws.
+    public var systemName: String {
+        switch self {
+        case .sparkle: return "sparkles"
+        case .asSpoken: return "text.badge.xmark"
+        case .info: return "info.circle"
+        case .dictionary: return "book.closed"
+        }
+    }
+}
 
 public enum PillAction: Equatable, Sendable {
     /// The red stop button (listening).
@@ -44,13 +61,35 @@ public enum PillAction: Equatable, Sendable {
     case openSettings(SettingsPage)
     /// `Microphone is off` → the first-run window (not asked yet) or System Settings (denied).
     case openMicrophone
+    /// GS-5 `Cleaning up…` → paste the transcript now and drop the clean-up.
+    case pasteAsSpoken
+    /// GS-5 `Pasted as spoken` → clean the kept transcript again and copy it (never pastes twice).
+    case retryCleanup
+    /// GS-5 no text model → the console's System → Wording.
+    case openWording
 
     public var label: String {
         switch self {
         case .stop: return "Stop"
         case .copy: return "Copy"
-        case .retry: return "Retry"
+        case .retry, .retryCleanup: return "Retry"
         case .openSettings, .openMicrophone: return "Open"
+        case .pasteAsSpoken: return "As spoken"
+        case .openWording: return "Set Up"
+        }
+    }
+
+    /// The tooltip and accessible name (the label is kept short so line 2 never truncates at 300 pt).
+    public var help: String {
+        switch self {
+        case .copy: return "Copy the text"
+        case .retry: return "Retry"
+        case .openSettings: return "Open Settings"
+        case .openMicrophone: return "Open the Microphone permission"
+        case .stop: return "Stop and transcribe"
+        case .pasteAsSpoken: return "Paste as spoken"
+        case .retryCleanup: return "Retry clean-up — copies the cleaned text"
+        case .openWording: return "Set up a text model in Whisper ASR → System → Wording"
         }
     }
 }
@@ -76,6 +115,16 @@ public struct PillInput: Equatable, Sendable {
     /// (`Using MacBook Pro Microphone`, never cut) and the full reason (tooltip / VoiceOver).
     public var micNotice: String? = nil
     public var micNoticeDetail: String? = nil
+    /// GS-5: the take's frozen clean-up style (nil = this take is not cleaned up).
+    public var cleanupStyle: CleanupStyle? = nil
+    /// CLEANUP_TIMEOUT_SEC (the purple budget bar while cleaning up).
+    public var cleanupTimeout: Double = Double(CleanupTimeout.defaultSeconds)
+    /// The app's text model, when known (`gemma-4-26b-a4b-qat`).
+    public var textModel: String? = nil
+    /// A Retry clean-up is running (no `As spoken`: the text is already typed).
+    public var cleanupRetry = false
+    /// The delivered text is the clean-up (`Done · cleaned up`).
+    public var cleaned = false
 
     public init(phase: TakePhase) { self.phase = phase }
 }
@@ -95,6 +144,10 @@ public struct PillContent: Equatable, Sendable {
     public var translating: Bool
     /// A small × next to the action hides the pill (the "Settings changed" retry offer).
     public var dismissible = false
+    /// GS-5: the clean-up's spinner and budget bar are purple.
+    public var cleaning = false
+    /// 0…1 of the clean-up's time budget used (the purple bar under `Cleaning up…`); nil = no bar.
+    public var progress: Double? = nil
 
     public init(title: String, subtitle: String, glyph: PillGlyph = .none, tone: PillTone = .normal,
                 action: PillAction? = nil, dwell: Double? = nil, tooltip: String? = nil, cancellable: Bool = false,
@@ -152,12 +205,40 @@ public struct PillContent: Equatable, Sendable {
             return translatingContent(i)
         case .typing:
             // A paste takes milliseconds: keep what the pill said while the text was being made.
-            return i.mode == .translate && TranslateTargets.usesTextModel(i.target) ? translatingContent(i) : transcribing(i)
+            if i.mode == .translate && TranslateTargets.usesTextModel(i.target) { return translatingContent(i) }
+            if i.cleanupStyle != nil {
+                var c = cleaningContent(i)
+                c.action = nil
+                c.progress = nil
+                return c
+            }
+            return transcribing(i)
+        case .cleaningUp:
+            return cleaningContent(i)
+        case .pasted where i.cleaned:
+            var c = PillContent(title: "Done · cleaned up", subtitle: UIText.quote(i.text), glyph: .symbol(.sparkle),
+                                action: .copy, dwell: pasteHide, tooltip: cleanedTooltip(i))
+            c.cleaning = true
+            return c
         case .pasted:
             return PillContent(title: "Done · pasted", subtitle: UIText.quote(i.text), action: .copy, dwell: pasteHide,
                                tooltip: pastedTooltip)
+        case .copied where i.cleaned:
+            var c = PillContent(title: "Copied · cleaned up", subtitle: "Press ⌘V to paste", glyph: .symbol(.sparkle),
+                                tone: .muted, action: .copy, dwell: pasteHide)
+            c.cleaning = true
+            return c
         case .copied:
             return PillContent(title: "Copied", subtitle: "Press ⌘V to paste", tone: .muted, action: .copy, dwell: pasteHide)
+        case let .pastedRaw(f):
+            return asSpoken(f, title: "Pasted as spoken", copied: false)
+        case let .copiedRaw(f):
+            return asSpoken(f, title: "Copied as spoken", copied: true)
+        case .cleanedCopied:
+            var c = PillContent(title: "Cleaned text copied", subtitle: "Press ⌘V to use it", glyph: .symbol(.sparkle),
+                                action: .copy, dwell: pasteHide, tooltip: "The cleaned text is on the clipboard — the text already typed is unchanged.")
+            c.cleaning = true
+            return c
         case let .failed(e):
             return failed(e, i)
         }
@@ -199,6 +280,75 @@ public struct PillContent: Equatable, Sendable {
             second = "\(audio) of audio · \(i.model)"
         }
         return PillContent(title: "Transcribing…", subtitle: second, glyph: .spinner)
+    }
+
+    /// The model's short name, as #58b draws it: `gemma-4-26b` from `google/gemma-4-26b-a4b-qat` — the publisher
+    /// dropped and the name cut after its size (`26b`, `1.7b`, `2b`), so line 2 never ends in … for a known model.
+    /// A name without a size is kept whole (the full id is in the tooltip).
+    public static func shortModel(_ m: String?) -> String {
+        guard let m, !m.isEmpty else { return "text model" }
+        let base = m.split(separator: "/").last.map(String.init) ?? m
+        let parts = base.split(separator: "-", omittingEmptySubsequences: false)
+        if let i = parts.firstIndex(where: { isSize($0) }) { return parts[...i].joined(separator: "-") }
+        return base
+    }
+
+    /// `26b`, `1.7b`, `350m` (case-insensitive).
+    static func isSize(_ s: Substring) -> Bool {
+        let l = s.lowercased()
+        guard let last = l.last, last == "b" || last == "m" else { return false }
+        let n = l.dropLast()
+        return !n.isEmpty && n.allSatisfy { $0.isNumber || $0 == "." } && n.first!.isNumber
+    }
+
+    /// #58b state 2: `Cleaning up…` / `00:02 · gemma-4-26b` + `As spoken`, the purple bar = the timeout budget.
+    static func cleaningContent(_ i: PillInput) -> PillContent {
+        let line = i.cleanupRetry ? "Retrying · \(shortModel(i.textModel))" : "\(UIText.mmss(i.phaseSeconds)) · \(shortModel(i.textModel))"
+        let model = i.textModel.map { " (\($0))" } ?? ""
+        var c = PillContent(title: "Cleaning up…", subtitle: line, glyph: .spinner,
+                            action: i.cleanupRetry ? nil : .pasteAsSpoken,
+                            tooltip: i.cleanupRetry ? "Cleaning the text again\(model) — it is copied when ready. × stops it."
+                                                    : "Cleaning up with the text model\(model). As spoken pastes the words now.")
+        c.cleaning = true
+        // Fix round (QA): a Retry clean-up only copies, so it can be dismissed (× drops it; a new press does too).
+        c.dismissible = i.cleanupRetry
+        c.progress = min(1, max(0, i.phaseSeconds / max(1, i.cleanupTimeout)))
+        return c
+    }
+
+    static func cleanedTooltip(_ i: PillInput) -> String {
+        let style = i.cleanupStyle.map { " (\($0.title))" } ?? ""
+        return "Cleaned by \(shortModel(i.textModel))\(style), pasted with ⌘V."
+    }
+
+    /// The pill's line 2 for a fallback (#58b states 4, 6, 7).
+    public static func fallbackLine(_ f: CleanupFallback) -> String {
+        switch f {
+        case .tooSlow: return "Clean-up took too long"
+        case .noTextModel: return "No text model — set one in Wording"
+        case let .failed(why): return "Couldn't clean up: \(UIText.oneLine(why))"
+        }
+    }
+
+    /// The pill's own line 2 for a fallback: the server's reason alone for a failure (the title already says the text
+    /// went in as spoken; `fallbackLine` with "Couldn't clean up:" is the tooltip), so it stays readable at 300 pt.
+    public static func pillLine(_ f: CleanupFallback) -> String {
+        guard case let .failed(why) = f else { return fallbackLine(f) }
+        let r = UIText.oneLine(why)
+        return r.prefix(1).uppercased() + r.dropFirst()
+    }
+
+    static func asSpoken(_ f: CleanupFallback, title: String, copied: Bool) -> PillContent {
+        let line = pillLine(f)
+        let lead = copied ? "The text as spoken is on the clipboard — press ⌘V. " : "The text was typed as spoken. "
+        switch f {
+        case .noTextModel:
+            return PillContent(title: title, subtitle: line, glyph: .symbol(.info), action: .openWording, dwell: errorHide,
+                               tooltip: lead + "No text model is set up — pick one in Whisper ASR → System → Wording.")
+        case .tooSlow, .failed:
+            return PillContent(title: title, subtitle: line, glyph: .symbol(.asSpoken), action: .retryCleanup, dwell: errorHide,
+                               tooltip: lead + fallbackLine(f) + ".")
+        }
     }
 
     static func translatingContent(_ i: PillInput) -> PillContent {
@@ -245,6 +395,12 @@ public struct PillContent: Equatable, Sendable {
             return error("Couldn't translate", reason)
         case let .pasteFailed(detail):
             return error("Couldn't type", detail.isEmpty ? "the clipboard refused the text" : detail)
+        case .dictionaryEcho:
+            // #58b state 8: nothing typed (always on, even with Clean up off).
+            // Review S2: Copy keeps the words reachable (nothing was typed).
+            return PillContent(title: "Didn't paste", subtitle: "That sounded like your dictionary list",
+                               glyph: .symbol(.dictionary), tone: .error, action: .copy, dwell: errorHide,
+                               tooltip: e.message + " — Copy puts what was heard on the clipboard.")
         }
     }
 

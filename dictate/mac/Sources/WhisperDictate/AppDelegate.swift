@@ -28,6 +28,8 @@ import Foundation
     private var menuTicker: Timer? = nil
     private var shortcuts: ShortcutWriter? = nil
     private var iconKind: StatusIconKind? = nil
+    /// GS-5: GPU sharing reads never undo a change still being saved.
+    private let gpuSync = GpuPolicySync()
 
     init(lock: InstanceLock, relaunchedFrom: pid_t?) {
         self.lock = lock
@@ -111,8 +113,12 @@ import Foundation
 
         let connection = ConnectionMonitor(config: { [weak session] in session?.take.config ?? DictateConfig() })
         connection.onChange = { [weak self] s in
-            self?.model?.connection = s
-            self?.refreshChrome()
+            guard let self, let model = self.model else { return }
+            let before = model.connection
+            model.connection = s
+            // GS-5: the text model's name for the pill, once the app comes back — and only when clean-up is in use.
+            if CleanupInfoRefresh.onConnection(from: before, to: s, cleanup: model.config.cleanup) { self.refreshCleanup() }
+            self.refreshChrome()
         }
         self.connection = connection
 
@@ -181,6 +187,7 @@ import Foundation
             tryAgain: { [weak self] in self?.testConnection() },
             copyLast: { [weak self] in self?.copy(self?.model?.lastText ?? "") },
             retryLast: { [weak self] in if let take = self?.session?.take { self?.retry(take) } },
+            pasteAsSpoken: { [weak self] in _ = self?.session?.take.pasteAsSpoken() },
             setMode: { [weak self] m in self?.shortcuts?.setMode(m) },
             restart: { [weak self] in self?.restart() },
             openConsole: { [weak self] in self?.openConsole() },
@@ -214,6 +221,7 @@ import Foundation
         i.shortcutMode = session.hotkeys.shortcuts.mode
         i.needsRestart = session.permissions.needsRestart
         i.canRetry = take.canRetry
+        i.cleanupRetry = take.cleanupRetrying
         let c = MenuContent.make(i)
         if c != statusMenu.content { statusMenu.update(c) }
     }
@@ -225,6 +233,12 @@ import Foundation
         model.mode = take.mode
         if case .pasted = take.phase, let t = take.last?.text { model.lastText = t }
         if case .copied = take.phase, let t = take.last?.text { model.lastText = t }
+        switch take.phase {
+        case .pastedRaw, .copiedRaw, .cleanedCopied: if let t = take.last?.text { model.lastText = t }
+        // Review S2: nothing was pasted, but the words are kept for Copy Last Transcript.
+        case .failed(.dictionaryEcho): if let t = take.last?.transcript, !t.isEmpty { model.lastText = t }
+        default: break
+        }
         connection?.observe(take.phase)
         pill?.takeChanged()
         refreshChrome()
@@ -252,8 +266,7 @@ import Foundation
 
     private func hotkeysChanged(_ statuses: [ChordStatus]) {
         guard let model, let session else { return }
-        model.chordStatuses = statuses
-        model.shortcuts = session.hotkeys.shortcuts
+        model.follow(session.hotkeys)             // chords AND the mode: an open Settings window follows at once
         let r = session.hotkeys.shortcuts.resolved()
         statusMenu.setChords(dictate: r.dictate, translate: r.translate)
         refreshChrome()
@@ -266,6 +279,7 @@ import Foundation
             let before = model.config
             model.config = c
             model.configError = nil
+            if CleanupInfoRefresh.onConfig(from: before, to: c) { refreshCleanup() }
             // A change made outside Settings (the console, an editor, the other app): `saved` follows the file and the
             // fields you are not editing take it, so Settings never writes an old value back (review W2).
             model.settings.external(c)
@@ -311,6 +325,9 @@ import Foundation
         a.setMode = { [weak self] m in self?.shortcuts?.setMode(m) }
         a.pauseHotKeys = { [weak self] pause in self?.shortcuts?.pause(pause) }
         a.closePermissions = { [weak self] in self?.permissionsWindow?.close() }
+        a.openWording = { [weak self] in self?.openWording() }
+        a.refreshCleanup = { [weak self] in self?.refreshCleanup() }
+        a.setGpuPolicy = { [weak self] p in self?.setGpuPolicy(p) }
         return a
     }
 
@@ -320,7 +337,9 @@ import Foundation
         case .stop:
             if take.phase == .listening { take.pressed(.menu(take.mode)) }
         case .copy:
-            copy(take.last?.text ?? model?.lastText ?? "")
+            // A take that pasted nothing (the dictionary-echo guard) copies its transcript.
+            let text = take.last.map { $0.text.isEmpty ? $0.transcript : $0.text } ?? ""
+            copy(text.isEmpty ? model?.lastText ?? "" : text)
         case .retry:
             retry(take)
         case let .openSettings(page):
@@ -328,6 +347,65 @@ import Foundation
         case .openMicrophone:
             if session?.permissions.snapshot.microphone == .notDetermined { permissionsWindow?.show() }
             else { PermissionPrompts.openPrivacyPane("Privacy_Microphone") }
+        case .pasteAsSpoken:
+            _ = take.pasteAsSpoken()
+        case .retryCleanup:
+            _ = take.retryCleanup()
+        case .openWording:
+            openWording()
+        }
+    }
+
+    // MARK: clean-up (GS-5)
+
+    /// The console's System → Wording (where the text model is chosen).
+    private func openWording() {
+        let base = session?.take.config.appURL ?? DictateConfig.defaultAppURL
+        guard let url = URL(string: base + "/#/system?tab=text") else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    /// Read the app's text model and GPU sharing policy (never calls a model). Nothing about a take is sent.
+    private func refreshCleanup() {
+        guard let session else { return }
+        let client = AppClient(config: session.take.config, configPath: session.paths.config)
+        let token = gpuSync.beginRead()
+        Task { [weak self] in
+            async let status = client.textModelStatus()
+            async let policy = client.gpuPolicy()
+            let (t, p) = await (status, policy)
+            guard let self, let model = self.model else { return }
+            if model.textModel != t { model.textModel = t }
+            // A PUT started meanwhile (or is pending): its value wins over this older read.
+            if self.gpuSync.accept(read: token), model.gpuPolicy != p { model.gpuPolicy = p }
+        }
+    }
+
+    /// The one GPU sharing setting (`PUT /api/gpu-share`), shown at once and put back when the app refuses it.
+    private func setGpuPolicy(_ p: GpuPolicy) {
+        guard let session, let model, model.gpuPolicy != p else { return }
+        let before = model.gpuPolicy
+        model.gpuPolicy = p
+        model.gpuPolicyError = nil
+        let client = AppClient(config: session.take.config, configPath: session.paths.config)
+        gpuSync.beginWrite()
+        Task { [weak self] in
+            let answer = await client.setGpuPolicy(p)
+            guard let self, let model = self.model else { return }
+            self.gpuSync.endWrite()
+            switch answer {
+            case let .set(now):
+                model.gpuPolicy = now
+                self.logger("settings: GPU sharing is now \(now.rawValue)")
+            case .wrongPassword:
+                model.gpuPolicy = before
+                model.gpuPolicyError = "Couldn't change it — wrong password (Settings → General)."
+                self.logger("settings: GPU sharing change refused — wrong password")
+            case .failed:
+                model.gpuPolicy = before
+                model.gpuPolicyError = "Couldn't change it — Whisper ASR didn't accept the change."
+                self.logger("settings: GPU sharing change to \(p.rawValue) refused or unanswered")
+            }
         }
     }
 
@@ -335,6 +413,7 @@ import Foundation
     /// PASSWORD; when nothing was kept (nothing heard, the microphone failed), start a new take in the same mode.
     private func retry(_ take: TakeCoordinator) {
         guard !take.phase.isLive else { return }          // a second click while the retry is already sending
+        if take.canRetryCleanup, take.retryCleanup() { return }   // GS-5: copies the cleaned text, never pastes twice
         if case .failed(.translateFailed) = take.phase, take.retryTranslate() { return }
         if take.retry() { return }
         let mode = take.last?.mode ?? take.mode

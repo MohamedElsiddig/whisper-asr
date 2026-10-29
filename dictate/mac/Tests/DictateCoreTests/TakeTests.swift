@@ -14,7 +14,7 @@ struct Rig {
     let changeLog = ChangeLog()
 
     init(routes: [String: HTTPResponse] = healthyRoutes(), transport: FakeTransport? = nil,
-         repeatWindow: Double = TakeCoordinator.defaultRepeatWindow, configPath: String = "/c/dictate.conf",
+         http: (any HTTPTransport)? = nil, repeatWindow: Double = TakeCoordinator.defaultRepeatWindow, configPath: String = "/c/dictate.conf",
          configure: (inout DictateConfig) -> Void = { _ in }) {
         var c = DictateConfig()
         c.appURL = "http://127.0.0.1:9000"
@@ -22,7 +22,7 @@ struct Rig {
         c.micDevice = "BuiltInMicrophoneDevice"
         configure(&c)
         self.transport = transport ?? FakeTransport(routes: routes)
-        take = TakeCoordinator(config: c, recorder: recorder, paster: paster, clock: clock, transport: self.transport,
+        take = TakeCoordinator(config: c, recorder: recorder, paster: paster, clock: clock, transport: http ?? self.transport,
                                configPath: configPath, repeatWindow: repeatWindow, log: logs.write)
         let log = changeLog
         take.onChange = { log.items.append($0.phase.name) }

@@ -16,6 +16,8 @@ public struct MicOption: Equatable, Sendable, Identifiable {
 public enum SettingsField: String, CaseIterable, Sendable {
     case appURL, password, model, language, target, autoStop, silenceSec, maxSeconds, showBubble, micDevice
     case restoreClipboard, launchAtLogin, file
+    /// GS-5 Settings → Clean up (CLEANUP, CLEANUP_STYLE, CLEANUP_TIMEOUT_SEC).
+    case cleanup, cleanupStyle, cleanupTimeout
 }
 
 @MainActor @Observable public final class SettingsModel {
@@ -38,6 +40,9 @@ public enum SettingsField: String, CaseIterable, Sendable {
     public var micDevice = ""
     public var restoreClipboard = true
     public var launchAtLogin = true
+    public var cleanup = CleanupMode.off
+    public var cleanupStyle = CleanupStyle.light
+    public var cleanupTimeout = String(CleanupTimeout.defaultSeconds)
 
     /// Field → why it was not saved (shown under the field; the file keeps the last good value).
     public private(set) var errors: [SettingsField: String] = [:]
@@ -87,12 +92,21 @@ public enum SettingsField: String, CaseIterable, Sendable {
         saved = c
         apply(now.merging(old: old, new: new))
         fileError = nil
+        // GS-5 (G1-S3 review open item): the file is readable again — writes are allowed, and the "Fix dictate.conf
+        // first" hints it left under the fields are gone (other field messages, e.g. a bad App URL, stay).
+        if loadFailed {
+            loadFailed = false
+            errors = errors.filter { $0.value != Self.fixFileFirst }
+        }
     }
 
     /// The fields as plain values (what is compared to find the ones being edited).
     struct Fields: Equatable {
         var appURL, password, modelChoice, customModel, language, target, silenceSec, maxSeconds, micDevice: String
         var autoStop, showBubble, restoreClipboard, launchAtLogin: Bool
+        var cleanup: CleanupMode
+        var cleanupStyle: CleanupStyle
+        var cleanupTimeout: String
 
         init(_ c: DictateConfig) {
             appURL = c.appURL
@@ -108,6 +122,9 @@ public enum SettingsField: String, CaseIterable, Sendable {
             showBubble = c.showMicBubble
             restoreClipboard = c.restoreClipboard
             launchAtLogin = c.launchAtLogin
+            cleanup = c.cleanup
+            cleanupStyle = c.cleanupStyle
+            cleanupTimeout = String(c.cleanupTimeoutSec)
         }
 
         @MainActor init(_ m: SettingsModel) {
@@ -115,6 +132,7 @@ public enum SettingsField: String, CaseIterable, Sendable {
             language = m.language; target = m.target; silenceSec = m.silenceSec; maxSeconds = m.maxSeconds
             micDevice = m.micDevice; autoStop = m.autoStop; showBubble = m.showBubble
             restoreClipboard = m.restoreClipboard; launchAtLogin = m.launchAtLogin
+            cleanup = m.cleanup; cleanupStyle = m.cleanupStyle; cleanupTimeout = m.cleanupTimeout
         }
 
         /// Per field: still equal to the old file value (not edited) → the new file value; edited → kept.
@@ -130,6 +148,7 @@ public enum SettingsField: String, CaseIterable, Sendable {
             out.maxSeconds = pick(\.maxSeconds); out.micDevice = pick(\.micDevice); out.autoStop = pick(\.autoStop)
             out.showBubble = pick(\.showBubble); out.restoreClipboard = pick(\.restoreClipboard)
             out.launchAtLogin = pick(\.launchAtLogin)
+            out.cleanup = pick(\.cleanup); out.cleanupStyle = pick(\.cleanupStyle); out.cleanupTimeout = pick(\.cleanupTimeout)
             return out
         }
     }
@@ -148,6 +167,9 @@ public enum SettingsField: String, CaseIterable, Sendable {
         if showBubble != f.showBubble { showBubble = f.showBubble }
         if restoreClipboard != f.restoreClipboard { restoreClipboard = f.restoreClipboard }
         if launchAtLogin != f.launchAtLogin { launchAtLogin = f.launchAtLogin }
+        if cleanup != f.cleanup { cleanup = f.cleanup }
+        if cleanupStyle != f.cleanupStyle { cleanupStyle = f.cleanupStyle }
+        if cleanupTimeout != f.cleanupTimeout { cleanupTimeout = f.cleanupTimeout }
     }
 
     public var model: String { modelChoice == Self.otherModel ? customModel : modelChoice }
@@ -234,6 +256,15 @@ public enum SettingsField: String, CaseIterable, Sendable {
         if take.contains(.micDevice) { next.micDevice = micDevice }
         if take.contains(.restoreClipboard) { next.restoreClipboard = restoreClipboard }
         if take.contains(.launchAtLogin) { next.launchAtLogin = launchAtLogin }
+        if take.contains(.cleanup) { next.cleanup = cleanup }
+        if take.contains(.cleanupStyle) { next.cleanupStyle = cleanupStyle }
+        if take.contains(.cleanupTimeout) {
+            if let n = Int(cleanupTimeout.trimmingCharacters(in: .whitespaces)), CleanupTimeout.range.contains(n) {
+                next.cleanupTimeoutSec = n
+            } else {
+                errs[.cleanupTimeout] = "Whole seconds from 3 to 120"
+            }
+        }
         errors = errs
 
         var check = next
@@ -256,6 +287,49 @@ public enum SettingsField: String, CaseIterable, Sendable {
         saves += 1
         onSaved?(check, connectionChanged)
         return ok
+    }
+
+    // MARK: Clean up page (#58a copy, verbatim from the approved sheet)
+
+    public static func styleHint(_ s: CleanupStyle) -> String {
+        switch s {
+        case .light: return "Punctuation and capitals; removes um, uh and stutters. No rewording."
+        case .standard: return "Light, plus false starts, repeats and “no, I mean…” fixes."
+        case .formal: return "Standard, plus a polished formal tone. Same meaning."
+        }
+    }
+
+    public static func styleExample(_ s: CleanupStyle) -> String {
+        switch s {
+        case .light: return "e.g. “um so we uh we meet tuesday” → “So we meet Tuesday.”"
+        case .standard: return "e.g. “we meet tuesday no I mean wednesday” → “We meet Wednesday.”"
+        case .formal: return "e.g. “can you send it” → “Could you please send it?”"
+        }
+    }
+
+    public static func modeTitle(_ m: CleanupMode) -> String {
+        switch m {
+        case .off: return "Off"
+        case .on: return "On"
+        case .translateOnly: return "Only the translate key"
+        }
+    }
+
+    public static func gpuTitle(_ p: GpuPolicy) -> String {
+        switch p {
+        case .off: return "Off"
+        case .smart: return "Smart"
+        case .always: return "Always swap"
+        }
+    }
+
+    /// The bold lead of the GPU sharing hint (`Smart — frees Whisper only when the text model doesn't fit.`).
+    public static func gpuHint(_ p: GpuPolicy?) -> (lead: String, rest: String) {
+        switch p {
+        case .off: return ("Off", " — never frees memory for the text model.")
+        case .always: return ("Always swap", " — frees Whisper before every clean-up.")
+        case .smart, nil: return ("Smart", " — frees Whisper only when the text model doesn't fit.")
+        }
     }
 
     // MARK: lists

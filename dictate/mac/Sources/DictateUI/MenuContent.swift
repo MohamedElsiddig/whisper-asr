@@ -24,14 +24,17 @@ public enum StatusIconKind: String, CaseIterable, Sendable {
     /// A translate take shows the arrow for its whole life (recording, transcribing, translating); an app that
     /// does not answer shows ⊘ until it does; a failed take shows `!` until the next press.
     public static func kind(phase: TakePhase, mode: TakeMode, connection: ConnectionState) -> StatusIconKind {
-        if phase.isLive && mode == .translate { return .translating }
+        // #58b: the sparkle badge while cleaning up, also on a translate take.
+        if phase.isLive && phase != .cleaningUp && mode == .translate { return .translating }
         switch phase {
         case .listening, .limitReached: return .recording
         case .transcribing, .typing: return .transcribing
         case .translating: return .translating
+        case .cleaningUp: return .cleaning
         case .failed(.unreachable): return .offline
         case .failed: return .error
-        case .idle, .pasted, .copied: return connection.isUnreachable ? .offline : .idle
+        case .idle, .pasted, .copied, .pastedRaw, .copiedRaw, .cleanedCopied:
+            return connection.isUnreachable ? .offline : .idle
         }
     }
 
@@ -70,6 +73,8 @@ public struct MenuContent: Equatable, Sendable {
     public var lastQuote: String?
     /// Owner B2 (B): `Retry Last Take` above Copy Last Transcript while a failed take can be retried.
     public var showRetry: Bool
+    /// GS-5: `Paste as Spoken` (in Cancel's place) while a take is cleaning up.
+    public var showPasteAsSpoken = false
     public var showShortcutMode: Bool
     public var mode: ShortcutMode
     /// `Restart Whisper Dictate to finish` (AccessWatch); enabled only when no take is live.
@@ -78,7 +83,7 @@ public struct MenuContent: Equatable, Sendable {
     public static func == (a: MenuContent, b: MenuContent) -> Bool {
         a.header == b.header && a.offline?.title == b.offline?.title && a.offline?.detail == b.offline?.detail
             && a.dictate == b.dictate && a.translate == b.translate && a.showCancel == b.showCancel
-            && a.lastQuote == b.lastQuote && a.showRetry == b.showRetry && a.showShortcutMode == b.showShortcutMode && a.mode == b.mode
+            && a.lastQuote == b.lastQuote && a.showRetry == b.showRetry && a.showPasteAsSpoken == b.showPasteAsSpoken && a.showShortcutMode == b.showShortcutMode && a.mode == b.mode
             && a.restart == b.restart
     }
 
@@ -95,6 +100,8 @@ public struct MenuContent: Equatable, Sendable {
         public var needsRestart = false
         /// `TakeCoordinator.canRetry`.
         public var canRetry = false
+        /// `TakeCoordinator.cleanupRetrying` (no Paste as Spoken then: the text is already typed).
+        public var cleanupRetry = false
         public init() {}
     }
 
@@ -126,19 +133,23 @@ public struct MenuContent: Equatable, Sendable {
                 translate = MenuItemState("Stop and Translate", enabled: true)
                 dictate.enabled = false
             }
-        case .limitReached, .transcribing, .typing, .translating:
-            let word = i.phase == .translating ? "Translating…" : "Transcribing…"
+        case .cleaningUp where i.cleanupRetry:
+            // A Retry clean-up only copies: a new take may start (it drops the retry).
+            header = "Whisper Dictate · Cleaning up…"
+        case .limitReached, .transcribing, .typing, .translating, .cleaningUp:
+            let word = i.phase == .translating ? "Translating…" : i.phase == .cleaningUp ? "Cleaning up…" : "Transcribing…"
             header = "Whisper Dictate · \(word)"
             if i.mode == .dictate { dictate = MenuItemState(word, enabled: false); translate.enabled = false }
             else { translate = MenuItemState(word, enabled: false); dictate.enabled = false }
         case .failed:
             header = "Whisper Dictate · \(PillContent.make(PillInput(phase: i.phase)).title)"
-        case .idle, .pasted, .copied:
+        case .idle, .pasted, .copied, .pastedRaw, .copiedRaw, .cleanedCopied:
             break
         }
         let quote = UIText.quote(i.lastText)
         return MenuContent(header: header, offline: nil, dictate: dictate, translate: translate, showCancel: cancel,
                            lastQuote: quote.isEmpty ? nil : quote, showRetry: i.canRetry && !i.phase.isLive,
+                           showPasteAsSpoken: i.phase == .cleaningUp && !i.cleanupRetry,
                            showShortcutMode: true, mode: i.shortcutMode, restart: restart)
     }
 

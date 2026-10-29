@@ -59,9 +59,72 @@ import SwiftUI
         return written
     }
 
+    /// GS-5 (#58 built): the clean-up pill states, the menu while cleaning up, and every Settings page at the
+    /// window's minimum size (840 × 480, what the owner sees first) and in full (the scrolled content), light + dark.
+    static func runP58(dir: String) throws -> [String] {
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.prohibited)
+        let tmp = NSTemporaryDirectory() + "whisper-dictate-render58-\(getpid())"
+        try FileManager.default.createDirectory(atPath: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        var on = DictateConfig()
+        on.password = "sample-password"
+        on.cleanup = .on
+        try on.save(path: tmp + "/dictate.conf")
+        var off = on
+        off.cleanup = .off
+        try off.save(path: tmp + "/dictate-off.conf")
+
+        func sample(_ path: String = tmp + "/dictate.conf", hold: Bool = false) -> DictateModel {
+            let m = model(tmp: tmp, path: path)
+            m.textModel = .ready(model: "gemma-4-26b-a4b-qat", source: "LM Studio")
+            m.gpuPolicy = .smart
+            if hold { m.shortcuts = ShortcutsState().with(mode: .hold) }
+            return m
+        }
+        let minSize = NSSize(width: Theme.settingsSize.width, height: 480)
+        var written: [String] = []
+        for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            func out(_ base: String) -> String { "\(dir)/\(base)-\(name).png" }
+            func settings(_ m: DictateModel, _ base: String, height: CGFloat) throws {
+                let view = SettingsRoot(app: m, s: m.settings, editor: ShortcutEditor())
+                    .frame(width: minSize.width, height: height)
+                try write(view, appearance, out(base)); written.append(out(base))
+            }
+            try write(CleanupPillSheet(), appearance, out("58b-pill")); written.append(out("58b-pill"))
+            try write(CleanupMenuSheet(), appearance, out("58b-menu")); written.append(out("58b-menu"))
+            for page in SettingsPage.allCases {
+                let m = sample()
+                m.page = page
+                try settings(m, "58a-min-\(page.rawValue)", height: minSize.height)
+                let full = sample()
+                full.page = page
+                try settings(full, "58a-full-\(page.rawValue)", height: page == .cleanup ? 860 : 720)
+            }
+            let states: [(String, (DictateModel) -> Void)] = [
+                ("off", { _ in }),
+                ("no-model", { $0.textModel = .noModel(reason: "No model selected.") }),
+                ("cloud", { $0.textModel = .cloud }),
+                ("app-offline", { $0.textModel = .unknown("the app didn't answer"); $0.gpuPolicy = nil }),
+            ]
+            for (state, setup) in states {
+                let m = sample(state == "off" ? tmp + "/dictate-off.conf" : tmp + "/dictate.conf")
+                m.page = .cleanup
+                setup(m)
+                try settings(m, "58a-cleanup-\(state)", height: 860)
+            }
+            // Owner bug (GS-5): Settings follows the live shortcut mode — Hold to talk in the picker, hint and chip.
+            let hold = sample(hold: true)
+            hold.page = .shortcuts
+            try settings(hold, "58-shortcuts-hold", height: minSize.height)
+        }
+        return written
+    }
+
     /// The sample model: connected, ⌃⌥D / ⌃⌥T, Accessibility missing (as the mockup's header), two sample mics.
-    static func model(tmp: String) -> DictateModel {
-        let m = DictateModel(settings: SettingsModel(path: tmp + "/dictate.conf"))
+    static func model(tmp: String, path: String? = nil) -> DictateModel {
+        let m = DictateModel(settings: SettingsModel(path: path ?? tmp + "/dictate.conf"))
         m.config = m.settings.saved
         m.connection = .connected(model: "large-v3-turbo", milliseconds: 96)
         m.permissions = PermissionSnapshot(microphone: .granted, accessibility: false, postEvent: false)
@@ -377,4 +440,92 @@ private struct BubbleRep: NSViewRepresentable {
                                  height: Theme.bubbleSize + 2 * Theme.shadowRoom))
     }
     func updateNSView(_ nsView: BubbleView, context: Context) {}
+}
+
+
+// MARK: #58 sheets (GS-5)
+
+/// #58b: every clean-up pill state, the app's own PillView with the approved copy. [sample] text.
+private struct CleanupPillSheet: View {
+    static var cases: [PillSheet.Case] {
+        func i(_ p: TakePhase, _ f: (inout PillInput) -> Void = { _ in }) -> PillInput {
+            var x = PillInput(phase: p)
+            x.elapsed = 7.8
+            x.text = "[sample] So we meet Wednesday at ten."
+            x.cleanupStyle = .light
+            x.textModel = "gemma-4-26b-a4b-qat"
+            f(&x)
+            return x
+        }
+        return [
+            .init(title: "1 · Transcribing", note: "unchanged", input: i(.transcribing) { $0.cleanupStyle = nil }),
+            .init(title: "2 · Cleaning up", note: "bar = the 15 s budget · As spoken", input: i(.cleaningUp) { $0.phaseSeconds = 2 }),
+            .init(title: "3 · Done · cleaned up", note: "8 s · tooltip names the model", input: i(.pasted) { $0.cleaned = true }),
+            .init(title: "4 · Too slow → as spoken", note: "Retry copies", input: i(.pastedRaw(.tooSlow))),
+            .init(title: "5 · After Retry clean-up", note: "never pastes twice", input: i(.cleanedCopied)),
+            .init(title: "6 · No text model", note: "Set Up → Wording", input: i(.pastedRaw(.noTextModel))),
+            .init(title: "7 · Clean-up failed", note: "reason after the colon", input: i(.pastedRaw(.failed("LM Studio isn't answering")))),
+            .init(title: "8 · Dictionary echo", note: "nothing typed", input: i(.failed(.dictionaryEcho))),
+            .init(title: "Retry clean-up running", note: "no As spoken", input: i(.cleaningUp) { $0.phaseSeconds = 1; $0.cleanupRetry = true }),
+            .init(title: "Copied as spoken", note: "no Accessibility", input: i(.copiedRaw(.tooSlow))),
+            .init(title: "Copied · cleaned up", note: "no Accessibility", input: i(.copied) { $0.cleaned = true }),
+        ]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SheetTitle(tag: "58b", title: "Recording pill — clean-up states BUILT (GS-5)",
+                       note: "The app's own PillView (300 × 56) drawn offscreen from DictateUI.PillContent. Optional GPU sub-line (state 9) not built. [sample] text.")
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(340), spacing: 8, alignment: .topLeading), count: 3), alignment: .leading, spacing: 4) {
+                ForEach(Array(Self.cases.enumerated()), id: \.offset) { _, c in
+                    VStack(alignment: .leading, spacing: -6) {
+                        PillView(model: PillSheet.model(c))
+                        Caption(title: c.title, note: c.note).padding(.leading, Theme.shadowRoom + 4)
+                    }
+                }
+            }
+            HStack(spacing: 18) {
+                Text("Menu-bar icon while cleaning up").font(.system(size: 12, weight: .semibold))
+                IconPair(icon: .transcribing)
+                IconPair(icon: .cleaning)
+            }
+        }
+        .padding(24)
+        .frame(width: 1100, alignment: .leading)
+        .background(Backdrop())
+    }
+}
+
+private struct IconPair: View {
+    @Environment(\.colorScheme) var scheme
+    var icon: StatusIcon
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(nsImage: icon.image).renderingMode(.template).foregroundStyle(scheme == .dark ? .white : .black)
+            Image(nsImage: icon.image).renderingMode(.template).resizable().interpolation(.high)
+                .foregroundStyle(scheme == .dark ? .white : .black).frame(width: 54, height: 54)
+            Text(icon.rawValue).font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The menu while a take cleans up (facsimile from MenuContent): `Cleaning up…` + Paste as Spoken.
+private struct CleanupMenuSheet: View {
+    var body: some View {
+        var i = MenuSheet.input(.cleaningUp)
+        i.elapsed = 7.8
+        let c = MenuContent.make(i)
+        var rows = MenuBox.rows(c, dictate: "⌃⌥D", translate: "⌃⌥T")
+        if c.showPasteAsSpoken, let at = rows.firstIndex(where: { if case let .item(t, _, _, _) = $0 { return t == "Cleaning up…" }; return false }) {
+            rows.insert(.item("Paste as Spoken", "", true, false), at: at + 1)
+        }
+        return VStack(alignment: .leading, spacing: 10) {
+            SheetTitle(tag: "58b", title: "The menu while cleaning up — BUILT (facsimile from MenuContent)",
+                       note: "Header `Cleaning up…`, the dictate item disabled, Paste as Spoken (the pill's As spoken).")
+            MenuBox(rows: rows)
+        }
+        .padding(24)
+        .frame(width: 520, alignment: .leading)
+        .background(Backdrop())
+    }
 }

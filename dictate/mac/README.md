@@ -10,7 +10,7 @@ this tree as the real `Whisper Dictate.app` (`make dictate`, `make dictate-insta
 | `Sources/DictateDevices/` | **G1-S2, done.** The real devices behind the core's protocols, Swift 6 (no Swift 5 islands): `AudioRecorder` (AVAudioEngine → 16 kHz mono s16, `MIC_DEVICE` with fallback to the default, virtual/aggregate inputs hidden from the picker, levels + ~100 ms tick to the take), `Paster` (⌘V via CGEvent, clipboard restore after 400 ms, `.copied` without access), `HotKeyCenter` (Carbon press + release from `shortcuts.json`, per-chord status, esc only while listening), `PermissionMonitor` (+ AccessWatch "Restart to finish", `permissions.json`), `FileChangeWatcher`, `DeviceSession` (all of it wired to one `TakeCoordinator`). |
 | `Sources/DictateTestSupport/` | `FakeApp`: an in-process fake of the app on 127.0.0.1 (Network.framework), and `DeviceFakes` (capture, devices, TCC probe, pasteboard, ⌘V poster, hot-key backend). Used by the tests and by `--self-test`. |
 | `Sources/DictateUI/` | **G1-S3.** The windows' logic, headless (Foundation + Observation, no AppKit/SwiftUI): pill copy per take state (`PillContent`, the Linux `pill_model` with ⌘V + the Mac states), menu items (`MenuContent`) and the seven icon states (`StatusIconKind`), Settings' status header + the 55d permission rows (`StatusHeader`, `PermissionsContent`), the shortcut recorder rules (`ShortcutCapture`), `SettingsModel` (every field → `dictate.conf` through DictateCore, apply at once), `ConnectionMonitor` (`/api/health`), and the observable `DictateModel` every window reads. |
-| `Sources/WhisperDictate/` | The app: entry point + headless flags (`--self-test`, `--list-devices`, `--permissions`, `--record-test <seconds>`, `--version`, `--render-icons`, `--render-ui`, `--render-app-icon`), single-instance guard, `AppDelegate` (one `DeviceSession` → `DictateModel`; the take followed through `take.observe`), **G1-S3:** `StatusMenu.swift` (#55a menu), `Icons.swift` (the seven Voice-bars template icons), `Pill.swift` (#55b pill + mic bubble panel), `Settings.swift` (#55c D1 + the #58a Clean up placeholder), `Onboarding.swift` (#55d first-run window), `Components.swift`, `Theme.swift` (tokens), `RenderUI.swift` (offscreen captures), `AppIcon.swift` (also compiled into the helper launcher's icon). |
+| `Sources/WhisperDictate/` | The app: entry point + headless flags (`--self-test`, `--list-devices`, `--permissions`, `--record-test <seconds>`, `--version`, `--render-icons`, `--render-ui`, `--render-p58`, `--render-app-icon`), single-instance guard, `AppDelegate` (one `DeviceSession` → `DictateModel`; the take followed through `take.observe`), **G1-S3:** `StatusMenu.swift` (#55a menu), `Icons.swift` (the seven Voice-bars template icons), `Pill.swift` (#55b pill + mic bubble panel), `Settings.swift` (#55c D1 + the #58a Clean up page), `Onboarding.swift` (#55d first-run window), `Components.swift`, `Theme.swift` (tokens), `RenderUI.swift` (offscreen captures), `AppIcon.swift` (also compiled into the helper launcher's icon). |
 | `Sources/DictateDevices/SingleInstance.swift` | **G1-S4.** `InstanceLock` (flock on `~/.local/state/whisper-asr/dictate.lock`) + older-instance check; the relaunch handoff (`--relaunched-from <pid>`). |
 | `build.sh` | **G1-S4.** Builds and signs `build.noindex/app/Whisper Dictate.app` (`make dictate`). All Mac build output lives in `build.noindex/`: Spotlight never indexes a folder ending in `.noindex`, so the build copies never show up next to the installed apps (`.metadata_never_index` is ignored by current macOS). |
 | `install.sh`, `test_install.sh`, `test_install_review.sh`, `test_build.sh` | **G1-S4.** Atomic copy to `~/Applications` (`make dictate-install`) and the tests of install.sh and of build.sh's skip logic (stand-in bundles / stubbed swiftc in temp dirs). |
@@ -42,7 +42,10 @@ dir and to `<CLT>/Library/Developer/usr/lib` (`lib_TestingInterop.dylib`), and a
 ## Config (`~/.config/whisper-asr/dictate.conf`, mode 0600)
 
 One format on both platforms. Shared keys keep the Linux meaning and spelling (`MODEL LANGUAGE TRANSLATE_TARGET
-AUTO_STOP_SILENCE SILENCE_SEC SILENCE_RMS MAX_SECONDS SHOW_MIC_BUBBLE`, plus the per-machine `APP_URL PASSWORD`).
+AUTO_STOP_SILENCE SILENCE_SEC SILENCE_RMS MAX_SECONDS SHOW_MIC_BUBBLE`, the GS-5 clean-up keys `CLEANUP`
+(off · on · translate-only, default off) `CLEANUP_STYLE` (light · standard · formal, default light)
+`CLEANUP_TIMEOUT_SEC` (3–120, default 15) — bad values fall back to the default, vectors in
+`dictate/testdata/cleanup.json` — plus the per-machine `APP_URL PASSWORD`).
 Mac-only: `MIC_DEVICE`, `RESTORE_CLIPBOARD`, `LAUNCH_AT_LOGIN`. On save the Mac rewrites only those keys and keeps
 every other line — comments, unknown keys and the Linux-only `PASTE_PORTAL` / `PASTE_CHORD` — exactly as written,
 and never adds the Linux keys; the Linux app keeps the Mac-only lines the same way. Saves are atomic (temp file in
@@ -145,8 +148,19 @@ the settings already loaded.
   leaving the window) — a change writes only its field, so a half-typed address is never saved by another switch;
   the App URL must be http(s) with a host and an optional port 1–65535; a bad value
   keeps the last good one in the file and says why under the field. The password stays in the 0600 file. The
-  microphone list is `AudioDevices.pickable` and follows hot-plug. Clean up (#58a) shows its controls disabled
-  until GS-5.
+  microphone list is `AudioDevices.pickable` and follows hot-plug. Every view reads the live shortcut state, so a
+  Shortcut Mode change from the menu, Settings or `shortcuts.json` shows at once.
+- **Clean up (GS-5, #58a/#58b):** with `CLEANUP` on, a take goes transcribing → `Cleaning up…` (purple budget bar,
+  `As spoken` pastes the transcript at once; the menu has Paste as Spoken) → pasted (`Done · cleaned up`). The
+  translate key cleans Whisper's English with a `/v1/text/cleanup` call; other targets send the style with the
+  translation (one model call). Any failure — too slow (`CLEANUP_TIMEOUT_SEC` + 2 s), no text model, model error,
+  network — pastes the text **as spoken** (`Pasted as spoken — <reason>`), and the pill's Retry cleans it again and
+  only **copies** the result (`Cleaned text copied`), never pasting twice. A server guard pastes the input silently.
+  The dictionary-echo guard is always on (also with clean-up off): a take that is only the vocabulary list is never
+  pasted (`Didn't paste`). Retry (owner B2) re-runs a failed take's frozen clean-up with the current address and
+  password. The Settings page writes the three keys, shows the app's text model (read-only, `Open Wording ↗`) and
+  the app's GPU sharing policy (`/api/gpu-share`, the same setting as System → Wording). The log never holds the
+  transcript, the cleaned text or the password.
 - **Shortcuts on the Mac are the app's own:** the recorders (click, press the keys; esc cancels — the hot keys are
   released while a field listens) and Shortcut Mode write `shortcuts.json` (same shape as the installer's, 0600,
   atomic) and apply at once. Refused: the other shortcut's key, ⌥ / ⌥⇧ alone, a bare letter; a chord another app

@@ -160,6 +160,27 @@ public enum PasteboardWrite: Equatable, Sendable {
         return .pasted
     }
 
+    /// GS-5 Retry clean-up: the text as a normal clipboard entry (clipboard managers keep it), no ⌘V and no restore.
+    public func copy(_ text: String) throws(DictateError) {
+        defer { afterDecision?() }
+        // Review S1: what to put back if the write fails after clearing — the owner's items a pending restore still
+        // holds (only while the pasteboard is still ours), else what is on it right now.
+        let kept: [PasteboardItem]? = saved != nil && pasteboard.changeCount == ours ? saved : nil
+        let original = kept ?? pasteboard.snapshot()
+        if case let .refused(cleared) = pasteboard.write(text, transient: false) {
+            log("copy: the clipboard refused the text\(cleared ? "" : " (nothing was changed)")")
+            if cleared {
+                log(pasteboard.restore(original) ? "copy: the previous clipboard was put back"
+                                                 : "copy: could not put the previous clipboard back")
+                cancelRestore()
+            }
+            throw .pasteFailed(detail: "the clipboard refused the text")
+        }
+        cancelRestore()                                   // a pending restore must not overwrite the cleaned text
+        ours = pasteboard.changeCount
+        log("copy: left on the clipboard (press ⌘V)")
+    }
+
     private func cancelRestore() {
         pendingRestore?.cancel()
         pendingRestore = nil

@@ -36,6 +36,9 @@ public enum DictateError: Error, Equatable, Sendable, CustomStringConvertible {
     case translateFailed(detail: String)
     /// Neither paste nor the clipboard took the text.
     case pasteFailed(detail: String)
+    /// GS-5: the transcript is only the dictionary list recited back (the client's echo guard, or the clean-up's
+    /// 422 `dictionary_echo`). Nothing is pasted.
+    case dictionaryEcho
 
     /// The Linux state name for this failure.
     public var outcome: String {
@@ -51,6 +54,7 @@ public enum DictateError: Error, Equatable, Sendable, CustomStringConvertible {
         case .microphoneDenied: return "mic-unavailable"
         case .translateFailed: return "translate-failed"
         case .pasteFailed: return "typing-failed"
+        case .dictionaryEcho: return "dictionary-echo"
         }
     }
 
@@ -60,7 +64,8 @@ public enum DictateError: Error, Equatable, Sendable, CustomStringConvertible {
         case .unreachable, .wrongPassword, .rateLimited, .workerOffline, .historyClearing, .noTranslateEndpoint,
              .http, .noText, .pasteFailed:
             return true
-        case .tooLarge, .noSpeech, .tooShort, .noAudio, .recorderFailed, .microphoneDenied, .translateFailed:
+        case .tooLarge, .noSpeech, .tooShort, .noAudio, .recorderFailed, .microphoneDenied, .translateFailed,
+             .dictionaryEcho:
             return false
         }
     }
@@ -100,6 +105,8 @@ public enum DictateError: Error, Equatable, Sendable, CustomStringConvertible {
             return Self.translateMessage(detail)
         case let .pasteFailed(detail):
             return "could not paste or copy the text" + (detail.isEmpty ? "" : " (\(detail))")
+        case .dictionaryEcho:
+            return "Heard only your dictionary words — nothing pasted"
         }
     }
 

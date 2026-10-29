@@ -5,7 +5,12 @@
 //
 //   idle → listening ─┬→ (limit-reached) → transcribing ─┬→ typing → done-pasted | done-copied
 //                     │                                  ├→ translating → typing → …   (target ≠ English)
-//                     └→ cancelled → idle                └→ <error outcome> (nothing-heard, app-unreachable, …)
+//                     └→ cancelled → idle                ├→ cleaning-up → typing → done-pasted | done-copied   (GS-5)
+//                                                        │       └→ (failed / too slow) typing → done-pasted-raw | done-copied-raw
+//                                                        └→ <error outcome> (nothing-heard, app-unreachable, dictionary-echo, …)
+// Clean-up (plan §4.4): the dictate key with CLEANUP=on, the translate key with CLEANUP=on|translate-only (English:
+// a /v1/text/cleanup call; other targets: the style rides on /v1/text/translate, no extra state). Every clean-up
+// failure pastes the transcript AS SPOKEN (owner decision 2) and keeps it for Retry clean-up, which only copies.
 import Foundation
 
 /// Monotonic seconds (the coordinator never reads the wall clock).
@@ -45,6 +50,8 @@ public enum PasteOutcome: String, Sendable {
 /// Puts the text at the cursor (S2: NSPasteboard + CGEvent ⌘V + restore).
 @MainActor public protocol TextPaster: AnyObject {
     func deliver(_ text: String, restoreClipboard: Bool) async throws(DictateError) -> PasteOutcome
+    /// Put the text on the clipboard only, no ⌘V (GS-5 Retry clean-up: never paste a second time).
+    func copy(_ text: String) throws(DictateError)
 }
 
 public enum TakeMode: String, Sendable { case dictate, translate }
@@ -70,7 +77,13 @@ public struct TakeObserverToken: Hashable, Sendable {
 
 public enum TakePhase: Equatable, Sendable {
     case idle, listening, limitReached, transcribing, translating, typing
+    /// GS-5: the text model is cleaning the transcript (also a Retry clean-up).
+    case cleaningUp
     case pasted, copied
+    /// The clean-up failed or was too slow: the transcript was pasted / copied as spoken.
+    case pastedRaw(CleanupFallback), copiedRaw(CleanupFallback)
+    /// Retry clean-up worked: the cleaned text is on the clipboard (never pasted over the text already typed).
+    case cleanedCopied
     case failed(DictateError)
 
     /// The Linux state name.
@@ -82,8 +95,12 @@ public enum TakePhase: Equatable, Sendable {
         case .transcribing: return "transcribing"
         case .translating: return "translating"
         case .typing: return "typing"
+        case .cleaningUp: return "cleaning-up"
         case .pasted: return "done-pasted"
         case .copied: return "done-copied"
+        case .pastedRaw: return "done-pasted-raw"
+        case .copiedRaw: return "done-copied-raw"
+        case .cleanedCopied: return "done-cleaned-copied"
         case let .failed(e): return e.outcome
         }
     }
@@ -91,14 +108,14 @@ public enum TakePhase: Equatable, Sendable {
     /// A press is refused only while a take is live.
     public var isLive: Bool {
         switch self {
-        case .listening, .limitReached, .transcribing, .translating, .typing: return true
+        case .listening, .limitReached, .transcribing, .translating, .typing, .cleaningUp: return true
         default: return false
         }
     }
 
     public var isTerminal: Bool {
         switch self {
-        case .pasted, .copied, .failed: return true
+        case .pasted, .copied, .pastedRaw, .copiedRaw, .cleanedCopied, .failed: return true
         default: return false
         }
     }
@@ -114,6 +131,10 @@ public struct TakeResult: Equatable, Sendable {
     public var transcript: String
     public var duration: Double
     public var stopReason: StopReason?
+    /// GS-5: the delivered text is the text model's clean-up.
+    public var cleaned = false
+    /// The text model that cleaned it (from the reply), when known.
+    public var cleanupModel: String? = nil
     public var error: DictateError? { if case let .failed(e) = phase { return e }; return nil }
 }
 
@@ -133,6 +154,18 @@ public struct TakeResult: Equatable, Sendable {
     /// without recording, transcribing or translating again.
     public private(set) var keptText: String? = nil
     public private(set) var holdOwner: Trigger? = nil
+    /// GS-5: the transcript pasted as spoken after a failed clean-up, kept for Retry clean-up (memory only).
+    public private(set) var keptRaw: String? = nil
+    /// A Retry clean-up is running (the pill has no "As spoken" then: the text is already typed).
+    public private(set) var cleanupRetrying = false
+    /// Tests: how long the client waits for a clean-up (nil = CLEANUP_TIMEOUT_SEC + 2 s).
+    public var cleanupDeadline: Double? = nil
+    /// The text the running clean-up is cleaning ("As spoken" pastes it).
+    private var cleanupSource = ""
+    /// The language the take's clean-up was sent with (Retry clean-up sends the same one).
+    private var cleanupLanguage: String? = nil
+    /// The as-spoken phase a Retry clean-up started from (a new press puts it back, then starts the new take).
+    private var retryFrom: TakePhase? = nil
 
     /// Applies to the next take (a running take keeps the config it started with).
     public var config: DictateConfig
@@ -214,6 +247,17 @@ public struct TakeResult: Equatable, Sendable {
         if case .pasteFailed = e { return keptText != nil }
         return false
     }
+
+    /// GS-5: the pill's Retry on `Pasted as spoken`: clean the kept transcript again and copy it.
+    public var canRetryCleanup: Bool {
+        switch phase {
+        case .pastedRaw, .copiedRaw: return keptRaw != nil
+        default: return false
+        }
+    }
+
+    /// Does the running (or last) take get a clean-up (its frozen CLEANUP and mode)?
+    public var cleanupApplies: Bool { takeConfig.cleanup.applies(to: mode) }
 
     /// The settings the current (or last) take started with: model, language, APP_URL for the pill.
     public var takeSettings: DictateConfig { takeConfig }
@@ -320,6 +364,7 @@ public struct TakeResult: Equatable, Sendable {
         }
         guard case .failed = phase, let audio = keptAudio else { return false }
         history = []
+        keptRaw = nil
         frozen = audio.seconds
         let changed = refreshConnection()
         transition(.transcribing)
@@ -344,6 +389,67 @@ public struct TakeResult: Equatable, Sendable {
         return true
     }
 
+    /// GS-5 "As spoken" (pill, menu): while cleaning up, paste the transcript at once and drop the clean-up.
+    @discardableResult
+    public func pasteAsSpoken() -> Bool {
+        guard phase == .cleaningUp, !cleanupRetrying else { return false }
+        work?.cancel()
+        let gen = nextGeneration()
+        let text = cleanupSource
+        log("clean-up: paste as spoken (chosen) — the clean-up was dropped")
+        transition(.typing)
+        work = Task { await self.deliver(text, transcript: text, audio: nil, gen, alreadyTyping: true) }
+        return true
+    }
+
+    /// GS-5 Retry clean-up (owner decision 2): clean the transcript that was pasted as spoken and COPY the result —
+    /// never paste a second time over text already typed. Current APP_URL / PASSWORD (option B); the take's style and
+    /// language stay frozen. A failure leaves the take as it was (pasted as spoken), with the new reason.
+    @discardableResult
+    public func retryCleanup() -> Bool {
+        guard canRetryCleanup, let text = keptRaw else { return false }
+        let copiedBefore: Bool
+        if case .copiedRaw = phase { copiedBefore = true } else { copiedBefore = false }
+        retryFrom = phase
+        history = []
+        _ = refreshConnection()
+        cleanupRetrying = true
+        cleanupSource = text
+        transition(.cleaningUp)
+        let gen = nextGeneration()
+        work = Task { await self.retryCleanupPending(text, copiedBefore: copiedBefore, gen) }
+        return true
+    }
+
+    private func retryCleanupPending(_ text: String, copiedBefore: Bool, _ gen: Int) async {
+        let r = await cleanupCall(text, language: cleanupLanguage)
+        guard gen == generation else { return }
+        cleanupRetrying = false
+        retryFrom = nil
+        func asSpoken(_ f: CleanupFallback) {
+            log("clean-up retry: \(f.key) — the text stays as spoken")
+            finish(copiedBefore ? .copiedRaw(f) : .pastedRaw(f), text: text, transcript: text)
+        }
+        switch r {
+        case let .cleaned(cleaned, model):
+            do {
+                try paster.copy(cleaned)
+            } catch {
+                return asSpoken(.failed("the clipboard refused the cleaned text"))
+            }
+            keptRaw = nil
+            log("clean-up retry: cleaned (\(takeConfig.cleanupStyle.rawValue), \(text.count) → \(cleaned.count) characters) — copied")
+            finish(.cleanedCopied, text: cleaned, transcript: text, cleaned: true, model: model)
+        case let .guarded(_, reason):
+            log("clean-up retry: \(reason)")
+            asSpoken(.failed("the text model's answer didn't look like a clean-up"))
+        case .dictionaryEcho:
+            asSpoken(.failed("heard only your dictionary words"))
+        case let .fallback(f):
+            asSpoken(f)
+        }
+    }
+
     /// Re-read dictate.conf (when it exists and loads; else keep `config`) and give the frozen take the current
     /// `APP_URL` and `PASSWORD`, nothing else. True when either changed.
     private func refreshConnection() -> Bool {
@@ -364,7 +470,22 @@ public struct TakeResult: Equatable, Sendable {
 
     // MARK: press rules
 
+    /// Fix round (QA medium / review W2): a Retry clean-up only copies, so it must never hold dictation up. Drop it
+    /// (its answer is ignored), put the take back to "as spoken" and say so. Also the pill's × while it runs.
+    @discardableResult
+    public func cancelRetryCleanup() -> Bool {
+        guard phase == .cleaningUp, cleanupRetrying, let back = retryFrom else { return false }
+        work?.cancel()
+        _ = nextGeneration()
+        cleanupRetrying = false
+        retryFrom = nil
+        log("clean-up retry: dropped (a new take or dismissed) — the text stays as spoken")
+        transition(back)
+        return true
+    }
+
     private func startOrStop(_ m: TakeMode) {
+        if cleanupRetrying { cancelRetryCleanup() }
         if phase == .listening { stop(.user); return }
         if phase.isLive { log("a take is still being transcribed; ignoring the press"); return }
         settle()
@@ -372,6 +493,7 @@ public struct TakeResult: Equatable, Sendable {
     }
 
     private func beginHold(_ trigger: Trigger, _ m: TakeMode) {
+        if cleanupRetrying { cancelRetryCleanup() }
         if phase == .listening, holdOwner == trigger {
             // A real press (not a repeat) of the key that owns the hold: its release was lost. Stop here.
             log("hold: \(m.rawValue) pressed again while held (release lost); stopping")
@@ -396,6 +518,9 @@ public struct TakeResult: Equatable, Sendable {
         lastTranscript = ""
         keptAudio = nil
         keptText = nil
+        keptRaw = nil
+        cleanupRetrying = false
+        retryFrom = nil
         frozen = 0
         Task { [vocabulary, client] in await vocabulary.prefetch(client) }
         do {
@@ -449,10 +574,19 @@ public struct TakeResult: Equatable, Sendable {
             guard gen == generation else { return }
             log("POST \(task.path) -> HTTP 200 (\(String(format: "%.1f", audio.seconds))s, \(audio.wav.count) bytes, mode \(mode.rawValue))")
             keptAudio = nil
+            // GS-5, always on (owner decision 12): a transcript that is only the dictionary list is never pasted.
+            if VocabularyEcho.isEcho(text, prompt: prompt) {
+                log("echo guard: the transcript is only the dictionary list — nothing pasted")
+                lastTranscript = text                    // kept for Copy (the pill, Copy Last Transcript)
+                return fail(.dictionaryEcho, audio: nil, gen)
+            }
             if viaText {
                 lastTranscript = text
                 transition(.translating)
                 await translatePending(gen)
+            } else if cleanupApplies {
+                lastTranscript = text
+                await cleanUp(text, language: mode == .translate ? "en" : takeLanguage, gen)
             } else {
                 await deliver(text, transcript: "", audio: audio, gen)
             }
@@ -465,26 +599,71 @@ public struct TakeResult: Equatable, Sendable {
 
     private func translatePending(_ gen: Int) async {
         let source = takeConfig.language == "auto" ? nil : takeConfig.language
+        let style = cleanupApplies ? takeConfig.cleanupStyle : nil
         do {
-            let text = try await client.translateText(lastTranscript, target: target, source: source)
+            let reply = try await client.translate(lastTranscript, target: target, source: source, style: style)
             guard gen == generation else { return }
-            log("POST \(AppClient.textTranslatePath) -> HTTP 200 (\(lastTranscript.count) chars, target \(target), source \(source ?? "auto"))")
-            await deliver(text, transcript: lastTranscript, audio: nil, gen)
+            log("POST \(AppClient.textTranslatePath) -> HTTP 200 (\(lastTranscript.count) chars, target \(target), source \(source ?? "auto")\(style.map { ", style \($0.rawValue)" } ?? ""))")
+            if style != nil && reply.skipped {
+                // Source == target: nothing was translated, so nothing was cleaned either (API contract).
+                // QA (fix round): the text is in the target language, so say that one, not "en".
+                return await cleanUp(reply.text, language: target, gen)
+            }
+            await deliver(reply.text, transcript: lastTranscript, audio: nil, gen, cleaned: style != nil)
         } catch {
             guard gen == generation else { return }
             fail(error, audio: nil, gen)
         }
     }
 
+    /// The take's spoken language for the clean-up (auto = none sent).
+    private var takeLanguage: String? { takeConfig.language == "auto" ? nil : takeConfig.language }
+
+    /// The clean-up call with the take's frozen style and timeout. `language`: English for Whisper's translation,
+    /// the target after a skipped text translation, else the take's own.
+    private func cleanupCall(_ text: String, language: String?) async -> CleanupResult {
+        await client.cleanupText(text, style: takeConfig.cleanupStyle, language: language,
+                                 timeoutSec: takeConfig.cleanupTimeoutSec, deadline: cleanupDeadline)
+    }
+
+    /// Clean `text` up, then paste: the cleaned text, the guard's input (silently), or the text as spoken.
+    private func cleanUp(_ text: String, language: String?, _ gen: Int) async {
+        cleanupSource = text
+        cleanupLanguage = language
+        transition(.cleaningUp)
+        let style = takeConfig.cleanupStyle.rawValue
+        let r = await cleanupCall(text, language: language)
+        guard gen == generation else { return }
+        switch r {
+        case let .cleaned(cleaned, model):
+            log("POST \(AppClient.cleanupPath) -> cleaned (\(style), \(text.count) → \(cleaned.count) characters)")
+            await deliver(cleaned, transcript: text, audio: nil, gen, cleaned: true, model: model)
+        case let .guarded(input, reason):
+            log("POST \(AppClient.cleanupPath) -> \(reason) — pasting the text as spoken")
+            await deliver(input, transcript: text, audio: nil, gen)
+        case .dictionaryEcho:
+            log("POST \(AppClient.cleanupPath) -> dictionary_echo — nothing pasted")
+            fail(.dictionaryEcho, audio: nil, gen)
+        case let .fallback(f):
+            log("clean-up: \(f.message) — pasting the text as spoken")
+            await deliver(text, transcript: text, audio: nil, gen, fallback: f)
+        }
+    }
+
     private func deliver(_ text: String, transcript: String, audio: RecordedAudio?, _ gen: Int,
-                         alreadyTyping: Bool = false) async {
+                         alreadyTyping: Bool = false, cleaned: Bool = false, model: String? = nil,
+                         fallback: CleanupFallback? = nil) async {
         if !alreadyTyping { transition(.typing) }
         do {
             let how = try await paster.deliver(text, restoreClipboard: takeConfig.restoreClipboard)
             guard gen == generation else { return }
             keptText = nil
-            log("\(how == .pasted ? "pasted" : "copied") \(text.count) characters")
-            finish(how == .pasted ? .pasted : .copied, text: text, transcript: transcript)
+            log("\(how == .pasted ? "pasted" : "copied") \(text.count) characters\(fallback == nil ? "" : " (as spoken)")")
+            if let fallback {
+                keptRaw = text
+                return finish(how == .pasted ? .pastedRaw(fallback) : .copiedRaw(fallback), text: text, transcript: transcript)
+            }
+            finish(how == .pasted ? .pasted : .copied, text: text, transcript: transcript, cleaned: cleaned, model: model)
         } catch {
             guard gen == generation else { return }
             if audio == nil { keptText = text }          // nothing to re-send: keep what was ready to paste
@@ -499,9 +678,10 @@ public struct TakeResult: Equatable, Sendable {
         finish(.failed(error), text: "", transcript: lastTranscript)
     }
 
-    private func finish(_ end: TakePhase, text: String, transcript: String = "") {
+    private func finish(_ end: TakePhase, text: String, transcript: String = "", cleaned: Bool = false,
+                        model: String? = nil) {
         last = TakeResult(mode: mode, target: target, phase: end, text: text, transcript: transcript,
-                          duration: frozen, stopReason: stopReason)
+                          duration: frozen, stopReason: stopReason, cleaned: cleaned, cleanupModel: model)
         transition(end)
     }
 

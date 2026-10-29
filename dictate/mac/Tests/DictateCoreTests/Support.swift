@@ -64,8 +64,16 @@ final class FakeTransport: HTTPTransport, @unchecked Sendable {
     var requests: [HTTPRequest] { lock.withLock { _requests } }
     func requests(_ path: String) -> [HTTPRequest] { requests.filter { $0.url.path == path } }
 
+    /// Answer `path` with `response` from now on (before the handler: the app changed between two calls).
+    private var overrides: [String: HTTPResponse] = [:]
+    func override(_ path: String, _ response: HTTPResponse) { lock.withLock { overrides[path] = response } }
+
     func send(_ request: HTTPRequest) async throws(TransportError) -> HTTPResponse {
-        lock.withLock { _requests.append(request) }
+        let fixed: HTTPResponse? = lock.withLock {
+            _requests.append(request)
+            return overrides[request.url.path]
+        }
+        if let fixed { return fixed }
         return try handler(request)
     }
 }
@@ -113,6 +121,12 @@ func healthyRoutes(transcript: String = "hello world", translation: String = "en
         delivered.append((text, restoreClipboard))
         if let error { throw error }
         return outcome
+    }
+    var copyError: DictateError? = nil
+    private(set) var copied: [String] = []
+    func copy(_ text: String) throws(DictateError) {
+        if let copyError { throw copyError }
+        copied.append(text)
     }
 }
 

@@ -1,7 +1,8 @@
 // Whisper Dictate (macOS) — ~/.config/whisper-asr/dictate.conf, the SAME file format as the Linux app
 // (dictate_core.py `Config.load` / `validate` / `save`):
 //   * shared keys, same meaning and spelling on both: APP_URL PASSWORD MODEL LANGUAGE MAX_SECONDS
-//     TRANSLATE_TARGET AUTO_STOP_SILENCE SILENCE_SEC SILENCE_RMS SHOW_MIC_BUBBLE
+//     TRANSLATE_TARGET AUTO_STOP_SILENCE SILENCE_SEC SILENCE_RMS SHOW_MIC_BUBBLE, and (P8 GS-5, plan §4.4) the clean-up
+//     keys CLEANUP CLEANUP_STYLE CLEANUP_TIMEOUT_SEC (bad values fall back to off / light / 15, never an error)
 //     (APP_URL and PASSWORD are per machine in practice; the format is the same);
 //   * Mac-only keys: MIC_DEVICE (CoreAudio UID, empty = system default), RESTORE_CLIPBOARD, LAUNCH_AT_LOGIN;
 //   * Linux-only keys (PASTE_PORTAL, PASTE_CHORD), unknown keys and comments are kept untouched on save
@@ -29,6 +30,10 @@ public struct DictateConfig: Equatable, Sendable {
     public var silenceSec = 2.5
     public var silenceRMS = 0.01
     public var showMicBubble = true
+    /// GS-5 clean-up (shared with Linux, dictate/testdata/cleanup.json): off by default until the owner tests it.
+    public var cleanup = CleanupMode.off
+    public var cleanupStyle = CleanupStyle.light
+    public var cleanupTimeoutSec = CleanupTimeout.defaultSeconds
     // Mac-only (per machine).
     public var micDevice = ""
     public var restoreClipboard = true
@@ -40,7 +45,8 @@ public struct DictateConfig: Equatable, Sendable {
 
     /// Linux `DEFAULTS` order minus the Linux-only keys — the order missing keys are appended in.
     public static let sharedKeys = ["APP_URL", "PASSWORD", "MODEL", "LANGUAGE", "MAX_SECONDS", "TRANSLATE_TARGET",
-                                    "AUTO_STOP_SILENCE", "SILENCE_SEC", "SILENCE_RMS", "SHOW_MIC_BUBBLE"]
+                                    "AUTO_STOP_SILENCE", "SILENCE_SEC", "SILENCE_RMS", "SHOW_MIC_BUBBLE",
+                                    "CLEANUP", "CLEANUP_STYLE", "CLEANUP_TIMEOUT_SEC"]
     public static let macKeys = ["MIC_DEVICE", "RESTORE_CLIPBOARD", "LAUNCH_AT_LOGIN"]
     /// Read and written only by the Linux app; the Mac never adds, changes or drops them.
     public static let linuxKeys = ["PASTE_PORTAL", "PASTE_CHORD"]
@@ -94,6 +100,9 @@ public struct DictateConfig: Equatable, Sendable {
         cfg.showMicBubble = ShellConf.parseBool(values["SHOW_MIC_BUBBLE"], default: true)
         cfg.restoreClipboard = ShellConf.parseBool(values["RESTORE_CLIPBOARD"], default: true)
         cfg.launchAtLogin = ShellConf.parseBool(values["LAUNCH_AT_LOGIN"], default: true)
+        cfg.cleanup = CleanupMode.parse(values["CLEANUP"])
+        cfg.cleanupStyle = CleanupStyle.parse(values["CLEANUP_STYLE"])
+        cfg.cleanupTimeoutSec = CleanupTimeout.parse(values["CLEANUP_TIMEOUT_SEC"])
         if let raw = values["MAX_SECONDS"] {
             guard let n = parseInt(raw) else {
                 throw ConfigError("MAX_SECONDS in \(path) must be a number of seconds (0 = no limit)")
@@ -143,6 +152,7 @@ public struct DictateConfig: Equatable, Sendable {
         guard silenceRMS.isFinite, silenceRMS > 0, silenceRMS <= 1 else {
             throw ConfigError("SILENCE_RMS in \(path) must be above 0 and at most 1")
         }
+        cleanupTimeoutSec = CleanupTimeout.clamp(Double(cleanupTimeoutSec))
     }
 
     // MARK: writing
@@ -155,6 +165,8 @@ public struct DictateConfig: Equatable, Sendable {
             "AUTO_STOP_SILENCE": ShellConf.boolValue(autoStopSilence),
             "SILENCE_SEC": ShellConf.formatG(silenceSec), "SILENCE_RMS": ShellConf.formatG(silenceRMS),
             "SHOW_MIC_BUBBLE": ShellConf.boolValue(showMicBubble),
+            "CLEANUP": cleanup.rawValue, "CLEANUP_STYLE": cleanupStyle.rawValue,
+            "CLEANUP_TIMEOUT_SEC": String(cleanupTimeoutSec),
             "MIC_DEVICE": micDevice, "RESTORE_CLIPBOARD": ShellConf.boolValue(restoreClipboard),
             "LAUNCH_AT_LOGIN": ShellConf.boolValue(launchAtLogin),
         ]

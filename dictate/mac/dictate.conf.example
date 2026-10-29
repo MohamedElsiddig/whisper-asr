@@ -32,6 +32,14 @@ SILENCE_RMS=0.01
 # The round mic bubble at the bottom of the screen while idle. Hold it to dictate, release to stop.
 SHOW_MIC_BUBBLE=on
 
+# Clean up (GS-5): after transcription the app's text model tidies the words before they are pasted.
+# off · on · translate-only (only the translate key). Default off.
+CLEANUP=off
+# light (punctuation, capitals, um/uh) · standard (+ false starts, "no, I mean…") · formal (+ formal tone).
+CLEANUP_STYLE=light
+# Paste the text as spoken when the text model has not answered after this many seconds (3–120).
+CLEANUP_TIMEOUT_SEC=15
+
 # --- Mac-only (the Linux app keeps these lines untouched) ---
 
 # The microphone: a CoreAudio device UID (Settings → Recording, or `WhisperDictate --list-devices`).

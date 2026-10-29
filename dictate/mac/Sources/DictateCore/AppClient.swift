@@ -107,7 +107,20 @@ public struct AppClient: Sendable {
 
     /// POST /v1/text/translate (targets other than English). `source` nil = auto.
     public func translateText(_ text: String, target: String, source: String?) async throws(DictateError) -> String {
-        let payload: [String: Any] = ["text": text, "target": target, "source": source.map { $0 as Any } ?? NSNull()]
+        try await translate(text, target: target, source: source, style: nil).text
+    }
+
+    /// `/v1/text/translate`'s answer: the text, and `skipped` (source == target: the text came back untouched).
+    public struct TranslateReply: Equatable, Sendable {
+        public var text: String
+        public var skipped: Bool
+    }
+
+    /// POST /v1/text/translate. `style` (GS-5) asks the translator to clean up as it translates (one model call).
+    public func translate(_ text: String, target: String, source: String?,
+                          style: CleanupStyle?) async throws(DictateError) -> TranslateReply {
+        var payload: [String: Any] = ["text": text, "target": target, "source": source.map { $0 as Any } ?? NSNull()]
+        if let style { payload["style"] = style.rawValue }
         let body = (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data()
         let req = HTTPRequest(method: "POST", url: try url(Self.textTranslatePath),
                               headers: authorised(["Content-Type": "application/json", "Accept": "application/json"]),
@@ -124,7 +137,7 @@ public struct AppClient: Sendable {
         guard let t = json?["text"] as? String, !Self.collapse(t).isEmpty else {
             throw .translateFailed(detail: "the app returned no text")
         }
-        return Self.collapse(t)
+        return TranslateReply(text: Self.collapse(t), skipped: (json?["skipped"] as? Bool) ?? false)
     }
 
     /// GET /api/vocabulary → the `Names and terms: …` prompt; nil when it could not be read (never fails a take).

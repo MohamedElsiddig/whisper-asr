@@ -5,12 +5,16 @@ import DictateCore
 import DictateDevices
 import Foundation
 
-public enum ChipTone: Equatable, Sendable { case ok, warn, error, neutral }
+public enum ChipTone: Equatable, Sendable { case ok, warn, error, neutral
+    /// #58a: the purple clean-up chip.
+    case accent
+}
 
 public enum ChipSymbol: Equatable, Sendable {
     case dot          // ●
     case check        // ✓
     case warning      // ⚠
+    case sparkle      // ✦ (#58a clean-up chip)
     case none
 }
 
@@ -54,6 +58,11 @@ public struct StatusHeader: Equatable, Sendable {
         public var mode: ShortcutMode = .toggle
         public var target = TranslateTargets.defaultCode
         public var configError: String? = nil
+        /// GS-5: `✦ Clean up · Light` while CLEANUP is not off.
+        public var cleanup = CleanupMode.off
+        public var cleanupStyle = CleanupStyle.light
+        /// Clean-up is on but the app has no usable text model (none, or the cloud): takes go in as spoken.
+        public var cleanupNoModel = false
         public init() {}
     }
 
@@ -105,14 +114,35 @@ public struct StatusHeader: Equatable, Sendable {
             case .listening, .limitReached: (state, tone) = ("Recording", .ok)
             case .transcribing, .typing: (state, tone) = ("Transcribing…", .ok)
             case .translating: (state, tone) = ("Translating…", .ok)
+            case .cleaningUp: (state, tone) = ("Cleaning up…", .ok)
             default:
                 if i.permissions.microphone != .granted { (state, tone) = ("Needs the microphone", .error) }
                 else if i.connection.isUnreachable { (state, tone) = ("Can't reach the app", .error) }
                 else if i.connection == .wrongPassword { (state, tone) = ("Wrong password", .error) }
+                else if i.cleanup != .off && i.cleanupNoModel { (state, tone) = ("Ready · no text model", .warn) }
                 else { (state, tone) = ("Ready", .ok) }
             }
         }
-        return StatusHeader(state: state, stateTone: tone, rows: [[conn], [mic, ax], [d, t]])
+        var rows = [[conn], [mic, ax], [d, t]]
+        if var chip = cleanupChip(i.cleanup, i.cleanupStyle) {
+            if i.cleanupNoModel {
+                chip.text += " · no text model"
+                chip.tone = .warn
+                chip.symbol = .warning
+            }
+            rows.append([chip])
+        }
+        return StatusHeader(state: state, stateTone: tone, rows: rows)
+    }
+
+    /// #58a: `✦ Clean up · Light` (`· translate key` for translate-only); none while clean-up is off.
+    public static func cleanupChip(_ m: CleanupMode, _ s: CleanupStyle) -> StatusChip? {
+        switch m {
+        case .off: return nil
+        case .on: return StatusChip(id: "cleanup", text: "Clean up · \(s.title)", tone: .accent, symbol: .sparkle, page: .cleanup)
+        case .translateOnly:
+            return StatusChip(id: "cleanup", text: "Clean up · \(s.title) · translate key", tone: .accent, symbol: .sparkle, page: .cleanup)
+        }
     }
 
     /// The sidebar's `!` on Permissions: a permission dictation needs is missing (Accessibility too: without it

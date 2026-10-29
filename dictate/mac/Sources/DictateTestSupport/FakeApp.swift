@@ -1,6 +1,7 @@
 // Whisper Dictate (macOS) — an in-process fake of the Whisper ASR app on 127.0.0.1 (ephemeral port),
 // answering the routes the dictation client uses: POST /v1/audio/transcriptions, /v1/audio/translations,
-// /v1/text/translate, GET /api/vocabulary, /api/health. Used by the test suite and, from S2, by the app's
+// /v1/text/translate, GET /api/vocabulary, /api/health, and (GS-5) POST /v1/text/cleanup, GET /api/textmodel,
+// GET/PUT /api/gpu-share — scripted answers only, no model is ever called. Used by the test suite and, from S2, by the app's
 // `--self-test` (the Linux `FakeApp` in dictate_core.py is the model). Never touches the live app.
 import DictateCore
 import Foundation
@@ -70,6 +71,14 @@ public final class FakeApp: @unchecked Sendable {
         public var vocabularyStatus = 200
         public var healthBody = #"{"status": "ok", "worker": {"loaded_model": "large-v3-turbo"}}"#
         public var extraHeaders: [String: String] = [:]
+        /// GS-5 clean-up: `cleanupBody` overrides the JSON; otherwise 200 {text: cleanupText ?? "Cleaned: <input>", cleaned: true}.
+        public var cleanupStatus = 200
+        public var cleanupBody: String? = nil
+        public var cleanupText: String? = nil
+        /// Seconds before the clean-up answers (a slow text model).
+        public var cleanupDelay: Double = 0
+        public var textModelBody = #"{"source": "lmstudio", "model": "sample-text-model", "ready": true, "reason": null}"#
+        public var gpuPolicy = "smart"
         public init() {}
     }
 
@@ -134,7 +143,9 @@ public final class FakeApp: @unchecked Sendable {
             if let req = Self.parse(buf) {
                 self.lock.withLock { self._requests.append(req) }
                 let resp = self.respond(req)
-                c.send(content: Self.encode(resp), completion: .contentProcessed { _ in c.cancel() })
+                let delay = req.path == "/v1/text/cleanup" ? self.script.cleanupDelay : 0
+                let send: @Sendable () -> Void = { c.send(content: Self.encode(resp), completion: .contentProcessed { _ in c.cancel() }) }
+                if delay > 0 { self.queue.asyncAfter(deadline: .now() + delay, execute: send) } else { send() }
             } else if done || error != nil {
                 c.cancel()
             } else {
@@ -192,6 +203,23 @@ public final class FakeApp: @unchecked Sendable {
             return json(s.vocabularyStatus, s.vocabulary)
         case ("GET", "/api/health"):
             return json(200, s.healthBody)
+        case ("POST", "/v1/text/cleanup"):
+            if let b = s.cleanupBody { return json(s.cleanupStatus, b) }
+            let input = (req.json?["text"] as? String) ?? ""
+            let out = s.cleanupText ?? "Cleaned: \(input)"
+            let body = try! JSONSerialization.data(withJSONObject: ["text": out, "cleaned": true,
+                                                                    "style": req.json?["style"] ?? "light", "model": "sample-text-model"])
+            return json(s.cleanupStatus, String(decoding: body, as: UTF8.self))
+        case ("GET", "/api/textmodel"):
+            return json(200, s.textModelBody)
+        case ("GET", "/api/gpu-share"):
+            return json(200, #"{"policy": "\#(s.gpuPolicy)"}"#)
+        case ("PUT", "/api/gpu-share"):
+            if let p = req.json?["policy"] as? String, ["off", "smart", "always"].contains(p) {
+                update { $0.gpuPolicy = p }
+                return json(200, #"{"policy": "\#(p)"}"#)
+            }
+            return json(422, #"{"error": "bad policy"}"#)
         default:
             return json(404, #"{"detail": "Not Found"}"#)
         }

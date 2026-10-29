@@ -139,6 +139,7 @@ public struct ChordStatus: Equatable, Sendable {
             log("hotkeys: install handler status=\(st)")
             installed = st == noErr
         }
+        let before = shortcuts
         shortcuts = state
         take?.shortcutMode = state.mode
         // A chord the Mac refuses as a hot key (⌘V, ⇧D … from a hand edit or another writer) is skipped: the action
@@ -168,6 +169,9 @@ public struct ChordStatus: Equatable, Sendable {
         }
         guard dChange || tChange else {
             log("hotkeys: chords unchanged (mode \(state.mode.rawValue))")
+            // GS-5 owner bug: a mode-only change (the menu's Shortcut Mode, Settings, shortcuts.json) must still reach
+            // every listener, or an open Settings window keeps showing the old mode.
+            if state != before { onStatusChange?(statuses) }
             return
         }
         if dChange { backend.unregister(id: Self.dictateID); registered.dictate = nil }

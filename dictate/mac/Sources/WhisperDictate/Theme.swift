@@ -62,6 +62,13 @@ import SwiftUI
     static let translateBlue = dynamic(0x2F6FEB, 0x5AA7FF)
     static let pillButton = dynamic(0xFFFFFF, 0x3A3A3D)
     static let drain = dynamic(0x000000, 0xFFFFFF, alpha: 0.22, darkAlpha: 0.28)
+    /// #58: the clean-up purple as ink (the chip text, the sparkle, the budget bar): light 7.0:1 on white, dark 5.3:1 on the dark card
+    /// — the tile purple 0xA855F7 is only 3.9:1 for text.
+    static let cleanupInk = dynamic(0x7E22CE, 0xC084FC)
+    /// SegmentedChoice: the chosen segment on its track. Dark: a lighter raised grey (the pill-button grey sat on the
+    /// track at ~1.1:1 and the choice was hard to see — QA fix round); light: white on the grey track.
+    static let segmentOn = dynamic(0xFFFFFF, 0x6C6C70)
+    static let segmentTrack = dynamic(0x000000, 0x000000, alpha: 0.06, darkAlpha: 0.28)
 
     /// Sidebar page tiles (System Settings style), white glyphs on these.
     static func tile(_ page: DictateUIPage) -> NSColor {

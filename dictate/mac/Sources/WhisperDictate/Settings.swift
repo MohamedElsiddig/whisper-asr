@@ -2,7 +2,7 @@
 // (General · Shortcuts · Language & Model · Clean up · Recording · Paste · Permissions) and the status header on
 // every page. Changes apply at once (no Save): every field writes ~/.config/whisper-asr/dictate.conf through
 // SettingsModel (0600, the Linux format); shortcuts and the mode write shortcuts.json. The Clean up page (#58a) is
-// present with its controls disabled until the clean-up client lands (next stage, GS-5).
+// wired since GS-5: three dictate.conf keys, the app's text model (read-only) and its GPU sharing policy.
 import AppKit
 import DictateCore
 import DictateDevices
@@ -144,7 +144,7 @@ struct SettingsRoot: View {
         case .general: GeneralPage(app: app, s: s)
         case .shortcuts: ShortcutsPage(app: app, editor: editor)
         case .languageModel: LanguagePage(s: s)
-        case .cleanup: CleanupPage(app: app)
+        case .cleanup: CleanupPage(app: app, s: s)
         case .recording: RecordingPage(app: app, s: s)
         case .paste: PastePage(app: app, s: s)
         case .permissions: PermissionsPage(app: app)
@@ -314,63 +314,133 @@ struct LanguagePage: View {
     }
 }
 
-/// #58a — present, disabled until the clean-up client lands (GS-5). Shows the approved controls at their defaults.
+/// #58a (approved 29 Oct), wired in GS-5: Clean up / Style / the slow-model seconds write dictate.conf (CLEANUP,
+/// CLEANUP_STYLE, CLEANUP_TIMEOUT_SEC); the text model is read-only (`GET /api/textmodel`); GPU sharing is the app's
+/// one policy (`/api/gpu-share`, the same setting as System → Wording). Clean up Off dims Style and the slow row.
 struct CleanupPage: View {
     @Bindable var app: DictateModel
+    @Bindable var s: SettingsModel
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "sparkles").foregroundStyle(Theme.tile(.cleanup).color)
-            Text("Clean up is coming in the next stage — these controls are not active yet. Takes are pasted as spoken.")
-                .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.chip.color))
-        .accessibilityElement(children: .combine)
+        let off = s.cleanup == .off
         SettingsGroup(title: "Clean up dictated text") {
             Row(title: "Clean up", hint: "After transcription the text model tidies the words, then they're pasted.") {
-                Picker("", selection: .constant(0)) {
-                    Text("Off").tag(0); Text("On").tag(1); Text("Only the translate key").tag(2)
-                }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 290).disabled(true)
-                .accessibilityLabel("Clean up, coming in the next stage")
+                SegmentedChoice(label: "Clean up", options: CleanupMode.allCases.map { ($0, SettingsModel.modeTitle($0)) },
+                                selection: s.cleanup) { s.cleanup = $0; s.commit([.cleanup]) }
             }
             RowDivider()
-            Row(title: "Style", hint: "Punctuation and capitals; removes um, uh and stutters. No rewording.\ne.g. “um so we uh we meet tuesday” → “So we meet Tuesday.”", dimmed: true) {
-                Picker("", selection: .constant(0)) {
-                    Text("Light").tag(0); Text("Standard").tag(1); Text("Formal").tag(2)
-                }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 230).disabled(true)
-                .accessibilityLabel("Style, coming in the next stage")
+            Row(title: "Style", hint: SettingsModel.styleHint(s.cleanupStyle) + "\n" + SettingsModel.styleExample(s.cleanupStyle),
+                dimmed: off) {
+                SegmentedChoice(label: "Style", options: CleanupStyle.allCases.map { ($0, $0.title) },
+                                selection: s.cleanupStyle, enabled: !off) { s.cleanupStyle = $0; s.commit([.cleanupStyle]) }
             }
             RowDivider()
-            Row(title: "If the text model is slow", hint: "Paste the text as spoken after this many seconds.", dimmed: true) {
+            Row(title: "If the text model is slow", hint: "Paste the text as spoken after this many seconds.",
+                error: s.errors[.cleanupTimeout], dimmed: off) {
                 HStack(spacing: 6) {
-                    TextField("", text: .constant("15")).textFieldStyle(.roundedBorder).frame(width: 52)
-                        .multilineTextAlignment(.trailing).disabled(true)
-                    Text("s").foregroundStyle(.secondary)
+                    // The approved row (#58a): the seconds field and "s" — no stepper.
+                    TextField("", text: $s.cleanupTimeout).textFieldStyle(.roundedBorder).frame(width: 52)
+                        .multilineTextAlignment(.trailing).disabled(off)
+                        .onSubmit { s.commit([.cleanupTimeout]) }
+                        .accessibilityLabel("Seconds before pasting as spoken, 3 to 120")
+                    Text("s").foregroundStyle(.secondary).accessibilityHidden(true)
                 }
-                .accessibilityLabel("Timeout 15 seconds, coming in the next stage")
             }
         }
         SettingsGroup(title: "Text model") {
-            Row(title: "Text model", hint: "Chosen in Whisper ASR → System → Wording.") {
-                Text("Open Wording ↗").font(.system(size: 13)).foregroundStyle(.tertiary)
-                    .accessibilityLabel("Open Wording, coming in the next stage")
-            }
+            TextModelRow(app: app)
             RowDivider()
-            Row(title: "GPU sharing", hint: "Smart — frees Whisper only when the text model doesn't fit.\nAlways swap: before every clean-up · Off: never · same setting as System → Wording.") {
-                Picker("", selection: .constant(1)) {
-                    Text("Off").tag(0); Text("Smart").tag(1); Text("Always swap").tag(2)
-                }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 240).disabled(true)
-                .accessibilityLabel("GPU sharing, coming in the next stage")
+            Row(title: "GPU sharing", hint: nil, error: app.gpuPolicyError) {
+                SegmentedChoice(label: app.gpuPolicy == nil ? "GPU sharing, not available until the app answers" : "GPU sharing",
+                                options: GpuPolicy.allCases.map { ($0, SettingsModel.gpuTitle($0)) },
+                                selection: app.gpuPolicy, enabled: app.gpuPolicy != nil) { app.actions.setGpuPolicy($0) }
             }
+            GpuHint(policy: app.gpuPolicy, known: app.gpuPolicy != nil)
         }
         Footnote(symbol: "book.closed", text: "Dictionary terms are kept, and a take that is only your dictionary list is never pasted.") {
             EmptyView()
         }
+        .onAppear { app.actions.refreshCleanup() }
+    }
+}
+
+/// The GPU sharing hint under its row (#58a: the chosen policy in bold, then the other two).
+struct GpuHint: View {
+    var policy: GpuPolicy?
+    var known: Bool
+
+    var body: some View {
+        let h = SettingsModel.gpuHint(policy)
+        VStack(alignment: .leading, spacing: 2) {
+            if known {
+                Text("\(Text(h.lead).bold())\(h.rest)").font(.system(size: 11)).foregroundStyle(.secondary)
+                Text("Always swap: before every clean-up · Off: never · same setting as System → Wording.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            } else {
+                Text("Can't read it from Whisper ASR right now — it is the same setting as System → Wording.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.top, -6)
+        .padding(.bottom, 9)
+    }
+}
+
+/// #58a: `● gemma-4-26b-a4b-qat · LM Studio  Open Wording ↗`, or the no-model / cloud-refused states.
+struct TextModelRow: View {
+    @Bindable var app: DictateModel
+
+    var body: some View {
+        switch app.textModel {
+        case let .ready(model, source):
+            Row(title: "Text model", hint: "Chosen in Whisper ASR → System → Wording.") {
+                HStack(spacing: 6) {
+                    Circle().fill(Theme.ok.color).frame(width: 8, height: 8).accessibilityHidden(true)
+                    Text(model).font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                        .frame(maxWidth: 230, alignment: .trailing).fixedSize(horizontal: model.count <= 30, vertical: false)
+                    Text("· \(source)").font(.system(size: 12)).foregroundStyle(.secondary).fixedSize()
+                    Button("Open Wording ↗") { app.actions.openWording() }.buttonStyle(.link).fixedSize()
+                        .accessibilityLabel("Open Wording in Whisper ASR")
+                }
+                .layoutPriority(2)              // the model's name and the link before the hint (the hint wraps)
+                .help(model)
+                .accessibilityElement(children: .contain)
+            }
+        case .noModel:
+            warning("No text model set up", "Takes are pasted as spoken until one is set in System → Wording.",
+                    button: "Set Up in Whisper ASR…")
+        case .cloud:
+            warning("Cloud isn't used for dictation",
+                    "Wording uses a cloud model, which asks before every call. Pick a local model (LM Studio, Ollama or Built-in) for dictation.",
+                    button: "Open Wording…")
+        case let .unknown(why):
+            Row(title: "Text model", hint: "Chosen in Whisper ASR → System → Wording. Can't read it now (\(why)).") {
+                Button("Open Wording…") { app.actions.openWording() }.fixedSize()     // same words as the cloud state
+            }
+        case nil:
+            Row(title: "Text model", hint: "Chosen in Whisper ASR → System → Wording.") {
+                Text("Checking…").font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    func warning(_ title: String, _ hint: String, button: String) -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Label(title, systemImage: "exclamationmark.triangle").font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.warn.color)
+                Text(hint).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .layoutPriority(1)
+            Spacer(minLength: 8)
+            Button(button) { app.actions.openWording() }.fixedSize()      // never squeezed by the long hint
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(minHeight: Theme.rowMinHeight)
     }
 }
 
@@ -386,7 +456,7 @@ struct RecordingPage: View {
                     Picker("", selection: $s.micDevice) {
                         ForEach(SettingsModel.micOptions(app.devices, selected: s.micDevice)) { Text($0.label).tag($0.id) }
                     }
-                    .labelsHidden().fixedSize()
+                    .labelsHidden().frame(maxWidth: 300)          // a long device name truncates, never covers the hint
                     .onChange(of: s.micDevice) { s.commit([.micDevice]) }
                     .accessibilityLabel("Microphone")
                 }

@@ -66,7 +66,7 @@ import Observation
         switch phase {
         case .failed(.unreachable): set(.unreachable)
         case .failed(.wrongPassword): set(.wrongPassword)
-        case .pasted, .copied:
+        case .pasted, .copied, .pastedRaw, .copiedRaw, .cleanedCopied:
             if !state.isConnected { Task { await check() } }
         default: break
         }

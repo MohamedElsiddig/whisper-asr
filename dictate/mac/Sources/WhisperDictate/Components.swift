@@ -136,6 +136,7 @@ struct SymbolTile: View {
     case .warn: return Theme.warn.color
     case .error: return Theme.error.color
     case .neutral: return .primary
+    case .accent: return Theme.cleanupInk.color
     }
 }
 
@@ -151,6 +152,7 @@ struct ChipView: View {
                 case .dot: Circle().fill(toneColor(chip.tone)).frame(width: 7, height: 7)
                 case .check: Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
                 case .warning: Image(systemName: "exclamationmark.triangle").font(.system(size: 10, weight: .semibold))
+                case .sparkle: Image(systemName: "sparkles").font(.system(size: 10, weight: .semibold))
                 case .none: EmptyView()
                 }
                 if !chip.lead.isEmpty { Text(chip.lead).font(.system(size: 11.5, weight: .bold)).padding(.trailing, 2) }
@@ -182,10 +184,10 @@ struct StatusHeaderView: View {
             BrandTile(size: 52)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
-                    Text("Whisper Dictate").font(.system(size: 16, weight: .bold))
+                    Text("Whisper Dictate").font(.system(size: 16, weight: .bold)).fixedSize()
                     HStack(spacing: 5) {
                         Circle().fill(toneColor(header.stateTone)).frame(width: 7, height: 7)
-                        Text(header.state).font(.system(size: 12, weight: .semibold))
+                        Text(header.state).font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize()
                     }
                     .foregroundStyle(toneColor(header.stateTone))
                     .accessibilityElement(children: .combine)
@@ -325,5 +327,64 @@ struct SettingsSwitch: ToggleStyle {
         .buttonStyle(.plain)
         .accessibilityAddTraits(.isToggle)
         .accessibilityValue(on ? "on" : "off")
+    }
+}
+
+/// #58a's segmented choice: segments sized to their own words (macOS's segmented Picker gives every segment the
+/// widest label's width, so "Only the translate key" pushed the control over the row's hint and out of the card —
+/// owner, GS-5). A group of buttons in one rounded track; the chosen one is a raised white pill. Each segment is a
+/// real button (Tab / Space with Full Keyboard Access), announces "selected", and the group has one label.
+struct SegmentedChoice<Value: Hashable>: View {
+    var label: String
+    var options: [(value: Value, title: String)]
+    var selection: Value?
+    var enabled = true
+    var choose: (Value) -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, o in
+                let on = o.value == selection
+                Button(action: { if !on { choose(o.value) } }) {
+                    Text(o.title)
+                        .font(.system(size: 12, weight: on ? .semibold : .regular))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 9)
+                        .frame(height: 20)
+                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(on ? Theme.segmentOn.color : Color.clear)
+                            .shadow(color: .black.opacity(on ? 0.12 : 0), radius: 1, y: 0.5))
+                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(on ? Theme.chipBorder.color : Color.clear, lineWidth: 1))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(o.title)
+                .accessibilityAddTraits(on ? [.isSelected] : [])
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.segmentTrack.color))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.chipBorder.color, lineWidth: 1))
+        .fixedSize()
+        // Review S3: ← / → move the choice when the control has keyboard focus (Full Keyboard Access / Tab).
+        .focusable(enabled)
+        .onMoveCommand { dir in
+            guard enabled, let at = options.firstIndex(where: { $0.value == selection }) else { return }
+            let next = dir == .left ? at - 1 : dir == .right ? at + 1 : at
+            if next != at, options.indices.contains(next) { choose(options[next].value) }
+        }
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.5)
+        // VoiceOver sees one control with a value (a pop-up of the same choices), not three loose buttons.
+        .accessibilityRepresentation {
+            Picker(label, selection: Binding<Int>(
+                get: { options.firstIndex(where: { $0.value == selection }) ?? -1 },
+                set: { i in if options.indices.contains(i) { choose(options[i].value) } })) {
+                ForEach(options.indices, id: \.self) { Text(options[$0].title).tag($0) }
+            }
+            .disabled(!enabled)
+        }
     }
 }

@@ -35,8 +35,9 @@ struct PillView: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                            // QA B4: a device name shrinks a little before it is ever cut.
-                            .minimumScaleFactor(c.action == .stop ? 0.72 : 1)
+                            // QA B4: a device name shrinks a little before it is ever cut; GS-5 fix round: so does
+                            // the clean-up line ("00:02 · gemma-4-26b", a server reason) next to its button.
+                            .minimumScaleFactor(c.action == .stop ? 0.72 : 0.8)
                             .truncationMode(.tail)
                     }
                 }
@@ -58,7 +59,15 @@ struct PillView: View {
             .padding(.leading, c.glyph == .none ? 18 : 12)
             .padding(.trailing, c.action == .stop ? 10 : 14)
             .frame(width: Theme.pillSize.width, height: Theme.pillSize.height)
-            if c.dwell != nil {
+            if let p = c.progress {
+                // #58b: the clean-up's time budget (CLEANUP_TIMEOUT_SEC), purple, growing.
+                Capsule(style: .circular)
+                    .fill(Theme.cleanupInk.color)
+                    .frame(width: max(2, Theme.drainWidth * p), height: 2)
+                    .padding(.leading, 20)
+                    .padding(.bottom, 3)
+                    .accessibilityHidden(true)
+            } else if c.dwell != nil {
                 Capsule(style: .circular)
                     .fill(Theme.drain.color)
                     .frame(width: max(0, Theme.drainWidth * model.drain), height: 2)
@@ -96,7 +105,12 @@ struct PillView: View {
                 switch c.glyph {
                 case .bars: LevelBars(levels: model.levels, tint: c.translating ? Theme.translateBlue.color : .primary)
                 case .quiet: QuietDots()
-                case .spinner: Spinner(size: 18)
+                case .spinner: Spinner(size: 18, tint: c.cleaning ? Theme.cleanupInk.color : .primary)
+                case let .symbol(s):
+                    Image(systemName: s.systemName)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(s == .sparkle ? Theme.cleanupInk.color : Color.primary)   // neutral: the words say what happened
+                        .accessibilityLabel(Self.symbolLabel(s))
                 case .none: EmptyView()
                 }
             }
@@ -137,13 +151,14 @@ struct PillView: View {
         }
     }
 
-    static func help(_ a: PillAction) -> String {
-        switch a {
-        case .copy: return "Copy the text"
-        case .retry: return "Retry"
-        case .openSettings: return "Open Settings"
-        case .openMicrophone: return "Open the Microphone permission"
-        case .stop: return "Stop and transcribe"
+    static func help(_ a: PillAction) -> String { a.help }
+
+    static func symbolLabel(_ s: PillSymbol) -> String {
+        switch s {
+        case .sparkle: return "Cleaned up"
+        case .asSpoken: return "As spoken"
+        case .info: return "Information"
+        case .dictionary: return "Dictionary"
         }
     }
 }
@@ -152,13 +167,14 @@ struct PillView: View {
 /// light and dark, unlike the system's small ProgressView on the HUD). TimelineView, so no @State is needed.
 struct Spinner: View {
     var size: CGFloat = 18
+    var tint: Color = .primary
     var body: some View {
         TimelineView(.animation) { t in
             let turn = t.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.9) / 0.9
             ZStack {
-                Circle().stroke(Color.primary.opacity(0.18), lineWidth: max(1.5, size * 0.11))
+                Circle().stroke(tint.opacity(0.18), lineWidth: max(1.5, size * 0.11))
                 Circle().trim(from: 0, to: 0.28)
-                    .stroke(Color.primary, style: StrokeStyle(lineWidth: max(1.5, size * 0.11), lineCap: .round))
+                    .stroke(tint, style: StrokeStyle(lineWidth: max(1.5, size * 0.11), lineCap: .round))
                     .rotationEffect(.degrees(turn * 360))
             }
             .frame(width: size, height: size)
@@ -365,6 +381,8 @@ final class PillPanel: NSPanel {
         model.onCancel = { [weak self] in _ = self?.take.cancel() }
         model.onDismiss = { [weak self] in
             guard let self else { return }
+            // GS-5: × on a running Retry clean-up drops it (the text stays as spoken).
+            if self.take.cleanupRetrying { _ = self.take.cancelRetryCleanup() }
             self.stopDwell()
             self.apply(self.model.dismiss())
         }
@@ -393,6 +411,12 @@ final class PillPanel: NSPanel {
         i.stopReason = take.stopReason
         i.text = take.last?.text ?? ""
         i.appURL = take.takeSettings.appURL
+        // GS-5
+        i.cleanupStyle = take.cleanupApplies ? take.takeSettings.cleanupStyle : nil
+        i.cleanupTimeout = Double(take.takeSettings.cleanupTimeoutSec)
+        i.textModel = take.last?.cleanupModel ?? app.textModelName
+        i.cleanupRetry = take.cleanupRetrying
+        i.cleaned = take.last?.cleaned ?? false
         i.phaseSeconds = ProcessInfo.processInfo.systemUptime - phaseStarted
         if take.phase == .listening, let n = micNotice() {
             i.micNotice = n.line

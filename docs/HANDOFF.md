@@ -2126,6 +2126,16 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 
 ## Mac results
 
+### GS-5 — Mac dictation clean-up client (2026-10-30, BUILT + installed, owner test pending)
+- Installed `Whisper Dictate.app` 0.1.0 (202610291951), same designated requirement.
+- dictate.conf `CLEANUP` (off/on/translate-only), `CLEANUP_STYLE`, `CLEANUP_TIMEOUT_SEC` (shared vectors
+  `dictate/testdata/cleanup.json` — GS-6 must mirror them on Linux); pill "Cleaning up…", "As spoken", paste as
+  spoken on failure, Retry clean-up (copy only, cancelled by a new press), client echo guard; Settings → Clean up
+  wired (text model + GPU sharing read/write); owner bugs fixed: stale Shortcut mode, overflowing segmented control.
+- Checks: make dictate-test core 207 / devices 121 / UI 103, self-test 91, install 22+14, build 9, vectors 13;
+  qa-engineer PASS (31 tests added); code-reviewer committable ×3. Open (goes into #59 round): two quick GPU-sharing
+  clicks can apply replies out of order; Tab-focus check on SegmentedChoice.
+
 ### For the laptop (29 Oct, 23:59 +04): L12 single-key shortcut, L1c LFM3 spike, translate redeploy coming
 - **L12 (new, owner):** single-key dictation shortcut on Linux (lone Right Ctrl/Alt/Super, Fn if the kernel sees it).
   **Start step 1 now** (read-only key probe on the real laptop); build after the #59 mockup is approved. Full steps:

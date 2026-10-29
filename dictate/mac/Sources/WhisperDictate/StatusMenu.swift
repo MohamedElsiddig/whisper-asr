@@ -15,6 +15,7 @@ import DictateUI
         var tryAgain: () -> Void = {}
         var copyLast: () -> Void = {}
         var retryLast: () -> Void = {}
+        var pasteAsSpoken: () -> Void = {}
         var setMode: (ShortcutMode) -> Void = { _ in }
         var restart: () -> Void = {}
         var openConsole: () -> Void = {}
@@ -33,6 +34,8 @@ import DictateUI
     /// No key equivalent on purpose (review S7): esc in an open menu only closes it. "esc" is drawn in the
     /// shortcut column by a right tab stop; the esc hot key is suspended while the menu is open.
     let cancel = NSMenuItem(title: "Cancel", action: #selector(onCancel), keyEquivalent: "")
+    /// GS-5: while a take is cleaning up, paste the transcript as spoken now (the pill's "As spoken").
+    let pasteAsSpoken = NSMenuItem(title: "Paste as Spoken", action: #selector(onPasteAsSpoken), keyEquivalent: "")
     let translate = NSMenuItem(title: "Translate into English", action: #selector(onTranslate), keyEquivalent: "")
     let lastSep = NSMenuItem.separator()
     let lastHeader = NSMenuItem(title: "Last transcript", action: nil, keyEquivalent: "")
@@ -61,7 +64,7 @@ import DictateUI
                                                                        .foregroundColor: NSColor.secondaryLabelColor]))
         cancel.attributedTitle = title
         cancel.setAccessibilityLabel("Cancel, esc")
-        for i in [tryAgain, dictate, cancel, translate, copyLast, retryLast, modeToggle, modeHold, restart, console, settings] { i.target = self }
+        for i in [tryAgain, dictate, cancel, pasteAsSpoken, translate, copyLast, retryLast, modeToggle, modeHold, restart, console, settings] { i.target = self }
         for i in [header, offlineTitle, offlineDetail, lastHeader, lastQuote] { i.isEnabled = false }
         lastHeader.attributedTitle = NSAttributedString(string: "Last transcript", attributes: [
             .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold),
@@ -71,7 +74,7 @@ import DictateUI
         sub.addItem(modeToggle)
         sub.addItem(modeHold)
         mode.submenu = sub
-        for i in [header, offlineTitle, offlineDetail, tryAgain, NSMenuItem.separator(), dictate, cancel, translate,
+        for i in [header, offlineTitle, offlineDetail, tryAgain, NSMenuItem.separator(), dictate, cancel, pasteAsSpoken, translate,
                   lastSep, lastHeader, lastQuote, retryLast, copyLast, modeSep, mode, restartSep, restart, NSMenuItem.separator(),
                   console, settings, NSMenuItem.separator(), quit] {
             menu.addItem(i)
@@ -137,6 +140,7 @@ import DictateUI
         translate.title = c.translate.title
         translate.isEnabled = c.translate.enabled
         cancel.isHidden = !c.showCancel
+        pasteAsSpoken.isHidden = !c.showPasteAsSpoken
         let last = c.lastQuote != nil
         for i in [lastHeader, lastQuote, copyLast] { i.isHidden = !last }
         retryLast.isHidden = !c.showRetry
@@ -157,6 +161,7 @@ import DictateUI
     @objc private func onTryAgain() { handlers.tryAgain() }
     @objc private func onCopyLast() { handlers.copyLast() }
     @objc private func onRetryLast() { handlers.retryLast() }
+    @objc private func onPasteAsSpoken() { handlers.pasteAsSpoken() }
     @objc private func onModeToggle() { handlers.setMode(.toggle) }
     @objc private func onModeHold() { handlers.setMode(.hold) }
     @objc private func onRestart() { handlers.restart() }
