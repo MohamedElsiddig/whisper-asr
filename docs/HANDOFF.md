@@ -1900,6 +1900,18 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
   please don't change the four shared files above in that batch; if one must change, say so in HANDOFF first.
   `dictate.conf` stays one format: Linux keeps unknown keys on save (it already does), so the Mac-only keys
   `MIC_DEVICE`, `RESTORE_CLIPBOARD`, `LAUNCH_AT_LOGIN` never break the Linux app.
+## Mac results
+
+### G2-S0 + G2-S0b — PASSED (29 Oct 15:54 +04) — helper autostart on macOS
+The host helper now starts at login through a LaunchAgent (`local.whisper-asr.helper`) that runs a tiny signed launcher,
+`~/Applications/Whisper ASR Helper.app` (bundle id `local.whisper-asr.helper-launcher`, signed with the local
+"Whisper Dictate Local" identity so the Documents grant survives rebuilds). Needed because launchd cannot run a
+script under ~/Documents directly (TCC, EX_CONFIG). Live: owner clicked Allow; one helper (child of the launcher),
+pidfile = lock, app sees it online. Tests: launcher 27, rehearsal 56, installer 93 (Docker 90), e2e 42 (41),
+host-helper 94, make test 1194. **`worker/host-helper.sh` is pushed — the laptop's L6 (`wyoming_network` action) is
+unblocked**; put a LOCK line in HANDOFF before editing it. Linux paths unchanged. Rollback:
+`sh scripts/install-helper-service.sh --remove && sh worker/host-helper.sh start`.
+
 - **LAPTOP SESSION: START WITH `docs/LAPTOP-GUIDE.md` (owner, 29 Oct).** It is the step-by-step guide for every laptop
   stage — L1 Parakeet spike, L2 CUDA Parakeet engine, L3 Wyoming spike, then L4–L11 the full P10 build (Wyoming
   listeners, Smart GPU sharing, LM Studio proxy, UI network switch, Connections card, 56m tab merge), which is

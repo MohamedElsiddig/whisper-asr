@@ -245,7 +245,7 @@ chmod +x "$T/svcrepo/worker/host-helper.sh" "$T/svcbin/systemctl"
 export FAKE_HELPER_CALLS="$T/helper.calls" FAKE_SYSTEMCTL_CALLS="$T/systemctl.calls"
 UNIT="$T/svchome/.config/systemd/user/whisper-asr-helper.service"
 svc_install() {  # env-prefix...: the scratch installer, with the stub systemctl first on PATH
-  "$@" PATH="$T/svcbin:$PATH" HOME="$T/svchome" sh "$T/svcrepo/scripts/install-helper-service.sh"
+  "$@" HELPER_UNAME_S=Linux PATH="$T/svcbin:$PATH" HOME="$T/svchome" sh "$T/svcrepo/scripts/install-helper-service.sh"
 }
 : > "$T/systemctl.calls"; : > "$T/helper.calls"
 out=$(svc_install env DISPLAY=:0 WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=KDE 2>&1); rc=$?
@@ -267,7 +267,7 @@ check "service: only the variables that exist are imported" \
   "$(cat "$T/systemctl.calls")"
 # no session at all (ssh, a tty, make up from a cron): no import, and the install still succeeds
 : > "$T/systemctl.calls"; rm -f "$UNIT"
-env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_CURRENT_DESKTOP PATH="$T/svcbin:$PATH" HOME="$T/svchome" \
+env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_CURRENT_DESKTOP HELPER_UNAME_S=Linux PATH="$T/svcbin:$PATH" HOME="$T/svchome" \
   sh "$T/svcrepo/scripts/install-helper-service.sh" >"$T/svc.none" 2>&1; rc=$?
 check "service: no session -> the install still succeeds" \
   '[ "$rc" = 0 ] && [ -f "$UNIT" ] && has "$T/systemctl.calls" "^--user start whisper-asr-helper.service$"' \
@@ -329,12 +329,126 @@ check "mode: an unknown mode is ignored, never passed on" \
 helper stop >/dev/null
 unset HELPER_DICTATE_SH
 
+# --- G2-S0: one helper only (a LaunchAgent's `run` next to an ad-hoc `start`, or a lost pidfile) ---
+# launchd restarts the agent only after a crash, so every refusal must exit 0 and leave the live helper alone.
+setup_repo
+helper start >/dev/null
+wait_for 5 test -s "$H/alive"
+p1=$(cat "$T/repo/run/helper.pid")
+out=$(helper run 2>&1); rc=$?
+check "second run (a LaunchAgent start next to make dev): refused, exit 0" \
+  '[ "$rc" = 0 ] && echo "$out" | grep -q "already running (pid $p1)"' "rc=$rc out=$out"
+check "second run: the live helper and its pidfile are untouched" \
+  '[ "$(cat "$T/repo/run/helper.pid")" = "$p1" ] && kill -0 "$p1" 2>/dev/null'
+rm -f "$T/repo/run/helper.pid"                       # the pidfile is gone, the loop is not
+out=$(helper status 2>&1)
+check "S-a: lost pidfile: status finds the helper through the lock" 'echo "$out" | grep -q "helper: running (pid $p1)"' "$out"
+out=$(helper run 2>&1); rc=$?
+check "lost pidfile: a second run is refused through the lock, exit 0" \
+  '[ "$rc" = 0 ] && echo "$out" | grep -q "already running (pid $p1)"' "rc=$rc out=$out"
+out=$(helper start 2>&1); rc=$?
+check "lost pidfile: start refuses too and writes no pidfile for a process that is not there" \
+  '[ "$rc" = 0 ] && echo "$out" | grep -q "already running (pid $p1)" && { [ ! -e "$T/repo/run/helper.pid" ] || [ "$(cat "$T/repo/run/helper.pid")" = "$p1" ]; }' "rc=$rc out=$out"
+check "lost pidfile: the first helper is still the only one" 'kill -0 "$p1" 2>/dev/null'
+rm -f "$T/repo/run/helper.pid"
+check "S-a: the lock owner writes its pidfile again" 'wait_for 5 test -s "$T/repo/run/helper.pid" && [ "$(cat "$T/repo/run/helper.pid")" = "$p1" ]'
+rm -f "$T/repo/run/helper.pid"
+helper stop >/dev/null; wait_for 5 sh -c "! kill -0 $p1 2>/dev/null"
+check "S-a: stop finds the helper through the lock when the pidfile is gone" '! kill -0 "$p1" 2>/dev/null'
+# the heartbeat guard alone (no pidfile, no lock, e.g. an older helper without the lock): an advancing heartbeat
+# refuses a second helper
+( while :; do date +%s > "$H/alive"; sleep 0.3; done ) & hb=$!
+sleep 0.5
+out=$(helper run 2>&1); rc=$?
+check "heartbeat guard: an advancing heartbeat without pidfile or lock refuses a second run, exit 0" \
+  '[ "$rc" = 0 ] && echo "$out" | grep -q "heartbeat advances"' "rc=$rc out=$out"
+out=$(helper start 2>&1); rc=$?
+check "heartbeat guard: start refuses too and writes no pidfile" \
+  '[ "$rc" = 0 ] && echo "$out" | grep -q "heartbeat advances" && [ ! -e "$T/repo/run/helper.pid" ]' "rc=$rc out=$out"
+kill "$hb"; wait "$hb" 2>/dev/null; rm -f "$H/alive"
+helper start >/dev/null; wait_for 5 test -s "$H/alive"; p1=$(cat "$T/repo/run/helper.pid")
+kill -TERM "$p1" 2>/dev/null; wait_for 5 sh -c "! kill -0 $p1 2>/dev/null"
+date +%s > "$H/alive"                               # a crash leaves a fresh but frozen heartbeat behind
+out=$(helper start 2>&1)
+check "frozen heartbeat (a crashed helper): start goes ahead" \
+  'echo "$out" | grep -q "host helper started" && sleep 0.5 && helper status | grep -q "helper: running"' "$out"
+helper stop >/dev/null
+check "stop: the lock goes with the helper" '[ ! -L "$T/repo/run/helper.lock" ]'
+
+# W1: a TERM while `run` is still in its guards (here: waiting on a fresh heartbeat) is a clean exit 0, not a crash
+# that launchd's KeepAlive would respawn
+setup_repo; mkdir -p "$H"; date +%s > "$H/alive"
+exec_run() { exec sh "$T/repo/worker/host-helper.sh" run; }   # in ( ): $! is the helper itself, not a subshell
+(exec_run) >/dev/null 2>&1 & rp=$!
+sleep 0.7; kill -TERM "$rp"; wait "$rp"; rc=$?
+check "W1: TERM during the start-up guards exits 0" '[ "$rc" = 0 ]' "rc=$rc"
+check "W1: and leaves no pidfile or lock behind" '[ ! -e "$T/repo/run/helper.pid" ] && [ ! -L "$T/repo/run/helper.lock" ]'
+(exec_run) >/dev/null 2>&1 & rp=$!
+wait_for 5 test -L "$T/repo/run/helper.lock"; sleep 0.3; kill -TERM "$rp"; wait "$rp"; rc=$?
+check "W1: TERM once the loop runs is the normal clean stop (exit 0, lock released)" \
+  '[ "$rc" = 0 ] && [ ! -L "$T/repo/run/helper.lock" ]' "rc=$rc"
+
+# S1: two `run`s at the same moment (launchd's RunAtLoad next to a make dev): exactly one keeps running
+one_of_two() {  # round
+  rm -f "$H/alive" "$T/repo/run/helper.pid" "$T/repo/run/helper.lock"
+  (exec_run) > "$T/race.a" 2>&1 & ra=$!
+  (exec_run) > "$T/race.b" 2>&1 & rb=$!
+  sleep 1.5
+  n=0; kill -0 "$ra" 2>/dev/null && n=$((n + 1)); kill -0 "$rb" 2>/dev/null && n=$((n + 1))
+  if kill -0 "$ra" 2>/dev/null; then win=$ra; lose=$rb; lo="$T/race.b"; else win=$rb; lose=$ra; lo="$T/race.a"; fi
+  wait "$lose"; lrc=$?
+  check "S1 race $1: exactly one of two simultaneous runs survives" '[ "$n" = 1 ]' "alive=$n"
+  check "S1 race $1: the loser refused with exit 0" '[ "$lrc" = 0 ] && grep -q "already running" "$lo"' "rc=$lrc $(cat "$lo")"
+  check "S1 race $1: the lock and the pidfile name the survivor" \
+    '[ "$(readlink "$T/repo/run/helper.lock")" = "$win" ] && [ "$(cat "$T/repo/run/helper.pid")" = "$win" ]'
+  kill -TERM "$win" 2>/dev/null; wait "$win" 2>/dev/null
+}
+one_of_two 1; one_of_two 2; one_of_two 3
+
+# S1: a loop whose lock is no longer its own leaves at its next iteration, exit 0, without touching the new owner's lock
+rm -f "$H/alive"
+(exec_run) >/dev/null 2>&1 & rp=$!
+wait_for 5 test -L "$T/repo/run/helper.lock"
+sh -c 'exit 0' & other=$!; wait "$other"
+rm -f "$T/repo/run/helper.lock"; ln -s "$other" "$T/repo/run/helper.lock"
+wait_for 5 sh -c "! kill -0 $rp 2>/dev/null"; alive_rp=$?
+wait "$rp"; rc=$?
+check "S1: a loop that lost its lock exits 0 before handling anything else" '[ "$alive_rp" = 0 ] && [ "$rc" = 0 ]' "rc=$rc"
+check "S1: the new owner's lock is left alone" '[ "$(readlink "$T/repo/run/helper.lock")" = "$other" ]'
+# ...and that lock now names a dead pid (the crash or reboot case): the next start takes it over
+out=$(helper start 2>&1); sleep 0.5
+check "S1: a dead owner's lock is taken over" \
+  'echo "$out" | grep -q "host helper started" && [ "$(readlink "$T/repo/run/helper.lock")" = "$(cat "$T/repo/run/helper.pid")" ] && helper status | grep -q "helper: running"' \
+  "$out"
+helper stop >/dev/null
+
+# N1: after a power loss the lock (and pidfile) can name the pid the new `run` happens to get at boot: that is not a
+# live owner, it is us. The planted lock names the very pid that then execs into the helper.
+rm -f "$H/alive" "$T/repo/run/helper.pid" "$T/repo/run/helper.lock"
+( exec sh -c 'ln -s "$$" "$1"; exec sh "$2" run' _ "$T/repo/run/helper.lock" "$T/repo/worker/host-helper.sh" ) >"$T/n1.out" 2>&1 & rp=$!
+wait_for 5 test -s "$H/alive"
+check "N1: a stale lock with our own pid: the run proceeds as the helper" \
+  'kill -0 "$rp" 2>/dev/null && [ "$(readlink "$T/repo/run/helper.lock")" = "$rp" ] && [ "$(cat "$T/repo/run/helper.pid")" = "$rp" ] && ! grep -q "already running" "$T/n1.out"' \
+  "$(cat "$T/n1.out")"
+kill -TERM "$rp"; wait "$rp"
+rm -f "$H/alive"
+( exec sh -c 'ln -s "$$" "$1"; echo "$$" > "$3"; exec sh "$2" run' _ "$T/repo/run/helper.lock" "$T/repo/worker/host-helper.sh" "$T/repo/run/helper.pid" ) >"$T/n1.out" 2>&1 & rp=$!
+wait_for 5 test -s "$H/alive"
+check "N1: a stale lock and pidfile both with our own pid: the run proceeds as the helper" \
+  'kill -0 "$rp" 2>/dev/null && helper status | grep -q "helper: running (pid $rp)" && ! grep -q "already running" "$T/n1.out"' \
+  "$(cat "$T/n1.out")"
+kill -TERM "$rp"; wait "$rp"
+
 # --- change 42i (dictation setup card): worker/dictate-install.sh, driven by this helper in its own temp HOME ---
 # Its own script so the installer cases stay readable; it exits non-zero when anything fails.
+SUITES_OK=1
 if ! sh "$(dirname "$SRC")/test_dictate_install.sh"; then
-  echo "dictate-install: FAILED (see above)"
-  exit 1
+  echo "dictate-install: FAILED (see above)"; SUITES_OK=0
+fi
+# G2-S0: the helper's installer (scripts/install-helper-service.sh: systemd / XDG / the macOS LaunchAgent, all stubbed)
+if ! sh "$(dirname "$SRC")/../scripts/test_install_helper_service.sh"; then
+  echo "install-helper-service: FAILED (see above)"; SUITES_OK=0
 fi
 
 echo "host-helper: $PASS passed, $FAIL failed"
-[ "$FAIL" = 0 ]
+[ "$FAIL" = 0 ] && [ "$SUITES_OK" = 1 ]

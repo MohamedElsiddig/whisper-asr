@@ -2,6 +2,7 @@
 Nothing is installed: setup runs with DRY_RUN=1, and `check` uses a fake env whose python is a shell script."""
 import json
 import os
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -176,19 +177,69 @@ class SetupModeTests(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         repo = os.path.join(self.tmp, "repo")
         os.makedirs(os.path.join(repo, "worker"))
+        os.makedirs(os.path.join(repo, "scripts"))
         for f in ("Makefile", ".env.example", "docker-compose.yml", "worker/setup.sh", "worker/supervisor.sh",
-                  "worker/host-helper.sh"):
+                  "worker/host-helper.sh", "scripts/install-helper-service.sh"):
             shutil.copy(os.path.join(root, f), os.path.join(repo, f))
-        e = {"PATH": os.environ["PATH"], "HOME": self.home}
+        # `make up` runs scripts/install-helper-service.sh. Stubs first on PATH keep it off the owner's session
+        # managers: `systemctl` says "no user systemd" (Linux: XDG autostart + an ad-hoc helper) and `launchctl`
+        # plays launchd (macOS: `bootstrap` starts the plist's launcher, which runs `host-helper.sh run`, like
+        # RunAtLoad would).
+        stubs = os.path.join(self.tmp, "stub-bin")
+        os.makedirs(stubs)
+        with open(os.path.join(stubs, "systemctl"), "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        # G2-S0b: the plist runs the launcher app (ProgramArguments: <launcher> <repo>); `bootstrap` runs those two,
+        # and a stub launcher build (HELPER_LAUNCHER_BUILD) makes a launcher that just execs the helper's `run`.
+        with open(os.path.join(stubs, "launchctl"), "w") as f:
+            f.write(r"""#!/bin/sh
+echo "$*" >> "$HOME/launchctl.calls"
+case "$1" in
+  print) [ -f "$HOME/launchd.loaded" ] ;;
+  bootout) rm -f "$HOME/launchd.loaded" ;;
+  bootstrap) touch "$HOME/launchd.loaded"
+    awk '/<key>ProgramArguments<\/key>/ {a=1; next} a && /<string>/ && n < 2 {
+      sub(/.*<string>/, ""); sub(/<\/string>.*/, ""); print; n++ }' "$3" > "$HOME/launchd.args"
+    { read -r exe; read -r repo; } < "$HOME/launchd.args"
+    nohup "$exe" "$repo" >/dev/null 2>&1 </dev/null & ;;
+esac
+""")
+        with open(os.path.join(stubs, "launcher-build.sh"), "w") as f:
+            f.write(r"""#!/bin/sh
+[ "$1" = --print-hash ] && { echo stub-1; exit 0; }
+A="$2/Whisper ASR Helper.app"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
+printf '#!/bin/sh\ncd "$1" && exec /bin/sh "$1/worker/host-helper.sh" run\n' > "$A/Contents/MacOS/WhisperASRHelper"
+chmod +x "$A/Contents/MacOS/WhisperASRHelper"; echo stub-1 > "$A/Contents/Resources/source-hash"
+cat > "$A/Contents/Info.plist" <<'PL'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>local.whisper-asr.helper-launcher</string>
+<key>CFBundleExecutable</key><string>WhisperASRHelper</string><key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+PL
+if command -v codesign >/dev/null 2>&1; then codesign -s - --force "$A" 2>/dev/null; fi
+exit 0
+""")
+        for n in ("systemctl", "launchctl", "launcher-build.sh"):
+            os.chmod(os.path.join(stubs, n), 0o755)
+        e = {"PATH": stubs + os.pathsep + os.environ["PATH"], "HOME": self.home,
+             "HELPER_LAUNCHER_BUILD": os.path.join(stubs, "launcher-build.sh")}
+        # make up starts the host helper in both modes (decision 29); stop it (never `make down`: that would run
+        # docker compose down on the real project). Registered first, so it also runs when make fails half-way.
+        self.addCleanup(subprocess.run, ["sh", os.path.join(repo, "worker", "host-helper.sh"), "stop"], env=e,
+                        capture_output=True, timeout=30)
         p = subprocess.run(["make", "--no-print-directory", "up", "MODE=app-only", "UP_APP=true", "TRIES=",
                             "URL=http://127.0.0.1:9"], cwd=repo, env=e, capture_output=True, text=True,
                            timeout=60, stdin=subprocess.DEVNULL)
         out = p.stdout + p.stderr
-        # make up starts the host helper in both modes (decision 29); stop it (never `make down`: that would run
-        # docker compose down on the real project)
-        self.addCleanup(subprocess.run, ["sh", os.path.join(repo, "worker", "host-helper.sh"), "stop"], env=e,
-                        capture_output=True, timeout=30)
-        self.assertIn("host helper started", out)
+        # (no exit-code check: the closing `make status` runs `docker compose ps`, which a scratch HOME lacks)
+        if platform.system() == "Darwin":
+            self.assertIn("enabled as a LaunchAgent", out)
+            self.assertTrue(os.path.isfile(os.path.join(self.home, "Library", "LaunchAgents",
+                                                        "local.whisper-asr.helper.plist")))
+            self.assertTrue(os.access(os.path.join(self.home, "Applications", "Whisper ASR Helper.app", "Contents",
+                                                   "MacOS", "WhisperASRHelper"), os.X_OK))
+        else:
+            self.assertIn("wrote the XDG autostart entry", out)
         self.assertTrue(os.path.isfile(os.path.join(repo, "run", "helper.pid")))
         self.assertIn("helper: running", out)
         self.assertIn("App-only mode", out)
@@ -460,6 +511,18 @@ class ComposeHostBindTests(unittest.TestCase):
     # `COMPOSE_PROJECT_NAME` would rename the project.
     CLEAR = ("WORKER_HOST_BIND", "WHISPER_BIND", "WORKER_TOKEN",
              "COMPOSE_FILE", "COMPOSE_PROFILES", "COMPOSE_PROJECT_NAME", "COMPOSE_ENV_FILES")
+
+    @classmethod
+    def setUpClass(cls):
+        # The compose CLI plugin lives in the real ~/.docker/cli-plugins: under a scratch HOME (how this suite is
+        # run on the Mac) `docker compose` does not exist, which is "cannot check here", not a failure.
+        try:
+            p = subprocess.run(["docker", "compose", "version"], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise unittest.SkipTest(f"docker compose is not usable here: {exc}")
+        if p.returncode != 0:
+            raise unittest.SkipTest("docker compose is not available here (a scratch HOME has no "
+                                    f"~/.docker/cli-plugins): {(p.stderr or p.stdout).strip()[:200]}")
 
     def config(self, **env):
         e = {k: v for k, v in os.environ.items() if k not in self.CLEAR}

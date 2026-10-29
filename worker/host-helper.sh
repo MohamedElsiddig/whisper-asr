@@ -35,6 +35,7 @@ REQ="$H/requests"
 ST="$H/status"
 LOGS="$H/logs"
 PIDF="$RUN/helper.pid"
+LOCK="$RUN/helper.lock"   # G2-S0: a symlink whose target is the owning pid (ln -s is atomic: one helper only)
 SETUP="${HELPER_SETUP_SH:-$ROOT/worker/setup.sh}"
 DICTATE="${HELPER_DICTATE_SH:-$ROOT/worker/dictate-install.sh}"
 POLL="${HELPER_POLL_SEC:-1}"
@@ -416,19 +417,58 @@ on_term() {
   fi
   rm -f "$H/alive"
   [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ] && rm -f "$PIDF"
+  release_lock
   log "stopped"
   exit 0
 }
 
+owns_lock() { [ "$(readlink "$LOCK" 2>/dev/null)" = "$$" ]; }
+release_lock() { if owns_lock; then rm -f "$LOCK"; fi; return 0; }
+
+is_helper() {  # pid -> a live host-helper process
+  case "$1" in ""|*[!0-9]*) return 1 ;; esac
+  kill -0 "$1" 2>/dev/null || return 1
+  if command -v ps >/dev/null 2>&1; then
+    ps -p "$1" -o command= 2>/dev/null | grep -q host-helper || return 1
+  fi
+}
+
+keep_lock() {  # S1, every iteration (and before the first heartbeat): still the owner, or leave before doing anything
+  if ! owns_lock; then
+    # A lock that names another pid means a takeover raced us: leave quietly, without touching its alive/pidfile.
+    # A lock that is simply gone (a hand-cleaned run/) is taken back atomically; losing that race also means leave.
+    if [ -L "$LOCK" ] || ! ln -s "$$" "$LOCK" 2>/dev/null; then
+      log "the lock belongs to pid $(readlink "$LOCK" 2>/dev/null || echo none); exiting (one helper only)"
+      [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ] && rm -f "$PIDF"
+      exit 0
+    fi
+  fi
+  # S-a: the owner keeps the pidfile right, so `status` / `stop` find it even after the pidfile was lost
+  [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ] || echo $$ > "$PIDF"
+}
+
+take_lock() {  # atomic: exactly one `run` gets the lock; a dead owner's lock (crash, reboot) is taken over once
+  mkdir -p "$RUN"
+  ln -s "$$" "$LOCK" 2>/dev/null && return 0
+  _o=$(readlink "$LOCK" 2>/dev/null)
+  [ "$_o" = "$$" ] && return 0     # N1: a stale lock that names our own pid (power loss, pid reused at boot) is ours
+  if is_helper "$_o"; then LOCK_OWNER=$_o; return 1; fi
+  rm -f "$LOCK"
+  ln -s "$$" "$LOCK" 2>/dev/null && return 0
+  LOCK_OWNER=$(readlink "$LOCK" 2>/dev/null); return 1       # another `run` took it over in between
+}
+
 loop() {
   mkdir -p "$REQ" "$ST" "$LOGS"
-  trap on_term TERM INT
+  trap on_term TERM INT HUP
   log "started (pid $$, root $ROOT)"
+  keep_lock
   interrupted
   heartbeat
   detect > /dev/null 2>&1 &
   publish_dictate
   while :; do
+    keep_lock
     heartbeat
     publish_dictate
     reap
@@ -438,35 +478,57 @@ loop() {
   done
 }
 
-running() {  # the pidfile's process is alive and is this helper
-  [ -f "$PIDF" ] || return 1
+running() {  # sets $pid: the pidfile's process when it is a live helper, else (S-a) the lock owner when it is one
   pid=$(cat "$PIDF" 2>/dev/null)
-  case "$pid" in ""|*[!0-9]*) return 1 ;; esac
-  kill -0 "$pid" 2>/dev/null || return 1
-  if command -v ps >/dev/null 2>&1; then
-    ps -p "$pid" -o command= 2>/dev/null | grep -q host-helper || return 1
-  fi
+  is_helper "$pid" && return 0
+  pid=$(readlink "$LOCK" 2>/dev/null)
+  is_helper "$pid"
+}
+
+# G2-S0: a second guard for "one helper only". The pidfile can be lost or overwritten (a LaunchAgent and an ad-hoc
+# `start` racing, a hand-deleted run/), so a heartbeat that is fresh *and still advancing* also means a live loop.
+# A crashed helper leaves a stale value behind, which never changes, so this only waits when one is plausible.
+heartbeat_live() {
+  _a=$(cat "$H/alive" 2>/dev/null)
+  case "$_a" in ""|*[!0-9]*) return 1 ;; esac
+  [ $(( $(date +%s) - _a )) -le 3 ] || return 1
+  _i=0
+  while [ "$_i" -lt 20 ]; do               # up to 5 s: a busy loop iteration can take a few seconds
+    sleep 0.25
+    _b=$(cat "$H/alive" 2>/dev/null)
+    [ -n "$_b" ] && [ "$_b" != "$_a" ] && return 0
+    _i=$((_i + 1))
+  done
+  return 1
 }
 
 case "${1:-}" in
   start)
     mkdir -p "$REQ" "$ST" "$LOGS"
-    if running; then echo "host helper already running (pid $(cat "$PIDF"))"; exit 0; fi
+    if running; then echo "host helper already running (pid $pid)"; exit 0; fi
+    if heartbeat_live; then echo "host helper already running (its heartbeat advances; $PIDF is stale)"; exit 0; fi
     nohup sh "$SELF" run >> "$H/helper.log" 2>&1 < /dev/null &
     echo $! > "$PIDF"
     echo "host helper started (pid $!)" ;;
   stop)
     if running; then
-      pid=$(cat "$PIDF"); kill -TERM "$pid" 2>/dev/null
+      kill -TERM "$pid" 2>/dev/null
       i=0; while [ $i -lt 40 ] && kill -0 "$pid" 2>/dev/null; do i=$((i + 1)); sleep 0.25; done
       rm -f "$PIDF"; echo "host helper stopped"
     else
       rm -f "$PIDF"; echo "host helper not running"
     fi ;;
   status)
-    if running; then echo "helper: running (pid $(cat "$PIDF"))"; else echo "helper: stopped"; fi ;;
+    if running; then echo "helper: running (pid $pid)"; else echo "helper: stopped"; fi ;;
   run)
-    if running && [ "$(cat "$PIDF")" != "$$" ]; then echo "host helper already running (pid $(cat "$PIDF"))"; exit 0; fi
+    # Refusals exit 0 on purpose: the LaunchAgent (KeepAlive on crash only) must not respawn a refused second helper.
+    # W1: so does a TERM/INT/HUP during these guards (a bootout or `stop` right after the start); loop() replaces it.
+    trap 'exit 0' TERM INT HUP
+    if running && [ "$pid" != "$$" ]; then echo "host helper already running (pid $pid)"; exit 0; fi
+    if heartbeat_live; then echo "host helper already running (its heartbeat advances; $PIDF is stale)"; exit 0; fi
+    LOCK_OWNER=""
+    if ! take_lock; then echo "host helper already running (pid ${LOCK_OWNER:-unknown} holds $LOCK)"; exit 0; fi
+    trap 'release_lock; exit 0' TERM INT HUP
     echo $$ > "$PIDF"
     loop ;;
   _action)

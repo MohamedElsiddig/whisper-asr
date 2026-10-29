@@ -706,6 +706,8 @@ The result table goes into HANDOFF and decides the engine of the English listene
 
 ## 12. Owner decisions (with recommendations)
 
+> **Owner, 29 Oct (#56 review): 56c–56n approved**, with edits: the may-unload list is a **dropdown of LM Studio's models**; a **"Loaded in LM Studio now"** line with **Unload** and **Force unload** (Force = manual override even while it answers, with a confirm; the automatic Smart path still never unloads mid-answer); Parakeet **Runs on: CPU / GPU** per listener. 56b (UI network switch) is being redrawn.
+
 > **Owner, 29 Oct — all settings from the UI, no `.env` editing.** The network part (publishing the Wyoming range
 > and the proxy port, and the bind address) is done from the card: a switch **"Let Home Assistant reach this machine"**
 > with a picker of this machine's network addresses (detected by the host helper) and an optional port range. Applying

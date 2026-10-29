@@ -205,14 +205,28 @@ kept unless you tick **Also delete my settings**). Re-running it never overwrite
   (`worker/host-helper.sh`) does the install/actions. `make up` installs it as a **systemd user service**
   (`whisper-asr-helper.service`) so it starts at login; check with
   `systemctl --user status whisper-asr-helper`. `make down` stops it but leaves it enabled for the next
-  login. Without user systemd an XDG autostart entry is written instead.
+  login. Without user systemd an XDG autostart entry is written instead. On macOS `make up` installs a
+  per-user **LaunchAgent** instead (`~/Library/LaunchAgents/local.whisper-asr.helper.plist`, started at login,
+  restarted only after a crash; log `run/helper/helper.log`). macOS protects `~/Documents` from login items, so the
+  agent runs a tiny signed launcher, `~/Applications/Whisper ASR Helper.app` (built from
+  `dictate/mac/helper-launcher/` with the Command Line Tools, rebuilt only when its source changes), which starts
+  the helper. The first time, macOS asks to let **Whisper ASR Helper** access the Documents folder: click **Allow**
+  (if you deny it, `make up` falls back to a helper for this session only; see `~/Library/Logs/whisper-asr/`).
+  Check with `sh scripts/install-helper-service.sh --status`, remove with `--remove` (add `--keep-launcher` to
+  keep the app).
 - The app itself is `dictate/linux/whisper-dictate` (GTK3 mic bubble + pill, tray icon, settings window, single
   instance; `--self-test`). A headless `dictate.sh` fallback is installed alongside for SSH/no-display
   use. Config: `~/.config/whisper-asr/dictate.conf` (0600); log:
   `~/.local/state/whisper-asr/dictate.log` (never the transcript or the password).
 
 More: `dictate/linux/README.md`; tests: `python3 -I dictate/linux/test_whisper_dictate.py`,
-`sh dictate/linux/test_dictate.sh`, `sh worker/test_dictate_install.sh`.
+`sh dictate/linux/test_dictate.sh`, `sh worker/test_dictate_install.sh`. Host helper:
+`sh worker/test_host_helper.sh` (also runs `worker/test_dictate_install.sh` and
+`scripts/test_install_helper_service.sh`, the systemd / XDG / macOS LaunchAgent installer with a stubbed
+`launchctl`; run that one alone with `sh scripts/test_install_helper_service.sh`);
+`sh scripts/test_helper_launchagent_e2e.sh` (installer + real helper + fake launchd; on a Mac with the real
+launcher) and `sh dictate/mac/helper-launcher/test_launcher.sh` (macOS: the launcher's signals and exit status). Shell tests stub every tool and
+use a scratch `HOME`; in Docker run them with `docker run --init` so finished stub processes are reaped.
 
 ## Repository layout
 
