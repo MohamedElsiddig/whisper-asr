@@ -1,7 +1,7 @@
 /** #57 probe: real-page shots + DOM outlines of the screens #57 touches (READ-ONLY; p52-lib guard). */
 const { chromium, fs, path, ROOT, wait, open } = require("./p52-lib.cjs");
 const OUT = path.join(ROOT, "review-out/p57-english-engines/raw");
-const EN = process.env.JOB || "01M5VKS1XKE4A8ZDHPE4VTYSZH";
+const EN = process.env.JOB || "<job-id>";
 const pages = [
   ["workers", "#/system?tab=workers", ".models"],
   ["dict", "#/system?tab=dictionary", "main"],

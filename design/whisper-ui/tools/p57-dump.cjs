@@ -2,7 +2,7 @@
 const { chromium, fs, path, ROOT, wait, open } = require("./p52-lib.cjs");
 const OUT = path.join(ROOT, "review-out/p57-english-engines/raw");
 const JS = fs.readFileSync(path.join(ROOT, "changes/57-english-engines.js"), "utf8");
-const EN = "01M5VKS1XKE4A8ZDHPE4VTYSZH", AR = "01M5W5MH6CTYRJPNXR1P56V64Z";
+const EN = process.env.EN_JOB || "<job-id>", AR = process.env.AR_JOB || "<job-id>";
 const W = "#/system?tab=workers", T = "#/";
 const L = [
   ["rows", W, ".models", ""], ["rows-lx", W, ".models", ""], ["rows-lx-gpu", W, ".models", ""],

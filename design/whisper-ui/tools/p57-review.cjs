@@ -10,8 +10,8 @@ const OUT = path.join(ROOT, "review-out/p57-english-engines");
 fs.mkdirSync(path.join(OUT, "raw"), { recursive: true });
 const JS = fs.readFileSync(path.join(ROOT, "changes/57-english-engines.js"), "utf8");
 const ONLY = (process.env.ONLY || "").split(",").filter(Boolean);
-const EN = "01M5VKS1XKE4A8ZDHPE4VTYSZH"; // a real English recording (job id never shown in the images)
-const AR = "01M5W5MH6CTYRJPNXR1P56V64Z"; // a real Arabic recording
+const EN = process.env.EN_JOB || "<job-id>"; // a real English recording on the capturing machine (never committed)
+const AR = process.env.AR_JOB || "<job-id>"; // a real Arabic recording on the capturing machine (never committed)
 
 const W = "#/system?tab=workers", T = "#/", D = "#/system?tab=dictionary", H = "#/history";
 const J = (id, tab) => `#/job/${id}${tab ? "?tab=" + tab : ""}`;
