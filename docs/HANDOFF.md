@@ -2051,8 +2051,8 @@ safe install (verify before swap, lock, rollback). Real-device bug found by the 
 (-10868, stale format after a device switch) → fixed (no switch for the default mic, tap with the node's live format,
 lazy converter, classic-tap fallback) and verified with the new `--record-test` on the real Poly mic before the swap.
 **Owner verified:** dictate + paste, hold, esc cancel, translate, menu, single instance, one Spotlight entry (the build
-copies are unregistered from LaunchServices and excluded from Spotlight; the spike stays in `dictate/mac/build/` as
-rollback: `open dictate/mac/build/"Whisper Dictate.app"`). Next: G1-S3 windows (menu, pill, Settings, permissions).
+copies are unregistered from LaunchServices and excluded from Spotlight; the spike stays in `dictate/mac/build.noindex/` as
+rollback: `open dictate/mac/build.noindex/"Whisper Dictate.app"`). Next: G1-S3 windows (menu, pill, Settings, permissions).
 
 ### G1-S2 — PASSED (29 Oct) — Mac device layer (`dictate/mac/Sources/DictateDevices`)
 Real recorder (16 kHz mono, picker + fallback, virtual inputs hidden, multichannel downmix), paster (⌘V + clipboard

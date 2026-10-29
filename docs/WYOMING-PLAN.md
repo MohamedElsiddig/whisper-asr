@@ -706,6 +706,8 @@ The result table goes into HANDOFF and decides the engine of the English listene
 
 ## 12. Owner decisions (with recommendations)
 
+> **Owner, 29 Oct — LFM3-Audio: note only.** The laptop's L1b showed LM Studio's API has no audio input path (all audio shapes refused; model typed as vlm). It probably works through llama.cpp's own server (`llama-server` + mmproj, how the owner first measured it) — **not planned now; kept as a note for later.** English engine = Parakeet (GPU) + Turbo fallback.
+
 > **Owner, 29 Oct (#56 review): 56c–56n approved**, with edits: the may-unload list is a **dropdown of LM Studio's models**; a **"Loaded in LM Studio now"** line with **Unload** and **Force unload** (Force = manual override even while it answers, with a confirm; the automatic Smart path still never unloads mid-answer); Parakeet **Runs on: CPU / GPU** per listener. 56b (UI network switch) is being redrawn.
 
 > **Owner, 29 Oct — all settings from the UI, no `.env` editing.** The network part (publishing the Wyoming range

@@ -677,3 +677,9 @@ Recommended order: 58e → 58a → 58b → 58c → 58d → 58f.
 **Owner, 29 Oct — shortcuts.json writer:** option A — the Mac app itself may write `~/.local/state/whisper-asr/shortcuts.json`
 (Settings shortcut recorders and the menu's Shortcut Mode), same shape (`hold_available`, 0600, atomic), applied at once;
 a chord held by another app is rolled back. The G2-S1 installer must accept the app as a writer (merge, don't clobber).
+
+**Owner, 29 Oct — Retry after a wrong password / wrong address (QA B2): both.** (A) After Settings saves a changed
+APP_URL or PASSWORD while the last take failed with its audio kept, the pill reappears: "Settings changed — Retry the
+last take?" with **Retry** (option B semantics: current URL/password, take's language/mode/target frozen). (B) The
+menu-bar menu shows **"Retry Last Take"** while a failed take with kept audio exists (gone once retried, cancelled or
+replaced by a new take).
