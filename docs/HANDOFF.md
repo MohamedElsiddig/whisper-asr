@@ -15,6 +15,19 @@
 
 ## Laptop results
 
+### GTK CURRENT captures for #62 (2026-10-30 01:20 +04, laptop)
+Real screenshots of the installed app at the owner's desktop (2560×1600, 1×), in `design/whisper-ui/review-out/gtk-current/` (git-ignored, **not committed**): `shortcuts`, `recording`, `connection`, `paste` (each `-dark`/`-light`, 724×806 — the decorated window, client 712×768), `pill-{dark,light}` (310×66, the pill window exactly) and `tray-menu-{dark,light}` (280×342, the KDE popup + panel strip). All verified non-blank with PIL.
+
+Method: **dark = the native session** (Breeze + prefer-dark + the owner's Nord `colors.css`); **light = a controlled restart of the systemd unit with `GTK_THEME=Breeze` plus a temporary `XDG_CONFIG_HOME`** holding a copy of `gtk-3.0/settings.ini` with `prefer-dark-theme=false` and **without** `colors.css` — the env var alone changes nothing because `colors.css` redefines every colour at USER priority. Stock Breeze light, same fonts/icons.
+**Caveat for the owner:** he has no light KDE scheme (Nord dark only), so "light" is KDE's stock light palette, not a "Nord light". `kdeglobals`, `colors.css`, `settings.ini`, autostart and chords were **not** touched (mtimes unchanged); the unit was restarted back and verified: `app-whisper@autostart` active, `shortcuts.json` byte-identical (`mode: hold`, `Meta+Ctrl+D` / `Meta+Alt+T`), listener `ready` on 4 devices, settings window left on the Access page as found.
+
+**Defects noticed while capturing (for #62 / L10, none fixed here):**
+- the **Voice-bars tray glyph is plain black and nearly invisible on the dark panel** — needs the Plasma symbolic treatment (colour from the theme, not a fixed colour);
+- in **light** mode the **pill's stop glyph is black-on-red** (white in dark) — hard-coded colour;
+- the Recording page's **"Stop after silence" ON switch is pale blue with a white knob in light** — low contrast;
+- starting `whisper-dictate` by hand (not through its unit) leaves it in `paste-waiting` ("Waiting for permission…", Access `!`) because the KDE portal grant only restores for the unit's app identity — captures therefore used the unit. Worth documenting as a known limitation.
+
+
 ### Translate into English — laptop deploy + endpoint test (2026-10-30 01:05 +04, app `34d273a8fcb0`)
 Gate: "Redeploy the app for the translate fix … then test Meta+Alt+T with Arabic speech" (owner, 30 Oct) · Deploy: `docker compose up -d --build app` → app **`34d273a8fcb0`**, created 2026-10-30 00:53 UTC, healthy on `:8010`; worker `b68905fefac7` untouched.
 
