@@ -760,3 +760,21 @@ Recommended order: 60b → 60a → 60c → 60d.
 **Owner, 30 Oct — Linux parity: yes to both.** (1) Linux refuses the same risky shortcuts as the Mac — Shift+letter/digit/Space/Tab, Ctrl+V, Shift+Insert (its own paste chords) and Super/Ctrl + common editing letters — so a dictation key never clashes with typing or paste; shared refusal vectors in `dictate/testdata/chords.json`, same messages where possible. (2) Linux restores the previous clipboard after pasting, like the Mac (only if nothing else changed the clipboard meanwhile).
 
 **Owner, 30 Oct — #60 approved; open questions answered with the recommendations** (owner may change any): voice picker **option A** (four voice cards, each with Play); listener **Speak EN** on **:10314**; voice shown as short name + accent · gender, ID as a faint hint; removing Paradee while a listener uses it **asks first** ("This will stop Speak EN"); sample sentence "Hello, I'm your Home Assistant voice. The kitchen light is on."; the HA copy block mentions replacing the Pi's Paradee entry. Follow-up: the #57 `lfm3-audio-2b` row ("Managed by LM Studio — listed because LM Studio has it") must change to a system-downloadable model row (owner rule, 30 Oct: every model is downloadable by the system).
+
+## #61 — Choose the text model in Settings → Clean up (Mac + GTK) — proposed 2026-10-30
+
+Owner, 30 Oct: "is it possible to choose the model from here right away". Design only: nothing built or committed. Spec
+`mockups/p61-textmodel-picker.md`, sheets `mockups/p61-textmodel-picker.html` (Mac) + `mockups/p61-textmodel-picker-gtk.html`
+(GTK, #58c L1-rounded skin), captures `review-out/p61-textmodel-picker/` (`tools/p61-review.cjs`, file:// only). CURRENT Mac =
+built render `review-out/p58-built/58a-full-cleanup-*`; CURRENT GTK = approved 58c mockup (not built yet). Model names, sizes
+and timings **[sample]**.
+
+| # | Change | Effort | Decision | Owner's note |
+|---|---|---|---|---|
+| 61a | **Mac Text model row → pop-up**: hint `App-wide: console clean-up and translate use it too.`; pop-up lists LM Studio (`● loaded · size · context`), Ollama (only when running), Built-in (`downloaded` / disabled `not downloaded`), Cloud disabled `not used for dictation` (D3), `Refresh List`, `More Options in Wording…`; one status line + `Open Wording ↗`; saves at once via `PUT /api/textmodel` (same as the console); states loading, LM Studio not running, saving, saved, not loaded, being loaded, refused (401 / no answer / 409 busy), cloud, no model, offline, long id. `61a-mac-{620,480}-{ready,menu}-*`, `61a-mac-states-{1,2}-*`. | M | proposed | |
+| 61b | **GTK parity** (L1 rounded, Breeze): `Gtk.ComboBox` with the same sections, words and states + `Gtk.LinkButton`; applies on Apply (`PEND` state: `Changes when you press Apply`). `61b-gtk-{620,480}-{ready,menu}-*`, `61b-gtk-states-*`. | M | proposed | |
+| 61c | **Backend**: forward LM Studio's `size_bytes` in `GET /api/textmodel/models` so the menu can show sizes (today: id, context, loaded only). | S | proposed | |
+
+Recommended order: 61c → 61a → 61b.
+
+**Owner, 30 Oct — #61 approved with the recommendations:** menu grouped by source (A); picking a local model while Wording is on Cloud switches the app off Cloud straight away (the hint says app-wide); GTK saves on Apply; model sizes shown (61c backend). Build order: 61c + 61a after the #59 Mac round; 61b with the laptop's GTK work (L10).
