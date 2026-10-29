@@ -710,3 +710,21 @@ optional LM Studio token; HA's key never goes upstream. The proxy card (56n) gai
 **Owner, 29 Oct — dictation translate follows D3: never a cloud text model.** If System → Wording is set to a cloud source, the dictation translate key (`/v1/audio/translations`) skips the text model and uses Whisper Large-v3 locally. `/v1/text/translate` (other targets, console) keeps its current behaviour.
 
 **Owner, 29 Oct — follow-up stage after L1c: the CUDA worker's built-in text model moves to the official llama.cpp server binary** (pinned build ≥ b11960) — **approach B: copied into the worker image and run as a worker-supervised child process** (laptop's recommendation, accepted), not a separate container — instead of the vendored, compiled-in llama.cpp, so new families (LFM3, LFM3-Audio, newer Qwen/Gemma) load and the worker image shrinks. Same console/API contract; the worker keeps load/unload control so Whisper and the text model never contend for the 8 GB. Mac writes the worker changes + fake tests; laptop builds/verifies on the GPU.
+
+## #59 — Single-key dictation shortcut (Mac Whisper Dictate) — proposed 2026-10-29
+
+Design only, 2026-10-29: nothing built, committed or launched (no TCC prompt). Owner: "why can't I set one key … like Fn … or like
+the other command button". Spec `mockups/p59-single-key.md`, mockup `mockups/p59-single-key.html`, captures
+`review-out/p59-single-key/` (`tools/p59-review.cjs`): CURRENT = real built Settings render (`review-out/p58-built`), NEW = mockup,
+840×620 default and 840×480 minimum, 2×, light + dark; overflow check clean. Data **[sample]**.
+
+| # | Change | Effort | Decision | Owner's note |
+|---|---|---|---|---|
+| 59a | **Pick a single key in the Dictate row.** A (recommended): ▾ button next to the field → `Record a Shortcut…` · `Single key`: `Right Command ⌘` · `Fn / Globe 🌐` · `Right Option ⌥` · `Use Default ⌃⌥D`; field reads `Right ⌘`. B: the recorder also accepts a lone tap (left ⌘ alone refused). Works in both Shortcut modes (Hold: key down alone → up stops; Press: tap / tap); any other key while it is down = no take. `59a-default-*`, `59a-min-*`, `59a-variants-*`. | M | **approved 2026-10-29** | Owner: "approved" — variant **A** (▾ menu); Input Monitoring for a single key accepted. |
+| 59b | **Hints**: Dictate `Counts only on its own — Right ⌘ + C still copies.`; mode `Hold Right ⌘ and speak — let go to stop.` / `Tap Right ⌘ to start, tap again to stop.`; footer `Single key: pressed with another key it never starts a take.` `59b-hold-*`. | S | **approved 2026-10-29** | Owner: "yes". |
+| 59c | **Fn caveat**: if macOS "Press 🌐 key to" ≠ Do Nothing, amber row `macOS opens Emoji & Symbols on 🌐` + `Open Keyboard Settings`, header chip amber; when Do Nothing, one green-tick line. `59c-fn-*`. | S | **approved 2026-10-29** | Owner: "approve for the design" (whole #59). |
+| 59d | **Input Monitoring for a single key** (a lone modifier needs a listen-only event tap; chords stay permission-free): amber row `Input Monitoring is off` + `Allow Input Monitoring…`, header chip `⚠ Right ⌘ · needs Input Monitoring`, Permissions row `Not needed` → `Not allowed` / `Allowed`. `59d-*`. | M | **approved 2026-10-29** | Owner: "approved". |
+| 59e | **Translate**: keeps ⌃⌥T or takes a different single key; its menu greys the Dictate key (`Dictate · ⌘`); same key → red `Right ⌘ is already the Dictate key — pick another.`, ⌃⌥T kept. `59e-*`. | S | **approved 2026-10-29** | Owner: "approve for the design" (whole #59). |
+| 59f | **Header chip + menu**: chip `Right ⌘ · Hold to talk`; menu `Start Dictation   Right ⌘` (text in the key column), `Shortcut Mode   Hold to Talk ›`, submenu footer `Dictation key: Right ⌘`. `59f-menu-*`. | S | **approved 2026-10-29** | Owner: "approve for the design" (whole #59). |
+
+Recommended order: 59a → 59d → 59b → 59c → 59e → 59f. Linux parity (Right Meta / Right Alt via the evdev listener in both modes; Fn is Mac-only) is a separate follow-up, not part of #59.
