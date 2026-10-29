@@ -897,7 +897,7 @@ and P7 are done.
   (open/done), stored locally in the app DB — no external task system, no outbound calls, no bot joining. The
   existing P5 rows keep their scope: ICS first then Google Calendar / Microsoft 365 / Apple Calendar (via the
   future macOS helper), primary calendar only, local capture.
-- **P9 — Notes & Collaboration (new phase, after P6).** A notes workspace with folders (Personal / Meetings /
+- **P9 — Notes & Collaboration (owner, 29 Oct: moved right after P4 — order now P8 → P8.1 → P4 → P9 → P5 → P6).** A notes workspace with folders (Personal / Meetings /
   Videos); a **meeting note auto-created** from a calendar event or a finished job (title, attendees, transcript,
   action items); **Templates & Actions** (saved templates plus actions such as extract action items or
   summarise); notes editing, search and a note history. Four more features the owner added on 2026-10-27: an
@@ -989,7 +989,7 @@ and P7 are done.
 7. **P4 Speakers** — only on the owner's explicit "continue".
 8. **P5 Meet + Teams + calendars** (Google / 365 / Apple, primary calendar only, no bot, Docker split) — plan
    only — **plus "Assign action items"** (assignee from the meeting's attendees, status, stored locally).
-9. **P9 Notes & Collaboration** — new phase after P6, **plan only**: notes workspace with folders, a meeting
+9. **P9 Notes & Collaboration** — after P4 (owner, 29 Oct), **plan only**: notes workspace with folders, a meeting
    note auto-created from a calendar event or a finished job, Templates & Actions, notes editing/search/
    history, an **AI Summary tab** (Purpose / Key subjects / Major outcomes / Immediate next steps + Discussion;
    Regenerate with the chosen text model; local/private, never sent out without approval), **Ask anything

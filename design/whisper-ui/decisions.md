@@ -641,3 +641,7 @@ choice on the model row, which a Home Assistant listener may override (56d3); (2
 licence name from Liquid AI's model card — verified at build time, never a placeholder; (3) LFM3 size shown as memory at
 20K context (3.3 GB, owner figure, re-measured in L1b); (4) LFM3 placement as drawn; (5) Parakeet may be the default Live
 model, non-English falls back to Turbo; (6) note strips keep the icon.
+
+**Owner, 29 Oct — Retry after a failed take (Mac Whisper Dictate, 55b):** option **B**. Retry re-sends the kept audio
+(or re-translates / re-pastes the kept text) using the **current** APP_URL and PASSWORD from dictate.conf, so "fix the
+password in Settings → Retry" works without re-recording; the take's language, mode and translate target stay frozen.
