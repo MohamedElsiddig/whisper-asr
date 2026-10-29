@@ -2126,6 +2126,22 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 
 ## Mac results
 
+### For the laptop (30 Oct): GTK parity — what to build, in order (owner rule: Linux gets every Mac dictation feature)
+Source of truth: `docs/DICTATION-PARITY.md` (verified gap table) + approved designs. **Before building, capture real
+CURRENT screenshots** of the GTK Shortcuts, Recording, Connection, Paste pages, the tray and the pill (owner, #62).
+1. **Wait for GS-6** (the Mac is writing the Linux core in `dictate_core.py`: clean-up, Retry B, echo guard, refused
+   shortcuts, clipboard restore, installer shortcuts.json merge) — it will be posted as "Ready for laptop verification".
+2. **L10 — GTK wiring** (after GS-6): the approved 58c/58d Clean up page + pill states; **#62** 62f Restore clipboard
+   switch → 62e Launch at login (Connection page, Startup group) → 62d Microphone picker → 62b pill Retry offer + hover
+   × cancel → 62a tray menu parity (header status, Stop/Cancel/Paste as Spoken, real Translate, last transcript, Retry
+   Last Take, Shortcut Mode submenu synced with Settings, Open Whisper ASR); **61b** text-model picker as a MenuButton +
+   Popover (not a ComboBox). Specs: `design/whisper-ui/mockups/p62-gtk-parity.{md,html}`, `p61-textmodel-picker-gtk.html`,
+   `p58-*`. New ▾ buttons 32 px.
+3. **L12 — single key** (after L10): step 1 key probe now; then 62c — ▾ menu with Right Ctrl (default), Right Alt,
+   Right Super, Fn only if the kernel sees it; refusal messages; input-group access row. Vectors:
+   `dictate/testdata/single-keys.json` (add RightCtrl; Fn refused gracefully when not seen).
+Verify on KDE: dbusmenu key column, live timer in an open tray menu, Right Super vs the launcher, Fn on this keyboard.
+
 ### Translate into English — text model first, Large-v3 backup (2026-10-30, BUILT, deploying)
 - `/v1/audio/translations` (dictation translate key, Mac + Linux, clients unchanged): transcribe → English passes through → Wording text model (never cloud, D3) with a length-scaled deadline (30 s + 0.05 s/char, max 90 s) and guards → Whisper Large-v3 backup (hidden child job, runs next) → 409 if Large-v3 missing. One History row per take (English + `source_text`); Turbo never translates.
 - Checks: make test 1513 passed; qa-engineer PASS (E2E on an isolated instance with real recordings; 4 bugs fixed); code-reviewer committable ×2. Follow-ups queued: retention sweep vs held audio, auto clean-up on the source transcript, restart orphan, docs wording.
