@@ -19,7 +19,8 @@ ifeq ($(APP_TLS_PORT),)
 APP_TLS_PORT := 8443
 endif
 
-.PHONY: helper-start helper-stop init up up-tls down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker reset-password tls dictate-test dictate dictate-install
+.NOTPARALLEL:
+.PHONY: helper-start helper-stop init up up-tls down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker reset-password tls dictate-test dictate dictate-install web-test helper-test agent-test test-all gpu-start dictate-linux-test
 
 init:  ## create .env (with a random WORKER_TOKEN), run/ and ~/Downloads/whisper-asr
 	@mkdir -p run/helper/requests "$(HOME)/Downloads/whisper-asr"
@@ -47,6 +48,11 @@ up: init  ## build + start the app and the native worker; MODE=app-only = no loc
 	        echo "note: a local worker is still running (make worker-stop stops it)"; fi ;; \
 	    *) echo "(the app is up and shows \"Worker not set up\" until then)" ;; \
 	  esac
+	@# macOS: open the installed Whisper Dictate menu-bar app too (single instance: a running one is left alone).
+	@if [ "$$(uname -s)" = Darwin ] && [ -d "$(HOME)/Applications/Whisper Dictate.app" ]; then \
+	  if pgrep -f "/Whisper Dictate.app/Contents/MacOS/WhisperDictate" >/dev/null; then echo "dictation: Whisper Dictate already running"; \
+	  elif open "$(HOME)/Applications/Whisper Dictate.app"; then echo "dictation: Whisper Dictate opened"; \
+	  else echo "dictation: could not open Whisper Dictate (ignored)" >&2; fi; fi
 	@$(MAKE) --no-print-directory status
 
 # HTTPS is optional and does not touch the HTTP service: same app container, one nginx in front.
@@ -76,6 +82,12 @@ worker-start:  ## start the worker under worker/supervisor.sh (restarts it when 
 
 worker-stop:
 	@sh worker/setup.sh worker-stop
+
+# Linux only: build what is missing and start the CUDA worker (worker/cuda) with the repo .env's token and bind.
+# Never on the Mac (its fixed ports collide with the Mac's own app/worker).
+gpu-start:  ## Linux: start the CUDA worker (builds the images on first run)
+	@[ "$$(uname -s)" = Linux ] || { echo "gpu-start: Linux only (on the Mac the worker is the native MLX one: make up)" >&2; exit 1; }
+	@sh worker/setup.sh gpu-start
 
 helper-start:  ## the host helper (decision 29): enabled as a user service so it survives a reboot
 	@sh scripts/install-helper-service.sh
@@ -123,11 +135,49 @@ test: init  ## pytest inside the app image (no live paid API calls)
 	docker compose build app
 	docker compose run --rm --no-deps -T app pytest
 
+# The web UI: vitest + the TypeScript check in the pinned Node image (node:22.23.4; never host Node).
+web-test:  ## web UI tests (vitest) + tsc, in Docker
+	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR)/web":/w -w /w node:22.23.4 sh -c \
+	  "{ [ -d node_modules/.bin ] || npm ci; } && npx --no vitest run && npx --no tsc -b --noEmit"
+
+# The host helper and its installers (shell, everything scratch + stubbed: no real launchd, ~/Applications or worker).
+# Linux: natively (test_host_helper.sh also runs worker/test_dictate_install.sh and scripts/test_install_helper_service.sh).
+# macOS: the helper in the Linux test container (its Linux branch; the Linux-only dictation installer is skipped and
+# said so), then the macOS LaunchAgent installer, the end-to-end with fake launchd and the signed launcher on the host.
+helper-test:  ## host helper + installers (+ the macOS helper launcher) tests
+	@if [ "$$(uname -s)" = Darwin ]; then \
+	  docker build -q -t whisper-asr-linux-test -f dictate/linux/Dockerfile.test dictate/linux >/dev/null && \
+	  docker run --rm --init --network none -e HELPER_TEST_SKIP_DICTATE=1 -v "$(CURDIR):/r:ro" -w /r whisper-asr-linux-test \
+	    sh worker/test_host_helper.sh && \
+	  sh scripts/test_install_helper_service.sh && sh scripts/test_helper_launchagent_e2e.sh && \
+	  bash dictate/mac/helper-launcher/test_launcher.sh && bash dictate/mac/helper-launcher/test_launcher_rehearsal.sh; \
+	else sh worker/test_host_helper.sh && sh scripts/test_helper_launchagent_e2e.sh; fi
+
+# Remote worker agent script (Linux shell): in the Linux test container on the Mac (BSD tools differ), natively on Linux.
+agent-test:  ## remote worker agent script tests (#50, stubbed docker/curl/nvidia-smi)
+	@if [ "$$(uname -s)" = Darwin ]; then \
+	  docker build -q -t whisper-asr-linux-test -f dictate/linux/Dockerfile.test dictate/linux >/dev/null && \
+	  docker run --rm --init --network none -v "$(CURDIR):/r:ro" -w /r whisper-asr-linux-test \
+	    sh -c "sh worker/test_agent_install.sh && sh worker/test_agent_install_qa.sh"; \
+	else sh worker/test_agent_install.sh && sh worker/test_agent_install_qa.sh; fi
+
+# Linux dictation (dictate/linux): the GTK app's logic, dictate.sh and the shared vectors, in a throwaway Debian
+# container with PyGObject + GTK typelibs (dictate/linux/Dockerfile.test; nothing on the host, no network at run time).
+dictate-linux-test:  ## Linux dictation tests (whisper-dictate, dictate.sh, shared vectors), in Docker
+	docker build -q -t whisper-asr-linux-test -f dictate/linux/Dockerfile.test dictate/linux >/dev/null
+	docker run --rm --init --network none -v "$(CURDIR)/dictate:/d:ro" whisper-asr-linux-test sh -c \
+	  "python3 -I -B /d/linux/test_whisper_dictate.py && sh /d/linux/test_dictate.sh && python3 -I -B /d/linux/test_shared_vectors.py"
+
+# Everything before a commit: app pytest, web, shell suites and (macOS) the dictation app.
+test-all: test web-test helper-test agent-test dictate-linux-test  ## all suites (dictate-test too on macOS)
+	@if [ "$$(uname -s)" = Darwin ]; then $(MAKE) --no-print-directory dictate-test; \
+	else echo "test-all: not macOS — dictate-test (Swift) did not run"; fi
+
 # The Mac dictation core + device layer (P8 G1-S1/S2): host swiftc from the Command Line Tools (nothing installed,
 # no TCC prompt, no real hot key/mic/pasteboard,
 # no live app), then the Linux half of the shared dictate.conf/shortcut vectors in a throwaway Python container
 # (no network). Docker down is a failure — the two halves only prove parity together; SKIP_LINUX=1 skips it.
-dictate-test:  ## Swift DictateCore + DictateDevices tests and the --self-test (CLT swiftc) + the Linux shared-vector test in Docker (SKIP_LINUX=1 to skip)
+dictate-test:  ## Swift DictateCore + DictateDevices + DictateUI tests, the --self-test, install/build script tests (CLT swiftc) + the Linux shared-vector test in Docker (SKIP_LINUX=1 to skip)
 	@bash dictate/mac/test.sh
 	@bash dictate/mac/test_install.sh
 	@bash dictate/mac/test_install_review.sh
@@ -138,9 +188,9 @@ dictate-test:  ## Swift DictateCore + DictateDevices tests and the --self-test (
 	else docker run --rm --network none -v "$(CURDIR)/dictate:/d:ro" python:3.12-slim python3 -I -B /d/linux/test_shared_vectors.py; fi
 
 # The real Mac menu-bar app (P8 G1-S4): CLT swiftc only, signed with the local "Whisper Dictate Local" identity
-# (else ad-hoc), into dictate/mac/build/app/ — never the spike's dictate/mac/build/Whisper Dictate.app. Skipped when
-# the sources are unchanged. Neither target launches the app: open it with `open -b local.whisper-asr.dictate`.
-dictate:  ## build + sign "Whisper Dictate.app" (Mac menu-bar dictation) into dictate/mac/build/app/
+# (else ad-hoc), into dictate/mac/build.noindex/app/ — never the spike's dictate/mac/build.noindex/Whisper Dictate.app. Skipped when
+# the sources are unchanged. Neither target launches the app: open it with `open ~/Applications/"Whisper Dictate.app"` (or `make up`).
+dictate:  ## build + sign "Whisper Dictate.app" (Mac menu-bar dictation) into dictate/mac/build.noindex/app/
 	@bash dictate/mac/build.sh
 
 dictate-install: dictate  ## copy it to ~/Applications atomically (verified before the swap; the old one kept until then)

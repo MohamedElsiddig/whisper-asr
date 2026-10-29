@@ -442,7 +442,11 @@ kill -TERM "$rp"; wait "$rp"
 # --- change 42i (dictation setup card): worker/dictate-install.sh, driven by this helper in its own temp HOME ---
 # Its own script so the installer cases stay readable; it exits non-zero when anything fails.
 SUITES_OK=1
-if ! sh "$(dirname "$SRC")/test_dictate_install.sh"; then
+# The installer is Linux desktop code (pkexec/sudo, X sockets, a non-root user): `make helper-test` on the Mac sets
+# HELPER_TEST_SKIP_DICTATE=1 and says so; the laptop runs it.
+if [ "${HELPER_TEST_SKIP_DICTATE:-}" = 1 ]; then
+  echo "dictate-install: SKIPPED (HELPER_TEST_SKIP_DICTATE=1 — Linux-only, run on the laptop)"
+elif ! sh "$(dirname "$SRC")/test_dictate_install.sh"; then
   echo "dictate-install: FAILED (see above)"; SUITES_OK=0
 fi
 # G2-S0: the helper's installer (scripts/install-helper-service.sh: systemd / XDG / the macOS LaunchAgent, all stubbed)

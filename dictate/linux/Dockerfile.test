@@ -1,0 +1,7 @@
+# Test image for the Linux dictation tests (make dictate-linux-test): Debian's python3 + PyGObject (GLib/Gio, GTK 3
+# typelibs) so the portal and GTK-structure checks run without installing anything on the host. Never deployed.
+FROM debian:trixie-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 python3-gi gir1.2-glib-2.0 gir1.2-gtk-3.0 procps curl \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /tmp

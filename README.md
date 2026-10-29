@@ -60,11 +60,17 @@ To skip the question, run `make up MODE=app-only` (or `MODE=full`). Running `mak
 
 | Command | What it does |
 |---|---|
-| `make up` / `make down` / `make restart` | Start, stop or restart the app and the worker |
+| `make up` / `make down` / `make restart` | Start, stop or restart the app and the worker (on macOS `make up` also opens Whisper Dictate when it is installed; on Linux start the CUDA worker with `make gpu-start`) |
 | `make status` / `make logs` | Health and logs |
 | `make setup-worker` / `make uninstall-worker` | Create or remove the worker's Python env (`.worker-env/`; `~/whisper-env` is never removed). `DRY_RUN=1` previews |
 | `make helper-start` / `make helper-stop` | Start or stop the host helper by hand (`make up` / `make down` do it) |
 | `make test` | Backend tests (in Docker) |
+| `make web-test` | Web UI tests (vitest) + TypeScript check, in Docker (`node:22.23.4`) |
+| `make dictate-linux-test` | Linux dictation tests (GTK app logic, `dictate.sh`, shared vectors), in a Debian test container |
+| `make gpu-start` | Linux: start the CUDA worker (builds its images on first run); refuses on macOS |
+| `make helper-test` / `make agent-test` | Shell suites: host helper + installers (+ the macOS helper launcher), remote worker agent script. All scratch + stubbed |
+| `make dictate` / `make dictate-install` / `make dictate-test` | Mac dictation app: build + sign into `dictate/mac/build.noindex/app/`, install to `~/Applications`, Swift + script tests |
+| `make test-all` | All of `test`, `web-test`, `helper-test`, `agent-test`, `dictate-linux-test`, plus `dictate-test` on macOS |
 | `make reset-password` | Clear the optional access password (recovery: forgotten password or lockout) |
 | `make tls` | Generate a self-signed HTTPS certificate (`run/tls/`) and start the HTTPS proxy (`make up-tls` = `make up` + `make tls`) |
 | `make dev` | Hot-reload dev mode (uvicorn + Vite on :5173) |
