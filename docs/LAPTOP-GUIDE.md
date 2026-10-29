@@ -51,6 +51,7 @@ Placeholders used everywhere (never write real values in the repo):
    | L2 P11 S1a | L1 pushed, decision 4 settled, owner go (PARAKEET decision 1 says "build after the #55 Mac app": ask whether S1a may start now) + a worker-recreate window |
    | L3 P10 S0a spike | owner "start" + a GPU window; the Mac's §12 notes pushed (pre-check in L3) |
    | L4–L11 P10 build | all of #56 approved in `decisions.md` **and pushed by the Mac**, plus owner go per stage |
+   | L12 #57 screens | #57 approved and pushed (done 29 Oct, b77fca2) + L8 routing done |
 
 6. Post the status in three parts after every work batch: **Running** · **Pending** · **Needs you**. Short.
 
@@ -60,7 +61,7 @@ Placeholders used everywhere (never write real values in the repo):
 
 | Agent | Does on the laptop | Edits? |
 |---|---|---|
-| `tech-lead` | Sequences multi-stage work (L4–L11), checks gates and locks, keeps the order | read-only |
+| `tech-lead` | Sequences multi-stage work (L4–L12), checks gates and locks, keeps the order | read-only |
 | `architect` | Short spec per stage: files, contracts (e.g. the `/health` row S1b mirrors), safety of spikes | read-only (may write plan docs only) |
 | `ui-ux-designer` | **P10: no mockups and no design changes.** Only checks the built UI against the approved #56 mockups and makes CURRENT vs NEW captures for the owner. Any design gap → a Design request (section 5) | captures only |
 | `backend-dev` | Spikes, worker (`worker/cuda/`), app (`app/`), helper (Linux branch), compose overrides, tests | yes |
@@ -467,7 +468,7 @@ from the bridge.
 
 ---
 
-### L4–L11 — the P10 build (GATED)
+### L4–L12 — the P10 build and the #57 screens (GATED)
 
 **Gate for every stage:** every #56 row (56b–56l, 56n; 56m option A is approved) reads **approved** in
 `design/whisper-ui/decisions.md`, pushed by the Mac, plus the owner's go for that stage. Check:
@@ -488,6 +489,7 @@ grep -E '^\| 56[a-n] ' design/whisper-ui/decisions.md | grep -ci proposed     # 
 | L9 | LM Studio conversation proxy (`:10320`) | architect → backend-dev → qa → reviewer | proxy module: `/v1/models`, `chat/completions` (streaming + tool calls), `completions`, `responses`, read-only `/api/v0`·`/api/v1`; load/unload behind the switch (off); download/delete/settings → 404; API key (hashed, rotate); allowlist; model rewrite; refuse 1234 + the Wording port | fake LM Studio tests; live: models, streamed chat with a tool call, blocked load, 1234 refused; the Mac repeats the same E2E (owner: both platforms) |
 | L10 | UI: 56m tab merge → Connections card (56a–56l) → proxy card (56n) | frontend-dev builds → ui-ux-designer **checks only** → qa → reviewer; LOCK `System.tsx` first | `web/src/pages/System.tsx`, `WyomingCard.tsx`, `WyomingListenerRow.tsx`, proxy card, `web/src/api/{types,client}.ts`, History label, `ApiDocs.tsx`, `wyoming.test.tsx`, `system-tabs.test.tsx` | vitest, tsc, vite build, e2e-tablet; CURRENT vs NEW at 2560×1440 + 390×844, 2×, light + dark via `tools/run.sh`; owner sees the images before the commit |
 | L11 | P10 S5 E2E + HA cut-over | qa-engineer → owner | `qa/wyoming_e2e.py`, `README.md`, `ARCHITECTURE`, HANDOFF, checklist | §10.4: Linux GPU p50 ≤ 500 ms (p95 ≤ 900); deny/busy/refuse; LAN test from the Mac; the owner points both HA pipelines at `192.168.1.50:10310` / `:10312` and tests on the Voice PE. Moving to 10300/10302 is an owner decision after |
+| L12 | **#57 English-engine screens** (Parakeet v2 + LFM3-Audio UI, owner 29 Oct: laptop builds the shared web screens) | ui-ux-designer (check vs approved #57) → frontend-dev → qa-engineer → code-reviewer; LOCK the touched pages first (System.tsx Workers & models, Transcribe Options, Job, Compare, History) | model rows (57a, incl. Runs on CPU/GPU), Options picker + English guard (57c), job fallback note (57b), "Other languages use" picker (57d), Compare picker (57e), Live guard (57f), Dictionary note (57g), errors (57h), History model column/filter (57i), phone (57j), API ids (57k) — mockups `design/whisper-ui/mockups/p57-english-engines.{md,html}`, decisions #57 (approved; LFM3 licence = exact name from Liquid AI's model card, never a placeholder) | vitest, tsc, vite build; CURRENT vs NEW captures 2560×1440 + 390×844, 2×, light+dark; live on the laptop against the L2/L2b engines; after L8 (routing). The Mac session checks the Mac view (MLX Parakeet row, S1b) |
 
 **L10 detail (design rule).** `frontend-dev` builds exactly what the approved #56 mockups show
 (`design/whisper-ui/mockups/p56-home-assistant.html`, `changes/56-home-assistant.js`). `ui-ux-designer` compares
