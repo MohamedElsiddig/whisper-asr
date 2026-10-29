@@ -15,6 +15,47 @@
 
 ## Laptop results
 
+### L1c — LFM3-Audio on llama.cpp b11960 — PASSED (2026-10-30 00:40 +04, commit `c2b6bda`)
+Gate: "GPU window: go now … Use server-cuda-b11960 only … Q8_0 + F16 mmproj already in LM Studio's folder, read-only … Never Q4" (owner, 30 Oct) · Verifies: laptop build · Live before/after: app `fabac4e0810c` and worker `b68905fefac7` unchanged; GPU 185 MiB; LM Studio untouched (0 loaded); spike container + the 4.36 GB image removed.
+
+Model: LM Studio's `LFM3-Audio-2B-Q8_0.gguf` (1,846,236,704 B) + `mmproj-LFM3-Audio-2B-F16.gguf` (570,846,400 B), mounted **read-only**, arch `lfm3`; the official **F16** GGUF was downloaded to the spike folder only (3.47 GB) for the Arabic re-test. `-rea off`, `-c 8192`, `-ngl all`, `127.0.0.1:10480`.
+
+| ASR (`POST /v1/audio/transcriptions`) | cold | p50 warm | p95 | WER vs Large-v3 |
+|---|---|---|---|---|
+| EN 3 s | 0.213 s | 0.159 s | 0.163 s | **0.0 %** |
+| EN 5 s | — | 0.217 s | 0.218 s | 6.7 % (1 deletion) |
+| EN 10 s | — | 0.444 s | 0.448 s | 2.9 % (1 insertion) |
+| **AR 5.6 s** | 0.279 s | 0.225 s | 0.230 s | **233 % (Q8_0) / 267 % (F16)** |
+
+13–22× realtime; Q8_0 and F16 are **identical on English**; **Arabic ASR fails at both precisions** (Arabic script but unrelated words; romanised gibberish without `language`). The chat shape is unusable: the template's thinking cannot be disabled (`-rea off` and `reasoning_effort:"none"` are both ignored) — `content` empty 6/6, 2,037–16,695 reasoning chars.
+
+| VRAM (8,188 MiB, Q8_0) | peak | spare |
+|---|---|---|
+| @8192 load / during ASR | 3,236 / 3,274 | 4,952 / 4,914 |
+| @20480 | 3,430 (+156 MiB for +12,288 tokens) | 4,758 |
+| F16 @8192 | 4,780 | 3,408 |
+| **+ Large-v3 idle** | 6,990 | 1,198 |
+| + Large-v3 inferring | 7,246 | 942 |
+| **+ qwen3.8-4b idle** | 7,353 | 835 |
+
+| TTS (`POST /tts`, seed 424242, 24 kHz) | audio | wall | RTF |
+|---|---|---|---|
+| EN male / female | 4.00 / 3.36 s | 0.78 / 0.59 s | 0.196 / 0.174 |
+| AR male / female (Q8_0) | 4.96 / 4.80 s | 0.86 / 0.83 s | 0.173 / 0.172 |
+| AR male / female (F16) | 4.32 / 4.16 s | 1.15 / 1.05 s | 0.266 / 0.253 |
+
+Deterministic per seed; male ≠ female; an unknown voice **silently** falls back to female. Streamed TTFB **0.033 s** (first 0.5 s of audio at 0.155 s, PCM byte-identical to non-streamed). Arabic intelligibility by Large-v3 round-trip (9-word sentence): **Q8_0 female 11.1 %**, F16 female 22.2 %, F16 male 33.3 %, Q8_0 male 44.4 %; English 0.0 %. → **Q8_0 is the better Arabic voice at half the VRAM**.
+
+`/v1/realtime` (one turn, fake `HassTurnOn`): 17-event sequence `session.created → session.updated → input_audio_buffer.committed → conversation.item.added/.done → response.created → response.output_item.added → function_call_arguments.delta ×7 → .done → response.output_item.done → response.done`; a synthetic command produced `HassTurnOn {"device":"living room lights"}` with commit→args **0.199–0.227 s** and commit→done **0.222 s** on one live socket. **But**: after any reconnect the same turn took **~8.96 s to args / ~31 s to done** (n=7), one 300 s hang, and real speech with no command still produced a fabricated `HassTurnOn {"device":"gaming PC"}` (2/2).
+
+Decision settled: **LFM3 as a Wyoming STT engine → PARK** (Arabic ASR is a total failure, disqualifying for a multilingual engine). **LFM3 as a local voice assistant → PARK** (fabricated tool calls, ~31 s/turn after reconnect, one hang, thinking cannot be disabled). **LFM3 TTS → GO, Arabic included**, and ship **Q8_0**, not F16.
+
+Changed files: `qa/spikes/lfm3-llamacpp/{README.md, run-server.sh, asr.sh, tts.sh, realtime.py, wer.py, vram.sh, ref-snapshot.sh, results.md}` (gitignored; force-added) · Checks: GPU gate before each phase, cleanup proof, reviewer pass
+Checklist: P11/P10 rows note the L1c verdict · checklist republish pending (Mac)
+Bugs filed: none · Laptop fixes: none outside `qa/spikes/`
+Open / needs owner: listen to the 13 WAVs in `~/lfm3-tts-out/` (Arabic is the judgment call); decide whether the TTS build starts now or after P4 (design **#60** is already approved); **`~/.lmstudio/.internal/temp` had to be created by hand** — LM Studio could not load *any* model before that (`ENOENT … mkdtemp`), which would also break Hermes' JIT loading; worth checking on the Mac too
+For the Mac: TTS contract `POST /tts {input, voice:"male"|"female", lang:"en"|"ar", seed, response_format:"wav", stream?}` → 24 kHz WAV; ASR only via `POST /v1/audio/transcriptions` multipart `file` (the chat/`input_audio` shape is unusable); realtime needs one long-lived WebSocket to `/v1/realtime` (`session.update` → `input_audio_buffer.append` → `commit` → `response.create`) and the 17-event sequence above
+
 ### P8 Linux dictation — hold-to-talk OWNER-VERIFIED (2026-10-29 22:30 +04)
 Owner, verbatim: *"I tested the hold to talk in the Linux laptop and everything is working fine as expected … (This text I wrote is dictated and is working fine)"* — i.e. the message itself was dictated with the feature. Closes the last open owner test on the Linux side: `f027aa1` made every take end ready for the next press, a chord change apply without restart, and a missed key-up unable to wedge the latch; the mini app survives mode switches (`8d7badd`), and the Settings window and tray icons are owner-approved.
 Nothing else changed by this entry (docs + checklist only, no code, no deploy). Mac Swift app remains the other session's half.
@@ -2033,8 +2074,7 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
     taken away. **Laptop: stop any local, unpushed L4+ work** (old P10 build, L2b, #57 screens) now, do not push it,
     and tell the owner what is there (`git status`, `git stash list`) so the Mac can reuse anything useful.
   - Status lines: `Mac: P8 Mac G1-S2 DONE 4d40304 → next G1-S4; P10/P11 app side (MW1…) after the owner's go` ·
-    `Laptop: L1 · L1b (parked) · L3 · L2+L6 DONE → L1c (LFM3-Audio on llama.cpp b11960) in progress, Q8_0 from LM Studio's folder`.
-  - LOCK qa/spikes/lfm3-llamacpp/** — laptop — L1c — since 2026-10-29 22:45 +04
+    `Laptop: L1 · L1b (parked) · L1c DONE (TTS GO on Q8_0; LFM3 ASR/voice-assistant parked) · L3 · L2+L6 DONE → next: the Mac's RV entries (L4/L5/L7/L8/L9), L10 GTK, L11`.
 - **This Mac (main session), updated 23 Oct:** **P8 Mac part only — the Swift `Whisper Dictate` menu-bar app** (`dictate/mac/`, `make dictate`, host-helper `dictate_start/stop`, Dictation switch on This machine). **On hold until the owner says start.** Plus Mac ops (pulls, deploys, data recovery). Does not touch P3.8 files. Also owns the real-Mac checks under **"For the Mac agent"** at the top of this file (the native worker's `text_model` block and `POST /text/context` have never run on a real Mac).
 - **P3.8 session (other agent, 23 Oct):** P3.8 S1–S7 (vocabulary, quiet speech, search, link import, Clean up + text model, line editing, semantic search). The P8 Linux part goes to whoever the owner assigns.
 - **Home laptop (Linux, RTX 4070), separate Claude session — historical (22 Oct; P7 is done, the current split is the
