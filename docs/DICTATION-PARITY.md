@@ -23,7 +23,7 @@ Paths: `M/` = `dictate/mac/Sources/`, `L/` = `dictate/linux/`, `T/` = `dictate/t
 |---|---|---|---|---|---|
 | Dictate + translate keys, defaults | ✅ ⌃⌥D / ⌃⌥T, Carbon hot keys (`M/DictateDevices/HotKeys.swift`, `Chord.defaultDictate/Translate`) | ✅ Meta+Alt+D / Meta+Alt+T: KDE command shortcuts in toggle mode, evdev listener in hold mode (`DEFAULT_SHORTCUTS`, `dictate_evdev.py`) | `T/chords.json` `defaults` | — | — |
 | Chord grammar (mods + one key; F1–F24/Print/Pause/ScrollLock alone) | ✅ `Chord.grammar` = `parse_chord` | ✅ `parse_chord` | `T/chords.json` `chords` (43) | — | — |
-| Refused chords | ✅ ⌥/⌥⇧-only (`Chord.parse`), ⇧+key, ⌘+key, ⌘⇧+key, ⌘V (`Chord.hotKeyRefusal`, also from shortcuts.json); dictate = translate refused (`parsePair`) | 🟡 grammar only + server refuses identical pair (`app/.../dictate_api.py`); **Shift+key, Ctrl+V / Shift+Insert (the paste chords) and Ctrl+C-style chords are accepted** | `chords.json` `pairs` (Mac-only); hot-key refusals **not in vectors** | MAC (core rule + vectors) | new |
+| Refused chords | ✅ ⌥/⌥⇧-only (`Chord.parse`), ⇧+key, ⌘+key, ⌘⇧+key, ⌘V (`Chord.hotKeyRefusal`, also from shortcuts.json); dictate = translate refused (`parsePair`) | ✅ GS-6 (owner 30 Oct): Shift+key, Ctrl+V / Shift+Insert, Ctrl or Meta (+Shift) + A C F N O P Q R S T V W X Y Z (`chord_refusal`; installer `chord_refusal`/`valid_chord`; a refused or unreadable chord in shortcuts.json → default, logged once); server refuses an identical pair | `chords.json` `refusals` (24) + `refusal_files` (Linux reads; `mac_refused` column for the Mac suite, not wired yet) | MAC suite: assert `mac_refused` · server `host.py`/`dictate_api.py` should use the same rule | GS-6 |
 | Press to start/stop (toggle) | ✅ `TakeCoordinator.pressed(.key)` | ✅ `whisper-dictate --toggle/--translate` → `_toggle` | none | — | — |
 | Hold to talk (release ends the take) | ✅ Carbon release, `StopReason.holdRelease`; key-repeat filter (`keysDown`) | ✅ evdev `_listener_pressed/_released`; needs keyboard access (input group, installer) | none | — | — |
 | Mic bubble = hold | ✅ `Trigger.bubble`, `PillModel` | ✅ `bubble_pressed/released` | none | — | — |
@@ -33,7 +33,7 @@ Paths: `M/` = `dictate/mac/Sources/`, `L/` = `dictate/linux/`, `T/` = `dictate/t
 | Single key (lone key, hold/tap, never inside a combo) | 🟡 **in progress (#59)**: uncommitted `M/DictateCore/SingleKey.swift`, `M/DictateDevices/SingleKeyTap.swift` | ❌ (L12: Right Ctrl/Alt/Super, Fn only if the kernel sees it; step 1 key probe) | none yet — add `T/singlekey.json` (event sequence → start/stop/none) | MAC (pure state machine in core + vector) · LAPTOP REQUIRED (evdev wiring) · DESIGN first (GTK row) | #59 / L12 |
 | Shortcut mode: Settings ↔ menu/tray sync | ✅ Settings picker + menu `Shortcut Mode` submenu, both write shortcuts.json, watcher re-applies (`ShortcutWriter`, `FileChangeWatcher`; GS-5 stale-mode bug fixed) | 🟡 Settings picker only → console `set_shortcuts` → installer (`change_shortcut_mode`); **no tray mode item**; 2 s poll keeps Settings honest | none | DESIGN first (tray radio items, 55c-gtk L2 fallback) → LAPTOP REQUIRED | L10 |
 | Editing chords | ✅ in-app recorder + Restore Defaults (`ShortcutCapture`, `ShortcutWriter.set`), rollback if another app holds it | 🟡 `Change…` opens KDE's editor (toggle); hold mode chords only via the console | `chords.json` | — (platform: KDE owns toggle chords) | — |
-| shortcuts.json writer + unknown-key merge | ✅ app writes; unknown top-level keys kept (`ShortcutsState.extra`) | 🟡 app reads only (`read_shortcuts_state`); **installer rewrites the whole file** (`write_shortcuts_state`, `worker/dictate-install.sh:425`) — drops unknown keys (breaks once single-key fields land) | none — add `T/shortcuts.json` (file in → state, merge out) | MAC (installer merge + vector) | L12 prerequisite |
+| shortcuts.json writer + unknown-key merge | ✅ app writes; unknown top-level keys kept (`ShortcutsState.extra`) | ✅ GS-6: installer merges (`merge_state_extras`: other writers' top-level keys kept, before ours, one line); app reads only; a #59 single key in the chord slot reads as the default until L12 | `T/shortcuts.json` (installer writer + Linux reader) | MAC suite could read it | — |
 
 ### Config file
 
@@ -41,7 +41,7 @@ Paths: `M/` = `dictate/mac/Sources/`, `L/` = `dictate/linux/`, `T/` = `dictate/t
 |---|---|---|---|---|---|
 | dictate.conf parse/validate/save (0600, atomic, comments + unknown keys kept, refuses group-readable) | ✅ `M/DictateCore/Config.swift`, `ShellConf.swift` | ✅ `Config.load/validate/save` | `T/conf.json`, `conf-linux-in.conf`, `conf-linux-saved.conf`, `conf-mac-saved.conf` (both suites) | — | — |
 | Shared keys APP_URL … SHOW_MIC_BUBBLE | ✅ | ✅ | conf.json | — | — |
-| Clean-up keys CLEANUP / CLEANUP_STYLE / CLEANUP_TIMEOUT_SEC | ✅ `CleanupMode/Style/Timeout.parse` | ❌ not read (kept on save as unknown keys) | `T/cleanup.json` `config` (Mac only) | MAC | GS-6 |
+| Clean-up keys CLEANUP / CLEANUP_STYLE / CLEANUP_TIMEOUT_SEC | ✅ `CleanupMode/Style/Timeout.parse` | ✅ GS-6 `normalise_cleanup_mode/style`, `parse_cleanup_timeout`; saved (appended like the Mac) | `T/cleanup.json` `config` (both suites) | — | GS-6 |
 | Platform keys | Mac-only MIC_DEVICE, RESTORE_CLIPBOARD, LAUNCH_AT_LOGIN | Linux-only PASTE_PORTAL, PASTE_CHORD | conf.json `platform_files` | — | — |
 | Translate targets list (26) | ✅ `TranslateTargets.swift` | ✅ `TRANSLATE_TARGETS` | count/first only (`test_translate_targets`) | MAC: move the list into a vector | new (S) |
 
@@ -49,31 +49,31 @@ Paths: `M/` = `dictate/mac/Sources/`, `L/` = `dictate/linux/`, `T/` = `dictate/t
 
 | Feature | Mac | Linux | Shared vector | Gap owner | Stage |
 |---|---|---|---|---|---|
-| POST /v1/text/cleanup, style, timeout +2 s, classification (cleaned / guarded / echo / fallback) | ✅ `AppClient.cleanupText`, `classifyCleanup` (`Cleanup.swift`) | ❌ | `cleanup.json` `answers` (13), `flows` | MAC | GS-6 |
-| Pill "Cleaning up…" + As spoken | ✅ `PillContent` cleaningUp, `.pasteAsSpoken` | ❌ (design 58d approved) | `cleanup.json` `flows` | MAC (engine states) → LAPTOP REQUIRED (pill) | GS-6 → L10 |
-| Pasted/Copied as spoken — reason; Retry clean-up (copies, never re-pastes) | ✅ `pastedRaw/copiedRaw`, `retryCleanup`, `cleanedCopied` | ❌ (58d) | `answers` (pill line 2) | MAC → LAPTOP REQUIRED | GS-6 → L10 |
-| "Done · cleaned up", no-text-model "Set Up", menu "Paste as Spoken" | ✅ | ❌ (58d) | partly | MAC → LAPTOP REQUIRED (pill + tray item) | GS-6 → L10 |
-| Client dictionary-echo guard (always on, even with clean-up off) + "Didn't paste" pill with Copy | ✅ `VocabularyEcho.isEcho`, `Take.swift:578`, `PillContent .dictionaryEcho` | ❌ (prompt is fetched, `fetch_vocabulary_prompt`, never checked) | `cleanup.json` `echo` | MAC → LAPTOP REQUIRED (pill) | GS-6 → L10 |
-| Translate-only mode; style rides on /v1/text/translate | ✅ `CleanupMode.translateOnly`, `AppClient.translate(style:)` | ❌ `translate_text` sends no style | `cleanup.json` `flows` | MAC | GS-6 |
-| Tray/menu "cleaning" icon + status | ✅ `MenuContent` `.cleaning` | ❌ (58d `whisper-dictate-cleaning-symbolic.svg`) | none | LAPTOP REQUIRED | L10 |
+| POST /v1/text/cleanup, style, timeout +2 s, classification (cleaned / guarded / echo / fallback) | ✅ `AppClient.cleanupText`, `classifyCleanup` (`Cleanup.swift`) | ✅ GS-6 `CleanupCall`, `classify_cleanup`; `dictate.sh` too | `cleanup.json` `answers`, `flows` (both suites) | — | GS-6 |
+| Pill "Cleaning up…" + As spoken | ✅ `PillContent` cleaningUp, `.pasteAsSpoken` | ✅ engine `cleaning-up` + `paste_as_spoken`; GTK pill state + action wired (`cleanup_pill`, 58d strings) — desktop check LAPTOP REQUIRED | `cleanup.json` `flows` | LAPTOP REQUIRED (look + KDE check) | L10 |
+| Pasted/Copied as spoken — reason; Retry clean-up (copies, never re-pastes) | ✅ `pastedRaw/copiedRaw`, `retryCleanup`, `cleanedCopied` | ✅ `done-{typed,pasted,copied}-raw`, `retry_cleanup` → `complete_cleanup_copy`, `done-cleaned-copied`; a new press drops it; GTK pill wired | `answers` (pill line 2) | LAPTOP REQUIRED (desktop check) | L10 |
+| "Done · cleaned up", no-text-model "Set Up", menu "Paste as Spoken" | ✅ | 🟡 pill states + Set Up (opens Wording) wired; tray "Paste as spoken" item not built (tray design first) | partly | DESIGN first (tray) → LAPTOP REQUIRED | L10 |
+| Client dictionary-echo guard (always on, even with clean-up off) + "Didn't paste" pill with Copy | ✅ `VocabularyEcho.isEcho`, `Take.swift:578`, `PillContent .dictionaryEcho` | ✅ `is_vocabulary_echo` on every transcript (app + `dictate.sh`), `dictionary-echo` outcome, pill + Copy wired | `cleanup.json` `echo` | — | GS-6 |
+| Translate-only mode; style rides on /v1/text/translate | ✅ `CleanupMode.translateOnly`, `AppClient.translate(style:)` | ✅ `cleanup_applies`, `translate_text(style=)`, skipped → clean-up in the target language | `cleanup.json` `flows` | — | GS-6 |
+| Tray/menu "cleaning" icon + status | ✅ `MenuContent` `.cleaning` | 🟡 tray header "Cleaning up…"; the busy icon until 58d's `whisper-dictate-cleaning-symbolic.svg` is installed | none | LAPTOP REQUIRED | L10 |
 
 ### Retry, translate, audio, paste
 
 | Feature | Mac | Linux | Shared vector | Gap owner | Stage |
 |---|---|---|---|---|---|
 | Pill Retry of a failed take (kept audio) | ✅ `TakeCoordinator.retry` (memory) | ✅ `TakeEngine.retry` (failed WAV on disk) | none | — | — |
-| Retry B: retry uses the CURRENT APP_URL/PASSWORD, language/mode/target frozen | ✅ `retry()` → `refreshConnection`, vocabulary invalidated | 🟡 `retry_take` re-reads dictate.conf but a kept `TakeEngine` still posts with its own `self.config`; not built as specified | none — add `T/retry.json` | MAC | GS-6 (MD) |
-| B2: pill offer "Settings changed — Retry the last take?" after a URL/password save | ✅ `PillContent.retryOffer` | ❌ | none | MAC (rule) → DESIGN first → LAPTOP REQUIRED | GS-6 → L10 |
+| Retry B: retry uses the CURRENT APP_URL/PASSWORD, language/mode/target frozen | ✅ `retry()` → `refreshConnection`, vocabulary invalidated | ✅ `TakeEngine.refresh_connection`; `retry`/`retry_translate(current)`; GUI passes the re-read config | `T/retry.json` (Linux reads; Mac suite not wired yet) | MAC suite: read retry.json | GS-6 |
+| B2: pill offer "Settings changed — Retry the last take?" after a URL/password save | ✅ `PillContent.retryOffer` | 🟡 rule built (`retry_offer(new_config)`, `can_retry`; `apply_config` logs the hook); GTK offer not built | `retry.json` `offer` | DESIGN first → LAPTOP REQUIRED | L10 |
 | Menu "Retry Last Take" while a retryable take exists | ✅ `StatusMenu.retryLast`, `canRetry` | ❌ | none | DESIGN first → LAPTOP REQUIRED | L10 |
 | Retry of a failed translation only (never re-records) | ✅ `retryTranslate` | ✅ `retry_translate` | none | — | — |
-| Retry of a failed paste (keeps text) | ✅ `keptText` | ❌ | none | MAC | GS-6 |
+| Retry of a failed paste (keeps text) | ✅ `keptText` | ✅ `kept_text` → `retry()` re-pastes, nothing re-sent | `retry.json` `can_retry` | — | GS-6 |
 | Translate into English (`/v1/audio/translations`; server: text model first, Large-v3 backup, 018737d) | ✅ client unchanged | ✅ client unchanged | server tests | — (server-side) | — |
-| Other targets: transcribe → /v1/text/translate | ✅ (+style when clean-up applies) | ✅ `_transcribe_and_translate` (no style) | none | MAC (style) | GS-6 |
+| Other targets: transcribe → /v1/text/translate | ✅ (+style when clean-up applies) | ✅ `_transcribe_and_translate` (+ style, `translating` state) | `cleanup.json` `flows` | — | GS-6 |
 | Mic selection (MIC_DEVICE) | ✅ Settings → Recording → Microphone (`AudioDevices.swift`) | ❌ `pw-record` default source only | none | MAC (core: `--target` + config key) · DESIGN first (GTK row) · LAPTOP REQUIRED | new |
 | Missing-mic fallback notice ("Using …") | ✅ `PillContent.micNotice` | ❌ | none | as above | new |
 | Device change mid-take: restart capture into the same take | ✅ capture epoch, 3-restart cap, "Microphone changed" | ❌ | none | LAPTOP REQUIRED (PipeWire) | new |
 | Paste | ✅ clipboard + CGEvent ⌘V (Accessibility), else Copied (`Paster.swift`) | ✅ RemoteDesktop portal → wtype → xdotool → clipboard (+Ctrl+V), PASTE_CHORD (`portal_deliver`, `type_text`) | none | — (platform) | — |
-| Restore clipboard after paste | ✅ RESTORE_CLIPBOARD, 0.4 s | ❌ | none | MAC (core) + LAPTOP REQUIRED check | new (optional) |
+| Restore clipboard after paste | ✅ RESTORE_CLIPBOARD, 0.4 s | ✅ GS-6 `ClipboardKeeper` + `SystemClipboard` (wl-paste/wl-copy, xclip; one representation), portal + clipboard/Ctrl+V paths, 1.0 s / 1.5 s after a portal press (later than the Mac on purpose), unreadable = left alone, password-manager entries skipped, never read on the GTK loop; RESTORE_CLIPBOARD read only | none (fakes in unit tests) | LAPTOP REQUIRED (KDE check; GTK switch DESIGN first) | GS-6 → L10 |
 | Copy Last Transcript | ✅ menu item + last-transcript quote | 🟡 tray item, no quote line | none | DESIGN first (with tray work) | L10 |
 
 ### Pill, menu/tray, Settings, app

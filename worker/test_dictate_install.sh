@@ -496,6 +496,136 @@ done
 check "clash: no entry was written and the menu cache was not rebuilt" \
   '[ "$(cat "$DENTRY" "$TENTRY" "$ENTRY" 2>/dev/null)" = "$_clash_before" ] && ! has "$FAKE_SEQ" "sycoca"' \
   "$(grep -h "^X-KDE-Shortcuts=" "$DENTRY" "$TENTRY" 2>/dev/null) $(cat "$FAKE_SEQ" 2>/dev/null)"
+
+# =========================================================== refused chords (owner, 30 Oct: Linux = the Mac's rule)
+# Shift+key types, Ctrl+V is the app's own paste, Ctrl/Meta(+Shift) + an editing letter is an everyday shortcut:
+# refused with the same sentence dictate_core.chord_refusal gives (dictate/testdata/chords.json `refusals`, the
+# rows its grammar can carry), before any entry is written.
+_ref_before=$(cat "$DENTRY" "$TENTRY" "$ENTRY" 2>/dev/null)
+python3 -I -c 'import json, sys
+for v in json.load(open(sys.argv[1], encoding="utf-8"))["refusals"]:
+    if v["installer"]:
+        print(v["text"] + "\t" + (v["linux"] or ""))' "$ROOT/dictate/testdata/chords.json" > "$T/refusals.tsv"
+check "refusals: the shared vector has rows for the installer" '[ "$(wc -l < "$T/refusals.tsv")" -ge 10 ]' "$(cat "$T/refusals.tsv")"
+_tab=$(printf '\t')
+while IFS="$_tab" read -r _rc_chord _rc_why; do
+  _rc_id=$(printf '%s' "$_rc_chord" | tr '+' '_')
+  DICTATE_CHORD_DICTATE=$_rc_chord DICTATE_CHORD_TRANSLATE=Meta+Alt+T \
+    sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/refuse-$_rc_id.txt" 2>&1
+  _rc=$?
+  if [ -n "$_rc_why" ]; then
+    check "refused: $_rc_chord" '[ "$_rc" != 0 ] && [ "$(cat "$T/refuse-'"$_rc_id"'.txt")" = "ERROR $_rc_why" ] && [ "$(cat "$DENTRY" "$TENTRY" "$ENTRY" 2>/dev/null)" = "$_ref_before" ]' \
+      "rc=$_rc $(cat "$T/refuse-$_rc_id.txt") $(grep -h "^X-KDE-Shortcuts=" "$DENTRY" "$TENTRY" 2>/dev/null)"
+  else
+    check "allowed: $_rc_chord" '[ "$_rc" = 0 ] && has "$DENTRY" "^X-KDE-Shortcuts='"$_rc_chord"'$"' \
+      "rc=$_rc $(cat "$T/refuse-$_rc_id.txt")"
+    DICTATE_CHORD_DICTATE=Meta+Ctrl+9 DICTATE_CHORD_TRANSLATE=Ctrl+Shift+F5 \
+      sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > /dev/null 2>&1
+  fi
+done < "$T/refusals.tsv"
+check "refusals: the entries are back on the earlier pair" '[ "$(cat "$DENTRY" "$TENTRY" "$ENTRY" 2>/dev/null)" = "$_ref_before" ]' \
+  "$(grep -h "^X-KDE-Shortcuts=" "$DENTRY" "$TENTRY" 2>/dev/null)"
+# QA cosmetic: the sentence names the chord in the app's spelling, whatever case the request used.
+DICTATE_CHORD_DICTATE=ctrl+c DICTATE_CHORD_TRANSLATE=Meta+Alt+T \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/refuse-lower.txt" 2>&1
+check "refused: a lower-case request is named in the app's spelling" \
+  '[ "$(cat "$T/refuse-lower.txt")" = "ERROR Ctrl+C is a standard editing shortcut — add Alt or Meta." ]' "$(cat "$T/refuse-lower.txt")"
+# Review W6: an INSTALLED refused chord (an older build, KDE's own editor) is read as it is — published, with the
+# reason in `refused` — and only replaced when something is written (Enable: the default, with a note).
+_w6_d=$(cat "$DENTRY")
+sed 's/^X-KDE-Shortcuts=.*/X-KDE-Shortcuts=Ctrl+C/' "$DENTRY" > "$T/w6.entry" && cat "$T/w6.entry" > "$DENTRY"
+sh "$T/repo/worker/dictate-install.sh" status > "$T/w6.status" 2>&1
+check "W6: status publishes the installed refused chord and says why" \
+  'has "$T/w6.status" "\"dictate\": \"Ctrl+C\"" && has "$T/w6.status" "\"refused\": {\"dictate\": \"Ctrl+C is a standard editing shortcut — add Alt or Meta.\"}"' \
+  "$(cat "$T/w6.status")"
+env -u DICTATE_CHORD_DICTATE -u DICTATE_CHORD_TRANSLATE \
+  sh "$T/repo/worker/dictate-install.sh" step enable shortcuts > "$T/w6.enable" 2>&1
+_w6_rc=$?
+check "W6: an Enable replaces the installed refused chord with the default and says so" \
+  '[ "$_w6_rc" = 0 ] && has "$DENTRY" "^X-KDE-Shortcuts=Meta+Alt+D$" && has "$T/w6.enable" "the installed dictate shortcut is refused"' \
+  "rc=$_w6_rc $(cat "$T/w6.enable") $(grep "^X-KDE-Shortcuts=" "$DENTRY")"
+sh "$T/repo/worker/dictate-install.sh" status > "$T/w6.status" 2>&1
+check "W6: nothing refused once it is fixed" 'has "$T/w6.status" "\"refused\": {}"' "$(cat "$T/w6.status")"
+DICTATE_CHORD_DICTATE=Meta+Ctrl+9 DICTATE_CHORD_TRANSLATE=Ctrl+Shift+F5 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > /dev/null 2>&1
+check "W6: the entries are back on the earlier pair" '[ "$(cat "$DENTRY")" = "$_w6_d" ]' "$(cat "$DENTRY")"
+
+# =========================================================== shortcuts.json keeps other writers' keys
+# Owner option A (29 Oct): the Mac app (and the #59/L12 single-key fields) write shortcuts.json too, so a rewrite
+# here merges: the keys this installer owns are new, every other top-level key is kept, and the file stays one line
+# (dictate/testdata/shortcuts.json, the writer half; the reader half is in dictate/linux/test_shared_vectors.py).
+_sc_file="$HOME/.local/state/whisper-asr/shortcuts.json"
+shortcuts_field() {  # key: the installer's own one-line read (state_field), greedy — the last match on the line
+  sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_sc_file" 2>/dev/null | head -n 1
+}
+_sc_saved=$(cat "$_sc_file" 2>/dev/null)
+mkdir -p "$(dirname "$_sc_file")"
+python3 -I -c 'import json, sys
+print(len(json.load(open(sys.argv[1], encoding="utf-8"))["cases"]))' "$ROOT/dictate/testdata/shortcuts.json" > "$T/sc.count"
+_sc_i=0
+while [ "$_sc_i" -lt "$(cat "$T/sc.count")" ]; do
+  python3 -I -c 'import json, sys
+v = json.load(open(sys.argv[1], encoding="utf-8"))["cases"][int(sys.argv[2])]
+sys.stdout.write(v["before_text"] if "before_text" in v else json.dumps(v["before"]))' \
+    "$ROOT/dictate/testdata/shortcuts.json" "$_sc_i" > "$_sc_file"
+  DICTATE_CHORD_DICTATE=Meta+Ctrl+9 DICTATE_CHORD_TRANSLATE=Ctrl+Shift+F5 \
+    sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/sc-$_sc_i.txt" 2>&1
+  _sc_rc=$?
+  _sc_out=$(python3 -I -c 'import json, sys
+v = json.load(open(sys.argv[1], encoding="utf-8"))
+case = v["cases"][int(sys.argv[2])]
+text = open(sys.argv[3], encoding="utf-8").read()
+data = json.loads(text)
+owned = set(v["owned"])
+extra = {k: x for k, x in data.items() if k not in owned}
+problems = []
+if text.count("\n") != 1: problems.append("not one line")
+if extra != case["kept"]: problems.append("kept %r" % extra)
+if not owned <= set(data): problems.append("owned keys missing")
+if data.get("chords") != {"dictate": "Meta+Ctrl+9", "translate": "Ctrl+Shift+F5"}: problems.append("chords %r" % data.get("chords"))
+print(case["name"] + ": " + ("; ".join(problems) or "ok"))' "$ROOT/dictate/testdata/shortcuts.json" "$_sc_i" "$_sc_file" 2>&1)
+  check "shortcuts.json merge: $_sc_out" '[ "$_sc_rc" = 0 ] && case "$_sc_out" in *": ok") true ;; *) false ;; esac' \
+    "rc=$_sc_rc $(cat "$T/sc-$_sc_i.txt") $(cat "$_sc_file")"
+  check "shortcuts.json merge $_sc_i: the one-line field reads still find ours (never an extra's nested key)" \
+    '[ "$(shortcuts_field dictate)" = "Meta+Ctrl+9" ] && [ "$(shortcuts_field mode)" = toggle ]' "$(cat "$_sc_file")"
+  _sc_i=$((_sc_i + 1))
+done
+# QA (GS-6): without a python3 (or with one that answers nonsense) the write is the owned JSON alone, as before the
+# merge existed — never a broken file, never a failed step.
+mkdir -p "$T/nopy" "$T/oddpy"
+printf '#!/bin/sh\nexit 127\n' > "$T/nopy/python3"
+printf '#!/bin/sh\nprintf "not json"\n' > "$T/oddpy/python3"
+chmod 755 "$T/nopy/python3" "$T/oddpy/python3"
+for _qa_py in nopy oddpy; do
+  printf '%s' '{"writer": "mac-app", "mode": "hold", "chords": {"dictate": "Meta+Alt+D"}}' > "$_sc_file"
+  PATH="$T/$_qa_py:$PATH" DICTATE_CHORD_DICTATE=Meta+Ctrl+9 DICTATE_CHORD_TRANSLATE=Ctrl+Shift+F5 \
+    sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/sc-$_qa_py.txt" 2>&1
+  _qa_rc=$?
+  _qa_out=$(python3 -I -c 'import json, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+data = json.loads(text)
+print("ok" if text.count("\n") == 1 and "writer" not in data and data["chords"] == {"dictate": "Meta+Ctrl+9",
+      "translate": "Ctrl+Shift+F5"} and set(data) == {"mode", "requested", "chords", "hold_available", "written_at"}
+      else "bad %r" % data)' "$_sc_file" 2>&1)
+  check "shortcuts.json merge ($_qa_py): the owned JSON alone, one valid line" \
+    '[ "$_qa_rc" = 0 ] && [ "$_qa_out" = ok ]' "rc=$_qa_rc $_qa_out $(cat "$T/sc-$_qa_py.txt") $(cat "$_sc_file")"
+done
+# QA (GS-6): a file that is valid JSON but very large or deeply nested still merges or falls back, never fails
+python3 -I -c 'import json, sys
+d = {"mode": "hold", "deep": {}}
+cur = d["deep"]
+for _ in range(50): cur["x"] = {}; cur = cur["x"]
+d["big"] = "y" * 200000
+open(sys.argv[1], "w").write(json.dumps(d))' "$_sc_file"
+DICTATE_CHORD_DICTATE=Meta+Ctrl+9 DICTATE_CHORD_TRANSLATE=Ctrl+Shift+F5 \
+  sh "$T/repo/worker/dictate-install.sh" step set_shortcuts shortcuts > "$T/sc-big.txt" 2>&1
+_qa_rc=$?
+_qa_out=$(python3 -I -c 'import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+print("ok" if len(data["big"]) == 200000 and "deep" in data and data["mode"] == "toggle" else "bad")' "$_sc_file" 2>&1)
+check "shortcuts.json merge: a large, nested extra is kept and ours wins" '[ "$_qa_rc" = 0 ] && [ "$_qa_out" = ok ]' \
+  "rc=$_qa_rc $_qa_out $(cat "$T/sc-big.txt")"
+if [ -n "$_sc_saved" ]; then printf '%s\n' "$_sc_saved" > "$_sc_file"; else rm -f "$_sc_file"; fi
 # enable takes the same lock, resolved on the pair the shortcuts step would write. Through the helper `enable`
 # runs menu_entry **before** shortcuts, so the lock also sits at the top of the menu-entry step: without it both
 # hidden entries were already on disk with the clashing pair when shortcuts refused (QA, 2026-10-27).

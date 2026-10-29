@@ -289,7 +289,7 @@ existing_dictate_chord() {  # -> the installed dictate chord; the hidden dictate
   # with no verb, so a pressed shortcut typed nothing). Reading the visible entry second lets an upgrade keep the
   # owner's chord once, right before that entry is rewritten without one.
   _edc=$(existing_chord "$DENTRY")
-  if valid_chord "$_edc"; then printf '%s' "$_edc"; return 0; fi
+  if chord_grammar_ok "$_edc"; then printf '%s' "$_edc"; return 0; fi
   existing_chord "$ENTRY"
 }
 
@@ -316,10 +316,10 @@ published_chord() {  # entry state-key -> the chord in force: the entry's when v
   # In Press mode the entries stay the truth: no chord on them means no key starts dictation, even though the file
   # still remembers the pair that turn_off took away.
   _pc=$(existing_chord "$1")
-  if valid_chord "$_pc"; then printf '%s' "$_pc"; return 0; fi
+  if chord_grammar_ok "$_pc"; then printf '%s' "$_pc"; return 0; fi
   if [ "$(state_field mode)" = hold ]; then
     _pc=$(state_field "$2")
-    if valid_chord "$_pc"; then printf '%s' "$_pc"; return 0; fi
+    if chord_grammar_ok "$_pc"; then printf '%s' "$_pc"; return 0; fi
   fi
   return 0                             # neither: jstr() publishes null
 }
@@ -424,11 +424,43 @@ effective_mode() {  # -> EFFECTIVE_MODE: what the entries and the file will actu
 
 write_shortcuts_state() {  # mode dictate-chord translate-chord
   # 0600 and atomic (write_text). `requested` records what was asked, `mode` what was installed; `hold_available`
-  # is measured here, so a card can explain a fallback without guessing.
+  # is measured here, so a card can explain a fallback without guessing. The file has other writers (the Mac app,
+  # owner option A 29 Oct; the single-key fields of #59/L12): their top-level keys are merged back, never dropped.
   ensure_dir "$STATE"
   requested_mode
   _ws_hold=0; hold_available && _ws_hold=1
-  write_text "$SHORTCUTS" 0600 "{\"mode\": $(jstr "$1"), \"requested\": $(jstr "$REQUESTED_MODE"), \"chords\": {\"dictate\": $(jstr "$2"), \"translate\": $(jstr "$3")}, \"hold_available\": $(jbool $_ws_hold), \"written_at\": $(date +%s)}"
+  _ws_json="{\"mode\": $(jstr "$1"), \"requested\": $(jstr "$REQUESTED_MODE"), \"chords\": {\"dictate\": $(jstr "$2"), \"translate\": $(jstr "$3")}, \"hold_available\": $(jbool $_ws_hold), \"written_at\": $(date +%s)}"
+  write_text "$SHORTCUTS" 0600 "$(merge_state_extras "$SHORTCUTS" "$_ws_json")"
+}
+
+merge_state_extras() {  # file owned-json -> owned-json with the file's unknown top-level keys kept (one line)
+  # The keys this installer owns (mode, requested, chords, hold_available, written_at — the shape the Mac's
+  # ShortcutsState also owns) are always the new ones; any other top-level key the file holds is kept as it was,
+  # BEFORE the owned keys, so the one-line `state_field` reads (greedy sed: the last match wins) still find ours.
+  # A missing, broken or non-object file has nothing to keep. No python3 (or an odd answer): the owned JSON alone,
+  # which is what this function wrote before it merged. Shared vectors: dictate/testdata/shortcuts.json.
+  if [ ! -s "$1" ]; then printf '%s' "$2"; return 0; fi
+  _me=$(python3 -I - "$1" "$2" 2>/dev/null <<'PYEOF'
+import json, sys
+OWNED = ("mode", "requested", "chords", "hold_available", "written_at")
+owned = sys.argv[2]
+json.loads(owned)                                     # the template must be JSON, or nothing is merged
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        old = json.load(f)
+except (OSError, ValueError):
+    old = None
+extra = {k: v for k, v in old.items() if k not in OWNED} if isinstance(old, dict) else {}
+if not extra:
+    sys.stdout.write(owned)
+else:
+    sys.stdout.write("{" + json.dumps(extra, sort_keys=True)[1:-1] + ", " + owned[1:])
+PYEOF
+)
+  case "$_me" in
+    "{"*'"mode": '*'"written_at": '*"}") printf '%s' "$_me" ;;
+    *) printf '%s' "$2" ;;
+  esac
 }
 
 # --- shortcuts ---
@@ -442,7 +474,15 @@ write_shortcuts_state() {  # mode dictate-chord translate-chord
 # here afterwards. The value is written into the entry exactly as given — the app sends the canonical spelling
 # (`F8`, `Meta+Alt+D`) — and the Qt key lookup (qt_chord_int) folds case the same way, so a lowercase chord still
 # binds live.
-valid_chord() {
+valid_chord() {  # chord -> 0 when it may be WRITTEN as a dictation shortcut: the grammar, and not a refused chord
+  # Review W6: reading what is installed or published uses chord_grammar_ok only — a refused chord that is already
+  # bound is reported as it is (status `refused`), never hidden; the refusal applies when something is written.
+  chord_grammar_ok "${1:-}" || return 1
+  chord_refusal "${1:-}" >/dev/null && return 1             # typing, our paste chord, an editing shortcut
+  return 0
+}
+
+chord_grammar_ok() {
   _c=${1:-}
   [ -n "$_c" ] || return 1
   [ "${#_c}" -le 40 ] || return 1
@@ -482,6 +522,46 @@ valid_chord() {
   return 1
 }
 
+chord_canonical() {  # folded chord -> the app's spelling, parts in the given order (`ctrl+shift+v` -> `Ctrl+Shift+V`)
+  _cc_out=""
+  _cc_old=$IFS; IFS=+
+  for _cc_p in $1; do
+    case "$_cc_p" in
+      meta) _cc_p=Meta ;; ctrl) _cc_p=Ctrl ;; alt) _cc_p=Alt ;; shift) _cc_p=Shift ;;
+      print) _cc_p=Print ;; pause) _cc_p=Pause ;; scrolllock) _cc_p=ScrollLock ;;
+      *) _cc_p=$(printf '%s' "$_cc_p" | tr 'a-z' 'A-Z') ;;
+    esac
+    _cc_out="${_cc_out:+$_cc_out+}$_cc_p"
+  done
+  IFS=$_cc_old
+  printf '%s' "$_cc_out"
+}
+
+chord_refusal() {  # chord -> prints why it may not be a dictation shortcut and returns 0; returns 1 when it may
+  # Owner, 30 Oct (Linux = the Mac's Chord.hotKeyRefusal): a dictation key must never clash with typing, with the
+  # paste chord this app presses (Ctrl+V; Shift+Insert needs a key this grammar never accepts) or with an
+  # everyday editing shortcut. dictate_core.chord_refusal is the same rule, same sentences (dictate/testdata/
+  # chords.json `refusals`). F1–F24, Print, Pause and ScrollLock stay allowed with any modifiers.
+  _cr=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')
+  _cr_key=${_cr##*+}
+  _cr_show=$(chord_canonical "$_cr")
+  case "$_cr_key" in f[1-9]|f1[0-9]|f2[0-4]|print|pause|scrolllock) return 1 ;; esac
+  _cr_mods=""
+  for _cr_m in meta ctrl alt shift; do
+    case "+$_cr+" in *"+$_cr_m+"*) _cr_mods="$_cr_mods $_cr_m" ;; esac
+  done
+  case "$_cr_mods" in
+    " ctrl") [ "$_cr_key" = v ] && { echo "$_cr_show is how Whisper Dictate pastes — pick another."; return 0; } ;;
+    " shift") echo "$_cr_show is how you type — add Ctrl, Alt or Meta."; return 0 ;;
+  esac
+  case "$_cr_key" in a|c|f|n|o|p|q|r|s|t|v|w|x|y|z) ;; *) return 1 ;; esac
+  case "$_cr_mods" in
+    " ctrl"|" ctrl shift") echo "$_cr_show is a standard editing shortcut — add Alt or Meta."; return 0 ;;
+    " meta"|" meta shift") echo "$_cr_show is a standard editing shortcut — add Ctrl or Alt."; return 0 ;;
+  esac
+  return 1
+}
+
 chord_key() {  # chord -> _chord_key: what KDE would actually grab (folded, modifiers in one fixed order)
   # KGlobalAccel matches a grab by the key plus the modifier bits: neither the case (`F8`/`f8`) nor the order of
   # the modifiers (`Ctrl+Meta+D`/`Meta+Ctrl+D`) tells two chords apart, so the comparison folds both. The chord
@@ -517,11 +597,21 @@ resolve_enable_pair() {  # -> PAIR_DICTATE, PAIR_TRANSLATE: the pair an `enable`
   [ -n "$PAIR_DICTATE" ] || PAIR_DICTATE=$(existing_dictate_chord)
   [ -n "$PAIR_TRANSLATE" ] || PAIR_TRANSLATE=$(existing_chord "$TENTRY")
   _rep=$(state_field dictate)
-  [ -n "$PAIR_DICTATE" ] || { valid_chord "$_rep" && PAIR_DICTATE=$_rep; }
+  [ -n "$PAIR_DICTATE" ] || { chord_grammar_ok "$_rep" && PAIR_DICTATE=$_rep; }
   _rep=$(state_field translate)
-  [ -n "$PAIR_TRANSLATE" ] || { valid_chord "$_rep" && PAIR_TRANSLATE=$_rep; }
+  [ -n "$PAIR_TRANSLATE" ] || { chord_grammar_ok "$_rep" && PAIR_TRANSLATE=$_rep; }
   [ -n "$PAIR_DICTATE" ] || PAIR_DICTATE=$DEFAULT_D
   [ -n "$PAIR_TRANSLATE" ] || PAIR_TRANSLATE=$DEFAULT_T
+}
+
+refuse_requested_chords() {  # a chord the REQUEST carries that is refused stops here, before any entry is written
+  if [ "$CHORD_D_SET" = 1 ] && chord_grammar_ok "$CHORD_D"; then
+    _rrw=$(chord_refusal "$CHORD_D") && die "$_rrw"
+  fi
+  if [ "$CHORD_T_SET" = 1 ] && chord_grammar_ok "$CHORD_T"; then
+    _rrw=$(chord_refusal "$CHORD_T") && die "$_rrw"
+  fi
+  return 0
 }
 
 refuse_enable_clash() {  # dictate-chord translate-chord: the pair lock for `enable`, before the first entry write
@@ -530,8 +620,8 @@ refuse_enable_clash() {  # dictate-chord translate-chord: the pair lock for `ena
   # refused, so a failed Enable had changed the owner's install (QA, 2026-10-27). Refusing at the top of the
   # menu-entry step leaves every .desktop untouched, with no kbuildsycoca6 and no KGlobalAccel call.
   # An invalid chord is left to the step that owns that sentence (step_shortcuts -> "invalid shortcut: …").
-  valid_chord "${1:-}" || return 0
-  valid_chord "${2:-}" || return 0
+  chord_grammar_ok "${1:-}" || return 0
+  chord_grammar_ok "${2:-}" || return 0
   chords_clash "$1" "$2" && die "$CHORD_CLASH"
   return 0
 }
@@ -1443,6 +1533,7 @@ step_menu_entry() {
     effective_mode                              # hold -> the hidden entries carry no chord (the listener owns it)
     [ "$EFFECTIVE_MODE" = hold ] && _me_hold=1
     resolve_enable_pair
+    refuse_requested_chords
     refuse_enable_clash "$PAIR_DICTATE" "$PAIR_TRANSLATE"
   fi
   ensure_dir "$APPS"
@@ -1478,8 +1569,20 @@ step_shortcuts() {
         resolve_enable_pair
         _cd=$PAIR_DICTATE; _ct=$PAIR_TRANSLATE
       fi
-      valid_chord "$_cd" || die "invalid shortcut: $_cd"
-      valid_chord "$_ct" || die "invalid shortcut: $_ct"
+      chord_grammar_ok "$_cd" || die "invalid shortcut: $_cd"
+      chord_grammar_ok "$_ct" || die "invalid shortcut: $_ct"
+      # A refused chord the request asked for is refused; one that was only installed (an older build, KDE's own
+      # editor) is replaced by the default on this write, and the step says so (review W6).
+      if _why=$(chord_refusal "$_cd"); then
+        if [ "$CHORD_D_SET" = 1 ] && [ "$_cd" = "$CHORD_D" ]; then die "$_why"; fi
+        note "shortcuts: the installed dictate shortcut is refused — $_why Using $DEFAULT_D."
+        _cd=$DEFAULT_D
+      fi
+      if _why=$(chord_refusal "$_ct"); then
+        if [ "$CHORD_T_SET" = 1 ] && [ "$_ct" = "$CHORD_T" ]; then die "$_why"; fi
+        note "shortcuts: the installed translate shortcut is refused — $_why Using $DEFAULT_T."
+        _ct=$DEFAULT_T
+      fi
       # Owner decision 2026-10-27 (A): two identical chords cannot both work — KGlobalAccel drops the second grab,
       # leaving one key dead with no error anywhere. Refused before a single entry is written, on the pair that is
       # about to be written (for enable that is the installed/default pair when the request carries none). `enable`
@@ -1922,12 +2025,18 @@ status_json() {
     case "$LISTENER_JSON" in
       *"\"state\": \"ready\""*) _owned=listener ;;
     esac
-  elif valid_chord "$(existing_chord "$DENTRY")"; then
+  elif chord_grammar_ok "$(existing_chord "$DENTRY")"; then
     _owned=kde
   fi
-  printf '{"installed": %s, "version": %s, "running": %s, "autostart": %s, "shortcuts": {"dictate": %s, "translate": %s}, "kde_ok": %s, "app_url": %s, "detected_at": "%s", "translate_target": "%s", "kde_settings": %s, "shortcut_mode": %s, "hold_available": %s, "chords_owned": %s, "listener": %s}\n' \
+  # Review W6: a published chord the app would refuse is still published as it is; `refused` says why, so the card
+  # can ask the owner to pick another (the app's listener reads it as the default meanwhile).
+  _pd=$(published_chord "$DENTRY" dictate); _pt=$(published_chord "$TENTRY" translate)
+  _refused=""
+  if _rw=$(chord_refusal "$_pd"); then _refused="\"dictate\": $(jstr "$_rw")"; fi
+  if _rw=$(chord_refusal "$_pt"); then _refused="${_refused:+$_refused, }\"translate\": $(jstr "$_rw")"; fi
+  printf '{"installed": %s, "version": %s, "running": %s, "autostart": %s, "shortcuts": {"dictate": %s, "translate": %s}, "refused": {%s}, "kde_ok": %s, "app_url": %s, "detected_at": "%s", "translate_target": "%s", "kde_settings": %s, "shortcut_mode": %s, "hold_available": %s, "chords_owned": %s, "listener": %s}\n' \
     "$(jbool $_inst)" "$(jstr "$_ver")" "$(jbool $_run)" "$(jbool $_auto)" \
-    "$(jstr "$(published_chord "$DENTRY" dictate)")" "$(jstr "$(published_chord "$TENTRY" translate)")" "$(jbool $_kde)" \
+    "$(jstr "$_pd")" "$(jstr "$_pt")" "$_refused" "$(jbool $_kde)" \
     "$(jstr "$APP_URL_EFFECTIVE")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TRANSLATE_TARGET" "$(jbool $_kdeset)" \
     "$(jstr "$_smode")" "$(jbool $_hok)" "$(jstr "$_owned")" "$LISTENER_JSON"
 }

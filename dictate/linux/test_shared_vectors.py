@@ -10,6 +10,8 @@ Linux writes conf-linux-saved.conf (checked here byte for byte), the Mac writes 
 conf-linux-saved.conf from the current Linux code (review the diff before committing it).
 No network, no display, no real config: every file lives in a temp dir.
 """
+import contextlib
+import dataclasses
 import json
 import os
 import shutil
@@ -17,6 +19,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(os.path.dirname(HERE), "testdata")
@@ -29,6 +32,12 @@ with open(os.path.join(DATA, "conf.json"), encoding="utf-8") as _f:
     CONF = json.load(_f)
 with open(os.path.join(DATA, "chords.json"), encoding="utf-8") as _f:
     CHORDS = json.load(_f)
+with open(os.path.join(DATA, "cleanup.json"), encoding="utf-8") as _f:
+    CLEANUP = json.load(_f)
+with open(os.path.join(DATA, "retry.json"), encoding="utf-8") as _f:
+    RETRY = json.load(_f)
+with open(os.path.join(DATA, "shortcuts.json"), encoding="utf-8") as _f:
+    SHORTCUTS = json.load(_f)
 
 FIELDS = {
     "APP_URL": ("app_url", str), "PASSWORD": ("password", str), "MODEL": ("model", str),
@@ -203,6 +212,240 @@ class Chords(unittest.TestCase):
         # The Mac table is checked against the same list in its own suite.
         self.assertEqual(len(core.TRANSLATE_TARGETS), 26)
         self.assertEqual(core.TRANSLATE_TARGETS[0], "en")
+
+
+class Refusals(Sandbox):
+    """Owner 30 Oct: the chords a dictation key may never be (chords.json `refusals`)."""
+
+    def test_vectors(self):
+        for vec in CHORDS["refusals"]:
+            with self.subTest(text=vec["text"]):
+                self.assertEqual(core.chord_refusal(core.parse_chord(vec["text"])), vec["linux"])
+                self.assertEqual(core.refusal_for_text(vec["text"]), vec["linux"])
+
+    def test_safe_single_keys_stay_allowed(self):
+        for key in [f"F{n}" for n in range(1, 25)] + ["Print", "Pause", "ScrollLock"]:
+            for mods in ("", "Shift+", "Ctrl+", "Meta+", "Ctrl+Shift+"):
+                with self.subTest(chord=mods + key):
+                    self.assertIsNone(core.refusal_for_text(mods + key))
+
+    def test_the_defaults_are_never_refused(self):
+        for text in list(core.DEFAULT_SHORTCUTS.values()) + list(CHORDS["defaults"]["mac"].values()):
+            self.assertIsNone(core.refusal_for_text(text), text)
+
+    def test_a_refused_chord_in_shortcuts_json_falls_back_to_the_default(self):
+        path = os.path.join(self.tmp, "shortcuts.json")
+        for vec in CHORDS["refusal_files"]:
+            with self.subTest(chords=vec["chords"]):
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump({"mode": "hold", "chords": vec["chords"]}, f)
+                self.assertEqual(core.read_shortcuts_state(path)["chords"], vec["linux"])
+
+
+class CleanupConfig(Sandbox):
+    """cleanup.json `config`: raw dictate.conf values -> the stored spelling (bad values -> the defaults)."""
+
+    def stored_cleanup(self, cfg):
+        return {"CLEANUP": cfg.cleanup, "CLEANUP_STYLE": cfg.cleanup_style,
+                "CLEANUP_TIMEOUT_SEC": str(cfg.cleanup_timeout_sec)}
+
+    def test_defaults(self):
+        self.assertEqual(self.stored_cleanup(core.Config()), CLEANUP["config"]["defaults"])
+        self.assertEqual([k for k in core.KNOWN_KEYS if k.startswith("CLEANUP")], CLEANUP["config"]["keys"])
+
+    def test_files(self):
+        for vec in CLEANUP["config"]["files"]:
+            with self.subTest(name=vec["name"]):
+                path = self.write(vec["text"])
+                cfg = core.Config.load(path)
+                got = self.stored_cleanup(cfg)
+                for key, value in vec["expect"].items():
+                    self.assertEqual(got[key], value, key)
+                # Saved as that spelling: a bad value is written back as the default.
+                cfg.save(path)
+                with open(path, encoding="utf-8") as f:
+                    lines = f.read().splitlines()
+                for key, value in vec["expect"].items():
+                    self.assertIn(f"{key}={value}", lines)
+
+    def test_applies(self):
+        self.assertFalse(core.cleanup_applies("off", "dictate"))
+        self.assertTrue(core.cleanup_applies("on", "dictate"))
+        self.assertTrue(core.cleanup_applies("on", "translate"))
+        self.assertFalse(core.cleanup_applies("translate-only", "dictate"))
+        self.assertTrue(core.cleanup_applies("translate-only", "translate"))
+
+
+class CleanupEcho(unittest.TestCase):
+    def test_cases(self):
+        for vec in CLEANUP["echo"]["cases"]:
+            with self.subTest(text=vec["text"]):
+                prompt = vec.get("prompt", CLEANUP["echo"]["prompt"])
+                self.assertEqual(core.is_vocabulary_echo(vec["text"], prompt), vec["echo"])
+
+
+class CleanupAnswers(unittest.TestCase):
+    def test_answers(self):
+        for vec in CLEANUP["answers"]:
+            with self.subTest(name=vec["name"]):
+                if "status" in vec:
+                    got = core.classify_cleanup(vec["status"], json.dumps(vec["body"]).encode("utf-8"))
+                else:
+                    got = core.classify_cleanup_transport(vec["transport"])
+                self.assertEqual(got.kind, vec["result"])
+                if "text" in vec:
+                    self.assertEqual(got.text, vec["text"])
+                if vec["result"] == "guarded":
+                    self.assertEqual(got.reason, vec["reason"])
+                if vec["result"] == "fallback":
+                    self.assertEqual(got.fallback, vec["fallback"])
+                    if "reason" in vec:
+                        self.assertEqual(got.reason, vec["reason"])
+                    if "pill" in vec:
+                        self.assertEqual(core.cleanup_fallback_line(got.fallback, got.reason), vec["pill"])
+
+
+TRANSCRIPT = "um so we uh we meet tuesday"
+_ANSWERS = {
+    "200": (200, {"text": "So we meet Tuesday.", "cleaned": True, "style": "light", "model": "sample-model"}),
+    "200-guard": (200, {"text": TRANSCRIPT, "cleaned": False, "reason": "guard:length"}),
+    "409": (409, {"error": "No text model is configured", "code": "no_text_model"}),
+    "422-echo": (422, {"error": "Heard only your dictionary words", "code": "dictionary_echo"}),
+    "502": (502, {"error": "Couldn't clean up — LM Studio isn't answering", "code": "model_failed"}),
+    "504": (504, {"error": "Clean-up took longer than 15 s", "code": "timeout"}),
+}
+
+
+class CleanupFlows(unittest.TestCase):
+    """cleanup.json `flows`: mode × target × CLEANUP × answer -> the take's states and what was pasted. The
+    recorder is the sandbox stub, the app is mocked at the HTTP-function level (no network, no model)."""
+
+    def run_flow(self, vec):
+        calls, translate_styles = [], []
+
+        def cleanup_request(config, body, wait):
+            calls.append(json.loads(body))
+            if vec["answer"] == "timeout":
+                import time
+                time.sleep(wait + 0.5)
+                return core.CleanupResult("cleaned", text="late")
+            status, payload = _ANSWERS[vec["answer"]]
+            return core.classify_cleanup(status, json.dumps(payload).encode("utf-8"))
+
+        def translate_text(config, text, target, source=None, timeout=0, style=None):
+            translate_styles.append(style)
+            return core.TranslateResult(True, text="texte traduit", code=200)
+
+        with core.sandbox():
+            config = core.Config(app_url="http://127.0.0.1:9", translate_target=vec["target"],
+                                 cleanup=vec["cleanup"])
+            config.validate()
+            engine = core.TakeEngine(config, mode=vec["mode"], logger=lambda *_a, **_k: None,
+                                     notifier=lambda *_a, **_k: None, cleanup_request=cleanup_request,
+                                     cleanup_deadline=0.3 if vec["answer"] == "timeout" else None)
+            post = core.PostResult("ok", "ok", 200, TRANSCRIPT, "")
+            with mock.patch.object(core, "fetch_vocabulary_prompt", return_value=""), \
+                    mock.patch.object(core, "post_audio", return_value=post), \
+                    mock.patch.object(core, "translate_text", side_effect=translate_text):
+                self.assertIsNone(engine.start())
+                result = engine.finish()
+            pasted = []
+            if result.outcome == "text":
+                pasted.append(result.text)
+                result = engine.complete_delivery(result, "pasted")
+        return engine, result, pasted, calls, translate_styles
+
+    def test_flows(self):
+        for vec in CLEANUP["flows"]["cases"]:
+            with self.subTest(name=vec["name"]):
+                engine, _result, pasted, calls, styles = self.run_flow(vec)
+                self.assertEqual(engine.history, vec["history"])
+                self.assertEqual(pasted, vec["pasted"])
+                self.assertEqual(len(calls), vec["cleanup_calls"])
+                if "cleanup_language" in vec:
+                    self.assertEqual(calls[0].get("language"), vec["cleanup_language"])
+                if "translate_style" in vec:
+                    self.assertEqual(styles, [vec["translate_style"]])
+
+
+class RetryVectors(Sandbox):
+    """retry.json: Retry B uses the current APP_URL/PASSWORD only; can_retry; the B2 offer rule."""
+
+    def take(self):
+        t = RETRY["take"]
+        config = core.Config(app_url=t["APP_URL"], password=t["PASSWORD"], model=t["MODEL"],
+                             language=t["LANGUAGE"], translate_target=t["TRANSLATE_TARGET"],
+                             cleanup_style=t["CLEANUP_STYLE"])
+        config.validate()
+        return core.TakeEngine(config, logger=lambda *_a, **_k: None, notifier=lambda *_a, **_k: None)
+
+    @staticmethod
+    def stored(engine):
+        c = engine.config
+        return {"APP_URL": c.app_url, "PASSWORD": c.password, "MODEL": c.model, "LANGUAGE": c.language,
+                "TRANSLATE_TARGET": engine.target, "CLEANUP_STYLE": c.cleanup_style}
+
+    def test_connection(self):
+        for vec in RETRY["connection"]:
+            with self.subTest(name=vec["name"]):
+                path = core.config_path()
+                if os.path.exists(path):
+                    os.unlink(path)
+                if vec["current"] is not None:
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(vec["current"])
+                    os.chmod(path, 0o600)
+                engine = self.take()
+                self.assertEqual(engine.refresh_connection(), vec["changed"])
+                got = self.stored(engine)
+                for key, value in vec["expect"].items():
+                    self.assertEqual(got[key], value, key)
+
+    def make_failed(self, engine, failure, kept):
+        engine.state = failure
+        if kept == "audio":
+            os.makedirs(core.state_dir(), exist_ok=True)
+            with open(core.failed_wav_path(), "wb") as f:
+                f.write(b"RIFF" + b"\0" * 4000)
+            engine._kept_audio = True
+        elif kept == "transcript":
+            engine.last_transcript = "kept words"
+        elif kept == "text":
+            engine.kept_text = core.Result("text", text="ready words")
+
+    def test_can_retry(self):
+        for vec in RETRY["can_retry"]:
+            with self.subTest(failure=vec["failure"], kept=vec["kept"]):
+                with contextlib.suppress(OSError):
+                    os.unlink(core.failed_wav_path())
+                engine = self.take()
+                self.make_failed(engine, vec["failure"], vec["kept"])
+                self.assertEqual(engine.can_retry, vec["can_retry"])
+
+    def test_offer(self):
+        names = {"APP_URL": "app_url", "PASSWORD": "password", "MODEL": "model"}
+        for vec in RETRY["offer"]:
+            with self.subTest(changed=vec["changed"], can_retry=vec["can_retry"]):
+                engine = self.take()
+                if vec["can_retry"]:
+                    self.make_failed(engine, "translate-failed", "transcript")
+                new = dataclasses.replace(engine.config,
+                                          **{names[k]: v for k, v in vec["changed"].items()})
+                self.assertEqual(engine.retry_offer(new), vec["offer"])
+
+
+class ShortcutsReader(Sandbox):
+    """shortcuts.json: another writer's keys never disturb what the app reads."""
+
+    def test_cases(self):
+        path = os.path.join(self.tmp, "shortcuts.json")
+        for vec in SHORTCUTS["cases"]:
+            with self.subTest(name=vec["name"]):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(vec["before_text"] if "before_text" in vec else json.dumps(vec["before"]))
+                state = core.read_shortcuts_state(path)
+                self.assertEqual({"mode": state["mode"], "chords": state["chords"]}, vec["read"])
 
 
 if __name__ == "__main__":

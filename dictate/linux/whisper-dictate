@@ -167,7 +167,10 @@ SETTINGS_CHROME = 24              # the window's own margins (12 a side) around 
 SETTINGS_SCREEN_MARGIN = 120      # 45h: 500 × min(768, screen − 120)
 PASTED_TOOLTIP = "Pasted with Ctrl+V — if nothing appeared, press Copy."
 PASTE_WAITING_SLOW_SEC = 12.0     # the KDE dialog may open behind the window: say so after this long
-LIVE_STATES = ("listening", "transcribing", "limit-reached")
+LIVE_STATES = ("listening", "transcribing", "limit-reached", "cleaning-up")
+# GS-6 (58d): the clean-up result states — `-raw` = pasted AS SPOKEN after a failed clean-up (Retry copies).
+RAW_STATES = core.RAW_OUTCOMES
+WORDING_PATH = "/#/system?tab=text"     # the console's System → Wording (the 58d `Set Up` action)
 # #55c-gtk: the status card's word for each app state (the app's own state machine, not a new one).
 STATUS_STATES = {"idle": "Running", "listening": "Recording", "transcribing": "Transcribing",
                  "limit-reached": "Limit reached", "first-run": "Setup"}
@@ -188,6 +191,7 @@ ERROR_HEADERS = {
     "config-error": "Setup problem",
     "busy": "Busy",
     "paste-denied": "Not allowed to paste",
+    "dictionary-echo": "Didn't paste",
 }
 ERROR_STATES = set(ERROR_HEADERS)
 
@@ -474,6 +478,10 @@ def tray_status(state: str, mode: str = "dictate") -> str:
     if state in ("transcribing", "limit-reached", "paste-waiting"):
         # the same busy icon: the app is waiting on something
         return "translating" if translating else "transcribing"
+    if state == "cleaning-up":
+        # 58d's own sparkle icon (whisper-dictate-cleaning-symbolic.svg) is L10 work on the laptop; until it is
+        # installed the busy icon says "working on it", which is true.
+        return "transcribing"
     if state == "app-unreachable":
         return "offline"
     if state in ERROR_STATES:
@@ -490,6 +498,9 @@ def tray_labels(state: str, elapsed: float = 0.0) -> dict:
                 "action": "Paste permission", "action_enabled": False}
     if state in ("transcribing", "limit-reached"):
         return {"header": "Whisper Dictate · Transcribing…", "action": "Transcribing…",
+                "action_enabled": False}
+    if state == "cleaning-up":
+        return {"header": "Whisper Dictate · Cleaning up…", "action": "Cleaning up…",
                 "action_enabled": False}
     if state in ERROR_STATES:
         return {"header": f"Whisper Dictate · {ERROR_HEADERS.get(state, 'Error')}",
@@ -535,13 +546,75 @@ def target_button_label(code) -> str:
     return core.translate_target_name(normalise_target(code))
 
 
+def short_model(name) -> str:
+    """#58b/58d line 2: `gemma-4-26b` from `google/gemma-4-26b-a4b-qat` — the publisher dropped and the name cut
+    after its size (`26b`, `1.7b`, `350m`); a name without a size is kept whole; none is `text model`."""
+    name = str(name or "")
+    if not name:
+        return "text model"
+    base = name.split("/")[-1]
+    parts = base.split("-")
+    for index, part in enumerate(parts):
+        low = part.lower()
+        if low[-1:] in ("b", "m") and low[:-1] and low[0].isdigit() and all(
+                c.isdigit() or c == "." for c in low[:-1]):
+            return "-".join(parts[:index + 1])
+    return base
+
+
+def cleanup_pill(state: str, *, text: str = "", fallback: str = "", fallback_reason: str = "",
+                 text_model: str = "", cleanup_retry: bool = False, phase_seconds: float = 0.0,
+                 cleaned: bool = False) -> PillModel | None:
+    """58d: the GTK pill's clean-up states (the Mac's #58b strings, Ctrl+V). None when `state` is not one."""
+    short = short_model(text_model)
+    if state == "cleaning-up":
+        if cleanup_retry:
+            return PillModel("Cleaning up…", f"Retrying · {short}", None, spinner=True,
+                             tooltip="Cleaning the text again — it is copied when ready. A new take stops it.")
+        return PillModel("Cleaning up…", f"{core.mmss(phase_seconds)} · {short}", "As spoken", spinner=True,
+                         tooltip="Cleaning up with the text model. As spoken pastes the words now.")
+    if state in ("done-typed", "done-pasted") and cleaned:
+        return PillModel("Done · cleaned up", quote_preview(text), "Copy", drain=PASTE_HIDE,
+                         tooltip=f"Cleaned by {short}, pasted with Ctrl+V.")
+    if state == "done-copied" and cleaned:
+        return PillModel("Copied · cleaned up", "Press Ctrl+V to paste", "Copy", tone="muted",
+                         drain=PASTE_HIDE)
+    if state in RAW_STATES:
+        copied = state == "done-copied-raw"
+        title = "Copied as spoken" if copied else "Pasted as spoken"
+        lead = ("The text as spoken is on the clipboard — press Ctrl+V. " if copied
+                else "The text was typed as spoken. ")
+        line = core.cleanup_pill_line(fallback, fallback_reason)
+        if fallback == "no-text-model":
+            return PillModel(title, line, "Set Up", drain=ERROR_HIDE,
+                             tooltip=lead + "No text model is set up — pick one in Whisper ASR → System → Wording.")
+        return PillModel(title, line, "Retry", drain=ERROR_HIDE,
+                         tooltip=lead + core.cleanup_fallback_line(fallback, fallback_reason) + ". "
+                         "Retry cleans it again and copies it.")
+    if state == "done-cleaned-copied":
+        return PillModel("Cleaned text copied", "Press Ctrl+V to use it", "Copy", drain=PASTE_HIDE,
+                         tooltip="The cleaned text is on the clipboard — the text already typed is unchanged.")
+    if state == "dictionary-echo":
+        return PillModel("Didn't paste", "That sounded like your dictionary list", "Copy", tone="error",
+                         drain=ERROR_HIDE,
+                         tooltip=core.DICTIONARY_ECHO_MESSAGE + " — Copy puts what was heard on the clipboard.")
+    return None
+
+
 def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
                model: str = "large-v3-turbo", language: str = "auto", text: str = "",
                duration: float = 0.0, message: str = "", app_url: str = "",
                waiting: bool = False, auto_stopped: bool = False, quiet: float | None = None,
                paste_slow: bool = False,
-               translate_target: str = core.DEFAULT_TRANSLATE_TARGET) -> PillModel:
-    """The drawn states plus the failure states, with the §7 copy."""
+               translate_target: str = core.DEFAULT_TRANSLATE_TARGET, cleaned: bool = False,
+               fallback: str = "", fallback_reason: str = "", text_model: str = "",
+               cleanup_retry: bool = False, phase_seconds: float = 0.0) -> PillModel:
+    """The drawn states plus the failure states, with the §7 copy (and 58d's clean-up states)."""
+    cleanup = cleanup_pill(state, text=text, fallback=fallback, fallback_reason=fallback_reason,
+                           text_model=text_model, cleanup_retry=cleanup_retry,
+                           phase_seconds=phase_seconds, cleaned=cleaned)
+    if cleanup is not None:
+        return cleanup
     if state == "listening":
         if mode == "translate":
             # 45d: the auto-stop count gets the tail of line 2, and while it runs the target name
@@ -2640,6 +2713,13 @@ class DictateApp(Gtk.Application):
         self.last_mode = "dictate"
         self._message = ""
         self._duration = 0.0
+        # GS-6: one keeper for the app, so a restore still pending when the next take pastes keeps the owner's
+        # clipboard (not our previous text). Used only while RESTORE_CLIPBOARD is on (default).
+        # main_thread_guard: the clipboard is never read on the GTK loop (it may have to answer that read itself).
+        self.keeper = core.ClipboardKeeper(logger=self._log, main_thread_guard=True)
+        self._last_result: core.Result | None = None   # the finished take's clean-up facts for the pill
+        self._cleanup_retry = False                   # a Retry clean-up runs (a new press drops it)
+        self._phase_started = 0.0                     # when `cleaning-up` began (the pill's 00:02)
         self._icons_dir = None
         self._icon_fallback_logged = False
         self._last_icon_name = None
@@ -2906,7 +2986,8 @@ class DictateApp(Gtk.Application):
         if verb == "status":
             elapsed = int(self.engine.elapsed()) if self.engine and self.state == "listening" else 0
             return json.dumps({"state": self.state, "mode": self.last_mode,
-                               "recording": self.state == "listening", "elapsed": elapsed})
+                               "recording": self.state == "listening", "elapsed": elapsed,
+                               "can_retry": self.can_retry_last()})
         GLib.idle_add(self._dispatch, verb)
         return "ok"
 
@@ -2925,17 +3006,19 @@ class DictateApp(Gtk.Application):
         return False
 
     def _toggle(self, mode: str):
+        self._drop_retry_cleanup()
         if self.state == "listening":
             self.stop_take()
-        elif self.state in ("transcribing", "limit-reached"):
+        elif self.state in LIVE_STATES:
             self._log("a take is still being transcribed; ignoring the press")
         else:
             self.start_take(mode)
 
     def _tray_start_stop(self):
+        self._drop_retry_cleanup()
         if self.state == "listening":
             self.stop_take()
-        elif self.state in ("transcribing", "limit-reached"):
+        elif self.state in LIVE_STATES:
             return
         else:
             self.start_take(self._take_mode())
@@ -2948,7 +3031,8 @@ class DictateApp(Gtk.Application):
     # -- hold-to-dictate (the idle mic bubble) -----------------------------------
     def bubble_pressed(self):
         """Holding the bubble starts a take; `bubble_released` stops it."""
-        if self.state in ("listening", "transcribing", "limit-reached"):
+        self._drop_retry_cleanup()
+        if self.state in LIVE_STATES:
             return
         self._hold = "bubble"
         self.start_take(self._take_mode())
@@ -3127,6 +3211,7 @@ class DictateApp(Gtk.Application):
         looked dead until the app restarted. Only a LIVE take may block a press; the old result settles to `idle`
         first, so the tray and the pill agree.
         """
+        self._drop_retry_cleanup()               # a Retry clean-up only copies: a new take drops it
         if self.state in LIVE_STATES:
             # The matcher keeps its own active chord, so the matching release is still consumed.
             self._log(f"hold: the {event.name} chord arrived while {self.state}; ignored")
@@ -3176,8 +3261,25 @@ class DictateApp(Gtk.Application):
             self._notify("Set up Whisper Dictate — open Settings to set the app URL")
 
     # -- takes -------------------------------------------------------------------
+    def _new_engine(self, mode: str) -> "core.TakeEngine":
+        keeper = self.keeper if self.config.restore_clipboard else None
+        return core.TakeEngine(self.config, mode=mode, logger=self._log, notifier=self._notify,
+                               clipboard=self._clipboard_set, keeper=keeper)
+
+    def _drop_retry_cleanup(self) -> None:
+        """A new press drops a running Retry clean-up (it only copies): the take is back to "as spoken"."""
+        if not self._cleanup_retry:
+            return
+        self._cleanup_retry = False               # its answer, if it already won the race, is ignored (S2)
+        engine = self.engine
+        if engine is not None and engine.cancel_retry_cleanup():
+            self.state = engine.state
+        elif self.state == "cleaning-up":
+            self.state = "idle"
+
     def start_take(self, mode: str = "dictate"):
-        if self.state in ("listening", "transcribing", "limit-reached"):
+        self._drop_retry_cleanup()
+        if self.state in LIVE_STATES:
             return
         self._load_config()
         if self.config_error:
@@ -3186,8 +3288,7 @@ class DictateApp(Gtk.Application):
         if not self.config.exists:
             self._show_first_run()
             return
-        engine = core.TakeEngine(self.config, mode=mode, logger=self._log,
-                                 notifier=self._notify, clipboard=self._clipboard_set)
+        engine = self._new_engine(mode)
         self.engine = engine
         failure = engine.start()                 # blocks ~0.3 s while pw-record proves it started
         if failure is not None:
@@ -3287,10 +3388,12 @@ class DictateApp(Gtk.Application):
         self._auto_stopped = False
         self._message = result.message
         self._duration = result.duration
-        if result.outcome in ("done-typed", "done-pasted", "done-copied", "paste-denied"):
+        self._last_result = result
+        if result.outcome in ("done-typed", "done-pasted", "done-copied", "paste-denied",
+                              "done-cleaned-copied") + RAW_STATES:
             self.last_text = result.text or self.last_text
-        elif result.outcome == "translate-failed" and result.transcript:
-            # Only the translation failed: the original transcript stays copyable and retryable.
+        elif result.outcome in ("translate-failed", "dictionary-echo") and result.transcript:
+            # Only the translation failed (or nothing was pasted): the transcript stays copyable.
             self.last_text = result.transcript
         self._announce(result)
         self._refresh_tray()
@@ -3313,8 +3416,16 @@ class DictateApp(Gtk.Application):
         if outcome in ("done-typed", "done-pasted"):
             if self.no_pill:
                 self._notify("Done")
-        elif outcome in ("done-copied", "paste-denied"):
+        elif outcome in ("done-copied", "paste-denied", "done-copied-raw"):
             pass                                  # the engine already said "press Ctrl+V"
+        elif outcome in ("done-typed-raw", "done-pasted-raw"):
+            if self.no_pill:
+                self._notify("Pasted as spoken — "
+                             + core.cleanup_pill_line(result.fallback, result.fallback_reason), 6000)
+        elif outcome == "done-cleaned-copied":
+            self._notify("Cleaned text copied — press Ctrl+V to use it")
+        elif outcome == "dictionary-echo":
+            self._notify("Didn't paste — that sounded like your dictionary list", 6000)
         elif outcome == "nothing-heard":
             self._notify(f"Failed: {result.message}", 6000)
         elif outcome == "app-unreachable":
@@ -3348,7 +3459,22 @@ class DictateApp(Gtk.Application):
                           app_url=self.config.app_url, waiting=waiting,
                           auto_stopped=self._auto_stopped, quiet=quiet,
                           paste_slow=self.paste_waiting_long(),
-                          translate_target=target)
+                          translate_target=target, **self._cleanup_facts())
+
+    def _cleanup_facts(self) -> dict:
+        """What the 58d pill states need: the last result's clean-up facts and the running clean-up's clock."""
+        result = self._last_result if self.state not in LIVE_STATES else None
+        engine = self.engine
+        fallback = result.fallback if result is not None else ""
+        reason = result.fallback_reason if result is not None else ""
+        if self.state in RAW_STATES and engine is not None and engine.raw_fallback:
+            fallback, reason = engine.raw_fallback, engine.raw_reason
+        return {"cleaned": bool(result is not None and result.cleaned),
+                "fallback": fallback, "fallback_reason": reason,
+                "text_model": result.cleanup_model if result is not None else "",
+                "cleanup_retry": self._cleanup_retry,
+                "phase_seconds": max(0.0, time.monotonic() - self._phase_started)
+                if self.state == "cleaning-up" else 0.0}
 
     def _pill_visible(self) -> bool:
         return bool(self.pill is not None and not self.pill.lost())
@@ -3567,10 +3693,19 @@ class DictateApp(Gtk.Application):
                 self._last_tray_second = second
                 self._refresh_tray()
         elif self.state == "transcribing":
+            if self.engine is not None and self.engine.state == "cleaning-up":
+                # GS-6: the worker moved on from the POST to the clean-up (58d `Cleaning up…` + As spoken).
+                self._enter_cleaning()
+                return True
             second = int(now - self._transcribe_started)
             if second != self._last_transcribe_second:
                 self._last_transcribe_second = second
                 self._refresh_pill()           # picks up "still waiting" after 20 s
+        elif self.state == "cleaning-up":
+            second = int(now - self._phase_started)
+            if second != self._last_transcribe_second:
+                self._last_transcribe_second = second
+                self._refresh_pill()           # the 00:02 clock on line 2
         if pill is not None and self._hide_at:
             if self._paused:
                 self._hide_at += 0.1
@@ -3608,27 +3743,138 @@ class DictateApp(Gtk.Application):
                 self.pill.drain.set_visible(False)
         elif action == "Open":
             self.open_settings()
+        elif action == "As spoken":
+            self.paste_as_spoken()
+        elif action == "Set Up":
+            self.open_wording()
+        elif action == "Retry" and self.state in RAW_STATES:
+            self.retry_cleanup_take()
         elif action == "Retry":
             self.retry_take()
 
-    def retry_take(self, mode: str | None = None):
-        if self.state in ("listening", "transcribing", "limit-reached"):
-            return
-        if self.state == "translate-failed" and self.engine is not None:
-            # Never re-record: re-run only the translation with the transcript we kept.
-            result = self.engine.retry_translate()
-            if result is not None:
-                self._deliver_or_apply(result)
-                return
+    def _enter_cleaning(self) -> None:
+        self.state = "cleaning-up"
+        self._phase_started = time.monotonic()
+        self._last_transcribe_second = -1
+        self._refresh_pill()
+        self._refresh_tray()
+
+    def paste_as_spoken(self) -> bool:
+        """58d `As spoken`: paste the transcript now; the clean-up's late answer is ignored."""
+        engine = self.engine
+        if engine is None or self._cleanup_retry or not engine.paste_as_spoken():
+            return False
+        self._log("clean-up: As spoken chosen")
+        return True
+
+    def open_wording(self) -> None:
+        """58d `Set Up`: the console's System → Wording, where the text model is chosen."""
+        uri = self.config.app_url.rstrip("/") + WORDING_PATH
+        try:
+            Gio.AppInfo.launch_default_for_uri(uri, None)
+        except Exception as exc:                  # no browser handler: say where to go instead
+            self._log(f"could not open Wording ({exc.__class__.__name__})")
+            self._notify(f"Open {uri} to set up a text model")
+
+    def retry_cleanup_take(self) -> bool:
+        """58d Retry on `Pasted as spoken`: clean the kept transcript again and COPY it (never pastes twice).
+        Current APP_URL/PASSWORD (option B); a new press drops it."""
+        engine = self.engine
+        if engine is None or not engine.can_retry_cleanup or self.state in LIVE_STATES:
+            return False
         self._load_config()
-        if self.engine is None:
-            self.engine = core.TakeEngine(self.config, mode=self.last_mode, logger=self._log,
-                                          notifier=self._notify, clipboard=self._clipboard_set)
-        result = self.engine.retry(mode or self.last_mode)
-        if result is None:
-            self.start_take(mode or self.last_mode)
+        current = None if self.config_error else self.config
+        self._cleanup_retry = True
+        self._enter_cleaning()
+        self._show_pill()
+        self._start_ticker()
+
+        def work():
+            result = None
+            try:
+                result = engine.retry_cleanup(current)
+            except Exception as exc:              # S1: the pill must never stay on Cleaning up…
+                self._log(f"clean-up retry failed: {exc.__class__.__name__}")
+            finally:
+                GLib.idle_add(self._retry_cleanup_done, engine, result)
+
+        threading.Thread(target=work, daemon=True, name="dictate-cleanup-retry").start()
+        return True
+
+    def _retry_cleanup_done(self, engine, result):
+        if engine is not self.engine or not self._cleanup_retry:
+            return False                          # dropped by a new take (S2: even one that lost the race)
+        if result is None or result.outcome == "dropped":
+            self._cleanup_retry = False
+            self.state = engine.state if engine.state in RAW_STATES else "idle"
+            self._refresh_pill()
+            self._refresh_tray()
+            return False
+        self._cleanup_retry = False
+        if result.outcome == "cleaned-copy":
+            self.keeper.cancel()                  # a pending restore must never overwrite the cleaned text
+            try:
+                copied = bool(self._clipboard_set(result.text))
+            except Exception as exc:              # the clipboard refused it: the take stays as spoken
+                self._log(f"clean-up retry: the clipboard failed ({exc.__class__.__name__})")
+                copied = False
+            result = engine.complete_cleanup_copy(result, copied)
+        self._apply_result(result)
+        return False
+
+    def can_retry_last(self) -> bool:
+        """B2 / tray "Retry Last Take" hook (the GTK item and pill offer are DESIGN first, L10)."""
+        return bool(self.engine is not None and self.engine.can_retry)
+
+    def retry_take(self, mode: str | None = None):
+        if self.state in LIVE_STATES:
             return
+        # Retry B (owner 55b): the CURRENT APP_URL/PASSWORD from dictate.conf; the take's language, model, mode
+        # and target stay frozen in its engine.
+        self._load_config()
+        current = None if self.config_error else self.config
+        if self.engine is None:
+            self.engine = self._new_engine(self.last_mode)
+        engine = self.engine
+        translate_only = self.state == "translate-failed"
+        # QA-2: the POST, the clean-up and the clipboard snapshot run on a worker thread, exactly like stop_take,
+        # so the pill shows Transcribing… / Cleaning up… (with As spoken) and the GTK loop never blocks.
+        self.state = "transcribing"
+        self._message = ""
+        self._hide_at = 0.0
+        self._transcribe_started = time.monotonic()
+        self._last_transcribe_second = -1
+        self._show_pill()
+        self._refresh_pill()
+        self._refresh_tray()
+        self._start_ticker()
+
+        def work():
+            result = None
+            try:
+                if translate_only:
+                    # Never re-record: re-run only the translation with the transcript we kept.
+                    result = engine.retry_translate(current)
+                if result is None:
+                    result = engine.retry(mode or self.last_mode, current)
+            except Exception as exc:              # never leave the pill on Transcribing…
+                self._log(f"retry failed: {exc.__class__.__name__}")
+                result = core.Result("http-error", core.EXIT_APP, message="the retry failed")
+            finally:
+                GLib.idle_add(self._retry_done, engine, result, mode)
+
+        threading.Thread(target=work, daemon=True, name="dictate-post").start()
+
+    def _retry_done(self, engine, result, mode):
+        if engine is not self.engine:
+            return False                          # a newer take replaced it
+        if result is None:
+            # Nothing this take kept can be re-sent (W5): a Retry starts a new take instead.
+            self.state = "idle"
+            self.start_take(mode or self.last_mode)
+            return False
         self._deliver_or_apply(result)
+        return False
 
     def _deliver_or_apply(self, result: core.Result):
         """A retried take's text is delivered like a fresh one (portal when ready, else the chain)."""
@@ -3650,6 +3896,7 @@ class DictateApp(Gtk.Application):
     def copy_last(self):
         if not self.last_text:
             return
+        self.keeper.cancel()                      # a pending restore must never overwrite what Copy put there
         self._clipboard_set(self.last_text)
         self._notify("Copied — press Ctrl+V to paste")
 
@@ -3834,7 +4081,8 @@ class DictateApp(Gtk.Application):
 
         def job():
             return core.portal_deliver(result.text, paste.chord, copied=source,
-                                       pattern=pattern, settle=settle, logger=self._log)
+                                       pattern=pattern, settle=settle, logger=self._log,
+                                       keeper=engine.keeper)
 
         if not worker.submit("paste", job, lambda via: self._paste_done(engine, result, via)):
             return False
@@ -3924,6 +4172,10 @@ class DictateApp(Gtk.Application):
 
     # -- settings ----------------------------------------------------------------
     def apply_config(self, config: core.Config):
+        if self.engine is not None and self.engine.retry_offer(config):
+            # B2 (owner, 29 Oct): the pill's "Settings changed — Retry the last take?" needs its GTK design first
+            # (L10); the rule is here so the laptop only wires the offer.
+            self._log("settings changed: the failed take can be retried with the new address/password")
         self.config = config
         self.config_error = ""
         self._refresh_tray()

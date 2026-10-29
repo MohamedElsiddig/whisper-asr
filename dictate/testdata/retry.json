@@ -1,0 +1,38 @@
+{
+  "about": "Retry B vectors (owner 55b option B, 29 Oct; B2 the same day). A Retry talks to the app with the CURRENT dictate.conf APP_URL and PASSWORD, while the take's own language, model, mode and translate target stay frozen. Read by dictate/linux/test_shared_vectors.py (TakeEngine.refresh_connection / can_retry / retry_offer). The Mac's TakeCoordinator.refreshConnection / canRetry already behave this way; its suite does not read this file yet. Sample values only.",
+  "take": {"APP_URL": "http://127.0.0.1:8010", "PASSWORD": "old pass", "MODEL": "large-v3", "LANGUAGE": "ar", "TRANSLATE_TARGET": "fr", "CLEANUP_STYLE": "formal"},
+  "connection": [
+    {"name": "the password was fixed after a 401", "current": "APP_URL=http://127.0.0.1:8010\nPASSWORD='new pass'\nMODEL=large-v3\nLANGUAGE=ar\nTRANSLATE_TARGET=fr\n",
+     "changed": true, "expect": {"APP_URL": "http://127.0.0.1:8010", "PASSWORD": "new pass", "MODEL": "large-v3", "LANGUAGE": "ar", "TRANSLATE_TARGET": "fr", "CLEANUP_STYLE": "formal"}},
+    {"name": "the address changed (trailing slash folded)", "current": "APP_URL=http://127.0.0.1:9000/\nPASSWORD='old pass'\n",
+     "changed": true, "expect": {"APP_URL": "http://127.0.0.1:9000", "PASSWORD": "old pass", "MODEL": "large-v3", "LANGUAGE": "ar", "TRANSLATE_TARGET": "fr", "CLEANUP_STYLE": "formal"}},
+    {"name": "language, model, target and style changes never reach a retry", "current": "APP_URL=http://127.0.0.1:8010\nPASSWORD='old pass'\nMODEL=large-v3-turbo\nLANGUAGE=en\nTRANSLATE_TARGET=de\nCLEANUP_STYLE=light\n",
+     "changed": false, "expect": {"APP_URL": "http://127.0.0.1:8010", "PASSWORD": "old pass", "MODEL": "large-v3", "LANGUAGE": "ar", "TRANSLATE_TARGET": "fr", "CLEANUP_STYLE": "formal"}},
+    {"name": "no dictate.conf: the take keeps what it had", "current": null,
+     "changed": false, "expect": {"APP_URL": "http://127.0.0.1:8010", "PASSWORD": "old pass"}},
+    {"name": "a dictate.conf that does not load: the take keeps what it had", "current": "APP_URL=ftp://nowhere\nPASSWORD=other\n",
+     "changed": false, "expect": {"APP_URL": "http://127.0.0.1:8010", "PASSWORD": "old pass"}}
+  ],
+  "can_retry_about": "A failed take Retry can still finish: `kept` = what it kept (audio = the failed WAV, transcript = for a translation retry, text = ready text a paste could not deliver). Outcome names are the Linux state names (the Mac's TakePhase.name).",
+  "can_retry": [
+    {"failure": "app-unreachable", "kept": "audio", "can_retry": true},
+    {"failure": "wrong-password", "kept": "audio", "can_retry": true},
+    {"failure": "worker-offline", "kept": "audio", "can_retry": true},
+    {"failure": "http-error", "kept": "audio", "can_retry": true},
+    {"failure": "translate-failed", "kept": "transcript", "can_retry": true},
+    {"failure": "typing-failed", "kept": "text", "can_retry": true},
+    {"failure": "app-unreachable", "kept": "none", "can_retry": false},
+    {"failure": "nothing-heard", "kept": "none", "can_retry": false},
+    {"failure": "dictionary-echo", "kept": "transcript", "can_retry": false},
+    {"failure": "recorder-failed", "kept": "none", "can_retry": false},
+    {"failure": "done-pasted", "kept": "none", "can_retry": false}
+  ],
+  "offer_about": "B2: after Settings saved new values, does the pill offer \"Settings changed — Retry the last take?\" (only when APP_URL or PASSWORD changed AND a retryable take exists).",
+  "offer": [
+    {"changed": {"PASSWORD": "new pass"}, "can_retry": true, "offer": true},
+    {"changed": {"APP_URL": "http://127.0.0.1:9000"}, "can_retry": true, "offer": true},
+    {"changed": {"MODEL": "large-v3-turbo"}, "can_retry": true, "offer": false},
+    {"changed": {"PASSWORD": "new pass"}, "can_retry": false, "offer": false},
+    {"changed": {}, "can_retry": true, "offer": false}
+  ]
+}

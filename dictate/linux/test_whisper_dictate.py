@@ -1275,6 +1275,9 @@ class HoldHost:
     def _take_mode(self) -> str:
         return "dictate"
 
+    def _drop_retry_cleanup(self):           # GS-6: no Retry clean-up runs in these hosts
+        pass
+
     def start_take(self, mode: str = "dictate"):
         self.started.append(mode)
         self.state = self.start_state
@@ -1366,6 +1369,7 @@ class FakeEngine:
         self._elapsed = elapsed
         self.wav_path = "/nonexistent/take.wav"       # wav_meter treats a missing file as silence
         self.limit_polls = 0
+        self.state = "transcribing"                    # the engine's own state (GS-6: never cleaning here)
 
     def limit_hit(self) -> bool:
         self.limit_polls += 1
@@ -1517,7 +1521,7 @@ def tick_host(app, pill=None, engine=None, silence=None, state: str = "listening
 def bubble_host(app, show_mic_bubble: bool = True, no_pill: bool = False, state: str = "idle"):
     """A DictateApp stand-in for the bubble decisions: the real helpers, a fake pill window."""
     pill = FakePill()
-    host = SimpleNamespace(pill=pill, no_pill=no_pill, state=state,
+    host = SimpleNamespace(pill=pill, no_pill=no_pill, state=state, engine=None,
                            _ticker=None, _idle_watch=None, _pill_born_at=0.0, _repair_at=0.0,
                            _quitting=False,
                            _hide_at=0.0, _hide_total=0.0, _pinned=False, notes=[],
@@ -7052,14 +7056,20 @@ class HoldAppTests(unittest.TestCase):
         self.assertIn("input", state["reason"])
         self.assertIsNone(app.listener)
 
-    def test_an_unusable_chord_is_reported_instead_of_starting(self):
+    def test_an_unusable_chord_falls_back_to_the_default(self):
+        # GS-6 (coordinator, 30 Oct, like the Mac): a value Linux cannot listen for — a typo, or a #59 single key
+        # such as `RightMeta` before L12 — is read as the default chord, and the log says why.
         app = self.make_app()
-        self.write_shortcuts(dictate="Meta+Hyper")
-        app._watch_shortcuts()
-        state = self.listener_state()
-        self.assertEqual(state["state"], "failed")
-        self.assertIn("not usable", state["reason"])
-        self.assertEqual(FakeEvdevListener.instances, [])
+        core._LOGGED_ONCE.clear()
+        for value in ("Meta+Hyper", "RightMeta"):
+            with self.subTest(value=value):
+                FakeEvdevListener.instances.clear()
+                self.write_shortcuts(dictate=value, translate="Ctrl+Alt+T")
+                app._listener_wanted = None
+                app._watch_shortcuts()
+                self.assertEqual(FakeEvdevListener.instances[-1].bindings["dictate"], ("Meta", "Alt", "D"))
+        log = open(core.log_path(), encoding="utf-8").read()
+        self.assertIn("RightMeta is refused (not a shortcut this Linux app can use yet)", log)
 
     def test_a_missing_module_leaves_a_toggle(self):
         app = self.make_app()
@@ -7760,6 +7770,1323 @@ class ListenerProbeTests(unittest.TestCase):
                 mock.patch.object(sys, "stderr", io.StringIO()):
             self.assertEqual(self.app.main([APP_FILE, "--listener-probe"]), core.EXIT_OK)
         self.assertEqual(called["bindings"]["dictate"], ("Ctrl", "F9"))
+
+
+# --------------------------------------------------------------------------- GS-6: clean-up, Retry B, clipboard
+def quiet(*_a, **_k):
+    return None
+
+
+class CleanupClientTests(SandboxCase):
+    """POST /v1/text/cleanup against the fake app (never a model, never a provider key)."""
+
+    def test_cleaned_request_shape_and_auth(self):
+        with core.FakeApp() as fake:
+            config = self.make_config(fake.url, password="s3cret")
+            result = core.cleanup_text(config, "um so we meet", "standard", "ar", 20)
+            self.assertEqual((result.kind, result.text, result.model),
+                             ("cleaned", "[cleaned] um so we meet", "fake-text-2b"))
+            request = fake.last_request
+            self.assertEqual(request["path"], "/v1/text/cleanup")
+            self.assertEqual(request["headers"].get("authorization"), "Bearer s3cret")
+            self.assertEqual(json.loads(request["body"]),
+                             {"text": "um so we meet", "style": "standard", "language": "ar", "timeout_sec": 20})
+
+    def test_auto_language_is_not_sent_and_bad_values_are_normalised(self):
+        body = json.loads(core.cleanup_body("x", "Casual", "auto", 999))
+        self.assertEqual(body, {"text": "x", "style": "light", "timeout_sec": 120})
+
+    def test_http_failures_fall_back(self):
+        for code, payload, kind, fallback in (
+                (502, {"error": "Couldn't clean up — LM Studio isn't answering", "code": "model_failed"},
+                 "fallback", "failed"),
+                (409, {"error": "No text model", "code": "no_text_model"}, "fallback", "no-text-model"),
+                (504, {"error": "too slow", "code": "timeout"}, "fallback", "too-slow"),
+                (422, {"error": "echo", "code": "dictionary_echo"}, "dictionary-echo", ""),
+                (401, {"error": {"message": "invalid password"}}, "fallback", "failed")):
+            with self.subTest(code=code), core.FakeApp(cleanup_code=code, cleanup_payload=payload) as fake:
+                result = core.cleanup_text(self.make_config(fake.url), "words", "light", None, 15)
+                self.assertEqual((result.kind, result.fallback), (kind, fallback))
+
+    def test_unreachable_app_is_a_failure_not_a_crash(self):
+        config = self.make_config(core.closed_port_url())
+        result = core.cleanup_text(config, "words", "light", None, 15)
+        self.assertEqual((result.kind, result.fallback, result.reason),
+                         ("fallback", "failed", "the app didn't answer"))
+
+    def test_the_client_deadline_wins_and_the_late_answer_is_ignored(self):
+        with core.FakeApp(cleanup_delay=1.5) as fake:
+            config = self.make_config(fake.url)
+            started = time.monotonic()
+            result = core.cleanup_text(config, "words", "light", None, 3, deadline=0.3)
+            self.assertLess(time.monotonic() - started, 1.2)
+            self.assertEqual((result.kind, result.fallback), ("fallback", "too-slow"))
+
+    def test_default_wait_is_the_timeout_plus_two_seconds(self):
+        call = core.CleanupCall(core.Config(), "x", "light", None, 15)
+        self.assertEqual(call.wait_seconds, 17.0)
+
+    def test_stop_returns_at_once(self):
+        gate = threading.Event()
+
+        def slow(_config, _body, _wait):
+            gate.wait(5)
+            return core.CleanupResult("cleaned", text="late")
+
+        call = core.CleanupCall(core.Config(), "x", "light", None, 15, request=slow)
+        threading.Timer(0.1, lambda: call.stop("as-spoken")).start()
+        started = time.monotonic()
+        self.assertEqual(call.wait().kind, "as-spoken")
+        self.assertLess(time.monotonic() - started, 2.0)
+        gate.set()
+        self.assertFalse(call.stop("dropped"))        # already ended: the late answer changes nothing
+
+    def test_a_client_bug_never_loses_the_take(self):
+        def broken(*_a):
+            raise RuntimeError("boom")
+        result = core.CleanupCall(core.Config(), "x", "light", None, 15, request=broken).wait()
+        self.assertEqual((result.kind, result.fallback), ("fallback", "failed"))
+
+    def test_translate_sends_the_style_only_when_asked(self):
+        with core.FakeApp(translated="texte") as fake:
+            config = self.make_config(fake.url)
+            core.translate_text(config, "hello", "fr")
+            self.assertNotIn("style", json.loads(fake.last_request["body"]))
+            core.translate_text(config, "hello", "fr", style="Formal")
+            self.assertEqual(json.loads(fake.last_request["body"])["style"], "formal")
+
+    def test_text_model_and_gpu_helpers(self):
+        self.assertEqual(core.text_model_status_from({"source": "cloud"}), {"state": "cloud"})
+        self.assertEqual(core.text_model_status_from({"source": "lmstudio", "ready": True, "model": "m-2b"}),
+                         {"state": "ready", "model": "m-2b", "source": "LM Studio"})
+        self.assertEqual(core.text_model_status_from({"source": "builtin", "ready": True,
+                                                      "builtin": {"model": "mlx-1"}})["model"], "mlx-1")
+        self.assertEqual(core.text_model_status_from({"ready": False, "reason": "off"}),
+                         {"state": "no-model", "reason": "off"})
+        config = self.make_config(core.closed_port_url())
+        self.assertEqual(core.text_model_status(config)["state"], "unknown")
+        self.assertIsNone(core.gpu_policy(config))
+        self.assertEqual(core.set_gpu_policy(config, "smart"), "failed")
+        with self.assertRaises(ValueError):
+            core.set_gpu_policy(config, "sometimes")
+
+
+class CleanupEngineTests(SandboxCase):
+    """The take with clean-up on: states, As spoken, Retry clean-up (copies), never the text in the log."""
+
+    def engine(self, config, mode="dictate", **kwargs):
+        lines = []
+        engine = core.TakeEngine(config, mode=mode, notifier=quiet,
+                                 logger=lambda msg, **_kw: lines.append(str(msg)), **kwargs)
+        return engine, lines
+
+    def test_on_cleaned_end_to_end(self):
+        with core.FakeApp(text="um so we meet tuesday") as fake:
+            config = self.make_config(fake.url, password="pw-123", language="en")
+            config.cleanup = "on"
+            engine, lines = self.engine(config)
+            self.assertIsNone(engine.start())
+            result = engine.deliver(engine.finish())
+            self.assertEqual(engine.history, ["listening", "transcribing", "cleaning-up", "typing", "done-typed"])
+            self.assertTrue(result.cleaned)
+            self.assertEqual(result.cleanup_model, "fake-text-2b")
+            self.assertEqual(self.read(self.box.typed), "[cleaned] um so we meet tuesday")
+            self.assertEqual(json.loads(fake.last_request["body"])["language"], "en")
+            joined = "\n".join(lines)
+            if os.path.exists(core.log_path()):
+                joined += self.read(core.log_path())
+            self.assertIn("cleaned (light", joined)
+            self.assertNotIn("tuesday", joined)
+            self.assertNotIn("pw-123", joined)
+
+    def test_failed_cleanup_types_as_spoken_and_offers_retry(self):
+        with core.FakeApp(text="um so", cleanup_code=502,
+                          cleanup_payload={"error": "Couldn't clean up — LM Studio isn't answering"}) as fake:
+            config = self.make_config(fake.url)
+            config.cleanup = "on"
+            engine, _ = self.engine(config)
+            engine.start()
+            result = engine.deliver(engine.finish())
+            self.assertEqual(result.outcome, "done-typed-raw")
+            self.assertEqual((result.fallback, result.fallback_reason), ("failed", "LM Studio isn't answering"))
+            self.assertTrue(engine.can_retry_cleanup)
+            self.assertEqual(self.read(self.box.typed), "um so")
+            # Retry clean-up: the app works now; the cleaned text is COPIED, never typed again.
+            fake.cleanup_code, fake.cleanup_payload = 200, None
+            retried = engine.retry_cleanup()
+            self.assertEqual(retried.outcome, "cleaned-copy")
+            done = engine.complete_cleanup_copy(retried, True)
+            self.assertEqual(done.outcome, "done-cleaned-copied")
+            self.assertEqual(engine.history, ["cleaning-up", "done-cleaned-copied"])
+            self.assertEqual(self.read(self.box.typed), "um so")
+            self.assertFalse(engine.can_retry_cleanup)
+
+    def test_retry_cleanup_failure_and_refused_clipboard_stay_as_spoken(self):
+        with core.FakeApp(text="um so", cleanup_code=504, cleanup_payload={"code": "timeout"}) as fake:
+            config = self.make_config(fake.url)
+            config.cleanup = "on"
+            engine, _ = self.engine(config)
+            engine.start()
+            engine.deliver(engine.finish())
+            fake.cleanup_code, fake.cleanup_payload = 409, {"code": "no_text_model"}
+            again = engine.retry_cleanup()
+            self.assertEqual((again.outcome, again.fallback), ("done-typed-raw", "no-text-model"))
+            self.assertTrue(engine.can_retry_cleanup)
+            fake.cleanup_code, fake.cleanup_payload = 200, None
+            refused = engine.complete_cleanup_copy(engine.retry_cleanup(), False)
+            self.assertEqual((refused.outcome, refused.fallback_reason),
+                             ("done-typed-raw", "the clipboard refused the cleaned text"))
+
+    def test_as_spoken_pastes_now_and_ignores_the_late_answer(self):
+        with core.FakeApp(text="um so", cleanup_delay=3.0) as fake:
+            config = self.make_config(fake.url)
+            config.cleanup = "on"
+            engine, _ = self.engine(config)
+            engine.start()
+            box = {}
+            worker = threading.Thread(target=lambda: box.setdefault("r", engine.finish()))
+            worker.start()
+            deadline = time.monotonic() + 5
+            while engine.state != "cleaning-up" and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertFalse(engine.cancel_retry_cleanup())     # not a retry: only As spoken ends it
+            self.assertTrue(engine.paste_as_spoken())
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
+            result = engine.deliver(box["r"])
+            self.assertEqual((result.outcome, result.fallback, result.cleaned), ("done-typed", "", False))
+            self.assertEqual(self.read(self.box.typed), "um so")
+            self.assertFalse(engine.paste_as_spoken())
+
+    def test_a_new_take_drops_a_retry_cleanup(self):
+        engine, _ = self.engine(core.Config())
+        engine.state, engine.kept_raw = "done-pasted-raw", "um so"
+        gate = threading.Event()
+        engine._cleanup_request = lambda *_a: (gate.wait(5), core.CleanupResult("cleaned", text="x"))[1]
+        box = {}
+        worker = threading.Thread(target=lambda: box.setdefault("r", engine.retry_cleanup(engine.config)))
+        worker.start()
+        deadline = time.monotonic() + 5
+        while engine.state != "cleaning-up" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(engine.paste_as_spoken())           # nothing to paste: the text is already typed
+        self.assertTrue(engine.cancel_retry_cleanup())
+        self.assertEqual(engine.state, "done-pasted-raw")
+        worker.join(2)
+        self.assertEqual(box["r"].outcome, "dropped")
+        gate.set()
+
+    def test_the_echo_guard_is_on_even_with_cleanup_off(self):
+        vocab = {"on": True, "budget": 550, "terms": [{"term": t, "enabled": True}
+                                                      for t in ("SABIC", "Aramco", "Riyadh")]}
+        with core.FakeApp(text="SABIC, Aramco, Riyadh", vocabulary=vocab) as fake:
+            engine, _ = self.engine(self.make_config(fake.url))
+            engine.start()
+            result = engine.deliver(engine.finish())
+            self.assertEqual(result.outcome, "dictionary-echo")
+            self.assertEqual(result.exit_code, core.EXIT_NOTHING)
+            self.assertEqual(result.transcript, "SABIC, Aramco, Riyadh")
+            self.assertEqual(self.read(self.box.typed), "")
+            self.assertFalse(any(r["path"].endswith("/text/cleanup") for r in fake.requests))
+
+    def test_other_targets_ride_the_style_and_skipped_cleans_in_the_target_language(self):
+        with core.FakeApp(text="bonjour", translated="hello there") as fake:
+            config = self.make_config(fake.url, translate_target="fr")
+            config.cleanup = "on"
+            engine, _ = self.engine(config, mode="translate")
+            engine.start()
+            result = engine.deliver(engine.finish())
+            self.assertTrue(result.cleaned)
+            self.assertEqual(engine.history, ["listening", "transcribing", "translating", "typing", "done-typed"])
+            sent = json.loads([r for r in fake.requests if r["path"].endswith("/text/translate")][-1]["body"])
+            self.assertEqual(sent["style"], "light")
+        with core.FakeApp(text="bonjour", translate_skipped=True) as fake:
+            config = self.make_config(fake.url, translate_target="fr")
+            config.cleanup = "on"
+            engine, _ = self.engine(config, mode="translate")
+            engine.start()
+            engine.deliver(engine.finish())
+            self.assertIn("cleaning-up", engine.history)
+            body = json.loads([r for r in fake.requests if r["path"].endswith("/text/cleanup")][-1]["body"])
+            self.assertEqual(body["language"], "fr")
+
+
+class RetryBTests(SandboxCase):
+    """Owner 55b option B: a retry posts with the CURRENT password/address; the take stays frozen."""
+
+    def test_retry_uses_the_current_password_and_keeps_the_language(self):
+        with core.FakeApp(code=401) as fake:
+            config = self.make_config(fake.url, password="old", language="ar")
+            engine = core.TakeEngine(config, notifier=quiet, logger=quiet)
+            engine.start()
+            failed = engine.finish()
+            self.assertEqual(failed.outcome, "wrong-password")
+            self.assertTrue(engine.can_retry)
+            # The owner fixes the password in Settings (and changes the language: not for this take).
+            fixed = core.Config.load()
+            fixed.password, fixed.language = "new", "en"
+            fixed.save()
+            self.assertTrue(engine.retry_offer(fixed))
+            fake.code = 200
+            result = engine.retry()
+            self.assertEqual(result.outcome, "text")
+            posted = [r for r in fake.requests if r["path"] == "/v1/audio/transcriptions"][-1]
+            self.assertEqual(posted["headers"].get("authorization"), "Bearer new")
+            self.assertIn(b'name="language"\r\n\r\nar', posted["body"])
+            self.assertFalse(engine.can_retry)
+
+    def test_retry_after_a_failed_paste_pastes_the_kept_text(self):
+        with core.FakeApp(text="ready words") as fake:
+            engine = core.TakeEngine(self.make_config(fake.url), notifier=quiet, logger=quiet)
+            engine.start()
+            text = engine.finish()
+            failed = engine.complete_delivery(text, None)
+            self.assertEqual(failed.outcome, "typing-failed")
+            self.assertTrue(engine.can_retry)
+            before = len(fake.requests)
+            again = engine.retry()
+            self.assertEqual((again.outcome, again.text), ("text", "ready words"))
+            self.assertEqual(len(fake.requests), before)           # nothing re-sent
+            self.assertEqual(engine.deliver(again).outcome, "done-typed")
+
+
+class FakeClipboard:
+    def __init__(self, content="owner's words"):
+        self.content = content
+        self.restored = []
+
+    def snapshot(self):
+        return None if self.content is None else core.ClipboardSnapshot([("text/plain", self.content.encode())])
+
+    def text(self):
+        return self.content
+
+    def restore(self, snap):
+        self.restored.append(snap)
+        self.content = snap.entries[0][1].decode() if snap.entries else ""
+        return True
+
+
+class ClipboardKeeperTests(SandboxCase):
+    def keeper(self, clip):
+        timers = []
+        keeper = core.ClipboardKeeper(clip, logger=quiet, schedule=lambda secs, fn: timers.append(fn) or fn)
+        return keeper, timers
+
+    def test_restores_the_owners_clipboard_after_a_paste(self):
+        clip = FakeClipboard()
+        keeper, timers = self.keeper(clip)
+        keeper.prepare()
+        clip.content = "dictated"                     # our text went on the clipboard and was pasted
+        keeper.pasted("dictated")
+        timers[-1]()
+        self.assertEqual(clip.content, "owner's words")
+
+    def test_never_restores_over_a_newer_copy(self):
+        clip = FakeClipboard()
+        keeper, timers = self.keeper(clip)
+        keeper.prepare()
+        clip.content = "dictated"
+        keeper.pasted("dictated")
+        clip.content = "the owner copied this meanwhile"
+        timers[-1]()
+        self.assertEqual(clip.restored, [])
+
+    def test_left_for_a_manual_paste_is_not_restored(self):
+        clip = FakeClipboard()
+        keeper, timers = self.keeper(clip)
+        keeper.prepare()
+        keeper.left()
+        keeper.pasted("dictated")                     # nothing prepared any more: no restore scheduled
+        self.assertEqual(timers, [])
+
+    def test_a_paste_while_a_restore_is_pending_keeps_the_owners_snapshot(self):
+        clip = FakeClipboard()
+        keeper, timers = self.keeper(clip)
+        keeper.prepare()
+        clip.content = "first"
+        keeper.pasted("first")
+        keeper.prepare()                              # second take before the 0.4 s: still ours
+        clip.content = "second"
+        keeper.pasted("second")
+        timers[0]()                                   # the old timer is stale
+        self.assertEqual(clip.restored, [])
+        timers[-1]()
+        self.assertEqual(clip.content, "owner's words")
+
+    def test_cancel_drops_a_pending_restore(self):
+        clip = FakeClipboard()
+        keeper, timers = self.keeper(clip)
+        keeper.prepare()
+        clip.content = "dictated"
+        keeper.pasted("dictated")
+        keeper.cancel()
+        timers[-1]()
+        self.assertEqual(clip.restored, [])
+
+    def test_an_unreadable_clipboard_is_never_restored(self):
+        clip = FakeClipboard(content=None)
+        keeper, timers = self.keeper(clip)
+        keeper.prepare()
+        keeper.pasted("dictated")
+        self.assertEqual(timers, [])
+
+    def test_type_text_paths(self):
+        # wtype typed it: the clipboard was never touched, nothing is restored.
+        clip = FakeClipboard()
+        keeper, timers = self.keeper(clip)
+        self.assertEqual(core.type_text("hello", keeper=keeper, logger=quiet), "typed")
+        self.assertEqual((timers, clip.restored), ([], []))
+        # No typer: the clipboard path with an xdotool Ctrl+V -> restore later.
+        os.unlink(os.path.join(self.box.bin, "wtype"))
+        with mock.patch.object(core, "_xdotool", return_value="/usr/bin/xdotool"), \
+                mock.patch.object(core, "_run_typer", return_value=(True, "")):
+            how = core.type_text("héllo", clipboard=lambda t: setattr(clip, "content", t) or True,
+                                 keeper=keeper, logger=quiet)
+        self.assertEqual(how, "pasted")
+        timers[-1]()
+        self.assertEqual(clip.content, "owner's words")
+
+    def test_portal_paths(self):
+        clip = FakeClipboard()
+        keeper, timers = self.keeper(clip)
+        keeper.prepare()                              # the GUI prepares before its own clipboard write
+        clip.content = "words"
+        self.assertEqual(core.portal_deliver("words", lambda _p: "pasted", copied="Gtk", keeper=keeper,
+                                             logger=quiet), "portal-pasted")
+        timers[-1]()
+        self.assertEqual(clip.content, "owner's words")
+        keeper.prepare()
+        clip.content = "words"
+        self.assertEqual(core.portal_deliver("words", lambda _p: "denied", copied="Gtk", keeper=keeper,
+                                             logger=quiet), "portal-denied")
+        self.assertEqual(len(timers), 1)              # denied: the text stays for the owner's Ctrl+V
+
+    def test_system_clipboard_commands(self):
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append((argv, kwargs.get("input")))
+            out = {"--list-types": b"text/html\ntext/plain;charset=utf-8\nimage/png\n"}.get(argv[-1], b"data")
+            return SimpleNamespace(returncode=0, stdout=out)
+
+        clip = core.SystemClipboard(run=run, which=lambda n: "/usr/bin/" + n,
+                                    environ={"WAYLAND_DISPLAY": "wayland-0"})
+        snap = clip.snapshot()
+        self.assertEqual(snap.entries, [("text/plain;charset=utf-8", b"data")])
+        self.assertTrue(clip.restore(snap))
+        self.assertEqual(calls[-1], (["wl-copy", "--type", "text/plain;charset=utf-8"], b"data"))
+        self.assertTrue(clip.restore(core.ClipboardSnapshot([])))
+        self.assertEqual(calls[-1][0], ["wl-copy", "--clear"])
+        none = core.SystemClipboard(run=run, which=lambda n: None, environ={})
+        self.assertIsNone(none.snapshot())
+        self.assertFalse(none.restore(snap))
+        self.assertEqual(core.preserved_type(["image/png", "text/uri-list"]), "image/png")
+        self.assertIsNone(core.preserved_type([]))
+
+    def test_restore_clipboard_is_read_but_never_written(self):
+        os.makedirs(os.path.dirname(core.config_path()), exist_ok=True)
+        with open(core.config_path(), "w", encoding="utf-8") as f:
+            f.write("APP_URL=http://127.0.0.1:8010\nRESTORE_CLIPBOARD=off\n")
+        os.chmod(core.config_path(), 0o600)
+        config = core.Config.load()
+        self.assertFalse(config.restore_clipboard)
+        config.save()
+        self.assertEqual(self.read(core.config_path()).count("RESTORE_CLIPBOARD"), 1)
+        config.save(os.path.join(self.box.root, "fresh.conf"))
+        self.assertNotIn("RESTORE_CLIPBOARD", self.read(os.path.join(self.box.root, "fresh.conf")))
+        self.assertTrue(core.Config().restore_clipboard)
+
+
+class RefusalReadTests(SandboxCase):
+    def test_a_refused_chord_is_logged_once(self):
+        path = os.path.join(self.box.root, "shortcuts.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"mode": "hold", "chords": {"dictate": "Ctrl+C", "translate": "Meta+Alt+T"}}, f)
+        core._LOGGED_ONCE.clear()
+        for _ in range(3):
+            self.assertEqual(core.read_shortcuts_state(path)["chords"]["dictate"], "Meta+Alt+D")
+        self.assertEqual(self.read(core.log_path()).count("is refused"), 1)
+
+
+class CleanupPillTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import gi                                    # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("PyGObject is not installed — the GUI helpers need GTK3")
+        cls.app = app_module()
+
+    def test_58d_strings(self):
+        app = self.app
+        m = app.pill_model("cleaning-up", phase_seconds=2.4, text_model="google/gemma-4-26b-a4b-qat")
+        self.assertEqual((m.line1, m.line2, m.action), ("Cleaning up…", "00:02 · gemma-4-26b", "As spoken"))
+        m = app.pill_model("cleaning-up", cleanup_retry=True)
+        self.assertEqual((m.line2, m.action), ("Retrying · text model", None))
+        m = app.pill_model("done-pasted", cleaned=True, text="So we meet.")
+        self.assertEqual((m.line1, m.action), ("Done · cleaned up", "Copy"))
+        self.assertEqual(app.pill_model("done-pasted", text="x").line1, "Done · pasted")
+        m = app.pill_model("done-pasted-raw", fallback="too-slow")
+        self.assertEqual((m.line1, m.line2, m.action), ("Pasted as spoken", "Clean-up took too long", "Retry"))
+        m = app.pill_model("done-copied-raw", fallback="failed", fallback_reason="lM Studio isn't answering")
+        self.assertEqual((m.line1, m.line2), ("Copied as spoken", "LM Studio isn't answering"))
+        m = app.pill_model("done-typed-raw", fallback="no-text-model")
+        self.assertEqual((m.line2, m.action), ("No text model — set one in Wording", "Set Up"))
+        m = app.pill_model("done-cleaned-copied")
+        self.assertEqual((m.line1, m.line2), ("Cleaned text copied", "Press Ctrl+V to use it"))
+        m = app.pill_model("dictionary-echo")
+        self.assertEqual((m.line1, m.line2, m.action, m.tone),
+                         ("Didn't paste", "That sounded like your dictionary list", "Copy", "error"))
+        self.assertEqual(app.short_model("qwen3.5-2b"), "qwen3.5-2b")
+        self.assertEqual(app.short_model("plain"), "plain")
+        self.assertEqual(app.tray_status("cleaning-up"), "transcribing")
+        self.assertEqual(app.tray_labels("cleaning-up")["header"], "Whisper Dictate · Cleaning up…")
+        self.assertEqual(app.tray_status("dictionary-echo"), "error")
+        self.assertIn("cleaning-up", app.LIVE_STATES)
+
+    def host(self, state, engine=None):
+        app = self.app
+        calls = []
+        host = SimpleNamespace(state=state, engine=engine, _cleanup_retry=False, calls=calls,
+                               config=core.Config(app_url="http://127.0.0.1:8010"))
+        for name in ("stop_take", "copy_last", "open_settings", "retry_take", "open_wording",
+                     "retry_cleanup_take", "paste_as_spoken"):
+            setattr(host, name, (lambda n: lambda *a, **k: calls.append(n))(name))
+        host.pill_model = lambda: app.pill_model(state, fallback="too-slow")
+        host._log = quiet
+        return host
+
+    def test_pill_actions(self):
+        app = self.app
+        for state, expected in (("cleaning-up", "paste_as_spoken"), ("done-pasted-raw", "retry_cleanup_take"),
+                                ("app-unreachable", "retry_take"), ("dictionary-echo", "copy_last")):
+            with self.subTest(state=state):
+                host = self.host(state)
+                host._pinned, host._hide_at, host.pill = False, 0.0, None
+                app.DictateApp.pill_action(host)
+                self.assertEqual(host.calls, [expected])
+
+    def test_a_new_press_drops_a_retry_cleanup(self):
+        engine = SimpleNamespace(cancel_retry_cleanup=lambda: True, state="done-pasted-raw")
+        host = self.host("cleaning-up", engine)
+        host._cleanup_retry = True
+        self.app.DictateApp._drop_retry_cleanup(host)
+        self.assertEqual((host.state, host._cleanup_retry), ("done-pasted-raw", False))
+
+    def test_a_dropped_retry_answer_is_ignored(self):
+        engine = object()
+        host = self.host("idle", engine)
+        host._apply_result = lambda r: host.calls.append("applied")
+        self.app.DictateApp._retry_cleanup_done(host, engine, core.Result("dropped"))
+        self.app.DictateApp._retry_cleanup_done(host, object(), core.Result("cleaned-copy"))
+        self.assertEqual(host.calls, [])
+
+
+# --------------------------------------------------------------------------- GS-6 QA (independent verification)
+QA_SPOKEN = "um so we uh we meet tuesday"
+QA_PASSWORD = "qa-pw-4471"
+
+
+class GS6QABase(SandboxCase):
+    """A take through the real engine + core.log (so `secret=` scrubbing is what is checked), against FakeApp."""
+
+    def setUp(self):
+        super().setUp()
+        core._LOGGED_ONCE.clear()
+
+    def log_text(self) -> str:
+        return self.read(core.log_path()) if os.path.exists(core.log_path()) else ""
+
+    def assert_clean_log(self, *secrets):
+        text = self.log_text()
+        for secret in secrets:
+            if secret:
+                self.assertNotIn(secret, text)
+
+    def take(self, fake, *, mode="dictate", deliver=True, **engine_kwargs):
+        engine = core.TakeEngine(core.Config.load(), mode=mode, notifier=quiet, logger=core.log, **engine_kwargs)
+        self.assertIsNone(engine.start())
+        result = engine.finish()
+        if deliver:
+            result = engine.deliver(result)
+        return engine, result
+
+    def cleanup_requests(self, fake):
+        return [r for r in fake.requests if r["path"] == core.CLEANUP_PATH]
+
+
+class GS6QAOutcomeTests(GS6QABase):
+    """Every clean-up answer, end to end: what is typed, the state, the reason, and a clean log."""
+
+    MATRIX = (
+        # name, status, payload, outcome, typed, fallback, reason
+        ("cleaned", 200, None, "done-typed", "[cleaned] " + QA_SPOKEN, "", ""),
+        ("guard", 200, {"text": QA_SPOKEN, "cleaned": False, "reason": "guard:length"},
+         "done-typed", QA_SPOKEN, "", ""),
+        ("504", 504, {"error": "Clean-up took longer than 15 s", "code": "timeout"},
+         "done-typed-raw", QA_SPOKEN, "too-slow", ""),
+        ("409", 409, {"error": "No text model is configured", "code": "no_text_model"},
+         "done-typed-raw", QA_SPOKEN, "no-text-model", ""),
+        ("502", 502, {"error": "Couldn't clean up — LM Studio isn't answering", "code": "model_failed"},
+         "done-typed-raw", QA_SPOKEN, "failed", "LM Studio isn't answering"),
+        ("401", 401, {"error": {"message": "invalid password"}},
+         "done-typed-raw", QA_SPOKEN, "failed", "the app rejected the password"),
+        ("404", 404, {"detail": "Not Found"},
+         "done-typed-raw", QA_SPOKEN, "failed", "this app build has no clean-up yet"),
+        ("422 bad_style", 422, {"error": "unsupported style: x", "code": "bad_style"},
+         "done-typed-raw", QA_SPOKEN, "failed", "unsupported style: x"),
+        ("200 without text", 200, {"cleaned": True},
+         "done-typed-raw", QA_SPOKEN, "failed", "the app returned no text"),
+        ("422 dictionary_echo", 422, {"error": "Heard only your dictionary words", "code": "dictionary_echo"},
+         "dictionary-echo", "", "", ""),
+    )
+
+    def test_outcome_matrix(self):
+        for name, status, payload, outcome, typed, fallback, reason in self.MATRIX:
+            with self.subTest(answer=name):
+                open(self.box.typed, "w").close()
+                with core.FakeApp(text=QA_SPOKEN, cleanup_code=status, cleanup_payload=payload) as fake:
+                    self.make_config(fake.url, password=QA_PASSWORD, language="en")
+                    conf = core.Config.load()
+                    conf.cleanup = "on"
+                    conf.save()
+                    engine, result = self.take(fake)
+                    self.assertEqual(result.outcome, outcome)
+                    self.assertEqual(self.read(self.box.typed), typed)
+                    self.assertEqual((result.fallback, result.fallback_reason), (fallback, reason))
+                    self.assertEqual(len(self.cleanup_requests(fake)), 1)
+                    self.assertEqual(engine.history[:3], ["listening", "transcribing", "cleaning-up"])
+                    self.assertEqual(engine.can_retry_cleanup, outcome.endswith("-raw"))
+                    if outcome == "dictionary-echo":
+                        self.assertEqual(result.exit_code, core.EXIT_NOTHING)
+                        self.assertEqual(result.transcript, QA_SPOKEN)       # Copy still has the words
+                        self.assertFalse(engine.can_retry)
+                    self.assert_clean_log(QA_SPOKEN, "[cleaned]", QA_PASSWORD)
+
+    def test_network_error_after_the_transcript_is_as_spoken(self):
+        closed = core.closed_port_url()
+
+        def unreachable(config, body, wait):
+            return core._cleanup_request(dataclasses_replace(config, app_url=closed), body, wait)
+
+        with core.FakeApp(text=QA_SPOKEN) as fake:
+            self.make_config(fake.url, password=QA_PASSWORD)
+            conf = core.Config.load()
+            conf.cleanup = "on"
+            conf.save()
+            engine, result = self.take(fake, cleanup_request=unreachable)
+            self.assertEqual((result.outcome, result.fallback, result.fallback_reason),
+                             ("done-typed-raw", "failed", "the app didn't answer"))
+            self.assertEqual(self.read(self.box.typed), QA_SPOKEN)
+            self.assert_clean_log(QA_SPOKEN, QA_PASSWORD)
+
+    def test_client_deadline_then_the_late_answer_changes_nothing(self):
+        with core.FakeApp(text=QA_SPOKEN, cleanup_delay=1.2) as fake:
+            self.make_config(fake.url)
+            conf = core.Config.load()
+            conf.cleanup = "on"
+            conf.save()
+            started = time.monotonic()
+            engine, result = self.take(fake, cleanup_deadline=0.3)
+            self.assertLess(time.monotonic() - started, 1.1)
+            self.assertEqual((result.outcome, result.fallback), ("done-typed-raw", "too-slow"))
+            history = list(engine.history)
+            time.sleep(1.4)                                  # the cleaned answer arrives now: ignored
+            self.assertEqual(engine.state, "done-typed-raw")
+            self.assertEqual(engine.history, history)
+            self.assertEqual(self.read(self.box.typed), QA_SPOKEN)   # typed once, as spoken
+
+    def test_the_wait_is_the_configured_timeout_plus_two_seconds(self):
+        for raw, sent, wait in (("30", 30, 32.0), ("600", 120, 122.0), ("1", 3, 5.0), ("soon", 15, 17.0)):
+            with self.subTest(timeout=raw), core.FakeApp(text=QA_SPOKEN) as fake:
+                seen = []
+
+                def record(config, body, w):
+                    seen.append((json.loads(body), w))
+                    return core.CleanupResult("cleaned", text="ok")
+
+                self.make_config(fake.url)
+                with open(core.config_path(), "a", encoding="utf-8") as f:
+                    f.write(f"CLEANUP=on\nCLEANUP_TIMEOUT_SEC={raw}\n")
+                engine, _ = self.take(fake, cleanup_request=record)
+                self.assertEqual(seen[0][0]["timeout_sec"], sent)
+                self.assertEqual(seen[0][1], wait)
+                self.assertEqual(core.CleanupCall(engine.config, "x", "light", None, raw).wait_seconds, wait)
+
+    def test_as_spoken_is_refused_outside_a_running_cleanup(self):
+        engine = core.TakeEngine(core.Config(), notifier=quiet, logger=quiet)
+        for state in ("idle", "listening", "transcribing", "done-typed-raw"):
+            engine.state = state
+            self.assertFalse(engine.paste_as_spoken())
+
+
+def dataclasses_replace(obj, **changes):
+    import dataclasses
+    return dataclasses.replace(obj, **changes)
+
+
+class GS6QARetryTests(GS6QABase):
+    """Retry B: the CURRENT address/password from dictate.conf; language, mode, target and style stay frozen."""
+
+    def edit_conf(self, **changes):
+        conf = core.Config.load()
+        for key, value in changes.items():
+            setattr(conf, key, value)
+        conf.save()
+
+    def test_retry_cleanup_uses_the_current_password_and_the_frozen_style_and_language(self):
+        with core.FakeApp(text=QA_SPOKEN, cleanup_code=401,
+                          cleanup_payload={"error": {"message": "invalid password"}}) as fake:
+            self.make_config(fake.url, password="old-pw", language="ar")
+            self.edit_conf(cleanup="on", cleanup_style="formal")
+            engine, result = self.take(fake)
+            self.assertEqual((result.outcome, result.fallback_reason),
+                             ("done-typed-raw", "the app rejected the password"))
+            self.edit_conf(password="new-pw", language="en", cleanup_style="light")
+            fake.cleanup_code, fake.cleanup_payload = 200, None
+            retried = engine.retry_cleanup()                     # re-reads dictate.conf itself
+            self.assertEqual(retried.outcome, "cleaned-copy")
+            last = self.cleanup_requests(fake)[-1]
+            self.assertEqual(last["headers"].get("authorization"), "Bearer new-pw")
+            body = json.loads(last["body"])
+            self.assertEqual((body["style"], body["language"]), ("formal", "ar"))
+            self.assertEqual(self.read(self.box.typed), QA_SPOKEN)   # copied, never typed twice
+            self.assert_clean_log(QA_SPOKEN, "old-pw", "new-pw")
+
+    def test_retry_translate_uses_the_current_password_and_the_frozen_target(self):
+        with core.FakeApp(text="bonjour", translate_code=503,
+                          translate_payload={"error": "translation failed"}) as fake:
+            self.make_config(fake.url, password="old-pw", translate_target="fr", language="ar")
+            engine, result = self.take(fake, mode="translate", deliver=False)
+            self.assertEqual(result.outcome, "translate-failed")
+            self.assertTrue(engine.can_retry)
+            self.edit_conf(password="new-pw", translate_target="de", language="en")
+            self.assertTrue(engine.retry_offer(core.Config.load()))
+            fake.translate_code = 200
+            again = engine.retry_translate()
+            self.assertEqual(again.outcome, "text")
+            sent = [r for r in fake.requests if r["path"] == core.TEXT_TRANSLATE_PATH][-1]
+            self.assertEqual(sent["headers"].get("authorization"), "Bearer new-pw")
+            body = json.loads(sent["body"])
+            self.assertEqual((body["target"], body.get("source")), ("fr", "ar"))
+
+    def test_audio_retry_keeps_the_frozen_cleanup_style_and_mode(self):
+        with core.FakeApp(text=QA_SPOKEN, code=401) as fake:
+            self.make_config(fake.url, password="old-pw", language="ar")
+            self.edit_conf(cleanup="on", cleanup_style="formal")
+            engine, result = self.take(fake, deliver=False)
+            self.assertEqual(result.outcome, "wrong-password")
+            self.edit_conf(password="new-pw", cleanup="off", cleanup_style="light", language="en")
+            fake.code = 200
+            again = engine.retry()
+            self.assertEqual(again.outcome, "text")
+            self.assertTrue(again.cleaned)                       # CLEANUP stays the take's (on)
+            self.assertIn("cleaning-up", engine.history)
+            body = json.loads(self.cleanup_requests(fake)[-1]["body"])
+            self.assertEqual((body["style"], body["language"]), ("formal", "ar"))
+            self.assertEqual(self.cleanup_requests(fake)[-1]["headers"].get("authorization"), "Bearer new-pw")
+
+    def test_without_a_dictate_conf_the_retry_keeps_the_takes_connection(self):
+        with core.FakeApp(text=QA_SPOKEN, code=503,
+                          payload={"error": {"message": "worker offline"}}) as fake:
+            self.make_config(fake.url, password="old-pw")
+            engine, result = self.take(fake, deliver=False)
+            self.assertTrue(engine.can_retry)
+            os.unlink(core.config_path())
+            fake.code, fake.payload = 200, None
+            engine.retry()
+            posted = [r for r in fake.requests if r["path"] == "/v1/audio/transcriptions"][-1]
+            self.assertEqual(posted["headers"].get("authorization"), "Bearer old-pw")
+
+    def test_a_failed_paste_retry_pastes_the_cleaned_text_without_a_new_call(self):
+        with core.FakeApp(text=QA_SPOKEN) as fake:
+            self.make_config(fake.url)
+            self.edit_conf(cleanup="on")
+            engine, ready = self.take(fake, deliver=False)
+            self.assertTrue(ready.cleaned)
+            failed = engine.complete_delivery(ready, None)
+            self.assertEqual(failed.outcome, "typing-failed")
+            self.assertTrue(engine.can_retry)
+            before = len(fake.requests)
+            again = engine.retry()
+            self.assertEqual((again.text, again.cleaned), ("[cleaned] " + QA_SPOKEN, True))
+            self.assertEqual(len(fake.requests), before)
+            done = engine.deliver(again)
+            self.assertEqual(done.outcome, "done-typed")
+            self.assertFalse(engine.can_retry)
+
+    def test_a_dropped_retry_cleanup_can_be_retried_again(self):
+        engine = core.TakeEngine(core.Config(), notifier=quiet, logger=quiet)
+        engine.state, engine.kept_raw = "done-typed-raw", QA_SPOKEN
+        gate = threading.Event()
+        engine._cleanup_request = lambda *_a: (gate.wait(5), core.CleanupResult("cleaned", text="late"))[1]
+        box = {}
+        worker = threading.Thread(target=lambda: box.setdefault("r", engine.retry_cleanup(engine.config)))
+        worker.start()
+        deadline = time.monotonic() + 5
+        while engine.state != "cleaning-up" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        while engine._call is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(engine.cancel_retry_cleanup())
+        worker.join(2)
+        gate.set()
+        self.assertEqual(box["r"].outcome, "dropped")
+        self.assertEqual(engine.state, "done-typed-raw")
+        self.assertTrue(engine.can_retry_cleanup)                # the kept text is still there
+        self.assertEqual(engine.kept_raw, QA_SPOKEN)
+
+
+class GS6QAEchoTests(GS6QABase):
+    VOCAB = {"on": True, "budget": 550,
+             "terms": [{"term": t, "enabled": True} for t in ("SABIC", "Nawaf Al-Harbi", "Aramco", "Riyadh")]}
+
+    def test_the_echo_guard_covers_the_translate_target_path(self):
+        with core.FakeApp(text="SABIC، Aramco، Riyadh", vocabulary=self.VOCAB) as fake:
+            self.make_config(fake.url, translate_target="fr")
+            engine, result = self.take(fake, mode="translate")
+            self.assertEqual(result.outcome, "dictionary-echo")
+            self.assertEqual(self.read(self.box.typed), "")
+            self.assertFalse([r for r in fake.requests if r["path"] == core.TEXT_TRANSLATE_PATH])
+
+    def test_the_echo_guard_covers_an_audio_retry(self):
+        with core.FakeApp(text="SABIC, Nawaf Al-Harbi, Aramco", vocabulary=self.VOCAB, code=503,
+                          payload={"error": {"message": "worker offline"}}) as fake:
+            self.make_config(fake.url)
+            engine, result = self.take(fake, deliver=False)
+            self.assertTrue(engine.can_retry)
+            fake.code, fake.payload = 200, None
+            again = engine.retry()
+            self.assertEqual(again.outcome, "dictionary-echo")
+            self.assertEqual(engine.deliver(again).outcome, "dictionary-echo")
+            self.assertEqual(self.read(self.box.typed), "")
+            self.assertFalse(engine.can_retry)
+            self.assert_clean_log("SABIC, Nawaf")
+
+    def test_ordinary_dictation_naming_the_terms_is_typed(self):
+        spoken = "I met Nawaf Al-Harbi from SABIC and Aramco in Riyadh, then flew home"
+        with core.FakeApp(text=spoken, vocabulary=self.VOCAB) as fake:
+            self.make_config(fake.url)
+            _engine, result = self.take(fake)
+            self.assertEqual(result.outcome, "done-typed")
+            self.assertEqual(self.read(self.box.typed), spoken)
+
+
+class GS6QAConfigTests(GS6QABase):
+    def test_timeout_edges_follow_python_float(self):
+        for raw, expected in (("1e3", 120), ("-5", 3), ("nan", 15), (" 20 ", 20), ("1_000", 120),
+                              ("0x10", 15), ("infinity", 15), ("2.5", 3), ("3.5", 4), (None, 15), ("", 15)):
+            with self.subTest(raw=raw):
+                self.assertEqual(core.parse_cleanup_timeout(raw), expected)
+
+    def test_load_then_save_writes_the_normalised_spelling_and_keeps_other_keys(self):
+        os.makedirs(os.path.dirname(core.config_path()), exist_ok=True)
+        with open(core.config_path(), "w", encoding="utf-8") as f:
+            f.write("APP_URL=http://127.0.0.1:8010\nCLEANUP=' Translate-Only '\nCLEANUP_STYLE=FORMAL\n"
+                    "CLEANUP_TIMEOUT_SEC=2.5\nCUSTOM_THING=\"keep me\"\n")
+        os.chmod(core.config_path(), 0o600)
+        conf = core.Config.load()
+        self.assertEqual((conf.cleanup, conf.cleanup_style, conf.cleanup_timeout_sec), ("translate-only", "formal", 3))
+        conf.save()
+        raw = self.read(core.config_path())
+        for line in ("CLEANUP=translate-only", "CLEANUP_STYLE=formal", "CLEANUP_TIMEOUT_SEC=3",
+                     'CUSTOM_THING="keep me"'):
+            self.assertIn(line, raw)
+        self.assertNotIn("RESTORE_CLIPBOARD", raw)               # read only: never written by Linux
+
+    def test_cleanup_applies_matrix(self):
+        for mode, take, expected in (("on", "dictate", True), ("on", "translate", True),
+                                     ("translate-only", "dictate", False), ("translate-only", "translate", True),
+                                     ("off", "translate", False), ("garbage", "translate", False)):
+            self.assertEqual(core.cleanup_applies(mode, take), expected, (mode, take))
+
+
+class GS6QAShortcutReadTests(GS6QABase):
+    def write_state(self, chords, **extra):
+        path = core.shortcuts_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(dict({"mode": "hold", "chords": chords}, **extra), f)
+
+    def test_a_refused_chord_is_logged_once_across_polls(self):
+        self.write_state({"dictate": "Ctrl+V", "translate": "Meta+Alt+T"})
+        for _ in range(5):
+            state = core.read_shortcuts_state()
+        self.assertEqual(state["chords"], {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"})
+        self.assertEqual(self.log_text().count("dictate shortcut Ctrl+V is refused"), 1)
+
+    def test_both_refused_get_both_defaults(self):
+        self.write_state({"dictate": "Shift+D", "translate": "Ctrl+C"})
+        self.assertEqual(core.read_shortcuts_state()["chords"],
+                         {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"})
+
+    def test_a_default_taken_by_the_other_key_in_another_spelling_is_dropped(self):
+        self.write_state({"dictate": "Shift+D", "translate": "alt+meta+d"})
+        self.assertEqual(core.read_shortcuts_state()["chords"], {"translate": "alt+meta+d"})
+
+    def test_f_keys_and_print_keep_any_modifier(self):
+        for chord in ("Shift+F8", "Ctrl+Shift+F5", "Meta+F12", "Shift+Print", "F8"):
+            with self.subTest(chord=chord):
+                core._LOGGED_ONCE.clear()
+                self.write_state({"dictate": chord, "translate": "Meta+Alt+T"})
+                self.assertEqual(core.read_shortcuts_state()["chords"]["dictate"], chord)
+                self.assertNotIn("refused", self.log_text())
+
+    def test_every_refusal_vector_is_refused_on_reading_too(self):
+        with open(os.path.join(HERE, "..", "testdata", "chords.json"), encoding="utf-8") as f:
+            vectors = json.load(f)["refusals"]
+        for case in vectors:
+            if case["linux"] is None:
+                continue
+            with self.subTest(chord=case["text"]):
+                self.write_state({"dictate": case["text"], "translate": "Meta+Alt+T"})
+                self.assertEqual(core.read_shortcuts_state()["chords"]["dictate"], "Meta+Alt+D")
+
+
+class GS6QAClipboardTests(GS6QABase):
+    def test_the_default_delays_are_1_0_and_1_5_seconds(self):
+        # Review W4 (fix round): longer than the Mac's 0.4 s on purpose — a Linux Ctrl+V lands later.
+        seen = []
+        clip = FakeClipboard()
+        keeper = core.ClipboardKeeper(clip, logger=quiet, schedule=lambda secs, fn: seen.append(secs) or fn)
+        keeper.prepare()
+        clip.content = "dictated"
+        keeper.pasted("dictated")
+        keeper.prepare()
+        keeper.pasted("dictated", portal=True)
+        self.assertEqual(seen, [1.0, 1.5])
+        self.assertEqual((core.CLIPBOARD_RESTORE_DELAY, core.CLIPBOARD_RESTORE_DELAY_PORTAL), (1.0, 1.5))
+
+    def test_a_real_timer_restores_and_logs_no_contents(self):
+        lines = []
+        clip = FakeClipboard(content="owner secret clipboard")
+        keeper = core.ClipboardKeeper(clip, logger=lambda m, **_k: lines.append(str(m)), delay=0.05)
+        keeper.prepare()
+        clip.content = "dictated words"
+        keeper.pasted("dictated words")
+        deadline = time.monotonic() + 2
+        while clip.content != "owner secret clipboard" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(clip.content, "owner secret clipboard")
+        # a changed clipboard and a failed restore log no contents either
+        keeper.prepare()
+        clip.content = "dictated words"
+        keeper.pasted("dictated words")
+        clip.content = "a newer copy"
+        time.sleep(0.2)
+        self.assertEqual(clip.content, "a newer copy")
+        clip.restore = lambda snap: False
+        keeper.prepare()
+        clip.content = "dictated words"
+        keeper.pasted("dictated words")
+        time.sleep(0.2)
+        joined = "\n".join(lines)
+        self.assertIn("clipboard restored", joined)
+        self.assertIn("changed meanwhile", joined)
+        self.assertIn("could not restore", joined)
+        for secret in ("owner secret", "dictated words", "a newer copy"):
+            self.assertNotIn(secret, joined)
+
+    def test_restore_off_means_the_gui_builds_engines_without_a_keeper(self):
+        try:
+            import gi                                    # noqa: F401
+        except ImportError:
+            self.skipTest("PyGObject is not installed — the GUI helpers need GTK3")
+        app = app_module()
+        keeper = core.ClipboardKeeper(FakeClipboard(), logger=quiet)
+        for flag, expected in ((True, keeper), (False, None)):
+            host = SimpleNamespace(config=core.Config(app_url="http://127.0.0.1:8010", restore_clipboard=flag),
+                                   keeper=keeper, _log=quiet, _notify=quiet, _clipboard_set=lambda t: True)
+            engine = app.DictateApp._new_engine(host, "dictate")
+            self.assertIs(engine.keeper, expected)
+
+
+class GS6QARealRecordingTests(GS6QABase):
+    """QA_RECORDINGS=dir of 16 kHz WAVs (converted from ~/Downloads in Docker; never committed). Each one goes through
+    the real engine as the recorder's output, against FakeApp (no model, no key): the upload is the recording byte
+    for byte, clean-up on and off, and the log never holds the sample transcript or the password."""
+
+    def recordings(self):
+        folder = os.environ.get("QA_RECORDINGS", "")
+        found = sorted(os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(".wav")) if folder and \
+            os.path.isdir(folder) else []
+        if not found:
+            self.skipTest("QA_RECORDINGS not set (a real-recording run is manual)")
+        return found
+
+    def install_recorder(self, wav):
+        stub = os.path.join(self.box.bin, "pw-record")
+        with open(stub, "w", encoding="utf-8") as f:
+            f.write("#!/usr/bin/env python3\nimport shutil, signal, sys, time\n"
+                    "out = [a for a in sys.argv[1:] if not a.startswith('-')][-1]\n"
+                    f"shutil.copyfile({wav!r}, out)\n"
+                    "signal.signal(signal.SIGINT, lambda *_: sys.exit(0))\n"
+                    "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+                    "while True:\n    time.sleep(0.05)\n")
+        os.chmod(stub, 0o755)
+
+    def test_real_recordings_through_the_core(self):
+        for wav in self.recordings():
+            with open(wav, "rb") as f:
+                audio = f.read()
+            for cleanup, status in (("off", 200), ("on", 200), ("on", 504), ("on", 409)):
+                with self.subTest(wav=os.path.basename(wav), cleanup=cleanup, status=status):
+                    open(self.box.typed, "w").close()
+                    self.install_recorder(wav)
+                    with core.FakeApp(text=QA_SPOKEN, cleanup_code=status,
+                                      cleanup_payload=None if status == 200 else {"code": "x"}) as fake:
+                        self.make_config(fake.url, password=QA_PASSWORD)
+                        with open(core.config_path(), "a", encoding="utf-8") as f:
+                            f.write(f"CLEANUP={cleanup}\n")
+                        engine, result = self.take(fake)
+                        posted = [r for r in fake.requests if r["path"] == "/v1/audio/transcriptions"][-1]
+                        self.assertIn(audio, posted["body"])           # the recording, byte for byte
+                        expected = ("[cleaned] " + QA_SPOKEN) if (cleanup, status) == ("on", 200) else QA_SPOKEN
+                        self.assertEqual(self.read(self.box.typed), expected)
+                        raw = cleanup == "on" and status != 200
+                        self.assertEqual(result.outcome, "done-typed-raw" if raw else "done-typed")
+                        self.assertFalse(os.path.exists(engine.wav_path))   # the take is cleaned up
+                        self.assert_clean_log(QA_SPOKEN, QA_PASSWORD)
+
+
+# --------------------------------------------------------------------------- GS-6 QA repros (fixed in the fix round)
+# Moved verbatim from test_gs6_qa_bugs.py (QA-1, QA-3, QA-4): each failed before its fix.
+WAYLAND = {"WAYLAND_DISPLAY": "wayland-0"}
+
+
+def qa_which(name):
+    return "/usr/bin/" + name
+
+
+class QADone:
+    def __init__(self, code=0, out=b""):
+        self.returncode, self.stdout = code, out
+
+
+class QAFakeWl:
+    """wl-paste / wl-copy as `SystemClipboard(run=...)` sees them. `hang` = calls that time out (owner not answering)."""
+
+    def __init__(self, content=b"owner's words", hang=()):
+        self.content, self.hang, self.calls = content, set(hang), []
+
+    def __call__(self, argv, **kw):
+        self.calls.append(list(argv))
+        key = " ".join(argv[:2])
+        if key in self.hang:
+            raise subprocess.TimeoutExpired(argv, core.CLIPBOARD_TOOL_TIMEOUT)
+        if argv[:2] == ["wl-paste", "--list-types"]:
+            return QADone(0, b"text/plain;charset=utf-8\n")
+        if argv[0] == "wl-paste":
+            return QADone(0, self.content)
+        if argv[:2] == ["wl-copy", "--clear"]:
+            self.content = b""
+            return QADone(0)
+        if argv[0] == "wl-copy":
+            self.content = kw.get("input", b"")
+            return QADone(0)
+        return QADone(1)
+
+
+class GS6QAClipboardReadFailureTests(unittest.TestCase):
+    """BUG QA-1: a clipboard that could not be READ (wl-paste timed out or failed) is taken for an EMPTY clipboard,
+    so after the paste the keeper 'restores' emptiness (`wl-copy --clear`) instead of leaving the clipboard alone."""
+
+    def test_a_read_timeout_is_not_an_empty_clipboard(self):
+        clip = core.SystemClipboard(run=QAFakeWl(hang={"wl-paste --list-types"}), which=qa_which, environ=WAYLAND)
+        self.assertIsNone(clip.snapshot(), "a timed-out read must mean 'unknown' (None), not 'empty' ([])")
+
+    def test_an_unreadable_clipboard_is_never_cleared_after_a_paste(self):
+        wl = QAFakeWl(hang={"wl-paste --list-types"})
+        clip = core.SystemClipboard(run=wl, which=qa_which, environ=WAYLAND)
+        timers = []
+        keeper = core.ClipboardKeeper(clip, logger=lambda *_a, **_k: None,
+                                      schedule=lambda secs, fn: timers.append(fn) or fn)
+        keeper.prepare()                                  # the owner's clipboard does not answer in 2 s
+        wl.hang.clear()
+        wl.content = b"dictated words"                    # our text went on and was pasted
+        keeper.pasted("dictated words")
+        for fire in timers:
+            fire()
+        self.assertNotIn(["wl-copy", "--clear"], wl.calls, "the clipboard was cleared")
+        self.assertEqual(wl.content, b"dictated words")
+
+
+class GS6QACleanupCallTests(unittest.TestCase):
+    """BUG QA-2 (low): `CleanupCall.stop()` before `wait()` still sends the request (a text-model call nobody reads)."""
+
+    def test_a_call_stopped_before_it_started_sends_nothing(self):
+        sent = []
+
+        def request(_config, body, _wait):
+            sent.append(body)
+            return core.CleanupResult("cleaned", text="late")
+
+        call = core.CleanupCall(core.Config(), "words", "light", None, 15, request=request)
+        self.assertTrue(call.stop("as-spoken"))
+        self.assertEqual(call.wait().kind, "as-spoken")
+        time.sleep(0.2)
+        self.assertEqual(sent, [], "a stopped clean-up still POSTed /v1/text/cleanup")
+
+
+class GS6QAAsSpokenWindowTests(unittest.TestCase):
+    """BUG QA-3 (low): between `_transition('cleaning-up')` and the CleanupCall being created, As spoken (and a new
+    press dropping a Retry clean-up) returns False and is lost — the pill already shows the button."""
+
+    def test_as_spoken_right_after_cleaning_up_appears_is_not_lost(self):
+        engine = core.TakeEngine(core.Config(), notifier=lambda *a, **k: None, logger=lambda *a, **k: None)
+        gate, entered = threading.Event(), threading.Event()
+        original = engine._cleanup_call
+
+        def slow_cleanup_call(text, language):
+            entered.set()
+            gate.wait(2)                                   # the GUI ticker sees `cleaning-up` here
+            return original(text, language)
+
+        engine._cleanup_call = slow_cleanup_call
+        engine._cleanup_request = lambda *_a: (time.sleep(1.0), core.CleanupResult("cleaned", text="cleaned"))[1]
+        box = {}
+        worker = threading.Thread(target=lambda: box.setdefault("r", engine._clean_up("spoken", None, 0.0)))
+        worker.start()
+        entered.wait(2)
+        self.assertEqual(engine.state, "cleaning-up")
+        pressed = engine.paste_as_spoken()
+        gate.set()
+        worker.join(3)
+        self.assertTrue(pressed, "As spoken was pressed while the pill showed it, and was ignored")
+        self.assertEqual(box["r"].text, "spoken")
+
+
+
+
+class GS6FixRoundTests(SandboxCase):
+    """Fix round (coordinator, 30 Oct): review W1–W6, S1–S3, the QA cosmetics."""
+
+    def test_w1_any_unreadable_answer_is_unknown_never_empty(self):
+        for code in (1, -1):
+            run = lambda argv, **kw: SimpleNamespace(returncode=code, stdout=b"")      # noqa: E731
+            clip = core.SystemClipboard(run=run, which=qa_which, environ=WAYLAND)
+            self.assertIsNone(clip.types())
+            self.assertIsNone(clip.snapshot())
+            self.assertIsNone(clip.text())
+
+        def oserror(argv, **kw):
+            raise OSError("gone")
+        self.assertIsNone(core.SystemClipboard(run=oserror, which=qa_which, environ=WAYLAND).snapshot())
+
+    def test_w3_a_password_manager_entry_is_never_read_or_restored(self):
+        wl = QAFakeWl()
+        wl_types = lambda argv, **kw: (QADone(0, b"text/plain\nx-kde-passwordManagerHint\n")   # noqa: E731
+                                       if argv[:2] == ["wl-paste", "--list-types"] else wl(argv, **kw))
+        clip = core.SystemClipboard(run=wl_types, which=qa_which, environ=WAYLAND)
+        snap = clip.snapshot()
+        self.assertTrue(snap.private)
+        self.assertNotIn(["wl-paste", "--no-newline", "--type", "text/plain"], wl.calls)
+        lines, timers = [], []
+        keeper = core.ClipboardKeeper(clip, logger=lambda m, **_k: lines.append(m),
+                                      schedule=lambda secs, fn: timers.append(fn) or fn)
+        keeper.prepare()
+        keeper.pasted("dictated")
+        self.assertEqual(timers, [])
+        self.assertIn("paste: not restoring a password-manager entry", lines)
+
+    def test_main_thread_guard_takes_no_snapshot_on_the_main_thread(self):
+        clip = FakeClipboard()
+        reads = []
+        clip.snapshot = lambda: reads.append(1) or core.ClipboardSnapshot([("text/plain", b"x")])
+        timers = []
+        keeper = core.ClipboardKeeper(clip, logger=quiet, main_thread_guard=True,
+                                      schedule=lambda secs, fn: timers.append(fn) or fn)
+        keeper.prepare()                          # this test runs on the main thread
+        keeper.pasted("dictated")
+        self.assertEqual((reads, timers), ([], []))
+        worker = threading.Thread(target=keeper.prepare)
+        worker.start()
+        worker.join(2)
+        self.assertEqual(reads, [1])              # off the main thread it reads as usual
+        keeper.prepare()                          # already prepared by the worker: kept, no read here
+        clip.content = "dictated"
+        keeper.pasted("dictated")
+        self.assertEqual(len(timers), 1)
+
+    def test_s3_a_new_paste_while_the_clipboard_is_read_wins(self):
+        clip = FakeClipboard()
+        timers = []
+        keeper = core.ClipboardKeeper(clip, logger=quiet, schedule=lambda secs, fn: timers.append(fn) or fn)
+        keeper.prepare()
+        clip.content = "first"
+        keeper.pasted("first")
+        original_text = clip.text
+
+        def text_then_new_paste():
+            clip.text = original_text
+            keeper.prepare()                      # a second take starts while the first restore reads
+            return original_text()
+        clip.text = text_then_new_paste
+        timers[0]()
+        self.assertEqual(clip.restored, [])       # the first restore stood down
+
+    def test_w5_a_stale_failed_wav_is_never_sent(self):
+        os.makedirs(core.state_dir(), exist_ok=True)
+        with open(core.failed_wav_path(), "wb") as f:
+            f.write(b"RIFF" + b"\0" * 4000)      # left by another take / an older run
+        with core.FakeApp() as fake:
+            engine = core.TakeEngine(self.make_config(fake.url), notifier=quiet, logger=quiet)
+            engine.state = "app-unreachable"
+            self.assertFalse(engine.can_retry)
+            self.assertIsNone(engine.retry())
+            self.assertFalse(any(r["method"] == "POST" for r in fake.requests))
+
+    def test_w5_a_kept_text_retry_deletes_the_failed_wav(self):
+        with core.FakeApp(text="ready words") as fake:
+            engine = core.TakeEngine(self.make_config(fake.url), notifier=quiet, logger=quiet)
+            engine.start()
+            text = engine.finish()
+            engine.complete_delivery(text, None)          # typing-failed: the WAV is kept too
+            self.assertTrue(os.path.exists(core.failed_wav_path()))
+            done = engine.deliver(engine.retry())
+            self.assertEqual(done.outcome, "done-typed")
+            self.assertFalse(os.path.exists(core.failed_wav_path()))
+            self.assertIsNone(engine.retry())             # nothing left to re-send
+
+    def test_w5_a_retry_that_fails_again_can_be_retried(self):
+        with core.FakeApp(code=503, payload={"error": {"message": "worker offline"}}) as fake:
+            engine = core.TakeEngine(self.make_config(fake.url), notifier=quiet, logger=quiet)
+            engine.start()
+            self.assertEqual(engine.finish().outcome, "worker-offline")
+            self.assertEqual(engine.retry().outcome, "worker-offline")
+            self.assertTrue(engine.can_retry)
+            fake.code, fake.payload = 200, None
+            self.assertEqual(engine.retry().outcome, "text")
+
+    def test_s2_a_drop_that_loses_the_race_is_not_a_drop(self):
+        engine = core.TakeEngine(core.Config(), notifier=quiet, logger=quiet)
+        engine.state, engine.kept_raw = "done-pasted-raw", "spoken"
+        gate = threading.Event()
+        engine._cleanup_request = lambda *_a: (gate.wait(5), core.CleanupResult("cleaned", text="clean"))[1]
+        box = {}
+        worker = threading.Thread(target=lambda: box.setdefault("r", engine.retry_cleanup(engine.config)))
+        worker.start()
+        deadline = time.monotonic() + 5
+        while engine._call is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        call = engine._call
+        gate.set()
+        call._done.wait(2)                         # the answer won
+        self.assertFalse(engine.cancel_retry_cleanup())
+        worker.join(2)
+        self.assertEqual(box["r"].outcome, "cleaned-copy")
+
+    def test_a_non_string_chord_falls_back_to_the_default(self):
+        path = os.path.join(self.box.root, "shortcuts.json")
+        for value in (5, ["Ctrl", "D"], {"key": "D"}, True):
+            with self.subTest(value=value):
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump({"mode": "hold", "chords": {"dictate": value, "translate": "Ctrl+Alt+T"}}, f)
+                self.assertEqual(core.read_shortcuts_state(path)["chords"],
+                                 {"dictate": "Meta+Alt+D", "translate": "Ctrl+Alt+T"})
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"mode": "hold", "chords": {"dictate": None, "translate": "Ctrl+Alt+T"}}, f)
+        self.assertEqual(core.read_shortcuts_state(path)["chords"], {"translate": "Ctrl+Alt+T"})
+
+
+class GS6FixRoundGuiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import gi                                    # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("PyGObject is not installed — the GUI helpers need GTK3")
+        cls.app = app_module()
+
+    def host(self, engine, state="app-unreachable"):
+        calls = []
+        host = SimpleNamespace(state=state, engine=engine, config=core.Config(app_url="http://127.0.0.1:8010"),
+                               config_error="", last_mode="dictate", calls=calls, _message="", _hide_at=0.0,
+                               _transcribe_started=0.0, _last_transcribe_second=-1, _cleanup_retry=False)
+        for name in ("_load_config", "_show_pill", "_refresh_pill", "_refresh_tray", "_start_ticker"):
+            setattr(host, name, (lambda n: lambda *a, **k: calls.append(n))(name))
+        host._log = quiet
+        host._new_engine = lambda mode: engine
+        return host
+
+    def test_qa2_retry_runs_on_a_worker_and_finishes_on_the_loop(self):
+        app = self.app
+        main = threading.current_thread()
+        seen = {}
+
+        class Engine:
+            last_transcript = ""
+
+            def retry(self, mode, current):
+                seen["thread"] = threading.current_thread()
+                seen["current"] = current
+                return core.Result("text", text="again")
+
+        engine = Engine()
+        host = self.host(engine)
+        idle = []
+        host._retry_done = lambda *a: app.DictateApp._retry_done(host, *a)
+        host._deliver_or_apply = lambda result: host.calls.append(("deliver", result.text))
+        with mock.patch.object(app.GLib, "idle_add", side_effect=lambda fn, *a: idle.append((fn, a))):
+            app.DictateApp.retry_take(host)
+            deadline = time.monotonic() + 3
+            while not idle and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.assertEqual(host.state, "transcribing")       # the pill says so while the worker runs
+        self.assertIsNot(seen["thread"], main)
+        self.assertEqual(seen["thread"].name, "dictate-post")
+        self.assertIs(seen["current"], host.config)
+        fn, args = idle[0]
+        fn(*args)
+        self.assertIn(("deliver", "again"), host.calls)
+
+    def test_qa2_a_retry_with_nothing_kept_starts_a_new_take(self):
+        app = self.app
+        engine = SimpleNamespace(last_transcript="", retry=lambda mode, current: None)
+        host = self.host(engine)
+        host.start_take = lambda mode: host.calls.append(("start", mode, host.state))
+        app.DictateApp._retry_done(host, engine, None, None)
+        self.assertIn(("start", "dictate", "idle"), host.calls)
+
+    def test_qa2_a_crashing_retry_never_leaves_the_pill_on_transcribing(self):
+        app = self.app
+
+        def boom(mode, current):
+            raise RuntimeError("x")
+        engine = SimpleNamespace(last_transcript="", retry=boom)
+        host = self.host(engine)
+        host._retry_done = lambda *a: None
+        idle = []
+        with mock.patch.object(app.GLib, "idle_add", side_effect=lambda fn, *a: idle.append(a)):
+            app.DictateApp.retry_take(host)
+            deadline = time.monotonic() + 3
+            while not idle and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.assertEqual(idle[0][1].outcome, "http-error")
+
+    def test_s1_a_crashing_retry_cleanup_still_reports_back(self):
+        app = self.app
+
+        def boom(current):
+            raise RuntimeError("x")
+        engine = SimpleNamespace(can_retry_cleanup=True, retry_cleanup=boom, state="done-pasted-raw")
+        host = self.host(engine, state="done-pasted-raw")
+        host._enter_cleaning = lambda: setattr(host, "state", "cleaning-up")
+        host._retry_cleanup_done = lambda *a: app.DictateApp._retry_cleanup_done(host, *a)
+        idle = []
+        with mock.patch.object(app.GLib, "idle_add", side_effect=lambda fn, *a: idle.append((fn, a))):
+            self.assertTrue(app.DictateApp.retry_cleanup_take(host))
+            deadline = time.monotonic() + 3
+            while not idle and time.monotonic() < deadline:
+                time.sleep(0.01)
+        fn, args = idle[0]
+        fn(*args)
+        self.assertEqual((host.state, host._cleanup_retry), ("done-pasted-raw", False))
+
+    def test_the_app_keeper_never_reads_on_the_gtk_loop(self):
+        with open(APP_FILE, encoding="utf-8") as f:
+            self.assertIn("main_thread_guard=True", f.read())
 
 
 if __name__ == "__main__":

@@ -2191,21 +2191,50 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
   designs come from the Mac.
 
 ## Ready for laptop verification
-(The Mac adds `RV-<n>` entries here, newest first, format in `docs/LAPTOP-GUIDE.md` section 5. None yet.)
+
+### RV-GS6 — Linux dictation core parity (GS-6) → laptop **L10** can start (2026-10-30)
+- Built on the Mac (`dictate/linux/dictate_core.py`, `whisper-dictate`, `dictate.sh`, `worker/dictate-install.sh`):
+  clean-up client (CLEANUP/STYLE/TIMEOUT, As spoken, Retry clean-up, paste as spoken on failure), client echo
+  guard, Retry B with the current address/password, refused shortcuts (Mac rules adapted; read → default, write →
+  refused; status `refused`), clipboard restore 1.0 s (1.5 s after a portal paste; never over a newer copy; never a
+  password-manager entry), retry off the GTK main thread, installer keeps unknown shortcuts.json keys.
+- Checks: test_whisper_dictate 484 OK, test_dictate.sh 175, shared vectors 27; QA PASS; code-reviewer committable ×2.
+- **LAPTOP REQUIRED (L10):** deploy + KDE checks — the 58d pill states (As spoken / Set Up / Retry clean-up),
+  real clipboard restore on Wayland and X11 (incl. the app owning the clipboard, portal paste), Retry with a changed
+  password, `dictate.sh` on the desktop, a live local clean-up via LM Studio, run `worker/test_dictate_install.sh`
+  natively (the 14 container failures should not appear). Then build the GTK screens per "For the laptop (30 Oct):
+  GTK parity" (58c page, #62, #61b) + the 4 capture defects.
+(The Mac adds `RV-<n>` entries here, newest first, format in `docs/LAPTOP-GUIDE.md` section 5.)
+
+### RV-1 — MW1 + MW2 → laptop L4 — DRAFT (2026-10-30, commit <pending: fill in after QA + review + push>)
+What: Wyoming listeners managed by the app (`/api/wyoming`), published by `deploy/compose.wyoming.yml`, History for
+`keep_in_history`, Throughput exclusion. The Mac proved it with fakes (fake worker, `wyoming==1.10.2` client,
+127.0.0.1 listeners in a test range); not yet against a live CUDA worker or a LAN client.
+Deploy: add to the laptop `.env`: `COMPOSE_FILE=docker-compose.yml:deploy/compose.wyoming.yml` (keep
+`WYOMING_BIND` unset = 127.0.0.1 for this check), then `docker compose up -d --build app`; worker: none.
+Check: `bash qa/laptop/verify-mw2.sh <english-command.wav> <arabic-command.wav>` (+ `QA_PASSWORD=…` if the app has a
+password). Expected: `PASS app port 9000 -> host 8010 unchanged`, `PASS wyoming ports published: 10`, two
+`listening`, `info from the host` ×2, `info languages` `['en']` / `['ar']`, `transcript … chars>0`, `history
+rows=2 done_with_audio_and_1_segment=2`, `throughput unchanged`, `logs: … leaked=0`, `RESULT PASS`. The script
+removes its listeners and QA jobs.
+Needs: deploy window (the app restarts once); the live CUDA worker up.
+Rollback: remove the `COMPOSE_FILE` line from `.env`, `git checkout <previous sha>`, `docker compose up -d --build app`.
 
 ## Bugs for the Mac
 
-### BUG-1 — translate pass-through runs before the English guard — open (2026-10-30 01:05 +04, laptop)
+### BUG-1 — translate pass-through runs before the English guard — fixed on the Mac, laptop re-test pending (2026-10-30 01:05 +04, laptop)
 Seen: Arabic clip (5.6 s) → `POST /v1/audio/translations` → 200, detected `en` p=1.00, 62 chars out, 0 Arabic-script chars (Latin transliteration); `audio_translate.translate_audio` short-circuits on `job["language"] == "en"` before `english_guard`.
 Expected: a take whose source is not English must be translated (text model → Large-v3), or at least pass the guard before the "already English" return.
 Live state: still live, harmless (nothing destructive) — but the translate chord can paste transliteration instead of English.
 Blocks: the laptop's `Meta+Alt+T` acceptance for non-English speech.
-### BUG-2 — the translate text-model branch never serves while Whisper is resident — open (2026-10-30 01:05 +04, laptop)
+Fix (Mac, 30 Oct, round 2 after QA-1/2/3): `en` is distrusted only on **positive evidence** of Arabic (`audio_translate.transliterated`: Arabizi words, `3`/`7` letters, `al-` prefixes outweighing English function words; or mostly Arabic script). Terse English ("Open Spotify") passes through as before. A distrusted take goes to the text model (an unchanged Latin echo = "already English"), and its Large-v3 backup runs with the source fixed to `ar` (the laptop showed Large-v3 auto-detects this clip as `en` too). QA-3: the backup's English is no longer lost to the filler filter on a short take, and an empty backup answer is 200 "", not 502. Tests: `app/tests/test_translate_laptop_bugs.py`, `app/tests/test_translate_laptop_bugs_qa.py`.
+### BUG-2 — the translate text-model branch never serves while Whisper is resident — fixed on the Mac, laptop re-test pending (2026-10-30 01:05 +04, laptop)
 Seen: Arabic TTS samples → 200 via `translated by Whisper large-v3 (text model unavailable)`; LM Studio log `model_load_failed / Failed to initialize the context: failed to allocate buffer for kv cache` for `lfm3-1.7b-BF16` with the GPU at 3,939 MiB (worker Large-v3 from the same take). `unload_whisper: true` and `/api/textmodel` `ready: true`, but neither app nor worker log shows an eviction before the load.
 Expected: the translate path should free Whisper (as #54 does for clean-ups) before asking LM Studio to load, or report the fallback with a reason rather than a silent "text model unavailable".
 Live state: still live; every non-English take on this 8 GB card uses Large-v3.
 Blocks: the designed "text model first" behaviour on the laptop.
-### BUG-3 (docs, not code) — the 409 code differs from the plan — open (2026-10-30)
+Root cause (Mac, 30 Oct): GPU sharing decides only for a *shared* memory domain, and "shared" was inferred from the URLs alone (`gpu_share.same_machine`): a worker registered by its LAN name/IP next to LM Studio at `host.docker.internal` is "another machine — nothing to share", so `prepare_text` returned before any decision — no unload, no event, no log (matches "no eviction logged"). Fix (round 2): (1) the host helper writes `hostname` + IPv4 `addresses` to `host.json` and `domain_for` treats a worker on one of them as "same machine (this host's own address)" — clean-up and translate both; (2) a load refused **for memory** frees Whisper and retries once, remembering per domain whether that helped (helped → shared; didn't → never again until a settings change/restart); a non-memory refusal frees nothing; (3) the note names the reason without addresses: `text model couldn't load: <reason> — translated by Whisper large-v3`. Check on the laptop with `GET /api/gpu-share` → `domain.shared` / `why` (restart the host helper once so `host.json` gains the addresses). Also: the runner's "filtered N segment(s)" log line no longer contains segment text.
+### BUG-3 (docs, not code) — the 409 code differs from the plan — fixed (2026-10-30): PARAKEET-PLAN + HANDOFF now name `409 model_not_installed`
 Seen: `grep -rn large_v3_required` → no match; the real code is `model_not_installed` (body: "Translating into English needs large-v3 (large-v3-turbo can't translate), and it isn't downloaded on …").
 Expected: HANDOFF/plan wording should name `model_not_installed`.
 Blocks: nothing (documentation accuracy).
@@ -2227,6 +2256,32 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 
 ## Mac results
 
+### MW2 — P10 S2: Wyoming listeners managed by the app (2026-10-30, BUILT, awaiting QA + review; not committed)
+- **New:** `app/src/whisper_app/wyoming_listeners.py` (ListenerStore + validation codes, WyomingManager: one lock,
+  shared connection budget, per-listener ring/counters that survive restarts, refuse rule, gateway trust only on a
+  loopback bind, self-test), `wyoming_api.py` (`/api/wyoming`, CRUD + start/stop/test, `check_origin`),
+  `deploy/compose.wyoming.yml`, `qa/laptop/verify-mw2.sh` (force-add: `qa/` is git-ignored).
+- **Changed:** `wyoming_server.py` (type/voice on ListenerConfig, `extra_allowed`, `max_conn_sec` lifetime +
+  `closed_lifetime`, ring emits `heard` + `chars`), `config.py` (WYOMING_* + APP_HOST_PORT + WYOMING_PUBLISHED, bad
+  numbers fall back), `db.py` (`wyoming_listeners` table), `jobs.py` (`create_finished`, Throughput excludes
+  `source='homeassistant'`), `services.py` (WhisperEngine + store + manager; Wyoming starts last, stops first;
+  `store_utterance_job` History hook), `main.py` (router + LAN-bind startup warning), `app/Dockerfile` (EXPOSE the
+  default range; copies the override for its test), `.env.example`, README, API-CONTRACT.
+- **No UI.** TTS rows are stored/validated but never bind (`engine_unavailable`) until MT; presets Speak EN :10314,
+  Speak AR :10316 report `available: false`.
+- **Open (owner / MW3):** measured by QA on Docker Desktop 29.9.2: with the loopback publish, the Mac's own host
+  clients (`127.0.0.1:<port>`) and `host.docker.internal` callers arrive as the container's default gateway and
+  ARE allowed by the gateway-trust rule; a container on the same bridge dialling the app's IP directly is denied.
+  With a LAN bind on a Mac, Home Assistant would also arrive as the gateway, so a per-IP allowlist cannot admit it
+  (only `allow_any` would: the `mac_peer_hidden` caveat). Serve HA from Linux (L4), where real peers are seen.
+- **Fix round (2026-10-30, after QA + review):** the override now also passes `WYOMING_BIND` / `WYOMING_PORTS` and
+  `WYOMING_PUBLISHED=1` to the container (`published` no longer parses `COMPOSE_FILE`) and covers `app-dev`; an
+  invalid `WYOMING_PORTS` shows `bad_port_range`; unknown platform = `peer_visible: false` + `peer_unknown`; PATCH
+  ignores nulls like POST; History hook honours Clear all history and leaves no WAV on cancel; counters no longer
+  dip during a restart; `[::1]` bind no longer warns; `verify-mw2.sh` cleans QA jobs in its trap and checks
+  Throughput robustly.
+- LAPTOP L4 waits for RV-1 (draft above) once QA + review pass and the commit is pushed.
+
 ### Mac reply to the laptop's L12 probe + GTK captures (2026-10-30)
 - **L12 single-key options on this laptop** (from the probe, per #62): **Right Ctrl (default)**, **Right Alt**;
   **Right Super hidden** (Plasma's launcher owns lone Meta) unless the owner rebinds it; **Fn hidden** (the kernel
@@ -2235,7 +2290,7 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 - **Add to L10** the 4 defects found while capturing: tray glyph must use the theme's symbolic colour (invisible on
   the dark panel); light-mode pill stop glyph colour hard-coded; light-mode "Stop after silence" switch contrast;
   document that a hand-started whisper-dictate (not via its unit) waits for the portal grant.
-- **BUG-1/BUG-2/BUG-3 (translate):** being fixed on the Mac now; a "Ready for laptop verification" entry follows.
+- **BUG-1/BUG-2/BUG-3 (translate):** fixed on the Mac (fakes only, uncommitted at time of writing); a "Ready for laptop verification" entry follows once committed and pushed.
 
 ### #59 — Mac single-key dictation shortcut (2026-10-30, BUILT + installed, owner test pending)
 - ▾ menu: Right ⌘ (recommended) / Fn 🌐 / Right ⌥ / Use Default; listen-only CGEventTap only while a single key is set;
@@ -2271,7 +2326,7 @@ CURRENT screenshots** of the GTK Shortcuts, Recording, Connection, Paste pages, 
 Verify on KDE: dbusmenu key column, live timer in an open tray menu, Right Super vs the launcher, Fn on this keyboard.
 
 ### Translate into English — text model first, Large-v3 backup (2026-10-30, LIVE on the Mac, **OWNER-VERIFIED** 30 Oct)
-- `/v1/audio/translations` (dictation translate key, Mac + Linux, clients unchanged): transcribe → English passes through → Wording text model (never cloud, D3) with a length-scaled deadline (30 s + 0.05 s/char, max 90 s) and guards → Whisper Large-v3 backup (hidden child job, runs next) → 409 if Large-v3 missing. One History row per take (English + `source_text`); Turbo never translates.
+- `/v1/audio/translations` (dictation translate key, Mac + Linux, clients unchanged): transcribe → English passes through → Wording text model (never cloud, D3) with a length-scaled deadline (30 s + 0.05 s/char, max 90 s) and guards → Whisper Large-v3 backup (hidden child job, runs next) → 409 `model_not_installed` if Large-v3 missing. One History row per take (English + `source_text`); Turbo never translates.
 - Checks: make test 1513 passed; qa-engineer PASS (E2E on an isolated instance with real recordings; 4 bugs fixed); code-reviewer committable ×2. Follow-ups queued: retention sweep vs held audio, auto clean-up on the source transcript, restart orphan, docs wording.
 - **LAPTOP REQUIRED:** redeploy the laptop app after pulling (`docker compose up -d --build app`), then Meta+Alt+T on Arabic speech pastes English.
 

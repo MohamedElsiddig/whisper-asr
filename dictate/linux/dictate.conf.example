@@ -43,3 +43,12 @@ PASTE_PORTAL=auto
 # The chord the app presses (it never types the transcript itself — that is what keeps Arabic
 # intact): ctrl+v (most apps) or shift+insert (some terminals and older toolkits).
 PASTE_CHORD=ctrl+v
+
+# Clean up the dictated text with the app's text model (System → Wording) before it is pasted.
+# off (default) · on (both keys) · translate-only (only the translate key). Style: light (punctuation,
+# fillers, stutters), standard (also false starts and repeats) or formal. If the text model takes longer
+# than CLEANUP_TIMEOUT_SEC (3–120 s), the words are pasted as spoken and the pill says why; Retry copies
+# the cleaned text later. A take that is only your dictionary list is never pasted, even with this off.
+CLEANUP=off
+CLEANUP_STYLE=light
+CLEANUP_TIMEOUT_SEC=15

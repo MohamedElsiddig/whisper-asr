@@ -55,5 +55,38 @@
     {"text": "Ctrl+Alt+ ", "linux": null, "mac": null},
     {"text": "", "linux": null, "mac": null},
     {"text": "   ", "linux": null, "mac": null}
+  ],
+  "refusals_about": "Owner 30 Oct (Linux parity): chords a dictation key may never be. `linux` = dictate_core.chord_refusal(parse_chord(text)) (null = allowed) — the same sentence the installer's chord_refusal prints for the chords its grammar accepts (`installer`: true = worker/test_dictate_install.sh checks it too). `mac_refused` = what the Mac's Chord.hotKeyRefusal says for the same chord (⌘ = Meta): the Mac refuses ⇧-only and ⌘/⌘⇧ + any key, Linux ⇧-only, its own paste chords and Ctrl/Meta(+Shift) + the editing letters A C F N O P Q R S T V W X Y Z. Read by dictate/linux/test_shared_vectors.py; the Mac suite can assert `mac_refused` (not wired yet). `files`: a shortcuts.json `chords` object -> what Linux listens for (a refused chord falls back to the default; a default the other key already uses is dropped).",
+  "refusals": [
+    {"text": "Shift+D", "linux": "Shift+D is how you type — add Ctrl, Alt or Meta.", "mac_refused": true, "installer": true},
+    {"text": "Shift+1", "linux": "Shift+1 is how you type — add Ctrl, Alt or Meta.", "mac_refused": true, "installer": true},
+    {"text": "Shift+Space", "linux": "Shift+Space is how you type — add Ctrl, Alt or Meta.", "mac_refused": true, "installer": false},
+    {"text": "Shift+Tab", "linux": "Shift+Tab is how you type — add Ctrl, Alt or Meta.", "mac_refused": true, "installer": false},
+    {"text": "Shift+F8", "linux": null, "mac_refused": false, "installer": true},
+    {"text": "Ctrl+V", "linux": "Ctrl+V is how Whisper Dictate pastes — pick another.", "mac_refused": false, "installer": true},
+    {"text": "Shift+Insert", "linux": "Shift+Insert is how Whisper Dictate pastes — pick another.", "mac_refused": true, "installer": false},
+    {"text": "Ctrl+C", "linux": "Ctrl+C is a standard editing shortcut — add Alt or Meta.", "mac_refused": false, "installer": true},
+    {"text": "Ctrl+Shift+Z", "linux": "Ctrl+Shift+Z is a standard editing shortcut — add Alt or Meta.", "mac_refused": false, "installer": true},
+    {"text": "Ctrl+Shift+V", "linux": "Ctrl+Shift+V is a standard editing shortcut — add Alt or Meta.", "mac_refused": false, "installer": true},
+    {"text": "Meta+C", "linux": "Meta+C is a standard editing shortcut — add Ctrl or Alt.", "mac_refused": true, "installer": true},
+    {"text": "Meta+Shift+V", "linux": "Meta+Shift+V is a standard editing shortcut — add Ctrl or Alt.", "mac_refused": true, "installer": true},
+    {"text": "Super+X", "linux": "Meta+X is a standard editing shortcut — add Ctrl or Alt.", "mac_refused": true, "installer": false},
+    {"text": "Ctrl+D", "linux": null, "mac_refused": false, "installer": true},
+    {"text": "Meta+D", "linux": null, "mac_refused": true, "installer": true},
+    {"text": "Ctrl+Alt+V", "linux": null, "mac_refused": false, "installer": true},
+    {"text": "Meta+Alt+D", "linux": null, "mac_refused": false, "installer": true},
+    {"text": "Ctrl+Meta+C", "linux": null, "mac_refused": false, "installer": true},
+    {"text": "F8", "linux": null, "mac_refused": false, "installer": true},
+    {"text": "Print", "linux": null, "mac_refused": false, "installer": true},
+    {"text": "Ctrl+Shift+F5", "linux": null, "mac_refused": false, "installer": true},
+    {"text": "Alt+V", "linux": null, "mac_refused": false, "installer": true},
+    {"text": "Ctrl+Shift+D", "linux": null, "mac_refused": false, "installer": true},
+    {"text": "Meta+1", "linux": null, "mac_refused": true, "installer": true}
+  ],
+  "refusal_files": [
+    {"chords": {"dictate": "Ctrl+V", "translate": "Meta+Alt+T"}, "linux": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}},
+    {"chords": {"dictate": "Meta+Alt+D", "translate": "Shift+T"}, "linux": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}},
+    {"chords": {"dictate": "Shift+D", "translate": "Meta+Alt+D"}, "linux": {"translate": "Meta+Alt+D"}},
+    {"chords": {"dictate": "Ctrl+Alt+D", "translate": "F8"}, "linux": {"dictate": "Ctrl+Alt+D", "translate": "F8"}}
   ]
 }

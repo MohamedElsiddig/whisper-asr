@@ -1,0 +1,157 @@
+{
+ "about": "shortcuts.json writer vectors (~/.local/state/whisper-asr/shortcuts.json, 0600, one line). Every writer owns `owned` and keeps every other top-level key it finds (the Mac's ShortcutsState.extra; worker/dictate-install.sh merge_state_extras). A #59 single key is NOT an extra: it is stored in the chord slot itself (`chords.dictate: \"RightMeta\"`, spellings in single-keys.json); until L12 Linux reads such a value as its default chord and logs why. `before` = the file (`before_text` = raw bytes: a broken or odd file has nothing to keep), `kept` = the extra keys after an installer write, `read` = what dictate_core.read_shortcuts_state returns from `before`. Read by worker/test_dictate_install.sh (the writer) and dictate/linux/test_shared_vectors.py (the reader). Sample values only.",
+ "owned": [
+  "mode",
+  "requested",
+  "chords",
+  "hold_available",
+  "written_at"
+ ],
+ "cases": [
+  {
+   "name": "another writer's keys are kept",
+   "before": {
+    "mode": "hold",
+    "requested": "hold",
+    "chords": {
+     "dictate": "Meta+Alt+D",
+     "translate": "Meta+Alt+T"
+    },
+    "hold_available": true,
+    "written_at": 1,
+    "writer": "mac-app",
+    "version": 2,
+    "future_field": {
+     "any": [
+      "shape"
+     ]
+    }
+   },
+   "kept": {
+    "writer": "mac-app",
+    "version": 2,
+    "future_field": {
+     "any": [
+      "shape"
+     ]
+    }
+   },
+   "read": {
+    "mode": "hold",
+    "chords": {
+     "dictate": "Meta+Alt+D",
+     "translate": "Meta+Alt+T"
+    }
+   }
+  },
+  {
+   "name": "only owned keys: nothing extra",
+   "before": {
+    "mode": "toggle",
+    "requested": "toggle",
+    "chords": {
+     "dictate": "Meta+Alt+D",
+     "translate": "Meta+Alt+T"
+    },
+    "hold_available": false,
+    "written_at": 1
+   },
+   "kept": {},
+   "read": {
+    "mode": "toggle",
+    "chords": {
+     "dictate": "Meta+Alt+D",
+     "translate": "Meta+Alt+T"
+    }
+   }
+  },
+  {
+   "name": "a nested mode/chord inside an extra never becomes ours",
+   "before": {
+    "other_app": {
+     "mode": "hold",
+     "dictate": "Ctrl+Alt+X"
+    },
+    "mode": "toggle",
+    "requested": "toggle",
+    "chords": {
+     "dictate": "Meta+Alt+D",
+     "translate": "Meta+Alt+T"
+    },
+    "hold_available": false,
+    "written_at": 1
+   },
+   "kept": {
+    "other_app": {
+     "mode": "hold",
+     "dictate": "Ctrl+Alt+X"
+    }
+   },
+   "read": {
+    "mode": "toggle",
+    "chords": {
+     "dictate": "Meta+Alt+D",
+     "translate": "Meta+Alt+T"
+    }
+   }
+  },
+  {
+   "name": "a #59 single key in the chord slot: Linux uses its default until L12",
+   "before": {
+    "mode": "toggle",
+    "requested": "toggle",
+    "chords": {
+     "dictate": "RightMeta",
+     "translate": "Ctrl+Alt+T"
+    },
+    "hold_available": true,
+    "written_at": 1
+   },
+   "kept": {},
+   "read": {
+    "mode": "toggle",
+    "chords": {
+     "dictate": "Meta+Alt+D",
+     "translate": "Ctrl+Alt+T"
+    }
+   }
+  },
+  {
+   "name": "Fn (Mac-only) in the chord slot: the default, never a crash",
+   "before": {
+    "mode": "hold",
+    "chords": {
+     "dictate": "Ctrl+Alt+D",
+     "translate": "Fn"
+    }
+   },
+   "kept": {},
+   "read": {
+    "mode": "hold",
+    "chords": {
+     "dictate": "Ctrl+Alt+D",
+     "translate": "Meta+Alt+T"
+    }
+   }
+  },
+  {
+   "name": "a broken file is rewritten from scratch",
+   "before_text": "{\"mode\": \"hold\", \"chords\": {",
+   "kept": {},
+   "read": {
+    "mode": "toggle",
+    "chords": {}
+   }
+  },
+  {
+   "name": "not an object",
+   "before_text": "[1, 2]",
+   "kept": {},
+   "read": {
+    "mode": "toggle",
+    "chords": {}
+   }
+  }
+ ],
+ "key_order_about": "S9 — key order matters for one reader: the installer's state_field() reads the one-line file with a GREEDY sed, so the LAST \"mode\"/\"dictate\"/… on the line wins. The installer therefore writes other writers' keys FIRST and its owned keys LAST, so a nested key inside an extra (case 3) can never shadow ours. JSON readers (dictate_core, the Mac's ShortcutsState) do not care about order. A writer that puts extras after the owned keys must not nest owned key names inside them, or the installer's own reads would see the extra's value."
+}

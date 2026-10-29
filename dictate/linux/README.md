@@ -11,7 +11,7 @@ codes:
 | Entry point | What it is |
 |---|---|
 | `whisper-dictate` | **the app** (design #42): floating pill + tray icon + settings window, GTK3 |
-| `dictate.sh` | the headless fallback for SSH, a broken Python or no display — unchanged behaviour |
+| `dictate.sh` | the headless fallback for SSH, a broken Python or no display (GS-6: + clean-up and the dictionary guard) |
 
 ## The app — `whisper-dictate`
 
@@ -224,6 +224,39 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   window instead of destroying it (the 2026-10-29 fix), and a `SILENCE_SEC=0` form round-trip. The real
   KWin geometry and the look under the owner's Plasma theme still need the desktop session;
   `whisper-dictate --self-test` additionally runs the fake-driven engine sequence from the app itself.
+
+## Clean-up, Retry and the clipboard (P8 GS-6 — parity with the Mac app)
+
+- **Clean-up** (`CLEANUP=off|on|translate-only`, `CLEANUP_STYLE=light|standard|formal`, `CLEANUP_TIMEOUT_SEC` 3–120,
+  defaults off / light / 15 — same keys and rules as the Mac, shared vectors in `dictate/testdata/cleanup.json`).
+  With it on, the transcript goes to `POST /v1/text/cleanup` (the app's System → Wording text model, never a cloud
+  one) and the client waits the timeout + 2 s. Translate into English is cleaned as English; other targets send the
+  style on `/v1/text/translate` (one model call). Any failure pastes the words **as spoken** (`done-*-raw`, the pill
+  says why); `As spoken` on the pill pastes at once while it cleans; `Retry` after "Pasted as spoken" **copies**
+  the cleaned text, never types it twice, and a new press drops it. `dictate.sh` does the same (no pill: a
+  notification), using `dictate_core.py` from next to itself or the installed copy.
+- **Dictionary guard** (always on, also with clean-up off): a transcript that is only your dictionary list is
+  never pasted (`Didn't paste`, Copy keeps the words); `dictate.sh` exits 4.
+- **Retry B** (owner 55b): Retry posts with the **current** `APP_URL`/`PASSWORD` from dictate.conf; the take's
+  language, model, mode and target stay frozen. A failed paste is retried from the kept text (nothing re-sent).
+  `TakeEngine.can_retry` / `retry_offer(new_config)` are the hooks for the tray's *Retry Last Take* and the B2
+  "Settings changed" pill (their GTK design comes first — L10). Retry runs on a worker thread like a stop, so the
+  pill shows Transcribing… / Cleaning up… (with As spoken); only the audio THIS take kept is ever re-sent.
+- **Clipboard restore** (owner, 30 Oct): when the text went in through the clipboard and a paste chord (the KDE
+  portal, or the clipboard + Ctrl+V fallback), the previous clipboard comes back 1.0 s later (1.5 s after a portal
+  press — longer than the Mac's 0.4 s because a Linux Ctrl+V reaches the app later) — only if the clipboard still
+  holds our text. A clipboard that can't be read is left alone (never cleared), a password manager's entry
+  (`x-kde-passwordManagerHint`) is never read or restored, and the clipboard is never read on the GTK loop.
+  Text left for your own Ctrl+V (Copied / portal denied) is never restored over;
+  `wtype`/`xdotool type` never touch the clipboard. `wl-paste`/`wl-copy` (Wayland) or `xclip` (X11) restore one
+  representation (text first, else an image). `RESTORE_CLIPBOARD=off` in dictate.conf turns it off (read only; the
+  GTK switch is L10). Clipboard contents are never logged.
+- **Refused shortcuts** (owner, 30 Oct): Shift+key, Ctrl+V / Shift+Insert (this app's paste chords) and Ctrl or
+  Meta (+Shift) + A C F N O P Q R S T V W X Y Z are refused by the installer, and a refused or unreadable chord in
+  `shortcuts.json` (e.g. a #59 single key before L12, or a non-string value) is read as the default and logged; the
+  installer still publishes an installed refused chord as it is, with `refused: {key: why}` in its status, and
+  replaces it with the default on the next Enable
+  (`dictate/testdata/chords.json` `refusals`). F1–F24, Print, Pause and ScrollLock stay allowed.
 
 ## Hold to talk (the shortcut's own release)
 

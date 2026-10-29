@@ -43,6 +43,9 @@ PASSWORD=
 MODEL=large-v3-turbo
 LANGUAGE=auto
 MAX_SECONDS=300
+CLEANUP=off             # GS-6 clean-up (off | on | translate-only); the rules are dictate_core.py's
+CLEANUP_STYLE=light
+CLEANUP_TIMEOUT_SEC=15
 
 REQUEST_TIMEOUT=180     # the app waits for the job, so this is a whole-transcription timeout
 
@@ -127,7 +130,8 @@ state_clear() {
   wd=$(state_get watchdog)
   # Under --stop-auto this process *is* the watchdog (see stop_recorder).
   if [ "$AUTO" != 1 ] && [ -n "${wd:-}" ]; then kill "$wd" 2>/dev/null; fi
-  rm -f "$STATE" "$WAV" "$BODY" "$RUNDIR/vocab.json" "$RUNDIR/curl.err" "$RUNDIR/rec.out"
+  rm -f "$STATE" "$WAV" "$BODY" "$RUNDIR/vocab.json" "$RUNDIR/curl.err" "$RUNDIR/rec.out" "$RUNDIR/text.txt" \
+    "$RUNDIR/cleanup.req" "$RUNDIR/cleanup.json" "$RUNDIR/cleaned.txt" "$RUNDIR/auth.h"
 }
 
 is_recorder() {  # $1 pid — guard against pid reuse after a crash
@@ -273,10 +277,19 @@ elif isinstance(e, str):
 PY
 }
 
+auth_file() {  # -> the path of a 0600 header file holding the bearer (empty when there is no password)
+  # The password never goes on a command line (`ps` shows every argv to other users); curl reads `-H @file`.
+  [ -n "$PASSWORD" ] || return 0
+  _af=$RUNDIR/auth.h
+  ( umask 077; printf 'Authorization: Bearer %s\n' "$PASSWORD" > "$_af" ) || return 0
+  printf '%s' "$_af"
+}
+
 vocabulary_prompt() {  # the saved terms, in the same shape the app would send; empty on any failure
   v=$RUNDIR/vocab.json
-  if [ -n "$PASSWORD" ]; then
-    code=$(curl -sS -m 10 -o "$v" -w '%{http_code}' -H "Authorization: Bearer $PASSWORD" \
+  a=$(auth_file)
+  if [ -n "$a" ]; then
+    code=$(curl -sS -m 10 -o "$v" -w '%{http_code}' -H "@$a" \
       "$APP_URL/api/vocabulary" 2>/dev/null)
   else
     code=$(curl -sS -m 10 -o "$v" -w '%{http_code}' "$APP_URL/api/vocabulary" 2>/dev/null)
@@ -318,8 +331,9 @@ post_audio() {  # $1 endpoint -> sets CODE to the HTTP status (000 = unreachable
   if [ -n "$PROMPT" ]; then
     set -- "$@" -F "prompt=$PROMPT"
   fi
-  if [ -n "$PASSWORD" ]; then
-    set -- "$@" -H "Authorization: Bearer $PASSWORD"
+  a=$(auth_file)
+  if [ -n "$a" ]; then
+    set -- "$@" -H "@$a"
   fi
   CODE=$(curl "$@" 2>"$RUNDIR/curl.err")
   [ -n "${CODE:-}" ] || CODE=000
@@ -337,6 +351,74 @@ type_text() {  # $1 text — 0 typed/copied, 1 nothing could
     return 0
   fi
   return 1
+}
+
+# ------------------------------------------------------------------ clean-up + dictionary guard (GS-6)
+# The rules live in dictate_core.py (shared with the app, dictate/testdata/cleanup.json): this script finds it next
+# to itself (the repo) or where the installer puts it, and only does the HTTP with curl. Without it a take is typed
+# as spoken, as before, and the log says why. Never logs the text.
+core_dir() {
+  for d in "$(dirname "$SELF")" "${XDG_DATA_HOME:-${HOME:-/tmp}/.local/share}/whisper-dictate"; do
+    [ -f "$d/dictate_core.py" ] && { printf '%s' "$d"; return 0; }
+  done
+  return 1
+}
+
+core_py() {  # code args... — run python with dictate_core imported as `c` (the text arrives in $RUNDIR/text.txt)
+  _cd=$(core_dir) || return 3
+  _pycode=$1; shift
+  python3 -I -c "import sys; sys.path.insert(0, sys.argv[1]); import dictate_core as c
+$_pycode" "$_cd" "$@" 2>/dev/null
+}
+
+is_dictionary_echo() {  # transcript -> 0 when it is only the dictionary list (always on, even with clean-up off)
+  [ -n "${PROMPT:-}" ] || return 1
+  printf '%s' "$1" > "$RUNDIR/text.txt"
+  core_py 'sys.exit(0 if c.is_vocabulary_echo(open(sys.argv[3], encoding="utf-8").read(), sys.argv[2]) else 1)' \
+    "$PROMPT" "$RUNDIR/text.txt"
+}
+
+clean_up() {  # mode transcript -> CLEAN_TEXT (what to type) and CLEAN_KIND (cleaned|guarded|dictionary-echo|fallback|skip)
+  CLEAN_TEXT=$2; CLEAN_KIND=skip; CLEAN_LINE=
+  printf '%s' "$2" > "$RUNDIR/text.txt"
+  _plan=$(core_py 'm = c.normalise_cleanup_mode(sys.argv[2])
+if not c.cleanup_applies(m, sys.argv[3]): sys.exit(1)
+lang = "en" if sys.argv[3] == "translate" else (None if sys.argv[5] in ("", "auto") else sys.argv[5])
+t = c.parse_cleanup_timeout(sys.argv[6])
+open(sys.argv[7], "wb").write(c.cleanup_body(open(sys.argv[4], encoding="utf-8").read(), sys.argv[8], lang, t))
+print(t + int(c.CLEANUP_CLIENT_SLACK))' "$CLEANUP" "$1" "$RUNDIR/text.txt" "$LANGUAGE" "$CLEANUP_TIMEOUT_SEC" \
+    "$RUNDIR/cleanup.req" "$CLEANUP_STYLE")
+  case $? in
+    0) ;;
+    3) log "clean-up: dictate_core.py not found — typing the text as spoken"; return 0 ;;
+    *) return 0 ;;
+  esac
+  set -- -sS -m "$_plan" -o "$RUNDIR/cleanup.json" -w '%{http_code}' -X POST "$APP_URL/v1/text/cleanup" \
+    -H "Content-Type: application/json" --data-binary "@$RUNDIR/cleanup.req"
+  a=$(auth_file)
+  [ -n "$a" ] && set -- "$@" -H "@$a"
+  _code=$(curl "$@" 2>"$RUNDIR/curl.err"); _rc=$?
+  [ -n "${_code:-}" ] || _code=000
+  [ -f "$RUNDIR/cleanup.json" ] || : > "$RUNDIR/cleanup.json"
+  _out=$(core_py 'code, rc = int(sys.argv[2]), int(sys.argv[3])
+if code == 0:
+    r = c.classify_cleanup_transport("timed out" if rc == 28 else "connection refused")
+else:
+    r = c.classify_cleanup(code, open(sys.argv[4], "rb").read())
+if r.kind in ("cleaned", "guarded"):
+    open(sys.argv[5], "w", encoding="utf-8").write(r.text)
+print(r.kind + "\t" + (c.cleanup_pill_line(r.fallback, r.reason) if r.kind == "fallback" else r.reason))' \
+    "$_code" "$_rc" "$RUNDIR/cleanup.json" "$RUNDIR/cleaned.txt")
+  CLEAN_KIND=${_out%%"	"*}; CLEAN_LINE=${_out#*"	"}
+  log "POST /v1/text/cleanup -> HTTP $_code ($CLEAN_KIND)"
+  case $CLEAN_KIND in
+    cleaned | guarded) CLEAN_TEXT=$(cat "$RUNDIR/cleaned.txt") ;;
+    dictionary-echo) ;;
+    *) CLEAN_KIND=fallback; [ -n "$CLEAN_LINE" ] || CLEAN_LINE="the app didn't answer"
+       log "clean-up: $CLEAN_LINE — typing the text as spoken" ;;
+  esac
+  rm -f "$RUNDIR/cleanup.req" "$RUNDIR/cleanup.json" "$RUNDIR/cleaned.txt"
+  return 0
 }
 
 keep_failed_audio() {  # the take would be lost otherwise; keep it for a manual retry
@@ -446,12 +528,26 @@ PY
     fail 4 "nothing was heard — press the key, speak, then press it again"
   fi
 
+  # GS-6: a transcript that is only the dictionary list is never typed (always on, even with clean-up off).
+  if is_dictionary_echo "$text"; then
+    state_clear
+    fail 4 "Heard only your dictionary words — nothing to paste"
+  fi
+  clean_up "$mode" "$text"
+  if [ "$CLEAN_KIND" = dictionary-echo ]; then
+    state_clear
+    fail 4 "Heard only your dictionary words — nothing to paste"
+  fi
+  text=$CLEAN_TEXT
+
   if ! type_text "$text"; then
     keep_failed_audio
     state_clear
     fail 3 "could not type the text (no wtype, and wl-copy failed) — the take is in $STATEDIR/failed.wav"
   fi
   state_clear
+  # S8: said only once the words really went in.
+  [ "$CLEAN_KIND" = fallback ] && say "Pasted as spoken — $CLEAN_LINE"
   say "Done"
   log "typed ${#text} characters"
 }

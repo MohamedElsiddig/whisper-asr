@@ -97,19 +97,37 @@ cat >"$BIN/curl" <<'EOF'
 # fake curl: logs the request, serves the fixtures. FAKE_CODE simulates the app's HTTP status,
 # 000 = connection refused. $T/vocab_fail makes GET /api/vocabulary fail.
 D=$(cd "$(dirname "$0")/.." && pwd)
+printf '%s\n' "$*" >>"$D/curl.args"     # the whole command line, as `ps` would show it
 out=
 url=
 while [ "$#" -gt 0 ]; do
   case $1 in
     -o) out=$2; shift 2; continue ;;
-    -H) printf 'HEADER %s\n' "$2" >>"$D/curl.log"; shift 2; continue ;;
+    -H) case $2 in
+          @*) while IFS= read -r h; do printf 'HEADER %s\n' "$h" >>"$D/curl.log"; done <"${2#@}"
+              printf 'HEADERFILE %s\n' "$(stat -c %a "${2#@}")" >>"$D/curl.log" ;;
+          *) printf 'HEADER %s\n' "$2" >>"$D/curl.log" ;;
+        esac
+        shift 2; continue ;;
     -F) printf 'FIELD %s\n' "$2" >>"$D/curl.log"; shift 2; continue ;;
-    -X | -m | -w) shift 2; continue ;;
+    -X | -m | -w) [ "$1" = -m ] && printf 'TIMEOUT %s\n' "$2" >>"$D/curl.log"; shift 2; continue ;;
+    --data-binary) cp "${2#@}" "$D/cleanup.sent" 2>/dev/null; shift 2; continue ;;
     http://* | https://*) url=$1; shift; continue ;;
     *) shift; continue ;;
   esac
 done
 case $url in
+  */v1/text/cleanup)
+    # GS-6: FAKE_CLEANUP = an HTTP status, 000 (connection refused) or timeout (curl exit 28).
+    printf '%s\n' "$url" >>"$D/urls.txt"
+    case ${FAKE_CLEANUP:-200} in
+      000) printf '000\n'; exit 7 ;;
+      timeout) printf '000\n'; exit 28 ;;
+    esac
+    cp "$D/cleanup_reply.json" "$out" 2>/dev/null
+    printf '%s\n' "${FAKE_CLEANUP:-200}"
+    exit 0
+    ;;
   */api/vocabulary)
     if [ -f "$D/vocab_fail" ]; then
       printf '{"error":{"message":"boom"}}' >"$out"
@@ -152,6 +170,7 @@ reset() {
   : >"$T/clipboard.txt"
   : >"$T/notify.txt"
   : >"$T/curl.log"
+  : >"$T/curl.args"
   : >"$T/urls.txt"
   : >"$T/out"
   rm -f "$T/vocab_fail"
@@ -289,6 +308,9 @@ dictate
 dictate
 expect_has "bearer header sent" "$T/curl.log" "HEADER Authorization: Bearer s3cret"
 expect_hasnt "password never logged" "$LOG" "s3cret"
+expect_hasnt "S7: the password is never on curl's command line" "$T/curl.args" "s3cret"
+expect_has "S7: the header file is 0600" "$T/curl.log" "HEADERFILE 600"
+files_left "S7: the header file is removed with the take"
 reset
 dictate
 dictate
@@ -536,6 +558,167 @@ expect "the example config sources cleanly" "$example_rc" "0"
 expect "the example carries the new defaults" "$(cat "$T/example.env")" "on|2.5|0.01|on"
 
 echo
+echo "== GS-6: clean-up off sends no clean-up request (the default)"
+reset
+dictate; dictate
+expect "off: exit 0" "$RC" "0"
+expect_count "off: no /v1/text/cleanup call" "$T/urls.txt" "/v1/text/cleanup" "0"
+expect "off: typed as transcribed" "$(cat "$T/typed.txt")" "hello from dictation"
+
+echo "== GS-6: clean-up on types the cleaned text"
+reset
+write_config CLEANUP=on CLEANUP_STYLE=Formal CLEANUP_TIMEOUT_SEC=12.5 LANGUAGE=en
+printf '%s' '{"text":"Hello from dictation.","cleaned":true,"style":"formal","model":"sample-model"}' >"$T/cleanup_reply.json"
+FAKE_CLEANUP=200; export FAKE_CLEANUP
+dictate; dictate
+expect "on: exit 0" "$RC" "0"
+expect_count "on: one clean-up call" "$T/urls.txt" "/v1/text/cleanup" "1"
+expect "on: the cleaned text is typed" "$(cat "$T/typed.txt")" "Hello from dictation."
+expect "on: the request carries style, language and the rounded timeout" \
+  "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["style"], d.get("language"), d["timeout_sec"], d["text"])' "$T/cleanup.sent")" \
+  "formal en 12 hello from dictation"
+expect_has "on: curl waits the timeout + 2 s" "$T/curl.log" "TIMEOUT 14"
+expect_hasnt "on: no text in the log" "$LOG" "Hello from dictation."
+files_left "on: nothing left in the take folder"
+
+echo "== GS-6: a failed clean-up types the text as spoken and says why"
+reset
+write_config CLEANUP=on
+printf '%s' '{"error":"Couldn'"'"'t clean up — LM Studio isn'"'"'t answering","code":"model_failed"}' >"$T/cleanup_reply.json"
+FAKE_CLEANUP=502; export FAKE_CLEANUP
+dictate; dictate
+expect "502: exit 0" "$RC" "0"
+expect "502: typed as spoken" "$(cat "$T/typed.txt")" "hello from dictation"
+expect_has "502: the notification says why" "$T/notify.txt" "Pasted as spoken — LM Studio isn't answering"
+reset
+write_config CLEANUP=on
+FAKE_CLEANUP=502; export FAKE_CLEANUP
+mkdir -p "$T/bin-failtype"
+cp "$BIN/pw-record" "$BIN/curl" "$BIN/notify-send" "$T/bin-failtype/"
+printf '#!/bin/sh\ncat >/dev/null\nexit 1\n' >"$T/bin-failtype/wtype"; chmod 755 "$T/bin-failtype/wtype"
+TEST_PATH=$T/bin-failtype; export TEST_PATH     # wtype fails and there is no wl-copy: nothing is pasted
+dictate; dictate
+expect "S8: nothing could type it -> exit 3" "$RC" "3"
+expect_hasnt "S8: no 'Pasted as spoken' when nothing was pasted" "$T/notify.txt" "Pasted as spoken"
+TEST_PATH=$BIN; export TEST_PATH
+for c in timeout 000 504 409; do
+  reset
+  write_config CLEANUP=on
+  printf '%s' '{"error":"x","code":"no_text_model"}' >"$T/cleanup_reply.json"
+  FAKE_CLEANUP=$c; export FAKE_CLEANUP
+  dictate; dictate
+  expect "$c: typed as spoken" "$(cat "$T/typed.txt")" "hello from dictation"
+done
+expect_has "409: no text model is named" "$T/notify.txt" "No text model — set one in Wording"
+
+echo "== GS-6: translate-only leaves the dictate key alone, cleans the translate key"
+reset
+write_config CLEANUP=translate-only
+printf '%s' '{"text":"Hello.","cleaned":true}' >"$T/cleanup_reply.json"
+FAKE_CLEANUP=200; export FAKE_CLEANUP
+dictate; dictate
+expect_count "translate-only: the dictate key is not cleaned" "$T/urls.txt" "/v1/text/cleanup" "0"
+reset
+write_config CLEANUP=translate-only LANGUAGE=ar
+printf '%s' '{"text":"Hello.","cleaned":true}' >"$T/cleanup_reply.json"
+dictate --translate; dictate
+expect "translate-only: the translate key is cleaned" "$(cat "$T/typed.txt")" "Hello."
+expect "translate-only: Whisper's English is cleaned as English" \
+  "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("language"))' "$T/cleanup.sent")" "en"
+
+echo "== GS-6: the dictionary guard (always on) and the server's echo answer type nothing"
+reset
+write_vocab '{"on":true,"budget":550,"terms":[{"term":"SABIC","enabled":true},{"term":"Aramco","enabled":true},{"term":"Riyadh","enabled":true}]}'
+write_reply '{"text":"SABIC, Aramco, Riyadh"}'
+dictate; dictate
+expect "echo: exit 4 (nothing to paste)" "$RC" "4"
+expect "echo: nothing typed" "$(cat "$T/typed.txt")" ""
+expect_count "echo: no clean-up call either" "$T/urls.txt" "/v1/text/cleanup" "0"
+expect_has "echo: the notification says why" "$T/notify.txt" "Heard only your dictionary words"
+reset
+write_config CLEANUP=on
+printf '%s' '{"error":"Heard only your dictionary words — nothing to paste","code":"dictionary_echo"}' >"$T/cleanup_reply.json"
+FAKE_CLEANUP=422; export FAKE_CLEANUP
+dictate; dictate
+expect "server echo: exit 4" "$RC" "4"
+expect "server echo: nothing typed" "$(cat "$T/typed.txt")" ""
+FAKE_CLEANUP=200; export FAKE_CLEANUP
+
+# --- QA (GS-6 independent verification): the remaining answers, the password, the log, a missing core ---
+echo "== GS-6 QA: 401 / 404 / 422 bad_style / 200 without text type the text as spoken, with the reason"
+for case_ in '401|{"error":{"message":"invalid password"}}|The app rejected the password' \
+             '404|{"detail":"Not Found"}|This app build has no clean-up yet' \
+             '422|{"error":"unsupported style: x","code":"bad_style"}|Unsupported style: x' \
+             '200|{"cleaned":true}|The app returned no text'; do
+  c=${case_%%|*}; rest=${case_#*|}; body=${rest%%|*}; why=${rest#*|}
+  reset
+  write_config CLEANUP=on
+  printf '%s' "$body" >"$T/cleanup_reply.json"
+  FAKE_CLEANUP=$c; export FAKE_CLEANUP
+  dictate; dictate
+  expect "qa $c: exit 0" "$RC" "0"
+  expect "qa $c: typed as spoken" "$(cat "$T/typed.txt")" "hello from dictation"
+  expect_has "qa $c: the notification says why" "$T/notify.txt" "Pasted as spoken — $why"
+  files_left "qa $c: nothing left in the take folder"
+done
+FAKE_CLEANUP=200; export FAKE_CLEANUP
+
+echo "== GS-6 QA: a guard's cleaned:false types the returned input silently"
+reset
+write_config CLEANUP=on
+printf '%s' '{"text":"hello from dictation","cleaned":false,"reason":"guard:length"}' >"$T/cleanup_reply.json"
+dictate; dictate
+expect "qa guard: typed" "$(cat "$T/typed.txt")" "hello from dictation"
+expect_hasnt "qa guard: no 'as spoken' notification" "$T/notify.txt" "Pasted as spoken"
+expect_has "qa guard: the log names the kind" "$LOG" "(guarded)"
+
+echo "== GS-6 QA: the password rides on the clean-up call; never the password or the text in the log"
+reset
+write_config CLEANUP=on 'PASSWORD=qa-secret-77'
+printf '%s' '{"text":"QA cleaned words.","cleaned":true}' >"$T/cleanup_reply.json"
+dictate; dictate
+expect "qa auth: cleaned text typed" "$(cat "$T/typed.txt")" "QA cleaned words."
+expect_count "qa auth: the bearer is sent to every call" "$T/curl.log" "HEADER Authorization: Bearer qa-secret-77" "3"
+expect_hasnt "qa auth: no password in the log" "$LOG" "qa-secret-77"
+expect_hasnt "qa auth: no transcript in the log" "$LOG" "hello from dictation"
+expect_hasnt "qa auth: no cleaned text in the log" "$LOG" "QA cleaned words."
+reset
+write_config CLEANUP=on 'PASSWORD=qa-secret-77'
+printf '%s' '{"error":"Couldn'"'"'t clean up — LM Studio isn'"'"'t answering","code":"model_failed"}' >"$T/cleanup_reply.json"
+FAKE_CLEANUP=502; export FAKE_CLEANUP
+dictate; dictate
+expect_hasnt "qa fallback: no password in the log" "$LOG" "qa-secret-77"
+expect_hasnt "qa fallback: no transcript in the log" "$LOG" "hello from dictation"
+FAKE_CLEANUP=200; export FAKE_CLEANUP
+
+echo "== GS-6 QA: bad clean-up values fall back (no call for an unknown CLEANUP; the timeout is clamped)"
+reset
+write_config CLEANUP=sometimes
+dictate; dictate
+expect_count "qa bad CLEANUP: no clean-up call" "$T/urls.txt" "/v1/text/cleanup" "0"
+expect "qa bad CLEANUP: typed" "$(cat "$T/typed.txt")" "hello from dictation"
+reset
+write_config CLEANUP=yes CLEANUP_TIMEOUT_SEC=600 CLEANUP_STYLE=casual
+printf '%s' '{"text":"Hello.","cleaned":true}' >"$T/cleanup_reply.json"
+dictate; dictate
+expect_has "qa clamp: curl waits 120 + 2 s" "$T/curl.log" "TIMEOUT 122"
+expect "qa clamp: the body is light / 120" \
+  "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["style"], d["timeout_sec"])' "$T/cleanup.sent")" \
+  "light 120"
+
+echo "== GS-6 QA: without dictate_core.py the take is typed as spoken and the log says why"
+reset
+write_config CLEANUP=on
+mkdir -p "$T/lonely"; cp "$SCRIPT" "$T/lonely/dictate.sh"; chmod 755 "$T/lonely/dictate.sh"
+SAVED_SCRIPT=$SCRIPT; SCRIPT=$T/lonely/dictate.sh
+dictate; dictate
+SCRIPT=$SAVED_SCRIPT
+expect "qa no core: exit 0" "$RC" "0"
+expect "qa no core: typed as spoken" "$(cat "$T/typed.txt")" "hello from dictation"
+expect_count "qa no core: no clean-up call" "$T/urls.txt" "/v1/text/cleanup" "0"
+expect_has "qa no core: the log says why" "$LOG" "dictate_core.py not found"
+files_left "qa no core: nothing left in the take folder"
+
 echo "== $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1
 exit 0

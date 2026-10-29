@@ -52,10 +52,24 @@ DEFAULTS = {
     "SILENCE_SEC": "2.5",
     "SILENCE_RMS": "0.01",
     "SHOW_MIC_BUBBLE": "on",
+    # P8 GS-6 clean-up (shared with the Mac, dictate/testdata/cleanup.json): off until the owner turns it on.
+    "CLEANUP": "off",
+    "CLEANUP_STYLE": "light",
+    "CLEANUP_TIMEOUT_SEC": "15",
     "PASTE_PORTAL": "auto",
     "PASTE_CHORD": "ctrl+v",
 }
 KNOWN_KEYS = tuple(DEFAULTS)
+# Read but never written by Linux (the Mac owns the line; no GTK switch yet): put the owner's clipboard back after
+# a paste. A missing key means on, like the Mac's default.
+READ_ONLY_KEYS = ("RESTORE_CLIPBOARD",)
+CLEANUP_MODES = ("off", "on", "translate-only")
+CLEANUP_STYLES = ("light", "standard", "formal")
+DEFAULT_CLEANUP_MODE = "off"
+DEFAULT_CLEANUP_STYLE = "light"
+DEFAULT_CLEANUP_TIMEOUT = 15
+CLEANUP_TIMEOUT_RANGE = (3, 120)
+CLEANUP_CLIENT_SLACK = 2.0     # the client waits this much longer than the server's own deadline
 # The KDE paste (design #45, P8): whether the RemoteDesktop portal may paste for us, and the chord it
 # presses. Both are config values, so an older config simply keeps the defaults.
 PASTE_PORTALS = ("auto", "off")
@@ -318,6 +332,40 @@ def normalise_paste_chord(raw) -> str:
     return DEFAULT_PASTE_CHORD
 
 
+def normalise_cleanup_mode(raw) -> str:
+    """`CLEANUP`: `translate-only`, or any on/off word (`yes`, `1`, `false`, …); anything else is off."""
+    text = str(raw if raw is not None else "").strip().lower()
+    if text == "translate-only":
+        return text
+    return "on" if parse_bool(text, False) else "off"
+
+
+def normalise_cleanup_style(raw) -> str:
+    """`CLEANUP_STYLE`: light | standard | formal (any case); anything else is light."""
+    text = str(raw if raw is not None else "").strip().lower()
+    return text if text in CLEANUP_STYLES else DEFAULT_CLEANUP_STYLE
+
+
+def parse_cleanup_timeout(raw) -> int:
+    """`CLEANUP_TIMEOUT_SEC`: Python `float()`, rounded half-to-even, clamped to 3–120; not a number is 15."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_CLEANUP_TIMEOUT
+    if value != value or value in (float("inf"), float("-inf")):
+        return DEFAULT_CLEANUP_TIMEOUT
+    low, high = CLEANUP_TIMEOUT_RANGE
+    return int(min(high, max(low, round(value))))
+
+
+def cleanup_applies(mode: str, take_mode: str) -> bool:
+    """Does a take of `take_mode` (dictate | translate) get cleaned up under CLEANUP=`mode`?"""
+    mode = normalise_cleanup_mode(mode)
+    if mode == "on":
+        return True
+    return mode == "translate-only" and take_mode == "translate"
+
+
 @dataclasses.dataclass
 class Config:
     app_url: str = DEFAULTS["APP_URL"]
@@ -332,6 +380,10 @@ class Config:
     show_mic_bubble: bool = True           # the idle hold-to-dictate bubble at the bottom
     paste_portal: str = DEFAULT_PASTE_PORTAL   # auto | off: may the KDE portal paste for us?
     paste_chord: str = DEFAULT_PASTE_CHORD     # ctrl+v | shift+insert
+    cleanup: str = DEFAULT_CLEANUP_MODE        # off | on | translate-only (GS-6)
+    cleanup_style: str = DEFAULT_CLEANUP_STYLE  # light | standard | formal
+    cleanup_timeout_sec: int = DEFAULT_CLEANUP_TIMEOUT   # 3–120, the server's deadline (client waits +2 s)
+    restore_clipboard: bool = True             # RESTORE_CLIPBOARD, read only (see READ_ONLY_KEYS)
     exists: bool = False
 
     # -- reading -----------------------------------------------------------------
@@ -348,6 +400,7 @@ class Config:
             raise ConfigError(
                 f"config {path} is group/world accessible (mode {mode:o}) — run: chmod 600 {path}")
         values = dict(DEFAULTS)
+        values["RESTORE_CLIPBOARD"] = "on"
         for line in read_config_lines(path):
             match = _ASSIGN_RE.match(line)
             if match and match.group(1) in values:
@@ -359,6 +412,9 @@ class Config:
                   silence_sec=values["SILENCE_SEC"], silence_rms=values["SILENCE_RMS"],
                   show_mic_bubble=parse_bool(values["SHOW_MIC_BUBBLE"], True),
                   paste_portal=values["PASTE_PORTAL"], paste_chord=values["PASTE_CHORD"],
+                  cleanup=values["CLEANUP"], cleanup_style=values["CLEANUP_STYLE"],
+                  cleanup_timeout_sec=parse_cleanup_timeout(values["CLEANUP_TIMEOUT_SEC"]),
+                  restore_clipboard=parse_bool(values["RESTORE_CLIPBOARD"], True),
                   exists=True)
         cfg.validate()
         return cfg
@@ -394,6 +450,11 @@ class Config:
         self.show_mic_bubble = parse_bool(self.show_mic_bubble, True)
         self.paste_portal = normalise_paste_portal(self.paste_portal)
         self.paste_chord = normalise_paste_chord(self.paste_chord)
+        # Bad clean-up values never stop a take: they fall back to off / light / 15 (and are saved that way).
+        self.cleanup = normalise_cleanup_mode(self.cleanup)
+        self.cleanup_style = normalise_cleanup_style(self.cleanup_style)
+        self.cleanup_timeout_sec = parse_cleanup_timeout(self.cleanup_timeout_sec)
+        self.restore_clipboard = parse_bool(self.restore_clipboard, True)
         try:
             self.silence_sec = float(self.silence_sec)
         except (TypeError, ValueError):
@@ -433,6 +494,9 @@ class Config:
             "SILENCE_SEC": f"{float(self.silence_sec):g}",
             "SILENCE_RMS": f"{float(self.silence_rms):g}",
             "SHOW_MIC_BUBBLE": bool_value(self.show_mic_bubble),
+            "CLEANUP": normalise_cleanup_mode(self.cleanup),
+            "CLEANUP_STYLE": normalise_cleanup_style(self.cleanup_style),
+            "CLEANUP_TIMEOUT_SEC": str(parse_cleanup_timeout(self.cleanup_timeout_sec)),
             "PASTE_PORTAL": self.paste_portal,
             "PASTE_CHORD": self.paste_chord,
         }
@@ -551,6 +615,53 @@ def format_chord(chord) -> str:
     return "+".join(chord)
 
 
+# Owner, 30 Oct (Linux parity with the Mac's `Chord.hotKeyRefusal`): a dictation key must never clash with typing,
+# with the paste chords this app presses itself (PASTE_CHORDS) or with the everyday editing shortcuts. The keys
+# that are safe alone (F1–F24, Print, Pause, ScrollLock) stay allowed with any modifiers. Shared vectors:
+# dictate/testdata/chords.json `refusals`.
+EDITING_KEYS = frozenset("ACFNOPQRSTVWXYZ")
+_PASTE_CHORD_SPELLING = {"ctrl+v": ("Ctrl", "V"), "shift+insert": ("Shift", "Insert")}
+
+
+def chord_refusal(chord) -> str | None:
+    """Why a parsed chord may not be a dictation shortcut (one sentence for the owner), or None when it may."""
+    parts = tuple(chord or ())
+    if not parts:
+        return None
+    key, mods = parts[-1], frozenset(parts[:-1])
+    if is_solo_key(key):
+        return None
+    shown = format_chord(parts)
+    for spelled in _PASTE_CHORD_SPELLING.values():
+        if mods == frozenset(spelled[:-1]) and key == spelled[-1]:
+            return f"{shown} is how Whisper Dictate pastes — pick another."
+    if mods == {"Shift"}:
+        return f"{shown} is how you type — add Ctrl, Alt or Meta."
+    if key in EDITING_KEYS:
+        if "Ctrl" in mods and mods <= {"Ctrl", "Shift"}:
+            return f"{shown} is a standard editing shortcut — add Alt or Meta."
+        if "Meta" in mods and mods <= {"Meta", "Shift"}:
+            return f"{shown} is a standard editing shortcut — add Ctrl or Alt."
+    return None
+
+
+def chord_key(text: str) -> tuple:
+    """What two spellings of one shortcut share: the modifier set and the key (`alt+meta+d` = `Meta+Alt+D`)."""
+    try:
+        parts = parse_chord(text)
+    except ValueError:
+        return ("", str(text).strip().lower())
+    return (frozenset(parts[:-1]), parts[-1])
+
+
+def refusal_for_text(text: str) -> str | None:
+    """`chord_refusal` for a chord as written; a chord the grammar refuses is not this rule's business (None)."""
+    try:
+        return chord_refusal(parse_chord(text))
+    except ValueError:
+        return None
+
+
 # --------------------------------------------------------------------------- shortcut state (C1)
 # What `worker/dictate-install.sh` writes when the owner does not choose a chord; the probe falls
 # back to these so it works before the first Enable dictation. The installer is the source of truth.
@@ -592,6 +703,21 @@ def _atomic_write(path: str, text: str) -> None:
             os.close(dir_fd)
 
 
+_LOGGED_ONCE: set[str] = set()
+
+
+def _log_once(message: str) -> None:
+    """A line from a 2 s poll: written the first time only, so a standing problem never floods the log."""
+    _log_once_to(log, message)
+
+
+def _log_once_to(logger, message: str) -> None:
+    if message in _LOGGED_ONCE:
+        return
+    _LOGGED_ONCE.add(message)
+    logger(message)
+
+
 def read_shortcuts_state(path: str | None = None) -> dict:
     """The shortcut mode and chords; absent, unreadable or half-written means `toggle`.
 
@@ -616,8 +742,37 @@ def read_shortcuts_state(path: str | None = None) -> dict:
     state["requested"] = requested if requested in SHORTCUT_MODES else state["mode"]
     chords = data.get("chords")
     if isinstance(chords, dict):
-        state["chords"] = {name: text for name, text in chords.items()
-                           if isinstance(name, str) and isinstance(text, str) and text.strip()}
+        kept = {}
+        fallbacks: set[str] = set()
+        for name, text in chords.items():
+            if not isinstance(name, str):
+                continue
+            if not isinstance(text, str):
+                if text is None:
+                    continue                      # no chord for this key (the installer writes null)
+                text = repr(text)                 # QA: a number/list/object is unreadable -> the default below
+            if not text.strip():
+                continue
+            why = refusal_for_text(text)
+            if why is None and not validate_chord(text):
+                # Not a chord this app can listen for: a #59 single key (`RightMeta`, `Fn`; L12 builds them on
+                # Linux) or a typo. Like the Mac: the default chord, and the reason in the log.
+                why = "not a shortcut this Linux app can use yet"
+            if why is not None:
+                # Like the Mac: a refused chord (hand-edited, or from an older build) falls back to the default.
+                fallback = DEFAULT_SHORTCUTS.get(name)
+                _log_once(f"shortcuts: the {name} shortcut {text} is refused ({why}) — using "
+                          f"{fallback or 'none'}")
+                if fallback:
+                    fallbacks.add(name)
+                    kept[name] = fallback
+                continue
+            kept[name] = text
+        for name in fallbacks:                   # a default the other key already uses would be one shortcut
+            others = {chord_key(t) for n, t in kept.items() if n != name and n not in fallbacks}
+            if chord_key(kept[name]) in others:
+                del kept[name]
+        state["chords"] = kept
     state["hold_available"] = bool(data.get("hold_available"))
     try:
         state["written_at"] = float(data.get("written_at") or 0.0)
@@ -1176,12 +1331,20 @@ class TranslateResult:
     text: str = ""
     code: int | None = None
     error: str = ""              # the server's own message, or a short local explanation
+    skipped: bool = False        # source == target: nothing translated, so nothing cleaned either
 
 
 def translate_text(config: Config, text: str, target: str, source: str | None = None,
-                   timeout: int = REQUEST_TIMEOUT) -> TranslateResult:
-    """POST /v1/text/translate — used when the target is not English (the server has the terms)."""
-    body = json.dumps({"text": text, "target": target, "source": source}).encode("utf-8")
+                   timeout: int = REQUEST_TIMEOUT, style: str | None = None) -> TranslateResult:
+    """POST /v1/text/translate — used when the target is not English (the server has the terms).
+
+    `style` (GS-6): the take's clean-up style rides on the translation (one model call); None sends no style, so
+    the request is byte-identical to before.
+    """
+    payload = {"text": text, "target": target, "source": source}
+    if style:
+        payload["style"] = normalise_cleanup_style(style)
+    body = json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(config.app_url + TEXT_TRANSLATE_PATH, data=body, method="POST")
     request.add_header("Content-Type", "application/json")
     request.add_header("Accept", "application/json")
@@ -1215,7 +1378,8 @@ def translate_text(config: Config, text: str, target: str, source: str | None = 
     translated = data.get("text") if isinstance(data, dict) else None
     if not isinstance(translated, str) or not translated.strip():
         return TranslateResult(False, code=status, error="the app returned no text")
-    return TranslateResult(True, text=" ".join(translated.split()), code=status)
+    return TranslateResult(True, text=" ".join(translated.split()), code=status,
+                           skipped=bool(data.get("skipped")) if isinstance(data, dict) else False)
 
 
 def translate_error_message(error: str) -> str:
@@ -1224,6 +1388,322 @@ def translate_error_message(error: str) -> str:
     if detail.lower().startswith("couldn't translate"):
         return detail
     return f"Couldn't translate — {detail}"
+
+
+# --------------------------------------------------------------------------- clean-up (P8 GS-6)
+# The Linux half of the Mac's `Cleanup.swift` (design #58, owner decisions 29 Oct): on any clean-up failure the
+# transcript is pasted AS SPOKEN and the pill says why; Retry clean-up copies, never pastes twice. Shared vectors:
+# dictate/testdata/cleanup.json. Nothing here logs or returns the dictated text in an error.
+CLEANUP_PATH = "/v1/text/cleanup"
+TEXT_MODEL_PATH = "/api/textmodel"
+GPU_SHARE_PATH = "/api/gpu-share"
+GPU_POLICIES = ("off", "smart", "always")
+VOCABULARY_PREFIX = "Names and terms: "
+ECHO_MIN_TERMS = 3
+ECHO_SHARE = 0.7
+_WORD_RE = re.compile(r"\w+")
+
+
+@dataclasses.dataclass
+class CleanupResult:
+    """What `POST /v1/text/cleanup` came to.
+
+    kind: `cleaned` (paste `text`) · `guarded` (a server guard returned the input: paste it silently, `reason`
+    goes to the log) · `dictionary-echo` (422: nothing is pasted) · `fallback` (paste the transcript as spoken;
+    `fallback` = too-slow | no-text-model | failed, `reason` = why it failed, never the dictated text) ·
+    `as-spoken` (the owner chose As spoken while it ran) · `dropped` (a new take cancelled a Retry clean-up).
+    """
+    kind: str
+    text: str = ""
+    reason: str = ""
+    fallback: str = ""
+    model: str = ""
+
+
+def cleanup_fallback_line(fallback: str, reason: str = "") -> str:
+    """The pill/tooltip wording for a fallback (the Mac's `fallbackLine`)."""
+    if fallback == "too-slow":
+        return "Clean-up took too long"
+    if fallback == "no-text-model":
+        return "No text model — set one in Wording"
+    return f"Couldn't clean up: {' '.join(str(reason or '').split())}"
+
+
+def cleanup_pill_line(fallback: str, reason: str = "") -> str:
+    """The pill's own line 2 for a fallback: the reason alone, capitalised (the title says "as spoken")."""
+    if fallback in ("too-slow", "no-text-model"):
+        return cleanup_fallback_line(fallback)
+    text = " ".join(str(reason or "").split())
+    return text[:1].upper() + text[1:]
+
+
+def cleanup_log_message(fallback: str, reason: str = "") -> str:
+    """The plan's lower-case wording for the log (the Mac's `CleanupFallback.message`)."""
+    if fallback == "too-slow":
+        return "clean-up took too long"
+    if fallback == "no-text-model":
+        return "no text model — set one in Settings → Wording"
+    return f"couldn't clean up: {reason}"
+
+
+def _cleanup_reason(detail: str, status: int) -> str:
+    """`Couldn't clean up — <reason>` → `<reason>`; empty → `the app answered HTTP n`."""
+    text = " ".join(str(detail or "").split())
+    if not text:
+        return f"the app answered HTTP {status}"
+    for prefix in ("Couldn't clean up — ", "Couldn't clean up: ", "Couldn't clean up - "):
+        if text.startswith(prefix) and text[len(prefix):]:
+            return text[len(prefix):]
+    return text
+
+
+def classify_cleanup(status: int, payload: bytes | None) -> CleanupResult:
+    """The answer, classified (plan §4.1 / API-CONTRACT "Dictation clean-up")."""
+    try:
+        data = json.loads((payload or b"").decode("utf-8", "replace"))
+    except (ValueError, UnicodeDecodeError):
+        data = None
+    data = data if isinstance(data, dict) else {}
+    code = data.get("code") if isinstance(data.get("code"), str) else ""
+    if status == 200:
+        text = data.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return CleanupResult("fallback", fallback="failed", reason="the app returned no text")
+        text = text.strip()                       # a dictation keeps its line breaks (a cleaned list)
+        if data.get("cleaned") is False:
+            reason = data.get("reason")
+            return CleanupResult("guarded", text=text,
+                                 reason=reason.strip() if isinstance(reason, str) and reason.strip() else "guard")
+        model = data.get("model")
+        return CleanupResult("cleaned", text=text, model=model if isinstance(model, str) else "")
+    if status == 422 and code == "dictionary_echo":
+        return CleanupResult("dictionary-echo")
+    if status == 409 and code in ("no_text_model", ""):
+        return CleanupResult("fallback", fallback="no-text-model")
+    if status == 504:
+        return CleanupResult("fallback", fallback="too-slow")
+    if status == 401:
+        return CleanupResult("fallback", fallback="failed", reason="the app rejected the password")
+    if status in (404, 405):
+        return CleanupResult("fallback", fallback="failed", reason="this app build has no clean-up yet")
+    return CleanupResult("fallback", fallback="failed",
+                         reason=_cleanup_reason(_error_message(payload or b""), status))
+
+
+def classify_cleanup_transport(error: str) -> CleanupResult:
+    """No HTTP answer: a timeout is "too slow", anything else "the app didn't answer"."""
+    if "timed out" in str(error or "").lower():
+        return CleanupResult("fallback", fallback="too-slow")
+    return CleanupResult("fallback", fallback="failed", reason="the app didn't answer")
+
+
+def cleanup_body(text: str, style: str, language: str | None, timeout_sec: int) -> bytes:
+    """`{text, style, language?, timeout_sec}`; `auto`/empty language is not sent."""
+    payload = {"text": text, "style": normalise_cleanup_style(style),
+               "timeout_sec": parse_cleanup_timeout(timeout_sec)}
+    if language and language != "auto":
+        payload["language"] = language
+    return json.dumps(payload, sort_keys=True).encode("utf-8")
+
+
+def _cleanup_request(config: Config, body: bytes, wait: float) -> CleanupResult:
+    request = urllib.request.Request(config.app_url + CLEANUP_PATH, data=body, method="POST")
+    request.add_header("Content-Type", "application/json")
+    request.add_header("Accept", "application/json")
+    if config.password:
+        request.add_header("Authorization", f"Bearer {config.password}")
+    try:
+        with urllib.request.urlopen(request, timeout=max(0.1, wait)) as response:
+            return classify_cleanup(int(getattr(response, "status", 200)), response.read(1024 * 1024))
+    except urllib.error.HTTPError as exc:
+        try:
+            payload = exc.read(1024 * 1024)
+        except Exception:                        # the body is optional detail
+            payload = b""
+        finally:
+            with contextlib.suppress(Exception):
+                exc.close()
+        return classify_cleanup(int(exc.code), payload)
+    except (TimeoutError, socket.timeout):
+        return classify_cleanup_transport("timed out")
+    except urllib.error.URLError as exc:
+        reason = getattr(exc, "reason", None)
+        if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in str(reason or ""):
+            return classify_cleanup_transport("timed out")
+        return classify_cleanup_transport(str(reason or exc))
+    except (http.client.HTTPException, OSError) as exc:
+        return classify_cleanup_transport(exc.__class__.__name__)
+
+
+class CleanupCall:
+    """One clean-up request that the first of (the answer, the deadline, `stop()`) ends.
+
+    The request runs on a daemon thread; `wait()` blocks the caller (the GUI's worker thread) for at most
+    `CLEANUP_TIMEOUT_SEC + 2` s. `stop(kind)` — As spoken, or a new take dropping a Retry clean-up — returns at
+    once from `wait()`; a late answer is ignored.
+    """
+
+    def __init__(self, config: Config, text: str, style: str, language: str | None, timeout_sec: int,
+                 *, deadline: float | None = None, request=None):
+        self.wait_seconds = (float(deadline) if deadline is not None
+                             else parse_cleanup_timeout(timeout_sec) + CLEANUP_CLIENT_SLACK)
+        self._body = cleanup_body(text, style, language, timeout_sec)
+        self._config = config
+        self._request = request or _cleanup_request
+        self._done = threading.Event()
+        self._lock = threading.Lock()
+        self._result: CleanupResult | None = None
+
+    def _finish(self, result: CleanupResult) -> bool:
+        with self._lock:
+            if self._result is not None:
+                return False
+            self._result = result
+        self._done.set()
+        return True
+
+    def stop(self, kind: str = "as-spoken") -> bool:
+        """End the wait now (`as-spoken` or `dropped`). False when it had already ended."""
+        return self._finish(CleanupResult(kind))
+
+    def wait(self) -> CleanupResult:
+        def run():
+            try:
+                result = self._request(self._config, self._body, self.wait_seconds)
+            except Exception as exc:              # never lose the take to a client bug: paste as spoken
+                result = CleanupResult("fallback", fallback="failed",
+                                       reason=f"the clean-up failed ({exc.__class__.__name__})")
+            self._finish(result)
+
+        if self._done.is_set():
+            return self._result                   # QA-3: stopped before it started — nothing is sent
+        threading.Thread(target=run, daemon=True, name="dictate-cleanup").start()
+        if not self._done.wait(self.wait_seconds):
+            self._finish(CleanupResult("fallback", fallback="too-slow"))
+        return self._result
+
+
+def cleanup_text(config: Config, text: str, style: str, language: str | None, timeout_sec: int,
+                 *, deadline: float | None = None) -> CleanupResult:
+    """POST /v1/text/cleanup and wait at most `timeout_sec + 2` s. Never raises: every failure is a fallback."""
+    return CleanupCall(config, text, style, language, timeout_sec, deadline=deadline).wait()
+
+
+def vocabulary_words(text: str) -> list[str]:
+    """Python `re.findall(r"\\w+", text.casefold())` — the server's own word rule."""
+    return _WORD_RE.findall(str(text or "").casefold())
+
+
+def vocabulary_terms(prompt: str) -> list[str]:
+    """The terms of a prompt we sent (`Names and terms: A, B, C`)."""
+    prompt = str(prompt or "")
+    if not prompt.startswith(VOCABULARY_PREFIX):
+        return []
+    return [term for term in prompt[len(VOCABULARY_PREFIX):].split(", ") if vocabulary_words(term)]
+
+
+def is_vocabulary_echo(text: str, prompt: str) -> bool:
+    """True when `text` is the dictionary recited back (the server's `vocabulary_echo`, always on in the client):
+    ≥ 3 terms appear, terms + the lead-in cover ≥ 70 % of the words, and it reads as a list (`,` or `،`)."""
+    terms = vocabulary_terms(prompt)
+    text = str(text or "")
+    if not text or not terms or ("," not in text and "،" not in text):
+        return False
+    words = vocabulary_words(text)
+    if not words:
+        return False
+    phrases = [(vocabulary_words(term), True) for term in terms] + [(vocabulary_words(VOCABULARY_PREFIX), False)]
+    vocab = {word for phrase, _ in phrases for word in phrase}
+    if sum(1 for word in words if word in vocab) / len(words) < ECHO_SHARE:
+        return False                              # cheap bound first: ordinary dictation stops here
+    covered = [False] * len(words)
+    matched = 0
+    for phrase, is_term in phrases:
+        size = len(phrase)
+        if not size or size > len(words):
+            continue
+        hit = False
+        for start in range(len(words) - size + 1):
+            if words[start:start + size] == phrase:
+                hit = True
+                for index in range(start, start + size):
+                    covered[index] = True
+        if hit and is_term:
+            matched += 1
+    return matched >= ECHO_MIN_TERMS and sum(covered) / len(words) >= ECHO_SHARE
+
+
+def _app_get_json(config: Config, path: str, timeout: int = HEALTH_TIMEOUT, *, method: str = "GET",
+                  body: dict | None = None) -> tuple[int, object]:
+    """(status, JSON body) for a small app call; status 0 = no answer. Never raises."""
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    request = urllib.request.Request(config.app_url + path, data=data, method=method)
+    request.add_header("Accept", "application/json")
+    if data is not None:
+        request.add_header("Content-Type", "application/json")
+    if config.password:
+        request.add_header("Authorization", f"Bearer {config.password}")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status, payload = int(getattr(response, "status", 200)), response.read(1024 * 1024)
+    except urllib.error.HTTPError as exc:
+        with contextlib.suppress(Exception):
+            exc.close()
+        return int(exc.code), None
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError):
+        return 0, None
+    try:
+        return status, json.loads(payload.decode("utf-8", "replace"))
+    except (ValueError, UnicodeDecodeError):
+        return status, None
+
+
+TEXT_MODEL_SOURCES = {"lmstudio": "LM Studio", "ollama": "Ollama", "builtin": "Built-in", "cloud": "Cloud"}
+
+
+def text_model_status_from(data) -> dict:
+    """`GET /api/textmodel` reduced to what Settings → Clean up shows: {state: ready|no-model|cloud, …}."""
+    data = data if isinstance(data, dict) else {}
+    source = str(data.get("source") or "")
+    if source == "cloud":
+        return {"state": "cloud"}
+    model = str(data.get("model") or "")
+    builtin = data.get("builtin")
+    if source == "builtin" and isinstance(builtin, dict) and isinstance(builtin.get("model"), str):
+        model = builtin["model"]
+    if not data.get("ready") or not model:
+        return {"state": "no-model", "reason": str(data.get("reason") or "")}
+    return {"state": "ready", "model": model, "source": TEXT_MODEL_SOURCES.get(source, source)}
+
+
+def text_model_status(config: Config) -> dict:
+    """Settings → Clean up's read-only text model row (never calls a model). `unknown` when it can't be read."""
+    status, data = _app_get_json(config, TEXT_MODEL_PATH)
+    if status == 0:
+        return {"state": "unknown", "reason": "the app didn't answer"}
+    if status == 401:
+        return {"state": "unknown", "reason": "wrong password"}
+    if status != 200 or not isinstance(data, dict):
+        return {"state": "unknown", "reason": f"the app answered HTTP {status}"}
+    return text_model_status_from(data)
+
+
+def gpu_policy(config: Config) -> str | None:
+    """GET /api/gpu-share → off | smart | always (None when it could not be read). Not a dictate.conf key."""
+    status, data = _app_get_json(config, GPU_SHARE_PATH)
+    policy = data.get("policy") if status == 200 and isinstance(data, dict) else None
+    return policy if policy in GPU_POLICIES else None
+
+
+def set_gpu_policy(config: Config, policy: str) -> str:
+    """PUT /api/gpu-share {policy}: the policy the app now has, `wrong-password` or `failed`."""
+    if policy not in GPU_POLICIES:
+        raise ValueError(f"not a GPU sharing policy: {policy!r}")
+    status, data = _app_get_json(config, GPU_SHARE_PATH, method="PUT", body={"policy": policy})
+    if status == 401:
+        return "wrong-password"
+    answer = data.get("policy") if status == 200 and isinstance(data, dict) else None
+    return answer if answer in GPU_POLICIES else "failed"
 
 
 def test_connection(config: Config, timeout: int = HEALTH_TIMEOUT) -> dict:
@@ -1333,7 +1813,269 @@ def _paste_tail(text: str, source: str, logger) -> str:
     return "copied"
 
 
-def type_text(text: str, clipboard=None, logger=log) -> str | None:
+# --------------------------------------------------------------------------- clipboard restore (owner, 30 Oct)
+# Like the Mac (RESTORE_CLIPBOARD): when the text went in through the clipboard and a paste chord, the owner's
+# previous clipboard is put back a moment later — only if the clipboard still holds our text (nothing else changed
+# it meanwhile). Text left for the owner's own Ctrl+V (copied / portal denied) is never restored over. A clipboard
+# that cannot be read is unknown, never "empty": it is never cleared. A password manager's entry is never copied
+# into this process. Never logs clipboard contents, only type names and counts.
+#
+# The delay is LONGER than the Mac's 0.4 s on purpose (review W4): a synthetic Ctrl+V on Linux reaches the target
+# app later — XWayland, and the KDE portal's chord goes through the compositor — and the app reads the clipboard
+# only when it handles the key. Restoring too early would paste the OWNER's old clipboard. 1.0 s after the
+# clipboard + xdotool chain, 1.5 s after a portal press.
+CLIPBOARD_RESTORE_DELAY = 1.0
+CLIPBOARD_RESTORE_DELAY_PORTAL = 1.5
+CLIPBOARD_TOOL_TIMEOUT = 2.0
+CLIPBOARD_MAX_BYTES = 16 * 1024 * 1024
+CLIPBOARD_SNAPSHOT_TTL = 60.0     # a snapshot no delivery used within this long is taken again, never reused
+_TEXT_TYPES = ("text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT")
+
+
+@dataclasses.dataclass
+class ClipboardSnapshot:
+    """What was on the clipboard: (type, bytes) pairs in preference order; [] = it was empty. `private`: a
+    password manager marked it (x-kde-passwordManagerHint) — nothing was read and nothing is restored."""
+    entries: list
+    private: bool = False
+
+
+def is_password_manager_entry(types) -> bool:
+    """KDE's (and KeePassXC's) marker for a secret on the clipboard: `x-kde-passwordManagerHint`."""
+    return any("passwordmanagerhint" in str(t).lower() for t in types or ())
+
+
+def preserved_type(types) -> str | None:
+    """The one representation the command-line tools can put back (wl-copy/xclip offer one type per call):
+    text first (it is what a paste of the owner's words needs), else an image, else the first MIME type."""
+    offered = [str(t).strip() for t in types or () if str(t).strip()]
+    for wanted in _TEXT_TYPES:
+        if wanted in offered:
+            return wanted
+    for name in offered:
+        if name.startswith("image/"):
+            return name
+    for name in offered:
+        if "/" in name and not name.startswith(("x-special/", "application/x-kde")):
+            return name
+    return None
+
+
+class SystemClipboard:
+    """The session clipboard through wl-paste/wl-copy (Wayland) or xclip (X11). Every call is bounded (2 s), so a
+    clipboard owner that does not answer can never hang a take; every failure is None/False, never an exception.
+    Do not call it from the GTK main loop while this app may own the clipboard (GTK would have to answer)."""
+
+    def __init__(self, run=None, which=shutil.which, environ=None):
+        self._run = run or subprocess.run
+        self._which = which
+        self._env = os.environ if environ is None else environ
+
+    def _tool(self) -> str:
+        if self._env.get("WAYLAND_DISPLAY") and self._which("wl-paste") and self._which("wl-copy"):
+            return "wl"
+        if self._env.get("DISPLAY") and self._which("xclip"):
+            return "x"
+        return ""
+
+    def available(self) -> bool:
+        return bool(self._tool())
+
+    def _read(self, argv) -> tuple[int, bytes]:
+        try:
+            done = self._run(argv, stdin=subprocess.DEVNULL, capture_output=True,
+                             timeout=CLIPBOARD_TOOL_TIMEOUT, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return -1, b""
+        return done.returncode, done.stdout or b""
+
+    def _write(self, argv, data: bytes) -> bool:
+        try:
+            # xclip stays behind to serve the selection: never wait on its stdout.
+            done = self._run(argv, input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             timeout=CLIPBOARD_TOOL_TIMEOUT, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return done.returncode == 0
+
+    def types(self) -> list[str] | None:
+        tool = self._tool()
+        if tool == "wl":
+            code, out = self._read(["wl-paste", "--list-types"])
+        elif tool == "x":
+            code, out = self._read(["xclip", "-selection", "clipboard", "-o", "-t", "TARGETS"])
+        else:
+            return None
+        if code != 0:
+            # QA-1: a timeout, a missing tool or "Nothing is copied" all look alike here, so the answer is
+            # "unknown" — never "empty", which would make the restore clear the owner's clipboard.
+            return None
+        return out.decode("utf-8", "replace").split()
+
+    def snapshot(self) -> ClipboardSnapshot | None:
+        types = self.types()
+        if types is None:
+            return None
+        if is_password_manager_entry(types):
+            return ClipboardSnapshot([], private=True)     # never read a secret into this process
+        chosen = preserved_type(types)
+        if chosen is None:
+            return None
+        if self._tool() == "wl":
+            code, data = self._read(["wl-paste", "--no-newline", "--type", chosen])
+        else:
+            code, data = self._read(["xclip", "-selection", "clipboard", "-o", "-t", chosen])
+        if code != 0 or len(data) > CLIPBOARD_MAX_BYTES:
+            return None
+        return ClipboardSnapshot([(chosen, data)])
+
+    def text(self) -> str | None:
+        tool = self._tool()
+        if tool == "wl":
+            code, out = self._read(["wl-paste", "--no-newline"])
+        elif tool == "x":
+            code, out = self._read(["xclip", "-selection", "clipboard", "-o"])
+        else:
+            return None
+        return out.decode("utf-8", "replace") if code == 0 else None
+
+    def restore(self, snapshot: ClipboardSnapshot) -> bool:
+        tool = self._tool()
+        if not tool:
+            return False
+        if not snapshot.entries:
+            if tool == "wl":
+                return self._write(["wl-copy", "--clear"], b"")
+            return self._write(["xclip", "-selection", "clipboard", "-i"], b"")
+        mime, data = snapshot.entries[0]
+        if tool == "wl":
+            return self._write(["wl-copy", "--type", mime], data)
+        return self._write(["xclip", "-selection", "clipboard", "-t", mime, "-i"], data)
+
+
+def _start_timer(seconds: float, function) -> object:
+    timer = threading.Timer(seconds, function)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
+class ClipboardKeeper:
+    """Snapshot before our text goes on the clipboard, put the owner's back after a paste.
+
+    `prepare()` before the write (idempotent until the delivery ends), then `pasted(text)` (restore in 0.4 s if
+    the clipboard still holds `text`) or `left()` (the text stays for the owner's own paste: nothing restored).
+    `cancel()` when the app copies something on purpose (Copy, Retry clean-up): a pending restore must never
+    overwrite it. A paste while a restore is pending keeps the owner's snapshot (it is still the right one).
+    `main_thread_guard` (the GUI sets it): a `prepare()` on the main thread — the GTK loop, which may have to
+    answer the clipboard read itself — takes no snapshot, so that delivery is simply not restored.
+    """
+
+    def __init__(self, clipboard=None, *, delay: float = CLIPBOARD_RESTORE_DELAY,
+                 portal_delay: float = CLIPBOARD_RESTORE_DELAY_PORTAL, logger=log, schedule=_start_timer,
+                 main_thread_guard: bool = False):
+        self.clipboard = clipboard if clipboard is not None else SystemClipboard()
+        self.delay = delay
+        self.portal_delay = portal_delay
+        self.main_thread_guard = main_thread_guard
+        self.log = logger
+        self._schedule = schedule
+        self._lock = threading.Lock()
+        self._saved: ClipboardSnapshot | None = None
+        self._prepared = False
+        self._prepared_at = 0.0
+        self._ours = ""
+        self._timer = None
+        self._token = 0
+
+    @property
+    def pending(self) -> bool:
+        return self._timer is not None
+
+    def prepare(self) -> None:
+        if self.main_thread_guard and threading.current_thread() is threading.main_thread():
+            if self._prepared and time.monotonic() - self._prepared_at < CLIPBOARD_SNAPSHOT_TTL:
+                return                            # a worker thread already took it (no lock: never wait here)
+            if self._lock.acquire(blocking=False):    # an older pending snapshot is not this paste's: drop it
+                try:
+                    self._saved = None
+                    self._cancel_timer()
+                finally:
+                    self._lock.release()
+            _log_once_to(self.log, "paste: the clipboard was not read on the GTK loop — this paste is not restored")
+            return
+        with self._lock:
+            if self._prepared and time.monotonic() - self._prepared_at < CLIPBOARD_SNAPSHOT_TTL:
+                return
+            pending, ours, saved = self._timer is not None, self._ours, self._saved
+            self._cancel_timer()
+        if pending and saved is not None and self.clipboard.text() == ours:
+            kept = saved                          # our last paste still holds it: the owner's items are these
+        else:
+            kept = self.clipboard.snapshot()
+            if kept is None:
+                self.log("paste: could not read the clipboard — it will not be restored")
+            elif kept.private:
+                self.log("paste: not restoring a password-manager entry")
+                kept = None
+        with self._lock:
+            self._saved, self._prepared, self._prepared_at = kept, True, time.monotonic()
+
+    def pasted(self, text: str, *, portal: bool = False) -> None:
+        with self._lock:
+            self._prepared = False
+            if self._saved is None:
+                return
+            self._ours = text
+            self._token += 1
+            token = self._token
+            delay = self.portal_delay if portal else self.delay
+            self._timer = self._schedule(delay, lambda: self._finish(token))
+
+    def left(self) -> None:
+        with self._lock:
+            self._prepared = False
+            self._saved = None
+            self._cancel_timer()
+
+    def cancel(self) -> None:
+        self.left()
+
+    def _cancel_timer(self) -> None:
+        timer, self._timer = self._timer, None
+        self._token += 1
+        if timer is not None and hasattr(timer, "cancel"):
+            timer.cancel()
+
+    def _finish(self, token: int) -> None:
+        with self._lock:
+            if token != self._token or self._saved is None:
+                return
+            saved, ours = self._saved, self._ours
+        current = self.clipboard.text()
+        with self._lock:
+            # S3: a new paste, prepare or Copy while the clipboard was being read takes over — never restore then.
+            if token != self._token:
+                return
+            if current != ours:
+                self._saved, self._timer = None, None
+                self._token += 1
+                self.log("paste: clipboard changed meanwhile — not restoring")
+                return
+        # Outside the lock (the GTK loop's Copy must never wait on a subprocess). The timer marker stays set until
+        # it is done, so a prepare() meanwhile still counts as "pending" and keeps the owner's snapshot.
+        restored = self.clipboard.restore(saved)
+        with self._lock:
+            if token == self._token:
+                self._saved, self._timer = None, None
+                self._token += 1
+        if restored:
+            self.log(f"paste: clipboard restored ({len(saved.entries)} item(s))")
+        else:
+            self.log("paste: could not restore the clipboard")
+
+
+def type_text(text: str, clipboard=None, logger=log, keeper: ClipboardKeeper | None = None) -> str | None:
     """Put the text at the cursor: `wtype`, then `xdotool`, then the clipboard (+ an xdotool Ctrl+V).
 
     KWin does not implement `zwp_virtual_keyboard_v1`, so `wtype` fails on KDE Wayland with
@@ -1346,6 +2088,7 @@ def type_text(text: str, clipboard=None, logger=log) -> str | None:
 
     This is the chain without the Remote Desktop portal; `portal_deliver` puts the portal in front of
     it, which is what a KDE Wayland session uses (a native Wayland window ignores the X11 Ctrl+V).
+    `keeper` (owner, 30 Oct): when the clipboard path pastes, the owner's previous clipboard comes back.
     """
     if not text:
         return None
@@ -1354,6 +2097,8 @@ def type_text(text: str, clipboard=None, logger=log) -> str | None:
     if wtype:
         ok, why = _run_typer([wtype, "-"], text=text)
         if ok:
+            if keeper is not None:
+                keeper.left()                    # typed: the clipboard was never touched
             return "typed"
         logger(f"wtype failed ({why}); trying xdotool", secret=text)
     else:
@@ -1365,20 +2110,29 @@ def type_text(text: str, clipboard=None, logger=log) -> str | None:
                              timeout=XDOTOOL_TIMEOUT)
         if ok:
             logger("typed via xdotool")
+            if keeper is not None:
+                keeper.left()
             return "typed"
         logger(f"xdotool type failed ({why}); trying the clipboard", secret=text)
     elif xdotool:
         logger("the text is not Latin — xdotool can't type it; trying the clipboard")
 
+    if keeper is not None:
+        keeper.prepare()
     source = _set_clipboard(text, clipboard, logger)
     if not source:
+        if keeper is not None:
+            keeper.left()
         return None
-    return _paste_tail(text, source, logger)
+    how = _paste_tail(text, source, logger)
+    if keeper is not None:
+        keeper.pasted(text) if how == "pasted" else keeper.left()
+    return how
 
 
 def portal_deliver(text: str, press, *, copied: str = "", clipboard=None,
                    pattern: str = DEFAULT_PASTE_CHORD, settle: float = 0.0,
-                   logger=log) -> str | None:
+                   logger=log, keeper: ClipboardKeeper | None = None) -> str | None:
     """The KDE portal delivery: clipboard first, then only the chord through the portal.
 
     `press(pattern)` presses one chord (`pasted`/`denied`/`lost`/`unavailable`/`timeout`) and never
@@ -1395,6 +2149,20 @@ def portal_deliver(text: str, press, *, copied: str = "", clipboard=None,
     """
     if not text:
         return None
+    if keeper is not None and not copied:
+        keeper.prepare()                         # the GUI prepares before its own clipboard write
+    how = _portal_deliver(text, press, copied=copied, clipboard=clipboard, pattern=pattern,
+                          settle=settle, logger=logger)
+    if keeper is not None:
+        if how in ("portal-pasted", "pasted"):
+            keeper.pasted(text, portal=how == "portal-pasted")
+        else:
+            keeper.left()
+    return how
+
+
+def _portal_deliver(text: str, press, *, copied: str, clipboard, pattern: str, settle: float,
+                    logger) -> str | None:
     source = copied or set_clipboard(text, clipboard, logger)
     if not source:
         logger("portal paste skipped: the text could not be put on the clipboard")
@@ -1453,6 +2221,17 @@ class Result:
     duration: float = 0.0
     kept_wav: str | None = None
     post: PostResult | None = None
+    cleaned: bool = False        # GS-6: the text is the text model's clean-up (or a styled translation)
+    cleanup_model: str = ""      # the text model that cleaned it, when the reply said
+    fallback: str = ""           # too-slow | no-text-model | failed: the clean-up failed, the text is AS SPOKEN
+    fallback_reason: str = ""    # why (`failed` only); never the dictated text
+
+
+# GS-6: the result states of a clean-up (`-raw` = the transcript went in as spoken after a failed clean-up).
+RAW_OUTCOMES = ("done-typed-raw", "done-pasted-raw", "done-copied-raw")
+# Failures whose audio is kept in failed.wav for the pill's Retry.
+AUDIO_RETRY_OUTCOMES = ("app-unreachable", "wrong-password", "worker-offline", "no-translate", "http-error")
+DICTIONARY_ECHO_MESSAGE = "Heard only your dictionary words — nothing to paste"
 
 
 _ERROR_OUTCOMES = {
@@ -1474,7 +2253,11 @@ class TakeEngine:
     """
 
     def __init__(self, config: Config, *, mode: str = "dictate", logger=log, notifier=notify,
-                 clipboard=None, wav: str | None = None, lock: TakeLock | None = None):
+                 clipboard=None, wav: str | None = None, lock: TakeLock | None = None,
+                 keeper: ClipboardKeeper | None = None, cleanup_deadline: float | None = None,
+                 cleanup_request=None, config_loader=None):
+        # The take's settings, frozen when the engine is made (one engine per take). Only a Retry swaps in the
+        # CURRENT APP_URL and PASSWORD (owner 55b, option B); language, model, mode and target stay the take's.
         self.config = config
         self.mode = "translate" if mode == "translate" else "dictate"
         self.log = logger
@@ -1489,6 +2272,24 @@ class TakeEngine:
         self._last_mode = self.mode
         self.target = config.translate_target     # frozen when the take starts, like the mode
         self.last_transcript = ""                 # kept so a failed translation can be retried
+        self.keeper = keeper                      # puts the owner's clipboard back after a paste
+        self.cleanup_deadline = cleanup_deadline  # tests: the client wait (None = CLEANUP_TIMEOUT_SEC + 2 s)
+        self._cleanup_request = cleanup_request   # tests: the HTTP half of a clean-up call
+        self._config_loader = config_loader or Config.load
+        self.kept_text: Result | None = None      # ready text a failed paste could not deliver (Retry re-pastes)
+        self.kept_raw = ""                        # the transcript pasted as spoken, for Retry clean-up
+        self.raw_fallback = ""                    # … and why it was (too-slow | no-text-model | failed)
+        self.raw_reason = ""
+        self.cleanup_language: str | None = None  # the language the clean-up was sent with (Retry sends it again)
+        self.cleanup_retrying = False             # a Retry clean-up runs (no As spoken: the text is typed)
+        self._retry_from = ""                     # the as-spoken state a Retry clean-up started from
+        self._call: CleanupCall | None = None
+        self._stop_lock = threading.Lock()        # guards _call / _pending_stop / _cleanup_open across threads
+        self._pending_stop = ""                   # As spoken / drop pressed before the call existed (QA-4)
+        self._cleanup_open = False                # between `cleaning-up` and the end of the wait
+        self._kept_audio = False
+        self._retrying_audio = False              # a retry is re-sending failed.wav (W5)
+        self._retrying_kept = False               # a retry is re-pasting kept text (W5)                  # this take's failure kept its audio in failed.wav
 
     # -- introspection -----------------------------------------------------------
     @property
@@ -1504,10 +2305,60 @@ class TakeEngine:
         return (self.state == "listening" and self.config.max_seconds > 0
                 and self.elapsed() >= self.config.max_seconds)
 
+    @property
+    def cleanup_applies(self) -> bool:
+        """Does this take get a clean-up (its frozen CLEANUP and mode)?"""
+        return cleanup_applies(self.config.cleanup, self._last_mode)
+
+    @property
+    def can_retry(self) -> bool:
+        """A failed take that Retry can still finish (owner B2: the tray's Retry Last Take and the pill's "Settings
+        changed" offer): its audio is kept, or its transcript can be translated again, or its text pasted again."""
+        if self.state == "typing-failed" and self.kept_text is not None:
+            return True
+        if self.state == "translate-failed":
+            return bool(self.last_transcript)
+        if self.state in AUDIO_RETRY_OUTCOMES or self.state == "typing-failed":
+            return self._kept_audio and os.path.exists(failed_wav_path())
+        return False
+
+    @property
+    def can_retry_cleanup(self) -> bool:
+        """The pill's Retry on `Pasted as spoken`: clean the kept transcript again and copy it."""
+        return self.state in RAW_OUTCOMES and bool(self.kept_raw)
+
+    def retry_offer(self, new_config: Config) -> bool:
+        """B2 rule (the GTK pill offer is DESIGN first, L10): after Settings saved a changed APP_URL or PASSWORD,
+        offer "Settings changed — Retry the last take?" while a retryable failed take exists."""
+        changed = (str(new_config.app_url).rstrip("/"), new_config.password) != (
+            self.config.app_url, self.config.password)
+        return changed and self.can_retry
+
+    def refresh_connection(self, current: Config | None = None) -> bool:
+        """Give the frozen take the CURRENT APP_URL and PASSWORD (dictate.conf re-read now), nothing else.
+        A config that does not load keeps what the take had. True when either changed."""
+        if current is None:
+            try:
+                current = self._config_loader()
+            except ConfigError as exc:
+                self.log(f"retry: {exc} — using the settings already loaded")
+                return False
+            if not current.exists:
+                return False
+        if (current.app_url, current.password) == (self.config.app_url, self.config.password):
+            return False
+        self.log("retry: the app address or password changed since the take — using the current ones")
+        self.config = dataclasses.replace(self.config, app_url=current.app_url, password=current.password)
+        return True
+
     # -- state -------------------------------------------------------------------
     def _transition(self, name: str) -> None:
         self.history.append(name)
         self.state = "idle" if name == "cancelled" else name
+        if name == "typing" and self.keeper is not None:
+            # Off the GTK main loop (finish and the clean-up run on a worker thread): read the owner's clipboard
+            # now, before any of our text goes on it.
+            self.keeper.prepare()
 
     def _cleanup(self) -> None:
         for path in (self.wav_path, os.path.join(runtime_dir(), "rec.out")):
@@ -1570,6 +2421,12 @@ class TakeEngine:
     def _complete(self, outcome: str, exit_code: int, message: str, *, keep: bool = False,
                   duration: float | None = None, post: PostResult | None = None) -> Result:
         kept = keep_failed_audio(self.wav_path) if keep else None
+        if keep and kept is None and self._retrying_audio and os.path.exists(failed_wav_path()):
+            kept = failed_wav_path()              # a retry that failed again: its audio is still the kept take
+        self._kept_audio = kept is not None
+        self._retrying_audio = False
+        if self.keeper is not None:
+            self.keeper.left()                    # S3: nothing will be pasted
         self._cleanup()
         self._release()
         self._transition(outcome)
@@ -1628,12 +2485,102 @@ class TakeEngine:
         self.log(f"POST {self.config.endpoint(mode)} -> HTTP {code} ({duration:.1f}s, {size} bytes, "
                  f"mode {mode})")
         if post.status == "ok":
-            self._transition("typing")
             if delete_on_success:
                 with contextlib.suppress(OSError):
                     os.unlink(wav)
+            # GS-6, always on (owner decision 12): a transcript that is only the dictionary list is never pasted.
+            if is_vocabulary_echo(post.text, prompt):
+                return self._dictionary_echo(post.text, duration)
+            if self.cleanup_applies:
+                self.last_transcript = post.text
+                language = "en" if mode == "translate" else self._take_language()
+                return self._clean_up(post.text, language, duration)
+            self._transition("typing")
             return Result("text", EXIT_OK, text=post.text, duration=duration, post=post)
         return self._post_failure(post, duration, wav=wav, delete_on_success=delete_on_success)
+
+    def _take_language(self) -> str | None:
+        return None if self.config.language == "auto" else self.config.language
+
+    def _dictionary_echo(self, transcript: str, duration: float) -> Result:
+        """Nothing is pasted; the words stay copyable (the pill's Copy, Copy last transcript)."""
+        self.last_transcript = transcript
+        self._cleanup()
+        self._release()
+        self._transition("dictionary-echo")
+        self.log("echo guard: the transcript is only the dictionary list — nothing pasted")
+        return Result("dictionary-echo", EXIT_NOTHING, message=DICTIONARY_ECHO_MESSAGE,
+                      transcript=transcript, duration=duration)
+
+    def _open_cleanup(self) -> None:
+        """Before `cleaning-up` is shown: from here on As spoken / a drop is honoured, even before the call
+        exists (QA-4: it is queued and applied when the call is made)."""
+        with self._stop_lock:
+            self._cleanup_open, self._pending_stop, self._call = True, "", None
+
+    def _close_cleanup(self) -> None:
+        with self._stop_lock:
+            self._cleanup_open, self._pending_stop, self._call = False, "", None
+
+    def _cleanup_call(self, text: str, language: str | None) -> CleanupCall:
+        call = CleanupCall(self.config, text, self.config.cleanup_style, language,
+                           self.config.cleanup_timeout_sec, deadline=self.cleanup_deadline,
+                           request=self._cleanup_request)
+        with self._stop_lock:
+            self._call, pending, self._pending_stop = call, self._pending_stop, ""
+        if pending:
+            call.stop(pending)                    # pressed before the call existed: nothing is sent
+        return call
+
+    def _stop_cleanup(self, kind: str) -> bool:
+        """Stop the running clean-up (or queue the stop until its call exists). False when it already ended."""
+        with self._stop_lock:
+            if not self._cleanup_open:
+                return False
+            call = self._call
+            if call is None:
+                self._pending_stop = kind
+                return True
+        return call.stop(kind)
+
+    def _clean_up(self, text: str, language: str | None, duration: float) -> Result:
+        """Clean `text` up, then hand it to deliver: the cleaned text, the guard's input (silently), or the text
+        AS SPOKEN with the reason. `paste_as_spoken()` ends the wait at once (the answer is then ignored)."""
+        self.cleanup_language = language
+        self._open_cleanup()
+        self._transition("cleaning-up")
+        style = self.config.cleanup_style
+        try:
+            answer = self._cleanup_call(text, language).wait()
+        finally:
+            self._close_cleanup()
+        if answer.kind == "cleaned":
+            self.log(f"POST {CLEANUP_PATH} -> cleaned ({style}, {len(text)} → {len(answer.text)} characters)")
+            self._transition("typing")
+            return Result("text", EXIT_OK, text=answer.text, transcript=text, duration=duration,
+                          cleaned=True, cleanup_model=answer.model)
+        if answer.kind == "guarded":
+            self.log(f"POST {CLEANUP_PATH} -> {answer.reason} — pasting the text as spoken")
+            self._transition("typing")
+            return Result("text", EXIT_OK, text=answer.text, transcript=text, duration=duration)
+        if answer.kind == "dictionary-echo":
+            self.log(f"POST {CLEANUP_PATH} -> dictionary_echo — nothing pasted")
+            return self._dictionary_echo(text, duration)
+        if answer.kind in ("as-spoken", "dropped"):
+            self.log("clean-up: paste as spoken (chosen) — the clean-up was dropped")
+            self._transition("typing")
+            return Result("text", EXIT_OK, text=text, transcript=text, duration=duration)
+        self.log(f"clean-up: {cleanup_log_message(answer.fallback, answer.reason)} — pasting the text as spoken")
+        self._transition("typing")
+        return Result("text", EXIT_OK, text=text, transcript=text, duration=duration,
+                      fallback=answer.fallback, fallback_reason=answer.reason)
+
+    def paste_as_spoken(self) -> bool:
+        """GS-6 "As spoken" (pill, tray): while cleaning up, paste the transcript now and drop the clean-up."""
+        if self.state != "cleaning-up" or self.cleanup_retrying:
+            return False
+        return self._stop_cleanup("as-spoken")
+
     def _transcribe_and_translate(self, wav: str, duration: float, *,
                                   delete_on_success: bool = False) -> Result:
         """A non-English target: transcribe with the normal take's fields, then translate the text."""
@@ -1645,24 +2592,36 @@ class TakeEngine:
         if post.status != "ok":
             return self._post_failure(post, duration, wav=wav,
                                       delete_on_success=delete_on_success)
+        if is_vocabulary_echo(post.text, prompt):
+            if delete_on_success:
+                with contextlib.suppress(OSError):
+                    os.unlink(wav)
+            return self._dictionary_echo(post.text, duration)
         self.last_transcript = post.text
         return self._translate_pending(duration, wav=wav, delete_on_success=delete_on_success)
 
     def _translate_pending(self, duration: float, *, wav: str | None = None,
                            delete_on_success: bool = False) -> Result:
         """Translate the kept transcript. A failure keeps it for the pill's Retry (no re-record)."""
+        self._transition("translating")         # the Mac's state too (shared flows: dictate/testdata/cleanup.json)
         source = None if self.config.language == "auto" else self.config.language
-        translated = translate_text(self.config, self.last_transcript, self.target, source)
+        # GS-6: the clean-up style rides on the translation (one model call, no extra state).
+        style = self.config.cleanup_style if self.cleanup_applies else None
+        translated = translate_text(self.config, self.last_transcript, self.target, source, style=style)
         code = translated.code if translated.code is not None else "000"
         self.log(f"POST {TEXT_TRANSLATE_PATH} -> HTTP {code} ({len(self.last_transcript)} chars, "
-                 f"target {self.target}, source {source or 'auto'})")
+                 f"target {self.target}, source {source or 'auto'}{f', style {style}' if style else ''})")
         if translated.ok:
-            self._transition("typing")
             if delete_on_success:
                 with contextlib.suppress(OSError):
                     os.unlink(wav or self.wav_path)
+            if style and translated.skipped:
+                # Source == target: nothing was translated, so nothing was cleaned either (API contract). The
+                # text is in the target language, so the clean-up is told that one.
+                return self._clean_up(translated.text, self.target, duration)
+            self._transition("typing")
             return Result("text", EXIT_OK, text=translated.text, transcript=self.last_transcript,
-                          duration=duration)
+                          duration=duration, cleaned=bool(style))
         message = translate_error_message(translated.error)
         self._cleanup()
         self._release()
@@ -1681,7 +2640,7 @@ class TakeEngine:
         if result.outcome != "text" or not result.text:
             return result
         return self.complete_delivery(result, type_text(result.text, clipboard=self.clipboard,
-                                                        logger=self.log))
+                                                        logger=self.log, keeper=self.keeper))
 
     def complete_delivery(self, result: Result, via: str | None) -> Result:
         """Book one delivery: the state, the notification, the log, the cleanup and the lock.
@@ -1692,19 +2651,29 @@ class TakeEngine:
         """
         if result.outcome != "text" or not result.text:
             return result
+        raw = "-raw" if result.fallback else ""
+        if via in ("typed", "pasted", "portal-pasted", "portal-denied", "copied") and self._retrying_kept:
+            # W5: the kept text is delivered — the failed take's WAV must never be re-sent by a later Retry.
+            with contextlib.suppress(OSError):
+                os.unlink(failed_wav_path())
+            self._kept_audio = self._retrying_kept = False
+        if raw:
+            self.kept_raw, self.raw_fallback, self.raw_reason = (result.text, result.fallback,
+                                                                 result.fallback_reason)
+        self.kept_text = None
         if via == "typed":
-            self._transition("done-typed")
+            self._transition("done-typed" + raw)
             self.log(f"typed {len(result.text)} characters", secret=self.config.password)
             self._cleanup()
             self._release()
-            return dataclasses.replace(result, outcome="done-typed", typed_via="typed", exit_code=0)
+            return dataclasses.replace(result, outcome="done-typed" + raw, typed_via="typed", exit_code=0)
         if via in ("pasted", "portal-pasted"):
-            self._transition("done-pasted")
+            self._transition("done-pasted" + raw)
             how = "via the KDE portal" if via == "portal-pasted" else "with Ctrl+V"
             self.log(f"pasted {len(result.text)} characters ({how})", secret=self.config.password)
             self._cleanup()
             self._release()
-            return dataclasses.replace(result, outcome="done-pasted",
+            return dataclasses.replace(result, outcome="done-pasted" + raw,
                                        typed_via="portal" if via == "portal-pasted" else "pasted",
                                        exit_code=0)
         if via == "portal-denied":
@@ -1719,12 +2688,17 @@ class TakeEngine:
             return dataclasses.replace(result, outcome="paste-denied", typed_via="copied",
                                        exit_code=0)
         if via == "copied":
-            self._transition("done-copied")
+            self._transition("done-copied" + raw)
             self.notify("Copied — press Ctrl+V to paste")
             self.log(f"copied {len(result.text)} characters", secret=self.config.password)
             self._cleanup()
             self._release()
-            return dataclasses.replace(result, outcome="done-copied", typed_via="copied", exit_code=0)
+            return dataclasses.replace(result, outcome="done-copied" + raw, typed_via="copied", exit_code=0)
+        # Retry B: the text was ready (transcribed, translated, cleaned): Retry pastes it again, nothing re-sent.
+        self.kept_text = result
+        self._retrying_kept = False
+        if self.keeper is not None:
+            self.keeper.left()                    # S3: nothing was pasted
         message = ("could not type the text (wtype and xdotool failed, and the clipboard did not "
                    f"take it) — the take is in {failed_wav_path()}")
         if os.path.exists(self.wav_path):
@@ -1737,29 +2711,117 @@ class TakeEngine:
                                        message=message)
         return self._complete("typing-failed", EXIT_APP, message)
 
-    def retry(self, mode: str | None = None) -> Result | None:
-        """Re-send the kept failed take, as the pill's Retry does."""
+    def retry(self, mode: str | None = None, current: Config | None = None) -> Result | None:
+        """Re-send the kept failed take, as the pill's Retry does (owner 55b, option B): with the CURRENT
+        APP_URL / PASSWORD from dictate.conf (`current`, else re-read now); language, model, mode and target stay
+        the take's. A failed paste is pasted again from the kept text (nothing re-sent)."""
+        if self.state == "typing-failed" and self.kept_text is not None:
+            kept = self.kept_text
+            self.history = []
+            self._retrying_kept = True
+            self._transition("typing")
+            self.log(f"retry: pasting the {len(kept.text)} characters that were ready")
+            return dataclasses.replace(kept, outcome="text", exit_code=EXIT_OK, message="")
         wav = failed_wav_path()
+        if not self._kept_audio:
+            # W5: only the audio THIS take kept. A failed.wav left by another take (or an older run) is never
+            # sent by this Retry; the GUI starts a new take instead.
+            return None
         try:
             if os.path.getsize(wav) <= 0:
                 return None
         except OSError:
             return None
+        self._retrying_audio = True
+        self.refresh_connection(current)
         self.history = []
         self._frozen = 0.0
+        self.kept_raw = ""
         self._transition("transcribing")
         if (mode or self._last_mode) == "translate" and self.target != DEFAULT_TRANSLATE_TARGET:
             return self._transcribe_and_translate(wav, 0.0, delete_on_success=True)
         return self._send(wav, 0.0, mode or self._last_mode, delete_on_success=True)
 
-    def retry_translate(self) -> Result | None:
-        """Re-run only the translation step with the transcript we already have (never re-records)."""
+    def retry_translate(self, current: Config | None = None) -> Result | None:
+        """Re-run only the translation step with the transcript we already have (never re-records), with the
+        current APP_URL / PASSWORD like `retry`; the target and source language stay the take's."""
         if not self.last_transcript:
             return None
+        self.refresh_connection(current)
         self.history = []
         self._frozen = 0.0
         self._transition("transcribing")
         return self._translate_pending(0.0)
+
+    # -- Retry clean-up (GS-6, owner decision 2: copies the cleaned text, never pastes twice) --------------------
+    def retry_cleanup(self, current: Config | None = None) -> Result | None:
+        """Clean the transcript that was pasted as spoken again. Blocking (call it off the GTK main loop).
+
+        Returns outcome `cleaned-copy` (put `text` on the clipboard, then call `complete_cleanup_copy`), the
+        as-spoken outcome again with the new reason, or `dropped` (a new take cancelled it: ignore the result).
+        """
+        if not self.can_retry_cleanup:
+            return None
+        back, text = self.state, self.kept_raw
+        self._retry_from = back
+        self.history = []
+        self.refresh_connection(current)
+        self.cleanup_retrying = True
+        self._open_cleanup()
+        self._transition("cleaning-up")
+        try:
+            answer = self._cleanup_call(text, self.cleanup_language).wait()
+        finally:
+            self._close_cleanup()
+        if answer.kind == "dropped":
+            return Result("dropped", EXIT_OK, text=text, transcript=text)
+        self.cleanup_retrying = False
+        if answer.kind == "cleaned":
+            return Result("cleaned-copy", EXIT_OK, text=answer.text, transcript=text, cleaned=True,
+                          cleanup_model=answer.model)
+        if answer.kind == "guarded":
+            self.log(f"clean-up retry: {answer.reason}")
+            return self._retry_as_spoken("failed", "the text model's answer didn't look like a clean-up")
+        if answer.kind == "dictionary-echo":
+            return self._retry_as_spoken("failed", "heard only your dictionary words")
+        return self._retry_as_spoken(answer.fallback or "failed", answer.reason)
+
+    def _retry_as_spoken(self, fallback: str, reason: str) -> Result:
+        back = self._retry_from or "done-pasted-raw"
+        self._retry_from = ""
+        self.cleanup_retrying = False
+        self.raw_fallback, self.raw_reason = fallback, reason
+        self.log(f"clean-up retry: {fallback} — the text stays as spoken")
+        self._transition(back)
+        return Result(back, EXIT_OK, text=self.kept_raw, transcript=self.kept_raw, fallback=fallback,
+                      fallback_reason=reason)
+
+    def complete_cleanup_copy(self, result: Result, copied: bool) -> Result:
+        """Book a Retry clean-up's copy: `done-cleaned-copied`, or as spoken again when the clipboard refused it."""
+        if result.outcome != "cleaned-copy":
+            return result
+        if not copied:
+            return self._retry_as_spoken("failed", "the clipboard refused the cleaned text")
+        self._retry_from = ""
+        self.log(f"clean-up retry: cleaned ({self.config.cleanup_style}, {len(result.transcript)} → "
+                 f"{len(result.text)} characters) — copied")
+        self.kept_raw = ""
+        self._transition("done-cleaned-copied")
+        return dataclasses.replace(result, outcome="done-cleaned-copied", typed_via="copied")
+
+    def cancel_retry_cleanup(self) -> bool:
+        """A Retry clean-up only copies, so it must never hold dictation up: a new press (or the pill's ×) drops
+        it — its answer is ignored — and the take is back to "as spoken"."""
+        if self.state != "cleaning-up" or not self.cleanup_retrying:
+            return False
+        if not self._stop_cleanup("dropped"):
+            return False                          # S2: the answer won the race — it is booked, not dropped
+        self.cleanup_retrying = False
+        back = self._retry_from or "done-pasted-raw"
+        self._retry_from = ""
+        self.log("clean-up retry: dropped (a new take or dismissed) — the text stays as spoken")
+        self._transition(back)
+        return True
 
 
 def run_take(config: Config, *, mode: str = "dictate", clipboard=None, logger=log,
@@ -2036,7 +3098,13 @@ class FakeApp:
                  payload: dict | None = None, vocabulary: dict | None = None,
                  vocab_code: int = 200, translated: str | None = None,
                  translate_code: int = 200, translate_payload: dict | None = None,
-                 translate_drop: bool = False):
+                 translate_drop: bool = False, translate_skipped: bool = False,
+                 cleanup_code: int = 200, cleanup_payload: dict | None = None,
+                 cleanup_delay: float = 0.0):
+        self.translate_skipped = translate_skipped
+        self.cleanup_code = cleanup_code          # GS-6: /v1/text/cleanup (no model is ever called)
+        self.cleanup_payload = cleanup_payload
+        self.cleanup_delay = cleanup_delay
         self.text = text
         self.code = code
         self.payload = payload
@@ -2095,6 +3163,20 @@ class FakeApp:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length)
                 self._record(body)
+                if self.path.endswith("/text/cleanup"):
+                    if outer.cleanup_delay:
+                        time.sleep(outer.cleanup_delay)
+                    try:
+                        data = json.loads(body.decode("utf-8", "replace"))
+                    except (ValueError, UnicodeDecodeError):
+                        data = {}
+                    payload = outer.cleanup_payload
+                    if payload is None:
+                        payload = {"text": f"[cleaned] {data.get('text', '')}", "cleaned": True,
+                                   "style": data.get("style"), "model": "fake-text-2b"}
+                    with contextlib.suppress(OSError):
+                        self._reply(outer.cleanup_code, payload)
+                    return
                 if self.path.endswith("/text/translate"):
                     if outer.translate_drop:
                         self.close_connection = True
@@ -2111,9 +3193,11 @@ class FakeApp:
                     translated = outer.translated
                     if translated is None:
                         translated = f"[translated] {source_text}"
+                    if outer.translate_skipped:
+                        translated = source_text
                     self._reply(200, {"text": translated, "target": data.get("target"),
                                       "source": data.get("source"), "model": "fake",
-                                      "engine": "local", "skipped": False})
+                                      "engine": "local", "skipped": outer.translate_skipped})
                     return
                 if outer.code != 200:
                     self._reply(outer.code, outer.payload or {"error": {"message": "fake failure"}})
