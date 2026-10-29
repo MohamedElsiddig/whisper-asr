@@ -1,0 +1,6 @@
+# Never put audio, secrets or scratch output in the build context.
+*.wav
+.env*
+__pycache__/
+out/
+*.pyc

@@ -15,6 +15,29 @@
 
 ## Laptop results
 
+### L3 — P10 S0a: Wyoming spike — PASSED (2026-10-29 20:20 +04, commit `d0c2edf`)
+Gate: "the window opened all day … if you find anything just unload it i give you permission" (owner, 29 Oct) · Verifies: laptop build · Live before/after: app `2bd7d595cdf6` and worker `ba3e605f8d17` unchanged; GPU 266 → 267 MiB; LM Studio **0 loaded**; `:8010`/`:9000` bindings unchanged.
+
+| # | metric | value | verdict |
+|---|---|---|---|
+| 1 | `Info` + one `Transcript` per listener (library client) | en `10310` → `["en"]`, 71 chars, 1.73 s (Large-v3 cold) · ar `10312` → `["ar"]`, 17 chars, 0.58 s (warm) | PASS |
+| 2 | peer IP (container client on this host) | `docker-gateway` | expected; **real LAN verdict is the Mac's half** (command in `qa/spikes/wyoming/README.md`) |
+| 3 | range publish on one address | 11/11 listeners on the LAN address, **0** on `0.0.0.0`, app/worker bindings + container ids unchanged | PASS |
+| 4 | ports 10300–10320 | all free before/during/after; **nothing** holds 10300/10302 (the old HA services are not on this laptop) | PASS |
+| 5 | Smart swap, 5 runs each way (budget 1.2–2.0 s) | **A** qwen → unload by id → Arabic `/v1` cold-loads Large-v3: p50 **1.582 s**, max **1.590 s**, 5/5 ≤ 2 s, qwen freed 5.3 GB · **B** Large-v3 → unload (3.67 GB) → load qwen: p50 **1.834 s**, max 1.841 s, 5/5 | PASS (B is close to the ceiling) |
+| 6 | `:10320` stub | self-test surface: `GET /v1/models` 200, `POST /v1/chat/completions` 501, everything else 404; refuses `--port 1234` and the Wording base-URL port (exit 4), `--check-ports` free/busy | PASS — **HA plugin traffic not measured** (needs the owner: one HA edit, no laptop window) |
+| 7 | LM Studio from the Docker bridge | `200` (`curlimages/curl`, removed afterwards) | PASS |
+
+Framing caps exercised on the wire: header > 4 KiB, `data_length` 20 000, `payload_length` 70 000, 31 × 32 KiB utterance, and the 5th connection — each refused as designed. Echoed qwen load config: `context_length 45056`, `flash_attention true`, `offload_kv_cache_to_gpu true`, `eval_batch_size 2048`, `parallel 4`; LM load 1.70 s, worker unload 0.13 s, LM unload 0.15 s.
+
+Decision settled: none (S0a is measurement only). Inputs for the Mac: peer-IP verdict pending its half; swap budgets **1.6–1.8 s** typical (fits the 1.2–2 s command budget but leaves little slack); the proxy surface is **unmeasured** until the owner's HA plugin points at `:10320`.
+
+Changed files: `qa/spikes/wyoming/{Dockerfile,.dockerignore,server.py,client.py,proxy_stub.py,swap_cost.py,README.md}` (gitignored; force-added, no `__pycache__`) · Checks: two `code-reviewer` passes (pass 1: 2 Critical + 8 Warning, all fixed; pass 2 committable), guard/gates, cleanup proof
+Checklist: P10 row updated · checklist republish pending (Mac)
+Bugs filed: none · Laptop fixes: none outside `qa/spikes/`
+Open / needs owner: point HA's Local LLMs plugin at this machine's `:10320` once, to capture the plugin's real endpoint list; the real LAN peer-IP test from the Mac (or the Pi)
+For the Mac: `S0a DONE · peer IP Linux = docker-gateway (container client) · swap = A p50 1.58 / max 1.59 s, B p50 1.83 / max 1.84 s · proxy endpoints = unmeasured (stub self-test only) · LM Studio from bridge = 200 · ports 10300–10320 all free`
+
 ### L1b — P10 S0b: LFM3-Audio spike — **PARKED** (2026-10-29 19:40 +04, commit `406ad4f`)
 Gate: "proceed no model is loaded in the vram" (owner, 29 Oct) · Verifies: laptop build · Live before/after: worker `ba3e605f8d17`/2026-10-28 22:51 and app `2bd7d595cdf6`/2026-10-29 08:57 unchanged; GPU 266 MiB before and after; LM Studio **0 loaded** before and after.
 
@@ -1965,8 +1988,7 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
     taken away. **Laptop: stop any local, unpushed L4+ work** (old P10 build, L2b, #57 screens) now, do not push it,
     and tell the owner what is there (`git status`, `git stash list`) so the Mac can reuse anything useful.
   - Status lines: `Mac: P8 Mac G1-S2 DONE 4d40304 → next G1-S4; P10/P11 app side (MW1…) after the owner's go` ·
-    `Laptop: L1 DONE ce1eb9d (decision 4 = cuda) · L1b DONE (LFM3 parked) → L3 (Wyoming spike) running, then L2`.
-  - LOCK qa/spikes/wyoming/** — laptop — L3 — since 2026-10-29 19:35 +04
+    `Laptop: L1 DONE ce1eb9d · L1b DONE (LFM3 parked) · L3 DONE (S0a) → next L2 (CUDA Parakeet engine) + the Mac's L6 GPU-sharing check, both need a worker recreate`.
 - **This Mac (main session), updated 23 Oct:** **P8 Mac part only — the Swift `Whisper Dictate` menu-bar app** (`dictate/mac/`, `make dictate`, host-helper `dictate_start/stop`, Dictation switch on This machine). **On hold until the owner says start.** Plus Mac ops (pulls, deploys, data recovery). Does not touch P3.8 files. Also owns the real-Mac checks under **"For the Mac agent"** at the top of this file (the native worker's `text_model` block and `POST /text/context` have never run on a real Mac).
 - **P3.8 session (other agent, 23 Oct):** P3.8 S1–S7 (vocabulary, quiet speech, search, link import, Clean up + text model, line editing, semantic search). The P8 Linux part goes to whoever the owner assigns.
 - **Home laptop (Linux, RTX 4070), separate Claude session — historical (22 Oct; P7 is done, the current split is the
