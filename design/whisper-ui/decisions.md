@@ -696,3 +696,5 @@ backend too (`/v1/messages`). (2) **Strip outside MCP tools** (`type: "mcp"` on 
 "Let Home Assistant use MCP servers" (off) allows them. (3) **Block `POST /api/v1/chat`**. Plus the proxy holds its own
 optional LM Studio token; HA's key never goes upstream. The proxy card (56n) gains the MCP switch and an optional
 "LM Studio token" field — mockup update needed before `MU56` builds it.
+
+**Owner, 29 Oct — Tailscale in the 56b address list: no.** Tailscale was only used for the Mac peer-IP test from the office; at home HA and the machines share one subnet. VPN addresses stay greyed in 56b as approved.
