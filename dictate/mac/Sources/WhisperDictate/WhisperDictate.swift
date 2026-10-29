@@ -1,12 +1,17 @@
 // Whisper Dictate (macOS) — entry point. No flag: the menu-bar app (G1-S4: status item + Start Dictation /
 // Translate / Quit; G1-S3 adds the full menu, pill and Settings). Launch it with `open -b local.whisper-asr.dictate`
 // or launchd, never from a shell (TCC would attribute the prompts to the terminal).
-// None of the flags starts NSApplication, opens the microphone, registers a hot key, touches the pasteboard,
+// None of the flags (except --record-test) starts NSApplication, opens the microphone, registers a hot key, touches the pasteboard,
 // shows a window or prompts (TCC):
 //   --self-test             the device layer end to end with fakes + an in-process fake app on 127.0.0.1; exit 0/1
 //   --list-devices          CoreAudio inputs, transport, default, and which the picker hides (listing never prompts)
 //   --permissions           the TCC status as permissions.json would carry it (printed, not written). From a shell
 //                           this is the *terminal's* status: TCC attributes a child process to the app that launched it.
+//   --record-test <seconds> record 0.5–30 s from MIC_DEVICE / the default through the app's recorder (EngineCapture),
+//                           write the WAV to a temp file and print + log (dictate.log) its duration, RMS and peak.
+//                           No network, no hot key, no window, never prompts (a mic not yet allowed is reported).
+//                           Launch it through the bundle so the app's own Microphone grant applies:
+//                           open -a ~/Applications/"Whisper Dictate.app" --args --record-test 2
 //   --version               "Whisper Dictate <CFBundleShortVersionString> (<CFBundleVersion>)" ("dev" outside the bundle)
 //   --render-icons <dir>    the idle/recording template PNGs at 2× (design review)
 //   --render-app-icon <dir> <dir>/AppIcon.iconset (16…1024 px) for iconutil; prints its path (build.sh)
@@ -17,7 +22,7 @@ import DictateDevices
 import Foundation
 
 @main struct WhisperDictateMain {
-    static let usage = "usage: WhisperDictate [--self-test | --list-devices | --permissions | --version | --render-icons <dir> | --render-app-icon <dir>]"
+    static let usage = "usage: WhisperDictate [--self-test | --list-devices | --permissions | --record-test <seconds> | --version | --render-icons <dir> | --render-app-icon <dir>]"
 
     @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
@@ -37,6 +42,12 @@ import Foundation
                                            at: Date().timeIntervalSince1970)
             FileHandle.standardOutput.write(d)
             exit(0)
+        } else if args.contains("--record-test") {
+            guard let v = value(args, "--record-test"), let seconds = Double(v), seconds >= 0.5, seconds <= 30 else {
+                fail("--record-test needs a number of seconds from 0.5 to 30")
+            }
+            Task { @MainActor in exit(await RecordTest.run(seconds: seconds)) }
+            RunLoop.main.run()
         } else if args.contains("--version") {
             print(versionLine(Bundle.main.infoDictionary))
             exit(0)

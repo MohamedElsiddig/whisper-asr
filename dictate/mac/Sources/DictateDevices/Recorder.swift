@@ -72,7 +72,10 @@ public final class Resampler: @unchecked Sendable {
         stop()
         let engine = AVAudioEngine()
         let input = engine.inputNode
-        if deviceID != 0 {
+        // The system default is what the engine opens anyway: select a device only when it is another one (the
+        // owner-tested spike never touches CurrentDevice for the default).
+        let systemDefault = SystemAudioDevices.defaultInputID()
+        if deviceID != 0 && deviceID != systemDefault {
             // macOS 27: the unit is lent for the closure only (`audioUnit` is deprecated in favour of this).
             let st: OSStatus? = input.withAudioUnit { (unit: borrowing AudioUnit?) -> OSStatus? in
                 guard let unit = copy unit else { return nil }
@@ -82,20 +85,33 @@ public final class Resampler: @unchecked Sendable {
             }
             guard let st else { throw .recorderFailed(detail: "the input has no audio unit") }
             guard st == noErr else { throw .recorderFailed(detail: "cannot select the microphone (OSStatus \(st))") }
+            log("recorder: selected device \(deviceID) (system default \(systemDefault))")
         }
-        let format = input.outputFormat(forBus: 0)
-        let resampler = try Resampler(from: format)
-        log("recorder: input \(Int(format.sampleRate)) Hz × \(format.channelCount) → 16 kHz mono s16")
+        // The hardware side of the input node is the device's real format; the node's output side can be stale
+        // right after a device switch, and tapping with a format that no longer matches fails with -10868
+        // (kAudioUnitErr_FormatNotSupported, seen on the owner's Mac). So: check the hardware format, tap with
+        // `format: nil` (the node's own current format), and build the converter from the first buffer.
+        let hw = input.inputFormat(forBus: 0)
+        let node = input.outputFormat(forBus: 0)
+        log("recorder: hardware \(Int(hw.sampleRate)) Hz × \(hw.channelCount), node \(Int(node.sampleRate)) Hz × \(node.channelCount)")
+        guard hw.sampleRate > 0, hw.channelCount > 0,
+              let standard = AVAudioFormat(standardFormatWithSampleRate: hw.sampleRate, channels: hw.channelCount) else {
+            throw .recorderFailed(detail: "the microphone has no usable format (\(Int(hw.sampleRate)) Hz × \(hw.channelCount))")
+        }
+        _ = try Resampler(from: standard)                // the conversion to 16 kHz mono is possible
+        let frames = Self.tapFrames(hw.sampleRate)
+        let block = Self.tap(LazyResampler(log: log), onSamples)
         do {
             // macOS 27 deprecates installTap(onBus:bufferSize:format:block:) for the variant with an NSError**
             // out-parameter. It is NS_REFINED_FOR_SWIFT with no Swift overlay in the 27.0 SDK, and because the error
             // is not the last parameter the importer exposes it as `__installTap(…, error: (), block:) throws`.
             // That is the only non-deprecated spelling today; switch to the overlay name once the SDK ships one.
             // Its buffer must be 100–400 ms (tapFrames).
-            try input.__installTap(onBus: 0, bufferSize: Self.tapFrames(format.sampleRate), format: format, error: (),
-                                   block: Self.tap(resampler, onSamples))
+            try input.__installTap(onBus: 0, bufferSize: frames, format: nil, error: (), block: block)
         } catch {
-            throw .recorderFailed(detail: "cannot tap the microphone: \(error.localizedDescription)")
+            // Fallback: the pre-27 call the spike runs on the owner's Mac (a deprecation warning beats a dead mic).
+            log("recorder: the macOS 27 tap failed (\(error.localizedDescription)) — using the classic installTap")
+            input.installTap(onBus: 0, bufferSize: frames, format: nil, block: block)
         }
         engine.prepare()
         do {
@@ -127,10 +143,42 @@ public final class Resampler: @unchecked Sendable {
     }
 
     /// Built outside the main actor: the tap runs on the audio thread (a main-actor closure would trap there).
-    nonisolated static func tap(_ r: Resampler, _ out: @escaping @Sendable ([Int16]) -> Void) -> AVAudioNodeTapBlock {
+    nonisolated static func tap(_ r: LazyResampler, _ out: @escaping @Sendable ([Int16]) -> Void) -> AVAudioNodeTapBlock {
         { buffer, _ in
             if let s = r.convert(buffer), !s.isEmpty { out(s) }
         }
+    }
+}
+
+/// A Resampler built from the format the tap actually delivers (first buffer; rebuilt if it ever changes).
+public final class LazyResampler: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Resampler? = nil
+    private var failed: AVAudioFormat? = nil
+    private let log: @Sendable (String) -> Void
+
+    public init(log: @escaping @Sendable (String) -> Void = { _ in }) { self.log = log }
+
+    /// The format the converter was built for (nil before the first buffer).
+    public var format: AVAudioFormat? { lock.withLock { current?.input } }
+
+    public func convert(_ buffer: AVAudioPCMBuffer) -> [Int16]? {
+        let fmt = buffer.format
+        let r = lock.withLock { () -> Resampler? in
+            if let c = current, c.input == fmt { return c }
+            if failed == fmt { return nil }
+            do {
+                let made = try Resampler(from: fmt)
+                current = made
+                log("recorder: input \(Int(fmt.sampleRate)) Hz × \(fmt.channelCount) → 16 kHz mono s16")
+                return made
+            } catch {
+                failed = fmt
+                log("recorder: cannot convert the tap's \(Int(fmt.sampleRate)) Hz × \(fmt.channelCount): \((error as? DictateError)?.message ?? "\(error)")")
+                return nil
+            }
+        }
+        return r?.convert(buffer)
     }
 }
 

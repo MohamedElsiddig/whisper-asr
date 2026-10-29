@@ -1958,6 +1958,16 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 
 ## Mac results
 
+### G1-S4 — PASSED, OWNER-TESTED (29 Oct 18:30) — the real Mac app replaces the spike
+`make dictate` / `make dictate-install` → `~/Applications/Whisper Dictate.app` (0.1.0), signed with the local identity —
+same designated requirement as the spike, so Microphone + Accessibility carried over with no prompt. Single instance,
+safe install (verify before swap, lock, rollback). Real-device bug found by the owner's first take: the mic tap failed
+(-10868, stale format after a device switch) → fixed (no switch for the default mic, tap with the node's live format,
+lazy converter, classic-tap fallback) and verified with the new `--record-test` on the real Poly mic before the swap.
+**Owner verified:** dictate + paste, hold, esc cancel, translate, menu, single instance, one Spotlight entry (the build
+copies are unregistered from LaunchServices and excluded from Spotlight; the spike stays in `dictate/mac/build/` as
+rollback: `open dictate/mac/build/"Whisper Dictate.app"`). Next: G1-S3 windows (menu, pill, Settings, permissions).
+
 ### G1-S2 — PASSED (29 Oct) — Mac device layer (`dictate/mac/Sources/DictateDevices`)
 Real recorder (16 kHz mono, picker + fallback, virtual inputs hidden, multichannel downmix), paster (⌘V + clipboard
 restore, copy-only without Accessibility, never loses the clipboard), Carbon hot keys (press/hold, per-chord

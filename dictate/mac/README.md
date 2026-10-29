@@ -9,7 +9,7 @@ this tree as the real `Whisper Dictate.app` (`make dictate`, `make dictate-insta
 | `Sources/DictateCore/` | **G1-S1, done.** Pure Foundation, Swift 6 language mode (strict concurrency), no AppKit: `dictate.conf` (same format as Linux), chords, translate targets, WAV + level meter + silence auto-stop, HTTP client for the app, the take state machine (`TakeCoordinator`) with injectable recorder / paster / clock / transport, `shortcuts.json` reader, log. |
 | `Sources/DictateDevices/` | **G1-S2, done.** The real devices behind the core's protocols, Swift 6 (no Swift 5 islands): `AudioRecorder` (AVAudioEngine → 16 kHz mono s16, `MIC_DEVICE` with fallback to the default, virtual/aggregate inputs hidden from the picker, levels + ~100 ms tick to the take), `Paster` (⌘V via CGEvent, clipboard restore after 400 ms, `.copied` without access), `HotKeyCenter` (Carbon press + release from `shortcuts.json`, per-chord status, esc only while listening), `PermissionMonitor` (+ AccessWatch "Restart to finish", `permissions.json`), `FileChangeWatcher`, `DeviceSession` (all of it wired to one `TakeCoordinator`). |
 | `Sources/DictateTestSupport/` | `FakeApp`: an in-process fake of the app on 127.0.0.1 (Network.framework), and `DeviceFakes` (capture, devices, TCC probe, pasteboard, ⌘V poster, hot-key backend). Used by the tests and by `--self-test`. |
-| `Sources/WhisperDictate/` | **G1-S4.** The app: entry point + headless flags (`--self-test`, `--list-devices`, `--permissions`, `--version`, `--render-icons`, `--render-app-icon`), single-instance guard, `AppDelegate` (one `DeviceSession`, status item with the #55a Voice-bars icon, menu Start Dictation / Translate / Quit), `Icons.swift` (status + app icon, ported from the spike). G1-S3 adds the full menu, pill, Settings and permissions window at the `S3:` hooks. |
+| `Sources/WhisperDictate/` | **G1-S4.** The app: entry point + headless flags (`--self-test`, `--list-devices`, `--permissions`, `--record-test <seconds>`, `--version`, `--render-icons`, `--render-app-icon`), single-instance guard, `AppDelegate` (one `DeviceSession`, status item with the #55a Voice-bars icon, menu Start Dictation / Translate / Quit), `Icons.swift` (status + app icon, ported from the spike). G1-S3 adds the full menu, pill, Settings and permissions window at the `S3:` hooks. |
 | `Sources/DictateDevices/SingleInstance.swift` | **G1-S4.** `InstanceLock` (flock on `~/.local/state/whisper-asr/dictate.lock`) + older-instance check; the relaunch handoff (`--relaunched-from <pid>`). |
 | `build.sh` | **G1-S4.** Builds and signs `build/app/Whisper Dictate.app` (`make dictate`). |
 | `install.sh`, `test_install.sh`, `test_install_review.sh`, `test_build.sh` | **G1-S4.** Atomic copy to `~/Applications` (`make dictate-install`) and the tests of install.sh and of build.sh's skip logic (stand-in bundles / stubbed swiftc in temp dirs). |
@@ -120,6 +120,11 @@ open -b local.whisper-asr.dictate          # launch it (never run the binary fro
 dictate/mac/build.sh --print-hash          # the source hash sealed in Contents/Resources/source-hash
 ```
 
+- **Microphone format:** the engine opens the system default without touching `CurrentDevice`; only another
+  `MIC_DEVICE` is selected. The tap is installed with `format: nil` (the node's current format) and the 16 kHz
+  converter is built from the first buffer, because tapping with the node's pre-switch format failed on the
+  owner's Mac with -10868 (`kAudioUnitErr_FormatNotSupported`). If the macOS 27 throwing tap still fails, the
+  classic (deprecated) `installTap` is used — the one compiler warning in the build, on purpose.
 - **Toolchain:** the Command Line Tools' `swiftc` only, Swift 6 language mode for every module, macOS 27 target
   (`AVAudioInputNode.withAudioUnit` and the throwing `installTap`), Apple silicon only. DictateCore,
   DictateDevices and DictateTestSupport are static libraries linked into one executable (no dylibs in the bundle;
@@ -178,6 +183,12 @@ touched by S4). To remove the real app: `rm -rf ~/Applications/"Whisper Dictate.
 TCC attributes a process started from a shell to the terminal, so everything here uses the `.app` launched with
 `open`. Expected results in brackets.
 
+0. **Microphone through the app's recorder (no hot key, no network):**
+   `open -a ~/Applications/"Whisper Dictate.app" --args --record-test 2`, speak, then
+   `grep record-test ~/.local/state/whisper-asr/dictate.log | tail -1` [`"ok":true`, `seconds` ≈ 2, `rms` above
+   ~0.01 while speaking, `device` = the expected mic; the WAV path is in `wav`]. The lines before it show
+   `recorder: hardware … Hz × …`, `recorder: input … → 16 kHz mono s16`, and — only if the macOS 27 tap call
+   failed — `using the classic installTap`. Exit 3 / `"ok":false` with `microphone permission is …` = not allowed.
 1. **Grants carried over:** System Settings → Privacy & Security → Microphone and Accessibility each list
    **Whisper Dictate** switched on, and no prompt appeared at launch. `cat ~/.local/state/whisper-asr/permissions.json`
    [`"microphone":"granted"`, `"accessibility":"granted"`, `"restart_needed":false`, `pid` = the new app's].
