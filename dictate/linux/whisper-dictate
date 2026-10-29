@@ -71,6 +71,7 @@ import dataclasses                                                    # noqa: E4
 import http.client                                                    # noqa: E402
 import json                                                           # noqa: E402
 import shutil                                                         # noqa: E402
+import subprocess                                                     # noqa: E402
 import threading                                                      # noqa: E402
 import time                                                           # noqa: E402
 import urllib.error                                                   # noqa: E402
@@ -145,9 +146,6 @@ QUOTE_CHARS = 35                  # measured on the real pill: the collapsed slo
                                   # the old budget, = 253). Real prose averages narrower than a
                                   # run of "x", so ~36 is what Pango itself shows before the cut.
 LINE_CAP_ROUND = 1                # cairo.LINE_CAP_ROUND, without importing pycairo for one constant
-FORM_MAX_HEIGHT = 600             # the settings form scrolls past this instead of clipping
-FORM_GUTTER = 12                  # extra clear space right of every row, on top of the scrollbar's
-                                  # own column (overlay scrolling off keeps that column outside)
 # Design #45 45a: a cairo shadow, three layers, painted largest first *under* the shape so the
 # density falls away from the edge (α .05 nearest the shape, .07, .10 at the outer ring, y + 1).
 # A toplevel cannot paint outside its own allocation, so both windows carry this transparent band
@@ -163,11 +161,18 @@ DRAIN_WIDTH, DRAIN_HEIGHT = 260, 2
 DRAIN_MARGIN_START, DRAIN_MARGIN_BOTTOM = 20, 2   # 45c: inside the 28 px radius at that height
 SLOT_GAP = 12                     # the gap between the level slot and the text when the slot shows
 TEXT_INSET = 16                   # 45b: where the text starts once the empty slot is hidden
-SETTINGS_WIDTH, SETTINGS_HEIGHT_CAP = 500, 768
+SETTINGS_WIDTH, SETTINGS_HEIGHT_CAP = 500, 768     # the content column, and the height cap (45h)
+SETTINGS_SIDEBAR = 168            # #55c-gtk: the six-page sidebar's own column, left of the content
+SETTINGS_CHROME = 24              # the window's own margins (12 a side) around sidebar + content
 SETTINGS_SCREEN_MARGIN = 120      # 45h: 500 × min(768, screen − 120)
 PASTED_TOOLTIP = "Pasted with Ctrl+V — if nothing appeared, press Copy."
 PASTE_WAITING_SLOW_SEC = 12.0     # the KDE dialog may open behind the window: say so after this long
 LIVE_STATES = ("listening", "transcribing", "limit-reached")
+# #55c-gtk: the status card's word for each app state (the app's own state machine, not a new one).
+STATUS_STATES = {"idle": "Running", "listening": "Recording", "transcribing": "Transcribing",
+                 "limit-reached": "Limit reached", "first-run": "Setup"}
+ACCESS_TITLE = "Access"
+ACCESS_MARK = "  !"               # the sidebar's missing-permission marker (StackSidebar shows titles)
 
 LANGUAGE_NAMES = {"ar": "Arabic", "en": "English"}
 
@@ -209,8 +214,6 @@ window.pill-window { background-color: transparent; }
   background-color: #e5484d; color: #ffffff; font-size: 10px;
 }
 .pill-stop:hover { background-color: #d13c41; }
-.settings-section { font-weight: 700; font-size: 13px; }
-.settings-label { font-size: 12.5px; }
 .settings-hint { font-size: 11.5px; color: alpha(@theme_fg_color, 0.62); }
 .settings-ok { color: #1a7f37; }
 .settings-error { color: #c01c28; }
@@ -221,6 +224,117 @@ window.pill-window { background-color: transparent; }
 .banner-ok { background-color: alpha(#1a7f37, 0.14); }
 .banner-error { background-color: alpha(#c01c28, 0.12); }
 """
+
+# #55c-gtk "L1 revised" (owner-approved 2026-10-29): the Settings window's rounded grouped boxes.
+# The design's own file (design/whisper-ui/mockups/p55-gtk-rounded.css) cannot be installed (only
+# dictate/linux/ ships), so it lives here and is loaded through the same single CssProvider as
+# APP_CSS. Everything except the two status colours uses named theme colours, so Breeze, Breeze Dark
+# and any other GTK theme recolour it and the rest of the window keeps the user's theme; the status
+# pair is the mockup's explicit light/dark values (see STATUS_COLOURS below), because the theme's
+# `@success_color` / `@warning_color` are unreadable on a light base.
+SETTINGS_CSS = """
+/* ---- the group: a rounded card ---- */
+frame.wd-group > border { border: none; }                       /* GtkFrame's own border off; the list draws it */
+frame.wd-group { margin-bottom: 6px; }
+
+list.wd-boxed {
+  background-color: @theme_base_color;
+  border: 1px solid alpha(@theme_fg_color, 0.16);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px alpha(black, 0.06);
+}
+
+/* ---- rows: title + subtitle left, control right ---- */
+list.wd-boxed > row {
+  min-height: 40px;
+  padding: 8px 12px;
+  background-color: transparent;
+  border: none;
+}
+/* GTK 3 does not clip children to the parent's radius: the end rows carry the corners themselves,
+   so a hover/focus background never paints square corners over the card. */
+list.wd-boxed > row:first-child { border-top-left-radius: 9px; border-top-right-radius: 9px; }
+list.wd-boxed > row:last-child  { border-bottom-left-radius: 9px; border-bottom-right-radius: 9px; }
+list.wd-boxed > row:hover        { background-color: transparent; }   /* not clickable rows: no hover wash */
+list.wd-boxed > row:focus        { outline: 2px solid alpha(@theme_selected_bg_color, 0.8); outline-offset: -3px; }
+
+separator.wd-sep {
+  min-height: 1px;
+  margin-left: 12px;                                         /* the inset hairline (from set_header_func) */
+  background-color: alpha(@theme_fg_color, 0.10);
+}
+
+label.wd-title    { font-weight: normal; }
+label.wd-subtitle { font-size: smaller; color: alpha(@theme_fg_color, 0.70); }  /* ≥ 4.5:1 on Breeze base, light + dark */
+label.wd-heading  { font-weight: bold; margin: 14px 0 6px 4px; }
+label.wd-heading:first-child { margin-top: 0; }
+
+/* ---- the status header (same card, larger radius) ---- */
+box.wd-status {
+  background-color: @theme_base_color;
+  border: 1px solid alpha(@theme_fg_color, 0.16);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+label.wd-chip, box.wd-chip {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background-color: alpha(@theme_fg_color, 0.06);
+  border: 1px solid alpha(@theme_fg_color, 0.10);
+}
+.wd-ok   { color: __WD_STATUS_OK__; }   /* the mockup's own light/dark pair, chosen when the sheet loads */
+.wd-warn { color: __WD_STATUS_WARN__; }
+
+/* ---- sidebar: rounded selection pills instead of full-width bars ---- */
+stacksidebar.wd-side list { background-color: @theme_base_color; padding: 6px 0; }
+stacksidebar.wd-side row {
+  margin: 1px 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+stacksidebar.wd-side row:selected { background-color: @theme_selected_bg_color; color: @theme_selected_fg_color; }
+"""
+
+# #55c-gtk: the status text's colours. The design sheet's tokens (`@success_color`, `@warning_color`)
+# are 1.99–2.87:1 on a light base — unreadable — so the status pair is the mockup's own explicit
+# light/dark values (design/whisper-ui/mockups/p55-settings-variants.html: `--k-green` / `--k-orange`,
+# light and dark blocks), all ≥ 4.5:1 on that theme's `@theme_base_color`. The pair is chosen from
+# `gtk-application-prefer-dark-theme` (the same switch the theme itself uses) and, when that says
+# light, from the theme's own resolved background — see `status_scheme` — and reloaded if the owner
+# flips the theme while the app runs (see `DictateApp._load_css`).
+STATUS_OK, STATUS_WARN = "__WD_STATUS_OK__", "__WD_STATUS_WARN__"    # placeholders in SETTINGS_CSS
+STATUS_COLOURS = {"light": {"ok": "#1d7a3c", "warn": "#a25a00"},
+                  "dark": {"ok": "#5fd38d", "warn": "#f5b356"}}
+STATUS_DARK_LUMINANCE = 0.25      # a background below this (≈ #949494) is dark: use the dark pair
+
+
+def status_scheme(prefer_dark: bool, background=None) -> str:
+    """`"dark"` or `"light"`: which status pair to use for this theme.
+
+    `prefer_dark` is `gtk-application-prefer-dark-theme` — the setting KDE flips. A theme can be dark
+    without it (a "…-Dark" theme name, a user gtk.css), so the resolved window background decides when
+    the setting says light; a theme that reports no surface at all keeps the light pair.
+    """
+    if prefer_dark:
+        return "dark"
+    if background is None or background[3] < 0.5:
+        return "light"
+    return "dark" if core.relative_luminance(background[:3]) < STATUS_DARK_LUMINANCE else "light"
+
+
+def style_css(dark: bool = False) -> str:
+    """The whole sheet (APP_CSS + SETTINGS_CSS) with the light or dark status pair substituted.
+
+    GTK3 has no `GtkSettings:gtk-application-prefer-dark-theme` selector (it rejects the pseudo-class),
+    so the pair is picked here from the scheme the caller passes; `STYLE_CSS` is the light one.
+    """
+    colours = STATUS_COLOURS["dark" if dark else "light"]
+    return APP_CSS + SETTINGS_CSS.replace(STATUS_OK, colours["ok"]).replace(STATUS_WARN,
+                                                                           colours["warn"])
+
+
+STYLE_CSS = style_css(False)          # the light pair: what a caller without GtkSettings gets
 
 # --------------------------------------------------------------------------- pure helpers
 USAGE = """usage: whisper-dictate [--toggle|--translate|--cancel|--settings|--quit]
@@ -629,6 +743,40 @@ def settings_size(reported_height: int) -> tuple[int, int]:
         return (SETTINGS_WIDTH, SETTINGS_HEIGHT_CAP)
     return (SETTINGS_WIDTH,
             min(SETTINGS_HEIGHT_CAP, max(320, height - SETTINGS_SCREEN_MARGIN)))
+
+
+def settings_window_size(reported_height: int) -> tuple[int, int]:
+    """The whole window (#55c-gtk): the 500 px content column, the sidebar, and the window's margins.
+
+    The height rule is 45h's unchanged — min(768, screen − 120) — so the window never grows past
+    the screen; each page scrolls inside it instead of the whole form scrolling.
+    """
+    width, height = settings_size(reported_height)
+    return (width + SETTINGS_SIDEBAR + SETTINGS_CHROME, height)
+
+
+def open_settings_folder(path: str | None = None) -> str:
+    """Open the settings folder in the desktop's file manager; '' on success, a sentence on failure.
+
+    `xdg-open` is what KDE hands a folder to Dolphin with, and the helper never runs a shell, so a
+    test can put a stub on PATH and record the argv. The folder is created when missing (0700), the
+    same mode `Config.save` uses, so a first run can open it before anything is saved.
+    """
+    folder = path or os.path.dirname(core.config_path())
+    try:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+    except OSError as exc:
+        return f"Couldn't create {folder} — {exc.strerror or exc}"
+    opener = shutil.which("xdg-open")
+    if opener is None:
+        return "Couldn't open the folder — xdg-open isn't installed."
+    try:
+        subprocess.Popen([opener, folder], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError as exc:
+        return f"Couldn't open the folder — {exc.strerror or exc}"
+    return ""
 
 
 def screen_height() -> int:
@@ -1392,18 +1540,57 @@ def change_shortcut_mode(config, mode: str, *, settle: float = MODE_SETTLE_SEC,
 
 
 # --------------------------------------------------------------------------- settings window
+class BrandMark(Gtk.DrawingArea):
+    """The console's five-bar mark (design #55a) in the theme's own text colour.
+
+    #55c-gtk puts it in the status card. Drawing it needs no icon file, and it follows the theme:
+    the colour comes from the widget's own style context, so Breeze and Breeze Dark recolour it.
+    """
+
+    BARS = (5.0, 9.0, 13.0, 9.0, 6.0)      # heights on a 22 px box: the brand mark's own shape
+    BAR, GAP = 2.0, 1.5
+
+    def __init__(self, size: int = 22):
+        super().__init__()
+        self.set_size_request(size, size)
+        self.connect("draw", self._draw)
+
+    def _draw(self, widget, cr):
+        context = widget.get_style_context()
+        color = context.get_color(context.get_state())
+        width, height = widget.get_allocated_width(), widget.get_allocated_height()
+        total = len(self.BARS) * self.BAR + (len(self.BARS) - 1) * self.GAP
+        x0 = (width - total) / 2.0
+        cr.set_source_rgba(color.red, color.green, color.blue, 0.85)
+        for index, wanted in enumerate(self.BARS):
+            drawn = min(float(wanted), float(height))
+            PillWindow._rounded_rect(cr, x0 + index * (self.BAR + self.GAP),
+                                     (height - drawn) / 2.0, self.BAR, drawn, 1.0)
+            cr.fill()
+        return False
+
+
 class SettingsWindow(Gtk.Window):
-    """500 px, one column, no tabs: Connection, Dictation, Shortcut, footer."""
+    """#55c-gtk "L1 revised": six pages in a Gtk.StackSidebar, a status card on every page.
+
+    Each page is a `Gtk.ScrolledWindow` of rounded groups (`Gtk.Frame.wd-group` >
+    `Gtk.ListBox.wd-boxed`, hairlines from `set_header_func`), so the window ends the old 768 px
+    form scroll: the page scrolls, never the whole window. The CSS is `SETTINGS_CSS`, the design's
+    own file, loaded once with APP_CSS at `STYLE_PROVIDER_PRIORITY_APPLICATION`.
+    """
 
     def __init__(self, app):
         super().__init__(title="Whisper Dictate — Settings")
         self.app = app
         self._paste_poll = None
         self.pickers = {}                  # name -> a menu picker's widgets and value
+        self.pages = {}                    # name -> {"scroll": ..., "box": ...}
+        self.chord_labels = {}             # "dictate"/"translate" -> the label that shows the chord
+        self._health = None                # the last Test connection answer (the card's cache)
+        self._testing = False              # a probe is on its thread; the card says "Checking…"
         config = app.config
-        self.set_default_size(*settings_size(screen_height()))
+        self.set_default_size(*settings_window_size(screen_height()))
         self.set_resizable(False)
-        self.set_border_width(20)
         self.set_position(Gtk.WindowPosition.CENTER)
         # Settings is often the app's only window (the idle bubble is off, or the pill is hidden), and
         # Gtk.Application quits as soon as its last window is destroyed — closing Settings then killed the app,
@@ -1413,7 +1600,9 @@ class SettingsWindow(Gtk.Window):
         self.connect("destroy", self._on_destroy)
         self.connect("delete-event", self._on_close_request)
 
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        for edge in ("start", "end", "top", "bottom"):
+            getattr(outer, f"set_margin_{edge}")(12)
         self.add(outer)
 
         self.banner_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
@@ -1425,60 +1614,384 @@ class SettingsWindow(Gtk.Window):
         outer.pack_start(self.banner_box, False, False, 0)
         self.banner_box.hide()
 
-        form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self.form = form
-        # The scrollbar used to be drawn over the right edge of the Model, Language and Translate
-        # target controls, so their arrows were hard to click (owner, 2026-10-24). It now takes its
-        # own width and every row keeps a gutter clear of it. The captions are children of the form,
-        # so they are inset by the same gutter and nothing shifts out of line.
-        form.set_margin_end(FORM_GUTTER)
-        # Two settings were added after design #42: the form scrolls instead of clipping them on a
-        # small screen, and the footer stays visible.
-        self.form_scroll = Gtk.ScrolledWindow()
-        self.form_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.form_scroll.set_overlay_scrolling(False)
-        self.form_scroll.set_propagate_natural_height(True)
-        self.form_scroll.set_max_content_height(FORM_MAX_HEIGHT)
-        self.form_scroll.add(form)
-        outer.pack_start(self.form_scroll, True, True, 0)
+        body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        self.stack.set_hexpand(True)
+        self.stack.set_vexpand(True)
+        self.sidebar = Gtk.StackSidebar()
+        self.sidebar.set_stack(self.stack)
+        self.sidebar.set_size_request(SETTINGS_SIDEBAR, -1)
+        self.sidebar.get_style_context().add_class("wd-side")
+        body.pack_start(self.sidebar, False, False, 0)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        content.set_margin_start(14)
+        content.pack_start(self._build_status_card(), False, False, 0)
+        content.pack_start(self.stack, True, True, 0)
+        body.pack_start(content, True, True, 0)
+        outer.pack_start(body, True, True, 0)
 
-        form.pack_start(self._section("Connection"), False, False, 0)
+        self._build_pages(config)
+
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        footer.set_margin_top(4)
+        self.close_button = Gtk.Button(label="Close")
+        self.close_button.connect("clicked", lambda *_: self._hide_settings())
+        self.save_button = Gtk.Button(label="Apply")
+        self.save_button.get_style_context().add_class("suggested-action")
+        self.save_button.connect("clicked", self._on_save)
+        footer.pack_end(self.save_button, False, False, 0)
+        footer.pack_end(self.close_button, False, False, 0)
+        outer.pack_start(footer, False, False, 0)
+
+        self.test_line = Gtk.Label(xalign=0.0)
+        self.test_line.set_line_wrap(True)
+        self.test_line.get_style_context().add_class("settings-hint")
+        outer.pack_start(self.test_line, False, False, 0)
+
+        self.stack.set_visible_child_name("connection")
+        if not config.exists:
+            self.show_banner("First run — check the address, then press Apply.", "info")
+        self.show_all()
+        self.banner_box.set_visible(config.exists is False)
+        self.test_line.set_text("")
+        self._paste_poll = GLib.timeout_add(500, self._refresh_paste_row)
+        self._refresh_paste_row()
+
+    # -- the status card (#55c-gtk) ----------------------------------------------
+    def _build_status_card(self) -> Gtk.Box:
+        """Running · connected · model · latency · paste grant · keyboard access · the two chords."""
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        card.get_style_context().add_class("wd-status")
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        head.pack_start(BrandMark(), False, False, 0)
+        title = Gtk.Label(xalign=0.0)
+        title.set_markup("<b>Whisper Dictate</b>")
+        title.set_valign(Gtk.Align.CENTER)
+        head.pack_start(title, False, False, 0)
+        self.state_chip = Gtk.Label(label="Running")
+        self.state_chip.get_style_context().add_class("wd-chip")
+        self.state_chip.set_valign(Gtk.Align.CENTER)
+        head.pack_start(self.state_chip, False, False, 0)
+        spacer = Gtk.Box()
+        head.pack_start(spacer, True, True, 0)
+        self.test_button = Gtk.Button(label="Test connection")
+        self.test_button.set_valign(Gtk.Align.CENTER)
+        self.test_button.connect("clicked", self._on_test)
+        head.pack_end(self.test_button, False, False, 0)
+        card.pack_start(head, False, False, 0)
+        # The design lets the chips wrap; GTK3's Gtk.Box cannot, so they are laid out in three fixed
+        # rows (the same chips, in the same order, at the 500 px content width the window keeps).
+        self.chip_connection = self._chip()
+        self.chip_paste = self._chip()
+        self.chip_access = self._chip()
+        self.chip_mode = self._chip()
+        self.chip_target = self._chip()
+        for first, second in ((self.chip_connection, self.chip_paste),
+                              (self.chip_access, None),
+                              (self.chip_mode, self.chip_target)):
+            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            line.pack_start(first, False, False, 0)
+            if second is not None:
+                line.pack_start(second, False, False, 0)
+            card.pack_start(line, False, False, 0)
+        return card
+
+    @staticmethod
+    def _chip() -> Gtk.Label:
+        label = Gtk.Label(xalign=0.0)
+        label.get_style_context().add_class("wd-chip")
+        label.set_ellipsize(Pango.EllipsizeMode.END)
+        label.set_max_width_chars(44)
+        return label
+
+    @staticmethod
+    def _tone(label: Gtk.Label, tone: str) -> None:
+        """`wd-ok` / `wd-warn` (the CSS file's own names), or neither."""
+        context = label.get_style_context()
+        for name in ("wd-ok", "wd-warn"):
+            context.remove_class(name)
+        if tone:
+            context.add_class(tone)
+
+    def _refresh_status(self, paste_row: dict | None = None) -> None:
+        """The card and the Access page, from what the app already knows (never a blocking call)."""
+        state = str(getattr(self.app, "state", "idle") or "idle")
+        self.state_chip.set_text(STATUS_STATES.get(state, state.replace("-", " ").capitalize()))
+        health = self._health
+        if self._testing:
+            self.chip_connection.set_text("Checking the app…")
+            self._tone(self.chip_connection, "")
+        elif health is None:
+            self.chip_connection.set_text(f"Not checked · {self.app.config.app_url}")
+            self._tone(self.chip_connection, "")
+        elif health.get("ok"):
+            self.chip_connection.set_text(
+                f"● Connected · {health.get('model')} · {health.get('ms')} ms")
+            self._tone(self.chip_connection, "wd-ok")
+        else:
+            self.chip_connection.set_text(
+                "⚠ " + str(health.get("message") or "Can't reach the app"))
+            self._tone(self.chip_connection, "wd-warn")
+        row = paste_row if paste_row is not None else self.app.paste_row()
+        grant = str(row.get("state") or "")
+        if grant == "ready":
+            self.chip_paste.set_text("✓ Paste allowed")
+            self._tone(self.chip_paste, "wd-ok")
+        elif grant == "off":
+            self.chip_paste.set_text("Paste off · clipboard only")
+            self._tone(self.chip_paste, "")
+        elif grant == "unavailable":
+            self.chip_paste.set_text("⚠ Paste not available")
+            self._tone(self.chip_paste, "wd-warn")
+        else:
+            self.chip_paste.set_text("⚠ Paste not allowed yet")
+            self._tone(self.chip_paste, "wd-warn")
+        # The same state the hints read: a file from before C2 (or no file) means "hold is fine",
+        # so the card and the Access page never contradict a hint that says all is well.
+        state = hint_state(self.shortcut_state)
+        granted = bool(state.get("hold_available"))
+        if granted:
+            self.chip_access.set_text("✓ Keyboard access")
+            self._tone(self.chip_access, "wd-ok")
+        else:
+            self.chip_access.set_text("⚠ Keyboard access · hold needs a sign-in")
+            self._tone(self.chip_access, "wd-warn")
+        mode = str(state.get("mode") or "toggle")
+        self.chip_mode.set_text(f"{self._chord_text('dictate')} · {shortcut_mode_name(mode)}")
+        target = normalise_target(self.app.config.translate_target)
+        self.chip_target.set_text(
+            f"{self._chord_text('translate')} → {core.translate_target_name(target)}")
+        for key, label in self.chord_labels.items():
+            label.set_text(self._chord_text(key))
+        self.access_paste_value.set_text(str(row.get("value") or ""))
+        self.access_paste_hint.set_text(str(row.get("hint") or ""))
+        self.access_paste_button.set_label(str(row.get("button") or "Allow now"))
+        self.access_paste_button.set_sensitive(bool(row.get("enabled"))
+                                               and self.app.paste_controllable())
+        self.access_keyboard_value.set_text("Granted" if granted else "Needs a sign-in")
+        self._tone(self.access_keyboard_value, "wd-ok" if granted else "wd-warn")
+        self.access_keyboard_hint.set_text(self._shortcut_hint_text())
+        self._update_access_marker(row)
+
+    def _access_missing(self, paste_row: dict | None = None) -> bool:
+        """The sidebar's `!`: the paste grant is not in place, or hold cannot read the keyboard.
+
+        `PASTE_PORTAL=off` is a deliberate choice (clipboard only), so it is not a missing grant.
+        """
+        row = paste_row if paste_row is not None else self.app.paste_row()
+        if str(row.get("state") or "") not in ("ready", "off"):
+            return True
+        return not bool(hint_state(self.shortcut_state).get("hold_available"))
+
+    def _update_access_marker(self, paste_row: dict | None = None) -> None:
+        page = self.stack.get_child_by_name("access")
+        if page is None:
+            return
+        title = ACCESS_TITLE + (ACCESS_MARK if self._access_missing(paste_row) else "")
+        if self.stack.child_get_property(page, "title") != title:
+            self.stack.child_set_property(page, "title", title)
+
+    # -- pages and rows (#55c-gtk "L1 revised") ----------------------------------
+    def _page(self, name: str, title: str) -> Gtk.Box:
+        """One sidebar page: a scroller > vertical box; the page scrolls, never the window."""
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_overlay_scrolling(False)     # the bar keeps its own column, clear of every control
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        box.set_margin_start(16)
+        box.set_margin_end(16)
+        box.set_margin_top(4)
+        box.set_margin_bottom(16)
+        scroll.add(box)
+        self.stack.add_titled(scroll, name, title)
+        self.pages[name] = {"scroll": scroll, "box": box}
+        return box
+
+    def _group(self, page: Gtk.Box, heading: str) -> Gtk.ListBox:
+        """A bold heading and its rounded card: `Gtk.Frame.wd-group` > `Gtk.ListBox.wd-boxed`."""
+        label = Gtk.Label(xalign=0.0, label=heading)
+        label.get_style_context().add_class("wd-heading")
+        page.pack_start(label, False, False, 0)
+        frame = Gtk.Frame()
+        frame.set_shadow_type(Gtk.ShadowType.NONE)
+        frame.get_style_context().add_class("wd-group")
+        listing = Gtk.ListBox()
+        listing.set_selection_mode(Gtk.SelectionMode.NONE)
+        listing.set_activate_on_single_click(False)
+        listing.set_header_func(self._separator)
+        listing.get_style_context().add_class("wd-boxed")
+        frame.add(listing)
+        page.pack_start(frame, False, False, 0)
+        return listing
+
+    @staticmethod
+    def _mnemonic_target(widget):
+        """The control a row's title describes: the widget itself, or a direct child of its box.
+
+        Only entries, switches and spins (a spin is an entry subclass) — never a MenuButton's popover
+        entry, which is a different control on a different surface.
+        """
+        if isinstance(widget, (Gtk.SpinButton, Gtk.Entry, Gtk.Switch)):
+            return widget
+        if isinstance(widget, Gtk.Box):
+            for child in widget.get_children():
+                found = SettingsWindow._mnemonic_target(child)
+                if found is not None:
+                    return found
+        return None
+
+    @staticmethod
+    def _separator(row, before, _data=None) -> None:
+        """The inset hairline between rows: GTK3 CSS cannot inset a row border."""
+        if before is None:
+            row.set_header(None)
+            return
+        line = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        line.get_style_context().add_class("wd-sep")
+        line.set_margin_start(12)
+        row.set_header(line)
+
+    def _row(self, listing: Gtk.ListBox, title, hint: str, widget: Gtk.Widget) -> Gtk.Label:
+        """Title + subtitle left, control right; returns the subtitle (its text follows the state)."""
+        row = Gtk.ListBoxRow()
+        row.set_activatable(False)
+        row.set_selectable(False)
+        body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        text.set_valign(Gtk.Align.CENTER)
+        name = title if isinstance(title, Gtk.Widget) else Gtk.Label(xalign=0.0, label=title)
+        name.get_style_context().add_class("wd-title")
+        target = self._mnemonic_target(widget)
+        if target is not None:
+            # S1: the row's title is the control's accessible name. `set_mnemonic_widget` gives ATK the
+            # label relation; GTK3 does not derive the name from it, so it is set explicitly as well.
+            name.set_mnemonic_widget(target)
+            accessible = target.get_accessible()
+            if accessible is not None and not accessible.get_name():
+                accessible.set_name(name.get_text())
+        text.pack_start(name, False, False, 0)
+        caption = Gtk.Label(xalign=0.0, label=hint)
+        caption.get_style_context().add_class("wd-subtitle")
+        caption.set_line_wrap(True)
+        caption.set_max_width_chars(40)
+        text.pack_start(caption, False, False, 0)
+        body.pack_start(text, True, True, 0)
+        widget.set_valign(Gtk.Align.CENTER)
+        body.pack_end(widget, False, False, 0)
+        row.add(body)
+        listing.add(row)
+        return caption
+
+    def _build_pages(self, config) -> None:
+        self._build_connection_page(config)
+        self._build_shortcuts_page()
+        self._build_language_page(config)
+        self._build_recording_page(config)
+        self._build_paste_page(config)
+        self._build_access_page()
+
+    def _build_connection_page(self, config) -> None:
+        page = self._page("connection", "Connection")
+        group = self._group(page, "Connection")
         self.url = Gtk.Entry()
         self.url.set_text(config.app_url)
-        self.url.set_hexpand(True)
-        self._row(form, "App URL", "Where Whisper ASR runs.", self.url)
+        self.url.set_width_chars(22)
+        self._row(group, "App URL", "Where Whisper ASR runs.", self.url)
         self.password = Gtk.Entry()
         self.password.set_visibility(False)
         self.password.set_input_purpose(Gtk.InputPurpose.PASSWORD)
         self.password.set_text(config.password)
-        self.password.set_hexpand(True)
-        self._row(form, "Password", "Only if the app has one. Stored 0600.", self.password)
+        self.password.set_width_chars(22)
+        self._row(group, "Password", "Only if the app has one. Stored 0600.", self.password)
+        group = self._group(page, "Settings file")
+        path = Gtk.Label(xalign=0.0, label=core.config_path())
+        path.get_style_context().add_class("mono")
+        path.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        path.set_max_width_chars(34)
+        path.set_selectable(True)
+        self.open_folder_button = Gtk.Button(label="Open folder")
+        self.open_folder_button.connect("clicked", self._on_open_folder)
+        self._row(group, path, "0600 · the same file and keys as the Mac app.",
+                  self.open_folder_button)
 
-        form.pack_start(self._section("Dictation"), False, False, 0)
+    def _build_shortcuts_page(self) -> None:
+        page = self._page("shortcuts", "Shortcuts")
+        group = self._group(page, "Shortcuts")
+        # Design #48 C2: who owns the two chords. The picker is the same popover control as Model/Language (the
+        # KDE ComboBoxText bug), and the hint under it follows the state the installer published.
+        self.shortcut_state = core.read_shortcuts_state()
+        self.listener_state = read_listener_state()
+        self.shortcut_mode_saved = self.shortcut_state.get("mode", "toggle")
+        self.shortcut_mode = self._menu_picker(
+            "shortcut_mode", SHORTCUT_MODE_ITEMS, self.shortcut_mode_saved,
+            on_pick=self._on_shortcut_mode_picked)
+        self.shortcut_hint = self._row(group, "Shortcut mode", self._shortcut_hint_text(),
+                                       self.shortcut_mode)
+        self.dictate_chord_button = self._chord_row(group, "Dictate", "dictate",
+                                                    "whisper-dictate --toggle")
+        self.translate_chord_button = self._chord_row(group, "Translate", "translate",
+                                                      "whisper-dictate --translate")
+        note = Gtk.Label(xalign=0.0, label="KDE: System Settings → Shortcuts → Add Command. "
+                                          "Press once to start, again to stop.")
+        note.get_style_context().add_class("wd-subtitle")
+        note.set_line_wrap(True)
+        note.set_max_width_chars(52)
+        note.set_margin_start(4)
+        page.pack_start(note, False, False, 0)
+
+    def _chord_row(self, listing: Gtk.ListBox, title: str, key: str, command: str) -> Gtk.Button:
+        """`Meta+Ctrl+D` + `Change…`: the chord stays KDE's, so Change opens KDE's own editor."""
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        value = Gtk.Label(xalign=0.0, label=self._chord_text(key))
+        value.get_style_context().add_class("wd-chip")
+        value.get_style_context().add_class("mono")
+        value.set_ellipsize(Pango.EllipsizeMode.END)
+        value.set_max_width_chars(20)
+        self.chord_labels[key] = value
+        change = Gtk.Button(label="Change…")
+        change.set_tooltip_text(f"KDE owns this shortcut — it runs {command}")
+        change.connect("clicked", self._on_change_chords)
+        box.pack_start(value, False, False, 0)
+        box.pack_start(change, False, False, 0)
+        self._row(listing, title, f"KDE shortcut · runs {command}", box)
+        return change
+
+    def _chord_text(self, key: str) -> str:
+        chords = self.shortcut_state.get("chords") or {}
+        return str(chords.get(key) or core.DEFAULT_SHORTCUTS[key])
+
+    def _build_language_page(self, config) -> None:
+        page = self._page("language", "Language & Model")
+        group = self._group(page, "Language & Model")
         # The owner's KDE bug (2026-10-27): a ComboBoxText popup closed on its first click, so
         # Model, Language and When to paste use the approved menu picker (see `_menu_picker`).
         self.model = self._menu_picker("model", [(name, name) for name in MODEL_PRESETS],
                                        config.model, entry=True)
-        self._row(form, "Model", "Used for every take.", self.model)
+        self._row(group, "Model", "Used for every take.", self.model)
         self.language = self._menu_picker(
             "language", LANGUAGE_ITEMS,
             config.language if config.language in dict(LANGUAGE_ITEMS) else "auto")
-        self._row(form, "Language", "Auto detects each take.", self.language)
+        self._row(group, "Language", "Auto detects each take.", self.language)
+        self.translate_target_code = normalise_target(config.translate_target)
+        self.translate_target = self._build_target_picker()
+        self.target_hint = self._row(group, "Translate target", self._target_hint(),
+                                     self.translate_target)
+
+    def _build_recording_page(self, config) -> None:
+        page = self._page("recording", "Recording")
+        group = self._group(page, "Recording")
         self.max_seconds = Gtk.SpinButton.new_with_range(0, 3600, 30)
         self.max_seconds.set_numeric(True)
         self.max_seconds.set_value(int(config.max_seconds))
-        self._row(form, "Max seconds", "Stops and transcribes at the limit. 0 = no limit.",
+        self._row(group, "Max seconds", "Stops and transcribes at the limit. 0 = no limit.",
                   self.max_seconds)
-        self.translate_target_code = normalise_target(config.translate_target)
-        self.translate_target = self._build_target_picker()
-        self.target_hint = self._row(form, "Translate target", self._target_hint(),
-                                     self.translate_target)
-
-        self.auto_stop = Gtk.CheckButton(label="On")
+        self.auto_stop = Gtk.Switch()
         self.auto_stop.set_active(config.auto_stop_silence)
-        self.auto_stop.connect("toggled", self._on_auto_stop_toggled)
+        self.auto_stop.set_valign(Gtk.Align.CENTER)
+        self.auto_stop.connect("notify::active", self._on_auto_stop_toggled)
         # 0 is allowed and means "never stop": a spin that started at 0.5 rewrote a SILENCE_SEC=0
-        # config to 0.5 on every Save, which turned the feature back on behind the owner's back.
+        # config to 0.5 on every Apply, which turned the feature back on behind the owner's back.
         self.silence_sec = Gtk.SpinButton.new_with_range(0.0, 30.0, 0.5)
         self.silence_sec.set_numeric(True)
         self.silence_sec.set_value(float(config.silence_sec))
@@ -1492,107 +2005,54 @@ class SettingsWindow(Gtk.Window):
         self.silence_units = silence_units
         silence_units.get_style_context().add_class("settings-hint")
         silence_box.pack_start(silence_units, False, False, 0)
-        self._row(form, "Stop after silence",
+        self._row(group, "Stop after silence",
                   "Stops by itself after you stop speaking. 0 = never.", silence_box)
-
         # 45h: the one-row `Pill` section is gone; the switch belongs with the other dictation rows.
-        self.mic_bubble = Gtk.CheckButton(label="On")
+        self.mic_bubble = Gtk.Switch()
         self.mic_bubble.set_active(config.show_mic_bubble)
-        self._row(form, "Mic bubble", "Hold it to dictate; release to stop.", self.mic_bubble)
+        self.mic_bubble.set_valign(Gtk.Align.CENTER)
+        self._row(group, "Mic bubble", "Hold it to dictate; release to stop.", self.mic_bubble)
 
+    def _build_paste_page(self, config) -> None:
+        page = self._page("paste", "Paste")
+        group = self._group(page, "Paste")
         # 45f: the KDE paste. The row is read-only until its button is pressed: `Allow now` opens the
         # portal session on the app's worker thread, `Revoke` closes it and deletes the token. A 500 ms
         # poll keeps the row honest while the dialog is open — the window never waits on the portal.
         paste_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.paste_value = Gtk.Label(xalign=0.0)
-        self.paste_value.set_hexpand(True)
         self.paste_value.set_ellipsize(Pango.EllipsizeMode.END)
+        self.paste_value.set_max_width_chars(18)
         self.paste_button = Gtk.Button(label="Allow now")
         self.paste_button.connect("clicked", self._on_paste_button)
-        paste_box.pack_start(self.paste_value, True, True, 0)
+        paste_box.pack_start(self.paste_value, False, False, 0)
         paste_box.pack_start(self.paste_button, False, False, 0)
-        self.paste_hint = self._row(form, "Paste at the cursor", "", paste_box)
+        self.paste_hint = self._row(group, "Paste at the cursor", "", paste_box)
         self.paste_chord = self._menu_picker(
             "paste_chord", PASTE_CHORD_ITEMS,
             config.paste_chord if config.paste_chord in core.PASTE_CHORDS
             else core.DEFAULT_PASTE_CHORD)
-        self._row(form, "When to paste", "The chord the app presses for you.", self.paste_chord)
+        self._row(group, "When to paste", "The chord the app presses for you.", self.paste_chord)
 
-        form.pack_start(self._section("Shortcut"), False, False, 0)
-        # Design #48 C2: who owns the two chords. The picker is the same popover control as Model/Language (the
-        # KDE ComboBoxText bug), and the hint under it follows the state the installer published.
-        self.shortcut_state = core.read_shortcuts_state()
-        self.listener_state = read_listener_state()
-        self.shortcut_mode_saved = self.shortcut_state.get("mode", "toggle")
-        self.shortcut_mode = self._menu_picker(
-            "shortcut_mode", SHORTCUT_MODE_ITEMS, self.shortcut_mode_saved,
-            on_pick=self._on_shortcut_mode_picked)
-        self.shortcut_hint = self._row(form, "Shortcut mode", self._shortcut_hint_text(),
-                                       self.shortcut_mode)
-        self._shortcut_row(form, "Dictate", "whisper-dictate --toggle")
-        self._shortcut_row(form, "Translate", "whisper-dictate --translate")
-        hint = Gtk.Label(xalign=0.0, label="KDE: System Settings → Shortcuts → Add Command. "
-                                          "Press once to start, again to stop.")
-        hint.set_line_wrap(True)
-        hint.set_max_width_chars(52)
-        hint.get_style_context().add_class("settings-hint")
-        form.pack_start(hint, False, False, 0)
-
-        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        footer.set_margin_top(6)
-        self.test_button = Gtk.Button(label="Test connection")
-        self.test_button.connect("clicked", self._on_test)
-        cancel = Gtk.Button(label="Cancel")
-        cancel.connect("clicked", lambda *_: self.close())
-        self.save_button = Gtk.Button(label="Save")
-        self.save_button.get_style_context().add_class("suggested-action")
-        self.save_button.connect("clicked", self._on_save)
-        spacer = Gtk.Box()
-        spacer.set_hexpand(True)
-        footer.pack_start(self.test_button, False, False, 0)
-        footer.pack_start(spacer, True, True, 0)
-        footer.pack_end(self.save_button, False, False, 0)
-        footer.pack_end(cancel, False, False, 0)
-        outer.pack_start(footer, False, False, 0)
-
-        self.test_line = Gtk.Label(xalign=0.0)
-        self.test_line.set_line_wrap(True)
-        self.test_line.get_style_context().add_class("settings-hint")
-        outer.pack_start(self.test_line, False, False, 0)
-
-        if not config.exists:
-            self.show_banner("First run — check the address, then press Save.", "info")
-        self.show_all()
-        self.banner_box.set_visible(config.exists is False)
-        self.test_line.set_text("")
-        self._paste_poll = GLib.timeout_add(500, self._refresh_paste_row)
-        self._refresh_paste_row()
+    def _build_access_page(self) -> None:
+        """Access: the KDE paste grant (same live action as Paste) + hold's keyboard access (C2)."""
+        page = self._page("access", ACCESS_TITLE)
+        group = self._group(page, ACCESS_TITLE)
+        grant_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.access_paste_value = Gtk.Label(xalign=0.0)
+        self.access_paste_value.set_ellipsize(Pango.EllipsizeMode.END)
+        self.access_paste_value.set_max_width_chars(18)
+        self.access_paste_button = Gtk.Button(label="Allow now")
+        self.access_paste_button.connect("clicked", self._on_paste_button)
+        grant_box.pack_start(self.access_paste_value, False, False, 0)
+        grant_box.pack_start(self.access_paste_button, False, False, 0)
+        self.access_paste_hint = self._row(group, "Paste grant", "", grant_box)
+        self.access_keyboard_value = Gtk.Label(xalign=0.0)
+        self.access_keyboard_hint = self._row(group, "Keyboard access",
+                                              self._shortcut_hint_text(),
+                                              self.access_keyboard_value)
 
     # -- building blocks ---------------------------------------------------------
-    @staticmethod
-    def _section(title: str) -> Gtk.Label:
-        label = Gtk.Label(xalign=0.0, label=title)
-        label.get_style_context().add_class("settings-section")
-        label.set_margin_top(8)
-        return label
-
-    @staticmethod
-    def _row(container: Gtk.Box, title: str, hint: str, widget: Gtk.Widget) -> Gtk.Label:
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        label = Gtk.Label(xalign=0.0, label=title)
-        label.set_size_request(120, -1)
-        label.get_style_context().add_class("settings-label")
-        row.pack_start(label, False, False, 0)
-        row.pack_start(widget, True, True, 0)
-        container.pack_start(row, False, False, 0)
-        caption = Gtk.Label(xalign=0.0, label=hint)
-        caption.get_style_context().add_class("settings-hint")
-        caption.set_margin_start(132)
-        caption.set_line_wrap(True)
-        caption.set_max_width_chars(52)
-        container.pack_start(caption, False, False, 0)
-        return caption
-
     @staticmethod
     def _target_hint() -> str:
         """45h: one line, the same for every target.
@@ -1610,7 +2070,6 @@ class SettingsWindow(Gtk.Window):
         button = Gtk.MenuButton()
         button.set_label(target_button_label(self.translate_target_code))
         button.set_alignment(0.0, 0.5)
-        button.set_hexpand(True)
         button.set_tooltip_text("What the second shortcut translates into")
         # 45h: without an arrow the button read as an entry; the chevron says "this opens a list".
         button.set_image(Gtk.Image.new_from_icon_name("pan-down-symbolic", Gtk.IconSize.BUTTON))
@@ -1734,7 +2193,7 @@ class SettingsWindow(Gtk.Window):
         current = str(current or "")
         labels = dict(items)
         label = Gtk.Label(xalign=0.0, label=labels.get(current, current))
-        label.set_ellipsize(Pango.EllipsizeMode.END)   # a long custom model must not widen the 500
+        label.set_ellipsize(Pango.EllipsizeMode.END)   # a long custom model must not widen the window
         content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         content.pack_start(label, True, True, 0)
         # 45h: without an arrow the button read as an entry; the chevron says "this opens a list".
@@ -1742,7 +2201,6 @@ class SettingsWindow(Gtk.Window):
                          False, False, 0)
         button = Gtk.MenuButton()
         button.set_alignment(0.0, 0.5)
-        button.set_hexpand(True)
         button.add(content)
 
         listing = Gtk.ListBox()
@@ -1866,8 +2324,8 @@ class SettingsWindow(Gtk.Window):
         elif bottom > value + page:
             adjustment.set_value(bottom - page)
 
-    def _on_auto_stop_toggled(self, item) -> None:
-        """The seconds only mean something while the checkbox is on."""
+    def _on_auto_stop_toggled(self, item, *_args) -> None:
+        """The seconds only mean something while the switch is on."""
         self.silence_sec.set_sensitive(item.get_active())
 
     # -- the shortcut mode row (design #48 C2) -----------------------------------
@@ -1876,10 +2334,10 @@ class SettingsWindow(Gtk.Window):
         return shortcut_mode_hint(hint_state(self.shortcut_state), self.listener_state)
 
     def _on_shortcut_mode_picked(self, _value=None) -> None:
-        """The picker moved: show that mode's sentence at once (Save still has to apply it)."""
+        """The picker moved: show that mode's sentence at once (Apply still has to switch it)."""
         self.shortcut_hint.set_text(self._shortcut_hint_text())
 
-    # -- the KDE paste row -------------------------------------------------------
+    # -- the KDE paste rows ------------------------------------------------------
     def _refresh_paste_row(self):
         """Follow the app's portal state without ever blocking on it (a 500 ms poll)."""
         app = self.app
@@ -1891,6 +2349,13 @@ class SettingsWindow(Gtk.Window):
         self.paste_hint.set_text(row["hint"])
         self.paste_button.set_label(row["button"])
         self.paste_button.set_sensitive(bool(row["enabled"]) and app.paste_controllable())
+        # The mode/chords file is the truth for the card and the Access page. A mode change the owner
+        # has picked but not applied yet is left alone: the picker and the file disagree until it lands.
+        state = core.read_shortcuts_state()
+        if self._picker_value("shortcut_mode") == self.shortcut_mode_saved:
+            self.shortcut_state = state
+        self.listener_state = read_listener_state()
+        self._refresh_status(row)
         return True
 
     def _on_paste_button(self, *_args):
@@ -1905,31 +2370,7 @@ class SettingsWindow(Gtk.Window):
                           "error" if message else "")
         self._refresh_paste_row()
 
-    def _shortcut_row(self, container: Gtk.Box, title: str, command: str) -> None:
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        label = Gtk.Label(xalign=0.0, label=title)
-        label.set_size_request(120, -1)
-        label.get_style_context().add_class("settings-label")
-        value = Gtk.Label(xalign=0.0, label=command)
-        value.get_style_context().add_class("mono")
-        value.set_selectable(True)
-        value.set_ellipsize(Pango.EllipsizeMode.END)
-        value.set_max_width_chars(24)
-        value.set_hexpand(True)
-        copy = Gtk.Button(label="Copy")
-        copy.connect("clicked", lambda *_: self._copy_command(command))
-        row.pack_start(label, False, False, 0)
-        row.pack_start(value, True, True, 0)
-        row.pack_start(copy, False, False, 0)
-        container.pack_start(row, False, False, 0)
-
     # -- clipboard / banners -----------------------------------------------------
-    def _copy_command(self, command: str) -> None:
-        clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
-        clipboard.set_text(command, -1)
-        clipboard.store()
-        self.set_test("Copied the command.", "ok")
-
     def show_banner(self, text: str, tone: str) -> None:
         context = self.banner_box.get_style_context()
         for name in ("banner-info", "banner-ok", "banner-error"):
@@ -1960,7 +2401,7 @@ class SettingsWindow(Gtk.Window):
             silence_rms=self.app.config.silence_rms,   # a level, not a form field: config only
             show_mic_bubble=self.mic_bubble.get_active(),
             # The paste rows: `PASTE_PORTAL` belongs to the Allow now/Revoke button (a live action),
-            # so Save carries whatever that button last wrote; the chord is this form's own field.
+            # so Apply carries whatever that button last wrote; the chord is this form's own field.
             paste_portal=self.app.config.paste_portal,
             paste_chord=self._picker_value("paste_chord") or core.DEFAULT_PASTE_CHORD,
             exists=True,
@@ -1976,19 +2417,85 @@ class SettingsWindow(Gtk.Window):
             return
         self.set_test("Testing…", "")
         self.test_button.set_sensitive(False)
+        self._testing = True
+        self._refresh_status()
 
         def work():
-            result = core.test_connection(config)
-            GLib.idle_add(self._test_done, result)
+            try:
+                result = core.test_connection(config)
+            except Exception as exc:            # noqa: BLE001 — never leave `_testing` latched
+                result = {"ok": False, "message": f"The check failed — {exc}"}
+            finally:
+                GLib.idle_add(self._test_done, result)
 
         threading.Thread(target=work, daemon=True, name="dictate-test").start()
 
     def _test_done(self, result: dict):
+        self._testing = False
+        self._health = result
         self.test_button.set_sensitive(True)
         if result.get("ok"):
             self.set_test(f"Connected · {result.get('model')} · {result.get('ms')} ms", "ok")
         else:
             self.set_test(str(result.get("message") or "Can't reach the app"), "error")
+        self._refresh_status()
+        return False
+
+    def _probe_connection(self) -> None:
+        """Ask the app about itself once, off the GTK thread, so the card is honest without Test.
+
+        Only a saved config is probed: an unsaved first run has nothing to ask, and the card says
+        "Not checked" instead of guessing.
+        """
+        if self._testing or not getattr(self.app.config, "exists", False):
+            return
+        self._testing = True
+        self._refresh_status()
+        config = self.app.config
+
+        def work():
+            try:
+                result = core.test_connection(config)
+            except Exception as exc:                # noqa: BLE001 — the card must never stay on "Checking…"
+                result = {"ok": False, "message": f"The check failed — {exc}"}
+            GLib.idle_add(self._probe_done, result)
+
+        threading.Thread(target=work, daemon=True, name="dictate-status").start()
+
+    def _probe_done(self, result: dict) -> bool:
+        self._testing = False
+        self._health = result
+        self._refresh_status()
+        return False
+
+    def _on_open_folder(self, *_args):
+        message = open_settings_folder()
+        self.set_test(message or f"Opened {os.path.dirname(core.config_path())}.",
+                      "error" if message else "ok")
+
+    def _on_change_chords(self, *_args):
+        """KDE owns the two chords, so Change… asks the app to open KDE's own shortcut editor."""
+        try:
+            config = self.read_form()
+        except core.ConfigError as exc:
+            self.set_test(str(exc), "error")
+            return
+        self.set_test("Opening KDE's shortcut settings…", "")
+
+        def work():
+            status, _data, error = app_json(config, DICTATE_ACTIONS_PATH, {"action": "open"})
+            GLib.idle_add(self._chords_done, status, error)
+
+        threading.Thread(target=work, daemon=True, name="dictate-chords").start()
+
+    def _chords_done(self, status: int, error: str) -> bool:
+        if error:
+            self.set_test(error, "error")
+        elif not 200 <= int(status) < 300:
+            self.set_test(f"The app refused to open the shortcut settings (HTTP {status}).", "error")
+        else:
+            self.set_test("KDE's shortcut settings are open — change the chord there; Dictation "
+                          "follows the file.", "ok")
         return False
 
     # -- showing it again --------------------------------------------------------
@@ -1998,21 +2505,39 @@ class SettingsWindow(Gtk.Window):
         super().present()
         if self._paste_poll is None:            # the hide below stopped it; restart it for the visible window
             self._paste_poll = GLib.timeout_add(500, self._refresh_paste_row)
+        self._refresh_paste_row()
+        self._probe_connection()
 
     def _refresh_from_disk(self) -> None:
         """The window now outlives a close, so a reopen must not show (or save) a stale form.
 
-        The installer and the web card can change the address and the shortcut mode behind a hidden window;
+        The installer, the web card and a hand-edited file can change anything behind a hidden window;
         before the window was kept, every open rebuilt it from the files, which is what this restores.
+        Every field is refreshed — a field left holding an unsaved edit would be written by the next
+        Apply without the owner ever asking for it.
         """
         config = self.app._load_config()
         self.url.set_text(config.app_url)
         self.password.set_text(config.password)
+        self._set_picker_value("model", config.model)
+        self._set_picker_value("language",
+                               config.language if config.language in dict(LANGUAGE_ITEMS) else "auto")
+        self._set_translate_target(config.translate_target)
+        self._set_picker_value("paste_chord",
+                               config.paste_chord if config.paste_chord in core.PASTE_CHORDS
+                               else core.DEFAULT_PASTE_CHORD)
+        self.max_seconds.set_value(int(config.max_seconds))
+        self.auto_stop.set_active(config.auto_stop_silence)
+        self.silence_sec.set_value(float(config.silence_sec))
+        self.silence_sec.set_sensitive(config.auto_stop_silence)
+        self.mic_bubble.set_active(config.show_mic_bubble)
         self.shortcut_state = core.read_shortcuts_state()
         self.listener_state = read_listener_state()
         self.shortcut_mode_saved = self.shortcut_state.get("mode", "toggle")
         self._set_picker_value("shortcut_mode", self.shortcut_mode_saved)
         self.shortcut_hint.set_text(self._shortcut_hint_text())
+        self._health = None                     # the file may point somewhere else now
+        self._refresh_status()
 
     def _on_save(self, *_args):
         try:
@@ -2026,14 +2551,17 @@ class SettingsWindow(Gtk.Window):
             self.show_banner(f"Could not write {core.config_path()}: {exc.strerror or exc}", "error")
             return
         self.app.apply_config(config)
+        self._health = None                     # the address may have changed: the card asks again
+        self._probe_connection()                # and it keeps the connection/model/latency, not "Not checked"
         wanted = self._picker_value("shortcut_mode")
         if wanted != self.shortcut_mode_saved:
             # The mode is not a config key: it lives in shortcuts.json, written by the host installer. Wait for it
             # before closing, so a refusal can put the control back and say why.
             self._save_shortcut_mode(config, wanted)
             return
+        # KDE convention (owner, 2026-10-29): Apply applies and stays — the owner closes the window
+        # themselves. The old 1.5 s auto-hide made a saved window look like it had vanished.
         self.show_banner(f"Saved — takes now go to {config.host_port()}.", "ok")
-        GLib.timeout_add(1500, self._close_after_save)
 
     def _save_shortcut_mode(self, config, mode: str) -> None:
         """Ask the app to switch the mode, off the GTK thread; `_mode_done` applies the answer."""
@@ -2053,6 +2581,7 @@ class SettingsWindow(Gtk.Window):
         self.shortcut_state = core.read_shortcuts_state()
         self.listener_state = read_listener_state()
         self.shortcut_mode_saved = self.shortcut_state.get("mode", "toggle")
+        self._refresh_status()
         if not result.get("ok"):
             self._set_picker_value("shortcut_mode", self.shortcut_mode_saved)
             self.shortcut_hint.set_text(self._shortcut_hint_text())
@@ -2068,14 +2597,11 @@ class SettingsWindow(Gtk.Window):
         self.app._watch_shortcuts()               # start/stop the listener from the file, now
         self.listener_state = read_listener_state()
         self.shortcut_hint.set_text(self._shortcut_hint_text())
+        self._refresh_status()
         self.set_test("", "")
         # Stay open: the owner reads the new mode and its hint, then closes Settings themselves. Closing it for
         # them used the window up and, in the ordinary case where it was the app's only window, looked closed.
         self.show_banner(MODE_SAVED.format(mode=shortcut_mode_name(self.shortcut_mode_saved)), "ok")
-        return False
-
-    def _close_after_save(self):
-        self._hide_settings()
         return False
 
     def _hide_settings(self) -> None:
@@ -2248,13 +2774,40 @@ class DictateApp(Gtk.Application):
         screen = Gdk.Screen.get_default()
         if screen is None:
             return
-        provider = Gtk.CssProvider()
+        self._css = Gtk.CssProvider()            # kept: a theme flip reloads it (the status pair)
+        settings = Gtk.Settings.get_default()
+        if settings is not None:
+            settings.connect("notify::gtk-application-prefer-dark-theme", self._on_theme_changed)
+            settings.connect("notify::gtk-theme-name", self._on_theme_changed)
+        self._reload_css()
+        Gtk.StyleContext.add_provider_for_screen(screen, self._css,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    @staticmethod
+    def _dark_theme() -> bool:
+        """Whether the theme's own surface is dark, so the status pair is the light-on-dark one.
+
+        `gtk-application-prefer-dark-theme` is KDE's switch; a theme that is dark without it (a
+        "…-Dark" name, a user gtk.css) is read from the window background the theme resolves. The
+        probe window is never shown.
+        """
+        settings = Gtk.Settings.get_default()
+        prefer = bool(settings is not None
+                      and settings.get_property("gtk-application-prefer-dark-theme"))
+        probe = Gtk.Window()
+        colour = probe.get_style_context().get_background_color(Gtk.StateFlags.NORMAL)
+        return status_scheme(prefer, (colour.red, colour.green, colour.blue, colour.alpha)) == "dark"
+
+    def _reload_css(self) -> None:
+        """(Re)load the one sheet, with the light or dark status pair for the current theme."""
         try:
-            provider.load_from_data(APP_CSS.encode("utf-8"))
+            self._css.load_from_data(style_css(self._dark_theme()).encode("utf-8"))
         except GLib.Error as exc:                # an older GTK rejecting one rule must not break the app
             self._log(f"some pill CSS was rejected: {exc.message}")
-        Gtk.StyleContext.add_provider_for_screen(screen, provider,
-                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def _on_theme_changed(self, _settings, _pspec) -> None:
+        """KDE flips light/dark at runtime: the status pair has to follow (GTK3 CSS cannot)."""
+        self._reload_css()
 
     def _build_tray(self):
         self._icons_dir = core.resolve_icons_dir(APP_FILE)

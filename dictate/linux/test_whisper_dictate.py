@@ -519,6 +519,39 @@ class LayoutTests(SandboxCase):
 
 
 # --------------------------------------------------------------------------- level meter
+class SettingsFolderTests(SandboxCase):
+    """`Open folder` (#55c-gtk): the settings folder, handed to the desktop's own opener."""
+
+    def test_xdg_open_gets_the_config_folder(self):
+        app = app_module()
+        log = os.path.join(self.box.root, "xdg-open.txt")
+        stub = os.path.join(self.box.bin, "xdg-open")
+        with open(stub, "w", encoding="utf-8") as handle:
+            handle.write(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{log}"\n')
+        os.chmod(stub, 0o755)
+        self.assertEqual(app.open_settings_folder(), "")
+        deadline = time.time() + 5
+        while time.time() < deadline and not (os.path.exists(log) and self.read(log).strip()):
+            time.sleep(0.02)
+        self.assertEqual(self.read(log).strip(),
+                         os.path.dirname(core.config_path()))
+        config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
+            os.environ["HOME"], ".config")
+        self.assertEqual(os.path.dirname(core.config_path()),
+                         os.path.join(config_home, "whisper-asr"))
+        self.assertTrue(os.path.isdir(os.path.dirname(core.config_path())),
+                        "the folder was not created before the opener ran")
+        mode = stat.S_IMODE(os.stat(os.path.dirname(core.config_path())).st_mode)
+        self.assertEqual(mode, 0o700, oct(mode))
+
+    def test_without_an_opener_it_says_so_and_opens_nothing(self):
+        app = app_module()
+        with mock.patch.object(app.shutil, "which", return_value=None):
+            message = app.open_settings_folder()
+        self.assertIn("xdg-open", message)
+        self.assertIn("isn't installed", message)
+
+
 class LevelTests(SandboxCase):
     def test_silence_is_the_floor(self):
         path = os.path.join(self.box.root, "silence.wav")
@@ -1762,10 +1795,12 @@ class AppModuleTests(unittest.TestCase):
             self.assertIn(expected, picker)
         # The dropdowns are built by the one helper, and the form reads the stored value. (Shortcut mode joined
         # them in design #48 C2: same popover, so the same KDE ComboBoxText bug cannot come back through it.)
-        builder = inspect.getsource(app.SettingsWindow.__init__)
+        # #55c-gtk moved each field onto its own page, so the four calls live in the page builders.
+        builders = "".join(inspect.getsource(getattr(app.SettingsWindow, name)) for name in
+                           ("_build_shortcuts_page", "_build_language_page", "_build_paste_page"))
         for name in ("model", "language", "paste_chord", "shortcut_mode"):
-            self.assertIn(f"self.{name} = self._menu_picker(", builder)
-        self.assertEqual(builder.count("_menu_picker("), 4)
+            self.assertIn(f"self.{name} = self._menu_picker(", builders)
+        self.assertEqual(builders.count("_menu_picker("), 4)
         form = inspect.getsource(app.SettingsWindow.read_form)
         for name in ("model", "language", "paste_chord"):
             self.assertIn(f'self._picker_value("{name}")', form)
@@ -2621,7 +2656,139 @@ class AppModuleTests(unittest.TestCase):
                          "show_mic_bubble=self.mic_bubble.get_active()",
                          "silence_rms=self.app.config.silence_rms"):
             self.assertIn(expected, source)
-        self.assertIn("_on_auto_stop_toggled", inspect.getsource(app.SettingsWindow.__init__))
+        recording = inspect.getsource(app.SettingsWindow._build_recording_page)
+        self.assertIn("_on_auto_stop_toggled", recording)
+        self.assertIn("Gtk.Switch()", recording)          # #55c-gtk: on/off rows are switches
+        self.assertIn("self.auto_stop.connect", recording)
+
+    def test_the_settings_window_adds_the_sidebar_to_the_content_column(self):
+        """#55c-gtk keeps 45h's height rule and puts the six-page sidebar beside the 500 px column."""
+        import inspect
+        app = self.app
+        self.assertEqual(app.settings_size(768), (500, 648))
+        self.assertEqual(app.settings_size(900), (500, 768))
+        self.assertEqual(app.settings_size(0), (500, 768))
+        whole = 500 + app.SETTINGS_SIDEBAR + app.SETTINGS_CHROME
+        self.assertEqual(app.settings_window_size(768), (whole, 648))
+        self.assertEqual(app.settings_window_size(0), (whole, 768))
+        self.assertGreaterEqual(app.SETTINGS_SIDEBAR, 120, "the sidebar cannot show 'Language & Model'")
+        wiring = inspect.getsource(app.SettingsWindow.__init__)
+        for expected in ("Gtk.Stack()", "Gtk.StackSidebar()", "settings_window_size(",
+                         'Gtk.Button(label="Close")', 'Gtk.Button(label="Apply")',
+                         'self.connect("delete-event", self._on_close_request)'):
+            self.assertIn(expected, wiring)
+        # The six pages, each built by its own method and registered with `add_titled`.
+        builders = {"connection": '"Connection"', "shortcuts": '"Shortcuts"',
+                    "language": '"Language & Model"', "recording": '"Recording"',
+                    "paste": '"Paste"', "access": "ACCESS_TITLE"}
+        for name, title in builders.items():
+            method = f"_build_{name}_page"
+            self.assertIn(method, inspect.getsource(app.SettingsWindow._build_pages))
+            source = inspect.getsource(getattr(app.SettingsWindow, method))
+            self.assertIn(f'self._page("{name}", {title})', source)
+
+    def test_the_embedded_settings_css_is_the_design_file(self):
+        """The design deliverable cannot be installed, so the app carries it: keep the two identical.
+
+        Only comments and whitespace are normalised away, plus the one approved deviation: the two
+        status colours are the mockup's explicit light/dark pair instead of the theme's
+        `@success_color` / `@warning_color` (owner, 2026-10-29: those are 1.99–2.87:1 on a light base).
+        Every other selector and value must match `p55-gtk-rounded.css`.
+        """
+        import inspect
+        import re
+        app = self.app
+        design = os.path.join(os.path.dirname(APP_FILE), "..", "..", "design", "whisper-ui",
+                              "mockups", "p55-gtk-rounded.css")
+        if not os.path.isfile(design):
+            self.skipTest("the design folder is not installed (this is the installed layout)")
+
+        def normalise(css: str) -> str:
+            css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+            for token in ("@success_color", app.STATUS_OK, app.STATUS_COLOURS["light"]["ok"],
+                          app.STATUS_COLOURS["dark"]["ok"]):
+                css = css.replace(token, "<status-ok>")
+            for token in ("@warning_color", app.STATUS_WARN, app.STATUS_COLOURS["light"]["warn"],
+                          app.STATUS_COLOURS["dark"]["warn"]):
+                css = css.replace(token, "<status-warn>")
+            return re.sub(r"\s+", " ", css).strip()
+
+        with open(design, encoding="utf-8") as handle:
+            self.assertEqual(normalise(handle.read()), normalise(app.SETTINGS_CSS))
+        self.assertEqual(app.STYLE_CSS, app.style_css(False))
+        # One provider, at APPLICATION priority, carrying both sheets; the window adds none.
+        loader = inspect.getsource(app.DictateApp._load_css)
+        self.assertEqual(loader.count("add_provider_for_screen"), 1)
+        self.assertEqual(loader.count("CssProvider()"), 1)
+        self.assertIn("_reload_css()", loader)
+        self.assertIn("STYLE_PROVIDER_PRIORITY_APPLICATION", loader)
+        self.assertNotIn("CssProvider", inspect.getsource(app.SettingsWindow.__init__))
+
+    def test_the_status_pair_keeps_its_contrast_in_light_and_dark(self):
+        """Owner rule (2026-10-29): status text ≥ 4.5:1 on `@theme_base_color`, light and dark.
+
+        The pairs are the mockup's own (`--k-green` / `--k-orange`), measured against the base each
+        theme really uses: Breeze light `#ffffff`, Breeze dark `#141618`, Adwaita dark `#2e2e2e`.
+        """
+        app = self.app
+
+        def rgb(value: str):
+            value = value.lstrip("#")
+            return tuple(int(value[index:index + 2], 16) / 255.0 for index in (0, 2, 4))
+
+        light, dark = app.STATUS_COLOURS["light"], app.STATUS_COLOURS["dark"]
+        self.assertEqual((light["ok"], light["warn"]), ("#1d7a3c", "#a25a00"))
+        self.assertEqual((dark["ok"], dark["warn"]), ("#5fd38d", "#f5b356"))
+        for base in ("#ffffff", "#eff0f1"):     # white, and Breeze's own light base (the tightest)
+            for name, colour in light.items():
+                self.assertGreaterEqual(core.contrast_ratio(rgb(colour), rgb(base)), 4.5,
+                                        (name, colour, base))
+        for base in ("#141618", "#2e2e2e"):                        # Breeze dark, Adwaita dark
+            for name, colour in dark.items():
+                self.assertGreaterEqual(core.contrast_ratio(rgb(colour), rgb(base)), 4.5,
+                                        (name, colour, base))
+        # The tightest measured pair is the warning on Breeze light: 4.60:1 (owner rule: ≥ 4.5).
+        self.assertAlmostEqual(core.contrast_ratio(rgb("#a25a00"), rgb("#eff0f1")), 4.603, places=3)
+        # Why the pair exists: the design's theme tokens are unreadable on a light base.
+        self.assertLess(core.contrast_ratio(rgb("#27ae60"), rgb("#ffffff")), 4.5)   # Breeze
+        self.assertLess(core.contrast_ratio(rgb("#2ec27e"), rgb("#ffffff")), 4.5)   # Adwaita
+        self.assertLess(core.contrast_ratio(rgb("#f67400"), rgb("#ffffff")), 4.5)   # Breeze warn
+
+    def test_the_status_pair_follows_the_dark_theme(self):
+        """GTK3 has no prefer-dark selector, so the sheet is rebuilt for the theme's own switch."""
+        import inspect
+        app = self.app
+        light_sheet, dark_sheet = app.style_css(False), app.style_css(True)
+        self.assertIn("color: #1d7a3c;", light_sheet)
+        self.assertIn("color: #a25a00;", light_sheet)
+        self.assertNotIn("#5fd38d", light_sheet)
+        self.assertIn("color: #5fd38d;", dark_sheet)
+        self.assertIn("color: #f5b356;", dark_sheet)
+        self.assertNotIn("#1d7a3c", dark_sheet)
+        for sheet in (light_sheet, dark_sheet):
+            self.assertNotIn(app.STATUS_OK, sheet, "a placeholder survived into the sheet")
+            self.assertNotIn(app.STATUS_WARN, sheet)
+            self.assertNotIn("@success_color", sheet)
+            self.assertNotIn("@warning_color", sheet)
+        loader = inspect.getsource(app.DictateApp._load_css)
+        self.assertIn("notify::gtk-application-prefer-dark-theme", loader)
+        self.assertIn("notify::gtk-theme-name", loader)       # a "…-Dark" name flips it too
+        self.assertIn("style_css(self._dark_theme())", inspect.getsource(app.DictateApp._reload_css))
+        dark_theme = inspect.getsource(app.DictateApp._dark_theme)
+        self.assertIn("gtk-application-prefer-dark-theme", dark_theme)
+        self.assertIn("status_scheme(", dark_theme)           # the resolved background decides too
+        self.assertIn("get_background_color", dark_theme)
+
+    def test_the_status_scheme_follows_the_theme(self):
+        """The setting first, then the theme's own surface (a dark theme without the setting)."""
+        app = self.app
+        self.assertEqual(app.status_scheme(True), "dark")
+        self.assertEqual(app.status_scheme(False), "light")
+        self.assertEqual(app.status_scheme(False, (1.0, 1.0, 1.0, 1.0)), "light")   # Breeze light
+        self.assertEqual(app.status_scheme(False, (0.08, 0.086, 0.094, 1.0)), "dark")  # Breeze dark
+        self.assertEqual(app.status_scheme(False, (0.176, 0.176, 0.176, 1.0)), "dark")  # Adwaita dark
+        self.assertEqual(app.status_scheme(False, (0.0, 0.0, 0.0, 0.0)), "light",
+                         "a theme with no surface keeps the light pair")
 
 
 # --------------------------------------------------------------------------- portal (S0 spike)
@@ -4548,11 +4715,16 @@ class FakeWindowApp:
         self.config = config or core.Config(app_url="http://127.0.0.1:8010")
         self.applied = []
         self.logs = []
+        self.state = "idle"                    # the status card's word for the app state
+        self.watched = False
         # the KDE paste row: a Settings window reads these, and nothing here talks to a portal
         self.paste_state = "unknown"
         self.paste_detail = ""
         self._paste_busy = False
         self.paste_actions = []
+
+    def _watch_shortcuts(self):
+        self.watched = True
 
     def paste_waiting_long(self, seconds: float = 12.0):
         return False
@@ -4615,10 +4787,33 @@ def gui_probe(display: str) -> int:
     Only a broadway display is ever opened here: the child is started with `GDK_BACKEND=broadway`
     and without DISPLAY/WAYLAND_DISPLAY, and this function draws nothing if GTK opens anything
     else — the suite must never put a window on the owner's live session.
+
+    The probe also makes its **own** sandbox and holds it for the whole run, so `--gui-probe` by hand
+    can never read or write the owner's real HOME. (A bare `core.sandbox().__enter__()` does not: its
+    `finally` runs as soon as the temporary generator is collected, and `Config.save()` then writes
+    the real `~/.config/whisper-asr/dictate.conf` — that is how a review probe overwrote it.)
     """
     if os.environ.get("GDK_BACKEND") != "broadway":
         print(f"FAIL environment: GDK_BACKEND is {os.environ.get('GDK_BACKEND')!r}, not 'broadway'")
         return 2
+    runtime = os.environ.get("XDG_RUNTIME_DIR")     # the Broadway socket lives here, not in the box
+    sandbox = core.sandbox()
+    box = sandbox.__enter__()
+    try:
+        if runtime:
+            os.environ["XDG_RUNTIME_DIR"] = runtime
+        home = os.environ.get("HOME", "")
+        config = os.path.abspath(core.config_path())
+        if not (home and home.startswith(box.root) and config.startswith(box.root)):
+            print(f"FAIL sandbox: HOME={home!r} config={config!r} are not under {box.root!r}")
+            return 2
+        return _gui_probe_body(display)
+    finally:
+        sandbox.__exit__(None, None, None)
+
+
+def _gui_probe_body(display: str) -> int:
+    """The checks themselves; `gui_probe` owns the sandbox and the display guard."""
     try:
         import cairo
         import gi
@@ -4637,7 +4832,8 @@ def gui_probe(display: str) -> int:
     print(f"display: {kind} {display}")
     app = load_app_module()
     provider = Gtk.CssProvider()
-    provider.load_from_data(app.APP_CSS.encode("utf-8"))
+    dark_now = bool(Gtk.Settings.get_default().get_property("gtk-application-prefer-dark-theme"))
+    provider.load_from_data(app.style_css(dark_now).encode("utf-8"))
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider,
                                              Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
@@ -5074,69 +5270,542 @@ def gui_probe(display: str) -> int:
             pill.destroy()
             settle(10)
 
-    def settings_fold_and_copy() -> None:
-        """45h: 500 × min(768, screen − 120), no `Pill` section, `On` switches, one-line hints,
-        `Mic bubble` last under Dictation, and a chevron on the translate picker."""
+    # -- #55c-gtk "L1 revised": the sidebar window -------------------------------
+    def walk(widget):
+        yield widget
+        if isinstance(widget, Gtk.Container):
+            for child in widget.get_children():
+                yield from walk(child)
+
+    def row_texts(window, page):
+        """`(title, subtitle)` per row, in page order — the text column is the row's first box."""
+        out = []
+        for listing in [w for w in walk(window.pages[page]["box"])
+                        if isinstance(w, Gtk.ListBox)]:
+            for row in listing.get_children():
+                text = row.get_child().get_children()[0]
+                labels = [w for w in text.get_children() if isinstance(w, Gtk.Label)]
+                out.append(tuple(label.get_text() for label in labels[:2]))
+        return out
+
+    def fake_health(result=None):
+        """The card's own probe, stubbed: no test here talks to a real app."""
+        calls = []
+        answer = dict(result or {"ok": True, "reason": "ok", "model": "large-v3-turbo",
+                                 "ms": 96, "message": ""})
+        original = app.core.test_connection
+
+        def probe(config, timeout=0):
+            calls.append(config.app_url)
+            return dict(answer)
+
+        app.core.test_connection = probe
+        return calls, original
+
+    def page_window(page):
+        """A window whose first frame shows `page`: Broadway never re-allocates a page switch."""
+        window = app.SettingsWindow(FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010")))
+        window.stack.set_visible_child_name(page)
+        window.present()
+        settle()
+        return window
+
+    def wait_for(predicate, seconds: float = 3.0) -> bool:
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            settle(2)
+            if predicate():
+                return True
+            time.sleep(0.01)
+        return False
+
+    def write_shortcuts(**fields) -> None:
+        path = core.shortcuts_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        state = {"mode": "toggle", "requested": "toggle", "hold_available": True,
+                 "written_at": 1.0,
+                 "chords": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}}
+        state.update(fields)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(state, handle)
+
+    def settings_pages_and_copy() -> None:
+        """Six sidebar pages, every field and hint on its own page, Close/Apply, switches."""
+        calls, original = fake_health()
+        window = app.SettingsWindow(FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010")))
+        try:
+            window.present()                    # mapped, so every page gets a real allocation
+            settle()
+            expected = app.settings_window_size(app.screen_height())
+            assert (window.get_size().width, window.get_size().height) == expected, \
+                (window.get_size(), expected)
+            assert not window.get_resizable(), "45h's fixed size is kept"
+            pages = [window.stack.get_child_by_name(name) for name in
+                     ("connection", "shortcuts", "language", "recording", "paste", "access")]
+            assert all(pages), "a page is missing"
+            titles = [window.stack.child_get_property(page, "title") for page in pages]
+            assert titles[:5] == ["Connection", "Shortcuts", "Language & Model", "Recording",
+                                  "Paste"], titles
+            assert titles[5].startswith("Access"), titles   # the `!` is settings_access_marker's job
+            assert row_texts(window, "connection") == [
+                ("App URL", "Where Whisper ASR runs."),
+                ("Password", "Only if the app has one. Stored 0600."),
+                (core.config_path(), "0600 · the same file and keys as the Mac app.")], \
+                row_texts(window, "connection")
+            shortcuts = row_texts(window, "shortcuts")
+            assert shortcuts[0] == ("Shortcut mode",
+                                    "Press Meta+Alt+D to start, press again to stop."), shortcuts
+            assert shortcuts[1:] == [
+                ("Dictate", "KDE shortcut · runs whisper-dictate --toggle"),
+                ("Translate", "KDE shortcut · runs whisper-dictate --translate")], shortcuts
+            assert row_texts(window, "language") == [
+                ("Model", "Used for every take."),
+                ("Language", "Auto detects each take."),
+                ("Translate target", "Where the second shortcut translates into.")], \
+                row_texts(window, "language")
+            assert row_texts(window, "recording") == [
+                ("Max seconds", "Stops and transcribes at the limit. 0 = no limit."),
+                ("Stop after silence", "Stops by itself after you stop speaking. 0 = never."),
+                ("Mic bubble", "Hold it to dictate; release to stop.")], row_texts(window, "recording")
+            paste = row_texts(window, "paste")
+            assert paste[0][0] == "Paste at the cursor" and "Allow now" in paste[0][1], paste
+            assert paste[1] == ("When to paste", "The chord the app presses for you."), paste
+            access = row_texts(window, "access")
+            assert [title for title, _hint in access] == ["Paste grant", "Keyboard access"], access
+            assert "Allow now" in access[0][1], access
+            # On/off rows are switches (owner approved the Mac-like look), not `On` check boxes.
+            assert isinstance(window.auto_stop, Gtk.Switch), type(window.auto_stop)
+            assert isinstance(window.mic_bubble, Gtk.Switch), type(window.mic_bubble)
+            # KDE convention: Close / Apply; the Test button lives in the status card.
+            assert window.close_button.get_label() == "Close"
+            assert window.save_button.get_label() == "Apply"
+            assert window.test_button.get_label() == "Test connection"
+            assert window.silence_units.get_text() == "seconds"
+            # Every hint still fits the 500 px content column without being clipped.
+            for page, attribute in (("shortcuts", "shortcut_hint"), ("language", "target_hint"),
+                                    ("paste", "paste_hint"), ("access", "access_paste_hint")):
+                other = page_window(page)
+                try:
+                    label = getattr(other, attribute)
+                    assert label.get_allocation().width > 0, (page, label.get_text())
+                    assert label.get_layout().get_pixel_size()[0] <= label.get_allocation().width, \
+                        (page, label.get_text(), label.get_layout().get_pixel_size(),
+                         label.get_allocation().width)
+                finally:
+                    other.destroy()
+                    settle(10)
+            assert window.get_size().width == expected[0], "a row widened the window"
+        finally:
+            app.core.test_connection = original
+            window.destroy()
+            settle(10)
+
+    def settings_rounded_boxes() -> None:
+        """The design's own tree, and the end of the old 768 px form scroll.
+
+        Per page: `Gtk.ScrolledWindow` > vertical box > `Gtk.Label.wd-heading` +
+        `Gtk.Frame.wd-group` > `Gtk.ListBox.wd-boxed` (selection NONE, rows not activatable,
+        `Gtk.Separator.wd-sep` headers with the 12 px inset). Each page's natural height stays
+        under 500 px, so nothing needs the old 690 px form's 768 px scroll.
+        """
         window = app.SettingsWindow(FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010")))
         try:
             settle()
-            size = window.get_size()
-            expected = app.settings_size(app.screen_height())
-            assert (size.width, size.height) == expected, (size.width, size.height, expected)
-            assert app.settings_size(768) == (500, 648), app.settings_size(768)
-            assert app.settings_size(900) == (500, 768), app.settings_size(900)
-            assert app.settings_size(0) == (500, 768), "a display with no monitor geometry"
+            for name, page in window.pages.items():
+                scroll, box = page["scroll"], page["box"]
+                assert isinstance(scroll, Gtk.ScrolledWindow), name
+                assert scroll.get_policy()[0] == Gtk.PolicyType.NEVER, name
+                assert not scroll.get_overlay_scrolling(), f"{name}: the bar would sit over a control"
+                children = box.get_children()
+                assert isinstance(children[0], Gtk.Label), (name, children[0])
+                assert "wd-heading" in children[0].get_style_context().list_classes(), name
+                frames = [child for child in children if isinstance(child, Gtk.Frame)]
+                assert frames, f"{name}: no group card"
+                for frame in frames:
+                    assert "wd-group" in frame.get_style_context().list_classes(), name
+                    assert frame.get_shadow_type() == Gtk.ShadowType.NONE, name
+                    listing = frame.get_child()
+                    assert isinstance(listing, Gtk.ListBox), name
+                    assert "wd-boxed" in listing.get_style_context().list_classes(), name
+                    assert listing.get_selection_mode() == Gtk.SelectionMode.NONE, name
+                    rows = listing.get_children()
+                    assert rows, name
+                    assert rows[0].get_header() is None, f"{name}: the first row has a hairline"
+                    for index, row in enumerate(rows):
+                        assert not row.get_activatable(), f"{name}: row {index} is activatable"
+                        assert not row.get_selectable(), f"{name}: row {index} is selectable"
+                        if not index:
+                            continue
+                        header = row.get_header()
+                        assert isinstance(header, Gtk.Separator), (name, index, header)
+                        assert "wd-sep" in header.get_style_context().list_classes(), name
+                        assert header.get_margin_start() == 12, header.get_margin_start()
+                natural = box.get_preferred_height()[1]
+                assert natural <= 500, f"{name} is {natural} px tall: the old 768 px scroll is back"
+            # The tallest page fits the window at its real size: nothing has to scroll.
+            other = page_window("recording")
+            try:
+                scroll = other.pages["recording"]["scroll"]
+                adjustment = scroll.get_vadjustment()
+                assert scroll.get_allocation().height > 200, scroll.get_allocation().height
+                assert adjustment.get_upper() <= adjustment.get_page_size() + 1, \
+                    (adjustment.get_upper(), adjustment.get_page_size())
+            finally:
+                other.destroy()
+                settle(10)
+        finally:
+            window.destroy()
+            settle(10)
 
-            form = window.form
-            sections = [child.get_text() for child in form.get_children()
-                        if isinstance(child, Gtk.Label) and "settings-section" in
-                        child.get_style_context().list_classes()]
-            assert sections == ["Connection", "Dictation", "Shortcut"], sections
-            rows = []
-            for child in form.get_children():
-                if isinstance(child, Gtk.Box) and child.get_children():
-                    first = child.get_children()[0]
-                    if isinstance(first, Gtk.Label):
-                        rows.append(first.get_text())
-            assert rows == ["App URL", "Password", "Model", "Language", "Max seconds",
-                            "Translate target", "Stop after silence", "Mic bubble",
-                            "Paste at the cursor", "When to paste", "Shortcut mode",
-                            "Dictate", "Translate"], rows
-            # design #48 C2: the mode row is a popover like the others, and its hint is the toggle sentence
-            # (no shortcuts.json in this sandbox means a plain toggle install).
-            assert isinstance(window.shortcut_mode, Gtk.MenuButton), type(window.shortcut_mode)
-            assert window._picker_value("shortcut_mode") == "toggle", window.shortcut_mode_saved
-            assert window.shortcut_hint.get_text() == \
-                "Press Meta+Alt+D to start, press again to stop.", window.shortcut_hint.get_text()
-            # 45f: the paste row starts as "ask KDE", and the chord defaults to Ctrl+V.
-            assert window.paste_value.get_text() == "Not allowed yet", window.paste_value.get_text()
-            assert window.paste_button.get_label() == "Allow now", window.paste_button.get_label()
-            assert "Allow now" in window.paste_hint.get_text(), window.paste_hint.get_text()
-            assert window._picker_value("paste_chord") == "ctrl+v", window.paste_chord
-            assert isinstance(window.paste_chord, Gtk.MenuButton), type(window.paste_chord)
-            assert size.width == 500, (size.width, "the paste rows must not widen the window")
-            assert window.auto_stop.get_label() == "On", window.auto_stop.get_label()
-            assert window.mic_bubble.get_label() == "On", window.mic_bubble.get_label()
+    def settings_status_card() -> None:
+        """Running · connected · model · latency · paste grant · keyboard access · the two chords.
 
-            hints = {child.get_text(): child for child in form.get_children()
-                     if isinstance(child, Gtk.Label)}
-            for text in ("Where the second shortcut translates into.",
-                         "Stops by itself after you stop speaking. 0 = never.",
-                         "Hold it to dictate; release to stop."):
-                assert text in hints, sorted(hints)
-                label = hints[text]
-                assert label.get_layout().get_line_count() == 1, f"{text!r} wraps"
-                assert label.get_layout().get_pixel_size()[0] <= label.get_allocation().width, \
-                    f"{text!r} is clipped"
+        The card reads the app's own state and the installer's file; its Test button is the existing
+        `core.test_connection` path, run off the GTK thread (stubbed here: no real app).
+        """
+        calls, original = fake_health({"ok": True, "model": "large-v3", "ms": 42, "message": ""})
+        owner = FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010", exists=True))
+        window = app.SettingsWindow(owner)
+        try:
+            window.present()
+            assert wait_for(lambda: bool(calls)), "the card never asked the app about itself"
+            assert wait_for(lambda: window.chip_connection.get_text()
+                            == "● Connected · large-v3 · 42 ms"), window.chip_connection.get_text()
+            assert "wd-ok" in window.chip_connection.get_style_context().list_classes()
+            owner.paste_state = "ready"
+            window._refresh_paste_row()
+            assert window.chip_paste.get_text() == "✓ Paste allowed", window.chip_paste.get_text()
+            write_shortcuts(mode="hold", requested="hold", hold_available=True,
+                            chords={"dictate": "Meta+Ctrl+D", "translate": "Meta+Alt+T"})
+            window._refresh_paste_row()
+            assert window.chip_access.get_text() == "✓ Keyboard access", window.chip_access.get_text()
+            assert window.chip_mode.get_text() == "Meta+Ctrl+D · Hold to talk", \
+                window.chip_mode.get_text()
+            assert window.chip_target.get_text() == "Meta+Alt+T → English", \
+                window.chip_target.get_text()
+            for state, word in (("listening", "Recording"), ("transcribing", "Transcribing"),
+                                ("idle", "Running")):
+                owner.state = state
+                window._refresh_status()
+                assert window.state_chip.get_text() == word, (state, window.state_chip.get_text())
+            window.test_button.clicked()
+            assert wait_for(lambda: window.test_line.get_text().startswith("Connected ·")), \
+                window.test_line.get_text()
+            assert len(calls) >= 2, calls
+        finally:
+            app.core.test_connection = original
+            window.destroy()
+            settle(10)
 
-            picker = window.translate_target
-            assert isinstance(picker, Gtk.MenuButton), type(picker)
-            image = picker.get_image()
-            assert isinstance(image, Gtk.Image), image
-            assert picker.get_always_show_image(), "the chevron is hidden behind the label"
-            icon = image.get_icon_name()
-            name = icon[0] if isinstance(icon, tuple) else icon
-            assert name == "pan-down-symbolic", name
+    def settings_access_marker() -> None:
+        """The sidebar's `!` shows only while the paste grant or hold's keyboard access is missing.
+
+        `hold_available` is read through `hint_state` (W3): a machine with no `shortcuts.json` is a
+        plain toggle install whose hold access was never measured, so it must not show a warning next
+        to a hint that says all is well. The marker is also checked on the rendered sidebar label,
+        not only on the stack child's property.
+        """
+        owner = FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010"))
+        window = app.SettingsWindow(owner)
+        access = window.stack.get_child_by_name("access")
+        try:
+            settle()
+
+            def title():
+                return window.stack.child_get_property(access, "title")
+
+            def sidebar_label():
+                """What the sidebar actually renders for the Access row."""
+                labels = [w for w in walk(window.sidebar) if isinstance(w, Gtk.Label)]
+                hits = [label for label in labels if label.get_text().startswith("Access")]
+                assert hits, [label.get_text() for label in labels]
+                return hits[0].get_text()
+
+            # No shortcuts.json at all: hold's access was never measured, so only the missing paste
+            # grant is a gap — and the keyboard chip/row must agree with the hint.
+            assert title() == "Access  !", title()
+            assert sidebar_label() == "Access  !", sidebar_label()
+            assert window.chip_access.get_text() == "✓ Keyboard access", window.chip_access.get_text()
+            assert window.access_keyboard_value.get_text() == "Granted", \
+                window.access_keyboard_value.get_text()
+            owner.paste_state = "ready"                  # nothing missing at all
+            window._refresh_paste_row()
+            assert title() == "Access", title()
+            assert sidebar_label() == "Access", sidebar_label()
+            # A real gap: the installer measured no keyboard access.
+            write_shortcuts(hold_available=False)
+            window._refresh_paste_row()
+            assert title() == "Access  !", "hold's keyboard access is missing: " + title()
+            assert sidebar_label() == "Access  !", sidebar_label()
+            assert window.chip_access.get_text() == "⚠ Keyboard access · hold needs a sign-in", \
+                window.chip_access.get_text()
+            assert window.access_keyboard_value.get_text() == "Needs a sign-in", \
+                window.access_keyboard_value.get_text()
+            write_shortcuts(hold_available=True)
+            window._refresh_paste_row()
+            assert title() == "Access", title()
+            owner.paste_state = "unknown"                # the grant is missing again
+            window._refresh_paste_row()
+            assert title() == "Access  !", title()
+            owner.paste_state = "off"                    # PASTE_PORTAL=off is a choice, not a gap
+            owner.config.paste_portal = "off"
+            write_shortcuts(hold_available=True)
+            window._refresh_paste_row()
+            assert title() == "Access", title()
+        finally:
+            window.destroy()
+            settle(10)
+
+    def settings_status_colours() -> None:
+        """The status pair follows the theme at runtime and keeps ≥ 4.5:1 on the page's base colour.
+
+        GTK3 rejects a `GtkSettings:gtk-application-prefer-dark-theme` selector, so `_load_css` picks
+        the pair (setting, then the theme's resolved background) and reloads it on the notify signal.
+        This drives the production path and measures the rendered colour against `@theme_base_color`.
+        """
+        owner = FakeWindowApp()
+        host = SimpleNamespace(_css=None, _log=owner.log)
+        host._dark_theme = app.DictateApp._dark_theme          # a staticmethod: no binding needed
+        host._reload_css = app.DictateApp._reload_css.__get__(host)
+        host._on_theme_changed = app.DictateApp._on_theme_changed.__get__(host)
+        app.DictateApp._load_css(host)          # the production provider, added last so it wins
+        window = app.SettingsWindow(owner)
+        card = window.stack.get_parent().get_children()[0]
+        ok = Gtk.Label(label="status")
+        ok.get_style_context().add_class("wd-ok")
+        warn = Gtk.Label(label="status")
+        warn.get_style_context().add_class("wd-warn")
+        card.pack_start(ok, False, False, 0)
+        card.pack_start(warn, False, False, 0)
+        settings = Gtk.Settings.get_default()
+        try:
+            window.present()
+            ok.show()
+            warn.show()
+            settle()
+
+            def colour(widget):
+                c = widget.get_style_context().get_color(widget.get_style_context().get_state())
+                return (round(c.red * 255), round(c.green * 255), round(c.blue * 255))
+
+            def ratio(widget):
+                listing = next(w for w in walk(window) if isinstance(w, Gtk.ListBox))
+                c = listing.get_style_context().get_background_color(Gtk.StateFlags.NORMAL)
+                base = (c.red, c.green, c.blue)
+                return core.contrast_ratio(tuple(v / 255 for v in colour(widget)), base)
+
+            settings.set_property("gtk-theme-name", "Adwaita")
+            settings.set_property("gtk-application-prefer-dark-theme", False)
+            settle()
+            assert colour(ok) == (0x1d, 0x7a, 0x3c), colour(ok)
+            assert colour(warn) == (0xa2, 0x5a, 0x00), colour(warn)
+            assert ratio(ok) >= 4.5 and ratio(warn) >= 4.5, (ratio(ok), ratio(warn))
+            settings.set_property("gtk-application-prefer-dark-theme", True)
+            settle()
+            assert colour(ok) == (0x5f, 0xd3, 0x8d), colour(ok)
+            assert colour(warn) == (0xf5, 0xb3, 0x56), colour(warn)
+            assert ratio(ok) >= 4.5 and ratio(warn) >= 4.5, (ratio(ok), ratio(warn))
+        finally:
+            settings.set_property("gtk-application-prefer-dark-theme", False)
+            window.destroy()
+            settle(10)
+
+    def settings_switches_and_apply() -> None:
+        """The switches write their keys; Apply validates, saves, stays open and re-probes (W1)."""
+        core.Config(app_url="http://127.0.0.1:8010", auto_stop_silence=True,
+                    show_mic_bubble=True, silence_sec=2.5).validate().save()
+        calls, original = fake_health({"ok": True, "model": "large-v3", "ms": 42, "message": ""})
+        owner = FakeWindowApp(core.Config.load())
+        window = app.SettingsWindow(owner)
+        try:
+            settle()
+            window.auto_stop.set_active(False)
+            window.mic_bubble.set_active(False)
+            settle()
+            assert not window.silence_sec.get_sensitive(), "the seconds stay live with the switch off"
+            form = window.read_form()
+            assert (form.auto_stop_silence, form.show_mic_bubble) == (False, False)
+            window.url.set_text("not an address")
+            window.save_button.clicked()
+            settle()
+            assert "APP_URL" in window.banner_label.get_text(), window.banner_label.get_text()
+            assert core.Config.load().auto_stop_silence is True, "a refused form was saved"
+            window.url.set_text("http://127.0.0.1:8010")
+            window.save_button.clicked()
+            settle()
+            loaded = core.Config.load()
+            assert (loaded.auto_stop_silence, loaded.show_mic_bubble) == (False, False), \
+                (loaded.auto_stop_silence, loaded.show_mic_bubble)
+            assert owner.applied, "the app was not told about the new config"
+            assert "Saved" in window.banner_label.get_text(), window.banner_label.get_text()
+            # W1: Apply asks the app again, so the card keeps connection/model/latency.
+            assert wait_for(lambda: window.chip_connection.get_text()
+                            == "● Connected · large-v3 · 42 ms"), window.chip_connection.get_text()
+            assert calls, "Apply never re-probed the app"
+            # KDE convention: Apply keeps the window up (the old 1.5 s auto-hide is gone).
+            pump(1.8)
+            assert window.get_visible(), "Apply hid the window after a save"
+            assert window.get_mapped(), "Apply unmapped the window after a save"
+        finally:
+            app.core.test_connection = original
+            window.destroy()
+            settle(10)
+
+    def settings_reopen_refreshes_every_field() -> None:
+        """W2: Close keeps the window, so a reopen takes every field from the file.
+
+        An unsaved edit left in the hidden window used to be written by the next Apply; now the
+        pickers, spins and switches all follow the file again before anything can be saved.
+        """
+        calls, original = fake_health()
+        core.Config(app_url="http://127.0.0.1:8010", model="large-v3-turbo", language="auto",
+                    translate_target="en", max_seconds=300, auto_stop_silence=True,
+                    silence_sec=2.5, show_mic_bubble=True,
+                    paste_chord="ctrl+v").validate().save()
+        owner = FakeWindowApp(core.Config.load())
+        window = app.SettingsWindow(owner)
+        try:
+            window.present()
+            settle()
+            window._set_picker_value("model", "large-v3")      # every kind of unsaved edit
+            window._set_picker_value("language", "ar")
+            window._set_translate_target("ar")
+            window._set_picker_value("paste_chord", "shift+insert")
+            window.max_seconds.set_value(60)
+            window.auto_stop.set_active(False)
+            window.silence_sec.set_value(1.0)
+            window.mic_bubble.set_active(False)
+            settle()
+            window.close()                     # the WM button: hides, keeps the object
+            settle()
+            assert not window.get_visible()
+            window.present()                   # the tray opens it again
+            settle()
+            assert window._picker_value("model") == "large-v3-turbo", window._picker_value("model")
+            assert window._picker_value("language") == "auto", window._picker_value("language")
+            assert window.translate_target_code == "en", window.translate_target_code
+            assert window.translate_target.get_label() == "English", \
+                window.translate_target.get_label()
+            assert window._picker_value("paste_chord") == "ctrl+v", \
+                window._picker_value("paste_chord")
+            assert window.max_seconds.get_value() == 300, window.max_seconds.get_value()
+            assert window.auto_stop.get_active() is True, "the switch kept the unsaved value"
+            assert window.silence_sec.get_value() == 2.5, window.silence_sec.get_value()
+            assert window.silence_sec.get_sensitive(), "the seconds went dead after a reopen"
+            assert window.mic_bubble.get_active() is True, "the switch kept the unsaved value"
+            # Apply writes the file's values, never the edits the reopen discarded.
+            window.save_button.clicked()
+            settle()
+            loaded = core.Config.load()
+            assert (loaded.model, loaded.language, loaded.translate_target) == \
+                ("large-v3-turbo", "auto", "en"), \
+                (loaded.model, loaded.language, loaded.translate_target)
+            assert (loaded.max_seconds, loaded.silence_sec, loaded.auto_stop_silence,
+                    loaded.show_mic_bubble, loaded.paste_chord) == (300, 2.5, True, True, "ctrl+v"), \
+                (loaded.max_seconds, loaded.silence_sec, loaded.auto_stop_silence,
+                 loaded.show_mic_bubble, loaded.paste_chord)
+        finally:
+            app.core.test_connection = original
+            window.destroy()
+            settle(10)
+
+    def settings_accessible_names() -> None:
+        """S1: a row's title is its control's accessible name (entries, switches, spins)."""
+        window = app.SettingsWindow(FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010")))
+        try:
+            settle()
+
+            def title_of(widget):
+                row = widget.get_parent()
+                while row is not None and not isinstance(row, Gtk.ListBoxRow):
+                    row = row.get_parent()
+                assert row is not None, widget
+                text = row.get_child().get_children()[0]
+                return [w for w in text.get_children() if isinstance(w, Gtk.Label)][0]
+
+            # The row's title names the one control it points at (the silence row points at its
+            # switch; the spin beside it is the switch's own detail, not a second named control).
+            named = ((window.url, "App URL"), (window.password, "Password"),
+                     (window.max_seconds, "Max seconds"),
+                     (window.auto_stop, "Stop after silence"), (window.mic_bubble, "Mic bubble"))
+            for control, expected in named:
+                label = title_of(control)
+                assert not label.get_use_underline(), (expected, "use_underline is on")
+                assert label.get_mnemonic_widget() is control, \
+                    (expected, label.get_mnemonic_widget())
+                accessible = control.get_accessible()
+                assert accessible is not None, expected
+                assert accessible.get_name() == expected, (expected, accessible.get_name())
+        finally:
+            window.destroy()
+            settle(10)
+
+    def settings_test_cannot_latch() -> None:
+        """S3: a Test whose worker raises still ends — `_testing` can never stay true."""
+        original = app.core.test_connection
+
+        def boom(config, timeout=0):
+            raise OSError("boom")
+
+        app.core.test_connection = boom
+        window = app.SettingsWindow(FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010")))
+        try:
+            settle()
+            window.test_button.clicked()
+            assert wait_for(lambda: not window._testing), "`_testing` stayed latched"
+            assert wait_for(lambda: "The check failed" in window.test_line.get_text()), \
+                window.test_line.get_text()
+            assert window.test_button.get_sensitive(), "the Test button stayed disabled"
+            assert "⚠" in window.chip_connection.get_text(), window.chip_connection.get_text()
+        finally:
+            app.core.test_connection = original
+            window.destroy()
+            settle(10)
+
+    def settings_chord_change_uses_kde() -> None:
+        """`Change…` is KDE's own editor: the app is asked to open it, never to rebind the chord itself."""
+        posts = []
+        original = app.app_json
+
+        def record(config, path, body=None, timeout=0):
+            posts.append((path, body))
+            return 202, {"id": "aid"}, ""
+
+        app.app_json = record
+        window = app.SettingsWindow(FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010")))
+        try:
+            settle()
+            window.dictate_chord_button.clicked()
+            assert wait_for(lambda: bool(posts)), "Change… never asked the app"
+            assert posts == [("/api/dictate/actions", {"action": "open"})], posts
+            assert "KDE's shortcut settings are open" in window.test_line.get_text(), \
+                window.test_line.get_text()
+        finally:
+            app.app_json = original
+            window.destroy()
+            settle(10)
+
+    def settings_mode_save_follows_the_file() -> None:
+        """C2: the mode save follows shortcuts.json, keeps the window open and says what is in force."""
+        write_shortcuts(mode="toggle", requested="toggle", hold_available=True)
+        owner = FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010"))
+        window = app.SettingsWindow(owner)
+        try:
+            settle()
+            window._set_picker_value("shortcut_mode", "hold")
+            write_shortcuts(mode="hold", requested="hold", hold_available=True)   # the installer's answer
+            window._mode_done("hold", {"ok": True, "fallback": False, "error": ""})
+            settle()
+            assert window._picker_value("shortcut_mode") == "hold", \
+                window._picker_value("shortcut_mode")
+            assert window.get_visible(), "a mode that applied must not close the window"
+            assert window.banner_label.get_text() == "Saved — Shortcut mode is now Hold to talk.", \
+                window.banner_label.get_text()
+            assert window.chip_mode.get_text() == "Meta+Alt+D · Hold to talk", \
+                window.chip_mode.get_text()
+            assert "Hold Meta+Alt+D and speak" in window.shortcut_hint.get_text(), \
+                window.shortcut_hint.get_text()
+            assert owner.watched, "the listener was not started from the file"
         finally:
             window.destroy()
             settle(10)
@@ -5150,6 +5819,8 @@ def gui_probe(display: str) -> int:
         Enter picks the focused row; Up/Down stay Gtk.ListBox's own and move the cursor. The value
         then round-trips through `read_form()`, `Config.save()` and `Config.load()`.
         """
+        width = app.settings_window_size(app.screen_height())[0]
+
         def make_settings(config=None):
             window = app.SettingsWindow(
                 FakeWindowApp(config or core.Config(app_url="http://127.0.0.1:8010")))
@@ -5263,7 +5934,7 @@ def gui_probe(display: str) -> int:
                 assert getattr(form, name) == other, (name, getattr(form, name))
                 form.save()
                 assert getattr(core.Config.load(), name) == other, name
-                assert window.get_size().width == 500, (name, window.get_size())
+                assert window.get_size().width == width, (name, window.get_size(), width)
                 assert not state["scroll"].get_hscrollbar().get_mapped(), f"{name}: hscrollbar"
 
                 if custom is not None:
@@ -5271,7 +5942,7 @@ def gui_probe(display: str) -> int:
                     settle(4)
                     assert state["value"] == custom, state["value"]
                     assert state["label"].get_text() == custom, state["label"].get_text()
-                    assert window.get_size().width == 500, \
+                    assert window.get_size().width == width, \
                         f"a long custom name widened the window: {window.get_size()}"
                     form = window.read_form()
                     assert form.model == custom, form.model
@@ -5300,7 +5971,7 @@ def gui_probe(display: str) -> int:
                 assert state["label"].get_text() == state["labels"].get(expected, expected), \
                     (name, state["label"].get_text())
                 assert state["list"].get_selected_row() is state["rows"][expected], name
-                assert window.get_size().width == 500, (name, window.get_size())
+                assert window.get_size().width == width, (name, window.get_size(), width)
         finally:
             window.destroy()
             settle(10)
@@ -5324,61 +5995,10 @@ def gui_probe(display: str) -> int:
             window.destroy()
             settle(10)
 
-    def settings_scroller() -> None:
-        """The owner's bug: the form's scrollbar was drawn over the right edge of the combos."""
-        window = app.SettingsWindow(FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010")))
-        try:
-            settle()
-            scroll = window.form_scroll
-            form = window.form                          # the scroller wraps the form in a viewport
-            bar = scroll.get_vscrollbar()
-            assert window.get_size().width == 500, f"the form widened the window: {window.get_size()}"
-            assert not scroll.get_overlay_scrolling(), "overlay scrolling draws the bar over the form"
-            assert scroll.get_policy()[0] == Gtk.PolicyType.NEVER, scroll.get_policy()
-            assert not scroll.get_hscrollbar().get_mapped(), "a horizontal scrollbar appeared"
-            gutter = form.get_margin_end()
-            assert gutter == app.FORM_GUTTER >= 8, (gutter, app.FORM_GUTTER)
-            assert form.get_allocation().height > scroll.get_allocation().height and bar.get_mapped(), \
-                "the form is not scrolling, so the scrollbar overlap was not exercised"
-            # get_allocation() reads 0 for an overlay bar, so translate to the scroller's space.
-            # The clearance is the fix, so assert the measured gap and not the order: equality still
-            # passes when the bar sits on top of the rows (no gutter: 0 px) and when an overlay bar
-            # (6 px on Adwaita) takes back half the gutter.
-            bar_x = bar.translate_coordinates(scroll, 0, 0)[0]
-            form_clear = bar_x - form.get_allocation().width
-            assert form_clear >= app.FORM_GUTTER - 1, \
-                f"the scrollbar starts {form_clear} px past the form, not {app.FORM_GUTTER} clear"
-            for name, widget in (("Model", window.model), ("Language", window.language),
-                                 ("Translate target", window.translate_target),
-                                 ("When to paste", window.paste_chord),
-                                 ("Mic bubble", window.mic_bubble),
-                                 ("Translate target hint", window.target_hint)):
-                x = widget.translate_coordinates(scroll, 0, 0)[0]
-                clear = bar_x - (x + widget.get_allocation().width)
-                assert clear >= app.FORM_GUTTER - 1, \
-                    f"{name} keeps {clear} px clear of the scrollbar, not {app.FORM_GUTTER}"
-            # 45h: the row is `On` + spin + `seconds`; "0 = never" lives in the one-line hint
-            units = window.silence_units
-            assert units.get_text() == "seconds", units.get_text()
-            assert units.get_allocation().width >= units.get_preferred_width()[0], \
-                f"the unit label is clipped: {units.get_allocation().width} of " \
-                f"{units.get_preferred_width()[0]}"
-            assert units.get_layout().get_pixel_size()[0] <= units.get_allocation().width, \
-                units.get_layout().get_pixel_size()
-            hints = {child.get_text(): child for child in form.get_children()
-                     if isinstance(child, Gtk.Label)}
-            stop_hint = hints["Stops by itself after you stop speaking. 0 = never."]
-            assert stop_hint.get_layout().get_line_count() == 1, "the 0 = never hint wraps"
-            assert stop_hint.get_layout().get_pixel_size()[0] <= stop_hint.get_allocation().width, \
-                f"the 0 = never hint is clipped: {stop_hint.get_layout().get_pixel_size()}"
-            assert stop_hint.get_allocation().height <= 2 * stop_hint.get_layout().get_pixel_size()[1]
-        finally:
-            window.destroy()
-            settle(10)
-
     def settings_close_hides() -> None:
         """The owner's bug (2026-10-29): closing Settings destroyed the app's last window, so the app quit."""
         core.Config(app_url="http://127.0.0.1:8010", exists=True).validate().save()
+        calls, original = fake_health()
         window = app.SettingsWindow(FakeWindowApp(core.Config.load()))
         destroyed = []
         window.connect("destroy", lambda *_a: destroyed.append(1))
@@ -5386,15 +6006,19 @@ def gui_probe(display: str) -> int:
             window.present()
             settle()
             assert window.get_visible(), "the window did not open"
+            assert window._paste_poll is not None, "the 500 ms paste poll did not start"
             window.close()                            # what the window manager's close button does
             settle()
             assert not window.get_visible(), "the close request did not hide the window"
+            assert window._paste_poll is None, "the 500 ms paste poll kept running while hidden"
             assert not destroyed, "closing Settings destroyed it — the app would quit behind it"
             window.present()                          # the tray opens it again
             settle()
             assert window.get_visible(), "reopening did not show the hidden window again"
+            assert window._paste_poll is not None, "the paste poll did not resume on reopen"
             assert not destroyed, "reopening rebuilt the window instead of showing it"
         finally:
+            app.core.test_connection = original
             window.destroy()
             settle(10)
 
@@ -5413,8 +6037,17 @@ def gui_probe(display: str) -> int:
         ("only a press on the disc starts a take", bubble_press_hit_area),
         ("the shadow rings fade away from the shape", shadow_rings),
         ("zero silence survives the settings form", zero_silence),
-        ("the scrollbar keeps clear of the settings form", settings_scroller),
-        ("the settings rows, size and picker chevron", settings_fold_and_copy),
+        ("the six pages and every field on its page", settings_pages_and_copy),
+        ("the rounded boxes end the old 768 px scroll", settings_rounded_boxes),
+        ("the status card follows the app, the grant and the file", settings_status_card),
+        ("the Access ! shows only while a permission is missing", settings_access_marker),
+        ("the status colours follow the theme and keep 4.5:1", settings_status_colours),
+        ("the switches write their keys and Apply validates", settings_switches_and_apply),
+        ("a reopen takes every field from the file (W2)", settings_reopen_refreshes_every_field),
+        ("each row title names its control (S1)", settings_accessible_names),
+        ("a failing Test never latches (S3)", settings_test_cannot_latch),
+        ("Change... opens KDE's own shortcut editor", settings_chord_change_uses_kde),
+        ("a mode save follows the file and keeps the window open", settings_mode_save_follows_the_file),
         ("Model, Language and When to paste stay open on a click", settings_pickers),
         ("closing Settings hides it and never destroys the last window", settings_close_hides),
     )
@@ -5553,8 +6186,17 @@ class GuiWindowProbeTests(SandboxCase):
               "only a press on the disc starts a take",
               "the shadow rings fade away from the shape",
               "zero silence survives the settings form",
-              "the scrollbar keeps clear of the settings form",
-              "the settings rows, size and picker chevron",
+              "the six pages and every field on its page",
+              "the rounded boxes end the old 768 px scroll",
+              "the status card follows the app, the grant and the file",
+              "the Access ! shows only while a permission is missing",
+              "the status colours follow the theme and keep 4.5:1",
+              "the switches write their keys and Apply validates",
+              "a reopen takes every field from the file (W2)",
+              "each row title names its control (S1)",
+              "a failing Test never latches (S3)",
+              "Change... opens KDE's own shortcut editor",
+              "a mode save follows the file and keeps the window open",
               "Model, Language and When to paste stay open on a click",
               "closing Settings hides it and never destroys the last window")
 
@@ -6760,14 +7402,23 @@ class ShortcutModeSettingsTests(unittest.TestCase):
         self.assertEqual(window.mode_posts, [("hold", window.config_called)])
         self.assertFalse(window.closes, "the window must stay open until the mode is applied")
 
-    def test_save_without_a_mode_change_closes_as_it_always_did(self):
+    def test_apply_saves_and_keeps_the_window_open(self):
+        """KDE convention (owner, 2026-10-29): Apply applies and stays; the old 1.5 s hide is gone."""
         window = FakeSettingsWindow(self.app, self.config(core.closed_port_url()), chosen="toggle", saved="toggle")
         scheduled = []
         with mock.patch.object(self.app.GLib, "timeout_add",
                                lambda ms, fn: scheduled.append((ms, fn)) or 0):
             self.app.SettingsWindow._on_save(window)
         self.assertEqual(window.mode_posts, [])
-        self.assertEqual([fn for _ms, fn in scheduled], [window._close_after_save])
+        self.assertEqual(scheduled, [], "Apply must not schedule a hide")
+        self.assertEqual(window.hidden, 0, "Apply hid the window")
+        self.assertEqual(window.applied, [window.config.app_url])
+        self.assertEqual(window.banner, f"Saved — takes now go to {window.config.host_port()}.")
+        self.assertEqual(window.tone, "ok")
+        self.assertEqual(getattr(window, "probes", 0), 1,
+                         "Apply did not re-probe, so the card would say 'Not checked' for the session")
+        self.assertFalse(hasattr(self.app.SettingsWindow, "_close_after_save"),
+                         "the auto-hide path still exists")
 
     def test_a_refused_mode_puts_the_control_back(self):
         window = FakeSettingsWindow(self.app, self.config(core.closed_port_url()), chosen="hold", saved="toggle")
@@ -6834,10 +7485,10 @@ class ShortcutModeSettingsTests(unittest.TestCase):
         self.assertEqual(self.app.shortcut_mode_name("nonsense"), "Press to start and stop")
 
     # -- closing Settings -------------------------------------------------------
-    def test_closing_after_a_plain_save_hides_the_window_instead_of_destroying_it(self):
+    def test_close_hides_the_window_instead_of_destroying_it(self):
         """Settings is often the app's only window: a destroy here makes Gtk.Application quit (owner bug)."""
         window = FakeSettingsWindow(self.app, self.config(core.closed_port_url()), chosen="toggle", saved="toggle")
-        self.assertFalse(self.app.SettingsWindow._close_after_save(window))
+        self.assertIsNone(self.app.SettingsWindow._hide_settings(window))
         self.assertEqual(window.hidden, 1)
         self.assertEqual(window.destroyed, 0)
         self.assertFalse(window.app_quit)
@@ -6870,13 +7521,15 @@ class ShortcutModeSettingsTests(unittest.TestCase):
         self.assertIn('self.connect("delete-event", self._on_close_request)', wiring)
         self.assertNotIn("set_hide_on_close", wiring)   # a GTK4 call: absent here, it would raise on open
         self.assertIn("_refresh_from_disk", inspect.getsource(self.app.SettingsWindow.present))
-        for name in ("_close_after_save", "_hide_settings", "_on_close_request"):
+        for name in ("_hide_settings", "_on_close_request"):
             source = inspect.getsource(getattr(self.app.SettingsWindow, name))
             self.assertNotIn("quit_app", source, name)
             self.assertNotIn(".quit(", source, name)
             self.assertNotIn("destroy(", source, name)
-        # The applied-mode banner is a message, not a timer: nothing schedules a close from `_mode_done`.
+        # A save is a message, not a timer: neither the mode save nor a plain Apply closes the window.
         self.assertNotIn("_close_after_save", inspect.getsource(self.app.SettingsWindow._mode_done))
+        self.assertNotIn("timeout_add", inspect.getsource(self.app.SettingsWindow._on_save))
+        self.assertNotIn("_hide_settings", inspect.getsource(self.app.SettingsWindow._on_save))
 
 
 class FakeDictateApp:
@@ -6977,6 +7630,13 @@ class FakeSettingsWindow:
         self.shortcut_hint = SimpleNamespace(set_text=self._set_hint)
         self.url = SimpleNamespace(set_text=lambda text: setattr(self, "url_text", text))
         self.password = SimpleNamespace(set_text=lambda text: setattr(self, "password_text", text))
+        # W2: `_refresh_from_disk` now refreshes every field; these record what it wrote.
+        self.max_seconds = SimpleNamespace(set_value=lambda value: setattr(self, "max_seconds_value", value))
+        self.silence_sec = SimpleNamespace(
+            set_value=lambda value: setattr(self, "silence_sec_value", value),
+            set_sensitive=lambda value: setattr(self, "silence_sec_sensitive", value))
+        self.auto_stop = SimpleNamespace(set_active=lambda value: setattr(self, "auto_stop_value", value))
+        self.mic_bubble = SimpleNamespace(set_active=lambda value: setattr(self, "mic_bubble_value", value))
         self.app = SimpleNamespace(
             config=config,
             _load_config=lambda: config,
@@ -7003,6 +7663,17 @@ class FakeSettingsWindow:
         self.chosen = value
         self.shortcut_hint.set_text(self._shortcut_hint_text())
 
+    def _set_translate_target(self, code):
+        self.translate_target_code = code
+
+    def _refresh_status(self, paste_row=None):
+        """The card is a GTK concern; here it only has to be callable (and recorded)."""
+        self.status_refreshes = getattr(self, "status_refreshes", 0) + 1
+
+    def _probe_connection(self):
+        """W1: Apply asks the app again; here the probe is recorded, never run."""
+        self.probes = getattr(self, "probes", 0) + 1
+
     def _save_shortcut_mode(self, config, mode):
         self.mode_posts.append((mode, config))
 
@@ -7011,10 +7682,6 @@ class FakeSettingsWindow:
 
     def set_test(self, text, tone=""):
         self.test_line = text
-
-    def _close_after_save(self):
-        self.closes = True
-        return False
 
     def _hide_settings(self):
         """The real one: it only calls `hide()`, which the recorder above counts."""

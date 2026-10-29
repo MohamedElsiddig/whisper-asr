@@ -24,18 +24,45 @@ failures say `Can't reach the app`, `Couldn't record`, `Nothing heard`, `Couldn'
 reached`. Neither the bubble nor the pill takes focus, so the text still lands in the window you were
 in. A **tray icon** carries the state (idle, recording, transcribing, translating, error, app
 unreachable) and offers Start/Stop, `Translate into <target>`, `Copy last
-transcript`, `Settings…` and `Quit`. The **settings window** (500 px, one column) edits the same
-`~/.config/whisper-asr/dictate.conf` (atomically, 0600, unknown keys kept) with a `Test connection`
-button, a `Translate target` picker in the Dictation section — a button that opens a scrollable list of
-the 26 targets (it stays open while you click; Up/Down + Enter to pick, Escape to close) — plus
-`Stop after silence`, the `Mic bubble` switch, and (on KDE Wayland) `Paste at the cursor` with its
-`Allow now` / `Revoke` button and the `When to paste` chord picker (one section, `Dictation`; there is
-no `Pill` section). **Model**, **Language**, **Translate target** and **When to paste** all open the
-same way — a menu button with a chevron and a popover list, because a Gtk.ComboBoxText's popup closed
-on its first click on KDE (owner, 2026-10-24 and 2026-10-27) — and `Model` also takes a typed name for
-a model that is not one of its two presets. The window is **500 × min(768, screen −
-120)** — 768 shows every row with no scroll, a shorter screen scrolls the form — and every picker
-carries a chevron so it does not read as an entry.
+transcript`, `Settings…` and `Quit`. The **settings window** (design #55c-gtk "L1 revised", owner-approved
+2026-10-29) is a `Gtk.StackSidebar` with six pages — **Connection · Shortcuts · Language & Model ·
+Recording · Paste · Access** — over the same `~/.config/whisper-asr/dictate.conf` (atomically, 0600,
+unknown keys kept). A rounded **status card** on every page shows the app's state, `Connected · <model> ·
+<n> ms`, the paste grant, hold's keyboard access and the two chords, with the **Test connection** button;
+the sidebar marks **Access** with `!` while the paste grant or hold's keyboard access is missing. Each
+page is one or two rounded groups with a hairline between rows; on/off rows are **switches**; the footer
+is KDE's **Close / Apply**: `Apply` validates, saves and **stays open** (the banner says
+`Saved — takes now go to <host>.`), and `Close` only hides the window, which keeps the app and its
+hold-to-talk listener alive.
+
+- **Connection:** `App URL`, `Password` (`Stored 0600.`), the config file's own path and **Open folder**
+  (it opens `~/.config/whisper-asr` in the file manager).
+- **Shortcuts:** `Shortcut mode` (Hold to talk / Press to start and stop, with the one-sentence hint),
+  `Dictate` (`Meta+Ctrl+D`) and `Translate` (`Meta+Alt+T`) — both **owned by KDE**, so `Change…` opens
+  KDE's own shortcut editor rather than rebinding anything itself.
+- **Language & Model:** `Model` (also takes a typed name that is not one of the two presets),
+  `Language`, and `Translate target` — a button that opens a scrollable list of the 26 targets (it stays
+  open while you click; Up/Down + Enter to pick, Escape to close). All four pickers are menu buttons with
+  a chevron and a popover list, because a Gtk.ComboBoxText's popup closed on its first click on KDE
+  (owner, 2026-10-24 and 2026-10-27).
+- **Recording:** `Max seconds`, `Stop after silence` (switch + seconds), `Mic bubble`.
+- **Paste** (KDE Wayland): `Paste at the cursor` with its `Allow now` / `Revoke` button, and `When to
+  paste` (`Ctrl+V` / `Shift+Insert`).
+- **Access:** the same KDE paste grant and hold's keyboard access (the `input` group), each with its own
+  sentence.
+
+The window is **692 × min(768, screen − 120)** — the 500 px content column plus the sidebar
+and the window's margins; every page
+is shorter than the window, so nothing needs the old whole-form scroll, and on a shorter screen each page
+scrolls inside the window. The rounded boxes and the status card are the design's own
+`p55-gtk-rounded.css`, embedded in the app (only `dictate/linux/` is installed) and loaded through one
+`Gtk.CssProvider`; it uses named theme colours, so Breeze and Breeze Dark recolour it. The two status
+colours are the exception: the theme's `@success_color` / `@warning_color` are only 1.99–2.87:1 on a
+light base, so `✓` / `⚠` use the mockup's own explicit pair — `#1d7a3c` / `#a25a00` on a light theme,
+`#5fd38d` / `#f5b356` on a dark one (4.60–9.90:1 measured across Breeze light, Adwaita light/dark
+and Breeze dark bases; the tightest is `#a25a00` on Breeze light's `#eff0f1` at 4.60) — picked from
+`gtk-application-prefer-dark-theme` and, when that says light, from the theme's resolved background, and
+reloaded if the theme changes while the app runs.
 
 Run it from the repo:
 
@@ -71,7 +98,7 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   ends the take (see *Hold to talk* below). Press starts a take (in the tray's translate mode when that is
   on), release stops and transcribes; if the take already ended (silence auto-stop, the 300 s limit,
   cancel) the release does nothing. Tooltip `Hold to dictate`. `SHOW_MIC_BUBBLE=off` (Settings →
-  Dictation → Mic bubble) keeps the old behaviour for the idle state: no window until a take starts.
+  Recording → Mic bubble) keeps the old behaviour for the idle state: no window until a take starts.
   Once the level slot is empty (any Done or failure state) it is hidden rather than left blank, so
   the words start at the pill's inset and the quote gets the whole line. `--no-pill` is
   tray-and-notifications only — no window at all, but the take is still watched: the `MAX_SECONDS`
@@ -79,9 +106,9 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   only have nothing to draw.
 - **Auto-stop after silence.** Once speech has been heard, `SILENCE_SEC` (default 2.5 s) below
   `SILENCE_RMS` (default 0.01, about −40 dBFS) stops and transcribes the take by itself; it never
-  triggers before the first speech, and any sound restarts the wait. Settings → Dictation →
+  triggers before the first speech, and any sound restarts the wait. Settings → Recording →
   `Stop after silence` (`On` + seconds, the hint says `Stops by itself after you stop speaking.
-  0 = never.`, and `0` is kept as-is on Save). While the watch counts, the pill's second line reads
+  0 = never.`, and `0` is kept as-is on Apply). While the watch counts, the pill's second line reads
   `Dictate · quiet 1.2 s` (up to `SILENCE_SEC`), so the stop never comes out of nowhere; afterwards it
   reads `Auto-stopped · 3.2 s of audio` while it transcribes — it never claims `Done` before the
   POST — and the log records it. The manual Stop, the shortcut and the 300 s `MAX_SECONDS` watchdog all
@@ -100,7 +127,7 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   the password), the same failed take at `~/.local/state/whisper-asr/failed.wav`, and exit codes
   0/1/2/3/4.
 - **Translate target.** The second shortcut translates into the language picked in
-  **Settings → Dictation → Translate target** (stored as `TRANSLATE_TARGET` in the config, `en` by
+  **Settings → Language & Model → Translate target** (stored as `TRANSLATE_TARGET` in the config, `en` by
   default; a missing key means English, and an unknown code falls back to English with a log line). The
   target is frozen when the take starts, like the mode, and the pill/tray show its English name.
   - **English** (the default): unchanged — one `POST /v1/audio/translations`, Whisper's own translate
@@ -187,11 +214,16 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   glyph when the theme has no surface), that each mode asks for its own size with a post-map retry,
   that the drawn pill is 300 × 56 with its drain bar inside the 28 px radius, that the empty level slot
   is hidden (and drawn when it has bars or a spinner), that the shadow rings fade outward and stop
-  inside their 5 px room, that #45h's settings window is 500 × min(768, screen − 120) with `Mic
-  bubble` last under `Dictation`, one-line hints and the picker's chevron, and that a `SILENCE_SEC=0`
-  form round-trip survives Save. The real KWin geometry and the look under
-  the owner's Plasma theme still need the desktop session; `whisper-dictate --self-test` additionally
-  runs the fake-driven engine sequence from the app itself.
+  inside their 5 px room; and #55c-gtk's settings window: the six sidebar pages with every field and
+  hint on its own page, the rounded `Gtk.Frame.wd-group` > `Gtk.ListBox.wd-boxed` boxes with their inset
+  hairlines, the pages' natural heights (nothing needs the old 768 px form scroll), the status card
+  (state, connection/model/latency, paste grant, keyboard access, both chords, and its `Test connection`
+  button going through the same `core.test_connection` path), the `!` on Access appearing only while a
+  permission is missing, the switches and `Apply`'s validation, `Change…` asking the app to open KDE's
+  shortcut editor, a mode save following `shortcuts.json` and keeping the window open, Close hiding the
+  window instead of destroying it (the 2026-10-29 fix), and a `SILENCE_SEC=0` form round-trip. The real
+  KWin geometry and the look under the owner's Plasma theme still need the desktop session;
+  `whisper-dictate --self-test` additionally runs the fake-driven engine sequence from the app itself.
 
 ## Hold to talk (the shortcut's own release)
 
@@ -200,7 +232,7 @@ built on KGlobalAccel. In **hold** mode the app therefore reads the keyboard its
 same `whisper-dictate` process opens `/dev/input/event*` (pure stdlib — `struct`/`fcntl`/`select`, no
 `python-evdev`, no root, no systemd, no uinput, no udev rule, no second daemon) and ends the take on the
 **main key's release**. Toggle is the default and is byte-for-byte what it was; hold mode is switched on
-by the mode in `shortcuts.json` — from **Settings → Shortcut → Shortcut mode**, or by the card's Enable.
+by the mode in `shortcuts.json` — from **Settings → Shortcuts → Shortcut mode**, or by the card's Enable.
 
 - **Where the choice lives:** `~/.local/state/whisper-asr/shortcuts.json`, written by
   `worker/dictate-install.sh` only — `{mode: "toggle"|"hold", requested, chords: {dictate, translate},
@@ -269,10 +301,10 @@ by the mode in `shortcuts.json` — from **Settings → Shortcut → Shortcut mo
   the chord belongs to the running app, so a press that reaches the script instead prints `hold mode needs
   the running app; using a toggle take` on stderr and does the toggle it always did — no new config key,
   no new exit code. Quitting says `Dictation is off until Whisper Dictate starts again.`
-- **Settings → Shortcut → Shortcut mode** is Hold to talk / Press to start and stop, with one sentence
+- **Settings → Shortcuts → Shortcut mode** is Hold to talk / Press to start and stop, with one sentence
   under it: the hold hint (`Hold <chord> and speak — let go to stop. The keys still reach the app you're
   in.`), the toggle hint, the no-keyboard-access sentence, or `Hold to talk isn't running — <reason>.
-  Dictation still works with Press to start and stop.` Save posts the change to the app (`set_shortcuts`
+  Dictation still works with Press to start and stop.` Apply posts the change to the app (`set_shortcuts`
   with `mode`), waits for `GET /api/dictate` to report it, then re-reads `shortcuts.json` and starts or
   stops the listener itself. A refusal puts the control back and says why — the file is the truth, never
   the control.
@@ -297,8 +329,7 @@ portal**, keyboard only: the transcript still goes on the clipboard (Arabic stay
 portal presses **only the chord** — the transcript is never synthesized as keystrokes.
 
 **In the app (S1–S4).** On a KDE Wayland session with `PASTE_PORTAL=auto` (the default) the app asks
-KDE for a keyboard-only grant **once**, at app start or from **Settings → Dictation → Paste at the
-cursor → Allow now**, never during a take. "KDE" is read from `XDG_CURRENT_DESKTOP`,
+KDE for a keyboard-only grant **once**, at app start or from **Settings → Paste → Paste at the cursor → Allow now**, never during a take. "KDE" is read from `XDG_CURRENT_DESKTOP`,
 `XDG_SESSION_DESKTOP` or `DESKTOP_SESSION`; when a launcher exports none of them (the host helper's
 `systemd-run` does not), the app asks the session bus instead — read-only, `NameHasOwner` of
 `org.freedesktop.impl.portal.desktop.kde` — so a KDE session is still recognised, without starting a
@@ -310,7 +341,7 @@ starts open the session with **no dialog**. Then:
 
 - A take whose transcript is ready puts the text on the clipboard and a worker thread presses one
   chord; the app stays busy until the paste returns. `PASTE_CHORD=ctrl+v` (default) or `shift+insert`,
-  picked under **Settings → Dictation → When to paste**.
+  picked under **Settings → Paste → When to paste**.
 - While KDE's dialog is open the pill reads `Waiting for permission…` (`Still waiting — look behind
   this window` after 12 s), with `Copy` only when there is a transcript. A refused dialog gives
   `Not allowed to paste / Copied instead — press Ctrl+V` (8 s, `Copy`), and the text is still on the
@@ -318,7 +349,7 @@ starts open the session with **no dialog**. Then:
 - If the portal is missing, not v2, has no keyboard bit, the session is lost, or the chord times out,
   the take falls back to today's chain (`wtype` → `xdotool` → clipboard) and the app re-arms the
   session at rest. Nothing is ever lost to the portal.
-- **Settings → Paste at the cursor** shows `Ready` / `Not allowed yet` / `Not available` / `Off`, with
+- **Settings → Paste → Paste at the cursor** shows `Ready` / `Not allowed yet` / `Not available` / `Off`, with
   `Allow now` or `Revoke`. Revoke closes the session, deletes the token and writes `PASTE_PORTAL=off`
   (takes then stop at the clipboard). When the portal is unavailable the row explains why and adds the
   `ydotool` hint: if `ydotool` is installed typing still works; the app **never installs it**.
