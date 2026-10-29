@@ -1,26 +1,21 @@
 # Handoff: Whisper ASR console (state as of 2026-10-28)
 
-> **Live state — read off the containers, the API and the install on 2026-10-29 at ~01:40 +04.**
-> **App** `whisper-asr-app-1` = **`32b21f04b71b`**, created **2026-10-29 01:29:27 +04**, healthy,
-> `0.0.0.0:8010 → 9000`, image `whisper-asr-app:latest`, `restart: unless-stopped`. It carries **#54** (LM Studio
-> residency), **#49 B2** (Add model dialog + custom rows), the **C2 app half** (shortcut mode on
-> `/api/dictate`), the **mobile-native** pass and every earlier stage.
-> **CUDA worker** `whisper-asr-api` = **`ba3e605f8d17`**, created **2026-10-28 22:51:04 +04** on the slim
-> 6.12 GB image (`whisper-asr-api:local` = the published `whisper-asr-cuda-worker:latest` build, #50 S4),
-> healthy on `:9000`, bind-mounted from `worker/cuda/` (so the #49 worker code, `textcustom.py`, is live).
-> `/health`: `workers_ready 1`, 5 registry rows (`3.5-2b` Suggested), `custom.supported: true`,
-> **153** supported architectures, built-in `llama-cpp-python 0.3.36`, 8.0 GB card.
-> **#54 live config:** text model source **LM Studio**, model `lfm3-1.7b`, `unload_whisper: true`; the LM Studio
-> box is **unloaded** and is left that way.
-> **Dictation** is installed and running on the C2 build: `shortcut_mode: toggle` (default), `chords_owned: kde`,
-> chords **`Meta+Ctrl+D`** (dictate) and **`Meta+Alt+T`** (translate); `hold_available: true` (this user is in
-> `input` and 10 keyboards are readable). Hold was proven live (see the C2 section) and switched back.
-> **App data:** 22 jobs · 22 recordings · 24.5 MB (the owner has been using the app during the day; the earlier
-> test takes were removed).
-> **Commits this batch (all pushed):** `5d9bb1d` #54 · `6da5c0e` #49 B2 · `e281473` design tools · `11c8887`
-> #54 live proof · `bfa877d` B2 follow-up · `8bd45e8` mobile-native · `e250ff8` hold-to-talk · `a68ab05` C2 live
-> proof. Earlier today: `480aa6d` stage A · `202dbf7` #54 design · `8bb0b06` C1 · `2a20941` #49 B1 · `a10a4e9`
-> sanitize (rewritten as `0f3254f` by the owner's history pass).
+> **Live state — read off the containers, the API and the install on 2026-10-29 at ~09:05 +04.**
+> **App** `whisper-asr-app-1` = **`2bd7d595cdf6`**, created **2026-10-29 08:57:15 +04**, healthy,
+> `0.0.0.0:8010 → 9000`, image `whisper-asr-app:latest`, `restart: unless-stopped`. It carries every stage of this
+> batch incl. the **dictation-card fixes** (hold-mode chords, a save that always settles, the LFM3 dead-end note).
+> **CUDA worker** `whisper-asr-api` = **`ba3e605f8d17`**, created **2026-10-28 22:51:04 +04**, healthy on `:9000`,
+> slim 6.12 GB image, bind-mounted from `worker/cuda/` (#49 worker code live). `/health`: `workers_ready 1`,
+> 5 registry rows (`3.5-2b` Suggested), `custom.supported: true`, 153 architectures.
+> **Text model:** LM Studio `lfm3-1.7b`, `unload_whisper: true`; the LM Studio box is unloaded; no custom models.
+> **Dictation:** installed and running on the current build; `shortcut_mode: toggle` (default), `chords_owned: kde`,
+> **`Meta+Ctrl+D`** (dictate) / **`Meta+Alt+T`** (translate); `hold_available: true`. Hold was proven live and the
+> card's chord edits now settle in both modes.
+> **App data:** ~22 jobs / 22 recordings (~24 MB); the owner has been using the app during the day.
+> **Commits this batch (all pushed):** `480aa6d` stage A · `202dbf7` #54 design · `8bb0b06` C1 · `2a20941` #49 B1 ·
+> `a10a4e9` sanitize (rewritten by the owner as `0f3254f`) · `5d9bb1d` #54 · `6da5c0e` #49 B2 · `e281473` tools ·
+> `11c8887` #54 proof · `bfa877d` B2 follow-up · `8bd45e8` mobile-native · `e250ff8` hold-to-talk · `a68ab05` C2
+> proof · `196e54f` close-out · **`8d7badd` dictation-card fixes**.
 
 ## mobile-native pass (2026-10-29, BUILT)
 
