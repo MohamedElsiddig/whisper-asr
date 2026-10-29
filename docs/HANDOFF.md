@@ -2227,6 +2227,14 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 
 ## Mac results
 
+### #59 — Mac single-key dictation shortcut (2026-10-30, BUILT + installed, owner test pending)
+- ▾ menu: Right ⌘ (recommended) / Fn 🌐 / Right ⌥ / Use Default; listen-only CGEventTap only while a single key is set;
+  Hold = held alone 0.25 s → mic starts (owner: combos never open the mic); Press = clean tap; combos/clicks never
+  trigger; Input Monitoring row/chip/Permissions (polled; revoke → tap rebuilt on re-grant); Fn 🌐 setting warning;
+  Translate same-key refusal; sleep/lock/session switch reset; choosing a first single key in Press switches to Hold.
+- Storage: shortcuts.json `chords.dictate = "RightMeta"` (vectors `dictate/testdata/single-keys.json`; Linux = L12).
+- Checks: make dictate-test core 253 / devices 175 / UI 155, self-test 91; QA PASS (48 tests); code-reviewer OK ×2.
+
 ### MW1 — P10 S1: Wyoming protocol core + Whisper engine (2026-10-30, BUILT, not wired into the app yet)
 - `app/src/whisper_app/{wyoming.py, utterance.py, wyoming_server.py}`: capped framing (header/data/payload, refused
   without allocating), allowlist deny = zero bytes, 30 s stream cut, 8–48 kHz/stereo → 16 kHz mono, silence gate,

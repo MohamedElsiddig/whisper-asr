@@ -55,10 +55,88 @@ public enum ShortcutCapture {
         return .accepted(chord)
     }
 
+    public enum ShortcutVerdict: Equatable, Sendable {
+        case accepted(Shortcut)
+        case refused(String)
+    }
+
+    /// #59: `check` for any shortcut — a single key (`RightMeta`, `Fn`, `RightAlt`) is refused only when it is the other
+    /// action's key (59e); a chord next to a single key never clashes; chord vs chord is `check` unchanged.
+    public static func checkShortcut(_ storage: String, for name: TakeMode, other: Shortcut?) -> ShortcutVerdict {
+        if let k = SingleKey(storage: storage) {
+            if case let .single(o)? = other, o == k {
+                return .refused(SingleKey.conflictMessage(k, takenBy: name == .dictate ? .translate : .dictate))
+            }
+            return .accepted(.single(k))
+        }
+        switch check(storage, for: name, other: other?.chord) {
+        case let .accepted(c): return .accepted(.chord(c))
+        case let .refused(why): return .refused(why)
+        }
+    }
+
     /// The message for a chord macOS did not register (`ChordStatus.status`); nil when it registered.
     public static func registrationMessage(registered: Bool, status: Int32, display: String) -> String? {
         if registered { return nil }
         if status == -9878 { return takenMessage }
         return "macOS refused \(display) (status \(status)) — try another."
+    }
+}
+
+/// 59a variant A: the ▾ menu next to a shortcut field, headless (the app builds the NSMenu from these items).
+public enum ShortcutMenu {
+    public enum Action: Equatable, Sendable {
+        case record
+        case single(SingleKey)
+        case useDefault
+    }
+
+    public enum Item: Equatable, Sendable {
+        case action(title: String, key: String, checked: Bool, enabled: Bool, action: Action, voiceOver: String)
+        case header(String)
+        case separator
+    }
+
+    /// `Record a Shortcut…` · `Single key` · Right Command ⌘ · Fn / Globe 🌐 · Right Option ⌥ · `Use Default ⌃⌥D`.
+    /// The other action's single key is greyed with `Dictate · ⌘` (59e); the current one has the ✓.
+    public static func items(for name: TakeMode, current: Shortcut, other: Shortcut?) -> [Item] {
+        let otherName = name == .dictate ? "Translate" : "Dictate"
+        var out: [Item] = [
+            .action(title: "Record a Shortcut…", key: "", checked: false, enabled: true, action: .record,
+                    voiceOver: "Record a Shortcut"),
+            .separator,
+            .header("Single key"),
+        ]
+        for k in SingleKey.allCases {
+            let taken = other?.single == k
+            out.append(.action(title: k.menuTitle, key: taken ? "\(otherName) · \(k.glyph)" : k.glyph,
+                               checked: current.single == k, enabled: !taken, action: .single(k),
+                               voiceOver: taken ? "\(k.voiceOver), already the \(otherName) key" : k.voiceOver))
+        }
+        let def = name == .dictate ? Chord.defaultDictate : Chord.defaultTranslate
+        let defDisplay = (try? Chord.parse(def))?.display ?? def
+        out += [.separator,
+                .action(title: "Use Default", key: defDisplay, checked: false, enabled: true, action: .useDefault,
+                        voiceOver: "Use Default, \(defDisplay)")]
+        return out
+    }
+
+    /// The storage an action writes (nil = record: the field starts listening).
+    public static func storage(_ a: Action, for name: TakeMode) -> String? {
+        switch a {
+        case .record: return nil
+        case let .single(k): return k.storage
+        case .useDefault: return name == .dictate ? Chord.defaultDictate : Chord.defaultTranslate
+        }
+    }
+}
+
+/// SegmentedChoice's arrow keys: the next index, nil at either end (no wrap) or with nothing chosen yet → the first.
+public enum SegmentedKeys {
+    public static func next(from at: Int?, count: Int, forward: Bool) -> Int? {
+        guard count > 0 else { return nil }
+        guard let at, (0..<count).contains(at) else { return forward ? 0 : count - 1 }
+        let n = forward ? at + 1 : at - 1
+        return (0..<count).contains(n) ? n : nil
     }
 }

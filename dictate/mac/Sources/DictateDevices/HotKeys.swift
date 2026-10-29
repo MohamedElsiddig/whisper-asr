@@ -1,6 +1,7 @@
 // Whisper Dictate (macOS) — global shortcuts (ported from the spike): Carbon RegisterEventHotKey with
 // kEventHotKeyPressed AND kEventHotKeyReleased, so hold-to-talk works without Accessibility or Input Monitoring.
-// The chords come from shortcuts.json (`ShortcutsState.resolved()`); each registration's OSStatus is kept so
+// The shortcuts come from shortcuts.json (`ShortcutsState.resolvedShortcuts()`); a #59 single key (Right ⌘, Fn,
+// Right ⌥) is heard by a listen-only event tap instead (SingleKeyTap.swift). Each registration's OSStatus is kept so
 // the menu / --status never claim a dead key works. Escape is registered only while a take is listening
 // (esc = cancel, #55b) so it is never taken from other apps at rest. Needs a running NSApplication event loop.
 import AppKit
@@ -76,18 +77,26 @@ public struct ChordStatus: Equatable, Sendable {
     public var registered: Bool
     public var status: Int32               // OSStatus (0 = ok)
     public var message: String             // "" when registered
+    /// #59: a single key (`RightMeta` …) heard by the event tap, not a Carbon hot key. `registered` = the tap runs;
+    /// when it doesn't, the reason is Input Monitoring (shown by the permission rows, not as a refused shortcut).
+    public var single: Bool
 
-    public init(name: String, chord: String, display: String, registered: Bool, status: Int32, message: String) {
+    public init(name: String, chord: String, display: String, registered: Bool, status: Int32, message: String,
+                single: Bool = false) {
         self.name = name
         self.chord = chord
         self.display = display
         self.registered = registered
         self.status = status
         self.message = message
+        self.single = single
     }
 
     public var json: [String: Any] {
-        ["name": name, "chord": chord, "display": display, "registered": registered, "status": Int(status), "message": message]
+        var j: [String: Any] = ["name": name, "chord": chord, "display": display, "registered": registered,
+                                "status": Int(status), "message": message]
+        if single { j["single_key"] = true }
+        return j
     }
 }
 
@@ -105,15 +114,67 @@ public struct ChordStatus: Equatable, Sendable {
     public private(set) weak var take: TakeCoordinator? = nil
 
     private let backend: any HotKeyBackend
+    private let singleBackend: any SingleKeyBackend
     private let log: @Sendable (String) -> Void
     private var registered: (dictate: Chord?, translate: Chord?) = (nil, nil)
     private var installed = false
     private var observer: TakeObserverToken? = nil
+    /// #59: the single keys being listened for, each with its lone-key rules.
+    public private(set) var detectors: [TakeMode: LoneKeyDetector] = [:]
+    /// The Hold-to-talk take a single key started and still owns (dropped on a combo, too-short or released).
+    public private(set) var singleHoldTake: TakeMode? = nil
+    /// Log lines for the single-key decisions (also what the tests read).
+    public private(set) var singleKeyLog: [String] = []
 
-    public init(backend: (any HotKeyBackend)? = nil, log: @escaping @Sendable (String) -> Void = { _ in }) {
+    /// When a single key's Hold-to-talk take starts.
+    public enum HoldStart: Sendable, Equatable {
+        /// At key-down; the pill waits 0.25 s (a combo drops the take, the mic was already open).
+        case atKeyDown
+        /// After the key has been held ALONE for `LoneKeyDetector.holdMinimum`: a combo or click inside that time
+        /// never opens the microphone (no orange dot, no AirPods call profile).
+        case afterHoldMinimum
+    }
+    /// Owner decision, 30 Oct (#59 fix round): the mic opens only after 0.25 s held alone. THE one line to switch.
+    public static let defaultHoldStart: HoldStart = .afterHoldMinimum
+    /// Per instance (tests exercise both); the app uses the default.
+    public var holdStart: HoldStart = HotKeyCenter.defaultHoldStart
+
+    /// A one-shot timer: fire after `seconds` on the main actor; returns its cancel. Injectable (tests fire by hand).
+    public typealias After = @MainActor (_ seconds: Double, _ fire: @escaping @MainActor () -> Void) -> (@MainActor () -> Void)
+    public static let runLoopAfter: After = { seconds, fire in
+        let box = MainBox(fire)
+        let t = Timer(timeInterval: seconds, repeats: false) { _ in MainActor.assumeIsolated { box.run() } }
+        RunLoop.main.add(t, forMode: .common)
+        return { t.invalidate() }
+    }
+    private let after: After
+    /// A delayed Hold start waiting for its 0.25 s (action + the timer's cancel).
+    public private(set) var pendingHold: TakeMode? = nil
+    private var pendingCancel: (@MainActor () -> Void)? = nil
+    /// The modifier flags now, to seed the rules after a `.reset` (CGEventSource.flagsState; injectable).
+    public var currentFlags: @MainActor () -> UInt64 = { CGEventSource.flagsState(.combinedSessionState).rawValue }
+    /// The last tap-state line logged (logged on change only: the permission poll calls in every few seconds).
+    private var tapState = ""
+
+    public init(backend: (any HotKeyBackend)? = nil, singleKeyBackend: (any SingleKeyBackend)? = nil,
+                after: After? = nil, log: @escaping @Sendable (String) -> Void = { _ in }) {
         self.backend = backend ?? CarbonHotKeys()
+        self.singleBackend = singleKeyBackend ?? EventTapSingleKeys()
+        self.after = after ?? Self.runLoopAfter
         self.log = log
         self.backend.onEvent = { [weak self] id, pressed in self?.handle(id: id, pressed: pressed) }
+        self.singleBackend.onEvent = { [weak self] e, now in self?.handleSingle(e, at: now) }
+    }
+
+    /// The event tap is installed (a single key is set and Input Monitoring allows it).
+    public var singleKeyListening: Bool { singleBackend.isRunning }
+    /// #59: a single key is set but can't be heard (Input Monitoring is off).
+    public var singleKeyBlocked: Bool { !detectors.isEmpty && !singleBackend.isRunning }
+
+    /// 59a: the pill of a single-key Hold take appears 0.25 s after the key went down. With `.afterHoldMinimum` the
+    /// take itself starts then, so its pill shows at once.
+    public var pillDelay: Double {
+        singleHoldTake != nil && holdStart == .atKeyDown ? LoneKeyDetector.holdMinimum : 0
     }
 
     /// The coordinator's repeat window: `max(1.0, NSEvent.keyRepeatDelay + 0.3)`, so the first auto-repeat of a
@@ -149,52 +210,275 @@ public struct ChordStatus: Equatable, Sendable {
                 log("hotkeys: \(name.rawValue) \(r.chord) from shortcuts.json refused (\(r.why)) — using the default")
             }
         }
-        let want = state.resolved()
+        let want = state.resolvedShortcuts()
         if !installed {
             statuses = [failedStatus("dictate", want.dictate, "the hot key handler could not be installed"),
                         failedStatus("translate", want.translate, "the hot key handler could not be installed")]
+            syncSingleKeys(want)
             onStatusChange?(statuses)
             return
         }
-        // Per chord: only a chord that changed (or failed last time) is touched, so a held key keeps its release
-        // while the other chord or the mode changes. Unregister first, then register (a swap of the two chords
+        // Per shortcut: only one that changed (or failed last time) is touched, so a held key keeps its release
+        // while the other shortcut or the mode changes. Unregister first, then register (a swap of the two chords
         // would otherwise collide with our own old registration).
         let old = Dictionary(uniqueKeysWithValues: statuses.map { ($0.name, $0) })
-        let dChange = old["dictate"] == nil || !(registered.dictate.map { $0.sameHotKey(as: want.dictate) } ?? false)
-        let tChange: Bool
-        if let t = want.translate {
-            tChange = old["translate"] == nil || !(registered.translate.map { $0.sameHotKey(as: t) } ?? false)
-        } else {
-            tChange = old["translate"] == nil || registered.translate != nil || old["translate"]?.chord.isEmpty == false
-        }
+        let dChange = changed(old["dictate"], registered.dictate, want.dictate)
+        let tChange = changed(old["translate"], registered.translate, want.translate)
         guard dChange || tChange else {
-            log("hotkeys: chords unchanged (mode \(state.mode.rawValue))")
+            log("hotkeys: shortcuts unchanged (mode \(state.mode.rawValue))")
             // GS-5 owner bug: a mode-only change (the menu's Shortcut Mode, Settings, shortcuts.json) must still reach
             // every listener, or an open Settings window keeps showing the old mode.
-            if state != before { onStatusChange?(statuses) }
+            let tap = syncSingleKeys(want)
+            if state != before || tap { onStatusChange?(statuses) }
             return
         }
         if dChange { backend.unregister(id: Self.dictateID); registered.dictate = nil }
         if tChange { backend.unregister(id: Self.translateID); registered.translate = nil }
-        let d = dChange ? register("dictate", Self.dictateID, want.dictate) : old["dictate"]!
+        let d: ChordStatus
+        switch (dChange, want.dictate) {
+        case (false, _): d = old["dictate"]!
+        case let (true, .chord(c)): d = register("dictate", Self.dictateID, c)
+        case let (true, .single(k)): d = singleStatus("dictate", k)
+        }
         let t: ChordStatus
         if !tChange {
             t = old["translate"]!
-        } else if let chord = want.translate {
-            t = register("translate", Self.translateID, chord)
+        } else if case let .chord(c)? = want.translate {
+            t = register("translate", Self.translateID, c)
+        } else if case let .single(k)? = want.translate {
+            t = singleStatus("translate", k)
         } else {
             t = ChordStatus(name: "translate", chord: "", display: "", registered: false, status: 0,
                             message: "not registered: the translate shortcut is the same key as dictate (\(want.dictate.display))")
             log("hotkeys: translate not registered (same key as dictate \(want.dictate.display))")
         }
         statuses = [d, t]
+        syncSingleKeys(want)
         onStatusChange?(statuses)
+    }
+
+    /// Does this shortcut need (re)registering? A chord: not registered as the same hot key yet. A single key: a
+    /// chord is still registered in its place, or it is another key. None (translate clashes): something is left.
+    private func changed(_ old: ChordStatus?, _ reg: Chord?, _ want: Shortcut?) -> Bool {
+        guard let old else { return true }
+        switch want {
+        case let .chord(c)?: return !(reg.map { $0.sameHotKey(as: c) } ?? false)
+        case let .single(k)?: return reg != nil || !old.single || old.chord != k.storage
+        case nil: return reg != nil || !old.chord.isEmpty
+        }
+    }
+
+    private func singleStatus(_ name: String, _ k: SingleKey) -> ChordStatus {
+        log("hotkeys: \(name) is the single key \(k.display) (listen-only event tap)")
+        return ChordStatus(name: name, chord: k.storage, display: k.display, registered: false, status: -1,
+                           message: Self.blockedMessage, single: true)
+    }
+
+    public static let blockedMessage = "needs Input Monitoring"
+
+    /// Start or stop the event tap for the single keys in `want`, and write the tap's state into their statuses.
+    /// True = a status changed.
+    @discardableResult
+    private func syncSingleKeys(_ want: (dictate: Shortcut, translate: Shortcut?)) -> Bool {
+        var keys: [TakeMode: SingleKey] = [:]
+        if let k = want.dictate.single { keys[.dictate] = k }
+        if let k = want.translate?.single { keys[.translate] = k }
+        var next: [TakeMode: LoneKeyDetector] = [:]
+        for (m, k) in keys { next[m] = detectors[m]?.key == k ? detectors[m]! : LoneKeyDetector(key: k) }
+        // Fix round S4: the action's key changed (or went) mid-hold — that hold belongs to no key any more.
+        for m in [TakeMode.dictate, .translate] where next[m]?.key != detectors[m]?.key {
+            if singleHoldTake == m { singleHoldTake = nil }
+            if pendingHold == m { cancelPending() }
+        }
+        detectors = next
+        if keys.isEmpty {
+            if singleBackend.isRunning {
+                singleBackend.stop()
+                log("hotkeys: no single key — event tap removed")
+            }
+            tapState = ""
+        } else {
+            let allowed = singleBackend.isAllowed
+            if singleBackend.isRunning && !allowed {
+                // W1: revoked at runtime. A tap macOS stopped feeding is not revived by a re-grant: drop it now and
+                // create a fresh one when the permission poll sees it allowed again.
+                singleBackend.stop()
+                resetSingle("Input Monitoring was turned off")
+                logTap("hotkeys: Input Monitoring was turned off — event tap removed (a new one is made when it is allowed)")
+            }
+            if !singleBackend.isRunning {
+                if !allowed {
+                    logTap("hotkeys: event tap not installed — Input Monitoring is not allowed")
+                } else if singleBackend.start() {
+                    logTap("hotkeys: event tap installed (listen-only) for \(keys.values.map(\.display).sorted().joined(separator: ", "))")
+                } else {
+                    logTap("hotkeys: event tap could not be created although Input Monitoring is allowed — retrying on the next permission poll")
+                }
+            }
+        }
+        let running = singleBackend.isRunning
+        var changedAny = false
+        statuses = statuses.map { s in
+            guard s.single else { return s }
+            var n = s
+            n.registered = running
+            n.status = running ? 0 : -1
+            n.message = running ? "" : Self.blockedMessage
+            if n != s { changedAny = true }
+            return n
+        }
+        return changedAny
+    }
+
+    /// Input Monitoring may have changed (the permission monitor): try the tap again, tell the listeners.
+    public func refreshSingleKeys() {
+        guard !detectors.isEmpty || singleBackend.isRunning else { return }
+        if syncSingleKeys(shortcuts.resolvedShortcuts()) { onStatusChange?(statuses) }
+    }
+
+    private func logTap(_ line: String) {
+        guard line != tapState else { return }
+        tapState = line
+        log(line)
+    }
+
+    /// Fix round W2: a key-up may have been lost (sleep, session switch, screen lock, the tap switched off): forget
+    /// what is held and drop a hold take that is still listening (silently, like a combo).
+    public func resetSingleKeys(_ why: String) {
+        guard !detectors.isEmpty else { return }
+        handleSingle(.reset, at: 0)
+        note("reset (\(why))")
+    }
+
+    private func resetSingle(_ why: String) {
+        cancelPending()
+        if let m = singleHoldTake {
+            singleHoldTake = nil
+            if let take, take.phase == .listening {
+                _ = take.cancel()
+                note("\(m.rawValue) take dropped — \(why)")
+            }
+            take?.released(.key(m))
+        }
+    }
+
+    private func cancelPending() {
+        pendingCancel?()
+        pendingCancel = nil
+        pendingHold = nil
+    }
+
+    /// One event from the tap: every single key's rules see it.
+    public func handleSingle(_ e: LoneKeyEvent, at now: Double) {
+        if e == .reset {
+            resetSingle("the key state was lost")
+            let flags = currentFlags()
+            for m in [TakeMode.dictate, .translate] { detectors[m]?.seed(flags) }
+            return
+        }
+        for m in [TakeMode.dictate, .translate] {
+            guard var d = detectors[m] else { continue }
+            let out = d.handle(e, at: now)
+            detectors[m] = d
+            if out != .none { act(m, out) }
+        }
+    }
+
+    private func note(_ line: String) {
+        singleKeyLog.append(line)
+        log("single key: \(line)")
+    }
+
+    /// The rules → the take (spec #59 Behaviour). Hold: alone down starts (pill after 0.25 s), a combo or a release
+    /// under 0.25 s drops the take silently, a release stops. Press: a tap (alone, under 0.5 s) starts or stops.
+    private func act(_ m: TakeMode, _ out: LoneKeyDetector.Output) {
+        guard let take else { return }
+        let trigger = Trigger.key(m)
+        switch shortcuts.mode {
+        case .hold:
+            switch out {
+            case .none:
+                break
+            case .pressedAlone:
+                switch holdStart {
+                case .atKeyDown:
+                    startHold(m)
+                case .afterHoldMinimum:
+                    cancelPending()
+                    pendingHold = m
+                    pendingCancel = after(LoneKeyDetector.holdMinimum) { [weak self] in self?.pendingFired(m) }
+                    note("\(m.rawValue) held alone — starts after \(LoneKeyDetector.holdMinimum) s")
+                }
+            case .spoiled:
+                if pendingHold == m {
+                    cancelPending()
+                    note("\(m.rawValue) used in a combo — nothing started")
+                } else if singleHoldTake == m {
+                    singleHoldTake = nil
+                    _ = take.cancel()
+                    note("\(m.rawValue) used in a combo — take dropped")
+                } else {
+                    note("\(m.rawValue) used in a combo — ignored")
+                }
+                take.released(trigger)
+            case let .releasedAlone(held):
+                if pendingHold == m {
+                    cancelPending()
+                    note("\(m.rawValue) released after \(String(format: "%.2f", held)) s — too short, nothing started")
+                } else if singleHoldTake == m {
+                    singleHoldTake = nil
+                    if held < LoneKeyDetector.holdMinimum {
+                        _ = take.cancel()
+                        note("\(m.rawValue) released after \(String(format: "%.2f", held)) s — too short, dropped")
+                    } else {
+                        note("\(m.rawValue) released — stop")
+                    }
+                }
+                take.released(trigger)
+            }
+        case .toggle:
+            guard case let .releasedAlone(held) = out else {
+                if out == .spoiled { note("\(m.rawValue) used in a combo — not a tap") }
+                return
+            }
+            guard held < LoneKeyDetector.tapWindow else {
+                note("\(m.rawValue) held \(String(format: "%.2f", held)) s — not a tap")
+                return
+            }
+            note("\(m.rawValue) tapped")
+            take.pressed(trigger)
+            take.released(trigger)
+        }
+    }
+
+    /// Hold to talk: the take starts (at key-down, or when the 0.25 s ran out).
+    private func startHold(_ m: TakeMode) {
+        guard let take else { return }
+        let was = take.phase == .listening
+        singleHoldTake = m                         // before the press: the pill reads pillDelay at once
+        take.pressed(.key(m))
+        if was || take.phase != .listening { singleHoldTake = nil }
+        note("\(m.rawValue) held alone — \(singleHoldTake != nil ? "take started" : "no take (\(take.phase.name))")")
+    }
+
+    /// The 0.25 s ran out with the key still down alone: start now (a combo, a click or the release cancelled it).
+    private func pendingFired(_ m: TakeMode) {
+        guard pendingHold == m else { return }
+        pendingHold = nil
+        pendingCancel = nil
+        guard shortcuts.mode == .hold, let d = detectors[m], d.down, d.clean else { return }
+        startHold(m)
     }
 
     /// Release everything (quit, relaunch).
     public func unregisterAll() {
         for id in [Self.dictateID, Self.translateID, Self.escapeID] { backend.unregister(id: id) }
         registered = (nil, nil)
+        if singleBackend.isRunning { singleBackend.stop() }
+        cancelPending()
+        detectors = [:]
+        singleHoldTake = nil
+        tapState = ""
         escapeRegistered = false
         statuses = []
         onStatusChange?(statuses)
@@ -208,6 +492,8 @@ public struct ChordStatus: Equatable, Sendable {
 
     /// Escape is a hot key only while listening (and the menu is closed).
     public func phaseChanged(_ phase: TakePhase) {
+        // Fix round W2: a hold take that left listening (stopped, cancelled, auto-stopped) is no longer the key's.
+        if phase != .listening, singleHoldTake != nil { singleHoldTake = nil }
         let want = phase == .listening && !escapeSuspended
         guard want != escapeRegistered else { return }
         if want {
@@ -252,8 +538,9 @@ public struct ChordStatus: Equatable, Sendable {
         return ChordStatus(name: name, chord: chord.storage, display: chord.display, registered: ok, status: st, message: message)
     }
 
-    private func failedStatus(_ name: String, _ chord: Chord?, _ why: String) -> ChordStatus {
-        ChordStatus(name: name, chord: chord?.storage ?? "", display: chord?.display ?? "", registered: false, status: -1, message: why)
+    private func failedStatus(_ name: String, _ s: Shortcut?, _ why: String) -> ChordStatus {
+        if case let .single(k)? = s { return singleStatus(name, k) }
+        return ChordStatus(name: name, chord: s?.storage ?? "", display: s?.display ?? "", registered: false, status: -1, message: why)
     }
 
     private func sameOptional(_ a: Chord?, _ b: Chord?) -> Bool {
@@ -267,4 +554,11 @@ public struct ChordStatus: Equatable, Sendable {
     public static func failureMessage(_ st: Int32, _ chord: Chord) -> String {
         st == existsErr ? "another app already uses \(chord.display)" : "macOS refused \(chord.display) (status \(st))"
     }
+}
+
+/// Carries a main-actor closure into a Timer's @Sendable block (it only ever runs on the main run loop).
+final class MainBox: @unchecked Sendable {
+    private let fire: @MainActor () -> Void
+    init(_ fire: @escaping @MainActor () -> Void) { self.fire = fire }
+    @MainActor func run() { fire() }
 }

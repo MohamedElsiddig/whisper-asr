@@ -56,6 +56,11 @@ public struct StatusHeader: Equatable, Sendable {
         public var dictateProblem: String? = nil
         public var translateProblem: String? = nil
         public var mode: ShortcutMode = .toggle
+        /// #59: the single keys in use (nil = a chord), Input Monitoring, and macOS's 🌐 key setting.
+        public var dictateSingle: SingleKey? = nil
+        public var translateSingle: SingleKey? = nil
+        public var inputMonitoring = true
+        public var fnUsage: FnUsage = .doNothing
         public var target = TranslateTargets.defaultCode
         public var configError: String? = nil
         /// GS-5: `✦ Clean up · Light` while CLEANUP is not off.
@@ -97,14 +102,22 @@ public struct StatusHeader: Equatable, Sendable {
         } else {
             ax = StatusChip(id: "ax", text: "Accessibility · copies instead", tone: .warn, symbol: .warning, page: .permissions)
         }
-        let d = StatusChip(id: "dictate", lead: i.dictate,
+        var d = StatusChip(id: "dictate", lead: i.dictate,
                            text: i.dictateProblem.map { "· \($0)" } ?? "· \(UIText.modeSentence(i.mode))",
                            tone: i.dictateProblem == nil ? .neutral : .error,
                            symbol: i.dictateProblem == nil ? .none : .warning, page: .shortcuts)
-        let t = StatusChip(id: "translate", lead: i.translate,
+        var t = StatusChip(id: "translate", lead: i.translate,
                            text: i.translateProblem.map { "· \($0)" } ?? "→ \(TranslateTargets.name(i.target))",
                            tone: i.translateProblem == nil ? .neutral : .error,
                            symbol: i.translateProblem == nil ? .none : .warning, page: .shortcuts)
+        // #59d / 59c: a single key that can't be heard (Input Monitoring) or that macOS also acts on (🌐) warns in
+        // amber; only one chip says it (Dictate first), so the chip row stays within the header at 840 pt.
+        if i.dictateProblem == nil, i.dictateSingle != nil, let w = singleKeyWarning(i.dictateSingle!, i) {
+            d.text = w.text; d.tone = .warn; d.symbol = .warning; d.page = w.page
+        } else if i.translateProblem == nil, i.translateSingle != nil, i.dictateSingle == nil,
+                  let w = singleKeyWarning(i.translateSingle!, i) {
+            t.text = w.text; t.tone = .warn; t.symbol = .warning; t.page = w.page
+        }
 
         let (state, tone): (String, ChipTone)
         if i.configError != nil {
@@ -135,6 +148,13 @@ public struct StatusHeader: Equatable, Sendable {
         return StatusHeader(state: state, stateTone: tone, rows: rows)
     }
 
+    /// 59d: `· needs Input Monitoring` (opens Permissions); 59c: `· set 🌐 key to Do Nothing` (Fn only).
+    static func singleKeyWarning(_ k: SingleKey, _ i: Input) -> (text: String, page: SettingsPage)? {
+        if !i.inputMonitoring { return ("· needs Input Monitoring", .permissions) }
+        if k == .fn, !i.fnUsage.isDoNothing { return ("· set 🌐 key to Do Nothing", .shortcuts) }
+        return nil
+    }
+
     /// #58a: `✦ Clean up · Light` (`· translate key` for translate-only); none while clean-up is off.
     public static func cleanupChip(_ m: CleanupMode, _ s: CleanupStyle) -> StatusChip? {
         switch m {
@@ -147,8 +167,8 @@ public struct StatusHeader: Equatable, Sendable {
 
     /// The sidebar's `!` on Permissions: a permission dictation needs is missing (Accessibility too: without it
     /// takes end at `Copied`).
-    public static func permissionsNeedAttention(_ p: PermissionSnapshot, needsRestart: Bool) -> Bool {
-        p.microphone != .granted || !p.canPaste || needsRestart
+    public static func permissionsNeedAttention(_ p: PermissionSnapshot, needsRestart: Bool, singleKey: Bool = false) -> Bool {
+        p.microphone != .granted || !p.canPaste || needsRestart || (singleKey && !p.inputMonitoring)
     }
 }
 
@@ -174,9 +194,11 @@ public enum PermissionButton: Equatable, Sendable {
     case openMicrophoneSettings   // after a denial
     case openAccessibilitySettings
     case restart                  // AccessWatch: macOS hands post-event access over at launch only
+    case allowInputMonitoring     // #59d: the system prompt the first time, then Privacy & Security → Input Monitoring
 
     public var title: String {
         switch self {
+        case .allowInputMonitoring: return "Allow Input Monitoring…"
         case .allowMicrophone: return "Allow Microphone…"
         case .openMicrophoneSettings, .openAccessibilitySettings: return "Open System Settings"
         case .restart: return "Restart Whisper Dictate"
@@ -214,6 +236,11 @@ public struct PermissionsContent: Equatable, Sendable {
         /// A take is live: restarting would lose it (the button waits).
         public var takeLive = false
         public var dictateChord = "⌃⌥D"
+        /// Fix round S1: a single Dictate key is worded as in 59b (`Hold Right ⌘ …` / `Tap Right ⌘ …`), with the mode.
+        public var dictateSingle: SingleKey? = nil
+        public var mode: ShortcutMode = .toggle
+        /// #59d: the single key in use (Dictate's, else Translate's); nil = chords only → `Not needed`.
+        public var singleKey: SingleKey? = nil
         public var bubble = true
         public init() {}
     }
@@ -224,6 +251,13 @@ public struct PermissionsContent: Equatable, Sendable {
     /// Markdown: **bold** as drawn in the mockup (the views render `why` as Markdown).
     public static let axWaiting = "Turn on **Whisper Dictate** in the list, then come back — this updates by itself."
     public static let imWhy = "Only for Hold to talk on a single key such as Fn."
+    /// 59d: `To hear Right ⌘ on its own (your single-key shortcut). Not needed for key combinations.`
+    public static func imWhySingle(_ k: SingleKey) -> String {
+        "To hear \(k.display) on its own (your single-key shortcut). Not needed for key combinations."
+    }
+    /// 59d: the amber row under the shortcut.
+    public static let imOffTitle = "Input Monitoring is off"
+    public static func imOffDetail(_ k: SingleKey) -> String { "Without it Whisper Dictate can't hear \(k.display) on its own." }
 
     public static func make(_ i: PermissionsContent.Input) -> PermissionsContent {
         let p = i.permissions
@@ -256,11 +290,26 @@ public struct PermissionsContent: Equatable, Sendable {
             ax = PermissionRow(kind: .accessibility, title: "Accessibility", why: axWhy, status: .notAllowed,
                                button: .openAccessibilitySettings, prominent: p.microphone == .granted, buttonEnabled: true)
         }
-        let im = PermissionRow(kind: .inputMonitoring, title: "Input Monitoring", why: imWhy, status: .notNeeded,
+        let im: PermissionRow
+        if let k = i.singleKey {
+            let why = imWhySingle(k)
+            im = p.inputMonitoring
+                ? PermissionRow(kind: .inputMonitoring, title: "Input Monitoring", why: why, status: .allowed, button: nil,
+                                prominent: false, buttonEnabled: false)
+                : PermissionRow(kind: .inputMonitoring, title: "Input Monitoring", why: why, status: .notAllowed,
+                                button: .allowInputMonitoring, prominent: true, buttonEnabled: true)
+        } else {
+            im = PermissionRow(kind: .inputMonitoring, title: "Input Monitoring", why: imWhy, status: .notNeeded,
                                button: nil, prominent: false, buttonEnabled: false)
+        }
         let done = p.microphone == .granted && p.canPaste
-        let hint = i.bubble ? "Press \(i.dictateChord) anywhere to dictate, or hold the mic bubble."
+        let hint: String
+        if let k = i.dictateSingle {
+            hint = UIText.modeHint(i.mode, shortcut: .single(k)) + (i.bubble ? " Or hold the mic bubble." : "")
+        } else {
+            hint = i.bubble ? "Press \(i.dictateChord) anywhere to dictate, or hold the mic bubble."
                             : "Press \(i.dictateChord) anywhere to dictate."
+        }
         return PermissionsContent(
             title: done ? "You're set" : "Two permissions, then you're set",
             subtitle: done ? hint : "Each one is asked once. Change them later in System Settings → Privacy & Security.",

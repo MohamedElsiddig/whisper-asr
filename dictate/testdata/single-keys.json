@@ -1,0 +1,42 @@
+{
+  "about": "#59 single-key shortcut vectors (shortcuts.json `chords.dictate` / `chords.translate`). `mac` = what the Mac app shows (null = not a Mac single key: the value is read as a chord, and an unparseable one falls back to the default). `linux` = what the Linux app must do (L12 parity follow-up, NOT built yet): RightMeta / RightAlt map to evdev KEY_RIGHTMETA / KEY_RIGHTALT; `Fn` is Mac-only (keyboard firmware, never reaches evdev) and must be REFUSED GRACEFULLY — no crash, the action keeps its default chord and the reason is logged. Read by dictate/mac/Tests (SharedVectorTests); dictate/linux/test_shared_vectors.py should read it when L12 lands.",
+  "keys": [
+    {"text": "RightMeta", "mac": "Right ⌘", "mac_voiceover": "Right Command", "mac_keycode": 54, "linux": "KEY_RIGHTMETA"},
+    {"text": "Fn", "mac": "Fn 🌐", "mac_voiceover": "Function (Globe)", "mac_keycode": 63, "linux": null},
+    {"text": "RightAlt", "mac": "Right ⌥", "mac_voiceover": "Right Option", "mac_keycode": 61, "linux": "KEY_RIGHTALT"}
+  ],
+  "spellings_about": "Reading is trimmed and case-insensitive; anything else is not a single key.",
+  "spellings": [
+    {"text": "RightMeta", "single": "RightMeta"},
+    {"text": " rightmeta ", "single": "RightMeta"},
+    {"text": "RIGHTALT", "single": "RightAlt"},
+    {"text": "fn", "single": "Fn"},
+    {"text": "Meta", "single": null},
+    {"text": "LeftMeta", "single": null},
+    {"text": "Right Meta", "single": null},
+    {"text": "RightCtrl", "single": null},
+    {"text": "Ctrl+Alt+D", "single": null},
+    {"text": "", "single": null}
+  ],
+  "files_about": "A shortcuts.json `chords` object → what each app listens for. Mac: `display`; a translate single key equal to the dictate one falls back to ⌃⌥T (59e). `linux_dictate` / `linux_translate`: the Linux target (null = refused, its default chord is used).",
+  "files": [
+    {"chords": {"dictate": "RightMeta", "translate": "Ctrl+Alt+T"},
+     "mac": {"dictate": "Right ⌘", "translate": "⌃⌥T", "conflict": null},
+     "linux_dictate": "KEY_RIGHTMETA", "linux_translate": "Ctrl+Alt+T"},
+    {"chords": {"dictate": "Fn", "translate": "RightAlt"},
+     "mac": {"dictate": "Fn 🌐", "translate": "Right ⌥", "conflict": null},
+     "linux_dictate": null, "linux_translate": "KEY_RIGHTALT"},
+    {"chords": {"dictate": "RightMeta", "translate": "rightmeta"},
+     "mac": {"dictate": "Right ⌘", "translate": "⌃⌥T", "conflict": "Right ⌘ is already the Dictate key — pick another."},
+     "linux_dictate": "KEY_RIGHTMETA", "linux_translate": "Meta+Alt+T"},
+    {"chords": {"dictate": "RightCtrl", "translate": "Ctrl+Alt+T"},
+     "mac": {"dictate": "⌃⌥D", "translate": "⌃⌥T", "conflict": null},
+     "linux_dictate": "KEY_RIGHTCTRL", "linux_translate": "Ctrl+Alt+T"}
+  ],
+  "written_about": "The Mac writes a single key in its storage spelling.",
+  "written": [
+    {"set": "RightMeta", "stored": "RightMeta"},
+    {"set": "fn", "stored": "Fn"},
+    {"set": "RightAlt", "stored": "RightAlt"}
+  ]
+}

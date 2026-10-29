@@ -69,6 +69,9 @@ import SwiftUI
     /// track at ~1.1:1 and the choice was hard to see — QA fix round); light: white on the grey track.
     static let segmentOn = dynamic(0xFFFFFF, 0x6C6C70)
     static let segmentTrack = dynamic(0x000000, 0x000000, alpha: 0.06, darkAlpha: 0.28)
+    /// #59 warning sub-rows (Input Monitoring off, the 🌐 setting): the warn hue at 7 % / 10 % fill, 22 % / 30 % border.
+    static let warnTint = dynamic(0x9A5B00, 0xE3A33B, alpha: 0.07, darkAlpha: 0.10)
+    static let warnBorder = dynamic(0x9A5B00, 0xE3A33B, alpha: 0.22, darkAlpha: 0.30)
 
     /// Sidebar page tiles (System Settings style), white glyphs on these.
     static func tile(_ page: DictateUIPage) -> NSColor {

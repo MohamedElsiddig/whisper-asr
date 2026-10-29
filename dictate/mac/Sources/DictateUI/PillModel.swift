@@ -39,19 +39,48 @@ import Observation
     public enum Change: Equatable, Sendable {
         /// Show `shape`; `reposition` = move to the screen with the pointer (a new take, or back to rest).
         case show(reposition: Bool)
+        /// #59a: a single-key Hold take started — call `reveal()` after this many seconds (a combo or a too-short
+        /// hold drops the take before that, and the pill never appears).
+        case revealAfter(Double)
         case none
+    }
+
+    /// A single-key Hold take is listening and its pill is not shown yet.
+    @ObservationIgnored public private(set) var revealPending = false
+
+    /// The reveal delay ran out: show the pill if the take is still live.
+    @discardableResult
+    public func reveal(live: Bool) -> Change {
+        guard revealPending else { return .none }
+        revealPending = false
+        guard live else { return .none }
+        set(.pill)
+        return .show(reposition: true)
     }
 
     /// The take changed (or ticked while live). `content` is `PillContent.make` of the take now.
     @discardableResult
-    public func update(phase: TakePhase, previous: TakePhase, content c: PillContent) -> Change {
+    public func update(phase: TakePhase, previous: TakePhase, content c: PillContent, revealDelay: Double = 0) -> Change {
         if c != content { content = c }
         if phase.isLive {
             dwellLeft = nil
+            if !previous.isLive && revealDelay > 0 && shape != .pill {
+                revealPending = true
+                return .revealAfter(revealDelay)
+            }
+            // Still waiting while listening; anything after listening (transcribing) shows it at once.
+            if revealPending {
+                if phase == .listening { return .none }
+                revealPending = false
+                set(.pill)
+                return .show(reposition: true)
+            }
             let start = !previous.isLive || shape != .pill
             set(.pill)
             return start ? .show(reposition: true) : .none
         }
+        let wasPending = revealPending
+        revealPending = false
         if let dwell = c.dwell, phase.isTerminal {
             if previous != phase || dwellLeft == nil {
                 dwellTotal = dwell
@@ -63,6 +92,11 @@ import Observation
             return changed ? .show(reposition: false) : .none
         }
         // Cancelled or settled: straight back to rest.
+        if wasPending {
+            // The single-key take was dropped before its pill showed: nothing to put back (no flash, no reposition).
+            dwellLeft = nil
+            return .none
+        }
         dwellLeft = nil
         return rest()
     }

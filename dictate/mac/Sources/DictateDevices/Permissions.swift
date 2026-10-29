@@ -19,6 +19,13 @@ public protocol PermissionProbe: Sendable {
     func accessibility() -> Bool
     /// CGPreflightPostEventAccess (posting ⌘V).
     func postEvent() -> Bool
+    /// #59d: CGPreflightListenEventAccess (Input Monitoring, for a single-key shortcut). Never prompts.
+    func inputMonitoring() -> Bool
+}
+
+extension PermissionProbe {
+    /// Probes that predate #59 report it allowed (nothing to show).
+    public func inputMonitoring() -> Bool { true }
 }
 
 /// The real probe. None of these prompts. From a shell the answers are the *terminal's* (TCC attributes a
@@ -37,21 +44,26 @@ public struct SystemPermissionProbe: PermissionProbe {
 
     public func accessibility() -> Bool { AXIsProcessTrusted() }
     public func postEvent() -> Bool { CGPreflightPostEventAccess() }
+    public func inputMonitoring() -> Bool { CGPreflightListenEventAccess() }
 }
 
 public struct PermissionSnapshot: Equatable, Sendable {
     public var microphone: MicPermission
     public var accessibility: Bool
     public var postEvent: Bool
+    /// #59d: Input Monitoring (only matters while a single key is set; not written to permissions.json).
+    public var inputMonitoring: Bool
 
-    public init(microphone: MicPermission, accessibility: Bool, postEvent: Bool) {
+    public init(microphone: MicPermission, accessibility: Bool, postEvent: Bool, inputMonitoring: Bool = true) {
         self.microphone = microphone
         self.accessibility = accessibility
         self.postEvent = postEvent
+        self.inputMonitoring = inputMonitoring
     }
 
     public init(_ probe: any PermissionProbe) {
-        self.init(microphone: probe.microphone(), accessibility: probe.accessibility(), postEvent: probe.postEvent())
+        self.init(microphone: probe.microphone(), accessibility: probe.accessibility(), postEvent: probe.postEvent(),
+                  inputMonitoring: probe.inputMonitoring())
     }
 
     /// ⌘V can be posted (the paster's decision; else "Copied — press ⌘V").
@@ -136,8 +148,20 @@ public enum PermissionsFile {
     public var onChange: (@MainActor (PermissionSnapshot) -> Void)? = nil
     /// Show "Restart Whisper Dictate to finish" (once per process; S3 waits until the take is idle).
     public var onRestartOffer: (@MainActor () -> Void)? = nil
+    /// #59d: the session's own hook (the event tap retries when Input Monitoring is allowed), called before `onChange`.
+    public var onChangeInternal: (@MainActor (PermissionSnapshot) -> Void)? = nil
+    /// #59d: a single key is set. While it waits for Input Monitoring the monitor polls at `interval`; once allowed
+    /// it keeps polling at `slowInterval` so a permission revoked at runtime is noticed (fix round W1).
+    public var wantsInputMonitoring: @MainActor () -> Bool = { false }
+    /// #59 fix round: called on EVERY refresh (poll tick or not), before `onChange` — the session re-checks the event
+    /// tap here (removes it when Input Monitoring was revoked, retries a tap macOS refused to create).
+    public var onRefresh: (@MainActor (PermissionSnapshot) -> Void)? = nil
     public var needsRestart: Bool { watch.needsRestart }
     public var isPolling: Bool { timer != nil }
+    /// The current poll period (nil = not polling).
+    public private(set) var pollInterval: Double? = nil
+    /// The low rate used only to watch Input Monitoring while a single key is set and allowed.
+    public static let slowInterval = 5.0
     /// permissions.json writes so far (tests).
     public private(set) var writes = 0
 
@@ -159,21 +183,27 @@ public enum PermissionsFile {
     }
 
     public func start() {
-        log("permissions: microphone=\(snapshot.microphone.rawValue) ax_trusted=\(snapshot.accessibility) post_event=\(snapshot.postEvent)")
+        log(Self.line(snapshot))
         refresh()
     }
 
     public func stop() {
         timer?.cancel()
         timer = nil
+        pollInterval = nil
     }
 
     /// Read now (also after every paste decision and when the first-run sheet asks).
     public func refresh() {
         let now = PermissionSnapshot(probe)
-        if now != snapshot {
-            log("permissions: microphone=\(now.microphone.rawValue) ax_trusted=\(now.accessibility) post_event=\(now.postEvent)")
+        let changed = now != snapshot
+        if changed {
+            log(Self.line(now))
             snapshot = now
+        }
+        onRefresh?(now)
+        if changed {
+            onChangeInternal?(now)
             onChange?(now)
         }
         let step = watch.observe(ax: now.accessibility, postEvent: now.postEvent)
@@ -182,17 +212,24 @@ public enum PermissionsFile {
             onRestartOffer?()
         }
         persist()
-        let poll = step.poll || now.microphone != .granted
-        if poll && timer == nil {
+        let wantsIM = wantsInputMonitoring()
+        let fast = step.poll || now.microphone != .granted || (wantsIM && !now.inputMonitoring)
+        let want: Double? = fast ? interval : (wantsIM ? max(interval, Self.slowInterval) : nil)
+        guard want != pollInterval else { return }
+        timer?.cancel()
+        timer = nil
+        pollInterval = want
+        if let want {
             let t = DispatchSource.makeTimerSource(queue: .main)
-            t.schedule(deadline: .now() + interval, repeating: interval)
+            t.schedule(deadline: .now() + want, repeating: want)
             t.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.refresh() } }
             t.resume()
             timer = t
-        } else if !poll, let t = timer {
-            t.cancel()
-            timer = nil
         }
+    }
+
+    static func line(_ p: PermissionSnapshot) -> String {
+        "permissions: microphone=\(p.microphone.rawValue) ax_trusted=\(p.accessibility) post_event=\(p.postEvent) input_monitoring=\(p.inputMonitoring)"
     }
 
     private func persist() {

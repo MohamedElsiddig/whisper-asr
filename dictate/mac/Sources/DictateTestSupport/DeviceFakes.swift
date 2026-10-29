@@ -78,20 +78,25 @@ public final class FakeProbe: PermissionProbe, @unchecked Sendable {
     private var _mic: MicPermission
     private var _ax: Bool
     private var _post: Bool
+    private var _im: Bool
 
-    public init(mic: MicPermission = .granted, ax: Bool = true, postEvent: Bool = true) {
+    public init(mic: MicPermission = .granted, ax: Bool = true, postEvent: Bool = true, inputMonitoring: Bool = true) {
         _mic = mic
         _ax = ax
         _post = postEvent
+        _im = inputMonitoring
     }
 
-    public func set(mic: MicPermission? = nil, ax: Bool? = nil, postEvent: Bool? = nil) {
+    public func set(mic: MicPermission? = nil, ax: Bool? = nil, postEvent: Bool? = nil, inputMonitoring: Bool? = nil) {
         lock.withLock {
             if let mic { _mic = mic }
             if let ax { _ax = ax }
             if let postEvent { _post = postEvent }
+            if let inputMonitoring { _im = inputMonitoring }
         }
     }
+
+    public func inputMonitoring() -> Bool { lock.withLock { _im } }
 
     public func microphone() -> MicPermission { lock.withLock { _mic } }
     public func accessibility() -> Bool { lock.withLock { _ax } }
@@ -186,3 +191,79 @@ public final class FakeProbe: PermissionProbe, @unchecked Sendable {
 /// `n` samples of a steady tone loud enough to count as speech (RMS ≈ 0.3).
 public func speech(_ n: Int = 1600) -> [Int16] { (0..<n).map { $0 % 2 == 0 ? 10_000 : -10_000 } }
 public func quiet(_ n: Int = 1600) -> [Int16] { Array(repeating: 0, count: n) }
+
+/// #59: the listen-only event tap, faked. `allowed` stands in for Input Monitoring; `send` plays tap events.
+@MainActor public final class FakeSingleKeyBackend: SingleKeyBackend {
+    public var onEvent: (@MainActor (LoneKeyEvent, Double) -> Void)? = nil
+    public var allowed: () -> Bool
+    public private(set) var isRunning = false
+    public private(set) var starts = 0
+    public private(set) var stops = 0
+
+    public init(allowed: Bool = true) {
+        let a = allowed
+        self.allowed = { a }
+    }
+
+    /// macOS refuses to create the tap even though Input Monitoring says yes (fix round W1's retry path).
+    public var refuseCreate = false
+
+    public var isAllowed: Bool { allowed() }
+
+    public func start() -> Bool {
+        starts += 1
+        guard allowed(), !refuseCreate else { return false }
+        isRunning = true
+        return true
+    }
+
+    public func stop() {
+        stops += 1
+        isRunning = false
+    }
+
+    /// One tap event (dropped while the tap is not installed, as macOS would).
+    public func send(_ e: LoneKeyEvent, at t: Double) {
+        guard isRunning else { return }
+        onEvent?(e, t)
+    }
+
+    /// The key going down / up as macOS reports it (flagsChanged with the device bits).
+    public func down(_ k: SingleKey, at t: Double, extra: UInt64 = 0) { send(.flagsChanged(keyCode: k.keyCode, flags: Self.flags(k) | extra), at: t) }
+    public func up(_ k: SingleKey, at t: Double, extra: UInt64 = 0) { send(.flagsChanged(keyCode: k.keyCode, flags: extra), at: t) }
+
+    public static func flags(_ k: SingleKey) -> UInt64 {
+        switch k {
+        case .rightMeta: return ModifierBits.command | ModifierBits.rightCommand
+        case .rightAlt: return ModifierBits.option | ModifierBits.rightOption
+        case .fn: return ModifierBits.secondaryFn
+        }
+    }
+}
+
+/// #59 fix round: `HotKeyCenter.After` by hand — nothing fires until the test says so.
+@MainActor public final class FakeTimers {
+    private var next = 0
+    private var pending: [(id: Int, seconds: Double, fire: @MainActor () -> Void)] = []
+    public init() {}
+
+    public var count: Int { pending.count }
+    public var lastSeconds: Double? { pending.last?.seconds }
+
+    public var after: HotKeyCenter.After {
+        { [weak self] seconds, fire in
+            guard let self else { return {} }
+            self.next += 1
+            let id = self.next
+            self.pending.append((id, seconds, fire))
+            return { [weak self] in self?.pending.removeAll { $0.id == id } }
+        }
+    }
+
+    /// Fire every pending timer (the time ran out).
+    public func fireAll() {
+        let now = pending
+        pending = []
+        for p in now { p.fire() }
+    }
+}

@@ -373,6 +373,9 @@ final class PillPanel: NSPanel {
     private var dwellTimer: Timer? = nil
     private var phaseStarted = ProcessInfo.processInfo.systemUptime
     private var lastPhase: TakePhase = .idle
+    /// #59a: the delay before a new take's pill shows (0.25 s for a single-key Hold take, else 0).
+    var revealDelay: () -> Double = { 0 }
+    private var revealTimer: Timer? = nil
 
     init(take: TakeCoordinator, app: DictateModel) {
         self.take = take
@@ -395,7 +398,8 @@ final class PillPanel: NSPanel {
         if phase != lastPhase { phaseStarted = ProcessInfo.processInfo.systemUptime }
         let was = lastPhase
         lastPhase = phase
-        apply(model.update(phase: phase, previous: was, content: PillContent.make(input())))
+        apply(model.update(phase: phase, previous: was, content: PillContent.make(input()),
+                           revealDelay: phase.isLive && !was.isLive ? revealDelay() : 0))
         if phase.isLive { startTicker() } else { stopTicker() }
         if model.dwellLeft != nil { startDwell() } else { stopDwell() }
     }
@@ -464,6 +468,19 @@ final class PillPanel: NSPanel {
     }
 
     private func apply(_ change: PillModel.Change) {
+        if case let .revealAfter(delay) = change {
+            revealTimer?.invalidate()
+            let t = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.revealTimer = nil
+                    self.apply(self.model.reveal(live: self.take.phase.isLive))
+                }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            revealTimer = t
+            return
+        }
         guard case let .show(reposition) = change else { return }
         let shape = model.shape
         if shape == .hidden {

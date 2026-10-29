@@ -188,24 +188,26 @@ struct GeneralPage: View {
 
 struct ShortcutField: View {
     var name: TakeMode
-    var chord: Chord?
+    var shortcut: Shortcut?
     @Bindable var editor: ShortcutEditor
     var isDefault: Bool
     var reset: () -> Void
 
     var body: some View {
         let listening = editor.recording == name
+        let spoken = shortcut.map { $0.single?.voiceOver ?? $0.display } ?? "not set"
         HStack(spacing: 4) {
             Button(action: { listening ? editor.stop() : editor.start(name) }) {
-                Text(listening ? "Type a shortcut…" : (chord?.display ?? "Not set"))
+                Text(listening ? "Type a shortcut…" : (shortcut?.display ?? "Not set"))
                     .font(.system(size: 13, weight: listening ? .regular : .medium))
                     .foregroundStyle(listening ? Color.secondary : Color.primary)
+                    .lineLimit(1)
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(listening ? "Press the new keys · esc cancels" : "Click, then press the new keys")
-            .accessibilityLabel("\(name == .dictate ? "Dictate" : "Translate") shortcut, \(chord?.display ?? "not set")")
+            .accessibilityLabel("\(name == .dictate ? "Dictate" : "Translate") shortcut, \(spoken)")
             .accessibilityHint("Press to record a new shortcut")
             // The mockup's clear button, inside the field: back to the default (⌃⌥D / ⌃⌥T).
             Button(action: reset) {
@@ -231,21 +233,22 @@ struct ShortcutsPage: View {
     @Bindable var editor: ShortcutEditor
 
     var body: some View {
-        let d = app.dictateChord, t = app.translateChord
+        let d = app.dictateShortcut, t = app.translateShortcut
         SettingsGroup(title: "Shortcuts") {
-            Row(title: "Dictate", hint: "Start and stop a take.",
-                error: editor.messages[.dictate] ?? app.shortcutProblem(.dictate)) {
-                ShortcutField(name: .dictate, chord: d, editor: editor, isDefault: d.storage == Chord.defaultDictate,
-                              reset: { editor.messages[.dictate] = app.actions.setShortcut(.dictate, Chord.defaultDictate) })
+            Row(title: "Dictate", hint: UIText.dictateHint(d),
+                error: editor.messages[.dictate] ?? app.shortcutProblem(.dictate), note: app.shortcutNotes[.dictate]) {
+                control(.dictate, d, other: t)
             }
+            singleKeyRows(.dictate, d.single)
             RowDivider()
-            Row(title: "Translate", hint: "A take translated into the target (\(TranslateTargets.name(app.config.translateTarget))).",
-                error: editor.messages[.translate] ?? app.shortcutProblem(.translate)) {
-                ShortcutField(name: .translate, chord: t, editor: editor, isDefault: t?.storage == Chord.defaultTranslate,
-                              reset: { editor.messages[.translate] = app.actions.setShortcut(.translate, Chord.defaultTranslate) })
+            Row(title: "Translate",
+                hint: UIText.translateHint(t, target: TranslateTargets.name(app.config.translateTarget)),
+                error: editor.messages[.translate] ?? app.shortcutProblem(.translate), note: app.shortcutNotes[.translate]) {
+                control(.translate, t, other: d)
             }
+            singleKeyRows(.translate, t?.single)
             RowDivider()
-            Row(title: "Shortcut mode", hint: UIText.modeHint(app.shortcuts.mode, chord: d.display)) {
+            Row(title: "Shortcut mode", hint: UIText.modeHint(app.shortcuts.mode, shortcut: d)) {
                 Picker("", selection: Binding(get: { app.shortcuts.mode }, set: { app.actions.setMode($0) })) {
                     Text(UIText.modeSentence(.toggle)).tag(ShortcutMode.toggle)
                     Text(UIText.modeSentence(.hold)).tag(ShortcutMode.hold)
@@ -255,13 +258,51 @@ struct ShortcutsPage: View {
             }
         }
         VStack(alignment: .trailing, spacing: 10) {
-            Text("Hold to talk: *Hold \(d.display) and speak — let go to stop.* · A taken combination: *That combination is used by another app — try another.*")
+            Text(LocalizedStringKey(UIText.shortcutsFooter(d)))
                 .font(.system(size: 11)).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
             Button("Restore Defaults") { editor.messages = [:]; app.actions.resetShortcuts() }
         }
         .padding(.horizontal, 6)
+    }
+
+    /// The 128 pt field + the 26 pt ▾ (59a variant A).
+    func control(_ name: TakeMode, _ s: Shortcut?, other: Shortcut?) -> some View {
+        let def = name == .dictate ? Chord.defaultDictate : Chord.defaultTranslate
+        return HStack(spacing: 4) {
+            ShortcutField(name: name, shortcut: s, editor: editor, isDefault: s?.storage == def,
+                          reset: { editor.messages[name] = app.actions.setShortcut(name, def) })
+            ShortcutOptionsButton(name: name, items: ShortcutMenu.items(for: name, current: s ?? .chord(try! Chord.parse(def)), other: other)) { a in
+                if let storage = ShortcutMenu.storage(a, for: name) {
+                    editor.stop()
+                    editor.messages[name] = app.actions.setShortcut(name, storage)
+                } else {
+                    editor.start(name)
+                }
+            }
+        }
+    }
+
+    /// 59d Input Monitoring (once, under the first single key) and 59c the 🌐 setting (when this key is Fn).
+    @ViewBuilder func singleKeyRows(_ name: TakeMode, _ k: SingleKey?) -> some View {
+        if let k {
+            if app.inputMonitoringMissing && app.singleKey == k && (name == .dictate || app.dictateShortcut.single == nil) {
+                WarningSubRow(title: PermissionsContent.imOffTitle, detail: PermissionsContent.imOffDetail(k),
+                              button: PermissionButton.allowInputMonitoring.title) { app.actions.requestInputMonitoring() }
+            }
+            if k == .fn {
+                if let w = app.fnUsage.warning {
+                    WarningSubRow(title: w, detail: FnUsage.warningDetail, button: "Open Keyboard Settings") {
+                        app.actions.openKeyboardSettings()
+                    }
+                } else {
+                    OkLine(text: FnUsage.okLine)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12).padding(.top, -6).padding(.bottom, 9)
+                }
+            }
+        }
     }
 }
 
@@ -360,7 +401,8 @@ struct CleanupPage: View {
         Footnote(symbol: "book.closed", text: "Dictionary terms are kept, and a take that is only your dictionary list is never pasted.") {
             EmptyView()
         }
-        .onAppear { app.actions.refreshCleanup() }
+        .onAppear { app.actions.refreshCleanup(); app.actions.cleanupPageVisible(true) }
+        .onDisappear { app.actions.cleanupPageVisible(false) }
     }
 }
 
@@ -591,14 +633,25 @@ struct PermissionsPage: View {
         if let page { app.page = page }
         // A window already open keeps what is being typed (outside edits merge in, W2); a closed one starts fresh.
         if !(window?.isVisible ?? false) { app.settings.reload() }
+        app.actions.refreshFnUsage()                 // 59c: the 🌐 setting may have changed meanwhile
         let w = makeWindow()
+        onVisible(true)
         NSApp.activate()
         w.makeKeyAndOrderFront(nil)
     }
 
+    /// Owner bug (#59 round): the Clean up page follows console changes — re-read when the window comes to the front.
+    var onBecameKey: () -> Void = {}
+    var onVisible: (Bool) -> Void = { _ in }
+
+    func windowDidBecomeKey(_ notification: Notification) { onBecameKey() }
+    func windowDidMiniaturize(_ notification: Notification) { onVisible(false) }
+    func windowDidDeminiaturize(_ notification: Notification) { onVisible(true) }
+
     func windowWillClose(_ notification: Notification) {
         editor.stop()
         app.settings.commit()          // a field still being typed in is saved (or keeps its message)
+        onVisible(false)
     }
 
     func windowDidResignKey(_ notification: Notification) {

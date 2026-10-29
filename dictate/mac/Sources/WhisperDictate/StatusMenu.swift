@@ -47,6 +47,9 @@ import DictateUI
     let mode = NSMenuItem(title: "Shortcut Mode", action: nil, keyEquivalent: "")
     let modeToggle = NSMenuItem(title: UIText.modeTitle(.toggle), action: #selector(onModeToggle), keyEquivalent: "")
     let modeHold = NSMenuItem(title: UIText.modeTitle(.hold), action: #selector(onModeHold), keyEquivalent: "")
+    /// #59f: the submenu's disabled `Dictation key: Right ⌘` (single key only).
+    let modeKeySep = NSMenuItem.separator()
+    let modeKey = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     let restartSep = NSMenuItem.separator()
     let restart = NSMenuItem(title: MenuContent.restartTitle, action: #selector(onRestart), keyEquivalent: "")
     let console = NSMenuItem(title: "Open Whisper ASR", action: #selector(onConsole), keyEquivalent: "")
@@ -73,6 +76,11 @@ import DictateUI
         sub.autoenablesItems = false
         sub.addItem(modeToggle)
         sub.addItem(modeHold)
+        sub.addItem(modeKeySep)
+        sub.addItem(modeKey)
+        modeKey.isEnabled = false
+        modeKey.isHidden = true
+        modeKeySep.isHidden = true
         mode.submenu = sub
         for i in [header, offlineTitle, offlineDetail, tryAgain, NSMenuItem.separator(), dictate, cancel, pasteAsSpoken, translate,
                   lastSep, lastHeader, lastQuote, retryLast, copyLast, modeSep, mode, restartSep, restart, NSMenuItem.separator(),
@@ -81,8 +89,9 @@ import DictateUI
         }
     }
 
-    /// The chords shown next to the two actions (display only: the hot keys themselves are Carbon's).
-    func setChords(dictate d: Chord, translate t: Chord?) {
+    /// The chords shown next to the two actions (display only: the hot keys themselves are Carbon's). A #59 single
+    /// key has no key equivalent (NSMenu can't bind a lone modifier): `update` draws it as text in the key column.
+    func setChords(dictate d: Chord?, translate t: Chord?) {
         Self.setKey(dictate, d)
         Self.setKey(translate, t)
     }
@@ -135,10 +144,8 @@ import DictateUI
             offlineDetail.attributedTitle = NSAttributedString(string: o.detail, attributes: [
                 .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.secondaryLabelColor])
         }
-        dictate.title = c.dictate.title
-        dictate.isEnabled = c.dictate.enabled
-        translate.title = c.translate.title
-        translate.isEnabled = c.translate.enabled
+        Self.setTitle(dictate, c.dictate, key: c.dictateKeyText)
+        Self.setTitle(translate, c.translate, key: c.translateKeyText)
         cancel.isHidden = !c.showCancel
         pasteAsSpoken.isHidden = !c.showPasteAsSpoken
         let last = c.lastQuote != nil
@@ -150,9 +157,29 @@ import DictateUI
         mode.isHidden = !c.showShortcutMode
         modeToggle.state = c.mode == .toggle ? .on : .off
         modeHold.state = c.mode == .hold ? .on : .off
+        // 59f: `Shortcut Mode   Hold to Talk ›` (the system draws the ›), the submenu names the single key.
+        mode.attributedTitle = MenuKeyColumn.title("Shortcut Mode", key: c.modeValue)
+        mode.setAccessibilityLabel("Shortcut Mode, \(c.modeValue)")
+        modeKey.title = c.dictationKeyFooter ?? ""
+        modeKey.isHidden = c.dictationKeyFooter == nil
+        modeKeySep.isHidden = c.dictationKeyFooter == nil
         restart.isHidden = c.restart == nil
         restartSep.isHidden = c.restart == nil
         restart.isEnabled = c.restart?.enabled ?? false
+    }
+
+    /// The item's words; a single key as text in the key column (59f), else the plain title (+ its key equivalent).
+    static func setTitle(_ item: NSMenuItem, _ s: MenuItemState, key: String?) {
+        item.isEnabled = s.enabled
+        if let key {
+            item.title = s.title
+            item.attributedTitle = MenuKeyColumn.title(s.title, key: key, enabled: s.enabled)
+            item.setAccessibilityLabel("\(s.title), \(key)")
+        } else {
+            if item.attributedTitle != nil { item.attributedTitle = nil }
+            item.title = s.title
+            item.setAccessibilityLabel(nil)
+        }
     }
 
     @objc private func onDictate() { handlers.dictate() }

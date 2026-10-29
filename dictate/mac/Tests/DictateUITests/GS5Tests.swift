@@ -110,7 +110,7 @@ import Testing
         #expect(model.shortcuts.mode == .toggle)
         w.setMode(.hold)                              // StatusMenu → handlers.setMode → ShortcutWriter.setMode
         #expect(model.shortcuts.mode == .hold, "the Shortcuts picker")
-        #expect(UIText.modeHint(model.shortcuts.mode, chord: model.dictateChord.display) == "Hold ⌃⌥D and speak — let go to stop.")
+        #expect(UIText.modeHint(model.shortcuts.mode, chord: model.dictateShortcut.display) == "Hold ⌃⌥D and speak — let go to stop.")
         let chip = model.header.rows[2].first { $0.id == "dictate" }!
         #expect(chip.text == "· Hold to talk", "the header chip on every page")
         #expect(s.hotkeys.shortcuts.mode == .hold, "the menu's ✓ (read from the session)")

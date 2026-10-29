@@ -31,6 +31,14 @@ import Observation
     public var refreshCleanup: () -> Void = {}
     /// GS-5: the app's one GPU sharing policy (`PUT /api/gpu-share`), shared with System → Wording.
     public var setGpuPolicy: (GpuPolicy) -> Void = { _ in }
+    /// #59d: `Allow Input Monitoring…` (the first time the system prompt, then System Settings).
+    public var requestInputMonitoring: () -> Void = {}
+    /// #59c: `Open Keyboard Settings` (the 🌐 key setting).
+    public var openKeyboardSettings: () -> Void = {}
+    /// #59c: re-read macOS's "Press 🌐 key to" (Settings opens, the app becomes active).
+    public var refreshFnUsage: () -> Void = {}
+    /// Clean up refresh (owner bug, #59 round): the Clean up page is on screen in a visible Settings window.
+    public var cleanupPageVisible: (Bool) -> Void = { _ in }
     public init() {}
 }
 
@@ -55,6 +63,11 @@ import Observation
     public var gpuPolicy: GpuPolicy? = nil
     /// The last GPU sharing change was refused or the app did not answer.
     public var gpuPolicyError: String? = nil
+    /// #59 fix round (owner): a one-line note under a shortcut row (`Single keys work best as Hold to talk — mode
+    /// changed.`); cleared by the next shortcut or mode change.
+    public var shortcutNotes: [TakeMode: String] = [:]
+    /// #59c: macOS's "Press 🌐 key to" setting (read when Settings opens and on app activation).
+    public var fnUsage: FnUsage = .doNothing
 
     @ObservationIgnored public var actions = DictateActions()
     @ObservationIgnored public let settings: SettingsModel
@@ -76,11 +89,17 @@ import Observation
         return nil
     }
 
-    public var dictateChord: Chord { shortcuts.resolved().dictate }
-    public var translateChord: Chord? { shortcuts.resolved().translate }
+    /// #59: the shortcuts as listened for (a chord or a single key).
+    public var dictateShortcut: Shortcut { shortcuts.resolvedShortcuts().dictate }
+    public var translateShortcut: Shortcut? { shortcuts.resolvedShortcuts().translate }
+    /// The single key that needs Input Monitoring (Dictate's, else Translate's).
+    public var singleKey: SingleKey? { dictateShortcut.single ?? translateShortcut?.single }
+    /// 59d: a single key is set and Input Monitoring is off.
+    public var inputMonitoringMissing: Bool { singleKey != nil && !permissions.inputMonitoring }
 
     func problem(_ name: String) -> String? {
         guard let s = chordStatuses.first(where: { $0.name == name }) else { return nil }
+        if s.single { return nil }                          // #59d: shown as Input Monitoring, not as a refusal
         if name == "translate", s.chord.isEmpty { return s.message.isEmpty ? nil : "not registered" }
         return ShortcutCapture.registrationMessage(registered: s.registered, status: s.status, display: s.display)
             .map { _ in s.status == HotKeyCenter.existsErr ? "used by another app" : "not registered" }
@@ -88,7 +107,9 @@ import Observation
 
     /// The registration problem of a shortcut, worded for Settings → Shortcuts (nil = it works).
     public func shortcutProblem(_ name: TakeMode) -> String? {
+        if name == .translate, let c = shortcuts.translateSingleConflict { return c }      // 59e
         guard let s = chordStatuses.first(where: { $0.name == name.rawValue }) else { return nil }
+        if s.single { return nil }
         if name == .translate, s.chord.isEmpty, !s.message.isEmpty {
             return "Not registered: it is the same key as Dictate."
         }
@@ -102,8 +123,12 @@ import Observation
         i.appURL = config.appURL
         i.permissions = permissions
         i.needsRestart = needsRestart
-        i.dictate = dictateChord.display
-        i.translate = translateChord?.display ?? "—"
+        i.dictate = dictateShortcut.display
+        i.translate = translateShortcut?.display ?? "—"
+        i.dictateSingle = dictateShortcut.single
+        i.translateSingle = translateShortcut?.single
+        i.inputMonitoring = permissions.inputMonitoring
+        i.fnUsage = fnUsage
         i.dictateProblem = problem("dictate")
         i.translateProblem = problem("translate")
         i.mode = shortcuts.mode
@@ -124,13 +149,16 @@ import Observation
         i.waitingForAccessibility = waitingForAccessibility
         i.needsRestart = needsRestart
         i.takeLive = takeLive
-        i.dictateChord = dictateChord.display
+        i.dictateChord = dictateShortcut.display
+        i.dictateSingle = dictateShortcut.single
+        i.mode = shortcuts.mode
+        i.singleKey = singleKey
         i.bubble = config.showMicBubble
         return PermissionsContent.make(i)
     }
 
     public var permissionsNeedAttention: Bool {
-        StatusHeader.permissionsNeedAttention(permissions, needsRestart: needsRestart)
+        StatusHeader.permissionsNeedAttention(permissions, needsRestart: needsRestart, singleKey: singleKey != nil)
     }
 
     /// `App: 127.0.0.1:9000 · connected` (55d footer).
@@ -160,11 +188,15 @@ public enum CleanupInfoRefresh {
     }
 }
 
-/// Orders GPU sharing reads and writes: a GET answer that started before (or while) a PUT is pending is dropped, so
-/// the value shown at once on a change is never flipped back by an older read.
+/// Orders GPU sharing reads and writes. A GET answer that started before (or while) a PUT is pending is dropped, so
+/// the value shown at once on a change is never flipped back by an older read. PUT replies are ordered too (#59 round,
+/// review of GS-5): only the reply to the LATEST write is applied; an older reply is dropped. When the latest write
+/// fails — or an older reply arrives after the latest one already finished (the app may have applied them out of
+/// order) — the value is re-read from the app instead of being put back to a `before` that may be stale.
 @MainActor public final class GpuPolicySync {
     private var writes = 0
     private var pending = 0
+    private var finished = 0
     public init() {}
 
     /// A read starts: the token to hand back with its answer (-1 = a write was pending: never kept, the server may
@@ -172,6 +204,154 @@ public enum CleanupInfoRefresh {
     public func beginRead() -> Int { pending > 0 ? -1 : writes }
     /// Keep a read's answer? Only when it started with no write pending, none started since, and none is pending.
     public func accept(read token: Int) -> Bool { token >= 0 && token == writes && pending == 0 }
-    public func beginWrite() { writes += 1; pending += 1 }
+
+    /// A write starts: its id (hand it back with the reply).
+    @discardableResult
+    public func beginWrite() -> Int { writes += 1; pending += 1; return writes }
+
+    /// What to do with a PUT reply.
+    public enum Reply: Equatable, Sendable {
+        /// The latest write was accepted: show this value.
+        case show(GpuPolicy)
+        /// The latest write failed: show why and re-read the app's value (never a stale `before`).
+        case failed(String, reread: Bool)
+        /// An older write's reply while a newer one is still pending: drop it (the newer one decides).
+        case drop
+        /// An older write's reply after the newest already finished: drop it, but re-read (the order the app applied
+        /// them in is unknown).
+        case reread
+    }
+
+    /// Settle write `id` with its answer.
+    public func finishWrite(_ id: Int, _ answer: AppClient.GpuPolicyAnswer) -> Reply {
+        pending = max(0, pending - 1)
+        let latest = id == writes
+        if !latest {
+            return finished == writes ? .reread : .drop
+        }
+        finished = id
+        switch answer {
+        case let .set(p): return .show(p)
+        case .wrongPassword: return .failed("Couldn't change it — wrong password (Settings → General).", reread: true)
+        case .failed: return .failed("Couldn't change it — Whisper ASR didn't accept the change.", reread: true)
+        }
+    }
+
+    /// Kept for the GS-5 tests: a write ended without looking at its answer.
     public func endWrite() { pending = max(0, pending - 1) }
+}
+
+/// Owner bug (#59 round): Settings → Clean up's text model row follows a change made in the console. Besides the
+/// GS-5 triggers, the app's text model / GPU policy is re-read when the Settings window becomes key, and every
+/// `interval` seconds while the Clean up page is on screen in a visible window — never while it is hidden or closed.
+@MainActor public final class CleanupPoller {
+    public static let defaultInterval = 10.0
+    /// Starts a repeating timer and returns its cancel (injectable: tests tick by hand).
+    public typealias Schedule = @MainActor (_ interval: Double, _ tick: @escaping @MainActor () -> Void) -> (@MainActor () -> Void)
+
+    public let interval: Double
+    private let refresh: @MainActor () -> Void
+    private let schedule: Schedule
+    private var cancel: (@MainActor () -> Void)? = nil
+    public private(set) var pageVisible = false
+    public private(set) var windowVisible = false
+    public var isPolling: Bool { cancel != nil }
+
+    public init(interval: Double = CleanupPoller.defaultInterval, schedule: @escaping Schedule,
+                refresh: @escaping @MainActor () -> Void) {
+        self.interval = interval
+        self.schedule = schedule
+        self.refresh = refresh
+    }
+
+    /// The Clean up page appeared / disappeared (page switch).
+    public func page(visible: Bool) {
+        pageVisible = visible
+        sync()
+    }
+
+    /// The Settings window was shown / closed or miniaturised.
+    public func window(visible: Bool) {
+        windowVisible = visible
+        sync()
+    }
+
+    /// The Settings window became key (came to the front): read now when the Clean up page is showing.
+    public func windowBecameKey() {
+        windowVisible = true
+        if pageVisible { refresh() }
+        sync()
+    }
+
+    private func sync() {
+        let want = pageVisible && windowVisible
+        if want, cancel == nil {
+            cancel = schedule(interval) { [weak self] in
+                guard let self, self.pageVisible, self.windowVisible else { return }
+                self.refresh()
+            }
+        } else if !want, let c = cancel {
+            c()
+            cancel = nil
+        }
+    }
+}
+
+/// The Clean up page's reads and writes against the app, ordered by one `GpuPolicySync` (owner bug + review of GS-5,
+/// #59 round). `refresh` = GET text model + GET GPU policy (the policy only when no write is pending or started since);
+/// `setGpuPolicy` = PUT shown at once, only the LATEST write's reply is applied, and a failure or an out-of-order
+/// reply re-reads the app (never puts back a stale `before`). Both return their task (tests await it).
+@MainActor public final class CleanupInfoLoader {
+    public let sync = GpuPolicySync()
+    private weak var model: DictateModel?
+    private let client: @MainActor () -> AppClient?
+    private let log: @MainActor (String) -> Void
+
+    public init(model: DictateModel, client: @escaping @MainActor () -> AppClient?,
+                log: @escaping @MainActor (String) -> Void = { _ in }) {
+        self.model = model
+        self.client = client
+        self.log = log
+    }
+
+    @discardableResult
+    public func refresh() -> Task<Void, Never>? {
+        guard model != nil, let client = client() else { return nil }
+        let token = sync.beginRead()
+        return Task { [weak self] in
+            async let status = client.textModelStatus()
+            async let policy = client.gpuPolicy()
+            let (t, p) = await (status, policy)
+            guard let self, let model = self.model else { return }
+            if model.textModel != t { model.textModel = t }
+            // A PUT started meanwhile (or is pending): its value wins over this older read.
+            if self.sync.accept(read: token), model.gpuPolicy != p { model.gpuPolicy = p }
+        }
+    }
+
+    @discardableResult
+    public func setGpuPolicy(_ p: GpuPolicy) -> Task<Void, Never>? {
+        guard let model, model.gpuPolicy != p, let client = client() else { return nil }
+        model.gpuPolicy = p
+        model.gpuPolicyError = nil
+        let id = sync.beginWrite()
+        return Task { [weak self] in
+            let answer = await client.setGpuPolicy(p)
+            guard let self, let model = self.model else { return }
+            switch self.sync.finishWrite(id, answer) {
+            case let .show(now):
+                if model.gpuPolicy != now { model.gpuPolicy = now }
+                self.log("settings: GPU sharing is now \(now.rawValue)")
+            case let .failed(why, reread):
+                model.gpuPolicyError = why
+                self.log("settings: GPU sharing change to \(p.rawValue) refused or unanswered — re-reading")
+                if reread { await self.refresh()?.value }
+            case .drop:
+                self.log("settings: GPU sharing reply for an older change dropped")
+            case .reread:
+                self.log("settings: GPU sharing reply for an older change came last — re-reading")
+                await self.refresh()?.value
+            }
+        }
+    }
 }

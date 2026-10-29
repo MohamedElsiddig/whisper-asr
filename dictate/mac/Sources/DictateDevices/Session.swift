@@ -30,6 +30,8 @@ import Foundation
     public let permissions: PermissionMonitor
     public let watcher: FileChangeWatcher
     public let deviceWatcher = AudioDeviceWatcher()
+    /// #59 fix round W2: sleep / session switch / screen lock reset the single-key rules (a lost key-up).
+    public let interruptions: SystemInterruptions
     /// The input list the recorder picks from (S3's microphone picker reads the same source).
     public let devices: any AudioDeviceSource
     /// The microphone changed or vanished mid-take; the take has already been ended (`TakeCoordinator.interrupt`).
@@ -42,6 +44,8 @@ import Foundation
                 capture: (any AudioCapture)? = nil, devices: any AudioDeviceSource = SystemAudioDevices(),
                 probe: any PermissionProbe = SystemPermissionProbe(), pasteboard: (any Pasteboard)? = nil,
                 poster: (any KeyPoster)? = nil, hotKeyBackend: (any HotKeyBackend)? = nil,
+                singleKeyBackend: (any SingleKeyBackend)? = nil, singleKeyTimer: HotKeyCenter.After? = nil,
+                interruptions: SystemInterruptions? = nil,
                 transport: any HTTPTransport = URLSessionTransport.shared, clock: any TakeClock = SystemClock(),
                 keyRepeatDelay: Double? = nil, pollInterval: Double = 1.0, restoreDelay: Double = Paster.defaultRestoreDelay,
                 tickInterval: Double = 0.1) {
@@ -53,8 +57,15 @@ import Foundation
         recorder = AudioRecorder(capture: capture, devices: devices, permissions: probe, tickInterval: tickInterval, log: log)
         paster = Paster(pasteboard: pasteboard, poster: poster, canPost: { PermissionSnapshot(probe).canPaste },
                         restoreDelay: restoreDelay, log: log)
-        hotkeys = HotKeyCenter(backend: hotKeyBackend, log: log)
+        hotkeys = HotKeyCenter(backend: hotKeyBackend, singleKeyBackend: singleKeyBackend, after: singleKeyTimer, log: log)
+        self.interruptions = interruptions ?? SystemInterruptions()
+        self.interruptions.onInterrupt = { [weak hotkeys] why in hotkeys?.resetSingleKeys(why) }
         permissions = PermissionMonitor(probe: probe, path: paths.permissions, interval: pollInterval, log: log)
+        // #59d + fix round W1: while a single key is set the monitor keeps polling (fast while Input Monitoring is
+        // missing, slowly once allowed) and every poll re-checks the tap: installed when allowed, removed when
+        // revoked, retried when macOS refused to create it.
+        permissions.wantsInputMonitoring = { [weak hotkeys] in hotkeys?.detectors.isEmpty == false }
+        permissions.onRefresh = { [weak hotkeys] _ in hotkeys?.refreshSingleKeys() }
         let window = HotKeyCenter.repeatWindow(keyRepeatDelay: keyRepeatDelay ?? NSEvent.keyRepeatDelay)
         take = TakeCoordinator(config: config, recorder: recorder, paster: paster, clock: clock, transport: transport,
                                configPath: paths.config, repeatWindow: window, log: log)
@@ -81,6 +92,7 @@ import Foundation
         hotkeys.attach(take)
         hotkeys.apply(ShortcutsState.load(path: paths.shortcuts))
         permissions.start()
+        interruptions.start()
         watcher.start()
         deviceWatcher.start()
     }
@@ -91,6 +103,7 @@ import Foundation
         watcher.stop()
         deviceWatcher.stop()
         permissions.stop()
+        interruptions.stop()
         if take.phase == .listening { take.cancel() }
         hotkeys.unregisterAll()
     }
@@ -108,6 +121,7 @@ import Foundation
                 logger("shortcuts.json changed: mode \(s.mode.rawValue)")
                 hotkeys.apply(s)
             }
+            if started { permissions.refresh() }       // #59d: start/stop waiting for Input Monitoring
         } else if path == paths.config {
             do {
                 let c = try DictateConfig.load(path: path)

@@ -79,12 +79,20 @@ public struct MenuContent: Equatable, Sendable {
     public var mode: ShortcutMode
     /// `Restart Whisper Dictate to finish` (AccessWatch); enabled only when no take is live.
     public var restart: MenuItemState?
+    /// #59f: a single key drawn as text in the key column (`Right ⌘`; an NSMenu key equivalent can't be a lone
+    /// modifier), nil = the chord's own key equivalent.
+    public var dictateKeyText: String? = nil
+    public var translateKeyText: String? = nil
+    /// #59f: `Shortcut Mode   Hold to Talk ›` and the submenu's disabled footer `Dictation key: Right ⌘` (single key only).
+    public var modeValue: String { UIText.modeTitle(mode) }
+    public var dictationKeyFooter: String? = nil
 
     public static func == (a: MenuContent, b: MenuContent) -> Bool {
         a.header == b.header && a.offline?.title == b.offline?.title && a.offline?.detail == b.offline?.detail
             && a.dictate == b.dictate && a.translate == b.translate && a.showCancel == b.showCancel
             && a.lastQuote == b.lastQuote && a.showRetry == b.showRetry && a.showPasteAsSpoken == b.showPasteAsSpoken && a.showShortcutMode == b.showShortcutMode && a.mode == b.mode
-            && a.restart == b.restart
+            && a.restart == b.restart && a.dictateKeyText == b.dictateKeyText && a.translateKeyText == b.translateKeyText
+            && a.dictationKeyFooter == b.dictationKeyFooter
     }
 
     public struct Input: Sendable {
@@ -102,10 +110,21 @@ public struct MenuContent: Equatable, Sendable {
         public var canRetry = false
         /// `TakeCoordinator.cleanupRetrying` (no Paste as Spoken then: the text is already typed).
         public var cleanupRetry = false
+        /// #59: the single keys in use (nil = chords).
+        public var dictateSingle: SingleKey? = nil
+        public var translateSingle: SingleKey? = nil
         public init() {}
     }
 
     public static func make(_ i: Input) -> MenuContent {
+        var c = makeItems(i)
+        c.dictateKeyText = i.dictateSingle?.display
+        c.translateKeyText = i.translateSingle?.display
+        c.dictationKeyFooter = i.dictateSingle.map { "Dictation key: \($0.display)" }
+        return c
+    }
+
+    static func makeItems(_ i: Input) -> MenuContent {
         let translateTitle = "Translate into \(TranslateTargets.name(i.target))"
         let offline = !i.phase.isLive && (i.connection.isUnreachable || i.phase == .failed(.unreachable(appURL: "", detail: ""))
                                           || { if case .failed(.unreachable) = i.phase { return true }; return false }())

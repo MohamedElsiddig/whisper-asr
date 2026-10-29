@@ -44,6 +44,35 @@ public struct ShortcutsState: Equatable, Sendable {
         return (d, fallback.sameHotKey(as: d) ? nil : fallback)
     }
 
+    /// #59: the action's shortcut — a single key (`RightMeta`, `Fn`, `RightAlt`) or the chord `chord(_:)` reads.
+    public func shortcut(_ name: TakeMode) -> Shortcut {
+        if let text = chords[name.rawValue], let k = SingleKey(storage: text) { return .single(k) }
+        return .chord(chord(name))
+    }
+
+    /// The two shortcuts to listen for (#59). Same rules as `resolved()` for chords; a translate single key that is
+    /// the Dictate key (a hand edit — Settings refuses it) falls back to ⌃⌥T (59e), and is nil when even that clashes.
+    public func resolvedShortcuts() -> (dictate: Shortcut, translate: Shortcut?) {
+        let d = shortcut(.dictate)
+        let t = shortcut(.translate)
+        if !t.clashes(with: d) { return (d, t) }
+        let fallback = Shortcut.chord(try! Chord.parse(Chord.defaultTranslate))
+        return (d, fallback.clashes(with: d) ? nil : fallback)
+    }
+
+    /// 59e: the translate entry is the Dictate single key (refused; ⌃⌥T is used): the row's red line.
+    public var translateSingleConflict: String? {
+        guard case let .single(d) = shortcut(.dictate), case let .single(t) = shortcut(.translate), d == t else { return nil }
+        return SingleKey.conflictMessage(t, takenBy: .dictate)
+    }
+
+    /// True while either action is a single key. Diagnostics and tests only (HotKeyCenter decides the tap from
+    /// `resolvedShortcuts()` itself).
+    public var usesSingleKey: Bool {
+        let r = resolvedShortcuts()
+        return r.dictate.single != nil || r.translate?.single != nil
+    }
+
     /// The same state with one chord changed (storage spelling, e.g. "Ctrl+Alt+D").
     public func with(_ name: TakeMode, chord: String) -> ShortcutsState {
         var s = self
@@ -60,7 +89,7 @@ public struct ShortcutsState: Equatable, Sendable {
     }
 
     /// The file's JSON: `{chords: {dictate, translate}, hold_available, mode, requested, written_at}`. Both chords
-    /// are always written, each as `chord(_:)` reads it: a missing, invalid or refused chord is written as that
+    /// are always written, each as `shortcut(_:)` reads it (a single key as `RightMeta` / `Fn` / `RightAlt`, #59): a missing, invalid or refused chord is written as that
     /// action's default. A translate chord that is the same key as dictate is written as stored (not `resolved()`):
     /// registration resolves the clash, and the owner's own choice is not rewritten behind their back. The app's
     /// writers (ShortcutWriter) never save such a pair — Settings refuses it.
@@ -68,7 +97,7 @@ public struct ShortcutsState: Equatable, Sendable {
         var obj: [String: Any] = extra.mapValues(\.any)
         let ours: [String: Any] = [
             "mode": mode.rawValue, "requested": requested.rawValue,
-            "chords": ["dictate": chord(.dictate).storage, "translate": chord(.translate).storage],
+            "chords": ["dictate": shortcut(.dictate).storage, "translate": shortcut(.translate).storage],
             "hold_available": true, "written_at": now.rounded(),
         ]
         for (k, v) in ours { obj[k] = v }

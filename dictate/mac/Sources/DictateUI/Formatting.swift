@@ -57,4 +57,29 @@ public enum UIText {
     public static func modeHint(_ m: ShortcutMode, chord: String) -> String {
         m == .hold ? "Hold \(chord) and speak — let go to stop." : "Press \(chord) to start, press again to stop."
     }
+
+    /// #59b: the same hint for any shortcut — a single key is tapped, not pressed.
+    public static func modeHint(_ m: ShortcutMode, shortcut: Shortcut) -> String {
+        guard case let .single(k) = shortcut else { return modeHint(m, chord: shortcut.display) }
+        return m == .hold ? "Hold \(k.display) and speak — let go to stop." : "Tap \(k.display) to start, tap again to stop."
+    }
+
+    /// #59b: the Dictate row's hint.
+    public static func dictateHint(_ s: Shortcut) -> String {
+        guard case let .single(k) = s else { return "Start and stop a take." }
+        return "Counts only on its own — \(k.comboExample)."
+    }
+
+    /// #59e: the Translate row's hint (`target` = the translate target's name).
+    public static func translateHint(_ s: Shortcut?, target: String) -> String {
+        guard case let .single(k)? = s else { return "A take translated into the target (\(target))." }
+        return "Into \(target) · on its own only — \(k.comboExample)."
+    }
+
+    /// #59b: the footer under the Shortcuts card, markdown (*italic* as in the mockup).
+    public static func shortcutsFooter(_ dictate: Shortcut) -> String {
+        let hold = "Hold to talk: *\(modeHint(.hold, shortcut: dictate))*"
+        if case .single = dictate { return hold + " · Single key: *pressed with another key it never starts a take.*" }
+        return hold + " · A taken combination: *That combination is used by another app — try another.*"
+    }
 }

@@ -306,6 +306,7 @@ private struct MenuBox: View {
         case small(String)
         case sep
         case sub(String)
+        case subValue(String, String)             // #59f: `Shortcut Mode   Hold to Talk ›`
     }
     var rows: [R]
 
@@ -351,6 +352,9 @@ private struct MenuBox: View {
                 case .sep: Rectangle().fill(Theme.separator.color).frame(height: 1).padding(.horizontal, 10).padding(.vertical, 5)
                 case let .sub(t):
                     HStack { Text(t).font(.system(size: 13)); Spacer(); Text("›").foregroundStyle(.secondary) }
+                        .padding(.horizontal, 14).frame(height: 24)
+                case let .subValue(t, v):
+                    HStack { Text(t).font(.system(size: 13)); Spacer(); Text("\(v) ›").font(.system(size: 13)).foregroundStyle(.secondary) }
                         .padding(.horizontal, 14).frame(height: 24)
                 }
             }
@@ -526,6 +530,154 @@ private struct CleanupMenuSheet: View {
         }
         .padding(24)
         .frame(width: 520, alignment: .leading)
+        .background(Backdrop())
+    }
+}
+
+// MARK: #59 single key (built)
+
+extension RenderUI {
+    /// #59 (built): the single-key states of Settings → Shortcuts / Permissions at 840 × 620 (default) and 840 × 480
+    /// (minimum), the ▾ menus and the menu-bar menu (facsimiles from ShortcutMenu / MenuContent), light + dark.
+    static func runP59(dir: String) throws -> [String] {
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.prohibited)
+        let tmp = NSTemporaryDirectory() + "whisper-dictate-render59-\(getpid())"
+        try FileManager.default.createDirectory(atPath: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        var on = DictateConfig()
+        on.password = "sample-password"
+        on.cleanup = .on
+        try on.save(path: tmp + "/dictate.conf")
+
+        func sample(dictate: String = "RightMeta", translate: String = Chord.defaultTranslate, mode: ShortcutMode = .toggle,
+                    im: Bool = true, fn: FnUsage = .doNothing, page: SettingsPage = .shortcuts) -> DictateModel {
+            let m = model(tmp: tmp, path: tmp + "/dictate.conf")
+            m.textModel = .ready(model: "gemma-4-26b-a4b-qat", source: "LM Studio")
+            m.gpuPolicy = .smart
+            m.shortcuts = ShortcutsState().with(.dictate, chord: dictate).with(.translate, chord: translate).with(mode: mode)
+            m.permissions = PermissionSnapshot(microphone: .granted, accessibility: false, postEvent: false, inputMonitoring: im)
+            m.fnUsage = fn
+            m.chordStatuses = [status("dictate", m.shortcuts.resolvedShortcuts().dictate, im),
+                               status("translate", m.shortcuts.resolvedShortcuts().translate, im)]
+            m.page = page
+            return m
+        }
+        let scenes: [(String, () -> DictateModel)] = [
+            ("59a-default", { sample() }),
+            ("59a-chords", { sample(dictate: Chord.defaultDictate) }),
+            ("59b-hold", { sample(mode: .hold) }),
+            ("59g-hold-note", { let m = sample(mode: .hold); m.shortcutNotes[.dictate] = ShortcutWriter.holdNote; return m }),
+            ("59c-fn-emoji", { sample(dictate: "Fn", fn: .emoji) }),
+            ("59c-fn-dictation", { sample(dictate: "Fn", fn: .dictation) }),
+            ("59c-fn-ok", { sample(dictate: "Fn") }),
+            ("59d-input-monitoring", { sample(im: false) }),
+            ("59d-permissions-off", { sample(im: false, page: .permissions) }),
+            ("59d-permissions-allowed", { sample(page: .permissions) }),
+            ("59d-permissions-chords", { sample(dictate: Chord.defaultDictate, page: .permissions) }),
+            ("59e-translate", { sample(translate: "RightAlt") }),
+            ("59e-conflict", { sample(translate: "RightMeta") }),
+        ]
+        var written: [String] = []
+        for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            func out(_ base: String) -> String { "\(dir)/\(base)-\(name).png" }
+            for (scene, make) in scenes {
+                for (suffix, height) in [("", Theme.settingsSize.height), ("-min", CGFloat(480))] {
+                    let m = make()
+                    let view = SettingsRoot(app: m, s: m.settings, editor: ShortcutEditor())
+                        .frame(width: Theme.settingsSize.width, height: height)
+                    try write(view, appearance, out(scene + suffix)); written.append(out(scene + suffix))
+                }
+            }
+            try write(ShortcutMenuSheet(), appearance, out("59a-menus")); written.append(out("59a-menus"))
+            try write(SingleKeyMenuSheet(), appearance, out("59f-menu")); written.append(out("59f-menu"))
+        }
+        return written
+    }
+
+    static func status(_ name: String, _ s: Shortcut?, _ im: Bool) -> ChordStatus {
+        switch s {
+        case let .chord(c)?:
+            return ChordStatus(name: name, chord: c.storage, display: c.display, registered: true, status: 0, message: "")
+        case let .single(k)?:
+            return ChordStatus(name: name, chord: k.storage, display: k.display, registered: im, status: im ? 0 : -1,
+                               message: im ? "" : HotKeyCenter.blockedMessage, single: true)
+        case nil:
+            return ChordStatus(name: name, chord: "", display: "", registered: false, status: 0, message: "same key")
+        }
+    }
+}
+
+/// 59a / 59e: the ▾ menus (facsimile of the NSMenu built from ShortcutMenu.items).
+private struct ShortcutMenuSheet: View {
+    var body: some View {
+        let d = Shortcut.single(.rightMeta)
+        let t = Shortcut.chord(try! Chord.parse(Chord.defaultTranslate))
+        return VStack(alignment: .leading, spacing: 16) {
+            SheetTitle(tag: "59a", title: "The ▾ shortcut menus — BUILT (facsimile from ShortcutMenu)",
+                       note: "NSMenu can't be drawn offscreen; these are the items, key column, ✓ and enabled states the app builds.")
+            HStack(alignment: .top, spacing: 18) {
+                box("Dictate ▾ · Right ⌘ chosen", ShortcutMenu.items(for: .dictate, current: d, other: t))
+                box("Translate ▾ · Dictate is Right ⌘ (59e)", ShortcutMenu.items(for: .translate, current: t, other: d))
+            }
+        }
+        .padding(24)
+        .frame(width: 760, alignment: .leading)
+        .background(Backdrop())
+    }
+
+    func box(_ title: String, _ items: [ShortcutMenu.Item]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Caption(title: title)
+            MenuBox(rows: items.map { i -> MenuBox.R in
+                switch i {
+                case .separator: return .sep
+                case let .header(h): return .small(h)
+                case let .action(title, key, checked, enabled, _, _): return .item(title, key, enabled, checked)
+                }
+            })
+        }
+    }
+}
+
+/// 59f: the menu-bar menu with a single key (facsimile from MenuContent).
+private struct SingleKeyMenuSheet: View {
+    func content(_ phase: TakePhase, mode: ShortcutMode) -> MenuContent {
+        var i = MenuSheet.input(phase)
+        i.shortcutMode = mode
+        i.dictateSingle = .rightMeta
+        return MenuContent.make(i)
+    }
+
+    func rows(_ c: MenuContent) -> [MenuBox.R] {
+        MenuBox.rows(c, dictate: c.dictateKeyText ?? "⌃⌥D", translate: c.translateKeyText ?? "⌃⌥T").map { r in
+            if case .sub("Shortcut Mode") = r { return .subValue("Shortcut Mode", c.modeValue) }
+            return r
+        }
+    }
+
+    var body: some View {
+        let hold = content(.idle, mode: .hold)
+        return VStack(alignment: .leading, spacing: 16) {
+            SheetTitle(tag: "59f", title: "The menu with a single key — BUILT (facsimile from MenuContent)",
+                       note: "Right ⌘ as text in the key column; Shortcut Mode shows the mode; its submenu names the key.")
+            HStack(alignment: .top, spacing: 18) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Caption(title: "Idle · Press to start and stop"); MenuBox(rows: rows(content(.idle, mode: .toggle)))
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Caption(title: "Recording (Right ⌘ tapped)"); MenuBox(rows: rows(content(.listening, mode: .toggle)))
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Caption(title: "Idle · Hold to talk · Shortcut Mode ›"); MenuBox(rows: rows(hold))
+                    MenuBox(rows: [.item(UIText.modeTitle(.toggle), "", true, false), .item(UIText.modeTitle(.hold), "", true, true),
+                                   .sep, .item(hold.dictationKeyFooter ?? "", "", false, false)])
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 1080, alignment: .leading)
         .background(Backdrop())
     }
 }

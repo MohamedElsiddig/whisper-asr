@@ -15,25 +15,51 @@ import Foundation
         self.log = log
     }
 
-    /// Save one chord and register it now. Returns the message to show under the field, nil when it works.
+    /// Owner, 30 Oct (#59 fix round): a single key is used as Hold to talk. The row's one-line note when choosing
+    /// one switched the mode.
+    public static let holdNote = "Single keys work best as Hold to talk — mode changed."
+    /// The note of the last `set` (nil = none): which row shows it.
+    public private(set) var note: (name: TakeMode, text: String)? = nil
+
+    /// The mode a shortcut choice brings (nil = unchanged): the FIRST single key (neither action had one) while the
+    /// mode is Press to start and stop switches to Hold to talk. Afterwards the owner's own mode choice stands.
+    public static func modeAfterChoosing(_ s: Shortcut, current: ShortcutsState) -> ShortcutMode? {
+        guard s.single != nil, current.mode == .toggle else { return nil }
+        let r = current.resolvedShortcuts()
+        guard r.dictate.single == nil, r.translate?.single == nil else { return nil }
+        return .hold
+    }
+
+    /// Save one shortcut (a chord, or a #59 single key) and register it now. Returns the message to show under the
+    /// field, nil when it works. A single key that can't be heard yet (Input Monitoring) is kept: the permission rows
+    /// say what is missing, it is not a refused shortcut.
     public func set(_ name: TakeMode, _ storage: String) -> String? {
+        note = nil
         let current = session.hotkeys.shortcuts
-        let resolved = current.resolved()
+        let resolved = current.resolvedShortcuts()
         let other = name == .dictate ? resolved.translate : resolved.dictate
-        switch ShortcutCapture.check(storage, for: name, other: other) {
+        switch ShortcutCapture.checkShortcut(storage, for: name, other: other) {
         case let .refused(why):
             return why
-        case let .accepted(chord):
-            let before = current.chord(name)
-            if chord.storage == before.storage && registered(name) { return nil }
-            guard write(current.with(name, chord: chord.storage)) else { return "Couldn't save the shortcut — see dictate.log." }
-            if let s = session.hotkeys.statuses.first(where: { $0.name == name.rawValue }),
+        case let .accepted(shortcut):
+            let before = current.shortcut(name)
+            if shortcut.storage == before.storage && (registered(name) || shortcut.single != nil) { return nil }
+            var next = current.with(name, chord: shortcut.storage)
+            let mode = Self.modeAfterChoosing(shortcut, current: current)
+            if let mode { next = next.with(mode: mode) }
+            guard write(next) else { return "Couldn't save the shortcut — see dictate.log." }
+            if mode != nil {
+                note = (name, Self.holdNote)
+                log("settings: \(shortcut.display) is a single key — shortcut mode switched to hold")
+            }
+            if shortcut.single == nil,
+               let s = session.hotkeys.statuses.first(where: { $0.name == name.rawValue }),
                let why = ShortcutCapture.registrationMessage(registered: s.registered, status: s.status, display: s.display) {
-                log("settings: \(name.rawValue) shortcut \(chord.display) not registered — keeping \(before.display)")
+                log("settings: \(name.rawValue) shortcut \(shortcut.display) not registered — keeping \(before.display)")
                 _ = write(current)
                 return why
             }
-            log("settings: \(name.rawValue) shortcut is now \(chord.display)")
+            log("settings: \(name.rawValue) shortcut is now \(shortcut.display)")
             return nil
         }
     }

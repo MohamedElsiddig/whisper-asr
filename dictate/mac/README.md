@@ -167,6 +167,27 @@ the settings already loaded.
   holds (Carbon -9878) is rolled back with `That combination is used by another app — try another.` Also refused
   on the Mac (not on Linux): ⇧ alone with a key (`⇧D` would take every capital D) and ⌘ / ⌘⇧ with a key (standard
   Mac shortcuts; ⌘V is how the app pastes).
+- **Single-key shortcut (#59, approved 29 Oct, variant A):** the ▾ next to each shortcut field offers
+  `Record a Shortcut…`, `Single key` → Right Command ⌘ · Fn / Globe 🌐 · Right Option ⌥, and `Use Default`. Stored in
+  `shortcuts.json` as `RightMeta` / `Fn` / `RightAlt` (vectors: `dictate/testdata/single-keys.json`). A lone key is
+  not a Carbon hot key: it is heard by a **listen-only** `CGEventTap` (`SingleKeyTap.swift`) that exists only while a
+  single key is set and never blocks or changes an event (Right ⌘ + C still copies). Rules (`LoneKeyDetector`):
+  Hold to talk (owner, 30 Oct) = the take starts only after the key has been held ALONE for 0.25 s — a combo,
+  click or release inside that time never opens the microphone (no orange dot, no AirPods call profile); release
+  stops; another key / click / modifier later drops the take silently. Chord holds (⌃⌥D) still start at once. The
+  policy is one line (`HotKeyCenter.defaultHoldStart`). Press to start and stop = a tap (alone, under 0.5 s) starts
+  or stops; combos never trigger; repeats are ignored; esc still cancels. Single keys are meant for Hold to talk:
+  choosing the first single key while the mode is Press to start and stop switches it to Hold (the row says
+  `Single keys work best as Hold to talk — mode changed.`); the mode can be changed back afterwards. A key-up lost
+  to sleep, a session switch, a screen lock or the tap being switched off drops a listening hold take (never an
+  endless recording). Needs **Input Monitoring** (asked once, only when a single key is chosen; afterwards `Allow
+  Input Monitoring…` asks again and opens Privacy & Security); until then the Shortcuts row, header chip and
+  Permissions page say so, and the tap starts by itself once it is allowed. While a single key is set the app
+  re-checks the permission every 5 s: revoked → the tap is removed, re-granted → a fresh one is made. Fn: if System Settings → Keyboard → "Press 🌐 key to" is not Do Nothing, an amber row offers
+  `Open Keyboard Settings` (re-read when Settings opens and when the app becomes active). Translate may take a
+  different single key; the same key as Dictate is refused (a hand-edited file falls back to ⌃⌥T). **Secure text
+  fields (passwords):** macOS hides keys from listeners there, so the single key does nothing — the chord still
+  works. Linux parity (Right Meta / Right Alt via evdev; `Fn` refused) is the laptop's follow-up.
 - **Launch at login** writes `LAUNCH_AT_LOGIN`; the LaunchAgent itself comes with the console install (G2-S1), so
   the hint says it takes effect then. **Restore clipboard** puts the old clipboard back 0.4 s after the paste.
 - **First-run window (#55d):** opens at launch only when the Microphone was never asked (or when a take finds it
@@ -174,6 +195,8 @@ the settings already loaded.
   arrives (live, 1 s poll), Input Monitoring is `Not needed`; Restart Whisper Dictate appears when macOS needs it.
 - **Captures:** `WhisperDictate --render-ui <dir>` draws every window offscreen from sample data (no screen
   recording, no prompt); `design/whisper-ui/review-out/p55-built/compare.html` pairs them with the mockups.
+  `--render-p59 <dir>` draws the #59 single-key states (840 × 620 and 840 × 480, light + dark) into
+  `design/whisper-ui/review-out/p59-built/`.
 
 ## Build and install (G1-S4)
 

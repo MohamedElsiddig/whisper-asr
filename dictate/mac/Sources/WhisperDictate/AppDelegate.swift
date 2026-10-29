@@ -28,8 +28,12 @@ import Foundation
     private var menuTicker: Timer? = nil
     private var shortcuts: ShortcutWriter? = nil
     private var iconKind: StatusIconKind? = nil
-    /// GS-5: GPU sharing reads never undo a change still being saved.
-    private let gpuSync = GpuPolicySync()
+    /// GS-5 / #59 round: Settings → Clean up's reads and writes, ordered.
+    private var cleanupLoader: CleanupInfoLoader? = nil
+    /// #59d: the Input Monitoring prompt (once) / System Settings.
+    private var inputMonitoring: InputMonitoringAccess? = nil
+    /// Owner bug (#59 round): Settings → Clean up re-reads the text model while it is on screen.
+    private var cleanupPoller: CleanupPoller? = nil
 
     init(lock: InstanceLock, relaunchedFrom: pid_t?) {
         self.lock = lock
@@ -108,6 +112,9 @@ import Foundation
         model.devices = session.devices.inputs()
         model.permissions = session.permissions.snapshot
         self.model = model
+        cleanupLoader = CleanupInfoLoader(model: model, client: { [weak session] in
+            session.map { AppClient(config: $0.take.config, configPath: $0.paths.config) }
+        }, log: { [logger] in logger($0) })
         model.actions = makeActions()
         model.settings.onSaved = { [weak self] saved, connectionChanged in self?.settingsSaved(saved, connectionChanged) }
 
@@ -123,10 +130,25 @@ import Foundation
         self.connection = connection
 
         let pill = PillController(take: session.take, app: model)
+        pill.revealDelay = { [weak session] in session?.hotkeys.pillDelay ?? 0 }     // 59a: 0.25 s for a single-key hold
         pill.model.onAction = { [weak self] a in self?.pillAction(a) }
         pill.micNotice = { [weak session] in session.flatMap(Self.micNotice) }
         self.pill = pill
-        settingsWindow = SettingsWindowController(app: model)
+        let settingsWindow = SettingsWindowController(app: model)
+        self.settingsWindow = settingsWindow
+        inputMonitoring = InputMonitoringAccess(log: logger.closure)
+        model.fnUsage = FnKeySetting.read()
+        let poller = CleanupPoller(schedule: { interval, tick in
+            let t = Timer(timeInterval: interval, repeats: true) { _ in MainActor.assumeIsolated { tick() } }
+            RunLoop.main.add(t, forMode: .common)
+            return { t.invalidate() }
+        }, refresh: { [weak self] in self?.refreshCleanup() })
+        cleanupPoller = poller
+        settingsWindow.onBecameKey = { [weak poller] in poller?.windowBecameKey() }
+        settingsWindow.onVisible = { [weak poller] v in poller?.window(visible: v) }
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshFnUsage() }
+        }
         let perms = PermissionsWindowController(app: model)
         perms.onClose = { [weak self] in self?.model?.waitingForAccessibility = false }
         permissionsWindow = perms
@@ -222,6 +244,9 @@ import Foundation
         i.needsRestart = session.permissions.needsRestart
         i.canRetry = take.canRetry
         i.cleanupRetry = take.cleanupRetrying
+        let r = session.hotkeys.shortcuts.resolvedShortcuts()
+        i.dictateSingle = r.dictate.single
+        i.translateSingle = r.translate?.single
         let c = MenuContent.make(i)
         if c != statusMenu.content { statusMenu.update(c) }
     }
@@ -267,8 +292,8 @@ import Foundation
     private func hotkeysChanged(_ statuses: [ChordStatus]) {
         guard let model, let session else { return }
         model.follow(session.hotkeys)             // chords AND the mode: an open Settings window follows at once
-        let r = session.hotkeys.shortcuts.resolved()
-        statusMenu.setChords(dictate: r.dictate, translate: r.translate)
+        let r = session.hotkeys.shortcuts.resolvedShortcuts()
+        statusMenu.setChords(dictate: r.dictate.chord, translate: r.translate?.chord)
         refreshChrome()
     }
 
@@ -320,14 +345,18 @@ import Foundation
         a.openPrivacy = { anchor in PermissionPrompts.openPrivacyPane(anchor) }
         a.openAccessibility = { [weak self] in self?.openAccessibility() }
         a.restart = { [weak self] in self?.restart() }
-        a.setShortcut = { [weak self] name, storage in self?.shortcuts?.set(name, storage) }
-        a.resetShortcuts = { [weak self] in self?.shortcuts?.reset() }
-        a.setMode = { [weak self] m in self?.shortcuts?.setMode(m) }
+        a.setShortcut = { [weak self] name, storage in self?.setShortcut(name, storage) }
+        a.resetShortcuts = { [weak self] in self?.model?.shortcutNotes = [:]; self?.shortcuts?.reset() }
+        a.setMode = { [weak self] m in self?.model?.shortcutNotes = [:]; self?.shortcuts?.setMode(m) }
         a.pauseHotKeys = { [weak self] pause in self?.shortcuts?.pause(pause) }
         a.closePermissions = { [weak self] in self?.permissionsWindow?.close() }
         a.openWording = { [weak self] in self?.openWording() }
         a.refreshCleanup = { [weak self] in self?.refreshCleanup() }
         a.setGpuPolicy = { [weak self] p in self?.setGpuPolicy(p) }
+        a.requestInputMonitoring = { [weak self] in self?.requestInputMonitoring(automatic: false) }
+        a.openKeyboardSettings = { FnKeySetting.openKeyboardSettings() }
+        a.refreshFnUsage = { [weak self] in self?.refreshFnUsage() }
+        a.cleanupPageVisible = { [weak self] v in self?.cleanupPoller?.page(visible: v) }
         return a
     }
 
@@ -366,47 +395,37 @@ import Foundation
     }
 
     /// Read the app's text model and GPU sharing policy (never calls a model). Nothing about a take is sent.
-    private func refreshCleanup() {
-        guard let session else { return }
-        let client = AppClient(config: session.take.config, configPath: session.paths.config)
-        let token = gpuSync.beginRead()
-        Task { [weak self] in
-            async let status = client.textModelStatus()
-            async let policy = client.gpuPolicy()
-            let (t, p) = await (status, policy)
-            guard let self, let model = self.model else { return }
-            if model.textModel != t { model.textModel = t }
-            // A PUT started meanwhile (or is pending): its value wins over this older read.
-            if self.gpuSync.accept(read: token), model.gpuPolicy != p { model.gpuPolicy = p }
+    /// GS-5 / #59 round: the text model and GPU sharing policy, read and written through one ordered loader
+    /// (CleanupInfoLoader: a read never undoes a pending write; only the latest write's reply is applied; a failed or
+    /// out-of-order reply re-reads the app instead of restoring a stale value).
+    private func refreshCleanup() { cleanupLoader?.refresh() }
+
+    private func setGpuPolicy(_ p: GpuPolicy) { cleanupLoader?.setGpuPolicy(p) }
+
+    // MARK: #59 single key
+
+    /// Settings / the ▾ menu: save the shortcut; a single key just chosen asks for Input Monitoring the first time
+    /// (owner: "request only when a single key is chosen").
+    private func setShortcut(_ name: TakeMode, _ storage: String) -> String? {
+        let why = shortcuts?.set(name, storage)
+        model?.shortcutNotes = shortcuts?.note.map { [$0.name: $0.text] } ?? [:]
+        if why == nil, SingleKey(storage: storage) != nil {
+            requestInputMonitoring(automatic: true)
+            if SingleKey(storage: storage) == .fn { refreshFnUsage() }
         }
+        return why
     }
 
-    /// The one GPU sharing setting (`PUT /api/gpu-share`), shown at once and put back when the app refuses it.
-    private func setGpuPolicy(_ p: GpuPolicy) {
-        guard let session, let model, model.gpuPolicy != p else { return }
-        let before = model.gpuPolicy
-        model.gpuPolicy = p
-        model.gpuPolicyError = nil
-        let client = AppClient(config: session.take.config, configPath: session.paths.config)
-        gpuSync.beginWrite()
-        Task { [weak self] in
-            let answer = await client.setGpuPolicy(p)
-            guard let self, let model = self.model else { return }
-            self.gpuSync.endWrite()
-            switch answer {
-            case let .set(now):
-                model.gpuPolicy = now
-                self.logger("settings: GPU sharing is now \(now.rawValue)")
-            case .wrongPassword:
-                model.gpuPolicy = before
-                model.gpuPolicyError = "Couldn't change it — wrong password (Settings → General)."
-                self.logger("settings: GPU sharing change refused — wrong password")
-            case .failed:
-                model.gpuPolicy = before
-                model.gpuPolicyError = "Couldn't change it — Whisper ASR didn't accept the change."
-                self.logger("settings: GPU sharing change to \(p.rawValue) refused or unanswered")
-            }
-        }
+    private func requestInputMonitoring(automatic: Bool) {
+        guard let inputMonitoring else { return }
+        _ = inputMonitoring.request(automatic: automatic)
+        session?.permissions.refresh()                  // polls until it is allowed (the tap then installs)
+    }
+
+    private func refreshFnUsage() {
+        guard let model else { return }
+        let now = FnKeySetting.read()
+        if model.fnUsage != now { model.fnUsage = now }
     }
 
     /// Retry (55b, owner option B): re-send the kept audio / re-translate / re-paste with the CURRENT APP_URL and

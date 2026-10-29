@@ -36,6 +36,8 @@ struct Row<Control: View>: View {
     var title: String
     var hint: String? = nil
     var error: String? = nil
+    /// A neutral one-line note under the row (e.g. `Single keys work best as Hold to talk — mode changed.`).
+    var note: String? = nil
     var dimmed = false
     @ViewBuilder var control: Control
 
@@ -58,6 +60,10 @@ struct Row<Control: View>: View {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 11)).foregroundStyle(Theme.error.color)
                     .accessibilityLabel("Not saved: \(error)")
+            }
+            if let note, error == nil {
+                Label(note, systemImage: "info.circle")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
             }
         }
         .opacity(dimmed ? 0.55 : 1)
@@ -300,6 +306,7 @@ struct PermissionRowsCard: View {
     case .openMicrophoneSettings: actions.openPrivacy("Privacy_Microphone")
     case .openAccessibilitySettings: actions.openAccessibility()
     case .restart: actions.restart()
+    case .allowInputMonitoring: actions.requestInputMonitoring()
     }
 }
 
@@ -332,8 +339,10 @@ struct SettingsSwitch: ToggleStyle {
 
 /// #58a's segmented choice: segments sized to their own words (macOS's segmented Picker gives every segment the
 /// widest label's width, so "Only the translate key" pushed the control over the row's hint and out of the card —
-/// owner, GS-5). A group of buttons in one rounded track; the chosen one is a raised white pill. Each segment is a
-/// real button (Tab / Space with Full Keyboard Access), announces "selected", and the group has one label.
+/// owner, GS-5). One rounded track; the chosen segment is a raised white pill.
+/// Keyboard (#59 round, review of GS-5): the CONTROL is the one focus stop — Tab lands on it once (Full Keyboard
+/// Access on), ← / → change the choice (`SegmentedKeys`). The segments are plain views with a click gesture, not
+/// buttons, so Tab never stops on each segment as well. VoiceOver sees one pop-up with a value (the representation).
 struct SegmentedChoice<Value: Hashable>: View {
     var label: String
     var options: [(value: Value, title: String)]
@@ -345,39 +354,35 @@ struct SegmentedChoice<Value: Hashable>: View {
         HStack(spacing: 2) {
             ForEach(Array(options.enumerated()), id: \.offset) { _, o in
                 let on = o.value == selection
-                Button(action: { if !on { choose(o.value) } }) {
-                    Text(o.title)
-                        .font(.system(size: 12, weight: on ? .semibold : .regular))
-                        .lineLimit(1)
-                        .fixedSize()
-                        .padding(.horizontal, 9)
-                        .frame(height: 20)
-                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(on ? Theme.segmentOn.color : Color.clear)
-                            .shadow(color: .black.opacity(on ? 0.12 : 0), radius: 1, y: 0.5))
-                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(on ? Theme.chipBorder.color : Color.clear, lineWidth: 1))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(o.title)
-                .accessibilityAddTraits(on ? [.isSelected] : [])
+                Text(o.title)
+                    .font(.system(size: 12, weight: on ? .semibold : .regular))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 9)
+                    .frame(height: 20)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(on ? Theme.segmentOn.color : Color.clear)
+                        .shadow(color: .black.opacity(on ? 0.12 : 0), radius: 1, y: 0.5))
+                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(on ? Theme.chipBorder.color : Color.clear, lineWidth: 1))
+                    .contentShape(Rectangle())
+                    .onTapGesture { if enabled, !on { choose(o.value) } }
             }
         }
         .padding(2)
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.segmentTrack.color))
         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.chipBorder.color, lineWidth: 1))
         .fixedSize()
-        // Review S3: ← / → move the choice when the control has keyboard focus (Full Keyboard Access / Tab).
         .focusable(enabled)
         .onMoveCommand { dir in
-            guard enabled, let at = options.firstIndex(where: { $0.value == selection }) else { return }
-            let next = dir == .left ? at - 1 : dir == .right ? at + 1 : at
-            if next != at, options.indices.contains(next) { choose(options[next].value) }
+            guard enabled, dir == .left || dir == .right else { return }
+            let at = options.firstIndex(where: { $0.value == selection })
+            if let next = SegmentedKeys.next(from: at, count: options.count, forward: dir == .right) {
+                choose(options[next].value)
+            }
         }
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.5)
-        // VoiceOver sees one control with a value (a pop-up of the same choices), not three loose buttons.
         .accessibilityRepresentation {
             Picker(label, selection: Binding<Int>(
                 get: { options.firstIndex(where: { $0.value == selection }) ?? -1 },
@@ -386,5 +391,142 @@ struct SegmentedChoice<Value: Hashable>: View {
             }
             .disabled(!enabled)
         }
+    }
+}
+
+// MARK: #59 single key
+
+/// #59 sub-row inside a Shortcuts card row: amber (Input Monitoring off, 🌐 setting) with a button that never
+/// shrinks, text that wraps. Spec: margin 0 12 10, padding 8 10, radius 8, warn tint 7 % (dark 10 %), border 22 % (30 %).
+struct WarningSubRow: View {
+    var title: String
+    var detail: String
+    var button: String
+    var action: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 12)).foregroundStyle(Theme.warn.color)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.warn.color)
+                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .layoutPriority(1)
+            Spacer(minLength: 8)
+            Button(button, action: action).fixedSize()
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 10)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.warnTint.color))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.warnBorder.color, lineWidth: 1))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Warning: \(title). \(detail)")
+    }
+}
+
+/// 59c: `✓ macOS 🌐 key is set to Do Nothing · works on Apple keyboards` (11 pt secondary, ok tick).
+struct OkLine: View {
+    var text: String
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.ok.color)
+                .accessibilityHidden(true)
+            Text(text).font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The NSView the ▾ menu pops up under.
+final class MenuAnchorHolder {
+    weak var view: NSView? = nil
+    var targets: [MenuActionTarget] = []
+}
+
+struct MenuAnchor: NSViewRepresentable {
+    let holder: MenuAnchorHolder
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView(frame: .zero)
+        holder.view = v
+        return v
+    }
+    func updateNSView(_ nsView: NSView, context: Context) { holder.view = nsView }
+}
+
+@MainActor final class MenuActionTarget: NSObject {
+    let run: () -> Void
+    init(_ run: @escaping () -> Void) { self.run = run }
+    @objc func fire() { run() }
+}
+
+/// 59a variant A: the 26 × 26 ▾ button right of a shortcut field; opens an NSMenu built from `ShortcutMenu`
+/// (Record a Shortcut… · Single key: Right Command ⌘ · Fn / Globe 🌐 · Right Option ⌥ · Use Default ⌃⌥D). The key
+/// column is drawn with a right tab stop, as the menu bar's items are. Reachable by Tab + Space; VoiceOver: "Shortcut
+/// options", a menu button.
+struct ShortcutOptionsButton: View {
+    var name: TakeMode
+    var items: [ShortcutMenu.Item]
+    var perform: (ShortcutMenu.Action) -> Void
+    let holder = MenuAnchorHolder()
+
+    var body: some View {
+        Button(action: popUp) {
+            Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+                .frame(width: 26, height: 26)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.card.color))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.chipBorder.color, lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(MenuAnchor(holder: holder))
+        .help("Shortcut options")
+        .accessibilityLabel("Shortcut options")
+        .accessibilityHint("Opens a menu: record a shortcut, pick a single key, or use the default")
+    }
+
+    func popUp() {
+        guard let anchor = holder.view else { return }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        holder.targets = []
+        for item in items {
+            switch item {
+            case .separator:
+                menu.addItem(.separator())
+            case let .header(t):
+                if #available(macOS 14.0, *) { menu.addItem(.sectionHeader(title: t)) }
+                else { let h = NSMenuItem(title: t, action: nil, keyEquivalent: ""); h.isEnabled = false; menu.addItem(h) }
+            case let .action(title, key, checked, enabled, action, voiceOver):
+                let target = MenuActionTarget { perform(action) }
+                holder.targets.append(target)
+                let mi = NSMenuItem(title: title, action: #selector(MenuActionTarget.fire), keyEquivalent: "")
+                mi.target = target
+                mi.isEnabled = enabled
+                mi.state = checked ? .on : .off
+                if !key.isEmpty { mi.attributedTitle = MenuKeyColumn.title(title, key: key, enabled: enabled) }
+                mi.setAccessibilityLabel(voiceOver)
+                menu.addItem(mi)
+            }
+        }
+        let y = anchor.isFlipped ? anchor.bounds.height + 4 : -4
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: y), in: anchor)
+    }
+}
+
+/// A menu item title with text in the key-equivalent column (right tab stop; the system's secondary colour).
+@MainActor enum MenuKeyColumn {
+    static func title(_ text: String, key: String, enabled: Bool = true, width: CGFloat = 230) -> NSAttributedString {
+        let tab = NSMutableParagraphStyle()
+        tab.tabStops = [NSTextTab(textAlignment: .right, location: width)]
+        let font = NSFont.menuFont(ofSize: 0)
+        let t = NSMutableAttributedString(string: text, attributes: [
+            .font: font, .paragraphStyle: tab,
+            .foregroundColor: enabled ? NSColor.labelColor : NSColor.disabledControlTextColor])
+        t.append(NSAttributedString(string: "\t" + key, attributes: [.font: font, .paragraphStyle: tab,
+                                                                      .foregroundColor: NSColor.secondaryLabelColor]))
+        return t
     }
 }
