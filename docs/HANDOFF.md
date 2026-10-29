@@ -15,6 +15,32 @@
 
 ## Laptop results
 
+### L1b — P10 S0b: LFM3-Audio spike — **PARKED** (2026-10-29 19:40 +04, commit `<sha>`)
+Gate: "proceed no model is loaded in the vram" (owner, 29 Oct) · Verifies: laptop build · Live before/after: worker `ba3e605f8d17`/2026-10-28 22:51 and app `2bd7d595cdf6`/2026-10-29 08:57 unchanged; GPU 266 MiB before and after; LM Studio **0 loaded** before and after.
+
+**LFM3-Audio cannot be used through LM Studio: there is no audio input path.** Every audio shape is refused by the schema before inference (two independent runs, own request bodies, 0 chars on all):
+
+| route | result |
+|---|---|
+| `/v1/chat/completions` + `input_audio` (raw b64, data-URL, `audio_url`) | **400** — `content` objects must be `text` or `image_url` |
+| `/api/v1/chat` + `audio` / `input_audio` / `file` part | **400** `invalid_union` — expected `text` \| `image` |
+| `/v1/responses` + `input_audio` | **400** `invalid_request_error` |
+| `/v1/audio/transcriptions` (multipart) | **415** JSON only; route body = "Unexpected endpoint or method" |
+
+The model's own chat template does carry `<|audio|>`, but the runtime schema cannot pass audio to it (`/api/v0/models` types `lfm3-audio-2b` as **vlm**). **Audio-ignored control passed in the sense that no audio was ever heard**: the same endpoint without audio answers 200 with a 27-char echo of the prompt (`finish_reason: length`, `reasoning_content` empty) — a naive "200 + words" check would have called that a transcript.
+
+VRAM/load measured anyway (for the plan): **8192 ctx → 3,327 MiB peak (+3,061)**, **20480 → 3,483 MiB (+3,217)**, load 1.18–1.29 s; defaults echoed `flash_attention true`, `offload_kv_cache_to_gpu true`, `eval_batch_size 2048`, `parallel 4`, **128 K context → 4,849 MiB**. The owner's "~3.3 GB at 20k" is the total, not an extra option (+12,288 tokens = +156 MiB).
+
+Two rule-changing facts for the Mac: (1) native `/api/v1/chat` **rejects `ttl`** ("Unrecognized key(s)") — only the OpenAI layer takes it, so native calls rely on an explicit unload; (2) LM Studio **JIT-loads before validating** on the OpenAI path — an invalid body left a 128 K instance (4,853 MiB) loaded, unloaded by its `instance_id` (never by name). Also: a valid PNG is rejected by the **engine** ("image input is not supported — you may need to provide the mmproj"), so this box has **no multimodal projector** configured; images and audio both fail, and any future retry must fix the projector first.
+
+Decision settled: **LFM3-Audio parked** (the plan's own branch). Not built: the latency matrix (`measure.py`), identity/silence quality — vacuous with no route.
+
+Changed files: `qa/spikes/lfm3/{guard.py, route_probe.py, load_sweep.py, measure.py, clips.sh, README.md, replay/rejections.json}` (gitignored; force-added) · Checks: guard exit 0 before/after, refusal matrix ×2 runs, JIT-load containment, box-left-empty proof
+Checklist: P11/P10 row notes the park · checklist republish pending (Mac)
+Bugs filed: none · Laptop fixes: none outside `qa/spikes/`
+Open / needs owner: whether LFM3 should be explored later on a runtime that accepts audio (llama.cpp/mtmd class) or dropped for good; check whether `lfm3-audio-2b` has an mmproj configured in LM Studio
+For the Mac: **do not build `MR`'s LFM3 engine against LM Studio** — use `qa/spikes/lfm3/replay/rejections.json` as the expected refusals; English stays Turbo (and Parakeet GPU once S1a lands)
+
 ### L1 — P11 S0-L: Parakeet spike — PASSED (2026-10-29 18:55 +04, commit `ce1eb9d`)
 Gate: "Start now, in this order: 1. L1 — Parakeet v2 spike … nothing is acitive you may test the GPU" (owner, 29 Oct) · Verifies: laptop build (`qa/spikes/parakeet`), decision 4
 Live before/after: worker `ba3e605f8d17`/2026-10-28 22:51 (unchanged), app `2bd7d595cdf6`/2026-10-29 08:57 (unchanged); GPU 266 MiB idle at start and end; `/health` 200; Large-v3 unloaded again.
@@ -1908,8 +1934,8 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
     taken away. **Laptop: stop any local, unpushed L4+ work** (old P10 build, L2b, #57 screens) now, do not push it,
     and tell the owner what is there (`git status`, `git stash list`) so the Mac can reuse anything useful.
   - Status lines: `Mac: P8 Mac G1-S2 DONE 4d40304 → next G1-S4; P10/P11 app side (MW1…) after the owner's go` ·
-    `Laptop: L1 DONE ce1eb9d (decision 4 = cuda) → L1b (LFM3-Audio spike) running, then L3, L2`.
-  - LOCK qa/spikes/lfm3/** — laptop — L1b — since 2026-10-29 19:10 +04
+    `Laptop: L1 DONE ce1eb9d (decision 4 = cuda) · L1b DONE (LFM3 parked) → L3 (Wyoming spike) running, then L2`.
+  - LOCK qa/spikes/wyoming/** — laptop — L3 — since 2026-10-29 19:35 +04
 - **This Mac (main session), updated 23 Oct:** **P8 Mac part only — the Swift `Whisper Dictate` menu-bar app** (`dictate/mac/`, `make dictate`, host-helper `dictate_start/stop`, Dictation switch on This machine). **On hold until the owner says start.** Plus Mac ops (pulls, deploys, data recovery). Does not touch P3.8 files. Also owns the real-Mac checks under **"For the Mac agent"** at the top of this file (the native worker's `text_model` block and `POST /text/context` have never run on a real Mac).
 - **P3.8 session (other agent, 23 Oct):** P3.8 S1–S7 (vocabulary, quiet speech, search, link import, Clean up + text model, line editing, semantic search). The P8 Linux part goes to whoever the owner assigns.
 - **Home laptop (Linux, RTX 4070), separate Claude session — historical (22 Oct; P7 is done, the current split is the
