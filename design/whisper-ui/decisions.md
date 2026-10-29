@@ -683,3 +683,8 @@ APP_URL or PASSWORD while the last take failed with its audio kept, the pill rea
 last take?" with **Retry** (option B semantics: current URL/password, take's language/mode/target frozen). (B) The
 menu-bar menu shows **"Retry Last Take"** while a failed take with kept audio exists (gone once retried, cancelled or
 replaced by a new take).
+
+**Owner, 29 Oct — conversation proxy (`MP`, :10320) supports both HA Local LLMs OpenAI backends.** 'Conversations'
+(`/v1/chat/completions`, measured in L3) **and** 'Responses' (`/v1/responses`, incl. streaming, tool calls and
+`previous_response_id`), "just to be on the safe side". Recommended HA setting stays 'Conversations'. Both are
+must-pass tests in `MP` (fake LM Studio) and L7 (laptop's LM Studio).

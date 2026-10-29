@@ -737,7 +737,7 @@ The result table goes into HANDOFF and decides the engine of the English listene
 > `GET /v1/models` and `POST /v1/chat/completions`. It offers whatever `/v1/models` returns, so the proxy must list
 > LM Studio's real models there. It retries a chat call up to 3 times, so the proxy must answer fast and be safe
 > to call twice. These two are the must-pass tests; the other routes above stay per the owner's decision.
-> HA config: `http://<laptop>:10320/v1`, "Selected LLM APIs" = `Assist`. Supported backends: 'Conversations' (measured) and 'Responses' (`/v1/responses`, passed through, not yet measured). Not supported: Llama.cpp, Llama.cpp Server, text-generation-webui, Ollama, Anthropic 'Messages'.
+> HA config: `http://<laptop>:10320/v1`, "Selected LLM APIs" = `Assist`. Supported backends (owner, 29 Oct: **both**, to be on the safe side): 'Conversations' (`/v1/chat/completions`, measured) and 'Responses' (`/v1/responses`: streaming, tool calls and `previous_response_id` follow-ups passed through unchanged; retry-safe; `MP` tests it with a fake LM Studio, the laptop verifies it in L7). Not supported: Llama.cpp, Llama.cpp Server, text-generation-webui, Ollama, Anthropic 'Messages'.
 > **Proxy on both platforms (owner, 29 Oct: must work on Mac and Linux).** It lives in the shared app container, so
 > it is the same code on both. Per-OS points, each with a test: (1) **reaching LM Studio** — the app already uses
 > `host.docker.internal` (compose `extra_hosts: host-gateway`), which works on Docker Desktop (Mac) and on Linux; on
