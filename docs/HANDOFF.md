@@ -2191,7 +2191,7 @@ CURRENT screenshots** of the GTK Shortcuts, Recording, Connection, Paste pages, 
    `dictate/testdata/single-keys.json` (add RightCtrl; Fn refused gracefully when not seen).
 Verify on KDE: dbusmenu key column, live timer in an open tray menu, Right Super vs the launcher, Fn on this keyboard.
 
-### Translate into English — text model first, Large-v3 backup (2026-10-30, BUILT, deploying)
+### Translate into English — text model first, Large-v3 backup (2026-10-30, LIVE on the Mac, **OWNER-VERIFIED** 30 Oct)
 - `/v1/audio/translations` (dictation translate key, Mac + Linux, clients unchanged): transcribe → English passes through → Wording text model (never cloud, D3) with a length-scaled deadline (30 s + 0.05 s/char, max 90 s) and guards → Whisper Large-v3 backup (hidden child job, runs next) → 409 if Large-v3 missing. One History row per take (English + `source_text`); Turbo never translates.
 - Checks: make test 1513 passed; qa-engineer PASS (E2E on an isolated instance with real recordings; 4 bugs fixed); code-reviewer committable ×2. Follow-ups queued: retention sweep vs held audio, auto clean-up on the source transcript, restart orphan, docs wording.
 - **LAPTOP REQUIRED:** redeploy the laptop app after pulling (`docker compose up -d --build app`), then Meta+Alt+T on Arabic speech pastes English.
