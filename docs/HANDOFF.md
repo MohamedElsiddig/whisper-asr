@@ -2166,6 +2166,15 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 
 ## Mac results
 
+### MW1 — P10 S1: Wyoming protocol core + Whisper engine (2026-10-30, BUILT, not wired into the app yet)
+- `app/src/whisper_app/{wyoming.py, utterance.py, wyoming_server.py}`: capped framing (header/data/payload, refused
+  without allocating), allowlist deny = zero bytes, 30 s stream cut, 8–48 kHz/stereo → 16 kHz mono, silence gate,
+  live-gate with bounded wait, per-peer deny log limiter, no temp-file leaks, no transcript text in logs.
+- Checks: make test 1568 passed / 1 skipped; QA PASS (real 62 s recording end to end at 16/48 kHz; 128/128 Wyoming tests
+  ×3); code-reviewer clean. `wyoming==1.10.2` added to test deps only.
+- Next (Mac): MW2 (listeners/API/publish/History, one listener table stt|tts), then MT (Paradee EN + LFM3 AR TTS).
+  LAPTOP L4 (live listeners) waits for MW2.
+
 ### For the laptop (30 Oct): GTK parity — what to build, in order (owner rule: Linux gets every Mac dictation feature)
 Source of truth: `docs/DICTATION-PARITY.md` (verified gap table) + approved designs. **Before building, capture real
 CURRENT screenshots** of the GTK Shortcuts, Recording, Connection, Paste pages, the tray and the pill (owner, #62).

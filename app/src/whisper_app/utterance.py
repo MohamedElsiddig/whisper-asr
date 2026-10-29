@@ -1,0 +1,325 @@
+"""One short utterance -> text (P10 S1, docs/WYOMING-PLAN.md §3.4): the engine behind a Wyoming listener.
+
+Mirrors the Live path (`live.LiveManager._transcribe_window`, not refactored): the worker is used through its
+WorkerGate as *live* (never waits behind a batch chunk in flight -> LiveBusy), a silent utterance never reaches the
+worker, and the result goes through the same segment cleaning and filler rules. There is no language detection:
+`auto` without a language hint sends no language and no prompt (Whisper decides, and a Latin-only prompt cannot
+push it into translating).
+
+One deadline (`timeout_sec`) covers the whole request: the temp file, the worker choice (probe + gate) and the
+call. The temp file is removed even when the request is cancelled mid-write (listener stopped).
+
+Engines share one small interface (`Engine.transcribe(EngineRequest) -> EngineResult`); Whisper is the only one
+in this stage (Parakeet / LFM3-Audio come later behind the same protocol).
+
+Never logs the text, the prompt or a worker's error message.
+"""
+import asyncio
+import logging
+import os
+import re
+import time
+from dataclasses import dataclass
+from typing import Protocol
+
+import numpy as np
+
+from .audio import SAMPLE_RATE
+from .channels import span_silent
+from .fillers import apply_filters
+from .ids import ulid
+from .models import worker_id_for
+from .rules import clean_segments
+from .vocabulary import BUDGET_CHARS, build_prompt
+from .worker_client import (WorkerAuthError, WorkerBusy, WorkerError, WorkerModelMissing, WorkerModelNotInstalled,
+                            WorkerOffline, WorkerTimeout)
+from .workers import LiveBusy
+from .wyoming import ERROR_TEXT
+
+log = logging.getLogger(__name__)
+
+MAX_UTTERANCE_SEC = 30
+MIN_UTTERANCE_SEC = 0.3
+ENGINE_TIMEOUT_SEC = 20
+CONVERT_TIMEOUT_SEC = 10
+MIN_RATE, MAX_RATE = 8000, 48000
+
+ENGINE_CODES = ("offline", "busy", "model_missing", "timeout", "error", "bad_format")
+# Probe statuses that rule a worker out; `busy` is not one (the native worker reports busy while any call runs,
+# so the gate decides: a batch chunk in flight -> skip, another live call -> wait).
+UNUSABLE = ("offline", "auth_failed", "model_missing")
+
+
+class EngineError(Exception):
+    """A failed utterance. `.code` is the Wyoming `error` code; `.message` its fixed sentence from
+    wyoming.ERROR_TEXT (never worker text)."""
+
+    def __init__(self, code: str):
+        if code not in ENGINE_CODES:
+            code = "error"
+        super().__init__(code)
+        self.code = code
+        self.message = ERROR_TEXT[code]
+
+
+@dataclass
+class AudioFormat:
+    rate: int
+    width: int
+    channels: int
+
+    @property
+    def bytes_per_sec(self) -> int:
+        return self.rate * self.width * self.channels
+
+    @property
+    def max_bytes(self) -> int:
+        """Bytes in MAX_UTTERANCE_SEC of this format, whole frames only."""
+        return MAX_UTTERANCE_SEC * self.bytes_per_sec
+
+    def check(self) -> "AudioFormat":
+        ok = all(isinstance(v, int) and not isinstance(v, bool) for v in (self.rate, self.width, self.channels)) \
+            and self.width == 2 and self.channels in (1, 2) and MIN_RATE <= self.rate <= MAX_RATE
+        if not ok:
+            raise EngineError("bad_format")
+        return self
+
+
+@dataclass
+class EngineRequest:
+    pcm: np.ndarray                  # 16 kHz mono float32
+    language: str | None             # "en" / "ar", None = Whisper decides
+    model: str = "turbo"             # model key: "turbo" | "large-v3"
+    worker_id: str | None = None     # None = the default worker
+    vocabulary: bool = True
+
+
+@dataclass
+class EngineResult:
+    text: str
+    language: str | None
+    engine: str = "whisper"
+    model: str | None = None
+    worker_id: str | None = None
+    worker_name: str | None = None
+    fallback_from: str | None = None  # the worker asked for, when another one answered
+    audio_sec: float = 0.0
+    latency_ms: int = 0
+    silent: bool = False
+
+
+class Engine(Protocol):
+    async def transcribe(self, req: EngineRequest) -> EngineResult: ...
+
+
+# ---------------------------------------------------------------- audio
+async def to_mono16k(raw: bytes, fmt: AudioFormat) -> np.ndarray:
+    """s16le PCM of `fmt` -> 16 kHz mono float32. 16000/2/1 is a numpy cast; anything else goes through ffmpeg
+    (in the image), which downmixes and resamples."""
+    fmt.check()
+    frame = fmt.width * fmt.channels
+    raw = raw[:len(raw) - len(raw) % frame]
+    if not raw:
+        return np.zeros(0, dtype=np.float32)
+    if (fmt.rate, fmt.channels) == (SAMPLE_RATE, 1):
+        return np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-f", "s16le", "-ar", str(fmt.rate),
+        "-ac", str(fmt.channels), "-i", "pipe:0", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "f32le", "pipe:1",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(raw), CONVERT_TIMEOUT_SEC)
+    except asyncio.TimeoutError:
+        raise EngineError("error") from None
+    finally:
+        if proc.returncode is None:              # timed out or cancelled: never leave ffmpeg running
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            await asyncio.shield(proc.wait())
+    if proc.returncode != 0:
+        log.warning("wyoming: audio conversion failed (ffmpeg exit %s)", proc.returncode)
+        raise EngineError("error")
+    out = out[:len(out) - len(out) % 4]
+    return np.frombuffer(out, dtype="<f4").copy()
+
+
+def rms_seconds(a: np.ndarray) -> np.ndarray:
+    """1-s RMS windows (the last partial second included), as live._rms_seconds."""
+    n = -(-len(a) // SAMPLE_RATE)
+    out = np.zeros(n, dtype=np.float32)
+    for i in range(n):
+        blk = a[i * SAMPLE_RATE:(i + 1) * SAMPLE_RATE]
+        out[i] = float(np.sqrt(np.mean(blk.astype(np.float64) ** 2))) if blk.size else 0.0
+    return out
+
+
+# ---------------------------------------------------------------- Whisper
+class WhisperEngine:
+    """Whisper on the app's workers (native MLX or the CUDA worker), one live call per utterance."""
+
+    def __init__(self, pool, settings_fn, vocabulary, tmp_dir: str, *, timeout_sec: float = ENGINE_TIMEOUT_SEC):
+        self.pool = pool                 # workers.WorkerPool
+        self.settings_fn = settings_fn   # -> runtime settings (filler_filter, filler_call_rule)
+        self.vocabulary = vocabulary     # vocabulary.Vocabulary | None
+        self.tmp_dir = tmp_dir
+        self.timeout_sec = timeout_sec
+
+    async def transcribe(self, req: EngineRequest) -> EngineResult:
+        t0 = time.monotonic()
+        pcm = np.asarray(req.pcm, dtype=np.float32)[:MAX_UTTERANCE_SEC * SAMPLE_RATE]
+        dur = len(pcm) / SAMPLE_RATE
+        rms = rms_seconds(pcm)
+        if dur < MIN_UTTERANCE_SEC or span_silent(rms, 0.0, dur):
+            return EngineResult(text="", language=req.language, model=req.model, audio_sec=round(dur, 3),
+                                latency_ms=self._ms(t0), silent=True)
+        path = os.path.join(self.tmp_dir, f"wy-{ulid()}.f32")
+        prompt = self._prompt(req)
+        write = asyncio.ensure_future(asyncio.to_thread(self._write, path, pcm))
+        try:
+            async with asyncio.timeout(self.timeout_sec):
+                try:
+                    await asyncio.shield(write)      # a cancel here leaves the thread writing: see _cleanup
+                except OSError as e:                 # disk full, tmp dir gone, ...: callers only see EngineError
+                    raise EngineError("error") from e
+                row, gate, fallback_from = await self._acquire(req.worker_id)
+                try:
+                    out = await self._call(row, path, req, prompt, dur)
+                finally:
+                    gate.release()
+        except TimeoutError as e:
+            raise EngineError("timeout") from e
+        finally:
+            self._cleanup(write, path)
+        text = self._text(list(out.get("segments") or []), dur, rms)
+        echo = bool(text) and is_prompt_echo(text, prompt)
+        if echo:
+            text = ""
+        language = req.language or (out.get("language") if isinstance(out.get("language"), str) else None)
+        return EngineResult(text=text, language=language, model=req.model, worker_id=row["id"],
+                            worker_name=row["name"], fallback_from=fallback_from, audio_sec=round(dur, 3),
+                            latency_ms=self._ms(t0), silent=echo)
+
+    def _cleanup(self, write: asyncio.Future, path: str) -> None:
+        """Remove the temp file now, or, while the write thread still runs (cancelled mid-write), as soon as it
+        ends. Synchronous, so a cancellation cannot interrupt it."""
+        if write.done():
+            if not write.cancelled():
+                write.exception()                    # retrieved (already raised to the caller if it failed)
+            self._remove(path)
+            return
+
+        def done(f: asyncio.Future) -> None:
+            if not f.cancelled():
+                f.exception()
+            self._remove(path)
+
+        write.add_done_callback(done)
+
+    # --- worker choice (as WorkerPool.pick, but live: never waits behind a batch chunk) ---
+    def _candidates(self, worker_id: str | None) -> list:
+        target = self.pool.target(worker_id)
+        if target is None:
+            return []
+        rows = [target]
+        if self.pool.store.routing()["fallback"] == "next_ready":
+            rows += [r for r in self.pool.store.rows() if r["enabled"] and r["id"] != target["id"]]
+        return rows
+
+    async def _acquire(self, worker_id: str | None):
+        """(row, gate, fallback_from) with the gate held as live. A row is skipped when its gate holds a batch
+        chunk or its probe says offline / auth_failed / model_missing; a probe `busy` is usable (the gate waits
+        behind another live call, within the request's deadline). No usable row -> offline; rows exist but all
+        are busy with a batch chunk -> busy (immediately, no waiting)."""
+        rows = self._candidates(worker_id)
+        if not rows:
+            raise EngineError("offline")
+        target, busy = rows[0], False
+        for row in rows:
+            gate = self.pool.gate(row["id"])
+            if gate.busy_with_batch:
+                busy = True
+                continue
+            if (await self.pool.probe(row))["status"] in UNUSABLE:
+                continue
+            try:
+                await gate.acquire_live()
+            except LiveBusy:
+                busy = True
+                continue
+            if row["id"] != target["id"]:
+                log.info("wyoming: %s unavailable, using %s", target["name"], row["name"])
+            return row, gate, (target["id"] if row["id"] != target["id"] else None)
+        raise EngineError("busy" if busy else "offline")
+
+    def _prompt(self, req: EngineRequest) -> str:
+        """No language (auto without a hint) -> no prompt. Otherwise the owner's vocabulary terms, composed as Live
+        and jobs do (vocabulary.plan): the Arabic lead-in is decided on the user's prompt alone, which a listener
+        does not have, so an empty prompt with Latin-only terms gets no lead-in."""
+        if not req.language:
+            return ""
+        terms, budget = [], BUDGET_CHARS
+        if req.vocabulary and self.vocabulary is not None:
+            terms, budget = self.vocabulary.terms(), self.vocabulary.budget()
+        return build_prompt("", terms, req.language, budget)[0]
+
+    async def _call(self, row, path: str, req: EngineRequest, prompt: str, dur: float) -> dict:
+        """One worker call; the caller's deadline (`timeout_sec`) bounds it."""
+        client = self.pool.client(row)
+        try:
+            out = await client.transcribe(path, req.language, prompt, dur, model=worker_id_for(row, req.model))
+        except WorkerTimeout as e:
+            raise EngineError("timeout") from e
+        except (WorkerOffline, WorkerAuthError, WorkerModelMissing) as e:
+            self.pool.mark(row["id"], "auth_failed" if isinstance(e, WorkerAuthError) else
+                           "model_missing" if isinstance(e, WorkerModelMissing) else "offline", str(e))
+            raise EngineError("offline") from e
+        except WorkerBusy as e:
+            raise EngineError("busy") from e
+        except WorkerModelNotInstalled as e:
+            raise EngineError("model_missing") from e
+        except WorkerError as e:
+            raise EngineError("error") from e
+        return out if isinstance(out, dict) else {}
+
+    def _text(self, raw: list[dict], dur: float, rms: np.ndarray) -> str:
+        segs = clean_segments(sorted(raw, key=lambda x: float(x["start"])), max_end=dur)
+        st = self.settings_fn()
+        flagged = apply_filters(segs, chunk_end=None, rms=rms, stereo=False,
+                                filler_on=bool(st.get("filler_filter", True)),
+                                call_rule_on=bool(st.get("filler_call_rule", True)))
+        return " ".join(x["text"].strip() for x in flagged if not x["filtered"] and x["text"].strip()).strip()
+
+    @staticmethod
+    def _write(path: str, a: np.ndarray) -> None:
+        a.astype("<f4").tofile(path)
+
+    @staticmethod
+    def _remove(path: str) -> None:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+
+    @staticmethod
+    def _ms(t0: float) -> int:
+        return round((time.monotonic() - t0) * 1000)
+
+
+_WORDS_RE = re.compile(r"[^\w]+", re.UNICODE)
+
+
+def _norm(s: str) -> str:
+    return " ".join(_WORDS_RE.sub(" ", s.casefold()).split())
+
+
+def is_prompt_echo(text: str, prompt: str) -> bool:
+    """Whisper sometimes answers a short or quiet utterance with its prompt (or a piece of it). True when the
+    cleaned text, case-insensitive and ignoring punctuation, equals the prompt or is a whole-word run inside it."""
+    t, p = _norm(text), _norm(prompt or "")
+    return bool(t) and bool(p) and f" {t} " in f" {p} "
+
+
+__all__ = ["MAX_UTTERANCE_SEC", "MIN_UTTERANCE_SEC", "ENGINE_TIMEOUT_SEC", "EngineError", "AudioFormat",
+           "EngineRequest", "EngineResult", "Engine", "to_mono16k", "WhisperEngine", "is_prompt_echo"]
