@@ -96,6 +96,11 @@ Placeholders used everywhere (never write real values in the repo):
 
 ---
 
+> **NEVER force-push (owner rule; incident 29 Oct ~19:50).** A laptop force-push that rewrote its own L1b commits to
+> drop a `.pyc` erased the Mac's GPU-sharing commit (70fa2f2) from GitHub; the Mac restored it as 59a2219. To fix
+> something already pushed, add a NEW commit (e.g. `git rm --cached` + commit). Always `git fetch` and rebase on
+> origin/main before pushing; if a rewrite ever seems necessary, stop and ask the owner first.
+
 ## 1. Roles on the laptop
 
 | Agent | Does on the laptop | Edits? |
