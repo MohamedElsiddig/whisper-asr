@@ -15,6 +15,10 @@
 
 ## Laptop results
 
+### P8 Linux dictation — hold-to-talk OWNER-VERIFIED (2026-10-29 22:30 +04)
+Owner, verbatim: *"I tested the hold to talk in the Linux laptop and everything is working fine as expected … (This text I wrote is dictated and is working fine)"* — i.e. the message itself was dictated with the feature. Closes the last open owner test on the Linux side: `f027aa1` made every take end ready for the next press, a chord change apply without restart, and a missed key-up unable to wedge the latch; the mini app survives mode switches (`8d7badd`), and the Settings window and tray icons are owner-approved.
+Nothing else changed by this entry (docs + checklist only, no code, no deploy). Mac Swift app remains the other session's half.
+
 ### L2 — P11 S1a: CUDA Parakeet engine — PASSED (2026-10-29 21:40 +04, commit `9e2a42a`)
 Gate: "do #1 and #2 and push after you finish" + "proceed with the window nothing is using the vram" (owner, 29 Oct) · Verifies: laptop build · Live before: worker `ba3e605f8d17`/2026-10-28 22:51 · **Live after: worker `b68905fefac7`/2026-10-29 21:17:41**, app `2bd7d595cdf6` unchanged.
 
