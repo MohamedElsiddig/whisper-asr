@@ -431,6 +431,10 @@ measured. Whisper **Large-v3 about 3.1 GB**. Turbo about 2.2 GB (P7). The card h
 - **Mac, Docker Desktop:** connections arrive from the VM gateway (**`192.168.65.1`** in many reports). The caller's
   IP is **not preserved**, and there is no official fix. There are also reports that publishing on a specific host IP
   misbehaves. S0 measures both.
+  - **Measured on the Mac (29 Oct, owner's HA over Tailscale):** a listener published on the Mac's Tailscale address
+    (`-p <tailscale-ip>:10310:10310`) worked, and HA added it ("Whisper EN (spike)"). But every connection, HA's
+    included, was logged as **`192.168.65.1`** (Docker Desktop's gateway): the caller's address is **not** visible on the
+    Mac. The amber warning stays; on the Mac the allowlist can't protect a listener. Linux sees the real caller (L3).
   - The app detects a gateway-looking peer and shows amber: "This Mac can't see who is connecting (Docker Desktop
     hides the caller's address). The allowlist can't protect this port."
   - The ways out (decision 4):
