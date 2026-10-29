@@ -1853,14 +1853,43 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 5. Model auto-detect plan: new Mac without LM Studio downloads to `~/Library/Application Support/Whisper ASR/models`; Linux + NVIDIA runs everything in Docker and reuses the existing 1.6 GB `worker/cuda/models/` cache (no `whisper-models` volume — see "P7 merge audit").
 
 ## Who works on what
+- **RE-SPLIT, owner rule 29 Oct (verbatim): "whatever you can do here do it, that's the new rule; anything that
+  requires the laptop agent then make it clear."** This supersedes every earlier "laptop builds …" line below and in
+  the blocks further down (e.g. G2-S0's "the laptop's L6 is unblocked", "P10 build on the laptop", "P11 S2 to the
+  laptop", "laptop builds the shared web screens"). Full stage list: `docs/LAPTOP-GUIDE.md` (rewritten 29 Oct).
+  - **MAC builds (all app-side and web code, tested in Docker with fakes, plus the Mac's own LM Studio where useful):**
+    `MW1` Wyoming protocol core + Whisper engine · `MW2` listeners, API, publish, History · `MW3` UI network switch app
+    side **and** the helper action `wyoming_network` (both branches) + its `sh` tests · `MG` Smart GPU sharing base
+    (`docs/GPU-SHARING-PLAN.md`) and `MW4` its Wyoming use · `MP` LM Studio conversation proxy · `MR` Parakeet/LFM3
+    app routing (P11 S2 + S6) and the LFM3-Audio engine module (old L2b) · `MU56` #56 Connections card + 56m tab merge +
+    proxy card · `MU57` #57 screens · `MD` Linux `dictate_core.py` logic (Retry option B, clean-up client), headless ·
+    P11 S1b (Mac MLX engine) and P8 Mac as before.
+  - **LAPTOP REQUIRED (only what needs the 8 GB NVIDIA card, the CUDA image, the laptop's LM Studio, the real LAN/HA
+    Pi or the KDE desktop):** L1 Parakeet spike · L1b LFM3-Audio spike (VRAM on the 8 GB card) · L3 Wyoming spike (real
+    LAN peer IP, free ports, swap cost, HA plugin endpoints, LM Studio from the bridge) · L2 CUDA Parakeet engine in
+    `worker/cuda/` (image build + recreate) · then one short **verification stage** per Mac feature (pull → deploy →
+    run the Mac's check script → results): L4 `MW1+MW2`, L5 `MW3`, L6 `MG+MW4` (real swap cost/Smart), L7 `MP`, L8
+    `MR` (+ the Parakeet vs LFM3 vs Turbo comparison), L9 `MU56+MU57` (live Linux view + captures), L10 `MD` + the GTK
+    Settings/tray wiring and desktop checks (portal, tray, Plasma light/dark) · L11 E2E + HA cut-over with the owner.
+  - **Handshake:** the Mac pushes a `## Ready for laptop verification` entry (`RV-<n>`, exact deploy + check commands)
+    per stage; the laptop **never rewrites Mac-built code** — it files `## Bugs for the Mac` (`BUG-<n>`), or makes a
+    small laptop-specific fix only after announcing it (LOCK + `Laptop fix` line). Gates, LOCKs, sanitize scan, results
+    block: guide sections 0, 2, 4, 5.
+  - **Nothing from the laptop has been pushed since the guide was written (checked 29 Oct)**, so no pushed work is
+    taken away. **Laptop: stop any local, unpushed L4+ work** (old P10 build, L2b, #57 screens) now, do not push it,
+    and tell the owner what is there (`git status`, `git stash list`) so the Mac can reuse anything useful.
+  - Status lines: `Mac: P8 Mac G1-S2 DONE 4d40304 → next G1-S4; P10/P11 app side (MW1…) after the owner's go` ·
+    `Laptop: — → next L1 (waiting on owner "start L1" + GPU window), then L1b, L3, L2`.
 - **This Mac (main session), updated 23 Oct:** **P8 Mac part only — the Swift `Whisper Dictate` menu-bar app** (`dictate/mac/`, `make dictate`, host-helper `dictate_start/stop`, Dictation switch on This machine). **On hold until the owner says start.** Plus Mac ops (pulls, deploys, data recovery). Does not touch P3.8 files. Also owns the real-Mac checks under **"For the Mac agent"** at the top of this file (the native worker's `text_model` block and `POST /text/context` have never run on a real Mac).
 - **P3.8 session (other agent, 23 Oct):** P3.8 S1–S7 (vocabulary, quiet speech, search, link import, Clean up + text model, line editing, semantic search). The P8 Linux part goes to whoever the owner assigns.
-- **Home laptop (Linux, RTX 4070), separate Claude session:** **P7 only** (owner chose the recommendation, 2026-10-22): Linux + NVIDIA detection in `make up`, the model cache, the laptop as a worker for the Mac, and the "Start GPU worker" action of the host helper on Linux. **Start from "P7 merge audit" above — the audit is done, the code is not.**
+- **Home laptop (Linux, RTX 4070), separate Claude session — historical (22 Oct; P7 is done, the current split is the
+  RE-SPLIT bullet above):** **P7 only** (owner chose the recommendation, 2026-10-22): Linux + NVIDIA detection in `make up`, the model cache, the laptop as a worker for the Mac, and the "Start GPU worker" action of the host helper on Linux. **Start from "P7 merge audit" above — the audit is done, the code is not.**
   - **The CUDA worker is already built and running** (2026-10-22): container `whisper-asr-api`, image `whisper-asr-api:local`, `0.0.0.0:9000`, model `large-v3-turbo` cuda/fp16, keyless, `restart: unless-stopped`, healthy. Measured 14.5–27× realtime on Arabic; Hermes Agent already uses it as its STT. Source: **`worker/cuda/` in this repo** (verified byte-identical to the origin). **Do not write a second worker image.**
   - **The `homelab` copy is frozen**: `homelab/docker/whisper-asr-api` still holds the only uncommitted dashboard work, but everything is already here. Do not edit it, do not "sync" from it, and never copy it back — it is unsanitised (real hostname + IPs).
   - **P7 is therefore Linux app support, not worker work:** the base image (`whisper-asr:cuda`) must become buildable (C7), the app must build without buildx (C8/2b), portable `sed` + fail-loudly in `make init` (C1), a Linux branch in `worker/setup.sh up` (C4), `APP_HOST_PORT` (C3), a parameterised vendored compose (C5), and the real `start_gpu` (C6). Details: "P7 merge audit" and CONSOLIDATION §4/§7.
 - **#52 Structure pass (UI), owner-approved 27 Oct, build goes to the other agent:** decisions in `design/whisper-ui/decisions.md` → "#52 — Structure pass" (52a–52f, read the owner's notes per row, they override the spec), spec `design/whisper-ui/mockups/p52-structure.md`, sheet `p52-structure.html`, prototypes `design/whisper-ui/changes/52*-*.js`. Owner rules: **the KPI dashboard cards (Status · Throughput · Model memory · Audio processed) + runtime line are never removed or collapsed** (stay on Transcribe and on the transcript page, phone too; 52f-f2 rejected); the top-bar model pill + `Unload` stay as they are; Record is the main button; Worker column dropped from History; phone transcript tabs scroll in one row; old `#/search`, `#/compare/{id}`, `#/cleanup/{id}` links redirect. Suggested order: 52e → 52f → 52d → 52a+52b+52c in one stage. Review PNGs are not in git (`review-out/` is ignored): re-run `design/whisper-ui/tools/p52-review.cjs` in Docker to regenerate them. The Mac session does not touch `web/` for this.
-- **For the laptop (Linux) session — new Whisper Dictate icon, owner-approved 29 Oct (#55a):** the owner rejected the
+- **DONE (owner verified the tray icon and the GTK Settings window on the laptop, 29 Oct, 340576d) — kept as
+  reference.** **For the laptop (Linux) session — new Whisper Dictate icon, owner-approved 29 Oct (#55a):** the owner rejected the
   microphone icon and approved **direction 1 · Voice bars** (the console's own 5-bar brand mark) for the Mac menu bar
   **and asked for the same icon on the Linux tray**. Sources (18×18, single colour `currentColor`, 0.5 pt grid):
   `design/whisper-ui/mockups/p55-icons/bars/{idle,recording,transcribing,translating,error,offline}.svg`; sheets
@@ -1876,7 +1905,8 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
   3. Keep the console brand mark as it is (it already is the bars). Reinstall (`dictate-install.sh`) so the installed
      icons match, verify the tray in a light and a dark Plasma panel, then commit + push (sanitized).
   The rest of #55 (menu, pill, permissions, Mac Dictation card) is Mac-only; all of #55 is approved (29 Oct).
-- **For the laptop (Linux) session — new GTK Settings window, owner-approved 29 Oct (#55c-gtk, "L1 revised"):** replace
+- **DONE (owner: "it looks fine", 29 Oct) — kept as reference.** **For the laptop (Linux) session — new GTK Settings
+  window, owner-approved 29 Oct (#55c-gtk, "L1 revised"):** replace
   today's one-column Settings in `dictate/linux/whisper-dictate` with a `Gtk.Stack` + `Gtk.StackSidebar` window
   (Connection · Shortcuts · Language & Model · Recording · Paste · Access, `!` on Access when the paste grant or hold
   access is missing), a rounded **status card** at the top of every page (running · connected · model · latency ·
@@ -1900,6 +1930,31 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
   please don't change the four shared files above in that batch; if one must change, say so in HANDOFF first.
   `dictate.conf` stays one format: Linux keeps unknown keys on save (it already does), so the Mac-only keys
   `MIC_DEVICE`, `RESTORE_CLIPBOARD`, `LAUNCH_AT_LOGIN` never break the Linux app.
+  **Boundary from 29 Oct (re-split):** the Mac also owns `app/**`, `web/**`, `worker/host-helper.sh` (both branches) +
+  `worker/test_host_helper.sh`, `deploy/compose.wyoming.yml`, `qa/**` outside `qa/spikes/` (incl. `qa/laptop/verify-*.sh`)
+  and `dictate/linux/dictate_core.py` + its tests. The laptop edits only `worker/cuda/**` (L2), `qa/spikes/**`, the
+  GTK/tray parts of `dictate/linux/whisper-dictate` (L10), its HANDOFF blocks and its checklist rows.
+## Owner changes 29 Oct (evening) — read before L6/L10 and before touching dictate/linux
+- **Dictation clean-up moves into P8** (was P8.1): after transcription the text model cleans the text before paste.
+  The **Smart GPU sharing (auto-unload) logic is built by the Mac session as the shared app-side base** (`MG`: one
+  module + API in `app/src/whisper_app/`, plan in `docs/GPU-SHARING-PLAN.md`). **Under the re-split the Mac also builds
+  Smart for Wyoming on top of it (`MW4`)**; the laptop only verifies it live on the 8 GB card (guide L6: real swap
+  cost, never unloading while LM Studio generates). There is one base, never a second one.
+- **Linux dictation: Retry uses the current APP_URL/PASSWORD** (owner option B, same as the Mac): re-read
+  `dictate.conf` at retry time; the take's language/mode/translate target stay frozen; refused/missing config keeps the
+  loaded settings. **Mac builds it** in `dictate/linux/dictate_core.py` (`MD`, headless tests + shared vectors in
+  `dictate/testdata/`); the laptop checks it on the desktop in L10.
+- **Linux dictation clean-up client:** the client logic (calling the clean-up base) is **Mac-built** in
+  `dictate_core.py` (`MD`); **LAPTOP REQUIRED** is only the GTK Settings toggle + tray wiring in `whisper-dictate`
+  and the desktop checks (portal paste, Plasma light/dark), guide L10, once the Mac's Settings mockup is approved —
+  designs come from the Mac.
+
+## Ready for laptop verification
+(The Mac adds `RV-<n>` entries here, newest first, format in `docs/LAPTOP-GUIDE.md` section 5. None yet.)
+
+## Bugs for the Mac
+(The laptop adds `BUG-<n>` entries here, newest first, format in `docs/LAPTOP-GUIDE.md` section 5. None yet.)
+
 ## Mac results
 
 ### G1-S2 — PASSED (29 Oct) — Mac device layer (`dictate/mac/Sources/DictateDevices`)
@@ -1923,18 +1978,23 @@ The host helper now starts at login through a LaunchAgent (`local.whisper-asr.he
 "Whisper Dictate Local" identity so the Documents grant survives rebuilds). Needed because launchd cannot run a
 script under ~/Documents directly (TCC, EX_CONFIG). Live: owner clicked Allow; one helper (child of the launcher),
 pidfile = lock, app sees it online. Tests: launcher 27, rehearsal 56, installer 93 (Docker 90), e2e 42 (41),
-host-helper 94, make test 1194. **`worker/host-helper.sh` is pushed — the laptop's L6 (`wyoming_network` action) is
-unblocked**; put a LOCK line in HANDOFF before editing it. Linux paths unchanged. Rollback:
+host-helper 94, make test 1194. `worker/host-helper.sh` is pushed. (Superseded 29 Oct evening: the `wyoming_network` helper action is now **Mac-built**, `MW3`; the laptop only verifies it.) Linux paths unchanged. Rollback:
 `sh scripts/install-helper-service.sh --remove && sh worker/host-helper.sh start`.
 
-- **LAPTOP SESSION: START WITH `docs/LAPTOP-GUIDE.md` (owner, 29 Oct).** It is the step-by-step guide for every laptop
-  stage — L1 Parakeet spike, L2 CUDA Parakeet engine, L3 Wyoming spike, then L4–L11 the full P10 build (Wyoming
-  listeners, Smart GPU sharing, LM Studio proxy, UI network switch, Connections card, 56m tab merge), which is
-  **gated on the owner's approval of the #56 mockups** (recorded and pushed from the Mac). Roles per agent, golden
-  rules, lock lines, sanitize commands, the results block (`## Laptop results`) and the cross-machine handshake are in
-  it. **All P10 / Home Assistant / proxy mockups are designed on the Mac** with the owner; the laptop only builds what
-  is approved and files a `## Design requests` entry when something is missing. The details below stay as reference.
-- **For the laptop (Linux) session — next tasks, owner-assigned 29 Oct (start when the owner says so):**
+- **LAPTOP SESSION: START WITH `docs/LAPTOP-GUIDE.md` (owner, 29 Oct; re-split the same evening).** Your work is
+  only what needs the laptop, in this order: **L1** Parakeet spike → **L1b** LFM3-Audio spike → **L3** Wyoming spike
+  (real LAN peer IP, free ports, swap cost, HA plugin endpoints) → **L2** CUDA Parakeet engine (`worker/cuda/`, image
+  build + recreate). After that, **L4–L10 are short verification stages** of Mac-built features, each started by a
+  `## Ready for laptop verification` entry from the Mac (pull → deploy → run its check script → results block), with
+  **L10** also wiring the GTK Settings/tray for the dictation clean-up toggle and doing the desktop checks; **L11** is
+  the E2E + HA cut-over with the owner. The P10 build (Wyoming core, listeners, Smart, proxy, network switch, helper
+  action, Connections card, 56m merge), the #57 screens, Parakeet/LFM3 routing and the Linux `dictate_core.py` logic
+  are **Mac-built** now. **Stop any local L4+ build work and don't push it.** Never rewrite Mac-built code: file a
+  `## Bugs for the Mac` entry (or an announced, laptop-specific small fix). All mockups are designed on the Mac; a gap
+  → `## Design requests`. Roles, rules, LOCKs, sanitize, results block and handshake are in the guide. The details
+  below stay as reference for L1–L3.
+- **For the laptop (Linux) session — next tasks, owner-assigned 29 Oct (start when the owner says so; L1, L1b, L3, L2
+  per the guide):**
   1. **P11 Parakeet v2 — S0-L spike, then S1a CUDA engine.** Plan: `docs/PARAKEET-PLAN.md` (owner approved all 16
      decisions, section 10). S0-L (S): a throwaway image `FROM whisper-asr-api:local` + `onnx-asr==0.12.0` +
      `onnxruntime-gpu`, **build only**, run as `docker run --rm --gpus all --name parakeet-spike` with **no published
@@ -1956,9 +2016,10 @@ unblocked**; put a LOCK line in HANDOFF before editing it. Linux paths unchanged
      itself (not a Docker gateway), and the published range. **Owner tested (29 Oct): Large-v3 and qwen3.8-4b do NOT
      fit together on the 8 GB card**, so Smart will swap on every Arabic command (English on CPU Parakeet never
      swaps) — measure the swap cost (unload + reload seconds both ways) in S0a; this makes the proxy's pre-loading worth
-     building. S0b (LFM3-Audio through LM Studio): **owner, 29 Oct: YES, in parallel with Parakeet** (guide stages L1b/L2b). The #56 UI is still in design review on the Mac; don't build UI yet.
-  The Mac session builds the P8 Mac app in the meantime (`dictate/mac/`, darwin helper/installer parts) — stay out of
-  those files.
+     building. S0b (LFM3-Audio through LM Studio): **owner, 29 Oct: YES, in parallel with Parakeet** (guide stage L1b;
+     the LFM3 engine itself is Mac-built, verified on the laptop in L8). #56 and #57 are approved; **the Mac builds all
+     UI** — the laptop builds none.
+  The Mac session builds the P8 Mac app and all P10/P11 app-side and web code — stay out of those files (guide 2.6).
 - Sync through the private GitHub repo: pull before starting, and don't edit an area the other session owns.
 
 ## Public GitHub repo (2026-10-22)
