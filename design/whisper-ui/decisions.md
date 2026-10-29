@@ -778,3 +778,23 @@ and timings **[sample]**.
 Recommended order: 61c → 61a → 61b.
 
 **Owner, 30 Oct — #61 approved with the recommendations:** menu grouped by source (A); picking a local model while Wording is on Cloud switches the app off Cloud straight away (the hint says app-wide); GTK saves on Apply; model sizes shown (61c backend). Build order: 61c + 61a after the #59 Mac round; 61b with the laptop's GTK work (L10).
+
+## #62 — Linux GTK dictation parity screens — proposed 2026-10-30
+
+Design only: nothing built or committed. Spec `mockups/p62-gtk-parity.md`, mockup `mockups/p62-gtk-parity.html`, captures
+`review-out/p62-gtk-parity/` (`tools/p62-review.cjs`; overflow check clean). CURRENT = the built `dictate/linux/whisper-dictate`
+redrawn from code (no screenshot of the built GTK app exists on the Mac); both sides carry the approved 58c Clean up entry.
+GTK window default 692 × 768, Breeze light + dark, 2×. Data **[sample]**.
+
+| # | Change | Effort | Decision | Owner's note |
+|---|---|---|---|---|
+| 62a | **Tray menu parity** (Mac order, Title Case): header `Whisper Dictate · <state>` or offline `Can't reach the app` / `<host> — is Whisper ASR running?` / `Try Again`; `Start Dictation` (`Stop and Transcribe` while listening), `Cancel  Esc` (listening), `Paste as Spoken` (cleaning up), `Translate into <target>` as an action (replaces today's check item); `Last transcript` + quote + `Retry Last Take` (failed take kept) + `Copy Last Transcript`; `Shortcut Mode ▸` radio Press / Hold (+ `Dictation key: Right Ctrl`), synced with Settings; `Open Whisper ASR`; `Settings…`; `Quit Whisper Dictate`. Key column via dbusmenu `shortcut` if Plasma draws it, else `Cancel (Esc)` and no chords. `62a-tray-*`, `62a-states-*`. | M | proposed | |
+| 62b | **Pill**: B2 `Settings changed` / `Retry the last take?` + Retry + × after Apply changes URL/password while a failed take is kept; hover during a take swaps the level bars for a × (`Cancel · Esc`). `62b-pill-*`. | S | proposed | |
+| 62c | **Shortcuts single key**: ▾ next to each chord → `Change Key Combination…` · Single key `Right Ctrl` / `Right Alt` / `Right Super` / `Fn` (only if the L12 probe saw it) · `Use Default`; #59 hints; needs the input group in both modes (amber row + `Grant Keyboard Access…`, chord keeps working until sign-out); Right Super launcher caveat; Translate greys the Dictate key; **refused chords** with the Mac's wording (`Shift+D is how you type — add Ctrl, Alt or Super.`, `Ctrl+V is how Whisper Dictate pastes — pick another.`, `Ctrl+C is a standard shortcut — add Alt.`) + `<old> is kept.` `62c-single-key-*`, `62c-access-*`, `62c-caveats-*`, `62c-refusals-*`. | M | proposed | |
+| 62d | **Recording → Microphone** picker (System default (name) first, PipeWire sources, profile suffix dropped), missing-mic hint + pill `Using …` for 4 s. `62d-microphone-*`. | S | proposed | |
+| 62e | **Connection → Startup → Launch at login** `Gtk.Switch` via the installer's `set_autostart`; greyed when not installed from the console. `62e-launch-*`. | S | proposed | |
+| 62f | **Paste → Restore clipboard** `Gtk.Switch`, `Puts back what you had copied, 0.4 s after pasting.` (owner, 30 Oct: Linux restores the clipboard). `62f-clipboard-*`. | S | proposed | |
+
+Recommended order: 62f → 62e → 62d → 62b → 62a → 62c (small switches first; 62c waits for the L12 key probe).
+
+**Owner, 30 Oct — #62 approved with the recommendations:** Linux default single key **Right Ctrl** (Right Alt = AltGr on many layouts; Right Super opens Plasma's launcher); add **Right Ctrl / Right ⌃ to the shared single-key list for the Mac too**; **Fn on Linux only if the laptop's L12 probe sees it** (otherwise refused gracefully); keep Esc while listening (caveat: it also reaches the focused app); no middle-click-to-dictate; Launch at login in a Startup group on the Connection page; new ▾ buttons 32 px; the laptop captures real CURRENT GTK screenshots before building; 61b is built as a MenuButton + Popover (combo popups close on first click on the owner's Plasma).
