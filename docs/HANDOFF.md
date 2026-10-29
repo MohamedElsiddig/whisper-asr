@@ -2126,6 +2126,11 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 
 ## Mac results
 
+### Translate into English — text model first, Large-v3 backup (2026-10-30, BUILT, deploying)
+- `/v1/audio/translations` (dictation translate key, Mac + Linux, clients unchanged): transcribe → English passes through → Wording text model (never cloud, D3) with a length-scaled deadline (30 s + 0.05 s/char, max 90 s) and guards → Whisper Large-v3 backup (hidden child job, runs next) → 409 if Large-v3 missing. One History row per take (English + `source_text`); Turbo never translates.
+- Checks: make test 1513 passed; qa-engineer PASS (E2E on an isolated instance with real recordings; 4 bugs fixed); code-reviewer committable ×2. Follow-ups queued: retention sweep vs held audio, auto clean-up on the source transcript, restart orphan, docs wording.
+- **LAPTOP REQUIRED:** redeploy the laptop app after pulling (`docker compose up -d --build app`), then Meta+Alt+T on Arabic speech pastes English.
+
 ### GS-5 — Mac dictation clean-up client (2026-10-30, BUILT + installed, owner test pending)
 - Installed `Whisper Dictate.app` 0.1.0 (202610291951), same designated requirement.
 - dictate.conf `CLEANUP` (off/on/translate-only), `CLEANUP_STYLE`, `CLEANUP_TIMEOUT_SEC` (shared vectors

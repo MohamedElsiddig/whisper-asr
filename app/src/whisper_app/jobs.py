@@ -70,19 +70,21 @@ class JobStore:
                job_id: str | None = None, worker_req: str | None = None, channels: int = 1,
                marks: list[dict] | None = None, model_req: str | None = None, parent_id: str | None = None,
                vocabulary: bool = True, status: str = "queued", source_url: str | None = None,
-               fetch_status: str | None = None, task: str = "transcribe") -> str:
+               fetch_status: str | None = None, task: str = "transcribe", created_at: str | None = None) -> str:
         """`parent_id`: an A/B compare run (hidden from lists; its result becomes a variant of the parent).
         `vocabulary`: 0 = an external API call (/v1, /openai/v1), which keeps its own prompt (P3.8 D5).
         `status="fetching"` (P3.8 S4): a link job that has no audio yet — the queue never picks it.
         `task` (P8): 'transcribe' (everything the console/API did before) or 'translate' (-> English).
-        `audio_available` follows `audio_path`, so a fetching job cannot be played or retried as a file."""
+        `audio_available` follows `audio_path`, so a fetching job cannot be played or retried as a file.
+        `created_at`: the queue order (oldest first); a dictation translation's Large-v3 backup inherits its take's,
+        so it runs next instead of waiting behind uploads that arrived meanwhile."""
         job_id = job_id or ulid()
         self.db.execute(
             "INSERT INTO jobs(id, filename, source, size_bytes, audio_sec, language_req, prompt, status, created_at,"
             " recorded_at, audio_path, audio_mime, worker_req, channels, marks, model_req, parent_id, vocabulary,"
             " audio_available, source_url, fetch_status, task)"
             " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (job_id, filename, source, size_bytes, audio_sec, language_req, prompt, status, now_iso(),
+            (job_id, filename, source, size_bytes, audio_sec, language_req, prompt, status, created_at or now_iso(),
              recorded_at, audio_path, audio_mime, worker_req, channels, json.dumps(marks or [], ensure_ascii=False),
              model_req, parent_id, int(bool(vocabulary)), int(bool(audio_path)), source_url, fetch_status,
              TASK_TRANSLATE if task == TASK_TRANSLATE else TASK_TRANSCRIBE))
@@ -127,6 +129,18 @@ class JobStore:
                       " processing_sec=ROUND(COALESCE(processing_sec, 0)+?, 3), language_detected=COALESCE(?, language_detected),"
                       " progress=? WHERE id=?",
                       (chunks_done, round(wall_sec, 3), language, progress, job_id)))
+        stmts.append((self._COUNTS, (job_id,)))
+        self.db.transaction(stmts)
+
+    def replace_segments(self, job_id: str, segments: list[dict], **fields) -> None:
+        """Swap a finished job's transcript for `segments` (a dictation translation: the English that was pasted)
+        and update `fields` in the same transaction; counts are recomputed."""
+        stmts = [("DELETE FROM segments WHERE job_id=?", (job_id,))]
+        stmts += [(self._INSERT_SEG, self._seg_row(job_id, i, {**s, "filtered": False, "filter_reason": None}))
+                  for i, s in enumerate(segments)]
+        if fields:
+            stmts.append((f"UPDATE jobs SET {', '.join(f'{k}=?' for k in fields)} WHERE id=?",
+                          (*fields.values(), job_id)))
         stmts.append((self._COUNTS, (job_id,)))
         self.db.transaction(stmts)
 
@@ -244,6 +258,8 @@ class JobStore:
             "hidden_count": {"you": r["hidden_you"] or 0, "others": r["hidden_others"] or 0}
             if (r["channels"] or 1) == 2 else None,
             "model": r["model"], "model_requested": r["model_req"], "transcribed_by": r["transcribed_by"],
+            # why `model` differs from `model_requested` (a Turbo translation runs on Large-v3); null = it doesn't
+            "model_note": r["model_note"] if "model_note" in r.keys() else None,
             "parent_id": r["parent_id"],
             # P3.8 S1: the vocabulary terms this job's prompt actually carried ([] when none / an API call)
             "vocab_used": json.loads(r["vocab_used"] or "[]"),
@@ -282,6 +298,8 @@ class JobStore:
         if include_filtered:
             segs = [{k: v for k, v in s.items() if k != "chunk_end"} for s in segs]
         d = {**self.to_public(r), "segments": segs}
+        # a dictation translation: the transcript as spoken (segments hold the English that was pasted)
+        d["source_text"] = r["source_text"] if "source_text" in r.keys() else None
         cleaned = self.cleanup.segments(job_id) if self.cleanup is not None else None
         if cleaned is not None:
             # the Original | Cleaned switch reads this; it must not refetch the whole job (design 38b)

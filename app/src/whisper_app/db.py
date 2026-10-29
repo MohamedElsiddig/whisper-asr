@@ -67,7 +67,9 @@ CREATE TABLE IF NOT EXISTS jobs (
   fetch_progress REAL,
   fetch_bytes INTEGER,
   fetch_total INTEGER,
-  task TEXT NOT NULL DEFAULT 'transcribe'
+  task TEXT NOT NULL DEFAULT 'transcribe',
+  model_note TEXT,
+  source_text TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, created_at);
@@ -260,6 +262,11 @@ COLUMNS = [
     # P8 dictation: 'transcribe' (default, the spoken language) or 'translate' (Whisper's translate task: any
     # input language -> English). Rows from before this column are transcriptions, hence the NOT NULL default.
     ("jobs", "task", "TEXT NOT NULL DEFAULT 'transcribe'"),
+    # Owner 29 Oct (translate on Large-v3): why `model` differs from `model_req`, e.g. "large-v3-turbo can't
+    # translate — translated with large-v3" (the model_note PARAKEET-PLAN §4.2 names). NULL = no substitution.
+    ("jobs", "model_note", "TEXT"),
+    # a dictation translation (/v1/audio/translations): the transcript as spoken; the segments hold the English
+    ("jobs", "source_text", "TEXT"),
 ]
 
 # Decision 30: under this much kept speech on the You channel (with some You segments filtered) = "no speech on

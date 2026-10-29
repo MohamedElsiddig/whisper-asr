@@ -2,6 +2,8 @@
 
 Covers the endpoint (both prefixes, every response format, the error shapes) and that the task reaches the job
 row and both worker clients. The transcription path must be untouched: its requests and responses stay identical.
+Owner 29 Oct: /v1 translations transcribe first, then a text model, then Whisper Large-v3. This harness has no
+text model, so these endpoint tests run through the Large-v3 backup; test_translate_model.py covers the order.
 """
 import json
 
@@ -36,9 +38,11 @@ async def _translate(h, wav, prefix="/v1", **data):
 @pytest.mark.parametrize("prefix", ["/v1", "/openai/v1"])
 async def test_translations_json_on_both_prefixes(h, wav, prefix):
     r = await _translate(h, wav, prefix)
-    assert r.status_code == 200 and r.json() == {"text": "مرحبا access to GoDaddy"}
+    # Owner 29 Oct: no text model is set up in this harness, so Whisper Large-v3 translated (the backup) and says so
+    assert r.status_code == 200 and r.json() == {
+        "text": "مرحبا access to GoDaddy", "served_by_note": "translated by Whisper large-v3 (text model unavailable)"}
     job = (await h.client.get("/api/jobs")).json()["items"][0]
-    assert job["task"] == "translate" and job["source"] == "api"
+    assert job["task"] == "translate" and job["source"] == "api" and job["model"] == "large-v3"
     assert h.worker.calls[-1]["task"] == "translate"          # the native client was asked to translate
 
 
@@ -56,9 +60,9 @@ async def test_translations_formats_and_verbose_shape(h, wav):
 async def test_translation_ignores_a_foreign_language_code_like_transcription(h, wav):
     """OpenAI semantics: an unsupported source code is auto-detected, never a 400."""
     assert (await _translate(h, wav, language="fr")).status_code == 200
-    job = (await h.client.get("/api/jobs")).json()["items"][0]
-    assert job["language_req"] == "auto" and job["task"] == "translate"
-    assert h.worker.calls[-1]["language"] == "ar"            # detected, then fixed for every chunk
+    [take] = (await h.client.get("/api/jobs")).json()["items"]          # one take, one row
+    assert take["language_req"] == "auto" and take["task"] == "translate"   # transcribed on auto, then translated
+    assert h.worker.calls[-1]["language"] == "ar"            # the Large-v3 backup ran with the detected language
 
 
 async def test_translation_errors_match_transcription(h, wav):

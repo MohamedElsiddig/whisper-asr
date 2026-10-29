@@ -1,6 +1,6 @@
 """P8 (2026-10-24, owner request): translate into a chosen target language.
 
-Whisper's own translate task only writes **English** (`/v1/audio/translations`). A dictation client that wants
+`/v1/audio/translations` handles **English** (audio_translate.py: transcribe, text model, Large-v3 backup). A dictation client that wants
 Arabic→French (or any other pair) transcribes first and then asks the **selected text model** (P3.8 S5, System →
 Wording) to translate the text: `POST /v1/text/translate` and `POST /openai/v1/text/translate`, one handler on
 both prefixes. English targets keep using `/v1/audio/translations`; this route is for every other target.
@@ -229,8 +229,8 @@ def _terms(vocabulary) -> list[str]:
 async def translate(request: Request, body: TranslateRequest):
     """POST /v1/text/translate and /openai/v1/text/translate (one handler, both prefixes).
 
-    English targets do not need this route — the dictation clients use /v1/audio/translations for those, because
-    Whisper's own translate task is better and needs no text model.
+    English targets do not need this route — the dictation clients use /v1/audio/translations, which (owner,
+    29 Oct) transcribes and then uses this module's prompt itself, with Whisper Large-v3 as the backup.
     """
     svc = request.app.state.services
     try:
@@ -261,7 +261,7 @@ async def translate(request: Request, body: TranslateRequest):
         log.warning("text translation into %s failed (%s): %s", target, e.status, why)
         return _err(502, _FAILED + why, why)
     except Exception as e:                 # never a 500 with a traceback: the dictation client shows the error
-        log.exception("text translation into %s crashed", target)
+        log.warning("text translation into %s crashed (%s)", target, type(e).__name__)   # no traceback: no text
         why = f"the text model failed ({type(e).__name__})"
         return _err(502, _FAILED + why, why)
     finally:

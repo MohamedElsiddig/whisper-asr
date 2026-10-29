@@ -110,7 +110,8 @@ Then open **https://<lan-ip>:8443** on the phone (the command prints the address
 **OpenAI SDK / curl**
 ```sh
 curl http://localhost:9000/v1/audio/transcriptions -F file=@meeting.m4a -F model=whisper-large-v3-turbo
-# translate: Arabic (or any language) speech -> English text, same form fields
+# translate: Arabic (or any language) speech -> English text, same form fields. Whisper transcribes, your
+# System -> Wording text model translates; Whisper Large-v3 is the backup (download it in System -> Workers & models)
 curl http://localhost:9000/v1/audio/translations -F file=@arabic.m4a -F language=ar
 # clean up a dictated text with your local text model (System -> Wording); the language is kept as spoken
 curl http://localhost:9000/v1/text/cleanup -H 'content-type: application/json' \
@@ -182,7 +183,11 @@ kept unless you tick **Also delete my settings**). Re-running it never overwrite
 - **`Meta+Ctrl+D`** dictates in the language you speak (Auto detection by default; Arabic/English can be
   forced in **Whisper Dictate → Settings → Language**).
 - **`Meta+Alt+T`** translates into the target picked in **Whisper Dictate → Settings → Translate target**
-  (English by default). English uses Whisper's own translate task; **any other language needs a text
+  (English by default). English: Whisper transcribes, an English take is typed as is, anything else is translated by
+  the **Settings → Wording** text model (local models only — a cloud model is never used for dictation), and
+  Whisper **Large-v3** translates the audio when that model is off, fails or runs past its deadline (30 s plus a
+  little per character, at most 90 s; download Large-v3 in **System → Workers & models**). History shows one row
+  per take with the English that was pasted; **any other language needs a text
   model** — choose one in **Settings → Wording** (LM Studio, Ollama, built-in or cloud). A failed
   translation types nothing and keeps the transcript for **Retry**.
 - **Changing a shortcut takes effect at once:** after **Apply**, the helper rebinds the chord through KWin's

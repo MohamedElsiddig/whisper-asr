@@ -24,7 +24,8 @@ from .ids import ulid
 from .imports import DISABLED_MESSAGE, MAX_CONCURRENT, FetchManager, LinkError
 from .jobs import JobStore, MarksInvalid, TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, parse_marks, remove_file
 from .live import LiveManager
-from .models import DEFAULT_MODEL, DISPLAY, ModelInvalid, check_model, models_capable, worker_id_for
+from .models import (DEFAULT_MODEL, DISPLAY, TRANSLATE_MODEL, ModelInvalid, check_model, for_task,
+                     models_capable, translate_missing, worker_id_for)
 from .variants import VariantService
 from .providers import ProviderClients, ProviderStore
 from .runner import JobRunner
@@ -43,9 +44,10 @@ UNSUPPORTED = ("unsupported file type (audio: ogg, opus, wav, m4a, mp3, flac, we
 
 
 class IngestError(Exception):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, code: str | None = None):
         super().__init__(message)
         self.status = status
+        self.code = code            # a machine-readable reason where a client needs one (e.g. model_not_installed)
 
 
 class Services:
@@ -492,15 +494,19 @@ class Services:
         except ModelInvalid as e:
             raise IngestError(422, str(e)) from e
 
-    async def check_installed(self, model: str, worker_id: str | None) -> None:
+    async def check_installed(self, model: str, worker_id: str | None, task: str = TASK_TRANSCRIBE) -> None:
         """409 when the target worker says this model isn't downloaded (unknown = let it queue). Covers native
-        workers and model-managing openai_compatible workers (our CUDA worker)."""
+        workers and model-managing openai_compatible workers (our CUDA worker). A translation checks the model it
+        will really run on (Large-v3 for Turbo, owner 29 Oct) and says why when that one is missing."""
+        run_model, note = for_task(model, task)
         row = self.pool.target(worker_id)
         if row is None:
             return
         await self.pool.probe(row)                    # discovers whether this worker manages models
         row = self.workers.row(row["id"]) or row
-        if await self.pool.model_installed(row, worker_id_for(row, model)) is False:
+        if await self.pool.model_installed(row, worker_id_for(row, run_model)) is False:
+            if note or task == TASK_TRANSLATE:
+                raise IngestError(409, translate_missing(row["name"]), "model_not_installed")
             raise IngestError(409, f"{DISPLAY[model]} isn't downloaded on {row['name']}; download it in System → Models")
 
     def check_worker(self, worker_id: str | None) -> str | None:
@@ -559,7 +565,7 @@ class Services:
                 raise IngestError(422, "channels must be 1 or 2")
             channels = int(channels)
             worker_id = self.check_worker(worker_id)
-            await self.check_installed(model, worker_id)
+            await self.check_installed(model, worker_id, task)
             filename = up.filename or "recording"
             ext = pick_extension(filename, up.content_type)
             if ext is None:
@@ -675,11 +681,49 @@ class Services:
         self.runner.notify()
         return self.runner.publish(new_id)
 
+    async def whisper_translate(self, job_id: str) -> dict:
+        """The dictation translation's backup (owner 29 Oct): Whisper Large-v3 translates the audio of a finished
+        /v1 transcription job (the text model was off, cloud, failed, slow or refused). A hidden child job
+        (`parent_id`, source 'translate') on the same worker, queued at the take's own `created_at` so it runs next,
+        language fixed to what was detected. 409 `model_not_installed` when Large-v3 isn't downloaded there, 409
+        `model_not_switchable` when the worker serves its own model (a plain OpenAI-compatible server)."""
+        self._assert_can_ingest()
+        r = self.store.row(job_id)
+        if r is None:
+            raise IngestError(404, "job not found")
+        if not r["audio_available"] or not r["audio_path"] or not os.path.exists(r["audio_path"]):
+            raise IngestError(409, "audio is no longer available", "audio_gone")
+        worker_id = r["worker_id"] if self.workers.row(r["worker_id"]) else None
+        row = self.pool.target(worker_id)
+        if row is not None:
+            await self.pool.probe(row)
+            row = self.workers.row(row["id"]) or row
+            if worker_id_for(row, TRANSLATE_MODEL) is None:
+                raise IngestError(409, f"Translating into English needs {DISPLAY[TRANSLATE_MODEL]}, and {row['name']} "
+                                       "serves its own model, which the app can't switch; pick a local text model "
+                                       "in System → Wording", "model_not_switchable")
+        await self.check_installed(TRANSLATE_MODEL, worker_id, TASK_TRANSLATE)
+        new_id = ulid()
+        dest = os.path.join(self.uploads, new_id + os.path.splitext(r["audio_path"])[1])
+        try:
+            os.link(r["audio_path"], dest)
+        except OSError:
+            shutil.copyfile(r["audio_path"], dest)
+        lang = r["language_detected"] if r["language_detected"] in ("ar", "en") else "auto"
+        self.store.create(job_id=new_id, filename=r["filename"], source="translate", size_bytes=r["size_bytes"],
+                          audio_sec=r["audio_sec"], language_req=lang, prompt=r["prompt"], audio_path=dest,
+                          audio_mime=r["audio_mime"], recorded_at=r["recorded_at"], worker_req=worker_id,
+                          channels=r["channels"] or 1, model_req=TRANSLATE_MODEL, vocabulary=bool(r["vocabulary"]),
+                          task=TASK_TRANSLATE, parent_id=job_id, created_at=r["created_at"])
+        self.runner.notify()
+        return self.runner.publish(new_id)
+
     def delete(self, job_id: str) -> bool:
         r = self.store.row(job_id)
         if r is None:
             return False
-        for run in self.variants.runs(job_id):       # A/B compare runs of this job (variants cascade)
+        # A/B compare runs (variants cascade) and a dictation translation's hidden Large-v3 backup
+        for run in self.db.all("SELECT * FROM jobs WHERE parent_id=?", (job_id,)):
             self.variants._remove_run(run)
         self.runner.forget(job_id)
         self.fetch.forget(job_id)

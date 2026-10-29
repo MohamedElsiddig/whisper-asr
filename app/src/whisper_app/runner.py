@@ -25,7 +25,7 @@ from .audio import SAMPLE_RATE, DecodeError, decode_to_pcm
 from .channels import mic_threshold, rms_per_second, span_silent, speech_energy, split_stereo, voiced_islands
 from .chunking import plan_chunks, speech_window
 from .fillers import apply_filters
-from .models import DEFAULT_MODEL, DISPLAY, MODELS, used_name, worker_id_for
+from .models import DEFAULT_MODEL, DISPLAY, MODELS, for_task, translate_missing, used_name, worker_id_for
 from .workers import machine_label
 from .events import Broker
 from .health import HealthMonitor
@@ -68,6 +68,7 @@ class JobRunner:
         self.active: dict[str, str] = {}   # worker_id -> job_id currently running there
         self._tasks: set[asyncio.Task] = set()
         self._cancel: set[str] = set()
+        self._held: set[str] = set()      # audio kept past completion (a dictation translation may need it again)
         self._wake = asyncio.Event()
         self._waiters: dict[str, list[asyncio.Future]] = {}
 
@@ -91,6 +92,18 @@ class JobRunner:
         elif r["status"] == "running":
             self._cancel.add(job_id)
         return self.publish(job_id)
+
+    def hold_audio(self, job_id: str) -> None:
+        """Keep this job's audio when it completes, even with audio retention 0 (until `release_audio`)."""
+        self._held.add(job_id)
+
+    def release_audio(self, job_id: str) -> None:
+        """End a hold: with audio retention 0 a finished job's audio goes now, as it would have at completion."""
+        self._held.discard(job_id)
+        r = self.store.row(job_id)
+        if r is not None and r["status"] == "done" and not r["parent_id"] and self.retention_days() == 0:
+            remove_file(r["audio_path"])
+            self.store.update(job_id, audio_available=0)
 
     def forget(self, job_id: str) -> None:
         """Called on DELETE: if it is running, the result is discarded when the worker returns."""
@@ -323,9 +336,13 @@ class JobRunner:
         probe = await self.pool.probe(wrow)
         wrow = self.pool.store.row(wrow["id"]) or wrow      # picks up the model-management capability from the probe
         name = row["model_req"] if row["model_req"] in MODELS else DEFAULT_MODEL
+        # Owner 29 Oct: Turbo can't translate, so a translate job runs on Large-v3 (and says so). A worker that
+        # serves its own configured model (plain OpenAI-compatible server) can't be switched: no note there.
+        name, note = for_task(name, row["task"] or TASK_TRANSCRIBE)
         model = worker_id_for(wrow, name)         # MLX repo id / CUDA model id; None = the worker's own model
         self.store.update(job_id, status="running", started_at=row["started_at"] or now_iso(), error=None,
                           worker_id=wrow["id"], worker_label=wrow["name"], model=used_name(wrow, name),
+                          model_note=note if model else None,
                           transcribed_by=machine_label(wrow, probe, DISPLAY[name] if model else None))
         self.publish(job_id)
         try:
@@ -463,6 +480,8 @@ class JobRunner:
             await asyncio.sleep(self.retry_sec)
             return
         except WorkerModelNotInstalled:
+            if note:                              # a translation that needed Large-v3: never fall back to Turbo
+                return self._fail(job_id, translate_missing(wrow["name"]) + ", then retry")
             return self._fail(job_id, f"{DISPLAY.get(name, name)} isn't downloaded on {wrow['name']}; download it in "
                                       "System → Models, then retry")
         except (WorkerError, DecodeError) as e:
@@ -554,7 +573,7 @@ class JobRunner:
         r = self.store.row(job_id)
         log.info("job %s done: %.1fs audio in %.1fs (%sx), %d segments, %d chunk(s)", job_id, r["audio_sec"],
                  r["processing_sec"] or 0, r["speed_x"], r["segment_count"], r["chunks_total"] or 0)
-        if self.retention_days() == 0 and not r["parent_id"]:
+        if self.retention_days() == 0 and not r["parent_id"] and job_id not in self._held:
             remove_file(r["audio_path"])
             self.store.update(job_id, audio_available=0)
         self.publish(job_id)

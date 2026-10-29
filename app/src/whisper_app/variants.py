@@ -22,7 +22,7 @@ from .db import Database
 from .fillers import normalise
 from .ids import now_iso, ulid
 from .jobs import TASK_TRANSCRIBE
-from .models import DEFAULT_MODEL, DISPLAY, ModelInvalid, check_model, worker_id_for
+from .models import DEFAULT_MODEL, DISPLAY, ModelInvalid, check_model, for_task, worker_id_for
 
 log = logging.getLogger(__name__)
 MAX_CHANGES = 500
@@ -113,7 +113,8 @@ class VariantService:
         return self.db.one("SELECT * FROM variants WHERE job_id=? AND model=?", (job_id, model))
 
     def runs(self, job_id: str) -> list:
-        return self.db.all("SELECT * FROM jobs WHERE parent_id=? ORDER BY created_at", (job_id,))
+        # only A/B compare runs: a dictation translation's hidden Large-v3 backup is a child too (source 'translate')
+        return self.db.all("SELECT * FROM jobs WHERE parent_id=? AND source='compare' ORDER BY created_at", (job_id,))
 
     def _remove_run(self, run) -> None:
         self.runner.forget(run["id"])
@@ -143,6 +144,9 @@ class VariantService:
             raise VariantError(409, "audio is no longer available (deleted by retention)")
         if model == self.main_model(r):
             raise VariantError(409, f"the main transcript already uses {model}")
+        if for_task(model, r["task"] or TASK_TRANSCRIBE)[1]:
+            # Owner 29 Oct: Turbo can't translate; a Large-v3 stand-in would only duplicate the main transcript.
+            raise VariantError(409, f"{DISPLAY[model]} can't translate; this transcript is an English translation")
         if pool is not None:
             wrow = pool.target(r["worker_id"] or r["worker_req"])
             if wrow is not None:
@@ -182,7 +186,7 @@ class VariantService:
     def on_complete(self, run_id: str) -> None:
         """Runner hook: a finished compare run becomes a variant of its parent."""
         run = self.store.row(run_id)
-        if run is None or not run["parent_id"]:
+        if run is None or not run["parent_id"] or run["source"] != "compare":
             return
         parent = self.store.row(run["parent_id"])
         if parent is None:

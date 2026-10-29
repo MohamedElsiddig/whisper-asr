@@ -13,6 +13,10 @@ DISPLAY = {"turbo": "large-v3-turbo", "large-v3": "large-v3"}     # the model's 
 SIZES = {"turbo": 1_613_977_880, "large-v3": 3_083_522_487}         # download sizes (worker/worker.py KNOWN_MODELS)
 DEFAULT_MODEL = "turbo"
 NAMES = tuple(MODELS)
+# Whisper's translate task (speech -> English). large-v3-turbo was trained on transcription only and just
+# transcribes when asked to translate (owner decision 29 Oct, option A): a translation runs on Large-v3.
+TRANSLATES = {"turbo": False, "large-v3": True}
+TRANSLATE_MODEL = "large-v3"
 
 
 class ModelInvalid(ValueError):
@@ -31,6 +35,24 @@ def check_model(value, default: str | None = None) -> str:
         if v in (key, repo, DISPLAY[key]):
             return key
     raise ModelInvalid(f"model must be one of {', '.join(NAMES)}")
+
+
+def for_task(key: str, task: str) -> tuple[str, str | None]:
+    """The model a job really runs on for its task, plus a note when it differs from the requested one.
+    `task='translate'` with a model that can't translate (Turbo) -> Large-v3; everything else is unchanged."""
+    if task == "translate" and not TRANSLATES.get(key, True):
+        return TRANSLATE_MODEL, translate_note(key)
+    return key, None
+
+
+def translate_note(key: str) -> str:
+    return f"{DISPLAY[key]} can't translate — translated with {DISPLAY[TRANSLATE_MODEL]}"
+
+
+def translate_missing(worker_name: str) -> str:
+    """The honest error when a translation needs Large-v3 and the worker doesn't have it (never Turbo instead)."""
+    return (f"Translating into English needs {DISPLAY[TRANSLATE_MODEL]} ({DISPLAY['turbo']} can't translate), "
+            f"and it isn't downloaded on {worker_name}; download Large-v3 in System → Workers & models")
 
 
 def key_for_repo(repo: str | None) -> str | None:

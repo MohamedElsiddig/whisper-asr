@@ -264,7 +264,7 @@ async def cleanup(request: Request, body: CleanupRequest):
         log.warning("dictation clean-up failed (%s): %s", e.status, why)
         return _err(502, _FAILED + why, "model_failed", why)
     except Exception as e:                     # never a 500 with a traceback: the client pastes as spoken
-        log.exception("dictation clean-up crashed")
+        log.warning("dictation clean-up crashed (%s)", type(e).__name__)   # never the traceback: it may quote the text
         why = f"the text model failed ({type(e).__name__})"
         return _err(502, _FAILED + why, "model_failed", why)
     out, refused = guard(text, reply, style, terms)

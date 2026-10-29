@@ -5,9 +5,10 @@ Served at /v1 (OpenAI layout, `base_url=http://localhost:9000/v1`) and /openai/v
 that local model; any other name ("whisper-1", ...) uses the final_model setting. Any bearer token is accepted
 unless API_KEY is set (the app-wide access password is also accepted). Uploads stream to disk.
 
-`POST …/audio/translations` (P8) is the same call with Whisper's translate task: speech in any language -> English.
-The job records the task, and the worker is asked for it per chunk (native: X-Options `task`; OpenAI-compatible:
-the `/audio/translations` route plus a `task` form field).
+`POST …/audio/translations` (P8): speech in any language -> English. Owner, 29 Oct: Whisper transcribes, an
+English take is returned as is, anything else is translated by the System → Wording text model, and Whisper
+Large-v3's translate task is the backup (audio_translate.py). json / verbose_json add `served_by_note` saying
+which path served it; a worker without Large-v3 is a 409 when the backup is needed.
 """
 import hmac
 import logging
@@ -21,6 +22,7 @@ from .models import lenient
 from .services import IngestError, Services
 from .dictation_cleanup import CleanupRequest, cleanup
 from .translate import TranslateRequest, translate
+from .audio_translate import TranslateFailed, translate_audio
 
 log = logging.getLogger(__name__)
 MODEL_ID = "large-v3-turbo"
@@ -76,6 +78,19 @@ def _verbose(job: dict, segs: list[dict], text: str) -> dict:
                           "no_speech_prob": 0.0} for s in segs]}
 
 
+def _not_done(job: dict | None, task: str) -> JSONResponse | None:
+    """The OpenAI error for a job that did not finish, else None."""
+    if job is None:
+        return oai_error(500, "job was deleted while waiting")
+    if job["status"] == "done":
+        return None
+    if job["status"] in ("queued", "running"):
+        # the message keeps its old wording for transcriptions ("transcription still running")
+        return oai_error(504, f"{'translation' if task == TASK_TRANSLATE else 'transcription'} still "
+                              f"{job['status']} after {SYNC_TIMEOUT_SEC} s", code="timeout")
+    return oai_error(500, job["error"] or f"job {job['status']}", code=job["status"])
+
+
 async def _audio(request: Request, task: str):
     """POST …/audio/transcriptions and …/audio/translations: one handler, one difference (the task)."""
     svc: Services = request.app.state.services
@@ -95,22 +110,34 @@ async def _audio(request: Request, task: str):
     # model: a local model name (large-v3-turbo, large-v3) picks it; anything else ("whisper-1", ...) uses the
     # final_model setting. temperature / timestamp_granularities[] are accepted and ignored.
     model = lenient(f.get("model"), svc.runtime_settings()["final_model"])
+    language = _language(f.get("language"))
+    if task == TASK_TRANSLATE and language == "en":
+        language = "auto"          # "translate from English" is a client default, not a fact: detect the take
     try:
         # vocabulary=False: an API client keeps its own prompt; the owner's terms are not injected (P3.8 D5).
-        job = await svc.ingest_upload(up, language=_language(f.get("language")), prompt=f.get("prompt"),
-                                      source="api", model=model, vocabulary=False, task=task)
+        # A translation starts as a transcription in the spoken language (owner 29 Oct, audio_translate.py).
+        job = await svc.ingest_upload(up, language=language, prompt=f.get("prompt"),
+                                      source="api", model=model, vocabulary=False, task=TASK_TRANSCRIBE)
     except IngestError as e:
         return oai_error(e.status, str(e), "file")
-    job = await svc.runner.wait_terminal(job["id"], SYNC_TIMEOUT_SEC)
-    if job is None:
-        return oai_error(500, "job was deleted while waiting")
-    if job["status"] != "done":
-        if job["status"] in ("queued", "running"):
-            # the message keeps its old wording for transcriptions ("transcription still running")
-            return oai_error(504, f"{'translation' if task == TASK_TRANSLATE else 'transcription'} still "
-                                  f"{job['status']} after {SYNC_TIMEOUT_SEC} s", code="timeout")
-        return oai_error(500, job["error"] or f"job {job['status']}", code=job["status"])
-    segs = svc.store.segments(job["id"])
+    if task != TASK_TRANSLATE:
+        job = await svc.runner.wait_terminal(job["id"], SYNC_TIMEOUT_SEC)
+        if (failed := _not_done(job, task)) is not None:
+            return failed
+        segs = svc.store.segments(job["id"])
+    else:
+        jid = job["id"]
+        svc.runner.hold_audio(jid)   # audio retention 0 must not delete the take before a Large-v3 backup
+        try:
+            job = await svc.runner.wait_terminal(jid, SYNC_TIMEOUT_SEC)
+            if (failed := _not_done(job, task)) is not None:
+                return failed
+            job, segs = await translate_audio(svc, job, SYNC_TIMEOUT_SEC)
+        except TranslateFailed as e:
+            return oai_error(e.status, str(e), code=e.code)
+        finally:
+            svc.runner.release_audio(jid)
+        job = {**job, "task": TASK_TRANSLATE}
     text = to_flat_text(segs)
     if fmt == "text":
         return PlainTextResponse(text)
@@ -118,9 +145,11 @@ async def _audio(request: Request, task: str):
         return PlainTextResponse(to_srt(segs), media_type="application/x-subrip")
     if fmt == "vtt":
         return PlainTextResponse(to_vtt(segs), media_type="text/vtt")
+    # which path served a translation (text model / already English / Large-v3), PARAKEET-PLAN §4.2's /v1 name
+    extra = {"served_by_note": job["model_note"]} if job.get("model_note") else {}
     if fmt == "verbose_json":
-        return _verbose(job, segs, text)
-    return {"text": text}
+        return {**_verbose(job, segs, text), **extra}
+    return {"text": text, **extra}
 
 
 def build_router(prefix: str) -> APIRouter:
