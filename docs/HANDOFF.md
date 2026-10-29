@@ -15,7 +15,7 @@
 
 ## Laptop results
 
-### L1 — P11 S0-L: Parakeet spike — PASSED (2026-10-29 18:55 +04, commit `513a3ba`)
+### L1 — P11 S0-L: Parakeet spike — PASSED (2026-10-29 18:55 +04, commit `ce1eb9d`)
 Gate: "Start now, in this order: 1. L1 — Parakeet v2 spike … nothing is acitive you may test the GPU" (owner, 29 Oct) · Verifies: laptop build (`qa/spikes/parakeet`), decision 4
 Live before/after: worker `ba3e605f8d17`/2026-10-28 22:51 (unchanged), app `2bd7d595cdf6`/2026-10-29 08:57 (unchanged); GPU 266 MiB idle at start and end; `/health` 200; Large-v3 unloaded again.
 
