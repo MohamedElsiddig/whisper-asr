@@ -688,3 +688,9 @@ replaced by a new take).
 (`/v1/chat/completions`, measured in L3) **and** 'Responses' (`/v1/responses`, incl. streaming, tool calls and
 `previous_response_id`), "just to be on the safe side". Recommended HA setting stays 'Conversations'. Both are
 must-pass tests in `MP` (fake LM Studio) and L7 (laptop's LM Studio).
+
+**Owner, 29 Oct — proxy after the LM Studio API review: yes to all three.** (1) Support HA's **Anthropic 'Messages'**
+backend too (`/v1/messages`). (2) **Strip outside MCP tools** (`type: "mcp"` on `/v1/responses`) by default; a switch
+"Let Home Assistant use MCP servers" (off) allows them. (3) **Block `POST /api/v1/chat`**. Plus the proxy holds its own
+optional LM Studio token; HA's key never goes upstream. The proxy card (56n) gains the MCP switch and an optional
+"LM Studio token" field — mockup update needed before `MU56` builds it.

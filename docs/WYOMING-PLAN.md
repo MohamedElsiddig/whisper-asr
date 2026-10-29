@@ -737,7 +737,20 @@ The result table goes into HANDOFF and decides the engine of the English listene
 > `GET /v1/models` and `POST /v1/chat/completions`. It offers whatever `/v1/models` returns, so the proxy must list
 > LM Studio's real models there. It retries a chat call up to 3 times, so the proxy must answer fast and be safe
 > to call twice. These two are the must-pass tests; the other routes above stay per the owner's decision.
-> HA config: `http://<laptop>:10320/v1`, "Selected LLM APIs" = `Assist`. Supported backends (owner, 29 Oct: **both**, to be on the safe side): 'Conversations' (`/v1/chat/completions`, measured) and 'Responses' (`/v1/responses`: streaming, tool calls and `previous_response_id` follow-ups passed through unchanged; retry-safe; `MP` tests it with a fake LM Studio, the laptop verifies it in L7). Not supported: Llama.cpp, Llama.cpp Server, text-generation-webui, Ollama, Anthropic 'Messages'.
+> HA config: `http://<laptop>:10320/v1`, "Selected LLM APIs" = `Assist`. Supported backends (owner, 29 Oct: **both**, to be on the safe side): 'Conversations' (`/v1/chat/completions`, measured) and 'Responses' (`/v1/responses`: streaming, tool calls and `previous_response_id` follow-ups passed through unchanged; retry-safe; `MP` tests it with a fake LM Studio, the laptop verifies it in L7).
+> **LM Studio API review (owner, 29 Oct, from lmstudio.ai/docs/developer/rest — all three "yes"):**
+> (1) **Anthropic 'Messages' backend supported too**: `POST /v1/messages` (streaming, tool calls) passes through;
+> the client's `x-api-key` is the proxy key and is replaced by the proxy's own LM Studio token. How Anthropic
+> clients list models is undocumented: `MP` answers `GET /v1/models` for them and L7 records what the plugin calls.
+> (2) **Outside MCP tools stripped by default**: on `/v1/responses`, any `tools[]` entry of `type: "mcp"` (it carries a
+> client-chosen `server_url`, which LM Studio would connect to when Remote MCP is on) is removed before forwarding and
+> counted in Last requests; switch "Let Home Assistant use MCP servers", off by default. Function tools pass through.
+> (3) **`POST /api/v1/chat` blocked** (404): LM Studio's native stateful chat with MCP; HA never uses it. The native
+> read-only routes (`GET /api/v1/models`, download status) still pass; `models/load`·`unload` stay behind the switch;
+> `models/download` stays blocked.
+> **LM Studio token**: LM Studio 0.4+ can "Require Authentication" (`Authorization: Bearer`, or `x-api-key` on
+> `/v1/messages`). The proxy keeps its **own** optional LM Studio token (stored like the other keys, never logged,
+> never echoed) and sends it upstream; HA's key to the proxy is never forwarded to LM Studio. Not supported: Llama.cpp, Llama.cpp Server, text-generation-webui, Ollama, Anthropic 'Messages'.
 > **Proxy on both platforms (owner, 29 Oct: must work on Mac and Linux).** It lives in the shared app container, so
 > it is the same code on both. Per-OS points, each with a test: (1) **reaching LM Studio** — the app already uses
 > `host.docker.internal` (compose `extra_hosts: host-gateway`), which works on Docker Desktop (Mac) and on Linux; on
