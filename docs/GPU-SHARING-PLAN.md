@@ -54,6 +54,21 @@ with `WHISPER_MAX_LOADED=2` can keep a second model resident. `gpu_share` unload
   - Detection: `auto` treats them as sharing when the worker is the app's default and both hosts resolve to "this
     machine" (`host.docker.internal`, `127.0.0.1`, `localhost`, the compose gateway) or to the same host name/IP.
     Otherwise `none`. A setting overrides it (`gpu_share_worker`: `auto` | `<worker id>` | `none`), shown on the card.
+  - BUG-2 (laptop, 30 Oct; built): a worker registered by the host's **own LAN name or IP** (e.g.
+    `http://gpu-laptop:9000/v1`) next to LM Studio at `host.docker.internal` used to be "another machine — nothing to
+    share", so no decision ran and LM Studio's load was refused for the KV cache. The host helper now writes this
+    host's `hostname` and IPv4 `addresses` into `host.json`; a URL whose host is one of them (directly, as
+    `<name>.local`, or once its name resolves — in a thread, at most 2 s, cached 5 min including failures; `domain_for`
+    only reads that cache and never resolves on the event loop, a miss counting as "not this host" until the lookup
+    lands, and the async decision points `prepare_text` / `state` await it first via `prime`) is "this machine" too: `why` "same machine (this host's
+    own address)". This fixes clean-up and translate together. Needs the helper's next `detect` (restart it once).
+  - BUG-2 fallback: when LM Studio **refuses a load for memory** (`failed to allocate`, `kv cache`, out of memory,
+    not enough/insufficient memory, `cudaMalloc` — never a plain "could not load", e.g. model not found), the
+    translate path calls `free_whisper_after_failed_load`: Whisper on the domain's worker is released even if the
+    domain did not look shared (any policy but Off; never with worker `none`, while it transcribes, or while
+    claimed) and the load is tried **once** more. If that load then succeeds the domain is remembered as shared
+    (`why` "same memory — freeing Whisper let LM Studio load"); if it is refused again, freeing is never repeated
+    there. Both are in memory only and reset by any `PUT /api/gpu-share` or a restart (review W1).
 - **Need:** what the next task must have resident.
   - `Need("text", lm_key, mb)`: `mb` = the learned footprint if known (3.4), else `size_bytes / 2**20 × 1.10 + kv`,
     where `kv` = 0.5 GB at ≤ 8K context and 1 GB above.
@@ -130,7 +145,9 @@ confirm}`.
     claim to end, then proceed.
 - **Minimum residency:** an instance or Whisper model loaded less than `min_resident_sec` ago (default 10 s) by
   another task is not evicted by **Smart**. Always swap ignores this. This stops an Arabic-command loop from
-  ping-ponging.
+  ping-ponging. Exception (review W4): after LM Studio **refused a load for memory**, freeing Whisper ignores the
+  minimum residency in every policy — the refused load is proof the two don't fit, and only memory refusals free
+  anything (a load refused for another reason never does), so the anti-thrash rule still holds for everything else.
 - **Wait for memory:** CUDA frees VRAM asynchronously, and `/health` `vram_free_mb` is cached for 3 s. After an
   unload, `gpu_share` re-reads health with `force=True` every 0.5 s, up to 5 s, until `free ≥ need`, before letting
   LM Studio load. The `freed_mb` from the worker's unload answer is used as a first estimate.

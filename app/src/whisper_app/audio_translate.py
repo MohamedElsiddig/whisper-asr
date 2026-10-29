@@ -6,7 +6,14 @@ clients) runs in this order:
 1. Whisper **transcribes** the audio in the spoken language (the normal /v1 transcription job: the requested model
    or `final_model`; Turbo is fine for transcription). A source language of `en` is ignored for a translation
    (auto-detect), so a client set to English still gets an Arabic take translated.
-2. Detected English -> that text is the answer ("already English"): no text model, no Large-v3.
+2. Detected English -> that text is the answer ("already English"): no text model, no Large-v3 — **unless** the
+   text is positive evidence of Arabic (BUG-1, laptop 30 Oct: Turbo and Large-v3 both detected a 5.6 s Arabic
+   clip as `en` p=1.00 and wrote Latin transliteration). `looks_english` refuses only mostly-Arabic script or
+   Arabic transliteration (`transliterated`: Arabizi words such as *ana, bidi, yalla, inshallah, bukra*, `3`/`7`
+   letters, `al-` prefixes) outweighing the English function words; a terse English command ("Open Spotify")
+   stays a pass-through. A refused take goes to the text model; if the model hands the Latin text back unchanged
+   it is taken as English after all ("already English"), otherwise its translation is the answer. Its Large-v3
+   backup runs with the source fixed to Arabic (the app's only other language): `auto` would say `en` again.
 3. Otherwise the **System → Wording text model** translates the transcript into English: the `/v1/text/translate`
    prompt (`translate.system_prompt("en", terms)`) inside `gpu_share.for_text` (the #54 residency + GPU sharing,
    as clean-up). The deadline grows with the take: `budget()`. A **cloud** source is never used (D3: dictation
@@ -16,6 +23,10 @@ clients) runs in this order:
    translates the same audio in a hidden child job that runs next (`Services.whisper_translate`). Its answer
    passes the language guard too (else 502, never non-English text). 409 `model_not_installed` when Large-v3 is
    missing, 409 `model_not_switchable` when the worker serves its own model.
+   BUG-2 (laptop, 30 Oct): when LM Studio **refuses to load** the text model (8 GB card, no room for the KV
+   cache), Whisper is released on the worker (`gpu_share.free_whisper_after_failed_load`) and the load is tried
+   once more; if it still can't load, the note says why: "text model couldn't load: <reason> — translated by
+   Whisper large-v3".
 
 History: one take = one row. The take's job ends as `task: "translate"` whose segments are the English that was
 pasted, with the transcript as spoken in `source_text` and the path in `model_note`; the backup child is removed
@@ -33,6 +44,7 @@ import re
 
 from .dictation_cleanup import CANCEL_GRACE_SEC, _PENDING, _forget, strip_preamble, vocabulary_echo
 from .exports import to_flat_text
+from .gpu_share import load_failed, load_reason, memory_failure
 from .models import DISPLAY
 from .text_models import TextModelError
 from .translate import _engine, _model, _reason, _terms, max_tokens_for, system_prompt
@@ -48,12 +60,53 @@ LATIN_MIN_SHARE = 0.5                      # of the words: English answers are m
 ARABIC_MAX_SHARE = 0.5                     # names may stay in Arabic script ("Call محمد tomorrow")
 LONG_FACTOR, LONG_SLACK = 4.0, 80          # far longer than the source = an answer, not a translation
 NOTE_ENGLISH = "already English"
+# BUG-1 (QA-1/QA-2, review W3a, round 3 W3): an "en" detection is distrusted only on POSITIVE evidence of Arabic
+# written in Latin letters. Evidence needs at least one STRONG mark (a strong word, an Arabizi digit letter or a
+# lower-case al-/el-/il- prefix); weak words (also short English / other words) only add to it. The total must beat
+# the number of distinct English function words (never "a", "an", "in", "i": they occur in transliteration too).
+# A capitalised word that does not start a sentence is a proper noun ("Call Ana", "Play Habibi", "Souq Waqif") and
+# counts for nothing: an ambiguous name is taken as English (the cheap pass-through) — docs/API-CONTRACT.md.
+EN_WORDS = frozenset("""
+the and or but if so of to on at by for from with about as into over after before than then
+me my mine we us our you your he him his she her it its they them their this that these those there here
+is am are was were be been being do does did done have has had will would can could should shall may might must
+not no yes ok okay please thanks thank hello hey sorry bye what when where who whom why how which
+just also all some any more very too up out now let lets i'm it's don't can't i'll we'll that's
+""".split())
+ARABIZI_STRONG = frozenset("""
+ana inta enta inti enti ihna ehna e7na howa huwa hiya heya bidi biddi baddi bidna yalla yallah habibi habibti
+inshallah inshalla insha'allah mashallah wallah wallahi bukra bukrah bokra tastati shukran shokran mish
+akhi ukhti alaikum alaykum assalamu assalam salamu rahmatullah fadlak fadlik kifak kifik keefak kaifa kayfa
+lesh leish ahlan marhaba mabrook mabruk mafi fahim fahma aruh arooh rouh souq beit bayt khair kheir
+shway shwaya shwayya kteer ktir kaman hayda hayde hatha hadha ahsan tayeb tayyib mumkin momken lazim
+lazem yaani khalas tamam ezzay izzay keda kida fein feen wein ayza ayez raye7 rayeh sakker iftah
+sallim tusaedni sa3idni tabi tabgha
+shinu shino zol dayir dayer kwayis kwais lissa lessa hassa hassi gaed gaid jaa jai shlonak shlonik zain zein
+abi abgha agdar baachir bachir wesh keef halak halla alheen
+""".split())
+ARABIZI_WEAK = frozenset("wa w fi la ma bas hal al el il min ya sha allah ala da shu mesh mush shoo bait kalam haza "
+                         "hada tamam".split())
+# 3/7/2/5/9 standing for Arabic letters inside a word (ma3a, sa3idni, ra7a); never b2b, w3c, p2p, mp3(s), w3schools
+_ARABIZI_DIGIT = re.compile(r"^(?=(?:[a-z]*\d){1}[a-z]*$)(?=.{4,}$)[a-z]*[a-z][23579][a-z][a-z]*$")
+DIGIT_FALSE_FRIENDS = frozenset("b2b b2c p2p w3c mp3 mp3s w3schools h2o".split())
+_ARTICLE = re.compile(r"\b(?:al|el|il)-[a-z]")                       # al-souq, il-bait (not "Al-Amin": a name)
+_SENTENCE_END = re.compile(r"[.!?؟]$")
+FALLBACK_LANGUAGE = "ar"                   # the app's only non-English language (ASR_LANGUAGES auto = ar | en)
 _WORD = re.compile(r"\w+", re.UNICODE)
 _ARABIC = re.compile(r"[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]")
 
 
 class Unavailable(Exception):
     """The text model can't give an English translation; the message is the reason (never the text)."""
+
+
+class Echoed(Unavailable):
+    """The text model handed the (Latin-script) source back unchanged (guard:same)."""
+
+
+class CouldNotLoad(Unavailable):
+    """BUG-2: LM Studio refused to load the text model (even after Whisper was released); the message is the
+    short reason the note shows."""
 
 
 class TranslateFailed(Exception):
@@ -68,8 +121,11 @@ def note_text_model(label: str) -> str:
     return f"transcribed, then translated by {label}"
 
 
-def note_whisper(model: str | None) -> str:
-    return f"translated by Whisper {DISPLAY.get(model, model or 'its own model')} (text model unavailable)"
+def note_whisper(model: str | None, load_error: str | None = None) -> str:
+    name = DISPLAY.get(model, model or "its own model")
+    if load_error:
+        return f"text model couldn't load: {load_error} — translated by Whisper {name}"
+    return f"translated by Whisper {name} (text model unavailable)"
 
 
 def budget(text: str) -> float:
@@ -85,6 +141,69 @@ def _shares(text: str) -> tuple[float, float]:
     latin = sum(1 for w in words if all(ord(c) < 0x250 for c in w if c.isalpha()))
     arabic = sum(1 for w in words if _ARABIC.search(w))
     return latin / len(words), arabic / len(words)
+
+
+def _tokens(text: str) -> list[tuple[str, bool]]:
+    """(word in lower case, is a proper noun) — a capitalised word not at the start of a sentence."""
+    text = (text or "").replace("\u2019", "'").replace("\u2018", "'")          # review S2: typographic apostrophes
+    out, start = [], True
+    for m in re.finditer(r"[\w']+[.!?؟]?", text, re.UNICODE):
+        raw = m.group(0)
+        word = raw.rstrip(".!?؟").strip("'")
+        if word and any(c.isalpha() for c in word):
+            out.append((word.casefold(), word[0].isupper() and not start))
+        start = bool(_SENTENCE_END.search(raw))
+    return out
+
+
+def _words(text: str) -> list[str]:
+    return [w for w, _ in _tokens(text)]
+
+
+def arabizi_evidence(text: str) -> tuple[int, int, int, int]:
+    """(strong words, digit/prefix marks, weak words, distinct English function words) — proper nouns excluded."""
+    strong = marks = weak = 0
+    english = set()
+    for w, proper in _tokens(text):
+        if w in EN_WORDS:
+            english.add(w)
+        if proper:
+            continue
+        if w in ARABIZI_STRONG:
+            strong += 1
+        elif w not in DIGIT_FALSE_FRIENDS and _ARABIZI_DIGIT.match(w):
+            marks += 1
+        elif w in ARABIZI_WEAK:
+            weak += 1
+    marks += len(_ARTICLE.findall(text or ""))
+    return strong, marks, weak, len(english)
+
+
+def transliterated(text: str) -> bool:
+    """BUG-1: positive evidence that Latin-script text is Arabic written in Latin letters (Arabizi)."""
+    strong, marks, weak, english = arabizi_evidence(text)
+    evidence = 2 * (strong + marks) + weak
+    return strong + marks >= 1 and evidence > english
+
+
+def weak_evidence(text: str) -> bool:
+    """Round 3 W1: little enough Arabizi that a text model's unchanged echo may be believed (≤ 1 strong word,
+    no digit letters, no al- prefix)."""
+    strong, marks, _, _ = arabizi_evidence(text)
+    return strong <= 1 and marks == 0
+
+
+def _latin_text(text: str) -> bool:
+    latin, arabic = _shares(text)
+    return latin >= LATIN_MIN_SHARE and arabic <= ARABIC_MAX_SHARE
+
+
+def looks_english(text: str) -> bool:
+    """BUG-1: may a transcript Whisper labelled `en` be returned as it is? Yes unless it is mostly Arabic script
+    (the guard's rule) or transliterated Arabic. Pure and cheap; a terse English command stays a pass-through."""
+    if not _words(text):
+        return True
+    return _latin_text(text) and not transliterated(text)
 
 
 def english_guard(original: str, reply, terms, *, whisper: bool = False) -> tuple[str | None, str | None]:
@@ -125,9 +244,31 @@ async def by_text_model(svc, text: str, timeout: float | None = None) -> tuple[s
     terms = _terms(svc.vocabulary)
     system = system_prompt("en", terms)
 
-    async def work() -> str:
+    async def run() -> str:
         async with svc.gpu_share.for_text(config, task="translate"):
             return await text_models.generate(system, text, max_tokens=max_tokens_for(text), timeout=timeout)
+
+    async def work() -> str:
+        try:
+            return await run()
+        except TextModelError as e:
+            if not memory_failure(e):              # review W2: "model not found" is not helped by an unload
+                raise
+            # BUG-2: the load found no room. Free Whisper (even when the URLs didn't prove one machine), retry once
+            freed = await svc.gpu_share.free_whisper_after_failed_load(config, task="translate",
+                                                                       reason=load_reason(e))
+            if freed is None:
+                raise
+            log.info("dictation translation: %s couldn't load (%s); Whisper released, loading again",
+                     label(text_models, config), load_reason(e))
+        try:
+            reply = await run()
+        except TextModelError as e:
+            # review W1: did the free help? A load refused again = no; any later failure = the load went through
+            svc.gpu_share.retry_outcome(config, not load_failed(e))
+            raise
+        svc.gpu_share.retry_outcome(config, True)
+        return reply
 
     task = asyncio.create_task(work(), name="dictation-translate")
     try:
@@ -147,10 +288,14 @@ async def by_text_model(svc, text: str, timeout: float | None = None) -> tuple[s
     try:
         reply = task.result()
     except TextModelError as e:
+        if load_failed(e):
+            raise CouldNotLoad(load_reason(e)) from e
         raise Unavailable(_reason(e)) from e
     except Exception as e:                         # never a 500, never the input in the log: Large-v3 is the backup
         raise Unavailable(f"the text model failed ({type(e).__name__})") from e
     out, refused = english_guard(text, reply, terms)
+    if refused == "guard:same":
+        raise Echoed(refused)
     if refused is not None:
         raise Unavailable(refused)
     return out, label(text_models, config)
@@ -183,27 +328,57 @@ async def translate_audio(svc, job: dict, wait_sec: float) -> tuple[dict, list[d
     text = to_flat_text(segs).strip()
     if not text:
         return job, segs
-    if job.get("language") == "en":
-        svc.store.update(jid, model_note=NOTE_ENGLISH)
-        return svc.store.public(jid), segs
+    language = job.get("language")
+    if language == "en":
+        if looks_english(text):
+            svc.store.update(jid, model_note=NOTE_ENGLISH)
+            return svc.store.public(jid), segs
+        log.info("dictation translation (job %s, %d chars): detected en, but the text doesn't read as English "
+                 "— translating it", jid, len(text))
+    # a suspect "en" take: Large-v3 must not auto-detect "en" again (it did on the laptop) — fix the source
+    backup_language = FALLBACK_LANGUAGE if language == "en" else None
+    load_error = None
     try:
         english, name = await by_text_model(svc, text)
+    except Echoed:
+        if backup_language is not None and _latin_text(text) and weak_evidence(text):
+            # QA-1: a take Whisper called English with little Arabizi evidence, handed back unchanged by the text
+            # model, is English after all (round 3 W1: strong evidence echoed still goes to Large-v3 with ar)
+            log.info("dictation translation (job %s): the text model kept it as it was — already English", jid)
+            svc.store.update(jid, model_note=NOTE_ENGLISH)
+            return svc.store.public(jid), segs
+        load_error = None
+        log.info("dictation translation (job %s, %s, %d chars): text model not used (guard:same) — Large-v3 "
+                 "translates", jid, language, len(text))
     except Unavailable as e:
+        load_error = str(e) if isinstance(e, CouldNotLoad) else None
         log.info("dictation translation (job %s, %s, %d chars): text model not used (%s) — Large-v3 translates",
-                 jid, job.get("language"), len(text), e)
+                 jid, language, len(text), e)
     else:
         log.info("dictation translation (job %s, %s -> en): %d -> %d chars by the text model",
                  jid, job.get("language"), len(text), len(english))
         end = max((s["end"] for s in segs), default=0.0)
         return await _settle(svc, jid, [{"start": 0.0, "end": end, "text": english}], source_text=text,
                              model_note=note_text_model(name))
-    return await _backup(svc, jid, text, wait_sec)
+    return await _backup(svc, jid, text, wait_sec, language=backup_language, load_error=load_error)
 
 
-async def _backup(svc, jid: str, text: str, wait_sec: float) -> tuple[dict, list[dict]]:
+def _backup_segments(svc, child_id: str) -> list[dict]:
+    """QA-3: the Large-v3 child's English. The filler/hallucination filters ran on it as on any job; when they left
+    nothing (a short take whose whole translation is "Thank you."), the filtered segments are the answer — the
+    take was spoken and the translation is all there is."""
+    kept = svc.store.segments(child_id)
+    if kept:
+        return kept
+    every = svc.store.segments(child_id, include_filtered=True)
+    return [{k: s.get(k) for k in ("idx", "start", "end", "text", "speaker")} for s in every if (s["text"] or "").strip()]
+
+
+async def _backup(svc, jid: str, text: str, wait_sec: float, *, language: str | None = None,
+                  load_error: str | None = None) -> tuple[dict, list[dict]]:
     from .services import IngestError
     try:
-        child = await svc.whisper_translate(jid)
+        child = await svc.whisper_translate(jid, language=language)
     except IngestError as e:
         _drop(svc, jid)
         raise TranslateFailed(e.status, str(e), e.code) from e
@@ -219,14 +394,16 @@ async def _backup(svc, jid: str, text: str, wait_sec: float) -> tuple[dict, list
         if status in ("queued", "running"):
             raise TranslateFailed(504, f"translation still {status} after {wait_sec:g} s", "timeout")
         raise TranslateFailed(500, error, status)
-    out = to_flat_text(svc.store.segments(done["id"]))
+    english_segs = _backup_segments(svc, done["id"])
+    out = to_flat_text(english_segs)
     english, refused = english_guard(text, out, [], whisper=True)
-    if refused is not None:
+    if refused not in (None, "guard:empty"):       # QA-3: an empty answer is answered empty (200), never a 502
         log.info("dictation translation (job %s): Whisper's answer refused (%s)", jid, refused)
         _drop(svc, jid)
         raise TranslateFailed(502, "Couldn't translate — Whisper's translation isn't English", "not_english")
     child_row = svc.store.row(done["id"])
-    result = await _settle(svc, jid, svc.store.segments(done["id"]), source_text=text, model=child_row["model"],
-                           transcribed_by=child_row["transcribed_by"], model_note=note_whisper(child_row["model"]))
+    result = await _settle(svc, jid, english_segs, source_text=text, model=child_row["model"],
+                           transcribed_by=child_row["transcribed_by"],
+                           model_note=note_whisper(child_row["model"], load_error))
     _drop(svc, done["id"])
     return result

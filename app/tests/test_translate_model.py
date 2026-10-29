@@ -167,8 +167,8 @@ async def test_backup_child_runs_next_in_the_queue(h, wav):
     seen = {}
     real = h.svc.whisper_translate
 
-    async def spy(job_id):
-        child = await real(job_id)
+    async def spy(job_id, language=None):
+        child = await real(job_id, language=language)
         seen["child"], seen["parent"] = h.svc.store.row(child["id"]), h.svc.store.row(job_id)
         return child
     h.svc.whisper_translate = spy

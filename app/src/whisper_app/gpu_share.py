@@ -27,6 +27,9 @@ working (`always` ⇄ true, `off` ⇄ false, `smart` ⇄ null).
 import asyncio
 import contextlib
 import logging
+import ipaddress
+import re
+import socket
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -277,6 +280,44 @@ def plan(snap: MemorySnapshot, need: Need, policy: str, *, allow=(), claims=(), 
     return Plan(actions, False, outcome, f"{need.model} does not fit even after every allowed unload", kept)
 
 
+# BUG-2 (laptop, 30 Oct): LM Studio refused to load a model. `LOAD_FAILED_HINTS` = any refused load (the note names
+# it); `MEMORY_HINTS` = the refusals that mean "no room on the GPU" — only those free Whisper and retry (review W2:
+# "model not found" is not helped by an unload). Matched case-insensitively on our error's message.
+MEMORY_HINTS = ("failed to allocate", "out of memory", "kv cache", "not enough memory", "insufficient memory",
+                "cudamalloc")
+LOAD_FAILED_HINTS = ("could not load", "model_load_failed", "failed to load") + MEMORY_HINTS
+LOAD_REASON_MAX = 120
+_URL = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.I)
+_LM_AT = re.compile(r"\bLM Studio at \S+\s*", re.I)
+
+
+def load_failed(message) -> bool:
+    """True when a text-model error says LM Studio could not load the model (for any reason)."""
+    text = str(message or "").casefold()
+    return any(h in text for h in LOAD_FAILED_HINTS)
+
+
+def memory_failure(message) -> bool:
+    """True when the refusal says the model did not fit in memory — the only case where freeing Whisper helps."""
+    text = str(message or "").casefold()
+    return any(h in text for h in MEMORY_HINTS)
+
+
+def load_reason(message) -> str:
+    """The short, owner-facing reason of a failed load (LM Studio's own detail after "could not load <model>:"),
+    one line, bounded, without addresses (review S1: it ends up in `model_note`): never a URL, never "LM Studio at
+    <host:port>", never a request we sent (LM Studio's error body is not the prompt)."""
+    text = " ".join(str(message or "").split())
+    _, sep, detail = text.partition("could not load ")
+    if sep:
+        _, colon, rest = detail.partition(": ")
+        text = rest if colon and rest else text
+    elif memory_failure(text):
+        text = "out of GPU memory"
+    text = _URL.sub("<url>", _LM_AT.sub("LM Studio ", text)).strip()
+    return (text[:LOAD_REASON_MAX].rstrip() + "…") if len(text) > LOAD_REASON_MAX else (text or "load failed")
+
+
 def _kept_outcome(kept: list[dict], default: str) -> str:
     for why in ("answering", "not-allowed", "worker-busy"):
         if any(k["why"] == why for k in kept):
@@ -363,6 +404,35 @@ def _gateway_ip() -> str | None:
     return None
 
 
+RESOLVE_TTL_SEC = 300.0                     # a worker's name -> addresses, cached (a LAN name rarely moves)
+RESOLVE_TIMEOUT_SEC = 2.0                   # one lookup, in a thread; a slow or failed one = "not this host"
+
+
+def host_identity(info) -> set[str]:
+    """This host's own names and addresses as the host helper reports them (`host.json` `hostname`, `addresses`),
+    lower-cased; empty when there is no helper (or an older one that does not report them)."""
+    out: set[str] = set()
+    if not isinstance(info, dict):
+        return out
+    name = info.get("hostname")
+    if isinstance(name, str) and name.strip():
+        name = name.strip().lower().rstrip(".")
+        short = name.split(".")[0]
+        out |= {name, short, f"{short}.local"}
+    for a in info.get("addresses") or []:
+        if isinstance(a, str) and a.strip() and not a.startswith("127."):
+            out.add(a.strip().lower())
+    return out
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 def same_machine(worker_url: str | None, lm_url: str | None, local=frozenset(LOCAL_HOSTS)) -> bool:
     a, b = _host(worker_url), _host(lm_url)
     if not a or not b:
@@ -391,6 +461,10 @@ def event_line(event: dict) -> str | None:
             "kept:not-allowed": "kept: not on the may-unload list",
             "kept:worker-busy": "kept: Whisper was transcribing",
             "didnt-fit": "didn't fit — ran partly on CPU"}.get(outcome)
+
+
+def _getaddrinfo(host: str) -> set[str]:
+    return {ai[4][0].lower() for ai in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
 
 
 class InFlight:
@@ -438,14 +512,19 @@ class Swap:
 # ---------------------------------------------------------------- the service
 class GpuShare:
     def __init__(self, *, read_setting, write_setting, workers, pool, http_transport=None,
-                 clock=time.monotonic, sleep=asyncio.sleep, events_max: int = EVENTS_MAX, whisper_in_use=None):
+                 clock=time.monotonic, sleep=asyncio.sleep, events_max: int = EVENTS_MAX, whisper_in_use=None,
+                 host_info=None, resolve=None):
         """`read_setting(key, default)` / `write_setting(key, value)` = the settings table; `workers` = the
         WorkerStore (rows), `pool` = the WorkerPool (`client(row).health()` is the fresh read). `http_transport`
         is LM Studio's transport (tests inject a fake). `attach(text_models)` wires the #54 residency in.
 
         `whisper_in_use(worker_id) -> bool` (review W2): True while a transcription job runs on that worker (for
         **all** its chunks, also between them, when `/health` says idle) or a live session is open there. Whisper
-        is then never evicted — by Smart or Always — as if the worker were busy."""
+        is then never evicted — by Smart or Always — as if the worker were busy.
+
+        `host_info() -> dict` = the host helper's `host.json` (`hostname`, `addresses`): a worker registered by the
+        host's own LAN name/IP is then "this machine" too (BUG-2). `resolve(host) -> set[str]` resolves a worker's
+        name (tests inject it; default `socket.getaddrinfo`, cached 5 min)."""
         self.read_setting, self.write_setting = read_setting, write_setting
         self.workers, self.pool = workers, pool
         self.http_transport = http_transport
@@ -462,6 +541,14 @@ class GpuShare:
         self._snapped: set[tuple[str, str]] = set()
         gw = _gateway_ip()
         self._local = frozenset(LOCAL_HOSTS | ({gw} if gw else set()))
+        self.host_info = host_info
+        self._resolve_fn = resolve or _getaddrinfo
+        self._resolved: dict[str, tuple[float, set[str]]] = {}
+        self._resolving: dict[str, asyncio.Task] = {}
+        # BUG-2 review W1: per domain key, whether freeing Whisper after a refused load let LM Studio load.
+        # True -> the domain is treated as shared from now on; False -> never freed for a refused load again
+        # (LM Studio is really elsewhere). In memory: a restart or a settings change forgets it.
+        self._freed_helped: dict[str, bool] = {}
 
     def attach(self, text_models) -> None:
         self.text_models = text_models
@@ -564,6 +651,8 @@ class GpuShare:
                 self.set_policy(value)
             else:
                 self.write_setting(key, value)
+        if writes:
+            self._freed_helped.clear()           # review W1: a settings change re-opens the question
 
     # ------------------------------------------------------------ domain
     def domain_for(self, worker_id: str | None, lm_base_url: str | None) -> Domain | None:
@@ -576,23 +665,111 @@ class GpuShare:
         setting = self.worker_setting()
         if setting == "none":
             return Domain(f"none|{root}", None, None, lm_base_url, False, "GPU sharing is set to no worker")
+        row = self._domain_worker(worker_id, setting)
+        if row is None:
+            return Domain(f"-|{root}", None, None, lm_base_url, False, "no worker is set up")
+        explicit = setting not in WORKER_KEYS and setting == row["id"]
+        key = f"{row['id']}|{root}"
+        if explicit:
+            shared, why = True, "chosen on the card"
+        elif same_machine(row["url"], lm_base_url, self._local):
+            shared, why = True, "same machine"
+        elif self._on_this_host(row["url"]) and self._on_this_host(lm_base_url):
+            shared, why = True, "same machine (this host's own address)"
+        elif self._freed_helped.get(key):
+            shared, why = True, "same memory — freeing Whisper let LM Studio load"
+        else:
+            shared, why = False, "LM Studio is on another machine — nothing to share"
+        return Domain(key, row["id"], row["name"], lm_base_url, shared, why)
+
+    def _domain_worker(self, worker_id: str | None, setting: str) -> dict | None:
         row = None
         if worker_id:
             row = self.workers.row(worker_id)
         elif setting != "auto":
             row = self.workers.row(setting)
-        if row is None:
-            row = self.workers.default()
-        if row is None:
-            return Domain(f"-|{root}", None, None, lm_base_url, False, "no worker is set up")
-        explicit = setting not in WORKER_KEYS and setting == row["id"]
-        if explicit:
-            shared, why = True, "chosen on the card"
-        elif same_machine(row["url"], lm_base_url, self._local):
-            shared, why = True, "same machine"
-        else:
-            shared, why = False, "LM Studio is on another machine — nothing to share"
-        return Domain(f"{row['id']}|{root}", row["id"], row["name"], lm_base_url, shared, why)
+        return row if row is not None else self.workers.default()
+
+    async def prime(self, worker_id: str | None, lm_base_url: str | None) -> None:
+        """Review W2 (round 3): resolve the names `domain_for` would need, off the event loop, before a decision —
+        so an async caller sees the answer on its first call. Bounded (`RESOLVE_TIMEOUT_SEC`), never raises."""
+        setting = self.worker_setting()
+        if setting == "none" or not lm_base_url:
+            return
+        row = self._domain_worker(worker_id, setting)
+        hosts = [h for h in (_host(row["url"]) if row else None, _host(lm_base_url)) if h]
+        for host in hosts:
+            if self._needs_resolving(host):
+                await self._aresolve(host)
+
+    def _needs_resolving(self, host: str) -> bool:
+        if host in self._local or _is_ip(host):
+            return False
+        mine = self._this_host()
+        if not mine or host in mine:
+            return False
+        hit = self._resolved.get(host)
+        return hit is None or time.monotonic() - hit[0] >= RESOLVE_TTL_SEC
+
+    async def _aresolve(self, host: str) -> set[str]:
+        """One lookup per host at a time, in a thread, at most `RESOLVE_TIMEOUT_SEC`; a failure or a timeout is
+        cached as "no addresses" for `RESOLVE_TTL_SEC` (5 min) like an answer — never retried in a loop."""
+        task = self._resolving.get(host)
+        if task is None:
+            task = self._resolving[host] = asyncio.ensure_future(self._lookup(host))
+            task.add_done_callback(lambda _t, h=host: self._resolving.pop(h, None))
+        try:
+            return await asyncio.shield(task)
+        except Exception:
+            return set()
+
+    async def _lookup(self, host: str) -> set[str]:
+        try:
+            raw = await asyncio.wait_for(asyncio.to_thread(self._resolve_fn, host), RESOLVE_TIMEOUT_SEC)
+            addrs = {a.lower() for a in raw or () if isinstance(a, str)}
+        except (OSError, UnicodeError, ValueError, asyncio.TimeoutError) as e:
+            log.info("gpu share: could not resolve the worker's host name (%s)", type(e).__name__)
+            addrs = set()
+        self._resolved[host] = (time.monotonic(), addrs)
+        return addrs
+
+    def _this_host(self) -> set[str]:
+        if self.host_info is None:
+            return set()
+        try:
+            return host_identity(self.host_info())
+        except Exception:
+            log.warning("gpu share: could not read the host helper's addresses", exc_info=True)
+            return set()
+
+    def _cached_addresses(self, host: str) -> set[str]:
+        """The resolve cache only — never a lookup on the event loop (review W2). A miss (or a stale entry)
+        starts a bounded background lookup when a loop is running and answers "no addresses" for now."""
+        hit = self._resolved.get(host)
+        if hit is not None and time.monotonic() - hit[0] < RESOLVE_TTL_SEC:
+            return hit[1]
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return set() if hit is None else hit[1]
+        if host not in self._resolving:
+            asyncio.ensure_future(self._aresolve(host))
+        return set() if hit is None else hit[1]
+
+    def _on_this_host(self, url: str | None) -> bool:
+        """BUG-2: the URL points at the machine the app runs on — "this machine" as the container sees it, or the
+        host's own LAN name/address as the host helper reports it (directly or once resolved)."""
+        host = _host(url)
+        if not host:
+            return False
+        if host in self._local:
+            return True
+        mine = self._this_host()
+        if not mine:
+            return False
+        if host in mine:
+            return True
+        return not _is_ip(host) and bool(self._cached_addresses(host) & mine)
 
     def _lm_base_url(self) -> str | None:
         tm = self.text_models
@@ -722,6 +899,8 @@ class GpuShare:
         inside (so it is covered by the same lock), and the exit learns the footprint and records the event."""
         swap = Swap()
         pol = self.policy(policy)
+        if (cfg or {}).get("source") == "lmstudio" and pol != "off":
+            await self.prime(None, cfg.get("base_url"))
         domain = self.domain_for(None, cfg.get("base_url")) if (cfg or {}).get("source") == "lmstudio" else None
         if domain is None or not domain.shared or pol == "off":
             yield swap
@@ -762,6 +941,58 @@ class GpuShare:
             yield (token or {}).get("gpu")
         finally:
             await self.text_models.end_run(token)
+
+    async def free_whisper_after_failed_load(self, cfg: dict, *, task: str, reason: str) -> dict | None:
+        """BUG-2: LM Studio refused to load the text model (no room for its KV cache) — release Whisper on the
+        domain's worker so the caller can try the load **once** more. Answers the event when Whisper was freed,
+        else None (nothing to retry).
+
+        The refused load is the evidence the decision before it lacked: a worker the URLs can't prove is on the
+        same machine (a LAN address next to `host.docker.internal` — the laptop), or a Smart estimate below the
+        real footprint. So this runs whether or not the domain looked shared, in every policy but **off**, and
+        never with `gpu_share_worker: none` (no worker named). The usual guards still apply: Whisper is kept
+        while it transcribes (worker busy / a job or live session on it) or while another task claims it."""
+        if (cfg or {}).get("source") != "lmstudio" or self.policy() == "off":
+            return None
+        domain = self.domain_for(None, cfg.get("base_url"))
+        if domain is None or not domain.worker_id:
+            return None
+        if self._freed_helped.get(domain.key) is False:
+            log.info("gpu share: a freed Whisper did not help LM Studio load before — not freeing it again")
+            return None
+        model = cfg.get("model") or ""
+        async with self._lock(domain.key):
+            t0 = self.clock()
+            snap = await self.snapshot(domain, read_lm=False)
+            need = Need("text", model, None)
+            decided = plan(snap, need, "always", claims=self.claims_for(domain.key), now=t0,
+                           margin_mb=self.margin_mb(), min_resident_sec=0)
+            if not decided.actions and decided.outcome == "fit":
+                decided.outcome = "nothing-to-free"
+            actions = await self._execute(domain, decided.actions)
+            freed = any(a["ok"] for a in actions)
+            # review S4 / QA (a): the words say what happened — never "freed" when nothing was
+            decided.reason = f"LM Studio couldn't load {model} ({reason}) — " + (
+                "freed Whisper to retry" if freed else
+                "Whisper was busy or claimed, kept" if decided.kept or actions else "no Whisper model to free")
+            free_after = await self._wait_for_room(domain, snap, need, actions, self.margin_mb())
+            event = self._event(task, domain, self.policy(), need, snap, decided, actions, free_after)
+            event["retry"] = True
+            event["sec"] = round(self.clock() - t0, 2)
+            self._record(event)
+        return event if freed else None
+
+    def retry_outcome(self, cfg: dict, loaded: bool) -> None:
+        """Review W1: after a free + retry, say whether LM Studio then loaded. Loaded -> this domain shares one
+        memory (treated as shared from now on, so the policy decides before the next load); still refused ->
+        freeing Whisper there does not help, so it is never done again for a refused load (until a settings
+        change or a restart)."""
+        domain = self.domain_for(None, (cfg or {}).get("base_url"))
+        if domain is None or not domain.worker_id:
+            return
+        if self._freed_helped.get(domain.key) is not loaded:
+            log.info("gpu share: freeing Whisper %s LM Studio load on this domain", "let" if loaded else "did not let")
+        self._freed_helped[domain.key] = bool(loaded)
 
     async def _execute(self, domain: Domain, actions: list[Unload]) -> list[dict]:
         """Run the unloads in order; each answers `{ok, freed_mb, unload_sec}` or why it stayed."""
@@ -873,6 +1104,7 @@ class GpuShare:
     # ------------------------------------------------------------ the card (GET /api/gpu-share, Unload)
     async def state(self) -> dict:
         base_url = self._lm_base_url()
+        await self.prime(None, base_url)
         domain = self.domain_for(None, base_url)
         memory = {"kind": None, "total_mb": None, "free_mb": None}
         if domain is not None and domain.worker_id:

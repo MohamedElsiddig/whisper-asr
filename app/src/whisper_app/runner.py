@@ -448,7 +448,8 @@ class JobRunner:
                 dropped = [d for d in segs if d["filtered"]]
                 if dropped:
                     log.info("job %s: filtered %d segment(s): %s", job_id, len(dropped),
-                             "; ".join(f"{d['start']:.1f}s [{d['filter_reason']}] {d['text'][:30]}" for d in dropped))
+                             "; ".join(f"{d['start']:.1f}s [{d['filter_reason']}] {len(d['text'])} chars"   # never the text
+                                       for d in dropped))
                 first_lang = result.get("language") if n == 0 and lang_req == "auto" and not language_fixed else None
                 done_sec += chunk_sec
                 progress = min(0.99, done_sec / total_work)

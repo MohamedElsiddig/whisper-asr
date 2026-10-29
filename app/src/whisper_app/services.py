@@ -126,7 +126,8 @@ class Services:
                                   workers=self.workers, pool=self.pool, http_transport=text_transport,
                                   # review W2: a job keeps its worker in `runner.active` for all its chunks;
                                   # a live session holds its worker's Whisper for as long as it is open
-                                  whisper_in_use=lambda wid: wid in self.runner.active or self.live.active_on(wid))
+                                  whisper_in_use=lambda wid: wid in self.runner.active or self.live.active_on(wid),
+                                  host_info=lambda: self.host.host_file())   # BUG-2: this host's LAN names/IPs
         # P3.8 S5 + #44: the selectable text model (LM Studio / Ollama / the worker's built-in / cloud) and
         # clean up. The built-in's band and numbers are the worker's (`/health` `text_model`); the app only
         # forwards them and adds the owner's saved choice.
@@ -752,7 +753,7 @@ class Services:
         self.runner.notify()
         return self.runner.publish(new_id)
 
-    async def whisper_translate(self, job_id: str) -> dict:
+    async def whisper_translate(self, job_id: str, language: str | None = None) -> dict:
         """The dictation translation's backup (owner 29 Oct): Whisper Large-v3 translates the audio of a finished
         /v1 transcription job (the text model was off, cloud, failed, slow or refused). A hidden child job
         (`parent_id`, source 'translate') on the same worker, queued at the take's own `created_at` so it runs next,
@@ -780,7 +781,7 @@ class Services:
             os.link(r["audio_path"], dest)
         except OSError:
             shutil.copyfile(r["audio_path"], dest)
-        lang = r["language_detected"] if r["language_detected"] in ("ar", "en") else "auto"
+        lang = language or (r["language_detected"] if r["language_detected"] in ("ar", "en") else "auto")  # BUG-1
         self.store.create(job_id=new_id, filename=r["filename"], source="translate", size_bytes=r["size_bytes"],
                           audio_sec=r["audio_sec"], language_req=lang, prompt=r["prompt"], audio_path=dest,
                           audio_mime=r["audio_mime"], recorded_at=r["recorded_at"], worker_req=worker_id,
