@@ -47,6 +47,8 @@ The captures come from the owner's Mac app at `:9000`, so the card is drawn with
 | 56l | Phone layout | S |
 | 56m | Fewer System tabs (A/B/C) | M |
 | 56n | Conversation proxy (LM Studio) | M |
+| 56n3 | Proxy updated after the LM Studio API review (proposed) | S |
+| 56n4 | Wording: optional LM Studio token (proposed) | S |
 
 ### 56a · Connections tab (S)
 
@@ -272,6 +274,36 @@ Each state is a status pill plus one strip with the way out:
   - amber *3 requests refused · missing or wrong API key (401) · last from 192.168.1.77, 13:58.*
 - **Open question:** 10320 is outside both `10300–10309` (default) and `10310–10319` (migration). Should the published range be widened to
   `…–10320`, or should the proxy default to the last port of the range (e.g. 10319)?
+
+### 56n3 · Proxy updated after the LM Studio API review (S) — proposed
+
+Drawn on top of approved 56n (states `proxy3`, `proxy3-err`); nothing else changes. Owner decisions 29 Oct: both OpenAI backends, then
+"yes to all three" (Anthropic Messages, strip outside MCP tools, block `/api/v1/chat`) plus a proxy-held LM Studio token.
+
+1. **Passed through** names the three HA backends: *OpenAI 'Conversations' (`/v1/chat/completions`) · OpenAI 'Responses' (`/v1/responses`) ·
+   Anthropic 'Messages' (`/v1/messages`)*, then *Plus the model list (`/v1/models`), `/v1/completions` and LM Studio's read-only model info.*
+   Muted: *Download, delete and settings are never passed through, and neither is LM Studio's own chat (`/api/v1/chat`).*
+2. **MCP servers** row under *Load and unload*, same switch style: **Let Home Assistant use MCP servers** (off) · *Off: tools that point at
+   outside servers are removed from requests. Home Assistant's own tools still work.*
+3. **Token** (coordinator change of plan, 29 Oct): the proxy has **no token field of its own**. It reads the one LM Studio token from System →
+   Wording (56n4). The LM Studio row gets a read-only second line: *Token: from System → Wording **(set)*** / ***(not set)*** · *Home Assistant's
+   key is never sent to LM Studio.*
+4. **Last turns**: a neutral `MCP tool removed` tag after the heard text on a turn where one was stripped (text, not colour; `title` explains).
+5. **HA copy block**: *In Home Assistant choose: **OpenAI Compatible 'Conversations' API*** above URL + key.
+- **Error (`proxy3-err`)**: LM Studio answers 401 → red line at the top (56n2 style): *LM Studio refused the token — check it in LM Studio →
+  Developer → Server Settings. Home Assistant gets an error for every turn.* · `Open Wording`; the token line reads *(set · refused)*.
+- **Phone**: rows stack like 56n; no sideways scroll at 390 (measured).
+
+### 56n4 · Wording: optional LM Studio token (S) — proposed
+
+- **Problem:** the app sends a fixed key `lm-studio` today, so Wording, Clean up and the proxy all fail if LM Studio's "Require
+  Authentication" is on.
+- **Proposal:** one row in the Wording card's **LM Studio** source, between Base URL and Model (Ollama: not shown):
+  `LM Studio token` · masked password field · `Save` · `Clear` · hint *Optional · only needed if LM Studio requires authentication.*
+  - Not set (default): placeholder *Not set*, Save disabled until typed, no Clear.
+  - 401 from LM Studio: field red (`aria-invalid`) + *LM Studio refused the token — check it in LM Studio → Developer → Server Settings.* (`role=alert`).
+- Stored like the other keys, never logged or echoed back (the field shows a fixed mask, not the value). Used by Wording, Clean up and the proxy.
+- Injection: `changes/56n4-wording-token.js` (prefix `p56t-`); captures `tools/p56n3-review.cjs` → `review-out/p56-home-assistant/56n3/`.
 
 ### 56m · Fewer System tabs (M)
 

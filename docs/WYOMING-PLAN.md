@@ -749,8 +749,9 @@ The result table goes into HANDOFF and decides the engine of the English listene
 > read-only routes (`GET /api/v1/models`, download status) still pass; `models/load`·`unload` stay behind the switch;
 > `models/download` stays blocked.
 > **LM Studio token**: LM Studio 0.4+ can "Require Authentication" (`Authorization: Bearer`, or `x-api-key` on
-> `/v1/messages`). The proxy keeps its **own** optional LM Studio token (stored like the other keys, never logged,
-> never echoed) and sends it upstream; HA's key to the proxy is never forwarded to LM Studio. Not supported: Llama.cpp, Llama.cpp Server, text-generation-webui, Ollama, Anthropic 'Messages'.
+> `/v1/messages`). The proxy uses the **one** optional LM Studio token set in System → Wording (56n4, owner 29 Oct; shared
+> with Wording, Clean up and model load/unload; stored like the other keys, never logged, never echoed) and sends it
+> upstream; HA's key to the proxy is never forwarded to LM Studio. The proxy card shows `Token: from System → Wording`. Not supported: Llama.cpp, Llama.cpp Server, text-generation-webui, Ollama, Anthropic 'Messages'.
 > **Proxy on both platforms (owner, 29 Oct: must work on Mac and Linux).** It lives in the shared app container, so
 > it is the same code on both. Per-OS points, each with a test: (1) **reaching LM Studio** — the app already uses
 > `host.docker.internal` (compose `extra_hosts: host-gateway`), which works on Docker Desktop (Mac) and on Linux; on

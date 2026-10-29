@@ -11,6 +11,7 @@
  * All data is [sample]: HA Pi 192.168.1.60, laptop 192.168.1.50 / gpu-laptop, migration range 10310–10319.
  *
  * States: tab · empty · list · form · form-errors · engine-ar · security · test · howto · requests · errors · mac
+ *         proxy · proxy-errors · proxy-off (56n, approved) · proxy3 · proxy3-err (56n3, proposed)
  */
 (function () {
   const P = (window.P56 = window.P56 || {});
@@ -125,6 +126,14 @@
 .ha .p56-pfoot table.dt{min-width:560px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-ctl)}
 .ha .p56-pfoot table.dt td{height:34px}
 .ha .p56-pfoot td.p56-txt{white-space:normal;color:var(--text)}
+.ha .p56-pkv dd.p56-sw>.sub{flex-basis:100%;margin-left:42px;margin-top:-4px}
+.ha .p56-pkv dd.p56-sw>.sub.p56-inl{flex-basis:auto;margin:0}
+.ha .p56-pkv dd.block .p56-also{display:block;margin-top:3px;color:var(--text-2)}
+.ha .p56-tokl{flex-basis:100%;display:flex;gap:8px;flex-wrap:wrap;color:var(--text-2)}
+.ha .p56-tokl b{font-weight:600;color:var(--text)}
+.ha .tag.p56-mcp{background:var(--inset);border:1px solid var(--border-strong);color:var(--text-2);margin-left:6px;white-space:nowrap}
+.ha .p56-be{display:block;margin:2px 0 8px;font-size:12.5px;color:var(--text-2)}
+.ha .p56-be b{color:var(--text);font-weight:600}
 
 .ha .p56-net{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--border);border-radius:var(--r-ctl);background:var(--inset);font-size:12.5px;color:var(--text-2)}
 .ha .p56-net>svg{flex:none;color:var(--muted)}
@@ -216,7 +225,8 @@
   .ha .p56-pfoot table.dt.p56-turns tr{display:flex;flex-wrap:wrap;gap:2px 10px;padding:9px 11px;border-bottom:1px solid var(--row)}
   .ha .p56-pfoot table.dt.p56-turns td{display:inline;height:auto;padding:0;border:0}
   .ha .p56-pfoot table.dt.p56-turns td.p56-txt{flex-basis:100%}
-}
+  .ha .p56-pkv dd.p56-sw>.sub{margin-left:0;margin-top:0}
+        }
 `;
 
   const I = {
@@ -534,6 +544,7 @@ docker compose up -d app</pre>${copyBtn("the .env lines and command")}</div></di
   P.proxy = function (state) {
     const err = state === "proxy-errors";
     const off = state === "proxy-off";
+    const v3 = String(state).startsWith("proxy3"), tokErr = state === "proxy3-err"; // 56n3 · owner, 29 Oct (LM Studio API review)
     const head = `<div class="ch"><h2 id="h-px">Conversation proxy (LM Studio)</h2><span class="note left">for Home Assistant's Local LLMs</span>
       <span class="end">${off ? '<span class="pill neutral">Off</span>' : err ? pill("bad", "stop", "Not listening") : pill("ok", null, "Listening · :" + PX)}${sw(!off, "Conversation proxy")}</span></div>`;
     if (off) return `<section class="card ha" id="p56-proxy" aria-labelledby="h-px" style="grid-column:1/-1">${head}
@@ -546,7 +557,9 @@ docker compose up -d app</pre>${copyBtn("the .env lines and command")}</div></di
       ? `<code class="p56-key">wsk_••••••••••••3f9a</code>${btn("Rotate key", "ghost")}<span class="sub">created 29 Oct</span>`
       : `<code class="p56-key full">wsk_7Hq2xV9pLm4Rt8Nc3f9a</code>${copyBtn("API key")}${btn("Rotate key", "ghost")}<span class="p56-once">${I.info}Shown once — copy it now. After this it is masked.</span>`;
     const why = (tone, ic, t, b) => `<div class="p56-why ${tone}">${I[ic]}<span>${t}</span><span class="sp"></span>${b || ""}</div>`;
-    const errs = err ? `<div class="p56-errs">
+    const errs = tokErr ? `<div class="p56-errs">
+        ${why("red", "stop", "<b>LM Studio refused the token</b> — check it in LM Studio → Developer → Server Settings. Home Assistant gets an error for every turn.", btn("Open Wording"))}
+      </div>` : err ? `<div class="p56-errs">
         ${why("red", "stop", "<b>LM Studio isn't running</b> at host.docker.internal:1234. Home Assistant gets an error for every turn.", btn("Open Wording"))}
         ${why("red", "stop", "<b>Model not found:</b> qwen3.8-4b isn't in LM Studio any more.", btn("Pick a model"))}
         ${why("amber", "warn", "<b>3 requests refused</b> · missing or wrong API key (401) · last from 192.168.1.77, 13:58.", "")}
@@ -554,32 +567,41 @@ docker compose up -d app</pre>${copyBtn("the .env lines and command")}</div></di
     const turns = [
       ["14:02:12", "turn on the kitchen light", "qwen3.8-4b", "1.1 s", "kept loaded"],
       ["14:01:42", "set a timer for ten minutes", "qwen3.8-4b", "1.9 s", "freed Turbo · 2.2 GB"],
-      ["13:40:07", "what's the weather tomorrow", "nvidia-nemotron-3.5-bolt-e4b", "2.6 s", "kept loaded"],
+      ["13:40:07", "what's the weather tomorrow", "nvidia-nemotron-3.5-bolt-e4b", "2.6 s", "kept loaded", v3],
     ];
+    const mcpTag = `<span class="tag p56-mcp" title="An MCP tool pointing at an outside server was removed from this request">MCP tool removed</span>`;
     return `<section class="card ha" id="p56-proxy" aria-labelledby="h-px" style="grid-column:1/-1">${head}
       ${errs}
       <dl class="kv p56-pkv">
         <dt>Port</dt><dd>${port}</dd>
         <dt>Allowed</dt><dd><span class="chip">${HA}</span><span class="sub">Home Assistant only</span></dd>
         <dt>API key</dt><dd>${key}</dd>
-        <dt>LM Studio</dt><dd><span>Uses your LM Studio settings from System → Wording</span><code class="p56-ro">http://host.docker.internal:1234</code><button type="button" class="link">Open Wording</button></dd>
+        <dt>LM Studio</dt><dd><span>Uses your LM Studio settings from System → Wording</span><code class="p56-ro">http://host.docker.internal:1234</code><button type="button" class="link">Open Wording</button>${v3 ? `
+          <span class="p56-tokl"><span>Token: from System → Wording <b>${tokErr ? "(set · refused)" : "(set)"}</b></span><span class="sub">Home Assistant's key is never sent to LM Studio.</span></span>` : ""}</dd>
         <dt>Model</dt><dd class="p56-model">
           <label class="radio"><input type="radio" name="p56pm" checked><span>Use the model Home Assistant asks for</span></label>
           <label class="radio"><input type="radio" name="p56pm"><span>Always use:</span></label>
           <select class="sel" aria-label="LM Studio model" disabled><option>qwen3.8-4b</option><option>nvidia-nemotron-3.5-bolt-e4b</option></select></dd>
         <dt>GPU</dt><dd><span>Takes turns with the listeners (Smart): loads the model as soon as a transcript is ready, never unloads mid-answer.</span></dd>
-        <dt>Passed through</dt><dd class="block"><span><code>/v1/models</code> · <code>/v1/chat/completions</code> (streaming, tool calls) · <code>/v1/completions</code> · <code>/v1/responses</code> · LM Studio's read-only model list, info and loaded state</span>
-          <div class="sub" style="margin-top:3px">Download, delete and settings are never passed through.</div></dd>
+        ${v3 ? `<dt>Passed through</dt><dd class="block"><span>OpenAI 'Conversations' (<code>/v1/chat/completions</code>) · OpenAI 'Responses' (<code>/v1/responses</code>) · Anthropic 'Messages' (<code>/v1/messages</code>)</span>
+          <span class="p56-also">Plus the model list (<code>/v1/models</code>), <code>/v1/completions</code> and LM Studio's read-only model info.</span>
+          <div class="sub" style="margin-top:3px">Download, delete and settings are never passed through, and neither is LM Studio's own chat (<code>/api/v1/chat</code>).</div></dd>
         <dt><label for="p56-hal">Load and unload</label></dt><dd><span class="sw2"><input id="p56-hal" type="checkbox"><i></i></span><span><b>Let Home Assistant load and unload models</b></span>
           <span class="sub">When on, the GPU sharing is told, and nothing is unloaded mid-answer.</span></dd>
+        <dt><label for="p56-mcp">MCP servers</label></dt><dd><span class="sw2"><input id="p56-mcp" type="checkbox" aria-describedby="p56-mcph"><i></i></span><span><b>Let Home Assistant use MCP servers</b></span>
+          <span class="sub" id="p56-mcph">Off: tools that point at outside servers are removed from requests. Home Assistant's own tools still work.</span></dd>` : `<dt>Passed through</dt><dd class="block"><span><code>/v1/models</code> · <code>/v1/chat/completions</code> (streaming, tool calls) · <code>/v1/completions</code> · <code>/v1/responses</code> · LM Studio's read-only model list, info and loaded state</span>
+          <div class="sub" style="margin-top:3px">Download, delete and settings are never passed through.</div></dd>
+        <dt><label for="p56-hal">Load and unload</label></dt><dd><span class="sw2"><input id="p56-hal" type="checkbox"><i></i></span><span><b>Let Home Assistant load and unload models</b></span>
+          <span class="sub">When on, the GPU sharing is told, and nothing is unloaded mid-answer.</span></dd>`}
       </dl>
       <div class="p56-pfoot">
         <div><div class="subh">In Home Assistant → Local LLMs → LM Studio service</div>
+          ${v3 ? `<span class="p56-be">In Home Assistant choose: <b>OpenAI Compatible 'Conversations' API</b></span>` : ""}
           <span class="p56-cp"><span class="lab">URL</span><code>http://${HOST}:${PX}/v1</code>${copyBtn("URL")}</span>
           <span class="p56-cp"><span class="lab">API key</span><code>${err ? "the key you saved" : "wsk_7Hq2…3f9a"}</code>${err ? "" : copyBtn("API key")}</span></div>
         <div><div class="subh">Last turns ${S}</div>
           <div class="tw"><table class="dt p56-rq p56-turns"><thead><tr><th>Time</th><th>Heard</th><th>Model</th><th class="num">Answer</th><th>GPU</th></tr></thead><tbody>
-          ${turns.map((t) => `<tr><td class="mono">${t[0]}</td><td class="p56-txt">“${t[1]}” →</td><td class="mono">${t[2]}</td><td class="num mono">${t[3]}</td><td>${t[4]}</td></tr>`).join("")}
+          ${turns.map((t) => `<tr><td class="mono">${t[0]}</td><td class="p56-txt">“${t[1]}” →${t[5] ? mcpTag : ""}</td><td class="mono">${t[2]}</td><td class="num mono">${t[3]}</td><td>${t[4]}</td></tr>`).join("")}
           </tbody></table></div>
           <div class="hint" style="padding:6px 0 0">Memory only, last 20. Text is never logged.</div></div>
       </div>
