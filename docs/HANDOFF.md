@@ -2116,6 +2116,14 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 
 ## Mac results
 
+### For the laptop (29 Oct, 23:59 +04): L12 single-key shortcut, L1c LFM3 spike, translate redeploy coming
+- **L12 (new, owner):** single-key dictation shortcut on Linux (lone Right Ctrl/Alt/Super, Fn if the kernel sees it).
+  **Start step 1 now** (read-only key probe on the real laptop); build after the #59 mockup is approved. Full steps:
+  `docs/LAPTOP-GUIDE.md` → L12.
+- **L1c:** LFM3-Audio on llama.cpp (full precision only) — ready, needs a GPU window from the owner.
+- **Coming:** a server change for translate (text model first, Large-v3 backup) is in QA on the Mac; when it is
+  pushed, redeploy the laptop app (`docker compose up -d --build app`) and verify ⌃⌥T / Meta+Alt+T pastes English.
+
 ### G1-S3 — Mac windows: menu, pill, Settings, first-run permissions (2026-10-29 23:00 +04, BUILT + installed, owner screen test pending)
 - Installed `~/Applications/Whisper Dictate.app` 0.1.0 (202610291850), same designated requirement (TCC grants kept).
 - Four fix rounds after review + QA: pill hover can't stick (PillModel), a mic/device change restarts capture into

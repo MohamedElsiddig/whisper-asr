@@ -619,6 +619,40 @@ runs the same proxy E2E on the Mac (owner: both platforms).
 
 ---
 
+### L12 — #59 single-key dictation shortcut on Linux (S/M) — laptop builds it (owner, 29 Oct)
+
+**Owner:** "update the handoff for the Linux agent so he can work on that function key". The Mac gets a single-key
+dictation shortcut (#59: **Right ⌘ recommended**, **Fn / 🌐** and **Right ⌥** as alternatives; held alone = Hold to
+talk, tapped alone = Press to start and stop; used inside a combo such as Right ⌘+C it never starts dictation). The
+Linux app already allows a single `F1`–`F24`/`Print`/`Pause`/`ScrollLock` key (`b50bfff`); this adds a **lone modifier
+or the Fn key** on Linux, through the evdev listener that hold-to-talk already uses (`dictate/linux/dictate_evdev.py`).
+
+**Step 1 — probe the real laptop (LAPTOP REQUIRED, start now, read-only):**
+- With `evtest` (or a tiny read-only Python evdev reader in the existing `input` group — install nothing on the host
+  without asking the owner), press each candidate alone and record what the kernel sees: **Fn** (does it emit
+  `KEY_FN`/464 or `KEY_FN_*`, or nothing — on most PC laptops Fn is handled in the keyboard firmware and is invisible),
+  **Right Ctrl** (97), **Right Alt / AltGr** (100), **Right Super** (126, many laptops have none), **Copilot/Menu** key
+  if present. Note which device node emits each, and whether KDE already binds any of them (KGlobalAccel, `Meta`
+  alone opens the launcher by default).
+- Result: a table key → code → device → KDE conflict, in HANDOFF under `L12 step 1`.
+
+**Step 2 — design check (Mac):** the GTK Settings variant follows the approved #59 mockup (the Mac designs it; the
+laptop files a `DR-` entry if the probe changes the options). **Don't build the UI before #59 is approved.**
+
+**Step 3 — build (laptop, after #59 approval):**
+- `dictate_evdev.py`: a lone-key trigger — arms on that key's press **only if no other key goes down before its
+  release** (a combo cancels it); Hold = press/release, Press-to-start = tap/tap; key repeat ignored; works with the
+  existing chord latch and with the take-ending rules (`f027aa1`).
+- `dictate_core.py`: the config value (shared name with the Mac — coordinate via `dictate/testdata/` vectors; the Mac
+  adds the vector file when it builds #59, mirror it), parse/validate, refuse a lone key already used by the other
+  action.
+- GTK Settings + tray: the single-key choice from the #59 design, Linux options = what step 1 found usable (Fn only
+  if the kernel sees it); the hint "Hold Right Ctrl and speak — let go to stop".
+- Tests: `test_whisper_dictate.py` / `test_shared_vectors.py` (fake evdev streams: lone press/release, combo cancels,
+  repeat, mode both ways); `make dictate-linux-test` on the Mac must stay green too.
+- Agents: architect → backend-dev (core/evdev) + frontend-dev (GTK) → qa-engineer → code-reviewer; owner test on the
+  real keyboard. Results block `L12` in HANDOFF; push without force.
+
 ### L11 — P10 S5: end-to-end QA + HA cut-over — LAPTOP REQUIRED + owner
 
 **Gate.** L4–L9 PASSED (L10 is independent), owner go, owner's hands on HA.
