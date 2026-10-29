@@ -1045,6 +1045,10 @@ session actually installed and verified, what you can build against, and what is
   verified on the real Mac**: `worker/test_worker.py` cannot run off-Mac (it needs mlx; this tree ran it with a
   stand-in, 23 tests), so run `~/whisper-env/bin/python -I -B -m unittest discover -s worker` on the Mac and
   check `/health` there reports `band:"room"` with `download_supported:false`. The Mac half is untested here.
+  **Correction (29 Oct, checked on the real Mac):** the block is published (`band:room`, `n_ctx 16384`,
+  `download_supported:false`) and `worker/test_worker.py` passes on the Mac, but the built-in reports
+  `supported:false` because `mlx_lm` is not installed in `~/whisper-env` — so "Built-in stays available on the Mac"
+  is not true in practice; the Mac uses LM Studio/Ollama/cloud (decision pending, `docs/P8-MAC-PLAN.md` G3).
 - **Linux-only — do not assume any of it on the Mac:** the host helper (`worker/host-helper.sh`, its systemd
   user service, `/api/dictate`), `~/.config/whisper-asr/dictate.conf`, the three `.desktop` entries and their
   `X-KDE-Shortcuts`, and the KDE portal work: the S0 spike (`whisper-dictate --portal-test [--restore]`,
@@ -1820,6 +1824,27 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
   - **The `homelab` copy is frozen**: `homelab/docker/whisper-asr-api` still holds the only uncommitted dashboard work, but everything is already here. Do not edit it, do not "sync" from it, and never copy it back — it is unsanitised (real hostname + IPs).
   - **P7 is therefore Linux app support, not worker work:** the base image (`whisper-asr:cuda`) must become buildable (C7), the app must build without buildx (C8/2b), portable `sed` + fail-loudly in `make init` (C1), a Linux branch in `worker/setup.sh up` (C4), `APP_HOST_PORT` (C3), a parameterised vendored compose (C5), and the real `start_gpu` (C6). Details: "P7 merge audit" and CONSOLIDATION §4/§7.
 - **#52 Structure pass (UI), owner-approved 27 Oct, build goes to the other agent:** decisions in `design/whisper-ui/decisions.md` → "#52 — Structure pass" (52a–52f, read the owner's notes per row, they override the spec), spec `design/whisper-ui/mockups/p52-structure.md`, sheet `p52-structure.html`, prototypes `design/whisper-ui/changes/52*-*.js`. Owner rules: **the KPI dashboard cards (Status · Throughput · Model memory · Audio processed) + runtime line are never removed or collapsed** (stay on Transcribe and on the transcript page, phone too; 52f-f2 rejected); the top-bar model pill + `Unload` stay as they are; Record is the main button; Worker column dropped from History; phone transcript tabs scroll in one row; old `#/search`, `#/compare/{id}`, `#/cleanup/{id}` links redirect. Suggested order: 52e → 52f → 52d → 52a+52b+52c in one stage. Review PNGs are not in git (`review-out/` is ignored): re-run `design/whisper-ui/tools/p52-review.cjs` in Docker to regenerate them. The Mac session does not touch `web/` for this.
+- **For the laptop (Linux) session — new Whisper Dictate icon, owner-approved 29 Oct (#55a):** the owner rejected the
+  microphone icon and approved **direction 1 · Voice bars** (the console's own 5-bar brand mark) for the Mac menu bar
+  **and asked for the same icon on the Linux tray**. Sources (18×18, single colour `currentColor`, 0.5 pt grid):
+  `design/whisper-ui/mockups/p55-icons/bars/{idle,recording,transcribing,translating,error,offline}.svg`; sheets
+  `review-out/p55-mac-dictate/55a-icon-variants-{light,dark}.png` (regenerate with `design/whisper-ui/tools/p55-icons.cjs`
+  in Docker); decision row 55a in `design/whisper-ui/decisions.md`. What to do on Linux:
+  1. Replace `dictate/linux/icons/whisper-dictate-{idle,listening,busy,error}-symbolic.svg` with the bars shapes as
+     symbolic SVGs (colour `#bebebe` / `fill`+`stroke` as Plasma symbolic icons expect, same names so the tray code
+     keeps working): idle→`idle`, listening→`recording`, busy→`transcribing`, error→`error`.
+  2. Optionally add `whisper-dictate-translating-symbolic.svg` (→`translating`) for a translate take and
+     `whisper-dictate-offline-symbolic.svg` (→`offline`, app unreachable) and map them in the icon chooser
+     (`whisper-dictate` ~line 351, today translate uses listening/busy and offline uses error) — this matches the Mac's
+     six states; the owner approved the icon set, the two extra states are a recommendation.
+  3. Keep the console brand mark as it is (it already is the bars). Reinstall (`dictate-install.sh`) so the installed
+     icons match, verify the tray in a light and a dark Plasma panel, then commit + push (sanitized).
+  The rest of #55 (menu, pill, Settings, permissions, Mac Dictation card) is Mac-only and still under review here.
+- **Plans written 29 Oct (not built, owner decisions open):** `docs/P8-MAC-PLAN.md` (Mac parity: Swift app, Mac
+  Dictation card, helper LaunchAgent, Mac text model) — Mac session. `docs/WYOMING-PLAN.md` (P10, design #56: Home
+  Assistant Wyoming listeners — English :10300 LFM3-Audio with Turbo fallback, Arabic :10302 **Large-v3**, owner
+  confirmed) — recommended to run on the **laptop's** app (Docker Desktop on the Mac hides the caller IP); its S0b LFM3
+  spike needs the laptop's LM Studio.
 - Sync through the private GitHub repo: pull before starting, and don't edit an area the other session owns.
 
 ## Public GitHub repo (2026-10-22)

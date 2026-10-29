@@ -557,3 +557,17 @@ these strings are chosen, not proposed, and need no answer.**
 **One implementation ambiguity, no copy question:** ownership across an app restart. The app remembers the instance id it
 loaded; after a restart it cannot know that the loaded instance was ours, so it must **not** unload it (the safe direction) and
 the `ttl` safety net frees it later. 54a's *"unless you loaded it yourself"* stays true either way.
+
+## #55 — Whisper Dictate for macOS — proposed
+
+Design only, 2026-10-29. Spec `mockups/p55-mac-dictate.md`, sheet `mockups/p55-mac-dictate.html`, console
+prototype `changes/55e-mac-dictation-card.js`, captures `review-out/p55-mac-dictate/` (script
+`tools/p55-review.cjs`). Mirrors the approved Linux #42 / #42i / #45 / #48 C2 in macOS idiom; sample data labelled.
+
+| # | Change | Effort | Decision | Owner's note |
+|---|---|---|---|---|
+| 55a | **Menu-bar extra**: six template icons (idle, recording, transcribing, translating, error, no app connection — the four Linux shapes + arrow and ⊘ badges); menu `Whisper Dictate · <state>` · `Start Dictation ⌃⌥D` · `Translate into English ⌃⌥T` · last transcript + `Copy Last Transcript` · `Shortcut Mode ›` · `Open Whisper ASR` · `Settings… ⌘,` · `Quit Whisper Dictate ⌘Q`; recording adds `Cancel esc`, offline shows `Can't reach the app` + `Try Again`. | M | **icon approved 2026-10-29: direction 1 · Voice bars** (the mic is rejected); the menu and the rest of 55a stay proposed | Owner: "I don't like the mic icon — design a new one, suggest a better icon". Five non-mic directions in `review-out/p55-mac-dictate/55a-icon-variants-{light,dark}.png`, sources `mockups/p55-icons/`; designer's pick: 1 · Voice bars (brand mark). **Owner, 29 Oct: approved, and apply the same icon to the Linux tray too** (laptop session: replace `dictate/linux/icons/whisper-dictate-*-symbolic.svg` with the bars set, see HANDOFF). |
+| 55b | **Pill + bubble**: non-activating HUD panel, 300 × 56 / 56 × 56 as #45, bottom-centre above the Dock (B: under the caret, option); Linux copy with ⌘V; new `Translating…`, `Microphone is off`, and hover `×` / `esc` cancel during a take. | M | proposed | |
+| 55c | **Settings window**: toolbar tabs General · Shortcuts · Language & Model · Recording · Paste; Linux fields and lists plus Launch at login, Microphone picker, Restore clipboard; password in the Keychain; changes apply at once (no Save). | M | proposed | |
+| 55d | **First-run permissions**: one window, Microphone (required) · Accessibility (paste; else `Copied`) · Input Monitoring (`Not needed` for ⌃⌥D hold); why + live status (polled 1 s) + `Allow Microphone…` / `Open System Settings`; `Later` / `Done`. | S–M | proposed | |
+| 55e | **Console Dictation card on macOS** (System → This machine): today renders nothing; the #42i card with ⌃⌥D / ⌃⌥T, Shortcut mode, Permissions (✓ / ! / –), Launch at login, uninstall keeping settings unless ticked; footer `Open Privacy & Security`. | M | proposed | |

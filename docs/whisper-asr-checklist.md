@@ -120,5 +120,6 @@ Order (owner, 23 Oct, extended 27 Oct): P3.8 Vocabulary, quiet speech, search, i
 | Offer "Record this call?" when a Teams, Meet or Slack call starts (from OpenWhispr), with a **one-time consent notice/acknowledgement when recording other people** visible in that flow (P9 scope, plan only) | ⬜ P5 |
 | OpenCode Go works from this app (it needs a session header and its own app name) | ✅ |
 | Simpler layout (#52): Search inside History, one page per recording with tabs (Transcript · Compare · Clean up · Summary), a one-button Transcribe, consistent controls, phone fixes; the dashboard cards stay | ✅ Built (`851baef`, owner-tested) — plus the 28 Oct tablet fix (`ac898bc`): a real 768–1180 layout (wrapping tabs, one-column System cards, no clipping) and a truthful text-model card (download vs on disk, Loads at vs Running). **29 Oct mobile-native pass:** no sticky hover on touch, no tap flash, shell-level pull-to-refresh guard, 44 px tabs/toggles/filters, one full-row tap target per History row, `dvh` sheets and safe-area footers |
+| Home Assistant voice: a Wyoming protocol API so Home Assistant Assist can use this app for speech-to-text (off by default, its own port, limited to the Home Assistant machine) | ⬜ Planned (29 Oct): plan in progress, then design and build |
 
-**Score:** 58 done · 2 partly · 25 not yet (85 items)
+**Score:** 58 done · 2 partly · 26 not yet (86 items)
