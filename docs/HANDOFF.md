@@ -2115,6 +2115,15 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 > something already pushed, add a NEW commit (e.g. `git rm --cached` + commit). Always `git fetch` and rebase on
 > origin/main before pushing; if a rewrite ever seems necessary, stop and ask the owner first.
 
+## Side note — future: host the app on the Raspberry Pi 5 (owner, 29–30 Oct; discuss after all features are done)
+Not planned or scheduled. Owner's future layout: **Pi 5** = the app (console, API, DB, recordings, Wyoming
+listeners, Paradee TTS on CPU) next to Home Assistant; **laptop** = worker only (Whisper/Parakeet GPU, LM Studio);
+**Mac** = dictation client pointing at the Pi. Points to settle then: (1) HA on the same host → allowlist needs a
+"this machine" option; (2) LM Studio reached over the LAN (network serving on) instead of host.docker.internal;
+(3) laptop off → STT down, TTS still up, console says so; (4) which data moves (Mac's or laptop's app); (5) DB and
+recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac builds arm64, so it can test it);
+(6) dictation clients' APP_URL. Build everything now so it moves unchanged.
+
 ## Mac results
 
 ### For the laptop (29 Oct, 23:59 +04): L12 single-key shortcut, L1c LFM3 spike, translate redeploy coming
