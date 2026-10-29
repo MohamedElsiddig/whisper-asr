@@ -1879,7 +1879,8 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
     taken away. **Laptop: stop any local, unpushed L4+ work** (old P10 build, L2b, #57 screens) now, do not push it,
     and tell the owner what is there (`git status`, `git stash list`) so the Mac can reuse anything useful.
   - Status lines: `Mac: P8 Mac G1-S2 DONE 4d40304 → next G1-S4; P10/P11 app side (MW1…) after the owner's go` ·
-    `Laptop: — → next L1 (waiting on owner "start L1" + GPU window), then L1b, L3, L2`.
+    `Laptop: L1 in progress (owner "start now" 29 Oct; build first, GPU window to be requested) → next L1b, L3, L2`.
+  - LOCK qa/spikes/parakeet/** — laptop — L1 — since 2026-10-29 17:51 +04
 - **This Mac (main session), updated 23 Oct:** **P8 Mac part only — the Swift `Whisper Dictate` menu-bar app** (`dictate/mac/`, `make dictate`, host-helper `dictate_start/stop`, Dictation switch on This machine). **On hold until the owner says start.** Plus Mac ops (pulls, deploys, data recovery). Does not touch P3.8 files. Also owns the real-Mac checks under **"For the Mac agent"** at the top of this file (the native worker's `text_model` block and `POST /text/context` have never run on a real Mac).
 - **P3.8 session (other agent, 23 Oct):** P3.8 S1–S7 (vocabulary, quiet speech, search, link import, Clean up + text model, line editing, semantic search). The P8 Linux part goes to whoever the owner assigns.
 - **Home laptop (Linux, RTX 4070), separate Claude session — historical (22 Oct; P7 is done, the current split is the
