@@ -700,3 +700,5 @@ optional LM Studio token; HA's key never goes upstream. The proxy card (56n) gai
 **Owner, 29 Oct — Tailscale in the 56b address list: no.** Tailscale was only used for the Mac peer-IP test from the office; at home HA and the machines share one subnet. VPN addresses stay greyed in 56b as approved.
 
 **Owner, 29 Oct — translate uses Large-v3 (A).** Whisper large-v3-turbo was trained on transcription only, so the translate task with Turbo returned the original-language text (seen on Mac and Linux). The server now runs every Whisper translate (`/v1/audio/translations`, task=translate, the dictation translate key into English) on **Large-v3** when the chosen/final model is Turbo, with a note on the result; other targets keep transcribe → text model. Rejected: B (Turbo + LM Studio translation).
+
+**Owner, 29 Oct — LFM3-Audio: revisit on llama.cpp (L1c spike).** Use the model already in the laptop's LM Studio folder, full precision only (no Q4, no download). Goal: decide whether to use it as a Wyoming engine, a local voice assistant (speech → HA action) or local TTS for HA. Supersedes "LFM3 note only" for this spike.

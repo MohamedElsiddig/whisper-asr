@@ -378,6 +378,41 @@ content-part type, audio encoding, response field holding the text). The old L2b
 
 ---
 
+### L1c — LFM3-Audio on llama.cpp (S) — LAPTOP REQUIRED — after L2/L6 (owner, 29 Oct: "if we can utilize it")
+
+**Why:** L1b parked LFM3 because **LM Studio has no audio input path**. Liquid now supports LFM3-Audio-2B in **mainline
+llama.cpp b11960+** (`llama serve` / `llama-server`): ASR via a system prompt, TTS (`llama-tts`, male/female voice) and
+**`/v1/realtime`** voice conversation **with tool calls**. The worker's vendored llama.cpp can't load `lfm3` (HANDOFF
+"seven identical dead LFM3 rows"), so this is a separate, throwaway container.
+
+**Owner rules (29 Oct):** use the model **already downloaded in the laptop's LM Studio models folder**, the **full
+precision** files that are there (no Q4, no new download). Mount that folder **read-only**; never move, copy or
+re-download it; record the exact file names and sizes (model + mmproj) in the results.
+
+**LAPTOP REQUIRED:** the 8 GB GPU, the LM Studio model files, the laptop's recordings.
+
+Steps (spike only, `qa/spikes/lfm3-llamacpp/`, nothing in the app or worker):
+1. Image: the official llama.cpp CUDA server image pinned to an **exact build tag ≥ b11960** (check the tag exists on
+   ghcr.io/ggml-org/llama.cpp before using it; never `latest`). `docker run --rm --gpus all --name lfm3-spike`, model dir
+   mounted `:ro`, published on **127.0.0.1 only**, a free port (not 1234, 8010, 9000, 10300–10320).
+2. GPU window like L1/L1b: LM Studio **0 loaded**, worker `loaded_models []` before; nothing of ours left after.
+3. Measure on the laptop recordings (3/5/10 s, English and Arabic, the L1 clips):
+   - **ASR** ("Perform ASR." and "Perform ASR in English/Arabic."): text vs Whisper Large-v3 on the same clip (WER-ish
+     diff, punctuation, proper nouns), latency p50/p95 cold + warm, **VRAM** at the context used (nvidia-smi peak).
+   - **Arabic:** does it transcribe Arabic at all? (the model card says 18 languages without listing them).
+   - **TTS** (`llama-tts`, male + female): one English and one Arabic sentence → WAV; time to first audio; save the
+     WAVs for the owner to listen to (not committed).
+   - **`/v1/realtime`**: one spoken turn with one tool (`HassTurnOn` style, a fake tool, no real HA): does it emit the
+     tool call, and how fast?
+4. Record VRAM next to Large-v3 (3.67 GB) and qwen (5.3 GB): can it sit beside either on the 8 GB card?
+
+Agents: architect (short spec) → backend-dev (scripts) → qa-engineer (independent rerun + nvidia-smi) → code-reviewer
+(scripts + results for leaks; no transcript text of real meetings in results — use the L1 test clips).
+Results block `L1c — LFM3-Audio on llama.cpp` in HANDOFF with: image tag, model files used, the four measurements, and
+**For the Mac:** the exact request shapes (ASR route + body + response field; realtime event sequence for one turn
+with a tool call). The owner then picks what to build: (1) LFM3 as a Wyoming engine, (2) a local voice assistant
+(speech → HA action), (3) local TTS for HA replies.
+
 ### L3 — P10 S0a: Wyoming spike (S) — LAPTOP REQUIRED parts only
 
 Can run beside L1/L1b when the GPU windows do not overlap.
