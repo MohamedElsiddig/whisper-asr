@@ -298,6 +298,33 @@ verdict is within 10 % of a threshold; the live worker gets a request during the
 
 ---
 
+### L1b — P10 S0b: LFM3-Audio spike (S) — parallel with L1 (owner, 29 Oct: "important, in parallel with Parakeet")
+
+Goal: prove how **LM Studio** takes audio for **LFM3-Audio-2B** (Q8_0 + F16 mmproj) and measure it on the 8 GB card —
+WYOMING-PLAN S0b. Find which endpoint accepts audio (OpenAI chat `input_audio` content part / LM Studio's own REST /
+other; verify against LM Studio's docs and the running version), the prompt that yields a plain transcript, latency
+on 3/5/10 s English clips (p50/p95, cold + warm), **VRAM at 8192 vs 20480 context** (owner observed ~3.3 GB at 20k —
+record every LM Studio load option used: flash attention, KV-cache type, mmproj offload), punctuation, proper-noun
+misses, and that **Arabic is refused/flagged** (owner: Arabic failed every prompt). Reuse the #54 residency calls (load
+only if needed, unload what we loaded). Never touch LM Studio while it answers Hermes; GPU window like L1; run L1 and
+L1b in **separate** GPU windows so the numbers don't mix.
+Agents: architect (spec) → backend-dev (`qa/spikes/lfm3/` scripts against LM Studio on the laptop, no app changes) →
+qa-engineer (independent rerun + nvidia-smi) → code-reviewer (scripts + results for leaks). Results block
+`L1b — P10 S0b`; stop and ask if LM Studio has no audio path (then LFM3 is parked, as the plan says) or VRAM at 20k
+is far from 3.3 GB. For the Mac: the endpoint + prompt + numbers.
+
+### L2b — LFM3-Audio engine (M) — parallel with L2, after L1b passes
+
+Goal: LFM3-Audio as a selectable **English-only** STT engine through LM Studio, usable by Wyoming listeners and
+`/v1/audio/transcriptions` (`model=lfm3-audio`), with Turbo fallback on timeout (decision 8 budget, default 5 s),
+configurable context (default 20480), #54 residency (load only if needed, never evict others, memory pre-check),
+strict refusal of non-English, and the same segment shape as Whisper (no word timestamps). Files: an app-side engine
+module next to the LM Studio client (e.g. `app/src/whisper_app/lfm3_audio.py`) + routing in `models.py`/`runner.py`
+(coordinate with L8 — same files; one lock), tests with a fake LM Studio, API-CONTRACT section. Pipeline: architect →
+backend-dev → qa-engineer → code-reviewer → redeploy → commit → push. QA: the **side-by-side comparison** Parakeet vs
+LFM3 vs Turbo on the same English clips (WER where a reference exists, latency, memory), results in HANDOFF — the owner
+picks the English listener default from it. UI for the engine picker is in the approved #56 (56e) — no new design.
+
 ### L2 — P11 S1a: CUDA Parakeet engine (M)
 
 > **Image size (owner, 29 Oct):** follow `docs/PARAKEET-PLAN.md` §3.3 "Image-size rules" — CPU int8 uses the plain
@@ -386,7 +413,7 @@ Plan: WYOMING-PLAN §2, §3.5, §5.1, §9 (S0a), §12 owner notes.
   ```
 - Ports free: `ss -ltnp | grep -E ':(103[0-2][0-9])\b'` → note what holds 10300/10302 (old HA services); 10310–10320
   must be free.
-- S0b (LFM3 through LM Studio) is **not** part of L3 unless the owner says yes (section 6).
+- S0b (LFM3 through LM Studio) is its own stage **L1b**, run in parallel (owner said yes, 29 Oct).
 
 **Steps.**
 1. `architect`: short spike spec + stub-proxy safety: allowlist, a key, never touch `:1234`, never unload while LM
@@ -535,10 +562,11 @@ Also in the same commit:
 
 ## 6. Open owner questions (ask; do not assume)
 
-1. **P11 S2 (app routing) has no owner.** It touches `app/src/whisper_app/models.py`, `runner.py` and more, and
-   listeners need it before Parakeet can serve HA (L8). Recommendation: the laptop, after S1a.
-2. **S0b (LFM3-Audio through LM Studio): yes or no?** Parakeet is now the planned English engine (PARAKEET decision
-   12), so S0b only runs if the owner still wants LFM3.
+1. ~~P11 S2 (app routing) owner?~~ **Answered (owner, 29 Oct): the laptop agent**, after L2 (S1a) — it is part of L8.
+2. ~~S0b (LFM3-Audio) yes or no?~~ **Answered (owner, 29 Oct): YES — LFM3-Audio is important and is developed in
+   parallel with Parakeet** (stages L1b and L2b below). Both are English engines for the listeners and `/v1`; the
+   side-by-side comparison (Parakeet vs LFM3 vs Turbo, accuracy + latency + memory) decides the English listener's
+   default (PARAKEET decision 12 / WYOMING decision 8), not a choice made in advance.
 3. **When to move from 10310/10312 to 10300/10302?** Decision 5: after S5, once the old HA services
    (`wyoming-onnx-asr`, `wyoming-whisper`) are retired. The owner decides the moment; the range then becomes
    10300–10309 with the proxy staying on 10320.

@@ -542,6 +542,8 @@ English" only if measured.
 
 ## 10. Owner decisions (with recommendations)
 
+> **Owner, 29 Oct (later):** P11 S2 (app routing) goes to the **laptop agent** after S1a. **LFM3-Audio is wanted and is developed in parallel** with Parakeet (laptop stages L1b/L2b in `docs/LAPTOP-GUIDE.md`); the English listener default is chosen from the Parakeet vs LFM3 vs Turbo side-by-side comparison.
+
 > **Owner, 29 Oct: all 16 approved as recommended.** Go (spikes soon, build after the Mac app #55); Mac packages in the app-owned `.worker-env/parakeet` (never `~/whisper-env`), with a librosa stand-in if needed; onnx-asr in the CUDA image; laptop CPU int8 if the spike meets ≤ 500 ms / 5 s clip and ≥ 15× on a meeting chunk, else GPU; names `parakeet-v2` / `parakeet-tdt-0.6b-v2`; non-English falls back to Whisper Large-v3; English bar 0.8 on auto; Dictionary not applied and said so; Live only with English; no word timestamps stored yet; Wyoming English listener = Parakeet (CPU) + Turbo fallback, LFM3 optional — confirmed after the side-by-side comparison; opt-in, defaults unchanged; dictation documents the English fast path; +0.6–1.0 GB image accepted; licence credit (CC-BY-4.0) on the row, README and Wyoming info.
 
 1. **Go, and the slot:** P11 Parakeet with S0-L/S0-M spikes soon, the build after the #55 Mac app, and its Wyoming part

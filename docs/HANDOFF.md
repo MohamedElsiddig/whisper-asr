@@ -1929,8 +1929,7 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
      itself (not a Docker gateway), and the published range. **Owner tested (29 Oct): Large-v3 and qwen3.8-4b do NOT
      fit together on the 8 GB card**, so Smart will swap on every Arabic command (English on CPU Parakeet never
      swaps) — measure the swap cost (unload + reload seconds both ways) in S0a; this makes the proxy's pre-loading worth
-     building. S0b (LFM3-Audio through LM Studio) only if the owner still wants LFM3 —
-     Parakeet is now the planned English engine. The #56 UI is still in design review on the Mac; don't build UI yet.
+     building. S0b (LFM3-Audio through LM Studio): **owner, 29 Oct: YES, in parallel with Parakeet** (guide stages L1b/L2b). The #56 UI is still in design review on the Mac; don't build UI yet.
   The Mac session builds the P8 Mac app in the meantime (`dictate/mac/`, darwin helper/installer parts) — stay out of
   those files.
 - Sync through the private GitHub repo: pull before starting, and don't edit an area the other session owns.
