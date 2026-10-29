@@ -736,3 +736,25 @@ Recommended order: 59a → 59d → 59b → 59c → 59e → 59f. Linux parity (Ri
 **Owner, 30 Oct — every model the system uses must be downloadable by the system itself; never rely on a file that happens to exist.** Using LM Studio's LFM3 file is only for the L1c spike. When LFM3-Audio (or any model) becomes a product feature — a Wyoming engine, TTS voice, L13 worker text model, Paradee — a new or rebuilt Linux/Mac worker or host must be able to fetch it from System → Workers & models: official source, pinned revision, hash check, progress, "present" state, remove. Reusing an existing local copy (e.g. LM Studio's) is an optional shortcut, never a requirement.
 
 **Owner, 30 Oct — standing rule: feature parity between the Mac app (Swift) and the Linux app (GTK).** Everything added to one dictation app is added to the other (clean-up, Retry, guards, single key, model picker, Settings behaviour, pill/menu states …), except what a platform can't do (e.g. Fn on most PC laptops). Tracked in `docs/DICTATION-PARITY.md`; shared logic tested through `dictate/testdata/` vectors; GTK UI changes get their own mockups (designed on the Mac, owner-approved) before the laptop builds them.
+
+**Owner, 30 Oct — #60 TTS reuses the #56 Home Assistant settings:** one Connections card, the same Network access switch/address,
+the same port range (10310–10319), the same allowlist, the same HA copy block and Last requests. The TTS listener is another row type
+in that card; no separate TTS page and no second network/allowlist section.
+
+## #60 — Text-to-speech (Paradee) — proposed 2026-10-30
+
+Design only: nothing built or committed; captures are read-only (non-GET aborted, provider routes stubbed). Spec `mockups/p60-tts.md`,
+sheet `mockups/p60-tts.html`, prototype `changes/60-tts.js`, captures `review-out/p60-tts/` (`tools/p60-review.cjs`; every side has the
+approved #56 card + 56m A tabs or the #57 rows injected first). Paradee facts from its model card + the owner's wyoming-paradee notes
+(8.45 MB, Apache-2.0, 24 kHz, four voices with UTMOS, ~14× realtime on a Pi 5); addresses, requests, timings and the revision hash **[sample]**.
+
+| # | Change | Effort | Decision | Owner's note |
+|---|---|---|---|---|
+| 60a | **TTS listener in the #56 card**: row `Speak EN` + tag `Text-to-speech` · `:10314` · English · `Paradee` / `voice: Heart · CPU` · `No GPU needed` / `CPU only`, same columns, Test/Edit/Details; card note "speech-to-text and text-to-speech for Assist"; third preset `Speak · English · Paradee (Heart) :10314`; Add form `Kind: Speech-to-text \| Text-to-speech` → engine read-only, Arabic disabled "Arabic voice: not chosen yet.", no GPU/Dictionary/History, lock line "never saved or logged"; HA steps → "Text-to-speech: Speak EN · Voice: Heart". `60a-*`, `60a2-*`, `60a3-*`, `60a4-*`. | M | proposed | |
+| 60b | **Workers & models · Voices group** under the Final/Live defaults: `paradee-8m-v1.2` · Paradee · English only · 8.45 MB · `CPU · ~14× realtime (Pi 5) · no GPU memory` · `Paradee-8M v1.2 · Apache-2.0 · rev <pinned>` · installed + `used by Speak EN` + Remove; voices line; states not downloaded (`Download · 8.45 MB`) / downloading / hash mismatch (deleted, `Retry download`); dashed `Arabic voice · Not chosen yet · Decided after the laptop test: LFM3-Audio or Piper Arabic`. `60b-*`, `60b2-*`, `60b3-*`. | S | proposed | |
+| 60c | **Voice picker + Play sample**: A (recommended) four cards — name, `American English · female`, faint `af_heart · UTMOS 4.40`, ▶ Play each (Stop + progress while playing), default Heart; B select + one `Play sample`. Fixed sentence "Hello, I'm your Home Assistant voice. The kitchen light is on." Row Test → `Test passed · spoke the sample with Heart · 3.4 s of audio, generated in 210 ms · Play`. `60c-*`, `60c2-*`, `60c3-*` (A vs B), `60c4-*`. | S | proposed | |
+| 60d | **Last requests for TTS** (same Details panel, last 20, memory only): Time · From · Characters · Voice (+ "asked by Home Assistant") · Audio · Generation · Result (`Spoken`, `in 9 parts`, `Blocked · not in allowlist`); never the text; phone shows units after the numbers. `60d-*`. | S | proposed | |
+
+Recommended order: 60b → 60a → 60c → 60d.
+
+**Owner, 30 Oct — Linux parity: yes to both.** (1) Linux refuses the same risky shortcuts as the Mac — Shift+letter/digit/Space/Tab, Ctrl+V, Shift+Insert (its own paste chords) and Super/Ctrl + common editing letters — so a dictation key never clashes with typing or paste; shared refusal vectors in `dictate/testdata/chords.json`, same messages where possible. (2) Linux restores the previous clipboard after pasting, like the Mac (only if nothing else changed the clipboard meanwhile).
