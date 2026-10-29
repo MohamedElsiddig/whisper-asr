@@ -385,9 +385,11 @@ llama.cpp b11960+** (`llama serve` / `llama-server`): ASR via a system prompt, T
 **`/v1/realtime`** voice conversation **with tool calls**. The worker's vendored llama.cpp can't load `lfm3` (HANDOFF
 "seven identical dead LFM3 rows"), so this is a separate, throwaway container.
 
-**Owner rules (29 Oct):** use the model **already downloaded in the laptop's LM Studio models folder**, the **full
-precision** files that are there (no Q4, no new download). Mount that folder **read-only**; never move, copy or
-re-download it; record the exact file names and sizes (model + mmproj) in the results.
+**Owner rules (29 Oct):** **full precision only, never Q4.** First try the model **already downloaded in the laptop's LM
+Studio models folder** (mount it **read-only**; never move or modify it). If llama.cpp b11960+ can't load it (e.g. an
+older conversion or a missing/incompatible mmproj), **download the new official full-precision files** — the F16/BF16
+GGUF + its mmproj from `LiquidAI/LFM3-Audio-2B-GGUF` (~3.5 GB) — into a spike-only folder (not LM Studio's), and say
+which path was used. Record the exact file names and sizes (model + mmproj) in the results.
 
 **LAPTOP REQUIRED:** the 8 GB GPU, the LM Studio model files, the laptop's recordings.
 
