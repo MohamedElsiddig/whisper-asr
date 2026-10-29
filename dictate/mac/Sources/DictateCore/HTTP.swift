@@ -44,18 +44,28 @@ public protocol HTTPTransport: Sendable {
     func send(_ request: HTTPRequest) async throws(TransportError) -> HTTPResponse
 }
 
-/// URLSession, ephemeral (no cookies, no cache, nothing on disk).
+/// URLSession, ephemeral (no cookies, no cache, nothing on disk). A reply is read up to `maxReplyBytes`
+/// (Linux reads 4 MB of a reply, `response.read(4 * 1024 * 1024)`): past the cap the download is cancelled and
+/// the first `maxReplyBytes` are returned, so a runaway or hostile server can never fill memory. A cut JSON
+/// reply then fails to parse and the take ends as Linux's does (`http-error`, "the app's reply had no text").
 public final class URLSessionTransport: HTTPTransport {
     public static let shared = URLSessionTransport()
+    public static let defaultMaxReplyBytes = 4 * 1024 * 1024
+    public let maxReplyBytes: Int
     private let session: URLSession
+    private let loader: CappedLoader
 
-    public init() {
+    public init(maxReplyBytes: Int = URLSessionTransport.defaultMaxReplyBytes) {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.urlCache = nil
         cfg.httpCookieStorage = nil
-        session = URLSession(configuration: cfg)
+        self.maxReplyBytes = max(0, maxReplyBytes)
+        loader = CappedLoader(cap: self.maxReplyBytes)
+        session = URLSession(configuration: cfg, delegate: loader, delegateQueue: nil)
     }
+
+    deinit { session.finishTasksAndInvalidate() }
 
     public func send(_ request: HTTPRequest) async throws(TransportError) -> HTTPResponse {
         var req = URLRequest(url: request.url, cachePolicy: .reloadIgnoringLocalCacheData,
@@ -63,12 +73,17 @@ public final class URLSessionTransport: HTTPTransport {
         req.httpMethod = request.method
         if request.method != "GET" { req.httpBody = request.body }
         for (k, v) in request.headers { req.setValue(v, forHTTPHeaderField: k) }
+        let task = session.dataTask(with: req)
+        let loader = self.loader
         do {
-            let (data, response) = try await session.data(for: req)
-            guard let http = response as? HTTPURLResponse else { throw TransportError("not an HTTP response") }
-            var headers: [String: String] = [:]
-            for (k, v) in http.allHeaderFields { headers["\(k)"] = "\(v)" }
-            return HTTPResponse(status: http.statusCode, headers: headers, body: data)
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<HTTPResponse, any Error>) in
+                    loader.register(task, cont)
+                    task.resume()
+                }
+            } onCancel: {
+                task.cancel()
+            }
         } catch let e as TransportError {
             throw e
         } catch let e as URLError {
@@ -76,6 +91,64 @@ public final class URLSessionTransport: HTTPTransport {
         } catch {
             throw TransportError(error.localizedDescription)
         }
+    }
+}
+
+/// The session delegate: collects each task's reply up to `cap` bytes (state per task, behind a lock).
+final class CappedLoader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private struct Pending {
+        var cont: CheckedContinuation<HTTPResponse, any Error>
+        var response: HTTPURLResponse? = nil
+        var data = Data()
+        var truncated = false
+    }
+
+    let cap: Int
+    private let lock = NSLock()
+    private var pending: [Int: Pending] = [:]
+
+    init(cap: Int) { self.cap = cap }
+
+    func register(_ task: URLSessionTask, _ cont: CheckedContinuation<HTTPResponse, any Error>) {
+        lock.withLock { pending[task.taskIdentifier] = Pending(cont: cont) }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+        lock.withLock { pending[dataTask.taskIdentifier]?.response = response as? HTTPURLResponse }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let full: Bool = lock.withLock {
+            guard var p = pending[dataTask.taskIdentifier], !p.truncated else { return false }
+            let room = cap - p.data.count
+            if data.count > room {
+                p.data.append(data.prefix(max(0, room)))
+                p.truncated = true
+            } else {
+                p.data.append(data)
+            }
+            pending[dataTask.taskIdentifier] = p
+            return p.truncated
+        }
+        if full {
+            finish(dataTask, error: nil)        // answer with what we have, then stop the download
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        finish(task, error: error)
+    }
+
+    private func finish(_ task: URLSessionTask, error: (any Error)?) {
+        guard let p = lock.withLock({ pending.removeValue(forKey: task.taskIdentifier) }) else { return }
+        if let error, !p.truncated { p.cont.resume(throwing: error); return }
+        guard let http = p.response else { p.cont.resume(throwing: TransportError("not an HTTP response")); return }
+        var headers: [String: String] = [:]
+        for (k, v) in http.allHeaderFields { headers["\(k)"] = "\(v)" }
+        p.cont.resume(returning: HTTPResponse(status: http.statusCode, headers: headers, body: p.data))
     }
 }
 

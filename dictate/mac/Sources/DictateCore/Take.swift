@@ -246,7 +246,9 @@ public struct TakeResult: Equatable, Sendable {
         changed()
     }
 
-    /// Re-send the kept audio of a failed take.
+    /// Re-send the kept audio of a failed take. Owner decision 55b (29 Oct, option B): a retry talks to the app
+    /// with the CURRENT `APP_URL` and `PASSWORD` (dictate.conf is re-read now), so "fix the password → Retry"
+    /// works without re-recording; the take's language, model, mode and translate target stay frozen.
     @discardableResult
     public func retry() -> Bool {
         if case .failed(.pasteFailed) = phase, keptAudio == nil, let text = keptText {
@@ -259,21 +261,45 @@ public struct TakeResult: Equatable, Sendable {
         guard case .failed = phase, let audio = keptAudio else { return false }
         history = []
         frozen = audio.seconds
+        let changed = refreshConnection()
         transition(.transcribing)
         let gen = nextGeneration()
-        work = Task { await self.send(audio, gen) }
+        work = Task {
+            if changed { await self.vocabulary.invalidate() }
+            await self.send(audio, gen)
+        }
         return true
     }
 
-    /// Re-run only the translation of the transcript we already have (never re-records).
+    /// Re-run only the translation of the transcript we already have (never re-records). Uses the current
+    /// `APP_URL` / `PASSWORD` like `retry()`; the target and source language stay the take's.
     @discardableResult
     public func retryTranslate() -> Bool {
         guard case .failed(.translateFailed) = phase, !lastTranscript.isEmpty else { return false }
         history = []
+        _ = refreshConnection()
         transition(.translating)
         let gen = nextGeneration()
         work = Task { await self.translatePending(gen) }
         return true
+    }
+
+    /// Re-read dictate.conf (when it exists and loads; else keep `config`) and give the frozen take the current
+    /// `APP_URL` and `PASSWORD`, nothing else. True when either changed.
+    private func refreshConnection() -> Bool {
+        do {
+            let current = try DictateConfig.load(path: configPath)
+            if current.exists { config = current }
+        } catch {
+            log("retry: \(error.description) — using the settings already loaded")
+        }
+        let changed = config.appURL != takeConfig.appURL || config.password != takeConfig.password
+        if changed {
+            log("retry: the app address or password changed since the take — using the current ones")
+            takeConfig.appURL = config.appURL
+            takeConfig.password = config.password
+        }
+        return changed
     }
 
     // MARK: press rules

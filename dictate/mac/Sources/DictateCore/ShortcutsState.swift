@@ -35,6 +35,23 @@ public struct ShortcutsState: Equatable, Sendable {
         return parse(data)
     }
 
+    /// What a re-read found. The app keeps its current shortcuts on `.invalid` (a file being rewritten by hand
+    /// or a bad edit must not drop a working chord); `.missing` means the defaults, as at start.
+    public enum Read: Equatable, Sendable {
+        case missing
+        case invalid(String)
+        case state(ShortcutsState)
+    }
+
+    public static func read(path: String = DictatePaths.shortcuts) -> Read {
+        guard FileManager.default.fileExists(atPath: path) else { return .missing }
+        guard let data = FileManager.default.contents(atPath: path) else { return .invalid("cannot read \(path)") }
+        guard (try? JSONSerialization.jsonObject(with: data)) is [String: Any] else {
+            return .invalid("\(path) is not a JSON object")
+        }
+        return .state(parse(data))
+    }
+
     public static func parse(_ data: Data) -> ShortcutsState {
         var s = ShortcutsState()
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return s }

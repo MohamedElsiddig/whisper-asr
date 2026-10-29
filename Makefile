@@ -123,10 +123,11 @@ test: init  ## pytest inside the app image (no live paid API calls)
 	docker compose build app
 	docker compose run --rm --no-deps -T app pytest
 
-# The Mac dictation core (P8 G1-S1): host swiftc from the Command Line Tools (nothing installed, no TCC prompt,
+# The Mac dictation core + device layer (P8 G1-S1/S2): host swiftc from the Command Line Tools (nothing installed,
+# no TCC prompt, no real hot key/mic/pasteboard,
 # no live app), then the Linux half of the shared dictate.conf/shortcut vectors in a throwaway Python container
 # (no network). Docker down is a failure — the two halves only prove parity together; SKIP_LINUX=1 skips it.
-dictate-test:  ## Swift DictateCore tests (CLT swiftc) + the Linux shared-vector test in Docker (SKIP_LINUX=1 to skip)
+dictate-test:  ## Swift DictateCore + DictateDevices tests and the --self-test (CLT swiftc) + the Linux shared-vector test in Docker (SKIP_LINUX=1 to skip)
 	@bash dictate/mac/test.sh
 	@if [ "$(SKIP_LINUX)" = 1 ]; then echo "dictate-test: SKIP_LINUX=1 — the Linux shared-vector test did not run"; \
 	elif ! docker info >/dev/null 2>&1; then \

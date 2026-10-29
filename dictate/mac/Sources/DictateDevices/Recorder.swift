@@ -1,0 +1,278 @@
+// Whisper Dictate (macOS) — the microphone (TakeRecorder). AVAudioEngine input tap → AVAudioConverter to
+// 16 kHz mono s16 → WAV in memory (ported from the owner-tested spike). Levels go to TakeCoordinator.level on
+// the main actor (silence auto-stop + pill bars); a ~100 ms tick drives the MAX_SECONDS limit even when the
+// device stops delivering. Microphone permission is checked first and never prompted from here: denied or not
+// yet asked throws `.microphoneDenied` (S3's first-run sheet asks); any engine/device failure `.recorderFailed`.
+import AVFoundation
+import CoreAudio
+import DictateCore
+import Foundation
+
+/// Delivers 16 kHz mono s16 chunks from one input device. The real one is `EngineCapture`; tests feed samples.
+@MainActor public protocol AudioCapture: AnyObject {
+    /// `deviceID` 0 = whatever the engine opens by default. `onSamples`/`onInterrupted` may run on any thread.
+    func start(deviceID: AudioDeviceID, onSamples: @escaping @Sendable ([Int16]) -> Void,
+               onInterrupted: @escaping @Sendable (String) -> Void) throws(DictateError)
+    func stop()
+}
+
+/// Any input format → 16 kHz mono s16. One instance per take; used only on the audio thread after setup.
+public final class Resampler: @unchecked Sendable {
+    public let input: AVAudioFormat
+    public let output: AVAudioFormat
+    private let converter: AVAudioConverter
+
+    public init(from input: AVAudioFormat) throws(DictateError) {
+        guard input.sampleRate > 0, input.channelCount > 0 else {
+            throw .recorderFailed(detail: "the microphone has no usable format (\(input))")
+        }
+        guard let out = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(WAV.sampleRate),
+                                      channels: 1, interleaved: true),
+              let conv = AVAudioConverter(from: input, to: out) else {
+            throw .recorderFailed(detail: "cannot convert \(Int(input.sampleRate)) Hz × \(input.channelCount) to 16 kHz mono")
+        }
+        // Mix every channel into the mono take (the default map keeps only channel 1: a multichannel interface
+        // with the mic on input 2 would record silence).
+        if input.channelCount > 1 { conv.downmix = true }
+        self.input = input
+        output = out
+        converter = conv
+    }
+
+    /// Convert one tap buffer; nil on a converter error. Keeps the converter's state between calls (no clicks).
+    public func convert(_ buffer: AVAudioPCMBuffer) -> [Int16]? {
+        let cap = AVAudioFrameCount(Double(buffer.frameLength) * output.sampleRate / input.sampleRate) + 64
+        guard let out = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: cap) else { return nil }
+        let fed = Flag()
+        var err: NSError?
+        let status = converter.convert(to: out, error: &err) { _, st in
+            if fed.value { st.pointee = .noDataNow; return nil }
+            fed.value = true
+            st.pointee = .haveData
+            return buffer
+        }
+        guard status != .error, err == nil, let ch = out.int16ChannelData else { return nil }
+        return Array(UnsafeBufferPointer(start: ch[0], count: Int(out.frameLength)))
+    }
+
+    private final class Flag: @unchecked Sendable { var value = false }
+}
+
+/// AVAudioEngine capture. A fresh engine per take, so a device picked for the last take or a hot-plug never
+/// leaves a stale format behind.
+@MainActor public final class EngineCapture: AudioCapture {
+    private var engine: AVAudioEngine? = nil
+    private var observer: (any NSObjectProtocol)? = nil
+    private let log: @Sendable (String) -> Void
+
+    public init(log: @escaping @Sendable (String) -> Void = { _ in }) { self.log = log }
+
+    public func start(deviceID: AudioDeviceID, onSamples: @escaping @Sendable ([Int16]) -> Void,
+                      onInterrupted: @escaping @Sendable (String) -> Void) throws(DictateError) {
+        stop()
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        if deviceID != 0 {
+            guard let unit = input.audioUnit else { throw .recorderFailed(detail: "the input has no audio unit") }
+            var id = deviceID
+            let st = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                          &id, UInt32(MemoryLayout<AudioDeviceID>.size))
+            guard st == noErr else { throw .recorderFailed(detail: "cannot select the microphone (OSStatus \(st))") }
+        }
+        let format = input.outputFormat(forBus: 0)
+        let resampler = try Resampler(from: format)
+        log("recorder: input \(Int(format.sampleRate)) Hz × \(format.channelCount) → 16 kHz mono s16")
+        input.installTap(onBus: 0, bufferSize: 4096, format: format, block: Self.tap(resampler, onSamples))
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            input.removeTap(onBus: 0)
+            throw .recorderFailed(detail: error.localizedDescription)
+        }
+        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
+                                                          queue: nil) { _ in onInterrupted("the input device changed or was unplugged") }
+        self.engine = engine
+    }
+
+    public func stop() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        guard let engine else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        self.engine = nil
+    }
+
+    /// Built outside the main actor: the tap runs on the audio thread (a main-actor closure would trap there).
+    nonisolated static func tap(_ r: Resampler, _ out: @escaping @Sendable ([Int16]) -> Void) -> AVAudioNodeTapBlock {
+        { buffer, _ in
+            if let s = r.convert(buffer), !s.isEmpty { out(s) }
+        }
+    }
+}
+
+/// The samples of the current take, appended from the audio thread. Chunks of an older take are dropped.
+final class SampleBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var samples: [Int16] = []
+    private var generation = 0
+
+    func reset(_ gen: Int) { lock.withLock { generation = gen; samples.removeAll(keepingCapacity: true) } }
+
+    func append(_ chunk: [Int16], gen: Int) -> Bool {
+        lock.withLock {
+            guard gen == generation else { return false }
+            samples.append(contentsOf: chunk)
+            return true
+        }
+    }
+
+    func drain() -> [Int16] { lock.withLock { defer { samples = []; generation = -1 }; return samples } }
+}
+
+@MainActor public final class AudioRecorder: TakeRecorder {
+    /// Receives levels and ticks (set after the coordinator is built).
+    public weak var take: TakeCoordinator? = nil
+    /// Every level (RMS 0…1), for the pill's bars.
+    public var onLevel: (@MainActor (Double) -> Void)? = nil
+    /// Microphone not asked yet: S3 shows the first-run sheet / asks (the recorder never prompts).
+    public var onMicrophoneUndetermined: (@MainActor () -> Void)? = nil
+    /// The device changed or vanished mid-take (the take keeps what it has).
+    public var onInterrupted: (@MainActor (String) -> Void)? = nil
+    /// How the last take chose its device (S3: "<MIC_DEVICE> is unplugged — using the system default").
+    public private(set) var lastChoice: DeviceChoice? = nil
+    /// Why the last take fell back, when it did (S3 words the pill from it).
+    public private(set) var lastFallback: FallbackReason? = nil
+
+    public enum FallbackReason: Equatable, Sendable {
+        /// MIC_DEVICE is not in the device list.
+        case notConnected
+        /// MIC_DEVICE is connected but did not start (detail = the engine's error).
+        case failedToStart(device: String, detail: String)
+    }
+    public private(set) var isRunning = false
+    public let tickInterval: Double
+
+    private let capture: any AudioCapture
+    private let devices: any AudioDeviceSource
+    private let permissions: any PermissionProbe
+    private let log: @Sendable (String) -> Void
+    private let buffer = SampleBuffer()
+    private var timer: (any DispatchSourceTimer)? = nil
+    private var generation = 0
+
+    public init(capture: (any AudioCapture)? = nil, devices: any AudioDeviceSource = SystemAudioDevices(),
+                permissions: any PermissionProbe = SystemPermissionProbe(), tickInterval: Double = 0.1,
+                log: @escaping @Sendable (String) -> Void = { _ in }) {
+        self.capture = capture ?? EngineCapture(log: log)
+        self.devices = devices
+        self.permissions = permissions
+        self.tickInterval = tickInterval
+        self.log = log
+    }
+
+    public func start(deviceUID: String) throws(DictateError) {
+        switch permissions.microphone() {
+        case .granted: break
+        case .denied:
+            log("recorder: microphone permission is off")
+            throw .microphoneDenied
+        case .notDetermined:
+            log("recorder: microphone permission not asked yet — not recording")
+            onMicrophoneUndetermined?()
+            throw .microphoneDenied
+        }
+        if isRunning { halt() }
+        generation += 1
+        let gen = generation
+        buffer.reset(gen)
+        let all = devices.inputs()
+        var choice = AudioDevices.select(uid: deviceUID, in: all)
+        lastChoice = nil
+        lastFallback = nil
+        if case .fallback = choice { lastFallback = .notConnected }
+        guard let device = choice.device else {
+            log("recorder: no input device (\(all.count) listed)")
+            throw .recorderFailed(detail: "no microphone found")
+        }
+        do {
+            try begin(device, gen)
+        } catch {
+            guard case .picked = choice, let def = all.first(where: \.isDefault), def.id != device.id else { throw error }
+            log("recorder: \(device.name) failed to start (\(error.message)) — trying the system default")
+            choice = .fallback(missingUID: deviceUID, to: def)
+            lastFallback = .failedToStart(device: device.name, detail: error.message)
+            try begin(def, gen)
+        }
+        lastChoice = choice
+        if case let .failedToStart(name, _)? = lastFallback {
+            log("recorder: recording from the system default (\(choice.device?.name ?? "none")) — \(name) failed to start")
+        } else {
+            log("recorder: recording from \(choice.logDescription)")
+        }
+        isRunning = true
+        startTimer()
+    }
+
+    public func stop() -> RecordedAudio {
+        halt()
+        let samples = buffer.drain()
+        return RecordedAudio(wav: WAV.encode(samples: samples), seconds: Double(samples.count) / Double(WAV.sampleRate))
+    }
+
+    public func cancel() {
+        halt()
+        _ = buffer.drain()
+    }
+
+    // MARK: internals
+
+    private func begin(_ device: InputDevice, _ gen: Int) throws(DictateError) {
+        try capture.start(deviceID: device.id, onSamples: Self.sampleSink(buffer, gen, self),
+                          onInterrupted: Self.interruptSink(gen, self))
+    }
+
+    private func halt() {
+        timer?.cancel()
+        timer = nil
+        if isRunning { capture.stop() }
+        isRunning = false
+        generation += 1                   // late chunks and levels of this take are dropped
+    }
+
+    private func startTimer() {
+        let t = DispatchSource.makeTimerSource(queue: .main)
+        t.schedule(deadline: .now() + tickInterval, repeating: tickInterval)
+        t.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.take?.tick() } }
+        t.resume()
+        timer = t
+    }
+
+    fileprivate func level(_ rms: Double, gen: Int) {
+        guard gen == generation, isRunning else { return }
+        onLevel?(rms)
+        take?.level(rms)
+    }
+
+    fileprivate func interrupted(_ why: String, gen: Int) {
+        guard gen == generation, isRunning else { return }
+        log("recorder: \(why) — the take keeps what was recorded")
+        onInterrupted?(why)
+    }
+
+    /// Built outside the main actor (runs on the audio thread): store, then hop to main with the level.
+    nonisolated static func sampleSink(_ buffer: SampleBuffer, _ gen: Int, _ owner: AudioRecorder) -> @Sendable ([Int16]) -> Void {
+        { [weak owner] chunk in
+            guard buffer.append(chunk, gen: gen) else { return }
+            let rms = WAV.rms(chunk)
+            DispatchQueue.main.async { MainActor.assumeIsolated { owner?.level(rms, gen: gen) } }
+        }
+    }
+
+    nonisolated static func interruptSink(_ gen: Int, _ owner: AudioRecorder) -> @Sendable (String) -> Void {
+        { [weak owner] why in
+            DispatchQueue.main.async { MainActor.assumeIsolated { owner?.interrupted(why, gen: gen) } }
+        }
+    }
+}

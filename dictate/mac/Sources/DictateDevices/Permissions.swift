@@ -1,0 +1,262 @@
+// Whisper Dictate (macOS) — TCC state (ported from the spike). The probe calls never prompt
+// (AVCaptureDevice.authorizationStatus, AXIsProcessTrusted, CGPreflightPostEventAccess); only the functions in
+// `PermissionPrompts` do, and only S3's UI calls them. `PermissionMonitor` polls while something is missing,
+// runs AccessWatch (the "Restart Whisper Dictate to finish" flow) and writes
+// ~/.local/state/whisper-asr/permissions.json atomically for the console's Dictation card.
+import AVFoundation
+import AppKit
+import ApplicationServices
+import DictateCore
+import Foundation
+
+public enum MicPermission: String, Sendable {
+    case granted, denied, notDetermined = "not_determined"
+}
+
+public protocol PermissionProbe: Sendable {
+    func microphone() -> MicPermission
+    /// AXIsProcessTrusted.
+    func accessibility() -> Bool
+    /// CGPreflightPostEventAccess (posting ⌘V).
+    func postEvent() -> Bool
+}
+
+/// The real probe. None of these prompts. From a shell the answers are the *terminal's* (TCC attributes a
+/// child process to its responsible app), so only the launched .app reports its own.
+public struct SystemPermissionProbe: PermissionProbe {
+    public init() {}
+
+    public func microphone() -> MicPermission {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: return .granted
+        case .notDetermined: return .notDetermined
+        case .denied, .restricted: return .denied
+        @unknown default: return .denied
+        }
+    }
+
+    public func accessibility() -> Bool { AXIsProcessTrusted() }
+    public func postEvent() -> Bool { CGPreflightPostEventAccess() }
+}
+
+public struct PermissionSnapshot: Equatable, Sendable {
+    public var microphone: MicPermission
+    public var accessibility: Bool
+    public var postEvent: Bool
+
+    public init(microphone: MicPermission, accessibility: Bool, postEvent: Bool) {
+        self.microphone = microphone
+        self.accessibility = accessibility
+        self.postEvent = postEvent
+    }
+
+    public init(_ probe: any PermissionProbe) {
+        self.init(microphone: probe.microphone(), accessibility: probe.accessibility(), postEvent: probe.postEvent())
+    }
+
+    /// ⌘V can be posted (the paster's decision; else "Copied — press ⌘V").
+    public var canPaste: Bool { accessibility && postEvent }
+}
+
+/// Accessibility watcher (spike, owner test 29 Oct): with the switch turned on while the app ran, paste kept
+/// failing until a relaunch — macOS hands post-event access to a process only at launch. So: poll AX trust
+/// every 1 s while it is false; when it flips to true in this process but post-event access is still false,
+/// offer "Restart to finish". Pure state machine.
+public struct AccessWatch: Equatable, Sendable {
+    public static let restartTitle = "Restart Whisper Dictate to finish"
+    public static let restartBody = "macOS applies the Accessibility permission after a restart."
+
+    public struct Step: Equatable, Sendable {
+        public var poll: Bool
+        public var offerRestart: Bool
+        public init(poll: Bool, offerRestart: Bool) {
+            self.poll = poll
+            self.offerRestart = offerRestart
+        }
+    }
+
+    /// AX trust was seen false in this process (so a later true is a grant made while running).
+    public private(set) var sawUntrusted = false
+    /// AX trusted but post-event still denied after an in-process grant: only a relaunch fixes it.
+    public private(set) var needsRestart = false
+    public private(set) var restartOffered = false
+
+    public init() {}
+
+    /// Feed one reading. `poll`: keep the 1 s timer running. `offerRestart`: show the alert (once per process).
+    public mutating func observe(ax: Bool, postEvent: Bool) -> Step {
+        guard ax else {
+            sawUntrusted = true
+            needsRestart = false
+            return Step(poll: true, offerRestart: false)
+        }
+        needsRestart = !postEvent && sawUntrusted
+        // Trusted at launch but no post-event access: a relaunch would not change anything, so don't offer one.
+        guard needsRestart else { return Step(poll: false, offerRestart: false) }
+        let offer = !restartOffered
+        restartOffered = true
+        return Step(poll: true, offerRestart: offer)        // keep polling: hide the item if access arrives live
+    }
+}
+
+/// ~/.local/state/whisper-asr/permissions.json — `{accessibility, at, microphone, pid, post_event, restart_needed}`.
+/// `microphone`: granted | denied | not_determined. `accessibility`: granted only when paste works (AX trusted
+/// AND post-event access), else denied; `post_event` and `restart_needed` say why. `at`: Unix seconds (like
+/// shortcuts.json `written_at`). The helper trusts it only while `pid` is the running app.
+public enum PermissionsFile {
+    public static func payload(_ s: PermissionSnapshot, restartNeeded: Bool, pid: Int32, at: Double) -> [String: Any] {
+        ["microphone": s.microphone.rawValue,
+         "accessibility": s.canPaste ? "granted" : "denied",
+         "post_event": s.postEvent ? "granted" : "denied",
+         "restart_needed": restartNeeded,
+         "at": at,
+         "pid": Int(pid)]
+    }
+
+    public static func encode(_ s: PermissionSnapshot, restartNeeded: Bool, pid: Int32, at: Double) -> Data {
+        let obj = payload(s, restartNeeded: restartNeeded, pid: pid, at: at)
+        var d = (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])) ?? Data("{}".utf8)
+        d.append(0x0A)
+        return d
+    }
+
+    /// Atomic: temp file 0600 in the same directory, fsync, rename (readers never see half a file).
+    public static func write(_ s: PermissionSnapshot, restartNeeded: Bool, path: String = DictatePaths.permissions,
+                             pid: Int32 = ProcessInfo.processInfo.processIdentifier,
+                             at: Double = Date().timeIntervalSince1970) throws(FileError) {
+        try AtomicFile.write(encode(s, restartNeeded: restartNeeded, pid: pid, at: at), to: path)
+    }
+}
+
+/// Polls every `interval` while anything is missing (microphone not granted, AX untrusted, restart pending),
+/// writes permissions.json when the state changes (and once at start), and reports the restart offer.
+@MainActor public final class PermissionMonitor {
+    public private(set) var snapshot: PermissionSnapshot
+    public private(set) var watch = AccessWatch()
+    public var onChange: (@MainActor (PermissionSnapshot) -> Void)? = nil
+    /// Show "Restart Whisper Dictate to finish" (once per process; S3 waits until the take is idle).
+    public var onRestartOffer: (@MainActor () -> Void)? = nil
+    public var needsRestart: Bool { watch.needsRestart }
+    public var isPolling: Bool { timer != nil }
+    /// permissions.json writes so far (tests).
+    public private(set) var writes = 0
+
+    private let probe: any PermissionProbe
+    private let path: String?
+    private let interval: Double
+    private let log: @Sendable (String) -> Void
+    private var timer: (any DispatchSourceTimer)? = nil
+    private var written: (PermissionSnapshot, Bool)? = nil
+
+    /// `path` nil = don't write the file (CLI).
+    public init(probe: any PermissionProbe = SystemPermissionProbe(), path: String? = DictatePaths.permissions,
+                interval: Double = 1.0, log: @escaping @Sendable (String) -> Void = { _ in }) {
+        self.probe = probe
+        self.path = path
+        self.interval = interval
+        self.log = log
+        snapshot = PermissionSnapshot(probe)
+    }
+
+    public func start() {
+        log("permissions: microphone=\(snapshot.microphone.rawValue) ax_trusted=\(snapshot.accessibility) post_event=\(snapshot.postEvent)")
+        refresh()
+    }
+
+    public func stop() {
+        timer?.cancel()
+        timer = nil
+    }
+
+    /// Read now (also after every paste decision and when the first-run sheet asks).
+    public func refresh() {
+        let now = PermissionSnapshot(probe)
+        if now != snapshot {
+            log("permissions: microphone=\(now.microphone.rawValue) ax_trusted=\(now.accessibility) post_event=\(now.postEvent)")
+            snapshot = now
+            onChange?(now)
+        }
+        let step = watch.observe(ax: now.accessibility, postEvent: now.postEvent)
+        if step.offerRestart {
+            log("permissions: Accessibility granted but post-event access needs a restart — offering it")
+            onRestartOffer?()
+        }
+        persist()
+        let poll = step.poll || now.microphone != .granted
+        if poll && timer == nil {
+            let t = DispatchSource.makeTimerSource(queue: .main)
+            t.schedule(deadline: .now() + interval, repeating: interval)
+            t.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.refresh() } }
+            t.resume()
+            timer = t
+        } else if !poll, let t = timer {
+            t.cancel()
+            timer = nil
+        }
+    }
+
+    private func persist() {
+        guard let path else { return }
+        if let w = written, w.0 == snapshot, w.1 == watch.needsRestart { return }
+        do {
+            try PermissionsFile.write(snapshot, restartNeeded: watch.needsRestart, path: path)
+            written = (snapshot, watch.needsRestart)
+            writes += 1
+        } catch {
+            log("permissions: cannot write \(path): \(error.description)")
+        }
+    }
+}
+
+/// The calls that DO prompt or open System Settings. Only S3's UI (first-run sheet, menu) may call them, and
+/// only from the launched .app (never from a shell, or TCC attributes the prompt to the terminal).
+@MainActor public enum PermissionPrompts {
+    public static func requestMicrophone(_ done: @escaping @MainActor @Sendable (Bool) -> Void) {
+        AVCaptureDevice.requestAccess(for: .audio) { ok in
+            DispatchQueue.main.async { MainActor.assumeIsolated { done(ok) } }
+        }
+    }
+
+    public static func promptAccessibility() {
+        let key = "AXTrustedCheckOptionPrompt"          // kAXTrustedCheckOptionPrompt
+        _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+        _ = CGRequestPostEventAccess()
+    }
+
+    /// `Privacy_Microphone`, `Privacy_Accessibility`, …
+    public static func openPrivacyPane(_ anchor: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}
+
+/// "Restart Whisper Dictate to finish": open a new instance of this bundle, then quit. `beforeLaunch` must
+/// release the hot keys (the new instance registers them); `failed` re-registers them and keeps running.
+@MainActor public enum Relauncher {
+    public static func relaunch(beforeLaunch: @MainActor () -> Void, failed: @escaping @MainActor @Sendable (String) -> Void,
+                                log: @escaping @Sendable (String) -> Void) {
+        let url = Bundle.main.bundleURL
+        guard url.pathExtension == "app" else { failed("not running from an .app bundle"); return }
+        log("relaunch: opening a new instance of \(url.path)")
+        beforeLaunch()
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.createsNewApplicationInstance = true
+        cfg.activates = false
+        NSWorkspace.shared.openApplication(at: url, configuration: cfg) { app, error in
+            let pid = app.map { String($0.processIdentifier) } ?? "?"
+            let message = error.map { "\($0.localizedDescription)" }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if let message {
+                        log("relaunch: failed: \(message) — staying up")
+                        failed(message)
+                        return
+                    }
+                    log("relaunch: new pid \(pid) — quitting")
+                    NSApp.terminate(nil)
+                }
+            }
+        }
+    }
+}

@@ -1902,6 +1902,14 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
   `MIC_DEVICE`, `RESTORE_CLIPBOARD`, `LAUNCH_AT_LOGIN` never break the Linux app.
 ## Mac results
 
+### G1-S2 — PASSED (29 Oct) — Mac device layer (`dictate/mac/Sources/DictateDevices`)
+Real recorder (16 kHz mono, picker + fallback, virtual inputs hidden, multichannel downmix), paster (⌘V + clipboard
+restore, copy-only without Accessibility, never loses the clipboard), Carbon hot keys (press/hold, per-chord
+re-registration, esc only while listening), permission probe without prompts + `permissions.json`
+`{accessibility, at, microphone, pid, post_event, restart_needed}` (0600; the console card / helper reads this), config
+watcher, 4 MB reply cap, **Retry uses the current APP_URL/PASSWORD (owner option B)**. `make dictate-test`: core 137,
+devices 63, self-test 74, Linux vectors 13. QA + 2 review rounds OK. Next: G1-S4 packaging.
+
 ### G1-S1 — PASSED (29 Oct) — Mac dictation core (`dictate/mac/Sources/DictateCore`)
 Swift 6 core: shared `dictate.conf` (Linux-only keys and comments kept byte for byte), chords (⌃⌥D / ⌃⌥T), take state
 machine, API client with cached vocabulary, typed errors with Linux wording. `make dictate-test`: 117 Swift tests +
