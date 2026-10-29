@@ -12,6 +12,35 @@
 > **`Meta+Ctrl+D`** (dictate) / **`Meta+Alt+T`** (translate); `hold_available: true`. Hold was proven live and the
 > card's chord edits now settle in both modes.
 > **App data:** ~22 jobs / 22 recordings (~24 MB); the owner has been using the app during the day.
+
+## Laptop results
+
+### L1 — P11 S0-L: Parakeet spike — PASSED (2026-10-29 18:55 +04, commit `513a3ba`)
+Gate: "Start now, in this order: 1. L1 — Parakeet v2 spike … nothing is acitive you may test the GPU" (owner, 29 Oct) · Verifies: laptop build (`qa/spikes/parakeet`), decision 4
+Live before/after: worker `ba3e605f8d17`/2026-10-28 22:51 (unchanged), app `2bd7d595cdf6`/2026-10-29 08:57 (unchanged); GPU 266 MiB idle at start and end; `/health` 200; Large-v3 unloaded again.
+
+Images (over the 6,123,582,644 B base): `cpu` **+7.27 MB**, `gpu` **+884,655,200 B / +884.7 MB** (owner approved "Do A": + cuFFT and cuRAND cu12 wheels), `clips` +461 MB (ffmpeg only, never measured). Base had onnxruntime 1.30.0 (CPU), onnx-asr 0.11.0, pysilero-vad, cuBLAS 12.9 / cuDNN 9 / NVRTC 12.9 — but **no cuFFT and no cuRAND**, so the CUDA EP could not load (`cuda_ep_available:false, missing_libcurand.so.10`) until those two wheels were added; now `true`, cuDNN 9.27.0.42, cuBLAS 12.9.2.10, ORT 1.22.0.
+
+| metric | value | target | verdict |
+|---|---|---|---|
+| int8 CPU 5 s p50 | **265 ms** (ORT 1.22 image) / **509–520 ms** (ORT 1.30 image) | ≤ 500 ms | PASS on 1.22, FAIL/±10 % band on 1.30 |
+| int8 CPU 900 s chunk | **9.82×** realtime (91.7 s), 9.61× on 1.30 | ≥ 15× | **FAIL** |
+| fp32 CUDA 3/5/10 s p50 | 26.3 / 26.1 / 37.7 ms | — | 134× realtime on 900 s |
+| fp32 CUDA 900 s chunk | **6.71 s = 134.14×** | — | PASS |
+| int8 on CUDA EP | 22.1 % nodes on CPU, p50 201.8 ms (no faster than CPU EP) | — | not useful |
+| VRAM fp32 short clips | 3.77 GB alone · **7.53 GB with Large-v3** (~0.65 GB spare) | fits 8 GB | PASS with little headroom |
+| VRAM fp32 900 s clip | 5.36 GB alone · **OOM with Large-v3** (7,663 / 8,188 MiB) | fits 8 GB | **FAIL with a resident Whisper** |
+| VAD | `istupakov/silero-vad-onnx`, 2,327,554 B, 0.043 s load | — | required, not optional |
+
+Decision settled: **decision 4 → `cuda` (fp32), `PARAKEET_PROVIDER=cuda`** — the CPU path fails the ≥15× half decisively on both ORT builds, so the 5 s ±10 % band does not change it. Deployment pin for S1a: `onnx-asr==0.12.0` + **`onnxruntime-gpu==1.22.0` + cuFFT/cuRAND cu12**, which is **≈ +884 MB over the base** (the base CPU wheel cannot be reclaimed inside a child image — `pip uninstall` leaves the bytes). That **exceeds §3.3's +400 MB**; it is covered only by the owner's "Do A" approval (decision-15 band +0.6–1.0 GB), so S1a ships at ~7.0 GB unless the owner trims the GPU path. Two inputs for the Mac's Smart sharing: (a) a long Parakeet GPU run **must** evict a resident Whisper (hard OOM above), short clips fit; (b) **VAD is mandatory** — without it `onnx-asr` returns empty text for most clips ≥4 s (3 s→28 ch, 4 s→0, 5 s→35, 6–10 s→0; with VAD the 10 s clip gives 47), a silent transducer failure, reproducible on int8 and fp32.
+
+Changed files: `qa/spikes/parakeet/{Dockerfile,spike.py,clips.sh}` (gitignored; force-added) · Checks: manual contract runs (missing clip → 2, `all` without clip-04 → 0 with `long.skipped`, explicit `long-vad` without it → 2, CPU image CUDA phase → 3, `download` fetches VAD and not fp32) — no saved run artefact; `check_build_context.py` OK; three images build
+Fixes found and applied during the stage: base ENTRYPOINT (`python3 /work/server.py`) silently swallowed the spike — `ENTRYPOINT []` now; `--phase all` required `clip-04`; VAD not pre-fetched; fp32 fetched for CPU-only runs; empty-transcript behaviour now reported (`vad_enabled`/`reliability`)
+Checklist: P11 row updated (S0-L done, decision 4 = cuda) · checklist republish pending (Mac)
+Bugs filed: none (all findings were in the laptop's own spike) · Laptop fixes: none outside `qa/spikes/`
+Open / needs owner: none for L1 · L1b (LFM3) and L3 (Wyoming) need their own GPU windows
+For the Mac: decision 4 = cuda, ORT pin onnxruntime-gpu==1.22.0 + cuFFT/cuRAND cu12, image +884 MB (deployment, owner-approved but above §3.3), VAD mandatory, long Parakeet GPU + resident Whisper = OOM → Smart must evict before long runs
+
 > **Commits this batch (all pushed):** `480aa6d` stage A · `202dbf7` #54 design · `8bb0b06` C1 · `2a20941` #49 B1 ·
 > `a10a4e9` sanitize (rewritten by the owner as `0f3254f`) · `5d9bb1d` #54 · `6da5c0e` #49 B2 · `e281473` tools ·
 > `11c8887` #54 proof · `bfa877d` B2 follow-up · `8bd45e8` mobile-native · `e250ff8` hold-to-talk · `a68ab05` C2
@@ -1875,12 +1904,11 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
     per stage; the laptop **never rewrites Mac-built code** — it files `## Bugs for the Mac` (`BUG-<n>`), or makes a
     small laptop-specific fix only after announcing it (LOCK + `Laptop fix` line). Gates, LOCKs, sanitize scan, results
     block: guide sections 0, 2, 4, 5.
-  - **Nothing from the laptop has been pushed since the guide was written (checked 29 Oct)**, so no pushed work is
+  - **The laptop's first pushed work is L1 (`docs/HANDOFF.md` "Laptop results", 29 Oct)**; nothing earlier was pushed, so no pushed work is
     taken away. **Laptop: stop any local, unpushed L4+ work** (old P10 build, L2b, #57 screens) now, do not push it,
     and tell the owner what is there (`git status`, `git stash list`) so the Mac can reuse anything useful.
   - Status lines: `Mac: P8 Mac G1-S2 DONE 4d40304 → next G1-S4; P10/P11 app side (MW1…) after the owner's go` ·
-    `Laptop: L1 in progress (owner "start now" 29 Oct; build first, GPU window to be requested) → next L1b, L3, L2`.
-  - LOCK qa/spikes/parakeet/** — laptop — L1 — since 2026-10-29 17:51 +04
+    `Laptop: L1 DONE (decision 4 = cuda, fp32, VAD mandatory) → next L1b (waiting on its own GPU window), then L3, L2`.
 - **This Mac (main session), updated 23 Oct:** **P8 Mac part only — the Swift `Whisper Dictate` menu-bar app** (`dictate/mac/`, `make dictate`, host-helper `dictate_start/stop`, Dictation switch on This machine). **On hold until the owner says start.** Plus Mac ops (pulls, deploys, data recovery). Does not touch P3.8 files. Also owns the real-Mac checks under **"For the Mac agent"** at the top of this file (the native worker's `text_model` block and `POST /text/context` have never run on a real Mac).
 - **P3.8 session (other agent, 23 Oct):** P3.8 S1–S7 (vocabulary, quiet speech, search, link import, Clean up + text model, line editing, semantic search). The P8 Linux part goes to whoever the owner assigns.
 - **Home laptop (Linux, RTX 4070), separate Claude session — historical (22 Oct; P7 is done, the current split is the
