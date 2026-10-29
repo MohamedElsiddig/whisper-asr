@@ -156,9 +156,10 @@ Two approved designs implemented as drawn (`design/whisper-ui/decisions.md` 55a,
   `shift+insert`, the value the last real paste used). The probe harness now holds the sandbox across the whole run
   and fails loudly if `HOME` is not inside it; the real file's md5/mtime are unchanged across the direct probe and the
   full suite.
-- **Still needs the owner's session:** the window under real KWin decorations, Breeze light/dark palettes at his font
-  size/scale, and a real panel capture of the new tray icons (the light/dark contact sheets were rendered with Breeze
-  ink instead of switching his theme).
+- **Owner-verified (2026-10-29):** he opened the new Settings window on his own desktop and said **"it looks fine"** —
+  no defects reported (KWin decorations, Breeze at his font size/scale and the six pages all accepted). The only check
+  left for the icon job is a **real light/dark Plasma-panel capture of the six tray states** (the light/dark contact
+  sheets were rendered with Breeze and Breeze Dark ink rather than switching his theme).
 
 ## Hold mode: every take ends ready for the next press (2026-10-29, BUILT, live)
 
