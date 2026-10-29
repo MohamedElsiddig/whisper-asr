@@ -73,16 +73,30 @@ public final class Resampler: @unchecked Sendable {
         let engine = AVAudioEngine()
         let input = engine.inputNode
         if deviceID != 0 {
-            guard let unit = input.audioUnit else { throw .recorderFailed(detail: "the input has no audio unit") }
-            var id = deviceID
-            let st = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                                          &id, UInt32(MemoryLayout<AudioDeviceID>.size))
+            // macOS 27: the unit is lent for the closure only (`audioUnit` is deprecated in favour of this).
+            let st: OSStatus? = input.withAudioUnit { (unit: borrowing AudioUnit?) -> OSStatus? in
+                guard let unit = copy unit else { return nil }
+                var id = deviceID
+                return AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                            &id, UInt32(MemoryLayout<AudioDeviceID>.size))
+            }
+            guard let st else { throw .recorderFailed(detail: "the input has no audio unit") }
             guard st == noErr else { throw .recorderFailed(detail: "cannot select the microphone (OSStatus \(st))") }
         }
         let format = input.outputFormat(forBus: 0)
         let resampler = try Resampler(from: format)
         log("recorder: input \(Int(format.sampleRate)) Hz × \(format.channelCount) → 16 kHz mono s16")
-        input.installTap(onBus: 0, bufferSize: 4096, format: format, block: Self.tap(resampler, onSamples))
+        do {
+            // macOS 27 deprecates installTap(onBus:bufferSize:format:block:) for the variant with an NSError**
+            // out-parameter. It is NS_REFINED_FOR_SWIFT with no Swift overlay in the 27.0 SDK, and because the error
+            // is not the last parameter the importer exposes it as `__installTap(…, error: (), block:) throws`.
+            // That is the only non-deprecated spelling today; switch to the overlay name once the SDK ships one.
+            // Its buffer must be 100–400 ms (tapFrames).
+            try input.__installTap(onBus: 0, bufferSize: Self.tapFrames(format.sampleRate), format: format, error: (),
+                                   block: Self.tap(resampler, onSamples))
+        } catch {
+            throw .recorderFailed(detail: "cannot tap the microphone: \(error.localizedDescription)")
+        }
         engine.prepare()
         do {
             try engine.start()
@@ -102,6 +116,14 @@ public final class Resampler: @unchecked Sendable {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         self.engine = nil
+    }
+
+    /// The tap's buffer: its supported range is 100–400 ms, so at least ceil(100 ms) of frames, 4096 when that
+    /// still fits (the pre-27 size), never more than floor(400 ms). A rate we cannot read keeps 4096.
+    nonisolated static func tapFrames(_ sampleRate: Double) -> AVAudioFrameCount {
+        guard sampleRate.isFinite, sampleRate > 0 else { return 4096 }
+        let low = (sampleRate * 0.1).rounded(.up), high = (sampleRate * 0.4).rounded(.down)
+        return AVAudioFrameCount(min(max(4096, low), high))
     }
 
     /// Built outside the main actor: the tap runs on the audio thread (a main-actor closure would trap there).

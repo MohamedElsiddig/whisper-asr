@@ -152,6 +152,13 @@ extra never stops the install; a missing required piece does, with that command.
 system-wide: the app lives in `~/.local`, and the only host service is the app's own host helper (below). The Mac
 equivalent is the separate Swift menu-bar app.
 
+**Mac (in progress, P8):** `make dictate` builds and signs **Whisper Dictate.app** (menu-bar only, ⌃⌥D dictate,
+⌃⌥T translate, same `dictate.conf` as Linux) with the Command Line Tools' `swiftc` — nothing is installed — and
+`make dictate-install` copies it to `~/Applications` (verified before it replaces anything). Open it with
+`open -b local.whisper-asr.dictate`. Requires macOS 27 on Apple silicon. Today's build has only Start Dictation /
+Translate / Quit in its menu; the pill, Settings and the permissions window follow (G1-S3), and the console's Mac
+Dictation card after that. Details and the manual check: `dictate/mac/README.md`; tests: `make dictate-test`.
+
 **One-click setup:** **System → This machine → Enable dictation** checks/installs the system packages, then
 installs the app, its desktop entries, autostart and a config file — no terminal, nothing to edit by hand. The card
 also shows what is installed, lets you re-record both shortcuts, turn dictation off, or remove it (your settings are

@@ -47,9 +47,30 @@ final class LineBox: @unchecked Sendable {
         permissions()
         await session()
         await replyCap()
+        packaging()
         print("\n\(passed) passed, \(failed.count) failed")
         if !failed.isEmpty { print("failed: " + failed.joined(separator: "; ")) }
         return failed.isEmpty ? 0 : 1
+    }
+
+    /// G1-S4: what the bundle build and the menu bar rely on (offscreen drawing only, no window, no status item).
+    func packaging() {
+        print("packaging")
+        let idle = StatusIcon.idle.coverage(), rec = StatusIcon.recording.coverage()
+        check("the idle Voice-bars icon draws (template, 18 pt)", idle > 0.05 && StatusIcon.idle.image.isTemplate, "coverage \(idle)")
+        check("the recording icon is the filled tile (more ink than idle)", rec > idle + 0.2, "idle \(idle) recording \(rec)")
+        check("the app icon renders at 1024 px", AppIcon.bitmap(px: 1024)?.pixelsWide == 1024)
+        let set = (try? AppIcon.writeIconset(into: scratch)) ?? ""
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: set)) ?? []
+        check("the .iconset has the ten files iconutil wants", Set(files) == Set(AppIcon.iconset.map(\.name)), "\(files.sorted())")
+        check("--version reads the bundle's versions",
+              WhisperDictateMain.versionLine(["CFBundleShortVersionString": "0.1.0", "CFBundleVersion": "7"]) == "Whisper Dictate 0.1.0 (7)")
+        check("--version outside the bundle says dev", WhisperDictateMain.versionLine(nil) == "Whisper Dictate dev")
+        let lock = InstanceLock(path: scratch + "/lock/dictate.lock")
+        check("the single-instance lock is taken", lock.acquire() == .acquired)
+        check("a second launch is refused at once", InstanceLock(path: lock.path).acquire() == .held(by: getpid()))
+        lock.release()
+        check("the relaunch flag names the old pid", SingleInstance.relaunchedFrom([SingleInstance.relaunchFlag, "4242"], me: 1) == 4242)
     }
 
     /// Wait (yielding the main actor, so main-queue timers and level hops run) until `cond` or `timeout`.

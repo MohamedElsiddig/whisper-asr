@@ -542,6 +542,8 @@ English" only if measured.
 
 ## 10. Owner decisions (with recommendations)
 
+> **Owner, 29 Oct — mixed-language recordings:** the owner's chosen default model is never changed automatically. Whisper defaults detect the language per recording/chunk as today (mixed Arabic + English kept as heard). Only when the owner picks an English-only engine (Parakeet/LFM3), each 15-min chunk is checked: English chunks go to that engine, Arabic or other-language chunks to the fallback (default Large-v3); the job page shows which parts used which model.
+
 > **Owner, 29 Oct (#56 review):** Parakeet's device is **user-selectable per listener ("Runs on: CPU / GPU")**; the S0-L result only sets the default. The CUDA worker image therefore needs **both** paths available — keep the image-size rules (§3.3): if `onnxruntime-gpu` is needed for the GPU choice it must reuse the base's CUDA libs; report the size of each path.
 
 > **Owner, 29 Oct (later):** P11 S2 (app routing) goes to the **laptop agent** after S1a. **LFM3-Audio is wanted and is developed in parallel** with Parakeet (laptop stages L1b/L2b in `docs/LAPTOP-GUIDE.md`); the English listener default is chosen from the Parakeet vs LFM3 vs Turbo side-by-side comparison.

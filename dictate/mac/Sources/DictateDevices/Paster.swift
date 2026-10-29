@@ -10,11 +10,18 @@ import Foundation
 /// One pasteboard item: its types in order with their data.
 public typealias PasteboardItem = [(type: String, data: Data)]
 
+/// What `Pasteboard.write` did. `cleared` says whether the owner's contents were already gone when it failed,
+/// so the paster puts them back only then (a write refused before clearing changed nothing).
+public enum PasteboardWrite: Equatable, Sendable {
+    case written
+    case refused(cleared: Bool)
+}
+
 @MainActor public protocol Pasteboard: AnyObject {
     var changeCount: Int { get }
     func snapshot() -> [PasteboardItem]
-    /// Replace the contents with `text`; `transient` marks it for clipboard managers to skip. False = refused.
-    func write(_ text: String, transient: Bool) -> Bool
+    /// Replace the contents with `text`; `transient` marks it for clipboard managers to skip.
+    func write(_ text: String, transient: Bool) -> PasteboardWrite
     func restore(_ items: [PasteboardItem]) -> Bool
 }
 
@@ -39,13 +46,13 @@ public typealias PasteboardItem = [(type: String, data: Data)]
         }
     }
 
-    public func write(_ text: String, transient: Bool) -> Bool {
+    public func write(_ text: String, transient: Bool) -> PasteboardWrite {
         // Build the item first: a text that cannot be stored must not clear the owner's clipboard.
         let item = NSPasteboardItem()
-        guard item.setString(text, forType: .string) else { return false }
+        guard item.setString(text, forType: .string) else { return .refused(cleared: false) }
         if transient { item.setData(Data(), forType: Self.transientType) }
         pb.clearContents()
-        return pb.writeObjects([item])
+        return pb.writeObjects([item]) ? .written : .refused(cleared: true)
     }
 
     public func restore(_ items: [PasteboardItem]) -> Bool {
@@ -118,13 +125,16 @@ public typealias PasteboardItem = [(type: String, data: Data)]
         // someone changed the pasteboard after our write.
         let kept: [PasteboardItem]? = saved != nil && pasteboard.changeCount == ours ? saved : nil
         let original: [PasteboardItem]? = restore ? (kept ?? pasteboard.snapshot()) : kept
-        guard pasteboard.write(text, transient: restore) else {
-            log("paste: the clipboard refused the text")
-            if let original {                             // never lose the owner's clipboard to a refused write
-                log(pasteboard.restore(original) ? "paste: the previous clipboard was put back"
-                                                 : "paste: could not put the previous clipboard back")
+        if case let .refused(cleared) = pasteboard.write(text, transient: restore) {
+            log("paste: the clipboard refused the text\(cleared ? "" : " (nothing was changed)")")
+            if cleared {
+                if let original {                         // never lose the owner's clipboard to a refused write
+                    log(pasteboard.restore(original) ? "paste: the previous clipboard was put back"
+                                                     : "paste: could not put the previous clipboard back")
+                }
+                cancelRestore()
             }
-            cancelRestore()
+            // Refused before clearing: nothing changed, so a pending restore of the owner's items still stands.
             throw .pasteFailed(detail: "the clipboard refused the text")
         }
         cancelRestore()                                   // the write succeeded: our new text owns the clipboard
@@ -135,7 +145,7 @@ public typealias PasteboardItem = [(type: String, data: Data)]
         }
         guard poster.postCommandV() else {
             log("paste: could not create the ⌘V events — left on the clipboard")
-            if restore, pasteboard.write(text, transient: false) { ours = pasteboard.changeCount }   // a normal entry
+            if restore, pasteboard.write(text, transient: false) == .written { ours = pasteboard.changeCount }   // a normal entry
             return .copied
         }
         if restore, let original {

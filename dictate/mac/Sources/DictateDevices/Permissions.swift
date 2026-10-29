@@ -231,7 +231,8 @@ public enum PermissionsFile {
     }
 }
 
-/// "Restart Whisper Dictate to finish": open a new instance of this bundle, then quit. `beforeLaunch` must
+/// "Restart Whisper Dictate to finish": open a new instance of this bundle (`--relaunched-from <pid>`, so its
+/// single-instance guard waits for this one), then quit. `beforeLaunch` must
 /// release the hot keys (the new instance registers them); `failed` re-registers them and keeps running.
 @MainActor public enum Relauncher {
     public static func relaunch(beforeLaunch: @MainActor () -> Void, failed: @escaping @MainActor @Sendable (String) -> Void,
@@ -243,6 +244,8 @@ public enum PermissionsFile {
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.createsNewApplicationInstance = true
         cfg.activates = false
+        // The new instance starts while this one still holds the single-instance lock: it waits for this pid.
+        cfg.arguments = [SingleInstance.relaunchFlag, String(ProcessInfo.processInfo.processIdentifier)]
         NSWorkspace.shared.openApplication(at: url, configuration: cfg) { app, error in
             let pid = app.map { String($0.processIdentifier) } ?? "?"
             let message = error.map { "\($0.localizedDescription)" }

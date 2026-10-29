@@ -20,15 +20,15 @@ import Foundation
 /// Carbon on the application event target.
 @MainActor public final class CarbonHotKeys: HotKeyBackend {
     public var onEvent: (@MainActor (UInt32, Bool) -> Void)? = nil
-    // nonisolated(unsafe): read by the nonisolated deinit; otherwise touched only on the main actor.
-    nonisolated(unsafe) private var refs: [UInt32: EventHotKeyRef] = [:]
-    nonisolated(unsafe) private var handler: EventHandlerRef? = nil
+    private var refs: [UInt32: EventHotKeyRef] = [:]
+    private var handler: EventHandlerRef? = nil
     static let signature: OSType = 0x5744_6963   // 'WDic'
 
     public init() {}
 
-    /// Release every hot key and the handler (its user pointer is this object).
-    deinit {
+    /// Release every hot key and the handler (its user pointer is this object). `isolated` (SE-0371): runs on
+    /// the main actor, like every other access to `refs` / `handler`.
+    isolated deinit {
         for ref in refs.values { UnregisterEventHotKey(ref) }
         if let handler { RemoveEventHandler(handler) }
     }

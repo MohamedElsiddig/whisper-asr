@@ -1,20 +1,29 @@
-// Whisper Dictate (macOS) — entry point. G1-S2 provides the headless flags; G1-S3 adds the menu-bar app
-// (no flag) and G1-S4 the bundle, `--status`, `--version` and the single-instance socket verbs.
-// None of these flags starts NSApplication, opens the microphone, registers a hot key, touches the pasteboard
-// or prompts (TCC):
-//   --self-test       the device layer end to end with fakes + an in-process fake app on 127.0.0.1; exit 0/1
-//   --list-devices    CoreAudio inputs, transport, default, and which the picker hides (listing never prompts)
-//   --permissions     the TCC status as permissions.json would carry it (printed, not written). From a shell this
-//                     is the *terminal's* status: TCC attributes a child process to the app that launched it.
+// Whisper Dictate (macOS) — entry point. No flag: the menu-bar app (G1-S4: status item + Start Dictation /
+// Translate / Quit; G1-S3 adds the full menu, pill and Settings). Launch it with `open -b local.whisper-asr.dictate`
+// or launchd, never from a shell (TCC would attribute the prompts to the terminal).
+// None of the flags starts NSApplication, opens the microphone, registers a hot key, touches the pasteboard,
+// shows a window or prompts (TCC):
+//   --self-test             the device layer end to end with fakes + an in-process fake app on 127.0.0.1; exit 0/1
+//   --list-devices          CoreAudio inputs, transport, default, and which the picker hides (listing never prompts)
+//   --permissions           the TCC status as permissions.json would carry it (printed, not written). From a shell
+//                           this is the *terminal's* status: TCC attributes a child process to the app that launched it.
+//   --version               "Whisper Dictate <CFBundleShortVersionString> (<CFBundleVersion>)" ("dev" outside the bundle)
+//   --render-icons <dir>    the idle/recording template PNGs at 2× (design review)
+//   --render-app-icon <dir> <dir>/AppIcon.iconset (16…1024 px) for iconutil; prints its path (build.sh)
+// Internal: `--relaunched-from <pid>` (Relauncher) makes the single-instance guard wait for that pid to quit.
+import AppKit
 import DictateCore
 import DictateDevices
 import Foundation
 
 @main struct WhisperDictateMain {
-    static func main() async {
+    static let usage = "usage: WhisperDictate [--self-test | --list-devices | --permissions | --version | --render-icons <dir> | --render-app-icon <dir>]"
+
+    @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         if args.contains("--self-test") {
-            exit(await SelfTest().run())
+            Task { @MainActor in exit(await SelfTest().run()) }
+            RunLoop.main.run()                                   // services the main queue and main-actor jobs
         } else if args.contains("--list-devices") {
             let all = SystemAudioDevices().inputs()
             let shown = Set(AudioDevices.pickable(all).map(\.uid))
@@ -28,12 +37,63 @@ import Foundation
                                            at: Date().timeIntervalSince1970)
             FileHandle.standardOutput.write(d)
             exit(0)
+        } else if args.contains("--version") {
+            print(versionLine(Bundle.main.infoDictionary))
+            exit(0)
+        } else if args.contains("--render-icons") {
+            guard let dir = value(args, "--render-icons") else { fail("--render-icons needs a directory") }
+            for icon in StatusIcon.allCases {
+                guard let png = icon.png(scale: 2),
+                      FileManager.default.createFile(atPath: "\(dir)/\(icon.rawValue)@2x.png", contents: png) else {
+                    fail("cannot write \(dir)/\(icon.rawValue)@2x.png")
+                }
+            }
+            exit(0)
+        } else if args.contains("--render-app-icon") {
+            guard let dir = value(args, "--render-app-icon") else { fail("--render-app-icon needs a directory") }
+            do { print(try AppIcon.writeIconset(into: dir)) } catch { fail("cannot write the app icon: \(error)") }
+            exit(0)
         }
-        let unknown = args.first { $0.hasPrefix("--") } ?? "(none)"
-        FileHandle.standardError.write(Data("""
-            whisper-dictate: \(unknown == "(none)" ? "the menu-bar app arrives in G1-S3" : "unknown flag \(unknown)")
-            usage: WhisperDictate --self-test | --list-devices | --permissions\n
-            """.utf8))
-        exit(2)
+        // Only the internal relaunch flag (and the -psn_… LaunchServices once passed) may reach the app.
+        var rest = args
+        if let i = rest.firstIndex(of: SingleInstance.relaunchFlag) { rest.removeSubrange(i..<min(i + 2, rest.count)) }
+        if let unknown = rest.first(where: { $0.hasPrefix("--") }) { fail("unknown flag \(unknown)\n\(usage)", code: 2) }
+        // The bare build/test binary is not the app: it would take the hot keys from the running one and TCC would
+        // name the terminal. Only the bundle (`make dictate`) runs it.
+        guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil else {
+            fail("the menu-bar app runs only from Whisper Dictate.app (make dictate; open -b local.whisper-asr.dictate)\n\(usage)", code: 2)
+        }
+        runApp(relaunchedFrom: SingleInstance.relaunchedFrom(args))
+    }
+
+    /// Kept for the whole run: NSApplication holds its delegate weakly (S1).
+    @MainActor static var delegate: AppDelegate? = nil
+
+    /// The menu-bar app. NSApplication exists first, so the single-instance wait (a relaunch) runs on a timer
+    /// with the main thread free (AppDelegate.applicationDidFinishLaunching). Never returns.
+    @MainActor static func runApp(relaunchedFrom previous: pid_t?) -> Never {
+        let app = NSApplication.shared
+        let delegate = AppDelegate(lock: InstanceLock(), relaunchedFrom: previous)
+        Self.delegate = delegate
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        withExtendedLifetime(delegate) { app.run() }
+        exit(0)
+    }
+
+    static func versionLine(_ info: [String: Any]?) -> String {
+        let short = info?["CFBundleShortVersionString"] as? String ?? "dev"
+        let build = info?["CFBundleVersion"] as? String
+        return "Whisper Dictate \(short)\(build.map { " (\($0))" } ?? "")"
+    }
+
+    static func value(_ args: [String], _ flag: String) -> String? {
+        guard let i = args.firstIndex(of: flag), i + 1 < args.count, !args[i + 1].hasPrefix("--") else { return nil }
+        return args[i + 1]
+    }
+
+    static func fail(_ message: String, code: Int32 = 1) -> Never {
+        FileHandle.standardError.write(Data("whisper-dictate: \(message)\n".utf8))
+        exit(code)
     }
 }

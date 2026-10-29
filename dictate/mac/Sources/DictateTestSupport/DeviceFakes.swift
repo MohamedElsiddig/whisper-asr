@@ -97,7 +97,10 @@ public final class FakeProbe: PermissionProbe, @unchecked Sendable {
 @MainActor public final class FakePasteboard: Pasteboard {
     public private(set) var changeCount = 0
     public private(set) var items: [PasteboardItem] = []
+    /// Refuse after clearing (NSPasteboard.writeObjects failed): the contents are gone.
     public var refuseWrites = false
+    /// Refuse before clearing (the item could not be built): nothing changes.
+    public var refuseBeforeClearing = false
     public private(set) var lastTransient = false
     public private(set) var restores = 0
 
@@ -111,15 +114,16 @@ public final class FakeProbe: PermissionProbe, @unchecked Sendable {
 
     public func snapshot() -> [PasteboardItem] { items }
 
-    public func write(_ text: String, transient: Bool) -> Bool {
+    public func write(_ text: String, transient: Bool) -> PasteboardWrite {
+        guard !refuseBeforeClearing else { return .refused(cleared: false) }
         changeCount += 1
         items = []
-        guard !refuseWrites else { return false }
+        guard !refuseWrites else { return .refused(cleared: true) }
         var item: PasteboardItem = [(type: "public.utf8-plain-text", data: Data(text.utf8))]
         if transient { item.append((type: "org.nspasteboard.TransientType", data: Data())) }
         items = [item]
         lastTransient = transient
-        return true
+        return .written
     }
 
     public func restore(_ saved: [PasteboardItem]) -> Bool {

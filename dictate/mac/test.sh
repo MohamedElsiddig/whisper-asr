@@ -13,7 +13,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="$HERE/build/test"
-MIN_OS="14.0"
+MIN_OS="27.0"                                                   # macOS 27 APIs (withAudioUnit, throwing installTap); same as build.sh
 TARGET="arm64-apple-macos$MIN_OS"
 [[ "$(uname -m)" == "x86_64" ]] && TARGET="x86_64-apple-macos$MIN_OS"
 

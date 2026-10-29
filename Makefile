@@ -19,7 +19,7 @@ ifeq ($(APP_TLS_PORT),)
 APP_TLS_PORT := 8443
 endif
 
-.PHONY: helper-start helper-stop init up up-tls down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker reset-password tls dictate-test
+.PHONY: helper-start helper-stop init up up-tls down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker reset-password tls dictate-test dictate dictate-install
 
 init:  ## create .env (with a random WORKER_TOKEN), run/ and ~/Downloads/whisper-asr
 	@mkdir -p run/helper/requests "$(HOME)/Downloads/whisper-asr"
@@ -129,10 +129,22 @@ test: init  ## pytest inside the app image (no live paid API calls)
 # (no network). Docker down is a failure — the two halves only prove parity together; SKIP_LINUX=1 skips it.
 dictate-test:  ## Swift DictateCore + DictateDevices tests and the --self-test (CLT swiftc) + the Linux shared-vector test in Docker (SKIP_LINUX=1 to skip)
 	@bash dictate/mac/test.sh
+	@bash dictate/mac/test_install.sh
+	@bash dictate/mac/test_install_review.sh
+	@bash dictate/mac/test_build.sh
 	@if [ "$(SKIP_LINUX)" = 1 ]; then echo "dictate-test: SKIP_LINUX=1 — the Linux shared-vector test did not run"; \
 	elif ! docker info >/dev/null 2>&1; then \
 	  echo "dictate-test: Docker is not running — start it, or SKIP_LINUX=1 to skip the Linux shared-vector test" >&2; exit 1; \
 	else docker run --rm --network none -v "$(CURDIR)/dictate:/d:ro" python:3.12-slim python3 -I -B /d/linux/test_shared_vectors.py; fi
+
+# The real Mac menu-bar app (P8 G1-S4): CLT swiftc only, signed with the local "Whisper Dictate Local" identity
+# (else ad-hoc), into dictate/mac/build/app/ — never the spike's dictate/mac/build/Whisper Dictate.app. Skipped when
+# the sources are unchanged. Neither target launches the app: open it with `open -b local.whisper-asr.dictate`.
+dictate:  ## build + sign "Whisper Dictate.app" (Mac menu-bar dictation) into dictate/mac/build/app/
+	@bash dictate/mac/build.sh
+
+dictate-install: dictate  ## copy it to ~/Applications atomically (verified before the swap; the old one kept until then)
+	@bash dictate/mac/install.sh
 
 clean:  ## down + delete the whisper-data volume (jobs, transcripts, audio, provider keys)
 	@read -r -p "Delete all jobs, transcripts, audio and stored provider keys? [y/N] " a; [ "$$a" = y ] || { echo aborted; exit 1; }

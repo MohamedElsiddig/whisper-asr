@@ -645,3 +645,28 @@ model, non-English falls back to Turbo; (6) note strips keep the icon.
 **Owner, 29 Oct — Retry after a failed take (Mac Whisper Dictate, 55b):** option **B**. Retry re-sends the kept audio
 (or re-translates / re-pastes the kept text) using the **current** APP_URL and PASSWORD from dictate.conf, so "fix the
 password in Settings → Retry" works without re-recording; the take's language, mode and translate target stay frozen.
+
+## #58 — Dictation clean-up + GPU sharing control — approved 2026-10-29
+
+Design only, 2026-10-29: nothing built or committed; captures are read-only (non-GET aborted). Spec
+`mockups/p58-dictation-cleanup.md`, sheet `mockups/p58-dictation-cleanup.html`, icons `mockups/p58-icons/`, prototypes
+`changes/58e-gpu-sharing.js` + `changes/58f-dictation-cleanup-line.js`, captures `review-out/p58-dictation-cleanup/`
+(`tools/p58-review.cjs`). Behaviour, keys and defaults follow `docs/GPU-SHARING-PLAN.md` §3–§4 (CLEANUP default off,
+CLEANUP_STYLE light, CLEANUP_TIMEOUT_SEC 15). Sizes, memory, swaps, transcripts and laptop rows are **[sample]**.
+
+| # | Change | Effort | Decision | Owner's note |
+|---|---|---|---|---|
+| 58a | **Mac Settings D1 "Clean up" page**: Clean up Off · On · Only the translate key; Style Light · Standard · Formal (hint + example); `Paste the text as spoken after [15] s`; read-only text model + `Open Wording ↗`; GPU sharing Off · Smart · Always swap ("same setting as System → Wording"); Dictionary note; header chip `Clean up · Light`; no-model and cloud-refused states. | M | **approved 2026-10-29** | Owner: approved the mockups and "all recommended" for the open questions. |
+| 58b | **Mac pill clean-up states**: `Cleaning up…` + `As spoken`; `Done · cleaned up`; `Pasted as spoken — <reason>` + `Retry` (copies); `Cleaned text copied`; no text model + `Set Up`; dictionary echo `Didn't paste`; optional GPU sub-line; menu-bar `cleaning` icon (transcribing tile + sparkle). | M | **approved 2026-10-29** | Owner: approved the mockups and "all recommended" for the open questions. |
+| 58c | **GTK Settings L1 rounded — the same Clean up page** (Breeze light/dark). | M | **approved 2026-10-29** | Owner: approved the mockups and "all recommended" for the open questions. |
+| 58d | **GTK pill — the same nine states** + tray `whisper-dictate-cleaning-symbolic.svg`. | S | **approved 2026-10-29** | Owner: approved the mockups and "all recommended" for the open questions. |
+| 58e | **Console Wording card: GPU sharing** Off · Smart · Always swap replaces `Unload Whisper while cleaning up` (migrated value shown), domain line, `Models we may unload` (empty = only ours), `Loaded in LM Studio now` + Unload / Force unload (56d4), Recent GPU swaps, 8 GB 2B-model tip. | M | **approved 2026-10-29** | Owner: approved the mockups and "all recommended" for the open questions. |
+| 58f | **Console Dictation card: `Clean up` row** (On · Light / Off / No text model / Cloud not used), read-only. | S | **approved 2026-10-29** | Owner: approved the mockups and "all recommended" for the open questions. |
+
+Recommended order: 58e → 58a → 58b → 58c → 58d → 58f.
+
+
+**Owner, 29 Oct — #58 open questions: all recommended.** (1) Clean-up fails/times out → paste as spoken, pill "Pasted as spoken —
+<reason>", Retry copies the cleaned text; (2) GPU sharing editable in the dictation Settings too ("same setting as System → Wording");
+(3) defaults CLEANUP off, Light, 15 s; (4) label "Only the translate key"; (5) new sparkle-badge icon while cleaning up;
+(6) console label "GPU sharing"; (7) an empty "Models we may unload" list = only models this app loaded (56d hint reworded).

@@ -38,6 +38,22 @@ public struct HTTPResponse: Sendable, Equatable {
 public struct TransportError: Error, Sendable, Equatable, CustomStringConvertible {
     public let description: String
     public init(_ description: String) { self.description = description }
+
+    /// URLSession's error in the words the pill and the log use. App Transport Security (the bundle allows plain
+    /// http only through NSAllowsLocalNetworking: IP addresses, `.local` and bare names such as `gpu-laptop`)
+    /// blocks plain http to a dotted name such as `gpu-laptop.lan` or `box.home.arpa`: say so and how to fix it.
+    public static func from(_ e: URLError, url: URL?) -> TransportError {
+        switch e.code {
+        case .timedOut:
+            return TransportError("timed out")
+        case .appTransportSecurityRequiresSecureConnection:
+            let host = url?.host ?? "this address"
+            return TransportError("macOS blocks plain http to \(host): use its IP address, a .local name, "
+                                  + "a bare host name (e.g. gpu-laptop) or https in APP_URL")
+        default:
+            return TransportError(e.localizedDescription)
+        }
+    }
 }
 
 public protocol HTTPTransport: Sendable {
@@ -87,7 +103,7 @@ public final class URLSessionTransport: HTTPTransport {
         } catch let e as TransportError {
             throw e
         } catch let e as URLError {
-            throw TransportError(e.code == .timedOut ? "timed out" : e.localizedDescription)
+            throw TransportError.from(e, url: request.url)
         } catch {
             throw TransportError(error.localizedDescription)
         }
