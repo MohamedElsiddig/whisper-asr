@@ -15,7 +15,7 @@
 
 ## Laptop results
 
-### L3 — P10 S0a: Wyoming spike — PASSED (2026-10-29 20:20 +04, commit `d0c2edf`)
+### L3 — P10 S0a: Wyoming spike — PASSED (2026-10-29 20:20 +04, commit `00366a9`)
 Gate: "the window opened all day … if you find anything just unload it i give you permission" (owner, 29 Oct) · Verifies: laptop build · Live before/after: app `2bd7d595cdf6` and worker `ba3e605f8d17` unchanged; GPU 266 → 267 MiB; LM Studio **0 loaded**; `:8010`/`:9000` bindings unchanged.
 
 | # | metric | value | verdict |
