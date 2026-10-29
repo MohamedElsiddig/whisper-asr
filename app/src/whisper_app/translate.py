@@ -31,6 +31,11 @@ Tests replace `TextModelService.generate`, so no test reaches LM Studio, Ollama,
 LM Studio source loads its model only when nothing is loaded, unloads the instance it created when the call ends,
 and releases the worker's Whisper first when "Unload Whisper while cleaning up" is on — the same lifecycle a
 clean-up run has. The card's Test button deliberately does not do the Whisper release.
+
+GS-3: an optional `style` (`light` | `standard` | `formal`) adds the dictation clean-up's style line to the
+translator instruction, so a non-English translate take is **one** model call instead of two. A request without
+it sends exactly the prompt it always did. GS-1: when GPU sharing freed (or kept) something for the call, the
+answer carries it as `gpu` (absent when nothing needed doing).
 """
 import logging
 import re
@@ -84,6 +89,7 @@ class TranslateRequest(BaseModel):
     text: str
     target: str
     source: str | None = None
+    style: str | None = None
 
 
 def _err(status: int, message: str, detail: str | None = None) -> JSONResponse:
@@ -117,7 +123,7 @@ def check(text, target, source) -> tuple[str, str, str | None]:
     return body, tgt, _code(source, "source")
 
 
-def terms_line(terms, budget: int = TERM_BUDGET_CHARS) -> str:
+def terms_line(terms, budget: int = TERM_BUDGET_CHARS, prefix: str = TERM_PREFIX) -> str:
     """The system-prompt line that pins the vocabulary, or "" when there is nothing to pin.
 
     Whole terms only, in prompt order, while the block (prefix included) fits `budget`; the first term that does
@@ -129,7 +135,7 @@ def terms_line(terms, budget: int = TERM_BUDGET_CHARS) -> str:
         t = " ".join(str(term or "").split())
         if not t:
             continue
-        sep = ", " if block else TERM_PREFIX
+        sep = ", " if block else prefix
         if count >= MAX_TERMS or len(block) + len(sep) + len(t) > budget:
             break
         block += sep + t
@@ -137,13 +143,37 @@ def terms_line(terms, budget: int = TERM_BUDGET_CHARS) -> str:
     return block
 
 
-def system_prompt(target: str, terms=None) -> str:
-    """The locked translator instruction for one target, plus the vocabulary line when there are terms."""
+def system_prompt(target: str, terms=None, style: str | None = None) -> str:
+    """The locked translator instruction for one target, plus the vocabulary line when there are terms, plus
+    (GS-3) the clean-up style line when the caller asked for one."""
     head = (f"Translate the user's text into {NAMES[target]} ({target}). "
             f"Reply with the translation only — no notes, no quotes, no preamble. "
             f"Keep names, numbers and technical terms as they are.")
+    if style is not None:
+        from .dictation_cleanup import translate_style_line   # the style lines live with the clean-up prompt
+        head = f"{head}\n{translate_style_line(style)}"
     block = terms_line(terms or [])
     return f"{head}\n{block}" if block else head
+
+
+def _style(value) -> str | None:
+    """None, or one of the clean-up styles (case-insensitive) — else 422 `unsupported style`."""
+    from .dictation_cleanup import STYLES
+    if value is None:
+        return None
+    v = " ".join(str(value).split()).lower()
+    if v not in STYLES:
+        raise TranslateError(422, f"unsupported style: {v}", f"style must be one of: {', '.join(STYLES)}")
+    return v
+
+
+def gpu_line(token) -> dict | None:
+    """The `gpu` block for an answer: only when GPU sharing did (or refused) something worth saying."""
+    from .gpu_share import GpuShare
+    event = (token or {}).get("gpu") if isinstance(token, dict) else None
+    if not event or (not event.get("actions") and event.get("outcome") in ("fit", "off", "unknown-memory")):
+        return None
+    return GpuShare.summary(event)
 
 
 def max_tokens_for(text: str) -> int:
@@ -205,6 +235,7 @@ async def translate(request: Request, body: TranslateRequest):
     svc = request.app.state.services
     try:
         text, target, source = check(body.text, body.target, body.source)
+        style = _style(body.style)
     except TranslateError as e:
         return _err(e.status, str(e), e.detail)
     text_models = svc.text_models
@@ -216,14 +247,14 @@ async def translate(request: Request, body: TranslateRequest):
     ready, reason = text_models.ready()
     if not ready:
         return _err(409, NO_MODEL_MESSAGE, reason)
-    system = system_prompt(target, _terms(svc.vocabulary))
+    system = system_prompt(target, _terms(svc.vocabulary), style)
     # #54: one translation is a run of its own — the same residency a clean-up has. Before the call the worker
     # releases Whisper (when "Unload Whisper while cleaning up" is on) and an LM Studio model is loaded only if
     # it was not loaded; when the call ends the instance **we** loaded is unloaded. The resolved config is the
     # one the call below uses (`generate()` re-reads the same saved choice), so the scope always matches it.
     token = None
     try:
-        token = await text_models.begin_run(config)
+        token = await text_models.begin_run(config, task="translate")
         reply = await text_models.generate(system, text, max_tokens=max_tokens_for(text), timeout=TIMEOUT_SEC)
     except TextModelError as e:
         why = _reason(e)
@@ -238,5 +269,11 @@ async def translate(request: Request, body: TranslateRequest):
     out = clean_reply(reply)
     if not out:
         return _err(502, _FAILED + "the model returned no text", "the model returned no text")
-    return {"text": out, "target": target, "source": source, "model": _model(text_models, config),
-            "engine": _engine(config), "skipped": False}
+    answer = {"text": out, "target": target, "source": source, "model": _model(text_models, config),
+              "engine": _engine(config), "skipped": False}
+    if style is not None:
+        answer["style"] = style
+    gpu = gpu_line(token)
+    if gpu is not None:
+        answer["gpu"] = gpu
+    return answer

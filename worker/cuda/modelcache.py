@@ -87,6 +87,7 @@ class ModelCache:
         self._meta = threading.Lock()
         self._cache: "OrderedDict[str, WhisperModel]" = OrderedDict()   # least recently used first
         self._used: dict[str, float] = {}
+        self._load_ms: dict[str, int] = {}     # GS-2: each model's last load time (GPU sharing's reload hint)
         self._loader = loader or self._load
         self._free_mb = free_mb or free_vram_mb
         # A model outside this cache that also holds VRAM and may be dropped when Whisper does not fit (the
@@ -103,6 +104,11 @@ class ModelCache:
         """Weights plus the CUDA context: what a load needs free before it starts."""
         weights = models.weights_bytes(model_id) or 0
         return int(weights / MB) + VRAM_OVERHEAD_MB
+
+    def last_load_ms(self, model_id: str) -> int | None:
+        """How long the last load of `model_id` took in this process (None before the first one)."""
+        with self._meta:
+            return self._load_ms.get(model_id)
 
     def holders(self) -> list[dict]:
         """The models currently holding VRAM, largest first (for the 507 body)."""
@@ -198,6 +204,7 @@ class ModelCache:
         log.info("loaded %s from %s in %.1fs", model_id, path, time.time() - t0)
 
         with self._meta:
+            self._load_ms[model_id] = int((time.time() - t0) * 1000)
             self._cache[model_id] = wm
             self._cache.move_to_end(model_id)
             self._used[model_id] = time.time()

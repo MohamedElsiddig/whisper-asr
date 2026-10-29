@@ -60,6 +60,8 @@ class WorkerStatusError(WorkerError):
 # #48: the four additive keys a model row may carry (`/health`, `/api/system`). Forwarded verbatim — never
 # recomputed here — and only when the worker sent them, so a worker from before #48 keeps its plain row.
 MODEL_REMOVE_FIELDS = ("disk_mb", "can_remove", "remove_blocked_reason", "remove_reason")
+# GS-2: what a model needs resident and how long its last load took (GPU sharing's numbers), verbatim
+MODEL_GPU_FIELDS = ("need_mb", "need_mb_estimated", "last_load_ms")
 
 
 def _text_strict_or_raise(status: int, body: dict) -> dict:
@@ -144,6 +146,11 @@ class WorkerClient:
 
     async def unload(self) -> dict:
         return await self._request("POST", "/unload", content=b"")
+
+    async def unload_model(self, model_id: str) -> dict:
+        """GS-1: release **one** resident model (`POST /unload {"model": id}`); the worker answers `freed_mb`
+        (an older worker omits it) and 409 while it is transcribing."""
+        return await self._request("POST", "/unload", json={"model": model_id})
 
     async def transcribe(self, pcm_path: str, language: str | None, prompt: str, audio_sec: float,
                          start_byte: int = 0, length: int | None = None, model: str | None = None,
@@ -398,7 +405,7 @@ class OpenAICompatWorker:
                        "downloadable": bool(m.get("downloadable"))}
                 # #48: the worker's own remove state, verbatim. A key it did not send stays absent (an older
                 # worker), so the console keeps its plain Download row instead of a made-up affordance.
-                for key in MODEL_REMOVE_FIELDS:
+                for key in MODEL_REMOVE_FIELDS + MODEL_GPU_FIELDS:
                     if key in m:
                         row[key] = m[key]
                 rows.append(row)
@@ -549,17 +556,28 @@ class OpenAICompatWorker:
         return await self.health()
 
     async def unload(self) -> dict:
-        """Free the resident Whisper model so another model can have the VRAM (#54: an LM Studio clean-up).
+        """Free the resident Whisper models so another model can have the VRAM (#54: an LM Studio clean-up).
 
-        Our CUDA worker has no `/unload`: it drops one resident model at a time, so /health names the model that
-        is in memory and it is unloaded by id (the worker reloads it on the next transcription). A plain
-        OpenAI-compatible server publishes no model list at all: nothing is sent there and `{}` is the answer.
-        The worker's own refusals (409 while it is transcribing) are the caller's to log — this is best effort."""
+        Our CUDA worker has no `/unload`: it drops one resident model at a time, so /health names the models that
+        are in memory and **each** is unloaded by id (GS-1: `WHISPER_MAX_LOADED=2` keeps a second one resident,
+        which the old first-entry-only release left behind). A plain OpenAI-compatible server publishes no model
+        list at all: nothing is sent there and `{}` is the answer. The worker's own refusals (409 while it is
+        transcribing) are the caller's to log — this is best effort; the answer sums `freed_mb`."""
         h = await self.health()
-        loaded = h.get("loaded_model")
-        if not loaded or not h.get("models"):
+        if not h.get("models"):
             return {}
-        return await self.unload_model(loaded)
+        loaded = [m for m in h.get("loaded_models") or [] if isinstance(m, str) and m]
+        if not loaded and h.get("loaded_model"):
+            loaded = [h["loaded_model"]]
+        if not loaded:
+            return {}
+        freed, last = 0, {}
+        for model_id in loaded:
+            last = await self.unload_model(model_id)
+            v = last.get("freed_mb") if isinstance(last, dict) else None
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                freed += int(v)
+        return {**(last if isinstance(last, dict) else {}), "freed_mb": freed, "unloaded": loaded}
 
     def _download_result(self, r: httpx.Response) -> dict:
         if r.status_code == 401:

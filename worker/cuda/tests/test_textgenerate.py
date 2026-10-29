@@ -54,6 +54,12 @@ class FakeCache:
     def holders(self):
         return list(self._holders)
 
+    def need_mb(self, model_id):                    # GS-2: /health rows publish these two (additive)
+        return 1000
+
+    def last_load_ms(self, model_id):
+        return None
+
     def unload(self, model_id=None, reason="requested"):
         self.unloads.append((model_id, reason))
         if model_id is None:

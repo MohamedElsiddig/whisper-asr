@@ -803,6 +803,10 @@ def _models_info(stats: dict | None = None) -> list[dict]:
             "can_remove": can_remove,
             "remove_blocked_reason": blocked,
             "remove_reason": reason,
+            # GS-2 (additive): what a load needs free (weights + CUDA context, the pre-flight's own figure) and
+            # how long its last load took, so the app's GPU sharing decides and reports with real numbers
+            "need_mb": CACHE.need_mb(model_id),
+            "last_load_ms": CACHE.last_load_ms(model_id),
         })
     return out
 

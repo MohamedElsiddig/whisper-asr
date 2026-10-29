@@ -16,6 +16,7 @@ from .docs_gen.service import DocumentService
 from .edits import EditService
 from .embeddings import DEFAULT_MODEL as EMBED_MODEL, EmbeddingIndex
 from .events import Broker
+from .gpu_share import GpuShare
 from .health import HealthMonitor
 from .history import CLEARING_MESSAGE, HistoryClear
 from .host import HostHelper
@@ -110,6 +111,13 @@ class Services:
         self.providers.seed_from_env(settings)
         # One credential-free clients object for cloud generation and model lists (tests inject fakes).
         self.provider_clients = provider_clients or ProviderClients()
+        # GS-1: Smart GPU sharing — one base for clean-ups, translations, dictation clean-up (and Wyoming later).
+        self.gpu_share = GpuShare(read_setting=lambda k, d=None: self.db.get_setting(k, d),
+                                  write_setting=lambda k, v: self.db.set_setting(k, v),
+                                  workers=self.workers, pool=self.pool, http_transport=text_transport,
+                                  # review W2: a job keeps its worker in `runner.active` for all its chunks;
+                                  # a live session holds its worker's Whisper for as long as it is open
+                                  whisper_in_use=lambda wid: wid in self.runner.active or self.live.active_on(wid))
         # P3.8 S5 + #44: the selectable text model (LM Studio / Ollama / the worker's built-in / cloud) and
         # clean up. The built-in's band and numbers are the worker's (`/health` `text_model`); the app only
         # forwards them and adds the owner's saved choice.
@@ -126,7 +134,9 @@ class Services:
             # #54: an LM Studio model is loaded only when nothing is loaded; Whisper gives its VRAM back first.
             # The worker client owns how that is done (`POST /unload` on a native worker, the resident model's
             # own unload route on our CUDA worker).
-            whisper_unload=lambda: self.pool.default_client().unload(), http_transport=text_transport)
+            whisper_unload=lambda: self.pool.default_client().unload(), http_transport=text_transport,
+            gpu_share=self.gpu_share)
+        self.gpu_share.attach(self.text_models)
         self.cleanup = CleanupService(self.db, self.store, self.text_models, self.runner.publish)
         self.store.cleanup = self.cleanup
         # P3.8 S6: saved line edits — the stored text, the search index, learning and the clean-up's stale mark.

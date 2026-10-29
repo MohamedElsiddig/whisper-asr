@@ -10,8 +10,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import (__version__, api, cleanup, dictate_api, edits, host_api, imports, openai_api, search_api,
-               textmodel_api, vocabulary_api, worker_dashboard, worker_setup, workers_api)
+from . import (__version__, api, cleanup, dictate_api, edits, gpu_share_api, host_api, imports, openai_api,
+               search_api, textmodel_api, vocabulary_api, worker_dashboard, worker_setup, workers_api)
 from .auth import AccessAuthMiddleware, is_loopback
 from .config import Settings
 from .mcp_tools import LocalBackend, build_mcp
@@ -75,6 +75,7 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     app.include_router(search_api.build_console_router())   # P3.8 S7: /api/index/* (the Search page's strip)
     app.include_router(imports.build_router())      # P3.8 S4: /api/link/resolve, /api/jobs/from-url
     app.include_router(textmodel_api.build_router())   # P3.8 S5: /api/textmodel
+    app.include_router(gpu_share_api.build_router())   # GS-1: /api/gpu-share (Smart GPU sharing)
     app.include_router(cleanup.build_router())      # P3.8 S5: /api/jobs/{id}/cleanup
     app.include_router(edits.build_router())        # P3.8 S6: /api/jobs/{id}/segments/{idx}, /api/jobs/{id}/edits
     app.include_router(api.build_router())
@@ -97,6 +98,9 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
         errs = exc.errors()
         first = errs[0] if errs else {}
         msg = f"{'.'.join(str(x) for x in first.get('loc', [])[1:])}: {first.get('msg', 'invalid request')}"
+        if request.url.path.endswith("/text/cleanup"):
+            # GS-3 (review S6): the dictation clean-up keeps its own contract shape for every refusal
+            return JSONResponse({"error": msg, "code": "bad_request", "detail": msg}, status_code=422)
         if openai_api.is_openai_path(request.url.path):
             return openai_api.oai_error(422, msg, ".".join(str(x) for x in first.get("loc", [])[1:]) or None)
         return JSONResponse({"error": msg, "detail": jsonable_encoder(errs)}, status_code=422)

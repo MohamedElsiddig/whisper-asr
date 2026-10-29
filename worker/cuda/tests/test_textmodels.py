@@ -788,7 +788,8 @@ class HealthBlockTest(unittest.TestCase):
         row = next(m for m in health["models"] if m["id"] == "large-v3-turbo")
         self.assertEqual(set(row), {"id", "name", "present", "loaded", "size_bytes", "default",
                                     "downloadable", "disk_mb", "can_remove",
-                                    "remove_blocked_reason", "remove_reason"})   # #48 added these four
+                                    "remove_blocked_reason", "remove_reason",     # #48 added these four
+                                    "need_mb", "last_load_ms"})                   # GS-2 added these two
         self.assertIn("text_model", system)
         self.assertEqual(system["model"], "large-v3-turbo")
 

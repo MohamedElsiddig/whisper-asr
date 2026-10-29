@@ -72,6 +72,37 @@ For the Mac: decision 4 = cuda, ORT pin onnxruntime-gpu==1.22.0 + cuFFT/cuRAND c
 > `11c8887` #54 proof · `bfa877d` B2 follow-up · `8bd45e8` mobile-native · `e250ff8` hold-to-talk · `a68ab05` C2
 > proof · `196e54f` close-out · **`8d7badd` dictation-card fixes**.
 
+## MG — GS-0 (Mac), GS-1 GPU sharing base, GS-3 dictation clean-up API (2026-10-29, DEPLOYED on the Mac 19:40 +04, container a8080f38640b — QA 1388 + 2 review rounds OK; the owner's old switch was on → migrated to **Always**, same behaviour)
+
+Plan `docs/GPU-SHARING-PLAN.md` (all decisions approved as recommended; GS-0 results in its §11). Built by
+backend-dev; QA + review done, deployed. **LAPTOP REQUIRED:** rebuild/recreate the CUDA worker (need_mb, last_load_ms) and the real 8 GB swap check (guide L6). Native Mac worker restart pending (additive /health fields; the app estimates without them). Note: during a long meeting job or a live session Whisper is never evicted, so on the 8 GB card clean-ups then run with Whisper resident (slower; dictation may hit its timeout and paste as spoken) — accepted trade. The web card (GS-7, #58e), the
+speech hook `for_speech` on `/v1/audio/*` (GS-2) and the clients (GS-5 Mac, GS-6 Linux core) are **not** built.
+
+- **New:** `app/src/whisper_app/gpu_share.py` (pure `plan()`, snapshot from the worker's fresh `/health` + LM
+  Studio's list, Off/Smart/Always, guards: in-flight counter around our chat calls, may-unload allowlist (empty =
+  only ours), claims, 10 s minimum residency, one lock per memory domain, poll-until-free after an unload, learned
+  footprints, 50-event ring), `gpu_share_api.py` (`/api/gpu-share`, `/lmstudio`, `/lmstudio/unload` with
+  force + confirm), `dictation_cleanup.py` (`POST /v1/text/cleanup` + `/openai/v1/text/cleanup`: locked prompt,
+  guards echo/length/language/preamble/empty, cloud refused, 409/422/502/504, server timeout).
+- **Changed:** `text_models.py` (`begin_run(cfg, task=, policy=, allow=)` asks GPU sharing under the domain lock
+  before the #54 load and reuses its LM Studio list; `_chat_once` counted in flight; Built-in's `unload_whisper`
+  from the policy; `PUT /api/textmodel {unload_whisper}` is the one-release alias), `translate.py` (optional
+  `style`, `terms_line(prefix=)`, `gpu` only when something happened), `worker_client.py` (unload **every**
+  resident model by id; native `unload_model`; `need_mb`/`last_load_ms` passed through), `cleanup.py`
+  (`cleanup_runs.gpu_policy`), `services.py`/`main.py`/`openai_api.py` (wiring). Workers, additive only:
+  `worker/worker.py` `models[].need_mb` (estimate, `need_mb_estimated`), `last_load_ms`, `/unload` `freed_mb`;
+  `worker/cuda/server.py` + `modelcache.py` `models[].need_mb`, `last_load_ms` (**laptop: build the image and
+  recreate the CUDA worker to make it live; never `compose up` in `worker/cuda/`**).
+- **Migration:** `unload_whisper` true → `always`, false → `off`, unset → `smart`, once, persisted on the first
+  read; both keys are written together afterwards. An **older build** that writes only `unload_whisper` after this
+  one ran is not picked up (the policy key wins).
+- **Gates (Docker, fakes only):** `make test` **1388 passed, 1 skipped** after the code-review fixes W1–W4/S2/S4–S6 and QA BUG-2/BUG-3 + the strict `timeout_sec` (incl. QA's `test_gpu_share_qa.py`); CUDA
+  suite 403 tests in the app image with a stub `faster_whisper` (2 pre-existing dashboard-shell errors, identical
+  without this change); native worker 50 tests (`~/whisper-env`).
+- **Live check (Mac, one call, scratch app container + scratch DB, the owner's local gemma):** `cleaned: true`,
+  18.4 s (load 13.4 s), decision `fit` on unified memory (26 105 MB free vs 16 920 needed) — no swap; LM Studio
+  empty afterwards. No "generating" signal exists in `/api/v0`·`/api/v1` (GS-0).
+
 ## mobile-native pass (2026-10-29, BUILT)
 
 A touch pass at 390 px and the iPad widths, **fixes only** (no new packages, no redesign), on top of the

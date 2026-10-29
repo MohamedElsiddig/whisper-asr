@@ -19,6 +19,7 @@ from .exports import to_flat_text, to_srt, to_vtt
 from .jobs import TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, remove_file
 from .models import lenient
 from .services import IngestError, Services
+from .dictation_cleanup import CleanupRequest, cleanup
 from .translate import TranslateRequest, translate
 
 log = logging.getLogger(__name__)
@@ -152,6 +153,16 @@ def build_router(prefix: str) -> APIRouter:
         if not _authorized(request, svc.settings.api_key):
             return oai_error(401, "invalid API key", code="invalid_api_key")
         return await translate(request, body)
+
+    @r.post("/text/cleanup")
+    async def text_cleanup(request: Request, body: CleanupRequest):
+        """GS-3 (P8): clean up a dictated text before it is pasted (docs/API-CONTRACT.md "Dictation clean-up").
+
+        Same auth as `/text/translate`: the password middleware plus the `API_KEY` check, before any model call."""
+        svc = request.app.state.services
+        if not _authorized(request, svc.settings.api_key):
+            return oai_error(401, "invalid API key", code="invalid_api_key")
+        return await cleanup(request, body)
 
     return r
 

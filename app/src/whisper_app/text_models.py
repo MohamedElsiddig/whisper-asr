@@ -37,6 +37,7 @@ so the owner never waits on a timer. A server older than 0.4.0 (404/405 on `/api
 unload once; two different models never wait for each other.
 """
 import asyncio
+import contextlib
 import logging
 import re
 import time
@@ -44,6 +45,7 @@ from urllib.parse import urlparse, urlunparse
 
 import httpx
 
+from .gpu_share import policy_from_legacy
 from .ids import now_iso
 from .lmstudio import LmStudioClient, LmStudioError, LmStudioUnsupported, is_loaded, loaded_instances
 from .providers import ProviderError, ProviderNeedsKey, ProviderStore
@@ -346,7 +348,7 @@ class TextModelService:
                  builtin_fn=None, builtin_state=None, builtin_info=None, builtin_block=None,
                  builtin_action=None, builtin_context=None, builtin_refresh=None, http_transport=None,
                  custom_inspect=None, custom_add=None, custom_remove=None, whisper_unload=None,
-                 clock=time.monotonic):
+                 gpu_share=None, clock=time.monotonic):
         """`settings_fn` -> the runtime settings dict; `write_setting(key, value)` / `read_setting(key, default)`
         persist/read one setting (the per-source base URLs live under `text_model_base_urls`);
         `clients` = ProviderClients (cloud only).
@@ -370,7 +372,11 @@ class TextModelService:
 
         #54: `whisper_unload()` frees the GPU worker's Whisper model (`POST /unload` on a native worker, or the
         resident model's own unload route on our CUDA worker) before an LM Studio model is loaded, so the two
-        never fight for the same VRAM. It is best-effort: a failure is logged and the run goes on."""
+        never fight for the same VRAM. It is best-effort: a failure is logged and the run goes on.
+
+        GS-1: `gpu_share` (a `GpuShare`) replaces that switch with the Off / Smart / Always policy: a run asks it
+        what else to unload, under the memory domain's lock, before the #54 load; our chat requests are counted
+        as in flight so it never evicts a model we are talking to. Without it (unit tests) the old switch stays."""
         self.settings_fn = settings_fn
         self.write_setting = write_setting
         self.read_setting = read_setting
@@ -387,6 +393,7 @@ class TextModelService:
         self.custom_add_fn = custom_add
         self.custom_remove_fn = custom_remove
         self.whisper_unload = whisper_unload
+        self.gpu_share = gpu_share
         self.http_transport = http_transport
         self.clock = clock
         self._cache: dict[tuple, tuple[float, dict]] = {}
@@ -405,6 +412,8 @@ class TextModelService:
         # #54/W4: whether a **run** already released Whisper for this scope (a Test or a translation may have
         # opened it first), so a run that joins still releases once and a second run does not ask again.
         self._whisper_released: dict[tuple, bool] = {}
+        # GS-1: the claim each live scope holds on its LM Studio model (dropped with the last hold)
+        self._claims: dict[tuple, tuple] = {}
 
     # ---------------------------------------------------------------- one run's model (#46c)
     def _builtin_row_for(self, value: str | None) -> tuple[dict, dict | None]:
@@ -584,6 +593,9 @@ class TextModelService:
         if isinstance(unload, int) and not isinstance(unload, bool) and unload in (0, 1):
             unload = bool(unload)
         unload = unload if isinstance(unload, bool) else None
+        if self.gpu_share is not None:
+            # GS-1: the policy is the source of truth (off → false, always → true, smart → null = the band)
+            unload = self.gpu_share.builtin_unload()
         n_ctx = s.get("builtin_n_ctx")
         # #47g: the saved context is any 256-token step in the range (an old 8192/16384/32768 is unchanged)
         if (isinstance(n_ctx, bool) or not isinstance(n_ctx, int)
@@ -1125,7 +1137,11 @@ class TextModelService:
             if value is not None and not isinstance(value, bool):
                 raise TextModelError(422, "unload_whisper must be true, false or null")
             builtin_unload = value
-            touched["unload_whisper"] = value
+            if self.gpu_share is not None:
+                # the one-release alias: true → always, false → off, null → smart (both keys are written)
+                self.gpu_share.set_policy(policy_from_legacy(value))
+            else:
+                touched["unload_whisper"] = value
             if value is True:
                 self._set_builtin_error(None)   # the fix the red block asks for was just applied
         if "builtin_n_ctx" in fields:
@@ -1284,7 +1300,7 @@ class TextModelService:
         log.info("text model: released Whisper on the worker before the LM Studio call")
         return True
 
-    async def _residency_start(self, key: tuple) -> dict | None:
+    async def _residency_start(self, key: tuple, listing: tuple | None = None) -> dict | None:
         """Read the server's own model list and load the model **only if it is not loaded already**.
 
         Answers the entry to keep (`{instance_id, loaded_by_us}`), or None when there is nothing to manage: an
@@ -1293,11 +1309,19 @@ class TextModelService:
         the server refuses (or that times out, or that is cancelled) is the one failure raised here, as a
         `TextModelError` naming the server and the model — after the instance it created is unloaded again
         (`_recover_load`), so a cancel can never leave a model behind that the next run would mistake for the
-        owner's."""
+        owner's.
+
+        `listing` = `(rows, error)` GPU sharing already read under its lock (GS-1), so a decision reads LM
+        Studio's list once; None reads it here, as before."""
         base_url, model = key
         client = self._lmstudio(base_url)
         try:
-            rows = await client.list_models()
+            if listing is not None and (listing[0] is not None or listing[1] is not None):
+                if listing[1] is not None:
+                    raise listing[1]
+                rows = listing[0]
+            else:
+                rows = await client.list_models()
         except LmStudioUnsupported:
             log.info("text model: %s has no /api/v1 model API (LM Studio < 0.4.0); %s is left as it is",
                      _netloc(base_url), model)
@@ -1333,14 +1357,18 @@ class TextModelService:
         log.info("text model: loaded %s on %s for this run (%s)", model, _netloc(base_url), instance_id)
         return {"instance_id": instance_id, "loaded_by_us": True}
 
-    async def _hold(self, cfg, *, release_whisper: bool) -> dict | None:
+    async def _hold(self, cfg, *, release_whisper: bool, task: str = "clean-up", policy: str | None = None,
+                    allow: list[str] | None = None) -> dict | None:
         """Take a hold on the model's residency and answer the scope token (None for any other source).
 
         The token is answered even when there is nothing to manage, because a run must **hold** the scope: that
         is what stops each of its batches from probing the server again. `release_whisper` is only used by a
         real run (a Test press must not wipe the owner's warm Whisper model) — and a run that **joins** a scope
         somebody else opened still does it, once: the Test (or a translation) may hold a model that was loaded
-        while Whisper was still resident (W4)."""
+        while Whisper was still resident (W4).
+
+        GS-1: with GPU sharing, "release Whisper" becomes the policy's decision (`gpu_share.prepare_text`), taken
+        under the memory domain's lock with the load inside it; the token carries the decision as `gpu`."""
         key = self._residency_key(cfg)
         if key is None:
             return None
@@ -1349,25 +1377,42 @@ class TextModelService:
                 # a run (or a call) already holds this model: join it. Its own load decided whether we own the
                 # instance, and only the last hold unloads.
                 self._scoped[key] += 1
+                gpu = None
                 try:
                     if release_whisper and not self._whisper_released.get(key):
-                        if await self._release_whisper():
+                        if self.gpu_share is not None:
+                            async with self.gpu_share.prepare_text(cfg, task=task, policy=policy,
+                                                                   allow=allow) as swap:
+                                pass
+                            gpu = swap.event
+                            self._whisper_released[key] = True
+                        elif await self._release_whisper():
                             self._whisper_released[key] = True
                 except BaseException:                # a cancel inside the release must not leave the count up
                     self._drop_hold(key)
                     raise
-                return {"key": key}
+                return {"key": key, "gpu": gpu}
             self._scoped[key] = 1
+            gpu = None
             try:
-                if release_whisper and await self._release_whisper():
+                if self.gpu_share is not None:
+                    self._claims[key] = self.gpu_share.claim_text(cfg)
+                if self.gpu_share is not None and release_whisper:
+                    async with self.gpu_share.prepare_text(cfg, task=task, policy=policy, allow=allow) as swap:
+                        entry = await self._residency_start(key, (swap.lm_rows, swap.lm_error))
+                        swap.loaded_by_us = bool(entry and entry.get("loaded_by_us"))
+                    gpu = swap.event
                     self._whisper_released[key] = True
-                entry = await self._residency_start(key)
+                else:
+                    if release_whisper and await self._release_whisper():
+                        self._whisper_released[key] = True
+                    entry = await self._residency_start(key)
             except BaseException:
                 self._drop_hold(key)
                 raise
             if entry is not None:
                 self._resident[key] = entry
-            return {"key": key}
+            return {"key": key, "gpu": gpu}
 
     async def _load_model(self, client: LmStudioClient, model: str, known: dict) -> str:
         """`POST {root}/models/load` in a task of its own, so a cancel or a timeout cannot lose the answer.
@@ -1445,13 +1490,16 @@ class TextModelService:
         entry = self._resident.get(key) if key is not None else None
         return self._ttl_sec() if entry is not None and entry.get("loaded_by_us") else None
 
-    async def begin_run(self, cfg: dict) -> dict | None:
+    async def begin_run(self, cfg: dict, *, task: str = "clean-up", policy: str | None = None,
+                        allow: list[str] | None = None) -> dict | None:
         """#54: start one clean-up/translation run on this config — Whisper released (when the switch is on),
         the LM Studio model loaded only if it was not loaded, and the instance remembered when it is ours.
 
         Returns the token `end_run` needs, or None for any source other than LM Studio. A raise here means the
-        run never started (the model could not be loaded), which `CleanupService._run` records as its error."""
-        return await self._hold(cfg, release_whisper=True)
+        run never started (the model could not be loaded), which `CleanupService._run` records as its error.
+        GS-1: `task` names the run in the GPU event; `policy`/`allow` override the global setting for one caller
+        (Wyoming listeners later); the token's `gpu` is the decision (None when none was taken)."""
+        return await self._hold(cfg, release_whisper=True, task=task, policy=policy, allow=allow)
 
     async def end_run(self, token: dict | None) -> None:
         """End the scope `begin_run`/`_hold` started; the last hold unloads the instance **we** loaded.
@@ -1487,6 +1535,33 @@ class TextModelService:
             self._scoped.pop(key, None)
             self._resident.pop(key, None)
             self._whisper_released.pop(key, None)
+            if self.gpu_share is not None:
+                self.gpu_share.release(self._claims.pop(key, None))
+
+    # ---------------------------------------------------------------- GS-1: what GPU sharing asks of #54
+    def our_instances(self) -> set[str]:
+        """The LM Studio instance ids **we** loaded and still hold (never the owner's)."""
+        return {e["instance_id"] for e in self._resident.values()
+                if e.get("loaded_by_us") and isinstance(e.get("instance_id"), str)}
+
+    def forget_instance(self, instance_id: str) -> None:
+        """GPU sharing (or the card's Unload) took one of our instances away: the scope must not unload it again
+        nor put a `ttl` on a model it no longer owns."""
+        for entry in self._resident.values():
+            if entry.get("instance_id") == instance_id:
+                entry["loaded_by_us"] = False
+
+    def lmstudio_base_url(self) -> str:
+        """The saved LM Studio address even while another source is selected (the card's domain line)."""
+        return self._urls().get("lmstudio") or DEFAULT_BASE_URL["lmstudio"]
+
+    def gpu_policy(self) -> str | None:
+        return self.gpu_share.policy() if self.gpu_share is not None else None
+
+    def _in_flight(self, base_url: str, model):
+        if self.gpu_share is None or not isinstance(model, str):
+            return contextlib.nullcontext()
+        return self.gpu_share.in_flight(base_url, model)
 
     async def _unload_quietly(self, key: tuple, instance_id: str) -> None:
         """Unload one instance of ours. A failure is logged and dropped: the run has already finished, and the
@@ -1742,9 +1817,11 @@ class TextModelService:
         Returns `{"content", "reasoning", "finish_reason"}`. A timeout, a dead server and an HTTP error are
         TextModelErrors with the sentences the console already shows (504 / 502). The prompt is never logged."""
         try:
-            async with httpx.AsyncClient(transport=self.http_transport,
-                                         timeout=httpx.Timeout(timeout, connect=5.0)) as c:
-                r = await c.post(base_url.rstrip("/") + "/chat/completions", json=body, headers=headers)
+            # GS-1: counted as in flight for its whole wait, so GPU sharing never unloads a model we talk to
+            with self._in_flight(base_url, body.get("model")):
+                async with httpx.AsyncClient(transport=self.http_transport,
+                                             timeout=httpx.Timeout(timeout, connect=5.0)) as c:
+                    r = await c.post(base_url.rstrip("/") + "/chat/completions", json=body, headers=headers)
         except httpx.TimeoutException as e:
             raise TextModelError(504, f"{_netloc(base_url)} did not answer within {int(timeout)} s") from e
         except httpx.HTTPError as e:

@@ -106,7 +106,16 @@ Then open **https://<lan-ip>:8443** on the phone (the command prints the address
 curl http://localhost:9000/v1/audio/transcriptions -F file=@meeting.m4a -F model=whisper-large-v3-turbo
 # translate: Arabic (or any language) speech -> English text, same form fields
 curl http://localhost:9000/v1/audio/translations -F file=@arabic.m4a -F language=ar
+# clean up a dictated text with your local text model (System -> Wording); the language is kept as spoken
+curl http://localhost:9000/v1/text/cleanup -H 'content-type: application/json' \
+  -d '{"text": "um so the meeting is is on tuesday", "style": "light"}'
 ```
+
+**GPU sharing.** Before a clean-up, translation or dictation clean-up on LM Studio, the app checks whether the
+text model fits next to Whisper (Off · Smart · Always swap, default Smart; the old "Unload Whisper while cleaning
+up" switch is migrated). Smart frees only what it has to — our Whisper first, then LM Studio models this app
+loaded — never a model LM Studio is answering for this app, and never another client's model unless you put it
+on the "may unload" list. `GET /api/gpu-share` shows the policy, the free memory and the last decisions.
 
 **Groq-compatible clients (e.g. Hermes Agent)**
 ```

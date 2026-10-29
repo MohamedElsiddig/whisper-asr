@@ -1,7 +1,10 @@
 # Smart GPU sharing (shared base) + Clean up for dictation (P8) — plan
 
-Status: **plan only, 2026-10-29** (architect). Nothing is built. Owner decisions are in section 10 (with
-recommendations). This is the plan named in `docs/HANDOFF.md` → "Owner changes 29 Oct (evening)".
+Status: **GS-0 (Mac part), GS-1 and GS-3 built 2026-10-29** (backend-dev; not committed, not deployed — QA and
+review next). The worker `/health` fields of GS-2 are built on both workers (the CUDA side is verified on the laptop
+later); the speech hook `for_speech` on `/v1/audio/*` is **not** built yet. GS-0 results: section 11. Owner decisions
+are in section 10 (all approved as recommended). This is the plan named in `docs/HANDOFF.md` → "Owner changes 29 Oct
+(evening)".
 
 **Who builds it (owner rule, 29 Oct):** the Mac session builds everything that does not need the Linux laptop. Work
 that truly needs the laptop (the 8 GB NVIDIA card and the live CUDA worker, the laptop's LM Studio, the KDE/GTK desktop,
@@ -277,8 +280,10 @@ task="dictation-cleanup")`.
      on silence.
    - Result: 422 `dictionary_echo`. Nothing is pasted.
 2. **Dictionary echo on the output** when the input wasn't one: the input is returned, with `reason: guard:echo`.
-3. **Length:** output > 1.6 × input + 40 characters (formal: 2.0 ×), or < 0.5 × input (light/standard), returns the
-   input (`guard:length`, covering a summary or an answer instead of a clean-up).
+3. **Length:** output > 1.6 × input + 40 characters (formal: 2.0 ×), or < 0.5 × input (light/standard, and only
+   when the input has **8 words or more**, counted the same way for Arabic and English — owner option A, 29 Oct:
+   `Um, uh, yes.` → `Yes.` is cleaned), returns the input (`guard:length`, covering a summary or an answer instead of
+   a clean-up).
 4. **Language/script kept:** the Arabic-script share of letters differs by > 0.4 between input and output, so the
    input is returned (`guard:language`).
 5. **Preamble/quotes:** `translate.clean_reply()` plus stripping one leading line that matches a known preamble
@@ -512,3 +517,47 @@ GS-0L/GS-8/GS-9 on the laptop. **Total Mac side ≈ 2 M+ weeks of agent stages (
 12. **Client-side dictionary-echo guard always on**, even with clean-up off — *recommended*.
 13. **Laptop dictation text model:** suggest a 2B model (qwen3.5-2b) for dictation clean-up on the 8 GB card to avoid a
     swap per Arabic take — *recommended as a hint on the card, not enforced*.
+
+## 11. GS-0 results — this Mac (2026-10-29, backend-dev)
+
+Read-only probe from the app container (`http://host.docker.internal:1234`, LM Studio 0.4+ on the M5 Max, 36 GB
+unified). No model was loaded or unloaded for the probe itself; the only load was the one permitted live check
+(`/v1/text/cleanup` on a synthetic sentence through a throwaway app container on a scratch database, the owner's
+saved model `google/gemma-4-26b-a4b-qat`), polled every 100 ms on `/api/v1/models`, `/api/v0/models` and
+`/api/v0/models/{id}`. No owner provider key was used and nothing was stored.
+
+- **No "generating" signal.** `/api/v0` `state` goes `not-loaded → loading → loaded` and stays `loaded` for the whole
+  chat; `/api/v1` `loaded_instances[]` is `{id, config: {context_length, parallel}}` only, unchanged while answering.
+  So signal 2 of §3.3 does not exist on this LM Studio: the in-flight counter (our own requests) plus the empty
+  may-unload list is the guard, as decision 7 assumed. `loading` **is** a useful state (v0 only): a load in progress.
+- **`lms ps --json`** was not run (it needs the owner or a new host-helper action; nothing is installed). Open for
+  GS-0L.
+- **Load context.** A load without `context_length` uses the model's own saved setting: gemma came up at
+  `context_length: 262144, parallel: 4` (v0 `loaded_context_length`). The plan's "≤ 8K → 0.5 GB KV" default would
+  under-count, so a model not yet loaded is now costed at its `max_context_length` KV tier; the learned footprint
+  replaces the estimate on a CUDA card. Passing `context_length` on our own loads is a candidate follow-up.
+- **Timings (gemma 26B A4B QAT, 15.6 GB MLX):** load **13.4 s**, the whole clean-up call **18.4 s** (the reply
+  ~5 s), our unload immediate; LM Studio's list empty again afterwards. One `/api/v1/models` read **during the load**
+  came back without a `models` array (the client treats that as an empty list). Load/unload of a 2B and a 4B model
+  were **not** timed (that would load models nobody asked for) — GS-0L measures them on the laptop.
+- **Native worker memory.** `free_mem_mb()` is unreadable on macOS (`text_model.free_mb: null`), confirming §9:
+  unified memory is costed as 75 % of RAM − the worker's active memory − LM Studio's loaded sizes.
+- **Decision log of the live check (Smart):** `dictation-cleanup google/gemma-4-26b-a4b-qat → fit` — unified,
+  `free_before_mb 26105` (36 864 MB total, Whisper turbo resident at ~1.5 GB), need 16 920 MB, margin 600, no
+  action, `load_sec 13.4`. As expected on 36 GB: Smart did not swap.
+
+**Code review 29 Oct — fixed before commit:** W1 (a Whisper/LM instance we unloaded is "new" again when it comes
+back), W2 (Whisper is never evicted while its worker runs a transcription job — all chunks — or has a live session:
+`whisper_in_use` from `runner.active` + `live.active_on`), W3 (footprints learned only from a fitting load of ≥ 3 s,
+clamped to ≥ 70 % of the estimate), W4 (migration only when the key has no row; a read error never writes), S2
+(the wait for room keeps the margin), S4 (504 at the deadline, the scope closes in the background), S5 (formal has
+a 35 % lower bound from 8 words; the self-correction limit is in the contract), S6 (validation errors keep the
+clean-up's `{error, code, detail}`).
+
+**Follow-ups (not built):**
+- **S1 — load context:** pass `context_length` on our own LM Studio loads (the real fix for the 262K default seen
+  in GS-0; today the KV tier is costed at `max_context_length`).
+- **S3, S7, S8** from the same review: tracked here as follow-ups for the next GS stage (see the review notes).
+- QA BUG-2 (`strip_preamble` dropped the speaker's own punctuated first line) and BUG-3 (a made-up `loaded_sec`
+  for instances resident before the first read; now null) are **fixed**.
+

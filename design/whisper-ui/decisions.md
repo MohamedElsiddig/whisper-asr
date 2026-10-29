@@ -670,3 +670,10 @@ Recommended order: 58e → 58a → 58b → 58c → 58d → 58f.
 <reason>", Retry copies the cleaned text; (2) GPU sharing editable in the dictation Settings too ("same setting as System → Wording");
 (3) defaults CLEANUP off, Light, 15 s; (4) label "Only the translate key"; (5) new sparkle-badge icon while cleaning up;
 (6) console label "GPU sharing"; (7) an empty "Models we may unload" list = only models this app loaded (56d hint reworded).
+
+**Owner, 29 Oct — clean-up length guard:** option A — the "clean-up much shorter than the input" guard applies only to dictations of
+**8 words or more**, so short filler-heavy takes ("Um, uh, yes." → "Yes.") clean normally.
+
+**Owner, 29 Oct — shortcuts.json writer:** option A — the Mac app itself may write `~/.local/state/whisper-asr/shortcuts.json`
+(Settings shortcut recorders and the menu's Shortcut Mode), same shape (`hold_available`, 0600, atomic), applied at once;
+a chord held by another app is rolled back. The G2-S1 installer must accept the app as a writer (merge, don't clobber).

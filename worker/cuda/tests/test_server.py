@@ -370,8 +370,15 @@ class WorkerTest(unittest.TestCase):
         row = next(m for m in health["models"] if m["id"] == "large-v3-turbo")
         self.assertEqual(set(row), {"id", "name", "present", "loaded", "size_bytes", "default",
                                     "downloadable", "disk_mb", "can_remove",
-                                    "remove_blocked_reason", "remove_reason"})
+                                    "remove_blocked_reason", "remove_reason",
+                                    # GS-2 (additive): the app's GPU sharing numbers
+                                    "need_mb", "last_load_ms"})
         self.assertTrue(row["present"] and row["loaded"] and row["default"])
+        self.assertEqual(row["need_mb"], server.CACHE.need_mb("large-v3-turbo"))
+        self.assertGreater(row["need_mb"], modelcache.VRAM_OVERHEAD_MB - 1)
+        self.assertIsInstance(row["last_load_ms"], int)            # measured by the load the transcription did
+        other = next(m for m in health["models"] if m["id"] == "large-v3")
+        self.assertIsNone(other["last_load_ms"])                   # never loaded in this process
         # #48: a resident model can never be removed from under itself (no silent unload)
         self.assertFalse(row["can_remove"])
         self.assertEqual(row["remove_blocked_reason"], "in_use")

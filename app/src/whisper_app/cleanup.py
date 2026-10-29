@@ -284,7 +284,10 @@ class CleanupService:
         # #47/Q2 = A: `risk`/`warning` keep a per-run pick's own warning (the worker's sentence, verbatim) so the
         # console can still print it after a reload — the POST answer alone would lose it.
         have_runs = {r["name"] for r in db.all("PRAGMA table_info(cleanup_runs)")}
-        for col, ddl in (("transcript_model", "TEXT"), ("risk", "INTEGER NOT NULL DEFAULT 0"), ("warning", "TEXT")):
+        # GS-1: `gpu_policy` = the GPU sharing policy (off/smart/always) the run started under, next to the old
+        # `unload_whisper` (kept for one release as its alias).
+        for col, ddl in (("transcript_model", "TEXT"), ("risk", "INTEGER NOT NULL DEFAULT 0"), ("warning", "TEXT"),
+                         ("gpu_policy", "TEXT")):
             if col not in have_runs:
                 db.execute(f"ALTER TABLE cleanup_runs ADD COLUMN {col} {ddl}")
         db.execute("CREATE INDEX IF NOT EXISTS cleanup_runs_job ON cleanup_runs(job_id, started_at DESC)")
@@ -599,14 +602,16 @@ class CleanupService:
         per-run pick's own warning (#47/Q2 = A), stored so a job read publishes it after the POST is gone."""
         run_id = ulid()
         unload = cfg.get("unload_whisper")
+        policy_fn = getattr(self.text_models, "gpu_policy", None)
+        policy = policy_fn() if callable(policy_fn) else None
         self.db.execute(
             "INSERT INTO cleanup_runs(id, job_id, status, source, provider_id, model, model_label, base_url,"
-            " builtin_model, n_ctx, unload_whisper, transcript_model, risk, warning, started_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " builtin_model, n_ctx, unload_whisper, transcript_model, risk, warning, gpu_policy, started_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (run_id, job_id, "running", cfg.get("source"), cfg.get("provider_id"), cfg.get("model"),
              cfg.get("model_label"), cfg.get("base_url"), cfg.get("builtin_model"), cfg.get("n_ctx"),
              None if unload is None else int(bool(unload)), transcript_model, 1 if cfg.get("risk") else 0,
-             cfg.get("warning"), now_iso()))
+             cfg.get("warning"), policy, now_iso()))
         return run_id
 
     def _patch_run(self, run_id: str, **fields) -> None:

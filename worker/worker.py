@@ -283,6 +283,10 @@ def _parse_text_n_ctx(value):
     return n_ctx if n_ctx in TEXT_N_CTX_OPTIONS else TEXT_N_CTX_DEFAULT
 
 
+# GS-2: MLX's own overhead on top of a Whisper model's weights (an estimate; the CUDA worker measures its own).
+NEED_OVERHEAD_MB = 300
+
+
 def free_mem_mb():
     """Free physical memory in MB (the Mac's unified memory is the whole machine's), None when unreadable.
 
@@ -331,6 +335,7 @@ class ModelState:
         self.meta = threading.Lock()  # guards cache/used
         self.cache = OrderedDict()    # model id -> loaded model, least recently used first
         self.used = {}                # model id -> epoch seconds of the last request
+        self.load_ms = {}             # model id -> the last load's wall time in ms (GPU sharing's reload hint)
         self.started = time.time()
         info = mx.device_info()
         self.device = info.get("device_name", "Apple GPU")
@@ -360,6 +365,8 @@ class ModelState:
             # loaded outside `meta` so /health keeps answering (requests are serialised by `busy`)
             t = time.time()
             model = self._load_model(path)
+            with self.meta:
+                self.load_ms[model_id] = int((time.time() - t) * 1000)
             log.info("model %s loaded in %.1fs, active=%d MB", model_id, time.time() - t,
                      mx.get_active_memory() >> 20)
         with self.meta:
@@ -470,16 +477,22 @@ class ModelState:
                 self.busy.release()
 
     def models(self):
+        """One row per known model. GS-2 (additive): `need_mb` = what it needs resident — on MLX an **estimate**
+        (weights + 300 MB, `need_mb_estimated: true`) — and `last_load_ms`, the last load's time in this process."""
         out = []
         with self.meta:
             loaded = set(self.cache)
+            load_ms = dict(self.load_ms)
         for mid in model_ids():
             path = path_for(mid)
             present = model_present(path)
             name, expected = KNOWN_MODELS.get(mid, (mid.rsplit("/", 1)[-1], None))
+            size = _dir_bytes(path) if present else expected
             out.append({"id": mid, "name": name, "path": path, "present": present, "loaded": mid in loaded,
-                        "size_bytes": _dir_bytes(path) if present else expected, "default": mid == MODEL_ID,
-                        "downloadable": mid in DOWNLOAD_ALLOWLIST})
+                        "size_bytes": size, "default": mid == MODEL_ID,
+                        "downloadable": mid in DOWNLOAD_ALLOWLIST,
+                        "need_mb": (int(size) >> 20) + NEED_OVERHEAD_MB if size else None,
+                        "need_mb_estimated": True, "last_load_ms": load_ms.get(mid)})
         return out
 
     def health(self):
@@ -967,7 +980,11 @@ class Handler(BaseHTTPRequestHandler):
         if not STATE.busy.acquire(blocking=False):
             raise HttpError(409, "busy: a transcription is running")
         try:
-            return 200, {"unloaded": STATE.unload("requested", model_id), **STATE.health()}
+            before = int(mx.get_active_memory())
+            unloaded = STATE.unload("requested", model_id)
+            # GS-2 (additive): what the unload gave back, as the CUDA worker's own route answers it
+            freed_mb = max(0, before - int(mx.get_active_memory())) >> 20
+            return 200, {"unloaded": unloaded, "freed_mb": freed_mb, **STATE.health()}
         finally:
             STATE.busy.release()
 

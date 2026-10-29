@@ -102,6 +102,14 @@ class WorkerTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f"download never reached {want}: {d}")
 
+    def test_unload_answers_freed_mb(self):
+        """GS-2 (additive): `POST /unload` says what it gave back, like the CUDA worker's own route."""
+        code, body = self.req("POST", "/unload", {})
+        self.assertEqual(code, 200)
+        self.assertIs(body["unloaded"], False)
+        self.assertEqual(body["freed_mb"], 0)
+        self.assertIn("loaded_models", body)                  # the health keys still follow
+
     def test_health_has_suggestion_and_download(self):
         code, h = self.req("GET", "/health")
         self.assertEqual(code, 200)
@@ -258,6 +266,18 @@ class ModelChoiceTests(unittest.TestCase):
         self.st.transcribe(pcm, "en", "", "other/model")                          # third: LRU (turbo) dropped
         self.assertEqual(list(self.st.cache), ["mlx-community/whisper-large-v3-mlx", "other/model"])
         self.assertEqual(self.seen[-1][0], other)
+
+    def test_health_rows_publish_need_mb_and_the_last_load_time(self):
+        """GS-2 (additive): the app's GPU sharing reads what each model needs resident (an MLX estimate: weights +
+        300 MB, marked) and how long its last load took in this process (None before the first)."""
+        pcm = __import__("numpy").zeros(1600, dtype="float32")
+        self.st.transcribe(pcm, "en", "", self.w.resolve_model(None))
+        by = {m["id"]: m for m in self.st.health()["models"]}
+        turbo = by["mlx-community/whisper-large-v3-turbo"]
+        self.assertEqual(turbo["need_mb"], (turbo["size_bytes"] >> 20) + self.w.NEED_OVERHEAD_MB)
+        self.assertIs(turbo["need_mb_estimated"], True)
+        self.assertIsInstance(turbo["last_load_ms"], int)
+        self.assertIsNone(by["mlx-community/whisper-large-v3-mlx"]["last_load_ms"])
 
     def test_idle_unload_is_per_model(self):
         pcm = __import__("numpy").zeros(1600, dtype="float32")
