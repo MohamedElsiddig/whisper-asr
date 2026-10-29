@@ -22,7 +22,8 @@ pill** (mic level, timer, `Dictate` / `Translate → Arabic`, `Stop`), then show
 (`Done · pasted` and `Copied` stay 8 s, because a paste can still need you);
 failures say `Can't reach the app`, `Couldn't record`, `Nothing heard`, `Couldn't translate` or `Limit
 reached`. Neither the bubble nor the pill takes focus, so the text still lands in the window you were
-in. A **tray icon** carries the state and offers Start/Stop, `Translate into <target>`, `Copy last
+in. A **tray icon** carries the state (idle, recording, transcribing, translating, error, app
+unreachable) and offers Start/Stop, `Translate into <target>`, `Copy last
 transcript`, `Settings…` and `Quit`. The **settings window** (500 px, one column) edits the same
 `~/.config/whisper-asr/dictate.conf` (atomically, 0600, unknown keys kept) with a `Test connection`
 button, a `Translate target` picker in the Dictation section — a button that opens a scrollable list of
@@ -119,8 +120,22 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   plus an `xdotool key ctrl+v`. Only when that paste fails does it fall back to `Copied` /
   `Press Ctrl+V to paste` (8 s, quiet tone, `Copy`); the fallbacks are logged with their reason,
   never the text.
-- **Icons:** `icons/whisper-dictate-{idle,listening,busy,error}-symbolic.svg`, 24-grid symbolic shapes so
-  Plasma recolours them for a light or dark panel.
+- **Icons (55a, approved 2026-10-29):** the console's **Voice bars** mark as six 18 × 18 **symbolic**
+  SVGs, `icons/whisper-dictate-{idle,listening,busy,translating,error,offline}-symbolic.svg` —
+  `currentColor` only and no hardcoded colour, so Plasma recolours them for a light or dark panel.
+  The tray picks one per state:
+  - **idle** — the five outline bars;
+  - **listening** — recording: the bars knocked out of a filled rounded square;
+  - **busy** — transcribing: the filled square with three dots (also `limit-reached` and
+    `paste-waiting`, where the app is waiting on something);
+  - **translating** — recording's square plus the → badge, used for a **translate take** while it
+    records and while it waits on the app (instead of listening/busy);
+  - **error** — the outline bars plus the knocked-out `!` badge, for a per-take failure;
+  - **offline** — the dimmed bars plus ⊘, used when the app can't be reached (`app-unreachable`)
+    instead of the error icon.
+
+  The geometry is copied from `design/whisper-ui/mockups/p55-icons/bars/` (same 18 × 18 viewBox, five
+  bars on the 0.5 pt grid); the console brand mark is unchanged.
 - **Install layout** the app resolves at startup: `dictate_core.py` and `icons/` either next to the app,
   or in `~/.local/share/whisper-dictate/` (what the installer uses), or under `$WHISPER_DICTATE_HOME`.
   The **three** menu entries are written by the installer itself (`worker/dictate-install.sh`), not from

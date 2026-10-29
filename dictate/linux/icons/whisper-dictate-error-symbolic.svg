@@ -1,5 +1,2 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="none">
-  <path d="M12 3.2a2.9 2.9 0 0 0-2.9 2.9v5.4a2.9 2.9 0 0 0 5.8 0V6.1A2.9 2.9 0 0 0 12 3.2Z" fill="none" stroke="currentColor" stroke-width="1.9"/>
-  <path d="M5.6 11.2a6.4 6.4 0 0 0 12.8 0M12 17.9v2.9M9.7 20.8h4.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
-  <path fill-rule="evenodd" fill="currentColor" d="M18.7 1.3a4.1 4.1 0 1 0 0 8.2 4.1 4.1 0 0 0 0-8.2Zm-.85 1.75h1.7v3.1h-1.7Zm0 4.05h1.7v1.7h-1.7Z"/>
-</svg>
+<!-- 55a Voice bars: copied from design/whisper-ui/mockups/p55-icons/bars/error.svg (18×18, 5 bars, 0.5 pt grid); currentColor only, Plasma recolours it. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18"><mask id="k9"><rect width="18" height="18" fill="#fff"/><circle cx="14.5" cy="3.5" r="4.6" fill="#000"/></mask><g mask="url(#k9)"><path d="M2 7.5v3M5.5 5v8M9 2.5v13M12.5 5v8M16 7.5v3" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></g><path fill-rule="evenodd" fill="currentColor" d="M14.5 0a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm-.75 1.25h1.5v2.75h-1.5Zm0 3.5h1.5v1.25h-1.5Z"/></svg>

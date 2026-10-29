@@ -347,11 +347,21 @@ def host_port(url: str) -> str:
     return str(url or "").split("://", 1)[-1]
 
 
-def tray_status(state: str) -> str:
+def tray_status(state: str, mode: str = "dictate") -> str:
+    """The tray state for an app state (55a's six icons).
+
+    A translate take keeps its own icon while it records and while it waits on the app, so the
+    tray shows what the take will do; an unreachable app gets the ⊘ icon, because that is a
+    standing problem rather than a per-take error. Every other state maps as before.
+    """
+    translating = mode == "translate"
     if state == "listening":
-        return "listening"
+        return "translating" if translating else "listening"
     if state in ("transcribing", "limit-reached", "paste-waiting"):
-        return "transcribing"                  # the same busy icon: the app is waiting on something
+        # the same busy icon: the app is waiting on something
+        return "translating" if translating else "transcribing"
+    if state == "app-unreachable":
+        return "offline"
     if state in ERROR_STATES:
         return "error"
     return "idle"
@@ -2303,7 +2313,7 @@ class DictateApp(Gtk.Application):
     def _refresh_tray(self):
         if self.indicator is None:
             return
-        status = tray_status(self.state)
+        status = tray_status(self.state, self.last_mode)
         icon = core.tray_icon(status, self._icons_dir)
         if icon["kind"] == "stock" and not self._icon_fallback_logged:
             self._icon_fallback_logged = True

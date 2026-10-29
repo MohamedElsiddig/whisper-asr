@@ -26,6 +26,7 @@ import sys
 import threading
 import time
 import unittest
+import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 from unittest import mock
 
@@ -36,6 +37,25 @@ if HERE not in sys.path:
 
 import dictate_core as core                                             # noqa: E402
 import dictate_evdev as evdev                                           # noqa: E402
+
+# 55a (approved 2026-10-29): the "Voice bars" tray icons. The path data is the design's, copied from
+# `design/whisper-ui/mockups/p55-icons/bars/` — 18 × 18, five bars on the 0.5 pt grid — so the test
+# below can prove the installed icons are that geometry and not a redraw.
+SVG_NS = "{http://www.w3.org/2000/svg}"
+VOICE_BARS = "M2 7.5v3M5.5 5v8M9 2.5v13M12.5 5v8M16 7.5v3"
+RECORDING_BARS = "M4 8v2M6.5 6v6M9 4v10M11.5 6v6M14 8v2"
+# tray state -> (bar path or None, how many marks it draws, the stroke widths the file uses)
+SVG_SHAPES = {
+    "idle": (VOICE_BARS, 5, ["1.75"]),
+    "listening": (RECORDING_BARS, 5, ["1.5"]),      # recording: bars knocked out of a filled square
+    "transcribing": (None, 3, []),                  # busy: the filled square with three dots
+    "translating": (RECORDING_BARS, 5, ["1.5"]),
+    "error": (VOICE_BARS, 5, ["1.75"]),
+    "offline": (VOICE_BARS, 5, ["1.25", "1.75"]),
+}
+# the filled rounded square the recording/transcribing/translating states knock their marks out of
+FILLED_SQUARE = ("0.5", "0.5", "17", "17", "4.5")
+FILLED_STATES = ("listening", "transcribing", "translating")
 
 def _write_wav(path: str, samples, rate: int = 16000) -> None:
     """A real 16-bit mono WAV, so the level meter reads it the way pw-record writes."""
@@ -417,13 +437,68 @@ class LayoutTests(SandboxCase):
     def test_icons_resolve_and_fall_back(self):
         icons = core.resolve_icons_dir(APP_FILE)
         self.assertIsNotNone(icons)
-        for state in ("idle", "listening", "transcribing", "error"):
+        for state in core.TRAY_ICONS:
             icon = core.tray_icon(state, icons)
             self.assertEqual(icon["kind"], "file", state)
             self.assertTrue(icon["path"].endswith(f"{core.TRAY_ICONS[state]}.svg"))
         fallback = core.tray_icon("listening", os.path.join(self.box.root, "missing"))
         self.assertEqual(fallback["kind"], "stock")
         self.assertEqual(fallback["name"], core.STOCK_TRAY_ICON)
+
+    def test_every_tray_icon_is_the_approved_voice_bars_shape(self):
+        """55a: six symbolic SVGs, 18 × 18, currentColor only, the approved bar/dot geometry.
+
+        The path data is the design's, copied from `design/whisper-ui/mockups/p55-icons/bars/`, so a
+        redraw by eye or a hardcoded colour (which would stop Plasma recolouring the icon) fails here.
+        """
+        icons = os.path.join(HERE, "icons")
+        self.assertEqual(set(core.TRAY_ICONS), set(SVG_SHAPES))
+        for state, name in core.TRAY_ICONS.items():
+            path = os.path.join(icons, f"{name}.svg")
+            self.assertTrue(os.path.isfile(path), path)
+            root = ET.parse(path).getroot()
+            self.assertEqual(root.get("viewBox"), "0 0 18 18", state)
+            self.assertEqual((root.get("width"), root.get("height")), ("18", "18"), state)
+            self.assertIsNone(root.get("color"), f"{state}: a hardcoded colour is not symbolic")
+            parents = {child: parent for parent in root.iter() for child in parent}
+            paints = []
+            for element in root.iter():
+                in_mask = False
+                node = element
+                while node in parents:
+                    node = parents[node]
+                    if node.tag == f"{SVG_NS}mask":
+                        in_mask = True
+                        break
+                if in_mask:
+                    continue                       # mask content is luminance, never painted
+                for attr in ("fill", "stroke"):
+                    value = element.get(attr)
+                    if value is not None:
+                        paints.append((attr, value))
+            self.assertTrue(paints, f"{state}: nothing is drawn")
+            for attr, value in paints:
+                self.assertIn(value, ("currentColor", "none"),
+                              f"{state}: {attr}={value!r} is not recolourable")
+            bars, marks, strokes = SVG_SHAPES[state]
+            self.assertEqual(sorted({e.get("stroke-width") for e in root.iter()
+                                     if e.get("stroke-width")}), strokes,
+                             f"{state}: the stroke widths are not the design's")
+            if state in FILLED_STATES:
+                squares = [e for e in root.iter(f"{SVG_NS}rect")
+                           if (e.get("x"), e.get("y"), e.get("width"), e.get("height"),
+                               e.get("rx")) == FILLED_SQUARE]
+                self.assertEqual(len(squares), 1, f"{state}: no 17 × 17 r 4.5 filled square")
+            if bars is None:                       # busy is the three-dot variant
+                dots = [e for e in root.iter(f"{SVG_NS}circle") if e.get("r") == "1.4"]
+                self.assertEqual(len(dots), marks, f"{state}: expected {marks} dots")
+                continue
+            drawn = [e.get("d") for e in root.iter(f"{SVG_NS}path")
+                     if e.get("d") and e.get("d").count("M") == marks]
+            self.assertEqual(drawn, [bars], f"{state}: the bars are not the approved geometry")
+        # no orphan files: every SVG in the folder is one the tray can ask for
+        self.assertEqual({f"{name}.svg" for name in core.TRAY_ICONS.values()},
+                         {f for f in os.listdir(icons) if f.endswith(".svg")})
 
     def test_installed_layout_app(self):
         """The real app file placed in a fake ~/.local/bin, core in ~/.local/share/whisper-dictate."""
@@ -1821,6 +1896,39 @@ class AppModuleTests(unittest.TestCase):
         self.assertEqual(app.tray_status("transcribing"), "transcribing")
         self.assertEqual(app.tray_status("wrong-password"), "error")
         self.assertEqual(app.tray_status("done-typed"), "idle")
+
+    def test_tray_status_maps_every_state_to_its_55a_icon(self):
+        """55a's six icons: a translate take keeps `translating` while it records and waits, and an
+        unreachable app shows `offline` instead of `error`. Every other state maps as before."""
+        app = self.app
+        cases = [
+            ("idle", "dictate", "idle"),
+            ("done-typed", "dictate", "idle"),
+            ("listening", "dictate", "listening"),
+            ("transcribing", "dictate", "transcribing"),
+            ("limit-reached", "dictate", "transcribing"),
+            ("paste-waiting", "dictate", "transcribing"),
+            ("wrong-password", "dictate", "error"),
+            ("translate-failed", "dictate", "error"),
+            ("app-unreachable", "dictate", "offline"),
+            ("listening", "translate", "translating"),
+            ("transcribing", "translate", "translating"),
+            ("limit-reached", "translate", "translating"),
+            ("paste-waiting", "translate", "translating"),
+            ("translate-failed", "translate", "error"),
+            ("app-unreachable", "translate", "offline"),
+            ("done-typed", "translate", "idle"),
+        ]
+        for state, mode, expected in cases:
+            self.assertEqual(app.tray_status(state, mode), expected, f"{state} in {mode} mode")
+        self.assertEqual({expected for _s, _m, expected in cases}, set(core.TRAY_ICONS))
+        # the icon name the tray asks for, and the file behind it, for all six
+        icons = core.resolve_icons_dir(APP_FILE)
+        for state, _mode, expected in cases:
+            icon = core.tray_icon(expected, icons)
+            self.assertEqual(icon["kind"], "file", expected)
+            self.assertEqual(icon["path"],
+                             os.path.join(icons, f"{core.TRAY_ICONS[expected]}.svg"))
 
     def test_headless_fallback_helpers(self):
         app = self.app

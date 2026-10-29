@@ -1929,11 +1929,17 @@ def resolve_core_dir(app_file: str | None = None) -> str | None:
     return None
 
 
+# 55a: the approved "Voice bars" mark, one file per state, 18 × 18 symbolic SVGs (currentColor
+# only, so Plasma recolours them for a light or dark panel). The file names are the tray's own
+# (`busy` keeps its name for the transcribing state), and `translating`/`offline` are the two
+# states the Linux app used to fold into listening/busy and error.
 TRAY_ICONS = {
     "idle": "whisper-dictate-idle-symbolic",
     "listening": "whisper-dictate-listening-symbolic",
     "transcribing": "whisper-dictate-busy-symbolic",
+    "translating": "whisper-dictate-translating-symbolic",
     "error": "whisper-dictate-error-symbolic",
+    "offline": "whisper-dictate-offline-symbolic",
 }
 STOCK_TRAY_ICON = "audio-input-microphone"
 
