@@ -706,6 +706,8 @@ The result table goes into HANDOFF and decides the engine of the English listene
 
 ## 12. Owner decisions (with recommendations)
 
+> **Owner, 29 Oct: all 17 approved as recommended.** P10 goes after the Mac app (#55), starting with the S0a/S0b spikes; embedded in the app; own capped protocol code (`wyoming` library in tests only); served from the **laptop's** web app; old HA STT services kept during the switch with ours on 10310/10312, then retired; one published range with one bind; LAN listener with an empty allowlist refuses to start unless "Allow any" is ticked; defaults English :10300 LFM3-Audio (Turbo fallback after 5 s) and Arabic :10302 **Large-v3**; fixed language per listener; dictionary on; keep in History off; busy worker → next ready worker else "busy"; keep-warm off; last requests in memory only; LFM3 subject to the S0b spike; no zeroconf; LFM3 context 20480.
+
 1. **Go, and the slot:** P10 after the current #55 work, starting with S0a + S0b. Recommend yes.
 2. **Embedded in the app process** (recommended) or a sidecar.
 3. **Protocol code:** our own capped implementation, with `wyoming==1.10.2` as the **test-only** reference

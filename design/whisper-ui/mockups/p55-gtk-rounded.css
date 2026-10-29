@@ -1,0 +1,85 @@
+/*
+ * #55c-gtk · L1 revised — rounded grouped boxes for the Whisper Dictate Settings window (GTK 3.24, KDE Plasma / Breeze).
+ * Design deliverable, not wired into dictate/linux yet. Load once at start-up:
+ *
+ *   provider = Gtk.CssProvider(); provider.load_from_path(".../p55-gtk-rounded.css")
+ *   Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider,
+ *                                            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+ *
+ * Widget tree per page (inside a Gtk.Stack driven by a Gtk.StackSidebar):
+ *   Gtk.ScrolledWindow > Gtk.Box(vertical, margin 16, spacing 0)
+ *     Gtk.Label  .wd-heading          "Connection"
+ *     Gtk.Frame  .wd-group            (shadow NONE; only gives the group its own node)
+ *       Gtk.ListBox .wd-boxed         selection-mode NONE, rows activatable=False
+ *         Gtk.ListBoxRow > Gtk.Box(horizontal, spacing 12)
+ *           Gtk.Box(vertical): Gtk.Label .wd-title  +  Gtk.Label .wd-subtitle (wrap, xalign 0)
+ *           control (Gtk.Entry / Gtk.MenuButton / Gtk.CheckButton / Gtk.Button), valign CENTER
+ *     … next heading + group …
+ *   Inset hairlines: ListBox.set_header_func() puts a Gtk.Separator .wd-sep (margin-start 12) above every row
+ *   except the first — GTK 3 CSS cannot inset a row border.
+ *
+ * Only named theme colours are used, so Breeze and Breeze Dark (and any other GTK theme) recolour it; nothing
+ * here matches a Breeze selector, so the rest of the window keeps the user's theme.
+ */
+
+/* ---- the group: a rounded card ---- */
+frame.wd-group > border { border: none; }                       /* GtkFrame's own border off; the list draws it */
+frame.wd-group { margin-bottom: 6px; }
+
+list.wd-boxed {
+  background-color: @theme_base_color;
+  border: 1px solid alpha(@theme_fg_color, 0.16);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px alpha(black, 0.06);
+}
+
+/* ---- rows: title + subtitle left, control right ---- */
+list.wd-boxed > row {
+  min-height: 40px;
+  padding: 8px 12px;
+  background-color: transparent;
+  border: none;
+}
+/* GTK 3 does not clip children to the parent's radius: the end rows carry the corners themselves,
+   so a hover/focus background never paints square corners over the card. */
+list.wd-boxed > row:first-child { border-top-left-radius: 9px; border-top-right-radius: 9px; }
+list.wd-boxed > row:last-child  { border-bottom-left-radius: 9px; border-bottom-right-radius: 9px; }
+list.wd-boxed > row:hover        { background-color: transparent; }   /* not clickable rows: no hover wash */
+list.wd-boxed > row:focus        { outline: 2px solid alpha(@theme_selected_bg_color, 0.8); outline-offset: -3px; }
+
+separator.wd-sep {
+  min-height: 1px;
+  margin-left: 12px;                                         /* the inset hairline (from set_header_func) */
+  background-color: alpha(@theme_fg_color, 0.10);
+}
+
+label.wd-title    { font-weight: normal; }
+label.wd-subtitle { font-size: smaller; color: alpha(@theme_fg_color, 0.70); }  /* ≥ 4.5:1 on Breeze base, light + dark */
+label.wd-heading  { font-weight: bold; margin: 14px 0 6px 4px; }
+label.wd-heading:first-child { margin-top: 0; }
+
+/* ---- the status header (same card, larger radius) ---- */
+box.wd-status {
+  background-color: @theme_base_color;
+  border: 1px solid alpha(@theme_fg_color, 0.16);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+label.wd-chip, box.wd-chip {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background-color: alpha(@theme_fg_color, 0.06);
+  border: 1px solid alpha(@theme_fg_color, 0.10);
+}
+.wd-ok   { color: @success_color; }    /* Breeze defines success/warning; other themes fall back to fg */
+.wd-warn { color: @warning_color; }
+
+/* ---- sidebar: rounded selection pills instead of full-width bars ---- */
+stacksidebar.wd-side list { background-color: @theme_base_color; padding: 6px 0; }
+stacksidebar.wd-side row {
+  margin: 1px 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+stacksidebar.wd-side row:selected { background-color: @theme_selected_bg_color; color: @theme_selected_fg_color; }

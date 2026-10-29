@@ -210,6 +210,8 @@ Each stage: implementer → qa-engineer → code-reviewer → commit → redeplo
 
 ## Owner decisions (recommendation first)
 
+> **Owner, 29 Oct: all ten approved as recommended** — LM Studio for the Mac text model (G3 option c, no host install), ad-hoc signing, LaunchAgent autostart written by the helper, ⌃⌥D / ⌃⌥T, password in `dictate.conf` (0600), no native-worker dashboard (G4), `~/Applications`, pill first (system notifications only for errors with the pill off), restore clipboard on, helper LaunchAgent (G2-S0) yes. Design #55: 55a (Voice bars icon + menu), 55b, 55d, 55e approved; 55c Settings redesign pending.
+
 1. **G3 text model on the Mac:** (c) LM Studio, no Built-in rows — *recommended*; (a) mlx-lm into `.worker-env`
    later; (b) rejected.
 2. **Signing:** ad-hoc + rebuild-only-on-change — *recommended for now*; or create a local self-signed code-signing

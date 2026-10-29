@@ -1839,7 +1839,19 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
      six states; the owner approved the icon set, the two extra states are a recommendation.
   3. Keep the console brand mark as it is (it already is the bars). Reinstall (`dictate-install.sh`) so the installed
      icons match, verify the tray in a light and a dark Plasma panel, then commit + push (sanitized).
-  The rest of #55 (menu, pill, Settings, permissions, Mac Dictation card) is Mac-only and still under review here.
+  The rest of #55 (menu, pill, permissions, Mac Dictation card) is Mac-only; all of #55 is approved (29 Oct).
+- **For the laptop (Linux) session — new GTK Settings window, owner-approved 29 Oct (#55c-gtk, "L1 revised"):** replace
+  today's one-column Settings in `dictate/linux/whisper-dictate` with a `Gtk.Stack` + `Gtk.StackSidebar` window
+  (Connection · Shortcuts · Language & Model · Recording · Paste · Access, `!` on Access when the paste grant or hold
+  access is missing), a rounded **status card** at the top of every page (running · connected · model · latency ·
+  paste grant · keyboard access · the two KDE chords · Test connection), and **rounded grouped boxes** (`Gtk.Frame` >
+  `Gtk.ListBox` selection none, inset hairlines via `set_header_func`). CSS: `design/whisper-ui/mockups/p55-gtk-rounded.css`
+  (one `Gtk.CssProvider`, theme colours only so Breeze / Breeze Dark recolour it). On/off rows use **`Gtk.Switch`**
+  (owner approved the Mac-like look). **Close / Apply** (KDE convention) replace Cancel / Save. Keep every field and
+  hint of #42d/#45h/C2 (portal grant + Revoke, When to paste, chords owned by KDE) and the shared `dictate.conf` keys;
+  show the settings file path with `Open folder`. Images: `review-out/p55-mac-dictate/55c-gtk-l1-rounded-{light,dark}.png`
+  + `55c-gtk-crop-l1-rounded-group-*` (regenerate with `design/whisper-ui/tools/p55-settings.cjs` in Docker); spec:
+  `mockups/p55-mac-dictate.md` → 55c-gtk. Verify on Plasma light + dark, reinstall, commit + push (sanitized).
 - **Plans written 29 Oct (not built, owner decisions open):** `docs/P8-MAC-PLAN.md` (Mac parity: Swift app, Mac
   Dictation card, helper LaunchAgent, Mac text model) — Mac session. `docs/WYOMING-PLAN.md` (P10, design #56: Home
   Assistant Wyoming listeners — English :10300 LFM3-Audio with Turbo fallback, Arabic :10302 **Large-v3**, owner
