@@ -42,7 +42,8 @@ DEFAULT_TRANSLATE_TARGET = "en"
 # file must never make the card's mode control lie.
 SHORTCUT_MODES = ("hold", "toggle")
 DEFAULT_SHORTCUT_MODE = "toggle"
-CHORD_OWNERS = ("listener", "kde", "none")
+# P8 G2-S1: "app" = the Mac app registers its own hot keys while it runs (worker/dictate-install-mac.sh).
+CHORD_OWNERS = ("listener", "kde", "app", "none")
 LISTENER_STATES = ("off", "ready", "no-permission", "failed")
 APP_URL_RE = re.compile(r"^https?://[A-Za-z0-9.:\-]{3,80}$")
 CHORD_MODS = ("Meta", "Ctrl", "Alt", "Shift")
@@ -58,11 +59,14 @@ CHORD_SOLO_CANON = {"print": "Print", "pause": "Pause", "scrolllock": "ScrollLoc
 CHORD_RULE = "1-4 modifiers (Meta, Ctrl, Alt, Shift) and one key, or a single F1-F24, Print, Pause or ScrollLock"
 
 
-def valid_chord(value: object) -> bool:
+def valid_chord(value: object, platform: str | None = None) -> bool:
     """A single safe key, or 1-4 modifiers from a fixed set (no duplicates) then exactly one final key; ≤ 40 chars.
 
-    Mirrors worker/dictate-install.sh, which validates again before writing a .desktop file.
+    Mirrors worker/dictate-install.sh, which validates again before writing a .desktop file. On macOS
+    (`platform="darwin"`) the #59 single keys pass too; the Mac's refusals are `mac_chord_refusal`'s.
     """
+    if platform == "darwin" and mac_single_key(value):
+        return True
     if not isinstance(value, str) or not value or len(value) > 40:
         return False
     parts = value.split("+")
@@ -76,9 +80,65 @@ def valid_chord(value: object) -> bool:
     return CHORD_KEY_RE.fullmatch(key) is not None
 
 
-def chord_error(value: object) -> str:
+def chord_error(value: object, platform: str | None = None) -> str:
     """The 422 for a refused chord: the value, then the rule — the card shows this sentence verbatim."""
-    return f"invalid shortcut: {value} — use {CHORD_RULE}"
+    return f"invalid shortcut: {value} — use {MAC_CHORD_RULE if platform == 'darwin' else CHORD_RULE}"
+
+
+# --- P8 G2-S1: the macOS rules (copies: worker/dictate-install-mac.sh mac_chord_refusal, dictate/mac Chord.swift
+# `parse` + `hotKeyRefusal`, SingleKey.swift). The grammar stays the Linux one (Meta = ⌘, Alt = ⌥); on top of it a
+# Mac refuses ⌥ or ⌥⇧ alone (macOS 15+ RegisterEventHotKey ignores them), F21–F24 (no Mac key), ⇧ alone (typing)
+# and ⌘ / ⌘⇧ + a key (standard Mac shortcuts; ⌘V is how the app pastes). The #59 single keys are Mac-only.
+MAC_SINGLE_KEYS = {"rightmeta": "RightMeta", "fn": "Fn", "rightalt": "RightAlt"}
+# Apple keyboards: Print, ScrollLock and Pause are the F13, F14 and F15 key codes — one Carbon hot key each.
+MAC_SAME_KEY = {"print": "f13", "scrolllock": "f14", "pause": "f15"}
+MAC_CHORD_RULE = (CHORD_RULE + ", or a single key: RightMeta, Fn or RightAlt")
+MAC_GLYPHS = (("Ctrl", "⌃"), ("Alt", "⌥"), ("Shift", "⇧"), ("Meta", "⌘"))
+PERMISSION_STATES = ("granted", "denied", "not_determined", "unknown")
+# The Mac app's dictate.conf clean-up keys (dictate/mac Cleanup.swift, dictate/testdata/cleanup.json), as the Mac
+# installer reads them; the card shows them. Linux publishes none yet (GS-6).
+CLEANUP_MODES = ("off", "on", "translate-only")
+CLEANUP_STYLES = ("light", "standard", "formal")
+CLEANUP_TIMEOUT_RANGE = (3, 120)
+SETTINGS_PANES = ("microphone", "accessibility", "input_monitoring")
+
+
+def mac_single_key(value: object) -> str | None:
+    """`RightMeta` / `Fn` / `RightAlt` (any case, trimmed) -> the storage spelling; None for anything else."""
+    return MAC_SINGLE_KEYS.get(value.strip().lower()) if isinstance(value, str) else None
+
+
+def mac_display(chord: str) -> str:
+    """Apple glyphs in ⌃⌥⇧⌘ order + the key: `Ctrl+Alt+d` -> `⌃⌥D` (for the refusal sentences)."""
+    parts = chord.strip().split("+")
+    mods = {p.lower() for p in parts[:-1]}
+    key = parts[-1]
+    key = {"print": "Print", "pause": "Pause", "scrolllock": "ScrollLock"}.get(key.lower(), key.upper())
+    return "".join(g for m, g in MAC_GLYPHS if m.lower() in mods) + key
+
+
+def mac_chord_refusal(chord: str) -> str | None:
+    """Why a Mac refuses this chord as a dictation shortcut (the card shows it verbatim); None = it may be used.
+
+    Call it with a value that already passed `valid_chord(…, "darwin")`; single keys are always fine here.
+    """
+    if mac_single_key(chord):
+        return None
+    parts = chord.strip().lower().split("+")
+    mods, key = set(parts[:-1]), parts[-1]
+    if re.fullmatch(r"f2[1-4]", key):
+        return f"{mac_display(chord)} isn't on a Mac keyboard — pick F1–F20."
+    if mods in ({"alt"}, {"alt", "shift"}):
+        return f"{mac_display(chord)} is refused by macOS (⌥ or ⌥⇧ alone) — add ⌃ or ⌘."
+    if CHORD_SOLO_RE.fullmatch(key):
+        return None
+    if mods == {"shift"}:
+        return f"{mac_display(chord)} is how you type — add ⌃, ⌥ or ⌘."
+    if "meta" in mods and mods <= {"meta", "shift"}:
+        if mods == {"meta"} and key == "v":
+            return "⌘V is how Whisper Dictate pastes — pick another."
+        return f"{mac_display(chord)} is a standard Mac shortcut — add ⌃ or ⌥."
+    return None
 
 
 # Owner decision 2026-10-27 (option A): Dictate and Translate may not share a chord. KDE keeps one grab per chord
@@ -93,7 +153,7 @@ def clash_error() -> str:
     return CHORD_CLASH
 
 
-def chord_key(value: str) -> str:
+def chord_key(value: str, platform: str | None = None) -> str:
     """The comparison form of a chord: what KDE would actually grab, so two spellings of one chord compare equal.
 
     KGlobalAccel matches a grab by the key plus the modifier bits, so neither case (`F8`/`f8`, `Ctrl+d`/`Ctrl+D`)
@@ -101,18 +161,22 @@ def chord_key(value: str) -> str:
     chord is dropped first, exactly like the card's `chordKey`, so the three folds agree. Only call this with a
     chord that already passed `valid_chord`: it validates nothing, it only folds.
     """
+    if platform == "darwin" and mac_single_key(value):
+        return "single:" + mac_single_key(value).lower()
     parts = value.strip().lower().split("+")
+    if platform == "darwin":                     # one Carbon hot key: Print = F13, ScrollLock = F14, Pause = F15
+        parts[-1] = MAC_SAME_KEY.get(parts[-1], parts[-1])
     if len(parts) == 1:
         return parts[0]
     return "+".join(sorted(parts[:-1]) + [parts[-1]])
 
 
-def chords_clash(dictate: str, translate: str) -> bool:
+def chords_clash(dictate: str, translate: str, platform: str | None = None) -> bool:
     """True when both chords are the same shortcut (both must be present and valid)."""
-    return chord_key(dictate) == chord_key(translate)
+    return chord_key(dictate, platform) == chord_key(translate, platform)
 
 
-def canonical_chord(value: str) -> str:
+def canonical_chord(value: str, platform: str | None = None) -> str:
     """Trim, and spell the *key* part the way KDE wants it (`f8` -> `F8`, `Ctrl+PRINT` -> `Ctrl+Print`).
 
     The card may send any case (the key is matched case-insensitively), but the installer writes the value
@@ -124,6 +188,14 @@ def canonical_chord(value: str) -> str:
     chord = value.strip() if isinstance(value, str) else value
     if not isinstance(chord, str) or not chord:
         return chord
+    if platform == "darwin":
+        # The Mac app stores single keys as `RightMeta`/`Fn`/`RightAlt` and a chord's letter upper-case (Chord.swift
+        # `storage`), so the installer's merge writes what the app itself would.
+        if mac_single_key(chord):
+            return mac_single_key(chord)
+        mods, sep, key = chord.rpartition("+")
+        if sep and len(key) == 1:
+            return f"{mods}+{key.upper()}"
     mods, sep, key = chord.rpartition("+")
     if not sep:                                   # a solo chord: the whole value is the key
         low = chord.lower()
@@ -160,6 +232,15 @@ STEPS = {
     "dictate_open": ("open_app",),
     "dictate_open_settings": ("open",),
 }
+# P8 G2-S1: the macOS installer (worker/dictate-install-mac.sh) has its own step lists — the same actions, keyed by
+# the platform the helper reports in host.json. Must match host-helper.sh `steps_for` on Darwin.
+MAC_STEPS = {
+    **STEPS,
+    "dictate_enable": ("toolchain", "build", "app", "shortcuts", "autostart", "start", "permission"),
+    "dictate_turn_off": ("stop", "shortcuts", "autostart"),
+    "dictate_uninstall": ("stop", "app", "shortcuts", "autostart", "settings"),
+    "dictate_shortcuts": ("shortcuts",),
+}
 LABELS = {"check_python": "Checking Python", "create_env": "Creating environment", "install": "Installing mlx-whisper",
           "start_worker": "Starting worker", "stop_worker": "Stopping worker", "remove_env": "Removing environment",
           "detect": "Detecting this machine", "start_gpu": "Starting GPU worker",
@@ -167,9 +248,35 @@ LABELS = {"check_python": "Checking Python", "create_env": "Creating environment
           "app": "Whisper Dictate app", "menu_entry": "Application menu entry", "shortcuts": "Shortcuts",
           "autostart": "Autostart", "start": "Start", "stop": "Stop", "settings": "Settings",
           "open": "Keyboard settings", "open_app": "Open app"}
+# Must match host-helper.sh `label` on Darwin (the card renders the labels verbatim).
+MAC_LABELS = {**LABELS, "toolchain": "Command Line Tools", "build": "Build", "permission": "Permissions",
+              "autostart": "Launch at login", "open": "Privacy & Security"}
+
+
+def steps_for(action: str, platform: str | None) -> tuple:
+    return (MAC_STEPS if platform == "darwin" else STEPS)[action]
+
+
+def label_for(key: str, platform: str | None) -> str:
+    return (MAC_LABELS if platform == "darwin" else LABELS)[key]
 KNOWN = ACTIONS + DICTATE_ACTIONS
 APPLIED_KEY = "host_applied_actions"
 APPLIED_KEEP = 50
+
+
+_ID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"     # Crockford base32, lower case (ids.ulid().lower())
+
+
+def _next_id(aid: str) -> str:
+    """The id one after `aid` in ULID order (base32 increment; the 26-char width is kept)."""
+    digits = list(aid)
+    for i in range(len(digits) - 1, -1, -1):
+        v = _ID_ALPHABET.index(digits[i]) + 1
+        if v < len(_ID_ALPHABET):
+            digits[i] = _ID_ALPHABET[v]
+            return "".join(digits)
+        digits[i] = _ID_ALPHABET[0]
+    raise ValueError("id space exhausted")
 
 
 class HostError(Exception):
@@ -207,6 +314,7 @@ class HostHelper:
         # must carry the token *before* the worker starts requiring it, or the console locks itself out).
         self.worker_token = (worker_token or "").strip()
         self._last_key = None
+        self._last_id: str | None = None
 
     # --- helper files ---
     def last_seen(self) -> float | None:
@@ -222,6 +330,11 @@ class HostHelper:
 
     def host_file(self) -> dict:
         return _read_json(os.path.join(self.dir, "host.json")) or {}
+
+    def platform(self) -> str:
+        """The helper's platform word: "darwin", "linux", else "unknown" (no helper yet / an odd file)."""
+        p = self.host_file().get("platform")
+        return p if p in ("darwin", "linux") else "unknown"
 
     def worker_process(self) -> bool | None:
         """The helper's per-poll view of run/worker.pid (None when unknown)."""
@@ -239,8 +352,10 @@ class HostHelper:
         req = _read_json(os.path.join(self.req_dir, f"{aid}.json"))
         if not req or req.get("action") not in KNOWN:
             return None
+        plat = self.platform()
         return {"id": aid, "action": req["action"], "status": "queued",
-                "steps": [{"key": k, "label": LABELS[k], "status": "pending"} for k in STEPS[req["action"]]],
+                "steps": [{"key": k, "label": label_for(k, plat), "status": "pending"}
+                          for k in steps_for(req["action"], plat)],
                 "error": None, "started_at": None, "finished_at": None}
 
     def _all(self) -> list[dict]:
@@ -273,6 +388,21 @@ class HostHelper:
         return next((a for a in self._all() if a.get("status") in ACTIVE), None)
 
     # --- requests ---
+    def _new_id(self) -> str:
+        """A lower-case ULID that sorts after every action already on disk.
+
+        `latest()` / `latest_dictate()` take the highest id as the newest action, but ulid() is only ordered to the
+        millisecond (its 80 random bits are not): two requests in the same millisecond could sort the wrong way
+        round, and the card then showed the previous action's steps (QA, G2-S1). So an id that would not sort after
+        the newest known one is that id plus one.
+        """
+        aid = ulid().lower()
+        newest = max([a["id"] for a in self._all()] + [self._last_id or ""])
+        if aid <= newest:
+            aid = _next_id(newest)
+        self._last_id = aid
+        return aid
+
     def _write_request(self, body: dict) -> None:
         os.makedirs(self.req_dir, exist_ok=True)
         tmp = os.path.join(self.req_dir, f".{body['id']}.tmp")
@@ -288,7 +418,7 @@ class HostHelper:
         running = self.busy()
         if running:
             raise HostError(409, f"another action is running ({running['action']})")
-        aid = ulid().lower()
+        aid = self._new_id()
         body = {"id": aid, "action": action}
         if action == "setup":
             body["reuse_env"] = bool(reuse_env)
@@ -298,7 +428,7 @@ class HostHelper:
 
     def start_dictate(self, action: str, *, shortcuts: dict | None = None, autostart: bool | None = None,
                       remove_settings: bool = False, app_url: str | None = None,
-                      mode: str | None = None) -> str:
+                      mode: str | None = None, pane: str | None = None) -> str:
         """change 42i: queue one dictation installer action. Only the fields the helper understands are written.
 
         The payload is built here, field by field: nothing from the request is passed through by name, so a
@@ -309,12 +439,14 @@ class HostHelper:
             raise HostError(422, f"action must be one of {', '.join(DICTATE_FROM_API)}")
         if mode is not None and mode not in SHORTCUT_MODES:
             raise HostError(422, '"mode" must be "hold" or "toggle"')
+        if pane is not None and pane not in SETTINGS_PANES:
+            raise HostError(422, f'"pane" must be one of {", ".join(SETTINGS_PANES)}')
         if not self.online():
             raise HostError(503, "the host helper is offline (it starts with make up)")
         running = self.busy()
         if running:
             raise HostError(409, f"another action is running ({running['action']})")
-        aid = ulid().lower()
+        aid = self._new_id()
         body: dict = {"id": aid, "action": action}
         # `set_shortcuts` carries the pair only when the caller sent one (the API refuses it with neither a pair
         # nor a mode); `enable` carries shortcuts only when the caller sent them, because sending the defaults here
@@ -331,6 +463,8 @@ class HostHelper:
             body["remove_settings"] = bool(remove_settings)     # default: keep the settings
         if action == "dictate_enable" and app_url:
             body["app_url"] = app_url
+        if action == "dictate_open_settings" and pane:
+            body["pane"] = pane                                  # P8 G2-S1 (macOS): the Privacy & Security pane
         self._write_request(body)
         log.info("dictation action %s: %s%s", aid, action, f" (mode {mode})" if mode else "")
         return aid
@@ -366,7 +500,7 @@ class HostHelper:
             raise HostError(409, f"the action already finished ({a['status']})")
         if not self.online():
             raise HostError(503, "the host helper is offline (it starts with make up)")
-        self._write_request({"id": ulid().lower(), "action": "cancel", "target": aid})
+        self._write_request({"id": self._new_id(), "action": "cancel", "target": aid})
         log.info("host action %s: cancel requested", aid)
         return a
 
@@ -403,6 +537,26 @@ class HostHelper:
         devices = lst.get("devices")
         if not isinstance(devices, int) or isinstance(devices, bool) or devices < 0:
             devices = 0
+        # P8 G2-S1 (macOS installer only; null from the Linux one): the app's own permission report — only while its
+        # pid is the running app — the Command Line Tools, and the app's own Launch at login switch.
+        perm = d.get("permissions") if isinstance(d.get("permissions"), dict) else None
+        if perm is not None:
+            def word(k):
+                return perm.get(k) if perm.get(k) in PERMISSION_STATES else "unknown"
+            perm = {"microphone": word("microphone"), "accessibility": word("accessibility"),
+                    "input_monitoring": word("input_monitoring"),        # the app adds it; absent = unknown
+                    "restart_needed": perm.get("restart_needed") is True}
+        cleanup = d.get("cleanup") if isinstance(d.get("cleanup"), dict) else None
+        if cleanup is not None:
+            sec = cleanup.get("timeout_sec")
+            ok = (cleanup.get("mode") in CLEANUP_MODES and cleanup.get("style") in CLEANUP_STYLES
+                  and isinstance(sec, int) and not isinstance(sec, bool)
+                  and CLEANUP_TIMEOUT_RANGE[0] <= sec <= CLEANUP_TIMEOUT_RANGE[1])
+            cleanup = {"mode": cleanup["mode"], "style": cleanup["style"], "timeout_sec": sec} if ok else None
+
+        def b(v):
+            return v if isinstance(v, bool) else None
+
         return {"installed": bool(d.get("installed")), "version": s(d.get("version")),
                 "running": bool(d.get("running")), "autostart": bool(d.get("autostart")),
                 "shortcuts": chords,
@@ -410,7 +564,9 @@ class HostHelper:
                 "app_url": s(d.get("app_url")), "translate_target": target,
                 "shortcut_mode": mode, "hold_available": bool(d.get("hold_available")),
                 "chords_owned": owned,
-                "listener": {"state": state, "devices": devices, "reason": s(lst.get("reason"))}}
+                "listener": {"state": state, "devices": devices, "reason": s(lst.get("reason"))},
+                "build": s(d.get("build")), "launch_at_login": b(d.get("launch_at_login")),
+                "toolchain": b(d.get("toolchain")), "permissions": perm, "cleanup": cleanup}
 
     def _action_view(self, a: dict) -> dict:
         """The compact action shape the card polls (no log tail)."""
@@ -421,9 +577,9 @@ class HostHelper:
 
     async def dictate(self) -> dict:
         """GET /api/dictate: the state of the local dictation app plus the latest installer action."""
-        platform = self.host_file().get("platform")
+        platform = self.platform()
         act = self.latest_dictate()
-        return {"platform": platform if platform in ("darwin", "linux") else "unknown",
+        return {"platform": platform,
                 "helper": {"online": self.online()}, **self.dictate_state(),
                 "action": self._action_view(act) if act else None}
 

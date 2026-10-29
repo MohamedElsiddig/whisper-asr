@@ -1,4 +1,9 @@
-"""change 42i (P8 · dictation setup card): /api/dictate — one click installs the native Linux dictation app.
+"""change 42i (P8 · dictation setup card): /api/dictate — one click installs the native dictation app.
+
+Linux: worker/dictate-install.sh (the GTK tray app). macOS (P8 G2-S1): worker/dictate-install-mac.sh (Whisper
+Dictate.app in ~/Applications, Launch at login = a LaunchAgent), its own step lists (host.py MAC_STEPS), the Mac
+chord rules (`mac_chord_refusal`, the #59 single keys) and `permissions` / `toolchain` / `launch_at_login` / `build`
+in the state. The helper's host.json `platform` decides which rules apply.
 
 The web UI runs in the app container, so it can never write the host's `~/.local`, `~/.config/autostart` or the
 KDE application menu. Everything here is a request to the host helper (worker/host-helper.sh →
@@ -19,8 +24,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StrictBool
 
-from .host import (APP_URL_RE, DICTATE_ACTIONS, DICTATE_FROM_API, SHORTCUT_MODES, HostError, canonical_chord,
-                   chord_error, clash_error, chords_clash, valid_chord)
+from .host import (APP_URL_RE, DICTATE_ACTIONS, DICTATE_FROM_API, SETTINGS_PANES, SHORTCUT_MODES, HostError,
+                   canonical_chord, chord_error, chords_clash, clash_error, mac_chord_refusal, valid_chord)
 from .host_api import check_origin
 from .services import Services
 
@@ -45,6 +50,9 @@ class ActionBody(BaseModel):
     # Design #48 C2: who owns the two chords — "hold" (the app's own /dev/input listener) or "toggle" (KDE). On
     # enable and set_shortcuts only; absent means "keep what the host remembers".
     mode: str | None = None
+    # P8 G2-S1 (macOS): open_settings opens System Settings → Privacy & Security at this pane (else the first
+    # permission the app reports missing, else Privacy & Security itself). The Linux installer ignores it.
+    pane: str | None = None
 
 
 def _svc(request: Request) -> Services:
@@ -105,26 +113,38 @@ def build_router() -> APIRouter:
             return _err(422, "mode is only for enable or set_shortcuts")
         if body.mode is not None and body.mode not in SHORTCUT_MODES:
             return _err(422, '"mode" must be "hold" or "toggle"')
+        if body.pane is not None and body.action != "open_settings":
+            return _err(422, "pane is only for open_settings")
+        if body.pane is not None and body.pane not in SETTINGS_PANES:
+            return _err(422, f'"pane" must be one of {", ".join(SETTINGS_PANES)}')
         if body.action == "set_shortcuts" and body.shortcuts is None and body.mode is None:
             # A pair *or* a mode: the Settings row changes the mode alone and the installer keeps the installed
             # chords (the host file is the truth). With neither there is nothing to do.
             return _err(422, "set_shortcuts needs both shortcuts (dictate and translate)")
         if body.action == "set_autostart" and body.autostart is None:
             return _err(422, "set_autostart needs autostart")
+        if not _svc(request).host.online():
+            # Before the chord checks: with the helper offline the platform may be stale (host.json from an earlier
+            # run), and "offline" is the honest answer for any action — never a 422 about a chord (review S4).
+            return _err(503, "the host helper is offline (it starts with make up)")
         shortcuts = None
+        platform = _svc(request).host.platform() if body.shortcuts is not None else None
         if body.shortcuts is not None:
             # canonical_chord: `f8`/`print` are accepted, but the installer writes X-KDE-Shortcuts verbatim, so
             # send the spelling KDE expects. This is the one place a chord enters — for enable and set_shortcuts.
             shortcuts = {}
             for key, raw in (("dictate", body.shortcuts.dictate), ("translate", body.shortcuts.translate)):
-                chord = canonical_chord(raw)
-                if not valid_chord(chord):
-                    return _err(422, chord_error(chord))
+                chord = canonical_chord(raw, platform)
+                if not valid_chord(chord, platform):
+                    return _err(422, chord_error(chord, platform))
+                why = mac_chord_refusal(chord) if platform == "darwin" else None
+                if why:
+                    return _err(422, why)
                 shortcuts[key] = chord
             # Owner decision 2026-10-27 (A): the two chords must differ — KDE silently drops one of two identical
             # grabs, so the pair is refused here (before a request is written) and again by the installer. Checked
             # after the per-chord validation, so a malformed chord still gets the invalid-shortcut sentence.
-            if chords_clash(shortcuts["dictate"], shortcuts["translate"]):
+            if chords_clash(shortcuts["dictate"], shortcuts["translate"], platform):
                 return _err(422, clash_error())
         autostart = body.autostart
         if body.action == "enable" and autostart is None:
@@ -134,7 +154,8 @@ def build_router() -> APIRouter:
         try:
             aid = _svc(request).host.start_dictate(
                 DICTATE_FROM_API[body.action], shortcuts=shortcuts, autostart=autostart,
-                remove_settings=bool(body.remove_settings), app_url=app_url(request), mode=body.mode)
+                remove_settings=bool(body.remove_settings), app_url=app_url(request), mode=body.mode,
+                pane=body.pane)
         except HostError as e:
             return _err(e.status, str(e))
         return JSONResponse({"id": aid}, status_code=202)

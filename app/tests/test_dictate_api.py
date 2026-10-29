@@ -77,7 +77,10 @@ async def test_dictate_state_without_a_helper(h):
                         "app_url": None, "translate_target": "en", "action": None,
                         # design #48 C2: no helper file at all still describes a plain toggle install
                         "shortcut_mode": "toggle", "hold_available": False, "chords_owned": "none",
-                        "listener": {"state": "off", "devices": 0, "reason": None}}
+                        "listener": {"state": "off", "devices": 0, "reason": None},
+                        # P8 G2-S1: the Mac installer's fields are null when no helper (or the Linux one) says
+                        "build": None, "launch_at_login": None, "toolchain": None, "permissions": None,
+                        "cleanup": None}
 
 
 async def test_dictate_state_from_the_helper_files(h, helper):

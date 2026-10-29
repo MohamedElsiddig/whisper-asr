@@ -188,8 +188,8 @@ the settings already loaded.
   different single key; the same key as Dictate is refused (a hand-edited file falls back to ⌃⌥T). **Secure text
   fields (passwords):** macOS hides keys from listeners there, so the single key does nothing — the chord still
   works. Linux parity (Right Meta / Right Alt via evdev; `Fn` refused) is the laptop's follow-up.
-- **Launch at login** writes `LAUNCH_AT_LOGIN`; the LaunchAgent itself comes with the console install (G2-S1), so
-  the hint says it takes effect then. **Restore clipboard** puts the old clipboard back 0.4 s after the paste.
+- **Launch at login** writes `LAUNCH_AT_LOGIN`; the LaunchAgent itself is written by the console's Dictation card
+  (G2-S1, below), and its login gate reads `LAUNCH_AT_LOGIN`, so this switch decides at every login. **Restore clipboard** puts the old clipboard back 0.4 s after the paste.
 - **First-run window (#55d):** opens at launch only when the Microphone was never asked (or when a take finds it
   so); Allow Microphone… is the only prompt, Accessibility opens System Settings and shows `Waiting…` until it
   arrives (live, 1 s poll), Input Monitoring is `Not needed`; Restart Whisper Dictate appears when macOS needs it.
@@ -248,9 +248,25 @@ dictate/mac/build.sh --print-hash          # the source hash sealed in Contents/
   the new one with `--relaunched-from <old pid>`. The new instance starts NSApplication first and, if the lock is
   still held by exactly that pid, retries on a 0.1 s timer (main thread free) for up to 15 s before it starts its
   session; if the launch fails, the old instance takes the lock and its hot keys back and keeps running.
-- **Launch at login** is a LaunchAgent the host helper writes in G2-S1 (`local.whisper-asr.dictate.plist`,
-  `/usr/bin/open -b local.whisper-asr.dictate`); nothing in S4 writes it.
-- **Not yet (G2-S1):** the single-instance socket verbs and `--status` JSON the installer will use.
+- **Console install (G2-S1):** System → This machine → Dictation drives `worker/dictate-install-mac.sh` through the
+  host helper: Enable = Command Line Tools check → build (skipped when the installed app's source hash is current,
+  so the TCC grants stay) → `install.sh` → merge `shortcuts.json` (keys the app wrote, single keys included, are
+  kept) → Launch at login → start (`open`, LaunchServices) → read `permissions.json`. Turn off stops the app and
+  removes the agent; Remove deletes the app (settings kept unless asked). The installer never quits a running app
+  during an upgrade, never probes permissions and never runs `xcode-select --install`.
+- **Signing from the console (one-time):** the helper builds from launchd, where the login keychain may ask once
+  whether codesign may use the **Whisper Dictate Local** key. The installer signs a scratch file first with the
+  identity `build.sh --print-sign-id` names (20 s deadline), and `build.sh` gets `DICTATE_SIGN_DEADLINE_SEC=60`
+  for its own codesign; if nobody answers, the step stops with: run `make dictate` once in Terminal and choose
+  **Always Allow** — not *Allow*, which covers a single signature (or Keychain Access → the key's private key →
+  Access Control → add `/usr/bin/codesign`), then Enable again.
+- `build.sh --print-sign-id` prints the identity a build would sign with (`-` = ad-hoc), same pick rule as a build. Contract:
+  `docs/API-CONTRACT.md` → Dictation setup → macOS.
+- **Launch at login** = `~/Library/LaunchAgents/local.whisper-asr.dictate.plist`: a `/bin/sh` gate that exits when
+  `LAUNCH_AT_LOGIN` is off in dictate.conf, else `exec /usr/bin/open -b local.whisper-asr.dictate` (`RunAtLoad`,
+  Aqua sessions). Written, never bootstrapped (it applies from the next login; loading it now would launch the app).
+- **Not yet:** the single-instance socket verbs and `--status` JSON (the installer reads the process table and
+  `permissions.json` instead).
 
 ### Swap the spike for the real app (owner, once)
 

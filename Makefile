@@ -131,9 +131,12 @@ status:
 reset-password:  ## clear the app-wide access password (recovery: forgotten password or lockout)
 	docker compose exec -T app python -m whisper_app.reset_password
 
-test: init  ## pytest inside the app image (no live paid API calls)
+test: init  ## pytest inside the app image (no live paid API calls) + the Paradee companion's tests (stage MT)
 	docker compose build app
 	docker compose run --rm --no-deps -T app pytest
+	@# stage MT: the tts-paradee companion (its `test` target = runtime + pytest; fake Paradee, no network)
+	docker build -q --target test -t whisper-asr-tts-paradee-test tts/paradee >/dev/null
+	docker run --rm --network none whisper-asr-tts-paradee-test
 
 # The web UI: vitest + the TypeScript check in the pinned Node image (node:22.23.4; never host Node).
 web-test:  ## web UI tests (vitest) + tsc, in Docker
@@ -143,12 +146,14 @@ web-test:  ## web UI tests (vitest) + tsc, in Docker
 # The host helper and its installers (shell, everything scratch + stubbed: no real launchd, ~/Applications or worker).
 # Linux: natively (test_host_helper.sh also runs worker/test_dictate_install.sh and scripts/test_install_helper_service.sh).
 # macOS: the helper in the Linux test container (its Linux branch; the Linux-only dictation installer is skipped and
-# said so), then the macOS LaunchAgent installer, the end-to-end with fake launchd and the signed launcher on the host.
+# said so), then the macOS dictation installer (G2-S1: real plutil/osascript, everything else stubbed), the macOS
+# LaunchAgent installer, the end-to-end with fake launchd and the signed launcher on the host.
 helper-test:  ## host helper + installers (+ the macOS helper launcher) tests
 	@if [ "$$(uname -s)" = Darwin ]; then \
 	  docker build -q -t whisper-asr-linux-test -f dictate/linux/Dockerfile.test dictate/linux >/dev/null && \
 	  docker run --rm --init --network none -e HELPER_TEST_SKIP_DICTATE=1 -v "$(CURDIR):/r:ro" -w /r whisper-asr-linux-test \
 	    sh worker/test_host_helper.sh && \
+	  sh worker/test_dictate_install_mac.sh && sh worker/test_dictate_install_mac_qa.sh && \
 	  sh scripts/test_install_helper_service.sh && sh scripts/test_helper_launchagent_e2e.sh && \
 	  bash dictate/mac/helper-launcher/test_launcher.sh && bash dictate/mac/helper-launcher/test_launcher_rehearsal.sh; \
 	else sh worker/test_host_helper.sh && sh scripts/test_helper_launchagent_e2e.sh; fi

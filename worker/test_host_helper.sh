@@ -71,6 +71,9 @@ check "status says running" 'helper status | grep -q "helper: running"'
 wait_for 5 test -s "$H/host.json"
 check "host.json written at start" 'has "$H/host.json" "\"platform\""'
 check "host.json is one JSON object" 'head -c 1 "$H/host.json" | grep -q "{" && tail -c 2 "$H/host.json" | grep -q "}"'
+# BUG-2 (GPU sharing): this host's name and IPv4 addresses (never loopback), as JSON the app can read
+check "host.json names this host" 'has "$H/host.json" "\"hostname\": " && has "$H/host.json" "\"addresses\": \\["'
+check "host.json addresses are dotted quads, no loopback" '! grep -q "\"addresses\": \[[^]]*127\." "$H/host.json" && sed -n "s/.*\"addresses\": \[\([^]]*\)\].*/\1/p" "$H/host.json" | grep -Eq "^(\"[0-9]+(\.[0-9]+){3}\"(,\"[0-9]+(\.[0-9]+){3}\")*)?$"'
 a1=$(cat "$H/alive"); sleep 1.3; a2=$(cat "$H/alive")
 check "heartbeat is epoch seconds and advances" '[ "$a2" -gt 1700000000 ] && [ "$a2" -ge "$a1" ]'
 
@@ -329,6 +332,65 @@ check "mode: an unknown mode is ignored, never passed on" \
 helper stop >/dev/null
 unset HELPER_DICTATE_SH
 
+# --- P8 G2-S1: on macOS the helper runs worker/dictate-install-mac.sh with the Mac step lists and labels ---
+# Both installers are recorders at their real paths in the scratch repo (no HELPER_DICTATE_SH), so this checks the
+# platform switch itself. SETUP_UNAME_S pretends to be Darwin/Linux; nothing Mac-specific runs.
+for which in dictate-install.sh dictate-install-mac.sh; do
+  cat > "$T/repo/worker/$which" <<EOF
+#!/bin/sh
+[ "\${1:-}" = status ] && { echo '{"installed": false, "by": "$which"}'; exit 0; }
+echo "$which \$3 \$2|pane=\${DICTATE_SETTINGS_PANE-<unset>}|chords=\${DICTATE_CHORD_DICTATE-<unset>}/\${DICTATE_CHORD_TRANSLATE-<unset>}" >> "\${FAKE_DICTATE_CALLS:?}"
+exit 0
+EOF
+  chmod +x "$T/repo/worker/$which"
+done
+: > "$FAKE_DICTATE_CALLS"
+SETUP_UNAME_S=Darwin helper start >/dev/null
+wait_for 5 test -s "$H/alive"
+wait_for 5 has "$H/dictate.json" '"by": "dictate-install-mac.sh"'
+check "darwin: dictate.json comes from the Mac installer" 'has "$H/dictate.json" "\"by\": \"dictate-install-mac.sh\""' "$(cat "$H/dictate.json" 2>/dev/null)"
+request mac-enable-01 '{"id":"mac-enable-01","action":"dictate_enable","autostart":true}'
+wait_for 10 done_any mac-enable-01
+check "darwin: enable runs the Mac steps in order" \
+  '[ "$(grep -o "\"key\": \"[a-z_]*\"" "$H/status/mac-enable-01.json" | sed "s/\"key\": \"//; s/\"//" | tr "\n" " ")" = "toolchain build app shortcuts autostart start permission " ]' \
+  "$(cat "$H/status/mac-enable-01.json" 2>/dev/null)"
+check "darwin: the Mac labels (Command Line Tools, Build, Launch at login, Permissions)" \
+  'has "$H/status/mac-enable-01.json" "\"key\": \"toolchain\", \"label\": \"Command Line Tools\"" && has "$H/status/mac-enable-01.json" "\"key\": \"build\", \"label\": \"Build\"" && has "$H/status/mac-enable-01.json" "\"key\": \"autostart\", \"label\": \"Launch at login\"" && has "$H/status/mac-enable-01.json" "\"key\": \"permission\", \"label\": \"Permissions\""'
+check "darwin: every step went to dictate-install-mac.sh, none to the Linux installer" \
+  'has "$FAKE_DICTATE_CALLS" "^dictate-install-mac.sh toolchain enable|" && has "$FAKE_DICTATE_CALLS" "^dictate-install-mac.sh permission enable|" && ! has "$FAKE_DICTATE_CALLS" "^dictate-install.sh "' \
+  "$(cat "$FAKE_DICTATE_CALLS")"
+for a in "dictate_turn_off:stop shortcuts autostart " "dictate_uninstall:stop app shortcuts autostart settings " \
+         "dictate_shortcuts:shortcuts " "dictate_autostart:autostart " "dictate_open:open_app " "dictate_open_settings:open "; do
+  act=${a%%:*}; want=${a#*:}; id="mac-$(echo "$act" | tr _ -)-1"
+  request "$id" "{\"id\":\"$id\",\"action\":\"$act\",\"autostart\":false,\"shortcuts\":{\"dictate\":\"Ctrl+Alt+K\",\"translate\":\"Fn\"}}"
+  wait_for 10 done_any "$id"
+  check "darwin: $act steps are '$want'" \
+    '[ "$(grep -o "\"key\": \"[a-z_]*\"" "$H/status/$id.json" | sed "s/\"key\": \"//; s/\"//" | tr "\n" " ")" = "$want" ]' "$(cat "$H/status/$id.json" 2>/dev/null)"
+done
+check "darwin: open_settings is labelled Privacy & Security" 'has "$H/status/mac-dictate-open-settings-1.json" "\"key\": \"open\", \"label\": \"Privacy & Security\""'
+check "darwin: a Mac pair (single key included) reaches the installer as environment" \
+  'has "$FAKE_DICTATE_CALLS" "^dictate-install-mac.sh shortcuts set_shortcuts|pane=|chords=Ctrl+Alt+K/Fn$"' "$(cat "$FAKE_DICTATE_CALLS")"
+: > "$FAKE_DICTATE_CALLS"
+request mac-pane-0001 '{"id":"mac-pane-0001","action":"dictate_open_settings","pane":"accessibility"}'
+wait_for 10 done_any mac-pane-0001; sleep 0.5                      # one action at a time
+request mac-pane-0002 '{"id":"mac-pane-0002","action":"dictate_open_settings","pane":"camera;touch '"$T"'/pwned-pane"}'
+wait_for 10 done_any mac-pane-0002
+check "darwin: a pane from the fixed list rides through as DICTATE_SETTINGS_PANE" \
+  'has "$FAKE_DICTATE_CALLS" "^dictate-install-mac.sh open open_settings|pane=accessibility|"' "$(cat "$FAKE_DICTATE_CALLS")"
+check "darwin: any other pane is dropped (empty), never run" \
+  'status_is mac-pane-0002 done && [ ! -e "$T/pwned-pane" ] && [ "$(grep -c "|pane=|" "$FAKE_DICTATE_CALLS")" = 1 ]' "$(cat "$FAKE_DICTATE_CALLS") $(cat "$H/status/mac-pane-0002.json" 2>/dev/null)"
+helper stop >/dev/null
+: > "$FAKE_DICTATE_CALLS"
+SETUP_UNAME_S=Linux helper start >/dev/null
+wait_for 5 test -s "$H/alive"
+request lin-enable-01 '{"id":"lin-enable-01","action":"dictate_enable"}'
+wait_for 10 done_any lin-enable-01
+check "linux: the Linux installer and its seven steps, labels unchanged" \
+  '[ "$(grep -o "\"key\": \"[a-z_]*\"" "$H/status/lin-enable-01.json" | sed "s/\"key\": \"//; s/\"//" | tr "\n" " ")" = "packages permission app menu_entry shortcuts autostart start " ] && has "$H/status/lin-enable-01.json" "\"key\": \"permission\", \"label\": \"Keyboard access\"" && has "$H/status/lin-enable-01.json" "\"key\": \"autostart\", \"label\": \"Autostart\"" && ! has "$FAKE_DICTATE_CALLS" "dictate-install-mac.sh"' \
+  "$(cat "$H/status/lin-enable-01.json" 2>/dev/null) $(cat "$FAKE_DICTATE_CALLS")"
+helper stop >/dev/null
+rm -f "$T/repo/worker/dictate-install.sh" "$T/repo/worker/dictate-install-mac.sh"
+
 # --- G2-S0: one helper only (a LaunchAgent's `run` next to an ad-hoc `start`, or a lost pidfile) ---
 # launchd restarts the agent only after a crash, so every refusal must exit 0 and leave the live helper alone.
 setup_repo
@@ -448,6 +510,10 @@ if [ "${HELPER_TEST_SKIP_DICTATE:-}" = 1 ]; then
   echo "dictate-install: SKIPPED (HELPER_TEST_SKIP_DICTATE=1 — Linux-only, run on the laptop)"
 elif ! sh "$(dirname "$SRC")/test_dictate_install.sh"; then
   echo "dictate-install: FAILED (see above)"; SUITES_OK=0
+fi
+# P8 G2-S1: the macOS dictation installer (real plutil/osascript, so macOS only; it says SKIPPED elsewhere)
+if ! sh "$(dirname "$SRC")/test_dictate_install_mac.sh"; then
+  echo "dictate-install-mac: FAILED (see above)"; SUITES_OK=0
 fi
 # G2-S0: the helper's installer (scripts/install-helper-service.sh: systemd / XDG / the macOS LaunchAgent, all stubbed)
 if ! sh "$(dirname "$SRC")/../scripts/test_install_helper_service.sh"; then

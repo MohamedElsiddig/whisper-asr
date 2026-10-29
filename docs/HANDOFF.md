@@ -2192,6 +2192,23 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 
 ## Ready for laptop verification
 
+### RV-MT — text-to-speech (Paradee EN + LFM3 AR) → laptop — DRAFT (2026-10-30, commit <pending: after QA + review + push>)
+What: Wyoming TTS listeners, `/api/tts/*`, `/v1/audio/speech`, the `tts-paradee` companion (new compose service +
+`tts-models` volume). The Mac proved it with fakes plus the real Paradee model in throwaway containers; LFM3 only
+with fakes (needs the CUDA worker with `/tts/*`, built by B — deploy the worker first if it is not live).
+Deploy: `git pull`; `docker compose up -d --build app` (also builds and starts `tts-paradee`; keep the
+`COMPOSE_FILE` Wyoming override from RV-1); the CUDA worker per its README if `/tts/models` 404s.
+Check: `bash qa/laptop/verify-mt.sh` (+ `QA_PASSWORD=…`; `DOWNLOAD_LFM3=1` to fetch LFM3 Q8_0, 2.42 GB, if it is
+not on the worker). Expected: `tts-paradee publishes no port`, `root filesystem read-only`, Paradee `downloaded +
+verified`, two listeners `listening`, `info … voices=4` / `voices=2`, every voice `audio_sec>0` with `max_chunk<=4096`,
+`long text`, `over the cap: error=text_too_long`, row Test ×2, sample + `cache hit`, `/v1/audio/speech wav`,
+`delete guard: code=model_in_use`, `sentinel lines=0` for app / companion / worker, `RESULT PASS`. Then from Home
+Assistant (192.168.1.60): add a Wyoming entry to `192.168.1.50:10314` (allowlist the HA box), pick a voice, speak a
+reply; the script removes its own listeners (QA MT EN :10318, QA MT AR :10319) in its trap.
+Needs: deploy window (the app restarts once); for Arabic the CUDA worker with LFM3.
+Rollback: `git checkout <previous sha>`, `docker compose up -d --build app`, `docker compose rm -sf tts-paradee`
+(the `tts-models` volume can stay).
+
 ### RV-GS6 — Linux dictation core parity (GS-6) → laptop **L10** can start (2026-10-30)
 - Built on the Mac (`dictate/linux/dictate_core.py`, `whisper-dictate`, `dictate.sh`, `worker/dictate-install.sh`):
   clean-up client (CLEANUP/STYLE/TIMEOUT, As spoken, Retry clean-up, paste as spoken on failure), client echo
@@ -2255,6 +2272,53 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 (6) dictation clients' APP_URL. Build everything now so it moves unchanged.
 
 ## Mac results
+
+### G2-S1 — Mac dictation installer driven from the console (2026-10-30, BUILT; live helper restarted)
+- `worker/dictate-install-mac.sh` (same CLI as Linux): enable / turn_off / uninstall / set_shortcuts / set_autostart /
+  open / open_settings(pane); rebuild only when the source hash differs (TCC grants kept); never quits/launches the
+  app except explicit actions; shortcuts.json merged (keeps foreign keys, single keys), status reports what the app
+  really registers (JXA port of Chord.parse/refusals/59e); Launch at login LaunchAgent written, not loaded; signing
+  pre-check + 60 s codesign deadline with an "Always Allow (not Allow)" message; GET /api/dictate gains build,
+  launch_at_login, toolchain, permissions (incl. input_monitoring), cleanup; API darwin chord rules; action ids
+  always sort newest-last (same-millisecond ULID bug fixed).
+- Checks: make test 2196 passed; Mac installer 182/0 + QA 30/0; helper suites green (one known launcher-rehearsal
+  timing flake under load); QA PASS; code-reviewer committable ×2.
+- **Owner check needed:** one real Enable from the console — whether a keychain "codesign wants to use key" dialog
+  appears (answer **Always Allow**).
+
+### MT — text-to-speech, app side (2026-10-30, BUILT, awaiting QA + review; not committed)
+- **What:** Wyoming TTS listeners (`Speak EN` Paradee, `Speak AR` LFM3-Audio) in the MW2 table, `/api/tts/*`
+  (voice-model rows, download/cancel/remove with the in-use guard, sample), `/v1/audio/speech`, and the
+  `tts-paradee` companion. Contract: docs/API-CONTRACT.md → "Text-to-speech". No UI (design #60 is approved; the
+  UI is a later stage). Worker side (`/tts/*`, `worker_client` tts_* + `tts_lfm3.py`) is backend-dev B's.
+- **New (app):** `tts.py` (engine Protocol, splitter, voice resolution, WAV, sample sentences), `wyoming_tts.py`
+  (TtsListenerServer), `tts_paradee.py` (ParadeeEngine → companion), `voice_models.py` (pinned registry,
+  downloader, rows/actions), `tts_api.py`. **Changed:** `wyoming_server.py` (BaseListenerServer extracted;
+  `ListenerServer = SttListenerServer`), `wyoming.py` (`tts_info_data`, `error_data(kind="tts")`, codes
+  `text_too_long` / `no_vram` / `engine_unavailable`), `utterance.py` (ENGINE_CODES), `wyoming_listeners.py` (tts
+  validation: model from the engine, engine voices, lfm3 ⇒ ar; manager picks the server class; `engine_state`;
+  TTS Test + test.wav), `wyoming_api.py`, `config.py`, `services.py`, `main.py`.
+- **New (companion):** `tts/paradee/` (Dockerfile python:3.12-slim multi-stage, `runtime` + `test` targets,
+  pinned deps, Paradee @ `aae3cc4…`, `en_core_web_sm-3.8.0` by URL + sha256; `server.py`; tests). Compose service
+  `tts-paradee` (no ports, read-only, exec tmpfs /tmp, cap_drop ALL), volume `tts-models` (app rw at /tts-models,
+  companion ro). `make test` also builds + runs the companion's tests.
+- **Measured on the Mac (throwaway containers, internal network, nothing published):** the app's downloader fetched
+  the pinned Paradee files from Hugging Face in 3.7 s and both sha256 matched; companion autoload + G2P warm
+  ~1.6 s; the sample sentence ~50 ms per voice for ~4.6 s of audio; 1,679 chars → 5 parts, first audio 197 ms,
+  102.5 s of audio in 963 ms; chunks ≤ 4096; the companion log had 0 text lines. Image `tts-paradee` 877,518,343
+  bytes (`docker image inspect`; site-packages 403 MB).
+- **Owner defaults (each easy to change):** (1) Paradee in an always-on companion `tts-paradee` (compose service;
+  `TTS_PARADEE_URL`); (2) the Arabic sample sentence `tts.SAMPLE["ar"]`; (3) `/v1/audio/speech` ships
+  (`tts_api.build_speech_routers`, drop the include in `main.py` to remove); (4) refuse > 5000 chars
+  (`TTS_MAX_CHARS`); (5) force-remove stops the model's listeners and leaves them disabled
+  (`VoiceModels.delete`); (6) no port 10200 — Speak EN :10314 / Speak AR :10316 (`wyoming_listeners.PRESETS`;
+  10200/10201 stay reserved); (7) the HA copy text says to replace the Pi's Paradee entry (UI stage, #60a); (8) TTS
+  never evicts LM Studio (`tts_lfm3`: a 507 is `no_vram` at once, no GpuShare retry).
+- **Changed MW2 tests (intended behaviour change, 3 assertions):** a tts row's `model` is now the engine's
+  (`test_create_tts_row_defaults_dictionary_off`), the tts presets are `available` and a tts listener binds
+  (`test_overview_when_empty`, `test_self_test_409s`).
+- **LAPTOP REQUIRED:** RV-MT below (Paradee on the laptop's CPU, LFM3 through the CUDA worker, HA Pi as a real
+  client).
 
 ### MW2 — P10 S2: Wyoming listeners managed by the app (2026-10-30, BUILT, awaiting QA + review; not committed)
 - **New:** `app/src/whisper_app/wyoming_listeners.py` (ListenerStore + validation codes, WyomingManager: one lock,

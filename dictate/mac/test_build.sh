@@ -59,5 +59,51 @@ ok "signed differently → rebuilt" '! SIGN=0123456789abcdef0123456789abcdef0123
 ok "an unknown identity name is an error" '! SIGN="No Such Identity" build && grep -q "no codesigning identity named" "$T/out"'
 ok "unknown arguments are refused" '! build --nope && grep -q "unknown argument" "$T/out"'
 
+# G2-S1 fix round: --print-sign-id (the console installer's pre-check signs with exactly this identity) and the
+# codesign deadline. A stub `security` lists sample identities (no keychain is read); a codesign wrapper reports a
+# certificate leaf for bundles carrying Contents/Resources/fake-leaf and can hang like an unanswered keychain dialog.
+echo "build.sh (signing identity, deadline)"
+cat > "$T/bin/security" <<'EOF'
+#!/bin/sh
+cat "$STUB_IDS" 2>/dev/null
+echo "     n valid identities found"
+EOF
+mkdir -p "$T/cs"
+cat > "$T/cs/codesign" <<'EOF'
+#!/bin/sh
+last=""; for a in "$@"; do last="$a"; done
+if [ "$1" = -d ] && [ "$2" = -r- ] && [ -f "$last/Contents/Resources/fake-leaf" ]; then
+  echo "designated => identifier \"local.whisper-asr.dictate\" and certificate leaf = H\"$(cat "$last/Contents/Resources/fake-leaf")\""
+  exit 0
+fi
+if [ "$1" = -s ] && [ -f "$STUB_HANG" ]; then exec sleep 30; fi
+exec /usr/bin/codesign "$@"
+EOF
+chmod +x "$T/bin/security" "$T/cs/codesign"
+A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+ids() { : > "$T/ids"; for h in "$@"; do echo "  1) $(echo "$h" | tr a-f A-F) \"Whisper Dictate Local\"" >> "$T/ids"; done; }
+sid() {  # [SIGN] -> what --print-sign-id prints (stdout only); stderr in $T/err
+  STUB_IDS="$T/ids" DICTATE_SECURITY="$T/bin/security" DICTATE_SIGN_ID="${SIGN:-}" DICTATE_APPS_DIR="$T/Applications" \
+    PATH="$T/cs:$PATH" bash "$T/mac/build.sh" --print-sign-id 2> "$T/err"
+}
+ids; ok "--print-sign-id: no identity -> - (ad-hoc), no swiftc" '[[ "$(sid)" == - ]] && [[ $(calls) -eq 0 ]]'
+ids "$A"; ok "--print-sign-id: one identity -> its SHA-1 (lower case), no warning" '[[ "$(sid)" == "$A" ]] && ! grep -q WARNING "$T/err"'
+ids "$B" "$A"; ok "--print-sign-id: several of that name -> the first, with the duplicate warning" '[[ "$(sid)" == "$A" ]] && grep -q "WARNING 2 identities are named" "$T/err"'
+mkdir -p "$T/Applications/Whisper Dictate.app/Contents/Resources"; echo "$B" > "$T/Applications/Whisper Dictate.app/Contents/Resources/fake-leaf"
+ok "--print-sign-id: several -> the one the installed app carries (same rule as a build)" '[[ "$(sid)" == "$B" ]] && grep -q "using $B" "$T/err"'
+rm -rf "$T/Applications"
+ok "--print-sign-id: DICTATE_SIGN_ID=- -> -" '[[ "$(SIGN=- sid)" == - ]]'
+ok "--print-sign-id: DICTATE_SIGN_ID=<SHA-1> -> that SHA-1, lower case" '[[ "$(SIGN=$(echo $B | tr a-f A-F) sid)" == "$B" ]]'
+ok "--print-sign-id: an unknown identity name fails like a build would" '! SIGN="No Such Identity" sid >/dev/null && grep -q "no codesigning identity named" "$T/err"'
+
+touch "$T/hang"; echo "// deadline" >> "$T/mac/Sources/DictateCore/Log.swift"
+start=$(date +%s)
+ok "a codesign that waits on the keychain past DICTATE_SIGN_DEADLINE_SEC fails the build with the one-time fix" \
+  '! STUB_HANG="$T/hang" DICTATE_SIGN_DEADLINE_SEC=1 PATH="$T/cs:$PATH" build && [[ "$(grep -v "^[[:space:]]*$" "$T/out" | tail -n 1)" == *"codesign waited 1s for the keychain"*"choose Always Allow (not Allow)"* ]]'
+ok "…within seconds, not forever" '[[ $(( $(date +%s) - start )) -lt 25 ]]'
+rm -f "$T/hang"
+ok "with the deadline set and an answering keychain the build signs normally" 'DICTATE_SIGN_DEADLINE_SEC=5 build && codesign --verify --strict "$APP"'
+ok "a bad DICTATE_SIGN_DEADLINE_SEC is refused" '! DICTATE_SIGN_DEADLINE_SEC=soon build --force && grep -q "must be a number of seconds" "$T/out"'
+
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

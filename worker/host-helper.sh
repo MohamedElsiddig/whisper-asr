@@ -9,12 +9,14 @@
 #   requests/<id>.json  {"id": "<id>", "action": "<action>", "reuse_env": true|false, "target": "<id>"}
 #                       and, for the dictation actions (change 42i): "app_url", "shortcuts": {"dictate",
 #                       "translate"}, "autostart", "remove_settings" and, for enable/set_shortcuts, "mode"
-#                       ("hold"|"toggle": who owns the two shortcut chords — design #48 C2)
+#                       ("hold"|"toggle": who owns the two shortcut chords — design #48 C2) and, for
+#                       open_settings on macOS, "pane" ("microphone"|"accessibility"|"input_monitoring")
 #   status/<id>.json    {id, action, status, steps: [{key, label, status}], error, started_at, finished_at}
 #   logs/<id>.log       the action's output (the app shows its tail)
 #   host.json           the detect result (at start and after every action);  alive: heartbeat, epoch seconds
 #   dictate.json        change 42i: the installed/running/chords/autostart state of Whisper Dictate (at start,
 #                       after every action and on every poll) — worker/dictate-install.sh derives it
+#                       (worker/dictate-install-mac.sh on macOS: P8 G2-S1, its own step lists and labels below)
 # Only the allowlisted actions run: detect setup start stop uninstall cancel start_gpu and the seven dictation
 # actions dictate_enable dictate_turn_off dictate_uninstall dictate_shortcuts dictate_autostart dictate_open
 # dictate_open_settings (the card's Open Keyboard Settings fallback).
@@ -37,7 +39,11 @@ LOGS="$H/logs"
 PIDF="$RUN/helper.pid"
 LOCK="$RUN/helper.lock"   # G2-S0: a symlink whose target is the owning pid (ln -s is atomic: one helper only)
 SETUP="${HELPER_SETUP_SH:-$ROOT/worker/setup.sh}"
-DICTATE="${HELPER_DICTATE_SH:-$ROOT/worker/dictate-install.sh}"
+HOST_OS=${SETUP_UNAME_S:-$(uname -s)}
+# P8 G2-S1: the Mac has its own installer (same CLI, step loop and status shape); the Linux one is never run there.
+if [ -n "${HELPER_DICTATE_SH:-}" ]; then DICTATE=$HELPER_DICTATE_SH
+elif [ "$HOST_OS" = Darwin ]; then DICTATE="$ROOT/worker/dictate-install-mac.sh"
+else DICTATE="$ROOT/worker/dictate-install.sh"; fi
 POLL="${HELPER_POLL_SEC:-1}"
 KEEP=30
 MAX_REQ_BYTES=4096
@@ -186,16 +192,38 @@ detect() {
     [ -n "$name" ] && gpu="{\"vendor\": \"nvidia\", \"name\": $(jstr "$name"), \"docker_gpu\": $(jbool $dg)}"
   fi
 
+  # BUG-2 (GPU sharing): this host's own name and IPv4 addresses, so the app can tell that a worker registered by
+  # its LAN name/IP is on this machine (gpu_share.domain_for). Loopback is left out; only dotted quads are kept.
+  hn=$(hostname 2>/dev/null)
+  case "$uname_s" in
+    Darwin) ips=$(ifconfig 2>/dev/null | awk '/inet /{print $2}') ;;
+    Linux) ips=$(ip -4 -o addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1)
+           [ -n "$ips" ] || ips=$(hostname -I 2>/dev/null) ;;
+    *) ips="" ;;
+  esac
+  addrs=""
+  for _ip in $ips; do
+    case "$_ip" in 127.*|*[!0-9.]*) ;; *.*.*.*) addrs="$addrs${addrs:+,}\"$_ip\"" ;; esac
+  done
+
   put "$H/host.json" "{\"platform\": $(jstr "$platform"), \"os\": $(jstr "$os"), \"chip\": $(jstr "$chip"), \
 \"memory_bytes\": $mem, \"lmstudio\": {\"found\": $(jbool $lms), \"path\": $(if [ $lms = 1 ]; then jstr "$root"; else printf null; fi)}, \
 \"models_root\": $(jstr "$root"), \"models_present\": [$present], \"existing_env\": $existing, \
 \"app_env\": {\"path\": $(jstr "$(info_val app_env)"), \"exists\": $(jbool "$(info_val app_env_exists)"), \"ok\": $(jbool "$(info_val app_env_ok)")}, \
 \"env\": $(jstr "$(info_val env)"), \"mode\": $(jstr "$(info_val mode)"), \"worker_running\": $(jbool "$(info_val worker_running)"), \
-\"apple_silicon\": $(jbool "$(info_val apple_silicon)"), \"gpu\": $gpu, \"detected_at\": \"$(now_iso)\"}"
+\"apple_silicon\": $(jbool "$(info_val apple_silicon)"), \"gpu\": $gpu, \
+\"hostname\": $(jstr "$hn"), \"addresses\": [$addrs], \"detected_at\": \"$(now_iso)\"}"
 }
 
 # --- one action (runs in the background; writes its own status file) ---
 label() {
+  if [ "$HOST_OS" = Darwin ]; then        # P8 G2-S1: the Mac card's words (host.py MAC_LABELS)
+    case "$1" in
+      toolchain) echo "Command Line Tools"; return ;; build) echo "Build"; return ;;
+      permission) echo "Permissions"; return ;; autostart) echo "Launch at login"; return ;;
+      open) echo "Privacy & Security"; return ;;
+    esac
+  fi
   case "$1" in
     check_python) echo "Checking Python" ;; create_env) echo "Creating environment" ;;
     install) echo "Installing mlx-whisper" ;; start_worker) echo "Starting worker" ;;
@@ -213,6 +241,14 @@ label() {
 }
 
 steps_for() {
+  if [ "$HOST_OS" = Darwin ]; then        # P8 G2-S1: worker/dictate-install-mac.sh (host.py MAC_STEPS)
+    case "$1" in
+      dictate_enable) echo "toolchain build app shortcuts autostart start permission"; return ;;
+      dictate_turn_off) echo "stop shortcuts autostart"; return ;;
+      dictate_uninstall) echo "stop app shortcuts autostart settings"; return ;;
+      dictate_shortcuts) echo "shortcuts"; return ;;
+    esac
+  fi
   case "$1" in
     setup) echo "check_python create_env install start_worker" ;;
     start) echo "start_worker" ;; stop) echo "stop_worker" ;; uninstall) echo "stop_worker remove_env" ;;
@@ -251,7 +287,7 @@ step_cmd() {  # step reuse
     # installer can tell "no pair" (keep the installed one) from "an empty pair" (refuse it).
     _step=$1
     set -- "DICTATE_APP_URL=$D_APP_URL" "DICTATE_AUTOSTART=$D_AUTOSTART" \
-      "DICTATE_REMOVE_SETTINGS=$D_REMOVE_SETTINGS" "DICTATE_SHORTCUT_MODE=$D_MODE"
+      "DICTATE_REMOVE_SETTINGS=$D_REMOVE_SETTINGS" "DICTATE_SHORTCUT_MODE=$D_MODE" "DICTATE_SETTINGS_PANE=$D_PANE"
     if [ "$D_CHORDS" = 1 ]; then
       set -- "$@" "DICTATE_CHORD_DICTATE=$D_CHORD_D" "DICTATE_CHORD_TRANSLATE=$D_CHORD_T"
     fi
@@ -324,7 +360,7 @@ cleanup() {  # created: remove a .worker-env/ that this setup created (cancel or
 # --- requests ---
 CUR_PID=""; CUR_ID=""
 # change 42i: the dictation payload of the action this process runs (set in the _action branch)
-D_APP_URL=""; D_CHORD_D=""; D_CHORD_T=""; D_AUTOSTART=1; D_REMOVE_SETTINGS=0; D_MODE=""; D_CHORDS=0
+D_APP_URL=""; D_CHORD_D=""; D_CHORD_T=""; D_AUTOSTART=1; D_REMOVE_SETTINGS=0; D_MODE=""; D_CHORDS=0; D_PANE=""
 
 reject() {  # id action error
   A_ID=$1; A_ACTION=$2; A_STATUS=failed; A_ERROR=$3; A_STEPS=""; A_STARTED=$(now_iso); A_FINISHED=$A_STARTED
@@ -371,7 +407,7 @@ handle() {  # file pass(cancel|other)
   if [ -n "$CUR_ID" ]; then reject "$id" "$action" "another action is running"; return; fi
   reuse=0
   printf '%s' "$body" | grep -q '"reuse_env"[[:space:]]*:[[:space:]]*true' && reuse=1
-  d_app=""; d_chord_d=""; d_chord_t=""; d_auto=1; d_remove=0; d_mode=""; d_chords=0
+  d_app=""; d_chord_d=""; d_chord_t=""; d_auto=1; d_remove=0; d_mode=""; d_chords=0; d_pane=""
   if [ -n "$(dictate_mode "$action")" ]; then
     d_app=$(vfield app_url)
     d_chord_d=$(vfield dictate)
@@ -385,11 +421,13 @@ handle() {  # file pass(cancel|other)
     # design #48 C2: who owns the chords. Only the two fixed words are accepted; anything else (a hand-written
     # request) is ignored, exactly like the installer ignores it, so the state file keeps what it had.
     case "$(vfield mode)" in hold|toggle) d_mode=$(vfield mode) ;; *) d_mode="" ;; esac
+    # P8 G2-S1 (macOS): which Privacy & Security pane open_settings opens — three fixed words, else none
+    case "$(vfield pane)" in microphone|accessibility|input_monitoring) d_pane=$(vfield pane) ;; *) d_pane="" ;; esac
   fi
   A_ID=$id; A_ACTION=$action; A_STATUS=running; A_ERROR=""; A_STARTED=$(now_iso); A_FINISHED=""; A_STEPS=""
   for k in $(steps_for "$action"); do A_STEPS="$A_STEPS $k=pending"; done
   write_action
-  sh "$SELF" _action "$id" "$action" "$reuse" "$d_app" "$d_chord_d" "$d_chord_t" "$d_auto" "$d_remove" "$d_mode" "$d_chords" &
+  sh "$SELF" _action "$id" "$action" "$reuse" "$d_app" "$d_chord_d" "$d_chord_t" "$d_auto" "$d_remove" "$d_mode" "$d_chords" "$d_pane" &
   CUR_PID=$!; CUR_ID=$id
   log "started $id: $action (pid $CUR_PID)"
 }
@@ -534,7 +572,7 @@ case "${1:-}" in
   _action)
     valid_id "${2:-}" && allowed "${3:-}" || exit 2
     D_APP_URL=${5:-}; D_CHORD_D=${6:-}; D_CHORD_T=${7:-}; D_AUTOSTART=${8:-1}; D_REMOVE_SETTINGS=${9:-0}
-    D_MODE=${10:-}; D_CHORDS=${11:-0}
+    D_MODE=${10:-}; D_CHORDS=${11:-0}; D_PANE=${12:-}
     run_action "$2" "$3" "${4:-0}" ;;
   *)
     echo "usage: $0 start|stop|status|run"; exit 2 ;;

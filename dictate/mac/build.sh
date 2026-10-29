@@ -9,22 +9,29 @@
 # Installs nothing and never launches the app (install.sh copies it to ~/Applications).
 #   dictate/mac/build.sh [--out <dir>] [--force]   skipped when the bundle's sealed source hash is current
 #   dictate/mac/build.sh --print-hash              the source hash (install.sh / the installer compare it)
+#   dictate/mac/build.sh --print-sign-id           the identity a build would sign with ("-" = ad-hoc), by the same
+#                                                  pick rule (worker/dictate-install-mac.sh tests exactly that key)
 # Env: DICTATE_SIGN_ID (a SHA-1 or identity name; "-" forces ad-hoc; default the "Whisper Dictate Local" identity,
 #      pinned by SHA-1 — with several of that name, the one the installed app carries), DICTATE_SWIFTC (default
-#      swiftc), DICTATE_ICONUTIL (default /usr/bin/iconutil), DICTATE_APPS_DIR (where the installed app is looked up).
+#      swiftc), DICTATE_ICONUTIL (default /usr/bin/iconutil), DICTATE_APPS_DIR (where the installed app is looked up),
+#      DICTATE_SECURITY (default security; tests stub it), DICTATE_SIGN_DEADLINE_SEC (unset = no limit; the console
+#      installer sets it: a codesign still waiting on an unanswered keychain dialog after that many seconds is
+#      stopped and the build fails with the one-time fix instead of hanging the helper's action).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="$HERE/build.noindex/app"
 FORCE=0
 PRINT_HASH=0
+PRINT_SIGN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --force) FORCE=1; shift ;;
     --print-hash) PRINT_HASH=1; shift ;;
+    --print-sign-id) PRINT_SIGN=1; shift ;;
     --out) [[ -n "${2:-}" ]] || { echo "build: --out needs a directory" >&2; exit 2; }
            mkdir -p "$2"; OUT="$(cd "$2" && pwd)"; shift 2 ;;
-    *) echo "build: unknown argument $1 (use --out <dir>, --force, --print-hash)" >&2; exit 2 ;;
+    *) echo "build: unknown argument $1 (use --out <dir>, --force, --print-hash, --print-sign-id)" >&2; exit 2 ;;
   esac
 done
 
@@ -51,7 +58,8 @@ leaf() { { codesign -d -r- "$1" 2>/dev/null || true; } | sed -n 's/.*certificate
 
 # The signing identity, pinned by its SHA-1 (codesign refuses an ambiguous name). SIGN_ID "-" = ad-hoc;
 # WANT_LEAF = the certificate hash the bundle must carry ("" for ad-hoc).
-identities() { security find-identity -p codesigning 2>/dev/null | awk -v n="\"$1\"" 'index($0, n) {print tolower($2)}' | sort -u; }
+SECURITY="${DICTATE_SECURITY:-security}"
+identities() { "$SECURITY" find-identity -p codesigning 2>/dev/null | awk -v n="\"$1\"" 'index($0, n) {print tolower($2)}' | sort -u; }
 SIGN_NOTE=""
 if [[ "${DICTATE_SIGN_ID:-}" == "-" ]]; then
   SIGN_ID=-; SIGN_NOTE="ad-hoc signing (DICTATE_SIGN_ID=-)"
@@ -78,6 +86,7 @@ else
   fi
 fi
 WANT_LEAF=""; [[ "$SIGN_ID" != "-" ]] && WANT_LEAF="$SIGN_ID"
+if [[ $PRINT_SIGN == 1 ]]; then echo "$SIGN_ID"; exit 0; fi
 
 # Up to date = same sources AND signed the way this build would sign it (an ad-hoc bundle is re-signed once the
 # identity exists; a different certificate is rebuilt), like the helper launcher's install_launcher.
@@ -147,7 +156,26 @@ plutil -insert 'com\.apple\.security\.device\.audio-input' -bool true "$ENT"
 plutil -lint "$ENT" >/dev/null
 
 if [[ "$SIGN_NOTE" == WARNING* ]]; then echo "build: $SIGN_NOTE" >&2; else echo "build: $SIGN_NOTE"; fi
-codesign -s "$SIGN_ID" --force --options runtime --entitlements "$ENT" --identifier "$BUNDLE_ID" "$APP"
+# From the console (DICTATE_SIGN_DEADLINE_SEC set), a keychain dialog nobody answers must not hang the build forever.
+# "Allow" only covers one signature — the installer's pre-check may already have used it — so the fix is "Always Allow".
+sign_app() {
+  local deadline="${DICTATE_SIGN_DEADLINE_SEC:-}"
+  if [[ -z "$deadline" ]]; then codesign "$@"; return; fi
+  [[ "$deadline" =~ ^[0-9]+$ ]] || { echo "build: DICTATE_SIGN_DEADLINE_SEC must be a number of seconds" >&2; return 2; }
+  codesign "$@" &
+  local pid=$! ticks=0 rc=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [[ $ticks -ge $((deadline * 4)) ]]; then
+      kill -TERM "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+      echo "build: codesign waited ${deadline}s for the keychain — signing needs a one-time approval: run make dictate once in Terminal and choose Always Allow (not Allow) for the Whisper Dictate Local key" >&2
+      return 124
+    fi
+    sleep 0.25; ticks=$((ticks + 1))
+  done
+  wait "$pid" || rc=$?
+  return $rc
+}
+sign_app -s "$SIGN_ID" --force --options runtime --entitlements "$ENT" --identifier "$BUNDLE_ID" "$APP"
 codesign --verify --strict "$APP"
 rm -rf "$WORK"
 
