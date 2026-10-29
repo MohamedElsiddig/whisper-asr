@@ -4,7 +4,10 @@ import json
 import logging
 import os
 import shutil
+import wave
 from datetime import datetime, timezone
+
+import numpy as np
 
 from .audio import EXT_MIME, DecodeError, pick_extension, probe_channels, probe_duration
 from .auth import AccessGuard
@@ -22,7 +25,8 @@ from .history import CLEARING_MESSAGE, HistoryClear
 from .host import HostHelper
 from .ids import ulid
 from .imports import DISABLED_MESSAGE, MAX_CONCURRENT, FetchManager, LinkError
-from .jobs import JobStore, MarksInvalid, TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, parse_marks, remove_file
+from .jobs import (SOURCE_HOMEASSISTANT, JobStore, MarksInvalid, TASK_TRANSCRIBE, TASK_TRANSLATE, TASKS, parse_marks,
+                   remove_file)
 from .live import LiveManager
 from .models import (DEFAULT_MODEL, DISPLAY, TRANSLATE_MODEL, ModelInvalid, check_model, for_task,
                      models_capable, translate_missing, worker_id_for)
@@ -32,9 +36,12 @@ from .runner import JobRunner
 from .search import SearchIndex
 from .text_models import BUILTIN_NO_BLOCK, BUILTIN_OFFLINE, TextModelService
 from .uploads import ParsedUpload, UploadError, check_free_space, receive_upload
+from .utterance import WhisperEngine
 from .vocabulary import BUDGET_CHARS, Vocabulary, VocabularyStore
 from .worker_client import TranscriptionWorker, WorkerBusy, WorkerError, WorkerStatusError
 from .workers import WorkerPool, WorkerStore
+from .wyoming_listeners import Limits, ListenerStore, NetConfig, WyomingManager
+from .wyoming_server import ListenerConfig, UtteranceRecord
 from . import boost, retention
 
 log = logging.getLogger(__name__)
@@ -174,6 +181,17 @@ class Services:
                                     embeddings=self.embeddings, broker=self.broker, docs=self.docs,
                                     cleanup=self.cleanup, runner=self.runner, fetch=self.fetch,
                                     health=self.health)
+        # P10 MW2: Wyoming listeners for Home Assistant (one table for speech-to-text and, from MT, text-to-speech).
+        # Only speech-to-text Whisper has an engine in this stage; tts rows are stored but never bind.
+        self.whisper_engine = WhisperEngine(self.pool, self.runtime_settings, self.vocabulary, self.tmp)
+        wy_net = NetConfig.from_settings(settings)
+        wy_limits = Limits.from_settings(settings)
+        self.wyoming_listeners = ListenerStore(self.db, net=wy_net, max_listeners=wy_limits.max_listeners,
+                                               worker_exists=lambda wid: self.workers.row(wid) is not None)
+        self.wyoming = WyomingManager(self.wyoming_listeners,
+                                      engines={("stt", "whisper"): lambda _cfg: self.whisper_engine},
+                                      net=wy_net, limits=wy_limits, on_result=self.store_utterance_job,
+                                      platform=lambda: self.host.host_file().get("platform"))
         self._tasks: list[asyncio.Task] = []
 
     # --- lifecycle ---
@@ -211,9 +229,13 @@ class Services:
             asyncio.create_task(self.host.run_forever(), name="host-helper"),
             backfill,
         ]
+        # P10 MW2: last, so a listener never answers before the workers and the queue are up (never raises).
+        await self.wyoming.start()
 
     async def stop(self) -> None:
         self._stopping = True
+        # P10 MW2: first — no new utterance may start (or write History) while the rest shuts down.
+        await self.wyoming.stop()
         tasks = [*self._tasks, *([self.search_task] if self.search_task else [])]
         for t in tasks:
             t.cancel()
@@ -245,12 +267,61 @@ class Services:
         index rows — then the job's segments are indexed for search. The write runs in a thread so a large
         transcript never blocks the event loop; the task is tracked and awaited on stop."""
         self.variants.on_complete(job_id)
-        task = asyncio.create_task(self._index_job(job_id), name=f"search-index-{job_id}")
-        self._index_tasks.add(task)
-        task.add_done_callback(self._index_done)
+        self._index_soon(job_id)
         # P3.8 S5: `cleanup_auto` (off by default, D8) — a background hook that never raises and never uses cloud.
         if self.runtime_settings()["cleanup_auto"]:
             self.cleanup.start_auto(job_id)
+
+    def _index_soon(self, job_id: str) -> None:
+        task = asyncio.create_task(self._index_job(job_id), name=f"search-index-{job_id}")
+        self._index_tasks.add(task)
+        task.add_done_callback(self._index_done)
+
+    async def store_utterance_job(self, cfg: ListenerConfig, rec: UtteranceRecord) -> None:
+        """P10 MW2 History: a speech-to-text listener with `keep_in_history` turns each recognised utterance into a
+        finished job (source `homeassistant`, one segment, the audio as uploads/{id}.wav). It is published to the
+        SSE feed and indexed for search, but no completion hook runs (no auto clean-up, no variants), and it is
+        left out of Throughput (JobStore). Silent / failed requests never get here (the server skips them).
+        On a failure the WAV is removed and only the exception type is logged."""
+        result = rec.result
+        if cfg.type != "stt" or not cfg.keep_in_history or result is None or result.silent or not result.text:
+            return
+        if self._stopping or self.history.deleting:     # W2: never write into an archive being cleared
+            return
+        job_id = ulid()
+        path = os.path.join(self.uploads, f"{job_id}.wav")
+        audio_sec = len(rec.pcm) / 16000
+        try:
+            write = asyncio.ensure_future(asyncio.to_thread(_write_wav16k, path, rec.pcm))
+            try:
+                await asyncio.shield(write)
+            except BaseException:
+                # N1: cancelled (or the write failed). The thread may still be writing, so the partial WAV is removed
+                # once it is really done; then the error goes on.
+                write.add_done_callback(lambda f: (f.cancelled() or f.exception(), remove_file(path)))
+                raise
+            if self._stopping or self.history.deleting:     # a clear (or shutdown) began while the WAV was written
+                remove_file(path)
+                return
+            size = os.path.getsize(path)
+            model = result.model or cfg.model
+            stamp = rec.at.astimezone().strftime("%H:%M:%S")
+            self.store.create_finished(
+                job_id=job_id, filename=f"Home Assistant · {cfg.name} · {stamp}", source=SOURCE_HOMEASSISTANT,
+                size_bytes=size, audio_sec=audio_sec, language_req=cfg.language,
+                language=result.language or rec.language_req,
+                language_source="chosen" if cfg.language in ("en", "ar") else "detected",
+                text=result.text, audio_path=path, audio_mime=EXT_MIME["wav"], model=model,
+                worker_id=result.worker_id, worker_label=result.worker_name,
+                transcribed_by=f"Whisper {DISPLAY.get(model, model)}" if model else None,
+                processing_sec=max(result.latency_ms, 1) / 1000, vocabulary=cfg.vocabulary,
+                created_at=rec.at.isoformat(timespec="milliseconds").replace("+00:00", "Z"))
+        except Exception as e:                              # noqa: BLE001 - never the message (may carry text)
+            remove_file(path)
+            log.error("wyoming listener=%s could not keep the utterance in History (%s)", cfg.id, type(e).__name__)
+            return
+        self.runner.publish(job_id)
+        self._index_soon(job_id)
 
     async def _index_job(self, job_id: str) -> None:
         await asyncio.to_thread(self.search.index_job, job_id)
@@ -895,3 +966,13 @@ class Services:
             await self.health.refresh()
             self.health.publish()
         return res
+
+
+def _write_wav16k(path: str, pcm) -> None:
+    """16 kHz mono float32 -> a 16-bit PCM WAV (stdlib), as kept for a Home Assistant utterance."""
+    a = np.clip(np.asarray(pcm, dtype=np.float32), -1.0, 1.0)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes((a * 32767).astype("<i2").tobytes())

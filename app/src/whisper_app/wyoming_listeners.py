@@ -1,0 +1,631 @@
+"""Wyoming listeners managed by the app (P10 MW2, docs/WYOMING-PLAN.md §3.3–3.6, §5, §6).
+
+ListenerStore   the `wyoming_listeners` table: rows, validation (ListenerInvalid -> 422 with `code` + `field`), CRUD.
+WyomingManager  starts/stops one ListenerServer per enabled row. One asyncio.Lock serialises every change; one
+                ConnBudget is shared by all listeners; each listener's ring and counters belong to the manager, so
+                they survive an edit (restart) of that listener.
+
+One table holds speech-to-text (`stt`) and text-to-speech (`tts`) rows. A row whose (type, engine) has no engine
+factory (every `tts` row until MT ships Paradee / LFM3 voices) is stored but never binds: state `error`, reason
+`engine_unavailable`. MT adds a factory and a TTS server class next to ListenerServer; the accept path (allowlist,
+caps, lifetime) is the server's and the manager only picks the class — no schema or API change.
+
+Exposure (§5): the ports are published by deploy/compose.wyoming.yml on WYOMING_BIND. With a non-loopback bind a
+listener with an empty allowlist refuses to start unless `allow_any` is set (`needs_allowlist`). With a loopback
+bind the container's default gateway is trusted too: host clients (127.0.0.1:<port>) and `host.docker.internal`
+callers arrive through Docker's publish as that gateway (measured on Docker Desktop 29.9.2, 2026-10-30), while a
+container on the same bridge dialling the app's IP directly is still denied. Never with a LAN bind: on a Mac
+(Docker Desktop) a LAN peer such as Home Assistant also arrives as the gateway, so a per-IP allowlist cannot admit
+it on its own address; only `allow_any` would (the `mac_peer_hidden` caveat). On Linux the real peer is seen.
+
+Never logs transcript text; this module logs ids, ports, states and exception types only.
+"""
+import asyncio
+import ipaddress
+import json
+import logging
+import re
+import socket
+import sqlite3
+import struct
+import time
+from dataclasses import dataclass, field
+from typing import Callable
+
+from .db import Database
+from .ids import now_iso, ulid
+from .models import ModelInvalid, check_model
+from .utterance import MAX_UTTERANCE_SEC
+from .wyoming import FrameError, info_languages, read_event, write_event
+from .wyoming_server import (IDLE_SEC, MAX_CONN_PER_LISTENER, MAX_CONN_SEC, MAX_CONN_TOTAL, ConnBudget,
+                             ListenerConfig, ListenerServer, OnResult, RecentRing)
+
+log = logging.getLogger("whisper_app.wyoming")
+
+TYPES = ("stt", "tts")
+ENGINES = {"stt": ("whisper",), "tts": ("paradee", "lfm3")}
+LANGUAGES = {"stt": ("en", "ar", "auto"), "tts": ("en", "ar")}
+ENGINE_LANGUAGES = {"paradee": ("en",)}           # engines narrower than their type
+DEFAULT_PORTS = (10310, 10319)
+MAX_PORT_SPAN = 100
+MAX_NAME = 40
+MAX_ALLOW = 32
+VOICE_RE = re.compile(r"^[a-z0-9_-]{1,40}$")
+# 9000 app · 9001 native worker · 10200/10201 Piper / HA's usual TTS · 10400 openWakeWord · 10320 the LM Studio
+# proxy (56n) · 1234 LM Studio. APP_HOST_PORT is added from config.
+RESERVED_PORTS = (9000, 9001, 10200, 10201, 10400, 10320, 1234)
+FIELDS = ("type", "name", "enabled", "port", "language", "engine", "model", "worker_id", "fallback_model", "voice",
+          "allow", "allow_any", "keep_in_history", "vocabulary")
+RECENT_KEYS = ("at", "peer", "audio_sec", "language", "engine", "model", "worker", "fallback_from", "latency_ms",
+               "outcome", "chars", "heard", "gpu")
+TEST_TIMEOUT_SEC = 10
+
+# The card's one-click presets (owner decisions #56/#60, tech lead 30 Oct). A tts preset is `available` once its
+# engine has a factory (MT).
+PRESETS = (
+    {"key": "assist_en", "type": "stt", "name": "Assist EN", "port": 10310, "language": "en", "engine": "whisper",
+     "model": "turbo", "voice": None},
+    {"key": "assist_ar", "type": "stt", "name": "Assist AR", "port": 10312, "language": "ar", "engine": "whisper",
+     "model": "large-v3", "voice": None},
+    {"key": "speak_en", "type": "tts", "name": "Speak EN", "port": 10314, "language": "en", "engine": "paradee",
+     "model": None, "voice": "af_heart"},
+    {"key": "speak_ar", "type": "tts", "name": "Speak AR", "port": 10316, "language": "ar", "engine": "lfm3",
+     "model": None, "voice": "ar_female"},
+)
+
+
+class ListenerInvalid(ValueError):
+    """Bad listener input (422). `code` is stable for the UI; `field` names the input it is about."""
+
+    def __init__(self, code: str, field: str | None, message: str):
+        super().__init__(message)
+        self.code, self.field, self.message = code, field, message
+
+
+# ---------------------------------------------------------------- network config
+def _strict_port_range(raw: str) -> tuple[int, int]:
+    """"10310-10319" or one port -> (from, to); ValueError when it is not a valid range."""
+    parts = [int(p.strip()) for p in raw.split("-")]
+    if len(parts) == 1:
+        parts *= 2
+    lo, hi = parts
+    if not (1024 <= lo <= hi <= 65535) or hi - lo + 1 > MAX_PORT_SPAN:
+        raise ValueError
+    return lo, hi
+
+
+def port_range_is_bad(value) -> bool:
+    """True when WYOMING_PORTS is set but not a valid range: compose would publish the raw value while the app
+    falls back to the default, so the overview warns (`bad_port_range`). Unset/empty is the default, not bad."""
+    raw = str(value or "").strip()
+    if not raw:
+        return False
+    try:
+        _strict_port_range(raw)
+        return False
+    except ValueError:
+        return True
+
+
+def parse_port_range(value) -> tuple[int, int]:
+    """WYOMING_PORTS ("10310-10319" or one port) -> (from, to). A bad value (not numbers, from > to, below 1024,
+    above 65535, more than MAX_PORT_SPAN ports) -> the default with a warning; never raises."""
+    raw = str(value or "").strip()
+    try:
+        return _strict_port_range(raw)
+    except ValueError:
+        log.warning("WYOMING_PORTS=%r is not a port range like 10310-10319 (1024-65535, at most %d ports); "
+                    "using %d-%d", raw, MAX_PORT_SPAN, *DEFAULT_PORTS)
+        return DEFAULT_PORTS
+
+
+def is_loopback_host(host: str) -> bool:
+    try:
+        return ipaddress.ip_address((host or "").strip().strip("[]")).is_loopback
+    except ValueError:
+        return (host or "").strip().lower() == "localhost"
+
+
+def default_gateway(path: str = "/proc/net/route") -> str | None:
+    """The container's default gateway (Linux /proc/net/route), or None when unknown."""
+    try:
+        with open(path, encoding="ascii") as f:
+            next(f, None)
+            for line in f:
+                cols = line.split()
+                if len(cols) > 2 and cols[1] == "00000000" and int(cols[3], 16) & 2:
+                    return socket.inet_ntoa(struct.pack("<L", int(cols[2], 16)))
+    except (OSError, ValueError, struct.error):
+        return None
+    return None
+
+
+@dataclass
+class NetConfig:
+    bind: str = "127.0.0.1"                 # WYOMING_BIND: where the host publishes the range
+    port_from: int = DEFAULT_PORTS[0]
+    port_to: int = DEFAULT_PORTS[1]
+    listen_host: str = "0.0.0.0"            # inside the container
+    app_host_port: int = 9000
+    published: bool = False                 # WYOMING_PUBLISHED=1, set by deploy/compose.wyoming.yml
+    bad_ports: bool = False                 # WYOMING_PORTS was set but invalid (the default is used instead)
+
+    @property
+    def loopback_bind(self) -> bool:
+        return is_loopback_host(self.bind)
+
+    @property
+    def reserved_ports(self) -> list[int]:
+        return sorted({*RESERVED_PORTS, int(self.app_host_port)})
+
+    @classmethod
+    def from_settings(cls, s) -> "NetConfig":
+        lo, hi = parse_port_range(s.wyoming_ports)
+        published = str(s.wyoming_published or "").strip().lower() in ("1", "true", "yes", "on")
+        return cls(bind=(s.wyoming_bind or "127.0.0.1").strip(), port_from=lo, port_to=hi,
+                   listen_host=(s.wyoming_listen_host or "0.0.0.0").strip(), app_host_port=int(s.app_host_port),
+                   published=published, bad_ports=port_range_is_bad(s.wyoming_ports))
+
+
+@dataclass
+class Limits:
+    max_listeners: int = 8
+    max_conn: int = MAX_CONN_PER_LISTENER
+    max_conn_total: int = MAX_CONN_TOTAL
+    idle_sec: float = IDLE_SEC
+    max_conn_sec: float = MAX_CONN_SEC
+    max_utterance_sec: int = MAX_UTTERANCE_SEC
+
+    @classmethod
+    def from_settings(cls, s) -> "Limits":
+        return cls(max_listeners=int(s.wyoming_max_listeners), max_conn=int(s.wyoming_max_conn),
+                   max_conn_total=int(s.wyoming_max_conn_total), idle_sec=float(s.wyoming_idle_sec),
+                   max_conn_sec=float(s.wyoming_max_conn_sec))
+
+    def public(self) -> dict:
+        return {"max_listeners": self.max_listeners, "max_conn": self.max_conn,
+                "max_conn_total": self.max_conn_total, "idle_sec": self.idle_sec,
+                "max_conn_sec": self.max_conn_sec, "max_utterance_sec": self.max_utterance_sec}
+
+
+# ---------------------------------------------------------------- store
+def _name_key(name: str) -> str:
+    return " ".join(name.split()).casefold()
+
+
+def _allow_entry(entry: str) -> str:
+    """One allowlist entry -> its normal form: a single address as the plain IP, else the network (host bits
+    cleared, as peer_allowed matches it)."""
+    net = ipaddress.ip_network(entry.strip(), strict=False)
+    return str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)
+
+
+class ListenerStore:
+    """Rows of `wyoming_listeners`, validated on every write. Rows come back as plain dicts with `allow` as a
+    list and the flags as bools."""
+
+    def __init__(self, db: Database, *, net: NetConfig, max_listeners: int = 8,
+                 worker_exists: Callable[[str], bool] | None = None):
+        self.db, self.net, self.max_listeners = db, net, max_listeners
+        self.worker_exists = worker_exists or (lambda _wid: False)
+
+    # --- read ---
+    @staticmethod
+    def _view(r) -> dict | None:
+        if r is None:
+            return None
+        row = dict(r)
+        row.pop("name_key", None)
+        try:
+            row["allow"] = json.loads(row.get("allow") or "[]")
+        except ValueError:
+            row["allow"] = []
+        for k in ("enabled", "allow_any", "keep_in_history", "vocabulary"):
+            row[k] = bool(row[k])
+        return row
+
+    def rows(self) -> list[dict]:
+        return [self._view(r) for r in self.db.all("SELECT * FROM wyoming_listeners ORDER BY port, id")]
+
+    def row(self, lid: str) -> dict | None:
+        return self._view(self.db.one("SELECT * FROM wyoming_listeners WHERE id=?", (lid,)))
+
+    def count(self) -> int:
+        return self.db.one("SELECT COUNT(*) AS n FROM wyoming_listeners")["n"]
+
+    # --- write ---
+    def create(self, body: dict) -> dict:
+        with self.db.locked():
+            row = self._check({"type": "stt", "enabled": True, "allow": [], "allow_any": False,
+                               **_defaults_for(body.get("type", "stt")), **_known(body)}, current=None)
+            if self.count() >= self.max_listeners:
+                raise ListenerInvalid("too_many_listeners", None,
+                                      f"at most {self.max_listeners} listeners; remove one first")
+            lid, at = ulid(), now_iso()
+            self._write("INSERT INTO wyoming_listeners(id, type, name, name_key, enabled, port, language, engine,"
+                        " model, worker_id, fallback_model, voice, allow, allow_any, keep_in_history, vocabulary,"
+                        " created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (lid, row["type"], row["name"], _name_key(row["name"]), int(row["enabled"]), row["port"],
+                         row["language"], row["engine"], row["model"], row["worker_id"], row["fallback_model"],
+                         row["voice"], json.dumps(row["allow"]), int(row["allow_any"]),
+                         int(row["keep_in_history"]), int(row["vocabulary"]), at, at))
+            return self.row(lid)
+
+    def update(self, lid: str, changes: dict) -> dict | None:
+        """Partial update (PATCH): only the given fields change; the merged row is validated as a whole.
+        None when the listener does not exist."""
+        with self.db.locked():
+            current = self.row(lid)
+            if current is None:
+                return None
+            changes = _known(changes)
+            if "type" in changes and changes["type"] != current["type"]:
+                raise ListenerInvalid("type_immutable", "type",
+                                      "a listener's type cannot change; add a new listener instead")
+            row = self._check({**current, **changes}, current=current)
+            self._write("UPDATE wyoming_listeners SET name=?, name_key=?, enabled=?, port=?, language=?, engine=?,"
+                        " model=?, worker_id=?, fallback_model=?, voice=?, allow=?, allow_any=?, keep_in_history=?,"
+                        " vocabulary=?, updated_at=? WHERE id=?",
+                        (row["name"], _name_key(row["name"]), int(row["enabled"]), row["port"], row["language"],
+                         row["engine"], row["model"], row["worker_id"], row["fallback_model"], row["voice"],
+                         json.dumps(row["allow"]), int(row["allow_any"]), int(row["keep_in_history"]),
+                         int(row["vocabulary"]), now_iso(), lid))
+            return self.row(lid)
+
+    def set_enabled(self, lid: str, enabled: bool) -> dict | None:
+        """Turning on re-validates the row (its port may have left a changed WYOMING_PORTS range); turning off
+        never fails, so a stale row can always be stopped."""
+        if enabled:
+            return self.update(lid, {"enabled": True})
+        with self.db.locked():
+            if self.row(lid) is None:
+                return None
+            self.db.execute("UPDATE wyoming_listeners SET enabled=0, updated_at=? WHERE id=?", (now_iso(), lid))
+            return self.row(lid)
+
+    def delete(self, lid: str) -> bool:
+        return self.db.execute("DELETE FROM wyoming_listeners WHERE id=?", (lid,)).rowcount > 0
+
+    def _write(self, sql: str, params: tuple) -> None:
+        try:
+            self.db.execute(sql, params)
+        except sqlite3.IntegrityError as e:          # a race the checks above did not see
+            if "name_key" in str(e):
+                raise ListenerInvalid("name_taken", "name", "another listener already has this name") from None
+            raise ListenerInvalid("port_taken", "port", "another listener already uses this port") from None
+
+    # --- validation (in the documented order; the first problem wins) ---
+    def _check(self, r: dict, *, current: dict | None) -> dict:
+        own = current["id"] if current else None
+        typ = r.get("type")
+        if typ not in TYPES:
+            raise ListenerInvalid("bad_type", "type", "type must be stt or tts")
+        name = r.get("name")
+        name = " ".join(name.split()) if isinstance(name, str) else ""
+        if not 1 <= len(name) <= MAX_NAME:
+            raise ListenerInvalid("bad_name", "name", f"name must be 1-{MAX_NAME} characters")
+        if self.db.one("SELECT 1 FROM wyoming_listeners WHERE name_key=? AND id IS NOT ?", (_name_key(name), own)):
+            raise ListenerInvalid("name_taken", "name", "another listener already has this name")
+        port = r.get("port")
+        if isinstance(port, bool) or not isinstance(port, int) or not self.net.port_from <= port <= self.net.port_to:
+            raise ListenerInvalid("port_out_of_range", "port",
+                                  f"port must be in {self.net.port_from}-{self.net.port_to} (WYOMING_PORTS)")
+        if port in self.net.reserved_ports:
+            raise ListenerInvalid("port_reserved", "port", f"port {port} is reserved for another service")
+        if self.db.one("SELECT 1 FROM wyoming_listeners WHERE port=? AND id IS NOT ?", (port, own)):
+            raise ListenerInvalid("port_taken", "port", "another listener already uses this port")
+        engine = r.get("engine")
+        if engine not in ENGINES[typ]:
+            raise ListenerInvalid("bad_engine", "engine", f"engine must be one of {', '.join(ENGINES[typ])}")
+        language = r.get("language")
+        allowed = ENGINE_LANGUAGES.get(engine, LANGUAGES[typ])
+        if language not in allowed:
+            raise ListenerInvalid("bad_language", "language", f"language must be one of {', '.join(allowed)}")
+        model = r.get("model")
+        if typ == "stt":
+            try:
+                model = check_model(model, "turbo")
+            except ModelInvalid as e:
+                raise ListenerInvalid("bad_model", "model", str(e)) from None
+        elif model is not None:
+            raise ListenerInvalid("bad_model", "model", "a text-to-speech listener has no model; pick a voice")
+        worker_id = r.get("worker_id") or None
+        if worker_id is not None and (not isinstance(worker_id, str) or not self.worker_exists(worker_id)):
+            raise ListenerInvalid("unknown_worker", "worker_id", "unknown worker")
+        if r.get("fallback_model") is not None:
+            raise ListenerInvalid("not_applicable", "fallback_model", f"{engine} has no fallback model")
+        voice = r.get("voice")
+        if typ == "stt" and voice is not None:
+            raise ListenerInvalid("not_applicable", "voice", "a speech-to-text listener has no voice")
+        if typ == "tts" and voice is not None and (not isinstance(voice, str) or not VOICE_RE.match(voice)):
+            raise ListenerInvalid("bad_voice", "voice", "voice must be 1-40 of a-z, 0-9, _ and -")
+        flags = {}
+        for k in ("enabled", "allow_any", "keep_in_history", "vocabulary"):
+            if not isinstance(r.get(k), bool):
+                raise ListenerInvalid("bad_value", k, f"{k} must be true or false")
+            flags[k] = r[k]
+        if typ == "tts":
+            for k in ("keep_in_history", "vocabulary"):
+                if flags[k]:
+                    raise ListenerInvalid("not_for_tts", k, f"{k} is for speech-to-text listeners only")
+        allow = _check_allow(r.get("allow"))
+        return {"type": typ, "name": name, "port": port, "engine": engine, "language": language, "model": model,
+                "worker_id": worker_id, "fallback_model": None, "voice": voice, "allow": allow, **flags}
+
+
+def _known(body: dict) -> dict:
+    return {k: v for k, v in (body or {}).items() if k in FIELDS}
+
+
+def _defaults_for(typ) -> dict:
+    """Create defaults: Dictionary on for speech-to-text, off (not applicable) for text-to-speech."""
+    return {"language": "en", "keep_in_history": False, "vocabulary": typ != "tts",
+            **({"engine": "whisper"} if typ == "stt" else {})}
+
+
+def _check_allow(value) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > MAX_ALLOW:
+        raise ListenerInvalid("bad_allow", "allow", f"allow must be a list of at most {MAX_ALLOW} IPs or networks")
+    out: list[str] = []
+    for entry in value:
+        if not isinstance(entry, str) or not entry.strip():
+            raise ListenerInvalid("bad_allow", "allow", "each allow entry must be an IP or a network (CIDR)")
+        try:
+            norm = _allow_entry(entry)
+        except ValueError:
+            raise ListenerInvalid("bad_allow", "allow", f"not an IP or network: {entry.strip()[:64]}") from None
+        if norm not in out:
+            out.append(norm)
+    return out
+
+
+# ---------------------------------------------------------------- manager
+EngineFactory = Callable[[ListenerConfig], object]
+
+
+@dataclass
+class _Slot:
+    """What the manager keeps per listener id, across restarts of its server."""
+    ring: RecentRing = field(default_factory=RecentRing)
+    denied: int = 0
+    last_denied: dict | None = None
+    refused_cap: int = 0
+    closed_lifetime: int = 0
+    server: ListenerServer | None = None
+    state: str = "off"
+    reason: str | None = None
+
+    def fold(self, srv: ListenerServer, since: tuple[int, int, int] = (0, 0, 0)) -> tuple[int, int, int]:
+        """Keep a server's counters (what it counted after `since`, an earlier fold's return value). Returns the
+        server's counters now, so a later fold adds only what changed in between."""
+        now = (srv.denied, srv.refused_cap, srv.closed_lifetime)
+        self.denied += now[0] - since[0]
+        self.refused_cap += now[1] - since[1]
+        self.closed_lifetime += now[2] - since[2]
+        if srv.last_denied is not None:
+            self.last_denied = srv.last_denied
+        return now
+
+
+class WyomingManager:
+    def __init__(self, store: ListenerStore, *, engines: dict[tuple[str, str], EngineFactory], net: NetConfig,
+                 limits: Limits, on_result: OnResult | None = None,
+                 platform: Callable[[], str | None] | str | None = None,
+                 gateway_fn: Callable[[], str | None] = default_gateway, server_cls=ListenerServer):
+        self.store, self.engines, self.net, self.limits = store, engines, net, limits
+        self.on_result = on_result
+        self._platform = platform
+        self.gateway_fn = gateway_fn
+        self.server_cls = server_cls
+        self.budget = ConnBudget(limits.max_conn_total)
+        self._slots: dict[str, _Slot] = {}
+        self._lock = asyncio.Lock()
+        self._stopped = False
+
+    # --- lifecycle ---
+    async def start(self) -> None:
+        """Start every enabled listener. Never raises: a listener that cannot start shows its state."""
+        self._stopped = False
+        try:
+            rows = self.store.rows()
+        except Exception as e:                              # noqa: BLE001 - the app must still start
+            log.error("wyoming: could not read listeners (%s)", type(e).__name__)
+            return
+        for row in rows:
+            try:
+                await self.apply(row["id"])
+            except Exception as e:                          # noqa: BLE001
+                log.error("wyoming listener=%s could not start (%s)", row["id"], type(e).__name__)
+        n = sum(1 for s in self._slots.values() if s.state == "listening")
+        if rows:
+            log.info("wyoming: %d of %d listener(s) listening (bind %s, ports %d-%d)", n, len(rows), self.net.bind,
+                     self.net.port_from, self.net.port_to)
+
+    async def stop(self) -> None:
+        async with self._lock:
+            self._stopped = True
+            for slot in self._slots.values():
+                await self._stop_slot(slot)
+
+    async def apply(self, lid: str) -> None:
+        """(Re)start one listener from its stored row: the old server stops, a new one starts if enabled. A row
+        that is gone is forgotten. Other listeners are untouched."""
+        async with self._lock:
+            if self._stopped:
+                return
+            row = self.store.row(lid)
+            if row is None:
+                slot = self._slots.pop(lid, None)
+                if slot is not None:
+                    await self._stop_slot(slot)
+                return
+            slot = self._slots.setdefault(lid, _Slot())
+            await self._stop_slot(slot)
+            await self._start_slot(slot, row)
+
+    async def remove(self, lid: str) -> None:
+        async with self._lock:
+            slot = self._slots.pop(lid, None)
+            if slot is not None:
+                await self._stop_slot(slot)
+
+    async def _stop_slot(self, slot: _Slot) -> None:
+        srv = slot.server
+        try:
+            if srv is not None:
+                # Fold before the await: public() reads the slot alone once `server` is None, so the counters must
+                # already be in it (they would dip while srv.stop() runs). Anything counted during the stop is added
+                # after, even when srv.stop() raises (the error still propagates to the caller).
+                seen = slot.fold(srv)
+                slot.server = None
+                try:
+                    await srv.stop()
+                finally:
+                    slot.fold(srv, since=seen)
+        finally:
+            slot.state, slot.reason = "off", None
+
+    async def _start_slot(self, slot: _Slot, row: dict) -> None:
+        if not row["enabled"]:
+            return
+        factory = self.engines.get((row["type"], row["engine"]))
+        if factory is None:
+            slot.state, slot.reason = "error", "engine_unavailable"
+            return
+        if not self.net.loopback_bind and not row["allow"] and not row["allow_any"]:
+            slot.state, slot.reason = "error", "needs_allowlist"
+            return
+        cfg = ListenerConfig.from_row(row)
+        srv = self.server_cls(cfg, factory(cfg), host=self.net.listen_host, max_conn=self.limits.max_conn,
+                              budget=self.budget, idle_sec=self.limits.idle_sec, recent=slot.ring,
+                              on_result=self.on_result, max_conn_sec=self.limits.max_conn_sec,
+                              extra_allowed=self._extra_allowed())
+        await srv.start()
+        if srv.state == "listening":
+            slot.server, slot.state, slot.reason = srv, "listening", None
+            return
+        slot.state, slot.reason = "error", srv.reason or "bind_failed"
+        await srv.stop()                                    # nothing bound; resets the server's own state only
+        slot.fold(srv)
+
+    def _extra_allowed(self) -> list[str]:
+        """Docker's gateway, trusted only while the range is published on loopback (the host's own clients)."""
+        if not self.net.loopback_bind:
+            return []
+        try:
+            gw = self.gateway_fn()
+        except Exception:                                   # noqa: BLE001 - unknown gateway = trust nothing extra
+            gw = None
+        return [gw] if gw else []
+
+    # --- views ---
+    @property
+    def platform(self) -> str:
+        p = self._platform() if callable(self._platform) else self._platform
+        return p if p in ("darwin", "linux") else "unknown"
+
+    def state(self, lid: str) -> tuple[str, str | None]:
+        slot = self._slots.get(lid)
+        return (slot.state, slot.reason) if slot is not None else ("off", None)
+
+    def port_of(self, lid: str) -> int | None:
+        slot = self._slots.get(lid)
+        return slot.server.port if slot is not None and slot.server is not None else None
+
+    def public(self, row: dict) -> dict:
+        slot = self._slots.get(row["id"]) or _Slot()
+        srv = slot.server
+        languages = info_languages(row["language"]) if row["type"] == "stt" else [row["language"]]
+        return {
+            **row,
+            "state": slot.state, "reason": slot.reason, "info_languages": languages,
+            "connections": srv.connections if srv else 0,
+            "denied": slot.denied + (srv.denied if srv else 0),
+            "last_denied": (srv.last_denied if srv and srv.last_denied else None) or slot.last_denied,
+            "refused_cap": slot.refused_cap + (srv.refused_cap if srv else 0),
+            "closed_lifetime": slot.closed_lifetime + (srv.closed_lifetime if srv else 0),
+            "recent": [{k: e.get(k) for k in RECENT_KEYS} for e in slot.ring.list()],
+        }
+
+    def warnings(self, rows: list[dict]) -> list[str]:
+        out = []
+        if self.platform == "darwin":
+            out.append("mac_peer_hidden")
+        elif self.platform == "unknown":
+            out.append("peer_unknown")
+        if self.net.bad_ports:
+            out.append("bad_port_range")
+        enabled = [r for r in rows if r["enabled"]]
+        if enabled and not self.net.published:
+            out.append("not_published")
+        if not self.net.loopback_bind:
+            for r in enabled:
+                if r["allow_any"]:
+                    out.append(f"lan_open:{r['id']}")
+                elif not r["allow"]:
+                    out.append(f"needs_allowlist:{r['id']}")
+        return out
+
+    def presets(self) -> list[dict]:
+        return [{**p, "available": (p["type"], p["engine"]) in self.engines} for p in PRESETS]
+
+    def overview(self) -> dict:
+        rows = self.store.rows()
+        return {
+            "bind": self.net.bind, "ports": {"from": self.net.port_from, "to": self.net.port_to},
+            "published": self.net.published, "peer_visible": self.platform == "linux", "platform": self.platform,
+            "warnings": self.warnings(rows), "limits": self.limits.public(),
+            "reserved_ports": self.net.reserved_ports, "presets": self.presets(),
+            "listeners": [self.public(r) for r in rows],
+        }
+
+    # --- self-test (POST /api/wyoming/listeners/{id}/test) ---
+    async def self_test(self, lid: str) -> dict:
+        """`describe` + one 1 s silence over loopback to the running listener. Silence never reaches a worker
+        (the engine's silence gate), so this checks the listener, not the model. Raises LookupError when the
+        listener is not listening (the caller answers 409 with the state's reason)."""
+        port = self.port_of(lid)
+        if port is None:
+            raise LookupError(self.state(lid)[1] or "not_listening")
+        out = {"info_ok": False, "languages": [], "transcript_ok": False, "latency_ms": None, "error": None}
+        writer = None
+        try:
+            async with asyncio.timeout(TEST_TIMEOUT_SEC):
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                await write_event(writer, "describe")
+                ev = await read_event(reader)
+                asr = (ev.data.get("asr") or [{}]) if ev is not None and ev.type == "info" else None
+                if asr:
+                    models = asr[0].get("models") or [{}]
+                    out["info_ok"] = True
+                    out["languages"] = list(models[0].get("languages") or [])
+                t0 = time.monotonic()
+                fmt = {"rate": 16000, "width": 2, "channels": 1}
+                await write_event(writer, "audio-start", fmt)
+                await write_event(writer, "audio-chunk", fmt, b"\x00\x00" * 16000)
+                await write_event(writer, "audio-stop")
+                ev = await read_event(reader)
+                out["latency_ms"] = round((time.monotonic() - t0) * 1000)
+                if ev is not None and ev.type == "transcript":
+                    out["transcript_ok"] = True
+                else:
+                    out["error"] = (ev.data.get("code") if ev is not None else None) or "no_answer"
+        except TimeoutError:
+            out["error"] = "timeout"
+        except (OSError, FrameError) as e:
+            out["error"] = "connect_failed" if not out["info_ok"] else "error"
+            log.warning("wyoming listener=%s self-test failed (%s)", lid, type(e).__name__)
+        finally:
+            if writer is not None:
+                writer.close()
+                try:
+                    await asyncio.wait_for(writer.wait_closed(), 2)
+                except (OSError, TimeoutError):
+                    pass
+        return out
+
+
+__all__ = ["ListenerStore", "ListenerInvalid", "NetConfig", "Limits", "WyomingManager", "PRESETS",
+           "parse_port_range", "port_range_is_bad", "default_gateway", "is_loopback_host"]

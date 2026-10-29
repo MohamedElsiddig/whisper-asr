@@ -46,10 +46,13 @@ COPY app/src ./src
 COPY app/tests ./tests
 # #50 S1: the agent script the wizard's one-liner fetches (GET /api/worker/install.sh).
 COPY worker/agent ./agent
+# P10 MW2: the Wyoming publish override, so the test suite can check it (not read at runtime).
+COPY deploy/compose.wyoming.yml ./deploy/compose.wyoming.yml
 COPY --from=web /web/dist ./static
 RUN mkdir -p /data /output && chown app:app /data /output
 USER app
-EXPOSE 9000
+# 9000 the app; 10310-10319 the default Wyoming range (published only by deploy/compose.wyoming.yml)
+EXPOSE 9000 10310-10319
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/v1/models', timeout=3)"
 CMD ["uvicorn", "whisper_app.main:app_factory", "--factory", "--host", "0.0.0.0", "--port", "9000", "--timeout-graceful-shutdown", "10"]

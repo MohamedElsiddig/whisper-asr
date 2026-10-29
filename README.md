@@ -124,6 +124,17 @@ up" switch is migrated). Smart frees only what it has to — our Whisper first, 
 loaded — never a model LM Studio is answering for this app, and never another client's model unless you put it
 on the "may unload" list. `GET /api/gpu-share` shows the policy, the free memory and the last decisions.
 
+**Home Assistant (Wyoming speech-to-text, backend only — the console card comes later).** The app can serve
+Wyoming listeners for Home Assistant's Assist, one port each (e.g. `Assist EN` on 10310, `Assist AR` on 10312),
+added with `POST /api/wyoming/listeners` and listed by `GET /api/wyoming` (docs/API-CONTRACT.md). Nothing listens
+until you add one. To let Home Assistant reach them, add `COMPOSE_FILE=docker-compose.yml:deploy/compose.wyoming.yml`
+and `WYOMING_BIND=<this machine's LAN address>` to `.env` (see `.env.example`), then give each listener an
+allowlist with the Home Assistant box's address. Wyoming has no password; the text is never logged, and it is
+kept in History only for a listener with "keep in History" on. On a Mac, Docker Desktop shows a LAN caller as its
+own gateway, so an allowlist cannot admit Home Assistant by its address (only "allow any" would): serve Home
+Assistant from the Linux laptop where the allowlist works. This machine's own clients on `127.0.0.1` are allowed.
+`make dev` publishes the same range. Never set `APP_BIND` for this.
+
 **Groq-compatible clients (e.g. Hermes Agent)**
 ```
 GROQ_BASE_URL=http://localhost:9000/openai/v1

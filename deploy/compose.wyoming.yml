@@ -1,0 +1,24 @@
+# P10 MW2: publish the Wyoming (Home Assistant) port range. Optional: enable it with one .env line,
+#   COMPOSE_FILE=docker-compose.yml:deploy/compose.wyoming.yml
+# and every `docker compose ...` (make up, the redeploy) picks it up. docker-compose.yml is unchanged: without this
+# line nothing changes. With it enabled, a busy port in the range or a malformed WYOMING_PORTS (compose rejects a
+# non-numeric value such as "abc") stops the app from starting; remove the COMPOSE_FILE line from .env to recover.
+# Container port = host port, so the port in the console is the one Home Assistant uses. WYOMING_BIND defaults to
+# 127.0.0.1 (this machine only); set this machine's LAN address to let Home Assistant in, and give every listener
+# an allowlist (docs/WYOMING-PLAN.md §5). Never set APP_BIND for this.
+# `environment` hands the container the very values published here (compose reads the shell first, then .env;
+# env_file alone would give the container only .env), so the app's refuse rule always matches the publish, and
+# APP_HOST_PORT so the app's reserved-port list matches the app port compose publishes.
+# app-dev (`make dev`, which stops `app` first) publishes the same range.
+x-wyoming: &wyoming
+  ports:
+    - ${WYOMING_BIND:-127.0.0.1}:${WYOMING_PORTS:-10310-10319}:${WYOMING_PORTS:-10310-10319}
+  environment:
+    WYOMING_BIND: "${WYOMING_BIND:-127.0.0.1}"
+    WYOMING_PORTS: "${WYOMING_PORTS:-10310-10319}"
+    WYOMING_PUBLISHED: "1"
+    APP_HOST_PORT: "${APP_HOST_PORT:-9000}"
+
+services:
+  app: *wyoming
+  app-dev: *wyoming

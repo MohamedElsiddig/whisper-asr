@@ -1,11 +1,19 @@
 """Settings from env (pydantic-settings). Runtime-editable values live in the DB (see db.settings)."""
+import logging
 import os
 from functools import cached_property
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+log = logging.getLogger(__name__)
+
 LANGS = ("ar", "en", "auto")
+# P10 MW2: Wyoming (Home Assistant) limits read from env. A bad value falls back to its default with a warning
+# instead of stopping the app (the listeners are optional; the console must still start).
+WYOMING_NUMBERS = {"wyoming_max_listeners": (8, 1, 64), "wyoming_max_conn": (4, 1, 64),
+                   "wyoming_max_conn_total": (16, 1, 256), "wyoming_idle_sec": (30, 1, 3600),
+                   "wyoming_max_conn_sec": (300, 5, 86400), "app_host_port": (9000, 1, 65535)}
 
 
 class Settings(BaseSettings):
@@ -59,6 +67,36 @@ class Settings(BaseSettings):
     auth_pbkdf2_iterations: int = Field(210000, ge=1000)
     auth_trust_loopback: bool = True   # the container healthcheck and the stdio MCP proxy connect over loopback
     auth_max_failures: int = Field(10, ge=1, le=1000)
+
+    # P10 MW2: Wyoming listeners for Home Assistant (docs/WYOMING-PLAN.md §3.5, §6.1). WYOMING_BIND / WYOMING_PORTS
+    # are what deploy/compose.wyoming.yml publishes; the override also hands the same values (shell first, then .env)
+    # to the container through `environment`, so the app always sees what compose published. The app reads them to
+    # validate ports, show the bind and apply the refuse rule. WYOMING_PORTS is parsed by
+    # wyoming_listeners.parse_port_range (a bad value -> the default + the overview warning `bad_port_range`).
+    wyoming_bind: str = "127.0.0.1"
+    wyoming_ports: str = "10310-10319"
+    wyoming_listen_host: str = "0.0.0.0"      # inside the container (tests: 127.0.0.1)
+    wyoming_max_listeners: int = 8            # stored listeners, stt + tts
+    wyoming_max_conn: int = 4                 # connections per listener
+    wyoming_max_conn_total: int = 16          # connections across listeners
+    wyoming_idle_sec: float = 30
+    wyoming_max_conn_sec: float = 300         # a connection's lifetime
+    app_host_port: int = 9000                 # the app's host port (reserved for listeners)
+    wyoming_published: str = ""               # "1" = set by deploy/compose.wyoming.yml (the range is published)
+
+    @field_validator(*WYOMING_NUMBERS, mode="before")
+    @classmethod
+    def _wyoming_number(cls, value, info):
+        default, low, high = WYOMING_NUMBERS[info.field_name]
+        try:
+            n = float(str(value).strip())
+            if n != n or not low <= n <= high:
+                raise ValueError
+            return n if isinstance(default, float) or info.field_name.endswith("_sec") else int(n)
+        except (TypeError, ValueError):
+            log.warning("%s=%r is not a number in %s..%s; using %s", info.field_name.upper(), value, low, high,
+                        default)
+            return default
 
     def retention_seed(self, name: str) -> int | None:
         raw = str(getattr(self, name)).strip().lower()

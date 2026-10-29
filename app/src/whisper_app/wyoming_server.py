@@ -9,14 +9,17 @@ else is ignored, as the spec requires. A connection may carry several requests. 
 `audio-stop` is finished (its first 30 s transcribed) and closed once it has sent 2x30 s past the cut, or 2x30 s
 of wall clock after it started.
 
-MW2 adds the stored listeners (ListenerStore) and the manager that starts/stops them; this module already exposes
-what it builds on: ListenerConfig.from_row, ListenerServer, ConnBudget, RecentRing and the `on_result` hook.
+MW2 adds the stored listeners and the manager that starts/stops them (wyoming_listeners.py); this module gives it
+ListenerConfig.from_row, ListenerServer, ConnBudget, RecentRing and the `on_result` hook. MW2 also caps a
+connection's lifetime (`max_conn_sec`, default 300 s): a peer that keeps a connection open with pings is closed
+once it is reached (counted in `closed_lifetime`), and `extra_allowed` lets the manager trust Docker's gateway
+when the ports are published on loopback only.
 
-Logging: only the `wyoming conn|deny|cap|done` lines below (plus failures by exception type); `deny` and `cap` are
-rate-limited per peer (one line per DENY_LOG_SEC, with the count suppressed meanwhile). Denied and refused
-connections are counted on the server (`denied`, `last_denied`, `refused_cap`), not put in the ring. Never
-transcript text, never a worker's error text, at any level. The text lives only in the in-memory ring (and
-History, MW2).
+Logging: only the `wyoming conn|deny|cap|close|done` lines below (plus failures by exception type); `deny`, `cap`
+and `close` are rate-limited per peer (one line per DENY_LOG_SEC, with the count suppressed meanwhile). Denied and
+refused connections are counted on the server (`denied`, `last_denied`, `refused_cap`, `closed_lifetime`), not put
+in the ring. Never transcript text, never a worker's error text, at any level. The text lives only in the
+in-memory ring (`heard`, next to its `chars` count) and in History for a listener with `keep_in_history`.
 """
 import asyncio
 import errno
@@ -42,6 +45,7 @@ log = logging.getLogger("whisper_app.wyoming")
 MAX_CONN_PER_LISTENER = 4
 MAX_CONN_TOTAL = 16
 IDLE_SEC = 30
+MAX_CONN_SEC = 300               # a connection is closed this long after it was accepted (MW2)
 RECENT_MAX = 20
 DENY_LOG_SEC = 60                # at most one deny/cap line per peer per this many seconds
 DENY_LOG_PEERS = 256             # peers remembered by the rate limiter (oldest forgotten first)
@@ -57,7 +61,8 @@ class ListenerConfig:
     id: str
     name: str
     port: int
-    language: str = "en"                     # en | ar | auto
+    language: str = "en"                     # stt: en | ar | auto; tts: en | ar
+    type: str = "stt"                        # stt | tts (tts is served from MT on)
     enabled: bool = True
     engine: str = "whisper"
     model: str = "turbo"                     # whisper: turbo | large-v3
@@ -67,12 +72,14 @@ class ListenerConfig:
     allow_any: bool = False
     keep_in_history: bool = False
     vocabulary: bool = True
+    voice: str | None = None                 # tts only
 
     @classmethod
     def from_row(cls, row) -> "ListenerConfig":
         """A stored row (dict or sqlite3.Row). `allow` may be a list or its JSON text; flags may be 0/1."""
         r = dict(row)
         return cls(id=str(r["id"]), name=str(r["name"]), port=int(r["port"]), language=r.get("language") or "en",
+                   type=r.get("type") or "stt", voice=r.get("voice") or None,
                    enabled=bool(r.get("enabled", True)), engine=r.get("engine") or "whisper",
                    model=r.get("model") or "turbo", worker_id=r.get("worker_id") or None,
                    fallback_model=r.get("fallback_model") or None, allow=_allow_list(r.get("allow")),
@@ -211,10 +218,13 @@ class ListenerServer:
                  max_conn: int = MAX_CONN_PER_LISTENER, budget: ConnBudget | None = None, idle_sec: float = IDLE_SEC,
                  recent: RecentRing | None = None, on_result: OnResult | None = None,
                  peer_of: Callable[[asyncio.StreamWriter], str] | None = None, version: str = __version__,
-                 max_stream_sec: float = MAX_STREAM_SEC):
+                 max_stream_sec: float = MAX_STREAM_SEC, max_conn_sec: float = MAX_CONN_SEC,
+                 extra_allowed: list[str] | None = None):
         self.cfg, self.engine, self.host = cfg, engine, host
         self.max_conn, self.idle_sec, self.version = max_conn, idle_sec, version
-        self.max_stream_sec = max_stream_sec
+        self.max_stream_sec, self.max_conn_sec = max_stream_sec, max_conn_sec
+        # checked like cfg.allow (the manager adds Docker's gateway here when the ports are published on loopback)
+        self.extra_allowed = list(extra_allowed or [])
         self.budget = budget if budget is not None else ConnBudget()
         self.recent = recent if recent is not None else RecentRing()
         self.on_result = on_result
@@ -225,6 +235,7 @@ class ListenerServer:
         self.denied = 0                        # connections refused by the allowlist
         self.last_denied: dict | None = None   # {at, peer} of the latest one
         self.refused_cap = 0                   # connections refused by the listener or global cap
+        self.closed_lifetime = 0               # connections closed at max_conn_sec
         self._server: asyncio.Server | None = None
         self._tasks: set[asyncio.Task] = set()
         self._stopping = False
@@ -276,7 +287,7 @@ class ListenerServer:
             peer = self.peer_of(writer)
         except Exception:                                   # noqa: BLE001 - an unknown peer is denied
             peer = None
-        if not peer_allowed(peer, self.cfg.allow, self.cfg.allow_any):
+        if not peer_allowed(peer, [*self.cfg.allow, *self.extra_allowed], self.cfg.allow_any):
             self.denied += 1
             self.last_denied = {"at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "peer": peer}
             suppressed = self._log_limit.allow(("deny", peer))
@@ -333,10 +344,17 @@ class ListenerServer:
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, peer: str) -> None:
         req = _Request()
+        deadline = time.monotonic() + self.max_conn_sec
         while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                self._lifetime_closed(peer)
+                return
             try:
-                ev = await asyncio.wait_for(read_event(reader), self.idle_sec)
+                ev = await asyncio.wait_for(read_event(reader), min(self.idle_sec, left))
             except asyncio.TimeoutError:
+                if time.monotonic() >= deadline:
+                    self._lifetime_closed(peer)
                 return
             except FrameError as e:
                 await self._send(writer, "error", error_data(e.code))
@@ -372,6 +390,15 @@ class ListenerServer:
                 await self._finish(writer, peer, req)
                 req = _Request()
             # anything else (select-program, transcript-*, ...) is ignored
+
+    def _lifetime_closed(self, peer: str | None) -> None:
+        """The connection reached max_conn_sec (e.g. a peer keeping it open with pings): counted, logged per peer
+        at most once per DENY_LOG_SEC; the caller returns and the connection is closed (its budget released)."""
+        self.closed_lifetime += 1
+        suppressed = self._log_limit.allow(("close", peer))
+        if suppressed is not None:
+            log.info("wyoming close listener=%s peer=%s reason=lifetime suppressed=%d", self.cfg.id, peer,
+                     suppressed)
 
     async def _finish(self, writer: asyncio.StreamWriter, peer: str, req: _Request) -> None:
         at, t0 = datetime.now(timezone.utc), time.monotonic()
@@ -423,7 +450,9 @@ class ListenerServer:
                 "model": self.cfg.model if allowed else None,
                 "worker": result.worker_name if result is not None else None,
                 "fallback_from": result.fallback_from if result is not None else None,
-                "latency_ms": latency_ms, "outcome": outcome, "text": text, "gpu": None}
+                "latency_ms": latency_ms, "outcome": outcome,
+                # what was heard (memory only: never logged, never stored outside History) and its length
+                "chars": len(text or ""), "heard": text, "gpu": None}
 
     def _info(self) -> dict:
         model = self.cfg.model
@@ -450,5 +479,6 @@ def _same_format(fmt: AudioFormat, data: dict) -> bool:
     return all(k not in data or data[k] == getattr(fmt, k) for k in ("rate", "width", "channels"))
 
 
-__all__ = ["ListenerConfig", "ListenerServer", "ConnBudget", "RecentRing", "UtteranceRecord", "peer_allowed",
-           "hint_language"]
+__all__ = ["ListenerConfig", "ListenerServer", "ConnBudget", "RecentRing", "UtteranceRecord", "OnResult",
+           "peer_allowed", "hint_language", "MAX_CONN_SEC", "IDLE_SEC", "MAX_CONN_PER_LISTENER", "MAX_CONN_TOTAL",
+           "RECENT_MAX"]

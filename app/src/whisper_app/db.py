@@ -206,6 +206,33 @@ CREATE TABLE IF NOT EXISTS embeddings (
   PRIMARY KEY (job_id, chunk)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS embeddings_model ON embeddings(model);
+
+-- P10 MW2: Wyoming listeners for Home Assistant (docs/WYOMING-PLAN.md §3.3, wyoming_listeners.ListenerStore).
+-- One table for speech-to-text (`stt`) and text-to-speech (`tts`, served from MT on). `name_key` = casefolded
+-- name (unique, like vocabulary.term_key); `port` is unique across all rows, disabled ones included, so turning a
+-- listener back on can never collide. `allow` = JSON list of normalised IPs/CIDRs. No seed rows.
+CREATE TABLE IF NOT EXISTS wyoming_listeners (
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL DEFAULT 'stt',
+  name TEXT NOT NULL,
+  name_key TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  port INTEGER NOT NULL,
+  language TEXT NOT NULL DEFAULT 'en',
+  engine TEXT NOT NULL,
+  model TEXT,
+  worker_id TEXT,
+  fallback_model TEXT,
+  voice TEXT,
+  allow TEXT NOT NULL DEFAULT '[]',
+  allow_any INTEGER NOT NULL DEFAULT 0,
+  keep_in_history INTEGER NOT NULL DEFAULT 0,
+  vocabulary INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS wyoming_listeners_port ON wyoming_listeners(port);
+CREATE UNIQUE INDEX IF NOT EXISTS wyoming_listeners_name ON wyoming_listeners(name_key);
 """
 
 # Additive migrations for DBs created by an earlier schema: (table, column, definition).

@@ -11,13 +11,14 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import (__version__, api, cleanup, dictate_api, edits, gpu_share_api, host_api, imports, openai_api,
-               search_api, textmodel_api, vocabulary_api, worker_dashboard, worker_setup, workers_api)
+               search_api, textmodel_api, vocabulary_api, worker_dashboard, worker_setup, workers_api, wyoming_api)
 from .auth import AccessAuthMiddleware, is_loopback
 from .config import Settings
 from .mcp_tools import LocalBackend, build_mcp
 from .providers import ProviderClients
 from .services import Services
 from .worker_client import TranscriptionWorker
+from .wyoming_listeners import is_loopback_host
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +45,14 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
         log.warning("the app is published on %s with AUTH_TRUST_LOOPBACK on: anything reaching this container's "
                     "loopback (network_mode: host, or a process in the same network namespace) skips the access "
                     "password. Set AUTH_TRUST_LOOPBACK=0 there.", bind)
+    wyoming_bind = (settings.wyoming_bind or "127.0.0.1").strip()
+    if not is_loopback_host(wyoming_bind):              # strips brackets: WYOMING_BIND=[::1] is loopback
+        # P10 MW2 (WYOMING-PLAN §5): Wyoming carries no password; the per-listener allowlist is the only gate.
+        log.warning("Wyoming listeners are published on %s: anything on that network can reach ports %s. A listener "
+                    "with an empty allowlist will not start unless 'allow any' is set for it. On a Mac (Docker "
+                    "Desktop) a LAN caller arrives as Docker's gateway, so an allowlist cannot admit it by its "
+                    "own address.",
+                    wyoming_bind, settings.wyoming_ports)
     services = Services(settings, worker=worker, provider_clients=provider_clients, worker_transport=worker_transport,
                         text_transport=text_transport)
     mcp = build_mcp(LocalBackend(services))
@@ -76,6 +85,7 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     app.include_router(imports.build_router())      # P3.8 S4: /api/link/resolve, /api/jobs/from-url
     app.include_router(textmodel_api.build_router())   # P3.8 S5: /api/textmodel
     app.include_router(gpu_share_api.build_router())   # GS-1: /api/gpu-share (Smart GPU sharing)
+    app.include_router(wyoming_api.build_router())     # P10 MW2: /api/wyoming (Home Assistant listeners)
     app.include_router(cleanup.build_router())      # P3.8 S5: /api/jobs/{id}/cleanup
     app.include_router(edits.build_router())        # P3.8 S6: /api/jobs/{id}/segments/{idx}, /api/jobs/{id}/edits
     app.include_router(api.build_router())
@@ -103,7 +113,10 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
             return JSONResponse({"error": msg, "code": "bad_request", "detail": msg}, status_code=422)
         if openai_api.is_openai_path(request.url.path):
             return openai_api.oai_error(422, msg, ".".join(str(x) for x in first.get("loc", [])[1:]) or None)
-        return JSONResponse({"error": msg, "detail": jsonable_encoder(errs)}, status_code=422)
+        # #56n4 (QA): never echo what was sent — pydantic's `input` (and `ctx`, which can quote it) would repeat a
+        # token, a key or a password from a body of the wrong shape. The location, message and type stay.
+        safe = [{k: v for k, v in e.items() if k not in ("input", "ctx", "url")} for e in errs]
+        return JSONResponse({"error": msg, "detail": jsonable_encoder(safe)}, status_code=422)
 
     static_root = os.path.realpath(settings.static_dir)
     index = os.path.join(static_root, "index.html")

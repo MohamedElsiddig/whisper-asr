@@ -163,7 +163,8 @@ async def test_full_request_gives_transcript(wh, listen):
     assert call["model"] == "mlx-community/whisper-large-v3-turbo"           # turbo on the native worker
     assert not [f for f in os.listdir(wh.svc.tmp) if f.startswith("wy-")]
     entry = srv.recent.list()[0]
-    assert entry["outcome"] == "ok" and entry["text"] == "turn on the kitchen light" and entry["allowed"] is True
+    assert entry["outcome"] == "ok" and entry["heard"] == "turn on the kitchen light" and entry["allowed"] is True
+    assert entry["chars"] == 25
     assert entry["audio_sec"] == pytest.approx(2.0) and entry["worker"] and entry["fallback_from"] is None
 
 
@@ -346,7 +347,8 @@ async def test_model_not_installed(wh, listen):
     srv = await listen(whisper(wh))
     ev = await one_request(srv.port, tone(1.0))
     assert error_code(ev) == "model_missing"
-    assert srv.recent.list()[0]["outcome"] == "model_missing" and srv.recent.list()[0]["text"] is None
+    assert srv.recent.list()[0]["outcome"] == "model_missing" and srv.recent.list()[0]["heard"] is None
+    assert srv.recent.list()[0]["chars"] == 0
 
 
 async def test_timeout_then_gate_released(wh, listen):
@@ -495,9 +497,9 @@ async def test_ring_keeps_the_newest_20_with_text(listen):
     finally:
         await quiet_disconnect(c)
     items = srv.recent.list()
-    assert len(items) == 20 and items[0]["text"] == "hello there 22" and items[-1]["text"] == "hello there 3"
+    assert len(items) == 20 and items[0]["heard"] == "hello there 22" and items[-1]["heard"] == "hello there 3"
     assert set(items[0]) == {"at", "peer", "allowed", "audio_sec", "language", "engine", "model", "worker",
-                             "fallback_from", "latency_ms", "outcome", "text", "gpu"}
+                             "fallback_from", "latency_ms", "outcome", "chars", "heard", "gpu"}
     ring = RecentRing(maxlen=2)
     for i in range(3):
         ring.add({"n": i})
@@ -554,7 +556,7 @@ async def test_no_transcript_or_worker_text_in_logs(wh, listen, caplog):
 
     srv = await listen(whisper(wh), on_result=hook)
     ev = await one_request(srv.port, tone(1.0))
-    assert text_of(ev) == phrase and srv.recent.list()[0]["text"] == phrase
+    assert text_of(ev) == phrase and srv.recent.list()[0]["heard"] == phrase
     wh.worker.fail = secret
     assert error_code(await one_request(srv.port, tone(1.0))) == "error"
     wh.worker.fail = None
@@ -827,3 +829,87 @@ async def test_data_too_large_over_a_socket(listen):
     finally:
         w.close()
     await wait_until(lambda: srv.connections == 0)
+
+
+# ---------------------------------------------------------------- MW2: connection lifetime, extra allowed peers
+async def _ping_until_closed(port: int, every: float, limit: float) -> tuple[int, float]:
+    """Ping every `every` s until the server closes the connection; (pongs received, seconds it stayed open)."""
+    c = AsyncTcpClient("127.0.0.1", port)
+    await c.connect()
+    t0, pongs = asyncio.get_running_loop().time(), 0
+    try:
+        while asyncio.get_running_loop().time() - t0 < limit:
+            try:
+                await c.write_event(Ping(text="p").event())
+                ev = await asyncio.wait_for(c.read_event(), 2)
+            except (ConnectionError, OSError):
+                break
+            if ev is None:
+                break
+            pongs += 1
+            await asyncio.sleep(every)
+    finally:
+        await quiet_disconnect(c)
+    return pongs, asyncio.get_running_loop().time() - t0
+
+
+async def test_lifetime_closes_a_pinging_peer_and_releases_the_budget(listen, caplog):
+    caplog.set_level(logging.INFO, logger="whisper_app.wyoming")
+    budget = ConnBudget(4)
+    srv = await listen(FakeEngine(), max_conn_sec=0.6, idle_sec=5, budget=budget)
+    pongs, open_sec = await _ping_until_closed(srv.port, 0.1, limit=5)
+    assert pongs >= 2 and open_sec < 2.5                      # pings never extend it
+    await wait_until(lambda: srv.connections == 0)
+    assert srv.closed_lifetime == 1 and budget.in_use == 0
+    lines = [r.getMessage() for r in caplog.records if "reason=lifetime" in r.getMessage()]
+    assert len(lines) == 1 and f"listener={srv.cfg.id}" in lines[0] and "peer=127.0.0.1" in lines[0]
+    # rate-limited per peer: a second lifetime close from the same peer is counted, not logged again
+    await _ping_until_closed(srv.port, 0.1, limit=5)
+    await wait_until(lambda: srv.closed_lifetime == 2)
+    assert len([r for r in caplog.records if "reason=lifetime" in r.getMessage()]) == 1
+
+
+async def test_lifetime_does_not_cut_normal_multi_request_connections(listen):
+    srv = await listen(FakeEngine(), max_conn_sec=30)
+    c = AsyncTcpClient("127.0.0.1", srv.port)
+    await c.connect()
+    try:
+        for i in (1, 2, 3):
+            assert text_of(await send_request(c, tone(0.5))) == f"hello there {i}"
+    finally:
+        await quiet_disconnect(c)
+    assert srv.closed_lifetime == 0
+
+
+async def test_idle_close_is_not_counted_as_lifetime(listen):
+    srv = await listen(FakeEngine(), max_conn_sec=30, idle_sec=0.2)
+    c = AsyncTcpClient("127.0.0.1", srv.port)
+    await c.connect()
+    try:
+        assert await asyncio.wait_for(c.read_event(), 3) is None      # closed by the server after idle_sec
+    finally:
+        await quiet_disconnect(c)
+    await wait_until(lambda: srv.connections == 0)
+    assert srv.closed_lifetime == 0
+
+
+@pytest.mark.parametrize("extra,allowed", [(["172.18.0.1"], True), ([], False), (["172.18.0.0/16"], True)])
+async def test_extra_allowed_is_checked_with_the_allowlist(listen, extra, allowed):
+    srv = await listen(FakeEngine(), peer_of=lambda _w: "172.18.0.1", extra_allowed=extra)
+    if allowed:
+        assert (await describe(srv.port)).asr[0].name == "Assist EN"
+        assert srv.denied == 0
+    else:
+        r, w = await asyncio.open_connection("127.0.0.1", srv.port)
+        try:
+            assert await asyncio.wait_for(r.read(), 5) == b""
+        finally:
+            w.close()
+        await wait_until(lambda: srv.denied == 1)
+
+
+def test_listener_config_from_row_reads_type_and_voice():
+    cfg = ListenerConfig.from_row({"id": "x", "name": "Speak EN", "port": 10314, "type": "tts", "engine": "paradee",
+                                   "voice": "af_heart", "allow": '["192.168.1.60"]', "enabled": 0})
+    assert (cfg.type, cfg.voice, cfg.enabled, cfg.allow) == ("tts", "af_heart", False, ["192.168.1.60"])
+    assert ListenerConfig.from_row({"id": "y", "name": "n", "port": 1}).type == "stt"

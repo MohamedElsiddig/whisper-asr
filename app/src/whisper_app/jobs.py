@@ -14,6 +14,10 @@ TERMINAL = ("done", "failed", "cancelled")
 TASKS = ("transcribe", "translate")
 TASK_TRANSCRIBE, TASK_TRANSLATE = TASKS
 SPEED_WINDOW = 20
+# P10 MW2: a Home Assistant utterance kept in History (a 2-3 s voice command) is a finished job like any other,
+# but it never counts towards Throughput (median speed, the speed series): it would swamp the meeting numbers.
+SOURCE_HOMEASSISTANT = "homeassistant"
+_THROUGHPUT = f"status='done' AND speed_x IS NOT NULL AND parent_id IS NULL AND source != '{SOURCE_HOMEASSISTANT}'"
 MAX_MARKS = 500
 MAX_MARK_NOTE = 500
 _UNSET = object()      # "the caller did not pre-fetch the clean-up" (None = there is none)
@@ -88,6 +92,30 @@ class JobStore:
              recorded_at, audio_path, audio_mime, worker_req, channels, json.dumps(marks or [], ensure_ascii=False),
              model_req, parent_id, int(bool(vocabulary)), int(bool(audio_path)), source_url, fetch_status,
              TASK_TRANSLATE if task == TASK_TRANSLATE else TASK_TRANSCRIBE))
+        return job_id
+
+    def create_finished(self, *, job_id: str, filename: str, source: str, size_bytes: int, audio_sec: float,
+                        language_req: str, language: str | None, language_source: str | None, text: str,
+                        audio_path: str, audio_mime: str, model: str | None, worker_id: str | None,
+                        worker_label: str | None, transcribed_by: str | None, processing_sec: float,
+                        vocabulary: bool, created_at: str | None = None) -> str:
+        """A job that is already finished (P10 MW2: a Home Assistant utterance kept in History): the row (status
+        done, progress 1), its one segment [0, audio_sec] and the counts, in one transaction. It never enters the
+        queue, so no runner hook (variants, clean-up) runs for it."""
+        at = created_at or now_iso()
+        speed = round(audio_sec / processing_sec, 2) if processing_sec > 0 else None
+        self.db.transaction([
+            ("INSERT INTO jobs(id, filename, source, size_bytes, audio_sec, language_req, language_detected,"
+             " language_source, prompt, status, progress, eta_sec, created_at, started_at, finished_at,"
+             " processing_sec, speed_x, audio_path, audio_mime, audio_available, chunks_total, chunks_done,"
+             " model_req, model, worker_id, worker_label, transcribed_by, vocabulary, task)"
+             " VALUES(?,?,?,?,?,?,?,?,'','done',1,0,?,?,?,?,?,?,?,1,1,1,?,?,?,?,?,?,?)",
+             (job_id, filename, source, size_bytes, round(audio_sec, 3), language_req, language, language_source,
+              at, at, now_iso(), round(processing_sec, 3), speed, audio_path, audio_mime, model, model, worker_id,
+              worker_label, transcribed_by, int(bool(vocabulary)), TASK_TRANSCRIBE)),
+            (self._INSERT_SEG, self._seg_row(job_id, 0, {"start": 0.0, "end": round(audio_sec, 3), "text": text})),
+            (self._COUNTS, (job_id,)),
+        ])
         return job_id
 
     def set_marks(self, job_id: str, marks: list[dict]) -> None:
@@ -213,8 +241,8 @@ class JobStore:
         return [dict(r) for r in rows]
 
     def median_speed(self) -> float | None:
-        rows = self.db.all("SELECT speed_x FROM jobs WHERE status='done' AND speed_x IS NOT NULL AND parent_id IS NULL"
-                           " ORDER BY finished_at DESC LIMIT ?", (SPEED_WINDOW,))
+        rows = self.db.all(f"SELECT speed_x FROM jobs WHERE {_THROUGHPUT} ORDER BY finished_at DESC LIMIT ?",
+                           (SPEED_WINDOW,))
         return statistics.median(r["speed_x"] for r in rows) if rows else None
 
     def speed(self) -> float:
@@ -347,10 +375,10 @@ class JobStore:
         start = midnight.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         t = self.db.one("SELECT COUNT(*) AS jobs, COALESCE(SUM(CASE WHEN status='done' THEN audio_sec END), 0) AS sec,"
                         " SUM(status='failed') AS failed FROM jobs WHERE created_at>=? AND parent_id IS NULL", (start,))
-        window = self.db.all("SELECT speed_x FROM jobs WHERE status='done' AND speed_x IS NOT NULL AND parent_id IS NULL"
-                             " ORDER BY finished_at DESC LIMIT ?", (SPEED_WINDOW,))
-        series = self.db.all("SELECT finished_at, speed_x FROM jobs WHERE status='done' AND speed_x IS NOT NULL"
-                             " AND parent_id IS NULL ORDER BY finished_at DESC LIMIT 30")
+        window = self.db.all(f"SELECT speed_x FROM jobs WHERE {_THROUGHPUT} ORDER BY finished_at DESC LIMIT ?",
+                             (SPEED_WINDOW,))
+        series = self.db.all(f"SELECT finished_at, speed_x FROM jobs WHERE {_THROUGHPUT}"
+                             " ORDER BY finished_at DESC LIMIT 30")
         return {
             "today": {"audio_sec": round(t["sec"] or 0, 1), "jobs": t["jobs"] or 0, "failed": t["failed"] or 0},
             "throughput": {"median_speed_x": round(statistics.median(r["speed_x"] for r in window), 1)
