@@ -16,6 +16,21 @@
 ## Laptop results
 
 ### L3 — P10 S0a: Wyoming spike — PASSED (2026-10-29 20:20 +04, commit `00366a9`)
+#### L3 follow-up — the HA Local LLMs plugin, measured live (2026-10-29 21:05 +04, owner-run)
+The owner pointed his Home Assistant's **Local LLMs** plugin (v0.4.12, "Generic OpenAI" backend) at the spike's `:10320` stub and used the Assist pipeline once, so the plugin's real surface is now measured instead of assumed.
+
+| observation | value |
+|---|---|
+| endpoints the plugin actually called | **`GET /v1/models`** (×5, all 200) and **`POST /v1/chat/completions`** (×3, 501 by design) — nothing else (no `/v1/completions`, `/v1/responses`, `/api/v0/*`, `/api/v1/*`) |
+| does it require a model list | **yes** — it renders whatever `/v1/models` returns (our fake `spike-fake-model` was offered and accepted), so the real proxy must expose LM Studio's models there |
+| config entry | `http://<laptop>:10320/v1`, no key, no HTTPS; **API Port must be 10320** — pointing it at 10310 (the Wyoming listener) fails with "Failed to connect to the remote API: Connection error." because that port speaks the binary Wyoming protocol, not HTTP |
+| plugin config quirk | the "Selected LLM APIs" field must be a **list**; leaving it empty fails validation with "Value should be a list" (choose `Assist`) |
+| retries | one user message produced **3** `POST /v1/chat/completions` after the 501s — the client retries, so the real proxy should answer quickly and be safe to call twice |
+| peer IP, real LAN client | the Wyoming listener logged **the HA machine's real address** (`conn peer=…`, placeholder `192.168.1.60`) on `:10310`, **not** a Docker gateway — the allowlist design is valid on this Linux host (the earlier `docker-gateway` reading was only the container client on this box) |
+| cleanup | stub stopped and removed, image removed, 10300–10320 free again (0 listeners, 0 on `0.0.0.0`), app `2bd7d595cdf6` / worker `ba3e605f8d17` unchanged, GPU back at 267 MiB |
+
+For the Mac (`MP`): implement exactly `GET /v1/models` (LM Studio's list) and `POST /v1/chat/completions` (streaming + tool calls, retry-safe); the plugin never called anything else. Change `docs/WYOMING-PLAN.md` §12's "surface" line from assumption to measured if it lists more.
+
 Gate: "the window opened all day … if you find anything just unload it i give you permission" (owner, 29 Oct) · Verifies: laptop build · Live before/after: app `2bd7d595cdf6` and worker `ba3e605f8d17` unchanged; GPU 266 → 267 MiB; LM Studio **0 loaded**; `:8010`/`:9000` bindings unchanged.
 
 | # | metric | value | verdict |
@@ -1988,7 +2003,7 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
     taken away. **Laptop: stop any local, unpushed L4+ work** (old P10 build, L2b, #57 screens) now, do not push it,
     and tell the owner what is there (`git status`, `git stash list`) so the Mac can reuse anything useful.
   - Status lines: `Mac: P8 Mac G1-S2 DONE 4d40304 → next G1-S4; P10/P11 app side (MW1…) after the owner's go` ·
-    `Laptop: L1 DONE ce1eb9d · L1b DONE (LFM3 parked) · L3 DONE (S0a) → next L2 (CUDA Parakeet engine) + the Mac's L6 GPU-sharing check, both need a worker recreate`.
+    `Laptop: L1 DONE · L1b DONE (parked) · L3 DONE (S0a + the HA plugin surface measured) → next L2 (CUDA Parakeet engine) + the Mac's L6 GPU-sharing check, both need a worker recreate`.
 - **This Mac (main session), updated 23 Oct:** **P8 Mac part only — the Swift `Whisper Dictate` menu-bar app** (`dictate/mac/`, `make dictate`, host-helper `dictate_start/stop`, Dictation switch on This machine). **On hold until the owner says start.** Plus Mac ops (pulls, deploys, data recovery). Does not touch P3.8 files. Also owns the real-Mac checks under **"For the Mac agent"** at the top of this file (the native worker's `text_model` block and `POST /text/context` have never run on a real Mac).
 - **P3.8 session (other agent, 23 Oct):** P3.8 S1–S7 (vocabulary, quiet speech, search, link import, Clean up + text model, line editing, semantic search). The P8 Linux part goes to whoever the owner assigns.
 - **Home laptop (Linux, RTX 4070), separate Claude session — historical (22 Oct; P7 is done, the current split is the
