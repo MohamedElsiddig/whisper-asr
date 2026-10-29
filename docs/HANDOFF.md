@@ -15,7 +15,7 @@
 
 ## Laptop results
 
-### L1b — P10 S0b: LFM3-Audio spike — **PARKED** (2026-10-29 19:40 +04, commit `<sha>`)
+### L1b — P10 S0b: LFM3-Audio spike — **PARKED** (2026-10-29 19:40 +04, commit `406ad4f`)
 Gate: "proceed no model is loaded in the vram" (owner, 29 Oct) · Verifies: laptop build · Live before/after: worker `ba3e605f8d17`/2026-10-28 22:51 and app `2bd7d595cdf6`/2026-10-29 08:57 unchanged; GPU 266 MiB before and after; LM Studio **0 loaded** before and after.
 
 **LFM3-Audio cannot be used through LM Studio: there is no audio input path.** Every audio shape is refused by the schema before inference (two independent runs, own request bodies, 0 chars on all):
