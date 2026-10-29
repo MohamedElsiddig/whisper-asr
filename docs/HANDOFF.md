@@ -15,7 +15,7 @@
 
 ## Laptop results
 
-### L2 — P11 S1a: CUDA Parakeet engine — PASSED (2026-10-29 21:40 +04, commit `<sha>`)
+### L2 — P11 S1a: CUDA Parakeet engine — PASSED (2026-10-29 21:40 +04, commit `3042866`)
 Gate: "do #1 and #2 and push after you finish" + "proceed with the window nothing is using the vram" (owner, 29 Oct) · Verifies: laptop build · Live before: worker `ba3e605f8d17`/2026-10-28 22:51 · **Live after: worker `b68905fefac7`/2026-10-29 21:17:41**, app `2bd7d595cdf6` unchanged.
 
 | check | result |
