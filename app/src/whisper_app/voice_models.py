@@ -34,6 +34,9 @@ CHECKSUM_FAILED = "Download failed — the file didn't match its checksum."
 UNREACHABLE = "Download failed — Hugging Face could not be reached."
 WRITE_FAILED = "Download failed — the file could not be written."
 WORKER_TOO_OLD = "This worker has no text-to-speech — update the worker."
+# The CUDA worker's download states are `idle | running | done | failed | cancelled` (BUG-4: it never says
+# "downloading"); "downloading" stays accepted for a worker that might.
+WORKER_DL_RUNNING = frozenset({"running", "downloading"})
 LFM3_ID = "lfm3-audio-2b-q8"
 CHUNK = 1 << 16
 
@@ -415,7 +418,8 @@ class VoiceModels:
             dl = None
         out["download"] = {k: (dl or {}).get(k) for k in ("status", "bytes", "total", "error", "started_at",
                                                            "finished_at")} if dl else None
-        if dl and dl.get("status") == "downloading":
+        st = dl.get("status") if dl else None
+        if isinstance(st, str) and st in WORKER_DL_RUNNING:       # a worker's odd status must not 500 the list
             out["state"] = "downloading"
         elif wm.get("installed"):
             out["state"] = "present"

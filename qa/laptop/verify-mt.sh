@@ -7,15 +7,19 @@
 #   QA_PASSWORD=<access password> if the app has one. EN_PORT / AR_PORT override 10318 / 10319 (free ports in the
 #   range, so the owner's own Speak EN :10314 / Speak AR :10316 are never touched). DOWNLOAD_PARADEE=0 skips the
 #   Paradee download when it is missing (default 1: 8.46 MB); DOWNLOAD_LFM3=1 downloads LFM3-Audio Q8_0 (2.42 GB)
-#   when it is missing (default 0: the Arabic checks are then SKIPped).
+#   when it is missing (default 0: the Arabic checks are then SKIPped). WYOMING_BIND=<address> overrides the bind
+#   the range is published on (default: the app container's own WYOMING_BIND, else .env, else 127.0.0.1).
 #
 # What it does: checks the app's port binding, that tts-paradee runs with NO published port, the voice-model rows;
-# downloads Paradee if missing; adds two temporary listeners "QA MT EN" (paradee) and "QA MT AR" (lfm3); checks
-# `info` from the host and every voice from inside the app container (24 kHz/16-bit/mono, chunks <= 4096 bytes),
-# a long text in parts, the over-cap refusal, the row Test + its WAV, the console sample (+ cache), /v1/audio/speech,
-# the delete guard (409 model_in_use naming the listener, nothing deleted) and that a sentinel phrase never reaches
-# `docker logs` of the app, the companion or the worker. The listeners are removed in the EXIT trap. Every check
-# that prints FAIL also counts; RESULT PASS only when no line starts with FAIL.
+# downloads Paradee if missing; adds two temporary listeners "QA MT EN" (paradee) and "QA MT AR" (lfm3) with an
+# allowlist (127.0.0.1 + the bind address: a LAN bind refuses an empty one; Docker's gateway is never trusted) and
+# stops unless both are `listening`; checks `info` from the host on the bind address (SKIP when the bind was only
+# guessed from .env and nothing answers there, or is a wildcard) and every voice from inside the app container
+# (24 kHz/16-bit/mono, chunks <= 4096 bytes), a long text in parts, the over-cap refusal, the row Test + its WAV,
+# the console sample (+ cache), /v1/audio/speech, the delete guard (409 model_in_use naming the listener, nothing
+# deleted) and that a sentinel phrase never reaches `docker logs` of the app, the companion or the worker. The
+# listeners are removed in the EXIT trap. Every check that prints FAIL also counts; RESULT PASS only when no line
+# starts with FAIL.
 set -u
 cd "$(dirname "$0")/../.." || exit 2
 APP=whisper-asr-app-1
@@ -28,6 +32,15 @@ EN_PORT=${EN_PORT:-10318}
 AR_PORT=${AR_PORT:-10319}
 DOWNLOAD_PARADEE=${DOWNLOAD_PARADEE:-1}
 DOWNLOAD_LFM3=${DOWNLOAD_LFM3:-0}
+# The address the Wyoming range is published on: the caller's value, else what the running app was given, else .env
+# (a guess: the app may not have been recreated since), else loopback. BIND_SRC = caller | container | dotenv | default.
+PUBLISHED=$(docker exec "$APP" printenv WYOMING_PUBLISHED 2>/dev/null || true)
+BIND=${WYOMING_BIND:-}; BIND_SRC=caller
+[ -z "$BIND" ] && { BIND=$(docker exec "$APP" printenv WYOMING_BIND 2>/dev/null || true); BIND_SRC=container; }
+[ -z "$BIND" ] && { BIND=$(sed -n 's/^[[:space:]]*WYOMING_BIND[[:space:]]*=//p' .env 2>/dev/null | tail -1 | tr -d '\r' |
+  sed -e 's/[[:space:]]#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr -d '"'"'"''); BIND_SRC=dotenv; }
+[ -z "$BIND" ] && { BIND=127.0.0.1; BIND_SRC=default; }
+BIND=${BIND#[}; BIND=${BIND%]}                       # [::1] -> ::1
 AUTH=()
 [ -n "${QA_PASSWORD:-}" ] && AUTH=(-u "qa:$QA_PASSWORD")
 FAILS=0
@@ -53,14 +66,34 @@ m=[r for r in json.load(sys.stdin).get("models", []) if r["id"] == sys.argv[1]]
 print((m[0]["state"] + " " + str(m[0]["reason"])) if m else "missing None")' "$1"
 }
 
-cleanup() {
-  for lid in "${LIDS[@]}"; do api -X DELETE -o /dev/null "$URL/api/wyoming/listeners/$lid"; done
+CLEANED=0
+cleanup() {  # runs once: from EXIT, or from a signal (on_signal), never both
+  [ "$CLEANED" = 1 ] && return 0
+  CLEANED=1
+  local lid code
+  for lid in "${LIDS[@]}"; do
+    code=$(api -X DELETE -o /dev/null -w '%{http_code}' "$URL/api/wyoming/listeners/$lid")
+    case "$code" in 2??) ;; *) fail "cleanup: QA listener not removed (HTTP $code) - delete it in the console" ;; esac
+  done
   docker exec "$APP" rm -f /tmp/qa-mt-sentinel 2>/dev/null
   rm -rf "$TMP"
 }
 
+# A fatal signal with only an EXIT trap leaves the signal pending: bash runs the trap but exits after its first
+# $(...), so the second QA listener stayed enabled. Handle the signal itself: ignore repeats and a dead `tee`
+# (SIGPIPE) while cleaning up, then exit with the signal's status.
+on_signal() {
+  trap '' TERM HUP INT PIPE
+  cleanup
+  trap - EXIT
+  exit $((128 + $1))
+}
+
 main() {
 trap cleanup EXIT
+trap 'on_signal 1' HUP
+trap 'on_signal 2' INT
+trap 'on_signal 15' TERM
 
 # ---- 1. bindings + the companion
 app_bind=$(docker port "$APP" 9000/tcp 2>/dev/null | head -1)
@@ -116,31 +149,65 @@ echo "INFO lfm3 row state=$l_state reason=$l_reason"
 DO_AR=0
 [ "$l_state" = present ] && DO_AR=1
 
-# ---- 3. two temporary listeners
+# ---- 3. two temporary listeners (with an allowlist: a LAN bind refuses an empty one as needs_allowlist)
+is_ip() { [[ "$1" =~ ^[0-9A-Fa-f:.]+$ ]] && [[ "$1" == *[.:]* ]]; }
+# Only 127.0.0.1 + the bind address: the app never trusts Docker's gateway on a LAN bind (with MASQUERADE it would
+# admit other containers, on Docker Desktop / rootless the whole LAN), and neither does this script.
+ALLOW='"127.0.0.1"'
+case "$BIND" in
+  127.*|::1|localhost) ;;                                     # loopback: 127.0.0.1 covers the host
+  0.0.0.0|::) ;;          # wildcard: host clients arrive as Docker's gateway (never trusted) -> step 4 SKIPs
+  *) if is_ip "$BIND"; then ALLOW="$ALLOW,\"$BIND\""; else fail "WYOMING_BIND is not an IP address"; return 1; fi ;;
+esac
+echo "INFO allowlist entries=$(echo "$ALLOW" | tr ',' '\n' | wc -l | tr -d ' ') bind_from=$BIND_SRC published=${PUBLISHED:-0}"
 add() {  # name port engine
-  api -X POST "$URL/api/wyoming/listeners" -d "{\"type\":\"tts\",\"name\":\"$1\",\"port\":$2,\"engine\":\"$3\"}"
+  api -X POST "$URL/api/wyoming/listeners" \
+    -d "{\"type\":\"tts\",\"name\":\"$1\",\"port\":$2,\"engine\":\"$3\",\"allow\":[$ALLOW]}"
 }
 specs=("QA MT EN|$EN_PORT|paradee")
 [ "$DO_AR" = 1 ] && specs+=("QA MT AR|$AR_PORT|lfm3") || skip "Arabic listener (LFM3 not present; DOWNLOAD_LFM3=1 to fetch it)"
 for spec in "${specs[@]}"; do
   IFS='|' read -r name port engine <<<"$spec"
   out=$(add "$name" "$port" "$engine")
-  read -r lid state model <<<"$(echo "$out" | py 'import json,sys
-o=json.load(sys.stdin); print(o.get("id","-"), o.get("state", o.get("code","?")), o.get("model","-"))')"
+  read -r lid state reason model <<<"$(echo "$out" | py 'import json,sys
+try: o=json.load(sys.stdin)
+except ValueError: o={}
+print(o.get("id","-"), o.get("state", o.get("code","?")), o.get("reason") or "-", o.get("model") or "-")')"
   [ "$lid" != "-" ] && LIDS+=("$lid")
   if [ "$state" = listening ]; then pass "listener $engine on $port listening (model $model)"
-  else fail "listener $engine on $port: $state"; fi
+  else
+    hint=""; [ "$reason" = needs_allowlist ] && hint=" (the allowlist was not applied)"
+    fail "listener $engine on $port: state=$state reason=$reason$hint"
+    echo "INFO stopping: every later check needs both QA listeners listening"
+    return 1
+  fi
 done
 
-# ---- 4. info from the host (/dev/tcp: Docker's publish on loopback)
-host_info() (
-  exec 3<>"/dev/tcp/127.0.0.1/$1" 2>/dev/null || exit 1
-  printf '{"type": "describe"}\n' >&3
-  IFS= read -r -t 5 line <&3
-  case "$line" in *'"type": "info"'*) exit 0 ;; esac
-  exit 1
-)
-host_info "$EN_PORT" && pass "info from the host on $EN_PORT" || fail "info from the host on $EN_PORT (WYOMING publish?)"
+# ---- 4. info from the host (/dev/tcp: Docker's publish on WYOMING_BIND)
+case "$BIND" in localhost) DIAL=127.0.0.1 ;; *) DIAL=$BIND ;; esac
+host_info() {  # port -> 0 info, 2 nothing accepts the connection (5 s), 1 connected but no info / tooling error
+  timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2" 2>/dev/null || exit 2
+    printf "{\"type\": \"describe\"}\n" >&3
+    IFS= read -r -t 3 line <&3
+    case "$line" in *"\"type\": \"info\""*) exit 0 ;; esac
+    exit 1' _ "$DIAL" "$1" 2>/dev/null                     # bash's connect error would print the address
+  HI_RC=$?
+  case $HI_RC in 0) return 0 ;; 2|124) return 2 ;; *) return 1 ;; esac   # 124 = connect timed out; 125-127 FAIL
+}
+case "$DIAL" in 127.*|::1) where=loopback ;; *) where="the bind address" ;; esac
+rc=3
+case "$BIND" in
+  0.0.0.0|::) skip "info from the host on $EN_PORT: wildcard bind unsupported; the console writes one specific IP" ;;
+  *) host_info "$EN_PORT"; rc=$? ;;
+esac
+case $rc in
+  3) ;;
+  0) pass "info from the host on $EN_PORT ($where)" ;;
+  2) if [ "$BIND_SRC" = dotenv ]; then
+       skip "info from the host on $EN_PORT: nothing accepts connections on $where, and the bind was only guessed from .env (app not recreated since? set WYOMING_BIND to the address the app publishes on)"
+     else fail "info from the host on $EN_PORT: nothing accepts connections on $where (bind_from=$BIND_SRC published=${PUBLISHED:-0}; WYOMING publish missing?)"; fi ;;
+  *) fail "info from the host on $EN_PORT ($where): no info reply, exit $HI_RC (1 = allowlist refused the host?; 125-127 = timeout/bash missing)" ;;
+esac
 
 # ---- 5. every voice, a long text, the cap — from inside the app container (sentinel text, never printed)
 printf '%s' "$SENTINEL" | docker exec -i "$APP" sh -c 'cat > /tmp/qa-mt-sentinel'
@@ -272,6 +339,8 @@ echo "INFO app 'wyoming tts done' lines=$done_lines"
 }
 
 OUT=$(mktemp) || exit 2
+trap 'rm -f "$OUT"' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM   # main's own traps delete the listeners
 main "$@" 2>&1 | tee "$OUT"
 rc=${PIPESTATUS[0]}
 nfail=$(grep -c '^FAIL' "$OUT")

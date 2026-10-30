@@ -184,7 +184,7 @@ class TtsWorker:
 
     async def tts_download(self, model_id):
         self.calls.append(("download", model_id))
-        return {"status": "downloading"}
+        return {"download": {"status": "running", "model_id": model_id}}     # the worker's real 202 body
 
     async def tts_cancel_download(self):
         self.calls.append("cancel")
@@ -356,3 +356,39 @@ async def test_lfm3_force_remove_with_the_worker_gone_stops_nothing(tmp_path):
     with pytest.raises(VoiceError) as e:
         await vms.delete("lfm3-audio-2b-q8", force=True)
     assert e.value.code == "host_offline" and vms.listeners.disabled == [] and vms.manager.applied == []
+
+
+class DownloadingWorker(TtsWorker):
+    """A worker whose `/tts/models` reports a download in the CUDA worker's own vocabulary
+    (`idle | running | done | failed | cancelled`, never "downloading") — BUG-4."""
+
+    def __init__(self, status, installed=False, model_id="lfm3-audio-2b-q8"):
+        super().__init__(installed=installed)
+        self.dl = {"status": status, "model_id": model_id, "bytes": 1_600_000_000, "total": 2_417_083_104,
+                   "error": "network" if status == "failed" else None}
+
+    async def tts_models(self):
+        out = await super().tts_models()
+        out["download"] = dict(self.dl)
+        return out
+
+
+@pytest.mark.parametrize("status,installed,state", [
+    ("running", False, "downloading"),       # bytes climbing on the worker: never "absent"
+    ("done", True, "present"),
+    ("failed", False, "failed"),
+    ("cancelled", False, "absent"),
+    ("idle", False, "absent")])
+async def test_worker_download_status_maps_to_row_state(tmp_path, status, installed, state):
+    vms, _p = models(tmp_path, workers={"w1": DownloadingWorker(status, installed=installed)})
+    row = await vms.row("lfm3-audio-2b-q8")
+    assert row["state"] == state
+    assert row["download"]["status"] == status and row["download"]["bytes"] == 1_600_000_000
+    if status == "failed":
+        assert row["reason"] == "network"
+
+
+async def test_worker_download_of_another_model_is_not_this_rows(tmp_path):
+    vms, _p = models(tmp_path, workers={"w1": DownloadingWorker("running", model_id="other-model")})
+    row = await vms.row("lfm3-audio-2b-q8")
+    assert row["state"] == "absent" and row["download"] is None

@@ -2254,6 +2254,28 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 
 ## Ready for laptop verification
 
+### RV-MP — LM Studio conversation proxy (:10320) → laptop **L7** — DRAFT (2026-10-30, commit <pending: after QA + review + push>)
+What: the proxy (`lm_proxy.py`, `/api/lm-proxy`), published by `deploy/compose.wyoming.yml` (new line
+`${WYOMING_BIND}:${LM_PROXY_PORT:-10320}`). The Mac proved it with a fake LM Studio only (MockTransport + a real
+ProxyServer on loopback); never against a real LM Studio.
+Deploy: `git pull`; keep the `COMPOSE_FILE` Wyoming override from RV-1; `docker compose up -d --build app` (the
+recreate publishes 10320; LM Studio's :1234 is untouched). Check 10320 is free first (`ss -ltn | grep 10320`).
+Check: `bash qa/laptop/verify-mp.sh` (+ `QA_PASSWORD=…`; `QA_PROXY_KEY=…` or `ROTATE_KEY=1` only if a key already
+exists; `QA_MODEL=qwen3.8-4b` to pin the chat model). Expected: `proxy port published`, `proxy listening`, `host
+/v1/models: status=200 models>0`, `chat stream … done=True`, `chat tool call deltas>0`, `responses stream … id=yes`,
+`responses function_call events>0`, `previous_response_id follow-up status=200`, `mcp tool … mcp_removed=1`,
+`messages stream status=200`, six blocked routes `404`, `wrong key -> 401`, `self-test listening=True
+upstream_ok=True`, `port 1234 refused` + the Wording port refused, `key rotate: old=401 new=200`, `logs: … leaked=0`,
+`off frees the port`, `RESULT PASS`. The trap puts every proxy setting back. Then with LM Studio "Require
+Authentication" on and the token saved in System → Wording, re-run: the same PASS lines prove the Wording token is
+used (HA's key is never sent upstream: unit-tested). Optional (owner): point HA Local LLMs at
+`http://192.168.1.50:10320/v1` + the key once per backend ('Conversations', 'Responses', 'Anthropic Messages'; on a
+LAN bind add the HA box to the allowlist with `PATCH /api/lm-proxy {"allow": ["192.168.1.60"]}`) and record which
+routes the plugin calls (`GET /api/lm-proxy` → `recent`).
+Needs: deploy window (the app restarts once); LM Studio idle with one chat model; owner for HA.
+Rollback: `git checkout <previous sha>`, `docker compose up -d --build app` (the proxy settings stay in the DB, off
+unless enabled).
+
 ### RV-MT — text-to-speech (Paradee EN + LFM3 AR) → laptop — DRAFT (2026-10-30, commit <pending: after QA + review + push>)
 What: Wyoming TTS listeners, `/api/tts/*`, `/v1/audio/speech`, the `tts-paradee` companion (new compose service +
 `tts-models` volume). The Mac proved it with fakes plus the real Paradee model in throwaway containers; LFM3 only
@@ -2299,6 +2321,30 @@ removes its listeners and QA jobs.
 Needs: deploy window (the app restarts once); the live CUDA worker up.
 Rollback: remove the `COMPOSE_FILE` line from `.env`, `git checkout <previous sha>`, `docker compose up -d --build app`.
 
+### RV-2 — MW3 network switch → laptop **L5** — DRAFT (2026-10-30, commit <pending: after QA + review + push>)
+What: `GET/POST /api/wyoming/network`, `DELETE /api/wyoming/network/pending`, the helper actions `wyoming_network` /
+`wyoming_network_check` and `worker/wyoming-network.sh` (Linux branch: `ip -4 -o addr show`, `ip -4 route show
+default`, `ss -ltnH`). The Mac proved it with stubbed `ip`/`ifconfig`/`ss`/`lsof`/docker/curl and a scratch `.env`
+only; the real interface list was read once on the Mac (en0 Wi-Fi + utun VPN, nothing written).
+Deploy: `git pull`; **restart the host helper** (it must load the new action: `sh worker/host-helper.sh stop` then
+`make up`, or restart its systemd user unit); `docker compose up -d --build app` (the switch itself never builds:
+it recreates with `--no-build`). RV-1's `COMPOSE_FILE` line may stay — the first apply rewrites it into the
+console's block.
+Check: `bash qa/laptop/verify-mw3.sh [a ≥60 s recording from ~/Downloads]` (+ `QA_PASSWORD=…`; `LAN_BIND=…` to
+pick another address than the recommended one). Expected: `host helper online`, `platform linux`, addresses with
+`docker ≥1` and `Docker/VPN/link-local are greyed`, `exactly one recommended address`, four `refused: …` +
+`refusals: app and .env untouched`, `dry run done` + `nothing written`, (with a recording) `refused while a job
+runs`, `wait and apply: pending`, `pending dropped`, then `LAN apply done in N s` (~10–20 s), `state lan`, `range
+bound on the LAN address only: 10/10`, `:9000 publish unchanged`, `container was recreated`, `other .env lines are
+byte-identical`, `APP_BIND not written`, `.env is 600`, `last_applied`, `the same settings again: 200`, `Turn off
+done`, `range on 127.0.0.1 only`, `state local`, then the trap's `restore: … byte-identical`, `RESULT PASS`.
+The trap puts the original network state back (API apply, or the `.env` copy when the range was not published).
+LAN client (owner, Pi): with a listener on the LAN bind and the Pi in its allowlist, `nc -vz 192.168.1.50 10310`
+from the Pi, and the listener's Last requests shows the Pi's real address (L3 finding).
+Needs: deploy window (the app restarts 2–3 times); no job running except the script's own; owner for the Pi.
+Rollback: `cp .env.wyoming-backup .env` (the last apply's previous `.env`) or delete the console's block, then
+`docker compose up -d --no-deps --no-build app`; `git checkout <previous sha>` + `docker compose up -d --build app`.
+
 
 ## Design requests
 
@@ -2316,18 +2362,18 @@ Blocks: nothing on the laptop — RV-MT already proves both engines; this is an 
 
 ## Bugs for the Mac
 
-### BUG-4 — the console never shows a worker-side TTS model download as "downloading" — open (2026-10-30 09:35 +04, laptop)
+### BUG-4 — the console never shows a worker-side TTS model download as "downloading" — **fixed on the Mac** (30 Oct; QA + review passed) — laptop: re-run `DOWNLOAD_LFM3=1 bash qa/laptop/verify-mt.sh` with the LAN bind (RV-MT)
 Seen: `POST /api/tts/models/lfm3-audio-2b-q8/download` → 202, then `GET /api/tts/models` for the next 84 s reports `state=absent` with `download.status=running` while `bytes` climbs (observed 1.60 GB, 2.09 GB); the download itself finished `done` at 2,417,083,104 / 2,417,083,104 B.
 Cause (read from source): `app/src/whisper_app/voice_models.py` `row()` compares `dl.get("status") == "downloading"`, but the CUDA worker's own contract is `idle | running | done | failed | cancelled`. The app test's fake returns `"downloading"`, a value the worker never emits (test-double divergence).
 Expected: `state=downloading` while the worker reports `running`.
 Live state: still live, harmless (no console UI reads these rows yet).
 Blocks: RV-MT's `lfm3 not present` line; `wait_present` treats `absent` as terminal.
-### BUG-5 — `verify-mt.sh` creates its QA listeners with no allowlist, which the live LAN bind refuses — open (2026-10-30 09:35 +04, laptop)
+### BUG-5 — `verify-mt.sh` creates its QA listeners with no allowlist, which the live LAN bind refuses — **fixed on the Mac** (30 Oct; QA + review passed) — laptop: re-run `DOWNLOAD_LFM3=1 bash qa/laptop/verify-mt.sh` with the LAN bind (RV-MT)
 Seen: with `WYOMING_BIND` set to the LAN address, the script's `QA MT EN`/`QA MT AR` listeners come back `state=error, reason=needs_allowlist` (the POST returns **201**, not 422), so nothing binds, the in-container TTS client gets `ECONNREFUSED` on 10318 and three further lines fail.
 Expected: the script should add `allow: ["127.0.0.1"]` (or the host's own address) to the listeners it creates, and assert `state=listening`.
 Live state: still live; the same listeners with `allow: ["127.0.0.1"]` pass every line.
 Blocks: RV-MT as written when the app is LAN-bound (the owner's real configuration).
-### BUG-6 — `verify-mt.sh`'s host-side `info` check dials `127.0.0.1` while the bind is the LAN address — open (2026-10-30 09:35 +04, laptop)
+### BUG-6 — `verify-mt.sh`'s host-side `info` check dials `127.0.0.1` while the bind is the LAN address — **fixed on the Mac** (30 Oct; QA + review passed) — laptop: re-run `DOWNLOAD_LFM3=1 bash qa/laptop/verify-mt.sh` with the LAN bind (RV-MT)
 Seen: `FAIL info from the host on 10318 (WYOMING publish?)` + `Connection refused` — the range is published only on the LAN address, so host `127.0.0.1:<port>` has no listener.
 Expected: use the value of `WYOMING_BIND` (the LAN address) when it is set, or skip with a clear SKIP.
 Live state: still live.
@@ -2367,6 +2413,62 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 
 ## Mac results
 
+### Owner tests — 30 Oct (Mac)
+- **Passed:** GPU-sharing card with the #63 explanations; the #61 text-model picker in Whisper Dictate; the keychain
+  prompt appeared once (Always Allow) and the console installer now runs without it.
+- **TTS defaults confirmed:** Paradee for English, LFM3 for Arabic — **and** the owner wants to be able to choose LFM3
+  for English too (= DR-1: `en_male`/`en_female` + "Speak EN (LFM3)" preset). DR-1 is next after the MW3+MP commit.
+- **Home Assistant hookup:** the owner does it once the MU56 screens are committed and live — tell them then.
+- **P12 Desktop app — parked (owner):** a note/separate phase only; recommended shape is the console in a native
+  window inside the Mac and Linux apps (not native rebuilds). Revisit after P8.1, the laptop workers and Home Assistant.
+
+### MW3 — P10: Wyoming network switch, app side + helper action (2026-10-30, BUILT, API only, awaiting QA + review; not committed)
+- **New:** `app/src/whisper_app/wyoming_network.py` (pure: validation, address view, state, `same_as_running`),
+  `worker/wyoming-network.sh` (POSIX sh: `step preflight|save|restart|check`, `recover`, `interfaces`, `env-json`),
+  `worker/test_wyoming_network.sh` (91 checks, run by `test_host_helper.sh`), `app/tests/test_wyoming_network.py`
+  (67 after the fix round), `qa/laptop/verify-mw3.sh` (force-add: `qa/` is git-ignored).
+- **Changed:** `host.py` (`NETWORK_ACTIONS`, steps/labels, `start_network`, `latest_network`, `last_applied_network`,
+  pending + `start_pending_network` in `tick()`, `not_cancellable`, `code`/`params` on `GET /api/host/actions/{id}`
+  and on network action views — the dictation card's shape is unchanged), `host_api.py` (error `code` when set),
+  `wyoming_api.py` (the three routes), `worker/host-helper.sh` (both branches: allowlist, fixed-pattern
+  validation, values as `WN_*` env, `params`/`code` in every status file, cancel of a running apply ignored,
+  `detect` adds `interfaces[]` + `wyoming_env`, `recover` at start; `on_term` now also stops the start-up
+  background detect, which shows as a second `host-helper.sh run` and made the launcher e2e/rehearsal checks flaky), `worker/test_host_helper.sh` (+29 checks, 140 in all, incl.
+  label parity with `host.py`), `.gitignore` (`.env.wyoming-backup`; `.dockerignore`'s `**/.env.*` already covers
+  it), `.env.example`, README, API-CONTRACT ("Network access (MW3)"), WYOMING-PLAN §3.5 note, LAPTOP-GUIDE (§2.6 +
+  MW3 row).
+- **Owner defaults (each easy to change):** (1) Turn off = `WYOMING_BIND=127.0.0.1` with the publish kept (no
+  "unpublish"); (2) never `0.0.0.0`; (3) wait-and-apply waits for **running** jobs only (queued jobs survive the
+  restart); (4) enabled listeners outside a new range → `409 listeners_outside_range` with their ids (no auto-move);
+  (5) a Mac LAN apply is allowed, with `mac_peer_hidden`; (6) a saved address that disappeared → the helper falls
+  back to 127.0.0.1 at its start (after a 20 s grace for DHCP) and recreates the app if its container exists;
+  (7) the recreate is `up -d --no-deps --no-build --pull never app` (logged as such) — an image must already be built;
+  (8) the proxy port 10320 is MP's (only kept out of the range here; `LM_PROXY_PORT` from `.env` is reserved too).
+- **Small deviations:** helper reject code `bad_request` added for a malformed mode/bind (the list had none for it);
+  no final `unhealthy` code — an unhealthy app is always rolled back (`rolled_back`/`rollback_failed`, cause in the
+  message); `local` accepts an explicit `"bind": "127.0.0.1"` as well as none; `warnings` also has
+  `addresses_unknown` (no helper / pre-MW3 helper); `GET` `addresses[].reason` is the kind word (`docker`/`vpn`/
+  `link_local`). Also folded in MT's nits: Paradee force-remove whose delete fails → listeners restored + `500
+  write_failed`; a non-JSON 200 from the companion's `/load` → `EngineError("error")`; `_pcm_stream` closes its
+  generator on any error before audio; no new voice download while the previous task is in its post-download
+  `/load` (`409 busy`) — `app/tests/test_tts_mt_nits.py` (5).
+- **Fix round (2026-10-30, after QA + review):** (W1) temp files removed by a trap, stale ones at `recover`,
+  `.gitignore` `.env.wn.*` + `.env.wyoming-backup*`; (W2) "jobs running" = `running` or `fetching` jobs or a
+  document being generated; (W3) the queue starts no new job while an apply is queued/running (helper online);
+  (W4) `409 env_differs_from_running` (app) / `env_differs_from_running` (helper) when `.env` differs from what
+  the app runs; (W5) `recover` keeps an apply only when its ports are really published on the journalled bind,
+  else restores the previous `.env` (no restart when the app still answers); the LM Studio proxy port is checked
+  for a conflict and on the new bind, and reserved from `LM_PROXY_PORT` (no hard-coded 10320); non-unicast
+  addresses are never listed; a waiting change re-checks listeners and shows `pending.blocked`; `fallback` marker;
+  `docker-compose.override.yml` kept; no globbing, quoted `-f` list; symlinked `.env` refused (`env_symlink`);
+  `wait` with a busy helper just waits. Tests: `test_wyoming_network.sh` 91, QA `test_wyoming_network_qa.sh` 36
+  (31 in the Linux container: its real-compose cases need docker), `test_wyoming_network.py` 67, QA
+  `test_wyoming_network_qa.py` 8; the launcher e2e counts only top-level helpers.
+- **Known limits:** macOS `lsof` sees only the owner's own listening sockets (a root daemon on a port is caught by
+  Docker when it publishes, then rolled back); a running apply cannot be cancelled by design; on the Mac the
+  LaunchAgent's PATH must contain `docker` (the same requirement as `start_gpu`).
+- **LAPTOP REQUIRED:** RV-2 above (L5: the real interfaces, the live recreate, the Pi as a LAN client).
+
 ### G2-S1 — Mac dictation installer driven from the console (2026-10-30, BUILT; live helper restarted)
 - `worker/dictate-install-mac.sh` (same CLI as Linux): enable / turn_off / uninstall / set_shortcuts / set_autostart /
   open / open_settings(pane); rebuild only when the source hash differs (TCC grants kept); never quits/launches the
@@ -2379,6 +2481,62 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
   timing flake under load); QA PASS; code-reviewer committable ×2.
 - **Owner check needed:** one real Enable from the console — whether a keychain "codesign wants to use key" dialog
   appears (answer **Always Allow**).
+
+### MP — P10: LM Studio conversation proxy :10320 (2026-10-30, BUILT, API only, awaiting QA + review; not committed)
+- **New:** `app/src/whisper_app/lm_proxy.py` (allow table + `classify`, header/body filters, MCP strip, model
+  rewrite, raw ASGI `LmProxy` with ring(20) + counters + shared httpx client, `ProxyServer` = uvicorn without signal
+  handlers/lifespan/access log, `LmProxyManager` = settings, key, start/stop/apply, state, self-test),
+  `lm_proxy_api.py` (`GET/PATCH /api/lm-proxy`, `POST /api/lm-proxy/key`, `POST /api/lm-proxy/test`),
+  `app/tests/{lmstudio_fakes.py, test_lm_proxy_routes.py, test_lm_proxy_forward.py, test_lm_proxy_stream.py,
+  test_lm_proxy_api.py, test_lm_proxy_privacy.py, test_lm_proxy_qa.py, test_lm_proxy_live.py}` (fake LM Studio only), `qa/laptop/verify-mp.sh` (force-add:
+  `qa/` is git-ignored).
+- **Changed:** `config.py` (`LM_PROXY_*`, bad → default + warning), `wyoming_listeners.py` (`NetConfig.proxy_port`
+  replaces the hard-coded 10320 in the reserved list; public `check_allow`), `services.py` (`self.lm_proxy`, starts
+  last / stops first, `lm_proxy_transport` seam), `main.py` (router, seam, LAN-bind warning when the proxy is on),
+  `deploy/compose.wyoming.yml` (+ the proxy port line and `LM_PROXY_PORT` env; its test updated),
+  `app/tests/conftest.py` (`LM_PROXY_*` in ENV_KEYS), `.env.example`, README, API-CONTRACT (new section + 56n4 line),
+  WYOMING-PLAN §12 (Anthropic 'Messages' supported; the single Wording token).
+- **Surface:** HA's measured pair (`GET /v1/models` = LM Studio's real list, `POST /v1/chat/completions` streamed +
+  tool calls, retry-safe) plus `/v1/completions`, `/v1/responses`, `/v1/messages`, read-only `/api/v0|v1` model
+  info; load/unload behind the switch; everything else 404. Key (`lmp_…`, sha256 + last 4 stored) on every request;
+  allowlist like the listeners; the Wording LM Studio token only for its bound host; generation turns held "in
+  flight" for GPU sharing; caller disconnect cancels LM Studio; one INFO line per request, no content.
+- **Owner defaults (each easy to change):** (1) the upstream URL is read-only from System → Wording (no own
+  address); (2) `/v1/embeddings` blocked (`lm_proxy.ROUTES`); (3) `GET /v1/responses/{id}` blocked; (4) "Always use"
+  leaves `/v1/models` unchanged (only request bodies are rewritten); (5) limits 4 concurrent / 8 MiB / 120 s first
+  byte (`LM_PROXY_*`); (6) a caller disconnect always cancels the LM Studio request.
+- **Deviations from the design (small):** the stream reads `aiter_bytes` (decodes an encoding LM Studio might apply
+  anyway, since `content-encoding` is never passed back) instead of `aiter_raw`; `Config(access_log=False)` would
+  silence the main app's access log process-wide, so the proxy uses its own uvicorn protocol subclass with the access
+  log off; httpx/httpcore log lines are dropped only inside proxy requests (context variable filter) because httpx
+  logs every upstream URL at INFO; `/api/lm-proxy` key answers carry `Cache-Control: no-store`; extra PATCH code
+  `unknown_field`.
+- **Fix round (2026-10-30, after QA + review):** (W1) a mid-stream upstream break / idle / max timeout now
+  **aborts** the response (no final chunk; uvicorn closes the connection, the caller sees an incomplete chunked body
+  — httpx `RemoteProtocolError`; uvicorn logs its generic "ASGI callable returned without completing response."
+  line) instead of ending it cleanly; (W2) the caller key is checked **before** the route, so a keyless caller gets
+  401 on every path (no 404/405/`load_disabled`), is only counted + rate-logged and never enters the ring; keyed
+  callers keep 404/405 + `Allow`; (QA-MP-1) the upstream client's cookie jar never stores (`_NoCookies` policy) and
+  any `cookie` header is dropped after `build_request`; (QA-MP-2/3) bodies are strict JSON — NaN/±Infinity, a lone
+  surrogate or non-UTF-8 → 400 `invalid_json` (never a 500, never forwarded); generation routes: a `model` present
+  but not matching the id rule → 400 `invalid_json` (family-shaped; "Always use" replaces it first), a missing
+  `model` is forwarded and counted in flight under `""`, a non-list non-null `tools` → 400; `update()` /
+  `rotate_key()` are async and run under the manager lock; the self-test probe no longer bumps `upstream_errors`.
+  New `app/tests/test_lm_proxy_live.py` runs the fake LM Studio and the proxy on real uvicorn servers (real httpcore:
+  streaming, disconnect closes upstream, break aborts, no cookie replay, DEBUG filter).
+- **Owner default (QA-MP-4, change if wanted):** a Wording Base URL with `user:pass@` has the userinfo **dropped**
+  for the proxy's upstream calls (httpx would otherwise send it as Basic auth in place of the token / `lm-studio`
+  header); the state carries the warning `upstream_has_credentials`. The app's other LM Studio clients are unchanged.
+- **Nits round 2 (2026-10-30, not committed):** `parse_body` decodes strict UTF-8 itself (`json.loads(bytes)` would
+  sniff UTF-16/32 and skip a BOM) — a BOM or UTF-16/32 body → 400 `invalid_json`; deeply nested JSON
+  (`RecursionError`) → 400 `invalid_json` family-shaped, never a 500. Documented (no code change): only requests that
+  **name a model** are protected from a Smart unload mid-answer — a model-less request is counted under `""`, which
+  `gpu_share`'s instance-key check does not see (HA always sends a model); each mid-stream abort makes uvicorn log
+  one content-free ERROR line (expected).
+- **Open:** the card (#56n/56n3, `MU56`) is not built; "the Smart sharing is told" on load/unload relies on GPU
+  sharing reading LM Studio's state live at each decision (no explicit refresh hook); `port_is_lmstudio` is checked
+  when the proxy (re)starts — a Wording URL changed later to the proxy's port is caught at the next apply.
+- **LAPTOP REQUIRED:** RV-MP below (L7: the laptop's LM Studio, HA backends by the owner).
 
 ### MT — text-to-speech, app side (2026-10-30, BUILT, awaiting QA + review; not committed)
 - **What:** Wyoming TTS listeners (`Speak EN` Paradee, `Speak AR` LFM3-Audio) in the MW2 table, `/api/tts/*`
@@ -2435,8 +2593,10 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
   starts the app alone (rc 0). `make up` = app first (`UP_APP`), then `UP_TTS` (`docker compose --profile tts up
   -d --build tts-paradee`, also `make tts-up`) whose failure is only a note; `make down`/`status` include
   `--profile tts`. **Redeploy:** `docker compose up -d --build app` no longer touches the companion — after a
-  `tts/paradee/` change run `make tts-up`. The Mac has never built the companion image yet (first `make up` /
-  `make tts-up` builds it). Tests: `worker/test_setup.py` `ComposeTtsCompanionTests` (config only, host stdlib
+  `tts/paradee/` change run `make tts-up`. *(Corrected 2026-10-30, MW3 session: on the Mac the companion image
+  `whisper-asr-tts-paradee:latest` and the `whisper-asr_tts-models` volume exist, and the container
+  `whisper-asr-tts-paradee-1` was up and healthy when checked; on a machine without them the first `make up` /
+  `make tts-up` builds it.)* Tests: `worker/test_setup.py` `ComposeTtsCompanionTests` (config only, host stdlib
   Python) + `UP_TTS=true` in the `make up` test; `test_absent_companion_is_offline_with_a_real_client`.
 
 ### MW2 — P10 S2: Wyoming listeners managed by the app (2026-10-30, BUILT, awaiting QA + review; not committed)
@@ -2475,7 +2635,7 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
   document that a hand-started whisper-dictate (not via its unit) waits for the portal grant.
 - **BUG-1/BUG-2/BUG-3 (translate):** fixed on the Mac (fakes only, uncommitted at time of writing); a "Ready for laptop verification" entry follows once committed and pushed.
 
-### #59 — Mac single-key dictation shortcut (2026-10-30, BUILT + installed, owner test pending)
+### #59 — Mac single-key dictation shortcut (2026-10-30, BUILT + installed, **OWNER-VERIFIED** 30 Oct: Right ⌥ as Hold to talk)
 - ▾ menu: Right ⌘ (recommended) / Fn 🌐 / Right ⌥ / Use Default; listen-only CGEventTap only while a single key is set;
   Hold = held alone 0.25 s → mic starts (owner: combos never open the mic); Press = clean tap; combos/clicks never
   trigger; Input Monitoring row/chip/Permissions (polled; revoke → tap rebuilt on re-grant); Fn 🌐 setting warning;
