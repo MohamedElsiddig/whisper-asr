@@ -560,11 +560,16 @@ class Handover:
     """
 
     def __init__(self, *, health: Callable, unload: Callable, in_use: Callable | None = None,
-                 shared: Callable | None = None, clock: Callable[[], float] = time.monotonic):
+                 shared: Callable | None = None, clock: Callable[[], float] = time.monotonic,
+                 stop_tts: Callable | None = None, footprint: Callable | None = None):
         self.health, self.unload = health, unload
         self.in_use = in_use or (lambda: False)
         self.shared = shared or (lambda: True)
         self.clock = clock
+        # DR-3: the worker's LFM3 speech child (not in `loaded_models`) and the learned footprint of a chat
+        # model, so the card is freed by what the model really takes, not by a size estimate alone.
+        self.stop_tts = stop_tts
+        self.footprint = footprint
 
     @classmethod
     def from_gpu_share(cls, gpu, base_url_fn: Callable[[], str]) -> "Handover":
@@ -594,8 +599,18 @@ class Handover:
             _client, domain = target()
             return bool(domain is not None and gpu.whisper_in_use(domain.worker_id))
 
+        async def stop_tts():
+            client, _domain = target()
+            if client is None:
+                raise RuntimeError("no worker")
+            await client.tts_unload()
+
+        def footprint(model: str):
+            _client, domain = target()
+            return gpu.footprint(domain.key, model) if domain is not None else None
+
         return cls(health=health, unload=unload, in_use=in_use,
-                   shared=lambda: target()[1] is not None)
+                   shared=lambda: target()[1] is not None, stop_tts=stop_tts, footprint=footprint)
 
 
 # ---------------------------------------------------------------- the ASGI app
@@ -922,13 +937,22 @@ class LmProxy:
         if not isinstance(health, dict):
             return
         free = _mb(health.get("vram_free_mb"))
-        need = estimate_text_mb(row.get("size_bytes"), _mb(row.get("max_context_length")))
+        estimate = estimate_text_mb(row.get("size_bytes"), _mb(row.get("max_context_length")))
+        # The learned footprint (what this model really took last time) beats a size estimate: measured on the
+        # laptop 2026-10-30, qwen3.8-4b needed 5,442 MB while the estimate said 3,943 MB — the chat then failed
+        # to load with the speech model already freed. When there is no footprint, stay conservative (×1.4).
+        learned = None
+        try:
+            learned = self.handover.footprint(model) if self.handover.footprint else None
+        except Exception:                         # noqa: BLE001 - a missing footprint is not an error
+            learned = None
+        need = _mb(learned) if learned else (int(estimate * 1.4) if estimate else None)
         if free is None or need is None:
             return                                # no numbers to decide with: LM Studio decides, as before
         if free >= need + MARGIN_DEFAULT_MB:
             return                                # it fits: no call, no unload (the happy path)
         resident = resident_speech(health)
-        if not resident:
+        if not resident and free >= need + MARGIN_DEFAULT_MB:
             return
         try:
             busy = bool(handover.in_use()) or health.get("busy") is True or (_mb(health.get("queue")) or 0) > 0
@@ -946,8 +970,20 @@ class LmProxy:
                 log.info("lmproxy handover: could not free speech %s (%s)", model_id, type(e).__name__)
                 continue
             freed += mb or 0
-        log.info("lmproxy handover: freed %d speech model(s) for %s (%d MB free, %d MB needed, %d MB freed)",
-                 len(resident), model, free, need, freed)
+        if resident:
+            log.info("lmproxy handover: freed %d speech model(s) for %s (%d MB free, %d MB needed, %d MB freed)",
+                     len(resident), model, free, need, freed)
+        # Still short? The worker's own LFM3 speech child holds ~3 GB and is not in `loaded_models` — the owner's
+        # pipeline asks for exactly this ("the voice model, in case it was LFM3, unload"). The child reloads on
+        # the next /tts/speak, so stopping it costs nothing but a reload.
+        if free + freed < need + MARGIN_DEFAULT_MB and handover.stop_tts is not None:
+            try:
+                async with asyncio.timeout(HANDOVER_UNLOAD_SEC):
+                    await handover.stop_tts()
+                log.info("lmproxy handover: stopped the worker's speech child for %s (%d MB free, %d MB needed)",
+                         model, free + freed, need)
+            except Exception as e:                # noqa: BLE001 - the child is the worker's business
+                log.info("lmproxy handover: could not stop the speech child for %s (%s)", model, type(e).__name__)
 
     async def _handover_after(self, handed: _Handover, cfg: ProxySettings) -> None:
         """DR-3 half 2: release the LM Studio instance this request made LM Studio load, by instance id.
