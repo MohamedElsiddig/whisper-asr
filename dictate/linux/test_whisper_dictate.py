@@ -341,6 +341,64 @@ class ChordTests(unittest.TestCase):
             self.assertFalse(core.validate_chord(chord), chord)
 
 
+class SingleKeyTests(unittest.TestCase):
+    """#59 / L12: a lone key is a whole shortcut. The Linux keys, the ones refused, and the display words."""
+
+    def test_the_linux_keys_are_whole_shortcuts(self):
+        for text, canonical in (("RightCtrl", "RightCtrl"), ("rightctrl", "RightCtrl"),
+                                (" RIGHTCTRL ", "RightCtrl"), ("RightAlt", "RightAlt"),
+                                ("rightalt", "RightAlt"), ("RightMeta", "RightMeta"),
+                                ("rightmeta", "RightMeta")):
+            with self.subTest(text=text):
+                self.assertEqual(core.parse_chord(text), (canonical,))
+                self.assertTrue(core.validate_chord(text))
+                self.assertTrue(core.is_single_key(text))
+                self.assertEqual(core.format_chord(core.parse_chord(text)), canonical)
+
+    def test_a_single_key_is_never_a_chord_key(self):
+        """The lone key is the right-hand variant of a modifier *group*: a chord spells it `Ctrl`/`Alt`/`Meta`,
+        so `RightCtrl+C` is not a chord this app hears as dictation (and Right Ctrl + C still copies)."""
+        for text in ("RightCtrl+C", "Meta+RightAlt", "Ctrl+RightCtrl"):
+            self.assertFalse(core.validate_chord(text), text)
+        for text in ("Ctrl+C", "Ctrl+Alt+D", "Meta+Alt+T"):
+            self.assertTrue(core.validate_chord(text), text)
+
+    def test_a_lone_modifier_group_is_still_refused(self):
+        # Left Ctrl, Meta, Alt and Shift alone are too common in combos, and `Ctrl` is a *group*: the single
+        # key is the right-hand one, spelled `RightCtrl`.
+        for text in ("Ctrl", "Meta", "Alt", "Shift", "LeftCtrl", "LeftAlt", "Super", "LeftMeta"):
+            self.assertFalse(core.validate_chord(text), text)
+
+    def test_fn_is_refused_with_its_own_sentence(self):
+        """This keyboard's firmware handles Fn, so the kernel never sends it: refused, never a crash."""
+        self.assertFalse(core.validate_chord("Fn"))
+        self.assertFalse(core.is_single_key("Fn"))
+        self.assertIn("firmware", core.refusal_for_text("Fn") or "")
+        self.assertIn("Right Ctrl", core.refusal_for_text("fn") or "")
+        with self.assertRaises(ValueError) as caught:
+            core.parse_chord("Fn")
+        self.assertIn("firmware", str(caught.exception))
+
+    def test_display_and_the_same_key_sentence(self):
+        self.assertEqual(core.shortcut_display("RightCtrl"), "Right Ctrl")
+        self.assertEqual(core.shortcut_display(" rightalt "), "Right Alt")
+        self.assertEqual(core.shortcut_display("Meta+Alt+D"), "Meta+Alt+D")
+        self.assertEqual(core.single_key_conflict("RightCtrl"),
+                         "Right Ctrl is already the Dictate key — pick another.")
+        self.assertEqual(core.single_key_conflict("RightAlt", "translate"),
+                         "Right Alt is already the Translate key — pick another.")
+
+    def test_the_menu_offers_right_ctrl_first_and_right_alt(self):
+        self.assertEqual(core.DEFAULT_SINGLE_KEY, "RightCtrl")
+        self.assertEqual(tuple(core.SINGLE_KEY_CHOICES), ("RightCtrl", "RightAlt"))
+        # Right Super is a single key this app can hear, but #62c's caveat keeps it out of the menu.
+        self.assertNotIn("RightMeta", core.SINGLE_KEY_CHOICES)
+        self.assertIn("RightMeta", core.SINGLE_KEY_CAVEATS)
+        self.assertIn("Application Launcher", core.SINGLE_KEY_CAVEATS["RightMeta"])
+        self.assertIn("Fn", core.SINGLE_KEY_CAVEATS)
+
+
+
 # --------------------------------------------------------------------------- socket
 class SocketTests(SandboxCase):
     def test_verbs_status_and_mode(self):
@@ -1159,6 +1217,13 @@ class TrayMenuTests(unittest.TestCase):
     def model(self, state, **kwargs):
         kwargs.setdefault("app_url", "http://127.0.0.1:9000")
         return self.app.tray_menu_items(state, **kwargs)
+
+    def test_the_mode_submenu_names_a_single_key_as_a_key(self):
+        """#59f / #62c: `Dictation key: Right Ctrl`, not the storage spelling `RightCtrl`."""
+        model = self.model("idle", mode="hold", chords={"dictate": "RightCtrl",
+                                                        "translate": "Meta+Alt+T"})
+        self.assertEqual(model["mode_key"], "Dictation key: Right Ctrl")
+        self.assertEqual(self.model("idle")["mode_key"], "Dictation key: Meta+Alt+D")
 
     def test_idle_has_the_mac_order(self):
         model = self.model("idle", has_last_text=True)
@@ -6213,8 +6278,9 @@ def _gui_probe_body(display: str) -> int:
             assert paste[1] == ("When to paste", "The chord the app presses for you."), paste
             assert paste[2] == ("Restore clipboard", app.RESTORE_CLIPBOARD_HINT), paste      # 62f
             access = row_texts(window, "access")
-            assert [title for title, _hint in access] == ["Paste grant", "Keyboard access"], access
+            assert [title for title, _hint in access] == ["Paste grant", "Keyboard access", ""], access
             assert "Allow now" in access[0][1], access
+            assert access[2][1] == app.ACCESS_KEYBOARD_NOTE, access
             # On/off rows are switches (owner approved the Mac-like look), not `On` check boxes.
             assert isinstance(window.auto_stop, Gtk.Switch), type(window.auto_stop)
             assert isinstance(window.mic_bubble, Gtk.Switch), type(window.mic_bubble)
@@ -6636,7 +6702,7 @@ def _gui_probe_body(display: str) -> int:
             settle(10)
 
     def settings_chord_change_uses_kde() -> None:
-        """`Change…` is KDE's own editor: the app is asked to open it, never to rebind the chord itself."""
+        """`Change Key Combination…` is KDE's own editor: the app is asked to open it, never to rebind."""
         posts = []
         original = app.app_json
 
@@ -6648,13 +6714,94 @@ def _gui_probe_body(display: str) -> int:
         window = app.SettingsWindow(FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010")))
         try:
             settle()
-            window.dictate_chord_button.clicked()
-            assert wait_for(lambda: bool(posts)), "Change… never asked the app"
+            listing = window.pickers["dictate_key"]["list"]
+            action = next(row for row in listing.get_children() if hasattr(row, "picker_action"))
+            before = window._picker_value("dictate_key")
+            window._on_picker_row_activated(listing, action, "dictate_key")
+            assert wait_for(lambda: bool(posts)), "Change Key Combination… never asked the app"
             assert posts == [("/api/dictate/actions", {"action": "open"})], posts
+            assert window._picker_value("dictate_key") == before, "an action row moved the picker's value"
             assert "KDE's shortcut settings are open" in window.test_line.get_text(), \
                 window.test_line.get_text()
         finally:
             app.app_json = original
+            window.destroy()
+            settle(10)
+
+    def settings_single_key_rows() -> None:
+        """#62c / L12: the ▾ lists the single keys, greys Super and Fn with the reason, greys the other
+        action's key, and Apply writes the choice to shortcuts.json (kept as the installer's extra key)."""
+        path = core.shortcuts_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"mode": "hold", "requested": "hold", "hold_available": True, "written_at": 1,
+                       "chords": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}}, handle)
+        window = app.SettingsWindow(FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010")))
+        try:
+            settle()
+            picker = window.pickers["dictate_key"]
+            assert set(picker["rows"]) == {"", "RightCtrl", "RightAlt", "RightMeta", "Fn"}, \
+                sorted(picker["rows"])
+            assert picker["rows"]["RightCtrl"].get_sensitive(), "Right Ctrl must be offered"
+            assert picker["rows"]["RightAlt"].get_sensitive(), "Right Alt must be offered"
+            assert not picker["rows"]["RightMeta"].get_sensitive(), "lone Super belongs to the launcher"
+            assert "Application Launcher" in (picker["rows"]["RightMeta"].get_tooltip_text() or ""), \
+                picker["rows"]["RightMeta"].get_tooltip_text()
+            assert not picker["rows"]["Fn"].get_sensitive(), "Fn never reaches Linux"
+            assert "firmware" in (picker["rows"]["Fn"].get_tooltip_text() or "")
+            assert picker["label"].get_text() == "Meta+Alt+D", picker["label"].get_text()
+            assert "Right Ctrl + C still copies" not in window.dictate_hint.get_text()
+            # the translate row greys the key the dictate row holds (once one is picked)
+            window._set_picker_value("dictate_key", "RightAlt")
+            translate = window.pickers["translate_key"]["rows"]
+            assert not translate["RightAlt"].get_sensitive(), "the two actions cannot share one key"
+            assert "already the Dictate key" in (translate["RightAlt"].get_tooltip_text() or "")
+            assert "Right Alt + a letter still types it" in window.dictate_hint.get_text(), \
+                window.dictate_hint.get_text()
+            window._on_save()
+            settle()
+            with open(path, encoding="utf-8") as handle:
+                saved = json.load(handle)
+            assert saved["single_keys"] == {"dictate": "RightAlt"}, saved.get("single_keys")
+            assert saved["mode"] == "hold", saved
+            assert saved["chords"]["translate"] == "Meta+Alt+T", saved
+            assert saved["written_at"] == 1, "the installer's own keys must be kept"
+            assert window.pickers["dictate_key"]["label"].get_text() == "Right Alt", \
+                window.pickers["dictate_key"]["label"].get_text()
+            assert window.chip_mode.get_text() == "Right Alt · Hold to talk", \
+                window.chip_mode.get_text()
+            assert "Hold Right Alt and speak — let go to stop" in window.shortcut_hint.get_text(), \
+                window.shortcut_hint.get_text()
+        finally:
+            window.destroy()
+            settle(10)
+
+    def settings_chord_row_follows_the_file() -> None:
+        """W3: the row reads the file's raw chord, never the saved single key, and follows a later rewrite.
+
+        With Right Ctrl saved the row used to read `Key combination · Right Ctrl` while picking it switched
+        dictation to `Meta+Ctrl+D`, and the row's own label kept whatever text it was built with.
+        """
+        write_shortcuts(mode="hold", chords={"dictate": "Ctrl+Shift+F9", "translate": "Meta+Alt+T"},
+                        single_keys={"dictate": "RightCtrl"})
+        window = app.SettingsWindow(FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010")))
+        try:
+            settle()
+            picker = window.pickers["dictate_key"]
+            assert picker["label"].get_text() == "Right Ctrl", picker["label"].get_text()
+            assert picker["row_labels"][""].get_text() == "Key combination · Ctrl+Shift+F9", \
+                picker["row_labels"][""].get_text()
+            # the owner rebinds in KDE (Change…) or the installer rewrites the chords while Settings is open
+            write_shortcuts(mode="hold", chords={"dictate": "Meta+Ctrl+D", "translate": "Meta+Alt+T"},
+                            single_keys={"dictate": "RightCtrl"})
+            window._on_save()
+            settle()
+            assert picker["row_labels"][""].get_text() == "Key combination · Meta+Ctrl+D", \
+                picker["row_labels"][""].get_text()
+            assert picker["label"].get_text() == "Right Ctrl", "the single key did not change"
+            assert window.chip_mode.get_text() == "Right Ctrl · Hold to talk", \
+                window.chip_mode.get_text()
+        finally:
             window.destroy()
             settle(10)
 
@@ -7085,6 +7232,39 @@ def _gui_probe_body(display: str) -> int:
             window.destroy()
             settle(10)
 
+    def settings_cleanup_reads_on_and_standard() -> None:
+        """Owner, 30 Oct: the Clean up page must show what dictate.conf says. The live app showed Off / Light
+        while the file said CLEANUP=on / CLEANUP_STYLE=standard; this reproduces the page from a temp HOME only
+        (the owner's own file is never read or written by the suite)."""
+        core.Config(app_url="http://127.0.0.1:8010", cleanup="on", cleanup_style="standard",
+                    cleanup_timeout_sec=30).validate().save()
+        window = page_window("cleanup")
+        try:
+            assert window._picker_value("cleanup_mode") == "on", window._picker_value("cleanup_mode")
+            assert window._picker_value("cleanup_style") == "standard", \
+                window._picker_value("cleanup_style")
+            assert window.pickers["cleanup_mode"]["rows"]["on"].get_active(), "On is not the picked segment"
+            assert window.pickers["cleanup_style"]["rows"]["standard"].get_active()
+            assert window.chip_cleanup.get_text() == "Clean up · Standard", window.chip_cleanup.get_text()
+            assert window.cleanup_style.get_sensitive(), "Style is dimmed although Clean up is on"
+            assert int(window.cleanup_timeout.get_value()) == 30, window.cleanup_timeout.get_value()
+            assert window.cleanup_style_hint.get_text() == app.CLEANUP_STYLE_HINTS["standard"], \
+                window.cleanup_style_hint.get_text()
+            # a reopen re-reads the same file (this window outlives a close)
+            window._refresh_from_disk()
+            settle()
+            assert window._picker_value("cleanup_mode") == "on", window._picker_value("cleanup_mode")
+            assert window.chip_cleanup.get_text() == "Clean up · Standard", window.chip_cleanup.get_text()
+            # Apply writes back what the page shows, never a default
+            window._on_save()
+            settle()
+            saved = core.Config.load()
+            assert (saved.cleanup, saved.cleanup_style, int(saved.cleanup_timeout_sec)) == \
+                ("on", "standard", 30), (saved.cleanup, saved.cleanup_style, saved.cleanup_timeout_sec)
+        finally:
+            window.destroy()
+            settle(10)
+
     def settings_mic_row() -> None:
         """62d: the Microphone row names the fallback and flags a saved mic that is not connected."""
         core.Config(app_url="http://127.0.0.1:8010").validate().save()
@@ -7185,10 +7365,13 @@ def _gui_probe_body(display: str) -> int:
         ("each row title names its control (S1)", settings_accessible_names),
         ("a failing Test never latches (S3)", settings_test_cannot_latch),
         ("Change... opens KDE's own shortcut editor", settings_chord_change_uses_kde),
+        ("the single-key rows offer Right Ctrl and Right Alt", settings_single_key_rows),
+        ("the combination row says the file's own chord", settings_chord_row_follows_the_file),
         ("a mode save follows the file and keeps the window open", settings_mode_save_follows_the_file),
         ("Model, Language and When to paste stay open on a click", settings_pickers),
         ("the pill's hover x and the B2 offer", pill_hover_and_offer),
         ("the Clean up page, its Off state and the text model menu", settings_cleanup_page),
+        ("the Clean up page reads on / standard from the file", settings_cleanup_reads_on_and_standard),
         ("the Microphone row names the mic a take uses", settings_mic_row),
         ("the switches' ON pair is the sheet's own", settings_switches_are_readable),
         ("closing Settings hides it and never destroys the last window", settings_close_hides),
@@ -7340,10 +7523,12 @@ class GuiWindowProbeTests(SandboxCase):
               "each row title names its control (S1)",
               "a failing Test never latches (S3)",
               "Change... opens KDE's own shortcut editor",
+              "the single-key rows offer Right Ctrl and Right Alt",
               "a mode save follows the file and keeps the window open",
               "Model, Language and When to paste stay open on a click",
               "the pill's hover x and the B2 offer",
               "the Clean up page, its Off state and the text model menu",
+              "the Clean up page reads on / standard from the file",
               "the Microphone row names the mic a take uses",
               "the switches' ON pair is the sheet's own",
               "closing Settings hides it and never destroys the last window")
@@ -7400,6 +7585,9 @@ _KEYCODE_SOURCES = {
     "-": ("KEY_MINUS",), "=": ("KEY_EQUAL",), "[": ("KEY_LEFTBRACE",), "]": ("KEY_RIGHTBRACE",),
     ";": ("KEY_SEMICOLON",), "'": ("KEY_APOSTROPHE",), "`": ("KEY_GRAVE",),
     "\\": ("KEY_BACKSLASH",), ",": ("KEY_COMMA",), ".": ("KEY_DOT",), "/": ("KEY_SLASH",),
+    # lone keys (#59 / L12): the right-hand key only, so a chord's `Ctrl` group can never match one
+    "RightCtrl": ("KEY_RIGHTCTRL",), "RightAlt": ("KEY_RIGHTALT",),
+    "RightMeta": ("KEY_RIGHTMETA",),
 }
 for _letter in string.ascii_uppercase:
     _KEYCODE_SOURCES[_letter] = (f"KEY_{_letter}",)
@@ -7457,11 +7645,28 @@ class EvdevKeycodeTests(unittest.TestCase):
         for named in core._NAMED_KEYS:
             canonical = core.parse_chord(f"Ctrl+{named}")[-1]
             self.assertIn(canonical, names, named)
+        for lone in evdev.LONE_KEYS:
+            # A lone key is a whole shortcut of its own, never a chord's key: one code, and only that one.
+            self.assertEqual(core.parse_chord(lone), (lone,))
+            self.assertEqual(len(evdev.KEYCODES[lone]), 1, lone)
         for name in names:
             if name in core._MODIFIERS.values() or name in string.ascii_uppercase \
-                    or name in string.digits:
+                    or name in string.digits or name in evdev.LONE_KEYS:
                 continue
             self.assertEqual(core.parse_chord(f"Ctrl+{name}")[-1], name, name)
+
+    def test_a_lone_key_is_one_code_and_never_a_modifier_group(self):
+        """Right Ctrl must not be reachable through `Ctrl`: a single key is the right-hand key only."""
+        self.assertEqual(evdev.chord_codes(("RightCtrl",)), (frozenset({97}),))
+        self.assertEqual(evdev.chord_codes(("RightAlt",)), (frozenset({100}),))
+        self.assertEqual(evdev.chord_codes(("RightMeta",)), (frozenset({126}),))
+        self.assertEqual(evdev.chord_codes("RightCtrl"), (frozenset({97}),))
+        for lone in evdev.LONE_KEYS:
+            self.assertTrue(evdev.is_lone_key(lone), lone)
+            self.assertTrue(evdev.is_lone_chord((lone,)), lone)
+        self.assertFalse(evdev.is_lone_chord(("F8",)))
+        self.assertFalse(evdev.is_lone_chord(("Meta", "Alt", "D")))
+        self.assertFalse(evdev.is_lone_chord(("Ctrl", "RightCtrl")))
 
     def test_modifiers_are_a_group_and_the_key_is_last(self):
         groups = evdev.chord_codes(("Meta", "Alt", "D"))
@@ -7658,6 +7863,306 @@ class ChordMatcherTests(unittest.TestCase):
         self.assertEqual(self.matcher.feed("kbd", evdev.EV_SYN, 0, 0), [])  # SYN_REPORT
 
 
+class FakeClock:
+    """A clock the lone-key tests drive by hand (`ChordMatcher(clock=…)`)."""
+
+    def __init__(self, now: float = 100.0):
+        self.now = float(now)
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += float(seconds)
+
+
+class LoneKeyMatcherTests(unittest.TestCase):
+    """The single-key rules (#59 / L12): alone only · Hold = press/release · Press = tap/tap.
+
+    No device, no thread: the matcher is fed the kernel's key codes, and the hold/tap windows are advanced
+    with a fake clock (`recover()` is the tick that opens a hold, as the listener's loop calls it).
+    """
+
+    DEF, ALT, D, META = 97, 100, 32, 125                 # KEY_RIGHTCTRL, KEY_RIGHTALT, KEY_D, KEY_LEFTMETA
+    BTN_LEFT, VOLUP, MUTE = 272, 115, 113                # a pointer button and two media keys reach us too (W1)
+
+    def matcher(self, mode="hold", bindings=None):
+        self.clock = FakeClock()
+        return evdev.ChordMatcher(bindings or {"dictate": ("RightCtrl",),
+                                              "translate": ("Ctrl", "Alt", "T")},
+                                  mode=mode, clock=self.clock)
+
+    @staticmethod
+    def feed(matcher, code, value, device="kbd"):
+        return matcher.feed(device, evdev.EV_KEY, code, value)
+
+    def kinds(self, events):
+        return [(event.kind, event.name, event.reason) for event in events]
+
+    # -- Hold: down and alone → mic opens after 0.25 s → key-up ends the take ------------------
+    def test_hold_opens_after_the_minimum_and_the_release_ends_it(self):
+        matcher = self.matcher()
+        self.assertEqual(self.feed(matcher, self.DEF, 1), [], "the mic must not open on the first press")
+        self.clock.advance(0.10)
+        self.assertEqual(matcher.recover(), [], "a combo could still start: nothing yet")
+        self.assertIsNone(matcher.active)
+        self.clock.advance(0.15)
+        self.assertEqual(self.kinds(matcher.recover()), [("press", "dictate", "key")])
+        self.assertEqual(matcher.active, "dictate")
+        self.assertEqual(self.kinds(self.feed(matcher, self.DEF, 0)), [("release", "dictate", "key-up")])
+        self.assertIsNone(matcher.active)
+
+    def test_a_short_hold_sends_nothing(self):
+        matcher = self.matcher()
+        self.feed(matcher, self.DEF, 1)
+        self.clock.advance(0.1)
+        self.assertEqual(self.feed(matcher, self.DEF, 0), [])
+        self.clock.advance(1.0)
+        self.assertEqual(matcher.recover(), [])
+
+    def test_a_combo_before_the_delay_never_opens_the_mic(self):
+        """Right Ctrl + C: the take must never start — the owner's rule, and the Mac's 0.25 s delay."""
+        matcher = self.matcher()
+        self.feed(matcher, self.DEF, 1)
+        self.clock.advance(0.05)
+        self.assertEqual(self.feed(matcher, self.D, 1), [])
+        self.clock.advance(0.30)
+        self.assertEqual(matcher.recover(), [])
+        self.assertIsNone(matcher.active)
+        self.assertEqual(self.feed(matcher, self.D, 0), [])
+        self.assertEqual(self.feed(matcher, self.DEF, 0), [], "a spoiled key must not fire on its release")
+
+    def test_a_combo_after_the_mic_opened_drops_the_take(self):
+        matcher = self.matcher()
+        self.feed(matcher, self.DEF, 1)
+        self.clock.advance(0.30)
+        self.assertEqual(self.kinds(matcher.recover()), [("press", "dictate", "key")])
+        self.assertEqual(self.kinds(self.feed(matcher, self.D, 1)), [("release", "dictate", "combo")])
+        self.assertIsNone(matcher.active)
+        self.assertEqual(self.feed(matcher, self.D, 0), [])
+        self.assertEqual(self.feed(matcher, self.DEF, 0), [], "the combo was already reported")
+
+    def test_autorepeat_is_ignored_and_a_repeat_never_spoils_the_hold(self):
+        matcher = self.matcher()
+        self.feed(matcher, self.DEF, 1)
+        self.assertEqual(self.feed(matcher, self.DEF, 2), [])
+        self.feed(matcher, self.D, 2)                       # a repeat of another key: not a combo
+        self.clock.advance(0.30)
+        self.assertEqual(self.kinds(matcher.recover()), [("press", "dictate", "key")])
+
+    def test_a_second_interface_reporting_the_same_key_is_one_press(self):
+        matcher = self.matcher()
+        self.feed(matcher, self.DEF, 1, "event3")
+        self.assertEqual(self.feed(matcher, self.DEF, 1, "event4"), [], "the duplicate")
+        self.clock.advance(0.30)
+        self.assertEqual(len(matcher.recover()), 1)
+        self.assertEqual(self.feed(matcher, self.DEF, 0, "event3"), [])    # still held on event4
+        self.assertEqual(len(self.feed(matcher, self.DEF, 0, "event4")), 1)
+
+    def test_the_key_fires_again_on_the_next_hold(self):
+        matcher = self.matcher()
+        for expected in (1, 2):
+            self.feed(matcher, self.DEF, 1)
+            self.clock.advance(0.30)
+            self.assertEqual(len(matcher.recover()), 1, expected)
+            self.assertEqual(len(self.feed(matcher, self.DEF, 0)), 1, expected)
+
+    def test_a_lone_key_pressed_with_another_key_held_never_arms(self):
+        matcher = self.matcher()
+        self.feed(matcher, self.D, 1)
+        self.feed(matcher, self.DEF, 1)                     # not alone
+        self.clock.advance(0.5)
+        self.assertEqual(matcher.recover(), [])
+        self.feed(matcher, self.D, 0)
+        self.clock.advance(0.5)
+        self.assertEqual(matcher.recover(), [], "it was not pressed on its own")
+
+    def test_pending_timeout_counts_down_to_the_hold(self):
+        matcher = self.matcher()
+        self.assertEqual(matcher.pending_timeout(), float("inf"))
+        self.feed(matcher, self.DEF, 1)
+        self.assertAlmostEqual(matcher.pending_timeout(), evdev.LONE_HOLD_MIN, places=3)
+        self.clock.advance(0.20)
+        self.assertAlmostEqual(matcher.pending_timeout(), 0.05, places=3)
+        self.clock.advance(0.10)
+        self.assertEqual(matcher.pending_timeout(), 0.0)
+
+    # -- Press: a clean tap is one event, whichever way the app uses it ------------------------
+    def test_press_mode_a_tap_fires_once_on_the_release(self):
+        matcher = self.matcher(mode="toggle")
+        self.assertEqual(self.feed(matcher, self.DEF, 1), [])
+        self.clock.advance(0.2)
+        self.assertEqual(self.kinds(self.feed(matcher, self.DEF, 0)), [("press", "dictate", "tap")])
+        self.assertIsNone(matcher.active)
+
+    def test_press_mode_a_long_hold_is_not_a_tap(self):
+        matcher = self.matcher(mode="toggle")
+        self.feed(matcher, self.DEF, 1)
+        self.clock.advance(0.8)
+        self.assertEqual(self.feed(matcher, self.DEF, 0), [])
+
+    def test_press_mode_a_combo_is_not_a_tap(self):
+        matcher = self.matcher(mode="toggle")
+        self.feed(matcher, self.DEF, 1)
+        self.feed(matcher, self.D, 1)
+        self.feed(matcher, self.D, 0)
+        self.clock.advance(0.1)
+        self.assertEqual(self.feed(matcher, self.DEF, 0), [])
+
+    # -- the byte stream the kernel really sends ----------------------------------------------
+    def test_a_device_that_vanishes_mid_hold_releases_the_take(self):
+        matcher = self.matcher()
+        self.feed(matcher, self.DEF, 1, "kbd")
+        self.clock.advance(0.30)
+        matcher.recover()
+        events = matcher.drop("kbd")
+        self.assertEqual(self.kinds(events), [("release", "dictate", "enod")])
+        self.assertIsNone(matcher.active)
+        self.assertIsNone(matcher._lone)
+
+    def test_syn_dropped_forgets_the_held_key(self):
+        matcher = self.matcher()
+        self.feed(matcher, self.DEF, 1)
+        self.assertEqual(matcher.feed("kbd", evdev.EV_SYN, evdev.SYN_DROPPED, 0), [])
+        self.clock.advance(0.5)
+        self.assertEqual(matcher.recover(), [])
+        self.assertIsNone(matcher._lone)
+
+    def test_the_sibling_chord_still_fires_while_the_lone_key_is_held(self):
+        """Holding Right Ctrl and then pressing Ctrl+Alt+T: the lone key is spoiled, the chord fires."""
+        matcher = self.matcher()
+        self.feed(matcher, self.DEF, 1)
+        self.clock.advance(0.30)
+        matcher.recover()                                   # dictate is live
+        # the first other key makes the lone key a combo member: the take is dropped at once
+        self.assertEqual(self.kinds(self.feed(matcher, 29, 1)), [("release", "dictate", "combo")])
+        self.feed(matcher, 56, 1)                           # Alt
+        events = self.feed(matcher, 20, 1)                  # + T
+        self.assertEqual(self.kinds(events), [("press", "translate", "chord")])
+        self.assertEqual(len(self.feed(matcher, 20, 0)), 1)
+
+    def test_a_chord_alone_is_untouched_by_the_lone_key_rules(self):
+        matcher = self.matcher(bindings={"dictate": ("Meta", "Alt", "D")})
+        for code in (self.META, 56, self.D):
+            self.feed(matcher, code, 1)
+        self.assertEqual(matcher.active, "dictate")
+        self.assertEqual(len(self.feed(matcher, self.D, 0)), 1)
+
+    # -- W1: only a key that can form a combo takes a lone take away ---------------------------
+    def test_a_mouse_click_during_a_hold_take_does_not_drop_it(self):
+        """A BTN_* press reaches us from the dongles that pass `is_keyboard`: it must not spoil the key.
+
+        Before the fix every EV_KEY press was "another key", so clicking the mouse mid-take recorded nothing and
+        said nothing (L12 review, W1).
+        """
+        matcher = self.matcher()
+        self.feed(matcher, self.DEF, 1)
+        self.clock.advance(0.30)
+        self.assertEqual(self.kinds(matcher.recover()), [("press", "dictate", "key")])
+        self.assertEqual(self.feed(matcher, self.BTN_LEFT, 1), [], "a mouse button is not another key")
+        self.assertEqual(self.feed(matcher, self.BTN_LEFT, 0), [])
+        self.assertEqual(self.kinds(self.feed(matcher, self.DEF, 0)),
+                         [("release", "dictate", "key-up")])
+
+    def test_a_media_key_during_a_hold_take_does_not_drop_it(self):
+        for code in (self.VOLUP, self.MUTE, 226):                 # KEY_VOLUMEUP, KEY_MUTE, KEY_MEDIA
+            with self.subTest(code=code):
+                matcher = self.matcher()
+                self.feed(matcher, self.DEF, 1)
+                self.clock.advance(0.30)
+                matcher.recover()
+                self.assertEqual(self.feed(matcher, code, 1), [], evdev.code_name(code))
+                self.assertEqual(self.kinds(self.feed(matcher, self.DEF, 0)),
+                                 [("release", "dictate", "key-up")])
+
+    def test_a_real_key_still_spoils_the_take(self):
+        for code in (self.D, 63, 1):                    # a letter, F5, Escape
+            with self.subTest(code=code):
+                matcher = self.matcher()
+                self.feed(matcher, self.DEF, 1)
+                self.clock.advance(0.30)
+                matcher.recover()
+                self.assertEqual(self.kinds(self.feed(matcher, code, 1)),
+                                 [("release", "dictate", "combo")], evdev.code_name(code))
+
+    def test_a_mouse_button_already_held_does_not_stop_the_key_arming(self):
+        """A drag with the mouse in hand must not block dictation: only combo-capable keys count as "alone"."""
+        matcher = self.matcher()
+        self.feed(matcher, self.BTN_LEFT, 1)
+        self.feed(matcher, self.DEF, 1)
+        self.clock.advance(0.30)
+        self.assertEqual(self.kinds(matcher.recover()), [("press", "dictate", "key")])
+
+    def test_a_media_key_the_owner_bound_in_a_chord_still_spoils(self):
+        """The exclusion is about keys that can never be a shortcut: a bound media key is a real combo."""
+        matcher = self.matcher(bindings={"dictate": ("RightCtrl",), "translate": ("Ctrl", "Mute")})
+        self.feed(matcher, self.DEF, 1)
+        self.clock.advance(0.30)
+        matcher.recover()
+        self.assertEqual(self.kinds(self.feed(matcher, self.MUTE, 1)),
+                         [("release", "dictate", "combo"), ("press", "translate", "chord")],
+                         "the bound key spoils the lone take and its own chord fires")
+
+    # -- W2: a lost key-up must not keep the key dead -------------------------------------------
+    def test_a_lost_key_up_heals_and_the_next_press_works(self):
+        """No up ever arrives: after the longest take plus a margin the entry is released and forgotten."""
+        matcher = self.matcher()
+        self.feed(matcher, self.DEF, 1)
+        self.clock.advance(0.30)
+        self.assertEqual(self.kinds(matcher.recover()), [("press", "dictate", "key")])
+        self.clock.advance(evdev.MAX_TAKE_SECONDS + evdev.LONE_HEAL_MARGIN + 1)
+        self.assertEqual(self.kinds(matcher.recover()), [("release", "dictate", "missed-up")])
+        self.assertIsNone(matcher._lone)
+        self.assertNotIn(self.DEF, matcher.held)
+        self.feed(matcher, self.DEF, 1)
+        self.clock.advance(0.30)
+        self.assertEqual(self.kinds(matcher.recover()), [("press", "dictate", "key")])
+
+    def test_a_second_down_from_the_same_device_heals_at_once(self):
+        """A device cannot send two downs for a key it still holds: the up was lost, so the press counts."""
+        matcher = self.matcher()
+        self.feed(matcher, self.DEF, 1, "kbd")
+        self.clock.advance(0.30)
+        matcher.recover()
+        self.assertEqual(self.kinds(self.feed(matcher, self.DEF, 1, "kbd")),
+                         [("release", "dictate", "missed-up")])
+        self.clock.advance(0.30)
+        self.assertEqual(self.kinds(matcher.recover()), [("press", "dictate", "key")])
+
+    def test_a_key_up_on_one_interface_only_does_not_wedge_the_key(self):
+        """Down on two interfaces, up on one: the take cannot end now, but the key must not stay dead.
+
+        The refcount is what makes one physical press one press; when one node's up never comes the entry would
+        otherwise stay "held" for ever (L12 review, W2).
+        """
+        matcher = self.matcher()
+        self.feed(matcher, self.DEF, 1, "event3")
+        self.feed(matcher, self.DEF, 1, "event4")
+        self.clock.advance(0.30)
+        self.assertEqual(len(matcher.recover()), 1)
+        self.assertEqual(self.feed(matcher, self.DEF, 0, "event3"), [])   # event4 keeps it "held"
+        self.clock.advance(evdev.MAX_TAKE_SECONDS + evdev.LONE_HEAL_MARGIN + 1)
+        self.assertEqual(self.kinds(matcher.recover()), [("release", "dictate", "missed-up")])
+        self.feed(matcher, self.DEF, 1, "event3")
+        self.clock.advance(0.30)
+        self.assertEqual(self.kinds(matcher.recover()), [("press", "dictate", "key")])
+
+    def test_a_spoiled_key_with_no_take_is_forgotten_by_the_tick(self):
+        """The spoiled state only had the release to clear it: lose that and the key needs the tick."""
+        matcher = self.matcher()
+        self.feed(matcher, self.DEF, 1, "event3")
+        self.feed(matcher, self.DEF, 1, "event4")
+        self.feed(matcher, self.D, 1)                   # a combo before the hold opened: no take
+        self.feed(matcher, self.D, 0)
+        self.assertEqual(self.feed(matcher, self.DEF, 0, "event3"), [])
+        self.clock.advance(0.30)
+        self.assertEqual(matcher.recover(), [])
+        self.assertIsNone(matcher._lone, "a spoiled entry with no take must not stay armed")
+        self.feed(matcher, self.DEF, 1, "event3")
+        self.clock.advance(0.30)
+        self.assertEqual(self.kinds(matcher.recover()), [("press", "dictate", "key")])
+
+
 class FakeInputs:
     """Patch `dictate_evdev`'s four seams with real pipes, so the listener's select loop is real.
 
@@ -7778,6 +8283,27 @@ class EvdevListenerTests(unittest.TestCase):
         self.assertTrue(eventually(lambda: [event.kind for event in events] == ["press", "release"]),
                         logs)
         self.assertIn("hold: listening on", logs[0])
+
+    def test_a_lone_key_hold_opens_and_closes_through_the_real_loop(self):
+        """The select loop must wake at the 0.25 s deadline itself, not at the 0.5 s recover tick."""
+        fake, listener, events, logs = self.make(bindings={"dictate": ("RightCtrl",)}, mode="hold")
+        self.assertEqual(listener.matcher.mode, "hold")
+        listener.start()
+        fake.key(97, 1)
+        self.assertTrue(eventually(lambda: [event.reason for event in events] == ["key"]), logs)
+        fake.key(97, 0)
+        self.assertTrue(eventually(lambda: len(events) == 2), logs)
+        self.assertEqual([(event.kind, event.reason) for event in events],
+                         [("press", "key"), ("release", "key-up")])
+
+    def test_a_lone_key_tap_in_press_mode_is_one_tap_event(self):
+        fake, listener, events, logs = self.make(bindings={"dictate": ("RightAlt",)}, mode="toggle")
+        listener.start()
+        fake.key(100, 1)
+        time.sleep(0.05)
+        fake.key(100, 0)
+        self.assertTrue(eventually(
+            lambda: [(event.kind, event.reason) for event in events] == [("press", "tap")]), logs)
 
     def test_an_event_split_across_two_reads_is_put_back_together(self):
         fake, listener, events, logs = self.make()
@@ -7943,6 +8469,120 @@ class ShortcutStateFileTests(SandboxCase):
         with self.assertRaises(ValueError):
             core.write_listener_state({"state": "almost"})
 
+    # -- single keys (#59 / L12) -------------------------------------------------
+    def write_state(self, data) -> str:
+        path = core.shortcuts_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        return path
+
+    def test_a_single_key_in_the_chord_slot_is_the_shortcut(self):
+        """The Mac's storage spelling: `chords.dictate = "RightMeta"` is a single key on Linux now, not the default."""
+        self.write_state({"mode": "hold", "chords": {"dictate": "RightMeta",
+                                                    "translate": "Ctrl+Alt+T"}})
+        state = core.read_shortcuts_state()
+        self.assertEqual(state["chords"], {"dictate": "RightMeta", "translate": "Ctrl+Alt+T"})
+        self.assertEqual(state["single_keys"], {"dictate": "RightMeta"})
+
+    def test_this_apps_single_key_outlives_an_installer_rewrite(self):
+        path = self.write_state({"mode": "hold", "requested": "hold",
+                                 "chords": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"},
+                                 "hold_available": True, "written_at": 1})
+        core.write_single_keys({"dictate": "RightCtrl"})
+        # The installer's next Enable/set_shortcuts rewrites the keys it owns and keeps every other top-level one
+        # (merge_state_extras): the choice must survive that, so it lives in `single_keys`, not in `chords`.
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual(data["single_keys"], {"dictate": "RightCtrl"})
+        self.assertEqual(data["mode"], "hold")
+        self.assertEqual(data["written_at"], 1)
+        self.assertEqual(core.read_shortcuts_state()["chords"]["dictate"], "RightCtrl")
+
+    def test_write_single_keys_is_private_atomic_and_keeps_every_other_key(self):
+        path = self.write_state({"mode": "toggle", "chords": {"dictate": "Meta+Alt+D",
+                                                              "translate": "Meta+Alt+T"},
+                                 "writer": "mac-app"})
+        core.write_single_keys({"dictate": "RightAlt", "translate": ""})
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual(data["single_keys"], {"dictate": "RightAlt"})
+        self.assertEqual(data["writer"], "mac-app")
+        self.assertEqual(data["chords"], {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"})
+        self.assertEqual(len(open(path, encoding="utf-8").read().splitlines()), 1)
+        self.assertEqual([name for name in os.listdir(os.path.dirname(path))
+                          if name.endswith(".tmp")], [])
+
+    def test_write_single_keys_refuses_a_file_it_cannot_read(self):
+        path = core.shortcuts_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write('{"mode": "hold", "chords": {')
+        with self.assertRaises(ValueError):
+            core.write_single_keys({"dictate": "RightCtrl"})
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), '{"mode": "hold", "chords": {',
+                             "the installer's file must never be overwritten blind")
+
+    def test_clearing_a_single_key_puts_the_mac_written_chord_slot_back(self):
+        self.write_state({"mode": "hold", "chords": {"dictate": "RightCtrl",
+                                                    "translate": "Meta+Alt+T"}})
+        core.write_single_keys({})
+        state = core.read_shortcuts_state()
+        self.assertEqual(state["chords"]["dictate"], core.DEFAULT_SHORTCUTS["dictate"])
+        self.assertEqual(state["single_keys"], {})
+
+    def test_the_same_key_on_both_actions_falls_back_to_the_translate_default(self):
+        self.write_state({"chords": {"dictate": "RightCtrl", "translate": "rightctrl"}})
+        state = core.read_shortcuts_state()
+        self.assertEqual(state["chords"], {"dictate": "RightCtrl",
+                                           "translate": core.DEFAULT_SHORTCUTS["translate"]})
+        self.assertEqual(state["single_keys"], {"dictate": "RightCtrl"})
+
+    def test_fn_from_another_writer_is_refused_and_the_chord_stands(self):
+        core._LOGGED_ONCE.clear()
+        self.write_state({"chords": {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"},
+                          "single_keys": {"dictate": "Fn"}})
+        state = core.read_shortcuts_state()
+        self.assertEqual(state["chords"]["dictate"], "Meta+Alt+D")
+        self.assertEqual(state["single_keys"], {})
+        with open(core.log_path(), encoding="utf-8") as handle:
+            self.assertIn("the dictate single key Fn is refused", handle.read())
+
+    def test_right_super_from_a_mac_file_is_honoured_and_says_what_it_costs(self):
+        """S1: the Mac writes `RightMeta`; Linux honours it but must not stay silent about the launcher."""
+        core._LOGGED_ONCE.clear()
+        self.write_state({"mode": "hold", "chords": {"dictate": "RightMeta",
+                                                    "translate": "Ctrl+Alt+T"}})
+        for _ in range(3):                              # read from a 2 s poll: one line, not a flood
+            state = core.read_shortcuts_state()
+        self.assertEqual(state["chords"]["dictate"], "RightMeta")
+        with open(core.log_path(), encoding="utf-8") as handle:
+            log = handle.read()
+        self.assertEqual(log.count("shortcuts: the dictate single key is"), 1, log)
+        self.assertIn("Plasma Application Launcher", log)
+        self.assertNotIn("refused", log)
+
+    def test_file_chords_reads_the_raw_chords_not_the_merged_state(self):
+        """W3: the Settings row needs the file's own `chords`, or a single key makes it lie."""
+        self.write_state({"mode": "hold", "chords": {"dictate": "Ctrl+Shift+F9",
+                                                    "translate": "Meta+Alt+T"},
+                          "single_keys": {"dictate": "RightCtrl"}})
+        self.assertEqual(core.file_chords()["dictate"], "Ctrl+Shift+F9")
+        self.assertEqual(core.read_shortcuts_state()["chords"]["dictate"], "RightCtrl")
+        self.write_state({"mode": "hold", "chords": {"dictate": None, "translate": 7}})
+        self.assertEqual(core.file_chords(), {}, "only written strings count")
+
+    def test_file_chords_survives_a_missing_or_broken_file(self):
+        self.assertEqual(core.file_chords(), {})
+        core._LOGGED_ONCE.clear()
+        path = core.shortcuts_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write('{"chords": [')
+        self.assertEqual(core.file_chords(), {})
+
     def test_post_dictate_action_talks_to_the_app(self):
         fake = core.FakeApp()
         fake.start()
@@ -7966,10 +8606,12 @@ class FakeEvdevListener:
 
     instances = []
 
-    def __init__(self, bindings, sink, logger=None, **_kwargs):
+    def __init__(self, bindings, sink, logger=None, **kwargs):
         self.bindings = bindings
         self.sink = sink
         self.logger = logger
+        self.mode = kwargs.get("mode")
+        self.take_limit = kwargs.get("take_limit")
         self.started = 0
         self.stopped = 0
         FakeEvdevListener.instances.append(self)
@@ -8022,22 +8664,30 @@ class HoldAppTests(unittest.TestCase):
         instance.no_pill = True
         instance._evdev_module = FakeEvdevModule()
         instance.started, instance.stopped, instance.notified = [], 0, []
+        instance.cancelled = 0
         instance._notify = lambda body, *_a, **_k: instance.notified.append(body)
 
         def start_take(mode="dictate"):
             instance.started.append(mode)
+            instance.last_mode = "translate" if mode == "translate" else "dictate"
             instance.state = "listening"
 
         def stop_take(limit=False):
             instance.stopped += 1
             instance.state = "transcribing"
 
+        def cancel_take():
+            instance.cancelled += 1
+            instance.state = "idle"
+            instance._hold = ""
+
         instance.start_take = start_take
         instance.stop_take = stop_take
+        instance.cancel_take = cancel_take
         return instance
 
     def write_shortcuts(self, mode="hold", dictate="Meta+Alt+D", translate="Meta+Alt+T",
-                        hold_available=True):
+                        hold_available=True, single_keys=None):
         path = core.shortcuts_state_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         payload = {"mode": mode, "requested": mode, "hold_available": hold_available,
@@ -8046,9 +8696,12 @@ class HoldAppTests(unittest.TestCase):
             payload["chords"]["dictate"] = dictate
         if translate:
             payload["chords"]["translate"] = translate
+        if single_keys:
+            payload["single_keys"] = dict(single_keys)
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
         return path
+
 
     def listener_state(self):
         with open(core.listener_state_path(), encoding="utf-8") as handle:
@@ -8196,6 +8849,115 @@ class HoldAppTests(unittest.TestCase):
         self.assertEqual((state["state"], state["devices"], state["pid"]),
                          ("ready", 2, os.getpid()))
 
+    # -- single keys (#59 / L12) -------------------------------------------------
+    def test_press_mode_starts_the_listener_for_a_single_key_only(self):
+        """#62c: KDE cannot bind a lone modifier, so a single key needs the listener in BOTH modes — and the
+        key combinations still belong to KDE's hidden entries, so they must not be bound here as well."""
+        app = self.make_app()
+        self.write_shortcuts(mode="toggle", single_keys={"dictate": "RightCtrl"})
+        app._watch_shortcuts()
+        self.assertEqual(len(FakeEvdevListener.instances), 1)
+        listener = FakeEvdevListener.instances[0]
+        self.assertEqual(listener.mode, "toggle")
+        self.assertEqual(listener.bindings, {"dictate": ("RightCtrl",)})
+        self.assertEqual(self.listener_state()["state"], "ready")
+
+    def test_hold_mode_binds_the_single_key_and_the_other_chord(self):
+        app = self.make_app()
+        self.write_shortcuts(single_keys={"dictate": "RightAlt"})
+        app._watch_shortcuts()
+        listener = FakeEvdevListener.instances[0]
+        self.assertEqual(listener.mode, "hold")
+        self.assertEqual(listener.bindings, {"dictate": ("RightAlt",),
+                                             "translate": ("Meta", "Alt", "T")})
+
+    def test_the_choice_survives_an_installer_rewrite_of_the_chords(self):
+        """`single_keys` is a top-level key the installer keeps: an Enable that rewrites `chords` must not
+        switch the owner back to the combination behind their back."""
+        app = self.make_app()
+        self.write_shortcuts(dictate="Meta+Alt+D", translate="Meta+Alt+T")
+        core.write_single_keys({"dictate": "RightCtrl"})
+        path = core.shortcuts_state_path()
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)                     # the installer's merge: its keys, then everything else
+        data["chords"] = {"dictate": "Meta+Alt+D", "translate": "Meta+Alt+T"}
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        app._watch_shortcuts()
+        self.assertEqual(FakeEvdevListener.instances[0].bindings["dictate"], ("RightCtrl",))
+
+    def test_a_press_mode_tap_starts_and_the_next_tap_stops(self):
+        app = self.make_app()
+        self.write_shortcuts(mode="toggle", single_keys={"dictate": "RightCtrl"})
+        app._watch_shortcuts()
+        tap = evdev.Event("press", "dictate", "tap")
+        app._listener_events([tap])
+        self.assertEqual(app.started, ["dictate"])
+        self.assertEqual(app._hold, "listener")
+        app._listener_events([tap])                       # the second tap ends the take it started
+        self.assertEqual((app.stopped, app._hold), (1, ""))
+
+    def test_a_tap_while_something_else_is_live_is_ignored(self):
+        app = self.make_app()
+        app.state = "transcribing"
+        app._listener_events([evdev.Event("press", "dictate", "tap")])
+        self.assertEqual(app.started, [])
+
+    def test_a_combo_drops_the_take_without_transcribing(self):
+        """Right Ctrl + C after the mic opened: the take is cancelled, not transcribed (`combo`, #59)."""
+        app = self.make_app()
+        self.write_shortcuts(single_keys={"dictate": "RightCtrl"})
+        app._watch_shortcuts()
+        app._listener_events([evdev.Event("press", "dictate", "key")])
+        self.assertEqual(app.started, ["dictate"])
+        app._listener_events([evdev.Event("release", "dictate", "combo")])
+        self.assertEqual((app.cancelled, app.stopped, app._hold), (1, 0, ""))
+
+    def test_a_dropped_take_says_so_once(self):
+        """W1: a combo used to drop a live take silently, which reads as the app having died mid-take."""
+        app = self.make_app()
+        self.write_shortcuts(single_keys={"dictate": "RightCtrl"})
+        app._watch_shortcuts()
+        app._listener_events([evdev.Event("press", "dictate", "key")])
+        app._listener_events([evdev.Event("release", "dictate", "combo")])
+        self.assertEqual(app.notified, ["Take dropped — another key was pressed"])
+        log = open(core.log_path(), encoding="utf-8").read()
+        self.assertIn("another key joined the dictate single key — the take was dropped", log)
+
+    def test_the_other_actions_tap_does_not_stop_a_live_take(self):
+        """S2: in Press mode a tap of the other action's key is not "tap again" for the live take."""
+        app = self.make_app()
+        self.write_shortcuts(mode="toggle",
+                             single_keys={"dictate": "RightCtrl", "translate": "RightAlt"})
+        app._watch_shortcuts()
+        app._listener_events([evdev.Event("press", "dictate", "tap")])
+        self.assertEqual((app.started, app.state, app._hold), (["dictate"], "listening", "listener"))
+        app._listener_events([evdev.Event("press", "translate", "tap")])
+        self.assertEqual((app.stopped, app.state, app._hold), (0, "listening", "listener"))
+        app._listener_events([evdev.Event("press", "dictate", "tap")])   # its own key: stop
+        self.assertEqual((app.stopped, app._hold), (1, ""))
+
+    def test_the_listener_is_told_the_take_limit(self):
+        """W2: the heal window is the app's own MAX_SECONDS plus the module's margin, not a guess."""
+        app = self.make_app()
+        app.config = core.Config(app_url="http://127.0.0.1:8010", max_seconds=45, exists=True)
+        self.write_shortcuts()
+        app._watch_shortcuts()
+        self.assertEqual(FakeEvdevListener.instances[0].take_limit, 45)
+        matcher = evdev.ChordMatcher({"dictate": ("RightCtrl",)}, take_limit=45)
+        self.assertAlmostEqual(matcher.lone_heal_after, 45 + evdev.LONE_HEAL_MARGIN)
+        unlimited = evdev.ChordMatcher({"dictate": ("RightCtrl",)}, take_limit=0)
+        self.assertEqual(unlimited.lone_heal_after, float("inf"), "0 = no limit: nothing to heal against")
+
+    def test_a_held_key_release_stops_the_take(self):
+        app = self.make_app()
+        self.write_shortcuts(single_keys={"dictate": "RightCtrl"})
+        app._watch_shortcuts()
+        app._listener_events([evdev.Event("press", "dictate", "key")])
+        app._listener_events([evdev.Event("release", "dictate", "key-up")])
+        self.assertEqual((app.stopped, app.cancelled), (1, 0))
+
+
     def test_no_permission_is_reported_and_nothing_runs(self):
         app = self.make_app()
         FakeEvdevListener.fail = evdev.EvdevError("no-permission", "the user is not in input")
@@ -8207,11 +8969,11 @@ class HoldAppTests(unittest.TestCase):
         self.assertIsNone(app.listener)
 
     def test_an_unusable_chord_falls_back_to_the_default(self):
-        # GS-6 (coordinator, 30 Oct, like the Mac): a value Linux cannot listen for — a typo, or a #59 single key
-        # such as `RightMeta` before L12 — is read as the default chord, and the log says why.
+        # GS-6 (coordinator, 30 Oct, like the Mac): a value Linux cannot listen for — a typo — is read as the
+        # default chord, and the log says why. (A #59 single key stopped being "unusable" with L12: see below.)
         app = self.make_app()
         core._LOGGED_ONCE.clear()
-        for value in ("Meta+Hyper", "RightMeta"):
+        for value in ("Meta+Hyper", "Ctrl+Nowhere"):
             with self.subTest(value=value):
                 FakeEvdevListener.instances.clear()
                 self.write_shortcuts(dictate=value, translate="Ctrl+Alt+T")
@@ -8219,7 +8981,17 @@ class HoldAppTests(unittest.TestCase):
                 app._watch_shortcuts()
                 self.assertEqual(FakeEvdevListener.instances[-1].bindings["dictate"], ("Meta", "Alt", "D"))
         log = open(core.log_path(), encoding="utf-8").read()
-        self.assertIn("RightMeta is refused (not a shortcut this Linux app can use yet)", log)
+        self.assertIn("Meta+Hyper is refused (not a shortcut this Linux app can use yet)", log)
+
+    def test_a_mac_written_single_key_is_now_a_real_shortcut(self):
+        """L12: `chords.dictate = "RightMeta"` used to be refused as "not usable yet" — now it is the key."""
+        app = self.make_app()
+        self.write_shortcuts(dictate="RightMeta", translate="Ctrl+Alt+T")
+        app._watch_shortcuts()
+        listener = FakeEvdevListener.instances[-1]
+        self.assertEqual(listener.bindings, {"dictate": ("RightMeta",),
+                                             "translate": ("Ctrl", "Alt", "T")})
+        self.assertEqual(listener.mode, "hold")
 
     def test_a_missing_module_leaves_a_toggle(self):
         app = self.make_app()
@@ -8453,6 +9225,21 @@ class ShortcutModeSettingsTests(unittest.TestCase):
         self.assertEqual(app.shortcut_mode_hint(asked, {"state": "off"}), app.FALLBACK_SENTENCE)
         no_access = dict(toggle, hold_available=False)
         self.assertEqual(app.shortcut_mode_hint(no_access, {"state": "off"}), app.NO_KEYBOARD_ACCESS)
+
+    def test_a_single_key_has_its_own_sentence(self):
+        """#62c: one lone key is *the key* (singular), a tap starts and stops it, and without keyboard access
+        it is the key — not the mode — that stops working."""
+        app = self.app
+        hold = {"mode": "hold", "requested": "hold", "hold_available": True,
+                "chords": {"dictate": "RightCtrl"}, "written_at": 1.0}
+        self.assertEqual(app.shortcut_mode_hint(hold, {"state": "ready"}),
+                         "Hold Right Ctrl and speak — let go to stop. The key still reaches the app "
+                         "you're in.")
+        toggle = dict(hold, mode="toggle", requested="toggle")
+        self.assertEqual(app.shortcut_mode_hint(toggle, {"state": "off"}),
+                         "Tap Right Ctrl to start, tap again to stop.")
+        self.assertEqual(app.shortcut_mode_hint(hold, {"state": "no-permission"}),
+                         app.NO_KEYBOARD_ACCESS_KEY.format(chord="Right Ctrl"))
 
     def test_a_file_from_before_c2_is_a_plain_toggle(self):
         """No written_at = no measurement: the hint must not claim the keyboard is unreadable."""
@@ -8867,6 +9654,16 @@ class FakeSettingsWindow:
         """The card is a GTK concern; here it only has to be callable (and recorded)."""
         self.status_refreshes = getattr(self, "status_refreshes", 0) + 1
 
+    # L12 / #62c: the single-key rows. `_on_save` writes their choice and `_refresh_from_disk` follows the file.
+    key_saved = {"dictate": "", "translate": ""}
+
+    def _file_single_key(self, key):
+        return str((self.shortcut_state.get("single_keys") or {}).get(key) or "")
+
+    def _save_single_keys(self):
+        """The fake always shows the key combination, so the file's choice (none) is already right."""
+        return ""
+
     def _probe_connection(self):
         """W1: Apply asks the app again; here the probe is recorded, never run."""
         self.probes = getattr(self, "probes", 0) + 1
@@ -8969,8 +9766,8 @@ class ListenerProbeTests(unittest.TestCase):
     def test_the_probe_prints_the_chords_and_starts_no_take(self):
         called = {}
 
-        def fake_probe(seconds, bindings):
-            called["seconds"], called["bindings"] = seconds, bindings
+        def fake_probe(seconds, bindings, mode=None):
+            called["seconds"], called["bindings"], called["mode"] = seconds, bindings, mode
             return 0
 
         with mock.patch.object(evdev, "probe", fake_probe), \
@@ -8979,6 +9776,7 @@ class ListenerProbeTests(unittest.TestCase):
             code = self.app.main([APP_FILE, "--listener-probe", "--seconds", "2"])
         self.assertEqual(code, core.EXIT_OK)
         self.assertEqual(called["seconds"], 2.0)
+        self.assertEqual(called["mode"], "toggle", "the probe must honour the configured mode (S4/S5)")
         self.assertEqual(called["bindings"], {"dictate": ("Meta", "Alt", "D"),
                                               "translate": ("Meta", "Alt", "T")})
         self.assertFalse(os.path.exists(core.pid_path()), "the probe must not touch the live app")
@@ -8991,11 +9789,41 @@ class ListenerProbeTests(unittest.TestCase):
                                                   "translate": "Meta+Alt+T"}}, handle)
         called = {}
         with mock.patch.object(evdev, "probe",
-                               lambda seconds, bindings: called.update(bindings=bindings) or 0), \
+                               lambda seconds, bindings, mode=None: called.update(
+                                   bindings=bindings, mode=mode) or 0), \
                 mock.patch.object(sys, "stdout", io.StringIO()), \
                 mock.patch.object(sys, "stderr", io.StringIO()):
             self.assertEqual(self.app.main([APP_FILE, "--listener-probe"]), core.EXIT_OK)
         self.assertEqual(called["bindings"]["dictate"], ("Ctrl", "F9"))
+        self.assertEqual(called["mode"], "hold")
+
+    def test_the_press_mode_warning_no_longer_says_the_listener_is_unused(self):
+        """L12: Press mode *does* read /dev/input for a single key — the old sentence was false."""
+        stderr = io.StringIO()
+        with mock.patch.object(evdev, "probe", lambda seconds, bindings, mode=None: 0), \
+                mock.patch.object(sys, "stdout", io.StringIO()), \
+                mock.patch.object(sys, "stderr", stderr):
+            self.assertEqual(self.app.main([APP_FILE, "--listener-probe"]), core.EXIT_OK)
+        text = stderr.getvalue()
+        self.assertNotIn("does not use this listener", text)
+        self.assertIn("Press mode", text)
+        self.assertIn("a single key is read here", text)
+
+    def test_the_probe_watches_a_single_key_in_press_mode(self):
+        path = core.shortcuts_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"mode": "toggle", "chords": {"dictate": "Meta+Alt+D"},
+                       "single_keys": {"dictate": "RightCtrl"}}, handle)
+        called = {}
+        with mock.patch.object(evdev, "probe",
+                               lambda seconds, bindings, mode=None: called.update(
+                                   bindings=bindings, mode=mode) or 0), \
+                mock.patch.object(sys, "stdout", io.StringIO()), \
+                mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(self.app.main([APP_FILE, "--listener-probe"]), core.EXIT_OK)
+        self.assertEqual(called["bindings"]["dictate"], ("RightCtrl",))
+        self.assertEqual(called["mode"], "toggle", "Press mode: the tap is what the app acts on")
 
 
 # --------------------------------------------------------------------------- GS-6: clean-up, Retry B, clipboard

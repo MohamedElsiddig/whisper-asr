@@ -19,7 +19,8 @@ What it deliberately is not
 Permissions
     `/dev/input/event*` is `0660 root:input`; the owner's user is in the `input` group. That is a real
     grant — a process that can read evdev can see every keystroke of every app — so it is only ever
-    attempted in `hold` mode, never in `toggle` mode.
+    attempted in `hold` mode, or in `toggle` mode when a single key is configured (KGlobalAccel cannot bind
+    a lone modifier, so that key needs the listener in both modes).
 
 The chord model (`ChordMatcher`)
     * Every chord key is tracked by a **global per-key refcount across devices**. This box really does
@@ -35,6 +36,23 @@ The chord model (`ChordMatcher`)
       from the dictate take never blocks the translate chord.
     * `SYN_DROPPED` flushes the held state (the kernel lost events and our picture is a guess) and
       releases an active chord; a disappearing device (`ENODEV`) releases the chord it broke.
+
+The lone key (#59 / L12)
+    A modifier is not a chord: KGlobalAccel cannot bind one, so a single key is only ever heard here. Its
+    rules are the Mac's (design #59), applied to the Linux keys the owner picked (Right Ctrl, Right Alt):
+        - it counts **on its own only**: any other key while it is down makes it a combo member, and a
+          combo never starts a take (Right Ctrl + C still copies). Only keys that could be part of a
+          hold shortcut spoil it: a pointer button or a media key from the same keyboard/mouse dongles does
+          not (W1 — a mouse click used to drop a live take);
+        - **Hold** (the default): after it has stayed down alone for `LONE_HOLD_MIN` the take opens; coming
+          up ends it; a combo after that drops the take (`release` with reason `combo`);
+        - **Press**: down and up alone within `LONE_TAP_MAX` is a tap — the app starts or stops the take;
+        - key repeat is ignored like every other key, and the per-chord latch applies while it is down;
+        - a lost key-up cannot leave it dead (W2): a second down from a device that still "holds" the key
+          means the up was lost, and an entry older than the longest take (`take_limit` + a margin) or a
+          spoiled entry with no live take is healed on the tick.
+    The matcher needs a clock for those two windows, so it takes one (`clock=`, `time.monotonic` by
+    default): the listener passes the same clock to `recover()`, which is the tick that opens a hold.
 """
 import dataclasses
 import errno
@@ -117,9 +135,26 @@ KEYCODES = {
     "Pause": (119,), "ScrollLock": (70,), "CapsLock": (58,), "Menu": (139,),
     "Mediaplay": (164,), "Medianext": (163,), "Mediaprev": (165,), "Mediastop": (166,),
     "Volumeup": (115,), "Volumedown": (114,), "Mute": (113,),
+    # lone keys (#59 / L12): the right-hand key only — a single-key shortcut is `RightCtrl`, not `Ctrl`.
+    # `parse_chord` emits these spellings; the Mac shares `RightMeta`/`RightAlt` (dictate/testdata/single-keys.json).
+    "RightCtrl": (97,), "RightAlt": (100,), "RightMeta": (126,),
 }
 
 MODIFIERS = frozenset({"Meta", "Ctrl", "Alt", "Shift"})
+# The single keys this listener can hear on their own (a lone modifier, a modifier *group* can never match one).
+LONE_KEYS = frozenset({"RightCtrl", "RightAlt", "RightMeta"})
+LONE_HOLD_MIN = 0.25      # Hold: down and alone this long before the mic opens (Mac #59 LoneKeyDetector.holdMinimum)
+LONE_TAP_MAX = 0.5        # Press: down → up within this, alone, is a tap (Mac #59 LoneKeyDetector.tapWindow)
+# A lone key whose key-up never arrived — a dropped event, or one interface of the keyboard sending the down and
+# another the up — is healed this long after the longest take it could have opened, so it cannot stay dead until
+# SYN_DROPPED or a restart (L12 review, W2).
+LONE_HEAL_MARGIN = 10.0
+MAX_TAKE_SECONDS = 300.0  # dictate_core's DEFAULTS["MAX_SECONDS"], repeated so this module stands alone
+# Keys that are never "another key" for the lone-key rule: pointer buttons (BTN_*, 256–351) and the media /
+# HID-consumer block a keyboard also reports (mute/volume/power, the calculator-internet-transport run, brightness,
+# mic mute). A hold shortcut can never use one as its key, so a mouse click or a volume key must not take a live
+# take away (L12 review, W1). `KEY_MENU` (139) stays a real key and is deliberately outside the ranges.
+NOT_COMBO_RANGES = ((113, 117), (140, 183), (224, 242), (256, 352))
 
 _CODE_NAMES = {}
 for _name, _codes in KEYCODES.items():
@@ -135,7 +170,7 @@ def code_name(code: int) -> str:
 
 def chord_codes(chord):
     """`("Meta", "Alt", "D")` → `(frozenset, frozenset)` of key codes, modifiers first, key last."""
-    names = tuple(chord)
+    names = _names(chord)
     if not names:
         raise ValueError("a hold shortcut needs at least one key")
     key = names[-1]
@@ -148,6 +183,30 @@ def chord_codes(chord):
         groups.append(frozenset(_codes_for(name)))
     groups.append(frozenset(_codes_for(key)))
     return tuple(groups)
+
+
+def _names(chord) -> tuple:
+    """A binding's element names: a chord tuple, or one lone key's name as a bare string."""
+    return (chord,) if isinstance(chord, str) else tuple(chord)
+
+
+def is_lone_key(name) -> bool:
+    return str(name) in LONE_KEYS
+
+
+def is_lone_chord(chord) -> bool:
+    """True for a lone key's binding — one element, and that element is a lone key."""
+    names = _names(chord)
+    return len(names) == 1 and is_lone_key(names[0])
+
+
+def can_join_combo(code: int) -> bool:
+    """True for a key that could be part of a hold shortcut: letters, digits, modifiers, function keys, arrows.
+
+    Pointer buttons and the media/consumer keys this box also reports on its keyboard interfaces are read from
+    the same devices but can never be a shortcut's key, so pressing one must not spoil a lone key's take.
+    """
+    return not any(low <= code < high for low, high in NOT_COMBO_RANGES)
 
 
 def _codes_for(name: str) -> tuple:
@@ -164,22 +223,40 @@ class Event:
     """One thing the matcher decided: a take should `press` (start) or `release` (stop)."""
     kind: str          # "press" | "release"
     name: str          # which binding: "dictate" | "translate"
-    reason: str = ""   # press: "chord" — release: key-up | missed-up | syn-dropped | enod | listener-stopped
+    # press: "chord" (a key combination) · "key" (a lone key held) · "tap" (a lone key tapped, Press mode)
+    # release: key-up | missed-up | syn-dropped | enod | listener-stopped | combo
+    reason: str = ""
 
 
 class ChordMatcher:
-    """The chord state machine. Pure: no I/O, no clock, no GTK (see the module doc for the rules)."""
+    """The shortcut state machine. Pure: no I/O, no GTK — only the clock it is given (see the module doc)."""
 
-    def __init__(self, bindings):
-        self.bindings = {str(name): chord_codes(chord) for name, chord in dict(bindings).items()}
+    def __init__(self, bindings, mode: str = "hold", clock=None, take_limit=None):
+        raw = {str(name): chord for name, chord in dict(bindings).items()}
+        self.bindings = {name: chord_codes(chord) for name, chord in raw.items()}
         if not self.bindings:
             raise ValueError("hold mode needs at least one shortcut")
+        self.mode = "toggle" if str(mode) == "toggle" else "hold"
+        self.clock = clock or time.monotonic
+        # How long a lone entry may be "down" before it is a lost key-up: the longest take it could have opened
+        # (`take_limit`, the app's MAX_SECONDS — 0/None means the app sets no limit, so `inf`) plus a margin.
+        limit = MAX_TAKE_SECONDS if take_limit is None else float(take_limit)
+        self.lone_heal_after = float("inf") if limit <= 0 else limit + LONE_HEAL_MARGIN
+        # A lone key has its own rule set (alone, or nothing), so it never goes through `_match`.
+        self.lone = {name for name, chord in raw.items() if is_lone_chord(chord)}
         # A more specific chord wins when two of them are held at once (Meta+D vs Ctrl+Meta+D).
         self._order = sorted(self.bindings,
                              key=lambda name: (-len(self.bindings[name]), list(self.bindings).index(name)))
         self.held = {}          # key code -> set of device ids holding it
         self.active = None      # the binding whose main key is down
         self._latched = set()   # bindings that fired and whose keys are not all up yet
+        # The lone key that is down right now: its binding, code, when it went down, whether nothing has
+        # interfered with it yet, and whether Hold mode already opened the take for it.
+        self._lone = None
+        self._lone_code = 0
+        self._lone_at = 0.0
+        self._lone_clean = False
+        self._lone_fired = False
 
     # -- input -------------------------------------------------------------------
     def feed(self, device, ev_type: int, code: int, value: int):
@@ -197,18 +274,37 @@ class ChordMatcher:
         return []
 
     def press(self, device, code: int):
+        events = self._heal_lone(self.clock())     # before this press joins `held`: a heal drops phantom holders
         holders = self.held.setdefault(code, set())
-        first = not holders
+        if device in holders and self._lone is not None and code == self._lone_code:
+            # One device cannot send a second down for a key it is still holding, so the lone key's up was
+            # lost (W2): end the take it keeps open, forget the phantom holders and let this press count as a
+            # new one, instead of leaving the key dead until a restart.
+            if self.active == self._lone:
+                events.append(Event("release", self._lone, "missed-up"))
+                self.active = None
+            self._clear_lone()
+            holders.clear()
+        elif holders:
+            # The same key again through another interface of one keyboard: not a second press (its key-up is
+            # still counted, so the last one up is what ends a take).
+            holders.add(device)
+            return events
         holders.add(device)
-        if not first:
-            # The same key again through another interface of one keyboard: not a second press.
-            return []
+        if self._lone is not None:
+            # Something else went down while the lone key was held: it is a combo member, not a shortcut.
+            if self._spoils_lone(code):
+                events += self._spoil_lone()
+        else:
+            lone_name = self._lone_binding(code)
+            if lone_name is not None and self._alone(code):
+                self._lone_down(lone_name, code)
         name = self._match()
         if name is None:
-            return []
+            return events
         self.active = name
         self._latched.add(name)
-        return [Event("press", name, "chord")]
+        return events + [Event("press", name, "chord")]
 
     def release(self, device, code: int):
         holders = self.held.get(code)
@@ -217,8 +313,10 @@ class ChordMatcher:
             if not holders:
                 del self.held[code]
         events = []
-        if self.active is not None and code in self.bindings[self.active][-1] \
-                and not self.held.get(code):
+        if self._lone is not None and code == self._lone_code and not self.held.get(code):
+            events += self._release_lone()
+        if self.active is not None and self.active not in self.lone \
+                and code in self.bindings[self.active][-1] and not self.held.get(code):
             events.append(Event("release", self.active, "key-up"))
             self.active = None
         self._unlatch_if_up()
@@ -234,6 +332,7 @@ class ChordMatcher:
         if self.active is not None and not self._armed(self.active):
             events.append(Event("release", self.active, "enod"))
             self.active = None
+        self._forget_lone_if_up()
         self._unlatch_if_up()
         return events
 
@@ -245,18 +344,139 @@ class ChordMatcher:
             self.active = None
         self.held.clear()
         self._latched.clear()
+        self._clear_lone()
         return events
 
     def recover(self, now=None):
-        """A tick: catch a key-up the kernel never gave us, so a take cannot run on forever."""
-        events = []
+        """A tick: open a lone key's hold, and catch a key-up the kernel never gave us.
+
+        `now` is on the same clock the matcher was built with (`clock=`); the listener passes the value it
+        already read so a tick never reads the clock twice.
+        """
+        now = self.clock() if now is None else float(now)
+        events = self._heal_lone(now)
+        if (self.mode == "hold" and self._lone is not None and self._lone_clean
+                and not self._lone_fired and now - self._lone_at >= LONE_HOLD_MIN):
+            # Held alone long enough to be a hold, not the first half of a combo: open the take now.
+            self._lone_fired = True
+            self.active = self._lone
+            self._latched.add(self._lone)
+            events.append(Event("press", self._lone, "key"))
         if self.active is not None and not self._down(self.bindings[self.active][-1]):
             # Only the main key's release ends a take (a modifier's never does), so that is the one
             # missing key-up worth re-deriving here.
             events.append(Event("release", self.active, "missed-up"))
             self.active = None
+        self._forget_lone_if_up()
         self._unlatch_if_up()
         return events
+
+    def pending_timeout(self, now=None) -> float:
+        """Seconds until the lone key's next deadline; `inf` when nothing is pending (the listener's select cap)."""
+        if self.mode != "hold" or self._lone is None or self._lone_fired or not self._lone_clean:
+            return float("inf")
+        now = self.clock() if now is None else float(now)
+        return max(0.0, self._lone_at + LONE_HOLD_MIN - now)
+
+    # -- the lone key ------------------------------------------------------------
+    def _lone_binding(self, code: int):
+        """The lone binding whose key is this code (a lone key maps to exactly one code)."""
+        for name in self.lone:
+            if code in self.bindings[name][-1]:
+                return name
+        return None
+
+    def _lone_down(self, name: str, code: int) -> None:
+        """The lone key went down alone: Hold arms it (the tick opens the take), Press waits for the tap."""
+        self._lone = name
+        self._lone_code = code
+        self._lone_at = self.clock()
+        self._lone_clean = True
+        self._lone_fired = False
+
+    def _spoil_lone(self):
+        """Another key while the lone key is down: drop the take it opened, or stay silent if none did."""
+        if self._lone is None or not self._lone_clean:
+            return []
+        name = self._lone
+        self._lone_clean = False
+        if not self._lone_fired:
+            return []                      # a combo before the hold delay opened nothing: nothing to drop
+        self._lone_fired = False
+        if self.active == name:
+            self.active = None
+        return [Event("release", name, "combo")]
+
+    def _spoils_lone(self, code: int) -> bool:
+        """Whether this press makes the lone key a combo member.
+
+        A pointer button or a media key does not (it cannot be a hold shortcut's key, W1) — unless the owner
+        really bound it in a chord, in which case that chord is what they meant to press.
+        """
+        if can_join_combo(code):
+            return True
+        return any(code in group for groups in self.bindings.values() for group in groups)
+
+    def _alone(self, code: int) -> bool:
+        """True when no *other* key that could form a combo is down (a held mouse button is not one)."""
+        return all(other == code or not can_join_combo(other) for other in self.held)
+
+    def _heal_lone(self, now: float):
+        """Self-heal a lone key whose key-up never came, so one lost event cannot keep the key dead.
+
+        Two bounded cases (L12 review, W2):
+        * **spoiled and no take live** — the entry only blocked a retake it cannot unblock itself, so clear it;
+        * **down longer than the longest take plus a margin** — the release was lost: release the take (if it is
+          still ours) and forget the phantom holders, so the next press counts as a fresh one.
+
+        The second is what a keyboard reporting one keystroke on several interfaces needs: its up can arrive on
+        one node and not the other, and the refcount would otherwise keep the key "held" for ever.
+        """
+        if self._lone is None:
+            return []
+        name, code = self._lone, self._lone_code
+        if not self._lone_clean and self.active != name:
+            self._clear_lone()
+            self.held.pop(code, None)
+            self._unlatch_if_up()
+            return []
+        if now - self._lone_at <= self.lone_heal_after:
+            return []
+        events = []
+        if self.active == name:
+            events.append(Event("release", name, "missed-up"))
+            self.active = None
+        self._clear_lone()
+        self.held.pop(code, None)              # its key-up is lost: the remaining holders are phantoms
+        self._unlatch_if_up()
+        return events
+
+    def _release_lone(self):
+        """The lone key came up: a Hold ends the take (or was too short), a Press makes it a tap."""
+        name, clean, fired = self._lone, self._lone_clean, self._lone_fired
+        held_for = max(0.0, self.clock() - self._lone_at)
+        self._clear_lone()
+        if self.mode == "toggle":
+            if clean and held_for <= LONE_TAP_MAX:
+                return [Event("press", name, "tap")]    # the app owns start/stop for a tap
+            return []
+        if not clean or not fired:
+            return []                                  # a combo was already reported, or the hold was too short
+        if self.active == name:
+            self.active = None
+        return [Event("release", name, "key-up")]
+
+    def _forget_lone_if_up(self):
+        """A lone key whose key-up never arrived must not stay armed for ever."""
+        if self._lone is not None and not self.held.get(self._lone_code):
+            self._clear_lone()
+
+    def _clear_lone(self) -> None:
+        self._lone = None
+        self._lone_code = 0
+        self._lone_at = 0.0
+        self._lone_clean = False
+        self._lone_fired = False
 
     # -- state -------------------------------------------------------------------
     def _down(self, group) -> bool:
@@ -269,10 +489,11 @@ class ChordMatcher:
         """The binding this key-press arms, skipping any chord that has not been let go of yet.
 
         The latch is **per chord**, not global: with Meta+Alt+D and Meta+Alt+T, a Meta still held from
-        the dictate take must not stop the translate chord from firing.
+        the dictate take must not stop the translate chord from firing. A lone key never matches here:
+        it fires from its own rules (see the module doc).
         """
         for name in self._order:
-            if name in self._latched:
+            if name in self._latched or name in self.lone:
                 continue
             if self._armed(name):
                 return name
@@ -424,14 +645,16 @@ class EvdevListener:
     """Reads `/dev/input` on one thread and hands the matcher's verdicts to `sink`.
 
     `bindings` is `{"dictate": ("Meta", "Alt", "D"), "translate": (...)}` — canonical names, exactly
-    as `dictate_core.parse_chord` returns them. `sink(events)` is called from this thread with a list
-    of `Event`s; it must be quick (the app wraps it in `GLib.idle_add`). `raw`, when given, is called
+    as `dictate_core.parse_chord` returns them; a lone key is `{"dictate": ("RightCtrl",)}` (`mode="toggle"`
+    makes a lone key a tap, `"hold"` a press-and-release). `sink(events)` is called from this thread with a
+    list of `Event`s; it must be quick (the app wraps it in `GLib.idle_add`). `raw`, when given, is called
     for every key event as `(device name, ev_type, code, value)` — the probe uses it, nothing else.
     """
 
     def __init__(self, bindings, sink, logger=None, device_dir: str = DEVICE_DIR,
-                 tick: float = 0.5, rescan: float = 2.0, raw=None):
-        self.matcher = ChordMatcher(bindings)
+                 tick: float = 0.5, rescan: float = 2.0, raw=None, mode: str = "hold", clock=None,
+                 take_limit=None):
+        self.matcher = ChordMatcher(bindings, mode=mode, clock=clock, take_limit=take_limit)
         self.sink = sink
         self.logger = logger or _no_log
         self.device_dir = device_dir
@@ -527,7 +750,10 @@ class EvdevListener:
             if self._wake_r is not None:
                 fds.append(self._wake_r)
             now = time.monotonic()
-            timeout = max(0.0, min(self.tick, next_scan - now))
+            # A lone key's hold deadline is a wake-up of its own: the 0.5 s tick must not be what decides
+            # when a hold opens (and `select` must not sleep past it).
+            timeout = max(0.0, min(self.tick, max(0.0, next_scan - now),
+                                   self.matcher.pending_timeout(now)))
             try:
                 ready, _, _ = select.select(fds, [], [], timeout)
             except OSError as exc:
@@ -634,8 +860,13 @@ def _no_log(_message: str) -> None:
 
 
 # --------------------------------------------------------------------------- probe helper
-def probe(seconds: float, bindings, stream=None, logger=None, device_dir: str = DEVICE_DIR) -> int:
-    """`--listener-probe`: print the devices, then every key the matcher sees. Never starts a take."""
+def probe(seconds: float, bindings, stream=None, logger=None, device_dir: str = DEVICE_DIR,
+          mode: str = "hold") -> int:
+    """`--listener-probe`: print the devices, then every key the matcher sees. Never starts a take.
+
+    `mode` is the configured mode (`shortcuts.json`): a single key is a tap in Press mode and a hold in Hold
+    mode, so the probe's verdicts are the app's own (L12 review, S4/S5).
+    """
     out = stream or sys.stdout
     log = logger or (lambda message: print(message, file=sys.stderr, flush=True))
     devices, reason = scan(device_dir)
@@ -658,7 +889,7 @@ def probe(seconds: float, bindings, stream=None, logger=None, device_dir: str = 
         for event in events:
             print(f"  => {event.kind} {event.name} ({event.reason})", file=out, flush=True)
 
-    listener = EvdevListener(bindings, sink, logger=log, device_dir=device_dir, raw=raw)
+    listener = EvdevListener(bindings, sink, logger=log, device_dir=device_dir, raw=raw, mode=mode)
     try:
         count = listener.start()
     except EvdevError as exc:

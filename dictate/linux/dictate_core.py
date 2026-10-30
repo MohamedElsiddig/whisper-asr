@@ -596,11 +596,129 @@ def is_solo_key(key: str) -> bool:
     return bool(_FN_KEY_RE.match(key)) or key in _SOLO_KEYS
 
 
+# --------------------------------------------------------------------------- single keys (#59 / L12)
+# The owner (30 Oct): Linux gets the Mac's single-key shortcut with the keys this laptop can hear alone —
+# Right Ctrl (the default) and Right Alt. Stored exactly like the Mac's (`chords.dictate = "RightCtrl"`,
+# shared vectors dictate/testdata/single-keys.json), written by this app in shortcuts.json's `single_keys`
+# object because the installer owns `chords`. Read trimmed and case-insensitive; the canonical spelling is
+# the one written back.
+SINGLE_KEY_LABELS = {"RightCtrl": "Right Ctrl", "RightAlt": "Right Alt", "RightMeta": "Right Super",
+                     "Fn": "Fn"}
+# What this Linux app can hear on its own, in the order the Settings menu lists them (`is_single_key` only
+# accepts these; `Fn` and `RightMeta` are handled below).
+SINGLE_KEYS = ("RightCtrl", "RightAlt", "RightMeta")
+DEFAULT_SINGLE_KEY = "RightCtrl"
+# The order the ▾ menu offers: Right Ctrl first (the owner's default), then Right Alt; Right Super is the
+# Mac's recommended key but Plasma opens the Application Launcher on a lone Super tap, so it stays hidden
+# (the L12 step-1 probe, #62).
+SINGLE_KEY_CHOICES = ("RightCtrl", "RightAlt")
+# A single key this app cannot use alone, with the honest reason (never a crash, never a silent default).
+SINGLE_KEY_REFUSALS = {
+    "Fn": "Fn never reaches Linux — this keyboard's firmware handles it, so the kernel never sends it. "
+          "Pick Right Ctrl or Right Alt.",
+}
+# Why a key this app *can* hear is not offered by the Settings menu (#62c's caveats).
+SINGLE_KEY_CAVEATS = {
+    "RightMeta": "Right Super is hidden: Plasma opens the Application Launcher on a lone Super tap.",
+    "Fn": "Fn is hidden: the key never reaches Linux — this keyboard's firmware handles it.",
+}
+# A key this app can hear but does not offer, found in shortcuts.json (the Mac writes `RightMeta` there): it is
+# honoured like any other single key, and the log says what that costs instead of staying silent (L12 review, S1).
+SINGLE_KEY_HONOURED = {
+    "RightMeta": "Right Super is the shortcut: a lone tap also opens the Plasma Application Launcher, because "
+                 "Plasma owns Super. Pick Right Ctrl or Right Alt in Settings if that gets in the way.",
+}
+
+
+def single_key(text) -> str | None:
+    """The canonical single key for a stored spelling (`RightCtrl`, ` rightalt `, `RIGHTMETA`), else None."""
+    if not isinstance(text, str):
+        return None
+    word = text.strip().lower()
+    if not word:
+        return None
+    for name in SINGLE_KEY_LABELS:
+        if name.lower() == word:
+            return name
+    return None
+
+
+def is_single_key(text) -> bool:
+    """True for the single keys this app can hear on its own (a lone modifier)."""
+    return single_key(text) in SINGLE_KEYS
+
+
+def single_key_refusal(text) -> str | None:
+    """The reason a lone key this platform cannot use alone is refused (`Fn` on Linux), else None."""
+    if not isinstance(text, str):
+        return None
+    word = text.strip().lower()
+    for name, why in SINGLE_KEY_REFUSALS.items():
+        if name.lower() == word:
+            return why
+    return None
+
+
+def shortcut_display(text) -> str:
+    """How a shortcut is shown to the owner: a chord as written, a single key as `Right Ctrl`."""
+    lone = single_key(text)
+    return SINGLE_KEY_LABELS.get(lone, str(text)) if lone is not None else str(text)
+
+
+def log_single_key_honoured(logger, action: str, lone: str) -> None:
+    """A specific single key read from the file: say once what it costs (`RightSuper`'s launcher), like `Fn`.
+
+    Called from the two places `shortcuts.json` is read, so a hand-edited or Mac-written key is never honoured
+    in silence (L12 review, S1).
+    """
+    sentence = SINGLE_KEY_HONOURED.get(lone)
+    if sentence is not None:
+        logger(f"shortcuts: the {action} single key is {shortcut_display(lone)} — {sentence}")
+
+
+def file_chords(path: str | None = None) -> dict:
+    """The `chords` object exactly as `shortcuts.json` holds it — no merge, no fallback, no single keys.
+
+    `read_shortcuts_state` answers "what is in force": it merges `single_keys` into `chords` and falls back to
+    the default. The Settings row that offers *the key combination* needs the raw value instead, or a saved
+    single key makes the row read "Key combination · Right Ctrl" while picking it goes back to `Meta+Ctrl+D`
+    (L12 review, W3).
+    """
+    target = path or shortcuts_state_path()
+    try:
+        with open(target, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    chords = data.get("chords")
+    if not isinstance(chords, dict):
+        return {}
+    return {name: text for name, text in chords.items()
+            if isinstance(name, str) and isinstance(text, str) and text.strip()}
+
+
+def single_key_conflict(key: str, taken_by: str = "dictate") -> str:
+    """`Right Ctrl is already the Dictate key — pick another.` (the Mac's 59e sentence)."""
+    who = "Translate" if str(taken_by) == "translate" else "Dictate"
+    return f"{SINGLE_KEY_LABELS.get(key, key)} is already the {who} key — pick another."
+
+
 def parse_chord(text: str) -> tuple[str, ...]:
-    """Validate `Meta+Alt+D` or a solo `F8`: modifiers (or none, for a safe key) and exactly one key."""
+    """Validate `Meta+Alt+D`, a solo `F8`, or a single key (`RightCtrl`): modifiers (or none) and exactly one key."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError("a shortcut needs a key")
-    parts = [part.strip() for part in text.split("+")]
+    stripped = text.strip()
+    lone = single_key(stripped)
+    if lone is not None and lone in SINGLE_KEYS:
+        # One lone key is a whole shortcut: `parse_chord("RightCtrl") == ("RightCtrl",)`, so every reader
+        # (the listener, the display, the clash rule) treats it like any other shortcut.
+        return (lone,)
+    refusal = single_key_refusal(stripped)
+    if refusal is not None:
+        raise ValueError(refusal)
+    parts = [part.strip() for part in stripped.split("+")]
     if any(not part for part in parts):
         raise ValueError(f"not a shortcut: {text!r}")
     mods: list[str] = []
@@ -685,11 +803,15 @@ def chord_key(text: str) -> tuple:
 
 
 def refusal_for_text(text: str) -> str | None:
-    """`chord_refusal` for a chord as written; a chord the grammar refuses is not this rule's business (None)."""
+    """`chord_refusal` for a chord as written; a chord the grammar refuses is not this rule's business (None).
+
+    The one exception is a lone key this platform cannot hear (`Fn` on Linux): its refusal is a sentence of
+    its own, and it is the reason `read_shortcuts_state` logs instead of guessing.
+    """
     try:
         return chord_refusal(parse_chord(text))
     except ValueError:
-        return None
+        return single_key_refusal(text)
 
 
 # --------------------------------------------------------------------------- shortcut state (C1)
@@ -751,12 +873,14 @@ def _log_once_to(logger, message: str) -> None:
 def read_shortcuts_state(path: str | None = None) -> dict:
     """The shortcut mode and chords; absent, unreadable or half-written means `toggle`.
 
-    The file is `{mode, requested, chords: {dictate, translate}, hold_available, written_at}`, written
-    by the installer (C2). Every field is normalised here because this runs from a 2 s poll: a broken
-    file must never take the chord away from KDE and leave nothing in its place.
+    The file is `{mode, requested, chords: {dictate, translate}, hold_available, written_at}` plus this app's
+    own `single_keys: {dictate, translate}` (L12), written by the installer and by `write_single_keys`. Every
+    field is normalised here because this runs from a 2 s poll: a broken file must never take the chord away
+    from KDE and leave nothing in its place. `chords` is the shortcut in force for each action — a single key
+    included — and `single_keys` says which of them are lone keys (the Settings menu's own value).
     """
     state = {"mode": "toggle", "requested": "toggle", "chords": {}, "hold_available": False,
-             "written_at": 0.0}
+             "written_at": 0.0, "single_keys": {}}
     target = path or shortcuts_state_path()
     try:
         with open(target, encoding="utf-8") as f:
@@ -770,9 +894,9 @@ def read_shortcuts_state(path: str | None = None) -> dict:
         state["mode"] = mode
     requested = str(data.get("requested") or "").lower()
     state["requested"] = requested if requested in SHORTCUT_MODES else state["mode"]
+    kept = {}
     chords = data.get("chords")
     if isinstance(chords, dict):
-        kept = {}
         fallbacks: set[str] = set()
         for name, text in chords.items():
             if not isinstance(name, str):
@@ -783,10 +907,15 @@ def read_shortcuts_state(path: str | None = None) -> dict:
                 text = repr(text)                 # QA: a number/list/object is unreadable -> the default below
             if not text.strip():
                 continue
+            lone = single_key(text)
+            if lone is not None and lone in SINGLE_KEYS:
+                kept[name] = lone                 # the Mac's spelling for a single key (#59 / L12)
+                log_single_key_honoured(_log_once, name, lone)
+                continue
             why = refusal_for_text(text)
             if why is None and not validate_chord(text):
-                # Not a chord this app can listen for: a #59 single key (`RightMeta`, `Fn`; L12 builds them on
-                # Linux) or a typo. Like the Mac: the default chord, and the reason in the log.
+                # Not a chord this app can listen for: a lone key it cannot hear (`Fn`) or a typo. Like the
+                # Mac: the default chord, and the reason in the log.
                 why = "not a shortcut this Linux app can use yet"
             if why is not None:
                 # Like the Mac: a refused chord (hand-edited, or from an older build) falls back to the default.
@@ -802,13 +931,95 @@ def read_shortcuts_state(path: str | None = None) -> dict:
             others = {chord_key(t) for n, t in kept.items() if n != name and n not in fallbacks}
             if chord_key(kept[name]) in others:
                 del kept[name]
-        state["chords"] = kept
+    # This app's own single-key choice, which outlives an installer rewrite of `chords` (it is a top-level
+    # key the installer merges back untouched). `write_single_keys` is its only writer.
+    singles = data.get("single_keys")
+    if isinstance(singles, dict):
+        for name, text in singles.items():
+            if not isinstance(name, str):
+                continue
+            lone = single_key(text)
+            if lone is not None and lone in SINGLE_KEYS:
+                kept[name] = lone
+                log_single_key_honoured(_log_once, name, lone)
+                continue
+            why = single_key_refusal(text)
+            if why is not None:
+                _log_once(f"shortcuts: the {name} single key {text} is refused ({why})")
+    # One key cannot be both actions: the second one falls back to its own default (the Mac's 59e rule).
+    if "dictate" in kept:
+        for name in [n for n in kept if n != "dictate"
+                     and chord_key(kept[n]) == chord_key(kept["dictate"])]:
+            fallback = DEFAULT_SHORTCUTS.get(name)
+            shown = shortcut_display(kept[name])
+            _log_once(f"shortcuts: {shown} is already the dictate shortcut — using {fallback or 'none'} "
+                      f"for {name}")
+            if fallback and chord_key(fallback) != chord_key(kept["dictate"]):
+                kept[name] = fallback
+            else:
+                del kept[name]
+    state["chords"] = kept
+    state["single_keys"] = {name: text for name, text in kept.items()
+                            if single_key(text) in SINGLE_KEYS}
     state["hold_available"] = bool(data.get("hold_available"))
     try:
         state["written_at"] = float(data.get("written_at") or 0.0)
     except (TypeError, ValueError):
         state["written_at"] = 0.0
     return state
+
+
+def write_single_keys(choices, path: str | None = None) -> str:
+    """Save this app's single-key choices (`{"dictate": "RightCtrl", "translate": ""}`); returns the path.
+
+    The installer owns `mode`/`requested`/`chords`/`hold_available`/`written_at`; this app owns the
+    `single_keys` object, which the installer's `merge_state_extras` keeps as an unknown top-level key — so a
+    single key survives an Enable, a Retry or a KDE chord edit. An empty/unknown value clears that action's
+    single key (the chord stands). A file this app cannot parse is refused, never overwritten: it may hold the
+    installer's own state. 0600, atomic, one line like the installer writes.
+    """
+    target = path or shortcuts_state_path()
+    wanted = {}
+    for name in ("dictate", "translate"):
+        value = single_key((choices or {}).get(name))
+        if value is not None and value in SINGLE_KEYS:
+            wanted[name] = value
+    raw = ""
+    try:
+        with open(target, encoding="utf-8") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        raw = ""
+    except OSError as exc:
+        raise ValueError(f"cannot read {os.path.basename(target)} ({exc.strerror or exc})") from exc
+    data = {}
+    if raw.strip():
+        try:
+            data = json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            raise ValueError(f"{os.path.basename(target)} is not readable JSON — fix or remove it "
+                             "first") from None
+        if not isinstance(data, dict):
+            raise ValueError(f"{os.path.basename(target)} is not a JSON object — fix or remove it first")
+    data = dict(data)
+    chords = data.get("chords")
+    if isinstance(chords, dict):
+        # A single key someone else wrote into the chord slot (the Mac's spelling) would otherwise win over a
+        # cleared choice here: put that action back on its default chord.
+        chords = dict(chords)
+        cleared = False
+        for name, fallback in DEFAULT_SHORTCUTS.items():
+            if name not in wanted and is_single_key(chords.get(name)):
+                chords[name] = fallback
+                cleared = True
+        if cleared:
+            data["chords"] = chords
+    if wanted:
+        data["single_keys"] = wanted
+    else:
+        data.pop("single_keys", None)
+    _atomic_write(target, json.dumps(data, sort_keys=True) + "\n")
+    return target
 
 
 def write_listener_state(fields, path: str | None = None) -> str:
@@ -3500,6 +3711,15 @@ def selftest(app_file: str | None = None, stream=None) -> int:
         check("solo F25 is rejected", not validate_chord("F25"))
         check("modifiers without a key are rejected", not validate_chord("Meta+Alt"))
         check("an unknown modifier is rejected", not validate_chord("Hyper+D"))
+        # #59 / L12: a lone key is a whole shortcut, `Fn` is refused with a reason, a modifier group is not one
+        check("single key RightCtrl is a whole shortcut", parse_chord("RightCtrl") == ("RightCtrl",))
+        check("a single key reads case-insensitively", parse_chord(" rightalt ") == ("RightAlt",))
+        check("single keys are listed with their own words",
+              [shortcut_display(name) for name in SINGLE_KEY_CHOICES] == ["Right Ctrl", "Right Alt"])
+        check("Fn is refused on Linux with the firmware reason",
+              not validate_chord("Fn") and "firmware" in (refusal_for_text("fn") or ""))
+        check("a lone modifier group is still not a shortcut",
+              not validate_chord("Ctrl") and not validate_chord("LeftMeta"))
 
         # auto-stop: nothing before speech, then the configured quiet stretch, once
         tracker = SilenceTracker(threshold=0.01, seconds=2.5)

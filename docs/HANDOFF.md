@@ -15,6 +15,24 @@
 
 ## Laptop results
 
+### L12 step 3 — single-key dictation on Linux, built + installed (2026-10-30 13:50 +04)
+Gate: "single key on Linux (Right Ctrl default, Right Alt; Super/Fn hidden), after L10" (owner, 30 Oct) · Mac parity target: #59.
+
+Built in `dictate/linux/` (uncommitted at the time of writing, installed through the unit afterwards):
+- **`dictate_evdev.py`** — lone-key state machine on the existing listener: arms only when the key's press is the **only** key down; a combo spoils it (`Right Ctrl+C` never dictates); Hold = 0.25 s alone then release ends the take; Press = tap/tap (0.5 s window); repeat ignored; duplicate interfaces counted once; `SYN_DROPPED`/`ENODEV` handled; **no `EVIOCGRAB`**. Review fixes folded in: **a mouse button or media key no longer drops the take** (BTN_*/media are not combos), a **lost key-up self-heals** (same-device second down, or longer than the take limit + 10 s), and a dropped take is now **visible** (log + notification) instead of silent.
+- **`dictate_core.py`** — `RightCtrl`/`RightAlt` parse/validate, `Fn` refused with a sentence, the same key refused for both actions, a Mac-written `RightMeta` **honoured with one log line** (a lone Super opens the Plasma launcher), `file_chords()` for raw chords.
+- **`whisper-dictate`** — Settings ▾ rows (`Key combination · …` built from the **file's own** chord, `Right Ctrl`, `Right Alt`, `Right Super`/`Fn` greyed with the reason and a tooltip, `Change Key Combination…`), live row refresh after Apply; the tray shows `Dictation key: Right Ctrl`; the listener runs in both modes when a single key is set (Press mode binds only the single keys, chords stay KDE's); the probe honours the configured mode and its false "listener unused" warning is gone.
+
+Gates (Docker, all executed): **588 tests OK (3 skipped)**, `test_dictate.sh` 175, `test_shared_vectors.py` 31, `--self-test` 87; nine matcher cases and three app cases added; owner's `dictate.conf`/`shortcuts.json` untouched by the container runs.
+Installed: `step enable app` + unit restart → active, portal `ready`, `qa/laptop/check-dictate-l10.sh` **10/10 PASS**.
+
+**Two config notes:** while the earlier agents were testing on the live desktop, `CLEANUP` was flipped to `off` (13:24) — restored to the owner's `on` before installing; the L10 page read is correct (verified headlessly), the mismatch seen earlier was that interference, not a bug.
+
+**Shared-vector mismatch for the Mac (not edited, Mac-owned):** `dictate/testdata/single-keys.json` marks `RightCtrl` as *not* a single key and has no `RightCtrl` row (it contradicts its own `files[3]`), and `dictate/testdata/shortcuts.json` still expects the Linux default chord for `RightMeta`; the Linux side now returns `RightMeta`. Pinned locally in `test_shared_vectors.py` with comments.
+
+**Still owed (owner):** pick **Right Ctrl** in Settings → Shortcuts ▾ and press it once (hold → speak → release), then tap-tap in Press mode — the real-hardware test cannot be done headlessly.
+
+
 ### L5 (MW3 network switch) + L7 (MP proxy) — **both PASS** (2026-10-30 13:20 +04, app `9bd630ac6d46`)
 Gate: "Restart the host helper, then docker compose up -d --build app … run L5 (verify-mw3.sh) and L7 (verify-mp.sh)" (owner, 30 Oct).
 
@@ -2224,7 +2242,7 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
     taken away. **Laptop: stop any local, unpushed L4+ work** (old P10 build, L2b, #57 screens) now, do not push it,
     and tell the owner what is there (`git status`, `git stash list`) so the Mac can reuse anything useful.
   - Status lines: `Mac: P8 Mac G1-S2 DONE 4d40304 → next G1-S4; P10/P11 app side (MW1…) after the owner's go` ·
-    `Laptop: RV-MT PASSED · L10 GTK parity INSTALLED (237d9c0, NEW captures in review-out/gtk-new) → L12 step 3 building; #62 needs 5 visual fixes`.
+    `Laptop: RV-MT · L5 · L7 PASSED · L10 installed · L12 step 3 installed (single key Right Ctrl) → owner's real key press; #62 has 5 visual fixes queued`.
 - **This Mac (main session), updated 23 Oct:** **P8 Mac part only — the Swift `Whisper Dictate` menu-bar app** (`dictate/mac/`, `make dictate`, host-helper `dictate_start/stop`, Dictation switch on This machine). **On hold until the owner says start.** Plus Mac ops (pulls, deploys, data recovery). Does not touch P3.8 files. Also owns the real-Mac checks under **"For the Mac agent"** at the top of this file (the native worker's `text_model` block and `POST /text/context` have never run on a real Mac).
 - **P3.8 session (other agent, 23 Oct):** P3.8 S1–S7 (vocabulary, quiet speech, search, link import, Clean up + text model, line editing, semantic search). The P8 Linux part goes to whoever the owner assigns.
 - **Home laptop (Linux, RTX 4070), separate Claude session — historical (22 Oct; P7 is done, the current split is the

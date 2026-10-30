@@ -397,9 +397,9 @@ USAGE = """usage: whisper-dictate [--toggle|--translate|--cancel|--settings|--qu
   --no-pill     no floating window (tray + notifications only)
   --self-test   run the fake-driven engine and socket checks
   --listener-probe
-                print the keyboards hold mode can read; with --seconds N, print every key event too
+                print the keyboards the listener can read; with --seconds N, print every key event too
                 (it starts no take and types nothing — every key you press is printed, so run it
-                yourself)
+                yourself; a single key reads as a hold or a tap, as shortcuts.json says)
   --seconds N   with --listener-probe: how long to watch /dev/input for (default: just list them)
   --portal-test the S0 KDE portal spike: one consent dialog and two paste chords (owner-run only)
   --restore     with --portal-test: prove a stored grant opens the session with no dialog
@@ -1129,7 +1129,8 @@ def tray_menu_items(state: str, *, app_url: str = "", reachable: bool | None = T
         "mode_enabled": not offline and not mode_busy,
         "mode_hold": mode == "hold",
         "mode_toggle": mode != "hold",
-        "mode_key": f"Dictation key: {chords.get('dictate') or core.DEFAULT_SHORTCUTS['dictate']}",
+        "mode_key": "Dictation key: " + core.shortcut_display(
+            chords.get("dictate") or core.DEFAULT_SHORTCUTS["dictate"]),
     }
     return items
 
@@ -2110,14 +2111,36 @@ LISTENER_STATES = ("off", "ready", "no-permission", "failed")
 # The approved copy, one sentence per state (never two: the row has one hint line).
 HOLD_SENTENCE = "Hold {chord} and speak — let go to stop. The keys still reach the app you're in."
 TOGGLE_SENTENCE = "Press {chord} to start, press again to stop."
+# #62c: one lone key is a whole shortcut, so the sentence is about *the key* (singular) and a tap.
+HOLD_KEY_SENTENCE = "Hold {chord} and speak — let go to stop. The key still reaches the app you're in."
+TOGGLE_KEY_SENTENCE = "Tap {chord} to start, tap again to stop."
 NO_KEYBOARD_ACCESS = ("Whisper Dictate can't read the keyboard on this machine (your user isn't in the "
                       "input group), so Dictation uses Press to start and stop. Hold needs one sign-out "
                       "after keyboard access is granted.")
+# A single key is read from /dev/input in both modes (KGlobalAccel cannot bind a lone modifier), so without
+# keyboard access it is the key — not the mode — that stops working.
+NO_KEYBOARD_ACCESS_KEY = ("Whisper Dictate can't read the keyboard on this machine (your user isn't in the "
+                          "input group), so {chord} doesn't start dictation. Grant keyboard access, then "
+                          "sign out and back in.")
 HOLD_FAILED = "Hold to talk isn't running — {reason}. Dictation still works with Press to start and stop."
 FALLBACK_SENTENCE = ("Keyboard access wasn't granted, so Dictation is set to Press to start and stop — "
                      "press again to stop.")
 HOLD_UNAVAILABLE = ("Hold to talk couldn't take over the shortcut — Dictation stays on Press to start "
                     "and stop.")
+# The per-key rows (#62c): what still works because the key only counts on its own.
+SINGLE_KEY_HINTS = {
+    "RightCtrl": "Counts only on its own — Right Ctrl + C still copies.",
+    "RightAlt": "Counts only on its own — Right Alt + a letter still types it.",
+    "RightMeta": "Counts only on its own — Right Super + L still locks the screen.",
+    "Fn": "Fn never reaches Linux — this keyboard's firmware handles it.",
+}
+# The keys the ▾ menu shows greyed, with the honest reason (#62c's caveats; core has the same sentence).
+SINGLE_KEY_CAVEATS = core.SINGLE_KEY_CAVEATS
+SINGLE_KEY_NOTE = ("Single key: pressed with another key it never starts a take. The key is read by the "
+                   "keyboard listener, not KDE, so it works in both modes.")
+ACCESS_KEYBOARD_NOTE = ("Needed for Hold to talk, and for a single key in both modes — KDE cannot bind a "
+                        "lone modifier.")
+SINGLE_KEY_SAVED = "Saved — {chord} is the dictation key."
 # A mode that applied stays on screen: the sentence names the mode in force and the owner closes Settings
 # when they are done reading the hint (owner, 2026-10-29 — a window that closed itself looked like a crash).
 MODE_SAVED = "Saved — Shortcut mode is now {mode}."
@@ -2127,6 +2150,34 @@ def shortcut_mode_name(mode: str) -> str:
     """The picker's own word for a mode, so the banner and the row never disagree; unknown reads as Press."""
     names = dict(SHORTCUT_MODE_ITEMS)
     return names.get(str(mode), names["toggle"])
+
+
+def listener_bindings(state) -> tuple[dict, list[str]]:
+    """Which shortcuts the evdev listener owns for a `shortcuts.json` state, and the values it cannot read.
+
+    A lone key is never KDE's (KGlobalAccel cannot bind a modifier), so the listener owns it in BOTH modes —
+    the one reason Press mode opens /dev/input at all (#62c); the key combinations stay KDE's hidden entries
+    there. The app and `--listener-probe` both build their bindings here, so the probe watches exactly what the
+    app listens for instead of claiming a mode it does not honour (L12 review, S4/S5).
+    """
+    chords = dict((state or {}).get("chords") or {})
+    mode = str((state or {}).get("mode") or "toggle")
+    bindings, problems = {}, []
+    for name in ("dictate", "translate"):
+        text = chords.get(name)
+        if not text:
+            continue
+        lone = core.single_key(text)
+        if lone is not None and core.is_single_key(text):
+            bindings[name] = (lone,)
+            continue
+        if mode != "hold":
+            continue                             # Press mode: KDE's hidden entries run the chords
+        try:
+            bindings[name] = core.parse_chord(str(text))
+        except ValueError as exc:
+            problems.append(f"the {name} shortcut {text!r} is not usable: {exc}")
+    return bindings, problems
 
 
 def read_listener_state(path: str | None = None) -> dict:
@@ -2170,20 +2221,22 @@ def shortcut_mode_hint(state: dict | None, listener: dict | None = None) -> str:
     requested = str(state.get("requested") or mode)
     chords = state.get("chords") if isinstance(state.get("chords"), dict) else {}
     chord = chords.get("dictate") or core.DEFAULT_SHORTCUTS["dictate"]
+    lone = core.single_key(chord)
+    shown = core.shortcut_display(chord)
     word = str((listener or {}).get("state") or "off")
     if mode == "hold":
         if word == "no-permission":
-            return NO_KEYBOARD_ACCESS
+            return NO_KEYBOARD_ACCESS_KEY.format(chord=shown) if lone else NO_KEYBOARD_ACCESS
         if word == "failed":
             reason = " ".join(str((listener or {}).get("reason") or "").split()) or \
                 "the key listener stopped"
             return HOLD_FAILED.format(reason=reason)
-        return HOLD_SENTENCE.format(chord=chord)
+        return (HOLD_KEY_SENTENCE if lone else HOLD_SENTENCE).format(chord=shown)
     if not state.get("hold_available") and requested == "hold":
         return FALLBACK_SENTENCE          # the grant was asked for and did not take: say so plainly
     if not state.get("hold_available") or word == "no-permission":
-        return NO_KEYBOARD_ACCESS
-    return TOGGLE_SENTENCE.format(chord=chord)
+        return NO_KEYBOARD_ACCESS_KEY.format(chord=shown) if lone else NO_KEYBOARD_ACCESS
+    return (TOGGLE_KEY_SENTENCE if lone else TOGGLE_SENTENCE).format(chord=shown)
 
 
 def app_json(config, path: str, body: dict | None = None,
@@ -2322,7 +2375,6 @@ class SettingsWindow(Gtk.Window):
         self._paste_poll = None
         self.pickers = {}                  # name -> a menu picker's widgets and value
         self.pages = {}                    # name -> {"scroll": ..., "box": ...}
-        self.chord_labels = {}             # "dictate"/"translate" -> the label that shows the chord
         self._health = None                # the last Test connection answer (the card's cache)
         self._testing = False              # a probe is on its thread; the card says "Checking…"
         config = app.config
@@ -2334,6 +2386,7 @@ class SettingsWindow(Gtk.Window):
         self.gpu_policy = None             # GET /api/gpu-share: off | smart | always
         self.gpu_touched = False           # the owner moved the GPU sharing control on this page
         self.dictate_state = None          # GET /api/dictate: installed / autostart (the Startup row)
+        self.key_saved = {"dictate": "", "translate": ""}   # shortcuts.json's single keys (L12 / #62c)
         self.autostart_saved = autostart_enabled()
         self.mic_sources = []              # the PipeWire sources of the last refresh (#62d)
         self._mic_loading = False
@@ -2501,9 +2554,14 @@ class SettingsWindow(Gtk.Window):
         # so the card and the Access page never contradict a hint that says all is well.
         state = hint_state(self.shortcut_state)
         granted = bool(state.get("hold_available"))
+        lone = core.single_key((state.get("chords") or {}).get("dictate"))
         if granted:
             self.chip_access.set_text("✓ Keyboard access")
             self._tone(self.chip_access, "wd-ok")
+        elif lone is not None:
+            # #62c: a single key is read from /dev/input in both modes, so it is the key that stops working.
+            self.chip_access.set_text(f"⚠ {core.shortcut_display(lone)} · needs keyboard access")
+            self._tone(self.chip_access, "wd-warn")
         else:
             self.chip_access.set_text("⚠ Keyboard access · hold needs a sign-in")
             self._tone(self.chip_access, "wd-warn")
@@ -2517,8 +2575,7 @@ class SettingsWindow(Gtk.Window):
                                                          self._picker_value("cleanup_style")))
         else:
             self.chip_cleanup.set_text(cleanup_chip(self.app.config))
-        for key, label in self.chord_labels.items():
-            label.set_text(self._chord_text(key))
+        self._refresh_chord_pickers()
         self.access_paste_value.set_text(str(row.get("value") or ""))
         self.access_paste_hint.set_text(str(row.get("hint") or ""))
         self.access_paste_button.set_label(str(row.get("button") or "Allow now"))
@@ -2691,43 +2748,147 @@ class SettingsWindow(Gtk.Window):
         self.shortcut_state = core.read_shortcuts_state()
         self.listener_state = read_listener_state()
         self.shortcut_mode_saved = self.shortcut_state.get("mode", "toggle")
+        self.key_saved = {name: self._file_single_key(name) for name in ("dictate", "translate")}
         self.shortcut_mode = self._menu_picker(
             "shortcut_mode", SHORTCUT_MODE_ITEMS, self.shortcut_mode_saved,
             on_pick=self._on_shortcut_mode_picked)
         self.shortcut_hint = self._row(group, "Shortcut mode", self._shortcut_hint_text(),
                                        self.shortcut_mode)
-        self.dictate_chord_button = self._chord_row(group, "Dictate", "dictate",
-                                                    "whisper-dictate --toggle")
-        self.translate_chord_button = self._chord_row(group, "Translate", "translate",
-                                                      "whisper-dictate --translate")
-        note = Gtk.Label(xalign=0.0, label="KDE: System Settings → Shortcuts → Add Command. "
-                                          "Press once to start, again to stop.")
+        # #62c / L12: each row's ▾ is the value and lists the key combination plus the single keys this
+        # laptop can hear alone; `Change Key Combination…` is still KDE's own editor for the combination.
+        self.dictate_key = self._single_key_picker("dictate")
+        self.dictate_hint = self._row(group, "Dictate", self._key_row_hint("dictate"),
+                                      self.dictate_key)
+        self.translate_key = self._single_key_picker("translate")
+        self.translate_hint = self._row(group, "Translate", self._key_row_hint("translate"),
+                                        self.translate_key)
+        note = Gtk.Label(xalign=0.0, label=SINGLE_KEY_NOTE)
         note.get_style_context().add_class("wd-subtitle")
         note.set_line_wrap(True)
         note.set_max_width_chars(52)
         note.set_margin_start(4)
         page.pack_start(note, False, False, 0)
+        kde_note = Gtk.Label(xalign=0.0, label="KDE: System Settings → Shortcuts → Add Command. "
+                                               "Press once to start, again to stop.")
+        kde_note.get_style_context().add_class("wd-subtitle")
+        kde_note.set_line_wrap(True)
+        kde_note.set_max_width_chars(52)
+        kde_note.set_margin_start(4)
+        page.pack_start(kde_note, False, False, 0)
 
-    def _chord_row(self, listing: Gtk.ListBox, title: str, key: str, command: str) -> Gtk.Button:
-        """`Meta+Ctrl+D` + `Change…`: the chord stays KDE's, so Change opens KDE's own editor."""
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        value = Gtk.Label(xalign=0.0, label=self._chord_text(key))
-        value.get_style_context().add_class("wd-chip")
-        value.get_style_context().add_class("mono")
-        value.set_ellipsize(Pango.EllipsizeMode.END)
-        value.set_max_width_chars(20)
-        self.chord_labels[key] = value
-        change = Gtk.Button(label="Change…")
-        change.set_tooltip_text(f"KDE owns this shortcut — it runs {command}")
-        change.connect("clicked", self._on_change_chords)
-        box.pack_start(value, False, False, 0)
-        box.pack_start(change, False, False, 0)
-        self._row(listing, title, f"KDE shortcut · runs {command}", box)
-        return change
+    def _single_key_picker(self, key: str) -> Gtk.MenuButton:
+        """One row's shortcut picker (#62c): the key combination, or a single key this laptop can hear alone.
+
+        A single key is a whole shortcut on Linux (KGlobalAccel cannot bind a lone modifier), so it is offered
+        in both modes. Right Super and Fn stay listed but greyed with the reason — the launcher owns lone Super
+        on Plasma, and this keyboard's firmware never lets Fn reach the kernel. The list comes from the core's
+        own choices: one source of truth for what is offered, and for what is listed only to say why not
+        (L12 review, S4).
+        """
+        items = [("", f"Key combination · {self._file_chord_text(key)}")]
+        # Right Super and Fn are listed so the row can say *why* they are not offered (#62c's caveats).
+        listed = tuple(core.SINGLE_KEY_CHOICES) + tuple(core.SINGLE_KEY_CAVEATS)
+        for name in listed:
+            items.append((name, f"Single key · {core.SINGLE_KEY_LABELS[name]}"))
+        labels = {"": self._file_chord_text(key)}
+        labels.update({name: core.SINGLE_KEY_LABELS[name] for name in listed})
+        return self._menu_picker(
+            f"{key}_key", items, self._file_single_key(key),
+            on_pick=lambda _value, k=key: self._on_key_picked(k),
+            disabled=self._key_row_reasons(key), labels=labels,
+            actions=(("Change Key Combination…", self._on_change_chords),))
+
+    def _file_chord_text(self, key: str) -> str:
+        """The key combination this row goes back to: the file's raw `chords` value, never the merged state.
+
+        `_chord_text` answers "what is in force" and includes a saved single key, so building the row from it
+        labelled the row `Key combination · Right Ctrl` while picking it switched back to `Meta+Ctrl+D`
+        (L12 review, W3).
+        """
+        text = core.file_chords().get(key)
+        if text and core.single_key(text) is None and core.validate_chord(text):
+            return text
+        return core.DEFAULT_SHORTCUTS[key]
+
+    def _file_single_key(self, key: str) -> str:
+        """The single key shortcuts.json holds for one action ("" = the key combination)."""
+        return str((self.shortcut_state.get("single_keys") or {}).get(key) or "")
+
+    def _single_key_value(self, key: str) -> str:
+        """What the row shows: an unsaved pick, else the file. Apply writes a pick; the file is the truth."""
+        state = self.pickers.get(f"{key}_key")
+        return str(state["value"] or "") if state is not None else self._file_single_key(key)
+
+    def _key_row_reasons(self, key: str) -> dict:
+        """The single keys this row greys, and the sentence that says why: the caveats, and the other action's
+        key (the Mac's same-key rule, 59e)."""
+        current = self._single_key_value(key)
+        reasons = {name: why for name, why in SINGLE_KEY_CAVEATS.items() if name != current}
+        other = "translate" if key == "dictate" else "dictate"
+        taken = self._single_key_value(other)
+        if taken and taken != current:
+            reasons[taken] = core.single_key_conflict(taken, other)
+        return reasons
+
+    def _key_row_hint(self, key: str) -> str:
+        """The line under the row: what still works for a single key, or who owns a key combination."""
+        lone = core.single_key(self._single_key_value(key) or self._chord_text(key))
+        if lone is not None:
+            parts = [SINGLE_KEY_HINTS.get(lone, ""),
+                     SINGLE_KEY_CAVEATS.get(lone, ""),
+                     "Needs keyboard access in both modes."]
+            return " ".join(part for part in parts if part)
+        command = "whisper-dictate --toggle" if key == "dictate" else "whisper-dictate --translate"
+        return f"KDE shortcut · runs {command}"
+
+    def _on_key_picked(self, key: str) -> None:
+        """A row's ▾ moved: say what the picked key does now; Apply writes it to shortcuts.json."""
+        self._refresh_key_hints()
+        self._refresh_key_rows()
+
+    def _refresh_key_hints(self) -> None:
+        for name, row in (("dictate", self.dictate_hint), ("translate", self.translate_hint)):
+            text = self._key_row_hint(name)
+            if row.get_text() != text:
+                row.set_text(text)
+
+    def _refresh_key_rows(self) -> None:
+        """Grey/ungrey the single keys: the other action's key may have moved since the window was built."""
+        for key in ("dictate", "translate"):
+            state = self.pickers.get(f"{key}_key")
+            if state is None:
+                continue
+            reasons = self._key_row_reasons(key)
+            for value, row in state["rows"].items():
+                row.set_sensitive(value not in reasons)
+                row.set_tooltip_text(reasons.get(value) or None)
+
+    def _refresh_chord_pickers(self) -> None:
+        """The two rows follow shortcuts.json (the installer, the Mac, Apply), never their own last pick — but an
+        unsaved pick stays until Apply, the same rule the Shortcut mode picker follows.
+
+        Both the closed button's text and the row's own label are updated: the row is the one that says
+        `Key combination · …`, and it used to keep its first text for the life of the window (L12 review, W3).
+        """
+        for key in ("dictate", "translate"):
+            state = self.pickers.get(f"{key}_key")
+            if state is None:
+                continue
+            text = self._file_chord_text(key)
+            state["labels"][""] = text
+            state["row_labels"][""].set_text(f"Key combination · {text}")
+            if not state["value"]:
+                state["label"].set_text(text)           # the row shows the combination: so does the button
+            saved = self._file_single_key(key)
+            if state["value"] == self.key_saved.get(key, saved) and state["value"] != saved:
+                state["value"] = saved                  # someone else changed the file (or Apply landed)
+                state["label"].set_text(state["labels"].get(saved, saved))
+        self._refresh_key_rows()
+        self._refresh_key_hints()
 
     def _chord_text(self, key: str) -> str:
         chords = self.shortcut_state.get("chords") or {}
-        return str(chords.get(key) or core.DEFAULT_SHORTCUTS[key])
+        return core.shortcut_display(chords.get(key) or core.DEFAULT_SHORTCUTS[key])
 
     def _build_language_page(self, config) -> None:
         page = self._page("language", "Language & Model")
@@ -3284,6 +3445,7 @@ class SettingsWindow(Gtk.Window):
         self.access_keyboard_hint = self._row(group, "Keyboard access",
                                               self._shortcut_hint_text(),
                                               self.access_keyboard_value)
+        self.access_keyboard_note = self._caption(group, ACCESS_KEYBOARD_NOTE)
 
     # -- building blocks ---------------------------------------------------------
     @staticmethod
@@ -3415,16 +3577,23 @@ class SettingsWindow(Gtk.Window):
     # stays open while a row is clicked and closes only on a pick, Escape or a click outside, so
     # Model, Language and When to paste share this helper (the target picker keeps its own build:
     # 26 rows and the hint that follows the code).
-    def _menu_picker(self, name: str, items, current, on_pick=None, *, entry: bool = False):
+    def _menu_picker(self, name: str, items, current, on_pick=None, *, entry: bool = False,
+                     disabled=None, actions=(), labels=None):
         """Build one picker, return its button and keep its value in `self.pickers[name]`.
 
         `items` is `((value, label), ...)` and `current` the stored value. With `entry=True` a
         Gtk.Entry sits above the rows and its text is the value, so a model name that is not a
         preset can still be typed (`_picker_value` reads it back). Opening selects, focuses and
         scrolls to the current row; Up/Down/Home/End stay Gtk.ListBox's own.
+
+        `disabled` maps a value to the reason it cannot be picked: the row is greyed and carries that
+        sentence as its tooltip (the single keys Plasma or this keyboard cannot give us, #62c). `actions`
+        is `((label, callback), ...)`: rows below the values that run something and never change the value
+        (`Change Key Combination…` — KDE's own editor). `labels` overrides the closed button's text per
+        value (the rows may read `Key combination · Meta+Alt+D` while the button reads `Meta+Alt+D`).
         """
         current = str(current or "")
-        labels = dict(items)
+        labels = {**dict(items), **dict(labels or {})}
         label = Gtk.Label(xalign=0.0, label=labels.get(current, current))
         label.set_ellipsize(Pango.EllipsizeMode.END)   # a long custom model must not widen the window
         content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -3440,9 +3609,41 @@ class SettingsWindow(Gtk.Window):
         listing.set_selection_mode(Gtk.SelectionMode.SINGLE)
         listing.set_activate_on_single_click(True)
         rows = {}
+        row_labels = {}
+        disabled = dict(disabled or {})
         for value, text in items:
             row = Gtk.ListBoxRow()
             row.picker_value = value
+            row_label = Gtk.Label(xalign=0.0, label=text)
+            row_label.set_margin_start(10)
+            row_label.set_margin_end(10)
+            reason = disabled.get(value)
+            if reason:
+                # Greyed with the honest sentence under it: an option the owner cannot have says why (#62c).
+                row.set_sensitive(False)
+                row.set_tooltip_text(reason)
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+                row_label.set_margin_top(6)
+                why = Gtk.Label(xalign=0.0, label=reason)
+                why.get_style_context().add_class("settings-hint")
+                why.set_line_wrap(True)
+                why.set_max_width_chars(38)
+                why.set_margin_start(10)
+                why.set_margin_end(10)
+                why.set_margin_bottom(6)
+                box.pack_start(row_label, False, False, 0)
+                box.pack_start(why, False, False, 0)
+                row.add(box)
+            else:
+                row_label.set_margin_top(6)
+                row_label.set_margin_bottom(6)
+                row.add(row_label)
+            listing.add(row)
+            rows[value] = row
+            row_labels[value] = row_label
+        for text, callback in actions:
+            row = Gtk.ListBoxRow()
+            row.picker_action = callback
             row_label = Gtk.Label(xalign=0.0, label=text)
             row_label.set_margin_start(10)
             row_label.set_margin_end(10)
@@ -3450,7 +3651,6 @@ class SettingsWindow(Gtk.Window):
             row_label.set_margin_bottom(6)
             row.add(row_label)
             listing.add(row)
-            rows[value] = row
         if current in rows:
             listing.select_row(rows[current])       # the popover opens on it; the closed list keeps it
 
@@ -3479,7 +3679,8 @@ class SettingsWindow(Gtk.Window):
         button.set_popover(popover)
 
         self.pickers[name] = {"button": button, "label": label, "list": listing,
-                              "scroll": scroll, "rows": rows, "entry": entry_widget,
+                              "scroll": scroll, "rows": rows, "row_labels": row_labels,
+                              "entry": entry_widget,
                               "popover": popover, "value": current, "labels": labels,
                               "on_pick": on_pick}
         if entry_widget is not None:
@@ -3514,6 +3715,11 @@ class SettingsWindow(Gtk.Window):
         self._set_picker_value(name, entry.get_text().strip(), sync_entry=False)
 
     def _on_picker_row_activated(self, _listing, row, name: str) -> None:
+        action = getattr(row, "picker_action", None)
+        if action is not None:
+            self.pickers[name]["popover"].popdown()
+            action()                           # an action row: the picker's value never moves
+            return
         self._set_picker_value(name, getattr(row, "picker_value", self.pickers[name]["value"]))
         self.pickers[name]["popover"].popdown()
 
@@ -3592,6 +3798,7 @@ class SettingsWindow(Gtk.Window):
         state = core.read_shortcuts_state()
         if self._picker_value("shortcut_mode") == self.shortcut_mode_saved:
             self.shortcut_state = state
+            self.key_saved = {name: self._file_single_key(name) for name in ("dictate", "translate")}
         self.listener_state = read_listener_state()
         self._refresh_status(row)
         return True
@@ -3871,6 +4078,7 @@ class SettingsWindow(Gtk.Window):
         self.shortcut_state = core.read_shortcuts_state()
         self.listener_state = read_listener_state()
         self.shortcut_mode_saved = self.shortcut_state.get("mode", "toggle")
+        self.key_saved = {name: self._file_single_key(name) for name in ("dictate", "translate")}
         self._set_picker_value("shortcut_mode", self.shortcut_mode_saved)
         self.shortcut_hint.set_text(self._shortcut_hint_text())
         self._health = None                     # the file may point somewhere else now
@@ -3888,6 +4096,8 @@ class SettingsWindow(Gtk.Window):
             self.show_banner(f"Could not write {core.config_path()}: {exc.strerror or exc}", "error")
             return
         problem = self._write_platform_keys()            # MIC_DEVICE + RESTORE_CLIPBOARD (62d / 62f)
+        if not problem:
+            problem = self._save_single_keys()           # shortcuts.json's single_keys (L12 / #62c)
         try:
             config = core.Config.load()                  # what the app and the next take now read
         except core.ConfigError as exc:
@@ -3905,6 +4115,14 @@ class SettingsWindow(Gtk.Window):
         self._apply_gpu_policy(config)
         self._apply_text_model(config)
         self._apply_autostart(config)
+        # shortcuts.json may have been rewritten while this window was open (KDE's own editor from Change…, an
+        # installer Enable/Retry, the Mac): re-read it so the rows, chips and hints show the file again — the
+        # row that says `Key combination · …` used to keep its text from the moment the window was built (W3).
+        self.shortcut_state = core.read_shortcuts_state()
+        self.listener_state = read_listener_state()
+        self.shortcut_mode_saved = self.shortcut_state.get("mode", "toggle")
+        self.key_saved = {name: self._file_single_key(name) for name in ("dictate", "translate")}
+        self._refresh_status()
         wanted = self._picker_value("shortcut_mode")
         if wanted != self.shortcut_mode_saved:
             # The mode is not a config key: it lives in shortcuts.json, written by the host installer. Wait for it
@@ -3913,7 +4131,32 @@ class SettingsWindow(Gtk.Window):
             return
         # KDE convention (owner, 2026-10-29): Apply applies and stays — the owner closes the window
         # themselves. The old 1.5 s auto-hide made a saved window look like it had vanished.
-        self.show_banner(f"Saved — takes now go to {config.host_port()}.", "ok")
+        self.shortcut_hint.set_text(self._shortcut_hint_text())
+        banner = f"Saved — takes now go to {config.host_port()}."
+        lone = core.single_key((self.shortcut_state.get("chords") or {}).get("dictate"))
+        if lone is not None:
+            banner += " " + SINGLE_KEY_SAVED.format(chord=core.shortcut_display(lone))
+        self.show_banner(banner, "ok")
+
+    def _save_single_keys(self) -> str:
+        """Write the two rows' single-key choices to shortcuts.json; "" when nothing changed.
+
+        The mode stays the installer's job (`_save_shortcut_mode` below, through the host helper), but a single
+        key is not a KDE chord at all: it is this app's own key in the file the listener reads, kept as an
+        unknown top-level key by the installer's merge, so an Enable never drops it.
+        """
+        wanted = {name: self._picker_value(f"{name}_key") for name in ("dictate", "translate")}
+        wanted = {name: value for name, value in wanted.items() if value}
+        if wanted == dict(self.shortcut_state.get("single_keys") or {}):
+            return ""
+        try:
+            core.write_single_keys(wanted)
+        except (OSError, ValueError) as exc:
+            return f"Could not save the single key — {exc}"
+        self.shortcut_state = core.read_shortcuts_state()
+        self.key_saved = {name: self._file_single_key(name) for name in ("dictate", "translate")}
+        self._refresh_chord_pickers()
+        return ""
 
     def _apply_gpu_policy(self, config) -> None:
         """Send the GPU sharing choice if the owner moved it; a failure is reported, never silently kept.
@@ -4649,37 +4892,27 @@ class DictateApp(Gtk.Application):
         if mode != self._shortcut_mode:
             self._refresh_tray()                 # 62a: the tray's radios follow the file, not their own click
         self._shortcut_mode = mode
-        if mode != "hold":
-            self._write_listener_state("off", 0, "toggle mode")
+        bindings, problems = listener_bindings(state)
+        for sentence in problems:
+            self._log(f"hold: {sentence}")
+            self._write_listener_state("failed", 0, sentence)
+            return True
+        if not bindings:
+            # Nothing this app listens for: Press mode with chords only leaves them to KDE (the file's old
+            # "toggle mode" answer), and hold mode with no usable chord is a real problem to report.
+            if mode != "hold":
+                self._write_listener_state("off", 0, "toggle mode — the key combinations are KDE's")
+            else:
+                self._write_listener_state("failed", 0,
+                                           f"no usable shortcut in {core.shortcuts_state_path()}")
             return True
         module = self.evdev_module()
         if module is None:
             self._write_listener_state("failed", 0, "dictate_evdev.py is not installed")
             return True
-        chords = dict(state.get("chords") or {})
-        if not chords:
-            self._write_listener_state("failed", 0,
-                                       f"no shortcut in {core.shortcuts_state_path()}")
-            return True
-        bindings = {}
-        for name in ("dictate", "translate"):
-            text = chords.get(name)
-            if not text:
-                continue
-            try:
-                bindings[name] = core.parse_chord(str(text))
-            except ValueError as exc:
-                sentence = f"the {name} shortcut {text!r} is not usable: {exc}"
-                self._log(f"hold: {sentence}")
-                self._write_listener_state("failed", 0, sentence)
-                return True
-        if not bindings:
-            self._write_listener_state("failed", 0, f"no usable shortcut in "
-                                                    f"{core.shortcuts_state_path()}")
-            return True
         listener = module.EvdevListener(
             bindings, sink=lambda events: GLib.idle_add(self._listener_events, events),
-            logger=self._log)
+            logger=self._log, mode=mode, take_limit=self.config.max_seconds)
         try:
             count = listener.start()
         except (module.EvdevError, OSError) as exc:
@@ -4741,17 +4974,28 @@ class DictateApp(Gtk.Application):
         return False
 
     def _listener_pressed(self, event):
-        """A chord went down: start a take unless a take is live — exactly what `_toggle` allows.
+        """A shortcut went down (or a lone key was tapped): start a take unless a take is live.
 
         A finished result keeps its state for the pill's dwell (`done-pasted`, `nothing-heard`, …). Owner-reported
         2026-10-29: after one take every later press logged `arrived while done-pasted; ignored` and the shortcut
         looked dead until the app restarted. Only a LIVE take may block a press; the old result settles to `idle`
         first, so the tray and the pill agree.
+
+        A `tap` (Press mode with a single key) is the whole gesture: the second tap ends the take the first one
+        started — the same start/stop pair the KDE `--toggle` path gives (#62c: a single key works in both modes).
+        Only a tap of the *same* action's key ends it: a tap of the other action's key while a take is live is a
+        press like any other and is ignored (L12 review, S2).
         """
         self._drop_retry_cleanup()               # a Retry clean-up only copies: a new take drops it
+        if getattr(event, "reason", "") == "tap" and self._hold == "listener" \
+                and self.state == "listening" and event.name == self.last_mode:
+            self._hold = ""
+            self._log(f"hold: the {event.name} key tapped again; stopping")
+            self.stop_take()
+            return
         if self.state in LIVE_STATES:
             # The matcher keeps its own active chord, so the matching release is still consumed.
-            self._log(f"hold: the {event.name} chord arrived while {self.state}; ignored")
+            self._log(f"hold: the {event.name} shortcut arrived while {self.state}; ignored")
             return
         self._settle_result()
         self._hold = "listener"
@@ -4759,15 +5003,26 @@ class DictateApp(Gtk.Application):
         if self.state != "listening":
             self._hold = ""                 # the start failed: there is nothing to release
             return
-        self._log(f"hold: {event.name} chord held")
+        self._log(f"hold: {event.name} {event.reason or 'chord'} held")
 
     def _listener_released(self, event):
-        """The chord's main key came up: end the take the listener started, once."""
+        """The shortcut's main key came up: end the take the listener started, once.
+
+        `combo` is the lone-key rule (#59): another key joined in, so the take is dropped — nothing is transcribed
+        and nothing is pasted. That used to be silent, which looked like the app had died mid-take (L12 review,
+        W1): the log says what happened and the owner gets the app's own notification.
+        """
         if self._hold != "listener":
             return
         self._hold = ""
-        self._log(f"hold: {event.name} chord released ({event.reason})")
-        if self.state == "listening":
+        self._log(f"hold: {event.name} shortcut released ({event.reason})")
+        if self.state != "listening":
+            return
+        if getattr(event, "reason", "") == "combo":
+            self.cancel_take()
+            self._log(f"hold: another key joined the {event.name} single key — the take was dropped")
+            self._notify("Take dropped — another key was pressed", 4000)
+        else:
             self.stop_take()
 
     # -- first run ---------------------------------------------------------------
@@ -5935,10 +6190,12 @@ def portal_test(restore: bool = False, paste: bool = True) -> int:
 
 
 def listener_probe(seconds: float = 0.0) -> int:
-    """`--listener-probe`: prove the chord's press *and* release reach this process (#48 C1).
+    """`--listener-probe`: prove the shortcut's press *and* release reach this process (#48 C1).
 
-    It starts no take and types nothing; with `--seconds N` it prints every key event it reads, so
-    the owner can see the chord's down and up. Nothing here ever grabs a device.
+    It starts no take and types nothing; with `--seconds N` it prints every key event it reads, so the
+    owner can see the shortcut's down and up. The mode is the configured one, so a single key reads as a tap
+    in Press mode and as a hold in Hold mode — the verdicts are the app's own (L12 review, S4/S5). Nothing
+    here ever grabs a device.
     """
     try:
         import dictate_evdev as module
@@ -5948,6 +6205,7 @@ def listener_probe(seconds: float = 0.0) -> int:
     state = core.read_shortcuts_state()
     chords = dict(core.DEFAULT_SHORTCUTS)
     chords.update(state.get("chords") or {})
+    mode = str(state.get("mode") or "toggle")
     bindings = {}
     for name in ("dictate", "translate"):
         text = chords.get(name)
@@ -5961,12 +6219,14 @@ def listener_probe(seconds: float = 0.0) -> int:
     if not bindings:
         print("whisper-dictate: no usable shortcut to watch", file=sys.stderr)
         return core.EXIT_USAGE
-    print(f"mode: {state.get('mode')} (shortcuts.json) · "
+    print(f"mode: {mode} (shortcuts.json) · "
           + " · ".join(f"{name} {core.format_chord(chord)}" for name, chord in sorted(bindings.items())))
-    if state.get("mode") != "hold":
-        print("whisper-dictate: the mode is toggle, so the running app does not use this listener "
-              "yet", file=sys.stderr)
-    return core.EXIT_OK if module.probe(seconds, bindings) == 0 else core.EXIT_USAGE
+    if mode != "hold":
+        # L12: Press mode *does* use this listener — for a single key, which KDE cannot bind. Only the key
+        # combinations below stay KDE's, so the probe's `press`/`release` (a tap) is the app's own answer.
+        print("whisper-dictate: Press mode — a single key is read here and a tap is what the app acts on; "
+              "the key combinations are KDE's.", file=sys.stderr)
+    return core.EXIT_OK if module.probe(seconds, bindings, mode=mode) == 0 else core.EXIT_USAGE
 
 
 def main(argv) -> int:

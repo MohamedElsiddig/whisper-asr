@@ -50,8 +50,10 @@ hold-to-talk listener alive.
   (`set_autostart`); it is greyed with `Install Whisper Dictate from the console first` on an app the
   console never installed.
 - **Shortcuts:** `Shortcut mode` (Hold to talk / Press to start and stop, with the one-sentence hint),
-  `Dictate` (`Meta+Ctrl+D`) and `Translate` (`Meta+Alt+T`) — both **owned by KDE**, so `Change…` opens
-  KDE's own shortcut editor rather than rebinding anything itself.
+  `Dictate` (`Meta+Ctrl+D`) and `Translate` (`Meta+Alt+T`) — the key combinations are **owned by KDE**, so
+  `Change Key Combination…` opens KDE's own shortcut editor; each row's ▾ also offers a **single key**
+  (`Right Ctrl`, `Right Alt`) that this app reads itself, with `Right Super` and `Fn` greyed and their reason
+  (see *Single key* below).
 - **Language & Model:** `Model` (also takes a typed name that is not one of the two presets),
   `Language`, and `Translate target` — a button that opens a scrollable list of the 26 targets (it stays
   open while you click; Up/Down + Enter to pick, Escape to close). All four pickers are menu buttons with
@@ -107,7 +109,7 @@ dictate/linux/whisper-dictate --quit
 
 Arguments: `--toggle`, `--translate`, `--cancel`, `--settings`, `--quit`, `--no-pill` (tray +
 notifications only), `--self-test` (fake-driven engine and socket checks, no display needed),
-`--listener-probe [--seconds N]` (the keyboards hold mode reads; see *Hold to talk* below),
+`--listener-probe [--seconds N]` (the keyboards the listener can read; see *Hold to talk* below),
 `--portal-test [--restore] [--no-paste]` (the KDE portal spike below), `--version`.
 
 - **No focus, always on top.** GTK3 toplevel launched with `GDK_BACKEND=x11` (the Wayland session runs
@@ -294,8 +296,8 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   logged.
 - **Refused shortcuts** (owner, 30 Oct): Shift+key, Ctrl+V / Shift+Insert (this app's paste chords) and Ctrl or
   Meta (+Shift) + A C F N O P Q R S T V W X Y Z are refused by the installer, and a refused or unreadable chord in
-  `shortcuts.json` (e.g. a #59 single key before L12, or a non-string value) is read as the default and logged; the
-  installer still publishes an installed refused chord as it is, with `refused: {key: why}` in its status, and
+  `shortcuts.json` (a non-string value, or a lone `Fn`, which Linux cannot hear) is read as the default and logged;
+  the installer still publishes an installed refused chord as it is, with `refused: {key: why}` in its status, and
   replaces it with the default on the next Enable
   (`dictate/testdata/chords.json` `refusals`). F1–F24, Print, Pause and ScrollLock stay allowed.
 
@@ -335,13 +337,14 @@ by the mode in `shortcuts.json` — from **Settings → Shortcuts → Shortcut m
   the **`input`** group (`sudo usermod -aG input "$USER"`, then log out and back in — a group change
   applies to new sessions only). Be clear about the cost: a process that can read evdev can see **every
   keystroke of every application**, including passwords typed elsewhere. That is why it is only ever
-  done in hold mode, by the app you installed, on your own machine. The installer asks once, through the
-  same pkexec/passwordless-sudo path Enable uses for packages (step **Keyboard access**, next to System
-  packages), and never asks when the owner chose Press to start and stop. If the group is not in effect
-  yet (it needs a sign-out) the install falls back to toggle for that session and records
-  `requested: hold`, so the next Enable after signing in gets hold. If no keyboard can be opened the
-  listener reports `no-permission` and nothing is read; Settings says exactly that, and the log says to
-  add the group.
+  done in hold mode or when a **single key** is chosen (KGlobalAccel cannot bind a lone modifier, so a lone
+  key always needs the listener — in both modes), by the app you installed, on your own machine. The
+  installer asks once, through the same pkexec/passwordless-sudo path Enable uses for packages (step
+  **Keyboard access**, next to System packages), and never asks when the owner chose Press to start and stop
+  with key combinations only. If the group is not in effect yet (it needs a sign-out) the install falls back
+  to toggle for that session and records `requested: hold`, so the next Enable after signing in gets hold. If
+  no keyboard can be opened the listener reports `no-permission` and nothing is read; Settings says exactly
+  that, and the log says to add the group.
 - **No grab, so nothing is swallowed.** `EVIOCGRAB` is never called (the module's tests assert the ioctl
   recorder never sees `0x40044590`). Reading an evdev device does not consume events for anyone else:
   the chord keys still reach the focused window, and an ordinary `D` still types a `D`. The chord is a
@@ -366,10 +369,12 @@ by the mode in `shortcuts.json` — from **Settings → Shortcuts → Shortcut m
   the app settles to `idle`, so the tray and the pill agree. Before 2026-10-29 the state stayed
   `done-pasted`/`nothing-heard`/… and every later press was logged `arrived while …; ignored` — the
   shortcut looked dead until a restart.
-- **Check it without dictating:** `whisper-dictate --listener-probe` lists the keyboards hold mode would
-  read; `--listener-probe --seconds 10` also prints every key event it sees (including the chord's
-  `press`/`release` verdict) for ten seconds. It starts no take and types nothing — but it prints every
-  key you press while it runs, so run it yourself and press nothing secret. No device is grabbed.
+- **Check it without dictating:** `whisper-dictate --listener-probe` lists the keyboards the listener can
+  read; `--listener-probe --seconds 10` also prints every key event it sees (including the chord's or the
+  single key's `press`/`release` verdict) for ten seconds. It follows `shortcuts.json`'s mode, so a single
+  key reads as a hold or as a tap exactly as it will when the app runs. It starts no take and types nothing
+  — but it prints every key you press while it runs, so run it yourself and press nothing secret. No device
+  is grabbed.
 - **Headless stays a toggle.** `dictate.sh` (SSH, a no-display fallback, the keyboard-shortcut entry on a
   machine without the app) has no listener: a press starts, a press stops, exactly as before. In hold mode
   the chord belongs to the running app, so a press that reaches the script instead prints `hold mode needs
@@ -378,10 +383,54 @@ by the mode in `shortcuts.json` — from **Settings → Shortcuts → Shortcut m
 - **Settings → Shortcuts → Shortcut mode** is Hold to talk / Press to start and stop, with one sentence
   under it: the hold hint (`Hold <chord> and speak — let go to stop. The keys still reach the app you're
   in.`), the toggle hint, the no-keyboard-access sentence, or `Hold to talk isn't running — <reason>.
-  Dictation still works with Press to start and stop.` Apply posts the change to the app (`set_shortcuts`
-  with `mode`), waits for `GET /api/dictate` to report it, then re-reads `shortcuts.json` and starts or
-  stops the listener itself. A refusal puts the control back and says why — the file is the truth, never
-  the control.
+  Dictation still works with Press to start and stop.` With a single key the same sentences say *the key*:
+  `Hold Right Ctrl and speak — let go to stop. The key still reaches the app you're in.` / `Tap Right Ctrl to
+  start, tap again to stop.` Apply posts the change to the app (`set_shortcuts` with `mode`), waits for
+  `GET /api/dictate` to report it, then re-reads `shortcuts.json` and starts or stops the listener itself. A
+  refusal puts the control back and says why — the file is the truth, never the control.
+
+## Single key (Right Ctrl) — #59 / L12
+
+The owner's parity request with the Mac's #59 (30 Oct): dictation from **one key**, the way Fn / Right ⌘ work
+there. On this laptop the L12 step-1 probe found the usable keys, and the owner chose:
+
+| key | offered | why |
+|---|---|---|
+| **Right Ctrl** (`KEY_RIGHTCTRL` 97) | **yes — the default** | free in KDE (KGlobalAccel cannot bind a lone modifier), on every laptop keyboard |
+| **Right Alt** (`KEY_RIGHTALT` 100) | yes | AltGr only when combined with another key |
+| Right Super (`KEY_RIGHTMETA` 126) | **hidden from the menu**, with the reason — but honoured if the Mac wrote it | Plasma's `activate application launcher` owns a lone Meta |
+| `Fn` | **refused**, with the reason | the keyboard firmware handles Fn; the kernel never sends it |
+| Menu, Right Shift | not offered | not in the approved list (#62c) |
+
+- **The rules are the Mac's** (`dictate/testdata/single-keys.json`), applied to a real evdev stream:
+  the key counts **on its own only** — another key while it is down makes it a combo member, so
+  Right Ctrl + C still copies and no take ever starts for it. Only a key that could be part of a hold
+  shortcut counts: a **mouse button or a media key** (volume, mute, play/pause, brightness — the same
+  dongles that pass the "is it a keyboard" test report them) does not take a live take away. **Hold to
+  talk:** after the key has stayed down alone for **0.25 s** the microphone opens (a quick combo therefore
+  never flashes the mic), and the key-up ends the take; a combo that arrives after the mic opened drops the
+  take (`combo` → cancelled, not transcribed) and **says so**: the log names the key and the owner gets a
+  `Take dropped — another key was pressed` notification. **Press:** down and up alone within **0.5 s** is a
+  tap — a tap starts the take and a tap of *the same* action's key stops it (a tap of the other key never
+  stops a live take). Auto-repeat is ignored, and the per-chord latch still applies while the key is down.
+- **A lost key-up cannot leave the key dead.** A second key-down from a device that still "holds" the key
+  means its release was lost: the take it opened ends (`missed-up`) and the press counts as a new one. When
+  one interface of this keyboard reports the down and another the up, or an event is dropped, the entry is
+  released and forgotten once it has been down longer than the longest take (`MAX_SECONDS` + 10 s), so a
+  single lost event never needs an unplug or a restart.
+- **Where it lives:** `~/.local/state/whisper-asr/shortcuts.json`'s `chords.dictate` (the Mac's storage
+  spelling, `RightCtrl`) or this app's own `single_keys: {dictate, translate}` object, which the installer's
+  `merge_state_extras` keeps as an unknown top-level key — so an Enable, a Retry or a KDE chord edit cannot
+  silently switch the owner back. A single key written into `chords` by the Mac is read as itself — Right
+  Super included, with one log line saying that a lone tap also opens Plasma's Application Launcher, so the
+  choice is never honoured in silence. The **same key on both actions is refused** (translate falls back to
+  `Meta+Alt+T`, like the Mac's 59e), and a lone `Fn` is refused with its sentence in the log.
+- **It needs the `input` group in both modes** (unlike Hold to talk, which only needs it in hold mode): KDE
+  cannot deliver a lone key at all. Without it the Settings row says so and the chip reads
+  `⚠ Right Ctrl · needs keyboard access`.
+- **What is untouched:** KDE still owns the two key combinations in Press mode, and no device is ever
+  grabbed — Right Ctrl still reaches the focused app.
+
 - **Verify / diagnose:** `whisper-dictate --self-test` includes the listener's pure checks (the chord
   rules, and that nothing in it opens `/dev/input`); the key table against
   `/usr/include/linux/input-event-codes.h` is checked by the test suite, not by `--self-test`. The app

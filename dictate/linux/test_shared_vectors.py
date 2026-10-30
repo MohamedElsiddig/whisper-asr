@@ -4,7 +4,8 @@
     python3 -I dictate/linux/test_shared_vectors.py          (run it in Docker on the Mac: host stays clean)
 
 The Mac suite (dictate/mac/Tests/DictateCoreTests/SharedVectorTests.swift) reads the same JSON files, so the
-two config parsers and the two chord grammars cannot drift apart. The round trip is checked across both:
+two config parsers and the two chord grammars cannot drift apart. `single-keys.json` is the #59/L12 single-key
+vocabulary (the Mac's keys and the Linux column). The round trip is checked across both:
 Linux writes conf-linux-saved.conf (checked here byte for byte), the Mac writes conf-mac-saved.conf from it
 (checked byte for byte by the Mac suite), and this file reads the Mac's output back. `REGEN=1` rewrites
 conf-linux-saved.conf from the current Linux code (review the diff before committing it).
@@ -27,6 +28,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import dictate_core as core                                             # noqa: E402
+import dictate_evdev as evdev                                           # noqa: E402
 
 with open(os.path.join(DATA, "conf.json"), encoding="utf-8") as _f:
     CONF = json.load(_f)
@@ -38,6 +40,8 @@ with open(os.path.join(DATA, "retry.json"), encoding="utf-8") as _f:
     RETRY = json.load(_f)
 with open(os.path.join(DATA, "shortcuts.json"), encoding="utf-8") as _f:
     SHORTCUTS = json.load(_f)
+with open(os.path.join(DATA, "single-keys.json"), encoding="utf-8") as _f:
+    SINGLE_KEYS = json.load(_f)
 
 FIELDS = {
     "APP_URL": ("app_url", str), "PASSWORD": ("password", str), "MODEL": ("model", str),
@@ -438,6 +442,12 @@ class RetryVectors(Sandbox):
 class ShortcutsReader(Sandbox):
     """shortcuts.json: another writer's keys never disturb what the app reads."""
 
+    # dictate/testdata/shortcuts.json is Mac-owned and describes the pre-L12 Linux reader: a #59 single key in
+    # the chord slot was "the default chord until L12". L12 landed (owner, 30 Oct — Right Ctrl the Linux
+    # default), so that one case's expected value is pinned here instead of in the shared file. Reported to the
+    # Mac so the file can say it in its own `about`; every other case is read straight from the file.
+    L12_LONE_KEY_CASES = {"a #59 single key in the chord slot: Linux uses its default until L12": "RightMeta"}
+
     def test_cases(self):
         path = os.path.join(self.tmp, "shortcuts.json")
         for vec in SHORTCUTS["cases"]:
@@ -445,7 +455,85 @@ class ShortcutsReader(Sandbox):
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(vec["before_text"] if "before_text" in vec else json.dumps(vec["before"]))
                 state = core.read_shortcuts_state(path)
-                self.assertEqual({"mode": state["mode"], "chords": state["chords"]}, vec["read"])
+                expect = dict(vec["read"])
+                lone = self.L12_LONE_KEY_CASES.get(vec["name"])
+                if lone is not None:
+                    expect["chords"] = dict(expect["chords"], dictate=lone)
+                self.assertEqual({"mode": state["mode"], "chords": state["chords"]}, expect)
+
+
+# The kernel code behind each `linux` name in single-keys.json. The app's own suite checks the table against
+# /usr/include/linux/input-event-codes.h; this pins the numbers so the vectors can be read anywhere.
+LINUX_KEY_CODES = {"KEY_RIGHTCTRL": 97, "KEY_RIGHTALT": 100, "KEY_RIGHTMETA": 126}
+LINUX_KEY_NAMES = {"KEY_RIGHTCTRL": "RightCtrl", "KEY_RIGHTALT": "RightAlt",
+                   "KEY_RIGHTMETA": "RightMeta"}
+
+
+class SingleKeyVectors(Sandbox):
+    """#59 / L12: dictate/testdata/single-keys.json — the Mac's single keys and the Linux column.
+
+    The file is Mac-owned and two of its rows predate the owner's Linux decision (reported, not edited here):
+    `keys` has no RightCtrl row although Right Ctrl is the Linux default, and `spellings` still says `RightCtrl`
+    is not a single key. The Linux behaviour is asserted in `test_the_owner_linux_keys`; the rows that agree
+    with it are read from the file.
+    """
+
+    def test_the_owner_linux_keys(self):
+        """The owner (30 Oct): Right Ctrl is the default single key, Right Alt the alternative, Super hidden
+        (Plasma's launcher owns lone Meta), Fn refused with a reason."""
+        self.assertEqual(core.DEFAULT_SINGLE_KEY, "RightCtrl")
+        self.assertEqual(core.SINGLE_KEY_CHOICES[0], "RightCtrl")
+        self.assertEqual(core.SINGLE_KEY_CHOICES[1], "RightAlt")
+        self.assertEqual(evdev.KEYCODES["RightCtrl"], (LINUX_KEY_CODES["KEY_RIGHTCTRL"],))
+        self.assertEqual(evdev.KEYCODES["RightAlt"], (LINUX_KEY_CODES["KEY_RIGHTALT"],))
+        self.assertEqual(core.parse_chord("RightCtrl"), ("RightCtrl",))
+
+    def test_the_keys_table(self):
+        """`keys[].linux` = what the Linux app must do with that spelling (null = refused, with a reason)."""
+        for row in SINGLE_KEYS["keys"]:
+            with self.subTest(text=row["text"]):
+                if row["linux"] is None:
+                    self.assertFalse(core.validate_chord(row["text"]))
+                    self.assertIn("firmware", core.refusal_for_text(row["text"]) or "")
+                    continue
+                self.assertEqual(core.parse_chord(row["text"]), (core.single_key(row["text"]),))
+                self.assertEqual(evdev.KEYCODES[row["text"]], (LINUX_KEY_CODES[row["linux"]],))
+
+    def test_the_spellings(self):
+        for row in SINGLE_KEYS["spellings"]:
+            with self.subTest(text=row["text"]):
+                if row["text"].strip().lower() == "rightctrl":
+                    # The owner's Linux decision arrived after this row was written from the Mac's key list.
+                    self.assertEqual(core.single_key(row["text"]), "RightCtrl")
+                    self.assertTrue(core.validate_chord(row["text"]))
+                    continue
+                self.assertEqual(core.single_key(row["text"]), row["single"])
+                if row["single"] is None:
+                    continue
+                if row["single"] in core.SINGLE_KEYS:
+                    self.assertEqual(core.parse_chord(row["text"]), (row["single"],))
+                else:
+                    # `Fn` reads as a single key on the Mac and is refused on Linux (firmware), with a reason.
+                    self.assertIn("firmware", core.refusal_for_text(row["text"]) or "")
+        self.assertEqual(core.single_key("Right Meta"), None, "a spaced spelling is not a single key")
+
+    def test_the_files_column(self):
+        """`files`: a shortcuts.json `chords` object -> the shortcut each Linux action ends up with."""
+        path = os.path.join(self.tmp, "shortcuts.json")
+        for vec in SINGLE_KEYS["files"]:
+            with self.subTest(chords=vec["chords"]):
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump({"mode": "hold", "chords": vec["chords"]}, f)
+                chords = core.read_shortcuts_state(path)["chords"]
+                for name in ("dictate", "translate"):
+                    expect = vec[f"linux_{name}"]
+                    if expect is None:
+                        # refused: the action's own default chord is used
+                        self.assertEqual(chords.get(name), core.DEFAULT_SHORTCUTS[name], name)
+                    elif expect in LINUX_KEY_CODES:
+                        self.assertEqual(chords.get(name), LINUX_KEY_NAMES[expect], name)
+                    else:
+                        self.assertEqual(chords.get(name), expect, name)
 
 
 if __name__ == "__main__":
