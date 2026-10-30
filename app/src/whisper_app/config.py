@@ -84,6 +84,14 @@ class Settings(BaseSettings):
     app_host_port: int = 9000                 # the app's host port (reserved for listeners)
     wyoming_published: str = ""               # "1" = set by deploy/compose.wyoming.yml (the range is published)
 
+    # Stage MT: text-to-speech. The Paradee companion (compose service tts-paradee, no published port) and the
+    # voice-model folder (the tts-models volume, shared read-only with the companion at the same path).
+    # TTS_MAX_CHARS (default 5000: longer text is refused, never truncated) and TTS_ENGINE_TIMEOUT_SEC (default
+    # 20 s: the longest wait for the next audio block) and TTS_FIRST_BYTE_SEC (default 75 s: a request's first audio,
+    # a cold LFM3 load) are read from env by tts.py / worker_client.py.
+    tts_paradee_url: str = "http://tts-paradee:8080"
+    tts_models_dir: str = "/tts-models"
+
     @field_validator(*WYOMING_NUMBERS, mode="before")
     @classmethod
     def _wyoming_number(cls, value, info):

@@ -4,12 +4,17 @@ The app only talks to workers through `TranscriptionWorker`. The worker HTTP con
 today's native `mlx` worker and the planned Docker `cuda`/`cpu` workers (ARCHITECTURE.md section 13) all
 implement GET /health, POST /transcribe, /unload and /config, so `WorkerClient` works for any of them.
 """
+import asyncio
 import json
+import logging
 import os
+from contextlib import aclosing
 from typing import AsyncIterator, Protocol
 from urllib.parse import urlparse
 
 import httpx
+
+log = logging.getLogger(__name__)
 
 
 class WorkerError(Exception):
@@ -57,6 +62,82 @@ class WorkerStatusError(WorkerError):
         self.body = body or {}
 
 
+class WorkerTtsError(WorkerStatusError):
+    """Stage MT: a `/tts/*` refusal with a stable `code` — the worker's own (`model_missing`, `not_found`,
+    `refused`, `loaded`, `downloading`, `unknown_voice`, `unknown_lang`, `empty_text`, `invalid_seed`,
+    `invalid_text`, `child_failed`, `timeout`, `unknown_model`, …) or one of ours: `not_supported` (a worker
+    without TTS: the Mac's native worker, or an older CUDA worker whose `/tts/*` is a 404 — "update the worker"),
+    `vram_insufficient` (507; `need_mb`/`free_mb` stay in `.body`) and `text_too_long` (413).
+
+    The message is built from the status and code only: it never carries the text that was to be spoken."""
+
+    def __init__(self, code: str, status: int = 0, body: dict | None = None):
+        super().__init__(f"tts {code}" + (f" ({status})" if status else ""), status, body)
+        self.code = code
+
+
+TTS_SEED = 424242               # the L1c seed: output is deterministic per seed
+TTS_ENGINE_TIMEOUT_SEC = 20.0   # default wait for every next PCM byte of /tts/speak
+TTS_FIRST_BYTE_SEC = 75.0       # default wait for a request's FIRST byte while the worker may still be loading LFM3
+TTS_NOT_SUPPORTED = "this worker has no text-to-speech (update the worker)"
+
+
+def tts_timeout() -> float:
+    """TTS_ENGINE_TIMEOUT_SEC (default 20 s); a bad or non-positive value falls back to the default."""
+    try:
+        v = float(os.environ.get("TTS_ENGINE_TIMEOUT_SEC", TTS_ENGINE_TIMEOUT_SEC))
+    except ValueError:
+        return TTS_ENGINE_TIMEOUT_SEC
+    return v if v > 0 else TTS_ENGINE_TIMEOUT_SEC
+
+
+def tts_first_byte_timeout() -> float:
+    """TTS_FIRST_BYTE_SEC (default 75 s): the longest wait for the first audio of a request's first part — a cold
+    LFM3 load on the worker takes up to its 60 s ready timeout before any byte. Never below tts_timeout(); a bad or
+    non-positive value falls back to the default."""
+    try:
+        v = float(os.environ.get("TTS_FIRST_BYTE_SEC", TTS_FIRST_BYTE_SEC))
+    except ValueError:
+        v = TTS_FIRST_BYTE_SEC
+    return max(v if v > 0 else TTS_FIRST_BYTE_SEC, tts_timeout())
+
+
+def _tts_raise(status: int, body: dict) -> None:
+    """Raise for one `/tts/*` answer >= 400. A 404 without the worker's own code (`model_missing` from
+    `/tts/load`, `not_found` from `DELETE /tts/model`) is FastAPI's "Not Found": a worker from before stage MT."""
+    code = body.get("error") if isinstance(body.get("error"), str) and body.get("error") else ""
+    if status == 404 and code not in ("model_missing", "not_found"):
+        raise WorkerTtsError("not_supported", status, {"error": "not_supported", "message": TTS_NOT_SUPPORTED})
+    if status == 409 and code == "busy":
+        raise WorkerBusy("the worker is speaking another sentence")
+    if status == 507:
+        code = "vram_insufficient"
+    elif status == 413:
+        code = "text_too_long"
+    raise WorkerTtsError(code or f"http_{status}", status, body)
+
+
+def align_s16(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    """Re-chunk a PCM s16le stream into whole 2-byte samples (an odd byte waits for the next chunk; a trailing
+    odd byte at the end is dropped)."""
+    async def gen():
+        carry = b""
+        try:
+            async for chunk in chunks:
+                if not chunk:
+                    continue
+                data = carry + chunk
+                cut = len(data) - len(data) % 2
+                carry = data[cut:]
+                if cut:
+                    yield data[:cut]
+        finally:
+            aclose = getattr(chunks, "aclose", None)    # close the upstream now (cancel / early stop), not at GC
+            if aclose is not None:
+                await aclose()
+    return gen()
+
+
 # #48: the four additive keys a model row may carry (`/health`, `/api/system`). Forwarded verbatim — never
 # recomputed here — and only when the worker sent them, so a worker from before #48 keeps its plain row.
 MODEL_REMOVE_FIELDS = ("disk_mb", "can_remove", "remove_blocked_reason", "remove_reason")
@@ -95,6 +176,17 @@ class TranscriptionWorker(Protocol):
     async def text_custom_inspect(self, repo: str, revision: str | None = None) -> dict: ...
     async def text_custom_add(self, body: dict) -> tuple[int, dict]: ...
     async def text_custom_delete(self, model_id: str) -> dict: ...
+    # stage MT: text-to-speech (our CUDA worker; the native Mac worker raises WorkerTtsError("not_supported"))
+    async def tts_status(self) -> dict | None: ...
+    async def tts_models(self) -> dict: ...
+    async def tts_download(self, model_id: str) -> dict: ...
+    async def tts_cancel_download(self) -> dict: ...
+    async def tts_delete(self, model_id: str, unload: bool = False) -> dict: ...
+    async def tts_load(self, model_id: str | None = None) -> dict: ...
+    async def tts_unload(self) -> dict: ...
+    def tts_speak(self, text: str, voice: str, lang: str, seed: int = TTS_SEED, model_id: str | None = None,
+                  timeout: float | None = None,
+                  first_byte_timeout: float | None = None) -> AsyncIterator[bytes]: ...
     async def aclose(self) -> None: ...
 
 
@@ -310,6 +402,39 @@ class WorkerClient:
             raise WorkerStatusError(f"worker {status}: {body.get('error', '')}", status, body)
         return body
 
+    # --- stage MT: the native (MLX) worker has no text-to-speech; nothing is sent to it ---
+    @staticmethod
+    def _tts_unsupported() -> WorkerTtsError:
+        return WorkerTtsError("not_supported", 0, {"error": "not_supported",
+                                                   "message": "the native Mac worker has no text-to-speech"})
+
+    async def tts_status(self) -> dict | None:
+        raise self._tts_unsupported()
+
+    async def tts_models(self) -> dict:
+        raise self._tts_unsupported()
+
+    async def tts_download(self, model_id: str) -> dict:
+        raise self._tts_unsupported()
+
+    async def tts_cancel_download(self) -> dict:
+        raise self._tts_unsupported()
+
+    async def tts_delete(self, model_id: str, unload: bool = False) -> dict:
+        raise self._tts_unsupported()
+
+    async def tts_load(self, model_id: str | None = None) -> dict:
+        raise self._tts_unsupported()
+
+    async def tts_unload(self) -> dict:
+        raise self._tts_unsupported()
+
+    async def tts_speak(self, text: str, voice: str, lang: str, seed: int = TTS_SEED,
+                        model_id: str | None = None, timeout: float | None = None,
+                        first_byte_timeout: float | None = None) -> AsyncIterator[bytes]:
+        raise self._tts_unsupported()
+        yield b""  # pragma: no cover - makes this an async generator, like OpenAICompatWorker.tts_speak
+
 
 # ---------------------------------------------------------------- OpenAI-compatible STT servers
 _LANG_CODES = {"arabic": "ar", "english": "en", "french": "fr", "german": "de", "spanish": "es", "italian": "it",
@@ -418,6 +543,9 @@ class OpenAICompatWorker:
         # worker owns the band and its numbers, the app never recomputes them.
         if isinstance(info.get("text_model"), dict):
             out["text_model"] = info["text_model"]
+        # stage MT: `/health`'s `tts` block ({supported, installed, loaded, state, vram_mb}), forwarded whole
+        if isinstance(info.get("tts"), dict):
+            out["tts"] = info["tts"]
         for key, dst in (("model", "default_model"), ("compute_type", "compute_type")):
             v = info.get(key)
             if isinstance(v, str) and v.strip():
@@ -497,7 +625,8 @@ class OpenAICompatWorker:
         # reports `models_root` (or `max_loaded`). Without that marker a plain server keeps its configured model,
         # is never sent `large-v3-turbo`/`large-v3` per job, and is never posted to /download.
         if not out.get("models_root") and out.get("max_loaded") is None:
-            for key in ("model_info", "loaded_models", "download", "idle_unload_min", "max_loaded", "text_model"):
+            for key in ("model_info", "loaded_models", "download", "idle_unload_min", "max_loaded", "text_model",
+                        "tts"):
                 out.pop(key, None)
         out["models_capable"] = bool(out.get("model_info"))
         return out
@@ -545,6 +674,8 @@ class OpenAICompatWorker:
                 h[key] = p[key]
         if isinstance(p.get("text_model"), dict):
             h["text_model"] = p["text_model"]   # #44: the built-in text model block, forwarded whole
+        if isinstance(p.get("tts"), dict):
+            h["tts"] = p["tts"]                 # stage MT: the TTS block, forwarded whole
         return h
 
     async def set_config(self, idle_unload_min: float) -> dict:
@@ -759,6 +890,116 @@ class OpenAICompatWorker:
         except ValueError:
             body = {"error": r.text[:300]}
         return body if isinstance(body, dict) else {"error": str(body)[:300]}
+
+    # --- stage MT: text-to-speech (worker/cuda/README.md "Text-to-speech") — our CUDA worker's routes ---
+    async def _tts_call(self, method: str, path: str, timeout: float = 15.0, **kw) -> dict:
+        """One JSON `/tts/*` call: the body, or `_tts_raise`'s typed error (404 on an old worker = not_supported).
+        A read timeout is `WorkerTimeout`, not a lost connection."""
+        try:
+            r = await self._client.request(method, self._origin() + path, timeout=httpx.Timeout(timeout, connect=5.0),
+                                           **kw)
+        except httpx.ReadTimeout as e:
+            raise WorkerTimeout(f"{self.base_url}{path} timed out") from e
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            raise WorkerOffline(f"unreachable at {self.base_url}: {type(e).__name__}") from e
+        except httpx.TransportError as e:
+            raise WorkerOffline(f"connection to {self.base_url} lost: {type(e).__name__}") from e
+        if r.status_code == 401:
+            raise WorkerAuthError(f"{self.base_url} rejected the token (401)")
+        body = self._text_body(r)
+        if r.status_code >= 400:
+            _tts_raise(r.status_code, body)
+        return body
+
+    async def tts_status(self) -> dict | None:
+        """`/health`'s `tts` block ({supported, installed, loaded, state, vram_mb}); None when the worker has none
+        (a worker from before stage MT, or a plain OpenAI-compatible server)."""
+        h = await self._tts_call("GET", "/health", timeout=3.0)
+        return h["tts"] if isinstance(h.get("tts"), dict) else None
+
+    async def tts_models(self) -> dict:
+        """`GET /tts/models`: {supported, reason, models[], download, runtime}."""
+        return await self._tts_call("GET", "/tts/models", timeout=10.0)
+
+    async def tts_download(self, model_id: str) -> dict:
+        """202 started / 200 installed; 409 `busy` -> WorkerBusy, `refused` (card below 6 GB) -> WorkerTtsError."""
+        return await self._tts_call("POST", "/tts/download", json={"model_id": model_id})
+
+    async def tts_cancel_download(self) -> dict:
+        """409 `not_running` when nothing downloads."""
+        return await self._tts_call("POST", "/tts/download/cancel", content=b"")
+
+    async def tts_delete(self, model_id: str, unload: bool = False) -> dict:
+        """409 `loaded` (without unload) / `downloading` / busy; 404 `not_found` when not on disk."""
+        return await self._tts_call("DELETE", "/tts/model", json={"model_id": model_id, "unload": bool(unload)},
+                                    timeout=30.0)
+
+    async def tts_load(self, model_id: str | None = None) -> dict:
+        """Start the child: 404 `model_missing`, 503 `not_supported`, 507 (need_mb/free_mb in `.body`), 502
+        `child_failed`, 504 `timeout`. The worker's ready wait is 60 s, so this call waits a little longer."""
+        return await self._tts_call("POST", "/tts/load", json={"model_id": model_id} if model_id else {},
+                                    timeout=90.0)
+
+    async def tts_unload(self) -> dict:
+        return await self._tts_call("POST", "/tts/unload", content=b"", timeout=30.0)
+
+    async def tts_speak(self, text: str, voice: str, lang: str, seed: int = TTS_SEED,
+                        model_id: str | None = None, timeout: float | None = None,
+                        first_byte_timeout: float | None = None) -> AsyncIterator[bytes]:
+        """`POST /tts/speak`: raw PCM s16le 24 kHz mono, streamed in whole 2-byte samples as the worker makes it.
+
+        `voice` is the worker's `male`/`female`, `lang` `en`/`ar`. `timeout` (default TTS_ENGINE_TIMEOUT_SEC,
+        20 s) is the longest wait between bytes; `first_byte_timeout` (default: `timeout`) the longest wait for the
+        first one — the worker auto-loads its model before it answers, so a cold load needs TTS_FIRST_BYTE_SEC. A
+        stated `X-Sample-Rate` other than 24000 is WorkerTtsError("error"). Errors: WorkerOffline / WorkerTimeout /
+        WorkerAuthError / WorkerBusy (409 busy) / WorkerTtsError (413 text_too_long, 422 unknown_voice…, 409
+        model_missing, 507 vram_insufficient, 502 child_failed, 504 timeout, 503/404 not_supported). The text is
+        never logged or put in a message."""
+        payload = {"text": text, "voice": voice, "lang": lang, "seed": int(seed)}
+        if model_id:
+            payload["model_id"] = model_id
+        wait = tts_timeout() if timeout is None else float(timeout)
+        first = wait if first_byte_timeout is None else max(wait, float(first_byte_timeout))
+        try:
+            async with self._client.stream("POST", self._origin() + "/tts/speak", json=payload,
+                                           timeout=httpx.Timeout(connect=5.0, read=first, write=10.0,
+                                                                 pool=5.0)) as r:
+                if r.status_code == 401:
+                    raise WorkerAuthError(f"{self.base_url} rejected the token (401)")
+                if r.status_code >= 400:
+                    raw = await r.aread()
+                    try:
+                        body = json.loads(raw) if raw else {}
+                    except ValueError:
+                        body = {}
+                    _tts_raise(r.status_code, body if isinstance(body, dict) else {})
+                rate = r.headers.get("x-sample-rate")
+                if rate is not None and rate.strip() != "24000":
+                    log.warning("tts: %s/tts/speak answered an unexpected sample rate", self.base_url)
+                    raise WorkerTtsError("error", r.status_code)
+                if r.headers.get("x-evicted-text-model") == "1":
+                    log.info("tts: the worker unloaded its idle built-in text model to speak")
+                async with aclosing(align_s16(r.aiter_bytes())) as pcm:
+                    it = pcm.__aiter__()
+                    got = False
+                    while True:
+                        try:
+                            if got and first > wait:       # the read timeout is the long first-byte one
+                                chunk = await asyncio.wait_for(it.__anext__(), wait)
+                            else:
+                                chunk = await it.__anext__()
+                        except StopAsyncIteration:
+                            break
+                        except TimeoutError as e:
+                            raise WorkerTimeout(f"{self.base_url}/tts/speak timed out") from e
+                        got = True
+                        yield chunk
+        except httpx.ReadTimeout as e:
+            raise WorkerTimeout(f"{self.base_url}/tts/speak timed out") from e
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            raise WorkerOffline(f"unreachable at {self.base_url}: {type(e).__name__}") from e
+        except httpx.TransportError as e:
+            raise WorkerOffline(f"connection to {self.base_url} lost: {type(e).__name__}") from e
 
     async def detect(self, pcm_path: str, start_byte: int, length: int, model: str | None = None) -> dict:
         """Transcribe the window with verbose_json and no prompt, and read `language` (no probability)."""

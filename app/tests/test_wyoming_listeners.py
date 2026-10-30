@@ -161,7 +161,9 @@ def test_create_defaults_for_speech_to_text(store):
 def test_create_tts_row_defaults_dictionary_off(store):
     row = store.create({"type": "tts", "name": "Speak EN", "port": TEST_FROM + 4, "engine": "paradee",
                         "voice": "af_heart"})
-    assert (row["type"], row["engine"], row["model"], row["voice"]) == ("tts", "paradee", None, "af_heart")
+    # MT: the model is the engine's (set by the store, never chosen)
+    assert (row["type"], row["engine"], row["model"], row["voice"]) == ("tts", "paradee", "paradee-8m-v1.2",
+                                                                        "af_heart")
     assert row["vocabulary"] is False and row["keep_in_history"] is False
 
 

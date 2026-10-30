@@ -11,7 +11,8 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import (__version__, api, cleanup, dictate_api, edits, gpu_share_api, host_api, imports, openai_api,
-               search_api, textmodel_api, vocabulary_api, worker_dashboard, worker_setup, workers_api, wyoming_api)
+               search_api, textmodel_api, tts_api, vocabulary_api, worker_dashboard, worker_setup, workers_api,
+               wyoming_api)
 from .auth import AccessAuthMiddleware, is_loopback
 from .config import Settings
 from .mcp_tools import LocalBackend, build_mcp
@@ -37,7 +38,8 @@ MCP_ORIGINS = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
 
 def create_app(settings: Settings | None = None, worker: TranscriptionWorker | None = None,
                provider_clients: ProviderClients | None = None, start_background: bool = True,
-               worker_transport=None, text_transport=None) -> FastAPI:
+               worker_transport=None, text_transport=None, tts_transport=None,
+               tts_download_transport=None) -> FastAPI:
     settings = settings or Settings()
     # The container always listens on 0.0.0.0; APP_BIND is how the host publishes it (docker-compose.yml, .env).
     bind = (os.environ.get("APP_BIND") or "127.0.0.1").strip()
@@ -54,7 +56,8 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
                     "own address.",
                     wyoming_bind, settings.wyoming_ports)
     services = Services(settings, worker=worker, provider_clients=provider_clients, worker_transport=worker_transport,
-                        text_transport=text_transport)
+                        text_transport=text_transport, tts_transport=tts_transport,
+                        tts_download_transport=tts_download_transport)
     mcp = build_mcp(LocalBackend(services))
     mcp_app = mcp.streamable_http_app(
         streamable_http_path="/mcp",
@@ -86,6 +89,9 @@ def create_app(settings: Settings | None = None, worker: TranscriptionWorker | N
     app.include_router(textmodel_api.build_router())   # P3.8 S5: /api/textmodel
     app.include_router(gpu_share_api.build_router())   # GS-1: /api/gpu-share (Smart GPU sharing)
     app.include_router(wyoming_api.build_router())     # P10 MW2: /api/wyoming (Home Assistant listeners)
+    app.include_router(tts_api.build_router())         # stage MT: /api/tts (voice models, sample)
+    for router in tts_api.build_speech_routers():      # stage MT: /v1/audio/speech (+ /openai/v1)
+        app.include_router(router)
     app.include_router(cleanup.build_router())      # P3.8 S5: /api/jobs/{id}/cleanup
     app.include_router(edits.build_router())        # P3.8 S6: /api/jobs/{id}/segments/{idx}, /api/jobs/{id}/edits
     app.include_router(api.build_router())

@@ -36,7 +36,10 @@ from .runner import JobRunner
 from .search import SearchIndex
 from .text_models import BUILTIN_NO_BLOCK, BUILTIN_OFFLINE, TextModelService
 from .uploads import ParsedUpload, UploadError, check_free_space, receive_upload
+from .tts_lfm3 import Lfm3Engine
+from .tts_paradee import ParadeeEngine
 from .utterance import WhisperEngine
+from .voice_models import SampleCache, VoiceModels
 from .vocabulary import BUDGET_CHARS, Vocabulary, VocabularyStore
 from .worker_client import TranscriptionWorker, WorkerBusy, WorkerError, WorkerStatusError
 from .workers import WorkerPool, WorkerStore
@@ -59,7 +62,8 @@ class IngestError(Exception):
 
 class Services:
     def __init__(self, settings: Settings, worker: TranscriptionWorker | None = None,
-                 provider_clients: ProviderClients | None = None, worker_transport=None, text_transport=None):
+                 provider_clients: ProviderClients | None = None, worker_transport=None, text_transport=None,
+                 tts_transport=None, tts_download_transport=None):
         self.settings = settings
         os.makedirs(settings.data_dir, exist_ok=True)
         self.db = Database(settings.db_path)
@@ -182,17 +186,26 @@ class Services:
                                     embeddings=self.embeddings, broker=self.broker, docs=self.docs,
                                     cleanup=self.cleanup, runner=self.runner, fetch=self.fetch,
                                     health=self.health)
-        # P10 MW2: Wyoming listeners for Home Assistant (one table for speech-to-text and, from MT, text-to-speech).
-        # Only speech-to-text Whisper has an engine in this stage; tts rows are stored but never bind.
+        # P10 MW2: Wyoming listeners for Home Assistant (one table for speech-to-text and text-to-speech).
+        # Stage MT: Paradee (English, the tts-paradee companion) and LFM3-Audio (Arabic, a CUDA worker) voices.
         self.whisper_engine = WhisperEngine(self.pool, self.runtime_settings, self.vocabulary, self.tmp)
+        self.paradee = ParadeeEngine(settings.tts_paradee_url, transport=tts_transport)
+        self.lfm3_factory = lambda worker_id: Lfm3Engine(self.pool, worker_id)
+        self.tts_samples = SampleCache()
         wy_net = NetConfig.from_settings(settings)
         wy_limits = Limits.from_settings(settings)
         self.wyoming_listeners = ListenerStore(self.db, net=wy_net, max_listeners=wy_limits.max_listeners,
                                                worker_exists=lambda wid: self.workers.row(wid) is not None)
         self.wyoming = WyomingManager(self.wyoming_listeners,
-                                      engines={("stt", "whisper"): lambda _cfg: self.whisper_engine},
+                                      engines={("stt", "whisper"): lambda _cfg: self.whisper_engine,
+                                               ("tts", "paradee"): lambda _cfg: self.paradee,
+                                               ("tts", "lfm3"): lambda cfg: self.lfm3_factory(cfg.worker_id)},
                                       net=wy_net, limits=wy_limits, on_result=self.store_utterance_job,
                                       platform=lambda: self.host.host_file().get("platform"))
+        self.voice_models = VoiceModels(settings.tts_models_dir, paradee=self.paradee, pool=self.pool,
+                                        listeners=self.wyoming_listeners, lfm3_factory=self.lfm3_factory,
+                                        transport=tts_download_transport)
+        self.voice_models.manager = self.wyoming
         self._tasks: list[asyncio.Task] = []
 
     # --- lifecycle ---
@@ -230,6 +243,11 @@ class Services:
             asyncio.create_task(self.host.run_forever(), name="host-helper"),
             backfill,
         ]
+        # Stage MT: partial voice-model downloads from a previous run are removed (never raises).
+        try:
+            await self.voice_models.start()
+        except Exception as e:                              # noqa: BLE001 - the console must still start
+            log.warning("tts: voice-model sweep failed (%s)", type(e).__name__)
         # P10 MW2: last, so a listener never answers before the workers and the queue are up (never raises).
         await self.wyoming.start()
 
@@ -237,6 +255,8 @@ class Services:
         self._stopping = True
         # P10 MW2: first — no new utterance may start (or write History) while the rest shuts down.
         await self.wyoming.stop()
+        await self.voice_models.aclose()                    # stage MT: a voice download in flight is cancelled
+        await self.paradee.aclose()
         tasks = [*self._tasks, *([self.search_task] if self.search_task else [])]
         for t in tasks:
             t.cancel()

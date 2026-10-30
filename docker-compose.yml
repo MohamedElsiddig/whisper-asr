@@ -29,8 +29,18 @@ x-app: &app
     - ./run:/host-run:ro
     # The only writable part of run/: requests to the host helper (decision 29).
     - ./run/helper/requests:/host-helper/requests
+    # Stage MT: voice models (the app downloads + checks them; tts-paradee reads them read-only).
+    - tts-models:/tts-models
   extra_hosts:
     - host.docker.internal:host-gateway
+  # Stage MT: the Paradee companion speaks English for the "Speak" listeners. Optional: it sits in the `tts` profile
+  # and `required: false`, so `docker compose up -d app` never builds or waits for it and the app runs without it
+  # (the listener / `/api/tts` then say `offline`). `make up` starts it as a separate, non-fatal step (`make tts-up`).
+  # `required: false` alone is not enough: Compose still builds a missing dependency and fails `up` when that fails.
+  depends_on:
+    tts-paradee:
+      condition: service_started
+      required: false
 
 services:
   app:
@@ -60,9 +70,38 @@ services:
       - ./app/src:/app/src
       - ./app/tests:/app/tests
       - ./worker/agent:/app/agent:ro   # #50 S1: /api/worker/install.sh serves the checkout's script
+      - tts-models:/tts-models         # stage MT: voice models
     networks:
       default:
         aliases: [app]
+
+  # Stage MT: Paradee (English text-to-speech) as an always-on companion of the app, on the compose network only:
+  # no published port (the app reaches it as http://tts-paradee:8080). Python 3.12 (misaki needs < 3.13). It never
+  # downloads anything: the app puts the checked model into the tts-models volume, mounted read-only here.
+  tts-paradee:
+    profiles: [tts]       # optional companion: `make up` / `make tts-up` start it; a plain `up app` leaves it out
+    build:
+      context: tts/paradee
+      target: runtime
+    image: whisper-asr-tts-paradee:latest
+    restart: unless-stopped
+    environment:
+      PARADEE_THREADS: ${PARADEE_THREADS:-4}
+    volumes:
+      - tts-models:/tts-models:ro
+    read_only: true
+    tmpfs:
+      # exec: phonemizer copies libespeak-ng into a temp folder and loads it from there
+      - /tmp:exec,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Measured on the Mac (2026-10-30, model loaded, 2 syntheses at once): 673 MiB peak with the app's 350-char
+    # parts, 790 MiB at the companion's 2000-char maximum, 31 pids; so 1.5 GB leaves about half free.
+    mem_limit: 1536m
+    cpus: 4
+    pids_limit: 256
 
   web-dev:
     image: node:22.23.4-slim  # pinned: Node security release 2026-10-21
@@ -107,3 +146,4 @@ services:
 
 volumes:
   whisper-data:
+  tts-models:

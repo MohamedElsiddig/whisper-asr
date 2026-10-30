@@ -41,6 +41,9 @@ MB = 1024 * 1024
 PARAKEET_CUDA_MB = 3_800
 PARAKEET_LONG_MB = 5_450
 PARAKEET_LONG_AUDIO_S = 120.0
+# How many times the VRAM pre-flight may ask the sibling chain (text model, then an idle TTS child) to step
+# aside; one model per call, so this is "every sibling once" with a margin, never an endless loop.
+SIBLING_STEPS = 3
 # Load failures that mean "the GPU could not take this model" rather than "the model files are wrong".
 _CUDA_MARKERS = ("cuda", "cublas", "cudnn", "cufft", "curand", "nccl", "out of memory", "out-of-memory",
                  "device-side", "no kernel image", "invalid device")
@@ -93,7 +96,7 @@ class ModelCache:
     def __init__(self, gpu_lock: threading.Lock, device: str, compute_type: str,
                  max_loaded: int = 1, idle_unload_min: float = 5.0,
                  loader=None, free_mb=None, sibling_unload=None,
-                 cpu_lock=None, parakeet_loader=None):
+                 cpu_lock=None, parakeet_loader=None, extra_holders=None):
         self.gpu = gpu_lock
         self.device = device
         self.compute_type = compute_type
@@ -111,6 +114,9 @@ class ModelCache:
         # built-in clean-up model, #44). It must **not** take `gpu`: the pre-flight already holds it, and a
         # sibling that re-acquired the same lock would deadlock. Returns True when it really released a model.
         self._sibling_unload = sibling_unload
+        # Models outside this cache that still hold VRAM (a TTS child that is speaking, stage MT): named in this
+        # cache's own 507 so it never reads as if Whisper alone filled the card. Returns `[{"name","mb"}]`.
+        self._extra_holders = extra_holders
         # The lock that owns a CPU model's inference (`server._parakeet_lock`). Defaults to a private one so
         # a cache built in a test still serialises its CPU model instead of sharing it with nothing.
         self.cpu = cpu_lock or threading.Lock()
@@ -167,6 +173,16 @@ class ModelCache:
         out = [{"name": mid, "mb": self.need_mb(mid)} for mid in ids]
         return sorted(out, key=lambda h: -h["mb"])
 
+    def _all_holders(self) -> list[dict]:
+        """`holders()` plus the siblings' (for a 507 raised here), largest first."""
+        out = self.holders()
+        if self._extra_holders is not None:
+            try:
+                out.extend(self._extra_holders())
+            except Exception:  # noqa: BLE001 - a broken callback must not turn a 507 into a 500
+                log.warning("vram: could not list the other VRAM holders", exc_info=True)
+        return sorted(out, key=lambda h: -h["mb"])
+
     def _lru_victim(self, keep: str) -> str | None:
         with self._meta:
             for mid in self._cache:
@@ -193,14 +209,16 @@ class ModelCache:
     def _ensure_free(self, need: int, keep: str, detail: str | None = None) -> None:
         """Free-VRAM pre-flight: evict LRU models until `need` MB is free, or raise 507. Caller holds `gpu`.
 
-        When this cache has nothing left to drop, the optional `sibling_unload` gets **one** chance to free
-        the other model on the card (the built-in clean-up model). It is the defensive half of the swap: a
-        transcription path that forgot to release the sibling proactively still cannot OOM because of it.
-        A sibling that frees nothing (or raises) leaves the honest 507 in place.
+        When this cache has nothing left to drop, the optional `sibling_unload` is asked to free the other
+        models on the card. It is the defensive half of the swap: a transcription path that forgot to release
+        the sibling proactively still cannot OOM because of it. The sibling is a **chain** (stage MT: the
+        built-in clean-up model first, then an idle TTS child), and each call releases at most one of them, so
+        it is called again while it keeps freeing something — at most `SIBLING_STEPS` times. A sibling that
+        frees nothing (or raises) leaves the honest 507 in place.
         """
         if need <= 0:                          # a CPU model: nothing on the card is involved
             return
-        tried_sibling = False
+        sibling_steps = 0
         while True:
             free = self._free_mb()
             if free is None:                      # no nvidia-smi (CPU/dev): let the load decide
@@ -212,18 +230,19 @@ class ModelCache:
                 log.info("vram: %d MB free, %d MB needed for %s; unloading %s", free, need, keep, victim)
                 self.unload(victim, "vram pre-flight")
                 continue
-            if not tried_sibling and self._sibling_unload is not None:
-                tried_sibling = True
+            if sibling_steps < SIBLING_STEPS and self._sibling_unload is not None:
+                sibling_steps += 1
                 try:
                     freed = self._sibling_unload()
                 except Exception:  # noqa: BLE001 - a broken sibling must not turn a 507 into a crash
                     log.exception("vram pre-flight: the sibling unload failed")
                     freed = False
+                    sibling_steps = SIBLING_STEPS
                 if freed:
                     log.info("vram: %d MB free, %d MB needed for %s; the sibling was unloaded",
                              free, need, keep)
                     continue
-            raise VRAMInsufficient(need, free, self.holders(), detail=detail)
+            raise VRAMInsufficient(need, free, self._all_holders(), detail=detail)
 
     def acquire(self, model_id: str, audio_s: float | None = None):
         """The loaded model, loading it first if needed.
@@ -265,7 +284,7 @@ class ModelCache:
                 raise
             free = self._free_mb()
             log.error("loading %s failed on the GPU (%s MB free): %s", model_id, free, exc)
-            raise VRAMInsufficient(need, free, self.holders(), detail=f"{type(exc).__name__}: {exc}"[:300]) \
+            raise VRAMInsufficient(need, free, self._all_holders(), detail=f"{type(exc).__name__}: {exc}"[:300]) \
                 from exc
         log.info("loaded %s from %s in %.1fs", model_id, path, time.time() - t0)
 

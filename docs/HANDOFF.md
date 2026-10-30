@@ -2319,6 +2319,31 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
   (`test_overview_when_empty`, `test_self_test_409s`).
 - **LAPTOP REQUIRED:** RV-MT below (Paradee on the laptop's CPU, LFM3 through the CUDA worker, HA Pi as a real
   client).
+- **Fix round (2026-10-30, review W1–W6 / N1–N8 + QA-MT-1/2; not committed):** Wyoming TTS closes the connection
+  after `error{code}` with no audio sent (HA may wait for EOF); first-byte wait `TTS_FIRST_BYTE_SEC` (75 s) for a
+  request's first part (LFM3 asks the worker for it only while its `tts` block is not `loaded`), 20 s between
+  blocks, listener Test = first-byte + 15 s; LFM3 cancel with nothing running → 409 `not_downloading`; WAV answers
+  (`/v1/audio/speech`, sample) stop between parts when the client has gone (499); the companion's synthesis queue
+  gives up after 20 s (`503 busy` → engine `busy`) or when the client left; downloader never sticks in
+  `downloading` on an unexpected error; companion pins = `tts/paradee/requirements.lock` (`pip freeze` of the image,
+  `--require-hashes --no-deps`; Paradee git + en_core_web_sm installed separately); lone surrogate → 400
+  `invalid_input`; `downloading` covers only the transfer (POST during the post-verify `/load` → 200 present); the
+  companion skips a `/load` of the same files (`reused`); force-remove refused by the worker re-enables the
+  listeners; LFM3 "already installed" → 200; >40 parts → `text_too_long` (never cut); `X-Sample-Rate` ≠ 24000 →
+  `error`; nested streams closed with `aclosing`; compose limits `mem_limit 1536m`, `cpus 4`, `pids_limit 256`
+  (measured: 673 MiB peak with 350-char parts ×2, 790 MiB at the 2000-char maximum ×2, 31 pids). Runtime image
+  877,522,241 bytes. Tests: `app/tests/test_tts_mt_fixes.py`, QA-MT-1/2 xfails removed, companion +5 tests.
+  **RV-MT:** measure the real cold LFM3 first-byte time on the laptop (should be < 75 s).
+- **Companion optional (2026-10-30, coordinator; not committed):** `tts-paradee` is in the compose profile `tts`
+  and the app's `depends_on` is `required: false`. Measured in a throwaway compose project (Compose v5.6.1):
+  `required: false` alone does **not** help — Compose still builds a missing dependency and `up app` exits 1 when
+  that build fails or the image is absent with `--no-build`; with the profile, `up -d [--build|--no-build] app`
+  starts the app alone (rc 0). `make up` = app first (`UP_APP`), then `UP_TTS` (`docker compose --profile tts up
+  -d --build tts-paradee`, also `make tts-up`) whose failure is only a note; `make down`/`status` include
+  `--profile tts`. **Redeploy:** `docker compose up -d --build app` no longer touches the companion — after a
+  `tts/paradee/` change run `make tts-up`. The Mac has never built the companion image yet (first `make up` /
+  `make tts-up` builds it). Tests: `worker/test_setup.py` `ComposeTtsCompanionTests` (config only, host stdlib
+  Python) + `UP_TTS=true` in the `make up` test; `test_absent_companion_is_offline_with_a_real_client`.
 
 ### MW2 — P10 S2: Wyoming listeners managed by the app (2026-10-30, BUILT, awaiting QA + review; not committed)
 - **New:** `app/src/whisper_app/wyoming_listeners.py` (ListenerStore + validation codes, WyomingManager: one lock,

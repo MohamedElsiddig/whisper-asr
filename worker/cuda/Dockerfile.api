@@ -41,6 +41,61 @@ ENV CMAKE_ARGS="-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCHS}" \
 RUN python3 -m pip wheel --no-cache-dir --no-deps llama-cpp-python==0.3.36 -w /wheels
 
 # ---------------------------------------------------------------------------------------------
+# Stage 1b — llama.cpp's own `llama-server` binary, for text-to-speech (stage MT: LFM3-Audio 2B).
+#
+# The TTS model runs as a child process of the worker (`llamaserver.py` / `ttsruntime.py`), not through
+# the Python bindings above: LFM3-Audio's `/tts` endpoint only exists in `llama-server` (verified in L1c
+# on tag b11960). Built from source, statically against ggml (BUILD_SHARED_LIBS=OFF), for the same
+# `CUDA_ARCHS` as the text model, on the same CUDA 12.4 / Ubuntu 22.04 toolchain image.
+#
+# PENDING OWNER YES — why this is a source build and not the official binary (owner decision said "official
+# binary"): the final stage below derives from `whisper-asr:cuda` = `rhasspy/wyoming-whisper` (pinned digest
+# in Dockerfile.base), which is **Debian 12 bookworm, glibc 2.36** (checked from the image's own history,
+# 2026-10-30). The official `ghcr.io/ggml-org/llama.cpp:server-cuda-b11960` binary is built on Ubuntu 24.04
+# (glibc 2.39), so it would fail to start here with "GLIBC_2.38 not found". Ubuntu 22.04 (glibc 2.35) is
+# older than bookworm, so a binary built in this stage runs in the final image. If the owner prefers the
+# official binary anyway, the alternative is one line in place of the COPY below (and it needs a base image
+# with glibc >= 2.39 first — the `ldd` check in stage 2 fails the build otherwise):
+#     COPY --from=ghcr.io/ggml-org/llama.cpp:server-cuda-b11960 /app/ /opt/llama/
+#
+# `GGML_NATIVE=OFF`: never tune the CPU code for the build machine. `--allow-shlib-undefined`: libcuda.so.1
+# is the driver's, linked against the toolkit's stub here and supplied by the NVIDIA runtime at start
+# (the same flag llama.cpp's own CUDA Dockerfile uses). `LLAMA_CURL=OFF`: the worker downloads the weights
+# itself (sha256-pinned); the binary never fetches anything.
+# ---------------------------------------------------------------------------------------------
+FROM nvidia/cuda:12.4.0-devel-ubuntu22.04 AS llama-server-builder
+
+ARG CUDA_ARCHS=89
+ARG LLAMA_CPP_TAG=b11960
+# The tag's commit (`git ls-remote https://github.com/ggml-org/llama.cpp refs/tags/b11960`; a lightweight tag,
+# so no `^{}` line). A tag can be moved upstream; the build refuses any checkout that is not this commit.
+ARG LLAMA_CPP_SHA=8642541b255bfb5dc39cd351a178be09013a55d6
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential cmake git ninja-build ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN git clone --depth 1 --branch "${LLAMA_CPP_TAG}" https://github.com/ggml-org/llama.cpp /src/llama.cpp \
+    && got="$(git -C /src/llama.cpp rev-parse HEAD)" \
+    && if [ "${got}" != "${LLAMA_CPP_SHA}" ]; then \
+         echo "llama.cpp ${LLAMA_CPP_TAG} is ${got}, expected ${LLAMA_CPP_SHA}" >&2; exit 1; \
+       fi \
+    && cmake -S /src/llama.cpp -B /src/build -G Ninja \
+         -DCMAKE_BUILD_TYPE=Release \
+         -DGGML_CUDA=ON \
+         -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHS}" \
+         -DGGML_NATIVE=OFF \
+         -DBUILD_SHARED_LIBS=OFF \
+         -DLLAMA_CURL=OFF \
+         -DLLAMA_BUILD_TESTS=OFF \
+         -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined \
+    && cmake --build /src/build --target llama-server -j"$(nproc)" \
+    && install -D -m 0755 /src/build/bin/llama-server /opt/llama/llama-server \
+    && rm -rf /src
+
+# ---------------------------------------------------------------------------------------------
 # Stage 2 — the worker image itself.
 # ---------------------------------------------------------------------------------------------
 FROM whisper-asr:cuda
@@ -107,12 +162,27 @@ ENV TEXT_MODELS_DIR=/models/text \
     TEXT_N_CTX=16384 \
     PARAKEET_PROVIDER=cuda
 
+# Stage MT: the TTS child (stage 1b). It listens on 127.0.0.1 *inside* the container only (never published);
+# the weights live in /models/tts (a volume, downloaded by `POST /tts/download`, sha256-pinned).
+COPY --from=llama-server-builder /opt/llama/llama-server /opt/llama/llama-server
+ENV LLAMA_SERVER_BIN=/opt/llama/llama-server \
+    TTS_MODELS_DIR=/models/tts \
+    LLAMA_TTS_PORT=10480 \
+    TTS_IDLE_UNLOAD_MIN=30
+
+# Fail the build, not the first sentence, when the binary cannot load in this base: every shared library must
+# resolve (and every GLIBC/GLIBCXX version must exist) except the driver's libcuda.so.1, which the NVIDIA
+# runtime mounts at start.
+RUN missing="$(ldd /opt/llama/llama-server 2>&1 | grep -E 'not found' | grep -v 'libcuda\.so\.1' || true)"; \
+    if [ -n "$missing" ]; then echo "llama-server cannot load in this image:"; echo "$missing"; exit 1; fi
+
 WORKDIR /work
 COPY models.py modelcache.py downloader.py parakeet.py textmodels.py textruntime.py textdownloader.py textcustom.py /work/
+COPY llamaserver.py ttsmodels.py ttsruntime.py /work/
 COPY server.py /work/server.py
 COPY static /work/static
 
-RUN mkdir -p /data /models/text
+RUN mkdir -p /data /models/text /models/tts
 
 EXPOSE 9000
 

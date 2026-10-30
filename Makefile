@@ -12,6 +12,9 @@ endif
 URL   := http://127.0.0.1:$(APP_HOST_PORT)
 MODE  ?=
 UP_APP ?= docker compose up -d --build app
+# Stage MT: the Paradee companion (profile `tts`, optional). Started after the app and never fatal: without it the
+# app runs and English speech says `offline`.
+UP_TTS ?= docker compose --profile tts up -d --build tts-paradee
 TRIES ?= 1 2 3 4 5 6 7 8 9 10
 # HTTPS proxy port (docker-compose.yml: app-tls, profile `tls`). `make tls` reads the same .env.
 APP_TLS_PORT := $(shell sed -n 's/^APP_TLS_PORT=//p' .env 2>/dev/null)
@@ -20,7 +23,7 @@ APP_TLS_PORT := 8443
 endif
 
 .NOTPARALLEL:
-.PHONY: helper-start helper-stop init up up-tls down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker reset-password tls dictate-test dictate dictate-install web-test helper-test agent-test test-all gpu-start dictate-linux-test
+.PHONY: helper-start helper-stop init up up-tls tts-up down restart worker worker-start worker-stop dev logs status test clean setup-worker uninstall-worker reset-password tls dictate-test dictate dictate-install web-test helper-test agent-test test-all gpu-start dictate-linux-test
 
 init:  ## create .env (with a random WORKER_TOKEN), run/ and ~/Downloads/whisper-asr
 	@mkdir -p run/helper/requests "$(HOME)/Downloads/whisper-asr"
@@ -48,6 +51,8 @@ up: init  ## build + start the app and the native worker; MODE=app-only = no loc
 	        echo "note: a local worker is still running (make worker-stop stops it)"; fi ;; \
 	    *) echo "(the app is up and shows \"Worker not set up\" until then)" ;; \
 	  esac
+	@$(UP_TTS) || \
+	  echo "note: the text-to-speech companion (tts-paradee) did not start; the app runs without it (English speech is offline). Retry: make tts-up" >&2
 	@# macOS: open the installed Whisper Dictate menu-bar app too (single instance: a running one is left alone).
 	@if [ "$$(uname -s)" = Darwin ] && [ -d "$(HOME)/Applications/Whisper Dictate.app" ]; then \
 	  if pgrep -f "/Whisper Dictate.app/Contents/MacOS/WhisperDictate" >/dev/null; then echo "dictation: Whisper Dictate already running"; \
@@ -65,6 +70,10 @@ tls: init  ## generate a self-signed HTTPS cert (run/tls/) and start the HTTPS p
 	@docker compose ps --status running --services | grep -qx app || \
 	  echo "https: note: the app container is not running — use \`make up-tls\` (or \`make up\`)"
 	@echo "https: proxy up on port $(APP_TLS_PORT) (plain HTTP on $(APP_HOST_PORT) is unchanged)"
+
+# Stage MT: build + (re)start only the Paradee companion. Never touches the app container.
+tts-up:  ## build + start the text-to-speech companion (tts-paradee); make up runs it too, non-fatal
+	$(UP_TTS)
 
 up-tls: init  ## make up, then the HTTPS proxy on APP_TLS_PORT (phone/another machine: microphone)
 	@$(MAKE) --no-print-directory up
@@ -97,7 +106,7 @@ helper-stop:
 
 down:  ## stop the host helper, the app container and the worker (the helper stays enabled for next login)
 	@sh scripts/install-helper-service.sh --stop
-	-docker compose --profile dev --profile tls down
+	-docker compose --profile dev --profile tls --profile tts down
 	@$(MAKE) --no-print-directory worker-stop
 
 restart: down up
@@ -117,7 +126,7 @@ logs:
 status:
 	@sh worker/host-helper.sh status
 	@if [ -f $(PID) ] && kill -0 $$(cat $(PID)) 2>/dev/null; then echo "worker: running (pid $$(cat $(PID)))"; else echo "worker: stopped"; fi
-	@docker compose --profile tls ps --format 'table {{.Name}}\t{{.Status}}\t{{.Ports}}'
+	@docker compose --profile tls --profile tts ps --format 'table {{.Name}}\t{{.Status}}\t{{.Ports}}'
 	@code=; for i in $(TRIES); do \
 	  code=$$(curl -s -o /dev/null -w '%{http_code}' $(URL)/v1/models); \
 	  [ "$$code" = 200 ] && break; [ "$$code" = 401 ] && break; sleep 1; \

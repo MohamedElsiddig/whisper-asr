@@ -51,6 +51,21 @@ model before Whisper loads (`_acquire`, and `ModelCache`'s pre-flight as the fal
 clean-up model can never starve a transcription. `/health`'s `text_model.evicted_for_transcription` and the
 transcription response's `evicted_text_model` tell the app when that happened.
 
+Text-to-speech (stage MT; LFM3-Audio on a supervised `llama-server` child, `ttsruntime.py`):
+
+  GET    /tts/models               -> {supported, reason, models[], download, runtime}
+  POST   /tts/download             {"model_id"} -> 202 started / 200 installed / 400 unknown / 409 busy|refused
+  POST   /tts/download/cancel      -> the TTS download state (409 when none runs)
+  DELETE /tts/model                {"model_id", "unload"?} (or ?unload=1) -> 409 while loaded/downloading, 404
+  POST   /tts/load                 {"model_id"?} -> 200 / 404 model_missing / 503 not_supported / 507 / 502 / 504
+  POST   /tts/unload               -> {"ok", "loaded": false, "was_loaded"}
+  POST   /tts/speak                {"text", "voice", "lang", "seed"?, "model_id"?} -> streamed s16le PCM, 24 kHz mono
+                                   (`X-Sample-Rate: 24000`); 413 / 422 / 409 model_missing / 507 / 502 / 504
+
+The TTS child holds `_model_lock` only while it is started (VRAM decision + load); speech serialises on its own
+lock. It never evicts Whisper; the idle text model steps aside for it, and a transcription's VRAM pre-flight
+may stop an idle TTS child after the text model. The input text is never logged.
+
 Dashboard surface:
   GET    /                          -> dashboard (static/index.html)
   GET    /dashboard?ticket=…        -> trade an app-signed ticket for the session cookie, then 302 to `/`
@@ -113,8 +128,10 @@ from urllib.parse import unquote
 
 import uvicorn
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse,
+                               StreamingResponse)
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 import modelcache
 import models
@@ -123,6 +140,8 @@ import textcustom
 import textdownloader
 import textmodels
 import textruntime
+import ttsmodels
+import ttsruntime
 from downloader import DownloadBusy, DownloadNotAllowed, Downloader
 from modelcache import ModelCache, VRAMInsufficient
 
@@ -138,6 +157,9 @@ MAX_LOADED = int(os.environ.get("WHISPER_MAX_LOADED", "1"))   # 1 = never two CU
                                                              # opt-in and needs the free VRAM for both
 IDLE_UNLOAD_MIN = float(os.environ.get("WHISPER_IDLE_UNLOAD_MIN", "5"))
 TEXT_IDLE_UNLOAD_MIN = float(os.environ.get("TEXT_IDLE_UNLOAD_MIN", "5"))
+TTS_IDLE_UNLOAD_MIN = float(os.environ.get("TTS_IDLE_UNLOAD_MIN", "30"))
+# `DELETE /tts/model` and `/tts/unload` wait this long for a sentence that is still being spoken, then 409.
+TTS_HOLD_WAIT_S = 5.0
 # How long /text/generate waits for the GPU before answering 409 (`busy: a transcription is running`):
 # a clean-up runs during a gap between jobs, so waiting one short request is fine, a whole transcription is not.
 TEXT_WAIT_S = float(os.environ.get("TEXT_WAIT_S", "20"))
@@ -525,10 +547,63 @@ def _evict_text_for_transcription() -> bool:
     return True
 
 
+def _evict_idle_tts_for_transcription() -> bool:
+    """Stop the TTS child when nothing is being spoken. Caller holds `_model_lock`; never waits for speech."""
+    return TTS_RUNTIME.evict_if_idle("a transcription needs the GPU")
+
+
+def _evict_siblings_for_transcription() -> bool:
+    """The VRAM pre-flight's sibling chain: the built-in text model first, then an idle TTS child (stage MT).
+
+    One model per call; `ModelCache` calls it again while it keeps freeing something.
+    """
+    return _evict_text_for_transcription() or _evict_idle_tts_for_transcription()
+
+
+def _evict_idle_tts_for_text() -> bool:
+    """Stop an idle TTS child so the clean-up model fits. Caller holds `_model_lock`.
+
+    Owner-policy default (stage MT): only an **idle** child yields; a sentence being spoken is never cut off
+    for a clean-up (the text request gets its 507, naming `tts:<id>` among the holders).
+    """
+    if TTS_RUNTIME.evict_if_idle("the text model needs the GPU"):
+        log.info("tts model evicted (the text model needs the GPU)")
+        return True
+    return False
+
+
+def _evict_text_for_tts() -> bool:
+    """Drop the idle built-in text model so the TTS child fits. Caller holds `_model_lock` (so it is idle).
+
+    The same move a transcription makes, minus the transcription's own flags: `/health` must not say the text
+    model was evicted *for a transcription* when speech asked for the room.
+    """
+    model_id = TEXT_RUNTIME.stats().get("model")
+    if not model_id or not TEXT_RUNTIME.unload("TTS needs the GPU"):
+        return False
+    log.info("text model %s evicted (the TTS model needs the GPU)", model_id)
+    return True
+
+
+def _tts_holders() -> list[dict]:
+    """The TTS child while it runs, as a VRAM holder (`tts:<id>`), for every 507's `holders`."""
+    holder = TTS_RUNTIME.tts_holder()
+    return [holder] if holder else []
+
+
 CACHE = ModelCache(_model_lock, DEVICE, COMPUTE, max_loaded=MAX_LOADED, idle_unload_min=IDLE_UNLOAD_MIN,
-                   sibling_unload=_evict_text_for_transcription, cpu_lock=_parakeet_lock)
+                   sibling_unload=_evict_siblings_for_transcription, cpu_lock=_parakeet_lock,
+                   extra_holders=lambda: _tts_holders())
 DOWNLOAD = Downloader()
 TEXT_DOWNLOAD = textdownloader.TextDownloader(card_total=lambda: _card(_sys())[0])
+# Stage MT: TTS weights use the same verified downloader, on the TTS registry (`TTS_MODELS_DIR`).
+TTS_DOWNLOAD = textdownloader.TextDownloader(card_total=lambda: _card(_sys())[0], registry=ttsmodels, kind="tts")
+TTS_RUNTIME = ttsruntime.TtsRuntime(
+    _model_lock, idle_unload_min=TTS_IDLE_UNLOAD_MIN,
+    free_mb=lambda: modelcache.free_vram_mb(),
+    evict_text=lambda: _evict_text_for_tts(),
+    holders=lambda: _text_holders(),
+)
 
 # ---------------------------------------------------------------- job store
 
@@ -1534,6 +1609,8 @@ def health():
         "vram_free_mb": _sys().get("vram_free_mb"),
         # #44: the built-in clean-up model's VRAM verdict (additive; existing keys unchanged)
         "text_model": _text_model(),
+        # stage MT: the TTS child (additive)
+        "tts": _tts_health(),
     }
 
 
@@ -1720,11 +1797,12 @@ VRAM_TITLE = "Not enough VRAM to load the clean-up model."
 
 
 def _text_holders() -> list[dict]:
-    """What is holding VRAM right now: the Whisper models plus the text model, largest first."""
+    """What is holding VRAM right now: the Whisper models, the text model and a TTS child, largest first."""
     holders = list(CACHE.holders())
     stats = TEXT_RUNTIME.stats()
     if stats["model"]:
         holders.append({"name": stats["model"], "mb": textmodels.need_mb(stats["model"], TEXT_RUNTIME.n_ctx)})
+    holders.extend(_tts_holders())
     return sorted(holders, key=lambda h: -h["mb"])
 
 
@@ -1732,11 +1810,16 @@ def _text_vram_copy(need_mb: int, free_mb) -> str:
     """The two sentences from #44d, with this card's real numbers."""
     total, _name = _card(_sys())
     resident, _worst, _need = _whisper_sizes()
+    tts = TTS_RUNTIME.tts_holder()
+    held = ([f"Whisper holds {resident / 1024:.1f} GB"] if resident else []) + \
+        ([f"the TTS model holds {tts['mb'] / 1024:.1f} GB"] if tts else [])
     if free_mb is None:
         # nvidia-smi timed out (a GPU-busy card): say that, rather than print a "?" as if it were a number.
         second = "The card's free memory could not be read right now; try again when the GPU is idle."
-    elif resident and total:
-        second = f"Whisper holds {resident / 1024:.1f} GB of this card's {total / 1024:.1f} GB."
+    elif held and total:
+        # Name whoever really holds the card: a speaking TTS child is not Whisper (stage MT).
+        joined = " and ".join(held)
+        second = f"{joined[0].upper()}{joined[1:]} of this card's {total / 1024:.1f} GB."
     elif total:
         second = (f"This card has {int(total) / 1024:.1f} GB VRAM; the model needs "
                   f"{need_mb / 1024:.1f} GB free.")
@@ -1793,6 +1876,8 @@ def _text_generate(system: str, user: str, max_tokens: int, model_id: str,
             # exception, so the worker would die instead of answering 507. Only a `room` card falls back
             # to the last readable figure.
             free = _free_vram(tight=band != "room")
+            if free is not None and free < need and _evict_idle_tts_for_text():
+                free = _free_vram(tight=band != "room")
             if free is not None and free < need:
                 raise VRAMInsufficient(need, free, _text_holders())
             if free is None:
@@ -2260,6 +2345,207 @@ def _custom_error(exc: textcustom.CustomError) -> JSONResponse:
     return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
 
 
+# ---------------------------------------------------------------- text-to-speech (stage MT)
+
+
+def _tts_health() -> dict:
+    """The additive `tts` block of `/health`: cheap (a stat per file, no HTTP to the child)."""
+    supported, _reason = TTS_RUNTIME.supported()
+    stats = TTS_RUNTIME.stats()
+    model_id = stats["model"] or ttsmodels.DEFAULT_ID
+    return {
+        "supported": supported,
+        "installed": ttsmodels.installed(ttsmodels.DEFAULT_ID),
+        "loaded": TTS_RUNTIME.loaded_model() is not None,
+        "state": stats["state"],
+        "vram_mb": ttsmodels.get(model_id).vram_mb,
+    }
+
+
+def _tts_error(exc: BaseException, missing_status: int = 409) -> JSONResponse:
+    """One mapping for every TTS route. No message here ever contains the input text."""
+    if isinstance(exc, ttsruntime.TtsBadRequest):
+        return JSONResponse({"error": exc.code, "message": exc.message}, status_code=exc.status)
+    if isinstance(exc, ttsruntime.TtsNotSupported):
+        return JSONResponse({"error": "not_supported", "message": str(exc)}, status_code=503)
+    if isinstance(exc, ttsruntime.TtsModelMissing):
+        return JSONResponse({"error": "model_missing", "message": str(exc)}, status_code=missing_status)
+    if isinstance(exc, ttsruntime.TtsBusy):
+        return JSONResponse({"error": "busy", "busy": True, "message": str(exc)}, status_code=409)
+    if isinstance(exc, VRAMInsufficient):
+        body = exc.payload()
+        body["message"] = (f"Not enough VRAM to load the TTS model: it needs {exc.need_mb} MB free"
+                           + (f" and {exc.free_mb} MB is free." if exc.free_mb is not None else "."))
+        return JSONResponse(body, status_code=507)
+    if isinstance(exc, ttsruntime.ChildTimeout):
+        return JSONResponse({"error": "timeout", "message": str(exc)}, status_code=504)
+    if isinstance(exc, ttsruntime.ChildFailed):
+        return JSONResponse({"error": "child_failed", "message": str(exc)}, status_code=502)
+    log.warning("tts request failed: %s", type(exc).__name__)
+    return JSONResponse({"error": "internal", "message": type(exc).__name__}, status_code=500)
+
+
+def _tts_model_arg(body) -> tuple[str | None, JSONResponse | None]:
+    if body is not None and not isinstance(body, dict):
+        return None, JSONResponse({"error": "bad_request", "message": 'expected {"model_id": "..."}'},
+                                  status_code=400)
+    raw = (body or {}).get("model_id") or (body or {}).get("model")
+    model_id = ttsmodels.resolve(raw)
+    if model_id is None:
+        return None, JSONResponse({"error": "unknown_model",
+                                   "message": f"unknown tts model; known: {', '.join(ttsmodels.ids())}"},
+                                  status_code=400)
+    return model_id, None
+
+
+def _truthy(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+@app.get("/tts/models")
+def tts_models():
+    supported, reason = TTS_RUNTIME.supported()
+    loaded = TTS_RUNTIME.loaded_model()
+    rows = []
+    for model_id in ttsmodels.ids():
+        known = ttsmodels.get(model_id)
+        rows.append({
+            "id": known.id, "label": known.label, "repo": known.repo, "revision": known.revision,
+            "size_bytes": known.size_bytes, "installed": ttsmodels.installed(model_id),
+            "checksum_checked": ttsmodels.checksum_checked(model_id), "vram_mb": known.vram_mb,
+            "min_total_mb": known.min_total_mb, "loaded": model_id == loaded, "quant": known.quant,
+            "licence": known.licence, "licence_name": known.licence_name,
+            "languages": list(known.languages), "voices": list(known.voices), "sample_rate": known.sample_rate,
+        })
+    stats = TTS_RUNTIME.stats()
+    return {
+        "supported": supported,
+        "reason": reason,
+        "models": rows,
+        "download": TTS_DOWNLOAD.snapshot(),
+        "runtime": {key: stats[key] for key in ("state", "model", "since", "restarts", "reason",
+                                                "idle_unload_min", "last_used_at")},
+    }
+
+
+@app.post("/tts/download")
+def tts_download(body: dict | None = Body(default=None)):
+    """202 started, 200 already installed, 400 unknown, 409 busy (another download) or refused (card too small)."""
+    model_id, error = _tts_model_arg(body)
+    if error is not None:
+        return error
+    try:
+        state = TTS_DOWNLOAD.start(model_id)
+    except ttsmodels.UnknownTtsModel as exc:
+        return JSONResponse({"error": "unknown_model", "message": str(exc)}, status_code=400)
+    except textdownloader.TextDownloadRefused as exc:
+        return JSONResponse({"error": "refused", "refused": True, "message": str(exc)}, status_code=409)
+    except textdownloader.TextDownloadBusy as exc:
+        return JSONResponse({"error": "busy", "message": str(exc)}, status_code=409)
+    return JSONResponse({"download": state}, status_code=200 if state["status"] == "done" else 202)
+
+
+@app.post("/tts/download/cancel")
+def tts_download_cancel():
+    try:
+        return {"download": TTS_DOWNLOAD.cancel()}
+    except textdownloader.TextDownloadBusy as exc:
+        return JSONResponse({"error": "not_running", "message": str(exc)}, status_code=409)
+
+
+@app.delete("/tts/model")
+def tts_model_delete(unload: str = "", body: dict | None = Body(default=None)):
+    """Delete the downloaded files. 409 while loaded (unless `unload`) or downloading; 404 when not on disk.
+
+    Holds the TTS slot across the check, the unload and the removal, so no sentence can start the child on
+    files that are being deleted.
+    """
+    model_id, error = _tts_model_arg(body)
+    if error is not None:
+        return error
+    want_unload = _truthy(unload) or _truthy((body or {}).get("unload"))
+    try:
+        with TTS_RUNTIME.hold(TTS_HOLD_WAIT_S):
+            if TTS_RUNTIME.loaded_model() == model_id and not want_unload:
+                return JSONResponse({"error": "loaded", "message": "The TTS model is loaded; unload it first "
+                                                                   "(or pass unload=1)."}, status_code=409)
+            if TTS_RUNTIME.stats()["model"] == model_id:
+                TTS_RUNTIME.unload_held(f"deleting {model_id}")
+            return TTS_DOWNLOAD.remove(model_id, loaded=False)
+    except ttsruntime.TtsBusy as exc:
+        return _tts_error(exc)
+    except textdownloader.TextDownloadBusy as exc:
+        return JSONResponse({"error": "downloading", "message": str(exc)}, status_code=409)
+    except FileNotFoundError:
+        return JSONResponse({"error": "not_found", "message": f"{model_id} is not downloaded"}, status_code=404)
+    except OSError as exc:
+        log.warning("could not remove a tts model: %s", type(exc).__name__)
+        return JSONResponse({"error": "remove_failed", "message": str(exc)}, status_code=500)
+
+
+@app.post("/tts/load")
+def tts_load(body: dict | None = Body(default=None)):
+    model_id, error = _tts_model_arg(body)
+    if error is not None:
+        return error
+    try:
+        stats, evicted = TTS_RUNTIME.load(model_id)
+    except Exception as exc:  # noqa: BLE001 - mapped to a status, logged by type only
+        return _tts_error(exc, missing_status=404)
+    return {"ok": True, "loaded": True, "model": model_id, "runtime": stats,
+            "evicted_text_model": bool(evicted)}
+
+
+@app.post("/tts/unload")
+def tts_unload():
+    try:
+        was_loaded = TTS_RUNTIME.unload("requested (POST /tts/unload)", timeout=TTS_HOLD_WAIT_S)
+    except ttsruntime.TtsBusy as exc:
+        return _tts_error(exc)
+    return {"ok": True, "loaded": False, "was_loaded": was_loaded}
+
+
+async def _pcm_body(stream):
+    """Feed the PCM through the threadpool; `close()` always runs (end, error or client disconnect)."""
+    try:
+        while True:
+            chunk = await run_in_threadpool(next, stream, None)
+            if chunk is None:
+                break
+            yield chunk
+    finally:
+        stream.close()
+
+
+@app.post("/tts/speak")
+async def tts_speak(body: dict | None = Body(default=None)):
+    """Speak one text: raw s16le PCM, 24 kHz, mono, streamed as it is generated (the WAV header is stripped).
+
+    Loads the model first when it is not running. 413 over `TTS_MAX_CHARS` (600), 422 `unknown_voice`/
+    `unknown_lang`/`empty_text`/`invalid_seed`, 409 `model_missing` or `busy`, 507 VRAM, 502 `child_failed`,
+    504 `timeout`, 503 `not_supported`. The text is never logged.
+    """
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request",
+                             "message": 'expected {"text", "voice", "lang", "seed"?, "model_id"?}'},
+                            status_code=400)
+    try:
+        stream = await run_in_threadpool(TTS_RUNTIME.speak, body.get("text"), body.get("voice"),
+                                         body.get("lang"), body.get("seed"), body.get("model_id"))
+    except Exception as exc:  # noqa: BLE001 - mapped to a status, logged by type only
+        return _tts_error(exc, missing_status=409)
+    return StreamingResponse(
+        _pcm_body(stream), media_type="application/octet-stream",
+        headers={"X-Sample-Rate": str(ttsruntime.SAMPLE_RATE), "X-Channels": str(ttsruntime.CHANNELS),
+                 "X-Sample-Format": "s16le", "Cache-Control": "no-store",
+                 "X-Evicted-Text-Model": "1" if stream.evicted_text else "0"},
+    )
+
+
 @app.post("/v1/audio/transcriptions")
 @app.post("/v1/audio/translations")
 async def transcribe(
@@ -2475,6 +2761,11 @@ def _idle_loop() -> None:
                 log.info("idle unload: text model")
         except Exception:  # noqa: BLE001 - never let the loop die
             log.exception("text idle check failed")
+        try:
+            if TTS_RUNTIME.maybe_idle_unload():
+                log.info("idle unload: TTS model")
+        except Exception:  # noqa: BLE001 - never let the loop die
+            log.exception("tts idle check failed")
 
 
 def _text_probe() -> None:
@@ -2519,6 +2810,14 @@ def _startup() -> None:
         textmodels.sweep_partials()
     except Exception:  # noqa: BLE001 - a messy volume must not stop the worker from starting
         log.warning("could not sweep the partial text-model files", exc_info=True)
+    try:
+        ttsmodels.sweep_partials()
+    except Exception:  # noqa: BLE001 - a messy volume must not stop the worker from starting
+        log.warning("could not sweep the partial tts-model files", exc_info=True)
+    supported, reason = TTS_RUNTIME.supported()
+    log.info("tts: supported=%s installed=%s port=%d idle_unload_min=%g%s", supported,
+             ttsmodels.installed(ttsmodels.DEFAULT_ID), TTS_RUNTIME.port, TTS_RUNTIME.idle_unload_min,
+             "" if supported else f" ({reason})")
     if PRELOAD:
         threading.Thread(target=_preload, daemon=True, name="preload").start()
     if models.resolve(DEFAULT_MODEL) is None:
@@ -2527,6 +2826,15 @@ def _startup() -> None:
     log.info("models_root=%s default=%s max_loaded=%d idle_unload_min=%s models=%s",
              models.MODELS_ROOT, DEFAULT_MODEL, MAX_LOADED, IDLE_UNLOAD_MIN,
              [m["id"] for m in _models_info()])
+
+
+@app.on_event("shutdown")
+def _shutdown() -> None:
+    """Never leave a llama-server child behind the worker."""
+    try:
+        TTS_RUNTIME.shutdown()
+    except Exception:  # noqa: BLE001 - shutting down must finish
+        log.warning("could not stop the TTS child", exc_info=True)
 
 
 # ---------------------------------------------------------------- access log

@@ -15,6 +15,10 @@ connection's lifetime (`max_conn_sec`, default 300 s): a peer that keeps a conne
 once it is reached (counted in `closed_lifetime`), and `extra_allowed` lets the manager trust Docker's gateway
 when the ports are published on loopback only.
 
+MT splits the server: BaseListenerServer is the accept path every listener shares (bind, allowlist before any
+byte, caps, idle, lifetime, counters, `_events()`); SttListenerServer (alias ListenerServer) is speech-to-text;
+wyoming_tts.TtsListenerServer is text-to-speech.
+
 Logging: only the `wyoming conn|deny|cap|close|done` lines below (plus failures by exception type); `deny`, `cap`
 and `close` are rate-limited per peer (one line per DENY_LOG_SEC, with the count suppressed meanwhile). Denied and
 refused connections are counted on the server (`denied`, `last_denied`, `refused_cap`, `closed_lifetime`), not put
@@ -29,6 +33,7 @@ import logging
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from contextlib import aclosing
 from datetime import datetime, timezone
 from typing import Awaitable, Callable
 
@@ -213,21 +218,26 @@ class _PeerLogLimiter:
 
 
 # ---------------------------------------------------------------- the server
-class ListenerServer:
-    def __init__(self, cfg: ListenerConfig, engine: Engine, *, host: str = "0.0.0.0",
+class BaseListenerServer:
+    """What every Wyoming listener shares (MT split it out of the STT server): bind + error states, the allowlist
+    (and `extra_allowed`) checked before any byte, the per-listener cap and the shared ConnBudget, the idle timeout,
+    the `max_conn_sec` lifetime cap, the per-peer log limiter, the counters and `_close`/`_send`. Subclasses read
+    events with `_events()` and set `kind` ("stt" | "tts", picks the `error` wording)."""
+
+    kind = "stt"
+
+    def __init__(self, cfg: ListenerConfig, engine, *, host: str = "0.0.0.0",
                  max_conn: int = MAX_CONN_PER_LISTENER, budget: ConnBudget | None = None, idle_sec: float = IDLE_SEC,
-                 recent: RecentRing | None = None, on_result: OnResult | None = None,
-                 peer_of: Callable[[asyncio.StreamWriter], str] | None = None, version: str = __version__,
-                 max_stream_sec: float = MAX_STREAM_SEC, max_conn_sec: float = MAX_CONN_SEC,
+                 recent: RecentRing | None = None, peer_of: Callable[[asyncio.StreamWriter], str] | None = None,
+                 version: str = __version__, max_conn_sec: float = MAX_CONN_SEC,
                  extra_allowed: list[str] | None = None):
         self.cfg, self.engine, self.host = cfg, engine, host
         self.max_conn, self.idle_sec, self.version = max_conn, idle_sec, version
-        self.max_stream_sec, self.max_conn_sec = max_stream_sec, max_conn_sec
+        self.max_conn_sec = max_conn_sec
         # checked like cfg.allow (the manager adds Docker's gateway here when the ports are published on loopback)
         self.extra_allowed = list(extra_allowed or [])
         self.budget = budget if budget is not None else ConnBudget()
         self.recent = recent if recent is not None else RecentRing()
-        self.on_result = on_result
         self.peer_of = peer_of or _peername
         self.state = "off"                     # listening | error | off
         self.reason: str | None = None         # port_in_use | bind_failed (state error)
@@ -338,12 +348,14 @@ class ListenerServer:
         except (ConnectionError, OSError):
             pass
 
-    async def _send(self, writer: asyncio.StreamWriter, type: str, data: dict | None = None) -> None:
+    async def _send(self, writer: asyncio.StreamWriter, type: str, data: dict | None = None,
+                    payload: bytes = b"") -> None:
         """One event, delivered within `idle_sec` (else TimeoutError: the connection is dropped)."""
-        await asyncio.wait_for(write_event(writer, type, data), self.idle_sec)
+        await asyncio.wait_for(write_event(writer, type, data, payload), self.idle_sec)
 
-    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, peer: str) -> None:
-        req = _Request()
+    async def _events(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, peer: str):
+        """The connection's events until EOF, idle timeout, the lifetime cap or a bad frame (answered with
+        `error{code}`). The caller returns when this ends; the connection is then closed."""
         deadline = time.monotonic() + self.max_conn_sec
         while True:
             left = deadline - time.monotonic()
@@ -357,39 +369,14 @@ class ListenerServer:
                     self._lifetime_closed(peer)
                 return
             except FrameError as e:
-                await self._send(writer, "error", error_data(e.code))
+                await self._send(writer, "error", error_data(e.code, kind=self.kind))
                 return
             if ev is None:
                 return
-            if ev.type == "describe":
-                await self._send(writer, "info", self._info())
-            elif ev.type == "ping":
-                await self._send(writer, "pong", pong_data(ev.data.get("text")))
-            elif ev.type == "transcribe":
-                req = _Request(hint=hint_language(ev.data.get("language")))
-            elif ev.type == "audio-start":
-                req.fmt, req.audio, req.extra, req.started = _format(ev.data), bytearray(), 0, time.monotonic()
-                if req.fmt is None:
-                    await self._send(writer, "error", error_data("bad_format"))
-                    return
-            elif ev.type == "audio-chunk":
-                if req.fmt is None:                          # no audio-start: the first chunk sets the format
-                    req.fmt, req.started = _format(ev.data), time.monotonic()
-                if req.fmt is None or not _same_format(req.fmt, ev.data):
-                    await self._send(writer, "error", error_data("bad_format"))
-                    return
-                room = req.fmt.max_bytes - len(req.audio)    # past 30 s the stream is cut, not refused
-                if room > 0:
-                    req.audio += ev.payload[:room]
-                req.extra += max(0, len(ev.payload) - max(room, 0))
-                if req.extra > 2 * req.fmt.max_bytes or \
-                        time.monotonic() - (req.started or time.monotonic()) > self.max_stream_sec:
-                    await self._finish(writer, peer, req)    # no audio-stop coming: answer the first 30 s, close
-                    return
-            elif ev.type == "audio-stop":
-                await self._finish(writer, peer, req)
-                req = _Request()
-            # anything else (select-program, transcript-*, ...) is ignored
+            yield ev
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, peer: str) -> None:
+        raise NotImplementedError
 
     def _lifetime_closed(self, peer: str | None) -> None:
         """The connection reached max_conn_sec (e.g. a peer keeping it open with pings): counted, logged per peer
@@ -399,6 +386,52 @@ class ListenerServer:
         if suppressed is not None:
             log.info("wyoming close listener=%s peer=%s reason=lifetime suppressed=%d", self.cfg.id, peer,
                      suppressed)
+
+
+class SttListenerServer(BaseListenerServer):
+    """A speech-to-text listener: audio in, `transcript` out (MW1)."""
+
+    kind = "stt"
+
+    def __init__(self, cfg: ListenerConfig, engine: Engine, *, on_result: OnResult | None = None,
+                 max_stream_sec: float = MAX_STREAM_SEC, **kw):
+        super().__init__(cfg, engine, **kw)
+        self.on_result = on_result
+        self.max_stream_sec = max_stream_sec
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, peer: str) -> None:
+        req = _Request()
+        async with aclosing(self._events(reader, writer, peer)) as events:
+            async for ev in events:
+                if ev.type == "describe":
+                    await self._send(writer, "info", self._info())
+                elif ev.type == "ping":
+                    await self._send(writer, "pong", pong_data(ev.data.get("text")))
+                elif ev.type == "transcribe":
+                    req = _Request(hint=hint_language(ev.data.get("language")))
+                elif ev.type == "audio-start":
+                    req.fmt, req.audio, req.extra, req.started = _format(ev.data), bytearray(), 0, time.monotonic()
+                    if req.fmt is None:
+                        await self._send(writer, "error", error_data("bad_format"))
+                        return
+                elif ev.type == "audio-chunk":
+                    if req.fmt is None:                          # no audio-start: the first chunk sets the format
+                        req.fmt, req.started = _format(ev.data), time.monotonic()
+                    if req.fmt is None or not _same_format(req.fmt, ev.data):
+                        await self._send(writer, "error", error_data("bad_format"))
+                        return
+                    room = req.fmt.max_bytes - len(req.audio)    # past 30 s the stream is cut, not refused
+                    if room > 0:
+                        req.audio += ev.payload[:room]
+                    req.extra += max(0, len(ev.payload) - max(room, 0))
+                    if req.extra > 2 * req.fmt.max_bytes or \
+                            time.monotonic() - (req.started or time.monotonic()) > self.max_stream_sec:
+                        await self._finish(writer, peer, req)    # no audio-stop coming: answer the first 30 s, close
+                        return
+                elif ev.type == "audio-stop":
+                    await self._finish(writer, peer, req)
+                    req = _Request()
+                # anything else (select-program, transcript-*, ...) is ignored
 
     async def _finish(self, writer: asyncio.StreamWriter, peer: str, req: _Request) -> None:
         at, t0 = datetime.now(timezone.utc), time.monotonic()
@@ -479,6 +512,10 @@ def _same_format(fmt: AudioFormat, data: dict) -> bool:
     return all(k not in data or data[k] == getattr(fmt, k) for k in ("rate", "width", "channels"))
 
 
-__all__ = ["ListenerConfig", "ListenerServer", "ConnBudget", "RecentRing", "UtteranceRecord", "OnResult",
+# MW1/MW2 name: the STT server
+ListenerServer = SttListenerServer
+
+
+__all__ = ["ListenerConfig", "BaseListenerServer", "SttListenerServer", "ListenerServer", "ConnBudget", "RecentRing", "UtteranceRecord", "OnResult",
            "peer_allowed", "hint_language", "MAX_CONN_SEC", "IDLE_SEC", "MAX_CONN_PER_LISTENER", "MAX_CONN_TOTAL",
            "RECENT_MAX"]

@@ -246,9 +246,9 @@ Same routes under both prefixes: `/v1` (OpenAI layout) and `/openai/v1` (Groq la
   - `verbose_json` → `{task:"transcribe", language, duration, text, segments:[{id, seek, start, end, text, tokens:[], temperature, avg_logprob, compression_ratio, no_speech_prob}]}` (unknown numbers are 0)
 - `POST …/audio/translations` (P8; reworked by the owner, 29 Oct, final — Whisper's own translation was not accurate): speech in any language comes out as **English** text. Same multipart fields as transcriptions (`file`, `model`, `language`, `prompt`, `response_format`, `temperature`), same response formats. `language` is the *source* language; omitted/unknown **and `en`** mean auto-detect for a translation (a client whose default is English must still get an Arabic take translated). It is **not** Whisper's translate task first:
   1. Whisper **transcribes** the take in the spoken language — an ordinary transcription job (requested model or `final_model`, Turbo included; Arabic lead-in as usual).
-  2. Detected **English** → that text is the answer; note `"already English"` (no text model, no Large-v3).
+  2. Detected **English** → that text is the answer; note `"already English"` (no text model, no Large-v3) — **unless** the text is positive evidence of Arabic (BUG-1, laptop 30 Oct: Turbo and Large-v3 both detected a short Arabic clip as `en` p=1.00 and wrote Latin transliteration): mostly Arabic script, or Arabizi with at least one **strong** mark — a strong word (*ana, bidi, yalla, habibi, inshallah, bukra, tastati, mish*; Sudanese/Gulf *shinu, zol, dayir, kwayis, lissa, hassa, gaed, jaa, shlonak, zain, abi/abgha, agdar, baachir, wesh, keef, halak, halla, alheen* …), a `2/3/5/7/9` letter inside a word of ≥ 4 letters (*ma3a, sa3idni*; never *b2b, w3c, p2p, mp3, w3schools*) or a lower-case `al-/el-/il-` prefix — with the total (weak words *wa, fi, la, ma, al, min, mesh, bait…* count half) beating the distinct English function words (never *a, an, in, i*). **Trade-off (round 3):** a capitalised word that does not start a sentence is a proper noun and counts for nothing, so an ambiguous name ("Call Ana", "Play Habibi", "Souq Waqif", "Ali Al-Amin") is taken as English — a cheap pass-through — at the cost of missing an Arabizi take that Whisper capitalised mid-sentence. A terse English command ("Open Spotify") stays a pass-through. A distrusted take goes to step 3; if the text model hands the Latin text back unchanged **and** the evidence was weak (≤ 1 strong word, no digit letter, no `al-` prefix) it is `"already English"` after all, otherwise the echo is refused; its Large-v3 backup runs with the source fixed to **`ar`** (auto-detect would say `en` again).
   3. Otherwise the **System → Wording text model** translates the transcript into English: the `/v1/text/translate` prompt (target `en`, vocabulary line) inside `gpu_share.for_text(task="translate")` — the #54 residency and GPU sharing exactly as clean-up. **Never a cloud source** (D3: dictation never leaves the machine). Deadline: **30 s + 0.05 s per transcript character, at most 90 s**, so a long Arabic take is not pushed onto Whisper; on a timeout the call is cancelled and its scope closes (our LM Studio instance is unloaded). Note `"transcribed, then translated by <model>"`.
-  4. Text model off / cloud / not ready, an error or crash, the deadline, or an answer the guards refuse (empty or preamble only, the source echoed back, the dictionary echoed, more than half the words not Latin-script or more than half Arabic-script — names may stay in Arabic — or more than 4× + 80 characters longer) → **Whisper Large-v3** translates the same audio in a hidden child job (`parent_id` = the take, source `translate`, the take's own `created_at` so it runs next, language fixed to the detected ar/en). Its answer must pass the language guard too. Note `"translated by Whisper large-v3 (text model unavailable)"`.
+  4. Text model off / cloud / not ready, an error or crash, the deadline, or an answer the guards refuse (empty or preamble only, the source echoed back, the dictionary echoed, more than half the words not Latin-script or more than half Arabic-script — names may stay in Arabic — or more than 4× + 80 characters longer) → **Whisper Large-v3** translates the same audio in a hidden child job (`parent_id` = the take, source `translate`, the take's own `created_at` so it runs next, language fixed to the detected ar/en — `ar` for a step-2 `en` take that didn't read as English). Its answer must pass the language guard too; when the filler/hallucination filters left nothing of it (a short take whose whole translation is "Thank you."), the filtered text is the answer, and an empty answer is `200` with empty text — never a `502`. Note `"translated by Whisper large-v3 (text model unavailable)"`. BUG-2 (laptop, 30 Oct): when LM Studio **refuses to load the model for memory** (e.g. `model_load_failed … failed to allocate buffer for kv cache` on an 8 GB card), the app releases Whisper on the worker (GPU sharing Smart/Always; never Off or worker `none`; never while it transcribes) and tries the load once more — even when the worker and LM Studio URLs don't prove one machine; it remembers per domain whether that helped (see docs/GPU-SHARING-PLAN.md §3.1). The GPU event has `retry: true`. Any refused load that still stands (or a non-memory one, e.g. model not found, which frees nothing) names the reason, without addresses: `"text model couldn't load: <LM Studio's reason> — translated by Whisper large-v3"`.
   - **History:** one take = one row. The take's job ends as `task: "translate"`; its segments are the English that was pasted (the text-model answer is one segment over the take), `JobDetail.source_text` keeps the transcript as spoken, `model_note` says which path served it, and `model` is the model that produced the English text (Large-v3 for the backup). The child is removed once its result is copied. A failed translation (any error below, or the request going away) removes the take's row and any child — the client keeps its audio for Retry. With audio retention 0 the take's audio is held until the flow ends, then removed.
   - **Answer:** `json` → `{text, served_by_note}`; `verbose_json` → `{task:"translate", …, served_by_note}`; `text`/`srt`/`vtt` carry only the text. No transcript or translation is logged (reasons, languages and lengths only).
   - **Errors** (OpenAI shape, `error.code`): `409 model_not_installed` — "Translating into English needs large-v3 (large-v3-turbo can't translate), and it isn't downloaded on <worker>; download Large-v3 in System → Workers & models" (never Turbo's translate task, which answers in the original language); `409 model_not_switchable` — the backup is needed but the worker is a plain OpenAI-compatible server that serves its own model (pick a local text model); `409 audio_gone` — the take's audio vanished; `502 not_english` — "Couldn't translate — Whisper's translation isn't English"; `504 timeout` — "translation still running"; `500` with the backup job's status as the code when it failed; plus the transcription's own errors (413, 415, 422, 503, 507).
@@ -1371,7 +1371,7 @@ documents follow the Original/Cleaned switch).
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
 | GET | `/api/textmodel` | | `TextModelState` — the saved choice, `ready`/`reason`, the four sources, the `builtin` block. No request |
-| PUT | `/api/textmodel` | partial `{source?, base_url?, model?, provider_id?, cloud_allowed?, cleanup_auto?, builtin_model?, unload_whisper?, builtin_n_ctx?}` | `TextModelState` (saves on change, no Save button). 422 a bad source/URL/model/provider, a non-bool `cloud_allowed`/`cleanup_auto`/`unload_whisper`, a non-string `builtin_model`, a `builtin_model` longer than 64 characters or one this worker does not publish (when it publishes a block), a `builtin_n_ctx` that is not a whole number or is outside 8192–65536 (`n_ctx must be between 8192 and 65536 tokens, in steps of 256`); for `builtin_n_ctx` the **worker's** status: 409 busy, 507 not enough VRAM (with its numbers), 502 an unexpected failure — and then nothing was saved. A `builtin_model` the worker lists but this card cannot run is **saved** (200, with the row's `disabled_reason`), never a 409 |
+| PUT | `/api/textmodel` | partial `{source?, base_url?, model?, provider_id?, cloud_allowed?, cleanup_auto?, builtin_model?, unload_whisper?, builtin_n_ctx?, lmstudio_token?}` | `TextModelState` (saves on change, no Save button). 422 a bad source/URL/model/provider, a non-bool `cloud_allowed`/`cleanup_auto`/`unload_whisper`, a non-string `builtin_model`, a `builtin_model` longer than 64 characters or one this worker does not publish (when it publishes a block), a `builtin_n_ctx` that is not a whole number or is outside 8192–65536 (`n_ctx must be between 8192 and 65536 tokens, in steps of 256`); for `builtin_n_ctx` the **worker's** status: 409 busy, 507 not enough VRAM (with its numbers), 502 an unexpected failure — and then nothing was saved. A `builtin_model` the worker lists but this card cannot run is **saved** (200, with the row's `disabled_reason`), never a 409 |
 | GET | `/api/textmodel/models?source=lmstudio\|ollama\|builtin\|cloud` | `refresh=1` | `TextModelProbe` (detection + model list). 422 unknown source; 409 for cloud without a key |
 | POST | `/api/textmodel/test` | optional `{confirm_cloud?: true, source?: "lmstudio"\|"ollama"\|"builtin"\|"cloud", model?, provider_id?}` | `{ok, source, model, sec, error}` — a failed test is a result (200), not an HTTP error; 409 when the cloud is off **or** `confirm_cloud` is missing for a cloud test; 422 an unknown `source`, `provider_id`, `model` or a source that makes no sense. `source`/`model`/`provider_id` test one picker row **without saving it** (#46c); `source="builtin"` → the worker's `POST /text/generate` (a tiny prompt) |
 | POST | `/api/textmodel/builtin/download` | `{model?: "<registry key>"}` — `3.5-2b`, `3.5-4b`, `3.5-9b`, `3.8-4b`, `3.8-9b`, or a custom model's id (max 64 chars; absent = the saved choice) | **202** `TextModelState`. 422 a key this worker does not publish; 409 the worker's refusal — another download is running, or this card is below the row's own `min_total_mb` (`qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB.`) |
@@ -1493,7 +1493,11 @@ interface CustomModels {          // #49: the worker's custom-model budget; neve
 interface TextModelProbe {
   source: string; available: boolean; running: boolean;
   models: { id: string; name: string; context_tokens: number | null; loaded: boolean | null;
+            size_bytes: number | null;   // #61c: local sources; LM Studio's from its /api/v1/models rows (null = unknown)
+            context_source?: "loaded" | "max";   // #61c, lmstudio: the loaded instance's context, or the model's maximum
             key?: string; installed?: boolean }[];   // key/installed only for source=builtin (#44)
+  // #61c (lmstudio): `loaded`, `size_bytes` and a missing `context_tokens` are completed from the same one
+  // /api/v1/models read the residency check makes (no extra request); a new saved choice drops the 60 s cache.
   detail: string | null;        // "No answer from host.docker.internal:1234 — is the local server on?",
                                 // or "<host> is running, but <url>/models answered 404 — check the Base URL…"
                                 // when the server answers at its root but not at /v1/models (models: [])
@@ -2023,6 +2027,29 @@ field for field. Nothing in this half fetches anything.
   delete with no `model` (or one over 64 characters). A malformed request is always a 422, even on a worker
   with no custom support (the capability check comes after validation).
 
+### Optional LM Studio token (#56n4, built 2026-10-30)
+
+One write-only token for an LM Studio with "Require authentication" on (LM Studio → Developer → Server Settings),
+shared by Wording, Clean up, GPU sharing and (later) the conversation proxy.
+
+- **Write:** `PUT /api/textmodel {lmstudio_token}` — one header-safe word (printable ASCII, no spaces, ≤ 512
+  characters); `""` or `null` clears it. Anything else is `422` with a fixed sentence (`The LM Studio token must be one
+  word of letters, digits and symbols (no spaces), at most 512 characters.`) — the value is never echoed, not even by
+  FastAPI's own validation (the field has no pydantic bound for that reason). Saving drops the cached LM Studio probe.
+- **Read:** `GET`/`PUT /api/textmodel` answer only `lmstudio_token_set: bool`. No route, log line or error sentence
+  ever carries the value; it lives in the `settings` table (`lmstudio_token`), read by key only, like the provider keys.
+- **Use:** when saved it is sent as `Authorization: Bearer <token>` on every LM Studio call — the OpenAI-compatible
+  `/v1` (`/models`, `/chat/completions`, instead of the fixed `lm-studio` key) and LM Studio's own `/api/v1`
+  (`models`, `load`, `unload`, which had no header before). GPU sharing's client reads the same setting
+  (`lmstudio.set_token_source`). Not saved = exactly the old behaviour.
+- **401/403:** `GET /api/textmodel/models?source=lmstudio` answers `running: true, models: []` plus `auth: "refused"`
+  (a token is saved) or `"required"` (none is) and `detail` = `LM Studio refused the token — check it in LM Studio →
+  Developer → Server Settings.` / `LM Studio requires authentication — add its token in System → Wording (LM Studio
+  token). …`; `residency` gains the same `auth` and `supported: null` (never "too old"). A chat call that is refused
+  is `502 "<host> returned 401: the server refused the request — check the LM Studio token in System → Wording."`
+  (LM Studio's own text is not repeated). `GET /api/gpu-share/lmstudio` answers `502 lmstudio_unreachable` with the
+  same sentence. The card shows the field red and the badge `Token refused` / `Needs a token` in red.
+
 ## Line editing + suggestions (P3.8 S6, backend built 2026-10-23; UI = design changes 39/40)
 One transcript line can be corrected in place. **Only a finished job's original transcript is editable**:
 timestamps, speaker and marks never move; the stored text does, so exports, Copy, documents and the word
@@ -2274,7 +2301,7 @@ first (`/audio/transcriptions`) and send the transcript here; on any failure the
 - **Auth** is `/v1/text/translate`'s: the password middleware plus the `API_KEY` check (`401 invalid_api_key`).
   Nothing is logged or stored: not the text, not the reply.
 
-## GPU sharing (shared base) (GS-1, built 2026-10-29; UI = design #58e, not built)
+## GPU sharing (shared base) (GS-1, built 2026-10-29; UI = design #58e, built as GS-7 2026-10-30, not deployed)
 
 One app-side base (`gpu_share.py`) decides, from live memory numbers, whether the next text task fits next to what
 is resident, and what may be unloaded if not. Plan: `docs/GPU-SHARING-PLAN.md` §3. Behind the access password; the
@@ -2335,6 +2362,275 @@ two writes also refuse a cross-site browser request (`403`, `check_origin`). Ope
   CUDA context, the pre-flight's own figure; native: weights + 300 MB with `need_mb_estimated: true`) and
   `models[].last_load_ms` (the last load in this process, else `null`); the native `POST /unload` also answers
   `freed_mb` and takes `{"model": id}` to release one model.
+
+## Home Assistant (Wyoming) listeners (P10 MW2, built 2026-10-30; UI = design #56/#60, not built)
+
+Listeners are stored rows (`wyoming_listeners`) served by the app process, one TCP port each (protocol: MW1,
+`wyoming_server.py`). One table holds speech-to-text (`type: "stt"`, engine `whisper`) and text-to-speech
+(`type: "tts"`, engines `paradee` | `lfm3`) rows; since MT a `tts` row binds and speaks (see "Text-to-speech"
+below); a row whose engine has no factory would show `state: "error"`, `reason: "engine_unavailable"`. Plan: `docs/WYOMING-PLAN.md` §3.3–3.6, §5, §6.
+Behind the access password; every write also refuses a cross-site browser request (`403`, `check_origin`).
+Errors: `{error, detail, code, field?}` (`field` names the input; absent for `too_many_listeners`). Unknown body
+fields and non-boolean flags are `422` from request validation (no `code`). **Nulls:** on POST and PATCH an
+explicit `null` for `enabled`, `allow_any`, `keep_in_history`, `vocabulary`, `allow`, `type`, `name`, `port`,
+`language` or `engine` is ignored (the same as leaving the field out: the default on POST, unchanged on PATCH).
+`null` stays meaningful for `worker_id` (the default worker), `model` (the default model), `voice` and
+`fallback_model`.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/api/wyoming` | — | `Overview` |
+| POST | `/api/wyoming/listeners` | `ListenerBody` (`name`, `port` required) | `201 ListenerInfo` (started when enabled) · `422` |
+| GET | `/api/wyoming/listeners/{id}` | — | `ListenerInfo` · `404 not_found` |
+| PATCH | `/api/wyoming/listeners/{id}` | any `ListenerBody` fields | `ListenerInfo` (only this listener restarts) · `404` · `422` |
+| DELETE | `/api/wyoming/listeners/{id}` | — | `204` (stopped, port freed, its Last requests forgotten) · `404` |
+| POST | `/api/wyoming/listeners/{id}/start` | — | `ListenerInfo` (`enabled` saved as true; also retries a port that was in use) · `404` · `422` (e.g. the port left a changed `WYOMING_PORTS`) |
+| POST | `/api/wyoming/listeners/{id}/stop` | — | `ListenerInfo` (`enabled` saved as false; never fails) · `404` |
+| POST | `/api/wyoming/listeners/{id}/test` | — | stt `{info_ok, languages, transcript_ok, latency_ms, error}` · tts `TtsTest` (MT) · `404` · `409 not_listening` / `409 engine_unavailable` |
+| GET | `/api/wyoming/listeners/{id}/test.wav` | — | MT: the last tts Test's audio (`audio/wav`, memory only) · `404 not_found` |
+
+- **`Overview`** `{bind, ports: {from, to}, published, peer_visible, platform: darwin|linux|unknown, warnings[],
+  limits: {max_listeners, max_conn, max_conn_total, idle_sec, max_conn_sec, max_utterance_sec}, reserved_ports[],
+  presets[], listeners: ListenerInfo[]}`. `bind`/`ports` are `WYOMING_BIND`/`WYOMING_PORTS` (read-only; a bad
+  range falls back to `10310-10319` with a log warning and the `bad_port_range` warning). `published` =
+  `WYOMING_PUBLISHED=1`, which `deploy/compose.wyoming.yml` sets through `environment` together with the very
+  `WYOMING_BIND` / `WYOMING_PORTS` it publishes (compose reads the shell first, then `.env`), so the app and the
+  publish always agree. `peer_visible` is true only on Linux: false on a Mac (Docker Desktop shows LAN callers as
+  its gateway) and when the platform is `unknown`.
+- **`warnings`**: `mac_peer_hidden` (platform darwin) · `peer_unknown` (platform unknown: whether callers' real
+  addresses are visible is not known) · `bad_port_range` (`WYOMING_PORTS` is set but invalid: the app uses
+  `10310-10319` while compose publishes the raw value; fix `.env`) · `not_published` (an enabled listener but the
+  override is not enabled) · `lan_open:<id>` (LAN bind + `allow_any`) · `needs_allowlist:<id>` (LAN bind, empty
+  allowlist, no `allow_any`).
+- **`presets`** `[{key, type, name, port, language, engine, model, voice, available}]`: `assist_en` stt :10310 en
+  Whisper `turbo` · `assist_ar` stt :10312 ar Whisper `large-v3` · `speak_en` tts :10314 en `paradee` voice
+  `af_heart` (model `paradee-8m-v1.2`) · `speak_ar` tts :10316 ar `lfm3` voice `ar_female` (model
+  `lfm3-audio-2b-q8`). `available` = the engine exists in this build (all four since MT). Nothing is seeded; a preset is just a filled-in POST.
+- **`ListenerBody`** `{type?, name?, enabled?, port?, language?, engine?, model?, worker_id?, fallback_model?,
+  voice?, allow?, allow_any?, keep_in_history?, vocabulary?}`. Create defaults: `type stt`, `enabled true`,
+  `language en`, stt `engine whisper` + `model turbo` + `vocabulary true`; tts `vocabulary false`;
+  `keep_in_history false`, `allow []`, `allow_any false`.
+- **`ListenerInfo`** = the row `{id, type, name, enabled, port, language, engine, model, worker_id,
+  fallback_model, voice, allow, allow_any, keep_in_history, vocabulary, created_at, updated_at}` plus `state`
+  (`listening` | `off` | `error`), `reason` (`engine_unavailable` | `needs_allowlist` | `port_in_use` |
+  `bind_failed` | null), `info_languages` (what `info` advertises: `["en"]`, `["ar"]`, auto `["ar","en"]`),
+  `connections`, `denied`, `last_denied {at, peer}`, `refused_cap`, `closed_lifetime` and `recent[]`. Counters
+  and `recent` are memory only and survive an edit/restart of the listener (not an app restart or a delete).
+- **`recent`** (≤ 20, newest first): `{at, peer, audio_sec, language, engine, model, worker, fallback_from,
+  latency_ms, outcome: ok|silent|offline|busy|model_missing|timeout|error|bad_format, chars, heard, gpu}`.
+  `heard` is the recognised text (owner decision 14 / #56i) — **memory only, never logged, never stored** except
+  in History below; `chars` its length. `gpu` is null until MW4. Denied and capped connections are counted, not
+  listed.
+- **Validation** (`422`, first problem wins, `code` · `field`): `bad_type` · `type` (stt|tts) · `type_immutable`
+  · `type` (PATCH) · `bad_name` · `name` (1–40 after trimming) · `name_taken` · `name` (ignores case) ·
+  `port_out_of_range` · `port` (inside `WYOMING_PORTS`) · `port_reserved` · `port` (9000, 9001, 10200, 10201,
+  10320, 10400, 1234, `APP_HOST_PORT`) · `port_taken` · `port` (disabled rows count) · `bad_engine` · `engine`
+  (stt `whisper`; tts `paradee` | `lfm3`) · `bad_language` · `language` (stt en|ar|auto; tts: `paradee` en,
+  `lfm3` ar — the create default) · `bad_model` · `model` (stt `turbo` | `large-v3`, aliases accepted; tts: null
+  or the engine's model id, which the store always sets) ·
+  `unknown_worker` · `worker_id` (null = the default worker) · `not_applicable` · `fallback_model` (no engine
+  has one yet) / `voice` (stt) · `bad_voice` · `voice` (`^[a-z0-9_-]{1,40}$` and one of the engine's voices;
+  null = its default; changing `engine` resets `model` and, unless sent, `voice`) · `not_for_tts` ·
+  `keep_in_history` / `vocabulary` · `bad_allow` · `allow` (≤ 32 IPs/CIDRs; stored normalised and de-duplicated)
+  · `bad_value` · flag (not a boolean) · `too_many_listeners` (`WYOMING_MAX_LISTENERS`, stt + tts).
+- **Exposure.** Loopback is always allowed (the self-test). With a LAN `WYOMING_BIND`, a listener with an empty
+  allowlist and no `allow_any` does not start (`needs_allowlist`). With a loopback bind the container's default
+  gateway is trusted too. Measured on Docker Desktop 29.9.2 (2026-10-30): host clients (`127.0.0.1:<port>`) and
+  `host.docker.internal` callers arrive through the publish as that gateway (e.g. `172.17.0.1` or the compose
+  network's gateway) and are allowed; a container on the same bridge dialling the app's IP directly is denied.
+  Never with a LAN bind: on a Mac a LAN peer such as Home Assistant also arrives as the gateway, so a per-IP
+  allowlist cannot admit it by its own address — only `allow_any` would (the `mac_peer_hidden` caveat). On Linux
+  the real peer address is seen and the allowlist works.
+  Caps: `WYOMING_MAX_CONN` per listener, `WYOMING_MAX_CONN_TOTAL` shared, `WYOMING_IDLE_SEC` idle,
+  `WYOMING_MAX_CONN_SEC` lifetime (a peer that keeps a connection open with pings is closed and counted in
+  `closed_lifetime`).
+- **`/test`** connects to `127.0.0.1:<port>` from inside the app, sends `describe` and one second of silence.
+  Silence never reaches a worker (the engine's silence gate), so it checks the listener, not the model; the
+  request shows up in `recent` as `silent` from `127.0.0.1`. `error`: `timeout` | `connect_failed` | an `error`
+  event's code.
+- **History** (`keep_in_history: true`, stt only, off by default): each recognised, non-empty utterance becomes a
+  finished job — `source: "homeassistant"`, `filename: "Home Assistant · <name> · HH:MM:SS"` (container local
+  time), `status done`, one segment `[0, audio_sec]`, `language_req` = the listener's, `language_source` `chosen`
+  (en/ar) or `detected` (auto), the audio kept as `uploads/<job-id>.wav` (16 kHz mono 16-bit; retention and replay
+  work as for any job). It is sent on `/api/events` and indexed for search; no completion hook runs (no automatic
+  clean-up, no variants). Silent and failed requests are never stored. These jobs count in `today` but never in
+  Throughput (`throughput.median_speed_x`, `speed_series`, the queue's speed estimate).
+- **Env** (`.env.example`; changing them needs `docker compose up -d app`): `WYOMING_BIND` (127.0.0.1),
+  `WYOMING_PORTS` (10310-10319), `WYOMING_MAX_LISTENERS` (8), `WYOMING_MAX_CONN` (4), `WYOMING_MAX_CONN_TOTAL`
+  (16), `WYOMING_IDLE_SEC` (30), `WYOMING_MAX_CONN_SEC` (300). A bad number falls back to its default with a log
+  warning. The range is published only by `deploy/compose.wyoming.yml`
+  (`COMPOSE_FILE=docker-compose.yml:deploy/compose.wyoming.yml`), which also sets `WYOMING_PUBLISHED=1` and passes
+  `WYOMING_BIND` / `WYOMING_PORTS` to the container; `docker-compose.yml` and the `:9000` binding are unchanged.
+  The override covers `app` and `app-dev`, so `make dev` (which stops `app` first) publishes the same range.
+
+## Text-to-speech (P10 stage MT, built 2026-10-30; UI = design #60, not built)
+
+English = **Paradee** v1.2 (8.46 MB, Apache-2.0, CPU) in the always-on companion container `tts-paradee`; Arabic =
+**LFM3-Audio 2B Q8_0** (LFM Open License v1.0, GPU ~3.3 GB) in the CUDA worker's `llama-server` child. Every model is
+downloaded by the system itself (pinned revision + sha256). Audio everywhere is PCM s16le, 24 kHz, mono. **The text
+to speak is never logged, stored or echoed**: logs, Last requests and errors carry lengths, parts, voice and timings.
+
+### Wyoming TTS listeners (`type: "tts"`, `wyoming_tts.py`)
+- Same table, ports, allowlist, caps, idle and lifetime rules as speech-to-text (one `BaseListenerServer`); the
+  shared connection budget counts both kinds. A row's `model` is its engine's (`paradee-8m-v1.2` |
+  `lfm3-audio-2b-q8`), its `voice` one of the engine's voices (default when null).
+- `describe` → `info` with `asr: []` and one `tts` program: `{name: <listener name>, attribution{name,url},
+  installed: true, description, version, voices[{name, attribution, installed: true, description, version,
+  languages}], supports_synthesize_streaming: false}` — every TtsProgram/TtsVoice field (wyoming ≥ 1.10, or Home
+  Assistant finds zero voices). Paradee voices: `af_heart` "American English — female" (default) · `am_puck`
+  "American English — male" · `bm_fable` "British English — male" · `bf_isabella` "British English — female",
+  languages `["en"]`, version `1.2`. LFM3: `ar_female` "Arabic — female" (default) · `ar_male` "Arabic — male",
+  `["ar"]`.
+- `synthesize {text, voice{name}}` → `audio-start {rate 24000, width 2, channels 1}` (sent with the first audio
+  bytes) · `audio-chunk` (≤ 4096 bytes each) · `audio-stop`. Voice: Home Assistant's name wins when it is one of the
+  engine's; none → the listener's default; unknown → the default, and Last requests keeps the asked name (≤ 40
+  chars). The text is split into parts (sentence ends `. ! ? … ؟` and new lines, then `، , ; ؛`, then spaces; Paradee
+  ≤ 350 chars, LFM3 ≤ 300; at most 40 parts — text that needs more is refused `text_too_long`, never cut), spoken
+  one after another. Empty text → `audio-start` + `audio-stop`. More than `TTS_MAX_CHARS` (5000) →
+  `error{text_too_long}` (refused, never cut). An engine error before any audio → `error{code}` (`offline` · `busy`
+  · `model_missing` · `timeout` · `no_vram` · `engine_unavailable` · `error`, speech wording) **and the connection is
+  closed** (Home Assistant's TTS client may ignore the error event and wait for `audio-stop` or EOF; the same for
+  `text_too_long` and `bad_event`); after audio started → `audio-stop`, outcome `partial`, and the connection stays
+  open. `synthesize-start/-chunk/-stop` are ignored (a streaming client also sends `synthesize`). `ping` → `pong`.
+- **Waits:** a request's first part may take `TTS_FIRST_BYTE_SEC` (75 s) for its first audio — a cold LFM3 load on
+  the worker takes up to its 60 s ready timeout before any byte; every next block (and every later part) must come
+  within `TTS_ENGINE_TIMEOUT_SEC` (20 s), else `timeout`. LFM3 asks the worker for the long first-byte wait only
+  while the worker's `/health` `tts` block does not say `loaded`.
+- **Lifetime cap:** the connection's `max_conn_sec` (300 s) is checked **between events**, so it never cuts a
+  `synthesize` in the middle: one long request is bounded by the per-part waits instead (first byte ≤ 75 s, then
+  ≤ 20 s per block, ≤ 40 parts). The next event after the cap closes the connection.
+- A listener whose model is not downloaded still listens: `describe` lists its voices, `synthesize` answers
+  `error{model_missing}`, and `engine_state` says so.
+- **`ListenerInfo`** (both kinds) gains `engine_state`: tts `{ready, reason: model_missing | offline |
+  not_supported | loading | null}`, stt `null`. **`recent`** for a tts row: `{at, peer, chars, voice, voice_source:
+  default|ha|unknown, requested_voice (only when unknown), parts, audio_sec, gen_ms, first_audio_ms, engine,
+  outcome: ok|empty|partial|text_too_long|<error code>, error (partial only)}` — never the text.
+- **`Overview`** gains `engines.tts`: `{paradee: {available, model_present, companion_up, loaded}, lfm3:
+  {available, worker_id, model_present, loaded, vram_mb, reason}}` (`reason`: `model_missing` | `not_supported` |
+  `offline` | null).
+- **`TtsTest`** (`POST …/{id}/test` on a tts row; through the listener's own port, so it proves the port):
+  `{kind: "tts", info_ok, program, voices[], voice, parts, audio_sec, gen_ms, first_audio_ms, ok, error,
+  audio_url}` with the fixed sample sentence of the listener's language and its own voice; `audio_url` =
+  `/api/wyoming/listeners/{id}/test.wav` (memory only, replaced by the next Test). `error`: `timeout`
+  (`TTS_FIRST_BYTE_SEC` + 15 s = 90 s) ·
+  `connect_failed` · `no_answer` · `no_audio` · an `error` event's code.
+- Log line: `wyoming tts done listener= peer= chars= parts= audio_sec= gen_ms= voice= outcome=`.
+
+### Voice models (`/api/tts/*`, `tts_api.py` + `voice_models.py`)
+Behind the access password; writes refuse a cross-site browser (`403`). Errors `{error, detail, code, …}`.
+
+| Method | Path | Returns |
+|---|---|---|
+| GET | `/api/tts/models` | `{models: VoiceModelRow[], sample: {en, ar}}` |
+| POST | `/api/tts/models/{id}/download` | `202 row` started · `200 row` already present (also while the app asks the companion to `/load` freshly verified files, and for LFM3 when the worker answers 200 "already installed") · `409 busy` (another voice download) / `downloading` / `not_supported` ("update the worker") / `refused` (card below 6 GB) · `503 host_offline` · `404 not_found` |
+| POST | `/api/tts/models/{id}/download/cancel` | the row · `409 not_downloading` (also the worker's `409 not_running` for LFM3) · `503 host_offline` |
+| DELETE | `/api/tts/models/{id}[?force=1]` | `200 {removed, stopped: [{id, name}]}` · `409 {code: "model_in_use", listeners: [{id, name}], error: "This will stop Speak EN."}` while an **enabled** listener uses it · `409 downloading` / `loaded` / `busy` · `503` · `404` |
+| POST | `/api/tts/sample` `{model, voice?}` | `audio/wav` (24 kHz mono s16) + `X-Audio-Sec`, `X-Gen-Ms` · `499` (empty; the client left — checked between parts) · `422 unknown_voice` · `409 model_missing` / `not_supported` / `busy` · `503 offline` · `507 no_vram` · `504 timeout` · `502 error` · `404` |
+
+- **`VoiceModelRow`** `{id, engine, label, languages[], runs_on: cpu|gpu, host ("app" | the worker's name | null),
+  size_bytes, vram_mb, licence, licence_url, repo, revision, voices[{name, label, description, languages,
+  default}], state: absent|downloading|present|failed|unavailable, reason, download {status, bytes, total, error,
+  started_at, finished_at} | null, used_by [{id, name, enabled}], engine_state {ready, reason}}` (+ `loaded` on the
+  LFM3 row). `failed` carries the reason, e.g. "Download failed — the file didn't match its checksum."; `unavailable`
+  has `reason` `not_supported` | `host_offline`.
+- **Paradee (location app):** `sahilmahendrakar/Paradee-8M-v1.2` @ `ed2934d4df8a4fd891e29584c5e1104649409765`:
+  `onnx/paradee_int8.onnx` 8,462,119 B sha256 `a6989796…6c97da1`, `config.json` 1,827 B sha256 `002535cf…ec30bcfb`.
+  Downloaded from `https://huggingface.co/<repo>/resolve/<revision>/<file>` into `TTS_MODELS_DIR/<id>/` (the
+  `tts-models` volume) as `.part` with the sha256 computed while writing and a size ceiling; a mismatch deletes the
+  model folder (`failed`); cancel removes the partial files; one download at a time; `*.part` swept at startup; the
+  verified marker `.verified` (`{model_id, revision, verified_at, files[{name, size, sha256}]}`) is written last;
+  then the companion is asked to `/load` it.
+- **LFM3 (location worker):** proxied to the CUDA worker's `/tts/models`, `/tts/download`, `/tts/download/cancel`,
+  `DELETE /tts/model {unload: true}` (see below). The worker = an LFM3 listener's own worker, else the first enabled
+  worker whose `/health` `tts.supported` is true. The Mac's native worker and an old CUDA image → `not_supported`.
+- **Remove while in use** (owner default): without `force` → `409 model_in_use` naming the enabled listeners; with
+  `force=1` those listeners are stopped **and left disabled**, then the model is removed. If the worker then refuses
+  the removal (`409 loaded` / `downloading` / `busy`, `503`), the listeners are re-enabled and restarted as they
+  were and the refusal is the answer. A download's `downloading` state covers only the transfer: once the files are
+  verified the row is `present` (`download.status: done`) even while the companion is still loading them.
+- **Sample:** the client never sends text: the fixed sentence per language (`sample.en` "Hello, I'm your Home
+  Assistant voice. The kitchen light is on." / `sample.ar` "مرحبًا، أنا صوت مساعدك المنزلي. ضوء المطبخ مُضاء.").
+  An in-memory LRU (16) per `(model, revision, voice)`: a repeat costs no engine call. `model` takes the id or the
+  engine name.
+
+### `POST /v1/audio/speech` (also `/openai/v1/audio/speech`)
+`{model: "paradee" | "lfm3" (or the model id), input, voice?, response_format: "wav" (default) | "pcm"}` (other
+OpenAI fields ignored). Same auth as `/v1` (`API_KEY` bearer or the access password). `wav` → `audio/wav` +
+`X-Audio-Sec`, `X-Gen-Ms`; `pcm` → raw s16le 24 kHz mono streamed part by part (`audio/pcm`, `X-Sample-Rate:
+24000`): the first block is awaited before the answer starts, so a failure before any audio is a proper status; a
+later failure ends the stream early. A `wav` answer checks between parts that the client is still connected and
+stops when it is not (`499`, nothing sent; logged `outcome=client_gone`). OpenAI-shaped errors `{error: {message,
+type, param, code}}`: `413 text_too_long` (> `TTS_MAX_CHARS`, or more than 40 parts) · `422 unknown_voice` (the
+message lists the model's voices) · `404 model_not_found` · `400 unsupported_format` / `empty_input` /
+`invalid_input` (input that cannot be encoded as UTF-8, e.g. a lone surrogate `"\ud800"` — checked before any
+engine call) · the engine codes as for the sample. The input is never logged (`tts speech model= voice= chars=
+parts= audio_sec= gen_ms=` only) and never echoed.
+
+**Two different length limits:** the app's `TTS_MAX_CHARS` (5000) caps one whole request (Wyoming `synthesize`,
+`/v1/audio/speech`); the CUDA worker's own `TTS_MAX_CHARS` (600) caps one `/tts/speak` call, i.e. one part. The app
+splits text into parts of ≤ 300 chars for LFM3 (≤ 350 for Paradee, whose companion caps a part at 2000), so the
+worker's limit is never reached by the app; they are separate settings on separate machines.
+
+### Companion `tts-paradee` (`tts/paradee/`, compose network only, no published port)
+python:3.12-slim (misaki 0.9.4 needs < 3.13), uid 1000, read-only root filesystem + an exec tmpfs `/tmp`
+(phonemizer loads libespeak from a temp copy), `cap_drop: ALL`, `no-new-privileges`, `mem_limit: 1536m`, `cpus: 4`,
+`pids_limit: 256`; `tts-models` mounted read-only; `HF_HUB_OFFLINE=1` (never downloads); `PARADEE_THREADS` (4). App
+URL `TTS_PARADEE_URL` (`http://tts-paradee:8080`). Dependencies: `tts/paradee/requirements.lock` = `pip freeze` of
+the built image, installed `--require-hashes --no-deps` (hashes of the sdist, pure wheels and the CPython 3.12
+manylinux x86_64/aarch64 wheels); Paradee itself is a git commit and `en_core_web_sm` a URL + sha256, installed on
+their own (pip cannot hash a VCS requirement).
+
+**Optional to the app.** The service is in the compose profile `tts` and the app's `depends_on` is
+`{condition: service_started, required: false}`, so `docker compose up -d app` (and the redeploy) neither builds nor
+waits for it — `required: false` alone would not do: Compose still builds a missing dependency and fails `up` when
+that build fails. `make up` starts the app first, then runs `make tts-up` (`docker compose --profile tts up -d
+--build tts-paradee`) as a separate step whose failure is only a note; `make down` / `make status` include the
+profile. Without the companion the app runs normally: the Speak EN listener answers `error{offline}`,
+`/api/tts/sample` and `/v1/audio/speech` answer `503 offline`, and `engines.tts.paradee.companion_up` is false.
+
+| Method | Path | Returns |
+|---|---|---|
+| GET | `/health` | `{loaded, loading, model_id, revision, threads, warm_ms, voices[]}` |
+| POST | `/load` `{dir, files: [{name, sha256}]}` | `{loaded, warm_ms, reused}` (re-checks every sha256; warms the American and British G2P). The same files already loaded → no reload, `reused: true`; a load in progress → waits for it, then the same rule · `409 hash_mismatch` · `422 bad_files` (not exactly the pinned set) / `bad_dir` (outside the models root) |
+| POST | `/unload` | `{loaded: false, was_loaded}` |
+| POST | `/synthesize` `{text, voice, speed: 1.0}` | `audio/L16;rate=24000` body + `X-Gen-Ms`, `X-Parts` · `409 not_loaded` · `422 unknown_voice` / `empty_text` / `text_too_long` (> 2000) / `bad_speed` / `bad_request` (validation; never echoes) · `500 synthesis_failed` · `503 busy` (no synthesis slot within 20 s) |
+
+At start it loads the model itself when the app's verified marker is present. Synthesis runs in a thread, at most 2
+at a time; a waiting request gives up after 20 s (`503 busy`) or as soon as its client has disconnected (checked
+every 0.5 s). Logs: uvicorn's access line (method, path, status) and errors by exception type only. The app's
+`ParadeeEngine`: connection refused → `offline`; `409 not_loaded` → one `/load` (when the files are on disk) and one
+retry, else `model_missing`; `503 busy` → `busy`; text that cannot be encoded as UTF-8 → `error` with no call.
+
+### CUDA worker `/tts/*` (summary; full text in `worker/cuda/README.md` "Text-to-speech (stage MT)")
+LFM3-Audio runs in `llama-server` (llama.cpp b11960) as a child of the worker on `127.0.0.1:10480` (never
+published), started on demand; ready = its `/health` 200 within `TTS_READY_TIMEOUT_S` (60 s, else 504).
+- `GET /tts/models` → `{supported, reason, models[{id, label, size_bytes, revision, installed, checksum_checked,
+  vram_mb, loaded, …}], download{status, model_id, bytes, total, error, started_at, finished_at}, runtime{state,
+  model, since, restarts, reason, …}}`.
+- `POST /tts/download {model_id}` → 202 · 200 installed · 400 unknown · 409 `busy` / `refused` (card < 6 GB).
+  `POST /tts/download/cancel` → state · 409 nothing running. `DELETE /tts/model {model_id, unload?}` → 200 · 409
+  `loaded` / `downloading` / `busy` · 404. `POST /tts/load` → 200 · 404 `model_missing` · 503 `not_supported` ·
+  507 `{need_mb, free_mb}` · 502 `child_failed` · 504. `POST /tts/unload` → `{ok, loaded: false, was_loaded}`.
+- `POST /tts/speak {text, voice: male|female, lang, seed?, model_id?}` → streamed `application/octet-stream` PCM
+  (WAV header stripped), `X-Sample-Rate: 24000`; auto-loads; 413 `text_too_long` (> 600) · 422 `unknown_voice` /
+  `unknown_lang` / `empty_text` / `invalid_seed` / `invalid_text` (an unpaired surrogate) · 409 `model_missing` /
+  `busy` · 507 · **502** (also a child that dies inside the WAV header) · 504 · 503.
+- VRAM: a load needs 3300 + 300 MB free; an idle built-in text model is unloaded first, else 507; **Whisper is
+  never evicted for speech**; an **idle** TTS child gives way to a transcription or a clean-up short of VRAM (a
+  sentence being spoken is never cut: the clean-up answers 507). While the child runs every 507 lists it in
+  `holders` as `{"name": "tts:<id>", "mb": 3300}`. Idle unload after `TTS_IDLE_UNLOAD_MIN` (30). `/health` gains
+  `tts {supported, installed, loaded, state, vram_mb}`. **TTS never evicts LM Studio** (owner default): the app
+  maps a 507 to `no_vram` straight away.
+- App mapping (`Lfm3Engine`, `worker_client.py`): voices `ar_female` → `female`, `ar_male` → `male`, `lang: ar`,
+  seed 424242; a 404 without the worker's own code = an older worker → `not_supported` / `engine_unavailable`; a
+  stated `X-Sample-Rate` other than 24000 → `error`. The app closes the worker's stream as soon as its own caller
+  stops (cancel, client gone), not when it is garbage-collected.
+
+### Env (`.env.example`; changing them needs `docker compose up -d app`, `PARADEE_THREADS` needs `make tts-up`)
+`TTS_PARADEE_URL` (`http://tts-paradee:8080`), `TTS_MODELS_DIR` (`/tts-models`), `TTS_MAX_CHARS` (5000),
+`TTS_ENGINE_TIMEOUT_SEC` (20: the longest wait for the next audio block), `TTS_FIRST_BYTE_SEC` (75: the longest
+wait for a request's first audio — a cold LFM3 load; never below the 20 s; a listener's Test allows this + 15 s),
+`PARADEE_THREADS` (4, companion).
 
 ## Clear all history (P8 · S1, built 2026-10-24; UI = design change 43)
 "Start over" in one action: delete every recording, transcript, generated document and both search indexes, so a
@@ -2440,7 +2736,7 @@ paths are validated against fixed allowlists and written from fixed templates.
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | GET | `/api/dictate` | | state of the installed app + the latest installer action (below) |
-| POST | `/api/dictate/actions` | `{action, shortcuts?, autostart?, remove_settings?, mode?}` | `202 {id}`; `403`, `409`, `422`, `503` |
+| POST | `/api/dictate/actions` | `{action, shortcuts?, autostart?, remove_settings?, mode?, pane?}` | `202 {id}`; `403`, `409`, `422`, `503` |
 | GET | `/api/dictate/actions/{id}` | | one action's `{id, action, status, steps, error, log_tail}`; `404` (`GET /api/host/actions/{id}` answers the same) |
 
 ```jsonc
@@ -2742,6 +3038,120 @@ paths are validated against fixed allowlists and written from fixed templates.
   into a command.
 
 
+
+### macOS (P8 G2-S1, built 2026-10-30)
+Same endpoints and request shape; the helper's `host.json` `platform: "darwin"` switches everything below. The
+helper runs **`worker/dictate-install-mac.sh`** (same CLI as the Linux installer; the Linux script is never run on a
+Mac) and the app installed is `~/Applications/Whisper Dictate.app` (`dictate/mac/build.sh` → `dictate/mac/install.sh`).
+
+**Steps and labels** (host.py `MAC_STEPS` / `MAC_LABELS` = host-helper.sh `steps_for` / `label` on Darwin; the card
+renders the labels verbatim):
+
+| action | steps (key → label) |
+|---|---|
+| `enable` | `toolchain` Command Line Tools → `build` Build → `app` Whisper Dictate app → `shortcuts` Shortcuts → `autostart` Launch at login → `start` Start → `permission` Permissions |
+| `turn_off` | `stop` Stop → `shortcuts` → `autostart` |
+| `uninstall` | `stop` → `app` → `shortcuts` → `autostart` → `settings` Settings |
+| `set_shortcuts` | `shortcuts` (no keyboard-access step on a Mac) |
+| `set_autostart` | `autostart` |
+| `open` | `open_app` Open app |
+| `open_settings` | `open` Privacy & Security |
+
+- `toolchain`: passes at once when the installed app is already built from this checkout; otherwise needs the
+  Command Line Tools (`xcode-select -p` holding a real `swiftc`) on Apple silicon, else fails with
+  `Couldn't build Whisper Dictate — the Command Line Tools are not installed — run xcode-select --install in
+  Terminal, then Enable again.` The command is printed, **never run**; `/usr/bin/swiftc` and `/usr/bin/python3`
+  (shims that open the install dialog) are never run.
+- `build` / `app`: **skipped when the installed app's sealed source hash equals the checkout's** (`build.sh
+  --print-hash`), so an Enable never rebuilds/re-signs a current app (TCC grants kept). Before a real build, a
+  **signing pre-check** signs a scratch copy of `/usr/bin/true` with exactly the identity `build.sh` will use
+  (`build.sh --print-sign-id`: `DICTATE_SIGN_ID`, else the login keychain's "Whisper Dictate Local" — the installed
+  app's certificate when several share that name, with a warning in the log) under a 20 s deadline: from the
+  helper's launchd context the keychain may want a one-time "codesign wants to sign using key …" approval (a
+  keychain dialog, not TCC). If that dialog goes unanswered or codesign can't use the key, the step fails with
+  `Couldn't build Whisper Dictate — signing needs a one-time approval (…): run make dictate once in Terminal and
+  choose Always Allow (not Allow — Allow covers a single signature) when macOS asks to use the Whisper Dictate Local
+  key (or Keychain Access → that key's private key → Access Control → add /usr/bin/codesign), then Enable again.`
+  `--print-sign-id` = `-` (no identity, or `DICTATE_SIGN_ID=-`) = no pre-check (build.sh signs ad-hoc and says so).
+  `build.sh` itself then runs with `DICTATE_SIGN_DEADLINE_SEC=60`: its own codesign is stopped after 60 s on an
+  unanswered dialog and the build's last line says `codesign waited 60s for the keychain — … choose Always Allow
+  (not Allow) …` (the step error). Then `build.sh` (output
+  streamed into the action log; a failure names its last line) and `install.sh` (verified, atomic; its `ERROR`
+  becomes the step error). A running copy is **never quit**: the log says `Whisper Dictate is running the previous
+  version (pid N) — quit it from its menu and open it again`. The first Enable seeds `~/.config/whisper-asr/
+  dictate.conf` (0600) from `dictate/mac/dictate.conf.example` with `APP_URL` = the page's address; an existing
+  config is never rewritten.
+- `shortcuts`: **merges** into `~/.local/state/whisper-asr/shortcuts.json` (the app writes it too; the state folder
+  is created 0700). If the file changes while the merge is computed (the app saving), it is merged again (3 tries). Keys it owns:
+  `mode, requested, chords.dictate, chords.translate, hold_available (always true), written_at`; every other
+  top-level key and every other `chords` sub-key is kept. With no pair in the request the file's chords (incl. the
+  #59 single keys `RightMeta`/`Fn`/`RightAlt`) are kept, missing ones become `Ctrl+Alt+D` / `Ctrl+Alt+T`; with
+  no `mode` the file's mode is kept. An unchanged file is not rewritten. `turn_off` keeps the file; `uninstall`
+  removes only `permissions.json` (the shortcuts stay with the settings unless `remove_settings`).
+- `autostart` (Launch at login): writes or removes `~/Library/LaunchAgents/local.whisper-asr.dictate.plist`
+  (`/bin/sh` gate → `exec /usr/bin/open -b local.whisper-asr.dictate`, `RunAtLoad`, `LimitLoadToSessionType Aqua`).
+  The gate reads `LAUNCH_AT_LOGIN` from dictate.conf like the app's ShellConf (`export LAUNCH_AT_LOGIN=…`, quotes,
+  a trailing ` # comment`, last line wins), so the app's own Settings switch still wins at login. The plist
+  is **written, never bootstrapped** (that would launch the app now); off = `launchctl bootout` of that label only,
+  then the file is removed. The helper's `local.whisper-asr.helper` agent is never touched.
+- `start` / `open_app`: `open "<~/Applications>/Whisper Dictate.app"` (LaunchServices, so TCC bills the app, never
+  the helper); waits up to 10 s for the process, else fails with the last lines of `dictate.log`. Already running →
+  `already running (pid N)`, never a second copy.
+- `permission`: read-only — what the running app wrote to `permissions.json` (only when its `pid` is the running
+  app's), never a probe; a missing grant is a log line, not a failure.
+- `stop`: `TERM` the installed app's own process (matched by its executable path), `KILL` after 5 s.
+- `open` (`open_settings`): `x-apple.systempreferences:com.apple.preference.security` with `?Privacy_Microphone`,
+  `?Privacy_Accessibility` or `?Privacy_ListenEvent` for `pane` `microphone` / `accessibility` /
+  `input_monitoring`; without a pane, the first permission the running app reports missing, else Privacy &
+  Security itself.
+
+**`pane`** (new, optional): only for `open_settings` (`422 "pane is only for open_settings"` otherwise), one of
+`microphone`, `accessibility`, `input_monitoring` (`422` for anything else). The helper drops any other value again;
+the Linux installer ignores it.
+
+**Offline first:** with no helper heartbeat every action is `503 "the host helper is offline (it starts with make
+up)"` **before** any chord check (host.json may be from an earlier run, so the platform rules could be stale).
+
+**Enable / Retry:** send no `shortcuts` (the installer keeps the file's chords; with no `mode`, its mode too). The
+state can show a chord the app accepts but the console grammar doesn't (`Ctrl+Alt+Space`, arrows, punctuation —
+the app's own Settings recorder writes those); sending that back as a pair is a `422`, never an overwrite. A pair
+equal to the file's chords is a no-op (the file is not rewritten).
+
+**Chords on macOS** (host.py `valid_chord(…, "darwin")` + `mac_chord_refusal`, the installer's `mac_chord_refusal`,
+`dictate/mac` `Chord.parse` + `hotKeyRefusal` — three copies): the Linux grammar (Meta = ⌘, Alt = ⌥) plus the #59
+single keys (`RightMeta`, `Fn`, `RightAlt`, any case, sent in that spelling); a letter key is sent upper-case
+(`Ctrl+Alt+d` → `Ctrl+Alt+D`, the app's storage spelling). Refused with these `422` sentences (verbatim):
+`⌥D is refused by macOS (⌥ or ⌥⇧ alone) — add ⌃ or ⌘.` · `F24 isn't on a Mac keyboard — pick F1–F20.` ·
+`⇧D is how you type — add ⌃, ⌥ or ⌘.` · `⌘V is how Whisper Dictate pastes — pick another.` ·
+`⌘D is a standard Mac shortcut — add ⌃ or ⌥.` (glyphs in ⌃⌥⇧⌘ order). A grammar failure is `invalid shortcut: X — use
+… or a single key: RightMeta, Fn or RightAlt`. The clash rule compares Carbon hot keys: `Print`/`ScrollLock`/`Pause`
+are `F13`/`F14`/`F15` on a Mac, and two identical single keys clash. Linux's `Ctrl+V`/editing refusals do not apply.
+
+**State** (`GET /api/dictate`, additive; on Linux the five new fields are `null`). dictate.conf is read with the
+app's own ShellConf rules (`export`, shlex quoting, `# comments` outside quotes, last line wins):
+
+```jsonc
+{ "platform": "darwin", "helper": { "online": true },
+  "installed": true, "version": "0.1.0", "build": "202610291951",      // Info.plist (never by running the app)
+  "running": true, "autostart": true,                                   // autostart = our LaunchAgent plist exists
+  "launch_at_login": true,                                              // the app's own LAUNCH_AT_LOGIN (default on)
+  "shortcuts": { "dictate": "Ctrl+Alt+D", "translate": "RightMeta" },   // what the app registers, resolved with
+      // the app's own rules (Chord.parse: Space/Enter/arrows/punctuation/`Control`…, its storage spelling; a chord
+      // it refuses -> the default; 59e: translate equal to dictate -> Ctrl+Alt+T, null if even that clashes).
+      // null = not installed, or shortcuts.json unreadable/unparseable (the app keeps what it had: unknown)
+  "kde_ok": false, "kde_settings": false, "app_url": "http://127.0.0.1:9000", "translate_target": "en",
+  "shortcut_mode": "hold", "hold_available": true,                      // Carbon reports the release: always true
+  "chords_owned": "app",                                                // "app" while it runs, else "none"
+  "listener": { "state": "off", "devices": 0, "reason": "the Mac app registers its own shortcuts" },
+  "permissions": { "microphone": "granted", "accessibility": "denied",  // granted|denied|not_determined|unknown;
+                   "input_monitoring": "unknown",                       // (unknown until the app writes the key)
+                   "restart_needed": false },                           // null unless the running app wrote it
+  "toolchain": true,                                                    // false: show `xcode-select --install`
+  "cleanup": { "mode": "off", "style": "light", "timeout_sec": 15 },    // dictate.conf CLEANUP (off|on|translate-only),
+      // CLEANUP_STYLE (light|standard|formal), CLEANUP_TIMEOUT_SEC (3–120), read like the app (bad -> defaults);
+      // null when there is no readable dictate.conf. Linux: null for now (GS-6).
+  "action": { /* as above, with the Mac steps */ } }
+```
 
 ## Remote worker setup (#50 · S1 backend + agent, S2 wizard, both built 2026-10-28; S3 = published images)
 

@@ -18,7 +18,9 @@ ENV_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY", "OPENAI_M
             "APP_BIND",
             # P10 MW2: deploy/compose.wyoming.yml hands these to the container; tests set their own
             "WYOMING_BIND", "WYOMING_PORTS", "WYOMING_PUBLISHED", "WYOMING_LISTEN_HOST", "WYOMING_MAX_LISTENERS",
-            "WYOMING_MAX_CONN", "WYOMING_MAX_CONN_TOTAL", "WYOMING_IDLE_SEC", "WYOMING_MAX_CONN_SEC", "APP_HOST_PORT")
+            "WYOMING_MAX_CONN", "WYOMING_MAX_CONN_TOTAL", "WYOMING_IDLE_SEC", "WYOMING_MAX_CONN_SEC", "APP_HOST_PORT",
+            # stage MT: text-to-speech (never the live companion or the real tts-models volume)
+            "TTS_PARADEE_URL", "TTS_MODELS_DIR", "TTS_MAX_CHARS", "TTS_ENGINE_TIMEOUT_SEC")
 
 # #49: a custom model's card key — `custom-<slug>-<sha256[:8]>`, 34 characters, so the old 32-character
 # `builtin_model` bound would have refused every custom row. Shared with the tests that assert forwarding.
@@ -321,7 +323,9 @@ def settings(tmp_path, host, clean_env):
                     worker_retry_sec=0.05, worker_probe_ttl=0.05, worker_token="x" * 20,
                     # never the real run/helper mounts (make test runs in the app image with them mounted)
                     helper_dir=str(tmp_path / "helper"), helper_requests_dir=str(tmp_path / "helper" / "requests"),
-                    worker_setup_file=str(tmp_path / "worker-setup.json"))
+                    worker_setup_file=str(tmp_path / "worker-setup.json"),
+                    # stage MT: a scratch voice-model folder, and a companion address that refuses at once
+                    tts_models_dir=str(tmp_path / "tts-models"), tts_paradee_url="http://127.0.0.1:9")
 
 
 @pytest.fixture(scope="session")

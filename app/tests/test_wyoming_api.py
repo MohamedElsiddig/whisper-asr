@@ -72,7 +72,7 @@ async def test_overview_when_empty(wy):
                             "max_conn_sec": 300, "max_utterance_sec": 30}
     assert {9000, 9001, 10200, 10201, 10320, 10400, 1234} <= set(ov["reserved_ports"])
     assert [p["key"] for p in ov["presets"]] == ["assist_en", "assist_ar", "speak_en", "speak_ar"]
-    assert [p["available"] for p in ov["presets"]] == [True, True, False, False]
+    assert [p["available"] for p in ov["presets"]] == [True, True, True, True]          # MT: tts engines exist
     assert ov["listeners"] == []
 
 
@@ -245,10 +245,12 @@ async def test_self_test_409s(wy):
     lid = (await add(wy, enabled=False))["id"]
     r = await wy.client.post(f"/api/wyoming/listeners/{lid}/test")
     assert r.status_code == 409 and r.json()["code"] == "not_listening"
-    tts = await add(wy, name="Speak EN", port=FROM + 4, type="tts", engine="paradee", voice="af_heart")
-    assert tts["state"] == "error" and tts["reason"] == "engine_unavailable" and tts["vocabulary"] is False
+    # MT: a tts listener has an engine now (it listens even without its model); a stopped one is not_listening
+    tts = await add(wy, name="Speak EN", port=FROM + 4, type="tts", engine="paradee", voice="af_heart",
+                    enabled=False)
+    assert tts["state"] == "off" and tts["vocabulary"] is False
     r = await wy.client.post(f"/api/wyoming/listeners/{tts['id']}/test")
-    assert r.status_code == 409 and r.json()["code"] == "engine_unavailable"
+    assert r.status_code == 409 and r.json()["code"] == "not_listening"
 
 
 # ---------------------------------------------------------------- transcripts through the app + the ring

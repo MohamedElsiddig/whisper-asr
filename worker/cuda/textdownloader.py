@@ -101,9 +101,18 @@ class HttpTransport:
 
 class TextDownloader:
     """Owns the text download state. `transport(url) -> (total, chunks)` is `HttpTransport` here and a
-    stub in tests, so the suite never touches the network."""
+    stub in tests, so the suite never touches the network.
 
-    def __init__(self, transport=None, card_total=None):
+    `registry` is the module that owns the rows and the files on disk (MT B1): `textmodels` by default, and
+    `ttsmodels` for the TTS weights. It must offer `get`, `folder`, `installed`, `size_on_disk`,
+    `record_checksums`, `min_total_mb`, `MARKER` and `IDLE_DOWNLOAD`, and its rows `id`, `label`, `repo`,
+    `revision`, `files`, `size_bytes`, `custom` and `blocked_reason`. It is read at call time, so a test that
+    patches `textmodels.MODELS` still reaches this downloader. `kind` only names the thread and log lines.
+    """
+
+    def __init__(self, transport=None, card_total=None, registry=None, kind="text"):
+        self._reg = registry if registry is not None else textmodels
+        self._kind = kind
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._transport = transport or HttpTransport()
@@ -113,7 +122,7 @@ class TextDownloader:
         # Files this process already fetched, hashed and renamed: a failed 7B (two shards) retry then does
         # not re-download the 4 GB shard that was fine. In memory only, so a restart trusts nothing.
         self._verified: dict[str, set[str]] = {}
-        self._state = dict(textmodels.IDLE_DOWNLOAD, started_at=None, finished_at=None)
+        self._state = dict(self._reg.IDLE_DOWNLOAD, started_at=None, finished_at=None)
 
     # ---------------------------------------------------------------- state
     def snapshot(self) -> dict:
@@ -135,14 +144,13 @@ class TextDownloader:
         with self._lock:
             yield dict(self._state)
 
-    @staticmethod
-    def _bytes(model_id: str) -> int:
+    def _bytes(self, model_id: str) -> int:
         """Everything this model has on disk, `.part` included, minus the checksum marker."""
         total = 0
-        folder = textmodels.folder(model_id)
+        folder = self._reg.folder(model_id)
         for root, _dirs, files in os.walk(folder):
             for name in files:
-                if name == textmodels.MARKER:
+                if name == self._reg.MARKER:
                     continue
                 try:
                     total += os.path.getsize(os.path.join(root, name))
@@ -152,16 +160,16 @@ class TextDownloader:
 
     # ---------------------------------------------------------------- control
     def start(self, model_id: str) -> dict:
-        known = textmodels.get(model_id)          # raises UnknownTextModel (HTTP 400)
+        known = self._reg.get(model_id)           # raises the registry's Unknown… error (HTTP 400)
         self._gate(known)
         with self._lock:
             if self._state["status"] == "running":
-                raise TextDownloadBusy(f"a text download is already running ({self._state['model_id']})")
+                raise TextDownloadBusy(f"a {self._kind} download is already running ({self._state['model_id']})")
             if self._cancel_requested:
                 # The cancelled thread may still be writing into the same folder.
-                raise TextDownloadBusy("the previous text download is still stopping")
-            if textmodels.installed(model_id):
-                size = textmodels.size_on_disk(model_id) or known.size_bytes
+                raise TextDownloadBusy(f"the previous {self._kind} download is still stopping")
+            if self._reg.installed(model_id):
+                size = self._reg.size_on_disk(model_id) or known.size_bytes
                 self._state.update(status="done", model_id=model_id, bytes=size, total=known.size_bytes,
                                    error=None, started_at=_now(), finished_at=_now())
                 return dict(self._state)
@@ -173,7 +181,7 @@ class TextDownloader:
             # cannot once the previous run has cleared it).
             self._run_id += 1
             thread = threading.Thread(target=self._run, args=(model_id, self._run_id),
-                                      daemon=True, name="text-download")
+                                      daemon=True, name=f"{self._kind}-download")
             self._thread = thread
         thread.start()
         return self.snapshot()
@@ -181,7 +189,7 @@ class TextDownloader:
     def cancel(self) -> dict:
         with self._lock:
             if self._state["status"] != "running":
-                raise TextDownloadBusy("no text download is running")
+                raise TextDownloadBusy(f"no {self._kind} download is running")
             self._state["status"] = "cancelled"
             self._cancel_requested = True
             model_id = self._state["model_id"]
@@ -196,20 +204,20 @@ class TextDownloader:
             stale = self._run_id != run_id
         if stale:
             # A newer run took over while we waited: its `.part`, its bytes and its thread are not ours.
-            log.warning("text download %s was cancelled after a newer run replaced it", model_id)
+            log.warning("%s download %s was cancelled after a newer run replaced it", self._kind, model_id)
             return self.snapshot()
         if thread is not None and thread.is_alive():
-            log.warning("text download %s still stopping after cancel", model_id)
+            log.warning("%s download %s still stopping after cancel", self._kind, model_id)
         self._remove_partials(model_id)     # idempotent; covers a transport that was not cancellable
         with self._lock:
             if self._state["model_id"] == model_id and self._state["status"] == "cancelled":
                 self._state.update(bytes=self._bytes(model_id), finished_at=_now())
-        log.info("text download of %s cancelled, partial file removed", model_id)
+        log.info("%s download of %s cancelled, partial file removed", self._kind, model_id)
         return self.snapshot()
 
     def remove(self, model_id: str, loaded: bool = False) -> dict:
         """Delete an installed model (and its marker). 409 while it is loaded or downloading."""
-        textmodels.get(model_id)                      # unknown -> UnknownTextModel (400)
+        self._reg.get(model_id)                       # unknown -> the registry's Unknown… error (400)
         with self._lock:
             if self._state["status"] == "running" and self._state["model_id"] == model_id:
                 raise TextDownloadBusy(f"{model_id} is downloading")
@@ -220,9 +228,9 @@ class TextDownloader:
             raise TextDownloadBusy(f"{model_id} is still stopping; try again in a moment")
         if loaded:
             raise TextDownloadBusy(f"{model_id} is loaded; unload it first")
-        folder = textmodels.folder(model_id)
+        folder = self._reg.folder(model_id)
         if not folder.exists():
-            raise FileNotFoundError(f"text_model_not_found: {folder}")
+            raise FileNotFoundError(f"{self._kind}_model_not_found: {folder}")
         shutil.rmtree(folder, ignore_errors=True)
         if folder.exists():
             # A read-only volume or a permission problem: never answer "removed" for a file that is still
@@ -232,12 +240,12 @@ class TextDownloader:
             self._verified.pop(model_id, None)
             if self._state["model_id"] == model_id:
                 # The download row of a model that is gone is `idle`, not the last run's `done`.
-                self._state = dict(textmodels.IDLE_DOWNLOAD, started_at=None, finished_at=None)
-        log.info("text model %s removed (%s)", model_id, folder)
+                self._state = dict(self._reg.IDLE_DOWNLOAD, started_at=None, finished_at=None)
+        log.info("%s model %s removed (%s)", self._kind, model_id, folder)
         return {"ok": True, "removed": model_id}
 
     # ---------------------------------------------------------------- internals
-    def _gate(self, known: textmodels.TextModel) -> None:
+    def _gate(self, known) -> None:
         """Refuse a row this card can never run, in the card's own words (#44b/#47, mockup §4).
 
         `qwen3.5-9b-instruct needs at least 12 GB VRAM — this card has 8.0 GB.` The sentence is the row's
@@ -257,7 +265,7 @@ class TextDownloader:
             if known.blocked_reason:
                 raise TextDownloadRefused(known.blocked_reason)
             return
-        need = textmodels.min_total_mb(known.id)
+        need = self._reg.min_total_mb(known.id)
         try:
             total = self._card_total()
         except Exception:  # noqa: BLE001 - nvidia-smi trouble must not block a download
@@ -280,16 +288,15 @@ class TextDownloader:
         except OSError:
             log.warning("could not remove %s", path, exc_info=True)
 
-    @staticmethod
-    def _remove_partials(model_id: str) -> None:
-        folder = textmodels.folder(model_id)
+    def _remove_partials(self, model_id: str) -> None:
+        folder = self._reg.folder(model_id)
         try:
             names = os.listdir(folder)
         except OSError:
             return
         for name in names:
             if name.endswith(".part"):
-                TextDownloader._unlink(os.path.join(folder, name))
+                self._unlink(os.path.join(folder, name))
 
     def _fetch(self, model_id: str, name: str, size: int, sha: str) -> None:
         """Stream one file into `<name>.part`, hash while writing, verify, then rename.
@@ -300,12 +307,12 @@ class TextDownloader:
         The URL carries the row's **pinned revision** (#49, 49f): `main` for a built-in row, the commit sha
         the owner's model was added at for a custom one, so a later push cannot swap the file under it.
         """
-        known = textmodels.get(model_id)
+        known = self._reg.get(model_id)
         # Defence in depth for W6: `hf_tree`, `add` and `entries()` all validate the name before a row can
         # even exist, so an unsafe one here is a corrupted store, not a user error — an internal assert
         # (never a message a row would render as if it were the file's fault).
         assert textcustom.valid_file_name(name), f"internal: unsafe model file name {name!r}"
-        dest = textmodels.folder(model_id) / name
+        dest = self._reg.folder(model_id) / name
         part = dest.with_suffix(dest.suffix + ".part")
         url = HUB_URL.format(repo=quote(known.repo, safe="/"),
                              revision=quote(str(known.revision or DEFAULT_REVISION), safe=""),
@@ -360,17 +367,17 @@ class TextDownloader:
         # worker restart. The generic handler marks that run failed and the `finally` clears the handle.
         known = None
         try:
-            known = textmodels.get(model_id)
+            known = self._reg.get(model_id)
             fetched = self._verified.setdefault(model_id, set())
             for name, size, sha in known.files:
-                dest = textmodels.folder(model_id) / name
+                dest = self._reg.folder(model_id) / name
                 if name in fetched and dest.is_file() and dest.stat().st_size == size:
-                    log.info("text download %s: %s was already fetched (retrying the rest)", model_id, name)
+                    log.info("%s download %s: %s was already fetched (retrying the rest)", self._kind, model_id, name)
                     continue
-                log.info("text download %s: %s -> %s", model_id, name, textmodels.folder(model_id))
+                log.info("%s download %s: %s -> %s", self._kind, model_id, name, self._reg.folder(model_id))
                 self._fetch(model_id, name, size, sha)
                 fetched.add(name)
-            textmodels.record_checksums(model_id)
+            self._reg.record_checksums(model_id)
             if known.custom:
                 # #49: the bytes exist now, so this worker's own llama.cpp can be asked whether it can open
                 # them (in a child process: a bad GGUF must not abort the worker).
@@ -381,26 +388,26 @@ class TextDownloader:
                 # otherwise report its own failure (or its own `done`) over the download that is running now.
                 if self._run_id != run_id or self._state["status"] == "cancelled":
                     return
-                if not textmodels.installed(model_id):
+                if not self._reg.installed(model_id):
                     self._state.update(status="failed", finished_at=_now(),
                                        error=f"{SIZE_ERROR} (a file is missing after the download)")
                 else:
                     self._state.update(status="done", bytes=self._bytes(model_id), finished_at=_now())
-            log.info("text download %s finished: %s", model_id, self._state["status"])
+            log.info("%s download %s finished: %s", self._kind, model_id, self._state["status"])
         except textcustom.LoadRefused as exc:
             # A file this worker demonstrably cannot load is not kept: it would be 2-5 GB that can never
             # run here, and the row would offer a download that "succeeds" into a dead model.
             log.warning("text download %s: this worker's llama.cpp refused the file (%s)", model_id,
                         exc.detail)
-            shutil.rmtree(textmodels.folder(model_id), ignore_errors=True)
+            shutil.rmtree(self._reg.folder(model_id), ignore_errors=True)
             self._verified.pop(model_id, None)
             with self._lock:
                 if self._run_id == run_id and self._state["status"] != "cancelled":
                     self._state.update(status="failed", error=exc.message[:500], finished_at=_now())
         except _Cancelled:
-            log.info("text download %s cancelled", model_id)
+            log.info("%s download %s cancelled", self._kind, model_id)
         except Exception as exc:  # noqa: BLE001 - network, disk, checksum: report it, never crash the worker
-            log.warning("text download %s failed: %s: %s", model_id, type(exc).__name__, exc)
+            log.warning("%s download %s failed: %s: %s", self._kind, model_id, type(exc).__name__, exc)
             if isinstance(exc, _WriteFailed) and known is not None and known.custom:
                 message = WRITE_ERROR.format(reason=str(exc).strip().rstrip("."))
             else:
@@ -408,7 +415,7 @@ class TextDownloader:
             with self._lock:
                 if self._run_id != run_id:
                     # A newer run owns the state now; this failure is old news and must not be reported as theirs.
-                    log.warning("text download %s: ignoring a late failure from an older run", model_id)
+                    log.warning("%s download %s: ignoring a late failure from an older run", self._kind, model_id)
                 elif self._state["status"] != "cancelled":
                     self._state.update(status="failed", error=message[:500], finished_at=_now())
         finally:

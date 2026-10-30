@@ -64,7 +64,8 @@ To skip the question, run `make up MODE=app-only` (or `MODE=full`). Running `mak
 | `make status` / `make logs` | Health and logs |
 | `make setup-worker` / `make uninstall-worker` | Create or remove the worker's Python env (`.worker-env/`; `~/whisper-env` is never removed). `DRY_RUN=1` previews |
 | `make helper-start` / `make helper-stop` | Start or stop the host helper by hand (`make up` / `make down` do it) |
-| `make test` | Backend tests (in Docker) |
+| `make tts-up` | Build and (re)start the optional text-to-speech companion `tts-paradee` (`make up` runs it too) |
+| `make test` | Backend tests (in Docker), including the `tts-paradee` companion's |
 | `make web-test` | Web UI tests (vitest) + TypeScript check, in Docker (`node:22.23.4`) |
 | `make dictate-linux-test` | Linux dictation tests (GTK app logic, `dictate.sh`, shared vectors), in a Debian test container |
 | `make gpu-start` | Linux: start the CUDA worker (builds its images on first run); refuses on macOS |
@@ -134,6 +135,21 @@ kept in History only for a listener with "keep in History" on. On a Mac, Docker 
 own gateway, so an allowlist cannot admit Home Assistant by its address (only "allow any" would): serve Home
 Assistant from the Linux laptop where the allowlist works. This machine's own clients on `127.0.0.1` are allowed.
 `make dev` publishes the same range. Never set `APP_BIND` for this.
+
+**Home Assistant text-to-speech (Wyoming, backend only — the console card comes later).** A listener can also
+speak Assist's answers: `Speak EN` (English, **Paradee**, four voices, CPU) and `Speak AR` (Arabic, **LFM3-Audio**,
+two voices, on the Linux laptop's CUDA worker), e.g. on 10314 / 10316 inside the same range (not 10200: the Pi's
+Paradee entry in Home Assistant is replaced by this one). Paradee runs in the small always-on `tts-paradee`
+container next to the app (no published port). It is optional: `make up` starts it after the app (`make tts-up` alone builds/restarts it; a failed build is only a note), while a plain `docker compose up -d app` leaves it out (compose profile `tts`) — the app then runs normally and English speech answers `offline`. Download the voice models first —
+`POST /api/tts/models/paradee-8m-v1.2/download` (8.46 MB) and, on the laptop, `…/lfm3-audio-2b-q8/download`
+(2.42 GB) — each is pinned and checked against its sha256. Home Assistant lists every voice of a listener and the
+one picked there wins. `POST /api/tts/sample` plays a fixed sentence; `POST /v1/audio/speech` speaks any text (up
+to 5000 characters) for OpenAI-style clients. The text to speak is never logged or stored. The first Arabic
+sentence after the model was idle waits for the worker to load it (up to `TTS_FIRST_BYTE_SEC`, 75 s); later audio
+must keep coming within `TTS_ENGINE_TIMEOUT_SEC` (20 s). The companion is capped at 1.5 GB RAM, 4 CPUs and 256
+processes, and its Python dependencies are installed from a hash-checked lock (`tts/paradee/requirements.lock`; to
+refresh it, build the `builder` stage, `pip freeze --path /install/lib/python3.12/site-packages` inside it and hash
+the result from PyPI). See docs/API-CONTRACT.md → "Text-to-speech".
 
 **Groq-compatible clients (e.g. Hermes Agent)**
 ```
@@ -278,6 +294,7 @@ use a scratch `HOME`; in Docker run them with `docker run --init` so finished st
 | `deploy/` | nginx config for the optional HTTPS proxy (`make tls`); the certificate goes to `run/tls/` |
 | `design/whisper-ui/` | Design review: mockups, spec, owner decisions, review tooling (runs in Docker) |
 | `design/dashboard/` | Design record for the CUDA worker's dashboard (implemented; source in `worker/cuda/static/`) |
+| `tts/paradee/` | The Paradee text-to-speech companion (`tts-paradee`: Python 3.12, FastAPI, read-only; the app downloads its model) + tests (stage MT) |
 | `dictate/linux/` | Linux dictation: the `whisper-dictate` GTK app (pill, tray, settings), `dictate.sh` headless fallback, config example, tests (P8) |
 
 ## Status

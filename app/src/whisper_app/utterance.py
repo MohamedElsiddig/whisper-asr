@@ -44,7 +44,9 @@ ENGINE_TIMEOUT_SEC = 20
 CONVERT_TIMEOUT_SEC = 10
 MIN_RATE, MAX_RATE = 8000, 48000
 
-ENGINE_CODES = ("offline", "busy", "model_missing", "timeout", "error", "bad_format")
+ENGINE_CODES = ("offline", "busy", "model_missing", "timeout", "error", "bad_format",
+                # stage MT (text-to-speech engines)
+                "no_vram", "engine_unavailable", "text_too_long")
 # Probe statuses that rule a worker out; `busy` is not one (the native worker reports busy while any call runs,
 # so the gate decides: a batch chunk in flight -> skip, another live call -> wait).
 UNUSABLE = ("offline", "auth_failed", "model_missing")

@@ -6,9 +6,12 @@ WyomingManager  starts/stops one ListenerServer per enabled row. One asyncio.Loc
                 they survive an edit (restart) of that listener.
 
 One table holds speech-to-text (`stt`) and text-to-speech (`tts`) rows. A row whose (type, engine) has no engine
-factory (every `tts` row until MT ships Paradee / LFM3 voices) is stored but never binds: state `error`, reason
-`engine_unavailable`. MT adds a factory and a TTS server class next to ListenerServer; the accept path (allowlist,
-caps, lifetime) is the server's and the manager only picks the class — no schema or API change.
+factory is stored but never binds: state `error`, reason `engine_unavailable`. From MT, `tts` rows are served by
+TtsListenerServer (wyoming_tts.py) with the Paradee (English) or LFM3-Audio (Arabic) engine; the accept path
+(allowlist, caps, lifetime) is BaseListenerServer's and the manager only picks the class. A tts row's `model` is
+its engine's model id (set by the store) and its `voice` one of the engine's voices (default when omitted). A TTS
+listener whose model is not downloaded still listens: `describe` lists its voices and `synthesize` answers
+`error{model_missing}`; `engine_state` says why.
 
 Exposure (§5): the ports are published by deploy/compose.wyoming.yml on WYOMING_BIND. With a non-loopback bind a
 listener with an empty allowlist refuses to start unless `allow_any` is set (`needs_allowlist`). With a loopback
@@ -35,17 +38,27 @@ from typing import Callable
 from .db import Database
 from .ids import now_iso, ulid
 from .models import ModelInvalid, check_model
+from .tts import SAMPLE, audio_sec, split_parts, wav_bytes
+from .tts_lfm3 import MODEL_ID as LFM3_MODEL, VOICES as LFM3_VOICES
+from .tts_paradee import MODEL_ID as PARADEE_MODEL, VOICES as PARADEE_VOICES
 from .utterance import MAX_UTTERANCE_SEC
+from .worker_client import tts_first_byte_timeout
 from .wyoming import FrameError, info_languages, read_event, write_event
 from .wyoming_server import (IDLE_SEC, MAX_CONN_PER_LISTENER, MAX_CONN_SEC, MAX_CONN_TOTAL, ConnBudget,
                              ListenerConfig, ListenerServer, OnResult, RecentRing)
+from .wyoming_tts import TtsListenerServer
 
 log = logging.getLogger("whisper_app.wyoming")
 
 TYPES = ("stt", "tts")
 ENGINES = {"stt": ("whisper",), "tts": ("paradee", "lfm3")}
 LANGUAGES = {"stt": ("en", "ar", "auto"), "tts": ("en", "ar")}
-ENGINE_LANGUAGES = {"paradee": ("en",)}           # engines narrower than their type
+ENGINE_LANGUAGES = {"paradee": ("en",), "lfm3": ("ar",)}     # engines narrower than their type
+# Text-to-speech engines: the model id a row gets and the voices it may pick (the first default one if omitted).
+TTS_CATALOG = {"paradee": {"model": PARADEE_MODEL, "voices": tuple(v.name for v in PARADEE_VOICES),
+                           "default": next(v.name for v in PARADEE_VOICES if v.default)},
+               "lfm3": {"model": LFM3_MODEL, "voices": tuple(v.name for v in LFM3_VOICES),
+                        "default": next(v.name for v in LFM3_VOICES if v.default)}}
 DEFAULT_PORTS = (10310, 10319)
 MAX_PORT_SPAN = 100
 MAX_NAME = 40
@@ -58,7 +71,17 @@ FIELDS = ("type", "name", "enabled", "port", "language", "engine", "model", "wor
           "allow", "allow_any", "keep_in_history", "vocabulary")
 RECENT_KEYS = ("at", "peer", "audio_sec", "language", "engine", "model", "worker", "fallback_from", "latency_ms",
                "outcome", "chars", "heard", "gpu")
+# a text-to-speech request: never the text (requested_voice / error only when they apply)
+TTS_RECENT_KEYS = ("at", "peer", "chars", "voice", "voice_source", "requested_voice", "parts", "audio_sec", "gen_ms",
+                   "first_audio_ms", "engine", "outcome", "error")
+ENGINE_STATE_TIMEOUT_SEC = 5
 TEST_TIMEOUT_SEC = 10
+TTS_TEST_MARGIN_SEC = 15           # a Test = the first-byte wait (a cold LFM3 load, TTS_FIRST_BYTE_SEC) + this
+
+
+def tts_test_timeout() -> float:
+    """How long a TTS listener's Test may take: TTS_FIRST_BYTE_SEC (default 75 s) + 15 s = 90 s by default."""
+    return tts_first_byte_timeout() + TTS_TEST_MARGIN_SEC
 
 # The card's one-click presets (owner decisions #56/#60, tech lead 30 Oct). A tts preset is `available` once its
 # engine has a factory (MT).
@@ -68,9 +91,9 @@ PRESETS = (
     {"key": "assist_ar", "type": "stt", "name": "Assist AR", "port": 10312, "language": "ar", "engine": "whisper",
      "model": "large-v3", "voice": None},
     {"key": "speak_en", "type": "tts", "name": "Speak EN", "port": 10314, "language": "en", "engine": "paradee",
-     "model": None, "voice": "af_heart"},
+     "model": PARADEE_MODEL, "voice": "af_heart"},
     {"key": "speak_ar", "type": "tts", "name": "Speak AR", "port": 10316, "language": "ar", "engine": "lfm3",
-     "model": None, "voice": "ar_female"},
+     "model": LFM3_MODEL, "voice": "ar_female"},
 )
 
 
@@ -237,7 +260,8 @@ class ListenerStore:
     def create(self, body: dict) -> dict:
         with self.db.locked():
             row = self._check({"type": "stt", "enabled": True, "allow": [], "allow_any": False,
-                               **_defaults_for(body.get("type", "stt")), **_known(body)}, current=None)
+                               **_defaults_for(body.get("type", "stt"), body.get("engine")), **_known(body)},
+                              current=None)
             if self.count() >= self.max_listeners:
                 raise ListenerInvalid("too_many_listeners", None,
                                       f"at most {self.max_listeners} listeners; remove one first")
@@ -262,6 +286,11 @@ class ListenerStore:
             if "type" in changes and changes["type"] != current["type"]:
                 raise ListenerInvalid("type_immutable", "type",
                                       "a listener's type cannot change; add a new listener instead")
+            if current["type"] == "tts" and changes.get("engine", current["engine"]) != current["engine"]:
+                # another engine: its own model, and its default voice unless one is sent
+                changes = {"voice": None, **changes, "model": changes.get("model")}
+            elif current["type"] == "tts" and "model" not in changes:
+                changes["model"] = None             # the engine decides (a row from MW2 has none stored)
             row = self._check({**current, **changes}, current=current)
             self._write("UPDATE wyoming_listeners SET name=?, name_key=?, enabled=?, port=?, language=?, engine=?,"
                         " model=?, worker_id=?, fallback_model=?, voice=?, allow=?, allow_any=?, keep_in_history=?,"
@@ -327,8 +356,11 @@ class ListenerStore:
                 model = check_model(model, "turbo")
             except ModelInvalid as e:
                 raise ListenerInvalid("bad_model", "model", str(e)) from None
-        elif model is not None:
-            raise ListenerInvalid("bad_model", "model", "a text-to-speech listener has no model; pick a voice")
+        else:
+            want = TTS_CATALOG[engine]["model"]
+            if model is not None and model != want:
+                raise ListenerInvalid("bad_model", "model", f"{engine} speaks with {want}; pick a voice instead")
+            model = want
         worker_id = r.get("worker_id") or None
         if worker_id is not None and (not isinstance(worker_id, str) or not self.worker_exists(worker_id)):
             raise ListenerInvalid("unknown_worker", "worker_id", "unknown worker")
@@ -339,6 +371,12 @@ class ListenerStore:
             raise ListenerInvalid("not_applicable", "voice", "a speech-to-text listener has no voice")
         if typ == "tts" and voice is not None and (not isinstance(voice, str) or not VOICE_RE.match(voice)):
             raise ListenerInvalid("bad_voice", "voice", "voice must be 1-40 of a-z, 0-9, _ and -")
+        if typ == "tts":
+            cat = TTS_CATALOG[engine]
+            if voice is None:
+                voice = cat["default"]
+            elif voice not in cat["voices"]:
+                raise ListenerInvalid("bad_voice", "voice", f"{engine} voices: {', '.join(cat['voices'])}")
         flags = {}
         for k in ("enabled", "allow_any", "keep_in_history", "vocabulary"):
             if not isinstance(r.get(k), bool):
@@ -357,9 +395,11 @@ def _known(body: dict) -> dict:
     return {k: v for k, v in (body or {}).items() if k in FIELDS}
 
 
-def _defaults_for(typ) -> dict:
-    """Create defaults: Dictionary on for speech-to-text, off (not applicable) for text-to-speech."""
-    return {"language": "en", "keep_in_history": False, "vocabulary": typ != "tts",
+def _defaults_for(typ, engine=None) -> dict:
+    """Create defaults: Dictionary on for speech-to-text, off (not applicable) for text-to-speech; a text-to-speech
+    listener speaks its engine's language (Paradee English, LFM3 Arabic)."""
+    language = ENGINE_LANGUAGES.get(engine, ("en",))[0] if typ == "tts" else "en"
+    return {"language": language, "keep_in_history": False, "vocabulary": typ != "tts",
             **({"engine": "whisper"} if typ == "stt" else {})}
 
 
@@ -396,6 +436,7 @@ class _Slot:
     server: ListenerServer | None = None
     state: str = "off"
     reason: str | None = None
+    test_wav: bytes | None = None            # tts: the last Test's audio (memory only)
 
     def fold(self, srv: ListenerServer, since: tuple[int, int, int] = (0, 0, 0)) -> tuple[int, int, int]:
         """Keep a server's counters (what it counted after `since`, an earlier fold's return value). Returns the
@@ -413,12 +454,14 @@ class WyomingManager:
     def __init__(self, store: ListenerStore, *, engines: dict[tuple[str, str], EngineFactory], net: NetConfig,
                  limits: Limits, on_result: OnResult | None = None,
                  platform: Callable[[], str | None] | str | None = None,
-                 gateway_fn: Callable[[], str | None] = default_gateway, server_cls=ListenerServer):
+                 gateway_fn: Callable[[], str | None] = default_gateway, server_cls=ListenerServer,
+                 tts_server_cls=TtsListenerServer):
         self.store, self.engines, self.net, self.limits = store, engines, net, limits
         self.on_result = on_result
         self._platform = platform
         self.gateway_fn = gateway_fn
         self.server_cls = server_cls
+        self.tts_server_cls = tts_server_cls
         self.budget = ConnBudget(limits.max_conn_total)
         self._slots: dict[str, _Slot] = {}
         self._lock = asyncio.Lock()
@@ -498,10 +541,13 @@ class WyomingManager:
             slot.state, slot.reason = "error", "needs_allowlist"
             return
         cfg = ListenerConfig.from_row(row)
-        srv = self.server_cls(cfg, factory(cfg), host=self.net.listen_host, max_conn=self.limits.max_conn,
-                              budget=self.budget, idle_sec=self.limits.idle_sec, recent=slot.ring,
-                              on_result=self.on_result, max_conn_sec=self.limits.max_conn_sec,
-                              extra_allowed=self._extra_allowed())
+        kw = {"host": self.net.listen_host, "max_conn": self.limits.max_conn, "budget": self.budget,
+              "idle_sec": self.limits.idle_sec, "recent": slot.ring, "max_conn_sec": self.limits.max_conn_sec,
+              "extra_allowed": self._extra_allowed()}
+        if row["type"] == "tts":
+            srv = self.tts_server_cls(cfg, factory(cfg), **kw)
+        else:
+            srv = self.server_cls(cfg, factory(cfg), on_result=self.on_result, **kw)
         await srv.start()
         if srv.state == "listening":
             slot.server, slot.state, slot.reason = srv, "listening", None
@@ -546,8 +592,41 @@ class WyomingManager:
             "last_denied": (srv.last_denied if srv and srv.last_denied else None) or slot.last_denied,
             "refused_cap": slot.refused_cap + (srv.refused_cap if srv else 0),
             "closed_lifetime": slot.closed_lifetime + (srv.closed_lifetime if srv else 0),
-            "recent": [{k: e.get(k) for k in RECENT_KEYS} for e in slot.ring.list()],
+            "recent": ([{k: e[k] for k in TTS_RECENT_KEYS if k in e} for e in slot.ring.list()]
+                       if row["type"] == "tts" else [{k: e.get(k) for k in RECENT_KEYS} for e in slot.ring.list()]),
         }
+
+    def engine_for(self, row: dict):
+        """The engine a listener uses: its running server's, else a fresh one from the factory (None: no factory)."""
+        slot = self._slots.get(row["id"])
+        if slot is not None and slot.server is not None:
+            return slot.server.engine
+        factory = self.engines.get((row["type"], row["engine"]))
+        return factory(ListenerConfig.from_row(row)) if factory is not None else None
+
+    async def engine_state(self, row: dict) -> dict | None:
+        """tts rows: {ready, reason} from the engine (model_missing | offline | not_supported | loading); stt: None."""
+        if row["type"] != "tts":
+            return None
+        engine = self.engine_for(row)
+        if engine is None:
+            return {"ready": False, "reason": "not_supported"}
+        try:
+            ready, reason = await asyncio.wait_for(engine.state(), ENGINE_STATE_TIMEOUT_SEC)
+        except TimeoutError:
+            return {"ready": False, "reason": "offline"}
+        except Exception as e:                              # noqa: BLE001 - a view never fails on one engine
+            log.warning("wyoming listener=%s engine state failed (%s)", row["id"], type(e).__name__)
+            return {"ready": False, "reason": "offline"}
+        return {"ready": bool(ready), "reason": reason}
+
+    async def with_engine_states(self, listeners: list[dict]) -> list[dict]:
+        states = await asyncio.gather(*(self.engine_state(r) for r in listeners))
+        return [{**r, "engine_state": st} for r, st in zip(listeners, states)]
+
+    def test_wav(self, lid: str) -> bytes | None:
+        slot = self._slots.get(lid)
+        return slot.test_wav if slot is not None else None
 
     def warnings(self, rows: list[dict]) -> list[str]:
         out = []
@@ -589,6 +668,9 @@ class WyomingManager:
         port = self.port_of(lid)
         if port is None:
             raise LookupError(self.state(lid)[1] or "not_listening")
+        row = self.store.row(lid)
+        if row is not None and row["type"] == "tts":
+            return await self._tts_self_test(lid, row, port)
         out = {"info_ok": False, "languages": [], "transcript_ok": False, "latency_ms": None, "error": None}
         writer = None
         try:
@@ -627,5 +709,67 @@ class WyomingManager:
         return out
 
 
-__all__ = ["ListenerStore", "ListenerInvalid", "NetConfig", "Limits", "WyomingManager", "PRESETS",
+    async def _tts_self_test(self, lid: str, row: dict, port: int) -> dict:
+        """`describe` + `synthesize` of the fixed sample sentence (tts.SAMPLE, by the listener's language) with its
+        own voice, over loopback to its own port. The audio is kept in memory for GET …/test.wav."""
+        voice = row["voice"]
+        sample = SAMPLE.get(row["language"], SAMPLE["en"])
+        engine = self.engine_for(row)
+        out = {"kind": "tts", "info_ok": False, "program": None, "voices": [], "voice": voice,
+               "parts": len(split_parts(sample, engine.max_part_chars)) if engine is not None else None,
+               "audio_sec": None, "gen_ms": None, "first_audio_ms": None, "ok": False, "error": None,
+               "audio_url": None}
+        writer = None
+        try:
+            async with asyncio.timeout(tts_test_timeout()):
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                await write_event(writer, "describe")
+                ev = await read_event(reader)
+                tts = (ev.data.get("tts") or []) if ev is not None and ev.type == "info" else []
+                if tts:
+                    out["info_ok"] = True
+                    out["program"] = tts[0].get("name")
+                    out["voices"] = [v.get("name") for v in tts[0].get("voices") or []]
+                t0 = time.monotonic()
+                await write_event(writer, "synthesize", {"text": sample, "voice": {"name": voice}})
+                pcm = bytearray()
+                while True:
+                    ev = await read_event(reader)
+                    if ev is None:
+                        out["error"] = "no_answer"
+                        break
+                    if ev.type == "audio-start" and out["first_audio_ms"] is None:
+                        out["first_audio_ms"] = round((time.monotonic() - t0) * 1000)
+                    elif ev.type == "audio-chunk":
+                        pcm += ev.payload
+                    elif ev.type == "audio-stop":
+                        break
+                    elif ev.type == "error":
+                        out["error"] = ev.data.get("code") or "error"
+                        break
+                out["gen_ms"] = round((time.monotonic() - t0) * 1000)
+                out["audio_sec"] = audio_sec(len(pcm))
+                if out["error"] is None:
+                    if pcm:
+                        out["ok"] = True
+                        self._slots[lid].test_wav = wav_bytes(bytes(pcm))
+                        out["audio_url"] = f"/api/wyoming/listeners/{lid}/test.wav"
+                    else:
+                        out["error"] = "no_audio"
+        except TimeoutError:
+            out["error"] = "timeout"
+        except (OSError, FrameError) as e:
+            out["error"] = "connect_failed" if not out["info_ok"] else "error"
+            log.warning("wyoming listener=%s self-test failed (%s)", lid, type(e).__name__)
+        finally:
+            if writer is not None:
+                writer.close()
+                try:
+                    await asyncio.wait_for(writer.wait_closed(), 2)
+                except (OSError, TimeoutError):
+                    pass
+        return out
+
+
+__all__ = ["ListenerStore", "ListenerInvalid", "NetConfig", "Limits", "WyomingManager", "PRESETS", "TTS_CATALOG",
            "parse_port_range", "port_range_is_bad", "default_gateway", "is_loopback_host"]

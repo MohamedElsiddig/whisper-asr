@@ -7,7 +7,12 @@
     DELETE /api/wyoming/listeners/{id}           stop + remove (204)
     POST   /api/wyoming/listeners/{id}/start     enabled = 1, (re)start (also retries a port that was in use)
     POST   /api/wyoming/listeners/{id}/stop      enabled = 0, stop
-    POST   /api/wyoming/listeners/{id}/test      describe + 1 s silence over loopback (409 when not listening)
+    POST   /api/wyoming/listeners/{id}/test      stt: describe + 1 s silence; tts: describe + the sample sentence
+                                                 (kind "tts", audio_url); over loopback (409 when not listening)
+    GET    /api/wyoming/listeners/{id}/test.wav  the last tts Test's audio, from memory (404 when none)
+
+Stage MT: every listener carries `engine_state` ({ready, reason} for tts, null for stt) and the overview gains
+`engines.tts` (Paradee companion + LFM3 worker state).
 
 Behind the access password like every `/api`; the writes refuse a cross-site browser request (`check_origin`, 403).
 Errors: `{error, detail, code, field?}`.
@@ -78,13 +83,18 @@ def build_router() -> APIRouter:
     def svc(request: Request):
         return request.app.state.services
 
-    def info(request: Request, lid: str) -> dict | None:
+    async def info(request: Request, lid: str) -> dict | None:
         row = svc(request).wyoming_listeners.row(lid)
-        return svc(request).wyoming.public(row) if row is not None else None
+        if row is None:
+            return None
+        return (await svc(request).wyoming.with_engine_states([svc(request).wyoming.public(row)]))[0]
 
     @r.get("")
     async def overview(request: Request):
-        return svc(request).wyoming.overview()
+        ov = svc(request).wyoming.overview()
+        ov["listeners"] = await svc(request).wyoming.with_engine_states(ov["listeners"])
+        ov["engines"] = {"tts": await svc(request).voice_models.engines_state()}
+        return ov
 
     @r.post("/listeners", status_code=201)
     async def create(request: Request, body: ListenerBody):
@@ -94,11 +104,11 @@ def build_router() -> APIRouter:
         except ListenerInvalid as e:
             return _invalid(e)
         await svc(request).wyoming.apply(row["id"])
-        return JSONResponse(info(request, row["id"]), status_code=201)
+        return JSONResponse(await info(request, row["id"]), status_code=201)
 
     @r.get("/listeners/{lid}")
     async def get_one(request: Request, lid: str):
-        out = info(request, lid)
+        out = await info(request, lid)
         return out if out is not None else _not_found()
 
     @r.patch("/listeners/{lid}")
@@ -111,7 +121,7 @@ def build_router() -> APIRouter:
         if row is None:
             return _not_found()
         await svc(request).wyoming.apply(lid)
-        return info(request, lid)
+        return await info(request, lid)
 
     @r.delete("/listeners/{lid}", status_code=204)
     async def delete(request: Request, lid: str):
@@ -130,7 +140,7 @@ def build_router() -> APIRouter:
         if row is None:
             return _not_found()
         await svc(request).wyoming.apply(lid)
-        return info(request, lid)
+        return await info(request, lid)
 
     @r.post("/listeners/{lid}/start")
     async def start(request: Request, lid: str):
@@ -152,5 +162,12 @@ def build_router() -> APIRouter:
             code = "engine_unavailable" if reason == "engine_unavailable" else "not_listening"
             suffix = f" ({reason})" if reason and reason != "not_listening" else ""
             return _error(409, code, "the listener is not listening" + suffix)
+
+    @r.get("/listeners/{lid}/test.wav")
+    async def test_wav(request: Request, lid: str):
+        wav = svc(request).wyoming.test_wav(lid)
+        if wav is None:
+            return _error(404, "not_found", "no test audio for this listener")
+        return Response(wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})
 
     return r

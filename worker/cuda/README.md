@@ -23,6 +23,8 @@ the mounted HuggingFace cache under `./models`).
 | POST   | `/text/unload`            | Drop the text model and hand its VRAM back                    |
 | POST   | `/text/download`          | Download a GGUF (sha256-verified) · `/text/download/cancel`   |
 | DELETE | `/text/model`             | Delete a downloaded GGUF (409 while loaded/downloading)       |
+| POST   | `/tts/speak`              | Text-to-speech (LFM3-Audio): streamed 24 kHz mono s16le PCM (stage MT) |
+| GET    | `/tts/models`             | TTS rows, download state, child state · `/tts/download`, `/tts/load`, `/tts/unload`, `DELETE /tts/model` |
 
 `response_format`: `json` (default), `text`, `srt`, `vtt`, `verbose_json`.
 
@@ -429,6 +431,94 @@ The **download allowlist must contain both repos** — `istupakov/parakeet-tdt-0
 baked: the weights download at runtime into `./models`, like Whisper's. Rebuilding this worker grows the
 image by **+0.88 GB** (6.12 → 7.01 GB), owner-approved.
 
+## Text-to-speech (stage MT, built 2026-10-30 — laptop build + owner test pending)
+
+**LFM3-Audio 2B by LiquidAI — LFM Open License v1.0** (`license: other`, `license_name: lfm1.0` on the model
+card), Q8_0 weights + the F16 audio projector from `LiquidAI/LFM3-Audio-2B-GGUF`, **pinned to commit
+`02355c1a141e464a064f2ab2c276638dbcb7f38a`** (both files' sizes and sha256s are in `ttsmodels.py`). English and
+Arabic, voices `male`/`female`, 24 kHz mono 16-bit. L1c measured ~3.2 GB of VRAM at `-c 8192`, RTF ~0.17-0.20,
+first audio after ~0.03 s when streamed; Q8_0 was the better Arabic voice (owner rule: never Q4).
+
+It runs in llama.cpp's own **`llama-server`** (tag **b11960** = commit `8642541b255bfb5dc39cd351a178be09013a55d6`,
+`LLAMA_CPP_SHA`; the build fails if the clone is any other commit — built in `Dockerfile.api` stage 1b) as a **child
+process of this worker**, bound to `127.0.0.1:10480` inside the container and never published:
+
+```text
+llama-server -m <Q8_0> -mm <mmproj F16> -c 8192 -ngl 999 -np 1 --host 127.0.0.1 --port 10480 --no-webui
+```
+
+Differences from the L1c spike command, on purpose: **`-rea off` is dropped** (it only touches the chat template,
+and the spike found it ignored there anyway; `/tts` never uses the chat path), and **no `temperature`** is sent
+with a request — llama-server's default sampling, deterministic per `seed`. If the laptop's voice differs from the
+L1c samples, these two are the first things to put back.
+
+`llamaserver.py` supervises it (generic, reused by L13): its own process group, ready = `GET /health` 200 (503
+while loading, `TTS_READY_TIMEOUT_S` limit, default **60 s** → 504), stop = SIGTERM → 5 s → SIGKILL on the group,
+crash check on every call with restarts after 1/2/4 s, at most 3 in 5 minutes, then `failed` with the reason.
+The restart delay is slept **before** the GPU lock is taken, so a crashing child never queues a transcription
+behind its backoff; the ready wait does hold the GPU lock (the child is allocating VRAM). Worker shutdown aborts a
+start in either phase at once (an abort event, and SIGTERM to the group without waiting for any lock). The
+failure history belongs to the TTS runtime, not to one supervisor: an idle unload, a model switch or an eviction
+keeps a `failed` state (and its reason in `/tts/models` and `/health`) and the spent restart budget; only the
+owner's `POST /tts/unload` (or a delete) clears it. Only the last 50 startup lines are kept, as the failure reason;
+after ready the child's output is read and dropped. The child's environment is an allowlist (`PATH`,
+`LD_LIBRARY_PATH`, `HOME`, `TZ`, `LANG`, `LC_*`, `CUDA_*`, `NVIDIA_*`): it never gets `WORKER_TOKEN`, proxies or
+provider settings. A llama.cpp allocation failure kills the child, not the worker (→ 502).
+
+```bash
+# what is installed / running
+curl -s -H "X-Worker-Token: $WORKER_TOKEN" http://127.0.0.1:9000/tts/models
+# download (2.42 GB, sha256-verified, 202) — 409 refused below a 6 GB card, 409 while another runs
+curl -s -X POST -H "X-Worker-Token: $WORKER_TOKEN" -H 'content-type: application/json' \
+  -d '{"model_id":"lfm3-audio-2b-q8"}' http://127.0.0.1:9000/tts/download
+# speak: raw PCM (no WAV header) -> wrap it yourself, e.g. with sox/ffmpeg
+curl -s -X POST -H "X-Worker-Token: $WORKER_TOKEN" -H 'content-type: application/json' \
+  -d '{"text":"مرحباً بك","voice":"female","lang":"ar","seed":424242}' \
+  http://127.0.0.1:9000/tts/speak -o out.pcm
+ffmpeg -f s16le -ar 24000 -ac 1 -i out.pcm out.wav
+```
+
+| route | answers |
+|---|---|
+| `GET /tts/models` | `{supported, reason, models:[{id,label,size_bytes,revision,installed,checksum_checked,vram_mb,loaded,…}], download:{status,model_id,bytes,total,error,started_at,finished_at}, runtime:{state,model,since,restarts,reason,…}}` |
+| `POST /tts/download {model_id}` | 202 started · 200 already installed · 400 unknown · 409 `busy` / `refused` (card below 6 GB) |
+| `POST /tts/download/cancel` | the state · 409 when nothing runs |
+| `DELETE /tts/model {model_id, unload?}` (or `?unload=1`) | 200 · 409 `loaded` (without unload), `downloading`, `busy` (a sentence is playing) · 404 not on disk |
+| `POST /tts/load {model_id?}` | 200 · 404 `model_missing` · 503 `not_supported` · 507 `{need_mb, free_mb}` · 502 `child_failed` · 504 `timeout` |
+| `POST /tts/unload` | `{ok, loaded:false, was_loaded}` (also clears a `failed` child) |
+| `POST /tts/speak {text, voice, lang, seed?, model_id?}` | 200 streamed `application/octet-stream`, `X-Sample-Rate: 24000`, `X-Evicted-Text-Model: 0/1` (this request); auto-loads · 413 `text_too_long` (> 600 chars, `TTS_MAX_CHARS`) · 422 `unknown_voice`/`unknown_lang`/`empty_text`/`invalid_seed`/`invalid_text` (an unpaired surrogate) · 409 `model_missing`/`busy` · 507 · 502 (also a child that dies inside the WAV header) · 504 · 503 |
+
+- **Validation is ours.** llama-server silently speaks an unknown voice as `female`; the worker answers 422 first.
+  `seed` defaults to 424242 (the L1c seed; output is deterministic per seed).
+- **The WAV header is stripped.** A streamed llama-server WAV carries a bogus `nFrames`/data size, so the worker
+  walks the RIFF chunks, checks `fmt ` = PCM 24000 Hz / 1 ch / 16 bit (`WAVE_FORMAT_EXTENSIBLE` only with the PCM
+  sub-format GUID; anything else → 502) and streams only the samples, always in whole 2-byte samples.
+- **Locks.** The GPU lock (`_model_lock`) is held only while the worker decides VRAM and starts the child; speech
+  itself serialises on the TTS runtime's own lock, so a transcription is not queued behind a sentence.
+- **VRAM.** A load needs `3300 + 300` MB free. Short → the idle built-in text model is unloaded (as for a
+  transcription); still short → 507. **Whisper is never evicted for speech.** The other way round, a
+  transcription's VRAM pre-flight may stop an **idle** TTS child after the text model (never one that is speaking).
+  An unreadable free figure does not block the load (the child, not the worker, would die).
+- **Clean-up model vs TTS (owner-policy default, change it if you disagree).** When `/text/generate` is short of
+  VRAM, an **idle** TTS child is stopped so the clean-up model fits; a sentence that is being spoken is **never**
+  cut off — the clean-up answers 507 instead. While the child runs, every 507 (text and Whisper) lists it in
+  `holders` as `{"name": "tts:<id>", "mb": 3300}`, and the clean-up's message names it ("Whisper holds … and the
+  TTS model holds … of this card's …") instead of blaming Whisper alone.
+- **Idle unload** after `TTS_IDLE_UNLOAD_MIN` (30) minutes; startup deletes `*.part` under `TTS_MODELS_DIR`;
+  shutdown stops the child.
+- **Privacy.** The text goes to the child and nowhere else: never logged (errors by type only), the child's output
+  is dropped after ready, and a test sends a sentinel through every path and greps every log record for it.
+- **`/health`** gains `tts: {supported, installed, loaded, state, vram_mb}`; every older key is unchanged.
+  `supported: false` (with `reason` in `/tts/models`) means the image has no `llama-server` — an older image,
+  or the Mac's native worker.
+- **Why a source build, not the official binary (pending owner yes).** This image derives from
+  `rhasspy/wyoming-whisper` = **Debian 12 bookworm, glibc 2.36**; the official `server-cuda-b11960` binary is built
+  on Ubuntu 24.04 (glibc 2.39) and would not start here. Stage 1b builds `llama-server` on Ubuntu 22.04 (glibc
+  2.35) for `CUDA_ARCHS`; the one-line alternative is in the Dockerfile comment. A build-time `ldd` check fails
+  the image if any library or glibc symbol is missing.
+- **Image size growth: measure on the laptop** (the CUDA image is never built on the Mac): record the
+  `docker image ls` size before and after stage 1b here.
+
 ## Built-in text model (#44, stages 1–2)
 
 The clean-up / translation model (which one is the #47 registry's call — Qwen3.5 2B by default) runs
@@ -563,6 +653,8 @@ cd worker/cuda
 docker build -f Dockerfile.api -t whisper-asr-api:local .
 docker run --rm -v "$PWD:/work" -w /work --entrypoint /usr/src/.venv/bin/python3 \
   whisper-asr-api:local -m unittest discover -s tests -v
+# (a machine without that image — the Mac — runs the same suite in the app image with a stub `faster_whisper`
+#  module on PYTHONPATH; the 2 dashboard-shell tests and 1 Parakeet `av` test need the real image)
 
 # one clean-up on the real GPU (a one-off container on another port; the live worker is untouched)
 docker run -d --rm --name text-stage2-check --gpus all -p 127.0.0.1:9099:9000 \
@@ -576,13 +668,16 @@ docker stop text-stage2-check
 ## Files
 
 - `docker-compose.yaml` — service definition (GPU, port 9000, healthcheck)
-- `Dockerfile.api` — derived image: base `whisper-asr:cuda` + fastapi/uvicorn + the llama.cpp wheel
+- `Dockerfile.api` — derived image: base `whisper-asr:cuda` + fastapi/uvicorn + the llama.cpp wheel + the `llama-server` binary (TTS)
 - `server.py` — the API (bind-mounted read-only into the container)
 - `models.py`, `modelcache.py`, `downloader.py` — the model registry (engine, languages, licence, file sets),
   the LRU cache + VRAM pre-flight (and the CPU-only slot for Parakeet), and downloads
 - `parakeet.py` — the Parakeet engine (onnx-asr): load/unload, VAD + segments, the empty-decode retry (P11)
 - `textmodels.py`, `textruntime.py`, `textdownloader.py` — text-model registry, VRAM policy, llama.cpp
-  runtime (load/generate/unload/idle) and the sha256-verified downloader (#44)
+  runtime (load/generate/unload/idle) and the sha256-verified downloader (#44; `registry=` also serves TTS)
+- `ttsmodels.py`, `ttsruntime.py`, `llamaserver.py` — the pinned TTS registry, the TTS runtime (VRAM, speech,
+  WAV parsing, idle unload) and the generic `llama-server` child supervisor (stage MT)
+- `tests/fake_llama_server.py` — a stdlib stand-in for `llama-server` (`/health`, `/tts`) used by the TTS tests
 - `static/` — this worker's own dashboard at `/` (plain HTML/CSS/JS, no build step): live statistics only —
   KPIs, the live/finished speed chart, GPU/model facts, the token gate. No upload, no record, no request log
 - `transcribe.py` — manual CLI fallback for long or one-off recordings

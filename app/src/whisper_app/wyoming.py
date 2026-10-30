@@ -30,6 +30,21 @@ ERROR_TEXT = {
     "model_missing": "The transcription model is not installed on the worker.",
     "timeout": "The transcription engine did not answer in time.",
     "error": "The transcription failed.",
+    # stage MT: TTS-only codes (the STT wording above is never used for them)
+    "no_vram": "The speech engine has no free GPU memory right now; try again.",
+    "engine_unavailable": "The speech engine is not available.",
+    "text_too_long": "The text is too long to speak.",
+}
+
+# Fixed TTS sentences (stage MT): same codes, speech wording. `error_data(code, kind="tts")` picks these.
+TTS_ERROR_TEXT = {
+    **ERROR_TEXT,
+    "offline": "The speech engine is offline.",
+    "busy": "The speech engine is busy; try again.",
+    "model_missing": "The voice model is not installed.",
+    "timeout": "The speech engine did not answer in time.",
+    "error": "The speech could not be made.",
+    "unknown_voice": "That voice is not available.",
 }
 
 ASR_LANGUAGES = {"en": ["en"], "ar": ["ar"], "auto": ["ar", "en"]}
@@ -158,6 +173,36 @@ def info_data(*, program_name: str, model_name: str, model_description: str, lan
     }
 
 
+def tts_info_data(*, program_name: str, attribution: dict, description: str, version: str,
+                  voices: list[dict]) -> dict:
+    """`info` for one TTS listener (stage MT). Every TtsProgram/TtsVoice field is present: with wyoming >= 1.10 a
+    voice missing `attribution`, `installed`, `description` or `version` makes Home Assistant find zero voices.
+    `voices` items: {name, description, version, languages}; each gets the program's attribution and installed.
+    Streaming synthesis is not offered (HA then sends one `synthesize` per answer)."""
+    attr = {"name": str(attribution.get("name") or ""), "url": str(attribution.get("url") or "")}
+    return {
+        "asr": [],
+        "tts": [{
+            "name": program_name,
+            "attribution": dict(attr),
+            "installed": True,
+            "description": description,
+            "version": version,
+            "voices": [{
+                "name": v["name"],
+                "attribution": dict(attr),
+                "installed": True,
+                "description": v["description"],
+                "version": v.get("version") or version,
+                "languages": list(v["languages"]),
+                "speakers": None,
+            } for v in voices],
+            "supports_synthesize_streaming": False,
+        }],
+        "handle": [], "intent": [], "wake": [], "mic": [], "snd": [],
+    }
+
+
 def transcript_data(text: str, language: str | None) -> dict:
     out = {"text": text}
     if language:
@@ -165,11 +210,13 @@ def transcript_data(text: str, language: str | None) -> dict:
     return out
 
 
-def error_data(code: str, text: str | None = None) -> dict:
+def error_data(code: str, text: str | None = None, kind: str = "stt") -> dict:
     """`error` data: the code and a fixed English sentence for it. Callers pass `text` only as another fixed
-    sentence (e.g. EngineError.message), never an exception's or worker's text. Unknown codes become `error`."""
-    code = code if code in ERROR_TEXT else "error"
-    return {"text": text or ERROR_TEXT[code], "code": code}
+    sentence (e.g. EngineError.message), never an exception's or worker's text. Unknown codes become `error`.
+    `kind="tts"` uses the speech wording (TTS_ERROR_TEXT) and ignores `text`."""
+    table = TTS_ERROR_TEXT if kind == "tts" else ERROR_TEXT
+    code = code if code in table else "error"
+    return {"text": table[code] if kind == "tts" else (text or table[code]), "code": code}
 
 
 def pong_data(text: str | None = None) -> dict:
@@ -178,4 +225,4 @@ def pong_data(text: str | None = None) -> dict:
 
 __all__ = ["PROTOCOL_VERSION", "MAX_HEADER_BYTES", "MAX_DATA_BYTES", "MAX_PAYLOAD_BYTES", "FrameError", "Event",
            "read_event", "encode_event", "write_event", "info_languages", "info_data", "transcript_data",
-           "error_data", "pong_data", "ERROR_TEXT"]
+           "error_data", "pong_data", "ERROR_TEXT", "TTS_ERROR_TEXT", "tts_info_data"]

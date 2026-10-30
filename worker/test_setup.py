@@ -227,7 +227,8 @@ exit 0
         # docker compose down on the real project). Registered first, so it also runs when make fails half-way.
         self.addCleanup(subprocess.run, ["sh", os.path.join(repo, "worker", "host-helper.sh"), "stop"], env=e,
                         capture_output=True, timeout=30)
-        p = subprocess.run(["make", "--no-print-directory", "up", "MODE=app-only", "UP_APP=true", "TRIES=",
+        p = subprocess.run(["make", "--no-print-directory", "up", "MODE=app-only", "UP_APP=true", "UP_TTS=true",
+                            "TRIES=",
                             "URL=http://127.0.0.1:9"], cwd=repo, env=e, capture_output=True, text=True,
                            timeout=60, stdin=subprocess.DEVNULL)
         out = p.stdout + p.stderr
@@ -537,3 +538,47 @@ class ComposeHostBindTests(unittest.TestCase):
         self.assertIn("host_ip: 127.0.0.1", self.config(WORKER_HOST_BIND="127.0.0.1"))
         self.assertIn("host_ip: 0.0.0.0", self.config(WORKER_HOST_BIND="0.0.0.0"))
         self.assertIn("host_ip: 0.0.0.0", self.config())                     # unset: the old behaviour
+
+
+@unittest.skipUnless(shutil.which("docker"), "docker CLI is not installed")
+class ComposeTtsCompanionTests(unittest.TestCase):
+    """Stage MT: the app's `tts-paradee` companion is optional. It sits in the `tts` profile and the app's
+    `depends_on` says `required: false`, so `docker compose up -d app` (and the redeploy) never builds or waits for
+    it — Compose builds a missing *required* or *profile-enabled* dependency and fails `up` when that build fails.
+    `config` only; nothing is built or started. Host-only, like ComposeHostBindTests."""
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    CLEAR = ComposeHostBindTests.CLEAR
+    setUpClass = ComposeHostBindTests.setUpClass
+
+    def config(self, *profiles):
+        if not os.path.isfile(os.path.join(self.repo, ".env")):
+            self.skipTest("no .env (make init writes it); docker-compose.yml's env_file needs one")
+        e = {k: v for k, v in os.environ.items() if k not in self.CLEAR}
+        args = ["docker", "compose", "-f", os.path.join(self.repo, "docker-compose.yml")]
+        for prof in profiles:
+            args += ["--profile", prof]
+        p = subprocess.run(args + ["config", "--format", "json"], env=e, cwd=self.repo, capture_output=True,
+                           text=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return json.loads(p.stdout)["services"]
+
+    def test_plain_up_leaves_the_companion_out(self):
+        services = self.config()
+        self.assertNotIn("tts-paradee", services)
+        self.assertEqual(services["app"]["depends_on"]["tts-paradee"],
+                         {"condition": "service_started", "required": False})
+
+    def test_the_tts_profile_brings_it_in_with_its_limits(self):
+        t = self.config("tts")["tts-paradee"]
+        self.assertEqual(t["profiles"], ["tts"])
+        self.assertNotIn("ports", t)
+        self.assertEqual((int(t["mem_limit"]), float(t["cpus"]), int(t["pids_limit"])), (1536 * 1024 * 1024, 4.0, 256))
+
+    def test_make_up_starts_it_after_the_app_and_never_fatally(self):
+        with open(os.path.join(self.repo, "Makefile")) as f:
+            mk = f.read()
+        self.assertIn("UP_TTS ?= docker compose --profile tts up -d --build tts-paradee", mk)
+        up = mk[mk.index("\nup: init"):]
+        up = up[:up.index("\n\n")]
+        self.assertLess(up.index("$(UP_APP)"), up.index("$(UP_TTS) ||"))      # the app first; a failure is a note
+        self.assertIn("--profile tts down", mk)

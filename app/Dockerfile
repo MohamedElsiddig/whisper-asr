@@ -49,7 +49,8 @@ COPY worker/agent ./agent
 # P10 MW2: the Wyoming publish override, so the test suite can check it (not read at runtime).
 COPY deploy/compose.wyoming.yml ./deploy/compose.wyoming.yml
 COPY --from=web /web/dist ./static
-RUN mkdir -p /data /output && chown app:app /data /output
+# Stage MT: /tts-models = the voice-model volume (owned by the app user, so a fresh named volume is writable)
+RUN mkdir -p /data /output /tts-models && chown app:app /data /output /tts-models
 USER app
 # 9000 the app; 10310-10319 the default Wyoming range (published only by deploy/compose.wyoming.yml)
 EXPOSE 9000 10310-10319

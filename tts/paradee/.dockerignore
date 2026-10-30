@@ -1,0 +1,7 @@
+# The companion build context: only the Dockerfile, requirements, server.py and tests are needed.
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.env
+.env.*
+*.part
