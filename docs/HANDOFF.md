@@ -15,6 +15,17 @@
 
 ## Laptop results
 
+### RV-MT re-run on the fixed code — **PASS** (2026-10-30 10:45 +04, app `c314256f8fc7`)
+Gate: "BUG-4/5/6 are fixed on the Mac. Redeploy the app … re-run RV-MT with the LAN bind" (owner, 30 Oct) · Verifies: RV-MT + BUG-4/5/6 · Live: app **`c314256f8fc7`** (2026-10-30 06:35 UTC, healthy), worker `0e29bc2ca12d` (MT image), Paradee companion unchanged.
+
+`DOWNLOAD_LFM3=1 bash qa/laptop/verify-mt.sh` → **`RESULT PASS`**, every expected line green: `lfm3 download started (202)` → `downloaded + verified in 78s`, `allowlist entries=2 bind_from=container published=1`, both QA listeners `listening`, `info from the host` **on the bind address**, 4 Paradee voices (`audio_sec 9.03–9.75`, `gen 109–114 ms`, first audio 107–112 ms), 2 LFM3 voices (`ar_female 8.32 s / 2,557 ms`, `ar_male 5.76 s / 1,011 ms`), long text 378.18 s of audio in 4.1 s, over-cap `text_too_long`, row Test ×2, `test.wav` served, samples + cache hit, `/v1/audio/speech` wav, delete guard `model_in_use`, **`sentinel lines=0`** in app, companion and worker.
+
+**BUG-4 proven fixed:** after deleting LFM3, `POST /api/tts/models/lfm3-audio-2b-q8/download` → 202 and the console row read **`state=downloading`, `download.status=running`** with `bytes` climbing 135,266,304 → 860,880,896 while it ran (previous behaviour: `state=absent`).
+**BUG-5/6 proven fixed:** the QA listeners are created with the loopback + bind allowlist and come back `state=listening`, and the host `info` check dials `WYOMING_BIND` instead of `127.0.0.1`.
+
+**Owner change, applied:** `WYOMING_BIND=0.0.0.0` (was the laptop's LAN address) so the listener ports are published on **all** interfaces — `0.0.0.0:10310-10319->10310-10319/tcp`. Listeners stayed `listening` with the HA-only allowlist. Verified with the real `wyoming 1.10.2` client from the host network: `info` arrives on the LAN address; a source that is **not** in the allowlist (loopback here) is refused — so the per-listener allowlist is still the gate, exactly as designed. `.env` is gitignored, so this is a machine setting, not a commit.
+
+
 ### RV-MT — TTS on the GPU (Paradee EN + LFM3 AR) — **ADJUST** (2026-10-30 09:35 +04, worker `0e29bc2ca12d`)
 Gate: "Proceed with build no vram usage … unload the model you have the priority" (owner, 30 Oct) · Verifies: RV-MT · Live: worker recreated on **`whisper-asr-api:mt-2026-10-30`** (image `7c17f7d28f7e`, **7.25 GB**, `llama.cpp` built from source → `/opt/llama/llama-server` 240,770,840 B, reports `0.8.0-dev (build 1, commit 8642541)`; cannot confirm `b11960` from that string) — container **`0e29bc2ca12d`** created 2026-10-30 05:25:20 UTC, healthy; app + Paradee companion unchanged.
 
@@ -2182,7 +2193,7 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
     taken away. **Laptop: stop any local, unpushed L4+ work** (old P10 build, L2b, #57 screens) now, do not push it,
     and tell the owner what is there (`git status`, `git stash list`) so the Mac can reuse anything useful.
   - Status lines: `Mac: P8 Mac G1-S2 DONE 4d40304 → next G1-S4; P10/P11 app side (MW1…) after the owner's go` ·
-    `Laptop: L4 PASSED (Assist EN/AR live for HA) · worker on the new MT image (llama.cpp b11960, 7.25 GB) with LFM3 TTS verified (peak 6,945 MiB beside Large-v3, 1.0 s cold load) · RV-MT ADJUST (BUG-4/5/6, engine green) · L10 GTK parity building → next: re-run RV-MT after the Mac's fixes, then L12 step 3`.
+    `Laptop: **RV-MT PASSED** on the fixed code (BUG-4/5/6 verified) · listener ports now published on 0.0.0.0 (owner) · L10 GTK parity building → next L12 step 3`.
 - **This Mac (main session), updated 23 Oct:** **P8 Mac part only — the Swift `Whisper Dictate` menu-bar app** (`dictate/mac/`, `make dictate`, host-helper `dictate_start/stop`, Dictation switch on This machine). **On hold until the owner says start.** Plus Mac ops (pulls, deploys, data recovery). Does not touch P3.8 files. Also owns the real-Mac checks under **"For the Mac agent"** at the top of this file (the native worker's `text_model` block and `POST /text/context` have never run on a real Mac).
 - **P3.8 session (other agent, 23 Oct):** P3.8 S1–S7 (vocabulary, quiet speech, search, link import, Clean up + text model, line editing, semantic search). The P8 Linux part goes to whoever the owner assigns.
 - **Home laptop (Linux, RTX 4070), separate Claude session — historical (22 Oct; P7 is done, the current split is the
