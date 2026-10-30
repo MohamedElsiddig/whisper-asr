@@ -18,6 +18,82 @@
 
 ## Laptop results
 
+### BUG-8 (Mac) — HA: "Model is unloaded." — our release-after-answer races HA's next call (2026-10-30 20:40 +04, app `b42289848c36`, worker `68a26efe2f0a`)
+Owner's screenshot (Home Assistant Assist, 20:32): *"Sorry, there was a problem talking to the backend:
+HomeAssistantError('Failed to communicate with the API! Model is unloaded.')"* on two of three attempts, the
+third *"I ran out of attempts to handle your request"*. **Not the same failure as before** — the earlier one was
+`400 Failed to load model "qwen3.8-4b"` (a full card, fixed). This one is a **timing race** between our unload and
+HA's follow-up request, and it is **reproduced deterministically** (script below).
+
+**Evidence from the live proxy log** (same two turns, both showing the pattern):
+```
+20:32:00,300  req=a8a8df ... status=200 out=30348 first_byte_ms=3145 ms=4831     <- the answer
+20:32:00,459  handover: unloaded qwen3.8-4b (1 instance(s)) after being loaded for 5.0 s
+20:32:00,459  req=826d29 ... status=200 out=94    first_byte_ms=46  ms=46        <- HA's next call, same ms
+...
+20:32:40,521  req=ab7e10 ... status=200 out=11990 ms=3833
+20:32:40,683  handover: unloaded qwen3.8-4b ...
+20:32:40,683  req=513d1f ... status=200 out=94    first_byte_ms=21  ms=21
+```
+`out=94` is the tell: LM Studio answers **200 with an SSE error body**, which the proxy forwards verbatim (it is a
+200, so `outcome=ok`):
+```
+event: error data: {"error":{"message":"Model is unloaded."},"message":"Model is unloaded."}
+```
+
+**Reproduction (committed):** `qa/laptop/repro-lmstudio-unload-race.py`
+```sh
+docker run --rm --network host -e LM_STUDIO_URL=http://<lm-studio-host>:1234 \
+    -v "$PWD/qa/laptop:/q:ro" --entrypoint python3 whisper-asr-app:latest /q/repro-lmstudio-unload-race.py
+```
+It loads the model, starts `POST /api/v1/models/unload` in a thread, and sends a stream chat **while that unload is
+still in flight**. Measured on the owner's box: **round 0 hits it** (`200 0.16s 94B` + the body above).
+
+**Ruled out (measured, so the Mac does not re-test them):**
+- **A completed unload is harmless**: unload → chat (no overlap) reloaded and answered **4/4 rounds, 1.85 s** with
+  real content. JIT reload works; only the overlap fails.
+- The proxy's own traffic is fine: every request in the log is `status=200`; the card handover, the LFM3 child stop
+  and the model release all ran (`unloaded … after 5.0 s`).
+- The speech side is fine: a Wyoming utterance with `lfm3-1.7b` holding 6.8 GB → `freed lfm3-1.7b · 4.6 GB · 0.5 s`
+  → transcript 64 chars in 1.69 s.
+- Fresh `/health` (`?fresh=1`, `vram_sampled_at`) and the truthful TTS child are live and proven; they removed the
+  stale-number class of failure, **not this one**.
+
+**Root cause (why the existing guard cannot catch it):** `app/src/whisper_app/lm_proxy.py` releases the instance in
+a **detached task** started in `_forward`'s `finally`, i.e. the moment the last chunk has gone out. HA's
+`llama_conversation` pipeline issues its **next** request (tool-call → final answer, or its control step) at that
+same instant. `_handover_after` only skips the unload when `self.active > 1` — and `active` counts requests that
+have **already arrived**, so a request 1 ms behind the answer is invisible. LM Studio then tears the instance down
+under that request and answers `Model is unloaded.`
+
+**What I tried (chronological, all shipped and proven — none of them is this bug):**
+1. `0333fe7` — always stop the worker's LFM3 speech child before a chat when the chat model is not resident. Fixed
+   the **400 Failed to load model** (stale `vram_free_mb` made the proxy skip the stop).
+2. `0f03d44` — plan with the **learned footprint** (5,520 MB measured, not the 3,943 MB estimate) and stop the child
+   whenever the model is not resident.
+3. `e1434ca` — run the release **detached**, so a client disconnect cannot cancel it (a model had stayed resident).
+4. `e7c44eb` — **fresh VRAM** on `/health?fresh=1` + `/api/system?fresh=1`, `vram_sampled_at`, and the console's
+   decisions read fresh; plus a **truthful TTS child** (`tts.pid`/`tts.orphans`, unload/eviction kill an untracked
+   `llama-server`).
+
+**Fix options for the Mac (his files — `lm_proxy.py`, and the 56n3/56n4 design):**
+- **A (recommended, smallest):** a **grace period** before the release — keep the instance for ~2 s after the last
+  chunk and **cancel** the pending release if a new generation arrives for that model. HA's tool loop then never
+  loses its model, and an idle turn still gives the card back. Needs a per-model pending-release handle next to the
+  existing `_handover_tasks` set.
+- **B (belt and braces):** detect the upstream error event before anything is forwarded — if the first SSE event is
+  `error` with `"Model is unloaded."`, retry the request **once** (the model JIT-loads in ~1.9 s). Covers every
+  other unload race, including a second HA backend.
+- **C:** a "recently answered" window (do not unload a model that answered in the last N seconds) — the same idea as
+  `min_resident_sec`, but on the release side rather than the eviction side.
+- **D (do not):** stop unloading when `handover` is on — that undoes the owner's "unload after the answer" and the
+  8 GB card cannot then run speech right after a reply.
+A alone should be enough for the owner's pipeline; B is worth having because HA retries on its own and a retried
+request lands in exactly the same window.
+
+**Note for whoever fixes it:** the same overlap applies to the **speech** side (a voice command freeing the chat
+model while HA is still finishing its turn). A short grace on both release paths is the consistent rule.
+
 ### Fresh VRAM on `/health` + a truthful TTS child (2026-10-30 20:20 +04, app `b42289848c36`, worker `68a26efe2f0a`)
 Owner: *"start with reporting /health fresh vram"* — after two live failures that both came from the worker's **3 s
 `nvidia-smi` cache** and from a **TTS child the worker could not see**.
