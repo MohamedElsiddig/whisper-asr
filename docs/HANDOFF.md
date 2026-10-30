@@ -166,6 +166,10 @@ LM Studio back to **0 loaded** after the grace, GPU **250 MiB**. The raw race st
 grace (a slower HA tool — a cloud call — could exceed it; option **B**, retrying once when the first SSE event is
 that error, is still unbuilt and would cover it), and the `_carry` rule.
 
+**Owner (30 Oct, 21:30): the proxy refinements are the Mac's** — the per-instance refcount for two concurrent HA
+backends, a chat body with **no `model`**, and option **B** (a one-shot retry on the "Model is unloaded." SSE event).
+The laptop is not doing them; they are handed over with this entry.
+
 ### Fresh VRAM on `/health` + a truthful TTS child (2026-10-30 20:20 +04, app `b42289848c36`, worker `68a26efe2f0a`)
 Owner: *"start with reporting /health fresh vram"* — after two live failures that both came from the worker's **3 s
 `nvidia-smi` cache** and from a **TTS child the worker could not see**.
