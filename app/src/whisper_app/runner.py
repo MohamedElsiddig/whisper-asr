@@ -71,6 +71,9 @@ class JobRunner:
         self._held: set[str] = set()      # audio kept past completion (a dictation translation may need it again)
         self._wake = asyncio.Event()
         self._waiters: dict[str, list[asyncio.Future]] = {}
+        # P10 MW3: () -> True while no new job may start (a network change is about to recreate the app); jobs that
+        # already run are left alone. Set by HostHelper.
+        self.hold_fn = None
 
     # --- public API ---
     def notify(self) -> None:
@@ -153,12 +156,15 @@ class JobRunner:
         self._wake.clear()
         running = set(self.active.values())
         busy = set(self.active)
-        for row in self.store.queued():
+        held = self._held_back()
+        for row in ([] if held else self.store.queued()):
             if row["id"] in running:
                 continue
             picked = await self.pool.pick(row["worker_req"], busy)
             if picked is None:
                 continue
+            if self._held_back():          # a network apply may have been queued during pick's await: start nothing
+                break
             wrow, client = picked
             busy.add(wrow["id"])
             running.add(row["id"])
@@ -170,6 +176,15 @@ class JobRunner:
             await asyncio.wait_for(self._wake.wait(), self.retry_sec)
         except asyncio.TimeoutError:
             pass
+
+    def _held_back(self) -> bool:
+        if self.hold_fn is None:
+            return False
+        try:
+            return bool(self.hold_fn())
+        except Exception:                                  # noqa: BLE001 - a broken hold never stops the queue
+            log.exception("queue hold check failed")
+            return False
 
     async def _slot(self, row, wrow, client) -> None:
         try:

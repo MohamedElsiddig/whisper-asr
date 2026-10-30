@@ -10,14 +10,18 @@
 # env_file alone would give the container only .env), so the app's refuse rule always matches the publish, and
 # APP_HOST_PORT so the app's reserved-port list matches the app port compose publishes.
 # app-dev (`make dev`, which stops `app` first) publishes the same range.
+# P10 MP: the LM Studio conversation proxy's port (LM_PROXY_PORT, default 10320) is published on the same bind; the
+# proxy itself is off until it is turned on in the console, and its API key is always required.
 x-wyoming: &wyoming
   ports:
     - ${WYOMING_BIND:-127.0.0.1}:${WYOMING_PORTS:-10310-10319}:${WYOMING_PORTS:-10310-10319}
+    - ${WYOMING_BIND:-127.0.0.1}:${LM_PROXY_PORT:-10320}:${LM_PROXY_PORT:-10320}
   environment:
     WYOMING_BIND: "${WYOMING_BIND:-127.0.0.1}"
     WYOMING_PORTS: "${WYOMING_PORTS:-10310-10319}"
     WYOMING_PUBLISHED: "1"
     APP_HOST_PORT: "${APP_HOST_PORT:-9000}"
+    LM_PROXY_PORT: "${LM_PROXY_PORT:-10320}"
 
 services:
   app: *wyoming

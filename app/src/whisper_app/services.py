@@ -44,6 +44,7 @@ from .vocabulary import BUDGET_CHARS, Vocabulary, VocabularyStore
 from .worker_client import TranscriptionWorker, WorkerBusy, WorkerError, WorkerStatusError
 from .workers import WorkerPool, WorkerStore
 from .wyoming_listeners import Limits, ListenerStore, NetConfig, WyomingManager
+from .lm_proxy import LmProxyManager, ProxyLimits
 from .wyoming_server import ListenerConfig, UtteranceRecord
 from . import audio_translate, boost, retention
 
@@ -63,7 +64,7 @@ class IngestError(Exception):
 class Services:
     def __init__(self, settings: Settings, worker: TranscriptionWorker | None = None,
                  provider_clients: ProviderClients | None = None, worker_transport=None, text_transport=None,
-                 tts_transport=None, tts_download_transport=None):
+                 tts_transport=None, tts_download_transport=None, lm_proxy_transport=None):
         self.settings = settings
         os.makedirs(settings.data_dir, exist_ok=True)
         self.db = Database(settings.db_path)
@@ -206,6 +207,14 @@ class Services:
                                         listeners=self.wyoming_listeners, lfm3_factory=self.lfm3_factory,
                                         transport=tts_download_transport)
         self.voice_models.manager = self.wyoming
+        # P10 MP: the LM Studio conversation proxy (:10320) — the Wording LM Studio address + token, GPU sharing's
+        # in-flight count; `lm_proxy_transport` is the tests' fake LM Studio.
+        self.lm_proxy = LmProxyManager(read_setting=lambda k, d=None: self.db.get_setting(k, d),
+                                       write_setting=lambda k, v: self.db.set_setting(k, v), net=wy_net,
+                                       limits=ProxyLimits.from_settings(settings), text_models=self.text_models,
+                                       in_flight=self.gpu_share.in_flight,
+                                       platform=lambda: self.host.host_file().get("platform"),
+                                       transport=lm_proxy_transport)
         self._tasks: list[asyncio.Task] = []
 
     # --- lifecycle ---
@@ -252,9 +261,11 @@ class Services:
             log.warning("tts: voice-model sweep failed (%s)", type(e).__name__)
         # P10 MW2: last, so a listener never answers before the workers and the queue are up (never raises).
         await self.wyoming.start()
+        await self.lm_proxy.start()                         # P10 MP: last (never raises)
 
     async def stop(self) -> None:
         self._stopping = True
+        await self.lm_proxy.stop()                          # P10 MP: first — no new LM Studio turn starts
         # P10 MW2: first — no new utterance may start (or write History) while the rest shuts down.
         await self.wyoming.stop()
         await self.voice_models.aclose()                    # stage MT: a voice download in flight is cancelled

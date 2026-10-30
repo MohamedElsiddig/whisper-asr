@@ -446,11 +446,14 @@ def test_compose_override_publishes_only_the_range():
     lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
     assert lines == ["x-wyoming: &wyoming", "ports:",
                      "- ${WYOMING_BIND:-127.0.0.1}:${WYOMING_PORTS:-10310-10319}:${WYOMING_PORTS:-10310-10319}",
+                     # P10 MP: the LM Studio proxy's one port, on the same bind
+                     "- ${WYOMING_BIND:-127.0.0.1}:${LM_PROXY_PORT:-10320}:${LM_PROXY_PORT:-10320}",
                      "environment:",
                      'WYOMING_BIND: "${WYOMING_BIND:-127.0.0.1}"',
                      'WYOMING_PORTS: "${WYOMING_PORTS:-10310-10319}"',
                      'WYOMING_PUBLISHED: "1"',
                      'APP_HOST_PORT: "${APP_HOST_PORT:-9000}"',
+                     'LM_PROXY_PORT: "${LM_PROXY_PORT:-10320}"',
                      "services:", "app: *wyoming", "app-dev: *wyoming"]
     # 9000 only as APP_HOST_PORT's default (the reserved-port list), never published here
     assert [ln for ln in lines if "9000" in ln] == ['APP_HOST_PORT: "${APP_HOST_PORT:-9000}"']

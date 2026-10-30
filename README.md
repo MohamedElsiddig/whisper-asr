@@ -136,6 +136,14 @@ own gateway, so an allowlist cannot admit Home Assistant by its address (only "a
 Assistant from the Linux laptop where the allowlist works. This machine's own clients on `127.0.0.1` are allowed.
 `make dev` publishes the same range. Never set `APP_BIND` for this.
 
+**Network access without editing `.env` (P10 MW3, backend only — the console card comes later).**
+`POST /api/wyoming/network {"mode": "lan", "bind": "192.168.1.50"}` (one of this machine's addresses, as listed by
+`GET /api/wyoming/network`; Docker and VPN addresses are refused) or `{"mode": "local"}` (turn off: 127.0.0.1 only)
+asks the host helper to write those `.env` lines and restart the app (~10 s), with a backup (`.env.wyoming-backup`)
+and an automatic rollback if the app doesn't come back. It is refused while a job is transcribing (add
+`"wait": true` to apply when it finishes) and never touches `APP_BIND`. Needs the host helper (`make up` starts it)
+and an app image that is already built.
+
 **Home Assistant text-to-speech (Wyoming, backend only — the console card comes later).** A listener can also
 speak Assist's answers: `Speak EN` (English, **Paradee**, four voices, CPU) and `Speak AR` (Arabic, **LFM3-Audio**,
 two voices, on the Linux laptop's CUDA worker), e.g. on 10314 / 10316 inside the same range (not 10200: the Pi's
@@ -150,6 +158,19 @@ must keep coming within `TTS_ENGINE_TIMEOUT_SEC` (20 s). The companion is capped
 processes, and its Python dependencies are installed from a hash-checked lock (`tts/paradee/requirements.lock`; to
 refresh it, build the `builder` stage, `pip freeze --path /install/lib/python3.12/site-packages` inside it and hash
 the result from PyPI). See docs/API-CONTRACT.md → "Text-to-speech".
+
+**Home Assistant conversation via LM Studio (proxy, backend only — the console card comes later).** Home
+Assistant's **Local LLMs** plugin can talk to LM Studio through the app on port **10320** (`LM_PROXY_PORT`) instead of
+LM Studio's own 1234: it reuses the System → Wording LM Studio address and its optional token, needs its own API key
+(created when you turn it on with `PATCH /api/lm-proxy {"enabled": true}` and shown once; `POST /api/lm-proxy/key`
+rotates it), follows the same allowlist rules as the listeners, and tells GPU sharing which model is answering so it
+is never unloaded mid-answer. In Home Assistant use `http://<this machine>:10320/v1` with the key; backend OpenAI
+Compatible 'Conversations' (recommended), 'Responses' or Anthropic 'Messages'. Only the model list, the chat /
+completions / responses / messages routes and LM Studio's read-only model info pass; load/unload only with "Let Home
+Assistant load and unload models" on; LM Studio's own chat, downloads, deletes and settings are never passed. Outside
+MCP tools are removed unless allowed; the model can be pinned ("Always use"). It is published by the same
+`deploy/compose.wyoming.yml` on `WYOMING_BIND`. Prompts, answers, keys and the token are never logged. See
+docs/API-CONTRACT.md → "LM Studio conversation proxy".
 
 **Groq-compatible clients (e.g. Hermes Agent)**
 ```

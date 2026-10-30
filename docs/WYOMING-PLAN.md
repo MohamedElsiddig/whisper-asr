@@ -272,6 +272,13 @@ services:
 - If the old HA services stay on the laptop during migration (`:10300`, `:10302`), the owner uses
   `WYOMING_PORTS=10310-10319` until they are retired (decision 5).
 
+> **MW3 (built 2026-10-30):** the owner no longer edits these lines. `POST /api/wyoming/network` (local | lan) runs
+> the host-helper action `wyoming_network` (`worker/wyoming-network.sh`), which writes `COMPOSE_FILE`,
+> `WYOMING_BIND` and `WYOMING_PORTS` (backup + journal + rollback) and recreates the app with
+> `up -d --no-deps --no-build app`. "Recreate per change" is still rejected for *listener* changes (they stay
+> runtime-only inside the range); only the rare network switch recreates the app, refused while a job runs. Details:
+> docs/API-CONTRACT.md → "Network access (MW3)".
+
 ### 3.6 Concurrency, limits, latency
 
 - **Connections:** up to 4 per listener and 16 in total.
@@ -744,7 +751,7 @@ The result table goes into HANDOFF and decides the engine of the English listene
 > HA config: `http://<laptop>:10320/v1`, "Selected LLM APIs" = `Assist`. Supported backends (owner, 29 Oct: **both**, to be on the safe side): 'Conversations' (`/v1/chat/completions`, measured) and 'Responses' (`/v1/responses`: streaming, tool calls and `previous_response_id` follow-ups passed through unchanged; retry-safe; `MP` tests it with a fake LM Studio, the laptop verifies it in L7).
 > **LM Studio API review (owner, 29 Oct, from lmstudio.ai/docs/developer/rest — all three "yes"):**
 > (1) **Anthropic 'Messages' backend supported too**: `POST /v1/messages` (streaming, tool calls) passes through;
-> the client's `x-api-key` is the proxy key and is replaced by the proxy's own LM Studio token. How Anthropic
+> the client's `x-api-key` is the proxy key and is replaced by the single System → Wording LM Studio token (56n4; the proxy has no token of its own). How Anthropic
 > clients list models is undocumented: `MP` answers `GET /v1/models` for them and L7 records what the plugin calls.
 > (2) **Outside MCP tools stripped by default**: on `/v1/responses`, any `tools[]` entry of `type: "mcp"` (it carries a
 > client-chosen `server_url`, which LM Studio would connect to when Remote MCP is on) is removed before forwarding and
@@ -755,7 +762,7 @@ The result table goes into HANDOFF and decides the engine of the English listene
 > **LM Studio token**: LM Studio 0.4+ can "Require Authentication" (`Authorization: Bearer`, or `x-api-key` on
 > `/v1/messages`). The proxy uses the **one** optional LM Studio token set in System → Wording (56n4, owner 29 Oct; shared
 > with Wording, Clean up and model load/unload; stored like the other keys, never logged, never echoed) and sends it
-> upstream; HA's key to the proxy is never forwarded to LM Studio. The proxy card shows `Token: from System → Wording`. Not supported: Llama.cpp, Llama.cpp Server, text-generation-webui, Ollama, Anthropic 'Messages'.
+> upstream; HA's key to the proxy is never forwarded to LM Studio. The proxy card shows `Token: from System → Wording`. Supported HA backends: OpenAI 'Conversations', OpenAI 'Responses' and Anthropic 'Messages' (built in `MP`, 30 Oct). Not supported: Llama.cpp, Llama.cpp Server, text-generation-webui, Ollama.
 > **Proxy on both platforms (owner, 29 Oct: must work on Mac and Linux).** It lives in the shared app container, so
 > it is the same code on both. Per-OS points, each with a test: (1) **reaching LM Studio** — the app already uses
 > `host.docker.internal` (compose `extra_hosts: host-gateway`), which works on Docker Desktop (Mac) and on Linux; on

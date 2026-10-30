@@ -14,6 +14,11 @@ LANGS = ("ar", "en", "auto")
 WYOMING_NUMBERS = {"wyoming_max_listeners": (8, 1, 64), "wyoming_max_conn": (4, 1, 64),
                    "wyoming_max_conn_total": (16, 1, 256), "wyoming_idle_sec": (30, 1, 3600),
                    "wyoming_max_conn_sec": (300, 5, 86400), "app_host_port": (9000, 1, 65535)}
+# P10 MP: the LM Studio conversation proxy (lm_proxy.py). Same rule: a bad value -> the default + a warning.
+LM_PROXY_NUMBERS = {"lm_proxy_port": (10320, 1024, 65535), "lm_proxy_max_body_mb": (8, 1, 64),
+                    "lm_proxy_max_concurrent": (4, 1, 32), "lm_proxy_first_byte_sec": (120, 1, 3600),
+                    "lm_proxy_idle_sec": (60, 1, 3600), "lm_proxy_max_sec": (600, 10, 86400),
+                    "lm_proxy_write_stall_sec": (30, 1, 3600)}
 
 
 class Settings(BaseSettings):
@@ -91,6 +96,31 @@ class Settings(BaseSettings):
     # a cold LFM3 load) are read from env by tts.py / worker_client.py.
     tts_paradee_url: str = "http://tts-paradee:8080"
     tts_models_dir: str = "/tts-models"
+
+    # P10 MP: the LM Studio conversation proxy (lm_proxy.py, docs/API-CONTRACT.md "LM Studio conversation proxy").
+    # LM_PROXY_PORT is published by deploy/compose.wyoming.yml on WYOMING_BIND (container port = host port); the rest
+    # are its limits. On/off, the key, the allowlist and the model choice live in the DB (System → Home Assistant).
+    lm_proxy_port: int = 10320
+    lm_proxy_max_body_mb: int = 8             # a request body above this is refused (413)
+    lm_proxy_max_concurrent: int = 4          # generation requests at once; more -> 429 busy
+    lm_proxy_first_byte_sec: float = 120      # LM Studio's first answer byte (a cold model load)
+    lm_proxy_idle_sec: float = 60             # the longest gap between two streamed chunks
+    lm_proxy_max_sec: float = 600             # one answer's whole lifetime
+    lm_proxy_write_stall_sec: float = 30      # a caller that stops reading is dropped after this
+
+    @field_validator(*LM_PROXY_NUMBERS, mode="before")
+    @classmethod
+    def _lm_proxy_number(cls, value, info):
+        default, low, high = LM_PROXY_NUMBERS[info.field_name]
+        try:
+            n = float(str(value).strip())
+            if n != n or not low <= n <= high:
+                raise ValueError
+            return float(n) if info.field_name.endswith("_sec") else int(n)
+        except (TypeError, ValueError):
+            log.warning("%s=%r is not a number in %s..%s; using %s", info.field_name.upper(), value, low, high,
+                        default)
+            return default
 
     @field_validator(*WYOMING_NUMBERS, mode="before")
     @classmethod

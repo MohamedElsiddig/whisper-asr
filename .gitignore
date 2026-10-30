@@ -20,3 +20,7 @@ worker/cuda/audio/
 # native Mac dictation app (swiftc build output)
 dictate/mac/build/
 dictate/mac/build.noindex/
+
+# P10 MW3: the network switch backs up .env here before it edits it (owner-only, 600), and its temp files
+.env.wyoming-backup*
+.env.wn.*

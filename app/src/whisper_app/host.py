@@ -16,9 +16,10 @@ import re
 import time
 from datetime import datetime, timezone
 
-from .ids import ulid
+from .ids import now_iso, ulid
 from .models import DISPLAY, MODELS, SIZES
 from .workers import LOCAL_CUDA_NAME, LOCAL_CUDA_URL
+from .wyoming_network import PENDING_KEY as NETWORK_PENDING_KEY, params_view, pending_view, strict_ipv4
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +29,15 @@ ACTIONS = ("detect", "setup", "start", "stop", "uninstall", "start_gpu")     # P
 # keeps reporting the worker action only.
 DICTATE_ACTIONS = ("dictate_enable", "dictate_turn_off", "dictate_uninstall", "dictate_shortcuts",
                    "dictate_autostart", "dictate_open", "dictate_open_settings")
+# P10 MW3: the Wyoming network switch (worker/wyoming-network.sh). Not exposed through POST /api/host/actions either:
+# /api/wyoming/network validates the values and calls start_network().
+NETWORK_ACTIONS = ("wyoming_network", "wyoming_network_check")
+NETWORK_MODES = ("local", "lan")
+# The longest the job queue waits for one network apply (then logged + released). worker/wyoming-network.sh's own
+# limits: preflight (a few 30 s docker calls) + recreate 300 s + health 90 s + rollback recreate 300 s + health 90 s
+# ≈ 900 s; 1200 s leaves room for the helper's queue and status writes.
+NETWORK_HOLD_MAX_SEC = 1200
+NETWORK_PORTS_RE = re.compile(r"^[1-9][0-9]{3,4}-[1-9][0-9]{3,4}$")
 DICTATE_FROM_API = {"enable": "dictate_enable", "turn_off": "dictate_turn_off", "uninstall": "dictate_uninstall",
                     "set_shortcuts": "dictate_shortcuts", "set_autostart": "dictate_autostart", "open": "dictate_open",
                     "open_settings": "dictate_open_settings"}
@@ -231,6 +241,9 @@ STEPS = {
     "dictate_shortcuts": ("permission", "shortcuts"), "dictate_autostart": ("autostart",),
     "dictate_open": ("open_app",),
     "dictate_open_settings": ("open",),
+    # P10 MW3 (worker/host-helper.sh steps_for, both platforms)
+    "wyoming_network": ("save", "restart", "check"),
+    "wyoming_network_check": ("preflight",),
 }
 # P8 G2-S1: the macOS installer (worker/dictate-install-mac.sh) has its own step lists — the same actions, keyed by
 # the platform the helper reports in host.json. Must match host-helper.sh `steps_for` on Darwin.
@@ -247,7 +260,10 @@ LABELS = {"check_python": "Checking Python", "create_env": "Creating environment
           "packages": "System packages", "permission": "Keyboard access",
           "app": "Whisper Dictate app", "menu_entry": "Application menu entry", "shortcuts": "Shortcuts",
           "autostart": "Autostart", "start": "Start", "stop": "Stop", "settings": "Settings",
-          "open": "Keyboard settings", "open_app": "Open app"}
+          "open": "Keyboard settings", "open_app": "Open app",
+          # P10 MW3: the #50i-style live steps of the network card (design #56b3), the same on both platforms
+          "save": "Saving settings", "restart": "Restarting the app", "check": "Checking the ports",
+          "preflight": "Checking the settings"}
 # Must match host-helper.sh `label` on Darwin (the card renders the labels verbatim).
 MAC_LABELS = {**LABELS, "toolchain": "Command Line Tools", "build": "Build", "permission": "Permissions",
               "autostart": "Launch at login", "open": "Privacy & Security"}
@@ -259,7 +275,7 @@ def steps_for(action: str, platform: str | None) -> tuple:
 
 def label_for(key: str, platform: str | None) -> str:
     return (MAC_LABELS if platform == "darwin" else LABELS)[key]
-KNOWN = ACTIONS + DICTATE_ACTIONS
+KNOWN = ACTIONS + DICTATE_ACTIONS + NETWORK_ACTIONS
 APPLIED_KEY = "host_applied_actions"
 APPLIED_KEEP = 50
 
@@ -280,15 +296,20 @@ def _next_id(aid: str) -> str:
 
 
 class HostError(Exception):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, code: str | None = None):
         super().__init__(message)
-        self.status = status
+        self.status, self.code = status, code
 
 
 def _iso(epoch: float | None) -> str | None:
     if epoch is None:
         return None
     return datetime.fromtimestamp(epoch, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _code(value) -> str | None:
+    """A status file's error code: a short snake_case word, else None."""
+    return value if isinstance(value, str) and re.fullmatch(r"[a-z_]{1,40}", value) else None
 
 
 def _read_json(path: str) -> dict | None:
@@ -315,6 +336,10 @@ class HostHelper:
         self.worker_token = (worker_token or "").strip()
         self._last_key = None
         self._last_id: str | None = None
+        self._hold_seen: dict[str, float] = {}       # network action id -> when the queue hold first saw it
+        self._hold_released: set[str] = set()
+        if runner is not None:                     # P10 MW3: no job starts while a network change is under way
+            runner.hold_fn = self.network_applying
 
     # --- helper files ---
     def last_seen(self) -> float | None:
@@ -353,10 +378,11 @@ class HostHelper:
         if not req or req.get("action") not in KNOWN:
             return None
         plat = self.platform()
+        params = ({k: req.get(k) for k in ("mode", "bind", "ports")} if req["action"] in NETWORK_ACTIONS else None)
         return {"id": aid, "action": req["action"], "status": "queued",
                 "steps": [{"key": k, "label": label_for(k, plat), "status": "pending"}
                           for k in steps_for(req["action"], plat)],
-                "error": None, "started_at": None, "finished_at": None}
+                "error": None, "started_at": None, "finished_at": None, "params": params, "code": None}
 
     def _all(self) -> list[dict]:
         """Every known action (status files + pending requests), newest first. Bounded: the helper keeps 30."""
@@ -384,8 +410,56 @@ class HostHelper:
         """The newest dictation action (running or finished), for the setup card's Installing…/Error/Retry."""
         return next((a for a in self._all() if a.get("action") in DICTATE_ACTIONS), None)
 
+    def latest_network(self) -> dict | None:
+        """P10 MW3: the newest network apply or dry run (running or finished), for the card's live steps."""
+        return next((a for a in self._all() if a.get("action") in NETWORK_ACTIONS), None)
+
+    def last_applied_network(self) -> dict | None:
+        """The newest successful apply: {id, bind, ports {from, to}, at} (status files survive an app restart)."""
+        for a in self._all():
+            if a.get("action") == "wyoming_network" and a.get("status") == "done":
+                p = params_view(a.get("params"))
+                if p is not None:
+                    return {"id": a["id"], "bind": p["bind"], "ports": p["ports"], "at": a.get("finished_at")}
+        return None
+
     def busy(self) -> dict | None:
         return next((a for a in self._all() if a.get("status") in ACTIVE), None)
+
+    def jobs_running(self) -> int:
+        """Work a restart of the app would break: jobs a worker is transcribing (incl. ones the runner has just
+        picked and not yet marked running), link imports still downloading (`fetching`) and documents being
+        generated. Queued jobs survive a restart, so they never block."""
+        ids = {r["id"] for r in self.db.all("SELECT id FROM jobs WHERE status IN ('running', 'fetching')"
+                                            " OR docs_status='running'")}
+        active = getattr(self.runner, "active", None) or {}
+        return len(ids | set(active.values()))
+
+    def network_applying(self) -> bool:
+        """A `wyoming_network` apply is queued or running (and the helper is alive to finish it): the queue holds
+        new jobs back so none starts between the jobs-running check and the recreate. Never for longer than
+        NETWORK_HOLD_MAX_SEC per action (logged once), so a stuck status can't starve the queue."""
+        a = self.latest_network()
+        if not (a and a.get("action") == "wyoming_network" and a.get("status") in ACTIVE and self.online()):
+            return False
+        first = self._hold_seen.setdefault(a["id"], time.monotonic())
+        if time.monotonic() - first > NETWORK_HOLD_MAX_SEC:
+            if a["id"] not in self._hold_released:
+                self._hold_released.add(a["id"])
+                log.warning("network action %s still %s after %d s: the job queue is released", a["id"],
+                            a.get("status"), NETWORK_HOLD_MAX_SEC)
+            return False
+        return True
+
+    def enabled_listener_ports(self) -> list[tuple[str, int]]:
+        return [(r["id"], r["port"]) for r in self.db.all("SELECT id, port FROM wyoming_listeners WHERE enabled=1")]
+
+    def fallback(self) -> dict | None:
+        """run/helper/wyoming-fallback.json: the helper fell back to 127.0.0.1 because the saved address was gone."""
+        f = _read_json(os.path.join(self.dir, "wyoming-fallback.json"))
+        if not f or strict_ipv4(f.get("previous_bind")) is None:
+            return None
+        return {"previous_bind": f["previous_bind"], "at": f.get("at") if isinstance(f.get("at"), str) else None}
 
     # --- requests ---
     def _new_id(self) -> str:
@@ -469,6 +543,69 @@ class HostHelper:
         log.info("dictation action %s: %s%s", aid, action, f" (mode {mode})" if mode else "")
         return aid
 
+    def start_network(self, mode: str, bind: str, ports: str, *, check_only: bool = False) -> str:
+        """P10 MW3: queue `wyoming_network` (or its dry run). The API validated everything; these checks are the
+        same fixed patterns the helper applies, so a caller can never widen what reaches the host. The request is
+        exactly {id, action, mode, bind, ports}."""
+        if mode not in NETWORK_MODES or strict_ipv4(bind) is None or not NETWORK_PORTS_RE.match(ports or ""):
+            raise HostError(422, "invalid network settings", "invalid_request")
+        if not self.online():
+            raise HostError(503, "the host helper is offline (it starts with make up)", "helper_offline")
+        running = self.busy()
+        if running:
+            raise HostError(409, f"another action is running ({running['action']})", "helper_busy")
+        aid = self._new_id()
+        action = "wyoming_network_check" if check_only else "wyoming_network"
+        self._write_request({"id": aid, "action": action, "mode": mode, "bind": bind, "ports": ports})
+        log.info("network action %s: %s (%s, ports %s)", aid, action, mode, ports)
+        return aid
+
+    # --- P10 MW3: wait-and-apply (owner default: waits for running jobs only) ---
+    def network_pending(self) -> dict | None:
+        return pending_view(self.db.get_setting(NETWORK_PENDING_KEY, None))
+
+    def set_network_pending(self, mode: str, bind: str, port_from: int, port_to: int) -> dict:
+        p = {"mode": mode, "bind": bind, "ports": {"from": port_from, "to": port_to}, "since": now_iso()}
+        self.db.set_setting(NETWORK_PENDING_KEY, p)
+        log.info("network change waits for %d running job(s)", self.jobs_running())
+        return p
+
+    def clear_network_pending(self) -> bool:
+        had = self.network_pending() is not None
+        self.db.set_setting(NETWORK_PENDING_KEY, None)
+        return had
+
+    def start_pending_network(self) -> str | None:
+        """tick(): start the waiting change once no job runs and the helper is idle; exactly once (the setting is
+        cleared in the same step the request is written). A refusal that can clear up (offline, busy) keeps it."""
+        p = self.network_pending()
+        if p is None or not self.online() or self.busy() is not None or self.jobs_running():
+            return None
+        # listeners enabled while it waited may sit outside the new range: hold it and say so in the pending state
+        lo, hi = p["ports"]["from"], p["ports"]["to"]
+        outside = sorted(lid for lid, port in self.enabled_listener_ports() if not lo <= port <= hi)
+        blocked = {"code": "listeners_outside_range", "ids": outside} if outside else None
+        if blocked != p.get("blocked"):
+            raw = dict(self.db.get_setting(NETWORK_PENDING_KEY, None) or {})
+            raw["blocked"] = blocked
+            self.db.set_setting(NETWORK_PENDING_KEY, raw)
+            if blocked:
+                log.info("waiting network change held: %d listener(s) outside the new range", len(outside))
+        if blocked:
+            return None
+        ports = f"{lo}-{hi}"
+        try:
+            aid = self.start_network(p["mode"], p["bind"], ports)
+        except HostError as e:
+            if e.status in (409, 503):
+                return None
+            log.warning("waiting network change dropped (%s)", e.code)
+            self.clear_network_pending()
+            return None
+        self.clear_network_pending()
+        log.info("network action %s: the waiting change started (no job running)", aid)
+        return aid
+
     def action(self, aid: str) -> dict | None:
         if not ID_RE.match(aid or ""):
             return None
@@ -478,7 +615,8 @@ class HostHelper:
         steps = [{"key": str(s.get("key")), "label": str(s.get("label")), "status": s.get("status")}
                  for s in a.get("steps") or [] if isinstance(s, dict)]
         return {"id": aid, "action": a.get("action"), "status": a.get("status"), "steps": steps,
-                "error": a.get("error"), "log_tail": self._log_tail(aid)}
+                "error": a.get("error"), "code": _code(a.get("code")), "params": params_view(a.get("params")),
+                "log_tail": self._log_tail(aid)}
 
     def _log_tail(self, aid: str) -> str:
         path = os.path.join(self.dir, "logs", f"{aid}.log")
@@ -498,6 +636,10 @@ class HostHelper:
             raise HostError(404, "action not found")
         if a["status"] in TERMINAL:
             raise HostError(409, f"the action already finished ({a['status']})")
+        if a["action"] == "wyoming_network" and a["status"] == "running":
+            # the helper ignores it too: stopping half way would leave .env and the app disagreeing
+            raise HostError(409, "a network change can't be stopped once it runs; it undoes itself if it fails",
+                            "not_cancellable")
         if not self.online():
             raise HostError(503, "the host helper is offline (it starts with make up)")
         self._write_request({"id": self._new_id(), "action": "cancel", "target": aid})
@@ -568,12 +710,19 @@ class HostHelper:
                 "build": s(d.get("build")), "launch_at_login": b(d.get("launch_at_login")),
                 "toolchain": b(d.get("toolchain")), "permissions": perm, "cleanup": cleanup}
 
+    def action_view(self, a: dict) -> dict:
+        """The compact action shape a card polls (no log tail): also /api/wyoming/network's `action`."""
+        return self._action_view(a)
+
     def _action_view(self, a: dict) -> dict:
         """The compact action shape the card polls (no log tail)."""
         steps = [{"key": str(s.get("key")), "label": str(s.get("label")), "status": s.get("status")}
                  for s in a.get("steps") or [] if isinstance(s, dict)]
-        return {"id": a["id"], "action": a.get("action"), "status": a.get("status"), "steps": steps,
-                "error": a.get("error")}
+        out = {"id": a["id"], "action": a.get("action"), "status": a.get("status"), "steps": steps,
+               "error": a.get("error")}
+        if a.get("action") in NETWORK_ACTIONS:        # P10 MW3 (the dictation card's shape stays as it was)
+            out.update(code=_code(a.get("code")), params=params_view(a.get("params")))
+        return out
 
     async def dictate(self) -> dict:
         """GET /api/dictate: the state of the local dictation app plus the latest installer action."""
@@ -766,6 +915,7 @@ class HostHelper:
     # --- background: apply outcomes, SSE `host` on changes ---
     async def tick(self) -> None:
         await self.apply_outcomes()
+        self.start_pending_network()
         act = self.latest()
         key = (self.online(), act and act["id"], act and act["status"])
         if key != self._last_key:

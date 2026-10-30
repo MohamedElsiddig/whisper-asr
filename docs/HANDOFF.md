@@ -2430,6 +2430,18 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 - **TTS defaults confirmed:** Paradee for English, LFM3 for Arabic — **and** the owner wants to be able to choose LFM3
   for English too (= DR-1: `en_male`/`en_female` + "Speak EN (LFM3)" preset). DR-1 is next after the MW3+MP commit.
 - **Home Assistant hookup:** the owner does it once the MU56 screens are committed and live — tell them then.
+- **Idle unload per model, owner-set (owner request, 30 Oct) — MI stage, design C in p58 first.** Today the CUDA
+  worker unloads Whisper after 5 min (settable via `/config`), its text model after 5 min and LFM3 after 30 min (env
+  only). Make all three settable per worker in the console. **Gap to close in the same stage:** Smart GPU sharing frees
+  Whisper (and the worker evicts an idle LFM3 for a transcription or its own text model), but nothing frees an idle
+  LFM3 when **LM Studio** needs the room (proxy/clean-up). Add the idle TTS child as a Smart unload candidate (never
+  mid-sentence) + tests.
+  **Owner, 30 Oct:** keep LFM3's **30 min** default ("it makes sense"), settable; **Smart unload must free it** when
+  something else needs the room.
+- **Audio8-TTS-Realistic-0.6b — DROPPED (owner, 30 Oct)** after the architect's evaluation (`docs/AUDIO8-PLAN.md`: 2.57 GB, weak
+  Arabic on paper, no streaming, +~5 GB worker image). Don't reintroduce it.
+- **No TTS model is ever downloaded by default (owner rule, 30 Oct)** — LFM3 included; only an explicit download
+  starts one (true today). Lock it with a test in the DR-1 stage.
 - **P12 Desktop app — parked (owner):** a note/separate phase only; recommended shape is the console in a native
   window inside the Mac and Linux apps (not native rebuilds). Revisit after P8.1, the laptop workers and Home Assistant.
 
@@ -2475,7 +2487,23 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
   `wait` with a busy helper just waits. Tests: `test_wyoming_network.sh` 91, QA `test_wyoming_network_qa.sh` 36
   (31 in the Linux container: its real-compose cases need docker), `test_wyoming_network.py` 67, QA
   `test_wyoming_network_qa.py` 8; the launcher e2e counts only top-level helpers.
-- **Known limits:** macOS `lsof` sees only the owner's own listening sockets (a root daemon on a port is caught by
+- **Delta review round (2026-10-30):** the queue hold is released after 5 min per apply (logged once) and the
+  helper's `reap()` fails a status left "running" by a dead action process; every docker call has a timeout (30 s,
+  recreate 300 s → rollback); "published" = the exact Wyoming port set (a smaller range on the same bind no longer
+  passes `recover` case 1 or the `.env` check); `.env` without the override while the app publishes a range →
+  `env_differs_from_running`; `recover` leaves the journal alone while Docker is down; a picked-not-yet-running job
+  counts as running; `wait` + busy helper queues even with no job. **Final review:** the docker timeout runs the
+  command in its own process group (perl `setpgrp`, else `setsid`): TERM the group, 5 s grace, KILL, exit 124, the
+  ERROR line on stderr; the runner checks the hold once per tick and again right after `pool.pick` (an apply queued
+  during the pick starts nothing); the hold limit is 1200 s (the script's worst case is ~900 s); `recover` changes
+  nothing when `docker port` fails; `mark_failed` also fails the step left running. Tests:
+  `test_wyoming_network.sh` 100, `test_host_helper.sh` 141, `test_wyoming_network.py` 71.
+  **Laptop's hand-set `WYOMING_BIND=0.0.0.0` (live):** shown as state `lan` + `bind_all: true` + warning
+  `all_addresses`; the helper treats the live 0.0.0.0 publish as matching (preflight passes) and `recover` never
+  "falls back" from it; switching to one address or to local works; 0.0.0.0 is still never offered or accepted.
+  Tests: shell 105, app 72.
+- **Known limits:** a document generation or link import started *after* the jobs check is interrupted by the ~10 s
+  recreate (queued jobs wait); macOS `lsof` sees only the owner's own listening sockets (a root daemon on a port is caught by
   Docker when it publishes, then rolled back); a running apply cannot be cancelled by design; on the Mac the
   LaunchAgent's PATH must contain `docker` (the same requirement as `start_gpu`).
 - **LAPTOP REQUIRED:** RV-2 above (L5: the real interfaces, the live recreate, the Pi as a LAN client).

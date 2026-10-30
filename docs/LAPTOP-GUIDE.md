@@ -208,7 +208,8 @@ Example: `LOCK worker/cuda/server.py — laptop — L2 — since 2026-11-03 10:0
 - **All app-side and web code:** `app/**`, `web/**`, `deploy/compose.wyoming.yml`, `.env.example`, `docs/API-CONTRACT.md`
   (except the L2 "Parakeet (P11)" worker section), `qa/**` outside `qa/spikes/` (the Mac's check scripts included).
 - `worker/host-helper.sh` (both branches), `worker/test_host_helper.sh`, `scripts/install-helper-service.sh`,
-  `worker/dictate-install*.sh`, `worker/worker.py`, `worker/setup.sh`.
+  `worker/dictate-install*.sh`, `worker/worker.py`, `worker/setup.sh`, `worker/wyoming-network.sh` +
+  `worker/test_wyoming_network.sh` (MW3; a Linux NIC-naming gap on the laptop is the 2.6 exception below).
 - `dictate/mac/`, `dictate/testdata/`, and `dictate/linux/dictate_core.py` + its tests (Mac-built logic since 29 Oct).
 - **The only exception:** a small fix that is laptop-specific (e.g. Linux NIC detection that only fails on this
   machine, an NVIDIA/driver path, a KDE-only behaviour) — announce it first (2.5), keep it minimal, run the Mac's tests
@@ -581,7 +582,7 @@ PARAKEET-PLAN §4–§6, §8 (S2, S6); `docs/GPU-SHARING-PLAN.md` (Smart base, b
 |---|---|---|---|
 | `MW1` | P10 S1: Wyoming protocol core + Whisper engine | `app/src/whisper_app/wyoming.py`, `utterance.py` | `test_wyoming_protocol.py`, `test_wyoming_server.py` (fake worker, `wyoming==1.10.2` as test reference) |
 | `MW2` | P10 S2: listeners, API, publish, History | `wyoming_server.py`, `wyoming_api.py`, `db.py`, `config.py`, `services.py`, `jobs.py`, `main.py`, `deploy/compose.wyoming.yml`, `.env.example`, API-CONTRACT | `test_wyoming_api.py`, multi-listener tests |
-| `MW3` | Network switch: app side + helper action `wyoming_network` (**both** branches) | `host.py`, `worker/host-helper.sh`, `worker/test_host_helper.sh` | helper `sh` tests in Docker (Linux branch with faked `ip`/addresses), app tests |
+| `MW3` | Network switch: app side + helper action `wyoming_network` (**both** branches) — **built 2026-10-30** | `host.py`, `wyoming_network.py`, `wyoming_api.py`, `worker/host-helper.sh`, `worker/wyoming-network.sh` (new), `worker/test_host_helper.sh`, `worker/test_wyoming_network.sh` (new) | helper `sh` tests in Docker (both branches, faked `ip`/`ifconfig`/`ss`/`lsof`/docker/curl), `test_wyoming_network.py`; laptop check `qa/laptop/verify-mw3.sh` (L5) |
 | `MG` | Smart GPU sharing base (shared with dictation clean-up) | per `docs/GPU-SHARING-PLAN.md` (`app/src/whisper_app/`, reuses `lmstudio.py` #54) | fake LM Studio + fake worker; the Mac's own LM Studio |
 | `MW4` | Smart for Wyoming listeners (`gpu_share` per listener, swap rows in Last requests) | `wyoming_server.py`, `services.py` on top of `MG` | fake LM Studio tests |
 | `MP` | LM Studio conversation proxy (`:10320`) | proxy module + API | fake LM Studio; E2E against the Mac's own LM Studio |

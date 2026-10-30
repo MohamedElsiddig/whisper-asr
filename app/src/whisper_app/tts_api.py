@@ -241,6 +241,9 @@ async def _pcm_stream(engine, model, text: str, voice: str):
     except EngineError as e:
         await gen.aclose()
         return _engine_oai_error(e)
+    except Exception:
+        await gen.aclose()                             # any other failure before audio: never leave it open
+        raise
 
     async def body():
         sent = len(first)

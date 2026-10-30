@@ -171,6 +171,8 @@ class VoiceDownloader:
             same = self.state["model_id"] == model.id
             raise VoiceError(409, "downloading" if same else "busy",
                              "This model is already downloading." if same else "Another voice model is downloading.")
+        if self._busy():                               # the previous task is still in its post-verify /load
+            raise VoiceError(409, "busy", "The last voice model is still loading; try again in a moment.")
         self.state = {"status": "downloading", "model_id": model.id, "bytes": 0, "total": model.total,
                       "error": None, "started_at": _now(), "finished_at": None}
         self._task = asyncio.create_task(self._run(model), name=f"tts-download-{model.id}")
@@ -490,7 +492,12 @@ class VoiceModels:
             log.info("tts: listener %s stopped and disabled to remove %s", u["id"], m.id)
         if m.location == "app":
             await self.paradee.unload()
-            removed = await asyncio.to_thread(self.downloader.delete, m)
+            try:
+                removed = await asyncio.to_thread(self.downloader.delete, m)
+            except OSError as e:                       # a file that can't be removed: nothing stays stopped
+                log.warning("tts: could not remove %s (%s)", m.id, type(e).__name__)
+                await self._restart(stopped, m.id)
+                raise VoiceError(500, "write_failed", "The voice model could not be removed.") from None
             if self.downloader.state["model_id"] == m.id and not self.downloader.running:
                 self.downloader.state.update(status="idle", error=None)
             return {"removed": removed, "stopped": stopped}

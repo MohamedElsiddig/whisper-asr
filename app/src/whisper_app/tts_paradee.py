@@ -108,7 +108,14 @@ class ParadeeEngine:
             raise EngineError("offline") from e
         self._health = None
         if r.status_code == 200:
-            return r.json()
+            try:
+                out = r.json()
+            except ValueError:
+                out = None
+            if not isinstance(out, dict):              # a 200 that isn't the companion's JSON answer
+                log.warning("tts paradee: load answered 200 without JSON")
+                raise EngineError("error")
+            return out
         code = _code(r)
         log.warning("tts paradee: load refused (%s %s)", r.status_code, code)
         raise EngineError("model_missing" if code in ("hash_mismatch", "bad_files", "bad_dir") else "error")

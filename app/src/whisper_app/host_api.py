@@ -22,8 +22,11 @@ def _svc(request: Request) -> Services:
     return request.app.state.services
 
 
-def _err(status: int, message: str) -> JSONResponse:
-    return JSONResponse({"error": message, "detail": message}, status_code=status)
+def _err(status: int, message: str, code: str | None = None) -> JSONResponse:
+    body = {"error": message, "detail": message}
+    if code:                                   # P10 MW3: e.g. 409 not_cancellable for a running network change
+        body["code"] = code
+    return JSONResponse(body, status_code=status)
 
 
 def check_origin(request: Request) -> None:
@@ -58,7 +61,7 @@ def build_router() -> APIRouter:
         try:
             aid = _svc(request).host.start(body.action, bool(body.reuse_env))
         except HostError as e:
-            return _err(e.status, str(e))
+            return _err(e.status, str(e), e.code)
         return JSONResponse({"id": aid}, status_code=202)
 
     @r.get("/actions/{aid}")
@@ -74,6 +77,6 @@ def build_router() -> APIRouter:
         try:
             return JSONResponse(_svc(request).host.cancel(aid), status_code=202)
         except HostError as e:
-            return _err(e.status, str(e))
+            return _err(e.status, str(e), e.code)
 
     return r

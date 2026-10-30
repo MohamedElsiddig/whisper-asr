@@ -11,7 +11,11 @@
 #                       "translate"}, "autostart", "remove_settings" and, for enable/set_shortcuts, "mode"
 #                       ("hold"|"toggle": who owns the two shortcut chords — design #48 C2) and, for
 #                       open_settings on macOS, "pane" ("microphone"|"accessibility"|"input_monitoring")
-#   status/<id>.json    {id, action, status, steps: [{key, label, status}], error, started_at, finished_at}
+#                       and, for the two network actions (P10 MW3), "mode" ("local"|"lan"), "bind" (a dotted quad)
+#                       and "ports" ("10310-10319"), each validated against a fixed pattern before anything runs
+#   status/<id>.json    {id, action, status, steps: [{key, label, status}], error, started_at, finished_at,
+#                       params, code}  (params: the network action's {mode, bind, ports}, else null; code: the
+#                       failed step's ERROR_CODE line, e.g. rolled_back, else null)
 #   logs/<id>.log       the action's output (the app shows its tail)
 #   host.json           the detect result (at start and after every action);  alive: heartbeat, epoch seconds
 #   dictate.json        change 42i: the installed/running/chords/autostart state of Whisper Dictate (at start,
@@ -19,11 +23,15 @@
 #                       (worker/dictate-install-mac.sh on macOS: P8 G2-S1, its own step lists and labels below)
 # Only the allowlisted actions run: detect setup start stop uninstall cancel start_gpu and the seven dictation
 # actions dictate_enable dictate_turn_off dictate_uninstall dictate_shortcuts dictate_autostart dictate_open
-# dictate_open_settings (the card's Open Keyboard Settings fallback).
+# dictate_open_settings (the card's Open Keyboard Settings fallback), and the P10 MW3 network switch
+# wyoming_network (save restart check) and its dry run wyoming_network_check (preflight), both done by
+# worker/wyoming-network.sh. A running wyoming_network is never cancelled (a half-applied .env is worse); its
+# journal is finished or undone at the next helper start (`wyoming-network.sh recover`).
 # Ids match ^[a-z0-9-]{8,40}$ and must equal the file name. Request content is only matched against fixed
 # patterns, never evaluated. One action runs at a time. The real work is done by worker/setup.sh (shared with
 # the Makefile) and, for dictation, worker/dictate-install.sh (the container can never write ~/.local itself).
-# Test hooks: RUN_DIR, HELPER_SETUP_SH (a stub setup.sh), HELPER_DICTATE_SH (a stub installer), HELPER_POLL_SEC,
+# Test hooks: RUN_DIR, HELPER_SETUP_SH (a stub setup.sh), HELPER_DICTATE_SH (a stub installer), HELPER_WN_SH (a stub
+# wyoming-network.sh), HELPER_POLL_SEC,
 # SETUP_UNAME_S, HOME (plus whatever worker/dictate-install.sh reads: DICTATE_SRC, DICTATE_KBUILDSYCOCA).
 set -u
 LC_ALL=C   # this shell only (not exported: the worker keeps the user locale)
@@ -44,6 +52,7 @@ HOST_OS=${SETUP_UNAME_S:-$(uname -s)}
 if [ -n "${HELPER_DICTATE_SH:-}" ]; then DICTATE=$HELPER_DICTATE_SH
 elif [ "$HOST_OS" = Darwin ]; then DICTATE="$ROOT/worker/dictate-install-mac.sh"
 else DICTATE="$ROOT/worker/dictate-install.sh"; fi
+WN="${HELPER_WN_SH:-$ROOT/worker/wyoming-network.sh}"   # P10 MW3: the network switch's steps
 POLL="${HELPER_POLL_SEC:-1}"
 KEEP=30
 MAX_REQ_BYTES=4096
@@ -76,6 +85,7 @@ allowed() {
     detect|setup|start|stop|uninstall|cancel|start_gpu) return 0 ;;
     dictate_enable|dictate_turn_off|dictate_uninstall|dictate_shortcuts|dictate_autostart|dictate_open) return 0 ;;
     dictate_open_settings) return 0 ;;
+    wyoming_network|wyoming_network_check) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -86,6 +96,29 @@ dictate_mode() {  # action -> the mode worker/dictate-install.sh understands (em
     dictate_shortcuts) echo set_shortcuts ;; dictate_autostart) echo set_autostart ;; dictate_open) echo open ;;
     dictate_open_settings) echo open_settings ;;
   esac
+}
+
+network_action() { case "$1" in wyoming_network|wyoming_network_check) return 0 ;; esac; return 1; }
+
+# P10 MW3: the network request's three values. Fixed patterns only; wyoming-network.sh checks them again.
+wn_ipv4() {
+  case "$1" in ""|*[!0-9.]*) return 1 ;; esac
+  printf '%s' "$1" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' || return 1
+  _ifs=$IFS; IFS=.; set -- $1; IFS=$_ifs
+  for _o in "$@"; do case "$_o" in 0?*) return 1 ;; esac; [ "$_o" -le 255 ] || return 1; done
+}
+
+wn_invalid() {  # mode bind ports -> prints "code|message" for the first bad value; nothing when all are fine
+  case "$1" in local|lan) ;; *) echo "bad_request|rejected: the mode must be local or lan"; return ;; esac
+  if ! wn_ipv4 "$2"; then echo "bad_request|rejected: the address must be an IPv4 address"; return; fi
+  if [ "$1" = local ] && [ "$2" != 127.0.0.1 ]; then echo "bad_request|rejected: local means 127.0.0.1"; return; fi
+  case "$1:$2" in lan:127.*|lan:0.*) echo "bind_not_usable|rejected: $2 is not a network address"; return ;; esac
+  case "$3" in ""|*[!0-9-]*) echo "bad_ports|rejected: the ports must look like 10310-10319"; return ;; esac
+  printf '%s' "$3" | grep -Eq '^[0-9]{4,5}-[0-9]{4,5}$' || { echo "bad_ports|rejected: the ports must look like 10310-10319"; return; }
+}
+
+wn_params() {  # mode bind ports -> the status file's params (validated values only)
+  printf '{"mode": "%s", "bind": "%s", "ports": "%s"}' "$1" "$2" "$3"
 }
 
 heartbeat() {  # alive = epoch seconds; worker.state = whether run/worker.pid is a live process (cheap, every poll)
@@ -120,11 +153,16 @@ publish_dictate() {  # change 42i: run/helper/dictate.json — the only channel 
   put "$H/dictate.json" "$_json"
 }
 
+mark_failed() {  # status-file message: a "running" status whose runner is gone becomes failed with that message
+  grep -q '"status": "running", "steps"' "$1" 2>/dev/null || return 0
+  sed -e 's/"status": "running", "steps"/"status": "failed", "steps"/' \
+      -e 's/"status": "running"}/"status": "failed"}/g' \
+      -e "s/\"error\": null/\"error\": \"$2\"/" "$1" > "$1.tmp.$$" && mv "$1.tmp.$$" "$1"
+}
+
 interrupted() {  # at start: actions a previous helper left running are failed (their runner is gone)
   for _f in "$ST"/*.json; do
-    [ -f "$_f" ] && grep -q '"status": "running", "steps"' "$_f" || continue
-    sed -e 's/"status": "running", "steps"/"status": "failed", "steps"/' \
-        -e 's/"error": null/"error": "interrupted (the host helper restarted)"/' "$_f" > "$_f.tmp.$$" && mv "$_f.tmp.$$" "$_f"
+    [ -f "$_f" ] && mark_failed "$_f" "interrupted (the host helper restarted)"
   done
 }
 
@@ -206,13 +244,22 @@ detect() {
     case "$_ip" in 127.*|*[!0-9.]*) ;; *.*.*.*) addrs="$addrs${addrs:+,}\"$_ip\"" ;; esac
   done
 
+  # P10 MW3: every IPv4 address with its kind (wifi/ethernet/docker/vpn/link_local/other) and whether it carries the
+  # default route, plus the network keys .env holds now (what the app runs with after its next restart)
+  ifs_json="[]"; wenv=null
+  if [ -f "$WN" ]; then
+    ifs_json=$(sh "$WN" interfaces 2>/dev/null); case "$ifs_json" in "["*"]") ;; *) ifs_json="[]" ;; esac
+    wenv=$(sh "$WN" env-json 2>/dev/null); case "$wenv" in "{"*"}") ;; *) wenv=null ;; esac
+  fi
+
   put "$H/host.json" "{\"platform\": $(jstr "$platform"), \"os\": $(jstr "$os"), \"chip\": $(jstr "$chip"), \
 \"memory_bytes\": $mem, \"lmstudio\": {\"found\": $(jbool $lms), \"path\": $(if [ $lms = 1 ]; then jstr "$root"; else printf null; fi)}, \
 \"models_root\": $(jstr "$root"), \"models_present\": [$present], \"existing_env\": $existing, \
 \"app_env\": {\"path\": $(jstr "$(info_val app_env)"), \"exists\": $(jbool "$(info_val app_env_exists)"), \"ok\": $(jbool "$(info_val app_env_ok)")}, \
 \"env\": $(jstr "$(info_val env)"), \"mode\": $(jstr "$(info_val mode)"), \"worker_running\": $(jbool "$(info_val worker_running)"), \
 \"apple_silicon\": $(jbool "$(info_val apple_silicon)"), \"gpu\": $gpu, \
-\"hostname\": $(jstr "$hn"), \"addresses\": [$addrs], \"detected_at\": \"$(now_iso)\"}"
+\"hostname\": $(jstr "$hn"), \"addresses\": [$addrs], \"interfaces\": $ifs_json, \"wyoming_env\": $wenv, \
+\"detected_at\": \"$(now_iso)\"}"
 }
 
 # --- one action (runs in the background; writes its own status file) ---
@@ -236,6 +283,9 @@ label() {
     shortcuts) echo "Shortcuts" ;; autostart) echo "Autostart" ;;
     start) echo "Start" ;; stop) echo "Stop" ;; settings) echo "Settings" ;;
     open) echo "Keyboard settings" ;; open_app) echo "Open app" ;;
+    # P10 MW3 (host.py LABELS; the same words on both platforms)
+    save) echo "Saving settings" ;; restart) echo "Restarting the app" ;; check) echo "Checking the ports" ;;
+    preflight) echo "Checking the settings" ;;
     *) echo "$1" ;;
   esac
 }
@@ -258,10 +308,12 @@ steps_for() {
     dictate_uninstall) echo "stop app menu_entry shortcuts autostart settings" ;;
     dictate_shortcuts) echo "permission shortcuts" ;; dictate_autostart) echo "autostart" ;;
     dictate_open) echo "open_app" ;; dictate_open_settings) echo "open" ;;
+    wyoming_network) echo "save restart check" ;; wyoming_network_check) echo "preflight" ;;
   esac
 }
 
-write_action() {  # uses A_ID A_ACTION A_STATUS A_ERROR A_STEPS ("key=status ..."), A_STARTED, A_FINISHED
+write_action() {  # uses A_ID A_ACTION A_STATUS A_ERROR A_STEPS ("key=status ..."), A_STARTED, A_FINISHED,
+                  # A_PARAMS (JSON or empty = null), A_CODE (empty = null)
   _steps=""
   for _kv in $A_STEPS; do                  # (sh variables are global: _-prefixed names here)
     _k=${_kv%%=*}; _s=${_kv#*=}
@@ -269,7 +321,7 @@ write_action() {  # uses A_ID A_ACTION A_STATUS A_ERROR A_STEPS ("key=status ...
   done
   put "$ST/$A_ID.json" "{\"id\": \"$A_ID\", \"action\": $(jstr "$A_ACTION"), \"status\": \"$A_STATUS\", \
 \"steps\": [$_steps], \"error\": $(jstr "$A_ERROR"), \"started_at\": $(jstr "$A_STARTED"), \
-\"finished_at\": $(jstr "$A_FINISHED")}"
+\"finished_at\": $(jstr "$A_FINISHED"), \"params\": ${A_PARAMS:-null}, \"code\": $(jstr "${A_CODE:-}")}"
 }
 
 set_step() {  # key status
@@ -281,6 +333,10 @@ set_step() {  # key status
 }
 
 step_cmd() {  # step reuse
+  if network_action "$A_ACTION"; then      # P10 MW3: WN_MODE/WN_BIND/WN_PORTS are already in our environment
+    WN_ID=$A_ID sh "$WN" step "$1"
+    return $?
+  fi
   _dm=$(dictate_mode "$A_ACTION")                 # change 42i: dictation steps live in their own installer
   if [ -n "$_dm" ]; then
     # `env` with one NAME=value argument each: the chords are only exported when the request carried them, so the
@@ -318,7 +374,8 @@ finish() {  # status [error]
 }
 
 run_action() {  # id action reuse
-  A_ID=$1; A_ACTION=$2; reuse=$3; A_ERROR=""; A_FINISHED=""; A_STARTED=$(now_iso)
+  A_ID=$1; A_ACTION=$2; reuse=$3; A_ERROR=""; A_FINISHED=""; A_STARTED=$(now_iso); A_CODE=""; A_PARAMS=""
+  if network_action "$A_ACTION"; then A_PARAMS=$(wn_params "$WN_MODE" "$WN_BIND" "$WN_PORTS"); fi
   LOG="$LOGS/$A_ID.log"; FLAG="$ST/$A_ID.cancel"
   A_STEPS=""
   for k in $(steps_for "$A_ACTION"); do A_STEPS="$A_STEPS $k=pending"; done
@@ -343,7 +400,8 @@ run_action() {  # id action reuse
       [ "$k" = start_worker ] && sh "$SETUP" worker-stop >> "$LOG" 2>&1
       cleanup "$created"; finish cancelled; return
     fi
-    err=$(grep 'ERROR' "$LOG" | tail -n 1 | sed 's/^.*ERROR:* *//')
+    err=$(grep 'ERROR' "$LOG" | grep -v '^ERROR_CODE ' | tail -n 1 | sed 's/^.*ERROR:* *//')
+    A_CODE=$(sed -n 's/^ERROR_CODE \([a-z_]*\)$/\1/p' "$LOG" | tail -n 1)
     cleanup "$created"
     finish failed "$(label "$k") failed${err:+: $err}"
     return
@@ -358,12 +416,13 @@ cleanup() {  # created: remove a .worker-env/ that this setup created (cancel or
 }
 
 # --- requests ---
-CUR_PID=""; CUR_ID=""
+CUR_PID=""; CUR_ID=""; CUR_ACTION=""
 # change 42i: the dictation payload of the action this process runs (set in the _action branch)
 D_APP_URL=""; D_CHORD_D=""; D_CHORD_T=""; D_AUTOSTART=1; D_REMOVE_SETTINGS=0; D_MODE=""; D_CHORDS=0; D_PANE=""
 
-reject() {  # id action error
+reject() {  # id action error [code]
   A_ID=$1; A_ACTION=$2; A_STATUS=failed; A_ERROR=$3; A_STEPS=""; A_STARTED=$(now_iso); A_FINISHED=$A_STARTED
+  A_PARAMS=""; A_CODE=${4:-}
   write_action
   log "rejected $1: $3"
 }
@@ -390,7 +449,11 @@ handle() {  # file pass(cancel|other)
   if [ "$action" = cancel ]; then
     target=$(field target)
     if ! valid_id "$target"; then log "cancel $id: bad target"; return; fi
-    if [ -n "$CUR_ID" ] && [ "$target" = "$CUR_ID" ]; then
+    if [ -n "$CUR_ID" ] && [ "$target" = "$CUR_ID" ] && [ "$CUR_ACTION" = wyoming_network ]; then
+      # P10 MW3: stopping a network change half way would leave .env and the app disagreeing; it runs to the end
+      # (and rolls itself back when it fails)
+      log "cancel $target ignored: a network change can't be stopped once it runs"
+    elif [ -n "$CUR_ID" ] && [ "$target" = "$CUR_ID" ]; then
       log "cancel $target"; touch "$ST/$target.cancel"; kill_children "$CUR_PID"
     elif [ -f "$REQ/$target.json" ] && [ ! -L "$REQ/$target.json" ]; then     # still queued: drop it
       body=$(head -c "$MAX_REQ_BYTES" "$REQ/$target.json" | tr -d '\n\r')
@@ -398,6 +461,7 @@ handle() {  # file pass(cancel|other)
       rm -f "$REQ/$target.json"
       A_STEPS=""; for k in $(steps_for "$ta"); do A_STEPS="$A_STEPS $k=pending"; done
       A_ID=$target; A_ACTION=$ta; A_STATUS=cancelled; A_ERROR=""; A_STARTED=$(now_iso); A_FINISHED=$A_STARTED
+      A_PARAMS=""; A_CODE=""
       write_action; log "cancel $target (was queued)"
     else
       log "cancel $target: not running"
@@ -424,11 +488,21 @@ handle() {  # file pass(cancel|other)
     # P8 G2-S1 (macOS): which Privacy & Security pane open_settings opens — three fixed words, else none
     case "$(vfield pane)" in microphone|accessibility|input_monitoring) d_pane=$(vfield pane) ;; *) d_pane="" ;; esac
   fi
+  # P10 MW3: the network values ride to wyoming-network.sh as environment variables (never a command line), and only
+  # after they matched the fixed patterns
+  wn_mode=""; wn_bind=""; wn_ports=""; A_PARAMS=""; A_CODE=""
+  if network_action "$action"; then
+    wn_mode=$(vfield mode); wn_bind=$(vfield bind); wn_ports=$(vfield ports)
+    bad=$(wn_invalid "$wn_mode" "$wn_bind" "$wn_ports")
+    if [ -n "$bad" ]; then reject "$id" "$action" "${bad#*|}" "${bad%%|*}"; return; fi
+    A_PARAMS=$(wn_params "$wn_mode" "$wn_bind" "$wn_ports")
+  fi
   A_ID=$id; A_ACTION=$action; A_STATUS=running; A_ERROR=""; A_STARTED=$(now_iso); A_FINISHED=""; A_STEPS=""
   for k in $(steps_for "$action"); do A_STEPS="$A_STEPS $k=pending"; done
   write_action
-  sh "$SELF" _action "$id" "$action" "$reuse" "$d_app" "$d_chord_d" "$d_chord_t" "$d_auto" "$d_remove" "$d_mode" "$d_chords" "$d_pane" &
-  CUR_PID=$!; CUR_ID=$id
+  WN_MODE=$wn_mode WN_BIND=$wn_bind WN_PORTS=$wn_ports \
+    sh "$SELF" _action "$id" "$action" "$reuse" "$d_app" "$d_chord_d" "$d_chord_t" "$d_auto" "$d_remove" "$d_mode" "$d_chords" "$d_pane" &
+  CUR_PID=$!; CUR_ID=$id; CUR_ACTION=$action
   log "started $id: $action (pid $CUR_PID)"
 }
 
@@ -442,13 +516,20 @@ reap() {
   [ -n "$CUR_PID" ] || return 0
   kill -0 "$CUR_PID" 2>/dev/null && return 0
   wait "$CUR_PID" 2>/dev/null
+  # MW3 delta W1: an action process that died without writing its final status (killed, crashed) must not stay
+  # "running" forever (the app holds the job queue while a network apply runs)
+  if grep -q '"status": "running", "steps"' "$ST/$CUR_ID.json" 2>/dev/null; then
+    mark_failed "$ST/$CUR_ID.json" "the action stopped unexpectedly"
+    log "finished $CUR_ID without a final status: marked failed"
+  fi
   log "finished $CUR_ID"
   rm -f "$ST/$CUR_ID.cancel"
-  CUR_PID=""; CUR_ID=""
+  CUR_PID=""; CUR_ID=""; CUR_ACTION=""
   prune
 }
 
 on_term() {
+  if [ -n "${DETECT_PID:-}" ] && [ -f "$H/.detecting.$$" ]; then kill_tree "$DETECT_PID"; rm -f "$H/.detecting.$$"; fi
   if [ -n "$CUR_PID" ] && kill -0 "$CUR_PID" 2>/dev/null; then
     touch "$ST/$CUR_ID.cancel"; kill_children "$CUR_PID"
     i=0; while [ $i -lt 20 ] && kill -0 "$CUR_PID" 2>/dev/null; do i=$((i + 1)); sleep 0.25; done
@@ -502,8 +583,15 @@ loop() {
   log "started (pid $$, root $ROOT)"
   keep_lock
   interrupted
+  # P10 MW3: an apply the previous helper left half done is finished or undone, and a saved address that is gone
+  # from this machine falls back to 127.0.0.1 (else the app could not start on it)
+  [ -f "$WN" ] && sh "$WN" recover >> "$H/helper.log" 2>&1
   heartbeat
-  detect > /dev/null 2>&1 &
+  # the first detect runs in the background; on_term stops it (it shows as another `host-helper.sh run`). The marker
+  # exists only while it runs, so a finished detect's pid (which the system may reuse) is never signalled.
+  touch "$H/.detecting.$$"
+  { detect > /dev/null 2>&1; rm -f "$H/.detecting.$$"; } &
+  DETECT_PID=$!
   publish_dictate
   while :; do
     keep_lock
@@ -571,6 +659,8 @@ case "${1:-}" in
     loop ;;
   _action)
     valid_id "${2:-}" && allowed "${3:-}" || exit 2
+    WN_MODE=${WN_MODE:-}; WN_BIND=${WN_BIND:-}; WN_PORTS=${WN_PORTS:-}
+    if network_action "$3" && [ -n "$(wn_invalid "$WN_MODE" "$WN_BIND" "$WN_PORTS")" ]; then exit 2; fi
     D_APP_URL=${5:-}; D_CHORD_D=${6:-}; D_CHORD_T=${7:-}; D_AUTOSTART=${8:-1}; D_REMOVE_SETTINGS=${9:-0}
     D_MODE=${10:-}; D_CHORDS=${11:-0}; D_PANE=${12:-}
     run_action "$2" "$3" "${4:-0}" ;;

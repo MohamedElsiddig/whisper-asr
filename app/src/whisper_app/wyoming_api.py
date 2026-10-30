@@ -10,6 +10,9 @@
     POST   /api/wyoming/listeners/{id}/test      stt: describe + 1 s silence; tts: describe + the sample sentence
                                                  (kind "tts", audio_url); over loopback (409 when not listening)
     GET    /api/wyoming/listeners/{id}/test.wav  the last tts Test's audio, from memory (404 when none)
+    GET    /api/wyoming/network                  P10 MW3: who can reach the listeners (state, addresses, last apply)
+    POST   /api/wyoming/network                  apply local | lan through the host helper (202 id), wait, dry run
+    DELETE /api/wyoming/network/pending          drop a change that waits for running jobs (204 / 404)
 
 Stage MT: every listener carries `engine_state` ({ready, reason} for tts, null for stt) and the overview gains
 `engines.tts` (Paradee companion + LFM3 worker state).
@@ -17,10 +20,14 @@ Stage MT: every listener carries `engine_state` ({ready, reason} for tts, null f
 Behind the access password like every `/api`; the writes refuse a cross-site browser request (`check_origin`, 403).
 Errors: `{error, detail, code, field?}`.
 """
+from typing import Any
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
+from . import wyoming_network as wn
+from .host import HostError
 from .host_api import check_origin
 from .wyoming_listeners import MAX_ALLOW, ListenerInvalid
 
@@ -49,6 +56,17 @@ class ListenerBody(BaseModel):
     vocabulary: StrictBool | None = None
 
 
+class NetworkBody(BaseModel):
+    """POST /api/wyoming/network. `ports` is checked by wyoming_network.validate (422 `invalid_ports` + field)."""
+    model_config = ConfigDict(extra="forbid")
+
+    mode: str | None = Field(None, max_length=TEXT_MAX)
+    bind: str | None = Field(None, max_length=TEXT_MAX)
+    ports: Any = None
+    wait: StrictBool = False
+    check_only: StrictBool = False
+
+
 # Fields where an explicit JSON null means nothing (no "unset" state): POST and PATCH both drop the null, so it is
 # the same as leaving the field out. Null stays meaningful for worker_id (the default worker), voice, model and
 # fallback_model, where the store decides what it means.
@@ -75,6 +93,45 @@ def _invalid(e: ListenerInvalid) -> JSONResponse:
 
 def _not_found() -> JSONResponse:
     return _error(404, "not_found", "listener not found")
+
+
+def _net_error(e: wn.NetworkError) -> JSONResponse:
+    """`{error, detail, code, field?}` plus the extra keys of that refusal (`ids`, `count`, `reserved`, `reason`)."""
+    body = {"error": e.message, "detail": e.message, "code": e.code}
+    if e.field is not None:
+        body["field"] = e.field
+    body.update(e.extra)
+    return JSONResponse(body, status_code=e.status)
+
+
+def network_view(svc) -> dict:
+    """GET /api/wyoming/network (and the `network` of a POST's answer)."""
+    host, net = svc.host, svc.wyoming.net
+    h = host.host_file()
+    act = host.latest_network()
+    pending = host.network_pending()
+    platform = host.platform()
+    warnings = []
+    if platform == "darwin":
+        warnings.append("mac_peer_hidden")        # owner default: a Mac LAN apply is allowed, with this warning
+    elif platform == "unknown":
+        warnings.append("peer_unknown")
+    if not isinstance(h.get("interfaces"), list):
+        warnings.append("addresses_unknown")      # no helper yet, or one from before MW3
+    if net.bad_ports:
+        warnings.append("bad_port_range")
+    if net.bind == "0.0.0.0":
+        warnings.append("all_addresses")       # set by hand in .env; the console never offers it, but can leave it
+    return {
+        "state": wn.state(net, h, act, pending),
+        "bind": net.bind, "bind_all": net.bind == "0.0.0.0",
+        "ports": {"from": net.port_from, "to": net.port_to}, "published": net.published,
+        "platform": platform, "peer_visible": platform == "linux", "helper": {"online": host.online()},
+        "addresses": wn.addresses(h), "default_ports": wn.default_ports(), "reserved_ports": net.reserved_ports,
+        "warnings": warnings, "jobs_running": host.jobs_running(),
+        "action": host.action_view(act) if act else None,
+        "pending": pending, "last_applied": host.last_applied_network(), "fallback": host.fallback(),
+    }
 
 
 def build_router() -> APIRouter:
@@ -162,6 +219,63 @@ def build_router() -> APIRouter:
             code = "engine_unavailable" if reason == "engine_unavailable" else "not_listening"
             suffix = f" ({reason})" if reason and reason != "not_listening" else ""
             return _error(409, code, "the listener is not listening" + suffix)
+
+    # --- P10 MW3: network access ---
+    @r.get("/network")
+    async def get_network(request: Request):
+        return network_view(svc(request))
+
+    @r.post("/network", status_code=202)
+    async def set_network(request: Request, body: NetworkBody):
+        check_origin(request)
+        s = svc(request)
+        host, net = s.host, s.wyoming.net
+        try:
+            plan = wn.validate(body.mode, body.bind, body.ports, net)
+            h = host.host_file()
+            if not body.check_only and wn.same_as_running(plan, net, h):
+                return JSONResponse({"changed": False, "network": network_view(s)}, status_code=200)
+            if not host.online():
+                raise wn.NetworkError(503, "helper_offline", "the host helper is offline (it starts with make up)")
+            if host.platform() == "unknown":
+                raise wn.NetworkError(409, "platform_unknown", "this machine hasn't been detected yet; try again")
+            if wn.restart_needed(net, h):
+                # the helper's rollback restores the .env it finds; one the app never ran with is not a safe restore
+                raise wn.NetworkError(409, "env_differs_from_running", ".env holds network settings this app isn't "
+                                      "running with (edited by hand, or a restart never happened); restart the app "
+                                      "(make up) first, then apply")
+            wn.check_on_host(plan, h)
+            ids = wn.outside_range(s.wyoming_listeners.rows(), plan)
+            if ids:
+                raise wn.NetworkError(409, "listeners_outside_range",
+                                      f"{len(ids)} listener(s) use a port outside {plan.ports}; move or stop them "
+                                      "first", "ports", ids=ids)
+            if not body.check_only:
+                if host.network_pending() is not None:
+                    raise wn.NetworkError(409, "already_pending", "a change already waits for the running jobs")
+                n = host.jobs_running()
+                busy = host.busy()
+                if body.wait and (n or busy is not None):   # it waits for running jobs and a busy helper alike
+                    host.set_network_pending(plan.mode, plan.bind, plan.port_from, plan.port_to)
+                    return JSONResponse({"pending": True, "network": network_view(s)}, status_code=202)
+                if busy is not None:
+                    raise wn.NetworkError(409, "helper_busy", f"another action is running ({busy['action']})")
+                if n:
+                    raise wn.NetworkError(409, "jobs_running", f"{n} job(s) are transcribing; restarting the app "
+                                          "would interrupt them", count=n)
+            aid = host.start_network(plan.mode, plan.bind, plan.ports, check_only=body.check_only)
+        except wn.NetworkError as e:
+            return _net_error(e)
+        except HostError as e:
+            return _error(e.status, e.code or "helper_error", str(e))
+        return JSONResponse({"id": aid, "network": network_view(s)}, status_code=202)
+
+    @r.delete("/network/pending", status_code=204)
+    async def drop_pending(request: Request):
+        check_origin(request)
+        if not svc(request).host.clear_network_pending():
+            return _error(404, "not_found", "no network change is waiting")
+        return Response(status_code=204)
 
     @r.get("/listeners/{lid}/test.wav")
     async def test_wav(request: Request, lid: str):

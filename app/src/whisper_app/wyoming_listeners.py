@@ -64,9 +64,10 @@ MAX_PORT_SPAN = 100
 MAX_NAME = 40
 MAX_ALLOW = 32
 VOICE_RE = re.compile(r"^[a-z0-9_-]{1,40}$")
-# 9000 app · 9001 native worker · 10200/10201 Piper / HA's usual TTS · 10400 openWakeWord · 10320 the LM Studio
-# proxy (56n) · 1234 LM Studio. APP_HOST_PORT is added from config.
-RESERVED_PORTS = (9000, 9001, 10200, 10201, 10400, 10320, 1234)
+# 9000 app · 9001 native worker · 10200/10201 Piper / HA's usual TTS · 10400 openWakeWord · 1234 LM Studio.
+# APP_HOST_PORT and the LM Studio proxy's port (LM_PROXY_PORT, default 10320, P10 MP) are added from config.
+RESERVED_PORTS = (9000, 9001, 10200, 10201, 10400, 1234)
+PROXY_PORT_DEFAULT = 10320
 FIELDS = ("type", "name", "enabled", "port", "language", "engine", "model", "worker_id", "fallback_model", "voice",
           "allow", "allow_any", "keep_in_history", "vocabulary")
 RECENT_KEYS = ("at", "peer", "audio_sec", "language", "engine", "model", "worker", "fallback_from", "latency_ms",
@@ -172,6 +173,7 @@ class NetConfig:
     app_host_port: int = 9000
     published: bool = False                 # WYOMING_PUBLISHED=1, set by deploy/compose.wyoming.yml
     bad_ports: bool = False                 # WYOMING_PORTS was set but invalid (the default is used instead)
+    proxy_port: int = PROXY_PORT_DEFAULT    # LM_PROXY_PORT (P10 MP): reserved for the LM Studio proxy
 
     @property
     def loopback_bind(self) -> bool:
@@ -179,7 +181,7 @@ class NetConfig:
 
     @property
     def reserved_ports(self) -> list[int]:
-        return sorted({*RESERVED_PORTS, int(self.app_host_port)})
+        return sorted({*RESERVED_PORTS, int(self.app_host_port), int(self.proxy_port)})
 
     @classmethod
     def from_settings(cls, s) -> "NetConfig":
@@ -187,7 +189,8 @@ class NetConfig:
         published = str(s.wyoming_published or "").strip().lower() in ("1", "true", "yes", "on")
         return cls(bind=(s.wyoming_bind or "127.0.0.1").strip(), port_from=lo, port_to=hi,
                    listen_host=(s.wyoming_listen_host or "0.0.0.0").strip(), app_host_port=int(s.app_host_port),
-                   published=published, bad_ports=port_range_is_bad(s.wyoming_ports))
+                   published=published, bad_ports=port_range_is_bad(s.wyoming_ports),
+                   proxy_port=int(getattr(s, "lm_proxy_port", PROXY_PORT_DEFAULT)))
 
 
 @dataclass
@@ -419,6 +422,9 @@ def _check_allow(value) -> list[str]:
         if norm not in out:
             out.append(norm)
     return out
+
+
+check_allow = _check_allow      # P10 MP: the LM Studio proxy validates its allowlist with the same rules
 
 
 # ---------------------------------------------------------------- manager
@@ -772,4 +778,4 @@ class WyomingManager:
 
 
 __all__ = ["ListenerStore", "ListenerInvalid", "NetConfig", "Limits", "WyomingManager", "PRESETS", "TTS_CATALOG",
-           "parse_port_range", "port_range_is_bad", "default_gateway", "is_loopback_host"]
+           "parse_port_range", "port_range_is_bad", "default_gateway", "is_loopback_host", "check_allow"]

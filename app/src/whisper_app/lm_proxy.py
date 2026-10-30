@@ -1,0 +1,1245 @@
+"""P10 MP: the LM Studio conversation proxy (docs/API-CONTRACT.md "LM Studio conversation proxy (P10 MP)",
+docs/WYOMING-PLAN.md §12, decisions 56n/56n3/56n4).
+
+Home Assistant's Local LLMs plugin talks to LM Studio through this small HTTP listener (default :10320) inside the
+app container instead of reaching LM Studio's own :1234. It reuses the System → Wording LM Studio address and its one
+optional token (56n4, host-bound), gates every caller with its own API key (plus the allowlist, like the Wyoming
+listeners), passes only an allow table of routes through, strips outside MCP tools by default, can pin one model,
+and counts its generation requests as "in flight" for Smart GPU sharing so the model it is answering with is never
+unloaded mid-answer.
+
+    ROUTES / classify   the allow table: always passed, behind "load and unload", everything else 404
+    LmProxy             the raw ASGI app (one request = one upstream request, streamed byte for byte)
+    ProxyServer         uvicorn.Server that never touches the process' signal handlers
+    LmProxyManager      settings (DB), the key, start/stop/apply, state() and the self-test
+
+Request order: peer allowlist (before the body) -> caller key -> route -> body (JSON, size, time) -> busy -> LM
+Studio. The key comes before the route, so a caller without it learns nothing about the route table (no 404 vs 405,
+no `load_disabled`) and never reaches the ring. Never forwarded: the caller's Authorization / x-api-key, cookies
+(the upstream client also never stores LM Studio's own), any other header, the query string. No proxy-side
+retries; the caller (HA retries 3x) decides. A stream that breaks after it started is aborted (no final chunk), so
+the caller sees an incomplete answer instead of a short "complete" one.
+
+Logging: exactly one INFO line per request that passed the key (`lmproxy req=… route=… status=… outcome=…`);
+denied/unauthorized (keyless) callers are only counted and logged at most once per peer per minute, whatever the
+path. Never a body, a path, a query, a header value, a key, a token or LM Studio's error text — failures by exception
+type only. The in-memory ring (`recent`, 20) holds counts and model ids only.
+"""
+import asyncio
+import contextlib
+import contextvars
+import errno
+import hashlib
+import hmac
+import http.cookiejar
+import json
+import logging
+import re
+import secrets
+import socket
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Callable
+from urllib.parse import urlparse, urlunparse
+
+import httpx
+import uvicorn
+
+from . import __version__
+from .ids import now_iso
+from .lmstudio import TOKEN_NEEDED, TOKEN_REFUSED, api_root, current_token, netloc
+from .wyoming_listeners import ListenerInvalid, NetConfig, check_allow, default_gateway
+from .wyoming_server import RecentRing, _PeerLogLimiter, peer_allowed
+
+log = logging.getLogger("whisper_app.lmproxy")
+
+# httpx logs every request URL at INFO and httpcore the response headers at DEBUG. Inside a proxy request (and the
+# self-test's probe) those lines would carry upstream paths, so they are dropped there — only there: the flag is a
+# context variable, so the app's other httpx clients keep logging as before.
+_IN_PROXY: contextvars.ContextVar[bool] = contextvars.ContextVar("lmproxy_upstream", default=False)
+_HTTP_LOGGERS = ("httpx", "httpcore", "httpcore.connection", "httpcore.http11", "httpcore.http2", "httpcore.proxy")
+
+
+class _QuietUpstream(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not _IN_PROXY.get()
+
+
+_QUIET = _QuietUpstream()
+for _name in _HTTP_LOGGERS:
+    _logger = logging.getLogger(_name)
+    if not any(isinstance(f, _QuietUpstream) for f in _logger.filters):
+        _logger.addFilter(_QUIET)
+
+LOCAL_KEY = "lm-studio"            # what LM Studio without authentication accepts (text_models.LOCAL_KEY)
+LMSTUDIO_PORT = 1234
+RECENT_MAX = 20
+KEY_PREFIX = "lmp_"
+CONNECT_SEC = 5.0
+READ_SEC = 10.0                    # the read-only GETs, whole answer
+LOAD_SEC = 180.0                   # models/load|unload (a large GGUF)
+BODY_SEC = 30.0                    # the caller's whole upload
+TEST_CONNECT_SEC = 2.0
+MAX_HEADER_VALUE = 200
+GRACEFUL_SEC = 3.0                 # a stop waits this long for streams before cancelling them
+MODEL_RE = re.compile(r"^[A-Za-z0-9._:@/-]{1,200}$")
+JOB_RE = r"[A-Za-z0-9_-]{1,100}"
+ID_RE = r"[A-Za-z0-9._:@/-]{1,200}"
+USER_AGENT = f"whisper-asr-lmproxy/{__version__}"
+MODEL_MODES = ("passthrough", "fixed")
+COUNTERS = ("requests", "denied", "unauthorized", "blocked", "busy", "mcp_removed", "upstream_errors")
+RECENT_KEYS = ("at", "peer", "route", "method", "model", "model_from", "stream", "status", "outcome",
+               "first_byte_ms", "duration_ms", "bytes_in", "bytes_out", "mcp_removed")
+
+
+# ---------------------------------------------------------------- the allow table
+@dataclass(frozen=True)
+class Route:
+    key: str                       # ring/log name, never the path
+    method: str
+    pattern: str                   # "/v1/models" or a regex with {id}/{job}
+    family: str                    # openai | anthropic | native (the error shape)
+    kind: str                      # generation | read | load
+    mcp: str | None = None         # chat | responses | messages: which MCP strip applies
+
+    @property
+    def regex(self) -> re.Pattern:
+        return re.compile("^" + re.escape(self.pattern).replace(r"\{id\}", f"(?P<id>{ID_RE})")
+                          .replace(r"\{job\}", f"(?P<job>{JOB_RE})") + "$")
+
+    @property
+    def label(self) -> str:
+        return f"{self.method} {self.pattern}"
+
+
+ROUTES = (
+    Route("models", "GET", "/v1/models", "openai", "read"),
+    Route("model", "GET", "/v1/models/{id}", "openai", "read"),
+    Route("chat", "POST", "/v1/chat/completions", "openai", "generation", mcp="chat"),
+    Route("completions", "POST", "/v1/completions", "openai", "generation"),
+    Route("responses", "POST", "/v1/responses", "openai", "generation", mcp="responses"),
+    Route("messages", "POST", "/v1/messages", "anthropic", "generation", mcp="messages"),
+    Route("v0_models", "GET", "/api/v0/models", "native", "read"),
+    Route("v0_model", "GET", "/api/v0/models/{id}", "native", "read"),
+    Route("v1_models", "GET", "/api/v1/models", "native", "read"),
+    Route("download_status", "GET", "/api/v1/models/download/status/{job}", "native", "read"),
+    Route("load", "POST", "/api/v1/models/load", "native", "load"),
+    Route("unload", "POST", "/api/v1/models/unload", "native", "load"),
+)
+_COMPILED = tuple((r, r.regex) for r in ROUTES)
+# Shown on the card (never matched: anything not in ROUTES is blocked anyway).
+BLOCKED = ("POST /api/v1/chat", "POST /api/v1/models/download", "POST /api/v0/chat/completions",
+           "POST /api/v0/completions", "POST /api/v0/embeddings", "POST /v1/embeddings", "GET /v1/responses/{id}",
+           "DELETE /v1/responses/{id}", "POST /v1/responses/{id}/cancel", "DELETE (any route)",
+           "LM Studio settings and anything else")
+
+
+@dataclass(frozen=True)
+class Blocked:
+    status: int                    # 404 | 405
+    code: str                      # blocked | load_disabled | method_not_allowed
+    allow: str | None = None       # the Allow header for a 405
+
+
+def family_for(path: str) -> str:
+    if path == "/v1/messages" or path.startswith("/v1/messages/"):
+        return "anthropic"
+    return "native" if path.startswith("/api/") else "openai"
+
+
+def path_ok(raw_path: bytes, path: str) -> bool:
+    """Refuse anything a path trick could use: encoded `/`, `\\` or `.`, `..`, `//`, a backslash, non-ASCII."""
+    try:
+        raw = raw_path.decode("ascii").lower()
+        path.encode("ascii")
+    except (UnicodeDecodeError, UnicodeEncodeError):
+        return False
+    if any(t in raw for t in ("%2f", "%5c", "%2e")):
+        return False
+    return not any(t in path for t in ("..", "//", "\\")) and path.startswith("/")
+
+
+def classify(method: str, path: str, *, allow_load: bool = False) -> Route | Blocked:
+    """The route for (method, path), or why it is refused. Any DELETE is blocked; a load/unload with the switch off
+    is `load_disabled`; a known path with another method is 405 + Allow."""
+    if method == "DELETE":
+        return Blocked(404, "blocked")
+    hits = [r for r, rx in _COMPILED if rx.match(path)]
+    if not hits:
+        return Blocked(404, "blocked")
+    if any(r.kind == "load" for r in hits) and not allow_load:
+        return Blocked(404, "load_disabled")
+    for r in hits:
+        if r.method == method:
+            return r
+    return Blocked(405, "method_not_allowed", ", ".join(sorted({r.method for r in hits})))
+
+
+# ---------------------------------------------------------------- headers + bodies
+def _header_value(v: str | None) -> str | None:
+    if not isinstance(v, str):
+        return None
+    v = v.strip()
+    return v if v and len(v) <= MAX_HEADER_VALUE and all(0x20 <= ord(c) < 0x7f for c in v) else None
+
+
+def filter_request_headers(route: Route, caller: dict[str, str], *, allow_mcp: bool) -> dict[str, str]:
+    """The caller headers that may reach LM Studio: `accept`, and on /v1/messages `anthropic-version` (+
+    `anthropic-beta` only with MCP allowed — it is how a client turns MCP connectors on). Everything else (its
+    Authorization / x-api-key = the proxy key, cookies, forwarding headers) is dropped. Content-Type is set by the
+    proxy, which re-serialises every body."""
+    names = ["accept"]
+    if route.key == "messages":
+        names.append("anthropic-version")
+        if allow_mcp:
+            names.append("anthropic-beta")
+    out = {}
+    for n in names:
+        v = _header_value(caller.get(n))
+        if v is not None:
+            out[n] = v
+    return out
+
+
+def upstream_headers(route: Route, caller: dict[str, str], token: str | None, *, allow_mcp: bool,
+                     has_body: bool) -> dict[str, str]:
+    """Built from scratch: the filtered caller headers + the LM Studio token for this host (56n4) or, on the
+    OpenAI-compatible routes, the fixed local key LM Studio accepts without authentication."""
+    h = {"user-agent": USER_AGENT, "accept-encoding": "identity",
+         **filter_request_headers(route, caller, allow_mcp=allow_mcp)}
+    if has_body:
+        h["content-type"] = "application/json"
+    if token:
+        h["authorization"] = f"Bearer {token}"
+        if route.key == "messages":
+            h["x-api-key"] = token
+    elif route.pattern.startswith("/v1/"):
+        h["authorization"] = f"Bearer {LOCAL_KEY}"
+    return h
+
+
+RESPONSE_HEADERS = ("content-type", "cache-control", "x-request-id")
+
+
+def filter_response_headers(headers: httpx.Headers, mcp_removed: int = 0) -> list[tuple[bytes, bytes]]:
+    """Only content-type, cache-control and x-request-id come back (never set-cookie, server, CORS, auth challenges
+    or framing headers: the proxy re-frames the body), plus `x-accel-buffering: no` and the MCP count."""
+    out = []
+    for n in RESPONSE_HEADERS:
+        v = _header_value(headers.get(n))
+        if v is not None:
+            out.append((n.encode(), v.encode()))
+    out.append((b"x-accel-buffering", b"no"))
+    if mcp_removed:
+        out.append((b"x-proxy-mcp-removed", str(mcp_removed).encode()))
+    return out
+
+
+def _is_mcp(item) -> bool:
+    return isinstance(item, dict) and isinstance(item.get("type"), str) and item["type"].lower().startswith("mcp")
+
+
+def strip_mcp(kind: str | None, body: dict) -> tuple[dict, int]:
+    """Remove outside MCP tools (a client-chosen server LM Studio would connect to) -> (body, removed). Function
+    tools always pass. chat / responses / messages: `tools[]` entries whose type starts with "mcp" (an emptied list is
+    dropped, and a `tool_choice` object naming an MCP tool with it); messages also `mcp_servers`."""
+    if kind is None:
+        return body, 0
+    out, removed = dict(body), 0
+    if kind == "messages" and "mcp_servers" in out:
+        servers = out.pop("mcp_servers")
+        removed += len(servers) if isinstance(servers, list) else 1
+    tools = out.get("tools")
+    if isinstance(tools, list):
+        kept = [t for t in tools if not _is_mcp(t)]
+        if len(kept) != len(tools):
+            removed += len(tools) - len(kept)
+            if kept:
+                out["tools"] = kept
+            else:
+                out.pop("tools")
+                if isinstance(out.get("tool_choice"), (dict, str)) and out.get("tool_choice") not in ("auto", "none"):
+                    out.pop("tool_choice", None)
+    if _is_mcp(out.get("tool_choice")):
+        out.pop("tool_choice")
+    return out, removed
+
+
+def rewrite_model(body: dict, model: str) -> dict:
+    return {**body, "model": model}
+
+
+def server_root(base_url: str) -> str:
+    """The Wording Base URL (`http://host:1234/v1`, or a custom prefix) -> LM Studio's server root
+    (`http://host:1234`, prefix kept), from which both `/v1/*` and `/api/*` hang. Any `user:pass@` is dropped
+    (owner default, QA-MP-4): httpx would send it as Basic auth in place of the token / local-key header."""
+    root = api_root(base_url)
+    if not root:
+        return ""
+    u = urlparse(root)
+    path = u.path[:-len("/api/v1")] if u.path.endswith("/api/v1") else u.path
+    return urlunparse((u.scheme, u.netloc.rsplit("@", 1)[-1], path.rstrip("/"), "", "", ""))
+
+
+def has_credentials(base_url: str) -> bool:
+    """Does the Base URL carry `user[:pass]@` (dropped by server_root; the card warns about it)?"""
+    try:
+        return "@" in (urlparse((base_url or "").strip()).netloc or "")
+    except ValueError:
+        return False
+
+
+def _no_constant(name: str):
+    raise ValueError(f"{name} is not JSON")
+
+
+def parse_body(raw: bytes) -> dict:
+    """The caller's body as a dict, strict JSON only: Python's json would accept NaN / Infinity, which LM Studio
+    would then receive as non-JSON tokens. Strict UTF-8 too: json.loads(bytes) would sniff UTF-16/32 and skip a
+    BOM, so the bytes are decoded first (a BOM is left in and refused). Deep nesting (RecursionError) is refused
+    the same way. Anything else → 400 invalid_json."""
+    try:
+        data = json.loads(raw.decode("utf-8"), parse_constant=_no_constant)
+    except (ValueError, RecursionError):                    # incl. UnicodeDecodeError, BOM, deeply nested
+        data = None
+    if not isinstance(data, dict):
+        raise _Refused(400, "invalid_json")
+    return data
+
+
+def serialise_body(data: dict) -> bytes:
+    """Re-serialised as UTF-8; a lone surrogate (`"\\ud800"`, valid JSON text) cannot be encoded → 400, not a 500."""
+    try:
+        return json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
+    except (UnicodeEncodeError, ValueError):
+        raise _Refused(400, "invalid_json") from None
+
+
+def key_hash(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def new_key() -> str:
+    return KEY_PREFIX + secrets.token_urlsafe(32)
+
+
+# ---------------------------------------------------------------- settings
+SETTING_KEYS = {"enabled": "lm_proxy_enabled", "allow_mcp": "lm_proxy_allow_mcp", "allow_load": "lm_proxy_allow_load",
+                "model_mode": "lm_proxy_model_mode", "model": "lm_proxy_model", "allow": "lm_proxy_allow",
+                "allow_any": "lm_proxy_allow_any", "key_hash": "lm_proxy_key_hash", "key_hint": "lm_proxy_key_hint",
+                "key_created_at": "lm_proxy_key_created_at"}
+
+
+@dataclass
+class ProxySettings:
+    enabled: bool = False
+    allow_mcp: bool = False
+    allow_load: bool = False
+    model_mode: str = "passthrough"
+    model: str | None = None
+    allow: list[str] = field(default_factory=list)
+    allow_any: bool = False
+    key_hash: str | None = None
+    key_hint: str | None = None
+    key_created_at: str | None = None
+
+    @classmethod
+    def load(cls, read: Callable) -> "ProxySettings":
+        """From the settings table; a value of the wrong type is its default (fail closed)."""
+        def get(name, default=None):
+            try:
+                return read(SETTING_KEYS[name], default)
+            except Exception:                               # noqa: BLE001 - unreadable = default
+                return default
+
+        def flag(name):
+            v = get(name, False)
+            return v if isinstance(v, bool) else False
+
+        def text(name):
+            v = get(name)
+            return v if isinstance(v, str) and v else None
+
+        mode = get("model_mode", "passthrough")
+        model = text("model")
+        allow = get("allow", [])
+        try:
+            allow = check_allow(allow)
+        except ListenerInvalid:
+            allow = []
+        return cls(enabled=flag("enabled"), allow_mcp=flag("allow_mcp"), allow_load=flag("allow_load"),
+                   model_mode=mode if mode in MODEL_MODES else "passthrough",
+                   model=model if model and MODEL_RE.match(model) else None, allow=allow,
+                   allow_any=flag("allow_any"), key_hash=text("key_hash"), key_hint=text("key_hint"),
+                   key_created_at=text("key_created_at"))
+
+    @property
+    def fixed_model(self) -> str | None:
+        return self.model if self.model_mode == "fixed" and self.model else None
+
+
+@dataclass
+class ProxyLimits:
+    port: int = 10320
+    max_body_mb: int = 8
+    max_concurrent: int = 4
+    first_byte_sec: float = 120.0
+    idle_sec: float = 60.0
+    max_sec: float = 600.0
+    write_stall_sec: float = 30.0
+
+    @classmethod
+    def from_settings(cls, s) -> "ProxyLimits":
+        return cls(port=int(s.lm_proxy_port), max_body_mb=int(s.lm_proxy_max_body_mb),
+                   max_concurrent=int(s.lm_proxy_max_concurrent), first_byte_sec=float(s.lm_proxy_first_byte_sec),
+                   idle_sec=float(s.lm_proxy_idle_sec), max_sec=float(s.lm_proxy_max_sec),
+                   write_stall_sec=float(s.lm_proxy_write_stall_sec))
+
+    def public(self) -> dict:
+        return {"max_concurrent": self.max_concurrent, "max_body_mb": self.max_body_mb,
+                "first_byte_sec": self.first_byte_sec, "idle_sec": self.idle_sec, "max_sec": self.max_sec,
+                "write_stall_sec": self.write_stall_sec, "body_sec": BODY_SEC}
+
+
+# ---------------------------------------------------------------- errors
+_OAI_TYPE = {401: "authentication_error", 403: "permission_error", 404: "not_found_error",
+             429: "rate_limit_error"}
+_ANT_TYPE = {400: "invalid_request_error", 401: "authentication_error", 403: "permission_error",
+             404: "not_found_error", 413: "request_too_large", 429: "rate_limit_error"}
+
+
+def error_body(family: str, status: int, code: str, message: str) -> bytes:
+    """OpenAI `{"error": {message, type, param, code}}`, Anthropic `{"type": "error", "error": {type, message}}` on
+    /v1/messages, LM Studio's own routes `{"error", "code"}`."""
+    if family == "anthropic":
+        kind = _ANT_TYPE.get(status, "invalid_request_error" if status < 500 else "api_error")
+        body = {"type": "error", "error": {"type": kind, "message": message}}
+    elif family == "native":
+        body = {"error": message, "code": code}
+    else:
+        kind = _OAI_TYPE.get(status, "invalid_request_error" if status < 500 else "server_error")
+        body = {"error": {"message": message, "type": kind, "param": None, "code": code}}
+    return json.dumps(body).encode()
+
+
+MESSAGES = {
+    "forbidden": "This address may not use the LM Studio proxy.",
+    "invalid_api_key": "Invalid or missing API key for the LM Studio proxy.",
+    "blocked": "This route is not passed through by the LM Studio proxy.",
+    "load_disabled": "Loading and unloading models is turned off (Let Home Assistant load and unload models).",
+    "method_not_allowed": "Method not allowed on this route.",
+    "body_timeout": "The request body did not arrive in time.",
+    "body_too_large": "The request body is too large.",
+    "unsupported_media_type": "Content-Type must be application/json.",
+    "invalid_json": "The request body must be a JSON object.",
+    "busy": "The LM Studio proxy is busy — try again in a moment.",
+    "lmstudio_redirect": "LM Studio answered with a redirect; the proxy does not follow it.",
+    "proxy_error": "The LM Studio proxy failed on this request.",
+}
+
+
+class _Turn:
+    """One request's bookkeeping (counts and model ids only)."""
+
+    def __init__(self, rid: str, peer: str | None, method: str, t0: float):
+        self.rid, self.peer, self.method, self.t0 = rid, peer, method, t0
+        self.path = ""             # the validated path sent upstream (never logged, never in the ring)
+        self.at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        self.route = "blocked"
+        self.model: str | None = None
+        self.model_from: str | None = None
+        self.stream = False
+        self.status: int | None = None
+        self.outcome = "ok"
+        self.first_byte_ms: int | None = None
+        self.bytes_in = 0
+        self.bytes_out = 0
+        self.mcp_removed = 0
+        self.started = False       # http.response.start sent
+
+
+class _Refused(Exception):
+    def __init__(self, status: int, code: str, message: str | None = None, headers=()):
+        super().__init__(code)
+        self.status, self.code, self.message, self.headers = status, code, message or MESSAGES[code], headers
+
+
+class _NoCookies(http.cookiejar.CookiePolicy):
+    """The upstream client's cookie policy: store nothing, send nothing."""
+    netscape, rfc2965, hide_cookie2 = True, False, False
+
+    def set_ok(self, cookie, request) -> bool:
+        return False
+
+    def return_ok(self, cookie, request) -> bool:
+        return False
+
+    def domain_return_ok(self, domain, request) -> bool:
+        return False
+
+    def path_return_ok(self, path, request) -> bool:
+        return False
+
+
+# ---------------------------------------------------------------- the ASGI app
+class LmProxy:
+    """The proxy as a raw ASGI app (no buffering, no framework). Ring and counters live here, so they survive a
+    restart of the listener; the upstream httpx client is shared and created on first use (`transport` is the test
+    seam)."""
+
+    def __init__(self, *, settings_fn: Callable[[], ProxySettings], limits: ProxyLimits,
+                 base_url_fn: Callable[[], str], in_flight: Callable | None = None,
+                 extra_allowed_fn: Callable[[], list[str]] = lambda: [], transport=None,
+                 clock: Callable[[], float] = time.monotonic):
+        self.settings_fn, self.limits, self.base_url_fn = settings_fn, limits, base_url_fn
+        self.in_flight, self.extra_allowed_fn, self.transport, self.clock = in_flight, extra_allowed_fn, transport, clock
+        self.ring = RecentRing(RECENT_MAX)
+        self.counters = dict.fromkeys(COUNTERS, 0)
+        self.active = 0
+        self._client: httpx.AsyncClient | None = None
+        self._log_limit = _PeerLogLimiter()
+
+    # --- the upstream client ---
+    def client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            # trust_env off: the token must never travel through an HTTP(S)_PROXY from the environment
+            # cookies: a jar that never stores, so a Set-Cookie from LM Studio (or a gateway in front of it) is
+            # never replayed on a later request, whoever the caller is
+            self._client = httpx.AsyncClient(
+                transport=self.transport, follow_redirects=False, trust_env=False,
+                cookies=http.cookiejar.CookieJar(policy=_NoCookies()),
+                timeout=httpx.Timeout(None, connect=CONNECT_SEC, write=BODY_SEC, pool=CONNECT_SEC))
+        return self._client
+
+    async def aclose(self) -> None:
+        client, self._client = self._client, None
+        if client is not None:
+            await client.aclose()
+
+    def recent(self) -> list[dict]:
+        return [{k: e.get(k) for k in RECENT_KEYS} for e in self.ring.list()]
+
+    # --- ASGI ---
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            return
+        quiet = _IN_PROXY.set(True)
+        try:
+            await self._handle(scope, receive, send)
+        finally:
+            _IN_PROXY.reset(quiet)
+
+    async def _handle(self, scope, receive, send):
+        t0 = self.clock()
+        method = scope.get("method", "GET")
+        path = scope.get("path") or ""
+        peer = (scope.get("client") or (None,))[0]
+        turn = _Turn(secrets.token_hex(3), peer, method, t0)
+        family = family_for(path)
+        self.counters["requests"] += 1
+        cfg = self.settings_fn()
+        if not peer_allowed(peer, [*cfg.allow, *self._extra()], cfg.allow_any):
+            self.counters["denied"] += 1
+            self._rate_log("deny", peer)
+            return await self._send_error(send, family, _Refused(403, "forbidden"))
+        headers = _headers(scope)
+        if not self._key_ok(cfg, headers):                  # before the route: keyless callers learn nothing of it
+            self.counters["unauthorized"] += 1
+            self._rate_log("unauthorized", peer)
+            return await self._send_error(send, family, _Refused(
+                401, "invalid_api_key", headers=[(b"www-authenticate", b'Bearer realm="lm-proxy"')]))
+        route = classify(method, path, allow_load=cfg.allow_load) if path_ok(scope.get("raw_path") or b"", path) \
+            else Blocked(404, "blocked")
+        if isinstance(route, Blocked) and route.status == 404:
+            self.counters["blocked"] += 1
+            turn.status, turn.outcome = 404, route.code
+            await self._send_error(send, family, _Refused(404, route.code))
+            return self._finish(turn)
+        if isinstance(route, Blocked):                      # 405 + Allow
+            turn.status, turn.outcome = 405, route.code
+            await self._send_error(send, family, _Refused(405, route.code, headers=[(b"allow", route.allow.encode())]))
+            return self._finish(turn)
+        turn.route, turn.path = route.key, path
+        try:
+            await self._serve(scope, receive, send, route, cfg, headers, turn)
+        except _Refused as e:
+            turn.status, turn.outcome = e.status, e.code
+            await self._send_error(send, route.family, e)
+        except (asyncio.CancelledError, KeyboardInterrupt, SystemExit):
+            turn.outcome = "cancelled"
+            raise
+        except Exception as e:                              # noqa: BLE001 - by type only, never the message
+            log.warning("lmproxy req=%s failed (%s)", turn.rid, type(e).__name__)
+            turn.outcome = "proxy_error"
+            if not turn.started:
+                turn.status = 500
+                await self._send_error(send, route.family, _Refused(500, "proxy_error"))
+        finally:
+            self._finish(turn)
+
+    def _extra(self) -> list[str]:
+        try:
+            return list(self.extra_allowed_fn() or [])
+        except Exception:                                   # noqa: BLE001 - unknown = trust nothing extra
+            return []
+
+    def _rate_log(self, kind: str, peer) -> None:
+        suppressed = self._log_limit.allow((kind, peer))
+        if suppressed is not None:
+            log.info("lmproxy %s peer=%s suppressed=%d", kind, peer, suppressed)
+
+    @staticmethod
+    def _key_ok(cfg: ProxySettings, headers: dict[str, str]) -> bool:
+        auth = headers.get("authorization", "")
+        key = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+        key = key or headers.get("x-api-key", "").strip()
+        if not key or not cfg.key_hash:
+            return False
+        return hmac.compare_digest(key_hash(key), cfg.key_hash)
+
+    async def _serve(self, scope, receive, send, route: Route, cfg: ProxySettings, headers: dict, turn: _Turn):
+        body = None
+        if route.method == "POST":
+            ctype = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            if ctype != "application/json":
+                raise _Refused(415, "unsupported_media_type")
+            raw = await self._read_body(receive, headers)
+            if raw is None:                                 # the caller left during its upload
+                turn.outcome = "cancelled"
+                return
+            turn.bytes_in = len(raw)
+            data = parse_body(raw)
+            if route.kind == "generation":
+                if data.get("tools") is not None and not isinstance(data["tools"], list):
+                    raise _Refused(400, "invalid_json", "`tools` must be a list.")
+                if not cfg.allow_mcp:
+                    data, turn.mcp_removed = strip_mcp(route.mcp, data)
+                    self.counters["mcp_removed"] += turn.mcp_removed
+                if cfg.fixed_model:
+                    data, turn.model_from = rewrite_model(data, cfg.fixed_model), "fixed"
+                elif "model" in data:
+                    turn.model_from = "request"
+                    m = data["model"]
+                    if not (isinstance(m, str) and MODEL_RE.match(m)):
+                        raise _Refused(400, "invalid_json", "`model` must be an LM Studio model id.")
+                turn.model = data.get("model")      # validated above (or the fixed one); None = LM Studio's choice
+                turn.stream = data.get("stream") is True
+            body = serialise_body(data)
+        if route.kind == "generation":
+            if self.active >= self.limits.max_concurrent:
+                self.counters["busy"] += 1
+                raise _Refused(429, "busy", headers=[(b"retry-after", b"1")])
+            self.active += 1
+        try:
+            await self._forward_until_disconnect(receive, send, route, cfg, headers, body, turn)
+        finally:
+            if route.kind == "generation":
+                self.active -= 1
+
+    async def _read_body(self, receive, headers: dict) -> bytes | None:
+        cap = self.limits.max_body_mb * 1024 * 1024
+        declared = headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > cap:
+            raise _Refused(413, "body_too_large")
+        chunks, size = [], 0
+        try:
+            async with asyncio.timeout(BODY_SEC):
+                while True:
+                    msg = await receive()
+                    if msg["type"] == "http.disconnect":
+                        return None
+                    part = msg.get("body", b"")
+                    size += len(part)
+                    if size > cap:
+                        raise _Refused(413, "body_too_large")
+                    chunks.append(part)
+                    if not msg.get("more_body", False):
+                        return b"".join(chunks)
+        except TimeoutError:
+            raise _Refused(408, "body_timeout") from None
+
+    async def _forward_until_disconnect(self, receive, send, route, cfg, headers, body, turn: _Turn) -> None:
+        """Run the upstream exchange as its own task and cancel it the moment the caller disconnects, so LM Studio
+        stops generating for nobody."""
+        fwd = asyncio.create_task(self._forward(send, route, cfg, headers, body, turn))
+        watch = asyncio.create_task(_until_disconnect(receive))
+        try:
+            done, _ = await asyncio.wait({fwd, watch}, return_when=asyncio.FIRST_COMPLETED)
+            if fwd not in done:
+                fwd.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await fwd
+                turn.outcome = "cancelled"
+                return
+            fwd.result()
+        finally:
+            for t in (fwd, watch):
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(fwd, watch, return_exceptions=True)
+
+    def _timeouts(self, route: Route) -> tuple[float, float, float]:
+        """(first byte, idle between chunks, whole answer)."""
+        if route.kind == "generation":
+            lim = self.limits
+            return lim.first_byte_sec, lim.idle_sec, lim.max_sec
+        t = LOAD_SEC if route.kind == "load" else READ_SEC
+        return t, t, t
+
+    def upstream_target(self, path: str) -> tuple[str, str, str | None]:
+        """(base URL, upstream URL, token) — the token is read per request for exactly this URL (56n4: only the
+        host it was saved for gets it), never cached."""
+        base = self.base_url_fn() or ""
+        root = server_root(base)
+        url = root + path if root else ""
+        return base, url, current_token(url) if url else None
+
+    async def _forward(self, send, route: Route, cfg: ProxySettings, headers: dict, body, turn: _Turn) -> None:
+        base, url, token = self.upstream_target(turn.path)
+        if not url:
+            raise _Refused(502, "lmstudio_unreachable", "The LM Studio Base URL in System → Wording is not an "
+                                                        "http(s) address.")
+        hdrs = upstream_headers(route, headers, token, allow_mcp=cfg.allow_mcp, has_body=body is not None)
+        first_byte, idle, max_sec = self._timeouts(route)
+        # a request without `model` (LM Studio picks) is still counted, under "" (InFlight's own "no model" key)
+        track = (self.in_flight(base, turn.model or "") if route.kind == "generation" and self.in_flight is not None
+                 else contextlib.nullcontext())
+        with track:
+            resp = await self._open(route, url, hdrs, body, first_byte)
+            try:
+                if resp.status_code in (401, 403):
+                    self.counters["upstream_errors"] += 1
+                    raise _Refused(502, "lmstudio_auth", TOKEN_REFUSED if token else TOKEN_NEEDED)
+                if 300 <= resp.status_code < 400:
+                    self.counters["upstream_errors"] += 1
+                    raise _Refused(502, "lmstudio_redirect")
+                await self._stream(send, resp, turn, first_byte, idle, max_sec)
+            finally:
+                await resp.aclose()
+
+    async def _open(self, route: Route, url: str, hdrs: dict, body, first_byte: float, *,
+                    count: bool = True) -> httpx.Response:
+        """Send the request; `count=False` (the self-test's probe) leaves the `upstream_errors` counter alone."""
+        client = self.client()
+        req = client.build_request(route.method, url, content=body, headers=hdrs)
+        req.headers.pop("cookie", None)                     # belt and braces: the jar never stores (_NoCookies)
+        where = netloc(url)
+        try:
+            async with asyncio.timeout(first_byte):
+                return await client.send(req, stream=True, follow_redirects=False)
+        except (TimeoutError, httpx.TimeoutException) as e:
+            self.counters["upstream_errors"] += count
+            log.info("lmproxy upstream timeout before the answer (%s)", type(e).__name__)
+            raise _Refused(504, "lmstudio_timeout",
+                           f"LM Studio at {where} did not answer in time.") from None
+        except httpx.HTTPError as e:
+            self.counters["upstream_errors"] += count
+            log.info("lmproxy upstream unreachable (%s)", type(e).__name__)
+            raise _Refused(502, "lmstudio_unreachable", f"LM Studio at {where} is not answering — is it running "
+                                                        f"and serving on the network?") from None
+
+    async def _stream(self, send, resp: httpx.Response, turn: _Turn, first_byte: float, idle: float,
+                      max_sec: float) -> None:
+        """One response code path for every route: the upstream status and filtered headers, then each chunk as it
+        arrives. The next chunk is only read once the caller took the last one (backpressure); a caller that stops
+        reading for `write_stall_sec` is dropped. Once the response started, an upstream break, an idle or a max
+        timeout returns WITHOUT the final empty chunk: uvicorn then closes the connection mid-body (no terminating
+        chunk), so the caller sees an incomplete answer, never a cut-short one that looks complete."""
+        status = resp.status_code
+        turn.status = status
+        if status >= 400:
+            turn.outcome = "upstream_error"
+            self.counters["upstream_errors"] += 1
+        stall = self.limits.write_stall_sec
+        try:
+            async with asyncio.timeout(stall):
+                await send({"type": "http.response.start", "status": status,
+                            "headers": filter_response_headers(resp.headers, turn.mcp_removed)})
+        except TimeoutError:
+            turn.outcome = "write_stall"
+            return
+        turn.started = True
+        start = turn.t0
+        # aiter_bytes, not aiter_raw: the upstream is asked for `identity`, but a body it encodes anyway is decoded
+        # here, since content-encoding is never passed back
+        it = resp.aiter_bytes()
+        first = True
+        while True:
+            now = self.clock()
+            limit = (start + first_byte) if first else now + idle
+            limit = min(limit, start + max_sec)
+            try:
+                async with asyncio.timeout(max(0.0, limit - now)):
+                    chunk = await anext(it)
+            except StopAsyncIteration:
+                break
+            except TimeoutError:
+                turn.outcome = "timeout"
+                log.info("lmproxy req=%s upstream timed out mid-answer", turn.rid)
+                return                                      # abort: no final chunk
+            except httpx.HTTPError as e:
+                turn.outcome = "upstream_broke"
+                log.info("lmproxy req=%s upstream broke mid-answer (%s)", turn.rid, type(e).__name__)
+                return                                      # abort: no final chunk
+            if first:
+                first = False
+                turn.first_byte_ms = int((self.clock() - turn.t0) * 1000)
+            if not chunk:
+                continue
+            try:
+                async with asyncio.timeout(stall):
+                    await send({"type": "http.response.body", "body": chunk, "more_body": True})
+            except TimeoutError:
+                turn.outcome = "write_stall"
+                return
+            turn.bytes_out += len(chunk)
+        try:
+            async with asyncio.timeout(stall):
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+        except TimeoutError:
+            turn.outcome = "write_stall"
+
+    async def _send_error(self, send, family: str, e: _Refused) -> None:
+        body = error_body(family, e.status, e.code, e.message)
+        hdrs = [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()), *e.headers]
+        try:
+            async with asyncio.timeout(self.limits.write_stall_sec):
+                await send({"type": "http.response.start", "status": e.status, "headers": hdrs})
+                await send({"type": "http.response.body", "body": body, "more_body": False})
+        except (TimeoutError, OSError):
+            pass
+
+    def _finish(self, turn: _Turn) -> None:
+        ms = int((self.clock() - turn.t0) * 1000)
+        entry = {"at": turn.at, "peer": turn.peer, "route": turn.route, "method": turn.method, "model": turn.model,
+                 "model_from": turn.model_from, "stream": turn.stream, "status": turn.status,
+                 "outcome": turn.outcome, "first_byte_ms": turn.first_byte_ms, "duration_ms": ms,
+                 "bytes_in": turn.bytes_in, "bytes_out": turn.bytes_out, "mcp_removed": turn.mcp_removed}
+        self.ring.add(entry)
+        log.info("lmproxy req=%s peer=%s route=%s model=%s stream=%s status=%s outcome=%s in=%d out=%d "
+                 "mcp_removed=%d first_byte_ms=%s ms=%d", turn.rid, turn.peer, turn.route, turn.model or "-",
+                 "yes" if turn.stream else "no", turn.status if turn.status is not None else "-", turn.outcome,
+                 turn.bytes_in, turn.bytes_out, turn.mcp_removed,
+                 turn.first_byte_ms if turn.first_byte_ms is not None else "-", ms)
+
+    # --- the self-test's upstream half (same code path as GET /v1/models) ---
+    async def probe_models(self) -> dict:
+        quiet = _IN_PROXY.set(True)
+        try:
+            return await self._probe_models()
+        finally:
+            _IN_PROXY.reset(quiet)
+
+    async def _probe_models(self) -> dict:
+        route = ROUTES[0]
+        _base, url, token = self.upstream_target(route.pattern)
+        out = {"upstream_ok": False, "models": [], "auth": None, "error": None}
+        if not url:
+            out["error"] = "The LM Studio Base URL in System → Wording is not an http(s) address."
+            return out
+        hdrs = upstream_headers(route, {}, token, allow_mcp=False, has_body=False)
+        try:
+            resp = await self._open(route, url, hdrs, None, READ_SEC, count=False)
+        except _Refused as e:
+            out["error"] = e.message
+            return out
+        try:
+            if resp.status_code in (401, 403):
+                out["auth"] = "refused" if token else "required"
+                out["error"] = TOKEN_REFUSED if token else TOKEN_NEEDED
+                return out
+            if resp.status_code != 200:
+                out["error"] = f"LM Studio at {netloc(url)} answered {resp.status_code} for its model list."
+                return out
+            async with asyncio.timeout(READ_SEC):
+                raw = await resp.aread()
+        except TimeoutError:
+            out["error"] = f"LM Studio at {netloc(url)} did not answer in time."
+            return out
+        except httpx.HTTPError as e:
+            out["error"] = f"LM Studio at {netloc(url)} broke off its answer ({type(e).__name__})."
+            return out
+        finally:
+            await resp.aclose()
+        try:
+            data = json.loads(raw).get("data")
+        except (ValueError, AttributeError):
+            data = None
+        ids = [d.get("id") for d in data if isinstance(d, dict)] if isinstance(data, list) else []
+        out["models"] = [i for i in ids if isinstance(i, str) and MODEL_RE.match(i)][:200]
+        out["upstream_ok"] = isinstance(data, list)
+        if not out["upstream_ok"]:
+            out["error"] = f"LM Studio at {netloc(url)} answered something that is not a model list."
+        return out
+
+
+async def _until_disconnect(receive) -> None:
+    while True:
+        msg = await receive()
+        if msg.get("type") == "http.disconnect":
+            return
+
+
+def _headers(scope) -> dict[str, str]:
+    """The request headers, lower-case names; latin-1 like the HTTP spec (only ever compared or re-validated)."""
+    out: dict[str, str] = {}
+    for k, v in scope.get("headers") or []:
+        out.setdefault(k.decode("latin-1").lower(), v.decode("latin-1"))
+    return out
+
+
+# ---------------------------------------------------------------- the listener
+def _http_protocol():
+    """uvicorn's HTTP protocol with its access log off for this listener only. (`Config(access_log=False)` would
+    clear the process-wide `uvicorn.access` logger and silence the main app's access log too.)"""
+    try:
+        from uvicorn.protocols.http.httptools_impl import HttpToolsProtocol as Base
+    except ImportError:                                     # pragma: no cover - uvicorn[standard] has httptools
+        from uvicorn.protocols.http.h11_impl import H11Protocol as Base
+
+    class QuietProtocol(Base):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self.access_log = False
+
+    return QuietProtocol
+
+
+class ProxyServer(uvicorn.Server):
+    """A uvicorn server that lives inside the app's event loop: never installs signal handlers (the main server
+    owns them), no lifespan, no access log, no proxy headers, no Server header; serves a pre-bound socket."""
+
+    def __init__(self, app, *, timeout_keep_alive: int = 5, limit_concurrency: int = 32):
+        super().__init__(uvicorn.Config(
+            app, interface="asgi3", lifespan="off", ws="none", http=_http_protocol(), log_config=None,
+            access_log=True, proxy_headers=False, server_header=False, limit_concurrency=limit_concurrency,
+            timeout_keep_alive=timeout_keep_alive, timeout_graceful_shutdown=GRACEFUL_SEC))
+
+    @contextlib.contextmanager
+    def capture_signals(self):
+        yield
+
+
+def bind_socket(host: str, port: int) -> socket.socket:
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host, port))
+        sock.listen(128)
+        sock.setblocking(False)
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+# ---------------------------------------------------------------- the manager
+class ProxyInvalid(ValueError):
+    """Bad PATCH input (422) with a stable `code` and the `field`; the message never repeats the value."""
+
+    def __init__(self, code: str, field: str | None, message: str):
+        super().__init__(message)
+        self.code, self.field, self.message = code, field, message
+
+
+PATCH_FIELDS = ("enabled", "allow_mcp", "allow_load", "model_mode", "model", "allow", "allow_any")
+BOOL_FIELDS = ("enabled", "allow_mcp", "allow_load", "allow_any")
+
+
+class LmProxyManager:
+    """Owns the proxy's settings and its listener. Every change goes through `apply()` under one lock; a change
+    that keeps the listener valid (allowlist entries, MCP, model, key) never restarts it — the ASGI app reads the
+    settings per request."""
+
+    def __init__(self, *, read_setting: Callable, write_setting: Callable, net: NetConfig, limits: ProxyLimits,
+                 text_models, in_flight: Callable | None = None, platform: Callable[[], str | None] | None = None,
+                 gateway_fn: Callable[[], str | None] = default_gateway, transport=None):
+        self.read_setting, self.write_setting = read_setting, write_setting
+        self.net, self.limits, self.text_models = net, limits, text_models
+        self._platform, self.gateway_fn = platform, gateway_fn
+        self.proxy = LmProxy(settings_fn=self.settings, limits=limits, base_url_fn=self.base_url,
+                             in_flight=in_flight, extra_allowed_fn=self._extra_allowed, transport=transport)
+        self._server: ProxyServer | None = None
+        self._task: asyncio.Task | None = None
+        self._sock: socket.socket | None = None
+        self._lock = asyncio.Lock()
+        self._stopped = False
+        self.state_name, self.reason = "off", None
+
+    # --- inputs ---
+    def settings(self) -> ProxySettings:
+        return ProxySettings.load(self.read_setting)
+
+    def base_url(self) -> str:
+        return self.text_models.lmstudio_base_url()
+
+    def _extra_allowed(self) -> list[str]:
+        """Docker's gateway, trusted only while the port is published on loopback (the host's own clients)."""
+        if not self.net.loopback_bind:
+            return []
+        try:
+            gw = self.gateway_fn()
+        except Exception:                                   # noqa: BLE001
+            gw = None
+        return [gw] if gw else []
+
+    @property
+    def platform(self) -> str:
+        try:
+            p = self._platform() if callable(self._platform) else self._platform
+        except Exception:                                   # noqa: BLE001
+            p = None
+        return p if p in ("darwin", "linux") else "unknown"
+
+    def wording_port(self) -> int | None:
+        u = urlparse(self.base_url() or "")
+        try:
+            return u.port or ({"https": 443, "http": 80}.get(u.scheme))
+        except ValueError:
+            return None
+
+    def port_reason(self) -> str | None:
+        port = self.limits.port
+        reserved = {9000, 9001, 10200, 10201, 10400, int(self.net.app_host_port)}
+        if port in reserved or self.net.port_from <= port <= self.net.port_to:
+            return "port_reserved"
+        if port in (LMSTUDIO_PORT, self.wording_port()):
+            return "port_is_lmstudio"
+        return None
+
+    def _refusal(self, cfg: ProxySettings) -> str | None:
+        if not cfg.key_hash:
+            return "no_key"
+        reason = self.port_reason()
+        if reason:
+            return reason
+        if not self.net.loopback_bind and not cfg.allow and not cfg.allow_any:
+            return "needs_allowlist"
+        return None
+
+    # --- lifecycle ---
+    async def start(self) -> None:
+        """Start the listener if it is on. Never raises: a listener that cannot start shows its state."""
+        self._stopped = False
+        try:
+            await self.apply()
+        except Exception as e:                              # noqa: BLE001 - the console must still start
+            log.error("lmproxy: could not start (%s)", type(e).__name__)
+
+    async def stop(self) -> None:
+        async with self._lock:
+            self._stopped = True
+            await self._stop_server()
+            self.state_name, self.reason = "off", None
+        await self.proxy.aclose()
+
+    async def apply(self) -> None:
+        async with self._lock:
+            if self._stopped:
+                return
+            cfg = self.settings()
+            if not cfg.enabled:
+                await self._stop_server()
+                self.state_name, self.reason = "off", None
+                return
+            reason = self._refusal(cfg)
+            if reason:
+                await self._stop_server()
+                self.state_name, self.reason = "error", reason
+                return
+            if self._server is not None and self._task is not None and not self._task.done():
+                self.state_name, self.reason = "listening", None
+                return
+            await self._stop_server()
+            await self._start_server()
+
+    async def _start_server(self) -> None:
+        port = self.limits.port
+        try:
+            sock = bind_socket(self.net.listen_host, port)
+        except OSError as e:
+            self.state_name = "error"
+            self.reason = "port_in_use" if e.errno == errno.EADDRINUSE else "bind_failed"
+            log.warning("lmproxy port=%s could not listen (%s)", port, self.reason)
+            return
+        server = ProxyServer(self.proxy)
+        task = asyncio.create_task(server.serve(sockets=[sock]), name="lm-proxy")
+        deadline = asyncio.get_running_loop().time() + 5
+        while not server.started and not task.done() and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.01)
+        if not server.started:
+            server.should_exit = server.force_exit = True
+            with contextlib.suppress(BaseException):
+                await asyncio.wait_for(task, 2)
+            sock.close()
+            self.state_name, self.reason = "error", "bind_failed"
+            log.warning("lmproxy port=%s did not start", port)
+            return
+        self._server, self._task, self._sock = server, task, sock
+        self.state_name, self.reason = "listening", None
+        log.info("lmproxy: listening on port %s (bind %s)", port, self.net.bind)
+
+    async def _stop_server(self) -> None:
+        server, task, sock = self._server, self._task, self._sock
+        self._server = self._task = self._sock = None
+        if server is None:
+            return
+        server.should_exit = True
+        try:
+            await asyncio.wait_for(asyncio.shield(task), GRACEFUL_SEC + 5)
+        except (TimeoutError, asyncio.TimeoutError):
+            server.force_exit = True
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        except Exception as e:                              # noqa: BLE001
+            log.warning("lmproxy: listener stopped with %s", type(e).__name__)
+        finally:
+            if sock is not None:
+                sock.close()
+
+    @property
+    def port(self) -> int | None:
+        return self.limits.port if self._server is not None else None
+
+    # --- settings writes ---
+    async def update(self, fields: dict) -> str | None:
+        """Validate and save a PATCH (under the manager lock, so it never interleaves with apply() or a key
+        rotation). Answers the new key when turning the proxy on created the first one (shown once), else None.
+        Raises ProxyInvalid."""
+        async with self._lock:
+            return self._update(fields)
+
+    def _update(self, fields: dict) -> str | None:
+        unknown = [k for k in fields if k not in PATCH_FIELDS]
+        if unknown:
+            raise ProxyInvalid("unknown_field", unknown[0], "unknown field")
+        cur = self.settings()
+        new = {}
+        for k in BOOL_FIELDS:
+            if k in fields:
+                if not isinstance(fields[k], bool):
+                    raise ProxyInvalid("bad_value", k, f"{k} must be true or false")
+                new[k] = fields[k]
+        if "model_mode" in fields:
+            if fields["model_mode"] not in MODEL_MODES:
+                raise ProxyInvalid("bad_model_mode", "model_mode", "model_mode must be passthrough or fixed")
+            new["model_mode"] = fields["model_mode"]
+        if "model" in fields:
+            m = fields["model"]
+            if m is not None and not isinstance(m, str):
+                raise ProxyInvalid("bad_model", "model", "model must be an LM Studio model id")
+            m = (m or "").strip() or None
+            if m is not None and not MODEL_RE.match(m):
+                raise ProxyInvalid("bad_model", "model", "model must be 1-200 of letters, digits and . _ : @ / -")
+            new["model"] = m
+        if "allow" in fields:
+            try:
+                new["allow"] = check_allow(fields["allow"])
+            except ListenerInvalid:
+                raise ProxyInvalid("bad_allow", "allow", "allow must be a list of at most 32 IPs or networks "
+                                                         "(CIDR)") from None
+        mode = new.get("model_mode", cur.model_mode)
+        model = new.get("model", cur.model)
+        if mode == "fixed" and not model:
+            raise ProxyInvalid("model_required", "model", "pick the model to always use")
+        created = None
+        if new.get("enabled") and not cur.key_hash:
+            created = self._write_key()
+        for k, v in new.items():
+            self.write_setting(SETTING_KEYS[k], v)
+        return created
+
+    def _write_key(self) -> str:
+        key = new_key()
+        self.write_setting(SETTING_KEYS["key_hash"], key_hash(key))
+        self.write_setting(SETTING_KEYS["key_hint"], key[-4:])
+        self.write_setting(SETTING_KEYS["key_created_at"], now_iso())
+        return key
+
+    async def rotate_key(self) -> dict:
+        """A new key (the old one stops working at once: the listener reads the hash per request). Shown once."""
+        async with self._lock:
+            key = self._write_key()
+            cfg = self.settings()
+        log.info("lmproxy: API key rotated")
+        return {"key": key, "key_hint": cfg.key_hint, "created_at": cfg.key_created_at}
+
+    # --- views ---
+    def _upstream(self) -> dict:
+        base = self.base_url() or ""
+        root = server_root(base)
+        try:
+            token_set = self.text_models.lmstudio_token() is not None
+            applies = token_set and self.text_models.token_for(root + "/v1/models" if root else base) is not None
+        except Exception:                                   # noqa: BLE001
+            token_set, applies = False, False
+        return {"base_url": netloc(root) if root else None, "token_set": token_set, "token_applies": applies}
+
+    def _wording_source(self) -> str | None:
+        try:
+            return self.text_models.config().get("source")
+        except Exception:                                   # noqa: BLE001
+            return None
+
+    def warnings(self, cfg: ProxySettings, upstream: dict) -> list[str]:
+        out = []
+        if cfg.enabled and not self.net.published:
+            out.append("not_published")
+        if self.platform == "darwin":
+            out.append("mac_peer_hidden")
+        if not self.net.loopback_bind and cfg.enabled:
+            if cfg.allow_any:
+                out.append("lan_open")
+            elif not cfg.allow:
+                out.append("needs_allowlist")
+        if upstream["token_set"] and not upstream["token_applies"]:
+            out.append("token_not_for_this_host")
+        if self._wording_source() not in (None, "lmstudio"):
+            out.append("upstream_not_lmstudio")
+        if has_credentials(self.base_url() or ""):
+            out.append("upstream_has_credentials")
+        return out
+
+    def state(self) -> dict:
+        cfg = self.settings()
+        upstream = self._upstream()
+        bind = self.net.bind
+        return {
+            "enabled": cfg.enabled, "state": self.state_name, "reason": self.reason, "port": self.limits.port,
+            "bind": bind, "published": self.net.published, "url_hint": f"http://{bind}:{self.limits.port}/v1",
+            "upstream": upstream, "allow_mcp": cfg.allow_mcp, "allow_load": cfg.allow_load,
+            "model_mode": cfg.model_mode, "model": cfg.model, "allow": cfg.allow, "allow_any": cfg.allow_any,
+            "key": {"set": cfg.key_hash is not None, "hint": cfg.key_hint, "created_at": cfg.key_created_at},
+            "routes": {"always": [r.label for r in ROUTES if r.kind != "load"],
+                       "switch_load": [r.label for r in ROUTES if r.kind == "load"], "blocked": list(BLOCKED)},
+            "limits": self.limits.public(), "counters": dict(self.proxy.counters),
+            "warnings": self.warnings(cfg, upstream), "recent": self.proxy.recent(),
+        }
+
+    async def self_test(self) -> dict:
+        """Is the listener up (TCP connect over loopback), and does LM Studio answer its model list through the
+        proxy's own upstream code (token, headers, timeouts)?"""
+        t0 = time.monotonic()
+        listening = False
+        if self._server is not None:
+            host = self.net.listen_host
+            host = "127.0.0.1" if host in ("", "0.0.0.0") else ("::1" if host == "::" else host)
+            try:
+                async with asyncio.timeout(TEST_CONNECT_SEC):
+                    _r, w = await asyncio.open_connection(host, self.limits.port)
+                w.close()
+                with contextlib.suppress(Exception):
+                    await w.wait_closed()
+                listening = True
+            except (OSError, TimeoutError):
+                listening = False
+        probe = await self.proxy.probe_models()
+        return {"listening": listening, **probe, "latency_ms": int((time.monotonic() - t0) * 1000)}
+
+
+__all__ = ["ROUTES", "BLOCKED", "Route", "Blocked", "classify", "path_ok", "filter_request_headers",
+           "filter_response_headers", "upstream_headers", "strip_mcp", "rewrite_model", "server_root",
+           "has_credentials", "parse_body", "serialise_body", "ProxySettings", "ProxyLimits", "LmProxy", "ProxyServer",
+           "LmProxyManager", "ProxyInvalid", "error_body", "key_hash"]

@@ -2031,7 +2031,7 @@ field for field. Nothing in this half fetches anything.
 ### Optional LM Studio token (#56n4, built 2026-10-30)
 
 One write-only token for an LM Studio with "Require authentication" on (LM Studio → Developer → Server Settings),
-shared by Wording, Clean up, GPU sharing and (later) the conversation proxy.
+shared by Wording, Clean up, GPU sharing and the conversation proxy (P10 MP, built 2026-10-30).
 
 - **Write:** `PUT /api/textmodel {lmstudio_token}` — one header-safe word (printable ASCII, no spaces, ≤ 512
   characters); `""` or `null` clears it. Anything else is `422` with a fixed sentence (`The LM Studio token must be one
@@ -2463,6 +2463,236 @@ explicit `null` for `enabled`, `allow_any`, `keep_in_history`, `vocabulary`, `al
   (`COMPOSE_FILE=docker-compose.yml:deploy/compose.wyoming.yml`), which also sets `WYOMING_PUBLISHED=1` and passes
   `WYOMING_BIND` / `WYOMING_PORTS` to the container; `docker-compose.yml` and the `:9000` binding are unchanged.
   The override covers `app` and `app-dev`, so `make dev` (which stops `app` first) publishes the same range.
+
+### Network access (MW3, built 2026-10-30; UI = design #56b/b2–b5, not built)
+
+"Let Home Assistant reach this machine" from the console (owner, 29 Oct: no `.env` editing). Two modes: `local`
+(`WYOMING_BIND=127.0.0.1`, "Only this machine") and `lan` (one IPv4 address of this machine that the host helper
+detected). Applying runs the host-helper action **`wyoming_network`** (`worker/wyoming-network.sh`): it writes
+`COMPOSE_FILE` (+ `deploy/compose.wyoming.yml`), `WYOMING_BIND` and `WYOMING_PORTS` into `.env` and recreates the app
+(`docker compose up -d --no-deps --no-build --pull never app`, the image already built). **Turn off** = `local`: the
+publish stays, on 127.0.0.1 only. `APP_BIND` / `APP_HOST_PORT` are never written; the `:9000` publish is checked
+before and after. The LM Studio proxy port (10320) is MP's, not part of this. Behind the access password; writes
+refuse a cross-site browser request (`403`). Errors `{error, detail, code, field?}` (+ the extra keys named below).
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/api/wyoming/network` | — | `Network` |
+| POST | `/api/wyoming/network` | `{mode, bind?, ports?: {from, to}, wait?: false, check_only?: false}` (unknown fields → plain `422`) | `202 {id, network}` (apply or dry run queued) · `202 {pending: true, network}` (`wait` while jobs run) · `200 {changed: false, network}` (already so; the helper is not called) · `422` · `409` · `503` |
+| DELETE | `/api/wyoming/network/pending` | — | `204` · `404 not_found` |
+
+- **`Network`** `{state, bind, ports: {from, to}, published, platform, peer_visible, helper: {online}, addresses[],
+  default_ports: {from, to}, reserved_ports[], warnings[], jobs_running, action, pending, last_applied, fallback}`.
+  `fallback` = `{previous_bind, at}` when the helper fell back to 127.0.0.1 at its start because the saved address
+  was gone (`run/helper/wyoming-fallback.json`; cleared by the next good apply), else null.
+  `bind` / `ports` / `published` are what this app process runs with (NetConfig).
+- **`state`**: `applying` (a `wyoming_network` is queued/running) · `pending` (waiting for running jobs) ·
+  `restart_needed` (`.env` — host.json `wyoming_env` — differs from what this process runs with) · `unpublished` ·
+  `local` · `lan`, first match wins. A dry run never makes it `applying`.
+- **`addresses[]`** `{address, iface, kind: wifi|ethernet|docker|vpn|link_local|other, usable, reason, recommended}`
+  from host.json `interfaces` (the helper: Linux `ip -4 -o addr show` + `ip -4 route show default`; macOS
+  `ifconfig` + `route -n get default` + `networksetup -listallhardwareports`; loopback left out). `docker`, `vpn`
+  (incl. 100.64.0.0/10) and `link_local` are greyed; non-unicast addresses (0.0.0.0, multicast, 240/4,
+  255.255.255.255) are never listed; `usable: false`, `reason` = the kind. `recommended` = the
+  usable address on the default route, else the first ethernet, else Wi-Fi.
+- **`bind_all`** = the app runs with `WYOMING_BIND=0.0.0.0` (set by hand in `.env`; state `lan`, warning
+  `all_addresses`). The console never offers or accepts 0.0.0.0, but switching from it to one address or to `local`
+  works, and the helper accepts a live 0.0.0.0 publish as matching such an `.env` (never a "vanished address").
+- **`warnings`**: `all_addresses` · `mac_peer_hidden` (darwin: a LAN apply is allowed, but callers arrive as Docker's gateway) ·
+  `peer_unknown` · `addresses_unknown` (no helper yet, or one from before MW3) · `bad_port_range`.
+- **`action`** = the newest `wyoming_network` / `wyoming_network_check`: `{id, action, status, steps: [{key, label,
+  status}], error, code, params: {mode, bind, ports: {from, to}}}`. Steps: apply `save` "Saving settings" →
+  `restart` "Restarting the app" → `check` "Checking the ports"; dry run `preflight` "Checking the settings" (same
+  words on both platforms). Progress is also `GET /api/host/actions/{id}` (which now carries `code` and `params`).
+- **`pending`** `{mode, bind, ports, since, blocked}` (DB setting `wyoming_network_pending`; `blocked` =
+  `{code: "listeners_outside_range", ids[]}` while a listener enabled during the wait sits outside the new range —
+  the change then stays waiting until the listener is moved or stopped) · **`last_applied`** `{id, bind,
+  ports, at}` from the newest done apply (status files survive the app's own restart).
+- **Validation** (`422`, `code` · `field`): `invalid_mode` · `mode` · `invalid_bind` · `bind` (lan: missing, not a
+  plain dotted quad, `0.0.0.0`, loopback, multicast/reserved, IPv6; local: any bind other than 127.0.0.1) ·
+  `bind_not_detected` · `bind` (not in the helper's addresses — catches a placeholder) · `bind_not_usable` · `bind`
+  (+ `reason`) · `invalid_ports` · `ports` (not `{from, to}` whole numbers 1024–65535, lowest first) · `port_span` ·
+  `ports` (> 100) · `ports_reserved` · `ports` (+ `reserved[]`: `reserved_ports`, i.e. 9000, 9001, 10200, 10201,
+  10400, 1234, `APP_HOST_PORT` and `LM_PROXY_PORT` (default 10320)). `ports` omitted = the running range.
+- **Refusals**: `503 helper_offline` · `409 platform_unknown` (no host.json yet) · `409 env_differs_from_running`
+  (state `restart_needed`: `.env` holds network settings this process doesn't run with — restart the app first; a
+  rollback must never restore an untested `.env`; also for `check_only`) · `409 listeners_outside_range`
+  (+ `ids[]`: enabled listeners outside the new range) · `409 already_pending` · `409 helper_busy` ·
+  `409 jobs_running` (+ `count`; jobs `running` or `fetching` (a link import downloading) or a document being
+  generated; send `wait: true` to apply automatically when they finish — queued jobs survive the restart and never
+  block; with `wait` a busy helper also just means waiting, with or without jobs). A job the runner has just picked
+  counts as running. While a `wyoming_network` is queued or running (and the helper is online) the queue starts no
+  new job (checked before the queue scan and again after a worker is picked), for at most 20 min per apply (then
+  logged and released). `check_only` skips the job/pending checks and writes
+  nothing on the host (real interfaces, free ports, `docker compose config` render).
+- **Wait and apply**: the host loop starts the stored change once no job runs and the helper is online and idle,
+  exactly once (the setting is cleared as the request is written). `DELETE …/pending` drops it.
+- **Cancel**: `POST /api/host/actions/{id}/cancel` on a **running** `wyoming_network` → `409 not_cancellable` (the
+  helper ignores it too); a queued one can be cancelled. `POST /api/host/actions` still refuses both network actions.
+- **Helper request** `run/helper/requests/<id>.json` = exactly `{id, action, mode, bind, ports: "10310-10319"}`;
+  the helper re-checks each value against a fixed pattern (`bad_request` / `bind_not_usable` / `bad_ports`) and
+  passes them as `WN_MODE`/`WN_BIND`/`WN_PORTS` environment variables, never as arguments. Status files gain
+  `params` and `code`.
+- **Helper error `code`s**: `bind_not_on_host` · `bind_not_usable` · `bad_ports` (reserved: 9000, 9001, 10200,
+  10201, 10400, 1234, `APP_HOST_PORT` and `LM_PROXY_PORT` from `.env`, default 10320) · `bad_request` · `env_symlink`
+  (`.env` is a symlink) · `env_differs_from_running` · `port_in_use`
+  (the message names the port — the range and the LM Studio proxy port on the new bind; ports the app itself
+  publishes now are not a conflict) · `app_port_would_change`
+  (the rendered `:9000` publish differs from the live one) · `dev_mode` (`make dev` runs) · `docker_missing` ·
+  `compose_failed` (no `.env`, the render or the backup/write failed — before any restart) · `rolled_back` (the
+  recreate failed, the app never answered, a port was not published or `:9000` changed — the cause is in the
+  message — and `.env.wyoming-backup` was restored and the app recreated on it: "… — the previous settings were
+  restored") · `rollback_failed` (that failed too: "… run make up"; the journal is kept). There is no separate
+  `unhealthy` code: an unhealthy app after an apply is always rolled back.
+- **Safety**: `.env` is backed up to `.env.wyoming-backup` (600, next to `.env`, git- and docker-ignored) and a
+  journal `run/helper/wyoming-network.journal` is written before the edit; the edit removes only uncommented
+  `COMPOSE_FILE=` / `WYOMING_BIND=` / `WYOMING_PORTS=` lines and appends one block, every other line kept; temp file
+  + `chmod 600` + `mv`. The same settings again → "already applied", no restart. The check waits up to 90 s for
+  `/v1/models` (200/401) on the live `:9000`, then needs every range port (and the proxy port, when published) on
+  the bind; `app-tls` is restarted only when it runs. Temp files are removed by a trap. At helper start
+  (`recover`): stale temp files are deleted; an interrupted apply whose ports are really published on the journalled
+  bind is kept; if the app answers on the old settings the previous `.env` is restored without a restart; if the app
+  is down the backup is restored and the app recreated. A saved address no longer on this machine falls back to
+  127.0.0.1 (after a 20 s grace, marker `wyoming-fallback.json`) and the app is recreated if its container exists.
+  `docker-compose.override.yml` is kept in `COMPOSE_FILE` when it was unset; compose file names are never globbed.
+  "Published" always means the exact set: the range on the bind and no other Wyoming port (a smaller or shifted range
+  on the same bind does not match). Every docker call has a timeout (30 s; the recreate 300 s → rolled back), enforced on the command's whole process
+  group (TERM, 5 s, KILL). With
+  Docker down at the helper's start, an interrupted apply is left for the next start. The helper marks an action
+  whose process died without a final status as failed ("the action stopped unexpectedly").
+- **Known limits**: the recreate stops everything the app does for ~10 s — a document generation or link import
+  the owner starts *after* the check (not a queued job: those wait) is interrupted and must be retried.
+
+## LM Studio conversation proxy (P10 MP, built 2026-10-30; UI = design #56n/#56n3, not built)
+
+A small HTTP listener inside the app container (`lm_proxy.py`) that Home Assistant's **Local LLMs** plugin uses
+instead of LM Studio's own `:1234`. It forwards to the **System → Wording** LM Studio Base URL with the one optional
+LM Studio token (56n4: sent only to the host it was saved for, read per request, never cached), so there is no
+second LM Studio config. Off by default. The port is **`LM_PROXY_PORT`** (default **10320**), published by
+`deploy/compose.wyoming.yml` on `WYOMING_BIND` next to the Wyoming range (container port = host port).
+
+HA config: `http://<this machine>:10320/v1` + the proxy key. Backends: OpenAI Compatible **'Conversations'**
+(recommended, measured in L3), **'Responses'** and Anthropic **'Messages'**.
+
+**Order of checks (every request):** peer allowlist (before the body; loopback always, Docker's gateway only while
+the bind is loopback) → caller key → route → body → busy → LM Studio. The key comes before the route: a caller
+without it gets 401 on **every** path and learns nothing about the route table (no 404 vs 405, no `load_disabled`). No proxy-side retries (HA retries 3x; every
+call is forwarded once, nothing cached, so a retry is safe).
+
+| Routes | |
+|---|---|
+| always passed | `GET /v1/models` (LM Studio's real list, unchanged in "Always use"), `GET /v1/models/{id}`, `POST /v1/chat/completions`, `POST /v1/completions`, `POST /v1/responses` (`previous_response_id` untouched), `POST /v1/messages`, `GET /api/v0/models`, `GET /api/v0/models/{id}`, `GET /api/v1/models`, `GET /api/v1/models/download/status/{job}` |
+| behind `allow_load` (off) | `POST /api/v1/models/load`, `POST /api/v1/models/unload` (else 404 `load_disabled`) |
+| blocked (404 `blocked`) | `POST /api/v1/chat`, `POST /api/v1/models/download`, `POST /api/v0/chat/completions`·`completions`·`embeddings`, `POST /v1/embeddings`, `GET`/`DELETE /v1/responses/{id}`, `POST /v1/responses/{id}/cancel`, **any** `DELETE`, settings, anything else |
+
+`{id}` = `[A-Za-z0-9._:@/-]{1,200}`, `{job}` = `[A-Za-z0-9_-]{1,100}`. A path with `..`, `//`, `\`, `%2f`, `%5c`,
+`%2e` or non-ASCII is 404. **The query string is never forwarded.** A known path with another method is 405 + `Allow`.
+404 and 405 are only ever answered to a caller with the key.
+
+**Caller key:** `Authorization: Bearer <key>` or `x-api-key: <key>`; compared as sha256 in constant time; wrong or
+missing → 401 `invalid_api_key` + `WWW-Authenticate: Bearer`; no lockout. The app's access password does **not**
+apply to this port (and is not a proxy key).
+
+**Upstream request** (`server root` = the Base URL minus `/v1`, a custom prefix kept, any `user:pass@` dropped —
+otherwise it would become Basic auth in place of the token header; + the caller's path): headers
+built from scratch — `user-agent: whisper-asr-lmproxy/<ver>`, `accept-encoding: identity`, `content-type:
+application/json` (bodies are re-serialised), the caller's `accept`, on `/v1/messages` `anthropic-version` (+
+`anthropic-beta` only with `allow_mcp`). Auth: the saved token for that host → `Authorization: Bearer <token>` (+
+`x-api-key: <token>` on `/v1/messages`); no token → `Authorization: Bearer lm-studio` on `/v1/*`, nothing on `/api/*`.
+The caller's `Authorization`/`x-api-key`, cookies and every other header are dropped; the upstream client never stores
+a cookie LM Studio sets (so none is ever replayed). Redirects are never followed.
+`HTTP(S)_PROXY` from the environment is ignored.
+
+**Bodies (POST):** `Content-Type: application/json` else 415; ≤ `LM_PROXY_MAX_BODY_MB` (8) else 413
+`body_too_large` (a larger `Content-Length` is refused before reading); whole upload ≤ 30 s else 408
+`body_timeout`; a strict-JSON object (strict UTF-8 — a BOM or a UTF-16/32 body is refused; no `NaN`/`Infinity`,
+no lone surrogate; nesting too deep for the parser is refused too, never a 500) else 400 `invalid_json`. On
+the generation routes a `model` that is present must match `^[A-Za-z0-9._:@/-]{1,200}$` (unless "Always use" replaces
+it) and `tools`, when present and not null, must be a list — else 400 `invalid_json`; a missing `model` is forwarded
+(LM Studio picks) and counted in flight under `""`. **MCP strip** unless `allow_mcp` —
+`tools[]` entries whose `type` starts with `mcp` (chat, responses, messages), `mcp_servers` (messages), an emptied
+`tools` and an MCP `tool_choice` are removed; function tools always pass; the count is in the ring and the
+`x-proxy-mcp-removed` response header. **Model:** `passthrough` (default) or `fixed` (the body's `model` becomes the
+chosen one).
+
+**Generation routes** (chat, completions, responses, messages): at most `LM_PROXY_MAX_CONCURRENT` (4) at once, else
+429 `busy` + `Retry-After: 1` at once (no waiting); each one is counted **in flight** for Smart GPU sharing
+(`GpuShare.in_flight(<Wording Base URL>, <model>)`) until its stream ends, so it is never unloaded mid-answer.
+**Only a request that names a model is protected:** one without `model` is counted under `""`, which Smart GPU
+sharing's unload check (keyed by the instance) does not see, so LM Studio's model can still be unloaded under it.
+Home Assistant always sends a model (and "Always use" sets one), so HA traffic is covered.
+
+**Response:** LM Studio's status and body, streamed chunk by chunk (SSE byte-identical; the next chunk is read only
+after the caller took the last one). Headers back: `content-type`, `cache-control`, `x-request-id`,
+`x-accel-buffering: no`, `x-proxy-mcp-removed` (when > 0); never `set-cookie`, `server`, `access-control-*`,
+`www-authenticate`, `content-length`/`content-encoding`/framing headers. Timeouts: connect 5 s; first byte
+`LM_PROXY_FIRST_BYTE_SEC` (120; read-only GETs 10 s, load/unload 180 s); between chunks `LM_PROXY_IDLE_SEC` (60); whole
+answer `LM_PROXY_MAX_SEC` (600); a caller that stops reading for `LM_PROXY_WRITE_STALL_SEC` (30) is dropped. A caller
+that disconnects cancels the LM Studio request at once.
+
+**Errors** — OpenAI `{"error": {message, type, param: null, code}}`; on `/v1/messages` Anthropic
+`{"type": "error", "error": {type, message}}`; on `/api/*` `{"error", "code"}`:
+
+| status | code | when |
+|---|---|---|
+| 403 | `forbidden` | peer not in the allowlist |
+| 401 | `invalid_api_key` | missing/wrong key |
+| 404 | `blocked` / `load_disabled` | route not passed / load switch off |
+| 405 | `method_not_allowed` | wrong method (+ `Allow`) |
+| 408 · 413 · 415 · 400 | `body_timeout` · `body_too_large` · `unsupported_media_type` · `invalid_json` | body checks |
+| 429 | `busy` | generation cap reached |
+| 502 | `lmstudio_unreachable` | "LM Studio at <host:port> is not answering — is it running and serving on the network?" (or a Base URL that is not http(s)) |
+| 502 | `lmstudio_auth` | LM Studio answered 401/403: the 56n4 sentence (token refused / token needed) |
+| 502 | `lmstudio_redirect` | LM Studio answered 3xx (not followed) |
+| 504 | `lmstudio_timeout` | connect or first-byte timeout |
+| 4xx/5xx | LM Studio's own | passed through (counted `upstream_errors`) |
+
+Mid-stream (after the status line was sent): an upstream break, an idle or a max timeout **aborts** the response —
+no terminating chunk, the connection is closed, so the caller sees an incomplete body (e.g. httpx
+`RemoteProtocolError`), never a cut-short answer that looks complete (ring `upstream_broke` / `timeout`); a stalled
+caller → `write_stall`; a disconnect → `cancelled`. Each mid-stream abort also makes uvicorn log one ERROR line
+(the ASGI app raised after the response started); it carries no body, key, token or path — expected, not a bug.
+
+### `/api/lm-proxy` (behind the access password; writes refuse cross-site, `check_origin` 403)
+
+- `GET /api/lm-proxy` → **ProxyState** `{enabled, state: off|listening|error, reason, port, bind, published,
+  url_hint, upstream: {base_url (host:port, never credentials), token_set, token_applies}, allow_mcp, allow_load,
+  model_mode, model, allow, allow_any, key: {set, hint (last 4), created_at}, routes: {always, switch_load, blocked},
+  limits, counters: {requests, denied, unauthorized, blocked, busy, mcp_removed, upstream_errors}, warnings, recent}`.
+  Never the key, never the token.
+  `reason`: `no_key`, `needs_allowlist` (LAN `WYOMING_BIND` + empty allowlist + not `allow_any`), `port_reserved`
+  (9000, 9001, `APP_HOST_PORT`, 10200, 10201, 10400, or inside `WYOMING_PORTS`), `port_is_lmstudio` (1234 or the
+  Wording Base URL's port), `port_in_use`, `bind_failed`.
+  `warnings`: `not_published`, `mac_peer_hidden`, `lan_open`, `needs_allowlist`, `token_not_for_this_host`,
+  `upstream_not_lmstudio` (System → Wording is set to another source; the proxy still uses the saved LM Studio URL),
+  `upstream_has_credentials` (the Wording Base URL carries `user:pass@`; the proxy drops it upstream).
+  `recent` (20, memory only): `{at, peer, route, method, model, model_from, stream, status, outcome, first_byte_ms,
+  duration_ms, bytes_in, bytes_out, mcp_removed}` — blocked routes (callers with the key) are listed; denied/401
+  callers are only counted.
+- `PATCH /api/lm-proxy` `{enabled?, allow_mcp?, allow_load?, model_mode?, model?, allow?, allow_any?}` (strict
+  booleans, unknown fields refused) → ProxyState; turning it on the first time creates the key and answers it
+  **once** as `key` (`Cache-Control: no-store`). 422 `{error, detail, code, field}` with `bad_value`, `unknown_field`,
+  `bad_model_mode`, `model_required` (fixed without a model), `bad_model` (`^[A-Za-z0-9._:@/-]{1,200}$`), `bad_allow`
+  (≤ 32 IPs/CIDRs, the Wyoming rules); the value sent is never echoed. Settings apply to the next request without a
+  restart; only on/off, the allowlist rule and a freed port (re)start the listener.
+- `POST /api/lm-proxy/key` → `{key, key_hint, created_at}` once (`lmp_` + 43 url-safe chars; only its sha256 and last
+  4 are stored); the old key stops working at once.
+- `POST /api/lm-proxy/test` → `{listening, upstream_ok, models, auth: null|"refused"|"required", latency_ms, error}`
+  (a TCP connect to the listener + `GET /v1/models` through the proxy's own upstream code; never counted in
+  `upstream_errors`).
+
+**Settings** (DB `settings`): `lm_proxy_enabled`, `lm_proxy_allow_mcp`, `lm_proxy_allow_load`, `lm_proxy_model_mode`,
+`lm_proxy_model`, `lm_proxy_allow`, `lm_proxy_allow_any`, `lm_proxy_key_hash`, `lm_proxy_key_hint`,
+`lm_proxy_key_created_at`. **Env** (`.env.example`; a bad value → its default + a log warning): `LM_PROXY_PORT`
+(10320, 1024–65535; also reserved for Wyoming listeners), `LM_PROXY_MAX_BODY_MB` (8, 1–64), `LM_PROXY_MAX_CONCURRENT`
+(4, 1–32), `LM_PROXY_FIRST_BYTE_SEC` (120), `LM_PROXY_IDLE_SEC` (60), `LM_PROXY_MAX_SEC` (600),
+`LM_PROXY_WRITE_STALL_SEC` (30).
+
+**Logging:** one INFO line per request that passed the key — `lmproxy req=<6 hex> peer= route=<route key> model=
+stream= status= outcome= in= out= mcp_removed= first_byte_ms= ms=`; denied/unauthorized (keyless) callers, whatever
+the path, are only counted and logged at most one line per peer per minute (never a ring entry), so they cannot
+flood the log or push real requests out of the ring. Never a body, path, query, header value, key, token or LM Studio's error text; httpx/httpcore lines
+for the proxy's own upstream calls are dropped (context-scoped filter; the app's other clients log as before).
 
 ## Text-to-speech (P10 stage MT, built 2026-10-30; UI = design #60, not built)
 

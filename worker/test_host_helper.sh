@@ -501,6 +501,138 @@ check "N1: a stale lock and pidfile both with our own pid: the run proceeds as t
   "$(cat "$T/n1.out")"
 kill -TERM "$rp"; wait "$rp"
 
+# --- P10 MW3: the network actions (wyoming_network / wyoming_network_check) through a stub wyoming-network.sh ---
+# The stub records each step, how the values arrived (environment, never the command line) and can be slowed or made
+# to fail like a rollback. The real script has its own suite (test_wyoming_network.sh, run below).
+setup_repo
+export FAKE_WN_CTL="$T/wnctl"; mkdir -p "$FAKE_WN_CTL"; : > "$FAKE_WN_CTL/wn.calls"
+cat > "$T/repo/worker/stub-wn.sh" <<'EOF'
+#!/bin/sh
+C=${FAKE_WN_CTL:?}
+case "${1:-}" in
+  interfaces) echo '[{"address": "192.168.1.50", "iface": "wlp3s0", "kind": "wifi", "default": true}]'; exit 0 ;;
+  env-json) echo '{"override": true, "bind": "192.168.1.50", "ports": "10310-10319"}'; exit 0 ;;
+  recover) echo "recover" >> "$C/wn.calls"; exit 0 ;;
+esac
+echo "$1 $2|mode=${WN_MODE-<unset>}|bind=${WN_BIND-<unset>}|ports=${WN_PORTS-<unset>}|id=${WN_ID-<unset>}|argc=$#" >> "$C/wn.calls"
+if [ "$(cat "$C/wn.slow" 2>/dev/null)" = "$2" ]; then
+  echo $$ > "$C/wn.slow.pid"; i=0
+  while [ $i -lt 100 ] && [ ! -f "$C/wn.go" ]; do sleep 0.1; i=$((i + 1)); done
+fi
+if [ "$(cat "$C/wn.die" 2>/dev/null)" = "$2" ]; then kill -KILL "$PPID"; exit 1; fi   # its runner dies mid-step
+if [ "$(cat "$C/wn.fail" 2>/dev/null)" = "$2" ]; then
+  echo "ERROR the app did not answer within 90 s — the previous settings were restored"; echo "ERROR_CODE rolled_back"
+  exit 1
+fi
+exit 0
+EOF
+chmod +x "$T/repo/worker/stub-wn.sh"
+export HELPER_WN_SH="$T/repo/worker/stub-wn.sh"
+keys_of() { grep -o "\"key\": \"[a-z_]*\"" "$H/status/$1.json" | sed "s/\"key\": \"//; s/\"//" | tr "\n" " "; }
+SETUP_UNAME_S=Linux helper start >/dev/null
+wait_for 5 test -s "$H/host.json"
+check "network: recover runs once at helper start" '[ "$(grep -c "^recover$" "$FAKE_WN_CTL/wn.calls")" = 1 ]' "$(cat "$FAKE_WN_CTL/wn.calls")"
+check "network: host.json carries the interfaces and the .env's network keys" \
+  'has "$H/host.json" "\"interfaces\": \[{\"address\": \"192.168.1.50\", \"iface\": \"wlp3s0\", \"kind\": \"wifi\", \"default\": true}\]" && has "$H/host.json" "\"wyoming_env\": {\"override\": true, \"bind\": \"192.168.1.50\", \"ports\": \"10310-10319\"}"' \
+  "$(cat "$H/host.json")"
+request wn-apply-0001 '{"id":"wn-apply-0001","action":"wyoming_network","mode":"lan","bind":"192.168.1.50","ports":"10310-10319"}'
+wait_for 10 done_any wn-apply-0001
+check "network: an apply runs save, restart, check" 'status_is wn-apply-0001 done && [ "$(keys_of wn-apply-0001)" = "save restart check " ]' "$(cat "$H/status/wn-apply-0001.json" 2>/dev/null)"
+check "network: the labels (host.py LABELS)" \
+  'has "$H/status/wn-apply-0001.json" "\"key\": \"save\", \"label\": \"Saving settings\"" && has "$H/status/wn-apply-0001.json" "\"key\": \"restart\", \"label\": \"Restarting the app\"" && has "$H/status/wn-apply-0001.json" "\"key\": \"check\", \"label\": \"Checking the ports\""'
+check "network: the status carries params and a null code" \
+  'has "$H/status/wn-apply-0001.json" "\"params\": {\"mode\": \"lan\", \"bind\": \"192.168.1.50\", \"ports\": \"10310-10319\"}, \"code\": null}"' "$(cat "$H/status/wn-apply-0001.json")"
+check "network: the values reach the script as environment only (argv is just step + key)" \
+  'has "$FAKE_WN_CTL/wn.calls" "^step save|mode=lan|bind=192.168.1.50|ports=10310-10319|id=wn-apply-0001|argc=2$" && has "$FAKE_WN_CTL/wn.calls" "^step check|mode=lan|bind=192.168.1.50|ports=10310-10319|id=wn-apply-0001|argc=2$"' \
+  "$(cat "$FAKE_WN_CTL/wn.calls")"
+echo check > "$FAKE_WN_CTL/wn.fail"
+request wn-apply-0002 '{"id":"wn-apply-0002","action":"wyoming_network","mode":"local","bind":"127.0.0.1","ports":"10310-10319"}'
+wait_for 10 done_any wn-apply-0002
+check "network: a failed check is failed with its ERROR_CODE and the script's message" \
+  'status_is wn-apply-0002 failed && has "$H/status/wn-apply-0002.json" "\"code\": \"rolled_back\"" && has "$H/status/wn-apply-0002.json" "\"error\": \"Checking the ports failed: the app did not answer within 90 s — the previous settings were restored\""' \
+  "$(cat "$H/status/wn-apply-0002.json" 2>/dev/null)"
+rm -f "$FAKE_WN_CTL/wn.fail"
+echo restart > "$FAKE_WN_CTL/wn.die"
+request wn-died-0001 '{"id":"wn-died-0001","action":"wyoming_network","mode":"lan","bind":"192.168.1.50","ports":"10310-10319"}'
+wait_for 10 done_any wn-died-0001
+check "network: an action process that dies mid-step is marked failed by reap (never stuck running)" \
+  'status_is wn-died-0001 failed && has "$H/status/wn-died-0001.json" "the action stopped unexpectedly" && has "$H/status/wn-died-0001.json" "\"key\": \"restart\", \"label\": \"Restarting the app\", \"status\": \"failed\"" && ! grep -q "\"status\": \"running\"" "$H/status/wn-died-0001.json"' "$(cat "$H/status/wn-died-0001.json" 2>/dev/null)"
+rm -f "$FAKE_WN_CTL/wn.die"
+request wn-check-0001 '{"id":"wn-check-0001","action":"wyoming_network_check","mode":"lan","bind":"192.168.1.50","ports":"10320-10329"}'
+wait_for 10 done_any wn-check-0001
+check "network: the dry run is one step, Checking the settings" \
+  'status_is wn-check-0001 done && [ "$(keys_of wn-check-0001)" = "preflight " ] && has "$H/status/wn-check-0001.json" "\"key\": \"preflight\", \"label\": \"Checking the settings\""' \
+  "$(cat "$H/status/wn-check-0001.json" 2>/dev/null)"
+request wn-detect-01 '{"id":"wn-detect-01","action":"detect"}'
+wait_for 10 done_any wn-detect-01
+check "every other action's status carries params null and code null" \
+  'status_is wn-detect-01 done && has "$H/status/wn-detect-01.json" "\"params\": null, \"code\": null}"' "$(cat "$H/status/wn-detect-01.json" 2>/dev/null)"
+# bad fields: rejected by the helper itself, nothing runs
+: > "$FAKE_WN_CTL/wn.calls"
+wnn=0
+for spec in 'bad-mode|world|192.168.1.50|10310-10319|bad_request' \
+            'inject-bind|lan|1.2.3.4;touch PWNED|10310-10319|bad_request' \
+            'ipv6-bind|lan|fe80::1|10310-10319|bad_request' \
+            'octet-bind|lan|192.168.1.256|10310-10319|bad_request' \
+            'local-lan|local|192.168.1.50|10310-10319|bad_request' \
+            'any-bind|lan|0.0.0.0|10310-10319|bind_not_usable' \
+            'loop-lan|lan|127.0.0.1|10310-10319|bind_not_usable' \
+            'bad-ports|lan|192.168.1.50|10310|bad_ports' \
+            'inject-ports|lan|192.168.1.50|10310-10319;touch PWNED|bad_ports'; do
+  wnn=$((wnn + 1)); name=${spec%%|*}; rest=${spec#*|}   # (wait_for owns $n)
+  m=${rest%%|*}; rest=${rest#*|}; b=${rest%%|*}; rest=${rest#*|}; p=${rest%%|*}; code=${rest#*|}
+  b=$(printf '%s' "$b" | sed "s#PWNED#$T/pwned-wn#"); p=$(printf '%s' "$p" | sed "s#PWNED#$T/pwned-wn#")
+  id="wn-bad-000$wnn"
+  request "$id" "{\"id\":\"$id\",\"action\":\"wyoming_network\",\"mode\":\"$m\",\"bind\":\"$b\",\"ports\":\"$p\"}"
+  wait_for 5 test -f "$H/status/$id.json"
+  check "network: refused before running ($name -> $code)" \
+    'status_is "$id" failed && has "$H/status/$id.json" "\"code\": \"$code\"" && has "$H/status/$id.json" "rejected: " && has "$H/status/$id.json" "\"steps\": \[\]"' \
+    "$(cat "$H/status/$id.json" 2>/dev/null)"
+done
+sleep 0.5
+check "network: no step ran for a refused request, nothing was injected" '! grep -q "^step " "$FAKE_WN_CTL/wn.calls" && [ ! -e "$T/pwned-wn" ]' "$(cat "$FAKE_WN_CTL/wn.calls")"
+# a running apply ignores cancel; a queued one is dropped
+echo restart > "$FAKE_WN_CTL/wn.slow"; rm -f "$FAKE_WN_CTL/wn.go"
+request wn-slow-0001 '{"id":"wn-slow-0001","action":"wyoming_network","mode":"lan","bind":"192.168.1.50","ports":"10310-10319"}'
+wait_for 5 has "$H/status/wn-slow-0001.json" '"key": "restart", "label": "Restarting the app", "status": "running"'
+request wn-cancel-01 '{"id":"wn-cancel-01","action":"cancel","target":"wn-slow-0001"}'
+wait_for 5 sh -c "! test -e '$H/requests/wn-cancel-01.json'"; sleep 0.5
+check "network: cancel of a running apply is ignored (logged), the step keeps running" \
+  'status_is wn-slow-0001 running && [ ! -e "$H/status/wn-slow-0001.cancel" ] && kill -0 "$(cat "$FAKE_WN_CTL/wn.slow.pid")" 2>/dev/null && has "$H/helper.log" "cancel wn-slow-0001 ignored"' \
+  "$(cat "$H/status/wn-slow-0001.json")"
+touch "$FAKE_WN_CTL/wn.go"
+wait_for 10 done_any wn-slow-0001
+check "network: ...and finishes normally" 'status_is wn-slow-0001 done' "$(cat "$H/status/wn-slow-0001.json")"
+rm -f "$FAKE_WN_CTL/wn.slow" "$FAKE_WN_CTL/wn.go"
+helper stop >/dev/null
+request wn-queued-01 '{"id":"wn-queued-01","action":"wyoming_network","mode":"lan","bind":"192.168.1.50","ports":"10310-10319"}'
+request wn-cancel-02 '{"id":"wn-cancel-02","action":"cancel","target":"wn-queued-01"}'
+SETUP_UNAME_S=Linux helper start >/dev/null
+wait_for 5 status_is wn-queued-01 cancelled
+check "network: a queued apply can be cancelled" 'status_is wn-queued-01 cancelled && [ ! -e "$H/requests/wn-queued-01.json" ] && ! grep -q "id=wn-queued-01" "$FAKE_WN_CTL/wn.calls"'
+helper stop >/dev/null
+# the Darwin branch: the same steps and labels
+SETUP_UNAME_S=Darwin helper start >/dev/null
+wait_for 5 test -s "$H/alive"
+request wn-mac-00001 '{"id":"wn-mac-00001","action":"wyoming_network","mode":"lan","bind":"192.168.1.50","ports":"10310-10319"}'
+wait_for 10 done_any wn-mac-00001
+check "darwin: the network apply has the same steps and labels" \
+  'status_is wn-mac-00001 done && [ "$(keys_of wn-mac-00001)" = "save restart check " ] && has "$H/status/wn-mac-00001.json" "\"key\": \"save\", \"label\": \"Saving settings\"" && has "$H/status/wn-mac-00001.json" "\"key\": \"check\", \"label\": \"Checking the ports\""' \
+  "$(cat "$H/status/wn-mac-00001.json" 2>/dev/null)"
+request wn-mac-00002 '{"id":"wn-mac-00002","action":"wyoming_network_check","mode":"local","bind":"127.0.0.1","ports":"10310-10319"}'
+wait_for 10 done_any wn-mac-00002
+check "darwin: the dry run is Checking the settings" 'has "$H/status/wn-mac-00002.json" "\"key\": \"preflight\", \"label\": \"Checking the settings\""'
+helper stop >/dev/null
+unset HELPER_WN_SH
+# parity with the app (host.py renders queued steps itself, so the words must be the same)
+HOSTPY="$(dirname "$SRC")/../app/src/whisper_app/host.py"
+for kv in "save:Saving settings" "restart:Restarting the app" "check:Checking the ports" "preflight:Checking the settings"; do
+  k=${kv%%:*}; v=${kv#*:}
+  check "parity: host.py labels $k \"$v\"" 'grep -q "\"$k\": \"$v\"" "$HOSTPY" && grep -q "$k) echo \"$v\"" "$SRC"'
+done
+check "parity: host.py NETWORK step lists" \
+  'grep -q "\"wyoming_network\": (\"save\", \"restart\", \"check\")" "$HOSTPY" && grep -q "\"wyoming_network_check\": (\"preflight\",)" "$HOSTPY" && grep -q "wyoming_network) echo \"save restart check\"" "$SRC"'
+
 # --- change 42i (dictation setup card): worker/dictate-install.sh, driven by this helper in its own temp HOME ---
 # Its own script so the installer cases stay readable; it exits non-zero when anything fails.
 SUITES_OK=1
@@ -514,6 +646,14 @@ fi
 # P8 G2-S1: the macOS dictation installer (real plutil/osascript, so macOS only; it says SKIPPED elsewhere)
 if ! sh "$(dirname "$SRC")/test_dictate_install_mac.sh"; then
   echo "dictate-install-mac: FAILED (see above)"; SUITES_OK=0
+fi
+# P10 MW3: the network switch's own script (stubbed docker/ip/ifconfig/ss/lsof/curl, a scratch .env)
+if ! sh "$(dirname "$SRC")/test_wyoming_network.sh"; then
+  echo "wyoming-network: FAILED (see above)"; SUITES_OK=0
+fi
+# ...and QA's independent cases for it (real `docker compose config` only where docker exists: the Mac host)
+if ! sh "$(dirname "$SRC")/test_wyoming_network_qa.sh"; then
+  echo "wyoming-network QA: FAILED (see above)"; SUITES_OK=0
 fi
 # G2-S0: the helper's installer (scripts/install-helper-service.sh: systemd / XDG / the macOS LaunchAgent, all stubbed)
 if ! sh "$(dirname "$SRC")/../scripts/test_install_helper_service.sh"; then

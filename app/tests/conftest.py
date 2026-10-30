@@ -20,7 +20,10 @@ ENV_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY", "OPENAI_M
             "WYOMING_BIND", "WYOMING_PORTS", "WYOMING_PUBLISHED", "WYOMING_LISTEN_HOST", "WYOMING_MAX_LISTENERS",
             "WYOMING_MAX_CONN", "WYOMING_MAX_CONN_TOTAL", "WYOMING_IDLE_SEC", "WYOMING_MAX_CONN_SEC", "APP_HOST_PORT",
             # stage MT: text-to-speech (never the live companion or the real tts-models volume)
-            "TTS_PARADEE_URL", "TTS_MODELS_DIR", "TTS_MAX_CHARS", "TTS_ENGINE_TIMEOUT_SEC")
+            "TTS_PARADEE_URL", "TTS_MODELS_DIR", "TTS_MAX_CHARS", "TTS_ENGINE_TIMEOUT_SEC",
+            # P10 MP: the LM Studio proxy's port and limits
+            "LM_PROXY_PORT", "LM_PROXY_MAX_BODY_MB", "LM_PROXY_MAX_CONCURRENT", "LM_PROXY_FIRST_BYTE_SEC",
+            "LM_PROXY_IDLE_SEC", "LM_PROXY_MAX_SEC", "LM_PROXY_WRITE_STALL_SEC")
 
 # #49: a custom model's card key — `custom-<slug>-<sha256[:8]>`, 34 characters, so the old 32-character
 # `builtin_model` bound would have refused every custom row. Shared with the tests that assert forwarding.

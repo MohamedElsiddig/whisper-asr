@@ -115,7 +115,9 @@ HELPER="$R/worker/host-helper.sh"
 svc() { env HOME="$HOME_R" HELPER_LAUNCHCTL="$BIN/launchctl" PATH="$BIN:$PATH" HELPER_HANDOVER_WAIT="${WAIT:-60}" \
   sh "$R/scripts/install-helper-service.sh" "$@"; }
 hlp() { env HOME="$HOME_R" PATH="$BIN:$PATH" sh "$HELPER" "$@"; }
-helpers() { ps -A -ww -o pid=,command= | grep -F "$HELPER run" | grep -v grep | awk '{print $1}' | sort -n | tr '\n' ' '; }
+helpers() {  # top-level helper processes only (not the helper's own forked subshells, e.g. the start-up `detect &`)
+  ps -A -ww -o pid=,ppid=,command= | awk -v h="$HELPER run" 'index($0, h) && $0 !~ /awk/ { p[$1] = $2 }
+    END { for (k in p) if (!(p[k] in p)) print k }' | sort -n | tr '\n' ' '; }
 nhelpers() { set -- $(helpers); echo $#; }
 wait_n() { i=0; while [ $i -lt "$(( $2 * 10 ))" ]; do [ "$(nhelpers)" = "$1" ] && return 0; sleep 0.1; i=$((i+1)); done; return 1; }
 job_pid() { cat "$LD/job.pid" 2>/dev/null; }
