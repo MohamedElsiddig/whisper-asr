@@ -2299,6 +2299,21 @@ removes its listeners and QA jobs.
 Needs: deploy window (the app restarts once); the live CUDA worker up.
 Rollback: remove the `COMPOSE_FILE` line from `.env`, `git checkout <previous sha>`, `docker compose up -d --build app`.
 
+
+## Design requests
+
+### DR-1 — LFM3-Audio should also speak English (owner-approved 2026-10-30) — open (2026-10-30 09:45 +04, laptop)
+What: expose **`en_male`** and **`en_female`** on the LFM3-Audio row (the worker already accepts `voice: male|female` with
+`lang: en|ar`, and measured English RTF 0.18–0.20 with clean output), and add a preset **"Speak EN (LFM3)"** on a free
+port — `10314` is Paradee EN and `10316` is LFM3 AR, so suggest **`10315`** — so Home Assistant can pick per pipeline.
+Also list the voices in the app's model row (`app/src/whisper_app/voices.py` / `tts` registry) and in the TTS card.
+Why: the owner listened to the eight-voice comparison set (`~/lfm3-tts-out/voices/`: 4 Paradee + LFM3 EN male/female +
+LFM3 AR male/female) and said **"Yes, yes approved for the voices. It's perfect"** — he may want LFM3 for English, not
+only Paradee.
+Trade-off to show in the UI: Paradee is ~15× faster and uses **0 VRAM**; LFM3 English costs **~3.3 GB** and competes with
+Whisper/Parakeet on the 8 GB card.
+Blocks: nothing on the laptop — RV-MT already proves both engines; this is an additive voice/preset change on the Mac side.
+
 ## Bugs for the Mac
 
 ### BUG-4 — the console never shows a worker-side TTS model download as "downloading" — open (2026-10-30 09:35 +04, laptop)
