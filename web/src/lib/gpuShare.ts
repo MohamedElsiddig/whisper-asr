@@ -164,3 +164,43 @@ export const answering = (i: { in_flight: number; claimed: boolean }) => i.in_fl
 
 /** The models the dropdown offers: chat models only (an embedding model is never what a swap frees). */
 export const unloadChoices = (rows: GpuShareLmModel[]) => rows.filter((r) => r.type !== "embedding" && r.type !== "embeddings");
+
+// ------------------------------------------------------------------ #63 (approved 2026-10-30): explain "Share memory with"
+
+/** 63b: short labels for the "Share memory with" select — they fit the closed select at 2560 and at 390. */
+export const AUTO_OPTION = "Automatic (detect same machine)";
+export const NONE_WORKER_OPTION = "None (never unload Whisper)";
+/** A worker's name is cut at 24 characters (+ `…`) so the label still fits. */
+export const WORKER_NAME_MAX = 24;
+export function workerOption(name: string): string {
+  const n = name.trim();
+  return `${n.length > WORKER_NAME_MAX ? `${n.slice(0, WORKER_NAME_MAX)}…` : n} (same machine)`;
+}
+
+/** 63a: the one-line hint under the select, and 63c's two lines. */
+export const WORKER_HINT = "The worker on the same machine as LM Studio. Its Whisper is unloaded for a moment so the text model fits.";
+export const GPU_INTRO = "When a clean-up needs LM Studio, the app can unload Whisper for a moment to make room on the graphics card.";
+export const MAY_HINT = "Other LM Studio models the app may also unload to make room. Never one that is answering.";
+
+/**
+ * 63b: the status line under the select, from `share.worker` + `share.domain` (what `gpu_share.domain_for` decided).
+ * `on` is the green dot; the words always say same / another machine, so colour is never the only signal.
+ * Null when Automatic has no worker at all (the domain line above already says "No worker is set up").
+ */
+export type WorkerState = { on: boolean; lead: string; name: string | null; tail: string };
+export function workerStateLine(share: Pick<GpuShareState, "worker" | "domain">, names: Record<string, string> = {}): WorkerState | null {
+  const d = share.domain;
+  if (share.worker === "none") return { on: false, lead: "Whisper is never unloaded for LM Studio.", name: null, tail: "" };
+  if (share.worker === "auto") {
+    if (d?.shared) return { on: true, lead: "Detected: ", name: d.worker_name ?? "the default worker", tail: " — same machine as LM Studio." };
+    if (d?.worker_id) return { on: false, lead: "Detected: ", name: d.worker_name ?? "the default worker", tail: " — another machine, nothing to free." };
+    return null;
+  }
+  // The server falls back to the default worker when the picked one no longer exists: then say so, don't claim it.
+  if (d?.worker_id !== share.worker) {
+    return { on: false, lead: "", name: names[share.worker] ?? share.worker,
+             tail: " isn't set up any more — pick a worker again, or Automatic." };
+  }
+  const name = names[share.worker] ?? d?.worker_name ?? share.worker;
+  return { on: true, lead: "You chose ", name, tail: " — treated as same machine as LM Studio." };
+}

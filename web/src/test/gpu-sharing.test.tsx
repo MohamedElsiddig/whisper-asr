@@ -5,7 +5,20 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GpuSharing } from "../components/GpuSharing";
-import { clock, eventLine, freeLine, gb, normaliseLm, normaliseShare, smallCard, taskLabel } from "../lib/gpuShare";
+import {
+  AUTO_OPTION,
+  NONE_WORKER_OPTION,
+  clock,
+  eventLine,
+  freeLine,
+  gb,
+  normaliseLm,
+  normaliseShare,
+  smallCard,
+  taskLabel,
+  workerOption,
+  workerStateLine,
+} from "../lib/gpuShare";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -146,7 +159,7 @@ describe("GS-7: the memory domain", () => {
     await group();
     fireEvent.click(screen.getByRole("button", { name: "Change" }));
     const sel = await screen.findByLabelText("Share memory with");
-    await waitFor(() => expect(within(sel).getByRole("option", { name: "gpu-laptop" })).toBeInTheDocument());
+    await waitFor(() => expect(within(sel).getByRole("option", { name: "gpu-laptop (same machine)" })).toBeInTheDocument());
     expect(within(sel).getAllByRole("option").map((o) => o.getAttribute("value"))).toEqual(["auto", "w1", "w2", "none"]);
     fireEvent.change(sel, { target: { value: "w2" } });
     await waitFor(() => expect(calls(f, "PUT", "/api/gpu-share")).toHaveLength(1));
@@ -420,5 +433,192 @@ describe("GS-7 review fixes", () => {
     await group();
     expect(screen.getByText(/No worker is set up — nothing to share\./)).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/another worker/);
+  });
+});
+
+// ------------------------------------------------------------------ #63 (approved 2026-10-30): explain "Share memory with"
+const WORKERS = { "GET /api/workers": () => json({ workers: [{ id: "w1", name: "This Mac" }, { id: "w2", name: "gpu-laptop" }], routing: {} }) };
+const OTHER = { ...SHARED, worker_id: "w2", worker_name: "gpu-laptop", shared: false, why: "LM Studio is on another machine — nothing to share" };
+
+async function openChange(s: Record<string, unknown> = {}) {
+  stub({ ...routes(s), ...WORKERS });
+  render(<GpuSharing />);
+  await group();
+  fireEvent.click(screen.getByRole("button", { name: "Change" }));
+  const sel = await screen.findByLabelText("Share memory with");
+  await waitFor(() => expect(within(sel).getAllByRole("option").length).toBeGreaterThan(2));
+  return sel as HTMLSelectElement;
+}
+
+describe("#63b: short option labels", () => {
+  it.each([
+    ["This Mac", "This Mac (same machine)"],
+    ["gpu-laptop", "gpu-laptop (same machine)"],
+    ["exactly-twenty-four-char", "exactly-twenty-four-char (same machine)"],
+    ["a-very-long-worker-name-on-the-lan", "a-very-long-worker-name-… (same machine)"],
+    ["  padded  ", "padded (same machine)"],
+  ])("workerOption(%j) → %j", (name, want) => {
+    expect(workerOption(name)).toBe(want);
+  });
+
+  it("Automatic and None are short and never the old long sentences", () => {
+    expect(AUTO_OPTION).toBe("Automatic (detect same machine)");
+    expect(NONE_WORKER_OPTION).toBe("None (never unload Whisper)");
+  });
+
+  it("the select offers the short labels, none with an em dash or 'when it's'", async () => {
+    const sel = await openChange();
+    const texts = within(sel).getAllByRole("option").map((o) => o.textContent ?? "");
+    expect(texts).toEqual(["Automatic (detect same machine)", "This Mac (same machine)", "gpu-laptop (same machine)", "None (never unload Whisper)"]);
+    for (const t of texts) {
+      expect(t).not.toContain("—");
+      expect(t).not.toContain("when it's");
+    }
+  });
+});
+
+describe("#63b: the detected line (workerStateLine)", () => {
+  const sh = (worker: string, domain: unknown) => ({ worker, domain: domain as never });
+  it.each([
+    ["auto + same machine", sh("auto", SHARED), { on: true, lead: "Detected: ", name: "This Mac", tail: " — same machine as LM Studio." }],
+    ["auto + another machine", sh("auto", OTHER), { on: false, lead: "Detected: ", name: "gpu-laptop", tail: " — another machine, nothing to free." }],
+    ["a worker picked by hand", sh("w2", { ...SHARED, worker_id: "w2", worker_name: "gpu-laptop", why: "chosen on the card" }), { on: true, lead: "You chose ", name: "gpu-laptop", tail: " — treated as same machine as LM Studio." }],
+    ["None", sh("none", null), { on: false, lead: "Whisper is never unloaded for LM Studio.", name: null, tail: "" }],
+  ])("%s", (_n, share, want) => {
+    expect(workerStateLine(share)).toEqual(want);
+  });
+
+  it("auto with no worker set up has no line (the domain line already says so)", () => {
+    expect(workerStateLine(sh("auto", { ...SHARED, worker_id: null, worker_name: null, shared: false }))).toBeNull();
+    expect(workerStateLine(sh("auto", null))).toBeNull();
+  });
+
+  it("a picked worker that no longer exists (the server fell back to the default) is not claimed as chosen", () => {
+    const line = workerStateLine(sh("w9", OTHER))!;
+    expect(line.on).toBe(false);
+    expect(line.name).toBe("w9");
+    expect(line.lead).not.toContain("You chose");
+    expect(line.tail).toContain("isn't set up any more");
+  });
+
+  it("a picked worker's name comes from the worker list first, then the domain, then its id", () => {
+    expect(workerStateLine(sh("w9", null), { w9: "Studio PC" })!.name).toBe("Studio PC");
+    expect(workerStateLine(sh("w9", null))!.name).toBe("w9");
+  });
+
+  it.each([
+    ["auto + same machine", {}, "Detected: This Mac — same machine as LM Studio.", false],
+    ["auto + another machine", { domain: OTHER }, "Detected: gpu-laptop — another machine, nothing to free.", true],
+    ["a worker picked by hand", { worker: "w2", domain: { ...SHARED, worker_id: "w2", worker_name: "gpu-laptop", why: "chosen on the card" } }, "You chose gpu-laptop — treated as same machine as LM Studio.", false],
+    ["None", { worker: "none", domain: null }, "Whisper is never unloaded for LM Studio.", true],
+  ])("renders %s as a status line under the select", async (_n, s, text, grey) => {
+    const sel = await openChange(s);
+    const line = document.getElementById("gpu-worker-state")!;
+    expect(line).toHaveAttribute("role", "status");
+    expect(line).toHaveTextContent(text);
+    expect(line.querySelector(".p58dot")!.classList.contains("n")).toBe(grey);
+    expect(sel).toHaveAttribute("aria-describedby", "gpu-worker-state gpu-worker-hint");
+  });
+});
+
+describe("#63a: the hint and the How this works panel", () => {
+  it("shows one hint under the select and a closed ⓘ panel", async () => {
+    await openChange();
+    expect(document.getElementById("gpu-worker-hint")).toHaveTextContent(
+      "The worker on the same machine as LM Studio. Its Whisper is unloaded for a moment so the text model fits.",
+    );
+    const i = screen.getByRole("button", { name: "How Share memory with works" });
+    expect(i).toHaveAttribute("aria-expanded", "false");
+    expect(i).toHaveAttribute("aria-controls", "gpu-worker-how");
+    expect(document.getElementById("gpu-worker-how")).not.toBeVisible();
+    expect(screen.queryByRole("region", { name: "How this works" })).toBeNull();
+  });
+
+  it("ⓘ toggles the panel and aria-expanded", async () => {
+    await openChange();
+    const i = screen.getByRole("button", { name: "How Share memory with works" });
+    fireEvent.click(i);
+    expect(i).toHaveAttribute("aria-expanded", "true");
+    const how = screen.getByRole("region", { name: "How this works" });
+    expect(how).toBeVisible();
+    expect(how).toHaveTextContent("Same machine — Whisper on This Mac, LM Studio on This Mac: memory is shared, Whisper can be unloaded.");
+    expect(how).toHaveTextContent("Another machine — Whisper on gpu-laptop, LM Studio on This Mac: separate memory, nothing to unload.");
+    expect(how).toHaveTextContent(/Automatic takes your default worker .* None never unloads Whisper\./);
+    fireEvent.click(i);
+    expect(i).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("region", { name: "How this works" })).toBeNull();
+  });
+
+  it("× closes it and focus returns to ⓘ", async () => {
+    await openChange();
+    const i = screen.getByRole("button", { name: "How Share memory with works" });
+    fireEvent.click(i);
+    const how = screen.getByRole("region", { name: "How this works" });
+    const x = within(how).getByRole("button", { name: "Close" });
+    x.focus();
+    fireEvent.click(x);
+    expect(i).toHaveAttribute("aria-expanded", "false");
+    expect(i).toHaveFocus();
+  });
+
+  it("Esc inside the panel (or on ⓘ) closes it and focus returns to ⓘ", async () => {
+    await openChange();
+    const i = screen.getByRole("button", { name: "How Share memory with works" });
+    fireEvent.click(i);
+    const x = within(screen.getByRole("region", { name: "How this works" })).getByRole("button", { name: "Close" });
+    x.focus();
+    fireEvent.keyDown(x, { key: "Escape" });
+    expect(i).toHaveAttribute("aria-expanded", "false");
+    expect(i).toHaveFocus();
+    fireEvent.click(i);
+    fireEvent.keyDown(i, { key: "Escape" });
+    expect(i).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("closing the control with Done or Change does not leave the panel open next time", async () => {
+    await openChange();
+    fireEvent.click(screen.getByRole("button", { name: "How Share memory with works" }));
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    await screen.findByLabelText("Share memory with");
+    expect(screen.getByRole("button", { name: "How Share memory with works" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("in the DOM the order is select row → state → hint → panel, with Done before them (CSS moves it last on a phone)", async () => {
+    await openChange();
+    const row = document.getElementById("gpu-worker")!.closest(".p58row")!;
+    expect(row.classList.contains("p63row")).toBe(true);
+    const kids = [...row.children].map((c) => c.id || c.className);
+    expect(kids).toEqual(["p63lab", "gpu-worker", "link", "gpu-worker-state", "gpu-worker-hint", "gpu-worker-how"]);
+  });
+});
+
+describe("#63c: intro and the may-unload hint", () => {
+  it("the intro sits under the GPU sharing heading", async () => {
+    stub(routes());
+    render(<GpuSharing />);
+    await group();
+    const intro = document.querySelector(".p63intro")!;
+    expect(intro).toHaveTextContent("When a clean-up needs LM Studio, the app can unload Whisper for a moment to make room on the graphics card.");
+    expect(intro.previousElementSibling!.classList.contains("p58h")).toBe(true);
+  });
+
+  it("the may-unload hint describes the select and sits right under its row", async () => {
+    stub(routes());
+    render(<GpuSharing />);
+    await group();
+    const may = screen.getByLabelText("Models we may unload");
+    expect(may).toHaveAttribute("aria-describedby", "gpu-may-hint");
+    const hint = document.getElementById("gpu-may-hint")!;
+    expect(hint).toHaveTextContent("Other LM Studio models the app may also unload to make room. Never one that is answering.");
+    expect(may.closest(".p58row")!.nextElementSibling).toBe(hint);
+  });
+
+  it("no may-unload hint when that row is hidden (another machine)", async () => {
+    stub(routes({ domain: OTHER }));
+    render(<GpuSharing />);
+    await group();
+    expect(document.getElementById("gpu-may-hint")).toBeNull();
+    expect(document.querySelector(".p63intro")).toBeInTheDocument();
   });
 });

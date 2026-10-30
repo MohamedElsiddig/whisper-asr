@@ -8,13 +8,18 @@
  * list — never a model call). Writes are `PUT /api/gpu-share` (policy, may_unload, worker) and the unload POST.
  * Shown by the card under the same conditions as the old switch (LM Studio running, 0.4.0+, worker online).
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { api, ApiError } from "../api/client";
 import type { GpuShareLmModel, GpuSharePatch, GpuSharePolicy, GpuShareState, WorkerInfo } from "../api/types";
 import {
+  AUTO_OPTION,
   FOOTER,
+  GPU_INTRO,
   HINT_ORDER,
+  MAY_HINT,
   NONE_OPTION,
+  NONE_WORKER_OPTION,
+  WORKER_HINT,
   POLICIES,
   answering,
   clock,
@@ -26,6 +31,8 @@ import {
   smallCard,
   taskLabel,
   unloadChoices,
+  workerOption,
+  workerStateLine,
 } from "../lib/gpuShare";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -35,6 +42,12 @@ const Info = () => (
   <svg viewBox="0 0 24 24" aria-hidden="true">
     <circle cx="12" cy="12" r="8.6" fill="none" stroke="currentColor" strokeWidth="2" />
     <path d="M12 11v5.2M12 7.6v.2" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+  </svg>
+);
+
+const Close = () => (
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
   </svg>
 );
 
@@ -57,6 +70,9 @@ export function GpuSharing() {
   const focusAfter = useRef<number | null>(null);
   const [rowErr, setRowErr] = useState<{ instance: string; text: string } | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
+  /** 63a: the inline "How this works" panel under "Share memory with". */
+  const [howOpen, setHowOpen] = useState(false);
+  const howBtn = useRef<HTMLButtonElement>(null);
   const alive = useRef(true);
   const forceBtns = useRef<Record<string, HTMLButtonElement | null>>({});
   const changeBtn = useRef<HTMLButtonElement>(null);
@@ -128,6 +144,7 @@ export function GpuSharing() {
   async function openChange() {
     if (changing) {
       setChanging(false);
+      setHowOpen(false);
       return;
     }
     setChanging(true);
@@ -248,35 +265,99 @@ export function GpuSharing() {
     </span>
   );
 
+  const names = Object.fromEntries((workers ?? []).map((w) => [w.id, w.name]));
+  const st = workerStateLine(share, names);
+  const closeHow = () => {
+    setHowOpen(false);
+    howBtn.current?.focus();
+  };
+  const escHow = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && howOpen) {
+      e.stopPropagation();
+      closeHow();
+    }
+  };
+
   const workerChoice = (
-    <div className="p58row">
-      <label className="lab" htmlFor="gpu-worker">Share memory with</label>
+    <div className="p58row p63row">
+      <span className="p63lab">
+        <label className="lab" htmlFor="gpu-worker">Share memory with</label>
+        <button
+          ref={howBtn}
+          type="button"
+          className="p63i"
+          aria-label="How Share memory with works"
+          aria-expanded={howOpen}
+          aria-controls="gpu-worker-how"
+          onClick={() => setHowOpen((o) => !o)}
+          onKeyDown={escHow}
+        >
+          <Info />
+        </button>
+      </span>
       <select
         id="gpu-worker"
         className="sel"
         value={share.worker}
         disabled={saving}
+        aria-describedby={st ? "gpu-worker-state gpu-worker-hint" : "gpu-worker-hint"}
         onChange={(e) => void save({ worker: e.target.value }, { worker: e.target.value })}
       >
-        <option value="auto">Automatic — the default worker, when it&apos;s on this machine</option>
+        <option value="auto">{AUTO_OPTION}</option>
         {(workers ?? []).map((w) => (
-          <option key={w.id} value={w.id}>{w.name}</option>
+          <option key={w.id} value={w.id}>{workerOption(w.name)}</option>
         ))}
         {share.worker !== "auto" && share.worker !== "none" && !(workers ?? []).some((w) => w.id === share.worker) && (
-          <option value={share.worker}>{d?.worker_name ?? share.worker}</option>
+          <option value={share.worker}>{workerOption(d?.worker_name ?? share.worker)}</option>
         )}
-        <option value="none">No worker — never free anything for LM Studio</option>
+        <option value="none">{NONE_WORKER_OPTION}</option>
       </select>
       <button
         type="button"
         className="link"
         onClick={() => {
           setChanging(false);
+          setHowOpen(false);
           changeBtn.current?.focus();
         }}
       >
         Done
       </button>
+      {st && (
+        <div className="p63state" id="gpu-worker-state" role="status">
+          <span className={`p58dot${st.on ? "" : " n"}`} aria-hidden="true" />
+          {st.lead}
+          {st.name != null && <b>{st.name}</b>}
+          {st.tail}
+        </div>
+      )}
+      <div className="p63hint" id="gpu-worker-hint">{WORKER_HINT}</div>
+      <div className="p63how" id="gpu-worker-how" role="region" aria-labelledby="gpu-worker-how-h" hidden={!howOpen} onKeyDown={escHow}>
+        <h4 id="gpu-worker-how-h">
+          How this works
+          <button type="button" className="p63close" aria-label="Close" onClick={closeHow}>
+            <Close />
+          </button>
+        </h4>
+        <p>
+          Whisper and LM Studio both need graphics memory. On one machine they share it, so the app can unload Whisper for a moment while
+          the text model runs. The next transcription reloads it (about 4 s).
+        </p>
+        <ul>
+          <li>
+            <span className="p58dot" aria-hidden="true" />
+            <span><b>Same machine</b> — Whisper on This Mac, LM Studio on This Mac: memory is shared, Whisper can be unloaded.</span>
+          </li>
+          <li>
+            <span className="p58dot n" aria-hidden="true" />
+            <span><b>Another machine</b> — Whisper on gpu-laptop, LM Studio on This Mac: separate memory, nothing to unload.</span>
+          </li>
+        </ul>
+        <p>
+          <b>Automatic</b> takes your default worker and compares its address with LM Studio&apos;s. Pick a worker only if it guesses wrong;{" "}
+          <b>None</b> never unloads Whisper.
+        </p>
+      </div>
     </div>
   );
 
@@ -298,6 +379,7 @@ export function GpuSharing() {
           ))}
         </div>
       </div>
+      <p className="p63intro">{GPU_INTRO}</p>
       <div className="p58in">
         {shared && (
           <ul className="p58gh">
@@ -329,6 +411,7 @@ export function GpuSharing() {
                 id="gpu-may"
                 className="sel"
                 value={mayValue}
+                aria-describedby="gpu-may-hint"
                 disabled={saving}
                 onChange={(e) => {
                   const v = e.target.value;
@@ -350,6 +433,7 @@ export function GpuSharing() {
                 {may.length > 1 && <option value={MANY} disabled>{`${may.length} models: ${may.join(", ")}`}</option>}
               </select>
             </div>
+            <div className="p63hint" id="gpu-may-hint">{MAY_HINT}</div>
 
             {replaceMay != null && (
               <div className="confirm" role="alertdialog" aria-labelledby="gpu-may-cf"
