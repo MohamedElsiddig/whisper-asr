@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import shutil
+from collections.abc import Collection
 from datetime import datetime, timedelta, timezone
 
 from .jobs import JobStore
@@ -45,15 +46,18 @@ def safe_remove(path: str | None, data_dir: str) -> None:
             pass
 
 
-def plan(store: JobStore, windows: dict, now: datetime | None = None) -> dict[str, list[str]]:
-    """Job ids each window would act on now. A job deleted as a transcript isn't counted again."""
+def plan(store: JobStore, windows: dict, now: datetime | None = None,
+         skip: Collection[str] = ()) -> dict[str, list[str]]:
+    """Job ids each window would act on now. A job deleted as a transcript isn't counted again. `skip`: jobs in use
+    (a dictation translation holding its take's audio, `JobRunner.held_ids`) — left for the next sweep."""
     now = now or datetime.now(timezone.utc)
     a, t, d = (windows.get(k) for k in WINDOWS)
     out = {"transcripts": [], "audio": [], "documents": []}
     if t is not None:
         out["transcripts"] = [r["id"] for r in store.db.all(
             f"SELECT id FROM jobs WHERE {_TERMINAL} AND COALESCE(finished_at, created_at)<=?", (_cutoff(now, t),))]
-    gone = set(out["transcripts"])
+    out["transcripts"] = [i for i in out["transcripts"] if i not in skip]
+    gone = set(out["transcripts"]) | set(skip)
     if a is not None:
         out["audio"] = [r["id"] for r in store.db.all(
             f"SELECT id FROM jobs WHERE {_TERMINAL} AND audio_available=1 AND COALESCE(finished_at, created_at)<=?",
@@ -66,9 +70,9 @@ def plan(store: JobStore, windows: dict, now: datetime | None = None) -> dict[st
 
 
 def sweep(store: JobStore, windows: dict, *, data_dir: str, delete_job, publish,
-          now: datetime | None = None) -> dict[str, list[str]]:
+          now: datetime | None = None, skip: Collection[str] = ()) -> dict[str, list[str]]:
     """Apply `plan`. `delete_job(id)` removes a whole job; `publish(id)` announces a changed job."""
-    p = plan(store, windows, now)
+    p = plan(store, windows, now, skip)
     for job_id in p["transcripts"]:
         delete_job(job_id)
     for job_id in p["audio"]:

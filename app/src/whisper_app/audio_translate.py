@@ -30,8 +30,11 @@ clients) runs in this order:
 
 History: one take = one row. The take's job ends as `task: "translate"` whose segments are the English that was
 pasted, with the transcript as spoken in `source_text` and the path in `model_note`; the backup child is removed
-once its result is copied. A failed translation removes the take's row (the client keeps its audio for Retry).
-The take's audio is held past completion (audio retention 0) until the flow is over.
+once its result is copied. A failed translation — the transcription failing or timing out, any backup error, or the
+request going away at any step — removes the take's row (the client keeps its audio for Retry). The take's audio is
+held past completion (audio retention 0) until the flow is over: the retention sweep skips held takes, and auto
+clean-up never runs on one (its English replaces the segments; a cleaned copy made meanwhile is dropped). After a
+restart mid-flow, `recover` removes the orphan child and releases the hold; the take stays as its transcript.
 
 No transcript or translated text is ever logged: only reasons, languages and lengths.
 
@@ -304,12 +307,35 @@ async def by_text_model(svc, text: str, timeout: float | None = None) -> tuple[s
 async def _settle(svc, job_id: str, segs: list[dict], **fields) -> tuple[dict, list[dict]]:
     """The take's row becomes the translation that was pasted; re-indexed for search."""
     svc.store.replace_segments(job_id, segs, task="translate", **fields)
+    _drop_cleanup(svc, job_id)
     try:
         await asyncio.to_thread(svc.search.index_job, job_id)
     except Exception as e:                         # the boot backfill catches up; never fail the take for it
         log.warning("search: re-indexing translated job %s failed (%s)", job_id, type(e).__name__)
     svc.runner.publish(job_id)
     return svc.store.public(job_id), svc.store.segments(job_id)
+
+
+def _drop_cleanup(svc, job_id: str) -> None:
+    """A cleaned copy of the spoken transcript is indexed to segments that are now gone: it goes with them."""
+    from .cleanup import CleanupError
+    if svc.cleanup.summary(job_id) is None:
+        return
+    try:
+        svc.cleanup.remove(job_id)
+    except CleanupError:                           # removed meanwhile: nothing left to drop
+        pass
+
+
+def recover(svc) -> int:
+    """Boot: no translation flow survives a restart (its request and waiter died with the app). Its hidden Large-v3
+    child is removed before the queue starts, so it never runs for nobody, and the take's audio hold is released
+    (audio retention 0 removes it, as at completion). The take keeps its transcript. Returns the children removed."""
+    rows = svc.db.all("SELECT id, parent_id FROM jobs WHERE source='translate' AND parent_id IS NOT NULL")
+    for r in rows:
+        _drop(svc, r["id"])
+        svc.runner.release_audio(r["parent_id"])
+    return len(rows)
 
 
 def _drop(svc, job_id: str) -> None:

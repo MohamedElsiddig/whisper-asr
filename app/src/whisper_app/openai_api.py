@@ -22,7 +22,7 @@ from .models import lenient
 from .services import IngestError, Services
 from .dictation_cleanup import CleanupRequest, cleanup
 from .translate import TranslateRequest, translate
-from .audio_translate import TranslateFailed, translate_audio
+from .audio_translate import TranslateFailed, _drop as drop_take, translate_audio
 
 log = logging.getLogger(__name__)
 MODEL_ID = "large-v3-turbo"
@@ -128,14 +128,18 @@ async def _audio(request: Request, task: str):
     else:
         jid = job["id"]
         svc.runner.hold_audio(jid)   # audio retention 0 must not delete the take before a Large-v3 backup
+        settled = False
         try:
             job = await svc.runner.wait_terminal(jid, SYNC_TIMEOUT_SEC)
             if (failed := _not_done(job, task)) is not None:
                 return failed
             job, segs = await translate_audio(svc, job, SYNC_TIMEOUT_SEC)
+            settled = True
         except TranslateFailed as e:
             return oai_error(e.status, str(e), code=e.code)
         finally:
+            if not settled:          # one take = one row: a failed or abandoned translation leaves none
+                drop_take(svc, jid)
             svc.runner.release_audio(jid)
         job = {**job, "task": TASK_TRANSLATE}
     text = to_flat_text(segs)

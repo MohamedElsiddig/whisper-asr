@@ -45,7 +45,7 @@ from .worker_client import TranscriptionWorker, WorkerBusy, WorkerError, WorkerS
 from .workers import WorkerPool, WorkerStore
 from .wyoming_listeners import Limits, ListenerStore, NetConfig, WyomingManager
 from .wyoming_server import ListenerConfig, UtteranceRecord
-from . import boost, retention
+from . import audio_translate, boost, retention
 
 log = logging.getLogger(__name__)
 MAX_PROMPT = 2000
@@ -213,6 +213,8 @@ class Services:
         n = self.store.recover_running()
         if n:
             log.info("restart recovery: %d running job(s) re-queued", n)
+        if audio_translate.recover(self):     # before the queue starts: an orphan backup must never run
+            log.info("restart recovery: interrupted dictation translation(s) cleared")
         # P3.8 S5: a clean-up's task died with the app; its state becomes "failed" (the original is untouched).
         if self.cleanup.recover():
             log.info("restart recovery: interrupted clean-up(s) marked failed")
@@ -290,7 +292,8 @@ class Services:
         self.variants.on_complete(job_id)
         self._index_soon(job_id)
         # P3.8 S5: `cleanup_auto` (off by default, D8) — a background hook that never raises and never uses cloud.
-        if self.runtime_settings()["cleanup_auto"]:
+        # Not a take a dictation translation holds: its English replaces these segments (and needs the text model).
+        if self.runtime_settings()["cleanup_auto"] and job_id not in self.runner.held_ids():
             self.cleanup.start_auto(job_id)
 
     def _index_soon(self, job_id: str) -> None:
@@ -522,7 +525,8 @@ class Services:
 
     def sweep_now(self) -> dict[str, list[str]]:
         return retention.sweep(self.store, self.runtime_settings(), data_dir=self.settings.data_dir,
-                               delete_job=self.delete, publish=self.runner.publish)
+                               delete_job=self.delete, publish=self.runner.publish,
+                               skip=self.runner.held_ids())   # a dictation translation still needs that audio
 
     def retention_preview(self, changes: dict) -> dict:
         windows = {**self.runtime_settings(), **changes}

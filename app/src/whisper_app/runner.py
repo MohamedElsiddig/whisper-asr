@@ -97,6 +97,10 @@ class JobRunner:
         """Keep this job's audio when it completes, even with audio retention 0 (until `release_audio`)."""
         self._held.add(job_id)
 
+    def held_ids(self) -> frozenset[str]:
+        """Jobs whose audio a dictation translation still needs: the retention sweep and auto clean-up skip them."""
+        return frozenset(self._held)
+
     def release_audio(self, job_id: str) -> None:
         """End a hold: with audio retention 0 a finished job's audio goes now, as it would have at completion."""
         self._held.discard(job_id)
