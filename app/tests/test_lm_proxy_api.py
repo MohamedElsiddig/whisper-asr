@@ -143,7 +143,7 @@ async def test_settings_change_without_restart(make_app):
         r2 = await c.post("/v1/chat/completions", json={"model": "x", "messages": []})
         r3 = await c.post("/api/v1/models/unload", json={"instance_id": "inst-1"})
     assert [r.status_code for r in (r1, r2, r3)] == [200, 200, 200]
-    assert a.fake.requests[1]["body"]["model"] == "qwen3.8-4b"
+    assert next(r for r in a.fake.requests if r["path"] == "/v1/chat/completions")["body"]["model"] == "qwen3.8-4b"
     st = (await a.client.get("/api/lm-proxy")).json()
     assert st["model_mode"] == "fixed" and st["model"] == "qwen3.8-4b" and st["allow_load"] and st["allow_mcp"]
 
@@ -357,7 +357,7 @@ async def test_gpu_sharing_sees_the_proxy_turn_in_flight(make_app):
     async with a.proxy(key) as c:
         task = asyncio.create_task(c.post("/v1/chat/completions", json={"model": "qwen3.8-4b", "messages": []}))
         for _ in range(200):
-            if fake.requests:
+            if any(r["path"] == "/v1/chat/completions" for r in fake.requests):
                 break
             await asyncio.sleep(0.01)
         assert inflight.count(WORDING, "qwen3.8-4b") == 1

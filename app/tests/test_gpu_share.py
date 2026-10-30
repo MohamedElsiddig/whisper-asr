@@ -329,7 +329,9 @@ def test_the_alias_round_trip_through_the_text_model_card(tmp_path):
 @pytest.mark.parametrize("fields", [{"policy": "sometimes"}, {"margin_mb": 5000}, {"margin_mb": -1},
                                     {"margin_mb": True}, {"min_resident_sec": 121}, {"worker": "nope"},
                                     {"may_unload": ["ok", ""]}, {"may_unload": "qwen"},
-                                    {"may_unload": ["k"] * 51}])
+                                    {"may_unload": ["k"] * 51},
+                                    # one explicit wildcard token only: no other pattern
+                                    {"may_unload": ["**"]}, {"may_unload": ["qwen*"]}, {"may_unload": ["a", "b*"]}])
 def test_bad_settings_are_refused_and_nothing_is_written(tmp_path, fields):
     share, *_, st = build(tmp_path)
     before = dict(st.data)
@@ -345,6 +347,16 @@ def test_good_settings_are_saved(tmp_path):
                   "worker": "w1"})
     assert share.settings() == {"policy": "smart", "may_unload": ["hermes-4b", "qwen"], "worker": "w1",
                                 "margin_mb": 0, "min_resident_sec": 30}
+
+
+def test_the_wildcard_is_saved_and_read_back_raw(tmp_path):
+    """`may_unload: ["*"]` (the owner's "auto unload all") is stored as that one token and shown as such — the API
+    and the card never see it expanded into a list of models."""
+    share, *_, st = build(tmp_path)
+    share.update({"may_unload": ["*"]})
+    assert st.data["gpu_share_may_unload"] == ["*"] and share.settings()["may_unload"] == ["*"]
+    share.update({"may_unload": [gs.WILDCARD, "hermes-4b"]})
+    assert share.may_unload() == ["*", "hermes-4b"]
 
 
 def test_domains_follow_the_worker_setting(tmp_path):
@@ -483,6 +495,17 @@ async def test_a_foreign_model_is_never_evicted_unless_allowlisted(tmp_path):
     st.data["gpu_share_may_unload"] = ["hermes-4b"]
     token = await tm.begin_run(tm.config())
     assert lm.unloads()[-1] == "owner-1" and token["gpu"]["outcome"] == "freed"
+    await tm.end_run(token)
+
+
+async def test_the_wildcard_may_unload_any_loaded_model_for_a_text_task(tmp_path):
+    """`may_unload: ["*"]` is the owner's "it should auto unload all": the text path frees whatever LM Studio has
+    loaded, without the owner naming a model."""
+    lm = FakeLm({"hermes-4b": 3_000_000_000, "qwen-4b": 2_500_000_000}, loaded={"hermes-4b": ["owner-1"]})
+    share, tm, worker, lm, st = build(tmp_path, worker=FakeCuda(free=(500, 6000), loaded=()), lm=lm)
+    st.data["gpu_share_may_unload"] = ["*"]
+    token = await tm.begin_run(tm.config())
+    assert "owner-1" in lm.unloads() and token["gpu"]["outcome"] == "freed"
     await tm.end_run(token)
 
 

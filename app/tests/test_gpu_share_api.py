@@ -75,6 +75,17 @@ async def test_put_refuses_bad_values(h):
     assert (await h.client.get("/api/gpu-share")).json()["policy"] == "smart"
 
 
+async def test_put_takes_the_wildcard_and_refuses_other_patterns(h):
+    """The owner's "auto unload all" is one explicit token: `"*"` is accepted and shown raw; no other pattern is."""
+    r = await h.client.put("/api/gpu-share", json={"may_unload": ["*"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["may_unload"] == ["*"]                       # saved and shown as-is, never expanded
+    for bad in ("**", "qwen*", "a*"):
+        r = await h.client.put("/api/gpu-share", json={"may_unload": [bad]})
+        assert r.status_code == 422, (bad, r.text)
+    assert (await h.client.get("/api/gpu-share")).json()["may_unload"] == ["*"]
+
+
 async def test_writes_refuse_a_cross_site_browser(h):
     r = await h.client.put("/api/gpu-share", json={"policy": "off"}, headers={"Origin": "http://evil.example"})
     assert r.status_code == 403

@@ -2335,17 +2335,23 @@ two writes also refuse a cross-site browser request (`403`, `check_origin`). Ope
 - **`memory`** `{kind: vram|unified|null, total_mb, free_mb}`. CUDA: `vram_free_mb`. Unified (a Mac): an estimate
   — 75 % of RAM minus the worker's active memory minus LM Studio's loaded models (macOS gives no free-page figure);
   `null` when unknown, and then Smart frees only our Whisper (never an LM Studio model on a guess).
-- **`margin_mb`** 0–4096 (default 600). **`may_unload`**: ≤ 50 LM Studio model keys. **`footprints`**: learned
+- **`margin_mb`** 0–4096 (default 600). **`may_unload`**: ≤ 50 LM Studio model keys, or the single wildcard
+  `"*"` = **any** model LM Studio has loaded (the owner's "auto unload all"): it expands to the loaded models of
+  the snapshot the decision runs on, while `GET`/`PUT` keep showing `["*"]`. Only the "the owner allows this
+  model" test is widened — an instance that is answering (in flight through this app), claimed by a task, or
+  (Smart) loaded less than `min_resident_sec` ago is still kept. Any other pattern (`"**"`, `"qwen*"`) is `422`.
+- **`footprints`**: learned
   `[{domain, model, ctx, mb, at}]` (≤ 20), measured from a real VRAM reading after our own load — only when the
   decision said it fits (a CPU-offloaded load teaches nothing), the load took ≥ 3 s (the worker caches nvidia-smi
   3 s), and never below 70 % of the estimate.
-- **`events`** (memory only, the last 50, no text content): `{at, task: clean-up|translate|dictation-cleanup|manual,
-  domain: {worker_id, lm_host}, policy, need: {model, mb, resident}, memory, free_before_mb, free_after_mb,
+- **`events`** (memory only, the last 50, no text content): `{at, task: clean-up|translate|dictation-cleanup|transcription|live|wyoming|manual,
+  kind: text|speech, domain: {worker_id, lm_host}, policy, need: {model, mb, resident}, memory, free_before_mb, free_after_mb,
   actions: [{target: whisper|lm, model, name, who: ours|lmstudio, ok, gb_freed, unload_sec, kept?, error?}], kept:
   [{target, model, who, why}], fits, load_sec, reload_hint_sec, outcome: fit|freed|didnt-fit|unknown-memory|
   kept:answering|kept:not-allowed|kept:worker-busy|forced, reason, sec, line}`. `line` is the pill / Last-requests
-  wording (#56i): `freed Whisper large-v3 · 3.8 GB · 0.6 s`, `kept: LM Studio was answering`, `didn't fit — ran
-  partly on CPU`, `force unloaded <model>`; `null` when nothing happened.
+  wording (#56i): `freed Whisper large-v3 · 3.8 GB · 0.6 s`, `freed qwen3.8-4b · 5.3 GB · 1.2 s`,
+  `kept: LM Studio was answering`, `didn't fit — ran partly on CPU` (text), `didn't fit — the speech model could
+  not load` (speech, BUG-7), `force unloaded <model>`; `null` when nothing happened.
 - **The `gpu` block** in `/v1/text/cleanup` and `/v1/text/translate` answers: `{policy, outcome, line, actions:
   [{model, name, who, ok, gb_freed, unload_sec}], free_before_mb, free_after_mb, load_sec}`.
 - **Unload / Force unload** (the card, #56d4). Without `force` it is refused `409 answering` while the app is
@@ -2358,7 +2364,30 @@ two writes also refuse a cross-site browser request (`403`, `check_origin`). Ope
   Smart to the band's default) reads the policy back. A clean-up run records `gpu_policy` next to
   `unload_whisper`.
 - **Where it runs:** every clean-up run, `/v1/text/translate` and `/v1/text/cleanup` on an LM Studio source (the
-  card's Test never asks). The speech side (`/v1/audio/*`, Wyoming) is GS-2/L7.
+  card's Test never asks) — and, since BUG-7, the **speech side**: a queued transcription (`/api/jobs`,
+  `/v1/audio/transcriptions`), a Live session opening on a worker and a Wyoming STT listener's utterance
+  (`utterance.WhisperEngine`) ask `gpu_share.prepare_speech` before the worker loads its model.
+- **The speech side (BUG-7, laptop 30 Oct).** Before the worker loads a speech model, the app reads the worker's
+  `/health` once and takes that model's own `models[].need_mb`. If `vram_free_mb` already covers
+  `need_mb + margin_mb` — counting the resident Whisper the worker swaps out itself, and only that model's
+  **weights** (its CUDA context stays in the process and is not returned to the card, so `need_mb` would
+  over-count the room) — nothing happens and LM Studio is not even listed; on a unified-memory worker the first
+  snapshot has no free-VRAM budget, so the LM list is read once (the Mac is not used as an HA host in this setup,
+  owner 30 Oct). Otherwise the LM Studio part of the same plan runs (our idle instances first,
+  then `may_unload` ones, by `instance_id`; never one that is answering or claimed, and with Smart never one
+  loaded less than `min_resident_sec` ago), the free VRAM is re-read, and one event is recorded with
+  `task: transcription|live|wyoming`, `kind: speech`. **"Answering" means requests through this app** (its own
+  in-flight count): Home Assistant pointed straight at LM Studio's `:1234` is invisible here, and a `may_unload`
+  model it is using at that moment can still be unloaded. Nothing is decided when the policy is `off`, `worker` is `none`,
+  `may_unload` is empty, the domain shares no memory, the model is already resident, the worker publishes no size
+  for it, or its row is `present: false` (not installed); an unreachable LM Studio is logged once and never
+  guessed at. The decision waits at most ~2 s for the domain lock (a clean-up holds it across its LM Studio load,
+  up to 180 s): a held lock means no decision, never a delay for the job, the Live session or the voice command.
+- **What it frees is not reloaded by the app.** LM Studio's own JIT loads a chat model again on Home Assistant's
+  next request (so a normal HA chat comes back on its own); a model HA **loaded explicitly** stays unloaded until
+  HA loads it again. There is no reload call in this path.
+- A failure here never fails the transcription, the Live session or the utterance — the worker's own
+  `507 vram_insufficient` stays the honest answer.
 - **Worker fields it reads (additive, both workers, GS-2):** `/health` `models[].need_mb` (CUDA: weights + the
   CUDA context, the pre-flight's own figure; native: weights + 300 MB with `need_mb_estimated: true`) and
   `models[].last_load_ms` (the last load in this process, else `null`); the native `POST /unload` also answers

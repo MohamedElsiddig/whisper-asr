@@ -17,12 +17,24 @@ instance loaded by someone else is never evicted unless its model is on `gpu_sha
 never evicts what was loaded less than `gpu_share_min_resident_sec` ago (anti-thrash). One `asyncio.Lock` per
 domain covers decide → unload → wait for memory → load, never the whole task.
 
+`gpu_share_may_unload` also takes the single wildcard `"*"` — the owner's "I don't want to specify a model here …
+it should auto unload all": it expands to **every model LM Studio has loaded** in the snapshot the decision runs
+on (never in the saved list or the API answer, which stay `["*"]`), and the guards above still apply unchanged.
+
 `plan()` is a pure function (table-tested without I/O); `GpuShare` reads the snapshot, runs the plan, waits for
 the memory to come back, learns footprints and keeps the last 50 decisions in memory (no text content).
 
 `unload_whisper` is migrated, not dropped: true → always, false → off, unset → smart, once, on the first read.
 For one release both keys are written together, so `PUT /api/textmodel {unload_whisper}` and older builds keep
 working (`always` ⇄ true, `off` ⇄ false, `smart` ⇄ null).
+
+BUG-7 adds the speech side (`prepare_speech`): before a transcription loads its model, if the worker's own
+`need_mb` does not fit next to an LM Studio model (Home Assistant keeps a chat model resident and never unloads
+it), the idle instances the plan allows (ours first, then the `gpu_share_may_unload` ones) are unloaded by
+instance id — the same decision the clean-up path makes, with the LM Studio part only. The decision is bounded
+(never waits on a clean-up's 180 s load) and counts only the **weights** of the Whisper the worker swaps out
+itself, never its CUDA overhead. It does not reload what it freed: HA's next request lets LM Studio load the chat
+model again.
 """
 import asyncio
 import contextlib
@@ -46,9 +58,11 @@ DEFAULT_POLICY = "smart"
 MARGIN_DEFAULT_MB, MARGIN_MAX_MB = 600, 4096
 MIN_RESIDENT_DEFAULT_SEC, MIN_RESIDENT_MAX_SEC = 10, 120
 MAY_UNLOAD_MAX, MODEL_KEY_MAX = 50, 200
+WILDCARD = "*"                              # `gpu_share_may_unload: ["*"]` = every model LM Studio has loaded
 EVENTS_MAX = 50
 FOOTPRINTS_MAX = 20
 POLL_SEC, POLL_MAX_SEC = 0.5, 5.0
+SPEECH_LOCK_TIMEOUT_SEC = 2.0               # a speech decision never waits on a clean-up's load (LOAD_TIMEOUT 180 s)
 LEARN_MIN_LOAD_SEC = 3.0                    # nvidia-smi is cached 3 s in the worker: a faster load reads stale
 LEARN_MIN_SHARE = 0.7                       # a learned footprint is never below 70 % of the estimate          # after an unload: re-read free VRAM until the need fits (CUDA frees async)
 # Unified memory (a Mac): Metal's recommended working set is about 3/4 of RAM; `free_mem_mb()` is unreadable on
@@ -176,13 +190,44 @@ def _num(v) -> int | None:
 
 
 def whisper_mb(row: dict | None, kind: str | None) -> int | None:
-    """A Whisper model's footprint: the worker's own `need_mb` when it publishes it, else weights + overhead."""
+    """A Whisper model's footprint: the worker's own `need_mb` when it publishes it (0 included: Parakeet on the
+    CPU provider holds RAM, not VRAM), else weights + overhead."""
     row = row or {}
     need = _num(row.get("need_mb"))
-    if need:
+    if need is not None:
         return need
     size = _num(row.get("size_bytes"))
-    return int(size / 2**20) + WHISPER_OVERHEAD_MB.get(kind or "vram", 900) if size else None
+    return int(size / 2**20) + _overhead_mb(kind) if size else None
+
+
+def _overhead_mb(kind: str | None) -> int:
+    """The worker's own overhead on top of the weights: `worker/cuda/modelcache.py` `VRAM_OVERHEAD_MB` (900 MB of
+    CUDA context + ctranslate2 workspace) for a card, the native MLX worker's ~300 MB for unified memory."""
+    return WHISPER_OVERHEAD_MB.get(kind or "vram", WHISPER_OVERHEAD_MB["vram"])
+
+
+def whisper_weights_mb(mb: int | None, kind: str | None) -> int:
+    """The room a resident Whisper really gives back when the worker swaps it out for another model: its `need_mb`
+    minus the worker's overhead for that kind. The CUDA context stays in the process and is not returned to the
+    card (BUG-7 review W2: the bug's own numbers were 8,188 − 5,442 = 2,746 MB expected against 2,192 MB
+    measured), so counting `need_mb` as freed room makes a borderline speech job believe it fits and then 507."""
+    return max(0, mb - _overhead_mb(kind)) if mb else 0
+
+
+def expand_allow(allow, snap: MemorySnapshot) -> list[str]:
+    """The may-unload list as model keys for this snapshot: the wildcard `"*"` becomes every model LM Studio has
+    loaded right now (the owner's "it should auto unload all"), so the plan keeps working on concrete keys.
+
+    Only the "owner allows this model" question is widened — `_why_kept`'s guards (answering, claimed, recently
+    loaded) are asked first and are untouched. The saved list is never expanded (the API and the card show `["*"]`)."""
+    keys = [k for k in allow or () if isinstance(k, str) and k]
+    if WILDCARD not in keys:
+        return keys
+    out = [k for k in keys if k != WILDCARD]
+    for key in (inst.key for inst in snap.lm):
+        if key not in out:
+            out.append(key)
+    return out
 
 
 def _candidates(snap: MemorySnapshot, need: Need, allow: set[str]) -> list[tuple[Unload, object]]:
@@ -225,14 +270,19 @@ KEPT_OUTCOME = {"answering": "kept:answering", "not-allowed": "kept:not-allowed"
 
 
 def plan(snap: MemorySnapshot, need: Need, policy: str, *, allow=(), claims=(), now: float,
-         margin_mb: int = MARGIN_DEFAULT_MB, min_resident_sec: float = MIN_RESIDENT_DEFAULT_SEC) -> Plan:
+         margin_mb: int = MARGIN_DEFAULT_MB, min_resident_sec: float = MIN_RESIDENT_DEFAULT_SEC,
+         worker_frees_mb: int = 0) -> Plan:
     """What to unload before `need` runs. Pure: no I/O, no clock — every rule of §3.2–3.4 lives here.
 
     Text tasks free our Whisper first (cheapest to reload), then idle LM Studio instances we loaded, then idle
     allowlisted ones; speech tasks only the LM Studio part. Never evicted: an instance with a request in flight,
     a foreign instance whose model is not allowlisted, anything claimed, and (Smart only) anything loaded less
     than `min_resident_sec` ago. A task that still does not fit goes ahead anyway (`fits: False`): LM Studio
-    offloads to the CPU, and the worker's own 507 is the honest speech failure — never a guess here."""
+    offloads to the CPU, and the worker's own 507 is the honest speech failure — never a guess here.
+
+    `worker_frees_mb` is room the **worker itself** makes before it loads (BUG-7: the resident Whisper it swaps
+    out for the requested speech model), so a speech task does not evict an LM Studio model when that swap alone
+    is enough. Always 0 for a text task: there the plan frees Whisper itself."""
     allow, claims = set(allow or ()), set(claims or ())
     if policy == "off":
         return Plan([], None, "off", "GPU sharing is off")
@@ -253,7 +303,8 @@ def plan(snap: MemorySnapshot, need: Need, policy: str, *, allow=(), claims=(), 
         actions = [u for u in eligible if u.target == target]
         kept = [k for k in kept if k["target"] == target]
         freed = sum(u.mb or 0 for u in actions)
-        fits = (snap.free_mb + freed - margin_mb >= need.mb) if known and need.mb is not None else None
+        fits = (snap.free_mb + worker_frees_mb + freed - margin_mb >= need.mb) \
+            if known and need.mb is not None else None
         outcome = "freed" if actions else _kept_outcome(kept, "fit")
         return Plan(actions, fits, outcome, "Always swap", kept)
     # smart
@@ -264,7 +315,7 @@ def plan(snap: MemorySnapshot, need: Need, policy: str, *, allow=(), claims=(), 
             return Plan(actions, None, "unknown-memory", "free memory unknown — Smart frees only Whisper", kept)
         return Plan([], None, "unknown-memory",
                     "free memory unknown" if not known else f"the size of {need.model} is unknown", kept)
-    room = snap.free_mb - margin_mb
+    room = snap.free_mb + worker_frees_mb - margin_mb
     if room >= need.mb:
         return Plan([], True, "fit", f"{need.model} fits ({snap.free_mb} MB free, {need.mb} MB needed)")
     actions = []
@@ -336,6 +387,37 @@ def text_need(snap: MemorySnapshot, model: str, footprint: int | None = None) ->
     ctx = _num((row or {}).get("max_context_length"))
     mb = footprint if footprint else estimate_text_mb((row or {}).get("size_bytes"), ctx)
     return Need("text", model, mb)
+
+
+def speech_need(health: dict | None, model_id: str | None) -> Need | None:
+    """BUG-7: what a transcription needs on that worker, from the worker's own numbers.
+
+    `need_mb` of the model's row is the worker's own figure (CUDA: weights + the CUDA context; native: weights +
+    300 MB) — never a table here. `resident` when `/health` already lists the model as loaded (nothing to make
+    room for). None when the worker publishes no size for that id (a plain OpenAI-compatible server, or an id it
+    does not list), or the row is `present: false` (the worker cannot load it at all — its `need_mb` would be the
+    bare overhead, which reads as "it fits"). Nothing is decided then, and nothing is guessed.
+
+    Parakeet's `need_mb` is **audio-dependent** — 3,800 MB for a normal clip, 5,450 MB above 120 s on the CUDA
+    provider — and this app's model list is Whisper-only today, so an id that reaches here is a Whisper one; a
+    Parakeet id would be planned with its short-clip figure."""
+    if not model_id:
+        return None
+    h = health or {}
+    loaded = h.get("loaded_models")
+    resident = isinstance(loaded, list) and model_id in loaded
+    row = next((m for m in h.get("models") or [] if isinstance(m, dict) and m.get("id") == model_id), None)
+    kind = h.get("mem_kind")                       # the same guess build_snapshot makes, for the estimate's overhead
+    if kind not in ("vram", "unified"):
+        kind = "unified" if h.get("backend") == "mlx" else None
+    mb = whisper_mb(row, kind)
+    if resident:
+        return Need("speech", model_id, mb, resident=True)
+    if row is not None and row.get("present") is False:
+        return None                                # not installed: making room for it would be pointless
+    if mb is None:
+        return None
+    return Need("speech", model_id, mb)
 
 
 def build_snapshot(health: dict | None, rows: list[dict] | None, *, now: float, ours: set[str],
@@ -460,7 +542,10 @@ def event_line(event: dict) -> str | None:
     return {"kept:answering": "kept: LM Studio was answering",
             "kept:not-allowed": "kept: not on the may-unload list",
             "kept:worker-busy": "kept: Whisper was transcribing",
-            "didnt-fit": "didn't fit — ran partly on CPU"}.get(outcome)
+            # a text model that does not fit still runs (LM Studio offloads to the CPU); a speech model does not —
+            # the worker's own 507 is the honest answer (BUG-7)
+            "didnt-fit": "didn't fit — ran partly on CPU" if event.get("kind") != "speech"
+                         else "didn't fit — the speech model could not load"}.get(outcome)
 
 
 def _getaddrinfo(host: str) -> set[str]:
@@ -549,6 +634,11 @@ class GpuShare:
         # True -> the domain is treated as shared from now on; False -> never freed for a refused load again
         # (LM Studio is really elsewhere). In memory: a restart or a settings change forgets it.
         self._freed_helped: dict[str, bool] = {}
+        # BUG-7: domains whose LM Studio list failed, so a transcription's "nothing to free" is logged once, not
+        # on every job (a server that is off is not a decision, and it is never guessed at).
+        self._lm_failed: set[str] = set()
+        # The wildcard `"*"` in `gpu_share_may_unload`: named once per domain in the log, never per decision.
+        self._wildcard_said: set[str] = set()
 
     def attach(self, text_models) -> None:
         self.text_models = text_models
@@ -597,8 +687,18 @@ class GpuShare:
         return legacy_from_policy(self.policy())
 
     def may_unload(self) -> list[str]:
+        """The saved list, exactly as stored (the API and the card show it): exact model keys and/or the wildcard
+        `"*"`. The decision expands the wildcard against the snapshot it runs on (`expand_allow`), never here."""
         raw = self._read("gpu_share_may_unload", [])
         return [k for k in raw if isinstance(k, str) and k.strip()][:MAY_UNLOAD_MAX] if isinstance(raw, list) else []
+
+    def _note_wildcard(self, domain_key: str) -> None:
+        """Say once per domain that the wildcard is in effect — never list every model it expanded to."""
+        if domain_key in self._wildcard_said:
+            return
+        self._wildcard_said.add(domain_key)
+        log.info("gpu share: may_unload is \"*\" — any model LM Studio has loaded may be unloaded "
+                 "(answering, claimed or recently loaded ones are kept)")
 
     def _int_setting(self, key: str, default: int, hi: int) -> int:
         v = self._read(key, default)
@@ -630,6 +730,9 @@ class GpuShare:
             if not isinstance(keys, list) or len(keys) > MAY_UNLOAD_MAX or not all(
                     isinstance(k, str) and 0 < len(k.strip()) <= MODEL_KEY_MAX for k in keys):
                 raise GpuShareError(422, f"may_unload must be a list of at most {MAY_UNLOAD_MAX} model keys")
+            if any(WILDCARD in k and k.strip() != WILDCARD for k in keys):
+                raise GpuShareError(422, f'may_unload takes "{WILDCARD}" (any model) or exact model keys — '
+                                         "no other patterns")
             writes.append(("gpu_share_may_unload", list(dict.fromkeys(k.strip() for k in keys))))
         if fields.get("worker") is not None:
             w = fields["worker"]
@@ -806,9 +909,13 @@ class GpuShare:
             return None
         return h if isinstance(h, dict) else None
 
-    async def snapshot(self, domain: Domain, *, read_lm: bool = True) -> MemorySnapshot:
-        """A fresh picture: the worker's own `/health` (never the pool's cached probe) and LM Studio's list."""
-        health = await self._health(domain)
+    async def snapshot(self, domain: Domain, *, read_lm: bool = True, health=_ABSENT) -> MemorySnapshot:
+        """A fresh picture: the worker's own `/health` (never the pool's cached probe) and LM Studio's list.
+
+        `health` reuses a `/health` the caller already read (BUG-7 reads it once to know the need first); `_ABSENT`
+        reads it here."""
+        if health is _ABSENT:
+            health = await self._health(domain)
         rows, err = None, None
         if read_lm and domain.lm_base_url:
             try:
@@ -914,7 +1021,10 @@ class GpuShare:
             if pol == "smart" and snap.lm_rows is None:
                 # LM Studio did not answer its list: #54 will not load anything, so there is nothing to make room for
                 need = Need("text", model, None)
-            decided = plan(snap, need, pol, allow=self.may_unload() if allow is None else allow,
+            allow_raw = self.may_unload() if allow is None else allow
+            if WILDCARD in allow_raw:
+                self._note_wildcard(domain.key)
+            decided = plan(snap, need, pol, allow=expand_allow(allow_raw, snap),
                            claims=self.claims_for(domain.key), now=t0, margin_mb=self.margin_mb(),
                            min_resident_sec=self.min_resident_sec())
             actions = await self._execute(domain, decided.actions)
@@ -941,6 +1051,111 @@ class GpuShare:
             yield (token or {}).get("gpu")
         finally:
             await self.text_models.end_run(token)
+
+    # ------------------------------------------------------------ the decision for a speech task (BUG-7)
+    async def prepare_speech(self, *, worker_id: str | None, model_id: str | None, task: str = "transcription",
+                             audio_s: float | None = None, policy: str | None = None,
+                             allow: list[str] | None = None) -> dict | None:
+        """BUG-7: make room for a speech model **before** the worker loads it.
+
+        A transcription whose speech model does not fit on the card has nothing left to free on the worker's side
+        (it unloads its own Whisper and still answers 507) while an LM Studio model — the chat model Home Assistant
+        loaded through the proxy, which HA never unloads — holds the memory. So the speech side makes the same
+        decision the clean-up path makes, with the LM Studio part only: read the worker's `/health` once (its own
+        `need_mb` for this model and `vram_free_mb`), and when the model does not fit, unload the idle LM Studio
+        instances the plan allows — ours first, then the owner's `gpu_share_may_unload` models, by instance id,
+        never one that is answering or claimed — wait for the memory to come back, and record one event (`task`,
+        e.g. "transcription").
+
+        Additive and quiet: nothing happens when the policy is off, `gpu_share_worker` is `none`, nothing is on
+        the may-unload list (then no decision is made at all: never a guess about somebody else's model), the
+        model is already resident or fits (also after the worker's own swap), the worker publishes no size for
+        it, the domain shares no memory, or LM Studio does not answer its list (logged once, never guessed). The
+        happy path costs one `/health` read and, on a CUDA card, no LM Studio call at all (a unified-memory
+        budget needs LM Studio's list to be computed in the first place). Returns the event when one was
+        recorded, else None; a failure here never fails the transcription.
+
+        Bounded and never a reload: the decision waits at most `SPEECH_LOCK_TIMEOUT_SEC` for the domain lock (a
+        clean-up holds it across its LM Studio load, `LOAD_TIMEOUT` 180 s — a job never waits for that), and the
+        models it frees are not loaded back by us: LM Studio's own JIT loads a chat model again on Home
+        Assistant's next request, while a model HA loaded explicitly stays unloaded until HA loads it again.
+        """
+        try:
+            return await self._prepare_speech(worker_id=worker_id, model_id=model_id, task=task, audio_s=audio_s,
+                                              policy=policy, allow=allow)
+        except Exception:                    # a GPU-sharing decision is an improvement, never a reason to fail a job
+            log.warning("gpu share: could not make room for the speech model %s", model_id, exc_info=True)
+            return None
+
+    async def _prepare_speech(self, *, worker_id, model_id, task, audio_s, policy, allow) -> dict | None:
+        pol = self.policy(policy)
+        if pol == "off" or self.worker_setting() == "none":
+            return None
+        base_url = self._lm_base_url()
+        if not base_url:
+            return None
+        allow_keys = self.may_unload() if allow is None else [k for k in allow if isinstance(k, str) and k]
+        if not allow_keys:
+            return None                      # the owner allowlisted nothing: no decision, never a guess
+        await self.prime(worker_id, base_url)
+        domain = self.domain_for(worker_id, base_url)
+        if domain is None or not domain.shared or not domain.worker_id:
+            return None
+        lock = self._lock(domain.key)
+        try:
+            # Review W1: `prepare_text` holds this lock across LM Studio's load (LOAD_TIMEOUT, 180 s). A job or a
+            # Live session must never wait on a clean-up: a held lock means "no decision", never a delay.
+            await asyncio.wait_for(lock.acquire(), SPEECH_LOCK_TIMEOUT_SEC)
+        except TimeoutError:
+            log.info("gpu share: %s needs %s, but a clean-up holds the domain lock — making no room", task, model_id)
+            return None
+        try:
+            return await self._decide_speech(domain, model_id=model_id, task=task, audio_s=audio_s,
+                                             allow_keys=allow_keys, pol=pol)
+        finally:
+            lock.release()
+
+    async def _decide_speech(self, domain: Domain, *, model_id, task, audio_s, allow_keys, pol) -> dict | None:
+        """The decision itself, under the domain lock (review W1: bounded by the caller, never held across a load)."""
+        t0 = self.clock()
+        health = await self._health(domain)
+        need = speech_need(health, model_id)
+        if need is None:
+            return None                      # the worker publishes no size for this id: nothing is decided
+        margin = self.margin_mb()
+        snap = await self.snapshot(domain, read_lm=False, health=health)
+        if need.resident:
+            return None                      # already loaded: nothing to make room for
+        # The worker releases its own resident Whisper when it loads another model (BUG-7's evidence: it unloaded
+        # large-v3-turbo and only then answered 507 for large-v3), so that room counts first — its **weights**
+        # only: the CUDA context stays in the process and is not returned to the card (review W2).
+        swap = sum(whisper_weights_mb(w.mb, snap.kind) for w in snap.whisper if w.id != need.model)
+        if snap.free_mb is not None and snap.free_mb + swap - margin >= need.mb:
+            return None                      # it fits: no LM Studio call at all
+        snap = await self.snapshot(domain, read_lm=True, health=health)
+        if snap.lm_error is not None:
+            if domain.key not in self._lm_failed:
+                self._lm_failed.add(domain.key)
+                log.warning("gpu share: LM Studio did not answer its model list (%s: %s) — %s frees nothing",
+                            type(snap.lm_error).__name__, snap.lm_error, need.model)
+            return None
+        self._lm_failed.discard(domain.key)
+        allow = expand_allow(allow_keys, snap)
+        if not allow:
+            return None                      # the wildcard with nothing loaded: nothing to free, as an empty list
+        if WILDCARD in allow_keys:
+            self._note_wildcard(domain.key)
+        decided = plan(snap, need, pol, allow=allow, claims=self.claims_for(domain.key), now=t0,
+                       margin_mb=margin, min_resident_sec=self.min_resident_sec(), worker_frees_mb=swap)
+        actions = await self._execute(domain, decided.actions)
+        free_after = await self._wait_for_room(domain, snap, need, actions, margin, worker_frees_mb=swap)
+        event = self._event(task, domain, pol, need, snap, decided, actions, free_after)
+        event["sec"] = round(self.clock() - t0, 2)
+        self._record(event)
+        log.info("gpu share: %s needs %s on %s (%s MB free%s) → %s", task, need.model,
+                 domain.worker_name or domain.worker_id, snap.free_mb,
+                 f", {audio_s:.0f} s of audio" if audio_s else "", event["outcome"])
+        return event
 
     async def free_whisper_after_failed_load(self, cfg: dict, *, task: str, reason: str) -> dict | None:
         """BUG-2: LM Studio refused to load the text model (no room for its KV cache) — release Whisper on the
@@ -1025,9 +1240,11 @@ class GpuShare:
         return done
 
     async def _wait_for_room(self, domain: Domain, snap: MemorySnapshot, need: Need, done: list[dict],
-                             margin_mb: int = 0) -> int | None:
+                             margin_mb: int = 0, worker_frees_mb: int = 0) -> int | None:
         """CUDA frees VRAM asynchronously and `/health` caches nvidia-smi: re-read every 0.5 s (up to 5 s) until
-        the need fits. Unified memory is computed from the sizes, so it needs no wait."""
+        the need fits. Unified memory is computed from the sizes, so it needs no wait. `worker_frees_mb` is the
+        room the worker makes itself when it loads (BUG-7), counted in the condition so a transcription does not
+        wait for memory the worker will release."""
         freed = sum(a["freed_mb"] or 0 for a in done if a["ok"])
         if snap.free_mb is None:
             return None
@@ -1041,7 +1258,7 @@ class GpuShare:
             v = _num((h or {}).get("vram_free_mb"))
             if v is not None:
                 free = v
-            if free - margin_mb >= need.mb or self.clock() >= deadline:
+            if free + worker_frees_mb - margin_mb >= need.mb or self.clock() >= deadline:
                 return free
             await self.sleep(POLL_SEC)
 
@@ -1067,8 +1284,8 @@ class GpuShare:
         outcome = decided.outcome
         if actions and not any(a["ok"] for a in actions) and any(a.get("kept") == "worker-busy" for a in actions):
             outcome = "kept:worker-busy"
-        return {"at": now_iso(), "task": task, "domain": {"worker_id": domain.worker_id,
-                                                          "lm_host": netloc(domain.lm_base_url)},
+        return {"at": now_iso(), "task": task, "kind": need.kind,
+                "domain": {"worker_id": domain.worker_id, "lm_host": netloc(domain.lm_base_url)},
                 "policy": policy, "need": {"model": need.model, "mb": need.mb, "resident": need.resident},
                 "memory": snap.kind, "free_before_mb": snap.free_mb, "free_after_mb": free_after,
                 "actions": [{"target": a["target"], "model": a["model"], "name": a["name"], "who": a["who"],
@@ -1178,7 +1395,7 @@ class GpuShare:
             self._forget_seen(domain.key, "lm", instance_id)
         sec = round(self.clock() - t, 2)
         outcome = "forced" if busy else "freed"
-        event = {"at": now_iso(), "task": "manual",
+        event = {"at": now_iso(), "task": "manual", "kind": "text",
                  "domain": {"worker_id": domain.worker_id if domain else None, "lm_host": netloc(base_url)},
                  "policy": self.policy(), "need": {"model": key, "mb": None, "resident": True},
                  "memory": None, "free_before_mb": None, "free_after_mb": None,

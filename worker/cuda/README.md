@@ -381,6 +381,12 @@ Model cache lives in `./models` (3.1 GB, gitignored) so recreates don't re-downl
 - **Parakeet is English only.** `language=ar` (or any code but `en`/empty) and `task=translate` answer
   `400 language_unsupported` / `400 task_unsupported` on that model — by design, see "Parakeet (P11)" below.
   The app routes non-English audio to Whisper; this worker is the backstop.
+- **A dead CUDA context is not an OOM.** `RuntimeError: parallel_for failed: cudaErrorInvalidDevice: invalid
+  device ordinal` (raised from faster-whisper's `encode`) means the model's context is gone, not that the card
+  is full — freeing memory does not heal it. A transcription now drops that model, loads it again (a fresh
+  context) and retries **once**; a second failure is the same 500 as before, and a genuine `vram_insufficient`
+  is still 507. `/health`'s `context_recovery: {count, model, reason, at}` counts these: if the count keeps
+  rising, recreate the container.
 
 ## Parakeet (P11 S1a, built 2026-10-29)
 
@@ -497,8 +503,10 @@ ffmpeg -f s16le -ar 24000 -ac 1 -i out.pcm out.wav
   itself serialises on the TTS runtime's own lock, so a transcription is not queued behind a sentence.
 - **VRAM.** A load needs `3300 + 300` MB free. Short → the idle built-in text model is unloaded (as for a
   transcription); still short → 507. **Whisper is never evicted for speech.** The other way round, a
-  transcription's VRAM pre-flight may stop an **idle** TTS child after the text model (never one that is speaking).
-  An unreadable free figure does not block the load (the child, not the worker, would die).
+  transcription hands the card over itself: when it does not fit it stops the **idle** TTS child **first**
+  (the ~3 GB a reply leaves behind; the next `/tts/speak` loads it again), then the idle text model, and only
+  then answers 507. A sentence that is being spoken is never cut off. An unreadable free figure does not block
+  the load (the child, not the worker, would die).
 - **Clean-up model vs TTS (owner-policy default, change it if you disagree).** When `/text/generate` is short of
   VRAM, an **idle** TTS child is stopped so the clean-up model fits; a sentence that is being spoken is **never**
   cut off — the clean-up answers 507 instead. While the child runs, every 507 (text and Whisper) lists it in

@@ -12,6 +12,9 @@ call. The temp file is removed even when the request is cancelled mid-write (lis
 Engines share one small interface (`Engine.transcribe(EngineRequest) -> EngineResult`); Whisper is the only one
 in this stage (Parakeet / LFM3-Audio come later behind the same protocol).
 
+Before its one worker call the engine asks `gpu_share.prepare_speech` to make room (BUG-7): a Home Assistant
+chat model the listener's worker cannot fit next to is freed first, exactly as on the job and Live paths.
+
 Never logs the text, the prompt or a worker's error message.
 """
 import asyncio
@@ -161,12 +164,14 @@ def rms_seconds(a: np.ndarray) -> np.ndarray:
 class WhisperEngine:
     """Whisper on the app's workers (native MLX or the CUDA worker), one live call per utterance."""
 
-    def __init__(self, pool, settings_fn, vocabulary, tmp_dir: str, *, timeout_sec: float = ENGINE_TIMEOUT_SEC):
+    def __init__(self, pool, settings_fn, vocabulary, tmp_dir: str, *, timeout_sec: float = ENGINE_TIMEOUT_SEC,
+                 gpu_share=None):
         self.pool = pool                 # workers.WorkerPool
         self.settings_fn = settings_fn   # -> runtime settings (filler_filter, filler_call_rule)
         self.vocabulary = vocabulary     # vocabulary.Vocabulary | None
         self.tmp_dir = tmp_dir
         self.timeout_sec = timeout_sec
+        self.gpu_share = gpu_share       # BUG-7: the speech-side GPU decision (None in tests that do not need it)
 
     async def transcribe(self, req: EngineRequest) -> EngineResult:
         t0 = time.monotonic()
@@ -187,6 +192,9 @@ class WhisperEngine:
                     raise EngineError("error") from e
                 row, gate, fallback_from = await self._acquire(req.worker_id)
                 try:
+                    # BUG-7: a voice command is a third transcription path — the same speech-side decision
+                    # before this worker loads the model (Home Assistant keeps its chat model resident).
+                    await self._make_room(row, req, dur)
                     out = await self._call(row, path, req, prompt, dur)
                 finally:
                     gate.release()
@@ -265,6 +273,21 @@ class WhisperEngine:
         if req.vocabulary and self.vocabulary is not None:
             terms, budget = self.vocabulary.terms(), self.vocabulary.budget()
         return build_prompt("", terms, req.language, budget)[0]
+
+    async def _make_room(self, row, req: EngineRequest, dur: float) -> None:
+        """BUG-7: the speech-side GPU decision the job and Live paths make, before this worker loads the model.
+
+        Best effort, never a reason to fail the utterance: `prepare_speech` is bounded (`SPEECH_LOCK_TIMEOUT_SEC`,
+        so a clean-up's load never delays a voice command), only frees `may_unload` models by instance id, and
+        swallows its own failures; the guard here covers one injected by a caller or added later. The request's own
+        `timeout_sec` still bounds the whole utterance."""
+        if self.gpu_share is None:
+            return
+        try:
+            await self.gpu_share.prepare_speech(worker_id=row["id"], model_id=worker_id_for(row, req.model),
+                                                task="wyoming", audio_s=dur)
+        except Exception:
+            log.warning("wyoming: the speech-side decision failed — transcribing anyway", exc_info=True)
 
     async def _call(self, row, path: str, req: EngineRequest, prompt: str, dur: float) -> dict:
         """One worker call; the caller's deadline (`timeout_sec`) bounds it."""

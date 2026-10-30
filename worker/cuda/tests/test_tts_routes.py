@@ -37,7 +37,8 @@ from ttsfixtures import Capture, free_port, install, make_launcher
 TTS_ID = ttsmodels.DEFAULT_ID
 SENTINEL = "SENTINEL-tts-input-must-never-be-logged-41c9"
 OLD_HEALTH_KEYS = {"status", "backend", "model", "device", "compute_type", "loaded", "models", "loaded_models",
-                   "max_loaded", "idle_unload_min", "models_root", "download", "vram_free_mb", "text_model"}
+                   "max_loaded", "idle_unload_min", "models_root", "download", "vram_free_mb", "text_model",
+                   "context_recovery"}
 
 
 class TtsRouteTestBase(TextModelTestBase):

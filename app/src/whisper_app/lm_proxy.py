@@ -9,9 +9,23 @@ and counts its generation requests as "in flight" for Smart GPU sharing so the m
 unloaded mid-answer.
 
     ROUTES / classify   the allow table: always passed, behind "load and unload", everything else 404
+    Handover            DR-3: the two halves that hand the card between speech and chat (best effort)
     LmProxy             the raw ASGI app (one request = one upstream request, streamed byte for byte)
     ProxyServer         uvicorn.Server that never touches the process' signal handlers
     LmProxyManager      settings (DB), the key, start/stop/apply, state() and the self-test
+
+GPU handover (DR-3, docs/HANDOFF.md): on one 8 GB card the owner's pipeline is voice → STT → LLM answer → TTS →
+next voice, and the previous model must leave the card. The app frees LM Studio's model on the speech side
+(BUG-7); the proxy does the two chat-side halves, **both invisible to the caller** (the response bytes, headers
+and streaming are untouched, and on the happy path — the chat model is already resident, or it fits next to
+what is resident — nothing is unloaded):
+
+  before a generation request   LM Studio's own model does not fit next to the worker's resident speech model(s)
+                                → unload those (`POST /models/{id}/unload`), never while the worker is
+                                transcribing, never the TTS child (the worker handles its own)
+  after the answer completes    the request made LM Studio load the model (it was not resident before) → unload
+                                that instance by id; a model that was already loaded is left alone, and nothing
+                                is unloaded while another generation is in flight
 
 Request order: peer allowlist (before the body) -> caller key -> route -> body (JSON, size, time) -> busy -> LM
 Studio. The key comes before the route, so a caller without it learns nothing about the route table (no 404 vs 405,
@@ -47,8 +61,9 @@ import httpx
 import uvicorn
 
 from . import __version__
+from .gpu_share import MARGIN_DEFAULT_MB, estimate_text_mb
 from .ids import now_iso
-from .lmstudio import TOKEN_NEEDED, TOKEN_REFUSED, api_root, current_token, netloc
+from .lmstudio import TOKEN_NEEDED, TOKEN_REFUSED, api_root, current_token, loaded_instances, netloc
 from .wyoming_listeners import RESERVED_PORTS, ListenerInvalid, NetConfig, check_allow, default_gateway
 from .wyoming_server import RecentRing, _PeerLogLimiter, peer_allowed
 
@@ -88,6 +103,8 @@ JOB_RE = r"[A-Za-z0-9_-]{1,100}"
 ID_RE = r"[A-Za-z0-9._:@/-]{1,200}"
 USER_AGENT = f"whisper-asr-lmproxy/{__version__}"
 MODEL_MODES = ("passthrough", "fixed")
+HANDOVER_SEC = 2.0                 # one read of ours (the model list, the worker's /health): past it, forward as before
+HANDOVER_UNLOAD_SEC = 5.0          # one unload (the worker's or LM Studio's): a stuck one never holds the answer
 COUNTERS = ("requests", "denied", "unauthorized", "blocked", "busy", "mcp_removed", "upstream_errors")
 RECENT_KEYS = ("at", "peer", "route", "method", "model", "model_from", "stream", "status", "outcome",
                "first_byte_ms", "duration_ms", "bytes_in", "bytes_out", "mcp_removed")
@@ -128,6 +145,9 @@ ROUTES = (
     Route("unload", "POST", "/api/v1/models/unload", "native", "load"),
 )
 _COMPILED = tuple((r, r.regex) for r in ROUTES)
+# The proxy's own two calls for the GPU handover (never the caller's): the model list and one unload by instance id.
+_ROUTE_V1_MODELS = next(r for r in ROUTES if r.key == "v1_models")
+_ROUTE_UNLOAD = next(r for r in ROUTES if r.key == "unload")
 # Shown on the card (never matched: anything not in ROUTES is blocked anyway).
 BLOCKED = ("POST /api/v1/chat", "POST /api/v1/models/download", "POST /api/v0/chat/completions",
            "POST /api/v0/completions", "POST /api/v0/embeddings", "POST /v1/embeddings", "GET /v1/responses/{id}",
@@ -327,7 +347,8 @@ def new_key() -> str:
 # ---------------------------------------------------------------- settings
 SETTING_KEYS = {"enabled": "lm_proxy_enabled", "allow_mcp": "lm_proxy_allow_mcp", "allow_load": "lm_proxy_allow_load",
                 "model_mode": "lm_proxy_model_mode", "model": "lm_proxy_model", "allow": "lm_proxy_allow",
-                "allow_any": "lm_proxy_allow_any", "key_hash": "lm_proxy_key_hash", "key_hint": "lm_proxy_key_hint",
+                "allow_any": "lm_proxy_allow_any", "handover": "lm_proxy_handover",
+                "key_hash": "lm_proxy_key_hash", "key_hint": "lm_proxy_key_hint",
                 "key_created_at": "lm_proxy_key_created_at"}
 
 
@@ -336,6 +357,7 @@ class ProxySettings:
     enabled: bool = False
     allow_mcp: bool = False
     allow_load: bool = False
+    handover: bool = True          # DR-3: hand the card between speech and chat (default on)
     model_mode: str = "passthrough"
     model: str | None = None
     allow: list[str] = field(default_factory=list)
@@ -357,6 +379,11 @@ class ProxySettings:
             v = get(name, False)
             return v if isinstance(v, bool) else False
 
+        def on_flag(name):
+            """A switch that is on unless it was explicitly saved off (DR-3's handover)."""
+            v = get(name, True)
+            return v if isinstance(v, bool) else True
+
         def text(name):
             v = get(name)
             return v if isinstance(v, str) and v else None
@@ -369,6 +396,7 @@ class ProxySettings:
         except ListenerInvalid:
             allow = []
         return cls(enabled=flag("enabled"), allow_mcp=flag("allow_mcp"), allow_load=flag("allow_load"),
+                   handover=on_flag("handover"),
                    model_mode=mode if mode in MODEL_MODES else "passthrough",
                    model=model if model and MODEL_RE.match(model) else None, allow=allow,
                    allow_any=flag("allow_any"), key_hash=text("key_hash"), key_hint=text("key_hint"),
@@ -482,6 +510,94 @@ class _NoCookies(http.cookiejar.CookiePolicy):
         return False
 
 
+# ---------------------------------------------------------------- the GPU handover (DR-3)
+def _mb(v) -> int | None:
+    """A memory figure the worker or LM Studio published, or None when it published nothing usable."""
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
+
+
+def _lm_row(rows, model: str) -> dict | None:
+    """LM Studio's own row for `model` (`/api/v1/models` names it `key`; the OpenAI list names it `id`)."""
+    return next((r for r in rows or () if isinstance(r, dict) and (r.get("key") == model or r.get("id") == model)),
+                None)
+
+
+def resident_speech(health: dict | None) -> list[tuple[str, int | None]]:
+    """The worker's resident speech models as `(id, need_mb)` — what unloading them gives the card back.
+
+    Only models in `loaded_models` (the card's list) whose row is a Whisper engine: a row that names another
+    engine (Parakeet) is never touched here, and the TTS child is not in that list at all (the worker stops its
+    own). A worker that publishes no engine keeps the row: `loaded_models` only ever holds speech models, and
+    the worker's own 409 is the guard against unloading one mid-request."""
+    loaded = [m for m in (health or {}).get("loaded_models") or [] if isinstance(m, str) and m]
+    rows = {m["id"]: m for m in (health or {}).get("models") or []
+            if isinstance(m, dict) and isinstance(m.get("id"), str)}
+    out = []
+    for model_id in loaded:
+        row = rows.get(model_id) or {}
+        engine = row.get("engine")
+        if isinstance(engine, str) and engine and engine != "whisper":
+            continue
+        out.append((model_id, _mb(row.get("need_mb"))))
+    return out
+
+
+@dataclass
+class _Handover:
+    """What one generation request learned before it was forwarded."""
+
+    model: str
+    loaded_before: set[str]          # the model's LM Studio instances that were already resident
+    t0: float
+
+
+class Handover:
+    """DR-3's two halves as callables: the app wires the worker, tests fake it (no I/O here).
+
+    `health()` -> the worker's own `/health` (or None); `unload(model_id)` -> drop one resident speech model;
+    `in_use()` -> True while this app has a transcription or a live session on that worker; `shared()` -> False
+    when LM Studio and the worker are not on one machine (then nothing the proxy frees helps the worker's card).
+    """
+
+    def __init__(self, *, health: Callable, unload: Callable, in_use: Callable | None = None,
+                 shared: Callable | None = None, clock: Callable[[], float] = time.monotonic):
+        self.health, self.unload = health, unload
+        self.in_use = in_use or (lambda: False)
+        self.shared = shared or (lambda: True)
+        self.clock = clock
+
+    @classmethod
+    def from_gpu_share(cls, gpu, base_url_fn: Callable[[], str]) -> "Handover":
+        """The worker GPU sharing already knows (its memory domain), through its own store and pool — so the
+        proxy needs no wiring of its own. A domain that is not shared means LM Studio is on another machine:
+        there is no handover to make."""
+
+        def target():
+            domain = gpu.domain_for(None, base_url_fn() or None)
+            if domain is None or not domain.shared or not domain.worker_id:
+                return None, None
+            row = gpu.workers.row(domain.worker_id)
+            return (gpu.pool.client(row), domain) if row is not None else (None, None)
+
+        async def health():
+            client, _domain = target()
+            return await client.health() if client is not None else None
+
+        async def unload(model_id: str):
+            client, _domain = target()
+            fn = getattr(client, "unload_model", None)
+            if fn is None:
+                raise RuntimeError("this worker has no per-model unload")
+            await fn(model_id)
+
+        def in_use() -> bool:
+            _client, domain = target()
+            return bool(domain is not None and gpu.whisper_in_use(domain.worker_id))
+
+        return cls(health=health, unload=unload, in_use=in_use,
+                   shared=lambda: target()[1] is not None)
+
+
 # ---------------------------------------------------------------- the ASGI app
 class LmProxy:
     """The proxy as a raw ASGI app (no buffering, no framework). Ring and counters live here, so they survive a
@@ -491,9 +607,12 @@ class LmProxy:
     def __init__(self, *, settings_fn: Callable[[], ProxySettings], limits: ProxyLimits,
                  base_url_fn: Callable[[], str], in_flight: Callable | None = None,
                  extra_allowed_fn: Callable[[], list[str]] = lambda: [], transport=None,
+                 handover: "Handover | None" = None,
                  clock: Callable[[], float] = time.monotonic):
         self.settings_fn, self.limits, self.base_url_fn = settings_fn, limits, base_url_fn
         self.in_flight, self.extra_allowed_fn, self.transport, self.clock = in_flight, extra_allowed_fn, transport, clock
+        self.handover = handover          # DR-3: None = no worker to hand the card to (the proxy alone)
+        self._handover_tasks: set[asyncio.Task] = set()   # the release runs detached from a cancelled request
         self.ring = RecentRing(RECENT_MAX)
         self.counters = dict.fromkeys(COUNTERS, 0)
         self.active = 0
@@ -705,18 +824,163 @@ class LmProxy:
         # a request without `model` (LM Studio picks) is still counted, under "" (InFlight's own "no model" key)
         track = (self.in_flight(base, turn.model or "") if route.kind == "generation" and self.in_flight is not None
                  else contextlib.nullcontext())
-        with track:
-            resp = await self._open(route, url, hdrs, body, first_byte)
+        # DR-3 half 1, before anything is sent upstream: never raises, and nothing at all is read when the
+        # handover is off, the route is not a generation, or LM Studio already holds the model.
+        handed = await self._handover_before(cfg, turn) if route.kind == "generation" else None
+        answered = False
+        try:
+            with track:
+                resp = await self._open(route, url, hdrs, body, first_byte)
+                answered = True
+                try:
+                    if resp.status_code in (401, 403):
+                        self.counters["upstream_errors"] += 1
+                        raise _Refused(502, "lmstudio_auth", TOKEN_REFUSED if token else TOKEN_NEEDED)
+                    if 300 <= resp.status_code < 400:
+                        self.counters["upstream_errors"] += 1
+                        raise _Refused(502, "lmstudio_redirect")
+                    await self._stream(send, resp, turn, first_byte, idle, max_sec)
+                finally:
+                    await resp.aclose()
+        finally:
+            # DR-3 half 2: after the answer (or the caller leaving mid-stream) release what this request loaded.
+            # Outside the `track` hold and after the last chunk, so the answer is already on its way. A detached
+            # task, because `_forward` is cancelled the moment the caller disconnects — awaiting here would be
+            # cancelled with it and the model would stay resident (seen live 2026-10-30: `outcome=cancelled`).
+            if answered and handed is not None:
+                task = asyncio.create_task(self._handover_after(handed, cfg))
+                self._handover_tasks.add(task)
+                task.add_done_callback(self._handover_tasks.discard)
+
+    # --- DR-3: the GPU handover between a chat answer and the worker's speech model ---
+    async def _lm_call(self, route: Route, payload: dict | None = None) -> tuple[int, dict]:
+        """One small call of the proxy's own to LM Studio (its model list, an unload): the same upstream client,
+        token and headers as the forwarding path, never counted as an upstream error, never raising. `(0, {})`
+        means no answer at all."""
+        _base, url, token = self.upstream_target(route.pattern)
+        if not url:
+            return 0, {}
+        body = serialise_body(payload) if payload is not None else None
+        hdrs = upstream_headers(route, {}, token, allow_mcp=False, has_body=body is not None)
+        try:
+            resp = await self._open(route, url, hdrs, body, HANDOVER_SEC, count=False)
+        except _Refused:
+            return 0, {}
+        try:
+            if resp.status_code >= 300:
+                return resp.status_code, {}
+            async with asyncio.timeout(HANDOVER_SEC):
+                raw = await resp.aread()
+        except (TimeoutError, httpx.HTTPError):
+            return 0, {}
+        finally:
+            await resp.aclose()
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return resp.status_code, {}
+        return resp.status_code, data if isinstance(data, dict) else {}
+
+    async def _handover_before(self, cfg: ProxySettings, turn: _Turn) -> _Handover | None:
+        """DR-3 half 1: make room on the worker's card for the chat model that is about to answer.
+
+        Reads LM Studio's own list (the model's size and whether it is already resident). A resident model needs
+        no room — and must never be released afterwards — so that is the end of it; otherwise the worker's
+        `/health` says whether the chat model fits next to its resident speech model(s), and those are unloaded
+        when it does not. Every failure returns None and the request is forwarded exactly as before."""
+        if self.handover is None or not cfg.handover or not turn.model:
+            return None
+        try:
+            if not self.handover.shared():
+                return None                       # LM Studio on another machine: nothing here frees that card
+            status, data = await self._lm_call(_ROUTE_V1_MODELS)
+            if status != 200:
+                return None
+            row = _lm_row(data.get("models"), turn.model)
+            if row is None:
+                return None                       # LM Studio does not list it: no size to plan with
+            before = {i["id"] for i in loaded_instances(row)}
+            handed = _Handover(turn.model, before, self.clock())
+            if not before:
+                await self._free_speech(row, turn.model)
+            return handed
+        except Exception as e:                    # noqa: BLE001 - the answer is never lost to the handover
+            log.info("lmproxy handover: could not prepare the card (%s)", type(e).__name__)
+            return None
+
+    async def _free_speech(self, row: dict, model: str) -> None:
+        """DR-3 half 1: unload the worker's resident speech model(s) when the chat model does not fit next to
+        them. Never raises; never while the worker is transcribing (its own 409 is the last guard); the TTS child
+        is the worker's business, never ours."""
+        handover = self.handover
+        try:
+            async with asyncio.timeout(HANDOVER_SEC):
+                health = await handover.health()
+        except Exception as e:                    # noqa: BLE001 - best effort
+            log.info("lmproxy handover: the worker's /health did not answer (%s)", type(e).__name__)
+            return
+        if not isinstance(health, dict):
+            return
+        free = _mb(health.get("vram_free_mb"))
+        need = estimate_text_mb(row.get("size_bytes"), _mb(row.get("max_context_length")))
+        if free is None or need is None:
+            return                                # no numbers to decide with: LM Studio decides, as before
+        if free >= need + MARGIN_DEFAULT_MB:
+            return                                # it fits: no call, no unload (the happy path)
+        resident = resident_speech(health)
+        if not resident:
+            return
+        try:
+            busy = bool(handover.in_use()) or health.get("busy") is True or (_mb(health.get("queue")) or 0) > 0
+        except Exception:                         # noqa: BLE001 - unknown = assume it could be transcribing
+            busy = True
+        if busy:
+            log.info("lmproxy handover: kept speech for %s — the worker is transcribing", model)
+            return
+        freed = 0
+        for model_id, mb in resident:
             try:
-                if resp.status_code in (401, 403):
-                    self.counters["upstream_errors"] += 1
-                    raise _Refused(502, "lmstudio_auth", TOKEN_REFUSED if token else TOKEN_NEEDED)
-                if 300 <= resp.status_code < 400:
-                    self.counters["upstream_errors"] += 1
-                    raise _Refused(502, "lmstudio_redirect")
-                await self._stream(send, resp, turn, first_byte, idle, max_sec)
-            finally:
-                await resp.aclose()
+                async with asyncio.timeout(HANDOVER_UNLOAD_SEC):
+                    await handover.unload(model_id)
+            except Exception as e:                # noqa: BLE001 - one refusal does not stop the others
+                log.info("lmproxy handover: could not free speech %s (%s)", model_id, type(e).__name__)
+                continue
+            freed += mb or 0
+        log.info("lmproxy handover: freed %d speech model(s) for %s (%d MB free, %d MB needed, %d MB freed)",
+                 len(resident), model, free, need, freed)
+
+    async def _handover_after(self, handed: _Handover, cfg: ProxySettings) -> None:
+        """DR-3 half 2: release the LM Studio instance this request made LM Studio load, by instance id.
+
+        Only when the model was **not** resident before (the owner's own model, or one an earlier turn loaded, is
+        left alone), and never while another generation is in flight — that one may be using the very instance.
+        Every failure is logged once and swallowed: the answer is already delivered."""
+        if not cfg.handover or handed.loaded_before:
+            return
+        if self.active > 1:
+            log.info("lmproxy handover: kept %s — another generation is in flight", handed.model)
+            return
+        try:
+            status, data = await self._lm_call(_ROUTE_V1_MODELS)
+            if status != 200:
+                return
+            row = _lm_row(data.get("models"), handed.model)
+            if row is None:
+                return
+            released = []
+            for inst in loaded_instances(row):
+                if inst["id"] in handed.loaded_before:
+                    continue
+                unloaded, _body = await self._lm_call(_ROUTE_UNLOAD, {"instance_id": inst["id"]})
+                if 200 <= unloaded < 300:
+                    released.append(inst["id"])
+                else:
+                    log.info("lmproxy handover: LM Studio refused the unload of %s (%s)", handed.model, unloaded)
+            if released:
+                log.info("lmproxy handover: unloaded %s (%d instance(s)) after being loaded for %.1f s",
+                         handed.model, len(released), self.clock() - handed.t0)
+        except Exception as e:                    # noqa: BLE001 - never after the answer was sent
+            log.info("lmproxy handover: could not release %s (%s)", handed.model, type(e).__name__)
 
     async def _open(self, route: Route, url: str, hdrs: dict, body, first_byte: float, *,
                     count: bool = True) -> httpx.Response:
@@ -944,8 +1208,8 @@ class ProxyInvalid(ValueError):
         self.code, self.field, self.message = code, field, message
 
 
-PATCH_FIELDS = ("enabled", "allow_mcp", "allow_load", "model_mode", "model", "allow", "allow_any")
-BOOL_FIELDS = ("enabled", "allow_mcp", "allow_load", "allow_any")
+PATCH_FIELDS = ("enabled", "allow_mcp", "allow_load", "handover", "model_mode", "model", "allow", "allow_any")
+BOOL_FIELDS = ("enabled", "allow_mcp", "allow_load", "handover", "allow_any")
 
 
 class LmProxyManager:
@@ -955,12 +1219,16 @@ class LmProxyManager:
 
     def __init__(self, *, read_setting: Callable, write_setting: Callable, net: NetConfig, limits: ProxyLimits,
                  text_models, in_flight: Callable | None = None, platform: Callable[[], str | None] | None = None,
-                 gateway_fn: Callable[[], str | None] = default_gateway, transport=None):
+                 gateway_fn: Callable[[], str | None] = default_gateway, transport=None, gpu_share=None):
         self.read_setting, self.write_setting = read_setting, write_setting
         self.net, self.limits, self.text_models = net, limits, text_models
         self._platform, self.gateway_fn = platform, gateway_fn
+        # DR-3: the worker the handover talks to is the one GPU sharing already knows (its memory domain), so
+        # the proxy needs no plumbing of its own; without GPU sharing there is no worker and no handover.
+        gpu = gpu_share if gpu_share is not None else getattr(text_models, "gpu_share", None)
         self.proxy = LmProxy(settings_fn=self.settings, limits=limits, base_url_fn=self.base_url,
-                             in_flight=in_flight, extra_allowed_fn=self._extra_allowed, transport=transport)
+                             in_flight=in_flight, extra_allowed_fn=self._extra_allowed, transport=transport,
+                             handover=Handover.from_gpu_share(gpu, self.base_url) if gpu is not None else None)
         self._server: ProxyServer | None = None
         self._task: asyncio.Task | None = None
         self._sock: socket.socket | None = None
@@ -1211,6 +1479,7 @@ class LmProxyManager:
             "enabled": cfg.enabled, "state": self.state_name, "reason": self.reason, "port": self.limits.port,
             "bind": bind, "published": self.net.published, "url_hint": f"http://{bind}:{self.limits.port}/v1",
             "upstream": upstream, "allow_mcp": cfg.allow_mcp, "allow_load": cfg.allow_load,
+            "handover": cfg.handover,
             "model_mode": cfg.model_mode, "model": cfg.model, "allow": cfg.allow, "allow_any": cfg.allow_any,
             "key": {"set": cfg.key_hash is not None, "hint": cfg.key_hint, "created_at": cfg.key_created_at},
             "routes": {"always": [r.label for r in ROUTES if r.kind != "load"],
@@ -1243,4 +1512,4 @@ class LmProxyManager:
 __all__ = ["ROUTES", "BLOCKED", "Route", "Blocked", "classify", "path_ok", "filter_request_headers",
            "filter_response_headers", "upstream_headers", "strip_mcp", "rewrite_model", "server_root",
            "has_credentials", "parse_body", "serialise_body", "ProxySettings", "ProxyLimits", "LmProxy", "ProxyServer",
-           "LmProxyManager", "ProxyInvalid", "error_body", "key_hash"]
+           "LmProxyManager", "ProxyInvalid", "error_body", "key_hash", "Handover", "resident_speech"]

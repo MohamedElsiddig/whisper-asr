@@ -15,6 +15,32 @@
 
 ## Laptop results
 
+### DR-3 + BUG-7 shipped: the GPU pipeline hands the card over (2026-10-30 19:45 +04, app `dcf0ec4d418f`, worker `68a26efe2f0a`)
+Owner: *"i send a voice > transcription model loaded … > the text model responds > the TTS runs >> i send another voice >> the text model or the voice model (unload) > transcription model load"* — plus *"I don't want to specify a model … it should auto unload all the models loaded by the proxy"* and *"why cant you fix the proxy then?"*. Laptop took all of it (LOCKs announced in this file).
+
+**What changed (app):**
+- `gpu_share.py` — the speech-side decision (`prepare_speech`/`speech_need`), bounded (never waits on a clean-up's load), counting only the **weights** of the Whisper the worker swaps itself, wired into the **three** transcription paths: `/v1` + job runner, Live, and the **Wyoming listener** (`utterance.WhisperEngine`). `may_unload` now accepts **`"*"`** = any model LM Studio has loaded (expanded only at the decision; still never one that is answering/claimed/recent). `GET`/`PUT` keep the raw value.
+- `lm_proxy.py` — the proxy half: **before a chat** it frees the worker's resident speech model(s) when the chat model does not fit; **after the answer** it unloads **every instance that appeared because of the proxy's own traffic**, by `instance_id`, regardless of the allowlist, never a model that was already loaded. The release runs as a **detached task** — a client disconnect cancels the forwarding task, and awaiting the unload there lost it (found live: `outcome=cancelled`, model stayed resident).
+- `runner.py`, `live.py`, `services.py`, `utterance.py` — the wiring; `app/tests/test_gpu_share_speech.py` (35), `app/tests/test_lm_proxy_handover.py` (30), Wyoming + proxy API tests updated.
+
+**What changed (worker, `worker/cuda/`):** a **lost CUDA context** (`cudaErrorInvalidDevice: invalid device ordinal`, seen twice today after LM Studio filled the card) now drops and reloads the model once and retries the transcription, with `/health.context_recovery {count, model, reason, at}`; and a transcription that does not fit **stops the worker's own LFM3 TTS child** first (its in-flight guard respected), then the idle text model, then an honest 507.
+
+**Live proofs (app `dcf0ec4d418f`, worker `68a26efe2f0a`):**
+| case | result |
+|---|---|
+| Wyoming utterance with `qwen3.8-4b` resident | `gpu share: wyoming large-v3-turbo → freed (freed qwen3.8-4b · 3.9 GB · 0.5 s)` → transcript 64 chars, 1.5 s |
+| chat through the proxy, nothing loaded | 200 in 2.0 s → log `handover: unloaded qwen3.8-4b (1 instance(s)) after being loaded for 2.1 s`; LM Studio back to **0 loaded**, GPU 2,340 MiB |
+| LFM3 Arabic TTS then a voice utterance | TTS 200 (1.8 s, 46 KB PCM); voice transcript 64 chars in 0.38 s |
+| large-v3 with the TTS child resident | 200 in 1.5 s (both fit; the TTS-eviction branch is unit-tested only — it needs a card that is short by 3 GB, which the live runs did not hit) |
+Settings now: `may_unload: ["*"]`, `policy: always`, proxy `handover: true`, allowlists back to the owner's two machines.
+
+**For the Mac (fine-tune, all in files I LOCKed):**
+1. `lm_proxy.py` imports `MARGIN_DEFAULT_MB` and `estimate_text_mb` from `gpu_share.py` — renaming either breaks the import.
+2. The release-after-answer uses a blunt “another generation in flight” guard, not a per-instance refcount: sequential traffic (the owner's case) is correct; two HA backends answering **concurrently** with different models can keep one model resident until the next turn.
+3. A body with **no `model`** is skipped by the handover (no before/after record).
+4. Half 2 is still gated on `Handover.shared()` (same-machine); the new “the proxy owns what it loaded” rule does not need that gate.
+5. `"*"` is the owner's preferred setting; the dropdown still shows “None — only models this app loaded” for the foreign case.
+
 #### BUG-7 — second live run after a worker recreate (2026-10-30 18:25 +04, worker `2dc98b339183`)
 The owner's report ("when I talked while the model is loaded, it does not load") was **not** a GPU-sharing failure: the worker log ended in `RuntimeError: parallel_for failed: cudaErrorInvalidDevice: invalid device ordinal` — a **dead CUDA context**, so every transcription 500'd whatever the memory. Recreated the worker (fresh context) and found `gpu_share_may_unload` had become **empty** again (re-set to `["qwen3.8-4b"]`). Combined test then passed: `qwen3.8-4b` resident (5,556 MiB) → transcription through the app → **200 in 6.0 s**, log `gpu share: transcription large-v3 → freed (freed qwen3.8-4b · 3.9 GB · 0.4 s)`, GPU 4,004 MiB with large-v3 loaded.
 Added the `cudaErrorInvalidDevice` symptom + the recreate fix to `docs/LAPTOP-GUIDE.md` §7 so it is not mistaken for a VRAM problem again.

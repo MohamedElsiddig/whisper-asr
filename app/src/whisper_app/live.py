@@ -232,13 +232,15 @@ class LiveSession:
 
 
 class LiveManager:
-    def __init__(self, pool, tmp_dir: str, settings_fn, health, clock=time.monotonic, vocabulary=None):
+    def __init__(self, pool, tmp_dir: str, settings_fn, health, clock=time.monotonic, vocabulary=None,
+                 gpu_share=None):
         self.pool = pool                 # workers.WorkerPool
         self.tmp_dir = tmp_dir
         self.settings_fn = settings_fn   # -> runtime settings (filler rules, model_idle_unload_min)
         self.health = health             # HealthMonitor (idle setting of the default worker)
         self.clock = clock
         self.vocabulary = vocabulary     # vocabulary.Vocabulary | None (terms snapshotted per session)
+        self.gpu_share = gpu_share       # BUG-7: the speech-side GPU decision (None in tests that do not need it)
         self.sessions: dict[str, LiveSession] = {}
         self.rtt: dict[str, float] = {}  # model key -> smoothed seconds per window round trip (worker part)
 
@@ -304,6 +306,11 @@ class LiveManager:
         first_here = not self.active_on(row["id"])
         self.sessions[sid] = s
         if first_here:
+            if self.gpu_share is not None:
+                # BUG-7: the same speech-side decision before the first window loads this session's model — a
+                # chat model Home Assistant left resident would otherwise make that load fail.
+                await self.gpu_share.prepare_speech(worker_id=row["id"], model_id=worker_id_for(row, model),
+                                                    task="live")
             await self._warm(row["id"])
         log.info("live session %s on %s: %d channel(s), language %s, model %s", sid, row["name"], s.channels,
                  language, model)

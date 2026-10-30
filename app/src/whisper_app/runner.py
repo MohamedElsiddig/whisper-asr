@@ -60,6 +60,8 @@ class JobRunner:
         self.quiet_opts = quiet_opts or (lambda: boost.options({}))   # callable -> boost.options() dict
         self.store = store
         self.pool = pool                  # workers.WorkerPool
+        # BUG-7: the GPU-sharing base (Services sets it after both exist). None = no speech-side decision.
+        self.gpu_share = None
         self.broker = broker
         self.health = health
         self.tmp_dir = tmp_dir
@@ -391,6 +393,18 @@ class JobRunner:
                         g = gains.get(speaker or "mono", 0.0)
                         if g and m is None:
                             arr /= 10 ** (g / 20.0)
+            # BUG-7: this worker is about to load the speech model (detection, then the first chunk). If it does
+            # not fit next to an LM Studio model — Home Assistant keeps its chat model resident and never
+            # unloads it — free the LM Studio models the plan allows first (ours, then the owner's may-unload
+            # ones): the clean-up path's decision, on the speech side. Nothing happens when it fits, is
+            # resident, or nothing is allowlisted; `prepare_speech` already swallows its own failures, and this
+            # guard keeps a broken decision (or a future change to it) from failing the job either way.
+            if model and self.gpu_share is not None:
+                try:
+                    await self.gpu_share.prepare_speech(worker_id=wrow["id"], model_id=model, task="transcription",
+                                                        audio_s=row["audio_sec"])
+                except Exception:
+                    log.warning("gpu share: the speech-side decision failed — transcribing anyway", exc_info=True)
             r = self.store.row(job_id)
             lang_req = r["language_req"]
             # P8: every chunk goes out with the job's task ('transcribe', or 'translate' -> English).

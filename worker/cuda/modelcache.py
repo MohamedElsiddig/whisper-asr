@@ -152,6 +152,14 @@ class ModelCache:
         with self._meta:
             return self._load_ms.get(model_id)
 
+    def free_mb(self) -> int | None:
+        """Free VRAM in MB, or None when the card cannot be read.
+
+        Uses the same injectable seam as the pre-flight, so a caller can decide whether something else on the
+        card must step aside *before* asking for a load (the transcription path checks the TTS child this way).
+        """
+        return self._free_mb()
+
     def is_loaded(self, model_id: str) -> bool:
         """Resident either way: in VRAM or (Parakeet on the CPU) in RAM."""
         with self._meta:

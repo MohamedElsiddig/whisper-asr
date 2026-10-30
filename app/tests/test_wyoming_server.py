@@ -7,7 +7,9 @@ import json
 import logging
 import os
 import socket
+import time
 
+import httpx
 import numpy as np
 import pytest
 from wyoming.asr import Transcribe, Transcript
@@ -18,7 +20,10 @@ from wyoming.info import Describe, Info
 from wyoming.ping import Ping, Pong
 
 from conftest import FakeWorker
+from test_gpu_share import LM_URL
+from test_gpu_share_speech import CHAT, ChatAwareWorker, lm_with_chat
 from whisper_app.rules import ARABIC_LEAD_IN
+from whisper_app import gpu_share as gs
 from whisper_app import utterance
 from whisper_app import wyoming as wy
 from whisper_app.utterance import AudioFormat, EngineError, EngineResult, WhisperEngine, is_prompt_echo, to_mono16k
@@ -362,6 +367,64 @@ async def test_timeout_then_gate_released(wh, listen):
 
 async def test_engine_error_codes_and_messages_are_fixed():
     assert EngineError("busy").message and EngineError("nonsense").code == "error"
+
+
+# ---------------------------------------------------------------- BUG-7: the speech-side GPU decision
+# The third transcription path (owner's failing case, 30 Oct 18:26: HA "speech-to-text failed" while its chat model
+# held 5,442 MiB). The listener's utterance makes the same decision the job and Live paths make, before the worker
+# loads its model.
+async def test_an_utterance_frees_the_chat_model_before_the_worker_loads(make_harness, listen):
+    """With HA's chat model resident the listener's utterance unloads it by instance id (only because it is on
+    `gpu_share_may_unload`), then transcribes — the service's own engine carries the decision."""
+    lm = lm_with_chat()
+    h = await make_harness(worker=ChatAwareWorker(lm), text_transport=httpx.MockTransport(lm.handler))
+    h.worker.segments = list(SAY)
+    h.svc.db.set_setting("gpu_share_may_unload", [CHAT])
+    srv = await listen(h.svc.whisper_engine)
+    assert text_of(await one_request(srv.port, tone(1.0))) == "turn on the kitchen light"
+    assert lm.unloads() == ["chat-1"]
+    assert h.worker.transcribes == 1
+    ev = h.svc.gpu_share.events()[0]
+    assert (ev["task"], ev["kind"], ev["outcome"]) == ("wyoming", "speech", "freed")
+    assert ev["actions"][0]["model"] == CHAT
+
+
+async def test_an_utterance_without_an_allowlist_fails_like_today(make_harness, listen):
+    """No allowlist = nothing may be unloaded: no LM Studio call, no event, and the worker's own refusal surfaces
+    exactly as before (the listener answers its fixed `error`, HA says "speech-to-text failed")."""
+    lm = lm_with_chat()
+    h = await make_harness(worker=ChatAwareWorker(lm), text_transport=httpx.MockTransport(lm.handler))
+    h.worker.segments = list(SAY)
+    srv = await listen(h.svc.whisper_engine)
+    assert error_code(await one_request(srv.port, tone(1.0))) == "error"
+    assert lm.calls == [] and h.svc.gpu_share.events() == []
+
+
+async def test_a_failing_decision_never_fails_the_utterance(wh, listen, caplog):
+    """A GPU-sharing decision is an improvement: even if `prepare_speech` itself blew up, the voice command still
+    transcribes."""
+    async def boom(**kw):
+        raise RuntimeError("the decision exploded")
+
+    wh.svc.gpu_share.prepare_speech = boom
+    caplog.set_level(logging.WARNING, logger="whisper_app.utterance")
+    srv = await listen(wh.svc.whisper_engine)
+    assert text_of(await one_request(srv.port, tone(1.0))) == "turn on the kitchen light"
+    assert any("speech-side decision failed" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_held_domain_lock_never_delays_the_utterance(wh, listen, monkeypatch):
+    """W1 on this path too: a clean-up holding the domain lock (its LM Studio load, up to 180 s) must not delay a
+    voice command — the decision gives up and the utterance runs."""
+    monkeypatch.setattr(gs, "SPEECH_LOCK_TIMEOUT_SEC", 0.05)
+    wh.svc.db.set_setting("gpu_share_may_unload", ["qwen-4b"])
+    share = wh.svc.gpu_share
+    lock = share._lock(share.domain_for(None, LM_URL).key)           # noqa: SLF001 - what a clean-up holds
+    async with lock:
+        srv = await listen(wh.svc.whisper_engine)
+        t = time.monotonic()
+        assert text_of(await one_request(srv.port, tone(1.0))) == "turn on the kitchen light"
+        assert time.monotonic() - t < 2.0
 
 
 # ---------------------------------------------------------------- access and limits (fake engine)

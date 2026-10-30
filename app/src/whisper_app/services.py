@@ -152,6 +152,9 @@ class Services:
             whisper_unload=lambda: self.pool.default_client().unload(), http_transport=text_transport,
             gpu_share=self.gpu_share)
         self.gpu_share.attach(self.text_models)
+        # BUG-7: the transcription path makes the speech-side decision before the worker loads its model. Set
+        # here because the runner exists before the base does.
+        self.runner.gpu_share = self.gpu_share
         self.cleanup = CleanupService(self.db, self.store, self.text_models, self.runner.publish)
         self.store.cleanup = self.cleanup
         # P3.8 S6: saved line edits — the stored text, the search index, learning and the clean-up's stale mark.
@@ -164,7 +167,8 @@ class Services:
                                     publish=self.runner.publish, prompts=PromptStore(self.db),
                                     machine_label=self.health.machine_label,
                                     cleaned_segments=self.cleanup.segments)
-        self.live = LiveManager(self.pool, self.tmp, self.runtime_settings, self.health, vocabulary=self.vocabulary)
+        self.live = LiveManager(self.pool, self.tmp, self.runtime_settings, self.health, vocabulary=self.vocabulary,
+                                gpu_share=self.gpu_share)     # BUG-7: the speech-side decision for Live too
         # P3.8 S4: link import — yt-dlp runs in this container, then the file joins the normal queue.
         self.fetch = FetchManager(self.store, settings.sub("imports"), self.uploads, self.runtime_settings,
                                   self.runner.publish, self.import_fetched, max_concurrent=MAX_CONCURRENT)
@@ -190,7 +194,8 @@ class Services:
         # P10 MW2: Wyoming listeners for Home Assistant (one table for speech-to-text and text-to-speech).
         # Stage MT: Paradee (English, the tts-paradee companion) and LFM3-Audio (Arabic + English, a CUDA worker)
         # voices.
-        self.whisper_engine = WhisperEngine(self.pool, self.runtime_settings, self.vocabulary, self.tmp)
+        self.whisper_engine = WhisperEngine(self.pool, self.runtime_settings, self.vocabulary, self.tmp,
+                                            gpu_share=self.gpu_share)   # BUG-7: the speech-side decision too
         self.paradee = ParadeeEngine(settings.tts_paradee_url, transport=tts_transport)
         self.lfm3_factory = lambda worker_id: Lfm3Engine(self.pool, worker_id)
         self.tts_samples = SampleCache()

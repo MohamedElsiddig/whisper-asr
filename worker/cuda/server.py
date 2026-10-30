@@ -63,8 +63,10 @@ Text-to-speech (stage MT; LFM3-Audio on a supervised `llama-server` child, `ttsr
                                    (`X-Sample-Rate: 24000`); 413 / 422 / 409 model_missing / 507 / 502 / 504
 
 The TTS child holds `_model_lock` only while it is started (VRAM decision + load); speech serialises on its own
-lock. It never evicts Whisper; the idle text model steps aside for it, and a transcription's VRAM pre-flight
-may stop an idle TTS child after the text model. The input text is never logged.
+lock. It never evicts Whisper. A transcription hands the card over itself (owner pipeline, 2026-10-30): when it
+does not fit it stops the **idle TTS child first** (`_evict_tts_for_transcription_if_short` — the ~3 GB a reply
+leaves behind, and the next `/tts/speak` loads it again), then the idle text model, and only then answers 507;
+a sentence being spoken is never cut off. The input text is never logged.
 
 Dashboard surface:
   GET    /                          -> dashboard (static/index.html)
@@ -87,6 +89,13 @@ transcripts, picked per request by the `model` form field. Unknown names such as
 by the default (Hermes never sees an error); a known model whose files are missing is 404
 `model_not_installed`. Up to WHISPER_MAX_LOADED models stay in VRAM (LRU), each unloaded after
 WHISPER_IDLE_UNLOAD_MIN idle minutes.
+
+A model whose **CUDA context has died** is not a VRAM problem and does not heal by freeing memory: the live
+failure is `RuntimeError: parallel_for failed: cudaErrorInvalidDevice: invalid device ordinal` raised from
+faster-whisper's `encode`, and every later request fails the same way until the process restarts. A
+transcription that hits it drops that model, loads it again (a fresh context) and retries **once**; a second
+failure is answered as before (500), and a genuine `vram_insufficient` is still 507. `/health`'s
+`context_recovery` block counts these so a worker that keeps healing itself is visible.
 
 One GPU: every transcription serialises behind a single lock, and `queue` reports
 what is genuinely waiting rather than pretending concurrency.
@@ -552,6 +561,52 @@ def _evict_idle_tts_for_transcription() -> bool:
     return TTS_RUNTIME.evict_if_idle("a transcription needs the GPU")
 
 
+def _transcription_need_mb(model_id: str, audio_s: float | None) -> int:
+    """What this transcription still needs free — `ModelCache.acquire`'s own pre-flight figure.
+
+    A resident model already holds its weights (free VRAM excludes them), so only a long Parakeet clip's extra
+    peak is still to find; a model that is not resident needs its whole plan.
+    """
+    need = CACHE.need_mb(model_id, audio_s)
+    if CACHE.is_loaded(model_id):
+        return max(0, need - CACHE.need_mb(model_id))
+    return need
+
+
+def _evict_tts_for_transcription_if_short(model_id: str, audio_s: float | None) -> bool:
+    """Hand the card over from the TTS child to a transcription, but only when it is actually short.
+
+    The owner's pipeline — voice → STT → LLM answer → TTS → next voice — leaves the LFM3 child holding ~3 GB
+    after a reply, and the next dictation then has no room for Whisper (the 507 that reads as a broken voice
+    command). The child is the cheapest thing on the card to give up: the next `/tts/speak` loads it again.
+    Called by `_acquire` **before** the clean-up model is evicted and before the VRAM pre-flight, so the order
+    is TTS child → idle text model → (still short) the honest 507.
+
+    Caller holds `_model_lock`. Nothing happens when the card already has room (no `nvidia-smi` call at all
+    unless a child is running), and `evict_if_idle`'s own in-flight guard means a sentence being spoken is
+    never cut off. The one log line names the child and the VRAM it gave back; no transcript text is involved.
+    """
+    if models.runs_on_cpu(model_id):            # RAM, not the card: there is nothing to hand over
+        return False
+    holder = TTS_RUNTIME.tts_holder()           # {"name": "tts:<id>", "mb": <declared VRAM>} while it runs
+    if holder is None:                          # no child: the common case, and no GPU probe is paid
+        return False
+    need = _transcription_need_mb(model_id, audio_s)
+    if need <= 0:
+        return False
+    free = CACHE.free_mb()
+    if free is None or free >= need:            # unreadable card, or room already: the pre-flight decides
+        return False
+    if not TTS_RUNTIME.evict_if_idle("a transcription needs the GPU"):
+        return False                            # it is speaking: never cut a sentence off
+    after = CACHE.free_mb()
+    if after is None:
+        log.info("stopped %s for a transcription (freed ~%d MB)", holder["name"], holder["mb"])
+    else:
+        log.info("stopped %s for a transcription (freed %d MB)", holder["name"], max(0, after - free))
+    return True
+
+
 def _evict_siblings_for_transcription() -> bool:
     """The VRAM pre-flight's sibling chain: the built-in text model first, then an idle TTS child (stage MT).
 
@@ -619,6 +674,20 @@ _active: dict | None = None
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# CUDA-context recoveries (2026-10-30): a transcription found a dead context, dropped the model and loaded it
+# again. Read by `/health`, so a worker that keeps healing itself is visible instead of silently slow. Only a
+# transcription holding `_model_lock` writes it, and the reader takes one snapshot, so a rebind is enough — the
+# same contract as `_active`.
+_context_recoveries: dict = {"count": 0, "model": None, "reason": None, "at": None}
+
+
+def _note_context_recovery(model_id: str, reason: str) -> None:
+    """Record one recovery attempt (the retry's own failure still answers 500 and is logged as such)."""
+    global _context_recoveries
+    prev = _context_recoveries
+    _context_recoveries = {"count": prev["count"] + 1, "model": model_id, "reason": reason, "at": _now()}
 
 
 def _load_jobs() -> None:
@@ -954,19 +1023,25 @@ def _lock_for(model_id: str) -> threading.Lock:
 
 
 def _acquire(model_id: str, audio_s: float | None = None) -> tuple[object, bool]:
-    """The loaded model for a transcription, releasing the clean-up model first when it needs the card.
+    """The loaded model for a transcription, handing the card over from the other models first.
 
-    Caller holds `_lock_for(model_id)`. Proactive (the 2026-10-26 fix): the text model is evicted *before* the
-    VRAM pre-flight reads free memory, so a card whose clean-up model is resident is never told
-    `vram_insufficient` — the transcription fits because the sibling stepped aside. Defensive:
-    `ModelCache`'s pre-flight holds the same callback, so an entry point that forgot this call still cannot
-    OOM because of the sibling. A CPU model needs no VRAM at all, so it neither evicts the text model nor
-    reports an eviction. Returns `(model, evicted_text_model)`; the flag is per request and rides along in
-    the response. `audio_s` is the clip's length when it is known before the load (Parakeet long audio).
+    Caller holds `_lock_for(model_id)`. The order the owner asked for (2026-10-30):
+    **the TTS child first** (`_evict_tts_for_transcription_if_short`: ~3 GB left behind by a reply, and the
+    next `/tts/speak` loads it again — only when this transcription would not fit), then the clean-up model
+    (`_evict_text_for_transcription`, as today), then `ModelCache`'s VRAM pre-flight, which answers the honest
+    507 when the card is still short.
+
+    The text-model eviction stays **unconditional**: a resident clean-up model is never worth a `vram_insufficient`
+    (2026-10-26 owner bug) and its `evicted_text_model` flag rides along in the response. Defensive: `ModelCache`'s
+    pre-flight holds the same callback, so an entry point that forgot this call still cannot OOM because of the
+    sibling. A CPU model needs no VRAM at all, so it neither evicts anything nor reports an eviction. Returns
+    `(model, evicted_text_model)`; the flag is per request. `audio_s` is the clip's length when it is known
+    before the load (Parakeet long audio).
     """
     if models.runs_on_cpu(model_id):
         return CACHE.acquire(model_id), False
     before = TEXT_RUNTIME.evictions_for_transcription
+    _evict_tts_for_transcription_if_short(model_id, audio_s)
     _evict_text_for_transcription()
     model = CACHE.acquire(model_id, audio_s=audio_s)
     return model, TEXT_RUNTIME.evictions_for_transcription > before
@@ -974,6 +1049,68 @@ def _acquire(model_id: str, audio_s: float | None = None) -> tuple[object, bool]
 
 def _vram_insufficient(exc: VRAMInsufficient) -> JSONResponse:
     return JSONResponse(exc.payload(), status_code=507)
+
+
+# A CUDA context that has died (2026-10-30): the process still answers, but every transcription on that model
+# fails with `cudaErrorInvalidDevice: invalid device ordinal` (or ctranslate2's `CUDA failed with error …`), and
+# freeing memory does not heal it — only a fresh model/process does. These are the live failure's own words;
+# `VRAMInsufficient` never matches them, so a genuine 507 keeps its mapping.
+_DEAD_CONTEXT_MARKERS = ("cudaerrorinvaliddevice", "invalid device ordinal", "cuda failed with error")
+
+
+def _is_dead_cuda_context(exc: BaseException) -> bool:
+    """True when `exc` means the model's CUDA context is gone, not that the card is full."""
+    text = f"{type(exc).__name__}: {exc}".lower()
+    return any(marker in text for marker in _DEAD_CONTEXT_MARKERS)
+
+
+def _transcribe_call(wm, engine: str, path: str, language: str, task: str, temp_val, prompt: str):
+    """`wm.transcribe(...)` with this worker's decode settings: the one place the two engines differ.
+
+    Kept apart from `_infer` so the retry after a dead CUDA context repeats *exactly* the same call.
+    """
+    if engine == "parakeet":
+        # English only, no prompt, no translate: `_parakeet_refusal` has already answered 400 for anything
+        # else, and the engine swallows the kwargs it cannot use by design.
+        return wm.transcribe(path)
+    temp_kwargs = {"temperature": temp_val} if temp_val is not None else {}
+    return wm.transcribe(
+        path,
+        language=(language or None),
+        task=task,
+        beam_size=BEAM,
+        **temp_kwargs,
+        initial_prompt=(prompt or None),
+        vad_filter=VAD,
+        vad_parameters={"min_silence_duration_ms": 500},
+        condition_on_previous_text=False,
+        compression_ratio_threshold=2.4,
+        log_prob_threshold=-1.0,
+        no_speech_threshold=0.6,
+    )
+
+
+def _recover_dead_context(model_id: str, reason: str, audio_s: float | None,
+                          evicted_text: bool) -> tuple[object, bool] | None:
+    """Drop a model whose CUDA context died and load it again through the normal path, for one retry.
+
+    Caller holds `_lock_for(model_id)` (the same lock the transcription took) and has already dropped its own
+    reference to the dead model. Returns `(model, evicted_text_model)` for the retry, or **None** when this
+    process does not have that model resident — a model we did not load is never touched, and the caller
+    re-raises the original error.
+
+    `CACHE.unload` and `_acquire` are the helpers the request path already uses, and neither acquires a lock,
+    so this cannot deadlock: the reload goes through the VRAM pre-flight and publishes `_load_ms` /
+    `loaded_models` exactly as a first load does.
+    """
+    if not CACHE.is_loaded(model_id):
+        return None
+    log.warning("cuda context lost on %s (%s); dropping the model and loading it again for one retry",
+                model_id, reason)
+    CACHE.unload(model_id, "cuda context lost (invalid device ordinal)")
+    wm, evicted_again = _acquire(model_id, audio_s=audio_s)
+    _note_context_recovery(model_id, reason)
+    return wm, evicted_text or evicted_again
 
 
 # ---------------------------------------------------------------- formatting
@@ -1414,6 +1551,10 @@ def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_v
 
     Returns `(segments, info, elapsed_s, evicted_text_model)`; raises `VRAMInsufficient` (507),
     `models.NotInstalled` (404) and anything the loader/transcriber raises.
+
+    A transcription whose model's CUDA context has died is retried **once** after the model is dropped and
+    loaded again (`_recover_dead_context`); a second failure raises exactly what it raised, so the endpoint's
+    mapping (507 for a real `vram_insufficient`, 500 otherwise) is unchanged.
     """
     global _waiting
     engine = models.engine(served)
@@ -1443,27 +1584,25 @@ def _infer(served: str, path: str, language: str, task: str, prompt: str, temp_v
                     "t0": t0, "started_at": _now()}
             live = _in_flight(**meta)       # the dashboard shows "loading model" until segments arrive
             wm, evicted_text = _acquire(served, audio_s=audio_s)
-            if engine == "parakeet":
-                # English only, no prompt, no translate: `_parakeet_refusal` has already answered 400 for
-                # anything else, and the engine swallows the kwargs it cannot use by design.
-                segments_iter, info = wm.transcribe(path)
-            else:
-                temp_kwargs = {"temperature": temp_val} if temp_val is not None else {}
-                segments_iter, info = wm.transcribe(
-                    path,
-                    language=(language or None),
-                    task=kind,
-                    beam_size=BEAM,
-                    **temp_kwargs,
-                    initial_prompt=(prompt or None),
-                    vad_filter=VAD,
-                    vad_parameters={"min_silence_duration_ms": 500},
-                    condition_on_previous_text=False,
-                    compression_ratio_threshold=2.4,
-                    log_prob_threshold=-1.0,
-                    no_speech_threshold=0.6,
-                )
-            segments = list(_track(segments_iter, audio_s=info.duration, **meta))
+            for attempt in (0, 1):
+                try:
+                    segments_iter, info = _transcribe_call(
+                        wm, engine, path, language, kind, temp_val, prompt
+                    )
+                    segments = list(_track(segments_iter, audio_s=info.duration, **meta))
+                    break
+                except Exception as exc:  # noqa: BLE001 - anything that is not a dead context is re-raised
+                    # One retry per request: a dead context is not a VRAM problem, and it does not heal by
+                    # freeing memory — the model is dropped and loaded again so the retry gets a fresh one.
+                    if attempt or not _is_dead_cuda_context(exc):
+                        raise
+                    reason = f"{type(exc).__name__}: {exc}"[:300]
+                    live = _in_flight(**meta)     # the dashboard shows "loading model" through the reload
+                    wm = None                    # our own reference would keep the dead context's buffers alive
+                    recovered = _recover_dead_context(served, reason, audio_s, evicted_text)
+                    if recovered is None:         # a model this process did not load is never touched
+                        raise
+                    wm, evicted_text = recovered
             if CACHE.idle_unload_min == 0:
                 CACHE.unload(served, "idle_unload_min=0")
         elapsed = time.time() - t0
@@ -1611,6 +1750,10 @@ def health():
         "text_model": _text_model(),
         # stage MT: the TTS child (additive)
         "tts": _tts_health(),
+        # 2026-10-30 (additive): how many times a transcription found a dead CUDA context, dropped that model
+        # and loaded it again. A rising count means the card is being reset under us; it is not an error by
+        # itself (the request was retried and usually succeeded).
+        "context_recovery": dict(_context_recoveries),
     }
 
 
