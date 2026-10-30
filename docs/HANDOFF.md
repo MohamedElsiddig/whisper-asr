@@ -15,6 +15,26 @@
 
 ## Laptop results
 
+### L4 — verify RV-1 (MW1+MW2 Wyoming listeners) — PASSED (2026-10-30 09:20 +04, commit `<sha>`)
+Gate: "L4: live Home Assistant STT listeners (MW2): run qa/laptop/verify-mw2.sh … with the allowlist set to the HA Pi" (owner, 30 Oct) · Verifies: RV-1, laptop build · Live: app deployed with the Wyoming override, worker `b68905fefac7` untouched.
+
+`qa/laptop/verify-mw2.sh` (English command clip synthesized on the box, Arabic = the 5.6 s clip; no meeting audio): **every expected line PASS, `RESULT PASS`** — app port `9000 -> host 8010` unchanged, 10 `10310-10319` publishes, both listeners `listening`, `info` `['en']` / `['ar']` from the host, transcripts `chars=31 / 17` (`latency_ms 2050 / 1607`), `history rows=2 …=2`, throughput leaves QA jobs out (`qa_jobs=2 in_series=0`), `logs: done lines=2, texts checked=2, leaked=0`; trap removed its listeners and QA jobs (38 jobs before and after).
+
+**Left running for the owner's Home Assistant** (published on the laptop's LAN address only; `0.0.0.0:103xx` = none; worker still `0.0.0.0:9000`):
+| | `Assist EN` | `Assist AR` |
+|---|---|---|
+| port | **10310** | **10312** |
+| language / engine | `en` / whisper `turbo` | `ar` / whisper `large-v3` |
+| allowlist | the HA machine only (`allow_any: false`) | same |
+| `keep_in_history` | **false** (History is opt-in; decided by QA on the contract) | **false** |
+| state / info | `listening` / `['en']` | `listening` / `['ar']` |
+
+LAN proof with the real `wyoming 1.10.2` client from the host network: `info` + one transcript per port (31 / 17 chars); after a plain `docker restart` both rows come back `listening` with the allowlist intact, and a non-allowed peer is refused. Owner's step: **Settings → Devices & services → Add integration → Wyoming Protocol → `<laptop LAN>` port 10310, then 10312**, and pick them as the STT for the English and Arabic pipelines. If HA's address changes the allowlist must be patched, or the listener stays silent.
+
+Notes (not defects): the whole `10310-10319` range is published on the LAN and the unused ports refuse; **the console at `0.0.0.0:8010` still has no access password — any LAN peer can drive it** (pre-existing, now worth fixing); `verify-mw2.sh` needs `WYOMING_BIND` unset to reach `127.0.0.1` again.
+`.env` (gitignored, not committed) now carries `COMPOSE_FILE=docker-compose.yml:deploy/compose.wyoming.yml` and `WYOMING_BIND=<laptop LAN>`; undo = remove both lines and recreate the app.
+
+
 ### Deploy + translate re-test (BUG-1/2/3) — laptop (2026-10-30 08:55 +04)
 Gate: "Redeploy the laptop app … then make tts-up … Restart the host helper … Translate re-test (BUG-1/2/3 fixes)" (owner, 30 Oct).
 
@@ -2143,7 +2163,7 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
     taken away. **Laptop: stop any local, unpushed L4+ work** (old P10 build, L2b, #57 screens) now, do not push it,
     and tell the owner what is there (`git status`, `git stash list`) so the Mac can reuse anything useful.
   - Status lines: `Mac: P8 Mac G1-S2 DONE 4d40304 → next G1-S4; P10/P11 app side (MW1…) after the owner's go` ·
-    `Laptop: app 7b03c0b4 + Paradee TTS companion live; BUG-1/2 re-test PASSED (translate now goes to the text model); L4 (MW2) in progress; L1c done → next RV-MT (needs a GPU window), then RV-GS6/L10`.
+    `Laptop: app + Paradee TTS live; BUG-1/2 re-test PASSED; **L4 PASSED** with Assist EN :10310 + Assist AR :10312 on the LAN (allowlisted to HA) → next RV-MT (needs the owner's GPU window), then RV-GS6/L10`.
 - **This Mac (main session), updated 23 Oct:** **P8 Mac part only — the Swift `Whisper Dictate` menu-bar app** (`dictate/mac/`, `make dictate`, host-helper `dictate_start/stop`, Dictation switch on This machine). **On hold until the owner says start.** Plus Mac ops (pulls, deploys, data recovery). Does not touch P3.8 files. Also owns the real-Mac checks under **"For the Mac agent"** at the top of this file (the native worker's `text_model` block and `POST /text/context` have never run on a real Mac).
 - **P3.8 session (other agent, 23 Oct):** P3.8 S1–S7 (vocabulary, quiet speech, search, link import, Clean up + text model, line editing, semantic search). The P8 Linux part goes to whoever the owner assigns.
 - **Home laptop (Linux, RTX 4070), separate Claude session — historical (22 Oct; P7 is done, the current split is the
@@ -2246,7 +2266,7 @@ Rollback: `git checkout <previous sha>`, `docker compose up -d --build app`, `do
   GTK parity" (58c page, #62, #61b) + the 4 capture defects.
 (The Mac adds `RV-<n>` entries here, newest first, format in `docs/LAPTOP-GUIDE.md` section 5.)
 
-### RV-1 — MW1 + MW2 → laptop L4 — DRAFT (2026-10-30, commit <pending: fill in after QA + review + push>)
+### RV-1 — MW1 + MW2 → laptop L4 — **verified** (2026-10-30, commit <pending: fill in after QA + review + push>)
 What: Wyoming listeners managed by the app (`/api/wyoming`), published by `deploy/compose.wyoming.yml`, History for
 `keep_in_history`, Throughput exclusion. The Mac proved it with fakes (fake worker, `wyoming==1.10.2` client,
 127.0.0.1 listeners in a test range); not yet against a live CUDA worker or a LAN client.
