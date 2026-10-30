@@ -459,6 +459,9 @@ class TextModelService:
         self._whisper_released: dict[tuple, bool] = {}
         # GS-1: the claim each live scope holds on its LM Studio model (dropped with the last hold)
         self._claims: dict[tuple, tuple] = {}
+        # #61c delta W-b: bumped whenever update() drops the LM Studio probe cache; a probe that started before
+        # never writes its (stale) answer back
+        self._probe_gen = 0
         # #56n4: every LM Studio client (ours, GPU sharing's) reads the saved token through this one source
         set_token_source(self.token_for)
 
@@ -1285,6 +1288,7 @@ class TextModelService:
         if ((before.get("text_model_name") or "").strip(), before.get("text_model_source")) != (new["model"], new["source"]):
             # #61c: the cached LM Studio probe's residency is about the old choice — the next probe asks again
             self._cache = {k: v for k, v in self._cache.items() if k[0] != "lmstudio"}
+            self._probe_gen += 1              # W-b: and a probe still in flight never writes its answer back
         for k, v in stored.items():
             self.write_setting(k, v)
         for k, v in touched.items():
@@ -1296,6 +1300,7 @@ class TextModelService:
             self.write_setting(TOKEN_SETTING, token_write[0])
             # the cached probe answered with the old token: the next one must ask again
             self._cache = {k: v for k, v in self._cache.items() if k[0] != "lmstudio"}
+            self._probe_gen += 1      # a probe still waiting with the old token must not cache its answer
             log.info("text model: LM Studio token %s", "saved" if token_write[0] else "cleared")
         return self.state()
 
@@ -1754,6 +1759,7 @@ class TextModelService:
         hit = self._cache.get(key)
         if hit and not refresh and self.clock() - hit[0] < DETECT_TTL_SEC:
             return {**hit[1], "cached": True}
+        gen = self._probe_gen          # #61c W-b: the answer is cached only if no new choice came meanwhile
         headers = self._local_headers(source, base_url)
         try:
             async with httpx.AsyncClient(transport=self.http_transport,
@@ -1764,7 +1770,7 @@ class TextModelService:
                    "detail": f"No answer from {_netloc(base_url)} — is the local server on?",
                    "error": type(e).__name__, "base_url": base_url, "fetched_at": now_iso(),
                    "source_kind": "local", **self._residency_unknown(source, cfg["model"])}
-            self._cache[key] = (self.clock(), out)
+            self._store_probe(key, out, gen)
             return out
         if source == "lmstudio" and r.status_code in (401, 403):
             # #56n4: LM Studio is up but wants a token, or refused ours. The card turns the token field red.
@@ -1773,7 +1779,7 @@ class TextModelService:
                    "detail": TOKEN_REFUSED if saved else TOKEN_NEEDED, "auth": "refused" if saved else "required",
                    "base_url": base_url, "fetched_at": now_iso(), "source_kind": "local",
                    **self._residency_unknown(source, cfg["model"])}
-            self._cache[key] = (self.clock(), out)
+            self._store_probe(key, out, gen)
             return out
         if r.status_code >= 400:
             # A server that answers at its root but not at /v1/models is up, just not where we call it (a wrong
@@ -1790,7 +1796,7 @@ class TextModelService:
                        "detail": f"{_netloc(base_url)} answered {r.status_code}", "base_url": base_url,
                        "fetched_at": now_iso(), "source_kind": "local",
                        **self._residency_unknown(source, cfg["model"])}
-            self._cache[key] = (self.clock(), out)
+            self._store_probe(key, out, gen)
             return out
         try:
             models = _models_from_payload(r.json())
@@ -1805,8 +1811,14 @@ class TextModelService:
             # #61c: the same one read also completes every row (size, loaded, context) — no second request
             out["residency"], rows = await self._lmstudio(base_url).residency_with_rows(cfg["model"] or None)
             _merge_lmstudio_rows(models, rows)
-        self._cache[key] = (self.clock(), out)
+        self._store_probe(key, out, gen)
         return out
+
+    def _store_probe(self, key: tuple, out: dict, gen: int) -> None:
+        """#61c W-b: cache a local probe's answer — unless update() saved a new choice while it was in flight (its
+        residency would be about the old model; the next probe asks again)."""
+        if gen == self._probe_gen:
+            self._cache[key] = (self.clock(), out)
 
     def _residency_unknown(self, source: str, model: str | None) -> dict:
         """#54: the probe's `residency` when the server could not be asked at all (`null`s, never a guess) — and

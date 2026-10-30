@@ -333,6 +333,27 @@ struct TextModelPickerContentTests {
         if case .refused = m.textModelPhase { Issue.record("not a refusal") }
     }
 
+    /// Delta W-c: a failed list stays failed on plain polls (no "Looking for models…" flash every 10 s); only the
+    /// menu opening or Refresh List shows loading; a poll never starts a second read while one is running.
+    @Test func aFailedListStaysFailedOnPollsAndPollsNeverOverlap() async throws {
+        let (app, m, l, _) = try await rig { $0.textModelLists = [:] }     // the list route answers 404
+        defer { app.stop() }
+        await l.list("lmstudio")?.value
+        #expect(m.textModelLists["lmstudio"] == .failed("the app answered HTTP 404"))
+        let poll = l.list("lmstudio")
+        #expect(m.textModelLists["lmstudio"] == .failed("the app answered HTTP 404"), "a poll keeps the failed line")
+        #expect(l.list("lmstudio") == nil, "a second poll while the first is still running is not started")
+        await poll?.value
+        #expect(app.requests(path: "/api/textmodel/models").count == 2)
+        let open = l.menuOpened()
+        #expect(m.textModelLists["lmstudio"]?.isLoading == true, "the menu opening shows loading")
+        await open?.value
+        let refresh = l.list("lmstudio", refresh: true)
+        #expect(m.textModelLists["lmstudio"]?.isLoading == true, "Refresh List shows loading")
+        await refresh?.value
+        #expect(m.textModelLists["lmstudio"] == .failed("the app answered HTTP 404"))
+    }
+
     @Test func aSlowListAnswerForAnOlderAskIsDropped() async throws {
         let (app, m, l, _) = try await rig { $0.textModelListDelay = 0.2 }
         defer { app.stop() }

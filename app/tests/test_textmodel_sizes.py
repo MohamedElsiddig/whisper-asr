@@ -110,3 +110,36 @@ async def test_a_new_choice_drops_the_cached_lmstudio_probe(tmp_path):
     out = await svc.probe("lmstudio")
     assert out["cached"] is False and out["residency"] == {"supported": True, "loaded": False, "model": "lfm3-1.7b"}
     db.close()
+
+
+async def test_a_probe_in_flight_when_the_choice_changes_is_not_cached(tmp_path):
+    """Delta W-b: update() drops the cache while a probe is waiting on LM Studio; that probe answers its caller but
+    never writes its stale residency back, so the next (non-refresh) probe asks again about the new model."""
+    import asyncio
+
+    release = asyncio.Event()
+    calls = []
+
+    async def handler(request):
+        path = request.url.path
+        calls.append(path)
+        if path.endswith("/api/v1/models"):
+            if not release.is_set():
+                await release.wait()
+            return httpx.Response(200, json={"models": ROWS})
+        return httpx.Response(200, json={"data": [{"id": r["key"]} for r in ROWS]})
+
+    svc, _s, _store, db = service(tmp_path, settings=FakeSettings(text_model_name="gemma-4-26b-a4b-qat"),
+                                  transport=httpx.MockTransport(handler))
+    first = asyncio.create_task(svc.probe("lmstudio"))
+    while not any(c.endswith("/api/v1/models") for c in calls):
+        await asyncio.sleep(0)
+    svc.update({"source": "lmstudio", "model": "lfm3-1.7b"})        # the Mac pop-up's PUT, mid-probe
+    release.set()
+    old = await first
+    assert old["residency"]["model"] == "gemma-4-26b-a4b-qat"     # its own caller still gets an answer
+    again = await svc.probe("lmstudio")
+    assert again["cached"] is False, "the stale answer was not cached"
+    assert again["residency"] == {"supported": True, "loaded": False, "model": "lfm3-1.7b"}
+    assert (await svc.probe("lmstudio"))["cached"] is True, "a probe that started after the change is cached"
+    db.close()

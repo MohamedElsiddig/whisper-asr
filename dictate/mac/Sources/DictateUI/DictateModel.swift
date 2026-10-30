@@ -356,6 +356,8 @@ public enum CleanupInfoRefresh {
     private let log: @MainActor (String) -> Void
     private let after: After
     private var listGen: [String: Int] = [:]
+    /// Delta W-c: the generation of the list read still running per source (a plain poll never starts a second).
+    private var listRunning: [String: Int] = [:]
     private var savedTicket = 0
 
     public init(model: DictateModel, client: @escaping @MainActor () -> AppClient?,
@@ -412,23 +414,31 @@ public enum CleanupInfoRefresh {
 
     /// Ask one local source's list (the app's detection). Only the latest answer per source is kept.
     @discardableResult
-    public func list(_ source: String, refresh: Bool = false) -> Task<Void, Never>? {
+    /// `refresh` = Refresh List (skips the app's cache), `showLoading` = the menu just opened. A plain poll (both
+    /// false) keeps what is on screen — the list, or a `.failed` line — and never starts while a read for that source
+    /// is still running (review W2 / delta W-c).
+    public func list(_ source: String, refresh: Bool = false, showLoading: Bool = false) -> Task<Void, Never>? {
         guard let model, let client = client() else { return nil }
+        let plain = !refresh && !showLoading
+        if plain, listRunning[source] != nil { return nil }
         let gen = (listGen[source] ?? 0) + 1
         listGen[source] = gen
-        // Review W2: a plain re-ask keeps the list it has on screen (no spinner flash, no menu rebuild); only a
-        // first ask or Refresh List shows "loading".
-        let previous = model.textModelLists[source]?.probe
-        if refresh || previous == nil { model.textModelLists[source] = .loading(previous: previous) }
+        listRunning[source] = gen
+        let current = model.textModelLists[source]
+        if !plain || current == nil { model.textModelLists[source] = .loading(previous: current?.probe) }
         return Task { [weak self] in
             let answer = await client.textModelList(source: source, refresh: refresh)
-            guard let self, let model = self.model, self.listGen[source] == gen else { return }
+            guard let self else { return }
+            if self.listRunning[source] == gen { self.listRunning[source] = nil }
+            guard let model = self.model, self.listGen[source] == gen else { return }
+            let now: TextModelListState
             switch answer {
-            case let .probe(p): if model.textModelLists[source] != .ready(p) { model.textModelLists[source] = .ready(p) }
+            case let .probe(p): now = .ready(p)
             case let .failed(why):
-                model.textModelLists[source] = .failed(why)
+                now = .failed(why)
                 self.log("settings: the \(source) model list could not be read (\(why))")
             }
+            if model.textModelLists[source] != now { model.textModelLists[source] = now }
         }
     }
 
@@ -436,7 +446,7 @@ public enum CleanupInfoRefresh {
     @discardableResult
     public func menuOpened() -> Task<Void, Never>? {
         menuOpen = true
-        let a = list("lmstudio"), b = list("ollama")
+        let a = list("lmstudio", showLoading: true), b = list("ollama", showLoading: true)
         return Task { await a?.value; await b?.value }
     }
 

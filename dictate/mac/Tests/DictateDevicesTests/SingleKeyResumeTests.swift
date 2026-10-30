@@ -90,6 +90,37 @@ extension SingleKeyHotKeyTests {
         _ = r.take.cancel()
     }
 
+    /// Delta W-a: the key went down → up while asleep / locked (key-up lost) and it owned a Hold take: the resume
+    /// ends that take instead of letting it record on.
+    @Test(arguments: ["wake", "unlock", "session"]) func aLostReleaseEndsTheHoldTakeOnResume(_ what: String) throws {
+        let r = try rig(mode: .hold)
+        defer { done(r) }
+        r.tap.down(.rightMeta, at: 1)
+        r.timers.fireAll()
+        #expect(r.take.phase == .listening && r.hk.singleHoldTake == .dictate)
+        r.hk.currentFlags = { 0 }                       // released while the tap saw nothing
+        switch what {
+        case "wake": r.workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
+        case "session": r.workspace.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        default: r.distributed.post(name: SystemInterruptions.screenUnlocked, object: nil)
+        }
+        #expect(r.take.phase != .listening && r.hk.singleHoldTake == nil, "\(what): \(r.take.phase.name)")
+        #expect(r.hk.detectors[.dictate]?.down == false)
+    }
+
+    /// W-a: the same for a Hold start still waiting for its 0.25 s — it never opens the microphone.
+    @Test func aLostReleaseCancelsAPendingHoldStart() throws {
+        let r = try rig(mode: .hold)
+        defer { done(r) }
+        r.tap.down(.rightMeta, at: 1)
+        #expect(r.hk.pendingHold == .dictate)
+        r.hk.currentFlags = { 0 }
+        r.distributed.post(name: SystemInterruptions.screenUnlocked, object: nil)
+        #expect(r.hk.pendingHold == nil)
+        r.timers.fireAll()
+        #expect(r.take.phase == .idle && r.take.history.isEmpty)
+    }
+
     @Test func chordsOnlyIgnoreTheResume() throws {
         let r = try rig(dictate: Chord.defaultDictate)
         defer { done(r) }

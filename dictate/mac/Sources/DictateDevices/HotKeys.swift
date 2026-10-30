@@ -396,9 +396,13 @@ public struct ChordStatus: Equatable, Sendable {
         var fixed: [String] = []
         for m in [TakeMode.dictate, .translate] {
             guard var d = detectors[m], d.down != d.isDown(flags) else { continue }
+            let released = d.down && !d.isDown(flags)
             d.seed(flags)
             detectors[m] = d
             fixed.append(m.rawValue)
+            // delta W-a: the key-up was lost while this key owned a Hold take (or its 0.25 s start): end it like
+            // the interruption reset does, so a Hold take can't keep recording
+            if released, singleHoldTake == m || pendingHold == m { resetSingle(why) }
         }
         if !fixed.isEmpty { note("re-seeded \(fixed.joined(separator: " + ")) (\(why))") }
     }
