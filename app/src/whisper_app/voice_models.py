@@ -4,11 +4,15 @@
 paradee-8m-v1.2   runs in the app's companion container (CPU). The app downloads the two pinned files from Hugging
                   Face into the `tts-models` volume (/tts-models), checks size + sha256 while writing, writes the
                   verified marker last, then asks the companion to `/load` them.
-lfm3-audio-2b-q8  runs on a CUDA worker (GPU). Download, cancel and delete are the worker's own `/tts/*` routes,
-                  proxied through its worker client; a worker without them (the Mac's native one, an old CUDA
-                  image) is `not_supported` ("update the worker").
+lfm3-audio-2b-q8  runs on a CUDA worker (GPU); Arabic and (DR-1) English voices. Download, cancel and delete
+                  are the worker's own `/tts/*` routes, proxied through its worker client; a worker without them
+                  (the Mac's native one, an old CUDA image) is `not_supported` ("update the worker").
 
 `used_by` = the text-to-speech listeners whose model is the row's id. Never logs spoken text (there is none here).
+
+Owner rule (30 Oct): no voice model is ever downloaded unless the owner asks — only `VoiceModels.download` (POST
+…/download) starts one. Rows, engine state, startup, listeners, presets, Tests, samples and speech never do
+(app/tests/test_tts_no_auto_download.py).
 """
 import asyncio
 import hashlib
@@ -78,7 +82,7 @@ REGISTRY: dict[str, VoiceModel] = {
                          "a6989796692ac173597e15d405c971989202d5c73cfad65f22e90bd7b6c97da1"),
                VoiceFile("config.json", 1827, "002535cf8dd08a434cdddb13372da8a7b4844152bdf9b5b4e7342e12ec30bcfb"))),
     LFM3_ID: VoiceModel(
-        id=LFM3_ID, engine="lfm3", label="LFM3-Audio 2B", languages=("ar",), runs_on="gpu", location="worker",
+        id=LFM3_ID, engine="lfm3", label="LFM3-Audio 2B", languages=("ar", "en"), runs_on="gpu", location="worker",
         licence="LFM Open License v1.0", licence_url="https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF",
         repo="LiquidAI/LFM3-Audio-2B-GGUF", revision="02355c1a141e464a064f2ab2c276638dbcb7f38a", vram_mb=3300),
 }
@@ -589,8 +593,11 @@ class SampleCache:
             del self._items[k]
 
 
-def sample_text(model: VoiceModel) -> str:
-    return SAMPLE.get(model.languages[0], SAMPLE["en"])
+def sample_text(model: VoiceModel, voice=None) -> str:
+    """The fixed sample sentence in the voice's language (DR-1: an LFM3 English voice speaks the English one), else
+    in the model's first language."""
+    lang = voice.languages[0] if voice is not None and voice.languages else model.languages[0]
+    return SAMPLE.get(lang, SAMPLE["en"])
 
 
 __all__ = ["REGISTRY", "ENGINE_MODEL", "VoiceModel", "VoiceFile", "VoiceDownloader", "VoiceModels", "VoiceError",

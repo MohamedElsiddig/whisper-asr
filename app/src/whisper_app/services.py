@@ -188,7 +188,8 @@ class Services:
                                     cleanup=self.cleanup, runner=self.runner, fetch=self.fetch,
                                     health=self.health)
         # P10 MW2: Wyoming listeners for Home Assistant (one table for speech-to-text and text-to-speech).
-        # Stage MT: Paradee (English, the tts-paradee companion) and LFM3-Audio (Arabic, a CUDA worker) voices.
+        # Stage MT: Paradee (English, the tts-paradee companion) and LFM3-Audio (Arabic + English, a CUDA worker)
+        # voices.
         self.whisper_engine = WhisperEngine(self.pool, self.runtime_settings, self.vocabulary, self.tmp)
         self.paradee = ParadeeEngine(settings.tts_paradee_url, transport=tts_transport)
         self.lfm3_factory = lambda worker_id: Lfm3Engine(self.pool, worker_id)

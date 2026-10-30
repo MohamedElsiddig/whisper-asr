@@ -148,6 +148,19 @@ def split_parts(text: str, max_chars: int, max_parts: int = MAX_PARTS) -> list[s
 
 
 # ---------------------------------------------------------------- voices
+def voices_for(voices, language: str | None) -> list[TtsVoice]:
+    """The voices that speak `language` (DR-1: LFM3 has English and Arabic ones; a listener speaks one language).
+    No language, or none tagged with it -> every voice, so a listener never ends up with nothing to offer."""
+    match = [v for v in voices if language in v.languages]
+    return match if match else list(voices)
+
+
+def language_default(voices, language: str | None) -> str | None:
+    """The default voice for `language`: the engine's default when it speaks it, else the first that does."""
+    vs = voices_for(voices, language)
+    return next((v.name for v in vs if v.default), vs[0].name if vs else None)
+
+
 def resolve_voice(requested: str | None, voices: list[TtsVoice], default: str | None) -> tuple[str, str]:
     """(voice, source). Home Assistant's choice always wins when it names one of the engine's voices (`ha`); none
     -> the listener's default (`default`); an unknown name -> the default (`unknown`, the caller notes the name).
@@ -204,5 +217,6 @@ def audio_sec(n_bytes: int, rate: int = RATE, width: int = WIDTH, channels: int 
     return round(n_bytes / float(rate * width * channels), 3)
 
 
-__all__ = ["TtsVoice", "TtsEngine", "encodable", "split_parts", "resolve_voice", "wav_bytes", "audio_sec", "SAMPLE", "RATE",
-           "WIDTH", "CHANNELS", "DEFAULT_MAX_CHARS", "MAX_PARTS", "max_chars", "ENGINE_STATE_REASONS", "stream_part"]
+__all__ = ["TtsVoice", "TtsEngine", "encodable", "split_parts", "voices_for", "language_default", "resolve_voice",
+           "wav_bytes", "audio_sec", "SAMPLE", "RATE", "WIDTH", "CHANNELS", "DEFAULT_MAX_CHARS", "MAX_PARTS",
+           "max_chars", "ENGINE_STATE_REASONS", "stream_part"]

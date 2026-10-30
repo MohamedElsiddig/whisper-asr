@@ -3,12 +3,14 @@
 The accept path (allowlist before any byte, caps, idle timeout, lifetime cap, counters) is BaseListenerServer's.
 The lifetime cap is checked between events, so one long `synthesize` is bounded by the per-part waits instead:
 TTS_FIRST_BYTE_SEC for the first audio, then TTS_ENGINE_TIMEOUT_SEC per block, at most tts.MAX_PARTS parts.
-Events: `describe` -> `info` with every voice of the engine (all TtsProgram/TtsVoice fields, or Home Assistant finds
-zero voices), `ping` -> `pong`, `synthesize{text, voice{name}}` -> audio-start (24000/2/1) when the first bytes
-exist, audio-chunk (<= 4096 bytes each), audio-stop. The streaming events (`synthesize-start/-chunk/-stop`) are
-ignored: `info` says `supports_synthesize_streaming: false`, and a streaming client still sends one `synthesize`.
+Events: `describe` -> `info` with the engine's voices for the listener's language (all TtsProgram/TtsVoice
+fields, or Home Assistant finds zero voices; DR-1: an LFM3 listener lists only its own language's voices, so Home
+Assistant offers each port for one language), `ping` -> `pong`, `synthesize{text, voice{name}}` -> audio-start
+(24000/2/1) when the first bytes exist, audio-chunk (<= 4096 bytes each), audio-stop. The streaming events
+(`synthesize-start/-chunk/-stop`) are ignored: `info` says `supports_synthesize_streaming: false`, and a streaming
+client still sends one `synthesize`.
 
-Voice: Home Assistant's choice always wins when it names one of the engine's voices; none -> the listener's
+Voice: Home Assistant's choice always wins when it names one of the listener's voices; none -> the listener's
 default; an unknown name -> the default, and the ring keeps the requested name (<= 40 chars) as a note.
 Text over TTS_MAX_CHARS -> `error{text_too_long}` (refused, never truncated); empty text -> start + stop. The
 text is split into parts (tts.split_parts) and each part is spoken in turn, so a long answer starts after its
@@ -25,7 +27,7 @@ import time
 from contextlib import aclosing
 from datetime import datetime, timezone
 
-from .tts import CHANNELS, RATE, WIDTH, max_chars, resolve_voice, split_parts, stream_part
+from .tts import CHANNELS, RATE, WIDTH, max_chars, resolve_voice, split_parts, stream_part, voices_for
 from .utterance import EngineError
 from .worker_client import tts_first_byte_timeout, tts_timeout
 from .wyoming import error_data, pong_data, tts_info_data
@@ -82,10 +84,13 @@ class TtsListenerServer(BaseListenerServer):
                         return          # error{code} with no audio: close, a client may wait for audio-stop/EOF
                 # synthesize-start/-chunk/-stop, audio-*, transcribe, ...: ignored
 
+    def _voices(self):
+        return voices_for(self.engine.voices(), self.cfg.language)
+
     def _info(self) -> dict:
         program = self.engine.program(self.cfg.name)
         voices = [{"name": v.name, "description": v.description, "version": v.version,
-                   "languages": list(v.languages)} for v in self.engine.voices()]
+                   "languages": list(v.languages)} for v in self._voices()]
         return tts_info_data(program_name=self.cfg.name, attribution=program.get("attribution") or {},
                              description=program.get("description") or "", version=program.get("version") or "",
                              voices=voices)
@@ -96,7 +101,7 @@ class TtsListenerServer(BaseListenerServer):
         at, t0 = datetime.now(timezone.utc), time.monotonic()
         text = data.get("text")
         requested = _requested_name(data.get("voice"))
-        voice, source = resolve_voice(requested, self.engine.voices(), self.cfg.voice)
+        voice, source = resolve_voice(requested, self._voices(), self.cfg.voice)
         entry = {"at": at.isoformat(timespec="milliseconds"), "peer": peer, "chars": 0, "voice": voice,
                  "voice_source": source, "parts": 0, "audio_sec": 0.0, "gen_ms": None, "first_audio_ms": None,
                  "engine": self.engine.engine, "outcome": "ok"}

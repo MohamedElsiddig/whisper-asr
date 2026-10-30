@@ -7,7 +7,7 @@
     POST   /api/tts/models/{id}/download/cancel   the row · 409 not_downloading
     DELETE /api/tts/models/{id}[?force=1]         409 model_in_use {listeners, message} while an enabled listener uses
                                                   it; force=1 stops + disables them first -> {removed, stopped}
-    POST   /api/tts/sample {model, voice}         audio/wav (24 kHz mono s16) of the fixed sentence for the model's
+    POST   /api/tts/sample {model, voice}         audio/wav (24 kHz mono s16) of the fixed sentence in the voice's
                                                   language (the client never sends text); X-Audio-Sec, X-Gen-Ms
     POST   /v1/audio/speech                       {model: paradee|lfm3, input, voice, response_format: wav|pcm}
            /openai/v1/audio/speech
@@ -157,14 +157,15 @@ def build_router() -> APIRouter:
         if body.voice is not None and body.voice not in {v.name for v in voices}:
             return _error(422, "unknown_voice", "That voice is not available for this model.")
         voice, _src = resolve_voice(body.voice, voices, None)
+        text = sample_text(model, next((v for v in voices if v.name == voice), None))
         key = (model.id, model.revision, voice)
         hit = svc(request).tts_samples.get(key)
         if hit is None:
             t0 = time.monotonic()
             try:
-                pcm, _parts, gen_ms = await _speak_all(engine, sample_text(model), voice, request)
+                pcm, _parts, gen_ms = await _speak_all(engine, text, voice, request)
             except ClientGone:
-                return _gone(model.id, voice, len(sample_text(model)), t0)
+                return _gone(model.id, voice, len(text), t0)
             except EngineError as e:
                 status, code = ENGINE_STATUS.get(e.code, (502, "error"))
                 return _error(status, code, ENGINE_TEXT[code])

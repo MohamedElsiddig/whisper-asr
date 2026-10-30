@@ -2403,10 +2403,16 @@ explicit `null` for `enabled`, `allow_any`, `keep_in_history`, `vocabulary`, `al
   `10310-10319` while compose publishes the raw value; fix `.env`) · `not_published` (an enabled listener but the
   override is not enabled) · `lan_open:<id>` (LAN bind + `allow_any`) · `needs_allowlist:<id>` (LAN bind, empty
   allowlist, no `allow_any`).
-- **`presets`** `[{key, type, name, port, language, engine, model, voice, available}]`: `assist_en` stt :10310 en
+- **`presets`** `[{key, type, name, port, language, engine, model, voice, available, reason}]`: `assist_en` stt :10310 en
   Whisper `turbo` · `assist_ar` stt :10312 ar Whisper `large-v3` · `speak_en` tts :10314 en `paradee` voice
-  `af_heart` (model `paradee-8m-v1.2`) · `speak_ar` tts :10316 ar `lfm3` voice `ar_female` (model
-  `lfm3-audio-2b-q8`). `available` = the engine exists in this build (all four since MT). Nothing is seeded; a preset is just a filled-in POST.
+  `af_heart` (model `paradee-8m-v1.2`) · `speak_en_lfm3` "Speak EN (LFM3)" tts :10315 en `lfm3` voice `en_female`
+  (model `lfm3-audio-2b-q8`; DR-1, 30 Oct) · `speak_ar` tts :10316 ar `lfm3` voice `ar_female` (model
+  `lfm3-audio-2b-q8`), in that order. `available` = the engine exists in this build and the preset is not gated;
+  `reason` = null, or `console_update_pending` — **`speak_en_lfm3` is gated** (`available: false`) until the
+  console's listener form can save an English LFM3 listener (one flag, `wyoming_listeners.LFM3_EN_PRESET_READY`,
+  flipped by that frontend stage). The gate only hides the preset: the API accepts such a listener and stored ones
+  are unaffected.
+  Nothing is seeded, enabled or downloaded; a preset is just a filled-in POST (the allowlist rules apply on save).
 - **`ListenerBody`** `{type?, name?, enabled?, port?, language?, engine?, model?, worker_id?, fallback_model?,
   voice?, allow?, allow_any?, keep_in_history?, vocabulary?}`. Create defaults: `type stt`, `enabled true`,
   `language en`, stt `engine whisper` + `model turbo` + `vocabulary true`; tts `vocabulary false`;
@@ -2427,11 +2433,15 @@ explicit `null` for `enabled`, `allow_any`, `keep_in_history`, `vocabulary`, `al
   `port_out_of_range` · `port` (inside `WYOMING_PORTS`) · `port_reserved` · `port` (9000, 9001,
   10320, 10400, 1234, `APP_HOST_PORT`; 10200/10201 are free since 30 Oct) · `port_taken` · `port` (disabled rows count) · `bad_engine` · `engine`
   (stt `whisper`; tts `paradee` | `lfm3`) · `bad_language` · `language` (stt en|ar|auto; tts: `paradee` en,
-  `lfm3` ar — the create default) · `bad_model` · `model` (stt `turbo` | `large-v3`, aliases accepted; tts: null
+  `lfm3` ar (the create default) | en (DR-1); a create without `language` but with a voice that speaks one
+  language takes that language, e.g. `lfm3` + `en_female` → en; at start-up the store sets LFM3 rows an older build
+  stored as `en` with no voice or an `ar_*` voice back to `ar`, once, logging the count — QA-DR1-1) · `bad_model` · `model` (stt `turbo` | `large-v3`, aliases accepted; tts: null
   or the engine's model id, which the store always sets) ·
   `unknown_worker` · `worker_id` (null = the default worker) · `not_applicable` · `fallback_model` (no engine
-  has one yet) / `voice` (stt) · `bad_voice` · `voice` (`^[a-z0-9_-]{1,40}$` and one of the engine's voices;
-  null = its default; changing `engine` resets `model` and, unless sent, `voice`) · `not_for_tts` ·
+  has one yet) / `voice` (stt) · `bad_voice` · `voice` (`^[a-z0-9_-]{1,40}$` and one of the engine's voices
+  **for the row's language** — `lfm3` en: `en_female`|`en_male`, ar: `ar_female`|`ar_male`; null = that language's
+  default (`af_heart`, `en_female`, `ar_female`); changing `engine` resets `model` and, unless sent, `voice`;
+  changing `language` without a `voice` keeps the voice only when it speaks the new language, else its default) · `not_for_tts` ·
   `keep_in_history` / `vocabulary` · `bad_allow` · `allow` (≤ 32 IPs/CIDRs; stored normalised and de-duplicated)
   · `bad_value` · flag (not a boolean) · `too_many_listeners` (`WYOMING_MAX_LISTENERS`, stt + tts).
 - **Exposure.** Loopback is always allowed (the self-test). With a LAN `WYOMING_BIND`, a listener with an empty
@@ -2704,17 +2714,21 @@ to speak is never logged, stored or echoed**: logs, Last requests and errors car
 ### Wyoming TTS listeners (`type: "tts"`, `wyoming_tts.py`)
 - Same table, ports, allowlist, caps, idle and lifetime rules as speech-to-text (one `BaseListenerServer`); the
   shared connection budget counts both kinds. A row's `model` is its engine's (`paradee-8m-v1.2` |
-  `lfm3-audio-2b-q8`), its `voice` one of the engine's voices (default when null).
+  `lfm3-audio-2b-q8`), its `voice` one of the engine's voices for its language (that language's default when
+  null).
 - `describe` → `info` with `asr: []` and one `tts` program: `{name: <listener name>, attribution{name,url},
   installed: true, description, version, voices[{name, attribution, installed: true, description, version,
   languages}], supports_synthesize_streaming: false}` — every TtsProgram/TtsVoice field (wyoming ≥ 1.10, or Home
-  Assistant finds zero voices). Paradee voices: `af_heart` "American English — female" (default) · `am_puck`
+  Assistant finds zero voices). **`voices` = the engine's voices for the listener's language** (DR-1), so each
+  port is offered to Home Assistant for one language. Paradee voices: `af_heart` "American English — female" (default) · `am_puck`
   "American English — male" · `bm_fable` "British English — male" · `bf_isabella` "British English — female",
-  languages `["en"]`, version `1.2`. LFM3: `ar_female` "Arabic — female" (default) · `ar_male` "Arabic — male",
-  `["ar"]`.
+  languages `["en"]`, version `1.2`. LFM3 (version `Q8_0`, program description
+  "LFM3-Audio 2B (English and Arabic voices)"): `ar_female` "Arabic — female" (the engine default) · `ar_male`
+  "Arabic — male", `["ar"]` · `en_female` "English — female" (the English default) · `en_male` "English — male",
+  `["en"]` (DR-1). An English LFM3 listener lists `en_female`, `en_male`; an Arabic one `ar_female`, `ar_male`.
 - `synthesize {text, voice{name}}` → `audio-start {rate 24000, width 2, channels 1}` (sent with the first audio
   bytes) · `audio-chunk` (≤ 4096 bytes each) · `audio-stop`. Voice: Home Assistant's name wins when it is one of the
-  engine's; none → the listener's default; unknown → the default, and Last requests keeps the asked name (≤ 40
+  listener's (its language's); none → the listener's default; unknown → the default, and Last requests keeps the asked name (≤ 40
   chars). The text is split into parts (sentence ends `. ! ? … ؟` and new lines, then `، , ; ؛`, then spaces; Paradee
   ≤ 350 chars, LFM3 ≤ 300; at most 40 parts — text that needs more is refused `text_too_long`, never cut), spoken
   one after another. Empty text → `audio-start` + `audio-stop`. More than `TTS_MAX_CHARS` (5000) →
@@ -2752,17 +2766,18 @@ Behind the access password; writes refuse a cross-site browser (`403`). Errors `
 
 | Method | Path | Returns |
 |---|---|---|
-| GET | `/api/tts/models` | `{models: VoiceModelRow[], sample: {en, ar}}` |
+| GET | `/api/tts/models` | `{models: VoiceModelRow[], sample: {en, ar}}` — read-only: never starts a download (see "No download unless asked") |
 | POST | `/api/tts/models/{id}/download` | `202 row` started · `200 row` already present (also while the app asks the companion to `/load` freshly verified files, and for LFM3 when the worker answers 200 "already installed") · `409 busy` (another voice download) / `downloading` / `not_supported` ("update the worker") / `refused` (card below 6 GB) · `503 host_offline` · `404 not_found` |
 | POST | `/api/tts/models/{id}/download/cancel` | the row · `409 not_downloading` (also the worker's `409 not_running` for LFM3) · `503 host_offline` |
 | DELETE | `/api/tts/models/{id}[?force=1]` | `200 {removed, stopped: [{id, name}]}` · `409 {code: "model_in_use", listeners: [{id, name}], error: "This will stop Speak EN."}` while an **enabled** listener uses it · `409 downloading` / `loaded` / `busy` · `503` · `404` |
-| POST | `/api/tts/sample` `{model, voice?}` | `audio/wav` (24 kHz mono s16) + `X-Audio-Sec`, `X-Gen-Ms` · `499` (empty; the client left — checked between parts) · `422 unknown_voice` · `409 model_missing` / `not_supported` / `busy` · `503 offline` · `507 no_vram` · `504 timeout` · `502 error` · `404` |
+| POST | `/api/tts/sample` `{model, voice?}` | the fixed sentence **in the voice's language** (DR-1: `en_female` speaks `sample.en`; no voice → the engine default's) as `audio/wav` (24 kHz mono s16) + `X-Audio-Sec`, `X-Gen-Ms` · `499` (empty; the client left — checked between parts) · `422 unknown_voice` · `409 model_missing` / `not_supported` / `busy` · `503 offline` · `507 no_vram` · `504 timeout` · `502 error` · `404` |
 
 - **`VoiceModelRow`** `{id, engine, label, languages[], runs_on: cpu|gpu, host ("app" | the worker's name | null),
   size_bytes, vram_mb, licence, licence_url, repo, revision, voices[{name, label, description, languages,
   default}], state: absent|downloading|present|failed|unavailable, reason, download {status, bytes, total, error,
   started_at, finished_at} | null, used_by [{id, name, enabled}], engine_state {ready, reason}}` (+ `loaded` on the
-  LFM3 row). `failed` carries the reason, e.g. "Download failed — the file didn't match its checksum."; `unavailable`
+  LFM3 row). LFM3: `languages ["ar", "en"]`, `voices` `ar_female` (default), `ar_male`, `en_female`, `en_male` —
+  each with its own `languages` (DR-1). `failed` carries the reason, e.g. "Download failed — the file didn't match its checksum."; `unavailable`
   has `reason` `not_supported` | `host_offline`.
 - **Paradee (location app):** `sahilmahendrakar/Paradee-8M-v1.2` @ `ed2934d4df8a4fd891e29584c5e1104649409765`:
   `onnx/paradee_int8.onnx` 8,462,119 B sha256 `a6989796…6c97da1`, `config.json` 1,827 B sha256 `002535cf…ec30bcfb`.
@@ -2852,10 +2867,21 @@ published), started on demand; ready = its `/health` 200 within `TTS_READY_TIMEO
   `holders` as `{"name": "tts:<id>", "mb": 3300}`. Idle unload after `TTS_IDLE_UNLOAD_MIN` (30). `/health` gains
   `tts {supported, installed, loaded, state, vram_mb}`. **TTS never evicts LM Studio** (owner default): the app
   maps a 507 to `no_vram` straight away.
-- App mapping (`Lfm3Engine`, `worker_client.py`): voices `ar_female` → `female`, `ar_male` → `male`, `lang: ar`,
+- App mapping (`Lfm3Engine`, `worker_client.py`): voices `ar_female` → `female`, `ar_male` → `male` with `lang: ar`;
+  `en_female` → `female`, `en_male` → `male` with `lang: en` (DR-1; the worker's `voice male|female`, `lang en|ar`);
   seed 424242; a 404 without the worker's own code = an older worker → `not_supported` / `engine_unavailable`; a
   stated `X-Sample-Rate` other than 24000 → `error`. The app closes the worker's stream as soon as its own caller
   stops (cancel, client gone), not when it is garbage-collected.
+
+### No download unless asked (owner rule, 30 Oct)
+No voice model — Paradee, LFM3 or any later one — is ever downloaded unless the owner asks: only
+`POST /api/tts/models/{id}/download` (app) and the worker's `POST /tts/download` start one. Startup, `GET
+/api/tts/models`, `GET /api/wyoming` (presets, `engines.tts`), creating / enabling / editing / starting a listener
+(presets included), a listener's Test, Wyoming `describe` / `synthesize`, `/api/tts/sample` and
+`/v1/audio/speech` never do: without the weights they answer `model_missing` (409, or Wyoming `error{model_missing}`).
+On the worker, startup, `/health`, `/api/system`, `GET /tts/models`, `/tts/load` (404 `model_missing`),
+`/tts/unload` and `/tts/speak` (409 `model_missing`) never fetch. Locked by `app/tests/test_tts_no_auto_download.py`
+and `worker/cuda/tests/test_tts_routes.py` `NoAutoDownloadTest`.
 
 ### Env (`.env.example`; changing them needs `docker compose up -d app`, `PARADEE_THREADS` needs `make tts-up`)
 `TTS_PARADEE_URL` (`http://tts-paradee:8080`), `TTS_MODELS_DIR` (`/tts-models`), `TTS_MAX_CHARS` (5000),

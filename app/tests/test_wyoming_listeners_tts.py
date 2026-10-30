@@ -36,7 +36,9 @@ def test_tts_defaults_from_the_engine(store):
     ({"voice": "ar_female"}, "bad_voice", "voice"),                  # an LFM3 voice on Paradee
     ({"voice": "alloy"}, "bad_voice", "voice"),
     ({"model": "lfm3-audio-2b-q8"}, "bad_model", "model"),
-    ({"engine": "lfm3", "language": "en"}, "bad_language", "language"),
+    ({"engine": "lfm3", "language": "fr"}, "bad_language", "language"),
+    ({"engine": "lfm3", "language": "en", "voice": "ar_male"}, "bad_voice", "voice"),   # DR-1: voice ≠ language
+    ({"engine": "lfm3", "language": "ar", "voice": "en_female"}, "bad_voice", "voice"),
     ({"language": "ar"}, "bad_language", "language")])
 def test_tts_validation(store, change, code, field):
     with pytest.raises(ListenerInvalid) as e:
@@ -48,8 +50,10 @@ def test_every_engine_voice_is_accepted(store):
     port = TEST_FROM
     for engine, cat in TTS_CATALOG.items():
         for voice in cat["voices"]:
-            row = store.create(tts_body(name=f"{engine} {voice}", port=port, engine=engine, voice=voice))
-            assert row["voice"] == voice
+            language = "ar" if voice.startswith("ar_") else "en"
+            row = store.create(tts_body(name=f"{engine} {voice}", port=port, engine=engine, voice=voice,
+                                        language=language))
+            assert (row["voice"], row["language"]) == (voice, language)
             port += 1
 
 
@@ -93,7 +97,8 @@ async def test_manager_serves_tts_rows_with_the_tts_server(manager_for, db):
     info = await describe(TEST_FROM + 6)
     assert info.tts[0].name == "Speak AR" and [v.name for v in info.tts[0].voices] == ["ar_female", "ar_male"]
     assert {p["key"]: p["available"] for p in m.presets()} == {"assist_en": True, "assist_ar": True,
-                                                                "speak_en": True, "speak_ar": True}
+                                                                "speak_en": True, "speak_en_lfm3": False,
+                                                                "speak_ar": True}
 
 
 async def test_absent_model_keeps_listening_and_says_why(manager_for, db):

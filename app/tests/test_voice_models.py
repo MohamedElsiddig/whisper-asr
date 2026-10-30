@@ -64,7 +64,7 @@ def test_registry_pins():
         ("config.json", 1827, "002535cf8dd08a434cdddb13372da8a7b4844152bdf9b5b4e7342e12ec30bcfb")]
     assert p.total == 8462119 + 1827
     lf = REGISTRY["lfm3-audio-2b-q8"]
-    assert (lf.engine, lf.runs_on, lf.location, lf.languages) == ("lfm3", "gpu", "worker", ("ar",))
+    assert (lf.engine, lf.runs_on, lf.location, lf.languages) == ("lfm3", "gpu", "worker", ("ar", "en"))
     assert vm.ENGINE_MODEL == {"paradee": "paradee-8m-v1.2", "lfm3": "lfm3-audio-2b-q8"}
 
 
@@ -313,7 +313,9 @@ async def test_lfm3_row_through_the_worker(tmp_path):
     row = await vms.row("lfm3-audio-2b-q8")
     assert row["state"] == "present" and row["runs_on"] == "gpu" and row["host"] == "gpu-laptop-w1"
     assert row["size_bytes"] == 2_420_000_000 and row["vram_mb"] == 3300
-    assert [v["label"] for v in row["voices"]] == ["Arabic — female", "Arabic — male"]
+    assert [(v["name"], v["label"], v["languages"], v["default"]) for v in row["voices"]] == [
+        ("ar_female", "Arabic — female", ["ar"], True), ("ar_male", "Arabic — male", ["ar"], False),
+        ("en_female", "English — female", ["en"], False), ("en_male", "English — male", ["en"], False)]
     assert (await vms.download("lfm3-audio-2b-q8"))[0] == 202 and ("download", "lfm3-audio-2b-q8") in w.calls
     await vms.cancel("lfm3-audio-2b-q8")
     with pytest.raises(VoiceError) as e:

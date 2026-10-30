@@ -76,21 +76,24 @@ def test_constants_voices_and_program():
     assert (e.engine, e.model_id, e.rate, e.width, e.channels, e.max_part_chars) == \
         ("lfm3", "lfm3-audio-2b-q8", 24000, 2, 1, 300)
     assert e.voices() == [TtsVoice("ar_female", "Arabic — female", ("ar",), "Q8_0", default=True),
-                          TtsVoice("ar_male", "Arabic — male", ("ar",), "Q8_0", default=False)]
+                          TtsVoice("ar_male", "Arabic — male", ("ar",), "Q8_0", default=False),
+                          TtsVoice("en_female", "English — female", ("en",), "Q8_0", default=False),
+                          TtsVoice("en_male", "English — male", ("en",), "Q8_0", default=False)]
     assert e.program("Arabic voice") == {
         "attribution": {"name": "Liquid AI", "url": "https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF"},
-        "description": "LFM3-Audio 2B (Arabic voice)", "version": "Q8_0"}
+        "description": "LFM3-Audio 2B (English and Arabic voices)", "version": "Q8_0"}
 
 
 # ---------------------------------------------------------------- synthesize
-@pytest.mark.parametrize("voice,expected", [("ar_female", ("female", "ar")), ("ar_male", ("male", "ar"))])
+@pytest.mark.parametrize("voice,expected", [("ar_female", ("female", "ar")), ("ar_male", ("male", "ar")),
+                                            ("en_female", ("female", "en")), ("en_male", ("male", "en"))])
 async def test_voice_mapping_and_fixed_seed(voice, expected):
     c = FakeClient()
     await speak(engine({"a": c}), "نص", voice)
     assert c.speak_calls == [("نص", expected[0], expected[1], 424242, "lfm3-audio-2b-q8")]
 
 
-@pytest.mark.parametrize("voice", ["female", "en_female", "", "AR_FEMALE"])
+@pytest.mark.parametrize("voice", ["female", "en_heart", "", "AR_FEMALE", "EN_MALE", "af_heart"])
 async def test_unknown_voice_is_never_sent(voice):
     c = FakeClient()
     with pytest.raises(EngineError) as ei:

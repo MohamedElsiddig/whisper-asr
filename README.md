@@ -153,8 +153,9 @@ entries be reused once the old Piper / voice containers are stopped; a port stil
 (Paradee stays the English default — ~15× faster and no GPU memory; LFM3 needs ~3.3 GB of the GPU). Paradee runs in the small always-on `tts-paradee`
 container next to the app (no published port). It is optional: `make up` starts it after the app (`make tts-up` alone builds/restarts it; a failed build is only a note), while a plain `docker compose up -d app` leaves it out (compose profile `tts`) — the app then runs normally and English speech answers `offline`. Download the voice models first —
 `POST /api/tts/models/paradee-8m-v1.2/download` (8.46 MB) and, on the laptop, `…/lfm3-audio-2b-q8/download`
-(2.42 GB) — each is pinned and checked against its sha256. Home Assistant lists every voice of a listener and the
-one picked there wins. `POST /api/tts/sample` plays a fixed sentence; `POST /v1/audio/speech` speaks any text (up
+(2.42 GB) — each is pinned and checked against its sha256. Nothing downloads a voice model except that request
+(not startup, a listener, a preset or a Test). Home Assistant lists every voice of a listener (in its language) and
+the one picked there wins. `POST /api/tts/sample` plays a fixed sentence; `POST /v1/audio/speech` speaks any text (up
 to 5000 characters) for OpenAI-style clients. The text to speak is never logged or stored. The first Arabic
 sentence after the model was idle waits for the worker to load it (up to `TTS_FIRST_BYTE_SEC`, 75 s); later audio
 must keep coming within `TTS_ENGINE_TIMEOUT_SEC` (20 s). The companion is capped at 1.5 GB RAM, 4 CPUs and 256

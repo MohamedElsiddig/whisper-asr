@@ -7,9 +7,10 @@ WyomingManager  starts/stops one ListenerServer per enabled row. One asyncio.Loc
 
 One table holds speech-to-text (`stt`) and text-to-speech (`tts`) rows. A row whose (type, engine) has no engine
 factory is stored but never binds: state `error`, reason `engine_unavailable`. From MT, `tts` rows are served by
-TtsListenerServer (wyoming_tts.py) with the Paradee (English) or LFM3-Audio (Arabic) engine; the accept path
-(allowlist, caps, lifetime) is BaseListenerServer's and the manager only picks the class. A tts row's `model` is
-its engine's model id (set by the store) and its `voice` one of the engine's voices (default when omitted). A TTS
+TtsListenerServer (wyoming_tts.py) with the Paradee (English) or LFM3-Audio (Arabic or English, DR-1) engine; the
+accept path (allowlist, caps, lifetime) is BaseListenerServer's and the manager only picks the class. A tts row's
+`model` is its engine's model id (set by the store) and its `voice` one of the engine's voices for the row's language
+(the language's default when omitted; a language change without a voice moves to the new language's default). A TTS
 listener whose model is not downloaded still listens: `describe` lists its voices and `synthesize` answers
 `error{model_missing}`; `engine_state` says why.
 
@@ -38,7 +39,7 @@ from typing import Callable
 from .db import Database
 from .ids import now_iso, ulid
 from .models import ModelInvalid, check_model
-from .tts import SAMPLE, audio_sec, split_parts, wav_bytes
+from .tts import SAMPLE, audio_sec, language_default, split_parts, voices_for, wav_bytes
 from .tts_lfm3 import MODEL_ID as LFM3_MODEL, VOICES as LFM3_VOICES
 from .tts_paradee import MODEL_ID as PARADEE_MODEL, VOICES as PARADEE_VOICES
 from .utterance import MAX_UTTERANCE_SEC
@@ -53,7 +54,9 @@ log = logging.getLogger("whisper_app.wyoming")
 TYPES = ("stt", "tts")
 ENGINES = {"stt": ("whisper",), "tts": ("paradee", "lfm3")}
 LANGUAGES = {"stt": ("en", "ar", "auto"), "tts": ("en", "ar")}
-ENGINE_LANGUAGES = {"paradee": ("en",), "lfm3": ("ar",)}     # engines narrower than their type
+# engines narrower than their type; the first is a new listener's language (LFM3 stays Arabic unless sent, DR-1)
+ENGINE_LANGUAGES = {"paradee": ("en",), "lfm3": ("ar", "en")}
+ENGINE_VOICES = {"paradee": PARADEE_VOICES, "lfm3": LFM3_VOICES}
 # Text-to-speech engines: the model id a row gets and the voices it may pick (the first default one if omitted).
 TTS_CATALOG = {"paradee": {"model": PARADEE_MODEL, "voices": tuple(v.name for v in PARADEE_VOICES),
                            "default": next(v.name for v in PARADEE_VOICES if v.default)},
@@ -94,9 +97,23 @@ PRESETS = (
      "model": "large-v3", "voice": None},
     {"key": "speak_en", "type": "tts", "name": "Speak EN", "port": 10314, "language": "en", "engine": "paradee",
      "model": PARADEE_MODEL, "voice": "af_heart"},
+    # DR-1 (owner-approved 30 Oct): LFM3 for English too, so Home Assistant can pick per pipeline. 10315 sits between
+    # Paradee EN (10314) and LFM3 AR (10316). Like every preset it only fills in the form: nothing is created,
+    # enabled or downloaded until the owner saves (and a model downloads only on its own Download).
+    {"key": "speak_en_lfm3", "type": "tts", "name": "Speak EN (LFM3)", "port": 10315, "language": "en",
+     "engine": "lfm3", "model": LFM3_MODEL, "voice": "en_female"},
     {"key": "speak_ar", "type": "tts", "name": "Speak AR", "port": 10316, "language": "ar", "engine": "lfm3",
      "model": LFM3_MODEL, "voice": "ar_female"},
 )
+# DR-1 gate: the console's listener form cannot save an English LFM3 listener yet (it picks the engine from the
+# language), so `speak_en_lfm3` is listed with `available: false, reason: "console_update_pending"`. The frontend
+# stage that ships the form flips this to True. Stored listeners and the API itself are not affected.
+LFM3_EN_PRESET_READY = False
+PRESET_PENDING = "console_update_pending"
+
+
+def _preset_gate(key: str) -> str | None:
+    return PRESET_PENDING if key == "speak_en_lfm3" and not LFM3_EN_PRESET_READY else None
 
 
 class ListenerInvalid(ValueError):
@@ -235,6 +252,19 @@ class ListenerStore:
                  worker_exists: Callable[[str], bool] | None = None):
         self.db, self.net, self.max_listeners = db, net, max_listeners
         self.worker_exists = worker_exists or (lambda _wid: False)
+        self._migrate_lfm3_language()
+
+    def _migrate_lfm3_language(self) -> int:
+        """QA-DR1-1, one-time and idempotent: before DR-1 an LFM3 row could be stored without a language, i.e. with
+        the column default 'en' (MW2's `_defaults_for` wrote "en"), and it spoke Arabic because LFM3 had no English.
+        After DR-1 such a row would speak English and refuse every edit, so put it back to 'ar'. A row with an
+        `en_*` voice is a real DR-1 English listener and is left alone. Returns how many rows changed."""
+        n = self.db.execute(
+            "UPDATE wyoming_listeners SET language='ar' WHERE engine='lfm3' AND language='en'"
+            " AND (voice IS NULL OR voice LIKE 'ar\\_%' ESCAPE '\\')").rowcount
+        if n:
+            log.info("wyoming: %d LFM3 listener(s) stored as English before DR-1 set back to Arabic", n)
+        return n
 
     # --- read ---
     @staticmethod
@@ -264,7 +294,8 @@ class ListenerStore:
     def create(self, body: dict) -> dict:
         with self.db.locked():
             row = self._check({"type": "stt", "enabled": True, "allow": [], "allow_any": False,
-                               **_defaults_for(body.get("type", "stt"), body.get("engine")), **_known(body)},
+                               **_defaults_for(body.get("type", "stt"), body.get("engine"), body.get("voice")),
+                               **_known(body)},
                               current=None)
             if self.count() >= self.max_listeners:
                 raise ListenerInvalid("too_many_listeners", None,
@@ -295,6 +326,13 @@ class ListenerStore:
                 changes = {"voice": None, **changes, "model": changes.get("model")}
             elif current["type"] == "tts" and "model" not in changes:
                 changes["model"] = None             # the engine decides (a row from MW2 has none stored)
+            if current["type"] == "tts" and "voice" not in changes and \
+                    changes.get("language", current["language"]) != current["language"]:
+                # another language (DR-1: LFM3 speaks two): keep the voice only when it speaks the new one
+                engine = changes.get("engine", current["engine"])
+                names = {v.name for v in voices_for(ENGINE_VOICES.get(engine, ()), changes["language"])}
+                if current["voice"] not in names:
+                    changes["voice"] = None
             row = self._check({**current, **changes}, current=current)
             self._write("UPDATE wyoming_listeners SET name=?, name_key=?, enabled=?, port=?, language=?, engine=?,"
                         " model=?, worker_id=?, fallback_model=?, voice=?, allow=?, allow_any=?, keep_in_history=?,"
@@ -377,10 +415,13 @@ class ListenerStore:
             raise ListenerInvalid("bad_voice", "voice", "voice must be 1-40 of a-z, 0-9, _ and -")
         if typ == "tts":
             cat = TTS_CATALOG[engine]
+            spoken = [v.name for v in voices_for(ENGINE_VOICES[engine], language)]
             if voice is None:
-                voice = cat["default"]
+                voice = language_default(ENGINE_VOICES[engine], language)
             elif voice not in cat["voices"]:
                 raise ListenerInvalid("bad_voice", "voice", f"{engine} voices: {', '.join(cat['voices'])}")
+            elif voice not in spoken:
+                raise ListenerInvalid("bad_voice", "voice", f"{engine} {language} voices: {', '.join(spoken)}")
         flags = {}
         for k in ("enabled", "allow_any", "keep_in_history", "vocabulary"):
             if not isinstance(r.get(k), bool):
@@ -399,10 +440,15 @@ def _known(body: dict) -> dict:
     return {k: v for k, v in (body or {}).items() if k in FIELDS}
 
 
-def _defaults_for(typ, engine=None) -> dict:
+def _defaults_for(typ, engine=None, voice=None) -> dict:
     """Create defaults: Dictionary on for speech-to-text, off (not applicable) for text-to-speech; a text-to-speech
-    listener speaks its engine's language (Paradee English, LFM3 Arabic)."""
+    listener speaks its engine's first language (Paradee English, LFM3 Arabic) unless the body names one, or names a
+    voice of that engine that speaks exactly one language (DR-1: `lfm3` + `en_female` without a language -> en)."""
     language = ENGINE_LANGUAGES.get(engine, ("en",))[0] if typ == "tts" else "en"
+    if typ == "tts" and isinstance(voice, str):
+        v = next((x for x in ENGINE_VOICES.get(engine, ()) if x.name == voice), None)
+        if v is not None and len(v.languages) == 1:
+            language = v.languages[0]
     return {"language": language, "keep_in_history": False, "vocabulary": typ != "tts",
             **({"engine": "whisper"} if typ == "stt" else {})}
 
@@ -655,7 +701,12 @@ class WyomingManager:
         return out
 
     def presets(self) -> list[dict]:
-        return [{**p, "available": (p["type"], p["engine"]) in self.engines} for p in PRESETS]
+        """`reason` is null, or `console_update_pending` for a preset the console cannot save yet (DR-1 gate)."""
+        out = []
+        for p in PRESETS:
+            gate = _preset_gate(p["key"])
+            out.append({**p, "available": (p["type"], p["engine"]) in self.engines and gate is None, "reason": gate})
+        return out
 
     def overview(self) -> dict:
         rows = self.store.rows()

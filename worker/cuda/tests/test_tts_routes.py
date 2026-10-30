@@ -629,6 +629,72 @@ class DownloadRouteTest(TtsRouteTestBase):
         self.assertEqual((status, payload["error"]), (409, "refused"))
 
 
+class NoAutoDownloadTest(TtsRouteTestBase):
+    """Owner rule (30 Oct): a TTS model is downloaded only on `POST /tts/download`. Startup, `/health`,
+    `/api/system`, `GET /tts/models`, `/tts/load`, `/tts/unload` and `/tts/speak` (English and Arabic, DR-1) on a
+    worker without the weights answer `model_missing` and never fetch anything."""
+
+    def setUp(self):
+        super().setUp()
+        self.transport = FakeTransport({})
+        self.tts_download = textdownloader.TextDownloader(self.transport, card_total=lambda: self.card,
+                                                          registry=ttsmodels, kind="tts")
+        p = patch.object(server, "TTS_DOWNLOAD", self.tts_download)
+        p.start()
+        self.addCleanup(p.stop)
+        self.starts = []
+        real = self.tts_download.start
+
+        def watch(model_id):
+            self.starts.append(model_id)
+            return real(model_id)
+        p = patch.object(self.tts_download, "start", watch)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def assert_nothing_fetched(self):
+        self.assertEqual(self.starts, [])
+        self.assertEqual(self.transport.opened, [])
+        self.assertEqual(self.tts_download.snapshot()["status"], "idle")
+        self.assertFalse(ttsmodels.installed(TTS_ID))
+
+    def test_no_route_but_download_fetches(self):
+        with patch.object(server, "_idle_loop", lambda: None), patch.object(server, "PRELOAD", False), \
+                patch.object(server, "_text_probe", lambda: None), \
+                patch.object(server, "_parakeet_probe", lambda: None):
+            server._startup()
+        self.assert_nothing_fetched()
+        self.assertFalse(server.health()["tts"]["installed"])
+        server.api_system()
+        self.assertFalse(server.tts_models()["models"][0]["installed"])
+        status, payload = self.unpack(server.tts_load({}))
+        self.assertEqual((status, payload["error"]), (404, "model_missing"))
+        self.assertEqual(self.unpack(server.tts_unload())[0], 200)
+        for voice, lang in (("female", "en"), ("male", "en"), ("female", "ar"), ("male", "ar")):
+            status, payload, _ = self.speak(self.body(voice=voice, lang=lang))
+            self.assertEqual((status, payload["error"]), (409, "model_missing"), (voice, lang))
+        self.assert_nothing_fetched()
+        self.assertEqual(self.requests_seen(), [])                     # no child was started either
+        # the watch is live: the explicit request does start one
+        status, _payload = self.unpack(server.tts_download({"model_id": TTS_ID}))
+        self.assertEqual(status, 202)
+        self.assertEqual(self.starts, [TTS_ID])
+        wait_for(lambda: server.tts_models()["download"]["status"] != "running")
+
+
+class EnglishVoicesTest(TtsRouteTestBase):
+    """DR-1: the app sends `en_female`/`en_male` as `voice: female|male` with `lang: en`; both reach the child."""
+
+    def test_both_english_voices_speak(self):
+        install()
+        for voice in ("female", "male"):
+            status, _headers, pcm = self.speak(self.body(text="The kitchen light is on.", voice=voice, lang="en",
+                                                         seed=424242))
+            self.assertEqual(status, 200)
+            self.assertEqual(pcm, pcm_for("The kitchen light is on.", voice, "en", 424242))
+        self.assertEqual([(r["voice"], r["lang"]) for r in self.requests_seen()], [("female", "en"), ("male", "en")])
+
+
 class HealthTest(TtsRouteTestBase):
     def test_health_gains_a_tts_block_and_keeps_every_old_key(self):
         health = server.health()

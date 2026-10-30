@@ -2345,6 +2345,41 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 
 ## Ready for laptop verification
 
+### RV-DR1 — LFM3 English voices + "Speak EN (LFM3)" :10315 + no-download rule → laptop — DRAFT (2026-10-30, commit <pending: after QA + review + push>)
+What: LFM3-Audio gains `en_female` / `en_male` (→ the worker's `female`/`male` with `lang: en`; no worker change),
+the preset `speak_en_lfm3` "Speak EN (LFM3)" on **10315** (en, `en_female`), per-language voices in the store and in
+Wyoming `info`, the console sample in the voice's language. The Mac proved it with fakes only (no CUDA worker here);
+the worker's own tests ran as a proxy in the app image with a `faster_whisper` stub.
+Deploy: `git pull`; `docker compose up -d --build app` (keep RV-1's `COMPOSE_FILE` override). **No worker rebuild is
+needed for the voices**; recreate the CUDA worker only to pick up its new tests (`--force-recreate`). 10315 must be
+inside `WYOMING_PORTS` (the default 10310–10319 is) and free (`ss -ltn | grep 10315`).
+Pre-check (QA-DR1-1, **before** the deploy, read-only): LFM3 listeners an older build stored as English —
+`docker exec whisper-asr-app-1 python -c "import sqlite3; c=sqlite3.connect('file:/data/app.db?mode=ro', uri=True);
+print(c.execute(\"SELECT port, language, voice FROM wyoming_listeners WHERE engine='lfm3' AND language='en' AND
+(voice IS NULL OR substr(voice, 1, 3) = 'ar_')\").fetchall())"` (prints ports/voices only). Expected `[]`, or the
+rows the new app sets back to Arabic once at start-up (`docker logs whisper-asr-app-1 2>&1 | grep 'set back to
+Arabic'` → `wyoming: N LFM3 listener(s) stored as English before DR-1 set back to Arabic`); re-run the query after
+the deploy → `[]`. Rows with an `en_*` voice are real English LFM3 listeners and are not changed.
+Check: `bash qa/laptop/verify-dr1.sh` (+ `QA_PASSWORD=…`; `KEEP=1` keeps the listener as "Speak EN (LFM3)" for Home
+Assistant). Expected with LFM3 on the worker: `lfm3 row voices=ar_female,ar_male,en_female,en_male languages=['ar',
+en']`, `preset speak_en_lfm3 port=10315 voice=en_female available=False reason=console_update_pending` (True/None
+once the form ships), `Speak EN stays Paradee on 10314`, `INFO
+before: …`, `listener lfm3/en on 10315 listening voice=en_female` (or `existing listener on 10315 is lfm3/en and listening`), `info
+on 10315: voices=en_female,en_male`, `voice en_female: audio_sec>0.3`, `voice en_male: audio_sec>0.3`, `voice
+ar_male: …` (falls back to the listener's default), `ring (this run) voices=[('en_female', 'ha'), ('en_male', 'ha'),
+(<default>, 'unknown')] default=<default>`, `row Test: voice=<default> … error=None`, `sample en_female: HTTP 200`, `sample en_male: HTTP 200`,
+`/v1/audio/speech lfm3 en_male: HTTP 200`, `no lfm3 download started`, `no paradee download started`, `RESULT PASS`.
+Without LFM3 the speech lines expect `model_missing` / HTTP 409 instead and the two "no … download started" lines
+prove the rule live. An early stop (port taken by another listener, or the listener not listening) prints
+`FAIL …`, `INFO stopping: …` and `RESULT FAIL (n)`. Then (owner) listen: both English voices should sound like the approved comparison set
+(`~/lfm3-tts-out/voices/` LFM3 EN male/female); first sentence after idle waits for the load (~1 s measured + ~3.3 GB
+VRAM). Worker tests: `docker run --rm -v "$PWD/worker/cuda:/work" -w /work --entrypoint /usr/src/.venv/bin/python3
+whisper-asr-api:local -m unittest discover -s tests` → expect `NoAutoDownloadTest` and `EnglishVoicesTest` OK.
+Needs: deploy window (the app restarts once); LFM3 on the worker for the speech lines; owner for the listening check
+and for adding 10315 in Home Assistant (allowlist the HA box on a LAN bind).
+Rollback: `git checkout <previous sha>`, `docker compose up -d --build app`; delete the 10315 listener if kept (an
+English LFM3 row would otherwise come back `bad_language` on edit with the old code).
+
 ### RV-MP — LM Studio conversation proxy (:10320) → laptop **L7** — DRAFT (2026-10-30, commit <pending: after QA + review + push>)
 What: the proxy (`lm_proxy.py`, `/api/lm-proxy`), published by `deploy/compose.wyoming.yml` (new line
 `${WYOMING_BIND}:${LM_PROXY_PORT:-10320}`). The Mac proved it with a fake LM Studio only (MockTransport + a real
@@ -2439,7 +2474,7 @@ Rollback: `cp .env.wyoming-backup .env` (the last apply's previous `.env`) or de
 
 ## Design requests
 
-### DR-1 — LFM3-Audio should also speak English (owner-approved 2026-10-30) — open (2026-10-30 09:45 +04, laptop)
+### DR-1 — LFM3-Audio should also speak English (owner-approved 2026-10-30) — **built on the Mac, API side** (30 Oct; awaiting QA + review; console form follow-up open) — laptop: RV-DR1
 What: expose **`en_male`** and **`en_female`** on the LFM3-Audio row (the worker already accepts `voice: male|female` with
 `lang: en|ar`, and measured English RTF 0.18–0.20 with clean output), and add a preset **"Speak EN (LFM3)"** on a free
 port — `10314` is Paradee EN and `10316` is LFM3 AR, so suggest **`10315`** — so Home Assistant can pick per pipeline.
@@ -2503,6 +2538,44 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 (6) dictation clients' APP_URL. Build everything now so it moves unchanged.
 
 ## Mac results
+
+### DR-1 — LFM3 English voices + "Speak EN (LFM3)" preset + the no-download rule (2026-10-30, BUILT, API side, awaiting QA + review; not committed)
+- **Voices:** `tts_lfm3.VOICES` + `VOICE_MAP` gain `en_female` (English default) / `en_male` → worker `female`/`male`
+  with `lang: en` (the worker already accepts `voice male|female`, `lang en|ar`: `worker/cuda/ttsmodels.py`). Arabic
+  voices unchanged; `ar_female` stays the engine default (`/v1/audio/speech` lfm3 without a voice is still Arabic).
+  `REGISTRY` LFM3 `languages ("ar","en")`; `GET /api/tts/models` lists four voices with their own `languages`.
+- **Per-language rule:** `tts.voices_for` / `language_default`. A TTS row's voice must speak its language (`bad_voice`
+  otherwise); null → that language's default (`af_heart` / `en_female` / `ar_female`); a language change without a
+  voice moves to the new default. `ENGINE_LANGUAGES["lfm3"] = ("ar","en")` (a new LFM3 row is still Arabic unless
+  sent). Wyoming `info` lists only the listener's language's voices (so HA offers each port for one language); HA
+  naming another language's voice falls back to the default (`voice_source: unknown`).
+- **Preset:** `speak_en_lfm3` "Speak EN (LFM3)" :10315, en, lfm3, `en_female`, between Speak EN :10314 and Speak AR
+  :10316; like all presets it only fills the form (nothing created, enabled or downloaded; allowlist rules on save).
+  **QA-DR1-1 (fixed):** `ListenerStore` runs a one-time, idempotent migration when it opens: LFM3 rows with
+  `language='en'` and no voice or an `ar_*` voice (stored by an older build with the column default) go back to `ar`,
+  logged once with the count; `en_*` rows are untouched.
+  **Gated** (review, 30 Oct): listed with `available: false, reason: "console_update_pending"` until the form ships —
+  the frontend stage flips `wyoming_listeners.LFM3_EN_PRESET_READY`. A create with `engine: lfm3` + an `en_*` voice
+  and no language becomes English.
+- **Sample:** `/api/tts/sample` speaks the fixed sentence in the voice's language (`en_female` → English).
+- **No download unless asked (owner rule):** locked by `app/tests/test_tts_no_auto_download.py` (startup, restart with
+  listeners, models list, overview/presets, create/stop/start/disable/enable, Test, describe, synthesize, sample,
+  `/v1/audio/speech` — watches `VoiceDownloader.start`, the fake HF and the worker's `tts_download`; proves the watch
+  live with the explicit POST) and `worker/cuda/tests/test_tts_routes.py` `NoAutoDownloadTest` (startup, `/health`,
+  `/api/system`, `/tts/models`, `/tts/load`, `/tts/unload`, `/tts/speak` en+ar). Mutation-checked: an injected
+  download in startup, in `Lfm3Engine.state` or in `engines_state`, and in the worker's `/tts/load`, each fails them.
+- **Tests:** new `app/tests/test_tts_dr1_lfm3_english.py` (22), `app/tests/test_tts_no_auto_download.py` (2), worker
+  `NoAutoDownloadTest` + `EnglishVoicesTest` (2); updated `test_tts_lfm3.py`, `test_wyoming_listeners_tts.py`,
+  `test_wyoming_api.py`, `test_voice_models.py`.
+- **Docs:** API-CONTRACT (presets, validation, Wyoming voices, VoiceModelRow, sample, app mapping, new "No download
+  unless asked"), README, `qa/laptop/verify-dr1.sh` (force-add: `qa/` is git-ignored) + RV-DR1.
+- **Open — console form (frontend-dev, design-review first):** `WyomingForm.tsx` derives the TTS engine from the
+  language (`en` → Paradee), so the new preset button / editing an English LFM3 listener would submit `engine:
+  paradee` + `voice: en_female` → **422 bad_voice**; and an Arabic LFM3 form would now show all four voice cards
+  (filter `vrow.voices` by `languages.includes(lang)`). Needs: engine from the seed/row, voices filtered by language,
+  the engine subtitle ("English · the GPU worker") and the Paradee-vs-LFM3 trade-off line from DR-1 (Paradee ~15×
+  faster, 0 VRAM; LFM3 ~3.3 GB). Not touched here (another session is editing `web/`). Until then the console
+  should not be deployed with this change, or the preset should be hidden in the card.
 
 ### Owner tests — 30 Oct (Mac)
 - **Passed:** GPU-sharing card with the #63 explanations; the #61 text-model picker in Whisper Dictate; the keychain
