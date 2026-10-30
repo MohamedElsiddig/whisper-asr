@@ -1455,3 +1455,79 @@ export interface VoiceModels {
   models: VoiceModelRow[];
   sample: { en: string; ar: string };
 }
+
+// ---- P10 MP + design #56n/#56n3/#64 (approved 2026-10-30): the LM Studio conversation proxy, `/api/lm-proxy`.
+// docs/API-CONTRACT.md "LM Studio conversation proxy". The state never carries the key or the LM Studio token.
+export type ProxyReason = "no_key" | "needs_allowlist" | "port_reserved" | "port_is_lmstudio" | "port_in_use" | "bind_failed";
+export type ProxyWarning =
+  | "not_published"
+  | "mac_peer_hidden"
+  | "lan_open"
+  | "needs_allowlist"
+  | "token_not_for_this_host"
+  | "upstream_not_lmstudio"
+  | "upstream_has_credentials";
+/** One request that passed the key (memory only, last 20): counts and model ids, never what was said. */
+export interface ProxyRecent {
+  at: string;
+  peer: string | null;
+  route: string;
+  method: string;
+  model: string | null;
+  model_from: "request" | "fixed" | null;
+  stream: boolean;
+  status: number | null;
+  outcome: string;
+  first_byte_ms: number | null;
+  duration_ms: number | null;
+  bytes_in: number;
+  bytes_out: number;
+  mcp_removed: number;
+}
+export interface ProxyState {
+  enabled: boolean;
+  state: "off" | "listening" | "error";
+  reason: ProxyReason | null;
+  port: number;
+  bind: string;
+  published: boolean;
+  url_hint: string;
+  upstream: { base_url: string | null; token_set: boolean; token_applies: boolean };
+  allow_mcp: boolean;
+  allow_load: boolean;
+  model_mode: "passthrough" | "fixed";
+  model: string | null;
+  allow: string[];
+  allow_any: boolean;
+  key: { set: boolean; hint: string | null; created_at: string | null };
+  routes: { always: string[]; switch_load: string[]; blocked: string[] };
+  limits: { max_concurrent: number; max_body_mb: number; first_byte_sec: number; idle_sec: number; max_sec: number; write_stall_sec: number; body_sec: number };
+  counters: { requests: number; denied: number; unauthorized: number; blocked: number; busy: number; mcp_removed: number; upstream_errors: number };
+  warnings: ProxyWarning[];
+  recent: ProxyRecent[];
+}
+/** PATCH answer: the state — except that turning the proxy on the first time answers the new key (once) as a string
+ *  in place of the `key` object. `api.patchLmProxy` normalises it to `{ state, newKey }`. */
+export type ProxyPatchRaw = Omit<ProxyState, "key"> & { key: ProxyState["key"] | string };
+export interface ProxyPatch {
+  enabled?: boolean;
+  allow_mcp?: boolean;
+  allow_load?: boolean;
+  model_mode?: "passthrough" | "fixed";
+  model?: string | null;
+  allow?: string[];
+  allow_any?: boolean;
+}
+export interface ProxyNewKey {
+  key: string;
+  key_hint: string;
+  created_at: string;
+}
+export interface ProxyTest {
+  listening: boolean;
+  upstream_ok: boolean;
+  models: string[];
+  auth: null | "refused" | "required";
+  latency_ms: number;
+  error: string | null;
+}

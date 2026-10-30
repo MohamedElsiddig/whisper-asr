@@ -1,4 +1,4 @@
-import type { Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow } from "./types";
+import type { Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow, ProxyState, ProxyPatch, ProxyPatchRaw, ProxyNewKey, ProxyTest } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 
 export class ApiError extends Error {
@@ -415,6 +415,20 @@ export const api = {
   wyomingNetwork: (signal?: AbortSignal) => req<WyNetwork>("/api/wyoming/network", signal ? { signal } : undefined),
   applyWyomingNetwork: (b: WyNetworkBody) => req<WyNetworkPost>("/api/wyoming/network", json("POST", b)),
   dropWyomingPending: () => req<void>("/api/wyoming/network/pending", { method: "DELETE" }),
+  // P10 MP + #64: the LM Studio conversation proxy. Answers that carry a key are `no-store` on the server, and the
+  // key is never kept anywhere but the card's own state.
+  lmProxy: (signal?: AbortSignal) => req<ProxyState>("/api/lm-proxy", { cache: "no-store", ...(signal ? { signal } : {}) }),
+  /** Turning it on the first time answers the key once: returned as `newKey`, with `state.key` filled in. */
+  patchLmProxy: async (b: ProxyPatch): Promise<{ state: ProxyState; newKey: string | null }> => {
+    const raw = await req<ProxyPatchRaw>("/api/lm-proxy", { ...json("PATCH", b), cache: "no-store" });
+    if (typeof raw.key === "string") {
+      const k = raw.key;
+      return { state: { ...raw, key: { set: true, hint: k.slice(-4), created_at: null } }, newKey: k };
+    }
+    return { state: raw as ProxyState, newKey: null };
+  },
+  rotateLmProxyKey: () => req<ProxyNewKey>("/api/lm-proxy/key", { method: "POST", cache: "no-store" }),
+  testLmProxy: () => req<ProxyTest>("/api/lm-proxy/test", { method: "POST", cache: "no-store" }),
   voiceModels: () => req<VoiceModels>("/api/tts/models"),
   downloadVoiceModel: (id: string) => req<VoiceModelRow>(`/api/tts/models/${encodeURIComponent(id)}/download`, { method: "POST" }),
   cancelVoiceDownload: (id: string) => req<VoiceModelRow>(`/api/tts/models/${encodeURIComponent(id)}/download/cancel`, { method: "POST" }),

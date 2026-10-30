@@ -12,7 +12,8 @@ import { api, ApiError } from "../api/client";
 import { useStore } from "../api/store";
 import type { VoiceModels, WyListener, WyNetwork, WyOverview, WyRecentStt, WyRecentTts, WyTest } from "../api/types";
 import { CopyButton } from "./ExportBar";
-import { NetworkAccess } from "./NetworkAccess";
+import { NetworkAccess, netDisabledWhy, type NetControl } from "./NetworkAccess";
+import { LmProxyCard } from "./LmProxy";
 import { I, ListenerForm, SamplePlayerProvider, useSamplePlayer, useSamplePlayerImpl, type FormSeed } from "./WyomingForm";
 import { relTime } from "../lib/format";
 import {
@@ -104,6 +105,8 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
   const opener = useRef<HTMLElement | null>(null);
   const anyOpener = useRef<HTMLElement | null>(null);
   const addRef = useRef<HTMLButtonElement>(null);
+  /** #64 S4: the proxy card opens Network access through this, not by querying the DOM. */
+  const netCtl = useRef<NetControl | null>(null);
   const workers = useStore((s) => s.workers) ?? [];
   const player = useSamplePlayerImpl();
   const stopPlayer = useRef(player.stop);
@@ -241,20 +244,25 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
   }
 
   if (!ov) {
+    // W6: the proxy card doesn't depend on Wyoming — it shows while the listeners load or fail to load. It sits at the
+    // same place in the tree as below (Provider > section, LmProxyCard), so it is not remounted when they arrive.
     return (
-      <section className="card ha" aria-labelledby={`${uid}-h`}>
-        <div className="ch"><h2 id={`${uid}-h`}>Home Assistant (Wyoming)</h2><span className="note left">speech-to-text and text-to-speech for Assist</span></div>
-        {loadErr ? (
-          <div className="ha-why red ha-x" role="alert" style={{ marginBottom: 13 }}>
-            {I.stop}
-            <span>{loadErr.missing ? <><b>Not available in this app version.</b> Update the app (make up) to use Home Assistant.</> : <><b>Couldn't read the listeners.</b> {loadErr.text}</>}</span>
-            <span className="sp" />
-            <button type="button" className="btn sm" onClick={() => void load()}>Retry</button>
-          </div>
-        ) : (
-          <div className="hint" aria-busy="true">Loading Home Assistant listeners…</div>
-        )}
-      </section>
+      <SamplePlayerProvider player={player}>
+        <section className="card ha" aria-labelledby={`${uid}-h`}>
+          <div className="ch"><h2 id={`${uid}-h`}>Home Assistant (Wyoming)</h2><span className="note left">speech-to-text and text-to-speech for Assist</span></div>
+          {loadErr ? (
+            <div className="ha-why red ha-x" role="alert" style={{ marginBottom: 13 }}>
+              {I.stop}
+              <span>{loadErr.missing ? <><b>Not available in this app version.</b> Update the app (make up) to use Home Assistant.</> : <><b>Couldn't read the listeners.</b> {loadErr.text}</>}</span>
+              <span className="sp" />
+              <button type="button" className="btn sm" onClick={() => void load()}>Retry</button>
+            </div>
+          ) : (
+            <div className="hint" aria-busy="true">Loading Home Assistant listeners…</div>
+          )}
+        </section>
+        <LmProxyCard active={active} networkWhy={loadErr ? "Network access couldn't be read — use Retry on the Home Assistant card above." : "Network access is still loading."} noUrlText="The address shows once Network access loads." />
+      </SamplePlayerProvider>
     );
   }
 
@@ -301,6 +309,10 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
   // Never show 0.0.0.0 as the Host Home Assistant should use: fall back to the helper's recommended address.
   const bindAll = !!net?.bind_all || !!net?.warnings.includes("all_addresses") || isBindAll(view.bind);
   const hostForHa = !view.lan ? null : !bindAll ? view.bind : net?.addresses.find((a) => a.usable && a.recommended && !isBindAll(a.address))?.address ?? null;
+  /** #64: the proxy offers the Home Assistant listeners' own addresses ("Add 192.168.1.60"). */
+  const haAddrs = [...new Set(ls.flatMap((l) => l.allow))];
+  /** #64b `Change…` / #64g `Let Home Assistant reach this machine…`: open the Network access panel above. */
+  const openNetwork = () => netCtl.current?.open();
   const notPublished = ov.warnings.includes("not_published");
   const badRange = ov.warnings.includes("bad_port_range");
 
@@ -343,7 +355,7 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
             </button>
           </span>
         </div>
-        <NetworkAccess view={view} net={net} mac={mac} listeners={ls} onPanel={onPanel} onChanged={() => void load({ recheckNet: true })} />
+        <NetworkAccess view={view} net={net} mac={mac} listeners={ls} onPanel={onPanel} onChanged={() => void load({ recheckNet: true })} control={netCtl} />
         {notPublished && (
           <div className="ha-why amber ha-x" role="status" style={{ marginTop: 8 }}>
             {I.warn}
@@ -479,7 +491,7 @@ export function HomeAssistantCard({ active = true }: { active?: boolean }) {
         </div>
         <div className="hint top">Each listener is one Wyoming service. Text is never written to the logs.</div>
       </section>
-      <ProxyCard />
+      <LmProxyCard active={active} hostForHa={hostForHa} haAddrs={haAddrs} onNetwork={openNetwork} networkWhy={netDisabledWhy(view, net)} />
     </SamplePlayerProvider>
   );
 }
@@ -685,31 +697,3 @@ function Details({ l, host, lan }: { l: WyListener; host: string | null; lan: bo
     </div>
   );
 }
-
-/**
- * #56n / #56n3: the LM Studio conversation proxy. Its backend (MP, `/api/lm-proxy`, :10320) is committed (514e63c),
- * but the card stays a disabled "Coming soon" until the approved #64 redesign is built: no request is made and
- * nothing can be switched on.
- */
-export function ProxyCard() {
-  const uid = useId();
-  return (
-    <section className="card ha" id="ha-proxy" aria-labelledby={`${uid}-h`}>
-      <div className="ch">
-        <h2 id={`${uid}-h`}>Conversation proxy (LM Studio)</h2>
-        <span className="note left">for Home Assistant's Local LLMs</span>
-        <span className="end">
-          <span className="pill coming"><span className="dot" aria-hidden="true" />Coming soon</span>
-          <span className="sw2">
-            <input type="checkbox" checked={false} disabled aria-label="Conversation proxy on (coming soon)" onChange={() => undefined} />
-            <i />
-          </span>
-        </span>
-      </div>
-      <div className="hint">
-        Home Assistant will talk to LM Studio through this app, so speech and chat take turns on the GPU. It arrives with the next update; until then Home Assistant calls LM Studio directly.
-      </div>
-    </section>
-  );
-}
-

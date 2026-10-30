@@ -170,10 +170,10 @@ describe("Home Assistant card — empty, presets and the form", () => {
     expect(screen.getByText("speech-to-text and text-to-speech for Assist")).toBeInTheDocument();
     const pres = screen.getAllByRole("button", { name: /:\d{5}$/ }).map((b) => b.textContent);
     expect(pres).toEqual(["English · Whisper Turbo :10310", "Arabic · Whisper Large-v3 :10312", "Speak · English · Paradee (Heart) :10314"]);
-    // KPI-free card; the proxy card is shown as Coming soon, switched off and disabled
+    // KPI-free card; the proxy card follows it (#64). Without /api/lm-proxy it says so and can't be switched on.
     expect(screen.getByRole("heading", { name: "Conversation proxy (LM Studio)" })).toBeInTheDocument();
-    expect(screen.getByText("Coming soon")).toBeInTheDocument();
-    expect(screen.getByRole("checkbox", { name: /Conversation proxy on/ })).toBeDisabled();
+    expect(await screen.findByText(/to use the conversation proxy/)).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Conversation proxy on" })).toBeDisabled();
   });
 
   it("a preset fills in the form; Add listener is disabled while it is open (one primary)", async () => {

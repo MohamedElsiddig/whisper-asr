@@ -9,7 +9,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setStateForTests } from "../api/store";
 import type { VoiceModelRow, WyListener, WyNetwork, WyOverview } from "../api/types";
-import { HomeAssistantCard, ProxyCard } from "../components/HomeAssistant";
+import { HomeAssistantCard } from "../components/HomeAssistant";
 import { VoiceModelsGroup } from "../components/VoiceModels";
 import { netErrorText, serverFieldError } from "../lib/wyoming";
 import { ApiError } from "../api/client";
@@ -393,20 +393,13 @@ describe("QA · listeners CRUD against the API shapes", () => {
   });
 });
 
-describe("QA · proxy card (56n, not deployed)", () => {
-  it("is shown as Coming soon, cannot be switched on, and makes no request", () => {
-    mockApi({});
-    render(<ProxyCard />);
-    expect(screen.getByText("Coming soon")).toBeInTheDocument();
-    expect(screen.getByRole("checkbox", { name: "Conversation proxy on (coming soon)" })).toBeDisabled();
-    expect(calls).toEqual([]);
-  });
-
-  it("the whole card never calls a proxy route", async () => {
+describe("QA · proxy card (#64, built)", () => {
+  it("the whole card only reads GET /api/lm-proxy for the proxy and writes nothing on its own", async () => {
     mockApi({ "GET /api/wyoming": () => json(overview()), "GET /api/tts/models": noVoices });
     render(<HomeAssistantCard />);
     expect(await screen.findByText("Conversation proxy (LM Studio)")).toBeInTheDocument();
-    expect(calls.map((c) => c.url).filter((u) => /proxy|lm_proxy|lm-proxy|10320/.test(u))).toEqual([]);
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/lm-proxy")).toBe(true));
+    expect(calls.filter((c) => /lm-proxy/.test(c.url)).every((c) => c.method === "GET" && c.url === "/api/lm-proxy")).toBe(true);
     expect(writes()).toEqual([]);
   });
 });

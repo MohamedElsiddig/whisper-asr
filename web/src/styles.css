@@ -3558,3 +3558,77 @@ table.dt td.muted { color: var(--muted); }
   .p47ctx-acts .btn,
   .p47ctx-fix .cbtns .btn { height: 40px; }
 }
+
+/* ===================== #56n / #56n3 / #64a–h CONVERSATION PROXY (LM Studio) (approved 2026-10-29/30) ===================== */
+/* Ported from changes/56-home-assistant.js (p56- proxy rules) and changes/64-proxy-parakeet-idle.js (p64-), renamed lmp-.
+   Shipped classes reused: .card .ch .pill .btn .kv .sw2 .radio .sel .chip .wtest .tres .tag .confirm .subh .hint,
+   and the MU56 .ha-why / .ha-cp / .ha-allow. Reflows on the card's own width (@container syscard). */
+.ha .lmp-strips{display:flex;flex-direction:column;gap:8px;margin:12px 13px 2px}
+.ha .lmp-port{font:600 12.5px var(--mono);color:var(--text);font-feature-settings:normal}
+.ha .lmp-pkv dd .sub{color:var(--muted)}
+.ha .lmp-pkv dd .lmp-full{flex-basis:100%}
+.ha .lmp-pkv dd.block code{font:11.5px var(--mono);color:var(--text-2);font-feature-settings:normal}
+.ha .lmp-pkv dd.block .lmp-also{display:block;margin-top:3px;color:var(--text-2)}
+.ha .lmp-mask{display:inline-flex;align-items:center;height:28px;padding:0 9px;border:1px solid var(--border);border-radius:var(--r-chip);background:var(--inset);font:600 12.5px var(--mono);color:var(--text-2);font-feature-settings:normal}
+.ha .lmp-key{display:inline-flex;align-items:center;min-height:28px;padding:3px 9px;border:1px solid var(--primary-soft-border);border-radius:var(--r-chip);background:var(--surface);font:600 12.5px var(--mono);color:var(--text);font-feature-settings:normal;overflow-wrap:anywhere;word-break:break-all;max-width:100%}
+.ha .lmp-once{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--amber);font-weight:600}
+.ha .lmp-once svg{width:13px;height:13px;flex:none}
+.ha .confirm.lmp-conf{margin:6px 0 0;flex-basis:100%;max-width:640px}
+.ha .lmp-strips .confirm.lmp-conf{margin:0;max-width:none}
+.ha .lmp-ro{font:12px var(--mono);color:var(--muted);font-feature-settings:normal}
+.ha .lmp-tokl{flex-basis:100%;display:flex;gap:8px;flex-wrap:wrap;color:var(--text-2)}
+.ha .lmp-tokl b{font-weight:600;color:var(--text)}
+.ha .lmp-model{gap:8px 16px}
+.ha .lmp-model .sel{min-width:240px}
+.ha .lmp-model .sel.bad{border-color:var(--red);box-shadow:0 0 0 3px var(--red-soft)}
+.ha .lmp-ferr{flex-basis:100%;font-size:12px;color:var(--red);font-weight:500;display:flex;gap:5px}
+.ha .lmp-ferr svg{width:13px;height:13px;flex:none;margin-top:2px}
+.ha .lmp-allow{display:flex;flex-direction:column;gap:8px;width:100%}
+.ha .lmp-allow .chk{margin-left:0}
+.ha .lmp-allow .chk b{color:var(--red)}
+.ha .lmp-abtns{display:flex;gap:8px}
+.ha .wtest.lmp-t{margin:10px 13px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-weight:500;color:var(--text-2)}
+.ha .wtest.lmp-t .tres{display:inline-flex;align-items:center;gap:5px}
+.ha .wtest.lmp-t .tres svg{width:13px;height:13px}
+.ha .wtest.lmp-t b{color:var(--text)}
+.ha .wtest.lmp-t .sp{flex:1}
+.ha .lmp-count{display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center;font-size:12.5px;color:var(--text-2)}
+.ha .lmp-count b{color:var(--text)}
+.ha .lmp-sub{color:var(--muted);font-size:12px}
+.ha .lmp-pfoot{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:14px;margin:0 13px 13px;padding:12px;border:1px solid var(--border);border-radius:var(--r-ctl);background:var(--inset)}
+.ha .lmp-pfoot .subh{margin:0 0 8px}
+.ha .lmp-pfoot .ha-cp code{overflow-wrap:anywhere;max-width:100%}
+.ha .lmp-be{display:block;margin:2px 0 8px;font-size:12.5px;color:var(--text-2)}
+.ha .lmp-be b{color:var(--text);font-weight:600}
+.ha .lmp-nourl{display:block;font-size:12.5px;color:var(--text-2);margin:4px 0}
+.ha .lmp-pfoot table.dt{min-width:720px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-ctl)}
+.ha .lmp-pfoot table.dt td{height:34px}
+.ha .tag.lmp-fx,.ha .tag.lmp-mcp{background:var(--inset);border:1px solid var(--border-strong);color:var(--text-2);margin-left:6px;white-space:nowrap}
+.ha .lmp-none{padding:18px 12px;border:1px dashed var(--border-strong);border-radius:var(--r-ctl);font-size:12.5px;color:var(--muted);text-align:center;background:var(--surface)}
+/* #64 review: the Test result's always-mounted live region (B5), the Network buttons' reason (S4), the editor's confirm */
+.ha .lmp-live:empty{display:block;margin:0;padding:0}
+.ha .lmp-netwhy{flex-basis:100%;font-size:12px;color:var(--muted);text-align:left}
+.ha .lmp-ferr.lmp-warn{color:var(--amber)}
+.ha .lmp-allow .confirm.lmp-conf{margin:0}
+@container syscard (max-width: 760px){
+  .ha .lmp-strips .btn{height:40px}
+  .ha .ha-why .lmp-count{flex:1}
+  .ha .wtest.lmp-t .btn{height:40px;flex:1 1 100%}
+  .ha .confirm.lmp-conf .btn{height:40px;flex:1}
+  .ha .lmp-pkv{grid-template-columns:minmax(0,1fr)}
+  .ha .lmp-pkv dt{border-bottom:0;padding-bottom:0}
+  .ha .lmp-pkv .btn{height:40px}
+  .ha .lmp-model .sel{min-width:0;width:100%;height:40px}
+  .ha .lmp-allow .field{max-width:none}
+  .ha .lmp-abtns .btn{flex:1}
+  .ha .lmp-pfoot{grid-template-columns:minmax(0,1fr);margin:0 12px 12px}
+  .ha .lmp-pfoot .ha-cp{display:flex;flex-wrap:wrap;margin-right:0}
+  .ha .lmp-pfoot .ha-cp code{height:auto;min-height:36px;flex:1 1 auto}
+  .ha .lmp-pfoot .ha-cp .btn{height:36px}
+  .ha .lmp-pfoot table.dt.lmp-rq{min-width:0;display:block} .ha .lmp-pfoot table.dt.lmp-rq>thead{display:none} .ha .lmp-pfoot table.dt.lmp-rq>tbody{display:block}
+  .ha .lmp-pfoot table.dt.lmp-rq tr{display:flex;flex-wrap:wrap;gap:2px 10px;padding:9px 11px;border-bottom:1px solid var(--row)}
+  .ha .lmp-pfoot table.dt.lmp-rq tr:last-child{border-bottom:0}
+  .ha .lmp-pfoot table.dt.lmp-rq td{display:inline;height:auto;padding:0;border:0;white-space:normal}
+  .ha .lmp-pfoot table.dt.lmp-rq td[data-l]:before{content:attr(data-l) " ";color:var(--muted);font-family:var(--sans)}
+  .ha .lmp-pfoot table.dt.lmp-rq td.lmp-res{flex-basis:100%}
+}

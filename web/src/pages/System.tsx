@@ -681,7 +681,7 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
         <SettingsCard />
       </div>
       <div className="stpanel sysgrid" role="tabpanel" id="stpanel-connections" aria-labelledby="sttab-connections" tabIndex={0} hidden={active !== "connections"}>
-        {/* #56 + #60 (MU56): Home Assistant (Wyoming) listeners + network access; #56n proxy (coming soon) */}
+        {/* #56 + #60 (MU56): Home Assistant (Wyoming) listeners + network access; #56n/#64 the LM Studio conversation proxy (LmProxyCard, rendered by HomeAssistantCard) */}
         <HomeAssistantCard active={active === "connections"} />
       </div>
     </main>

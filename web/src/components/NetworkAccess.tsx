@@ -39,6 +39,16 @@ const hm = (iso: string | null) => {
   return isNaN(d.getTime()) ? null : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 };
 
+/** Why the Network access buttons are disabled (null when they work). Also shown by the proxy card's buttons (#64 S4). */
+export function netDisabledWhy(view: Pick<NetView, "available">, net: Pick<WyNetwork, "helper"> | null): string | null {
+  if (!view.available) return "Network access from the console arrives with the next app update.";
+  if (net && !net.helper.online) return "Start the host helper first (System → Machines & models → This machine).";
+  return null;
+}
+
+/** #64 S4: lets another card open this panel (the proxy's `Change…` / `Let Home Assistant reach this machine…`). */
+export type NetControl = { open: () => void };
+
 export function NetworkAccess({
   view,
   net,
@@ -46,6 +56,7 @@ export function NetworkAccess({
   listeners = [],
   onPanel,
   onChanged,
+  control,
 }: {
   view: NetView;
   net: WyNetwork | null;
@@ -56,6 +67,8 @@ export function NetworkAccess({
   onPanel: (open: boolean) => void;
   /** Re-read `/api/wyoming` and `/api/wyoming/network` (after an apply or a dropped wait). */
   onChanged: () => void;
+  /** Filled with an `open()` that scrolls to this row and opens the panel (or focuses it when it is already open). */
+  control?: React.RefObject<NetControl | null>;
 }) {
   const uid = useId();
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
@@ -69,6 +82,9 @@ export function NetworkAccess({
   const [why, setWhy] = useState(false);
   const [steps, setSteps] = useState<WyNetStep[] | null>(null);
   const alive = useRef(true);
+  const rowRef = useRef<HTMLDivElement>(null);
+  /** The panel was opened from another card (the proxy) — focus its first control once it renders. */
+  const focusPanel = useRef(false);
   useEffect(() => {
     alive.current = true;
     return () => void (alive.current = false);
@@ -87,6 +103,16 @@ export function NetworkAccess({
 
   const open = phase.kind === "panel" || phase.kind === "busy" || phase.kind === "progress";
   useEffect(() => onPanel(open), [open, onPanel]);
+  useEffect(() => {
+    if (!focusPanel.current || phase.kind !== "panel") return;
+    focusPanel.current = false;
+    firstControl()?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase.kind]);
+  // An unmounted panel leaves no control behind for the proxy card to call.
+  useEffect(() => () => {
+    if (control) control.current = null;
+  }, [control]);
 
   // Live progress: poll every 1 s; while the app restarts the request fails → "Reconnecting…", every 2 s.
   useEffect(() => {
@@ -214,15 +240,26 @@ export function NetworkAccess({
   const pending = net?.pending ?? null;
   const progress = phase.kind === "progress" ? phase : null;
   const lanRow = view.lan;
-  const helperOff = !!net && !net.helper.online;
-  const disabledWhy = !view.available
-    ? "Network access from the console arrives with the next app update."
-    : helperOff
-      ? "Start the host helper first (System → Machines & models → This machine)."
-      : null;
+  const disabledWhy = netDisabledWhy(view, net);
+  function firstControl() {
+    return document.getElementById(`${uid}-np`)?.querySelector<HTMLElement>("input:not(:disabled), select:not(:disabled), button:not(:disabled)") ?? null;
+  }
+  if (control) {
+    control.current = {
+      open: () => {
+        const el = rowRef.current;
+        el?.scrollIntoView?.({ block: "center" });
+        if (disabledWhy) return;
+        if (!open && !sending) {
+          focusPanel.current = true;
+          openPanel();
+        } else firstControl()?.focus();
+      },
+    };
+  }
 
   const row = lanRow ? (
-    <div className="ha-net lan ha-x">
+    <div ref={rowRef} className="ha-net lan ha-x">
       {I.warn}
       <div className="ha-tx">
         <b>Network access · Your network · {allAddrs ? "Open on all network addresses" : <span className="mono">{view.bind}</span>}</b>
@@ -235,7 +272,7 @@ export function NetworkAccess({
       </span>
     </div>
   ) : (
-    <div className="ha-net ha-x">
+    <div ref={rowRef} className="ha-net ha-x">
       {I.lock}
       <div className="ha-tx">
         <b>Network access · Only this machine</b>
