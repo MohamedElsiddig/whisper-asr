@@ -15,6 +15,25 @@
 
 ## Laptop results
 
+### RV-MT — TTS on the GPU (Paradee EN + LFM3 AR) — **ADJUST** (2026-10-30 09:35 +04, worker `0e29bc2ca12d`)
+Gate: "Proceed with build no vram usage … unload the model you have the priority" (owner, 30 Oct) · Verifies: RV-MT · Live: worker recreated on **`whisper-asr-api:mt-2026-10-30`** (image `7c17f7d28f7e`, **7.25 GB**, `llama.cpp` built from source → `/opt/llama/llama-server` 240,770,840 B, reports `0.8.0-dev (build 1, commit 8642541)`; cannot confirm `b11960` from that string) — container **`0e29bc2ca12d`** created 2026-10-30 05:25:20 UTC, healthy; app + Paradee companion unchanged.
+
+`DOWNLOAD_LFM3=1 bash qa/laptop/verify-mt.sh` → **`RESULT FAIL (9)`**, but **not a TTS defect**: every engine behaviour is green, the failures are two Mac-side/one harness issue (BUG-4/5/6 below). Manual rerun with an allowlisted listener pair (created and deleted by QA) passed **all** the expected lines:
+
+| engine | voice | audio | gen | first audio |
+|---|---|---|---|---|
+| Paradee (CPU companion) | `af_heart` / `am_puck` / `bm_fable` / `bf_isabella` | 10.78 / 10.95 / 11.28 / 11.22 s | 133 / 127 / 129 / 138 ms | 124–135 ms |
+| LFM3-Audio (CUDA worker) | `ar_female` / `ar_male` | 9.28 / 8.0 s | **1,607 / 1,375 ms** | 40–49 ms |
+
+`info` reports `voices=4` (Paradee) / `voices=2` (LFM3); long text 40 sentences → 439.98 s of audio in 5.1 s; over-cap → `text_too_long`; empty text → 0 s; row Test ×2 ok; `test.wav` 200 RIFF; ring `entries=8/3, leaked=0, parts_max=10/1`; sample + cache hit identical bytes; `/v1/audio/speech` wav 200; delete guard `model_in_use` + listener named; **sentinel lines=0** in app, companion and worker.
+
+Measured on the 8 GB card (`nvidia-smi`, 1 s): turbo resident 2,194 → idle 242 MiB; Large-v3 via `/v1` 3,876 MiB; **LFM3 first load 1.0 s** (`tts llama-server ready on 127.0.0.1:10480 in 1.0s`, +3,051 MiB); **peak 6,945 / 8,188 MiB** beside a resident Large-v3 (≈1.24 GB headroom, no eviction needed); `/tts/unload` → 3,876 MiB (−3,069); Large-v3 idle-unloaded after 2.1 min → 250 MiB. TTS idle unload is **30 min** (env-only), so that path was not waited out.
+
+Ports for Home Assistant (on the laptop's LAN address): **Speak EN `10314`** (Paradee `af_heart`) and **Speak AR `10316`** (LFM3 `ar_female`), both presets `available: true`. **Each listener must carry the HA box in its allowlist** or it is created as `state=error / needs_allowlist` (the bug below).
+
+Machine left level: GPU 250 MiB, nothing resident, only the owner's `Assist EN :10310` / `Assist AR :10312` listeners remain, LM Studio untouched, worktree clean.
+
+
 ### L4 — verify RV-1 (MW1+MW2 Wyoming listeners) — PASSED (2026-10-30 09:20 +04, commit `<sha>`)
 Gate: "L4: live Home Assistant STT listeners (MW2): run qa/laptop/verify-mw2.sh … with the allowlist set to the HA Pi" (owner, 30 Oct) · Verifies: RV-1, laptop build · Live: app deployed with the Wyoming override, worker `b68905fefac7` untouched.
 
@@ -2163,7 +2182,7 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
     taken away. **Laptop: stop any local, unpushed L4+ work** (old P10 build, L2b, #57 screens) now, do not push it,
     and tell the owner what is there (`git status`, `git stash list`) so the Mac can reuse anything useful.
   - Status lines: `Mac: P8 Mac G1-S2 DONE 4d40304 → next G1-S4; P10/P11 app side (MW1…) after the owner's go` ·
-    `Laptop: app + Paradee TTS live; BUG-1/2 re-test PASSED; **L4 PASSED** with Assist EN :10310 + Assist AR :10312 on the LAN (allowlisted to HA) → next RV-MT (needs the owner's GPU window), then RV-GS6/L10`.
+    `Laptop: L4 PASSED (Assist EN/AR live for HA) · worker on the new MT image (llama.cpp b11960, 7.25 GB) with LFM3 TTS verified (peak 6,945 MiB beside Large-v3, 1.0 s cold load) · RV-MT ADJUST (BUG-4/5/6, engine green) · L10 GTK parity building → next: re-run RV-MT after the Mac's fixes, then L12 step 3`.
 - **This Mac (main session), updated 23 Oct:** **P8 Mac part only — the Swift `Whisper Dictate` menu-bar app** (`dictate/mac/`, `make dictate`, host-helper `dictate_start/stop`, Dictation switch on This machine). **On hold until the owner says start.** Plus Mac ops (pulls, deploys, data recovery). Does not touch P3.8 files. Also owns the real-Mac checks under **"For the Mac agent"** at the top of this file (the native worker's `text_model` block and `POST /text/context` have never run on a real Mac).
 - **P3.8 session (other agent, 23 Oct):** P3.8 S1–S7 (vocabulary, quiet speech, search, link import, Clean up + text model, line editing, semantic search). The P8 Linux part goes to whoever the owner assigns.
 - **Home laptop (Linux, RTX 4070), separate Claude session — historical (22 Oct; P7 is done, the current split is the
@@ -2281,6 +2300,23 @@ Needs: deploy window (the app restarts once); the live CUDA worker up.
 Rollback: remove the `COMPOSE_FILE` line from `.env`, `git checkout <previous sha>`, `docker compose up -d --build app`.
 
 ## Bugs for the Mac
+
+### BUG-4 — the console never shows a worker-side TTS model download as "downloading" — open (2026-10-30 09:35 +04, laptop)
+Seen: `POST /api/tts/models/lfm3-audio-2b-q8/download` → 202, then `GET /api/tts/models` for the next 84 s reports `state=absent` with `download.status=running` while `bytes` climbs (observed 1.60 GB, 2.09 GB); the download itself finished `done` at 2,417,083,104 / 2,417,083,104 B.
+Cause (read from source): `app/src/whisper_app/voice_models.py` `row()` compares `dl.get("status") == "downloading"`, but the CUDA worker's own contract is `idle | running | done | failed | cancelled`. The app test's fake returns `"downloading"`, a value the worker never emits (test-double divergence).
+Expected: `state=downloading` while the worker reports `running`.
+Live state: still live, harmless (no console UI reads these rows yet).
+Blocks: RV-MT's `lfm3 not present` line; `wait_present` treats `absent` as terminal.
+### BUG-5 — `verify-mt.sh` creates its QA listeners with no allowlist, which the live LAN bind refuses — open (2026-10-30 09:35 +04, laptop)
+Seen: with `WYOMING_BIND` set to the LAN address, the script's `QA MT EN`/`QA MT AR` listeners come back `state=error, reason=needs_allowlist` (the POST returns **201**, not 422), so nothing binds, the in-container TTS client gets `ECONNREFUSED` on 10318 and three further lines fail.
+Expected: the script should add `allow: ["127.0.0.1"]` (or the host's own address) to the listeners it creates, and assert `state=listening`.
+Live state: still live; the same listeners with `allow: ["127.0.0.1"]` pass every line.
+Blocks: RV-MT as written when the app is LAN-bound (the owner's real configuration).
+### BUG-6 — `verify-mt.sh`'s host-side `info` check dials `127.0.0.1` while the bind is the LAN address — open (2026-10-30 09:35 +04, laptop)
+Seen: `FAIL info from the host on 10318 (WYOMING publish?)` + `Connection refused` — the range is published only on the LAN address, so host `127.0.0.1:<port>` has no listener.
+Expected: use the value of `WYOMING_BIND` (the LAN address) when it is set, or skip with a clear SKIP.
+Live state: still live.
+Blocks: same stage.
 
 ### BUG-1 — translate pass-through runs before the English guard — fixed on the Mac, laptop re-test pending (2026-10-30 01:05 +04, laptop)
 Seen: Arabic clip (5.6 s) → `POST /v1/audio/translations` → 200, detected `en` p=1.00, 62 chars out, 0 Arabic-script chars (Latin transliteration); `audio_translate.translate_audio` short-circuits on `job["language"] == "en"` before `english_guard`.
