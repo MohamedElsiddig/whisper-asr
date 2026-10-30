@@ -309,9 +309,20 @@ label.wd-chip, box.wd-chip {
 .wd-warn { color: __WD_STATUS_WARN__; }
 
 /* ---- #62d/62f/62e: switches, three-way choices, a warning row, the dictionary note ---- */
+/* Both states are the sheet's own. Overriding `:checked` alone left an OFF switch on the theme's slider (the
+   owner's `colors.css` paints it #4c566a in dark, #fcfcfc in light), so the two states read as two different
+   controls. `background-image: none` is what makes the override visible at all: Adwaita and Breeze paint the
+   slider with a gradient that covers a background-color underneath it (measured: the knob kept the theme's
+   #fbfafa / #393939 until the image was cleared). The knob is white in both states and both schemes, as the
+   approved #62 sheet draws it; each track carries the 3:1 UI-component floor (see SWITCH_COLOURS). */
+switch.wd-switch { background-image: none; background-color: __WD_SWITCH_OFF__; }
 switch.wd-switch:checked { background-color: __WD_SWITCH_ON__; }
-switch.wd-switch:checked slider { background-color: __WD_SWITCH_KNOB__;
-                                  border-color: alpha(@theme_fg_color, 0.35); }
+switch.wd-switch slider { background-color: __WD_SWITCH_KNOB__;
+                          background-image: none;
+                          border-color: alpha(@theme_fg_color, 0.35); }
+/* The design's `.sw.dis`: the overrides above replace the theme's insensitive colours too, so an unavailable row
+   (62e's "Launch at login" before the app is installed) has to be dimmed here or it reads as available. */
+switch.wd-switch:disabled { opacity: 0.45; }
 box.wd-seg button { padding: 3px 10px; }               /* Gtk.Box.linked of radios: one segmented control */
 box.wd-seg button:checked { background-color: alpha(@theme_selected_bg_color, 0.22);
                             border-color: alpha(@theme_selected_bg_color, 0.55); }
@@ -343,16 +354,25 @@ STATUS_COLOURS = {"light": {"ok": "#1d7a3c", "warn": "#a25a00"},
 STATUS_DARK_LUMINANCE = 0.25      # a background below this (≈ #949494) is dark: use the dark pair
 # L10 defect: Breeze's ON switch is pale blue (#3daee9) with a white knob — 2.06:1 in light mode, under the 3:1 a UI
 # component needs. These pairs are the same scheme-aware substitution as the status colours, and the knob is **white in
-# both schemes**, as the approved #62 sheet draws it (`p62-gtk-parity.html`: `.sw::after{background:#fff}`) — the dark
-# pair used to flip it to #1b1e20, which read as an inverted switch next to the light one (owner, 30 Oct).
-# Measured with core.contrast_ratio: light #1d7a3c = 5.38:1 knob-on-track, 4.72:1 against Breeze light's #eff0f1 base;
-# dark #249349 = 3.93:1 knob-on-track, 3.18:1 against the owner's #2e3440 card (3.87:1 against Breeze's #232629).
+# both states and both schemes**, as the approved #62 sheet draws it (`p62-gtk-parity.html`: `.sw::after{background:#fff}`)
+# — the dark pair used to flip it to #1b1e20, which read as an inverted switch next to the light one (owner, 30 Oct).
+# The OFF track is the sheet's own too (#62 re-shoot, 30 Oct): leaving it to the theme kept the owner's `colors.css`
+# slider (#4c566a in dark, #fcfcfc in light), so OFF and ON looked like two different controls. The design's own OFF is a
+# 22 % wash of the text colour, only ≈1.6:1 on a light card and 1.9:1 on a dark one, so the tracks here are solid colours
+# at the 3:1 UI-component floor instead — a documented deviation (the knob must stay visible on the track, the track on
+# the card).
+# Measured with core.contrast_ratio:
+#   light ON #1d7a3c  5.38:1 knob-on-track, 4.72:1 against Breeze light's #eff0f1 base
+#   light OFF #6e7681 4.59:1 knob-on-track, 4.03:1 against #eff0f1 (4.59:1 on a white base)
+#   dark ON #249349   3.93:1 knob-on-track, 3.18:1 against the owner's #2e3440 card (3.87:1 against Breeze's #232629)
+#   dark OFF #7f8896  3.58:1 knob-on-track, 3.49:1 against #2e3440 (4.25:1 against #232629)
 # A white knob cannot reach 4.5:1 in dark mode at all: it would need a track luminance ≤ 0.183, and the track must stay
 # ≥ 3:1 on a dark card, i.e. ≥ 0.205 on #2e3440 — the band is empty, so the dark track sits at the top of it and the
-# knob keeps 3.9:1 (the 3:1 UI-component floor, with margin).
-SWITCH_ON, SWITCH_KNOB = "__WD_SWITCH_ON__", "__WD_SWITCH_KNOB__"    # placeholders in SETTINGS_CSS
-SWITCH_COLOURS = {"light": {"on": "#1d7a3c", "knob": "#ffffff"},
-                  "dark": {"on": "#249349", "knob": "#ffffff"}}
+# knob keeps 3.9:1 (the 3:1 UI-component floor, with margin). ON and OFF differ by hue and knob position, not by
+# luminance (1.17:1 light, 1.10:1 dark), which is why the knob's travel carries the state.
+SWITCH_OFF, SWITCH_ON, SWITCH_KNOB = "__WD_SWITCH_OFF__", "__WD_SWITCH_ON__", "__WD_SWITCH_KNOB__"
+SWITCH_COLOURS = {"light": {"on": "#1d7a3c", "off": "#6e7681", "knob": "#ffffff"},
+                  "dark": {"on": "#249349", "off": "#7f8896", "knob": "#ffffff"}}
 ERROR, ERROR_COLOURS = "__WD_ERROR__", {"light": "#b3261e", "dark": "#ff7b72"}   # the design's red pair
 
 
@@ -380,6 +400,7 @@ def style_css(dark: bool = False) -> str:
     switches = SWITCH_COLOURS["dark" if dark else "light"]
     return (APP_CSS + SETTINGS_CSS.replace(STATUS_OK, colours["ok"])
             .replace(STATUS_WARN, colours["warn"])
+            .replace(SWITCH_OFF, switches["off"])
             .replace(SWITCH_ON, switches["on"])
             .replace(SWITCH_KNOB, switches["knob"])
             .replace(ERROR, ERROR_COLOURS["dark" if dark else "light"]))
@@ -1475,6 +1496,11 @@ def page_scroll_target(value, page, upper, direction: int, row: float = 24.0) ->
     return max(0.0, min(lowest, float(value) + (1.0 if direction >= 0 else -1.0) * step))
 
 
+# The keys a settings page scrolls with; `_on_page_key_press` leaves every other key alone.
+PAGE_SCROLL_KEYS = (Gdk.KEY_Page_Down, Gdk.KEY_Page_Up, Gdk.KEY_KP_Page_Down, Gdk.KEY_KP_Page_Up)
+PAGE_SCROLL_DOWN = (Gdk.KEY_Page_Down, Gdk.KEY_KP_Page_Down)
+
+
 def open_settings_folder(path: str | None = None) -> str:
     """Open the settings folder in the desktop's file manager; '' on success, a sentence on failure.
 
@@ -2485,6 +2511,7 @@ class SettingsWindow(Gtk.Window):
         self.sidebar.set_stack(self.stack)
         self.sidebar.set_size_request(SETTINGS_SIDEBAR, -1)
         self.sidebar.get_style_context().add_class("wd-side")
+        self._connect_page_scroll_keys()
         body.pack_start(self.sidebar, False, False, 0)
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         content.set_margin_start(14)
@@ -2678,24 +2705,53 @@ class SettingsWindow(Gtk.Window):
         box.set_margin_bottom(16)
         # Owner, 30 Oct: the Clean up page is taller than the window and the wheel is not always available
         # (a Plasma 6 / Wayland session can swallow it), so PageUp/PageDown scroll the page from wherever the
-        # focus is. Any control that uses those keys itself handles them first and the event never gets here.
-        box.connect("key-press-event", self._on_page_key_press, scroll)
+        # focus is. A Gtk.ListBox can take those keys itself (`move-cursor`), so the card lists and the
+        # sidebar are wired too (`_group`, `_connect_page_scroll_keys`); this box is what is left when the
+        # focus sits on anything else.
+        box.connect("key-press-event", self._on_page_key_press)
         scroll.add(box)
         self.stack.add_titled(scroll, name, title)
         self.pages[name] = {"scroll": scroll, "box": box}
         return box
 
-    def _on_page_key_press(self, _widget, event, scroll) -> bool:
-        """PageUp/PageDown scroll this page by one viewport (see `_page`); anything else is left alone."""
-        if event.keyval not in (Gdk.KEY_Page_Down, Gdk.KEY_Page_Up, Gdk.KEY_KP_Page_Down,
-                                Gdk.KEY_KP_Page_Up):
+    def _connect_page_scroll_keys(self) -> None:
+        """Wire PageUp/PageDown on the sidebar's own list, which would otherwise move the page selection.
+
+        GTK3 has no capture phase: a key press starts at the focus widget and bubbles up, and the focused
+        Gtk.ListBox's `key_press_event` runs before any handler on its ancestors. Connected here (before
+        that default, the signal is RUN_LAST) the page scroll wins whenever the page has something to
+        scroll; when it fits, this returns False and the sidebar keeps its own coarse move (owner, 30 Oct).
+        """
+        listing = self._first_list_box(self.sidebar)
+        if listing is not None:
+            listing.connect("key-press-event", self._on_page_key_press)
+
+    @staticmethod
+    def _first_list_box(widget):
+        """The first Gtk.ListBox inside `widget`: the sidebar's own lives in GTK's scroller + viewport."""
+        if isinstance(widget, Gtk.ListBox):
+            return widget
+        if isinstance(widget, Gtk.Container):
+            for child in widget.get_children():
+                found = SettingsWindow._first_list_box(child)
+                if found is not None:
+                    return found
+        return None
+
+    def _on_page_key_press(self, _widget, event) -> bool:
+        """PageUp/PageDown scroll the visible page by one viewport (see `_page`); anything else is left alone."""
+        if event.keyval not in PAGE_SCROLL_KEYS:
             return False
-        adjustment = scroll.get_vadjustment()
+        name = self.stack.get_visible_child_name()
+        page = self.pages.get(name) if name else None
+        if page is None:
+            return False
+        adjustment = page["scroll"].get_vadjustment()
         if adjustment is None or adjustment.get_upper() <= adjustment.get_page_size():
             return False                         # the page fits: nothing to scroll, the key stays free
         adjustment.set_value(page_scroll_target(
             adjustment.get_value(), adjustment.get_page_size(), adjustment.get_upper(),
-            1 if event.keyval in (Gdk.KEY_Page_Down, Gdk.KEY_KP_Page_Down) else -1))
+            1 if event.keyval in PAGE_SCROLL_DOWN else -1))
         return True
 
     def _group(self, page: Gtk.Box, heading: str) -> Gtk.ListBox:
@@ -2711,6 +2767,11 @@ class SettingsWindow(Gtk.Window):
         listing.set_activate_on_single_click(False)
         listing.set_header_func(self._separator)
         listing.get_style_context().add_class("wd-boxed")
+        # A focused row's key press bubbles into this list; connected here it is handled before the list's own
+        # `move-cursor` (the signal is RUN_LAST) and does not depend on the list's selection mode — a NONE-mode
+        # list happens to let PageUp/PageDown bubble on GTK 3.24, a selectable one does not (the sidebar, see
+        # `_connect_page_scroll_keys`). Owner/designer, 30 Oct.
+        listing.connect("key-press-event", self._on_page_key_press)
         frame.add(listing)
         page.pack_start(frame, False, False, 0)
         return listing

@@ -15,6 +15,15 @@
 
 ## Laptop results
 
+### #62 visual follow-ups — switches in both states + keyboard page scroll (2026-10-30 16:20 +04)
+The designer's re-shoot found two leftovers; both are fixed, installed and gated:
+- **Switch knob was still dark in the OFF state.** Root cause: Breeze/Adwaita paint the slider with a **`background-image` gradient**, which covers `background-color`, so the old `:checked slider` rule parsed but never painted. Now both states are styled (`background-image: none` + knob rule) and disabled switches are dimmed (0.45) so "Launch at login" cannot look available. Measured from the drawn widget: light OFF `#6e7681`/white 4.59:1, light ON `#1d7a3c`/white 5.38:1, dark OFF `#7f8896`/white 3.58:1, dark ON `#249349`/white 3.93:1 — **knob white in all four**, and the same four tracks with the host's real Breeze mounted.
+- **The Clean up page did not scroll with the keyboard.** `PageUp/PageDown` were consumed by the page's `Gtk.ListBox` (`move-cursor`), and from the sidebar they moved the sidebar selection. Now the page's own list and each card list are wired: PageDown from the first row reaches the end (viewport 418 of 585 px, travel **167** → GPU sharing visible), the sidebar's "Clean up" row does the same **without changing the selection**, and PageUp returns to the top.
+Gates: **590 tests OK** (3 pre-existing skips), `test_dictate.sh` 175/0, shared vectors 31, `--self-test` 87, hidden Broadway probe all PASS; both fixes were proved by reverting them on throwaway copies (old CSS → track `#e1dedb`/no white knob; unwired sidebar → scroll 0). Installed through the unit; `qa/laptop/check-dictate-l10.sh` 10/10; `dictate.conf`/`shortcuts.json` unchanged.
+
+**One pre-existing red test, not from this work:** `AppModuleTests.test_the_embedded_settings_css_is_the_design_file` fails at HEAD too — `design/whisper-ui/mockups/p55-gtk-rounded.css` never received the #62 block. It only runs when `design/` is mounted. **For the Mac:** the design file needs the #62 block (and the OFF track is a deliberate deviation from the mockup's 22 % wash, which measured 1.6–1.9:1 — needs the owner's ratification in `decisions.md`).
+
+
 ### Port migration — listeners on 10200–10302 (2026-10-30 15:55 +04, app `57fe3945f186`)
 Gate: "Set WYOMING_PORTS=10200-10319 … edit each listener's port: Speak EN → 10200, Speak AR → 10201, Assist EN → 10300, Assist AR → 10302 … then WYOMING_PORTS=10200-10302" (owner, 30 Oct). Pulled `a23b11d` (listeners may use ports from 10200; range cap 128), helper restarted, app rebuilt twice.
 

@@ -1039,16 +1039,29 @@ class CleanupPageTests(unittest.TestCase):
     def test_the_sheet_carries_the_switch_and_error_pairs(self):
         """Defect 3: Breeze's pale-blue ON switch is 2.06:1; the design's red pair is scheme-aware too.
 
-        Owner, 30 Oct: the knob is white in **both** schemes (the design's own `.sw::after`), so the dark track
-        has to carry it: it sits at the top of the feasible band (a white knob needs a track luminance ≤ 0.183
-        to reach 4.5:1, while the track needs ≥ 0.205 to stay 3:1 on the dark card, so 4.5 is not available).
+        Owner, 30 Oct: the knob is white in **both** states and both schemes (the design's own `.sw::after`), so
+        the dark track has to carry it: it sits at the top of the feasible band (a white knob needs a track
+        luminance ≤ 0.183 to reach 4.5:1, while the track needs ≥ 0.205 to stay 3:1 on the dark card, so 4.5 is
+        not available). The OFF track is the sheet's own too: leaving it to the theme kept the owner's
+        `colors.css` slider (#4c566a dark, #fcfcfc light), so OFF and ON looked like two different controls.
         """
         app = self.app
         for dark in (False, True):
             sheet = app.style_css(dark)
             self.assertNotIn("__WD_", sheet)
-            on = app.SWITCH_COLOURS["dark" if dark else "light"]
-            self.assertIn(f"switch.wd-switch:checked {{ background-color: {on['on']}; }}", sheet)
+            pair = app.SWITCH_COLOURS["dark" if dark else "light"]
+            other = app.SWITCH_COLOURS["light" if dark else "dark"]
+            self.assertIn(f"switch.wd-switch {{ background-image: none; "
+                          f"background-color: {pair['off']}; }}", sheet)
+            self.assertIn(f"switch.wd-switch:checked {{ background-color: {pair['on']}; }}", sheet)
+            # the theme's slider gradient covers a background-color, so the knob rule has to clear it
+            knob_rule = sheet.split("switch.wd-switch slider {")[1].split("}")[0]
+            self.assertIn(f"background-color: {pair['knob']};", knob_rule)
+            self.assertIn("background-image: none;", knob_rule)
+            # the overrides replace the theme's insensitive colours, so the design's `.sw.dis` has to be here
+            self.assertIn("switch.wd-switch:disabled { opacity: 0.45; }", sheet)
+            for state in ("on", "off"):
+                self.assertNotIn(other[state], sheet, f"the other scheme's {state} leaked in")
         self.assertEqual(app.SWITCH_COLOURS["light"]["knob"], "#ffffff")
         self.assertEqual(app.SWITCH_COLOURS["dark"]["knob"], "#ffffff",
                          "a dark knob in dark mode reads as an inverted switch beside the light one")
@@ -1056,11 +1069,14 @@ class CleanupPageTests(unittest.TestCase):
             value = value.lstrip("#")
             return tuple(int(value[i:i + 2], 16) / 255 for i in (0, 2, 4))
         for scheme, pair in app.SWITCH_COLOURS.items():
-            # the knob must be visible on the track (3:1 is the UI-component floor), and the ON track must
+            # the knob must be visible on both tracks (3:1 is the UI-component floor), and each track must
             # stand out from the card it sits on (the same floor, against the theme the owner runs)
-            self.assertGreaterEqual(core.contrast_ratio(rgb(pair["knob"]), rgb(pair["on"])), 3.0, scheme)
+            for state in ("on", "off"):
+                self.assertGreaterEqual(core.contrast_ratio(rgb(pair["knob"]), rgb(pair[state])), 3.0,
+                                        (scheme, state))
             base = "#eff0f1" if scheme == "light" else "#2e3440"
-            self.assertGreaterEqual(core.contrast_ratio(rgb(pair["on"]), rgb(base)), 3.0, (scheme, base))
+            for state in ("on", "off"):
+                self.assertGreaterEqual(core.contrast_ratio(rgb(pair[state]), rgb(base)), 3.0, (scheme, base))
         for scheme, colour in app.ERROR_COLOURS.items():
             base = "#eff0f1" if scheme == "light" else "#2e3440"
             self.assertGreaterEqual(core.contrast_ratio(rgb(colour), rgb(base)), 4.5, scheme)
@@ -6253,6 +6269,27 @@ def _gui_probe_body(display: str) -> int:
         settle()
         return window
 
+    def send_page_key(window, keyval) -> None:
+        """One key press through the window's focus chain, the way GTK dispatches a real one.
+
+        `Gtk.propagate_event` on the toplevel hands the event to the focus widget and then walks up its
+        ancestors — the path a Gtk.ListBox or the sidebar's own list can intercept. Emitting on a box, or
+        `gtk_test_widget_send_key`, skips that: it never proves the key reaches the page from where the focus is.
+        """
+        event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+        event.keyval = keyval
+        event.window = window.get_window()
+        Gtk.propagate_event(window, event)
+        settle()
+
+    def sidebar_row(window, title: str):
+        """The sidebar's own row for a page title (GTK's scroller > viewport > list, one label per page)."""
+        for listing in [w for w in walk(window.sidebar) if isinstance(w, Gtk.ListBox)]:
+            for row in listing.get_children():
+                if any(isinstance(w, Gtk.Label) and w.get_text() == title for w in walk(row)):
+                    return row
+        raise AssertionError(f"no sidebar row titled {title!r}")
+
     def wait_for(predicate, seconds: float = 3.0) -> bool:
         deadline = time.time() + seconds
         while time.time() < deadline:
@@ -7378,39 +7415,100 @@ def _gui_probe_body(display: str) -> int:
             window.destroy()
             settle(10)
 
-    def settings_switches_are_readable() -> None:
-        """Defect 3 (owner, 30 Oct): the knob is white in *both* schemes and the ON track is the sheet's own.
+    def switch_paint(dark: bool, active: bool):
+        """How GTK draws the switch in one state and scheme: `(track, knob, knob_left, resolved)`.
 
-        The dark pair used to flip the knob to #1b1e20, which read as an inverted switch beside the light one.
-        Each scheme's sheet is loaded as the app reloads it on a theme flip, so the ON colour below is the one
-        GTK actually resolved for the widget, not just the string in the sheet.
+        A fresh window per measurement, because `gtk_widget_draw` draws a widget exactly once (a second call
+        hands back an empty surface). The knob is a CSS *node*, not a widget, so its colour can only be read
+        from the paint — and that is what the owner sees: the theme's slider gradient sits on top of a
+        background-color, which is why an unchecked switch kept `colors.css`'s #4c566a knob in dark mode.
         """
+        set_theme(dark)
+        load_sheet(dark)
+        # the state comes from the config the window is built with: `set_active` after the first frame leaves
+        # the widget needing an allocation, and `gtk_widget_draw` then draws nothing at all. The fake's
+        # `_load_config` re-reads the real file on present, so it is pinned to this config instead.
+        fake = FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010", restore_clipboard=active))
+        fake._load_config = lambda: fake.config
+        window = app.SettingsWindow(fake)
+        window.stack.set_visible_child_name("paste")
+        window.present()
+        settle()
+        try:
+            switch = window.restore_clipboard
+            assert switch.get_active() is active, (dark, active, "the window reset the switch")
+            allocation = switch.get_allocation()
+            image = cairo.ImageSurface(cairo.FORMAT_ARGB32, allocation.width, allocation.height)
+            switch.draw(cairo.Context(image))
+            image.flush()
+            row = [pixel(image, x, allocation.height // 2) for x in range(allocation.width)]
+            opaque = [(x, colour) for x, colour in enumerate(row) if colour[3] == 1.0]
+            assert opaque, f"the switch drew nothing (dark={dark}, active={active})"
+            white = [x for x, colour in opaque if core.relative_luminance(colour[:3]) >= 0.9]
+            assert white, f"no white knob in the paint (dark={dark}, active={active})"
+            knob_left = (min(white) + max(white)) / 2 < allocation.width / 2
+            knob = row[(min(white) + max(white)) // 2]
+            counts = {}
+            for x, colour in opaque:
+                if min(white) <= x <= max(white):
+                    continue
+                key = tuple(round(channel * 255) for channel in colour[:3])
+                counts[key] = counts.get(key, 0) + 1
+            assert counts, f"no track beside the knob (dark={dark}, active={active})"
+            track = max(counts, key=counts.get)
+            state = Gtk.StateFlags.CHECKED if active else Gtk.StateFlags.NORMAL
+            resolved = switch.get_style_context().get_background_color(state)
+            return (track, tuple(round(channel * 255) for channel in knob[:3]), knob_left,
+                    (round(resolved.red * 255), round(resolved.green * 255),
+                     round(resolved.blue * 255)))
+        finally:
+            window.destroy()
+            settle(10)
+
+    def settings_switches_are_readable() -> None:
+        """Defect 3 (owner, 30 Oct): the knob is white in *both* states and schemes, and both tracks are the
+        sheet's own — an OFF switch used to keep the theme's slider (#4c566a in dark), so ON and OFF looked like
+        two different controls. The dark pair used to flip the knob to #1b1e20, which read as an inverted switch
+        beside the light one. Every colour below is measured on the drawn widget for its own scheme, so a theme
+        gradient covering the knob fails the check instead of passing on the sheet's text alone.
+        """
+        assert app.SWITCH_COLOURS["light"]["knob"] == app.SWITCH_COLOURS["dark"]["knob"] == "#ffffff", \
+            "the knob is not white in both schemes"
+
+        def rgb255(value: str):
+            return tuple(int(value.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+
+        def rgb01(value):
+            return tuple(channel / 255.0 for channel in value)
+
+        for dark, pair in ((False, app.SWITCH_COLOURS["light"]), (True, app.SWITCH_COLOURS["dark"])):
+            for active in (False, True):
+                track, knob, knob_left, resolved = switch_paint(dark, active)
+                expected = rgb255(pair["on"] if active else pair["off"])
+                assert track == expected, (dark, active, track, expected)
+                assert resolved == expected, (dark, active, resolved, expected)
+                assert knob == (255, 255, 255), (dark, active, knob)
+                assert knob_left == (not active), (dark, active, "the knob did not travel")
+                assert core.contrast_ratio(rgb01(knob), rgb01(track)) >= 3.0, (dark, active, track)
+        # the sheet replaces the theme's insensitive colours too, so an unavailable switch has to dim itself
+        # (the design's `.sw.dis`); read as the resolved CSS property, since `set_sensitive` re-allocates
         paste = page_window("paste")
         try:
-            assert isinstance(paste.restore_clipboard, Gtk.Switch)
-            assert "wd-switch" in paste.restore_clipboard.get_style_context().list_classes()
-            assert app.SWITCH_COLOURS["light"]["knob"] == app.SWITCH_COLOURS["dark"]["knob"] == "#ffffff", \
-                "the knob is not white in both schemes"
-            for dark, pair in ((False, app.SWITCH_COLOURS["light"]), (True, app.SWITCH_COLOURS["dark"])):
-                set_theme(dark)
-                load_sheet(dark)
-                paste.restore_clipboard.set_active(True)
-                settle()
-                sheet = app.style_css(dark)
-                assert f"switch.wd-switch:checked {{ background-color: {pair['on']}; }}" in sheet, dark
-                assert pair["knob"] in sheet, dark
-                assert pair["on"] not in app.style_css(not dark), "the light pair leaked into dark"
-                resolved = paste.restore_clipboard.get_style_context() \
-                    .get_background_color(Gtk.StateFlags.CHECKED)
-                measured = (round(resolved.red * 255), round(resolved.green * 255),
-                            round(resolved.blue * 255))
-                expected = tuple(int(pair["on"].lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
-                assert measured == expected, (dark, measured, expected)
-            set_theme(False)
-            load_sheet(False)
+            context = paste.restore_clipboard.get_style_context()
+
+            def opacity(state):
+                """The resolved `opacity` for one state (a float here; a GValue on other PyGObject builds)."""
+                value = context.get_property("opacity", state)
+                return value.get_double() if hasattr(value, "get_double") else float(value)
+
+            assert opacity(Gtk.StateFlags.NORMAL) == 1.0
+            assert opacity(Gtk.StateFlags.INSENSITIVE) == 0.45, \
+                "an unavailable switch paints exactly like an available one"
         finally:
             paste.destroy()
             settle(10)
+        set_theme(False)
+        load_sheet(False)
 
     def text_model_menu_fits_the_window() -> None:
         """#61b (owner, 30 Oct): the popover fits inside the settings window, its rows have their insets, its
@@ -7533,6 +7631,34 @@ def _gui_probe_body(display: str) -> int:
             assert window.pages["cleanup"]["box"].emit("key-press-event", event) is True
             settle()
             assert adjustment.get_value() < top, "PageUp did not scroll back"
+
+            # Owner/designer, 30 Oct (re-shoot of the installed build): the key has to reach the page from where
+            # the focus is — a focused Gtk.ListBox handles PageUp/PageDown itself, and over the sidebar it used
+            # to move the page selection (Clean up → Access). Both go through the window's own propagation, the
+            # path a real key press takes; `emit` on the box bypasses the focus chain entirely.
+            adjustment.set_value(0.0)
+            settle()
+            first_row = [w for w in walk(window.pages["cleanup"]["box"])
+                         if isinstance(w, Gtk.ListBox)][0].get_children()[0]
+            first_row.grab_focus()
+            settle()
+            assert first_row.is_focus(), "the page's first row never took the focus"
+            send_page_key(window, Gdk.KEY_Page_Down)
+            end = adjustment.get_upper() - adjustment.get_page_size()
+            assert adjustment.get_value() == end, (adjustment.get_value(), end)
+            assert window.stack.get_visible_child_name() == "cleanup", \
+                "the page key moved the sidebar selection"
+            # …and the same key over the sidebar scrolls the page instead of selecting the next one
+            adjustment.set_value(0.0)
+            settle()
+            sidebar_row(window, "Clean up").grab_focus()
+            settle()
+            send_page_key(window, Gdk.KEY_Page_Down)
+            assert adjustment.get_value() == end, (adjustment.get_value(), end)
+            assert window.stack.get_visible_child_name() == "cleanup", \
+                "PageDown over the sidebar selected the next page"
+            send_page_key(window, Gdk.KEY_Page_Up)
+            assert adjustment.get_value() == 0.0, adjustment.get_value()
         finally:
             window.destroy()
             settle(10)
@@ -7586,7 +7712,7 @@ def _gui_probe_body(display: str) -> int:
         ("the Clean up page, its Off state and the text model menu", settings_cleanup_page),
         ("the Clean up page reads on / standard from the file", settings_cleanup_reads_on_and_standard),
         ("the Microphone row names the mic a take uses", settings_mic_row),
-        ("the switches' ON pair is the sheet's own", settings_switches_are_readable),
+        ("the switches' ON and OFF pairs are the sheet's own", settings_switches_are_readable),
         ("the #61b menu fits the window and scrolls by key", text_model_menu_fits_the_window),
         ("the Clean up page scrolls to its end by key", settings_cleanup_page_scrolls),
         ("closing Settings hides it and never destroys the last window", settings_close_hides),
@@ -7745,7 +7871,7 @@ class GuiWindowProbeTests(SandboxCase):
               "the Clean up page, its Off state and the text model menu",
               "the Clean up page reads on / standard from the file",
               "the Microphone row names the mic a take uses",
-              "the switches' ON pair is the sheet's own",
+              "the switches' ON and OFF pairs are the sheet's own",
               "the #61b menu fits the window and scrolls by key",
               "the Clean up page scrolls to its end by key",
               "closing Settings hides it and never destroys the last window")
