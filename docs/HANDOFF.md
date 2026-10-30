@@ -15,6 +15,15 @@
 
 ## Laptop results
 
+### Home Assistant on the laptop listeners — Arabic TTS owner-verified (2026-10-30 16:35 +04, app `74e5df80f4c5`)
+Owner: *"I just added the speak or paper AR for Arabic. It's now working fine."* — HA's Speak AR entry plays through the laptop.
+Evidence: app log shows HA (`peer=10.244.0.101`) polling **10300** (Assist EN) and **10302** (Assist AR) every ~30 s, and **10201** (Speak AR) 17 times in 10 minutes; row **Test** on all four listeners answers with the right `info` (languages `["en"]`/`["ar"]`, voices 4 and 2).
+
+Pulled `590ab28` (proxy card) + `41ed1b6` (**DR-1**), app rebuilt `74e5df80f4c5`. DR-1 is in: the LFM3 row now exposes **`en_female`/`en_male`** alongside `ar_female`/`ar_male`, and there is a **`Speak EN (LFM3)` preset**. Two problems to settle before it can be used:
+1. **Port 10315 is outside the published range** (`WYOMING_PORTS=10200-10302`), so that preset cannot bind as it stands — either extend the range to 10315 or move the preset to a free port inside the range (**10202** is free).
+2. **Every preset still advertises its original default port** (`assist_en 10310`, `assist_ar 10312`, `speak_en 10314`, `speak_en_lfm3 10315`, `speak_ar 10316`) — all outside the migrated range, so creating one from the console today would fail with `bad_port_range`. **For the Mac:** presets should pick a free port inside the configured `WYOMING_PORTS` range (or the store should renumber them on apply).
+
+
 ### #62 visual follow-ups — switches in both states + keyboard page scroll (2026-10-30 16:20 +04)
 The designer's re-shoot found two leftovers; both are fixed, installed and gated:
 - **Switch knob was still dark in the OFF state.** Root cause: Breeze/Adwaita paint the slider with a **`background-image` gradient**, which covers `background-color`, so the old `:checked slider` rule parsed but never painted. Now both states are styled (`background-image: none` + knob rule) and disabled switches are dimmed (0.45) so "Launch at login" cannot look available. Measured from the drawn widget: light OFF `#6e7681`/white 4.59:1, light ON `#1d7a3c`/white 5.38:1, dark OFF `#7f8896`/white 3.58:1, dark ON `#249349`/white 3.93:1 — **knob white in all four**, and the same four tracks with the host's real Breeze mounted.
