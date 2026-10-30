@@ -43,6 +43,7 @@ import asyncio
 import contextlib
 import contextvars
 import errno
+import os
 import hashlib
 import hmac
 import http.cookiejar
@@ -105,6 +106,10 @@ USER_AGENT = f"whisper-asr-lmproxy/{__version__}"
 MODEL_MODES = ("passthrough", "fixed")
 HANDOVER_SEC = 2.0                 # one read of ours (the model list, the worker's /health): past it, forward as before
 HANDOVER_UNLOAD_SEC = 5.0          # one unload (the worker's or LM Studio's): a stuck one never holds the answer
+# BUG-8 (2026-10-30): Home Assistant's tool loop issues its next call in the **same millisecond** the answer ends.
+# Releasing the model then makes LM Studio answer that call with `200 + event: error "Model is unloaded."`, which
+# HA shows as HomeAssistantError. So a release waits this long, and a new generation for the model cancels it.
+HANDOVER_RELEASE_GRACE_SEC = float(os.environ.get("LM_PROXY_RELEASE_GRACE_SEC") or 5.0)
 COUNTERS = ("requests", "denied", "unauthorized", "blocked", "busy", "mcp_removed", "upstream_errors")
 RECENT_KEYS = ("at", "peer", "route", "method", "model", "model_from", "stream", "status", "outcome",
                "first_byte_ms", "duration_ms", "bytes_in", "bytes_out", "mcp_removed")
@@ -638,6 +643,11 @@ class LmProxy:
         self.in_flight, self.extra_allowed_fn, self.transport, self.clock = in_flight, extra_allowed_fn, transport, clock
         self.handover = handover          # DR-3: None = no worker to hand the card to (the proxy alone)
         self._handover_tasks: set[asyncio.Task] = set()   # the release runs detached from a cancelled request
+        # BUG-8: the pending release per model, so the next request of the same turn can take the model back
+        self._pending_release: dict[str, tuple[asyncio.Task, _Handover]] = {}
+        self._releasing: set[asyncio.Task] = set()        # past the grace window: never cancelled, only awaited
+        # a turn that continues inherits "we loaded this model", so the last turn of the turn still releases it
+        self._carry: dict[str, _Handover] = {}
         self.ring = RecentRing(RECENT_MAX)
         self.counters = dict.fromkeys(COUNTERS, 0)
         self.active = 0
@@ -849,6 +859,12 @@ class LmProxy:
         # a request without `model` (LM Studio picks) is still counted, under "" (InFlight's own "no model" key)
         track = (self.in_flight(base, turn.model or "") if route.kind == "generation" and self.in_flight is not None
                  else contextlib.nullcontext())
+        # BUG-8: a generation for this model cancels the release the previous turn scheduled. It runs **before**
+        # `_handover_before`, so the model is still resident there and no speech is freed for a turn that is
+        # already continuing. If the cancel lost the race, this waits for the unload to finish — a completed
+        # unload always reloads cleanly, an overlapping one is what LM Studio answers with "Model is unloaded."
+        if route.kind == "generation":
+            await self._take_back(turn.model or "")
         # DR-3 half 1, before anything is sent upstream: never raises, and nothing at all is read when the
         # handover is off, the route is not a generation, or LM Studio already holds the model.
         handed = await self._handover_before(cfg, turn) if route.kind == "generation" else None
@@ -868,14 +884,11 @@ class LmProxy:
                 finally:
                     await resp.aclose()
         finally:
-            # DR-3 half 2: after the answer (or the caller leaving mid-stream) release what this request loaded.
-            # Outside the `track` hold and after the last chunk, so the answer is already on its way. A detached
-            # task, because `_forward` is cancelled the moment the caller disconnects — awaiting here would be
-            # cancelled with it and the model would stay resident (seen live 2026-10-30: `outcome=cancelled`).
+            # DR-3 half 2: after the answer (or the caller leaving mid-stream) release what this request loaded,
+            # after a grace window (BUG-8) and as a **detached** task — `_forward` is cancelled the moment the
+            # caller disconnects, and awaiting the unload here lost it (seen live: `outcome=cancelled`).
             if answered and handed is not None:
-                task = asyncio.create_task(self._handover_after(handed, cfg))
-                self._handover_tasks.add(task)
-                task.add_done_callback(self._handover_tasks.discard)
+                self._schedule_release(handed, cfg)
 
     # --- DR-3: the GPU handover between a chat answer and the worker's speech model ---
     async def _lm_call(self, route: Route, payload: dict | None = None) -> tuple[int, dict]:
@@ -925,7 +938,11 @@ class LmProxy:
             if row is None:
                 return None                       # LM Studio does not list it: no size to plan with
             before = {i["id"] for i in loaded_instances(row)}
-            handed = _Handover(turn.model, before, self.clock())
+            # BUG-8: a turn that continues (its release was cancelled) keeps the **original** pre-load set and
+            # start time, so the last request of the turn still releases what the first one loaded.
+            carry = self._carry.pop(turn.model, None)
+            handed = _Handover(turn.model, carry.loaded_before if carry is not None else before,
+                               carry.t0 if carry is not None else self.clock())
             if not before:
                 await self._free_speech(row, turn.model)
             return handed
@@ -996,6 +1013,59 @@ class LmProxy:
                          model, free + freed, need)
             except Exception as e:                # noqa: BLE001 - the child is the worker's business
                 log.info("lmproxy handover: could not stop the speech child for %s (%s)", model, type(e).__name__)
+
+    def _schedule_release(self, handed: _Handover, cfg: ProxySettings) -> None:
+        """Queue this turn's release `HANDOVER_RELEASE_GRACE_SEC` from now (BUG-8); the next request cancels it."""
+        previous = self._pending_release.pop(handed.model, None)
+        if previous is not None and not previous[0].done():
+            previous[0].cancel()
+        task = asyncio.create_task(self._release_later(handed, cfg))
+        self._pending_release[handed.model] = (task, handed)
+        self._handover_tasks.add(task)
+        task.add_done_callback(self._handover_tasks.discard)
+        task.add_done_callback(lambda t, m=handed.model: self._pending_release.pop(m, None)
+                               if (entry := self._pending_release.get(m)) is not None and entry[0] is t else None)
+
+    async def _release_later(self, handed: _Handover, cfg: ProxySettings) -> None:
+        """The grace window, then the release. A new generation for this model cancels this task."""
+        try:
+            await asyncio.sleep(HANDOVER_RELEASE_GRACE_SEC)
+        except asyncio.CancelledError:
+            log.info("lmproxy handover: kept %s — the next request arrived within %gs",
+                     handed.model, HANDOVER_RELEASE_GRACE_SEC)
+            return
+        task = asyncio.current_task()
+        if task is not None:
+            self._releasing.add(task)          # past the point of no return: `_take_back` must not cancel it
+        try:
+            await self._handover_after(handed, cfg)
+        finally:
+            if task is not None:
+                self._releasing.discard(task)
+
+    async def _take_back(self, model: str) -> None:
+        """A generation is starting: cancel the release the previous turn scheduled for this model.
+
+        `model` empty (LM Studio picks) cancels every pending release, because we cannot tell which one it is.
+        A release that already passed its grace window is **awaited**, never cancelled and never left racing the
+        request: an unload that has finished always lets the next request reload the model cleanly, while one
+        still in flight is what produced `Model is unloaded.` (BUG-8)."""
+        for key in ([model] if model else list(self._pending_release)):
+            entry = self._pending_release.pop(key, None)
+            if entry is None:
+                continue
+            task, handed = entry
+            if task.done():
+                continue
+            if task in self._releasing:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(task), HANDOVER_UNLOAD_SEC)
+                continue
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)     # our own cancellation still propagates
+            # the turn continues: carry "we loaded this" into the next request, or nothing would ever release it
+            # (that request sees the model resident and would skip it)
+            self._carry[handed.model] = handed
 
     async def _handover_after(self, handed: _Handover, cfg: ProxySettings) -> None:
         """DR-3 half 2: release the LM Studio instance this request made LM Studio load, by instance id.

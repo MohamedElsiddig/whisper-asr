@@ -20,6 +20,12 @@ import pytest
 from lmstudio_fakes import AUTH, BASE, KEY, FakeLmStudio, FakeStream, asgi_client, chat_chunks, serve
 from whisper_app.lm_proxy import (Handover, LmProxy, ProxyLimits, ProxySettings, key_hash, resident_speech)
 
+@pytest.fixture(autouse=True)
+def _no_release_grace(monkeypatch):
+    """BUG-8's grace is 5 s in production; the tests here do not wait for it (the grace tests set their own)."""
+    monkeypatch.setattr("whisper_app.lm_proxy.HANDOVER_RELEASE_GRACE_SEC", 0.0)
+
+
 MODEL = "qwen3.8-4b"
 WHISPER = "large-v3-turbo"
 GENERATION = ("/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages")
@@ -41,6 +47,7 @@ class CardStudio(FakeLmStudio):
         self.sizes: dict[str, int] = {}
         self.unloads: list[str] = []
         self.unload_status = 200
+        self.unload_delay = 0.0                        # BUG-8: how long an unload takes (0 = instant)
         self.load_on_chat = False
         self.fail: dict[str, str] = {}          # path -> "500" | "connect_error": only that route fails
         self.log = log if log is not None else []
@@ -59,6 +66,8 @@ class CardStudio(FakeLmStudio):
         if path.endswith("/api/v1/models/unload"):
             body = json.loads(request.content or b"{}")
             self.log.append("unload")
+            if self.unload_delay:
+                await asyncio.sleep(self.unload_delay)
             if self.unload_status >= 300:
                 return httpx.Response(self.unload_status, json={"error": "refused"})
             self.unloads.append(body.get("instance_id"))
@@ -394,6 +403,54 @@ async def test_every_failure_path_forwards_the_answer(monkeypatch, case):
         assert worker.health_calls == 0 and worker.unloads == [] and studio.unloads == []
     if case == "health_slow":
         assert worker.unloads == []
+
+
+# ---------------------------------------------------------------- BUG-8: the release never races the next call
+async def test_the_next_request_within_the_grace_keeps_the_model(monkeypatch):
+    """HA's tool loop calls again the instant the answer ends: that call must not meet a dying instance."""
+    monkeypatch.setattr("whisper_app.lm_proxy.HANDOVER_RELEASE_GRACE_SEC", 0.3)
+    studio, worker = CardStudio(), FakeWorker(free_mb=7000)
+    studio.load_on_chat = True
+    proxy, _ = make(studio, worker)
+    async with asgi_client(proxy) as c:
+        assert (await c.post("/v1/chat/completions", headers=AUTH, json=chat())).status_code == 200
+        # the follow-up, in the same millisecond — no sleep between the two calls
+        assert (await c.post("/v1/chat/completions", headers=AUTH, json=chat())).status_code == 200
+        await asyncio.sleep(0.45)                      # past the grace, with nothing else to answer
+    assert studio.unloads == ["inst-jit"]              # released once, after the last turn
+    assert "unload" in studio.log
+
+
+async def test_a_turn_that_ends_alone_is_released_after_the_grace(monkeypatch):
+    monkeypatch.setattr("whisper_app.lm_proxy.HANDOVER_RELEASE_GRACE_SEC", 0.15)
+    studio, worker = CardStudio(), FakeWorker(free_mb=7000)
+    studio.load_on_chat = True
+    proxy, _ = make(studio, worker)
+    async with asgi_client(proxy) as c:
+        assert (await c.post("/v1/chat/completions", headers=AUTH, json=chat())).status_code == 200
+        assert studio.unloads == []                    # still inside the grace: the card is not taken yet
+        await until(lambda: studio.unloads, timeout=2)
+    assert studio.unloads == ["inst-jit"]
+
+
+async def test_a_request_that_arrives_during_the_unload_waits_for_it(monkeypatch):
+    """The cancel can lose the race. Then the follow-up waits for the unload to finish — a completed unload
+    always reloads cleanly, an overlapping one is what LM Studio answers with `Model is unloaded.`"""
+    studio, worker = CardStudio(), FakeWorker(free_mb=7000)
+    studio.load_on_chat = True
+    studio.unload_delay = 0.2                          # the unload is still running when the next call lands
+    proxy, _ = make(studio, worker)
+    async with asgi_client(proxy) as c:
+        assert (await c.post("/v1/chat/completions", headers=AUTH, json=chat())).status_code == 200
+        await asyncio.sleep(0.01)
+        r = await c.post("/v1/chat/completions", headers=AUTH, json=chat())
+    assert r.status_code == 200
+    # the fix is the **ordering**: the first turn's unload finished before the second request reached LM Studio
+    # (an overlapping unload is what LM Studio answers with `Model is unloaded.`)
+    chats = [i for i, entry in enumerate(studio.log) if entry == "chat"]
+    assert len(chats) == 2 and studio.log.index("unload") < chats[1]
+    await until(lambda: len(studio.unloads) == 2, timeout=2)
+    assert studio.unloads == ["inst-jit", "inst-jit"]      # one release per turn, each after its own answer
 
 
 # ---------------------------------------------------------------- the pure pieces

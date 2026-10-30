@@ -1,10 +1,11 @@
 # Handoff: Whisper ASR console (state as of 2026-10-28)
 
 > **Live state — read off the containers, the API and the install on 2026-10-30 at ~20:20 +04.**
-> **App** `whisper-asr-app-1` = **`b42289848c36`**, created **2026-10-30 20:11:29 +04**, healthy,
+> **App** `whisper-asr-app-1` = **`adba6f8a01d2`**, created **2026-10-30 20:44:33 +04**, healthy,
 > `0.0.0.0:8010 → 9000`, image `whisper-asr-app:latest`, `restart: unless-stopped`. It carries the whole GPU
-> pipeline: **DR-3 + BUG-7** (speech/proxy handover, `may_unload: ["*"]`), the **fresh-VRAM reads** and the
-> worker's truthful TTS child.
+> pipeline: **DR-3 + BUG-7** (speech/proxy handover, `may_unload: ["*"]`), the **fresh-VRAM reads**, the
+> worker's truthful TTS child and the **BUG-8 release grace** (a chat model is kept for 5 s after an answer, so
+> Home Assistant's follow-up call never meets a dying instance).
 > **CUDA worker** `whisper-asr-api` = **`68a26efe2f0a`**, created **2026-10-30 19:01:54 +04**, healthy on `:9000`,
 > bind-mounted from `worker/cuda/` (a restart picks up worker code). `/health` now carries **`vram_sampled_at`** and
 > accepts **`?fresh=1`**; `tts` carries **`pid`/`orphans`**.
@@ -18,7 +19,7 @@
 
 ## Laptop results
 
-### BUG-8 (Mac) — HA: "Model is unloaded." — our release-after-answer races HA's next call (2026-10-30 20:40 +04, app `b42289848c36`, worker `68a26efe2f0a`)
+### BUG-8 — HA: "Model is unloaded." — our release-after-answer raced HA's next call — **FIXED on the laptop 2026-10-30 20:45 +04** (owner asked for the fix; Mac to review)
 Owner's screenshot (Home Assistant Assist, 20:32): *"Sorry, there was a problem talking to the backend:
 HomeAssistantError('Failed to communicate with the API! Model is unloaded.')"* on two of three attempts, the
 third *"I ran out of attempts to handle your request"*. **Not the same failure as before** — the earlier one was
@@ -93,6 +94,36 @@ request lands in exactly the same window.
 
 **Note for whoever fixes it:** the same overlap applies to the **speech** side (a voice command freeing the chat
 model while HA is still finishing its turn). A short grace on both release paths is the consistent rule.
+
+#### The fix (laptop, `app/src/whisper_app/lm_proxy.py`, app `adba6f8a01d2`)
+Owner asked me to fix it rather than wait, so option **A** is implemented — three small pieces, no setting, no API
+change:
+- `HANDOVER_RELEASE_GRACE_SEC` (**5 s**, `LM_PROXY_RELEASE_GRACE_SEC` overrides): the release is **scheduled**, not
+  fired. `_forward`'s `finally` calls `_schedule_release`; `_release_later` sleeps the grace and then runs the
+  existing `_handover_after`.
+- `_take_back(model)` at the **start of every generation request** (before `_handover_before`, so the model is still
+  resident and no speech is freed for a turn that is already continuing): it cancels the pending release. If the
+  cancel lost the race — the release already passed its grace (`self._releasing`) — it **waits** for the unload to
+  finish (bounded by `HANDOVER_UNLOAD_SEC`), because a **completed** unload always reloads cleanly while an
+  **overlapping** one is what produced `Model is unloaded.` A body with no `model` cancels every pending release.
+- `self._carry[model]`: a cancelled release hands its `loaded_before`/`t0` to the next request of the same turn, so
+  the last request still releases what the first one loaded (without this the model would stay resident for ever,
+  because the follow-up sees it as "already there").
+`_pending_release` keeps `(task, handed)` per model; `_handover_tasks` still holds the strong references.
+
+**Live proof (two chats through `:10320`, back to back, no sleep — exactly HA's tool loop):**
+```
+alpha: 200 2.31s 6499B ok        <- the answer
+bravo: 200 0.31s 6449B ok        <- the follow-up, previously 94B {"error":"Model is unloaded."}
+log: kept qwen3.8-4b — the next request arrived within 5s
+log: unloaded qwen3.8-4b (1 instance(s)) after being loaded for 7.9 s
+```
+LM Studio back to **0 loaded** after the grace, GPU **250 MiB**. The raw race still reproduces at LM Studio itself
+(`qa/laptop/repro-lmstudio-unload-race.py`, round 0), which is the point: the fix is in the proxy, not LM Studio.
+
+**Mac: please review** — it is your file and your 56n3/56n4 design. Judgement calls to confirm or change: the 5 s
+grace (a slower HA tool — a cloud call — could exceed it; option **B**, retrying once when the first SSE event is
+that error, is still unbuilt and would cover it), and the `_carry` rule.
 
 ### Fresh VRAM on `/health` + a truthful TTS child (2026-10-30 20:20 +04, app `b42289848c36`, worker `68a26efe2f0a`)
 Owner: *"start with reporting /health fresh vram"* — after two live failures that both came from the worker's **3 s
