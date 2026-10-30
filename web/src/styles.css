@@ -2377,6 +2377,20 @@ table.dt td.muted { color: var(--muted); }
    Full width at the top of This machine, under This machine. One primary in the header's `.end`, app
    rows in the shared `.kv`, and the card always ends with a `.hint` footer (the owner's placement rule). */
 .dict { grid-column: 1 / -1; }
+/* G2-S2 (#55e): the Mac card's permission list; #58f: the Clean up row's sparkle. */
+.dict .dperm { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.dict .dperm .pr { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 24px; }
+.dict .dperm .pn { font-weight: 600; color: var(--text); min-width: 132px; }
+.dict .dperm .pw { font-size: 12px; color: var(--muted); }
+.dict .dperm .pill svg { width: 11px; height: 11px; margin-right: 4px; vertical-align: -1px; }
+.dict .kv dd .sel { max-width: 240px; }
+.dict .p58ci { width: 11px; height: 11px; margin-right: 4px; vertical-align: -1px; }
+.dict .dtool { align-items: center; padding-top: 0; }
+@media (max-width: 700px) {
+  .dict .dperm .pn { min-width: 0; flex-basis: 100%; }
+  .dict .kv dd .sel { max-width: none; width: 100%; height: 40px; }
+  .dict .p58cl { flex-basis: 100%; }
+}
 .dict .drow { display: flex; align-items: flex-start; gap: 11px; padding: 11px 13px; }
 .dict .dico { width: 30px; height: 30px; border-radius: 8px; background: var(--inset); border: 1px solid var(--border); display: grid; place-items: center; color: var(--text-2); flex: none; }
 .dict .dico svg { width: 16px; height: 16px; }
@@ -2480,6 +2494,55 @@ table.dt td.muted { color: var(--muted); }
 .p44fix b { display: block; font-weight: 600; color: var(--text); }
 .p44fix .btn { margin-left: auto; flex: none; }
 .tmodel .p44tick + .confirm { margin: 0 13px 11px; }
+/* #56n4: the optional LM Studio token row (LM Studio source only). A 401 turns the field red with one line. */
+.tmodel .p56t-dd .field.bad { border-color: var(--red); box-shadow: 0 0 0 3px var(--red-soft); }
+.tmodel .p56t-err { flex-basis: 100%; display: flex; gap: 5px; align-items: flex-start; font-size: 12px; font-weight: 500; color: var(--red); }
+.tmodel .p56t-err svg { width: 13px; height: 13px; flex: none; margin-top: 2px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.tmodel .p56t-b { display: inline-flex; gap: 8px; }
+.tmodel .p56t-b .btn { margin-left: 0; }
+.tmodel .p56t-dd .tmsub { flex-basis: 100%; }
+@media (max-width: 720px) {
+  .tmodel .p56t-dd .field input { font-size: 16px; }
+  .tmodel .p56t-b { flex: 1 1 100%; }
+  .tmodel .p56t-dd .btn { height: 36px; flex: 1; }
+}
+/* GS-7 (#58e): GPU sharing in the #54 switch's slot (.p44tick). Label + seg on one row, the rest indented under the seg. */
+.tmodel .p58gpu { display: flex; flex-direction: column; gap: 7px; }
+.tmodel .p58gpu .p58h { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.tmodel .p58gpu .p58l { font-size: 12.5px; font-weight: 600; color: var(--text); min-width: 120px; }
+.tmodel .p58gpu .seg button { height: 28px; padding: 0 12px; font-size: 12.5px; }
+.tmodel .p58gpu .seg.p58dis { opacity: .5; }
+.tmodel .p58gpu .seg.p58dis button:disabled { opacity: 1; }
+.tmodel .p58gpu .p58in { margin-left: 132px; display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.tmodel .p58gpu .p58gh { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; color: var(--muted); }
+.tmodel .p58gpu .p58gh b { color: var(--text-2); font-weight: 600; margin-right: 4px; }
+.tmodel .p58gpu .p58gh li.on, .tmodel .p58gpu .p58gh li.on b { color: var(--text); }
+.tmodel .p58gpu .p58row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-2); }
+.tmodel .p58gpu .p58row b { color: var(--text); font-weight: 600; }
+.tmodel .p58gpu .lab { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.tmodel .p58gpu .p58dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); display: inline-block; margin-right: 7px; vertical-align: 1px; }
+.tmodel .p58gpu .p58dot.n { background: var(--faint); }
+.tmodel .p58gpu .sel { height: 30px; max-width: 260px; }
+.tmodel .p58gpu #gpu-worker.sel { max-width: 360px; }
+.tmodel .p58gpu .p56-ans { color: var(--amber); font-weight: 600; }
+.tmodel .p58gpu .p58sw { margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--text-2); display: flex; flex-direction: column; gap: 2px; }
+.tmodel .p58gpu .p58sw .mono { color: var(--muted); margin-right: 6px; }
+.tmodel .p58gpu .p58tip { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--r-ctl); background: var(--primary-soft); font-size: 12px; color: var(--text-2); }
+.tmodel .p58gpu .p58tip svg { width: 14px; height: 14px; flex: none; color: var(--primary); }
+.tmodel .p58gpu .p58lm { display: flex; flex-direction: column; gap: 6px; }
+.tmodel .p58gpu .confirm { margin: 0; }
+.tmodel .p58gpu button.link { background: none; border: 0; padding: 6px 2px; min-height: 32px; font-size: 12.5px; cursor: pointer; }
+.tmodel .p58gpu .p58fh { font-size: 11.5px; color: var(--muted); }
+.tmodel .p58gpu .errline, .tmodel .p58gpu .msg.err { font-size: 12px; font-weight: 600; color: var(--red); }
+@media (max-width: 700px) {
+  .tmodel .p58gpu .p58l { min-width: 0; flex-basis: 100%; }
+  .tmodel .p58gpu .seg { width: 100%; }
+  .tmodel .p58gpu .seg button { flex: 1; height: 40px; }
+  .tmodel .p58gpu .p58in { margin-left: 0; }
+  .tmodel .p58gpu .sel, .tmodel .p58gpu #gpu-worker.sel { max-width: none; width: 100%; height: 40px; }
+  .tmodel .p58gpu .p58row .btn { height: 40px; flex: 1; }
+  .tmodel .p58gpu button.link { min-height: 40px; }
+}
 @media (max-width: 700px) {
   /* Label-above-value rows, a 40 px select, a 44 px switch row and a split footer (owner answer 44e). */
   .tmodel .kv dd > .p44gpu { flex: 1 1 100%; }

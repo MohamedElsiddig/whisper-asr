@@ -1,4 +1,4 @@
-import type { Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput } from "./types";
+import type { Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 
 export class ApiError extends Error {
@@ -378,6 +378,16 @@ export const api = {
     req<void>(`/api/vocabulary/candidates/${encodeURIComponent(id)}/dismiss`, { method: "POST" }),
   acceptAllCandidates: (ids: string[]) =>
     req<unknown>("/api/vocabulary/candidates/accept-all", json("POST", { ids })),
+  // GS-7 (design #58e): GPU sharing on the Wording card. Opening it reads the worker's /health and LM Studio's
+  // list once — never a model call. The unload is the card's own button (409 answering / 422 confirm_required).
+  gpuShare: () => req<GpuShareState>("/api/gpu-share"),
+  saveGpuShare: (patch: GpuSharePatch) => req<GpuShareState>("/api/gpu-share", json("PUT", patch)),
+  gpuShareLmStudio: () => req<GpuShareLmModel[]>("/api/gpu-share/lmstudio"),
+  gpuShareUnload: (instanceId: string, force = false) =>
+    req<GpuShareUnloadResult>(
+      "/api/gpu-share/lmstudio/unload",
+      json("POST", force ? { instance_id: instanceId, force: true, confirm: true } : { instance_id: instanceId }),
+    ),
   // P8 · S1 (change 43): clear all history. The summary feeds the row and the bar's denominator; the
   // POST starts the delete (409 + `running_jobs` while jobs run) and GET is the progress polled once a second.
   historySummary: () => req<HistorySummary>("/api/history/summary"),

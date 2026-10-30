@@ -213,7 +213,7 @@ struct QAPermissionTests {
         #expect(j["accessibility"] as? String == "denied" && j["post_event"] as? String == "denied")
         #expect(j["restart_needed"] as? Bool == false, "trusted at launch: a restart would not help")
         #expect(j["pid"] as? Int == Int(ProcessInfo.processInfo.processIdentifier))
-        #expect(Set(j.keys) == ["accessibility", "at", "microphone", "pid", "post_event", "restart_needed"])
+        #expect(Set(j.keys) == ["accessibility", "at", "input_monitoring", "microphone", "pid", "post_event", "restart_needed"])
         let mode = try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber
         #expect(mode?.intValue == 0o600)
         mon.stop()

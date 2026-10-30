@@ -13,12 +13,15 @@ public final class FakeApp: @unchecked Sendable {
         public var path: String
         public var headers: [String: String]      // lower-cased names
         public var body: Data
+        /// The query string after `?` ("" when none).
+        public var query: String
 
-        public init(method: String, path: String, headers: [String: String], body: Data) {
+        public init(method: String, path: String, headers: [String: String], body: Data, query: String = "") {
             self.method = method
             self.path = path
             self.headers = headers
             self.body = body
+            self.query = query
         }
 
         public func header(_ name: String) -> String? { headers[name.lowercased()] }
@@ -79,6 +82,14 @@ public final class FakeApp: @unchecked Sendable {
         public var cleanupDelay: Double = 0
         public var textModelBody = #"{"source": "lmstudio", "model": "sample-text-model", "ready": true, "reason": null}"#
         public var gpuPolicy = "smart"
+        /// #61a: `PUT /api/textmodel` — `textModelPutStatus` 200 answers `textModelPutBody` (default: the GET body
+        /// with the pick applied, which also becomes the next GET); `textModelPutDelay` seconds before answering.
+        public var textModelPutStatus = 200
+        public var textModelPutBody: String? = nil
+        public var textModelPutDelay: Double = 0
+        /// #61a: `GET /api/textmodel/models?source=` answers, per source (missing = 404).
+        public var textModelLists: [String: String] = [:]
+        public var textModelListDelay: Double = 0
         public init() {}
     }
 
@@ -143,7 +154,10 @@ public final class FakeApp: @unchecked Sendable {
             if let req = Self.parse(buf) {
                 self.lock.withLock { self._requests.append(req) }
                 let resp = self.respond(req)
-                let delay = req.path == "/v1/text/cleanup" ? self.script.cleanupDelay : 0
+                let sc = self.script
+                let delay = req.path == "/v1/text/cleanup" ? sc.cleanupDelay
+                    : (req.method, req.path) == ("PUT", "/api/textmodel") ? sc.textModelPutDelay
+                    : req.path == "/api/textmodel/models" ? sc.textModelListDelay : 0
                 let send: @Sendable () -> Void = { c.send(content: Self.encode(resp), completion: .contentProcessed { _ in c.cancel() }) }
                 if delay > 0 { self.queue.asyncAfter(deadline: .now() + delay, execute: send) } else { send() }
             } else if done || error != nil {
@@ -168,8 +182,9 @@ public final class FakeApp: @unchecked Sendable {
         let length = Int(headers["content-length"] ?? "0") ?? 0
         let body = buf[end.upperBound...]
         guard body.count >= length else { return nil }
-        return Request(method: String(first[0]), path: String(first[1]).components(separatedBy: "?")[0],
-                       headers: headers, body: Data(body.prefix(length)))
+        let target = String(first[1]).split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        return Request(method: String(first[0]), path: String(target[0]),
+                       headers: headers, body: Data(body.prefix(length)), query: target.count > 1 ? String(target[1]) : "")
     }
 
     static func encode(_ r: HTTPResponse) -> Data {
@@ -212,6 +227,30 @@ public final class FakeApp: @unchecked Sendable {
             return json(s.cleanupStatus, String(decoding: body, as: UTF8.self))
         case ("GET", "/api/textmodel"):
             return json(200, s.textModelBody)
+        case ("PUT", "/api/textmodel"):
+            guard s.textModelPutStatus == 200 else {
+                let msg = s.textModelPutStatus == 409 ? "The worker is busy with a job." : "refused by the fake"
+                return json(s.textModelPutStatus, #"{"error": "\#(msg)", "detail": "\#(msg)"}"#)
+            }
+            if let b = s.textModelPutBody { return json(200, b) }
+            var state = (try? JSONSerialization.jsonObject(with: Data(s.textModelBody.utf8)) as? [String: Any]) ?? [:]
+            let patch = req.json ?? [:]
+            if let src = patch["source"] as? String { state["source"] = src }
+            if let m = patch["model"] as? String { state["model"] = m }
+            if let k = patch["builtin_model"] as? String {
+                var b = state["builtin"] as? [String: Any] ?? [:]
+                b["model"] = k
+                state["builtin"] = b
+            }
+            state["ready"] = true
+            state["reason"] = NSNull()
+            let body = String(decoding: try! JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]), as: UTF8.self)
+            update { $0.textModelBody = body }
+            return json(200, body)
+        case ("GET", "/api/textmodel/models"):
+            let source = req.query.split(separator: "&").first { $0.hasPrefix("source=") }.map { String($0.dropFirst(7)) } ?? ""
+            if let b = s.textModelLists[source] { return json(200, b) }
+            return json(404, #"{"detail": "Not Found"}"#)
         case ("GET", "/api/gpu-share"):
             return json(200, #"{"policy": "\#(s.gpuPolicy)"}"#)
         case ("PUT", "/api/gpu-share"):

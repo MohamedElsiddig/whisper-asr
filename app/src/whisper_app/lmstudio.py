@@ -18,8 +18,17 @@ already ends in `/api/v1` is used as it is (never `/api/api/v1`).
 A server older than 0.4.0 answers 404/405 on `/api/v1/*` (v0 only ever had `/api/v0/models`): `LmStudioUnsupported`
 and every caller then behaves exactly as it did before — nothing is loaded, nothing is unloaded, and the card says
 so. A request body or a prompt is never logged: the sentences here name the host, the model and the status only.
+
+#56n4: an LM Studio with "Require authentication" on wants `Authorization: Bearer <token>` on every call. The owner
+saves **one** token in System → Wording (write-only; `text_models.TOKEN_SETTING`), bound to the LM Studio host it was
+saved for (review W3: a Base URL moved to another machine never receives it). `TextModelService` registers a token
+source here (`set_token_source(fn(url))`), so every client — the Wording card's, GPU sharing's and later the
+proxy's — sends it to that host without each caller passing it along. No token saved = no header (exactly the old behaviour). The token is
+never logged, never part of a sentence, never echoed by any API; a 401/403 is `LmStudioAuthError` with a fixed
+sentence that says where to check it.
 """
 import logging
+from typing import Callable
 from urllib.parse import urlparse, urlunparse
 
 import httpx
@@ -44,6 +53,42 @@ class LmStudioError(Exception):
 
 class LmStudioUnsupported(LmStudioError):
     """This server has no `/api/v1` REST API (LM Studio older than 0.4.0): nothing can be loaded or unloaded."""
+
+
+class LmStudioAuthError(LmStudioError):
+    """401/403: LM Studio wants a token, or refused the saved one (#56n4)."""
+
+
+TOKEN_REFUSED = "LM Studio refused the token — check it in LM Studio → Developer → Server Settings."
+TOKEN_NEEDED = ("LM Studio requires authentication — add its token in System → Wording (LM Studio token). "
+                "It is in LM Studio → Developer → Server Settings.")
+_AUTH_STATUSES = (401, 403)
+_TOKEN_SOURCE: Callable[[str], str | None] | None = None
+
+
+def set_token_source(fn: Callable[[str], str | None] | None) -> None:
+    """Register where the saved LM Studio token is read from (`TextModelService` does, at start). `fn(url)` answers
+    the token only when `url` is on the host it was saved for."""
+    global _TOKEN_SOURCE
+    _TOKEN_SOURCE = fn
+
+
+def current_token(url: str) -> str | None:
+    """The saved token for this URL's host, or None. A failing read is None (the call then goes out without a
+    header) and is logged without any value."""
+    if _TOKEN_SOURCE is None:
+        return None
+    try:
+        token = _TOKEN_SOURCE(url)
+    except Exception:
+        log.warning("lmstudio: could not read the saved token setting; calling without one")
+        return None
+    return token.strip() if isinstance(token, str) and token.strip() else None
+
+
+def auth_error(status: int, token: str | None) -> "LmStudioAuthError":
+    """The 401/403 error: a saved token was refused, or none is saved and LM Studio wants one."""
+    return LmStudioAuthError(TOKEN_REFUSED if token else TOKEN_NEEDED, status=status)
 
 
 def netloc(url: str) -> str:
@@ -106,10 +151,20 @@ def _detail(body, status: int) -> str:
 class LmStudioClient:
     """The three `/api/v1` calls the app makes, over the injected `http_transport` (tests inject a mock)."""
 
-    def __init__(self, base_url: str, *, transport: httpx.AsyncBaseTransport | None = None):
+    _FROM_SETTING = object()
+
+    def __init__(self, base_url: str, *, transport: httpx.AsyncBaseTransport | None = None,
+                 token: str | None | object = _FROM_SETTING):
+        """`token` = the LM Studio token; by default the saved one for this host (`current_token`, read per call so
+        a token saved while the app runs is used at once). `None` = never send one."""
         self.base_url = base_url or ""
         self.root = api_root(self.base_url)
         self.transport = transport
+        self._token = token
+
+    def token(self) -> str | None:
+        t = current_token(self.root) if self._token is LmStudioClient._FROM_SETTING else self._token
+        return t.strip() if isinstance(t, str) and t.strip() else None
 
     async def _call(self, method: str, path: str, *, json=None, timeout: float) -> tuple[int, dict]:
         """(status, body). Only a transport failure or a timeout raises here: an HTTP status is the caller's."""
@@ -119,7 +174,9 @@ class LmStudioClient:
             async with httpx.AsyncClient(
                     transport=self.transport,
                     timeout=httpx.Timeout(timeout, connect=CONNECT_TIMEOUT)) as c:
-                r = await c.request(method, self.root + path, json=json)
+                token = self.token()
+                headers = {"Authorization": f"Bearer {token}"} if token else None
+                r = await c.request(method, self.root + path, json=json, headers=headers)
         except httpx.TimeoutException as e:
             raise LmStudioError(f"LM Studio at {netloc(self.root)} did not answer within {int(timeout)} s.") from e
         except httpx.HTTPError as e:
@@ -129,6 +186,8 @@ class LmStudioClient:
             body = r.json()
         except ValueError:
             body = {}
+        if r.status_code in _AUTH_STATUSES:
+            raise auth_error(r.status_code, self.token())
         return r.status_code, body if isinstance(body, dict) else {}
 
     def _unsupported(self) -> LmStudioUnsupported:
@@ -179,19 +238,30 @@ class LmStudioClient:
         return body
 
     async def residency(self, model: str | None) -> dict:
+        """`{supported, loaded, model}` for the card's probe (see `residency_with_rows`)."""
+        return (await self.residency_with_rows(model))[0]
+
+    async def residency_with_rows(self, model: str | None) -> tuple[dict, list[dict]]:
         """`{supported, loaded, model}` for the card's probe — the two things it cannot infer itself.
 
         `supported: false` when `/api/v1` is missing (LM Studio < 0.4.0, 54b), `null` when the server could not
         be asked at all (unreachable / not answering), and `loaded` is that model's own state (null when the
         server does not list it, or when nothing is saved). Never raises: a probe has a `detail` for a dead
-        server already."""
+        server already.
+
+        #61c: also answers the rows it read (empty when it could not read them), so the probe can show each model's
+        size and loaded state without a second request."""
         model = (model or "").strip() or None
         try:
             rows = await self.list_models()
+        except LmStudioAuthError as e:
+            # #56n4: the card turns the token field red; never the token itself, only whether one was refused
+            return {"supported": None, "loaded": None, "model": model,
+                    "auth": "refused" if self.token() else "required", "detail": str(e)}, []
         except LmStudioUnsupported:
-            return {"supported": False, "loaded": None, "model": model}
+            return {"supported": False, "loaded": None, "model": model}, []
         except LmStudioError as e:
             log.info("lmstudio: %s (%s) — the card says nothing about the model's state", e, type(e).__name__)
-            return {"supported": None, "loaded": None, "model": model}
+            return {"supported": None, "loaded": None, "model": model}, []
         row = next((r for r in rows if r.get("key") == model), None) if model else None
-        return {"supported": True, "loaded": is_loaded(row) if row is not None else None, "model": model}
+        return {"supported": True, "loaded": is_loaded(row) if row is not None else None, "model": model}, rows

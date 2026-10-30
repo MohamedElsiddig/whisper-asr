@@ -161,3 +161,72 @@ export function isShortcutConflict(error: string | null | undefined): boolean {
   if (!/\bkwin\b|\bkde\b|kglobalaccel/i.test(error)) return false;
   return /taken|conflict|already (used|bound)|in use/i.test(error);
 }
+
+// ---------------------------------------------------------------- G2-S2 (#55e): the Mac card
+/** The Mac app's defaults (dictate/mac DictateCore `Chord.defaultDictate/defaultTranslate`): ⌃⌥D / ⌃⌥T. */
+export const MAC_DEFAULT_CHORDS = { dictate: "Ctrl+Alt+D", translate: "Ctrl+Alt+T" } as const;
+
+/** #59 single keys stored in the chord slot (dictate/testdata/single-keys.json → `mac`). */
+const MAC_SINGLE: Record<string, string> = { rightmeta: "Right ⌘", fn: "Fn 🌐", rightalt: "Right ⌥" };
+
+/** Whether a stored value is a #59 single key (`RightMeta`, `Fn`, `RightAlt`), not a chord. */
+export const isMacSingleKey = (chord: string | null | undefined) => !!chord && chord.trim().toLowerCase() in MAC_SINGLE;
+
+const MAC_GLYPHS: [string, string][] = [["ctrl", "⌃"], ["alt", "⌥"], ["shift", "⇧"], ["meta", "⌘"]];
+const SOLO_CANON: Record<string, string> = { print: "Print", pause: "Pause", scrolllock: "ScrollLock" };
+
+/**
+ * `Ctrl+Alt+D` → `⌃⌥D`, in Apple's ⌃⌥⇧⌘ order — the same as `host.mac_display` (modifier names in any case, the
+ * key upper-cased, Print/Pause/ScrollLock spelled out); a #59 single key reads `Right ⌘`. Anything unparseable is
+ * shown as it is stored, never dropped.
+ */
+export function macChord(chord: string | null | undefined): string {
+  const raw = (chord ?? "").trim();
+  if (!raw) return "";
+  const single = MAC_SINGLE[raw.toLowerCase()];
+  if (single) return single;
+  const parts = raw.split("+");
+  const last = parts[parts.length - 1];
+  const key = SOLO_CANON[last.toLowerCase()] ?? last.toUpperCase();
+  const mods = new Set(parts.slice(0, -1).map((m) => m.toLowerCase()));
+  return MAC_GLYPHS.filter(([m]) => mods.has(m)).map(([, g]) => g).join("") + key;
+}
+
+/**
+ * Why a Mac refuses this chord as a dictation shortcut, or null — a line-for-line copy of `host.mac_chord_refusal`
+ * (which mirrors DictateCore `Chord.parse` + `hotKeyRefusal`), same order and same sentences, so the card refuses
+ * exactly what the API and the app refuse, before any request:
+ * single key → fine · F21–F24 (no Mac key, solo or in a chord) · ⌥ / ⌥⇧ alone · a solo-able key (F-key, Print…)
+ * → fine · ⇧ alone · ⌘ / ⌘⇧ (⌘V named).
+ */
+export function macChordRefusal(chord: string): string | null {
+  if (isMacSingleKey(chord)) return null;
+  const parts = chord.trim().toLowerCase().split("+");
+  const key = parts[parts.length - 1];
+  const mods = new Set(parts.slice(0, -1));
+  const is = (...want: string[]) => mods.size === want.length && want.every((m) => mods.has(m));
+  const shown = macChord(chord);
+  if (/^f2[1-4]$/.test(key)) return `${shown} isn't on a Mac keyboard — pick F1–F20.`;
+  if (is("alt") || is("alt", "shift")) return `${shown} is refused by macOS (⌥ or ⌥⇧ alone) — add ⌃ or ⌘.`;
+  if (isSoloKey(SOLO_CANON[key] ?? key)) return null;
+  if (is("shift")) return `${shown} is how you type — add ⌃, ⌥ or ⌘.`;
+  if (mods.has("meta") && [...mods].every((m) => m === "meta" || m === "shift")) {
+    if (is("meta") && key === "v") return "⌘V is how Whisper Dictate pastes — pick another.";
+    return `${shown} is a standard Mac shortcut — add ⌃ or ⌥.`;
+  }
+  return null;
+}
+
+/**
+ * Review W2: the key a Mac recorder means. Option rewrites `KeyboardEvent.key` (⌥D is `∂`, ⌥5 is `∞`), so the final
+ * key comes from the physical `code` (`KeyD` → `D`, `Digit5` → `5`, `F5`, `PrintScreen` → `Print`); `key` is only the
+ * fallback when there is no code.
+ */
+export function macChordFromKey(e: ChordKey & { code?: string }): string | null {
+  const code = e.code ?? "";
+  const fromCode = /^Key([A-Z])$/.exec(code)?.[1]
+    ?? /^Digit([0-9])$/.exec(code)?.[1]
+    ?? (FN_KEY.test(code) ? code.toUpperCase() : null)
+    ?? (code === "PrintScreen" ? "Print" : code === "Pause" || code === "ScrollLock" ? code : null);
+  return chordFromKey(fromCode ? { ...e, key: fromCode } : e);
+}

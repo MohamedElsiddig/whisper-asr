@@ -255,6 +255,7 @@ import Foundation
         guard let model else { return }
         logger("take: \(take.phase.name)")
         model.phase = take.phase
+        model.noteTakePhase(take.phase)
         model.mode = take.mode
         if case .pasted = take.phase, let t = take.last?.text { model.lastText = t }
         if case .copied = take.phase, let t = take.last?.text { model.lastText = t }
@@ -356,7 +357,15 @@ import Foundation
         a.requestInputMonitoring = { [weak self] in self?.requestInputMonitoring(automatic: false) }
         a.openKeyboardSettings = { FnKeySetting.openKeyboardSettings() }
         a.refreshFnUsage = { [weak self] in self?.refreshFnUsage() }
-        a.cleanupPageVisible = { [weak self] v in self?.cleanupPoller?.page(visible: v) }
+        a.cleanupPageVisible = { [weak self] v in
+            self?.cleanupLoader?.page(visible: v)
+            self?.cleanupPoller?.page(visible: v)
+        }
+        // #61a: the Text model pop-up (lists asked when it opens; a pick saves at once, app-wide).
+        a.textModelMenuOpened = { [weak self] in self?.cleanupLoader?.menuOpened() }
+        a.textModelMenuClosed = { [weak self] in self?.cleanupLoader?.menuClosed() }
+        a.refreshTextModels = { [weak self] in self?.cleanupLoader?.refreshList() }
+        a.setTextModel = { [weak self] c in self?.cleanupLoader?.setTextModel(c) }
         return a
     }
 

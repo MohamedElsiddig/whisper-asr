@@ -301,18 +301,8 @@ extension AppClient {
 
     // MARK: Settings → Clean up
 
-    /// GET /api/textmodel (never calls a model).
-    public func textModelStatus() async -> TextModelStatus {
-        guard let u = try? url(Self.textModelPath) else { return .unknown("APP_URL is not a valid address") }
-        let req = HTTPRequest(method: "GET", url: u, headers: authorised(["Accept": "application/json"]),
-                              timeout: Self.healthTimeout)
-        guard let resp = try? await transport.send(req) else { return .unknown("the app didn't answer") }
-        if resp.status == 401 { return .unknown("wrong password") }
-        guard resp.status == 200, let json = try? JSONSerialization.jsonObject(with: resp.body) as? [String: Any] else {
-            return .unknown("the app answered HTTP \(resp.status)")
-        }
-        return TextModelStatus.from(json: json)
-    }
+    /// GET /api/textmodel (never calls a model), reduced to the header / pill status (#61a: `textModelInfo()` has all).
+    public func textModelStatus() async -> TextModelStatus { await textModelInfo().status }
 
     /// GET /api/gpu-share → the policy (nil when it could not be read).
     public func gpuPolicy() async -> GpuPolicy? {

@@ -60,6 +60,7 @@ import Foundation
         hotkeys = HotKeyCenter(backend: hotKeyBackend, singleKeyBackend: singleKeyBackend, after: singleKeyTimer, log: log)
         self.interruptions = interruptions ?? SystemInterruptions()
         self.interruptions.onInterrupt = { [weak hotkeys] why in hotkeys?.resetSingleKeys(why) }
+        self.interruptions.onResume = { [weak hotkeys] why in hotkeys?.reseedSingleKeys(why) }
         permissions = PermissionMonitor(probe: probe, path: paths.permissions, interval: pollInterval, log: log)
         // #59d + fix round W1: while a single key is set the monitor keeps polling (fast while Input Monitoring is
         // missing, slowly once allowed) and every poll re-checks the tap: installed when allowed, removed when

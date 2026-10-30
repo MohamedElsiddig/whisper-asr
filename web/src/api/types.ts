@@ -438,6 +438,11 @@ export interface TextModelState {
    * a backend older than #54 answers only the Built-in's own `builtin.unload_whisper`.
    */
   unload_whisper?: boolean | null;
+  /** #56n4: an LM Studio token is saved (the value itself is never answered). */
+  lmstudio_token_set?: boolean;
+  /** Review W3: the `host:port` the token is bound to (it is only ever sent there), and whether that is the current LM Studio Base URL. */
+  lmstudio_token_host?: string | null;
+  lmstudio_token_applies?: boolean;
   /** Can a clean-up run with this configuration right now (before any detection). */
   ready: boolean;
   reason: string | null;
@@ -461,7 +466,8 @@ export interface TextModelProbe {
   source: TextModelSource;
   available: boolean;
   running: boolean;
-  models: { id: string; name: string; context_tokens: number | null; loaded: boolean | null }[];
+  /** #61c: `size_bytes` when the server publishes it (null otherwise). */
+  models: { id: string; name: string; context_tokens: number | null; loaded: boolean | null; size_bytes?: number | null }[];
   /** The human sentence when nothing answers ("No answer from host.docker.internal:1234 — is the local server on?"). */
   detail: string | null;
   cached: boolean;
@@ -470,6 +476,11 @@ export interface TextModelProbe {
   base_url?: string;
   /** #54: the server's residency API, when it reports one (LM Studio 0.4.0+). */
   residency?: TextModelResidency | null;
+  /**
+   * #56n4: LM Studio answered 401/403 — `refused` (a token is saved and it was refused) or `required` (none is
+   * saved and the server wants one). Absent when the server took the call.
+   */
+  auth?: "refused" | "required";
   info?: {
     available?: boolean;
     installed?: boolean;
@@ -496,6 +507,8 @@ export interface TextModelPatch {
   builtin_model?: string;
   unload_whisper?: boolean;
   builtin_n_ctx?: number;
+  /** #56n4: write-only; `""` clears it. Never read back — the state says only `lmstudio_token_set`. */
+  lmstudio_token?: string;
 }
 /** POST /api/textmodel/test: the only call that costs anything, and only when the owner presses Test. */
 export interface TextModelTest {
@@ -1078,7 +1091,36 @@ export interface DictateInfo {
   app_url: string | null;
   /** ISO-639-1 code for the second key's translation; always a string, "en" by default. */
   translate_target: string;
+  /** Design #48 C2: the mode in force; on the Mac both are always offered (Carbon hot keys give press + release). */
+  shortcut_mode?: "hold" | "toggle";
+  hold_available?: boolean;
+  /** Who holds the chords now. G2-S1 adds `"app"` on the Mac (the app registers its own Carbon hot keys). */
+  chords_owned?: "listener" | "kde" | "app" | "none";
+  /**
+   * G2-S1 (docs/P8-MAC-PLAN.md, ASSUMED until the installer lands): the Mac app's own permissions.json, published
+   * only while its `pid` is the running app; null on Linux and while the app is not running.
+   */
+  permissions?: DictatePermissions | null;
+  /**
+   * #58f (ASSUMED until G2-S1/GS-6 publish it): dictate.conf's CLEANUP / CLEANUP_STYLE / CLEANUP_TIMEOUT_SEC, so the
+   * card can show the read-only Clean up row. Absent = an installer that does not publish it (the row is hidden).
+   */
+  cleanup?: DictateCleanup | null;
   action: DictateAction | null;
+}
+export type DictatePermission = "granted" | "denied" | "not_determined" | "not_needed" | "unknown";
+export interface DictatePermissions {
+  microphone: DictatePermission | null;
+  accessibility: DictatePermission | null;
+  /** Only needed for a #59 single key (CGEventTap), in either Shortcut mode. Not published yet: the Mac app adds it. */
+  input_monitoring?: DictatePermission | null;
+  /** G2-S1: macOS needs the app restarted before a just-granted permission takes effect. */
+  restart_needed?: boolean;
+}
+export interface DictateCleanup {
+  mode: "off" | "on" | "translate-only";
+  style: "light" | "standard" | "formal";
+  timeout_sec: number;
 }
 export type DictateActionKind =
   | "enable"
@@ -1098,4 +1140,72 @@ export interface DictateActionInput {
   autostart?: boolean;
   /** `uninstall` only: also delete `~/.config/whisper-asr/dictate.conf`. */
   remove_settings?: boolean;
+  /** Design #48 C2: `enable` / a mode-only `set_shortcuts` (the Mac card's Shortcut mode row). */
+  mode?: "hold" | "toggle";
+}
+
+// ---- GS-7 (design #58e): GPU sharing on the Wording card. GET/PUT /api/gpu-share, LM Studio list + unload.
+export type GpuSharePolicy = "off" | "smart" | "always";
+export interface GpuShareDomain {
+  worker_id: string | null;
+  worker_name: string | null;
+  lm_base_url: string | null;
+  lm_host: string | null;
+  shared: boolean;
+  why: string;
+}
+export interface GpuShareMemory {
+  kind: "vram" | "unified" | null;
+  total_mb: number | null;
+  free_mb: number | null;
+}
+/** One recent decision (memory only, the last 50, no text content). `line` is the #56i wording, null = nothing happened. */
+export interface GpuShareEvent {
+  at: string;
+  task: string;
+  policy: GpuSharePolicy;
+  outcome: string;
+  line: string | null;
+  reason?: string | null;
+  need?: { model: string | null; mb: number | null } | null;
+}
+export interface GpuShareState {
+  policy: GpuSharePolicy;
+  may_unload: string[];
+  /** `auto` | a worker id | `none` (the "Change" choice on the domain line). */
+  worker: string;
+  margin_mb: number;
+  min_resident_sec: number;
+  source: string | null;
+  applies: boolean;
+  domain: GpuShareDomain | null;
+  memory: GpuShareMemory;
+  events: GpuShareEvent[];
+}
+export interface GpuSharePatch {
+  policy?: GpuSharePolicy;
+  may_unload?: string[];
+  worker?: string;
+}
+export interface GpuShareLmInstance {
+  instance_id: string;
+  ours: boolean;
+  in_flight: number;
+  claimed: boolean;
+  loaded_sec: number | null;
+}
+export interface GpuShareLmModel {
+  key: string;
+  display_name: string | null;
+  type: string | null;
+  size_bytes: number | null;
+  loaded: GpuShareLmInstance[];
+}
+export interface GpuShareUnloadResult {
+  ok: boolean;
+  instance_id: string;
+  model: string;
+  freed_mb: number | null;
+  sec: number;
+  forced: boolean;
 }

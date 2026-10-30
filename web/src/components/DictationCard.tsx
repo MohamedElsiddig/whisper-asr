@@ -4,7 +4,9 @@
  *
  * The web UI runs inside the app container, so it can never write the host's `~/.local`, the KDE menu
  * or `~/.config/autostart`: every action here is a request to the host helper through /api/dictate.
- * Linux only — on macOS the Swift menu-bar app owns dictation, so the card renders nothing.
+ * G2-S2 (#55e + #58f, approved 2026-10-29): on macOS the same card drives the Swift menu-bar app through the Mac
+ * installer (G2-S1): ⌃⌥ glyphs, Shortcut mode always offered, Permissions, Launch at login, no KDE copy, and the
+ * read-only Clean up row (also on Linux once its installer publishes `cleanup`).
  *
  * Card layout follows the approved design: one primary in the header's `.end` (owner's rule: actions
  * top-right, never on the card's bottom edge), app rows in the shared `.kv` shape, and a `.hint`
@@ -13,8 +15,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import { useStore } from "../api/store";
+import { normaliseState } from "../lib/textmodel";
 import {
   chordFromKey,
+  isMacSingleKey,
+  macChord,
+  macChordFromKey,
+  macChordRefusal,
+  MAC_DEFAULT_CHORDS,
   CHORD_CLASH,
   chordsClash,
   DEFAULT_CHORDS,
@@ -22,7 +30,7 @@ import {
   isShortcutConflict,
   languageName,
 } from "../lib/dictate";
-import type { DictateActionInput, DictateAction, DictateActionStatus, DictateInfo, DictateStep } from "../api/types";
+import type { DictateActionInput, DictateAction, DictateActionStatus, DictateInfo, DictatePermission, DictateStep, TextModelState } from "../api/types";
 
 /** While an installer action runs, the card re-reads the state every 1.5 s (design 42i §8). */
 export const DICTATE_POLL_MS = 1500;
@@ -80,6 +88,13 @@ const REC_HINT =
   "Press a shortcut combination, for example Meta+Alt+D, or a single F1–F24, Print, Pause or ScrollLock. Escape cancels.";
 const REC_NEEDS_MODIFIER =
   "That key needs a modifier — try Meta+Alt+D, or use a single F1–F24, Print, Pause or ScrollLock.";
+/** The Mac recorder's words (#55e): Apple glyphs, and the app's own darwin refusals are checked before any request. */
+const MAC_REC_HINT = "Press a shortcut, for example ⌃⌥D, or a single F1–F20. Escape cancels.";
+const MAC_REC_NEEDS_MODIFIER = "That key needs ⌃, ⌥ or ⌘ — try ⌃⌥D, or use a single F1–F20.";
+/** G2-S1 (`dictate_open_settings` on Darwin): System Settings → Privacy & Security at the pane that is missing. */
+const PRIVACY = "Open Privacy & Security";
+/** The one command a missing Swift toolchain needs. Printed for the owner to run — the card never runs it. */
+const XCODE_SELECT = "xcode-select --install";
 
 /** The command the shortcut can also be bound to by hand. */
 const COMMAND = "whisper-dictate --toggle";
@@ -114,11 +129,24 @@ const PLAN_LABELS: Record<string, string> = {
   stop: "Stop",
   settings: "Settings",
 };
+/** G2-S1's Mac step lists (docs/P8-MAC-PLAN.md → G2 contract), until the helper reports its own. */
+const MAC_PLAN_STEPS: Record<"enable" | "turn_off" | "uninstall", string[]> = {
+  enable: ["toolchain", "build", "app", "shortcuts", "autostart", "start", "permission"],
+  turn_off: ["stop", "shortcuts", "autostart"],
+  uninstall: ["stop", "app", "shortcuts", "autostart", "settings"],
+};
+const MAC_PLAN_LABELS: Record<string, string> = {
+  ...PLAN_LABELS,
+  toolchain: "Command Line Tools",
+  build: "Build",
+  autostart: "Launch at login",
+  permission: "Permissions",
+};
 /** All waiting, the first one running — the shape the helper publishes while its first step works. */
-const planSteps = (kind: "enable" | "turn_off" | "uninstall"): DictateStep[] =>
-  PLAN_STEPS[kind].map((key, i) => ({
+const planSteps = (kind: "enable" | "turn_off" | "uninstall", mac = false): DictateStep[] =>
+  (mac ? MAC_PLAN_STEPS : PLAN_STEPS)[kind].map((key, i) => ({
     key,
-    label: PLAN_LABELS[key] ?? key,
+    label: (mac ? MAC_PLAN_LABELS : PLAN_LABELS)[key] ?? key,
     status: i === 0 ? "running" : "pending",
   }));
 
@@ -208,6 +236,9 @@ function stepValue(
   if (s.key === "shortcuts") return now ? "registering…" : chords;
   if (s.key === "open") return now ? "opening…" : "opened";
   if (s.key === "packages") return now ? "installing…" : "ready";
+  if (s.key === "toolchain") return now ? "checking…" : "ready";
+  if (s.key === "build") return now ? "building…" : "built";
+  if (s.key === "permission") return now ? "asking…" : "asked";
   if (s.key === "app") return now ? "copying…" : "installed";
   if (s.key === "menu_entry" || s.key === "autostart") return now ? "writing…" : "installed";
   return "";
@@ -254,15 +285,82 @@ const Mic = () => (
   </svg>
 );
 
+const Dash = () => (
+  <svg viewBox="0 0 24 24" aria-hidden="true" className="i13">
+    <path d="M6 12h12" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" />
+  </svg>
+);
+const Spark = () => (
+  <svg viewBox="0 0 24 24" aria-hidden="true" className="p58ci">
+    <path
+      d="M10 3.5l1.7 4.6 4.6 1.7-4.6 1.7L10 16.1l-1.7-4.6L3.7 9.8l4.6-1.7L10 3.5ZM17.5 13.5l.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9.9-2.3Z"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+const STYLE_WORD: Record<string, string> = { light: "Light", standard: "Standard", formal: "Formal" };
+const WORDING = "#/system?tab=text";
+
+/**
+ * #58f: the Clean up row's words. Read-only — dictate.conf's CLEANUP/CLEANUP_STYLE/CLEANUP_TIMEOUT_SEC plus the
+ * app's text model. Off is the default; a cloud source is never used for dictation (D3); no model means the take is
+ * pasted as spoken until one is set.
+ */
+export function cleanupDd(c: NonNullable<DictateInfo["cleanup"]>, tm: TextModelState | null) {
+  if (c.mode === "off")
+    return (
+      <>
+        <span className="pill neutral">Off</span>
+        <span className="sub">pasted as spoken · change it in Whisper Dictate → Settings → Clean up</span>
+      </>
+    );
+  if (tm?.source === "cloud")
+    return (
+      <>
+        <span className="pill warn">Cloud not used</span>
+        <span className="sub">dictation needs a local text model</span>
+        <a className="link" href={WORDING}>Open Wording</a>
+      </>
+    );
+  const model = tm ? (tm.source === "builtin" ? (tm.ready ? "the built-in model" : "") : tm.model) : null;
+  if (tm && !model)
+    return (
+      <>
+        <span className="pill warn">No text model</span>
+        <span className="sub">pasted as spoken until one is set</span>
+        <a className="link" href={WORDING}>Set up in Wording</a>
+      </>
+    );
+  const style = STYLE_WORD[c.style] ?? "Light";
+  const label = c.mode === "translate-only" ? `Only the translate key · ${style}` : `On · ${style}`;
+  return (
+    <>
+      <span className="pill ok"><Spark />{label}</span>
+      <span className="sub">{[model, `as spoken after ${c.timeout_sec} s`].filter(Boolean).join(" · ")}</span>
+      <a className="link p58cl" href={WORDING}>Wording</a>
+    </>
+  );
+}
+
 export function DictationCard() {
   const platform = useStore((s) => s.host?.platform);
-  const linux = platform === "linux";
+  // `linux` below means "this card is drawn here": Linux, and since G2-S2 the Mac. `mac` picks the Mac variant.
+  const mac = platform === "darwin";
+  const linux = platform === "linux" || mac;
 
   const [info, setInfo] = useState<DictateInfo | null>(null);
   const [loadErr, setLoadErr] = useState("");
   const [pending, setPending] = useState<Pending | null>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [autoDraft, setAutoDraft] = useState<boolean | null>(null);
+  /** The Shortcut mode just picked (Mac), shown until the action that applies it ends. */
+  const [modeDraft, setModeDraft] = useState<"hold" | "toggle" | null>(null);
+  /** #58f: the app's text model, for the read-only Clean up row (one `GET /api/textmodel`, no model call). */
+  const [textModel, setTextModel] = useState<TextModelState | null>(null);
   const [err, setErr] = useState("");
   const [reveal, setReveal] = useState(false);
   const [rmOpen, setRmOpen] = useState(false);
@@ -316,6 +414,20 @@ export function DictationCard() {
     if (!linux) return;
     void load();
   }, [linux, load]);
+
+  // #58f: the Clean up row names the app's text model — read it once, only when the row has something to say.
+  const cleanupOn = !!info?.cleanup && info.cleanup.mode !== "off";
+  useEffect(() => {
+    if (!cleanupOn) return;
+    let live = true;
+    api
+      .textModel()
+      .then((raw) => live && setTextModel(normaliseState(raw)))
+      .catch(() => live && setTextModel(null));
+    return () => {
+      live = false;
+    };
+  }, [cleanupOn]);
 
   const action = info?.action ?? null;
   // A click flips the card before the request is answered: `starting` is the kind being queued, `pending` the
@@ -442,6 +554,7 @@ export function DictationCard() {
       setEdit(null);
     }
     if (kind === "set_autostart") setAutoDraft(null);
+    if (kind === "set_shortcuts") setModeDraft(null);
     // The host has removed the app — but this read was taken before it republished that, so it may still say
     // "installed". Claim the new state at once (Removing… must never fall back to Ready/Turn off) and confirm it.
     if (a.status === "done" && kind === "uninstall") {
@@ -583,7 +696,7 @@ export function DictationCard() {
 
   if (!info) {
     return (
-      <section className="card dict" aria-labelledby="h-dict">
+      <section className="card dict" id="dict-card" aria-labelledby="h-dict">
         <div className="ch"><h2 id="h-dict">Dictation</h2></div>
         {loadErr ? (
           <div className="boot">
@@ -610,9 +723,12 @@ export function DictationCard() {
   const target = languageName(info.translate_target);
   const site = info.app_url ? info.app_url.replace(/^https?:\/\//, "") : null;
   const storedPairs = { dictate: chordOf(info.shortcuts.dictate), translate: chordOf(info.shortcuts.translate) };
+  const defaults = mac ? MAC_DEFAULT_CHORDS : DEFAULT_CHORDS;
+  /** How a stored chord reads on this machine: Apple glyphs on the Mac (`⌃⌥D`), the stored spelling on Linux. */
+  const show = (c: string) => (mac ? macChord(c) : c);
   const chords = storedPairs.dictate && storedPairs.translate
-    ? `${storedPairs.dictate} · ${storedPairs.translate}`
-    : `${DEFAULT_CHORDS.dictate} · ${DEFAULT_CHORDS.translate}`;
+    ? `${show(storedPairs.dictate)} · ${show(storedPairs.translate)}`
+    : `${show(defaults.dictate)} · ${show(defaults.translate)}`;
 
   const view: "installing" | "removing" | "stopping" | "error" | "notset" | "off" | "ready" =
     busyKind === "enable" ? "installing"
@@ -635,7 +751,7 @@ export function DictationCard() {
     : null;
   const planKind = busyKind === "uninstall" ? "uninstall" : busyKind === "turn_off" ? "turn_off" : "enable";
   const busySteps = held && stateSteps ? stateSteps : detail?.steps.length ? detail.steps : stateSteps;
-  const shownSteps = (busy ? busySteps : null) ?? planSteps(planKind);
+  const shownSteps = (busy ? busySteps : null) ?? planSteps(planKind, mac);
   /** The installer's last lines, only while an action runs (the tail is the "it is actually doing something"). */
   const busyTail = busy ? detail?.log_tail : null;
 
@@ -717,7 +833,7 @@ export function DictationCard() {
     // 5 s): sending the stale one here would silently revert the chord that was just applied on the other row.
     // A default is only safe when there is nothing to migrate (Turn off cleared both, or a first-time record);
     // during the upgrade it would overwrite the chord still bound to the visible menu entry.
-    const otherChord = saved[other]?.chord ?? chordOf(info.shortcuts[other]) ?? (upgrade ? null : DEFAULT_CHORDS[other]);
+    const otherChord = saved[other]?.chord ?? chordOf(info.shortcuts[other]) ?? (upgrade ? null : defaults[other]);
     if (!otherChord) {
       setEditErr("Enable dictation first — it registers both shortcuts and keeps your chords.");
       return;
@@ -747,10 +863,19 @@ export function DictationCard() {
       ev.preventDefault(); // a modifier on its own is not a chord
       return;
     }
-    const chord = chordFromKey(ev);
+    // W2: on a Mac the final key comes from the physical key (`code`) — Option rewrites `key` (⌥D is "∂")
+    const chord = mac ? macChordFromKey(ev) : chordFromKey(ev);
     if (!chord) {
       // Not a chord: a bare letter/digit/Space would be typed, so say why instead of swallowing the press.
-      setRecHint(REC_NEEDS_MODIFIER);
+      setRecHint(mac ? MAC_REC_NEEDS_MODIFIER : REC_NEEDS_MODIFIER);
+      return;
+    }
+    // G2-S2: the Mac app refuses ⌥/⌥⇧-only, ⇧-only and ⌘/⌘⇧ chords as global hot keys — say so here, stay recording.
+    const refusal = mac ? macChordRefusal(chord) : null;
+    if (refusal) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      setRecHint(refusal);
       return;
     }
     ev.preventDefault();
@@ -765,15 +890,20 @@ export function DictationCard() {
     if (!(await post({ action: "set_autostart", autostart: next }))) setAutoDraft(null);
   };
 
-  const copyCommand = async () => {
+  const copyCommand = async (command = COMMAND) => {
     try {
-      await navigator.clipboard.writeText(COMMAND);
+      await navigator.clipboard.writeText(command);
       setCopied(true);
       clearTimeout(copyTimer.current);
       copyTimer.current = setTimeout(() => setCopied(false), 2000);
     } catch {
-      setErr(`Couldn't copy the command — type it by hand: ${COMMAND}`);
+      setErr(`Couldn't copy the command — type it by hand: ${command}`);
     }
+  };
+
+  const pickMode = async (next: "hold" | "toggle") => {
+    setModeDraft(next);
+    if (!(await post({ action: "set_shortcuts", mode: next }))) setModeDraft(null);
   };
 
   const steps = (list: DictateStep[], uninstall = false, turnOff = false) => (
@@ -820,7 +950,11 @@ export function DictationCard() {
     </div>
   );
 
-  const links = (
+  const links = mac ? (
+    <button type="button" className="link" disabled={locked} onClick={() => void post({ action: "open_settings" })}>
+      {PRIVACY}
+    </button>
+  ) : (
     <>
       <button
         type="button"
@@ -877,13 +1011,13 @@ export function DictationCard() {
               </button>
               <button type="button" className="btn sm" onClick={cancelRec}>Cancel</button>
               <span id="dict-rec-hint" className="sr">
-                {REC_HINT}
+                {mac ? MAC_REC_HINT : REC_HINT}
               </span>
               {recHint && <span className="rowhint">{recHint}</span>}
             </>
           ) : e?.step === "apply" ? (
             <>
-              <span className="pill model acc">{e.chord}</span>
+              <span className="pill model acc">{show(e.chord)}</span>
               <button type="button" className="btn sm primary" disabled={chordsLocked} onClick={() => void applyRec()}>Apply</button>
               <button type="button" className="btn sm" onClick={cancelRec}>Cancel</button>
               {editErr ? (
@@ -899,7 +1033,7 @@ export function DictationCard() {
             </>
           ) : s ? (
             <>
-              <span className="pill model acc">{s.chord}</span>
+              <span className="pill model acc">{show(s.chord)}</span>
               {s.stale && (
                 <button
                   type="button"
@@ -921,7 +1055,7 @@ export function DictationCard() {
             </>
           ) : (
             <>
-              <span className="pill model">{shown ?? "Not set"}</span>
+              <span className="pill model">{shown ? show(shown) : "Not set"}</span>
               <button
                 type="button"
                 className="btn sm"
@@ -932,7 +1066,11 @@ export function DictationCard() {
               >
                 Change
               </button>
-              {e?.step === "conflict" && <span className="errline">That combination is taken by KWin — try another.</span>}
+              {e?.step === "conflict" && (
+                <span className="errline">
+                  {mac ? "That combination is taken by another app — try another." : "That combination is taken by KWin — try another."}
+                </span>
+              )}
             </>
           )}
           {clashRows.includes(key) && <span className="errline" role="alert">{CHORD_CLASH}</span>}
@@ -976,6 +1114,45 @@ export function DictationCard() {
 
   const errLine = err && <div className="perr flat" role="alert">{err}</div>;
 
+  const rmSentence = mac
+    ? "Removes the app, its login item and the two shortcuts. Your settings are kept unless you tick the box."
+    : "Removes the app, its menu entry, the two shortcuts and autostart. Your settings are kept unless you tick the box.";
+
+  // ---- G2-S2 (#55e): the Mac rows
+  const mode = modeDraft ?? info.shortcut_mode ?? "toggle";
+  const dictateShown = show(storedPairs.dictate ?? defaults.dictate);
+  const singleKey = isMacSingleKey(storedPairs.dictate) || isMacSingleKey(storedPairs.translate);
+  const modeHint = mode === "hold"
+    ? `Hold ${dictateShown} and speak — let go to stop.`
+    : `Press ${dictateShown} to start, press again to stop.`;
+  const toolchainMissing = view === "error" && (action?.steps ?? []).some((st) => st.key === "toolchain" && st.status === "failed");
+
+  /** One permission row: the word and the glyph carry the state, never the colour alone (✓ / ! / –). */
+  const perm = (name: string, state: DictatePermission | null, whyDenied: string, whyOk = "", whyNotNeeded = "") => {
+    const tone = state === "granted" ? "ok" : state === "denied" ? "warn" : "neutral";
+    const word = state === "granted" ? "Allowed" : state === "denied" ? "Not allowed" : state === "not_needed" ? "Not needed" : state === "not_determined" ? "Not asked yet" : "Unknown";
+    const why = state === "granted" ? whyOk : state === "denied" ? whyDenied : state === "not_needed" ? whyNotNeeded : "";
+    return (
+      <div className="pr">
+        <span className="pn">{name}</span>
+        <span className={`pill ${tone}`}>
+          {state === "granted" ? <Tick /> : state === "denied" ? <Warn /> : <Dash />}
+          {word}
+        </span>
+        {why && <span className="pw">{why}</span>}
+      </div>
+    );
+  };
+
+  // ---- #58f: the read-only Clean up row (the setting lives in the app: Whisper Dictate → Settings → Clean up)
+  const cleanup = info.cleanup ?? null;
+  const cleanupRow = cleanup ? (
+    <>
+      <dt>Clean up</dt>
+      <dd>{cleanupDd(cleanup, textModel)}</dd>
+    </>
+  ) : null;
+
   // The card could not confirm what the finished action did after ~10 s of reads: say so, never fall back to
   // claiming the app is still there.
   const staleNote = settle?.stale ? (
@@ -987,6 +1164,7 @@ export function DictationCard() {
   return (
     <section
       className="card dict"
+      id="dict-card"
       aria-labelledby="h-dict"
       aria-describedby={offline ? "dict-offline" : undefined}
       aria-busy={busy || undefined}
@@ -1003,8 +1181,16 @@ export function DictationCard() {
 
       {view === "notset" && (
         <>
-          {row("Whisper Dictate", "Dictate anywhere on this desktop — press a shortcut, speak, the text is typed where you are.")}
-          {reveal && (
+          {row("Whisper Dictate", `Dictate anywhere on this ${mac ? "Mac" : "desktop"} — press a shortcut, speak, the text is typed where you are.`)}
+          {reveal && mac && (
+            <ol className="dsteps plan">
+              <li className="step off"><span className="g" aria-hidden="true"><Circle /></span>Whisper Dictate app<span className="val">~/Applications</span></li>
+              <li className="step off"><span className="g" aria-hidden="true"><Circle /></span>Shortcuts<span className="val">{chords}</span></li>
+              <li className="step off"><span className="g" aria-hidden="true"><Circle /></span>Launch at login<span className="val">login item</span></li>
+              <li className="step off"><span className="g" aria-hidden="true"><Circle /></span>Permissions<span className="val">the app asks on first start</span></li>
+            </ol>
+          )}
+          {reveal && !mac && (
             <ol className="dsteps plan">
               <li className="step off"><span className="g" aria-hidden="true"><Circle /></span>System packages<span className="val">only if missing</span></li>
               <li className="step off"><span className="g" aria-hidden="true"><Circle /></span>Whisper Dictate app<span className="val">~/.local/bin</span></li>
@@ -1027,7 +1213,7 @@ export function DictationCard() {
 
       {view === "installing" && (
         <>
-          {row("Whisper Dictate", "Installing for this desktop. This takes a few seconds.")}
+          {row("Whisper Dictate", mac ? "Installing on this Mac. The first build takes about a minute." : "Installing for this desktop. This takes a few seconds.")}
           {steps(shownSteps)}
           {logBox(busyTail)}
           {footer("Keep this tab open until it finishes.")}
@@ -1036,7 +1222,7 @@ export function DictationCard() {
 
       {view === "removing" && (
         <>
-          {row("Whisper Dictate", "Removing it from this desktop. This takes a few seconds.")}
+          {row("Whisper Dictate", `Removing it from this ${mac ? "Mac" : "desktop"}. This takes a few seconds.`)}
           {steps(shownSteps, true)}
           {logBox(busyTail)}
           {footer("Keep this tab open until it finishes.")}
@@ -1045,7 +1231,7 @@ export function DictationCard() {
 
       {view === "stopping" && (
         <>
-          {row("Whisper Dictate", "Turning it off for this desktop. This takes a few seconds.")}
+          {row("Whisper Dictate", `Turning it off for this ${mac ? "Mac" : "desktop"}. This takes a few seconds.`)}
           {steps(shownSteps, false, true)}
           {logBox(busyTail)}
           {footer("Keep this tab open until it finishes. The app stays installed.")}
@@ -1057,8 +1243,20 @@ export function DictationCard() {
           {row("Whisper Dictate", action?.error ? withPaths(action.error) : "The action didn't finish. Try again.")}
           {steps(action?.steps ?? [], actionKind === "uninstall")}
           {/* The failed step's own log is what says why: keep the tail of the action we are showing. */}
+          {mac && toolchainMissing && (
+            <div className="drow dtool">
+              <div className="dtext">
+                <div className="sub">
+                  Install Apple&apos;s command line tools first — run <code>{XCODE_SELECT}</code> in Terminal, then press Retry.
+                </div>
+              </div>
+              <button type="button" className="btn sm" onClick={() => void copyCommand(XCODE_SELECT)}>
+                {copied ? "Copied" : "Copy command"}
+              </button>
+            </div>
+          )}
           {logBox(detail && (!action || detail.id === action.id) ? detail.log_tail : null)}
-          {footer("Shortcuts still work if you set them by hand.", links)}
+          {footer(mac ? "Nothing on this Mac was changed by the failed step." : "Shortcuts still work if you set them by hand.", links)}
         </>
       )}
 
@@ -1067,13 +1265,59 @@ export function DictationCard() {
           <dl className="kv">
             {chordRow("dictate", "Dictate")}
             {chordRow("translate", `Translate → ${target}`)}
-            <dt><label htmlFor="dict-auto">Autostart</label></dt>
+            {mac && (
+              <>
+                <dt><label htmlFor="dict-mode">Shortcut mode</label></dt>
+                <dd>
+                  <select
+                    id="dict-mode"
+                    className="sel"
+                    value={mode}
+                    disabled={locked}
+                    aria-describedby="dict-mode-hint"
+                    onChange={(e) => void pickMode(e.target.value as "hold" | "toggle")}
+                  >
+                    <option value="toggle">Press to start and stop</option>
+                    <option value="hold">Hold to talk</option>
+                  </select>
+                  <span className="rowhint" id="dict-mode-hint">{modeHint}</span>
+                </dd>
+              </>
+            )}
+            {cleanupRow}
+            {mac && (
+              <>
+                <dt>Permissions</dt>
+                <dd>
+                  <div className="dperm">
+                    {perm("Microphone", info.permissions?.microphone ?? null, "dictation can't hear you")}
+                    {perm("Accessibility", info.permissions?.accessibility ?? null, "text is copied — press ⌘V to paste", "pastes at the cursor")}
+                    {/* Needed for any #59 single key (both Shortcut modes); a chord never needs it. Until the app
+                        publishes it, a single key reads Unknown rather than a guess. */}
+                    {perm(
+                      "Input Monitoring",
+                      singleKey ? (info.permissions?.input_monitoring ?? null) : "not_needed",
+                      "a single-key shortcut can't be heard",
+                      "",
+                      "only for a single-key shortcut",
+                    )}
+                    {info.permissions?.restart_needed && (
+                      <span className="pw" role="status">Restart Whisper Dictate so macOS applies the permission you just gave.</span>
+                    )}
+                    {!info.permissions && (
+                      <span className="pw">Whisper Dictate reports these while it runs — open the app to check them.</span>
+                    )}
+                  </div>
+                </dd>
+              </>
+            )}
+            <dt><label htmlFor="dict-auto">{mac ? "Launch at login" : "Autostart"}</label></dt>
             <dd>
               <span className="chk">
                 <input id="dict-auto" type="checkbox" checked={autostart} disabled={locked} onChange={(e) => void toggleAuto(e)} />
                 <span aria-hidden="true">{autostart ? "On" : "Off"}</span>
               </span>
-              <span className="sub">starts with the session</span>
+              <span className="sub">{mac ? "starts with your Mac" : "starts with the session"}</span>
             </dd>
           </dl>
 
@@ -1081,7 +1325,7 @@ export function DictationCard() {
             <dt>Uninstall</dt>
             <dd>
               <div className="rmrow">
-                <span className="sub">Removes the app, its menu entry, the two shortcuts and autostart. Your settings are kept unless you tick the box.</span>
+                <span className="sub">{rmSentence}</span>
                 <button
                   type="button"
                   className="btn sm ghost danger"
@@ -1113,7 +1357,7 @@ export function DictationCard() {
               <div className="rmbody">
                 <p id="dict-rm-t">
                   <b>Remove Whisper Dictate?</b>{" "}
-                  This removes the app, its menu entry, the two shortcuts and autostart. Your settings are kept unless you tick the box.
+                  {rmSentence.replace(/^Removes/, "This removes")}
                 </p>
                 <label className="chk">
                   <input type="checkbox" checked={rmSettings} onChange={(e) => setRmSettings(e.target.checked)} />

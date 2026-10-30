@@ -178,7 +178,11 @@ public enum FnKeySetting {
 /// NotificationCenters); nothing here prompts.
 @MainActor public final class SystemInterruptions {
     public static let screenLocked = Notification.Name("com.apple.screenIsLocked")
+    public static let screenUnlocked = Notification.Name("com.apple.screenIsUnlocked")
     public var onInterrupt: (@MainActor (String) -> Void)? = nil
+    /// #59 review: the Mac woke, the screen was unlocked or this session became active again — the key state is
+    /// re-read then, so the first press afterwards is seen as a clean press (not lost to a stale `down`).
+    public var onResume: (@MainActor (String) -> Void)? = nil
     private let workspace: NotificationCenter
     private let distributed: NotificationCenter
     private var tokens: [(NotificationCenter, any NSObjectProtocol)] = []
@@ -195,6 +199,9 @@ public enum FnKeySetting {
         add(workspace, NSWorkspace.willSleepNotification, "the Mac is going to sleep")
         add(workspace, NSWorkspace.sessionDidResignActiveNotification, "the user session was switched away")
         add(distributed, Self.screenLocked, "the screen was locked")
+        add(workspace, NSWorkspace.didWakeNotification, "the Mac woke", resume: true)
+        add(workspace, NSWorkspace.sessionDidBecomeActiveNotification, "the user session is active again", resume: true)
+        add(distributed, Self.screenUnlocked, "the screen was unlocked", resume: true)
     }
 
     public func stop() {
@@ -202,16 +209,20 @@ public enum FnKeySetting {
         tokens = []
     }
 
-    private func add(_ c: NotificationCenter, _ name: Notification.Name, _ why: String) {
+    private func add(_ c: NotificationCenter, _ name: Notification.Name, _ why: String, resume: Bool = false) {
         // queue nil: delivered at once on the posting thread (AppKit posts these on the main thread); anything else
         // hops to the main queue.
         let t = c.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
             if Thread.isMainThread {
-                MainActor.assumeIsolated { self?.onInterrupt?(why) }
+                MainActor.assumeIsolated { self?.fire(why, resume: resume) }
             } else {
-                DispatchQueue.main.async { [weak self] in self?.onInterrupt?(why) }
+                DispatchQueue.main.async { [weak self] in self?.fire(why, resume: resume) }
             }
         }
         tokens.append((c, t))
+    }
+
+    private func fire(_ why: String, resume: Bool) {
+        if resume { onResume?(why) } else { onInterrupt?(why) }
     }
 }

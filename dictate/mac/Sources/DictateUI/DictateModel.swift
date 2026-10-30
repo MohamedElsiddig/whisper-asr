@@ -39,6 +39,14 @@ import Observation
     public var refreshFnUsage: () -> Void = {}
     /// Clean up refresh (owner bug, #59 round): the Clean up page is on screen in a visible Settings window.
     public var cleanupPageVisible: (Bool) -> Void = { _ in }
+    /// #61a: the Text model pop-up opened (its LM Studio / Ollama lists are asked now, never on page load).
+    public var textModelMenuOpened: () -> Void = {}
+    /// #61a: the pop-up closed (poll-driven list reads resume).
+    public var textModelMenuClosed: () -> Void = {}
+    /// #61a: `Refresh List` (skips the app's 60 s detection cache).
+    public var refreshTextModels: () -> Void = {}
+    /// #61a: a pick from the pop-up — saved at once (`PUT /api/textmodel`, app-wide).
+    public var setTextModel: (TextModelChoice) -> Void = { _ in }
     public init() {}
 }
 
@@ -68,6 +76,14 @@ import Observation
     public var shortcutNotes: [TakeMode: String] = [:]
     /// #59c: macOS's "Press 🌐 key to" setting (read when Settings opens and on app activation).
     public var fnUsage: FnUsage = .doNothing
+    /// #61a: the whole `GET /api/textmodel` answer (nil = not read, or it could not be read: see `textModel`).
+    public var textModelInfo: TextModelInfo? = nil
+    /// #61a: the LM Studio / Ollama lists, as last asked (`GET /api/textmodel/models`).
+    public var textModelLists: [String: TextModelListState] = [:]
+    /// #61a: saving / saved (4 s) / refused.
+    public var textModelPhase: TextModelPhase = .idle
+    /// #61a: when this Mac's current clean-up started (the "Loading into LM Studio… 4 s" line counts from it).
+    public var cleaningUpSince: Date? = nil
 
     @ObservationIgnored public var actions = DictateActions()
     @ObservationIgnored public let settings: SettingsModel
@@ -75,6 +91,25 @@ import Observation
     public init(settings: SettingsModel) { self.settings = settings }
 
     public var takeLive: Bool { phase.isLive }
+
+    /// #61a: the Text model pop-up, its menu and its status line.
+    public var textModelPopup: TextModelPopupContent {
+        TextModelPicker.popup(status: textModel, info: textModelInfo, lists: textModelLists, phase: textModelPhase)
+    }
+    public var textModelMenu: [TextModelMenuEntry] {
+        TextModelPicker.menu(info: textModelInfo, lists: textModelLists, phase: textModelPhase)
+    }
+    public var textModelLine: TextModelLine {
+        TextModelPicker.line(status: textModel, info: textModelInfo, lists: textModelLists, phase: textModelPhase,
+                             cleaningUpSince: cleaningUpSince)
+    }
+
+    /// The take moved on: remember when a clean-up started (and forget it once it ended).
+    public func noteTakePhase(_ p: TakePhase, now: Date = Date()) {
+        if p == .cleaningUp { if cleaningUpSince == nil { cleaningUpSince = now } } else if cleaningUpSince != nil {
+            cleaningUpSince = nil
+        }
+    }
 
     /// The hot keys changed (registration, chords, or only the mode — from the menu, Settings or shortcuts.json):
     /// every window reads `shortcuts` from here, so an open Settings window follows at once (GS-5 owner bug).
@@ -301,31 +336,158 @@ public enum CleanupInfoRefresh {
 /// #59 round). `refresh` = GET text model + GET GPU policy (the policy only when no write is pending or started since);
 /// `setGpuPolicy` = PUT shown at once, only the LATEST write's reply is applied, and a failure or an out-of-order
 /// reply re-reads the app (never puts back a stale `before`). Both return their task (tests await it).
+///
+/// #61a: the text model gets the same rules through its own `TextModelSync`: a GET that started before or during a
+/// pick never overwrites it, only the latest pick's reply is applied, a refusal re-reads the app. The saved local
+/// source's list is asked while the page is on screen (the status line: loaded · context); both local lists when the
+/// menu opens; `Refresh List` skips the app's 60 s cache.
 @MainActor public final class CleanupInfoLoader {
     public let sync = GpuPolicySync()
+    public let textSync = TextModelSync()
+    /// The Clean up page is on screen (only then is the saved source's list asked on a refresh).
+    public var pageVisible = false
+    /// Review W2: the pop-up's menu is open — a poll never re-asks a list then (the open menu is not rebuilt under
+    /// the pointer); the lists asked by the opening itself still fill it in.
+    public private(set) var menuOpen = false
+    /// A one-shot timer (`Saved — …` for 4 s). Injectable: tests fire by hand.
+    public typealias After = @MainActor (_ seconds: Double, _ fire: @escaping @MainActor () -> Void) -> Void
     private weak var model: DictateModel?
     private let client: @MainActor () -> AppClient?
     private let log: @MainActor (String) -> Void
+    private let after: After
+    private var listGen: [String: Int] = [:]
+    private var savedTicket = 0
 
     public init(model: DictateModel, client: @escaping @MainActor () -> AppClient?,
-                log: @escaping @MainActor (String) -> Void = { _ in }) {
+                log: @escaping @MainActor (String) -> Void = { _ in },
+                after: After? = nil) {
         self.model = model
         self.client = client
         self.log = log
+        self.after = after ?? { seconds, fire in
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                fire()
+            }
+        }
     }
 
+    /// `listSaved`: also ask the saved local source's list when the page is on screen (Refresh List asks both itself).
+    /// `keepOnFailure`: an unreadable answer leaves the shown choice as it is (QA-2: a pick that got no answer keeps
+    /// the saved model in the pop-up, spec ER).
     @discardableResult
-    public func refresh() -> Task<Void, Never>? {
+    public func refresh(listSaved: Bool = true, keepOnFailure: Bool = false) -> Task<Void, Never>? {
         guard model != nil, let client = client() else { return nil }
         let token = sync.beginRead()
+        let textToken = textSync.beginRead()
         return Task { [weak self] in
-            async let status = client.textModelStatus()
+            async let status = client.textModelInfo()
             async let policy = client.gpuPolicy()
             let (t, p) = await (status, policy)
             guard let self, let model = self.model else { return }
-            if model.textModel != t { model.textModel = t }
+            // #61a: a pick started meanwhile (or is pending): its answer wins over this older read.
+            let keep: Bool = { if keepOnFailure, case .unknown = t { return true } else { return false } }()
+            if !keep, self.textSync.accept(read: textToken) { self.apply(t) }
             // A PUT started meanwhile (or is pending): its value wins over this older read.
             if self.sync.accept(read: token), model.gpuPolicy != p { model.gpuPolicy = p }
+            if listSaved, self.pageVisible, !self.menuOpen, case let .info(i) = t, i.source == "lmstudio" || i.source == "ollama" {
+                await self.list(i.source)?.value
+            }
+        }
+    }
+
+    private func apply(_ read: TextModelRead) {
+        guard let model else { return }
+        let status = read.status
+        if model.textModel != status { model.textModel = status }
+        let info: TextModelInfo? = { if case let .info(i) = read { return i } else { return nil } }()
+        if model.textModelInfo != info { model.textModelInfo = info }
+    }
+
+    /// The page appeared / disappeared. A refusal shown last time is not news any more.
+    public func page(visible: Bool) {
+        pageVisible = visible
+        if visible, let model, case .refused = model.textModelPhase { model.textModelPhase = .idle }
+    }
+
+    /// Ask one local source's list (the app's detection). Only the latest answer per source is kept.
+    @discardableResult
+    public func list(_ source: String, refresh: Bool = false) -> Task<Void, Never>? {
+        guard let model, let client = client() else { return nil }
+        let gen = (listGen[source] ?? 0) + 1
+        listGen[source] = gen
+        // Review W2: a plain re-ask keeps the list it has on screen (no spinner flash, no menu rebuild); only a
+        // first ask or Refresh List shows "loading".
+        let previous = model.textModelLists[source]?.probe
+        if refresh || previous == nil { model.textModelLists[source] = .loading(previous: previous) }
+        return Task { [weak self] in
+            let answer = await client.textModelList(source: source, refresh: refresh)
+            guard let self, let model = self.model, self.listGen[source] == gen else { return }
+            switch answer {
+            case let .probe(p): if model.textModelLists[source] != .ready(p) { model.textModelLists[source] = .ready(p) }
+            case let .failed(why):
+                model.textModelLists[source] = .failed(why)
+                self.log("settings: the \(source) model list could not be read (\(why))")
+            }
+        }
+    }
+
+    /// The pop-up opened: both local lists (cached by the app for 60 s).
+    @discardableResult
+    public func menuOpened() -> Task<Void, Never>? {
+        menuOpen = true
+        let a = list("lmstudio"), b = list("ollama")
+        return Task { await a?.value; await b?.value }
+    }
+
+    public func menuClosed() { menuOpen = false }
+
+    /// `Refresh List`: the lists without the app's cache, and the saved choice again.
+    @discardableResult
+    public func refreshList() -> Task<Void, Never>? {
+        let a = list("lmstudio", refresh: true), b = list("ollama", refresh: true), c = refresh(listSaved: false)
+        return Task { await a?.value; await b?.value; await c?.value }
+    }
+
+    /// A pick: shown at once (`Saving…`), written with `PUT /api/textmodel`; `Saved — …` for 4 s, or `Not saved — …`
+    /// with the app's model back in the pop-up.
+    @discardableResult
+    public func setTextModel(_ choice: TextModelChoice) -> Task<Void, Never>? {
+        guard let model, let client = client() else { return nil }
+        let info = model.textModelInfo
+        if let info, info.isCurrent(choice), model.textModelPhase == .idle { return nil }
+        let name = TextModelPicker.name(choice, info: info)
+        let still = info?.displayName ?? ""
+        model.textModelPhase = .saving(choice, name: name)
+        let id = textSync.beginWrite()
+        return Task { [weak self] in
+            let answer = await client.setTextModel(choice)
+            guard let self, let model = self.model else { return }
+            switch self.textSync.finishWrite(id, answer, still: still) {
+            case let .show(now):
+                self.apply(.info(now))
+                model.textModelPhase = .saved(name: name)
+                self.log("settings: text model is now \(now.source)")
+                self.savedTicket += 1
+                let ticket = self.savedTicket
+                self.after(TextModelPicker.savedSeconds) { [weak self] in
+                    guard let self, let model = self.model, self.savedTicket == ticket,
+                          case .saved = model.textModelPhase else { return }
+                    model.textModelPhase = .idle
+                }
+                if now.source == "lmstudio" || now.source == "ollama" { await self.list(now.source)?.value }
+            case let .failed(why):
+                model.textModelPhase = .refused(why)
+                self.log("settings: text model change refused or unanswered — re-reading")
+                // no answer: if the re-read fails too, the pop-up stays on the saved model (spec ER)
+                let noAnswer: Bool = { if case .noAnswer = why { return true } else { return false } }()
+                await self.refresh(keepOnFailure: noAnswer)?.value
+            case .drop:
+                self.log("settings: text model reply for an older pick dropped")
+            case .reread:
+                self.log("settings: text model reply for an older pick came last — re-reading")
+                await self.refresh()?.value
+            }
         }
     }
 

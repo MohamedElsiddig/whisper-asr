@@ -15,6 +15,8 @@ status and numbers are passed through (409 busy/downloading, 507 VRAM, 404 absen
 the GGUF header, enforces the caps and verifies the checksum, and the app forwards its payload, its status,
 its sentence and its `code`.
 """
+from typing import Any
+
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictBool, StrictInt
@@ -44,6 +46,9 @@ class TextModelPatch(BaseModel):
     # Strict: `"no"` is not `false` at this boundary — the worker switch must be a real boolean.
     unload_whisper: StrictBool | None = None
     builtin_n_ctx: StrictInt | None = None
+    # #56n4: write-only. `""`/null clears it. Typed `Any` and unbounded on purpose: any shape reaches the service,
+    # whose `_check_token` refuses it with a fixed sentence — a pydantic 422 would carry the value back.
+    lmstudio_token: Any = None
 
 
 class TextModelTest(BaseModel):

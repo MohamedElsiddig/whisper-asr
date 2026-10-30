@@ -4,6 +4,7 @@
 // runs AccessWatch (the "Restart Whisper Dictate to finish" flow) and writes
 // ~/.local/state/whisper-asr/permissions.json atomically for the console's Dictation card.
 import AVFoundation
+import IOKit.hid
 import AppKit
 import ApplicationServices
 import DictateCore
@@ -21,11 +22,23 @@ public protocol PermissionProbe: Sendable {
     func postEvent() -> Bool
     /// #59d: CGPreflightListenEventAccess (Input Monitoring, for a single-key shortcut). Never prompts.
     func inputMonitoring() -> Bool
+    /// The same permission in four words for permissions.json (the console's Dictation card). Never prompts.
+    func inputMonitoringAccess() -> ListenAccess
 }
 
 extension PermissionProbe {
     /// Probes that predate #59 report it allowed (nothing to show).
     public func inputMonitoring() -> Bool { true }
+    /// A probe that only answers yes/no can't tell "denied" from "not asked yet".
+    public func inputMonitoringAccess() -> ListenAccess { inputMonitoring() ? .granted : .unknown }
+}
+
+/// Input Monitoring as permissions.json words it: `granted | denied | not_determined | unknown`.
+public enum ListenAccess: String, Sendable, Equatable {
+    case granted
+    case denied
+    case notDetermined = "not_determined"
+    case unknown
 }
 
 /// The real probe. None of these prompts. From a shell the answers are the *terminal's* (TCC attributes a
@@ -45,25 +58,45 @@ public struct SystemPermissionProbe: PermissionProbe {
     public func accessibility() -> Bool { AXIsProcessTrusted() }
     public func postEvent() -> Bool { CGPreflightPostEventAccess() }
     public func inputMonitoring() -> Bool { CGPreflightListenEventAccess() }
+
+    /// CGPreflightListenEventAccess first (the yes the app acts on); when it says no, IOHIDCheckAccess — a check
+    /// only, never IOHIDRequestAccess — tells "denied" (switched off in System Settings) from "not asked yet".
+    public func inputMonitoringAccess() -> ListenAccess {
+        if CGPreflightListenEventAccess() { return .granted }
+        return Self.listenAccess(IOHIDCheckAccess(kIOHIDRequestTypeListenEvent))
+    }
+
+    static func listenAccess(_ a: IOHIDAccessType) -> ListenAccess {
+        switch a {
+        case kIOHIDAccessTypeDenied: return .denied
+        case kIOHIDAccessTypeUnknown: return .notDetermined
+        default: return .unknown          // "granted" here but not to the preflight: say nothing we can't stand by
+        }
+    }
 }
 
 public struct PermissionSnapshot: Equatable, Sendable {
     public var microphone: MicPermission
     public var accessibility: Bool
     public var postEvent: Bool
-    /// #59d: Input Monitoring (only matters while a single key is set; not written to permissions.json).
+    /// #59d: Input Monitoring (only matters while a single key is set).
     public var inputMonitoring: Bool
+    /// The same, as permissions.json's `input_monitoring` words it (the console's Dictation card).
+    public var inputMonitoringAccess: ListenAccess
 
-    public init(microphone: MicPermission, accessibility: Bool, postEvent: Bool, inputMonitoring: Bool = true) {
+    public init(microphone: MicPermission, accessibility: Bool, postEvent: Bool, inputMonitoring: Bool = true,
+                inputMonitoringAccess: ListenAccess? = nil) {
         self.microphone = microphone
         self.accessibility = accessibility
         self.postEvent = postEvent
         self.inputMonitoring = inputMonitoring
+        self.inputMonitoringAccess = inputMonitoringAccess ?? (inputMonitoring ? .granted : .unknown)
     }
 
     public init(_ probe: any PermissionProbe) {
+        let access = probe.inputMonitoringAccess()
         self.init(microphone: probe.microphone(), accessibility: probe.accessibility(), postEvent: probe.postEvent(),
-                  inputMonitoring: probe.inputMonitoring())
+                  inputMonitoring: probe.inputMonitoring(), inputMonitoringAccess: access)
     }
 
     /// ⌘V can be posted (the paster's decision; else "Copied — press ⌘V").
@@ -111,7 +144,8 @@ public struct AccessWatch: Equatable, Sendable {
     }
 }
 
-/// ~/.local/state/whisper-asr/permissions.json — `{accessibility, at, microphone, pid, post_event, restart_needed}`.
+/// ~/.local/state/whisper-asr/permissions.json — `{accessibility, at, input_monitoring, microphone, pid, post_event,
+/// restart_needed}`. `input_monitoring`: granted | denied | not_determined | unknown (a non-prompting check).
 /// `microphone`: granted | denied | not_determined. `accessibility`: granted only when paste works (AX trusted
 /// AND post-event access), else denied; `post_event` and `restart_needed` say why. `at`: Unix seconds (like
 /// shortcuts.json `written_at`). The helper trusts it only while `pid` is the running app.
@@ -120,6 +154,7 @@ public enum PermissionsFile {
         ["microphone": s.microphone.rawValue,
          "accessibility": s.canPaste ? "granted" : "denied",
          "post_event": s.postEvent ? "granted" : "denied",
+         "input_monitoring": s.inputMonitoringAccess.rawValue,
          "restart_needed": restartNeeded,
          "at": at,
          "pid": Int(pid)]

@@ -85,6 +85,10 @@ export function normaliseState(raw: unknown, settings?: Settings | null, platfor
     unload_whisper: "unload_whisper" in r
       ? r.unload_whisper === true
       : (builtin?.unloadWhisper ?? builtin?.unloadDefault ?? null),
+    lmstudio_token_set: r.lmstudio_token_set === true,
+    lmstudio_token_host: str(r.lmstudio_token_host),
+    // an older backend (before W3) does not say: a saved token then applies, as it did
+    lmstudio_token_applies: r.lmstudio_token_set === true && r.lmstudio_token_applies !== false,
     ready: bool(r.ready),
     reason: str(r.reason),
     sources,
@@ -119,6 +123,7 @@ export function normaliseProbe(raw: unknown): TextModelProbe | null {
     source_kind: str(raw.source_kind) === "worker" ? "worker" : str(raw.source_kind) === "provider" ? "provider" : "local",
     base_url: str(raw.base_url) ?? undefined,
     residency: residencyOf(raw.residency),
+    ...(raw.auth === "refused" || raw.auth === "required" ? { auth: raw.auth } : {}),
     info: isObj(raw.info) ? (raw.info as TextModelProbe["info"]) : undefined,
     provider_id: str(raw.provider_id) ?? undefined,
     provider_label: str(raw.provider_label) ?? undefined,
@@ -202,6 +207,9 @@ export function pillFor(
   }
   const probe = probes[s.source];
   if (probe && !probe.running) return { text: "Not set up", tone: "neutral" };
+  // #56n4: LM Studio is up but turned the token away — the badge goes red, in words too (never colour alone).
+  if (probe?.auth === "refused") return { text: "Token refused", tone: "bad" };
+  if (probe?.auth === "required") return { text: "Needs a token", tone: "bad" };
   if (!s.model) return { text: "Needs a model", tone: "warn" };
   return { text: "Ready", tone: "ok" };
 }

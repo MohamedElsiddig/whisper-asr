@@ -1,0 +1,166 @@
+/**
+ * GS-7 (design #58e, approved 2026-10-29): the words and numbers of the GPU sharing block on the Wording card.
+ * Pure helpers, so every sentence is table-tested without rendering. The API is `docs/API-CONTRACT.md` →
+ * "GPU sharing (shared base)"; nothing here guesses a value the backend did not send.
+ */
+import type { GpuShareEvent, GpuShareLmModel, GpuShareMemory, GpuSharePolicy, GpuShareState } from "../api/types";
+
+export const POLICIES: { id: GpuSharePolicy; label: string; hint: string }[] = [
+  { id: "off", label: "Off", hint: "Never frees anything." },
+  {
+    id: "smart",
+    label: "Smart",
+    hint: "Frees Whisper only when the text model doesn't fit next to it; the next transcription reloads it (about 4 s).",
+  },
+  { id: "always", label: "Always swap", hint: "Frees Whisper before every clean-up." },
+];
+
+/** The order the approved mockup lists the three hints in (the chosen one in full colour). */
+export const HINT_ORDER: GpuSharePolicy[] = ["smart", "always", "off"];
+
+export const FOOTER =
+  "One setting for clean-ups, dictation and Home Assistant. Smart never unloads a model LM Studio is answering with; Force unload is the manual override.";
+
+export const NONE_OPTION = "None — only models this app loaded";
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
+
+export const isPolicy = (v: unknown): v is GpuSharePolicy => v === "off" || v === "smart" || v === "always";
+
+/** `GET /api/gpu-share` as a shape the card can read without guessing; null when it is not that API at all. */
+export function normaliseShare(raw: unknown): GpuShareState | null {
+  if (!isObj(raw) || !isPolicy(raw.policy)) return null;
+  const d = isObj(raw.domain) ? raw.domain : null;
+  const m = isObj(raw.memory) ? raw.memory : {};
+  const kind = m.kind === "vram" || m.kind === "unified" ? m.kind : null;
+  return {
+    policy: raw.policy,
+    may_unload: Array.isArray(raw.may_unload) ? raw.may_unload.filter((k): k is string => typeof k === "string" && !!k.trim()) : [],
+    worker: str(raw.worker) ?? "auto",
+    margin_mb: num(raw.margin_mb) ?? 600,
+    min_resident_sec: num(raw.min_resident_sec) ?? 10,
+    source: str(raw.source),
+    applies: raw.applies !== false,
+    domain: d
+      ? {
+          worker_id: str(d.worker_id),
+          worker_name: str(d.worker_name),
+          lm_base_url: str(d.lm_base_url),
+          lm_host: str(d.lm_host),
+          shared: d.shared === true,
+          why: str(d.why) ?? "",
+        }
+      : null,
+    memory: { kind, total_mb: num(m.total_mb), free_mb: num(m.free_mb) },
+    events: Array.isArray(raw.events)
+      ? raw.events.filter(isObj).flatMap((e): GpuShareEvent[] => {
+          const at = str(e.at);
+          if (!at) return [];
+          return [{
+            at,
+            task: str(e.task) ?? "",
+            policy: isPolicy(e.policy) ? e.policy : "smart",
+            outcome: str(e.outcome) ?? "",
+            line: str(e.line),
+            reason: str(e.reason),
+          }];
+        })
+      : [],
+  };
+}
+
+/** `GET /api/gpu-share/lmstudio`, defensively: only rows with a key, only instances with an id. */
+export function normaliseLm(raw: unknown): GpuShareLmModel[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(isObj).flatMap((r): GpuShareLmModel[] => {
+    const key = str(r.key);
+    if (!key) return [];
+    const loaded = Array.isArray(r.loaded)
+      ? r.loaded.filter(isObj).flatMap((i) => {
+          const id = str(i.instance_id);
+          if (!id) return [];
+          return [{
+            instance_id: id,
+            ours: i.ours === true,
+            in_flight: num(i.in_flight) ?? 0,
+            claimed: i.claimed === true,
+            loaded_sec: num(i.loaded_sec),
+          }];
+        })
+      : [];
+    return [{ key, display_name: str(r.display_name), type: str(r.type), size_bytes: num(r.size_bytes), loaded }];
+  });
+}
+
+/** `31 of 48 GB free` — whole GB at or above 10, one decimal below (a 8 GB card's 2.1 GB matters). */
+export function gb(mb: number): string {
+  const g = mb / 1024;
+  return g >= 10 ? String(Math.round(g)) : String(Math.round(g * 10) / 10);
+}
+
+export function freeLine(m: GpuShareMemory): string | null {
+  if (m.free_mb == null || m.total_mb == null) return null;
+  return `${gb(m.free_mb)} of ${gb(m.total_mb)} GB free`;
+}
+
+/** `15.6 GB` for a model's file size; null without one (never a made-up size). */
+export function sizeLabel(bytes: number | null): string | null {
+  if (bytes == null || bytes <= 0) return null;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
+/** The 8 GB tip (58e): a small CUDA card, where every Arabic take would otherwise swap. */
+export function smallCard(m: GpuShareMemory): number | null {
+  if (m.kind !== "vram" || m.total_mb == null) return null;
+  return m.total_mb <= 8 * 1024 * 1.1 ? Math.round(m.total_mb / 1024) : null;
+}
+
+const TASK: Record<string, string> = {
+  "clean-up": "clean-up",
+  translate: "translate",
+  "dictation-cleanup": "dictation",
+  transcription: "transcription",
+  wyoming: "Home Assistant",
+  proxy: "Home Assistant",
+  manual: "you",
+};
+export const taskLabel = (t: string) => TASK[t] ?? (t || "task");
+
+/**
+ * The #56i wording for one decision. The backend's own `line` wins; `fit` has none (nothing happened), so it
+ * reads `fit — nothing freed`; the kept outcomes fall back to their own words.
+ */
+export function eventLine(e: GpuShareEvent): string {
+  if (e.line) return e.line;
+  switch (e.outcome) {
+    case "fit":
+      return "fit — nothing freed";
+    case "kept:answering":
+      return "kept: LM Studio was answering";
+    case "kept:not-allowed":
+      return "kept: not on the may-unload list";
+    case "kept:worker-busy":
+      return "kept: Whisper was transcribing";
+    case "didnt-fit":
+      return "didn't fit — ran partly on CPU";
+    case "unknown-memory":
+      return "free memory unknown — nothing freed";
+    default:
+      return e.reason ?? e.outcome ?? "";
+  }
+}
+
+/** `14:02` in the viewer's own clock; the raw value when it is not a date. */
+export function clock(at: string): string {
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return at;
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/** A model LM Studio is answering with: ours in flight, or claimed by a running task. */
+export const answering = (i: { in_flight: number; claimed: boolean }) => i.in_flight > 0 || i.claimed;
+
+/** The models the dropdown offers: chat models only (an embedding model is never what a swap frees). */
+export const unloadChoices = (rows: GpuShareLmModel[]) => rows.filter((r) => r.type !== "embedding" && r.type !== "embeddings");

@@ -417,3 +417,11 @@ async def make_harness(settings, fake_worker):
 async def h(make_harness):
     return await make_harness()
 
+
+@pytest.fixture(autouse=True)
+def _reset_lmstudio_token_source():
+    """#56n4 (review S6): `TextModelService` registers the saved LM Studio token as a module-level source in
+    `lmstudio`; reset it after every test so one test's token can never reach another test's fake server."""
+    yield
+    from whisper_app import lmstudio
+    lmstudio.set_token_source(None)

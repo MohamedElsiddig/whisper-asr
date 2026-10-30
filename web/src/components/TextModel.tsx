@@ -4,6 +4,7 @@ import { getState, loadSettings, onResidency, pollResidency, setSettings, useSto
 import type { CustomAddInput, TextModelPatch, TextModelProbe, TextModelSource, TextModelState, TextModelTest } from "../api/types";
 import { Icon } from "./Icons";
 import { AddModelDialog } from "./AddModelDialog";
+import { GpuSharing } from "./GpuSharing";
 import { ModelCombo, type ComboData } from "./ModelPicker";
 import { relTime } from "../lib/format";
 import { useHostPlatform } from "../lib/platform";
@@ -75,7 +76,6 @@ import {
   unavailableReason,
   verdictLine,
   whisperLine,
-  whisperShare,
   type BuiltinPatch,
   type BuiltinState,
 } from "../lib/vram";
@@ -184,6 +184,11 @@ export function TextModelCard() {
   /** The stale-model clear is attempted once per (source, model, URL, probe); a failure waits for a Refresh. */
   const modelClears = useRef<string>("");
   const [saveErr, setSaveErr] = useState<{ patch: TextModelPatch; text: string } | null>(null);
+  /** #56n4: the LM Studio token being typed. Never pre-filled: the API only says whether one is saved. */
+  const [tokenDraft, setTokenDraft] = useState("");
+  const [tokenSaving, setTokenSaving] = useState(false);
+  /** Review S2: why the last token save was refused, on the field itself (never the token). */
+  const [tokenErr, setTokenErr] = useState("");
   /** The last save's own sentence, so the Built-in panel can show `quiet` failures in its own row. */
   const lastSaveError = useRef<string | null>(null);
   /** 47g: the same failure's status and parsed body — a worker 507's numbers and message, never a bare code. */
@@ -493,6 +498,26 @@ export function TextModelCard() {
     }
   }
 
+  /**
+   * #56n4: Save / Clear the LM Studio token. The PUT is the card's own serialised save (write-only field); the
+   * backend drops its cached probe, so the dot, the list and the badge are asked again with the new token.
+   */
+  async function saveToken(value: string) {
+    if (tokenSaving) return;
+    setTokenSaving(true);
+    setTokenErr("");
+    // quiet: the refusal is the field's own line (S2), not the card's generic bar
+    const ok = await save({ lmstudio_token: value }, undefined, true);
+    if (!alive.current) return;
+    setTokenSaving(false);
+    if (ok) {
+      setTokenDraft("");
+      void probe("lmstudio", true);
+    } else {
+      setTokenErr(`Couldn't save the text model. ${lastSaveError.current ?? ""}`.trim());
+    }
+  }
+
   const pill = state ? pillFor(state, probes, tested) : null;
   const currentTest = tested && state && tested.source === state.source ? tested : null;
   const builtin = state?.builtin ?? null;
@@ -523,27 +548,11 @@ export function TextModelCard() {
    */
   const lmResidency = source === "lmstudio" && probeNow?.residency?.supported === true;
   /**
-   * #54: "Unload Whisper while cleaning up" is not a Built-in-only idea — with the clean-up model on another
-   * machine, the only memory involved is Whisper's on the worker. The switch is the app's one saved setting
-   * (`state.unload_whisper`, falling back to the Built-in block on a backend older than #54), and the
-   * sub-copy quotes the worker's own figure: a card that reports none gets a sentence without a number.
+   * GS-7 (#58e): GPU sharing shows where the #54 switch did — LM Studio running, 0.4.0 or newer (it can load and
+   * unload), and the worker online (its memory is what Smart reads).
    */
   const workerOnline = !!health?.worker?.online && health?.status !== "worker_offline";
-  const whisperCost = state?.builtin ? whisperShare(state.builtin) : null;
-  const unloadSaved =
-    state?.unload_whisper ?? state?.builtin?.unloadWhisper ?? state?.builtin?.unloadDefault ?? null;
   const showUnloadTick = source === "lmstudio" && localRunning && !lmOldServer && workerOnline;
-  /**
-   * #54d: the sub-copy says what is actually given back. A definite figure only for memory Whisper holds right
-   * now (`whisperShare.resident`, i.e. the worker's `whisper_mb`); while it is not loaded the worker only knows
-   * its worst case, so the sentence says "up to". The two non-resident sentences are the shipped #44 wording,
-   * verbatim; the resident one is the shipped sentence plus "on the worker" (the memory is freed on that machine).
-   */
-  const unloadWhy = !state?.builtin
-    ? "Whisper is unloaded while the clean-up runs; the next transcription reloads it (about 4 s)."
-    : whisperCost?.resident
-      ? `Whisper gives back ${whisperCost.gb} GB on the worker while the clean-up runs; the next transcription reloads it (about 4 s).`
-      : whisperLine(state.builtin, "unload");
   /** A local server's list is the truth: another source's saved id is never shown as a "custom id". */
   const modelShown = state?.model
     ? isLocal && probeNow?.running && !probeNow.models.some((m) => m.id === state.model)
@@ -643,6 +652,9 @@ export function TextModelCard() {
     if (probeNow && !probeNow.running) return "";
     return "Clean up sends the transcript lines to this model. Nothing else leaves this machine.";
   })();
+
+  /** #56n4: LM Studio answered 401/403 on the last probe — the token field goes red with its sentence. */
+  const tokenBad = source === "lmstudio" && !!probeNow?.auth;
 
   const pillClass = pill ? (pill.tone === "ok" ? "ok" : pill.tone === "warn" ? "warn" : pill.tone === "bad" ? "bad" : "neutral") : "";
 
@@ -753,6 +765,88 @@ export function TextModelCard() {
                     Use the LAN address if the model runs on another machine (e.g. http://192.168.1.50:1234/v1).
                   </span>
                 </dd>
+                {/* #56n4: one optional token, LM Studio only (Ollama has no authentication). Write-only: a saved
+                    token shows a fixed mask, never its value. */}
+                {source === "lmstudio" && (
+                  <>
+                    <dt className="p56t-dt"><label htmlFor="tm-token">LM Studio token</label></dt>
+                    <dd className="p56t-dd">
+                      <span className={`field${tokenBad || tokenErr ? " bad" : ""}`}>
+                        <input
+                          id="tm-token"
+                          type="password"
+                          autoComplete="new-password"
+                          spellCheck={false}
+                          value={tokenDraft}
+                          placeholder={state.lmstudio_token_set ? "••••••••••••" : "Not set"}
+                          aria-describedby={[
+                            tokenErr ? "tm-token-save-err" : "",
+                            tokenBad ? "tm-token-err" : "",
+                            state.lmstudio_token_set ? "tm-token-saved" : "",
+                            "tm-token-hint",
+                          ].filter(Boolean).join(" ")}
+                          aria-invalid={tokenBad || !!tokenErr || undefined}
+                          onChange={(e) => {
+                            setTokenDraft(e.target.value);
+                            setTokenErr("");
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && tokenDraft.trim()) {
+                              e.preventDefault();
+                              void saveToken(tokenDraft);
+                            } else if (e.key === "Escape") {
+                              setTokenDraft("");
+                            }
+                          }}
+                        />
+                      </span>
+                      <span className="p56t-b">
+                        <button
+                          type="button"
+                          className="btn sm"
+                          disabled={!tokenDraft.trim() || tokenSaving || busy}
+                          onClick={() => void saveToken(tokenDraft)}
+                        >
+                          {tokenSaving && tokenDraft ? "Saving…" : "Save"}
+                        </button>
+                        {state.lmstudio_token_set && (
+                          <button
+                            type="button"
+                            className="btn sm ghost"
+                            disabled={tokenSaving || busy}
+                            onClick={() => void saveToken("")}
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </span>
+                      {tokenErr && (
+                        <span className="p56t-err" id="tm-token-save-err" role="alert">
+                          <Icon name="alert" />
+                          {tokenErr}
+                        </span>
+                      )}
+                      {state.lmstudio_token_set && (state.lmstudio_token_applies === false ? (
+                        // W3: a token is only ever sent to the host it was saved for
+                        <span id="tm-token-saved" className="sub tmsub p56t-other">
+                          A token is saved for {state.lmstudio_token_host ?? "another address"} — it isn&apos;t sent to this
+                          Base URL. Save it again to use it here.
+                        </span>
+                      ) : (
+                        <span id="tm-token-saved" className="sr">A token is saved.</span>
+                      ))}
+                      {tokenBad && (
+                        <span className="p56t-err" id="tm-token-err" role="alert">
+                          <Icon name="alert" />
+                          {probeNow?.auth === "refused"
+                            ? "LM Studio refused the token — check it in LM Studio → Developer → Server Settings."
+                            : "LM Studio requires a token — paste it here. It is in LM Studio → Developer → Server Settings."}
+                        </span>
+                      )}
+                      <span id="tm-token-hint" className="sub tmsub">Optional · only needed if LM Studio requires authentication.</span>
+                    </dd>
+                  </>
+                )}
                 <dt>Model</dt>
                 <dd>
                   {localRunning && (localModels.length > 0 || modelShown) ? (
@@ -783,7 +877,7 @@ export function TextModelCard() {
                   API — clean-ups still work as before. Update LM Studio, or keep the model loaded yourself.
                 </Note>
               )}
-              {localRunning && localModels.length === 0 && (
+              {localRunning && localModels.length === 0 && !tokenBad && (
                 <div className="tmnote">
                   <Icon name="alert" />
                   <div>
@@ -805,31 +899,10 @@ export function TextModelCard() {
                   </span>
                 </div>
               )}
-              {/* #54: the same switch the Built-in panel offers, worded for a model on another machine. The
-                  Built-in panel never renders beside this one, so its same-named tick is never duplicated. */}
-              {showUnloadTick && (
-                <div className="p44tick">
-                  <label>
-                    <span className="sw2">
-                      <input
-                        type="checkbox"
-                        checked={unloadSaved === true}
-                        disabled={busy}
-                        aria-label="Unload Whisper while cleaning up"
-                        onChange={(e) => {
-                          const on = e.target.checked;
-                          // Turning it off needs no confirm here: the model is on another machine, so no
-                          // clean-up can fail for want of Whisper's VRAM on this card.
-                          void save({ unload_whisper: on }, { unload_whisper: on });
-                        }}
-                      />
-                      <i aria-hidden="true" />
-                    </span>
-                    <span>Unload Whisper while cleaning up</span>
-                  </label>
-                  <p className="p44why">{unloadWhy}</p>
-                </div>
-              )}
+              {/* GS-7 (#58e): GPU sharing replaces the #54 "Unload Whisper while cleaning up" switch in the same slot
+                  and under the same conditions (LM Studio running, 0.4.0+, worker online). The Built-in panel keeps
+                  its own band copy; Ollama and Cloud show nothing (there is no load/unload to drive). */}
+              {showUnloadTick && <GpuSharing />}
             </>
           )}
 

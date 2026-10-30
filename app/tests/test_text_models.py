@@ -527,7 +527,8 @@ async def test_detection_is_cached_and_refresh_bypasses_the_cache(tmp_path):
     assert again["cached"] is True and len(v1_list_calls(calls)) == 1     # the /api/v1 read is cached with it
     await svc.probe("lmstudio", refresh=True)
     assert len(v1_list_calls(calls)) == 2
-    assert await svc.models("lmstudio") == [{"id": "a", "name": "a", "context_tokens": None, "loaded": None}]
+    assert await svc.models("lmstudio") == [{"id": "a", "name": "a", "context_tokens": None, "loaded": None,
+                                             "size_bytes": None}]     # #61c
     db.close()
 
 

@@ -79,13 +79,23 @@ public final class FakeProbe: PermissionProbe, @unchecked Sendable {
     private var _ax: Bool
     private var _post: Bool
     private var _im: Bool
+    private var _listen: ListenAccess?
 
-    public init(mic: MicPermission = .granted, ax: Bool = true, postEvent: Bool = true, inputMonitoring: Bool = true) {
+    public init(mic: MicPermission = .granted, ax: Bool = true, postEvent: Bool = true, inputMonitoring: Bool = true,
+                listen: ListenAccess? = nil) {
         _mic = mic
         _ax = ax
         _post = postEvent
         _im = inputMonitoring
+        _listen = listen
     }
+
+    /// The four-word Input Monitoring answer (default: granted / unknown from the yes/no answer).
+    public func inputMonitoringAccess() -> ListenAccess {
+        lock.withLock { _listen ?? (_im ? .granted : .unknown) }
+    }
+
+    public func set(listen: ListenAccess?) { lock.withLock { _listen = listen } }
 
     public func set(mic: MicPermission? = nil, ax: Bool? = nil, postEvent: Bool? = nil, inputMonitoring: Bool? = nil) {
         lock.withLock {

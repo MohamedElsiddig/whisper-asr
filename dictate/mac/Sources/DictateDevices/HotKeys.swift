@@ -123,8 +123,9 @@ public struct ChordStatus: Equatable, Sendable {
     public private(set) var detectors: [TakeMode: LoneKeyDetector] = [:]
     /// The Hold-to-talk take a single key started and still owns (dropped on a combo, too-short or released).
     public private(set) var singleHoldTake: TakeMode? = nil
-    /// Log lines for the single-key decisions (also what the tests read).
+    /// Log lines for the single-key decisions (also what the tests read); the last `singleKeyLogMax` only.
     public private(set) var singleKeyLog: [String] = []
+    public static let singleKeyLogMax = 200
 
     /// When a single key's Hold-to-talk take starts.
     public enum HoldStart: Sendable, Equatable {
@@ -384,8 +385,27 @@ public struct ChordStatus: Equatable, Sendable {
         }
     }
 
+    /// #59 review: the Mac woke / the screen was unlocked / the session is active again. Only a STALE key state is
+    /// corrected (in practice "down" whose key-up was lost while asleep or locked): a detector whose state already
+    /// matches the live flags is left exactly as it is — a key held across the resume keeps its clean press (its
+    /// release still stops a Hold take or counts as a tap), a pending 0.25 s Hold start keeps running, a take is
+    /// never touched.
+    public func reseedSingleKeys(_ why: String) {
+        guard !detectors.isEmpty else { return }
+        let flags = currentFlags()
+        var fixed: [String] = []
+        for m in [TakeMode.dictate, .translate] {
+            guard var d = detectors[m], d.down != d.isDown(flags) else { continue }
+            d.seed(flags)
+            detectors[m] = d
+            fixed.append(m.rawValue)
+        }
+        if !fixed.isEmpty { note("re-seeded \(fixed.joined(separator: " + ")) (\(why))") }
+    }
+
     private func note(_ line: String) {
         singleKeyLog.append(line)
+        if singleKeyLog.count > Self.singleKeyLogMax { singleKeyLog.removeFirst(singleKeyLog.count - Self.singleKeyLogMax) }
         log("single key: \(line)")
     }
 

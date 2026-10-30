@@ -170,8 +170,8 @@ describe("chord clash (owner decision A, 27 Oct 2026)", () => {
 });
 
 describe("Dictation card (42i)", () => {
-  it("renders nothing on macOS", async () => {
-    const { container } = mount({ platform: "darwin" });
+  it("renders nothing until the platform is known (G2-S2: macOS has its own variant, dictation-card-mac.test.tsx)", async () => {
+    const { container } = mount({ platform: "unknown" });
     await flush();
     expect(container).toBeEmptyDOMElement();
     expect(api.dictate).not.toHaveBeenCalled();

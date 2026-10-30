@@ -356,7 +356,7 @@ struct LanguagePage: View {
 }
 
 /// #58a (approved 29 Oct), wired in GS-5: Clean up / Style / the slow-model seconds write dictate.conf (CLEANUP,
-/// CLEANUP_STYLE, CLEANUP_TIMEOUT_SEC); the text model is read-only (`GET /api/textmodel`); GPU sharing is the app's
+/// CLEANUP_STYLE, CLEANUP_TIMEOUT_SEC); the text model is a pop-up (#61a, `PUT /api/textmodel`, app-wide); GPU sharing is the app's
 /// one policy (`/api/gpu-share`, the same setting as System → Wording). Clean up Off dims Style and the slow row.
 struct CleanupPage: View {
     @Bindable var app: DictateModel
@@ -401,7 +401,7 @@ struct CleanupPage: View {
         Footnote(symbol: "book.closed", text: "Dictionary terms are kept, and a take that is only your dictionary list is never pasted.") {
             EmptyView()
         }
-        .onAppear { app.actions.refreshCleanup(); app.actions.cleanupPageVisible(true) }
+        .onAppear { app.actions.cleanupPageVisible(true); app.actions.refreshCleanup() }   // visible first: #61a asks the list
         .onDisappear { app.actions.cleanupPageVisible(false) }
     }
 }
@@ -431,60 +431,7 @@ struct GpuHint: View {
     }
 }
 
-/// #58a: `● gemma-4-26b-a4b-qat · LM Studio  Open Wording ↗`, or the no-model / cloud-refused states.
-struct TextModelRow: View {
-    @Bindable var app: DictateModel
-
-    var body: some View {
-        switch app.textModel {
-        case let .ready(model, source):
-            Row(title: "Text model", hint: "Chosen in Whisper ASR → System → Wording.") {
-                HStack(spacing: 6) {
-                    Circle().fill(Theme.ok.color).frame(width: 8, height: 8).accessibilityHidden(true)
-                    Text(model).font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.middle)
-                        .frame(maxWidth: 230, alignment: .trailing).fixedSize(horizontal: model.count <= 30, vertical: false)
-                    Text("· \(source)").font(.system(size: 12)).foregroundStyle(.secondary).fixedSize()
-                    Button("Open Wording ↗") { app.actions.openWording() }.buttonStyle(.link).fixedSize()
-                        .accessibilityLabel("Open Wording in Whisper ASR")
-                }
-                .layoutPriority(2)              // the model's name and the link before the hint (the hint wraps)
-                .help(model)
-                .accessibilityElement(children: .contain)
-            }
-        case .noModel:
-            warning("No text model set up", "Takes are pasted as spoken until one is set in System → Wording.",
-                    button: "Set Up in Whisper ASR…")
-        case .cloud:
-            warning("Cloud isn't used for dictation",
-                    "Wording uses a cloud model, which asks before every call. Pick a local model (LM Studio, Ollama or Built-in) for dictation.",
-                    button: "Open Wording…")
-        case let .unknown(why):
-            Row(title: "Text model", hint: "Chosen in Whisper ASR → System → Wording. Can't read it now (\(why)).") {
-                Button("Open Wording…") { app.actions.openWording() }.fixedSize()     // same words as the cloud state
-            }
-        case nil:
-            Row(title: "Text model", hint: "Chosen in Whisper ASR → System → Wording.") {
-                Text("Checking…").font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    func warning(_ title: String, _ hint: String, button: String) -> some View {
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
-                Label(title, systemImage: "exclamationmark.triangle").font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Theme.warn.color)
-                Text(hint).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            .layoutPriority(1)
-            Spacer(minLength: 8)
-            Button(button) { app.actions.openWording() }.fixedSize()      // never squeezed by the long hint
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(minHeight: Theme.rowMinHeight)
-    }
-}
+// #61a: TextModelRow (the Text model pop-up + status line) lives in TextModelRow.swift.
 
 struct RecordingPage: View {
     @Bindable var app: DictateModel

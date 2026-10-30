@@ -47,7 +47,8 @@ import httpx
 
 from .gpu_share import policy_from_legacy
 from .ids import now_iso
-from .lmstudio import LmStudioClient, LmStudioError, LmStudioUnsupported, is_loaded, loaded_instances
+from .lmstudio import (TOKEN_NEEDED, TOKEN_REFUSED, LmStudioClient, LmStudioError, LmStudioUnsupported, is_loaded,
+                       loaded_instances, netloc, set_token_source)
 from .providers import ProviderError, ProviderNeedsKey, ProviderStore
 from .worker_client import WorkerBusy, WorkerError, WorkerOffline, WorkerStatusError, WorkerTimeout
 
@@ -60,6 +61,17 @@ DEFAULT_BASE_URL = {"lmstudio": "http://host.docker.internal:1234/v1",
                     "ollama": "http://host.docker.internal:11434/v1"}
 # LM Studio accepts any key (and shows the request as a local one); Ollama's OpenAI endpoint needs no key.
 LOCAL_KEY = {"lmstudio": "lm-studio"}
+# #56n4: the optional LM Studio token ("Require authentication" in LM Studio → Developer → Server Settings). One
+# setting, shared by Wording, Clean up, GPU sharing and the proxy; write-only (the API answers only
+# `lmstudio_token_set`), never logged, sent as `Authorization: Bearer` instead of LOCAL_KEY when saved.
+TOKEN_SETTING = "lmstudio_token"
+# review W3: the `host:port` the token was saved for. It is only ever sent to that host — a Base URL moved to another
+# machine gets no header until the owner saves a token for it (the state says `lmstudio_token_applies: false`).
+TOKEN_HOST_SETTING = "lmstudio_token_host"
+TOKEN_MAX_CHARS = 512
+_TOKEN_RE = re.compile(r"^[\x21-\x7e]+$")           # one header-safe word: printable ASCII, no spaces
+TOKEN_BAD = (f"The LM Studio token must be one word of letters, digits and symbols (no spaces), at most "
+             f"{TOKEN_MAX_CHARS} characters.")
 DETECT_TTL_SEC = 60.0          # detection is cached this long; `Refresh` passes refresh=True
 DETECT_TIMEOUT_SEC = 4.0
 TEST_TIMEOUT_SEC = 30.0
@@ -327,7 +339,9 @@ def _custom_error(e: WorkerStatusError) -> TextModelError:
 
 
 def _models_from_payload(data) -> list[dict]:
-    """OpenAI-format `{data: [{id, ...}]}` (LM Studio, Ollama) -> [{id, name, context_tokens, loaded}]."""
+    """OpenAI-format `{data: [{id, ...}]}` (LM Studio, Ollama) -> [{id, name, context_tokens, loaded, size_bytes}].
+    #61c: `size_bytes` is forwarded when the payload has it (null otherwise); LM Studio's sizes are merged in
+    from its own `/api/v1/models` rows by `_merge_lmstudio_rows`."""
     items = data.get("data", data.get("models", [])) if isinstance(data, dict) else data
     out = []
     for m in items or []:
@@ -338,9 +352,40 @@ def _models_from_payload(data) -> list[dict]:
         ctx = info.get("context_length") or info.get("context_window") or info.get("max_input_tokens")
         out.append({"id": mid, "name": info.get("display_name") or info.get("name") or mid,
                     "context_tokens": ctx if isinstance(ctx, int) and not isinstance(ctx, bool) else None,
-                    "loaded": bool(info.get("loaded")) if "loaded" in info else None})
+                    "loaded": bool(info.get("loaded")) if "loaded" in info else None,
+                    "size_bytes": _positive_int(info.get("size_bytes"))})
     out.sort(key=lambda m: m["id"].lower())
     return out
+
+
+def _positive_int(value) -> int | None:
+    """#61c: a positive integer (a byte count, a context length), else None (never a bool, a string or a float)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _merge_lmstudio_rows(models: list[dict], rows: list[dict]) -> None:
+    """#61c: complete each listed model from LM Studio's own `/api/v1/models` rows (the rows the residency check
+    already read — no extra request): `size_bytes`, `loaded` (any loaded instance) and `context_tokens` — the loaded
+    instance's own context when it has one (`context_source: "loaded"`), else the model's maximum
+    (`context_source: "max"`). A value the OpenAI list already had is kept; a model the rows do not name keeps its
+    nulls."""
+    by_key = {r.get("key"): r for r in rows if isinstance(r, dict) and isinstance(r.get("key"), str)}
+    for m in models:
+        row = by_key.get(m["id"])
+        if row is None:
+            continue
+        if m.get("size_bytes") is None:
+            m["size_bytes"] = _positive_int(row.get("size_bytes"))
+        instances = loaded_instances(row)
+        if m.get("loaded") is None and isinstance(row.get("loaded_instances"), list):
+            m["loaded"] = bool(instances)       # a row without the field says nothing: stays null
+        if m.get("context_tokens") is None:
+            live = next((_positive_int(i["config"].get("context_length")) for i in instances
+                         if _positive_int(i["config"].get("context_length"))), None)
+            ctx = live or _positive_int(row.get("max_context_length"))
+            if ctx is not None:
+                m["context_tokens"] = ctx
+                m["context_source"] = "loaded" if live else "max"
 
 
 class TextModelService:
@@ -414,6 +459,64 @@ class TextModelService:
         self._whisper_released: dict[tuple, bool] = {}
         # GS-1: the claim each live scope holds on its LM Studio model (dropped with the last hold)
         self._claims: dict[tuple, tuple] = {}
+        # #56n4: every LM Studio client (ours, GPU sharing's) reads the saved token through this one source
+        set_token_source(self.token_for)
+
+    # ---------------------------------------------------------------- #56n4: the LM Studio token (write-only)
+    def lmstudio_token(self) -> str | None:
+        """The saved LM Studio token, or None. Only ever used for a request header — never returned or logged."""
+        if self.read_setting is None:
+            return None
+        try:
+            raw = self.read_setting(TOKEN_SETTING, None)
+        except Exception:
+            log.warning("text model: could not read the LM Studio token setting")
+            return None
+        return raw.strip() if isinstance(raw, str) and raw.strip() else None
+
+    @staticmethod
+    def _host(url: str | None) -> str | None:
+        """`host:port`, lower-case, without credentials — what a token is bound to."""
+        h = netloc(url or "").strip().lower() if url else ""
+        return h or None
+
+    def lmstudio_token_host(self) -> str | None:
+        if self.read_setting is None:
+            return None
+        try:
+            raw = self.read_setting(TOKEN_HOST_SETTING, None)
+        except Exception:
+            return None
+        return raw.strip().lower() if isinstance(raw, str) and raw.strip() else None
+
+    def token_for(self, url: str | None) -> str | None:
+        """The saved token, only for a URL on the host it was saved for (review W3); never for any other host."""
+        token = self.lmstudio_token()
+        if token is None:
+            return None
+        bound = self.lmstudio_token_host()
+        return token if bound is not None and bound == self._host(url) else None
+
+    def _local_headers(self, source: str, base_url: str | None = None) -> dict:
+        """The OpenAI-compatible calls' auth: LM Studio's saved token when there is one for this host, else the fixed
+        local key (LM Studio without authentication accepts any key); Ollama needs none."""
+        if source == "lmstudio":
+            return {"Authorization": f"Bearer {self.token_for(base_url) or LOCAL_KEY['lmstudio']}"}
+        return {"Authorization": f"Bearer {LOCAL_KEY[source]}"} if source in LOCAL_KEY else {}
+
+    @staticmethod
+    def _check_token(value) -> str | None:
+        """`""`/None clears; anything else must be one header-safe word (422 otherwise, never echoing it)."""
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise TextModelError(422, TOKEN_BAD)
+        value = value.strip()
+        if not value:
+            return None
+        if len(value) > TOKEN_MAX_CHARS or not _TOKEN_RE.match(value):
+            raise TextModelError(422, TOKEN_BAD)
+        return value
 
     # ---------------------------------------------------------------- one run's model (#46c)
     def _builtin_row_for(self, value: str | None) -> tuple[dict, dict | None]:
@@ -1054,7 +1157,15 @@ class TextModelService:
         """GET /api/textmodel: the saved choice, whether it can work, the four sources and the built-in block."""
         ready, reason = self.ready()
         return {**self.config(), "ready": ready, "reason": reason, "sources": self.sources(),
-                "builtin": self.builtin()}
+                "builtin": self.builtin(), **self._token_state()}
+
+    def _token_state(self) -> dict:
+        """#56n4 + W3: whether a token is saved, the host it is for (not a secret), and whether the current LM Studio
+        Base URL is that host. Never the token."""
+        saved = self.lmstudio_token() is not None
+        host = self.lmstudio_token_host() if saved else None
+        return {"lmstudio_token_set": saved, "lmstudio_token_host": host,
+                "lmstudio_token_applies": saved and host is not None and host == self._host(self.lmstudio_base_url())}
 
     def features(self) -> dict:
         """The /api/health `features` block: what this machine can do, without any request."""
@@ -1144,6 +1255,9 @@ class TextModelService:
                 touched["unload_whisper"] = value
             if value is True:
                 self._set_builtin_error(None)   # the fix the red block asks for was just applied
+        token_write = None
+        if "lmstudio_token" in fields:
+            token_write = (self._check_token(fields["lmstudio_token"]),)
         if "builtin_n_ctx" in fields:
             value = fields["builtin_n_ctx"]
             if value is not None:
@@ -1167,10 +1281,22 @@ class TextModelService:
             "text_model_cloud_allowed": bool(new["cloud_allowed"]),
             "cleanup_auto": bool(new["cleanup_auto"]),
         }
+        before = self.settings_fn() or {}
+        if ((before.get("text_model_name") or "").strip(), before.get("text_model_source")) != (new["model"], new["source"]):
+            # #61c: the cached LM Studio probe's residency is about the old choice — the next probe asks again
+            self._cache = {k: v for k, v in self._cache.items() if k[0] != "lmstudio"}
         for k, v in stored.items():
             self.write_setting(k, v)
         for k, v in touched.items():
             self.write_setting(k, v)
+        if token_write is not None:
+            # bound to the LM Studio host saved by this same request (a Base URL edit in the patch wins)
+            lm_url = new["base_url"] if new["source"] == "lmstudio" else self.lmstudio_base_url()
+            self.write_setting(TOKEN_HOST_SETTING, self._host(lm_url) if token_write[0] else None)
+            self.write_setting(TOKEN_SETTING, token_write[0])
+            # the cached probe answered with the old token: the next one must ask again
+            self._cache = {k: v for k, v in self._cache.items() if k[0] != "lmstudio"}
+            log.info("text model: LM Studio token %s", "saved" if token_write[0] else "cleared")
         return self.state()
 
     async def save(self, fields: dict) -> dict:
@@ -1279,7 +1405,7 @@ class TextModelService:
         return lock
 
     def _lmstudio(self, base_url: str) -> LmStudioClient:
-        return LmStudioClient(base_url, transport=self.http_transport)
+        return LmStudioClient(base_url, transport=self.http_transport, token=self.token_for(base_url))
 
     async def _release_whisper(self) -> bool:
         """Free the worker's Whisper before an LM Studio model is loaded (#54, the `unload_whisper` switch).
@@ -1628,7 +1754,7 @@ class TextModelService:
         hit = self._cache.get(key)
         if hit and not refresh and self.clock() - hit[0] < DETECT_TTL_SEC:
             return {**hit[1], "cached": True}
-        headers = {"Authorization": f"Bearer {LOCAL_KEY[source]}"} if source in LOCAL_KEY else {}
+        headers = self._local_headers(source, base_url)
         try:
             async with httpx.AsyncClient(transport=self.http_transport,
                                          timeout=httpx.Timeout(DETECT_TIMEOUT_SEC)) as c:
@@ -1638,6 +1764,15 @@ class TextModelService:
                    "detail": f"No answer from {_netloc(base_url)} — is the local server on?",
                    "error": type(e).__name__, "base_url": base_url, "fetched_at": now_iso(),
                    "source_kind": "local", **self._residency_unknown(source, cfg["model"])}
+            self._cache[key] = (self.clock(), out)
+            return out
+        if source == "lmstudio" and r.status_code in (401, 403):
+            # #56n4: LM Studio is up but wants a token, or refused ours. The card turns the token field red.
+            saved = self.token_for(base_url) is not None
+            out = {"source": source, "available": True, "running": True, "models": [], "cached": False,
+                   "detail": TOKEN_REFUSED if saved else TOKEN_NEEDED, "auth": "refused" if saved else "required",
+                   "base_url": base_url, "fetched_at": now_iso(), "source_kind": "local",
+                   **self._residency_unknown(source, cfg["model"])}
             self._cache[key] = (self.clock(), out)
             return out
         if r.status_code >= 400:
@@ -1667,7 +1802,9 @@ class TextModelService:
             # #54: the two things the card cannot infer — whether this server has the `/api/v1` model API at all
             # (LM Studio < 0.4.0 answers 404 there), and whether the saved model is loaded right now. One extra
             # request, only on this probe: `GET /api/textmodel` stays request-free.
-            out["residency"] = await self._lmstudio(base_url).residency(cfg["model"] or None)
+            # #61c: the same one read also completes every row (size, loaded, context) — no second request
+            out["residency"], rows = await self._lmstudio(base_url).residency_with_rows(cfg["model"] or None)
+            _merge_lmstudio_rows(models, rows)
         self._cache[key] = (self.clock(), out)
         return out
 
@@ -1835,6 +1972,14 @@ class TextModelService:
                 detail = (err.get("message") if isinstance(err, dict) else err) or ""
             except ValueError:
                 detail = r.text[:200]
+            if r.status_code in (401, 403):
+                # #56n4: say where the token lives; the server's own text is not repeated (it may quote headers).
+                # Review S1: only LM Studio has a token field — another server gets a plain sentence.
+                lm = self._host(base_url) == self._host(self.lmstudio_base_url())
+                raise TextModelError(502, f"{_netloc(base_url)} returned {r.status_code}: the server refused the "
+                                          + ("request — check the LM Studio token in System → Wording." if lm
+                                             else "request — it wants authentication this app doesn't send."),
+                                     remote_status=r.status_code)
             raise TextModelError(502, f"{_netloc(base_url)} returned {r.status_code}"
                                       + (f": {str(detail)[:200]}" if detail else ""),
                                  remote_status=r.status_code)
@@ -1898,7 +2043,7 @@ class TextModelService:
         if not model:
             raise TextModelError(409, NO_MODEL)
         base_url = _normalise_base_url(cfg["base_url"] or DEFAULT_BASE_URL[cfg["source"]])
-        headers = {"Authorization": f"Bearer {LOCAL_KEY[cfg['source']]}"} if cfg["source"] in LOCAL_KEY else {}
+        headers = self._local_headers(cfg["source"], base_url)
         key = self._residency_key(cfg)
         token = None
         if key is not None and not self._scoped.get(key):

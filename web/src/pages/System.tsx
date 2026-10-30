@@ -601,7 +601,7 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
       <div className="stpanel sysgrid" role="tabpanel" id="stpanel-machine" aria-labelledby="sttab-machine" tabIndex={0} hidden={active !== "machine"}>
         {/* Design change 27a (approved): detect / set up / start this machine's worker via the host helper */}
         <ThisMachineCard />
-        {/* P8 · S4 (change 42i, approved): one-click dictation setup — Linux only, it renders nothing elsewhere */}
+        {/* P8 · S4 (change 42i) + G2-S2 (#55e): one-click dictation setup on Linux and macOS (nothing elsewhere) */}
         <DictationCard />
         <ContainersCard />
       </div>

@@ -1,0 +1,55 @@
+{
+  "_about": "#61a/#61b: the Text model pop-up in Settings -> Clean up. Shared by the Mac app (dictate/mac Tests) and, with 61b, the GTK app. PUT bodies per pick, the refusal sentences per PUT answer, sizes/contexts as printed, and the menu built from GET /api/textmodel + GET /api/textmodel/models. All model names and sizes are [sample].",
+  "put_bodies": [
+    {"choice": {"source": "lmstudio", "model": "lfm3-1.7b"}, "body": "{\"model\":\"lfm3-1.7b\",\"source\":\"lmstudio\"}"},
+    {"choice": {"source": "ollama", "model": "llama3.2:3b"}, "body": "{\"model\":\"llama3.2:3b\",\"source\":\"ollama\"}"},
+    {"choice": {"source": "builtin", "builtin_model": "3.5-2b"}, "body": "{\"builtin_model\":\"3.5-2b\",\"source\":\"builtin\"}"}
+  ],
+  "put_answers": [
+    {"status": 401, "body": {"error": "authentication required"}, "line": "Not saved — Whisper ASR refused the password. Check it in General."},
+    {"status": 409, "body": {"error": "The worker is busy with a job.", "detail": "The worker is busy with a job."}, "line": "Not saved — the worker is busy with a job. Try again in a moment."},
+    {"status": 409, "body": {"error": "A download is running for this model.", "detail": "A download is running for this model."}, "line": "Not saved — A download is running for this model."},
+    {"status": 422, "body": {"error": "model must be a string", "detail": "model must be a string"}, "line": "Not saved — model must be a string"},
+    {"status": 500, "body": {}, "line": "Not saved — the app answered HTTP 500"},
+    {"status": null, "still": "gemma-4-26b-a4b-qat", "line": "Not saved — Whisper ASR didn't answer. Still using gemma-4-26b-a4b-qat."}
+  ],
+  "sizes": [[15600000000, "15.6 GB"], [1200000000, "1.2 GB"], [850000000, "850 MB"], [0, null], [null, null]],
+  "contexts": [[131072, "128K"], [32768, "32K"], [4096, "4K"], [12000, "11.7K"], [null, null]],
+  "menu": {
+    "state": {
+      "source": "lmstudio", "model": "gemma-4-26b-a4b-qat", "ready": true, "reason": null,
+      "base_url": "http://host.docker.internal:1234/v1",
+      "sources": [{"id": "lmstudio", "available": true}, {"id": "ollama", "available": true},
+                  {"id": "builtin", "available": true}, {"id": "cloud", "available": true}],
+      "builtin": {"available": true, "model": "3.5-2b", "loaded": null, "models": [
+        {"id": "Qwen/Qwen3.5-2B-GGUF", "key": "3.5-2b", "label": "Qwen3.5 2B", "installed": true, "size_bytes": 1400000000, "allowed": true},
+        {"id": "Qwen/Qwen3.8-4B-GGUF", "key": "3.8-4b", "label": "Qwen3.8 4B", "installed": false, "size_bytes": 2600000000, "allowed": true}]}
+    },
+    "lmstudio": {
+      "source": "lmstudio", "running": true, "base_url": "http://host.docker.internal:1234/v1",
+      "models": [
+        {"id": "gemma-4-26b-a4b-qat", "context_tokens": 131072, "context_source": "loaded", "loaded": true, "size_bytes": 15600000000},
+        {"id": "lfm3-1.7b", "context_tokens": 32768, "context_source": "max", "loaded": false, "size_bytes": 1200000000},
+        {"id": "qwen3.5-4b-instruct", "context_tokens": 32768, "context_source": "max", "loaded": false, "size_bytes": 2700000000}],
+      "residency": {"supported": true, "loaded": true, "model": "gemma-4-26b-a4b-qat"}
+    },
+    "ollama": {"source": "ollama", "running": false, "models": [], "detail": "No answer from host.docker.internal:11434 — is the local server on?"},
+    "expect": [
+      ["header", "LM Studio", "· localhost:1234"],
+      ["item", "gemma-4-26b-a4b-qat", "● loaded · 15.6 GB · 128K", "checked", "enabled"],
+      ["item", "lfm3-1.7b", "1.2 GB · 32K", "", "enabled"],
+      ["item", "qwen3.5-4b-instruct", "2.7 GB · 32K", "", "enabled"],
+      ["separator"],
+      ["header", "Built-in", "· on the worker"],
+      ["item", "Qwen3.5 2B", "downloaded · 1.4 GB", "", "enabled"],
+      ["item", "Qwen3.8 4B", "not downloaded", "", "disabled"],
+      ["separator"],
+      ["header", "Cloud", ""],
+      ["item", "Cloud model", "not used for dictation", "", "disabled"],
+      ["separator"],
+      ["refresh"],
+      ["more"]
+    ],
+    "status_line": "Loaded in LM Studio · 128K context"
+  }
+}
