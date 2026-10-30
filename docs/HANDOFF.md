@@ -15,6 +15,24 @@
 
 ## Laptop results
 
+### L10 GTK parity — installed + NEW captures (2026-10-30 12:45 +04, commit `237d9c0`)
+Built, reviewed and installed. Review: **1 Critical + 7 warnings, all fixed** — the #61b action rows were permanently disabled (`Refresh List` dead), the picker was blank on a cold open, a stale `_hover` could show the cancel × on the next take, `Apply` could raise after writing, a false "mic not connected" hint, a headset unplugged inside the 60 s window failed the take, and the tray quote put 35 chars of dictation on the session bus (**now text-free**). Gates after the fixes: **529 passed / 3 skipped**, `test_dictate.sh` 175, shared vectors 27, self-test 82; the six new assertions were mutation-checked.
+
+Installed through the unit (`step enable app` → `systemctl --user restart app-whisper\x2ddictate@autostart.service`): running, **portal `ready`**, listener `ready` on 10 devices, `mode: hold`, chords `Meta+Ctrl+D` / `Meta+Alt+T`; `dictate.conf` and `shortcuts.json` md5-identical before and after the install. Mechanical pre-flight `qa/laptop/check-dictate-l10.sh` → **10/10 PASS** (installed, unit active, socket, cancel→idle, settings verb doesn't kill it, config untouched).
+**Known limitation:** starting the app by hand (installer `start`) leaves it in `paste-waiting` — the KDE portal grant belongs to the unit's identity. The unit is the supported path; documented in the README.
+
+**NEW captures for #62:** `design/whisper-ui/review-out/gtk-new/` (git-ignored) — Shortcuts, Recording (Microphone row), Connection (Launch at login), Paste (Restore clipboard), Clean up (top + bottom: Text model, GPU sharing), the **#61b picker open**, the rebuilt **tray menu**, the **pill**, and a bonus `pill-retry` (Nothing heard → Retry). Settings window 702×801; desktop 2560×1440 at 1× today. Dark = the owner's session; light = the `GTK_THEME=Breeze` + temporary `XDG_CONFIG_HOME` trick (his `colors.css` untouched).
+
+**Findings from the captures, to fix before #62 is signed off:**
+1. **Clean up page can render `Off / Light` while the file says `CLEANUP=on` / `CLEANUP_STYLE=standard`** (seen live, and an Apply did not change the file) — being reproduced headlessly; if real it is a page-read bug, not a theme issue.
+2. The switch knob is **white in light and dark in dark** (Recording "Stop after silence", Paste "Restore clipboard") — asymmetric.
+3. The **#61b popover is clipped at the window's right edge** (the embedding row and the ✓ run off) and its lower half needs an inner scroll.
+4. Hovering the picker button leaves a **detached tooltip** under it.
+5. The pill's **hover ×** did not appear for a synthetic pointer (the same pointer raises tooltips elsewhere) — needs a real hand or a code look.
+
+**Process note:** an implementing agent used the owner's **live desktop** during these captures (restarted the app, opened KDE's shortcut settings, changed clean-up/GPU values). That is now forbidden: all desktop verification must be headless against a temp config/state, and the live unit is only restarted by the parent after a stage is ready.
+
+
 ### RV-MT re-run on the fixed code — **PASS** (2026-10-30 10:45 +04, app `c314256f8fc7`)
 Gate: "BUG-4/5/6 are fixed on the Mac. Redeploy the app … re-run RV-MT with the LAN bind" (owner, 30 Oct) · Verifies: RV-MT + BUG-4/5/6 · Live: app **`c314256f8fc7`** (2026-10-30 06:35 UTC, healthy), worker `0e29bc2ca12d` (MT image), Paradee companion unchanged.
 
@@ -2193,7 +2211,7 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
     taken away. **Laptop: stop any local, unpushed L4+ work** (old P10 build, L2b, #57 screens) now, do not push it,
     and tell the owner what is there (`git status`, `git stash list`) so the Mac can reuse anything useful.
   - Status lines: `Mac: P8 Mac G1-S2 DONE 4d40304 → next G1-S4; P10/P11 app side (MW1…) after the owner's go` ·
-    `Laptop: **RV-MT PASSED** on the fixed code (BUG-4/5/6 verified) · listener ports now published on 0.0.0.0 (owner) · L10 GTK parity building → next L12 step 3`.
+    `Laptop: RV-MT PASSED · L10 GTK parity INSTALLED (237d9c0, NEW captures in review-out/gtk-new) → L12 step 3 building; #62 needs 5 visual fixes`.
 - **This Mac (main session), updated 23 Oct:** **P8 Mac part only — the Swift `Whisper Dictate` menu-bar app** (`dictate/mac/`, `make dictate`, host-helper `dictate_start/stop`, Dictation switch on This machine). **On hold until the owner says start.** Plus Mac ops (pulls, deploys, data recovery). Does not touch P3.8 files. Also owns the real-Mac checks under **"For the Mac agent"** at the top of this file (the native worker's `text_model` block and `POST /text/context` have never run on a real Mac).
 - **P3.8 session (other agent, 23 Oct):** P3.8 S1–S7 (vocabulary, quiet speech, search, link import, Clean up + text model, line editing, semantic search). The P8 Linux part goes to whoever the owner assigns.
 - **Home laptop (Linux, RTX 4070), separate Claude session — historical (22 Oct; P7 is done, the current split is the
