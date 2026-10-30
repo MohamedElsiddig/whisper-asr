@@ -14,7 +14,9 @@
 > **GPU sharing:** `policy: always`, `may_unload: ["*"]`; proxy `handover: true`; LM Studio box empty and the card
 > at ~250 MiB when idle.
 > **Wyoming/HA:** four listeners on **10200 (Speak EN) / 10201 (Speak AR) / 10300 (Assist EN) / 10302 (Assist AR)**,
-> published `0.0.0.0`, allowlists = the owner's two machines only.
+> published `0.0.0.0`, allowlists = the owner's two machines only. **The owner added all four as services in Home
+> Assistant** (30 Oct, Wyoming Protocol → `Assist EN`, `Assist AR`, `Speak EN (Paradee)`, `Speak AR (LFM3)`), and both
+> TTS listeners have answered real HA requests (`Speak EN`: 421 chars → 44.7 s of audio; `Speak AR`: Arabic, 1.92 s).
 > **Dictation:** installed and running; `shortcut_mode: hold`, **Right Ctrl** (single key, owner-verified);
 > chords `Meta+Ctrl+D` / `Meta+Alt+T` still stored for Press mode.
 
