@@ -1,0 +1,3 @@
+<!-- 55a geometry, pre-tinted for Plasma's panel: SNI icons from IconThemePath are not recoloured by
+     Plasma (L10 defect, 2026-10-30). dark scheme, #eff0f1. Generated from whisper-dictate-busy-symbolic.svg; do not redraw. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18"><mask id="k6"><rect width="18" height="18" fill="#fff"/><circle cx="5" cy="9" r="1.4" fill="#000"/><circle cx="9" cy="9" r="1.4" fill="#000"/><circle cx="13" cy="9" r="1.4" fill="#000"/></mask><g mask="url(#k6)"><rect x="0.5" y="0.5" width="17" height="17" rx="4.5" fill="#eff0f1"/></g></svg>

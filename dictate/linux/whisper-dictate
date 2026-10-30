@@ -70,8 +70,10 @@ import contextlib                                                    # noqa: E40
 import dataclasses                                                    # noqa: E402
 import http.client                                                    # noqa: E402
 import json                                                           # noqa: E402
+import re                                                             # noqa: E402
 import shutil                                                         # noqa: E402
 import subprocess                                                     # noqa: E402
+import tempfile                                                       # noqa: E402
 import threading                                                      # noqa: E402
 import time                                                           # noqa: E402
 import urllib.error                                                   # noqa: E402
@@ -134,6 +136,10 @@ SIZE_CHECK_MS = 300               # one post-map size check per mode change
 IDLE_WATCH_MS = 2000              # the idle bubble's health watch: ~0.5 Hz, never the 100 ms ticker
 REPAIR_BACKOFF = 2.0              # a repair that keeps failing retries this slowly, never at 10 Hz
 SHORTCUT_WATCH_MS = 2000          # how often shortcuts.json is re-read (mode + chords + retry)
+APP_WATCH_MS = 30000              # 62a: the background connection probe (30 s while it answers)
+MIC_WATCH_MS = 60000              # 62d: how often the PipeWire source list is refreshed
+MIC_NOTICE_SEC = 4.0              # 62d: `Using Built-in Audio` shows for the first seconds of a take
+MIC_RETRY_MIN_SECONDS = 1.0       # W3: a shorter `nothing-heard` take was a tap, not a mic that vanished
 LISTENER_RETRY_SEC = 30.0         # a listener that failed to start is retried this slowly, not every 2 s
 PILL_GAP = 72
 DONE_HIDE = 5.0
@@ -173,7 +179,8 @@ RAW_STATES = core.RAW_OUTCOMES
 WORDING_PATH = "/#/system?tab=text"     # the console's System → Wording (the 58d `Set Up` action)
 # #55c-gtk: the status card's word for each app state (the app's own state machine, not a new one).
 STATUS_STATES = {"idle": "Running", "listening": "Recording", "transcribing": "Transcribing",
-                 "limit-reached": "Limit reached", "first-run": "Setup"}
+                 "limit-reached": "Limit reached", "first-run": "Setup",
+                 "cleaning-up": "Cleaning up", "retry-offer": "Settings changed"}
 ACCESS_TITLE = "Access"
 ACCESS_MARK = "  !"               # the sidebar's missing-permission marker (StackSidebar shows titles)
 
@@ -212,12 +219,23 @@ window.pill-window { background-color: transparent; }
   background-color: transparent; font-size: 10.5px;
 }
 .pill-action:hover { background-color: alpha(@theme_fg_color, 0.08); }
-.pill-stop {
+/* Belt-and-braces (L10 review W6): the ■ already measured white in both themes at HEAD, because the application
+   provider's priority beats Breeze's `button.flat { color: … }`. This is a guard, not the fix: element + class also
+   wins on specificity, and the child label is named because its node inherits the button. The colour itself is
+   measured on a real window (the Broadway `pill_hover_and_offer` check), never from this sheet's text. */
+button.pill-stop {
   min-width: 36px; min-height: 36px; padding: 0;
   border-radius: 18px; border: none;
   background-color: #e5484d; color: #ffffff; font-size: 10px;
 }
-.pill-stop:hover { background-color: #d13c41; }
+button.pill-stop:hover { background-color: #d13c41; }
+button.pill-stop label { color: #ffffff; }
+button.pill-cancel {
+  min-width: 28px; min-height: 28px; padding: 0;
+  border-radius: 14px; border: none; background-color: transparent;
+  color: alpha(@theme_fg_color, 0.75); font-size: 13px;
+}
+button.pill-cancel:hover { background-color: alpha(@theme_fg_color, 0.10); }
 .settings-hint { font-size: 11.5px; color: alpha(@theme_fg_color, 0.62); }
 .settings-ok { color: #1a7f37; }
 .settings-error { color: #c01c28; }
@@ -290,6 +308,18 @@ label.wd-chip, box.wd-chip {
 .wd-ok   { color: __WD_STATUS_OK__; }   /* the mockup's own light/dark pair, chosen when the sheet loads */
 .wd-warn { color: __WD_STATUS_WARN__; }
 
+/* ---- #62d/62f/62e: switches, three-way choices, a warning row, the dictionary note ---- */
+switch.wd-switch:checked { background-color: __WD_SWITCH_ON__; }
+switch.wd-switch:checked slider { background-color: __WD_SWITCH_KNOB__;
+                                  border-color: alpha(@theme_fg_color, 0.35); }
+box.wd-seg button { padding: 3px 10px; }               /* Gtk.Box.linked of radios: one segmented control */
+box.wd-seg button:checked { background-color: alpha(@theme_selected_bg_color, 0.22);
+                            border-color: alpha(@theme_selected_bg_color, 0.55); }
+label.wd-error { color: __WD_ERROR__; }                 /* the design's red pair: #b3261e light, #ff7b72 dark */
+label.wd-note { font-size: smaller; color: alpha(@theme_fg_color, 0.70); }
+label.wd-note image { color: alpha(@theme_fg_color, 0.70); }
+box.wd-picker button { padding: 3px 8px; min-height: 32px; }   /* the #61b ▾ button: a 32 px target */
+
 /* ---- sidebar: rounded selection pills instead of full-width bars ---- */
 stacksidebar.wd-side list { background-color: @theme_base_color; padding: 6px 0; }
 stacksidebar.wd-side row {
@@ -311,6 +341,14 @@ STATUS_OK, STATUS_WARN = "__WD_STATUS_OK__", "__WD_STATUS_WARN__"    # placehold
 STATUS_COLOURS = {"light": {"ok": "#1d7a3c", "warn": "#a25a00"},
                   "dark": {"ok": "#5fd38d", "warn": "#f5b356"}}
 STATUS_DARK_LUMINANCE = 0.25      # a background below this (≈ #949494) is dark: use the dark pair
+# L10 defect: Breeze's ON switch is pale blue (#3daee9) with a white knob — 2.06:1 in light mode, under the 3:1 a UI
+# component needs. These pairs are the same scheme-aware substitution as the status colours: the light pair keeps a
+# white knob on the darker green (5.38:1 knob-on-track, 4.72:1 against Breeze light's base); the dark pair cannot
+# put a white knob on a bright enough track, so the knob goes dark (13.6:1 knob-on-track, 6.65:1 against the base).
+SWITCH_ON, SWITCH_KNOB = "__WD_SWITCH_ON__", "__WD_SWITCH_KNOB__"    # placeholders in SETTINGS_CSS
+SWITCH_COLOURS = {"light": {"on": "#1d7a3c", "knob": "#ffffff"},
+                  "dark": {"on": "#5fd38d", "knob": "#1b1e20"}}
+ERROR, ERROR_COLOURS = "__WD_ERROR__", {"light": "#b3261e", "dark": "#ff7b72"}   # the design's red pair
 
 
 def status_scheme(prefer_dark: bool, background=None) -> str:
@@ -334,8 +372,12 @@ def style_css(dark: bool = False) -> str:
     so the pair is picked here from the scheme the caller passes; `STYLE_CSS` is the light one.
     """
     colours = STATUS_COLOURS["dark" if dark else "light"]
-    return APP_CSS + SETTINGS_CSS.replace(STATUS_OK, colours["ok"]).replace(STATUS_WARN,
-                                                                           colours["warn"])
+    switches = SWITCH_COLOURS["dark" if dark else "light"]
+    return (APP_CSS + SETTINGS_CSS.replace(STATUS_OK, colours["ok"])
+            .replace(STATUS_WARN, colours["warn"])
+            .replace(SWITCH_ON, switches["on"])
+            .replace(SWITCH_KNOB, switches["knob"])
+            .replace(ERROR, ERROR_COLOURS["dark" if dark else "light"]))
 
 
 STYLE_CSS = style_css(False)          # the light pair: what a caller without GtkSettings gets
@@ -432,6 +474,8 @@ class PillModel:
     tone: str = "normal"                   # normal | error | muted
     drain: float | None = None             # seconds until auto-hide
     tooltip: str | None = None             # line 1's tooltip, when the state has to explain itself
+    cancel: bool = False                   # 62b: hovering swaps the level bars for a × that cancels the take
+    offer: bool = False                    # 62b B2: "Settings changed — Retry the last take?" (own ×, no Stop)
 
 
 def quote_preview(text: str, limit: int = QUOTE_CHARS) -> str:
@@ -465,6 +509,16 @@ def host_port(url: str) -> str:
     return str(url or "").split("://", 1)[-1]
 
 
+def source_host(base_url: str) -> str:
+    """`localhost:1234` from a source's Base URL (`http://127.0.0.1:1234/v1` → `127.0.0.1:1234`)."""
+    text = str(base_url or "").rstrip("/")
+    for suffix in ("/api/v1", "/v1"):
+        if text.endswith(suffix):
+            text = text[:-len(suffix)]
+            break
+    return host_port(text)
+
+
 def tray_status(state: str, mode: str = "dictate") -> str:
     """The tray state for an app state (55a's six icons).
 
@@ -479,9 +533,7 @@ def tray_status(state: str, mode: str = "dictate") -> str:
         # the same busy icon: the app is waiting on something
         return "translating" if translating else "transcribing"
     if state == "cleaning-up":
-        # 58d's own sparkle icon (whisper-dictate-cleaning-symbolic.svg) is L10 work on the laptop; until it is
-        # installed the busy icon says "working on it", which is true.
-        return "transcribing"
+        return "cleaning"                    # 58d's sparkle badge (whisper-dictate-cleaning-symbolic.svg)
     if state == "app-unreachable":
         return "offline"
     if state in ERROR_STATES:
@@ -522,6 +574,13 @@ TARGET_MENU_HEIGHT = 360          # every menu popover's scroll cap, px (26 targ
 MODEL_PRESETS = ("large-v3-turbo", "large-v3")     # any other name can still be typed
 LANGUAGE_ITEMS = (("auto", "Auto"), ("ar", "Arabic"), ("en", "English"))
 PASTE_CHORD_ITEMS = ((core.DEFAULT_PASTE_CHORD, "Ctrl+V"), ("shift+insert", "Shift+Insert"))
+# 58c: GPU sharing is the app's one setting (also in System → Wording), never a dictate.conf key.
+GPU_SHARE_ITEMS = (("off", "Off"), ("smart", "Smart"), ("always", "Always swap"))
+GPU_SHARE_HINTS = {
+    "off": "Off — never frees Whisper for a clean-up.",
+    "smart": "Smart — frees Whisper only when the text model doesn't fit.",
+    "always": "Always swap — frees Whisper before every clean-up.",
+}
 
 
 def normalise_target(code) -> str:
@@ -601,6 +660,543 @@ def cleanup_pill(state: str, *, text: str = "", fallback: str = "", fallback_rea
     return None
 
 
+def retry_offer_pill() -> PillModel:
+    """62b B2: after Apply changed App URL/Password while a failed take kept its audio (the Mac's own offer).
+
+    The take is retried with the *current* settings; its language, mode and target stay frozen (option B).
+    """
+    return PillModel("Settings changed", "Retry the last take?", "Retry", drain=PASTE_HIDE,
+                     tooltip="Retry with the new settings (the same language and mode).",
+                     offer=True)
+
+
+# --------------------------------------------------------------------------- #62 / #61b / 58c-58d: pure copy and data
+# Everything below is a pure function so the headless suite (no display, no PipeWire) can pin the words, the rows
+# and the visibility rules the GTK widgets only render.
+CLEANUP_MODE_ITEMS = (("off", "Off"), ("on", "On"),
+                      ("translate-only", "Only the translate key"))
+CLEANUP_STYLE_ITEMS = (("light", "Light"), ("standard", "Standard"), ("formal", "Formal"))
+# Design 58c/58a: one hint line and one example per style (the example is what the page shows under the hint).
+CLEANUP_STYLE_HINTS = {
+    "light": "Punctuation and capitals; removes um, uh and stutters. No rewording.",
+    "standard": "Light, plus false starts, repeats and “no, I mean…” fixes.",
+    "formal": "Standard, plus a polished formal tone. Same meaning.",
+}
+CLEANUP_STYLE_EXAMPLES = {
+    "light": "“um so we uh we meet tuesday” → “So we meet Tuesday.”",
+    "standard": "“we meet tuesday no I mean wednesday” → “We meet Wednesday.”",
+    "formal": "“can you send it” → “Could you please send it?”",
+}
+CLEANUP_NOTE = "Dictionary terms are kept, and a take that is only your dictionary list is never pasted."
+CLEANUP_CLOUD_LINE = "Cloud isn't used for dictation — pick a local model."
+CLEANUP_NO_MODEL_LINE = "No text model yet — takes are pasted as spoken."
+CLEANUP_OFF_HINT = "Dictation pastes the text as spoken until this is on."
+
+
+def cleanup_chip_text(mode, style) -> str:
+    """`Clean up · Off`, `Clean up · Light`, `Clean up · Translate · Standard` (the status card's chip)."""
+    mode = core.normalise_cleanup_mode(mode)
+    name = dict(CLEANUP_STYLE_ITEMS)[core.normalise_cleanup_style(style)]
+    if mode == "off":
+        return "Clean up · Off"
+    return f"Clean up · {name}" if mode == "on" else f"Clean up · Translate · {name}"
+
+
+def cleanup_chip(config) -> str:
+    """The chip for a saved config (the card's own view, before the page has any unsaved edit)."""
+    return cleanup_chip_text(getattr(config, "cleanup", "off"),
+                             getattr(config, "cleanup_style", "light"))
+
+
+def cleanup_style_text(style: str) -> tuple[str, str]:
+    """(hint, example) for a style; an unknown one reads as Light, like `Config.validate`."""
+    key = core.normalise_cleanup_style(style)
+    return CLEANUP_STYLE_HINTS[key], CLEANUP_STYLE_EXAMPLES[key]
+
+
+def cleanup_slow_label(seconds: int) -> str:
+    return f"Paste the text as spoken after {int(seconds)} s."
+
+
+# -- 62d: PipeWire sources ------------------------------------------------------------------------------------
+def short_source_name(description: str, name: str = "") -> str:
+    """A source's label with the profile suffix dropped (`Built-in Audio Analog Stereo` → `Built-in Audio`)."""
+    text = " ".join(str(description or "").split())
+    if not text:
+        return str(name or "Microphone")
+    for suffix in core.SOURCE_PROFILE_SUFFIXES:
+        if text.endswith(suffix) and len(text) > len(suffix):
+            return text[:-len(suffix)].strip()
+    return text
+
+
+def sources_from_pw_dump(payload) -> list[dict]:
+    """The capture sources in a `pw-dump` document, as `[{name, label, default}]`, default first.
+
+    `Audio/Source` nodes only, and the monitor/virtual nodes are dropped: a monitor of a sink is not a microphone,
+    and offering `… .monitor` would record the speakers. The default comes from WirePlumber's metadata
+    (`default.audio.source`, else `default.configured.audio.source`), the same value `wpctl status` marks with `*`.
+    """
+    nodes = payload if isinstance(payload, list) else []
+    default = ""
+    for obj in nodes:
+        if not isinstance(obj, dict) or obj.get("type") != "PipeWire:Interface:Metadata":
+            continue
+        for entry in obj.get("metadata") or []:
+            if not isinstance(entry, dict):
+                continue
+            key = str(entry.get("key") or "")
+            if key not in ("default.audio.source", "default.configured.audio.source"):
+                continue
+            value = entry.get("value")
+            name = value.get("name") if isinstance(value, dict) else value
+            if key == "default.audio.source" and isinstance(name, str):
+                default = name                       # the runtime default wins over the configured one
+            elif isinstance(name, str) and not default:
+                default = name
+    rows = []
+    for obj in nodes:
+        if not isinstance(obj, dict) or obj.get("type") != "PipeWire:Interface:Node":
+            continue
+        props = ((obj.get("info") or {}).get("props") or {})
+        if str(props.get("media.class") or "") != "Audio/Source":
+            continue
+        name = str(props.get("node.name") or "")
+        if not name or name.endswith(".monitor") or str(props.get("node.virtual") or "") == "true":
+            continue
+        rows.append({"name": name,
+                     "label": short_source_name(props.get("node.description")
+                                                or props.get("node.nick"), name),
+                     "default": name == default})
+    rows.sort(key=lambda row: (not row["default"], row["label"].lower()))
+    return rows
+
+
+def pipewire_sources(timeout: float = 3.0, runner=None) -> list[dict]:
+    """`pw-dump` → `sources_from_pw_dump`; [] when PipeWire or `pw-dump` is not there. Never raises."""
+    run = runner or subprocess.run
+    try:
+        done = run(["pw-dump"], capture_output=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    if getattr(done, "returncode", 1) != 0:
+        return []
+    raw = getattr(done, "stdout", b"") or b""
+    try:
+        return sources_from_pw_dump(json.loads(raw.decode("utf-8", "replace")))
+    except (ValueError, UnicodeDecodeError):
+        return []
+
+
+def default_source_label(sources) -> str:
+    for row in sources or []:
+        if row.get("default"):
+            return str(row.get("label") or row.get("name") or "")
+    return ""
+
+
+def mic_menu_items(device: str, sources) -> "list[tuple[str, str]]":
+    """The picker's rows: the system default first, then every source by its short label."""
+    default = default_source_label(sources)
+    first = f"System default ({default})" if default else "System default"
+    return [("", first)] + [(row["name"], row["label"]) for row in sources or []]
+
+
+def mic_label(device: str, sources) -> str:
+    """What the closed picker reads; a saved node that is gone says so instead of pretending."""
+    device = core.normalise_mic_device(device)
+    if not device:
+        default = default_source_label(sources)
+        return f"System default ({default})" if default else "System default"
+    for row in sources or []:
+        if row["name"] == device:
+            return row["label"]
+    return "Saved mic · not connected"
+
+
+def mic_hint(device: str, sources) -> str:
+    """The row's hint: the plain sentence, or the amber one naming a mic that is not plugged in.
+
+    An empty list is not evidence against the saved device (no `pw-dump`, a headless start): `resolve_mic_target`
+    keeps the device in that case, so the hint must not claim it is missing either (W1 — it left the row amber
+    and lying).
+    """
+    device = core.normalise_mic_device(device)
+    if not device:
+        return "Unplugged? The take uses the system default and the pill says so."
+    names = {str(row.get("name") or "") for row in sources or []}
+    if not names:
+        return "The take records from this device unless it's unplugged."
+    if device in names:
+        return "The take records from this device."
+    return f"{device} isn't connected — takes use the system default until it's back."
+
+
+def resolve_mic_target(device: str, sources) -> tuple[str, str]:
+    """`(target, notice)` for one take: the `pw-record --target` to use and what the pill says about it.
+
+    A saved node that is not in the last PipeWire list is **not** handed to `pw-record` (it would fail the take);
+    the system default records instead and the pill names it. An unknown list (no `pw-dump`, a headless start) is
+    not evidence against the saved device, so it is kept as it is.
+    """
+    device = core.normalise_mic_device(device)
+    if not device:
+        return "", ""
+    names = {str(row.get("name") or "") for row in sources or []}
+    if not names or device in names:
+        return device, ""
+    default = default_source_label(sources)
+    return "", (f"Using {default}" if default else "Using the system default")
+
+
+def mic_notice(device: str, sources) -> str:
+    """The pill's line 2 for the first seconds of a take whose saved mic is missing (`Using Built-in Audio`)."""
+    return resolve_mic_target(device, sources)[1]
+
+
+def take_mic_target(device: str, sources, *, fallback: bool = False) -> tuple[str, str]:
+    """`(target, notice)` for one take, with W3's fallback: the saved mic just failed mid-take.
+
+    A fallback take is recorded from the PipeWire default with no `--target` at all, and the pill names the
+    default it really used, so an unplugged headset degrades instead of failing the take.
+    """
+    if fallback:
+        return "", f"Using {default_source_label(sources) or 'the system default'}"
+    return resolve_mic_target(device, sources)
+
+
+# -- 62e: launch at login -------------------------------------------------------------------------------------
+AUTOSTART_FILE = "whisper-dictate.desktop"
+
+
+def autostart_path(environ=None) -> str:
+    env = os.environ if environ is None else environ
+    config = env.get("XDG_CONFIG_HOME") or os.path.join(
+        env.get("HOME") or os.path.expanduser("~"), ".config")
+    return os.path.join(config, "autostart", AUTOSTART_FILE)
+
+
+def launch_identity(environ=None) -> str:
+    """How this process was started, as far as the KDE portal's grant is concerned: `unit` or `session`.
+
+    systemd sets `INVOCATION_ID` (and `JOURNAL_STREAM`) for a unit's own processes; a hand-run app has neither.
+    The portal remembers the paste grant per launch identity, so a by-hand start may ask again — the log line and
+    the notification say so instead of leaving the pill on "Waiting for permission…".
+    """
+    env = os.environ if environ is None else environ
+    return "unit" if (env.get("INVOCATION_ID") or env.get("JOURNAL_STREAM")) else "session"
+
+
+def autostart_enabled(path: str | None = None) -> bool:
+    return os.path.isfile(path or autostart_path())
+
+
+def launch_at_login_row(enabled: bool, installed: bool) -> tuple[str, str, bool]:
+    """(hint, tooltip, sensitive) for the Startup row; the console installs the app, the switch only follows."""
+    if not installed:
+        return ("Install Whisper Dictate from the console first (System → This machine).", "", False)
+    return ("Starts when you sign in to Plasma, in the system tray.",
+            "Writes ~/.config/autostart/whisper-dictate.desktop", True)
+
+
+# -- 62f: restore clipboard -----------------------------------------------------------------------------------
+RESTORE_CLIPBOARD_HINT = "Puts back what you had copied, a moment after pasting."
+
+
+# -- #61b: the text model picker ------------------------------------------------------------------------------
+TEXT_MODEL_TITLES = {"lmstudio": "LM Studio", "ollama": "Ollama", "builtin": "Built-in", "cloud": "Cloud"}
+TEXT_MODEL_MENU_HEIGHT = 340
+TEXT_MODEL_TTL_SEC = 60.0          # #61b: opening the menu again within a minute does not re-ask LM Studio
+
+
+def text_model_cache_hit(fetched: float, has_lists: bool, now: float, refresh: bool = False,
+                         ttl: float = TEXT_MODEL_TTL_SEC) -> bool:
+    """Is the last menu answer still good? `Refresh List` (`refresh=True`) always says no."""
+    if refresh or not has_lists or not fetched:
+        return False
+    return now - fetched < ttl
+
+
+def text_model_label(state: dict | None) -> str:
+    """The closed picker's text: the model id, or `Choose a model…`."""
+    state = state if isinstance(state, dict) else {}
+    model = str(state.get("model") or "")
+    if not model:
+        return "Choose a model…"
+    if state.get("source") == "builtin":
+        return f"{model} · Built-in"
+    return model
+
+
+def text_model_owns_source(state: dict | None) -> str:
+    source = str((state or {}).get("source") or "lmstudio")
+    return source if source in TEXT_MODEL_TITLES else "lmstudio"
+
+
+def format_size(size_bytes) -> str:
+    """`1.4 GB` from a byte count; `""` when it is unknown (the picker then shows only the context)."""
+    try:
+        value = float(size_bytes or 0)
+    except (TypeError, ValueError):
+        return ""
+    if value <= 0:
+        return ""
+    return f"{value / (1024 ** 3):.1f} GB"
+
+
+def format_context(tokens) -> str:
+    try:
+        value = int(tokens or 0)
+    except (TypeError, ValueError):
+        return ""
+    if value <= 0:
+        return ""
+    return f"{round(value / 1024)}K"
+
+
+def model_row_hint(row: dict) -> str:
+    """`loaded · 15.6 GB · 128K` for one model row (the parts that are known, never an invented figure)."""
+    parts = []
+    if row.get("loaded"):
+        parts.append("loaded")
+    size = format_size(row.get("size_bytes"))
+    if size:
+        parts.append(size)
+    context = format_context(row.get("context_tokens"))
+    if context:
+        parts.append(context)
+    if row.get("installed") is False:
+        parts.append("not downloaded")
+    return " · ".join(parts)
+
+
+def text_model_rows(state: dict | None, lists: dict | None, *, saved: dict | None = None) -> list[dict]:
+    """The picker's rows: one header per source, its models, then Refresh and More Options (design #61b).
+
+    `state` is `GET /api/textmodel`; `lists` maps a source to its `GET /api/textmodel/models` answer (None = not
+    fetched yet). Cloud is never selectable (D3: dictation never sends the text to a cloud model); a Built-in row
+    that is not installed stays visible and disabled, with `not downloaded` as its reason.
+    """
+    state = state if isinstance(state, dict) else {}
+    lists = lists if isinstance(lists, dict) else {}
+    saved = saved if isinstance(saved, dict) else state
+    saved_source = text_model_owns_source(saved)
+    saved_model = str(saved.get("model") or "")
+    current = state
+    rows: list[dict] = []
+
+    def add_models(source: str) -> None:
+        answer = lists.get(source)
+        label = TEXT_MODEL_TITLES[source]
+        if source == "ollama" and answer is None and source != saved_source:
+            return                                   # design #61b: the Ollama block appears only when it answers
+        builtin_block = current.get("builtin") if isinstance(current.get("builtin"), dict) else {}
+        if source == "builtin" and isinstance(builtin_block.get("models"), list):
+            models = [{"key": m.get("key") or m.get("id"), "name": m.get("label") or m.get("name"),
+                       "installed": m.get("installed") is not False,
+                       "size_bytes": m.get("size_bytes")} for m in builtin_block["models"]]
+            answer = answer or {"running": builtin_block.get("available") is not False,
+                                "models": []}          # the worker's own block is the list: no probe needed
+        else:
+            models = (answer or {}).get("models") or []
+        running = (answer or {}).get("running", True)
+        detail = (answer or {}).get("detail")
+        if answer is not None and not running:
+            if source == "ollama" and source != saved_source:
+                return                               # it was never the saved source: no empty Ollama section
+            rows.append({"kind": "header", "title": f"{label} · not running", "hint": detail or ""})
+            return
+        if source == "builtin":
+            rows.append({"kind": "header", "title": f"{label} · on the worker"})
+        else:
+            base = str((answer or {}).get("base_url") or (current.get("base_url") if source == saved_source
+                                                          else "") or "")
+            rows.append({"kind": "header", "title": f"{label}{' · ' + source_host(base) if base else ''}"})
+        if answer is None:
+            rows.append({"kind": "item", "title": "Looking for models…", "enabled": False})
+            return
+        for model in models:
+            key = str(model.get("key") or model.get("id") or "")
+            name = str(model.get("name") or key)
+            installed = model.get("installed") is not False
+            checked = (source == saved_source and saved_model == key)
+            rows.append({"kind": "item", "title": name, "hint": model_row_hint(model),
+                         "enabled": bool(installed), "checked": checked,
+                         "pick": {"source": source, "model": key}})
+        if not models:
+            rows.append({"kind": "item", "title": "No models found", "enabled": False})
+
+    add_models("lmstudio")
+    add_models("ollama")
+    add_models("builtin")
+    rows.append({"kind": "separator"})
+    rows.append({"kind": "header", "title": "Cloud", "hint": "not used for dictation"})
+    rows.append({"kind": "item", "title": "Cloud isn't used for dictation — pick a local model.",
+                 "enabled": False})
+    rows.append({"kind": "separator"})
+    # An action row carries no `checked`/`pick`: it is always usable (C1 — the popover defaulted it disabled,
+    # which made `Refresh List` and `More Options…` dead and `refresh=1` unreachable).
+    rows.append({"kind": "action", "title": "Refresh List", "action": "refresh", "enabled": True})
+    rows.append({"kind": "action", "title": "More Options in Wording…", "action": "wording",
+                 "enabled": True})
+    return rows
+
+
+def text_model_line(state: dict | None, *, pending: dict | None = None, notice: str = "",
+                    saved: dict | None = None) -> str:
+    """The one line under the picker (design #61b states). `notice` is a ✓/⚠/⊗ sentence that outranks it."""
+    if notice:
+        return notice
+    saved = saved if isinstance(saved, dict) else state
+    state = state if isinstance(state, dict) else {}
+    if pending:
+        now = str((saved or {}).get("model") or "no model")
+        return f"ⓘ Changes when you press Apply · now {now}"
+    if state.get("state") == "unknown":
+        return "⚠ Can't reach Whisper ASR (the app didn't answer)."
+    if state.get("cloud") or state.get("source") == "cloud":
+        return f"⚠ {CLEANUP_CLOUD_LINE}"
+    if state.get("ready") and state.get("model"):
+        context = format_context(state.get("context_tokens"))
+        source = TEXT_MODEL_TITLES.get(str(state.get("source") or ""), "")
+        tail = " · ".join(part for part in (source, f"{context} context" if context else "") if part)
+        return f"● {state['model']}" + (f" · {tail}" if tail else "")
+    if state.get("state") == "no-model" or not state.get("model"):
+        return f"⚠ {CLEANUP_NO_MODEL_LINE}"
+    return f"⚠ {state.get('reason') or 'The text model is not reachable.'}"
+
+
+def text_model_put_body(pick: dict | None) -> dict | None:
+    """The `PUT /api/textmodel` body for one pick; None when the pick cannot be saved from dictation (cloud)."""
+    if not isinstance(pick, dict):
+        return None
+    source = str(pick.get("source") or "")
+    model = str(pick.get("model") or "")
+    if source in ("lmstudio", "ollama") and model:
+        return {"source": source, "model": model}
+    if source == "builtin" and model:
+        return {"source": "builtin", "builtin_model": model}
+    return None
+
+
+# -- 62a: the tray menu ---------------------------------------------------------------------------------------
+def tray_menu_items(state: str, *, app_url: str = "", reachable: bool | None = True,
+                    can_retry: bool = False, has_last_text: bool = False,
+                    mode: str = "toggle", chords=None, mode_busy: bool = False,
+                    cleanup_retry: bool = False,
+                    target: str = core.DEFAULT_TRANSLATE_TARGET) -> dict:
+    """Every tray item's words and visibility for one state (design 62a, the Mac's own order).
+
+    The dict is keyed by item id; `header`/`subheader` are the insensitive title lines. `offline` means the app
+    itself could not be reached, which greys Start/Translate and hides Shortcut Mode (it would need the API).
+
+    The menu carries **no transcript text** (W5): the dbusmenu is readable by every process in the session, so
+    `Last transcript` is a plain label and the text only ever reaches the pill or the clipboard.
+    """
+    chords = dict(chords or core.DEFAULT_SHORTCUTS)
+    offline = reachable is False
+    listening = state == "listening"
+    busy = state in ("transcribing", "limit-reached", "cleaning-up")
+    cleaning = state == "cleaning-up"
+    labels = tray_labels(state, 0.0)
+    header = ("Can't reach the app" if offline else labels["header"])
+    subheader = ""
+    if offline:
+        subheader = f"{host_port(app_url)} — is Whisper ASR running?"
+    if listening:
+        start = "Stop and Transcribe"
+    elif busy:
+        start = "Cleaning up…" if cleaning else "Transcribing…"
+    else:
+        start = "Start Dictation"
+    items = {
+        "header": header,
+        "subheader": subheader,
+        "subheader_visible": bool(subheader),
+        "try_again": offline,
+        "start": start,
+        "start_enabled": not offline and not busy,
+        "cancel_visible": listening,
+        "cancel": "Cancel",
+        # a Retry clean-up only copies the cleaned text: there is nothing to paste twice
+        "paste_spoken_visible": bool(cleaning and not cleanup_retry),
+        "translate": translate_item_label(target),
+        "translate_enabled": not offline and not listening and not busy,
+        "last_visible": has_last_text,
+        "retry_visible": bool(can_retry) and not listening and not busy,
+        "copy_enabled": has_last_text,
+        "mode_visible": not offline,
+        "mode_enabled": not offline and not mode_busy,
+        "mode_hold": mode == "hold",
+        "mode_toggle": mode != "hold",
+        "mode_key": f"Dictation key: {chords.get('dictate') or core.DEFAULT_SHORTCUTS['dictate']}",
+    }
+    return items
+
+
+def tray_primary_label(model: dict) -> str:
+    """The tray's icon tooltip-ish title (the header line, as before)."""
+    return str(model.get("header") or "Whisper Dictate · Idle")
+
+
+def tray_mode_name(mode: str) -> str:
+    return "Hold to Talk" if str(mode) == "hold" else "Press to Start and Stop"
+
+
+# -- config keys the GTK page owns (they are not in the shared key set `Config.save` writes) -------------------
+def write_config_key(key: str, value: str, path: str | None = None) -> None:
+    """Write one `KEY=value` line, atomically and 0600, keeping every other line (comments included).
+
+    `MIC_DEVICE` and `RESTORE_CLIPBOARD` are platform keys: `dictate_core.Config.save` deliberately does not write
+    them, so the shared Linux/Mac vector files keep their exact key set. The GTK page owns them instead.
+    """
+    if key not in core.PLATFORM_KEYS:
+        raise ValueError(f"{key} is not a platform key ({', '.join(core.PLATFORM_KEYS)})")
+    target = path or core.config_path()
+    directory = os.path.dirname(target) or "."
+    lines = core.read_config_lines(target)
+    if not lines:
+        lines = core.CONFIG_HEADER.splitlines()
+    wanted = f"{key}={core.shell_quote(str(value))}"
+    out, seen = [], False
+    for line in lines:
+        match = re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=", line)
+        if match and match.group(1) == key:
+            if not seen:
+                out.append(wanted)
+                seen = True
+            continue                       # a duplicate of the same key is dropped, not multiplied
+        out.append(line)
+    if not seen:
+        if out and out[-1].strip():
+            out.append("")
+        out.append(wanted)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=directory, prefix=f".dictate.conf.{key.lower()}.", suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(out).rstrip("\n") + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, target)
+        with contextlib.suppress(OSError):         # the rename is the commit: make it durable like `Config.save`
+            directory_fd = os.open(directory, os.O_DIRECTORY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+
+
+def tray_scheme(dark: bool) -> str:
+    """Which pre-tinted panel icon pair to ask for (`TRAY_PANEL_COLOURS`)."""
+    return "dark" if dark else "light"
+
+
 def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
                model: str = "large-v3-turbo", language: str = "auto", text: str = "",
                duration: float = 0.0, message: str = "", app_url: str = "",
@@ -608,7 +1204,8 @@ def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
                paste_slow: bool = False,
                translate_target: str = core.DEFAULT_TRANSLATE_TARGET, cleaned: bool = False,
                fallback: str = "", fallback_reason: str = "", text_model: str = "",
-               cleanup_retry: bool = False, phase_seconds: float = 0.0) -> PillModel:
+               cleanup_retry: bool = False, phase_seconds: float = 0.0,
+               mic_notice: str = "") -> PillModel:
     """The drawn states plus the failure states, with the §7 copy (and 58d's clean-up states)."""
     cleanup = cleanup_pill(state, text=text, fallback=fallback, fallback_reason=fallback_reason,
                            text_model=text_model, cleanup_retry=cleanup_retry,
@@ -630,7 +1227,9 @@ def pill_model(state: str, *, elapsed: float = 0.0, mode: str = "dictate",
                 second += f" · {LANGUAGE_NAMES[language]}"
         if quiet is not None:                 # 45d: the auto-stop counts up before it fires
             second += f" · quiet {quiet:.1f} s"
-        return PillModel(core.mmss(elapsed), second, "Stop", bars=True)
+        if mic_notice and quiet is None:      # 62d: a missing saved mic names the one actually used
+            second = mic_notice
+        return PillModel(core.mmss(elapsed), second, "Stop", bars=True, cancel=True)
     if state == "transcribing":
         if auto_stopped:
             second = f"Auto-stopped · {core.human_duration(duration)} of audio"
@@ -912,6 +1511,8 @@ class PillWindow(Gtk.Window):
         self._bars_visible = True
         self._drain_fraction = 0.0
         self._drain_visible = False
+        self._hover = False                   # the pill is under the pointer (62b's hover swap)
+        self._cancel_available = False         # the current state offers the × while hovering
         self._ever_mapped = False             # a first map still pending is not a lost window
         self._screen_gone = False             # an unmap the widget did not ask for (the WM one)
         self._map_logged = False
@@ -954,6 +1555,19 @@ class PillWindow(Gtk.Window):
         self.level.connect("draw", self._draw_levels)
         self.spinner = Gtk.Spinner()
         self.spinner.set_size_request(24, 24)
+        # 62b: the hover × replaces the level bars in the same 34 px slot while a take is listening.
+        self.cancel = Gtk.Button(label="×")
+        self.cancel.set_size_request(28, 28)
+        self.cancel.set_valign(Gtk.Align.CENTER)
+        self.cancel.set_relief(Gtk.ReliefStyle.NONE)
+        self.cancel.get_style_context().add_class("pill-cancel")
+        self.cancel.set_tooltip_text("Cancel the take")
+        self.cancel.set_can_focus(False)          # the pill never takes focus (the caret stays where it is)
+        self.cancel.connect("clicked", lambda *_: self.app.pill_cancel())
+        accessible = self.cancel.get_accessible()
+        if accessible is not None and not accessible.get_name():
+            accessible.set_name("Cancel the take")
+        self.cancel.hide()
         left = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         self.left = left
         left.set_size_request(34, 24)
@@ -961,6 +1575,7 @@ class PillWindow(Gtk.Window):
         left.set_margin_start(16)
         left.pack_start(self.level, True, True, 0)
         left.pack_start(self.spinner, True, True, 0)
+        left.pack_start(self.cancel, True, True, 0)
 
         middle = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
         self.middle = middle
@@ -987,8 +1602,25 @@ class PillWindow(Gtk.Window):
         self.action.get_style_context().add_class("pill-action")
         self.action.connect("clicked", self._on_action)
 
+        # 62b B2: the offer's own dismiss, a 28 px flat round button left of the action (the design's layout:
+        # text, Retry, ×, 10 px end margin). It is hidden in every other state.
+        self.dismiss = Gtk.Button(label="×")
+        self.dismiss.set_size_request(28, 28)
+        self.dismiss.set_valign(Gtk.Align.CENTER)
+        self.dismiss.set_margin_end(2)
+        self.dismiss.set_relief(Gtk.ReliefStyle.NONE)
+        self.dismiss.get_style_context().add_class("pill-cancel")
+        self.dismiss.set_tooltip_text("Dismiss")
+        self.dismiss.set_can_focus(False)
+        self.dismiss.connect("clicked", lambda *_: self.app.dismiss_retry_offer())
+        accessible = self.dismiss.get_accessible()
+        if accessible is not None and not accessible.get_name():
+            accessible.set_name("Dismiss")
+        self.dismiss.hide()
+
         content.pack_start(left, False, False, 0)
         content.pack_start(middle, True, True, 0)
+        content.pack_start(self.dismiss, False, False, 0)
         content.pack_start(self.action, False, False, 0)
 
         self.drain = Gtk.DrawingArea()
@@ -1152,7 +1784,16 @@ class PillWindow(Gtk.Window):
         """A take (or a message): expand to the 300 × 56 pill."""
         self.outer.show_all()                     # the child first, so its request drives the size
         self._apply_mode("pill")
+        # W4: a new pill starts unhovered. A pointer parked over the last take left `_hover` True, so take 2
+        # drew the cancel × instead of the levels until the pointer left and came back.
+        self._hover = False
         self.show_all()
+        self._apply_hover_swap()                  # `show_all` re-shows the × buttons; only a real hover may
+
+    def reset_hover(self) -> None:
+        """The pill went away: no pointer can be over it, so the next take must read the real pointer state."""
+        self._hover = False
+        self._apply_hover_swap()
 
     # -- rendering ---------------------------------------------------------------
     def render(self, model: PillModel) -> None:
@@ -1168,11 +1809,12 @@ class PillWindow(Gtk.Window):
         self._bars_visible = model.bars
         # 45b: an empty 34 px slot and its 12 px gap ate a third of the line in every Done/error
         # state. The block only exists when it has something to draw.
-        slot = bool(model.bars or model.spinner)
+        self._cancel_available = bool(model.cancel)
+        slot = bool(model.bars or model.spinner or model.cancel)
         self.left.set_visible(slot)
         self.middle.set_margin_start(SLOT_GAP if slot else TEXT_INSET)
-        self.level.set_visible(model.bars)
         self.spinner.set_visible(model.spinner)
+        self._apply_hover_swap()
         if model.spinner:
             self.spinner.start()
         else:
@@ -1185,10 +1827,11 @@ class PillWindow(Gtk.Window):
             button_context.add_class("pill-stop" if model.action == "Stop" else "pill-action")
             self.action.set_label("■" if model.action == "Stop" else model.action)
             self.action.set_tooltip_text("Stop and transcribe" if model.action == "Stop"
-                                         else model.action)
+                                         else (model.tooltip if model.offer else model.action))
             self.action.show()
         else:
             self.action.hide()
+        self.dismiss.set_visible(bool(model.offer))
 
         self._drain_visible = model.drain is not None
         self.drain.set_visible(self._drain_visible)
@@ -1199,6 +1842,22 @@ class PillWindow(Gtk.Window):
     def set_levels(self, heights) -> None:
         self._levels = list(heights)[:5] or [core.MIN_BAR] * 5
         self.level.queue_draw()
+
+    def _apply_hover_swap(self) -> None:
+        """62b: while listening, the pointer being over the pill swaps the bars for the Cancel ×.
+
+        A state that cannot be cancelled (transcribing, done, a failure) keeps whatever it had; the Stop button
+        itself is untouched in every state, exactly as the design draws it.
+        """
+        show_cancel = bool(self._cancel_available and self._hover)
+        self.cancel.set_visible(show_cancel)
+        self.level.set_visible(bool(self._bars_visible) and not show_cancel)
+        # GTK derives a button's accessible name from its label ("×") once the widget is realized, so the explicit
+        # name is (re)applied here rather than only in the constructor.
+        for button, name in ((self.cancel, "Cancel the take"), (self.dismiss, "Dismiss")):
+            accessible = button.get_accessible()
+            if accessible is not None and accessible.get_name() != name:
+                accessible.set_name(name)
 
     def set_timer(self, text: str) -> None:
         self.line1.set_text(text)
@@ -1387,10 +2046,14 @@ class PillWindow(Gtk.Window):
             self.surface.grab_remove()
 
     def _on_enter(self, *_args):
+        self._hover = True
+        self._apply_hover_swap()
         self.app.set_pill_paused(True)
         return False
 
     def _on_leave(self, *_args):
+        self._hover = False
+        self._apply_hover_swap()
         self.app.set_pill_paused(False)
         return False
 
@@ -1441,6 +2104,7 @@ DICTATE_INFO_PATH = "/api/dictate"
 DICTATE_ACTIONS_PATH = "/api/dictate/actions"
 MODE_POLL_SEC = 0.5            # how often a save asks whether the host published the new mode yet
 MODE_SETTLE_SEC = 180.0        # above the installer's worst case: 120 s elevator + ~15 s shortcuts + helper
+AUTOSTART_SETTLE_SEC = 60.0    # `set_autostart` is one file write plus the helper's own round trip
 SHORTCUT_MODE_ITEMS = (("hold", "Hold to talk"), ("toggle", "Press to start and stop"))
 LISTENER_STATES = ("off", "ready", "no-permission", "failed")
 # The approved copy, one sentence per state (never two: the row has one hint line).
@@ -1523,11 +2187,11 @@ def shortcut_mode_hint(state: dict | None, listener: dict | None = None) -> str:
 
 
 def app_json(config, path: str, body: dict | None = None,
-             timeout: float = core.HEALTH_TIMEOUT) -> tuple[int, object, str]:
+             timeout: float = core.HEALTH_TIMEOUT, method: str | None = None) -> tuple[int, object, str]:
     """One JSON call to the app: `(status, data, error)`; an unreachable app is an error, never an exception."""
     data = json.dumps(body).encode("utf-8") if body is not None else None
     request = urllib.request.Request(config.app_url + path, data=data,
-                                     method="POST" if data is not None else "GET")
+                                     method=method or ("POST" if data is not None else "GET"))
     request.add_header("Accept", "application/json")
     if data is not None:
         request.add_header("Content-Type", "application/json")
@@ -1662,6 +2326,17 @@ class SettingsWindow(Gtk.Window):
         self._health = None                # the last Test connection answer (the card's cache)
         self._testing = False              # a probe is on its thread; the card says "Checking…"
         config = app.config
+        self.text_model_state = None       # GET /api/textmodel: the saved choice and whether it can work
+        self.text_model_lists = {}         # source -> GET /api/textmodel/models (60 s cache; #61b opens the menu)
+        self.text_model_fetched = 0.0
+        self.text_model_pending = None     # a pick waiting for Apply (the #61b PEND state)
+        self.text_model_notice = ""        # the ✓/⊗ line for 4 s after an apply
+        self.gpu_policy = None             # GET /api/gpu-share: off | smart | always
+        self.gpu_touched = False           # the owner moved the GPU sharing control on this page
+        self.dictate_state = None          # GET /api/dictate: installed / autostart (the Startup row)
+        self.autostart_saved = autostart_enabled()
+        self.mic_sources = []              # the PipeWire sources of the last refresh (#62d)
+        self._mic_loading = False
         self.set_default_size(*settings_window_size(screen_height()))
         self.set_resizable(False)
         self.set_position(Gtk.WindowPosition.CENTER)
@@ -1760,9 +2435,11 @@ class SettingsWindow(Gtk.Window):
         self.chip_access = self._chip()
         self.chip_mode = self._chip()
         self.chip_target = self._chip()
+        self.chip_cleanup = self._chip()
         for first, second in ((self.chip_connection, self.chip_paste),
                               (self.chip_access, None),
-                              (self.chip_mode, self.chip_target)):
+                              (self.chip_mode, self.chip_target),
+                              (self.chip_cleanup, None)):
             line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             line.pack_start(first, False, False, 0)
             if second is not None:
@@ -1835,6 +2512,11 @@ class SettingsWindow(Gtk.Window):
         target = normalise_target(self.app.config.translate_target)
         self.chip_target.set_text(
             f"{self._chord_text('translate')} → {core.translate_target_name(target)}")
+        if "cleanup_mode" in self.pickers:
+            self.chip_cleanup.set_text(cleanup_chip_text(self._picker_value("cleanup_mode"),
+                                                         self._picker_value("cleanup_style")))
+        else:
+            self.chip_cleanup.set_text(cleanup_chip(self.app.config))
         for key, label in self.chord_labels.items():
             label.set_text(self._chord_text(key))
         self.access_paste_value.set_text(str(row.get("value") or ""))
@@ -1902,10 +2584,10 @@ class SettingsWindow(Gtk.Window):
     def _mnemonic_target(widget):
         """The control a row's title describes: the widget itself, or a direct child of its box.
 
-        Only entries, switches and spins (a spin is an entry subclass) — never a MenuButton's popover
-        entry, which is a different control on a different surface.
+        Only entries, switches, spins (a spin is an entry subclass) and the first radio of a segmented
+        choice — never a MenuButton's popover entry, which is a different control on a different surface.
         """
-        if isinstance(widget, (Gtk.SpinButton, Gtk.Entry, Gtk.Switch)):
+        if isinstance(widget, (Gtk.SpinButton, Gtk.Entry, Gtk.Switch, Gtk.RadioButton)):
             return widget
         if isinstance(widget, Gtk.Box):
             for child in widget.get_children():
@@ -1960,6 +2642,7 @@ class SettingsWindow(Gtk.Window):
         self._build_connection_page(config)
         self._build_shortcuts_page()
         self._build_language_page(config)
+        self._build_cleanup_page(config)
         self._build_recording_page(config)
         self._build_paste_page(config)
         self._build_access_page()
@@ -1987,6 +2670,18 @@ class SettingsWindow(Gtk.Window):
         self.open_folder_button.connect("clicked", self._on_open_folder)
         self._row(group, path, "0600 · the same file and keys as the Mac app.",
                   self.open_folder_button)
+        # 62e: the GTK app has no General page, so Connection plays that role for "Launch at login".
+        startup = self._group(page, "Startup")
+        self.autostart = Gtk.Switch()
+        self.autostart.set_active(self.autostart_saved)
+        self.autostart.set_valign(Gtk.Align.CENTER)
+        self.autostart.get_style_context().add_class("wd-switch")
+        hint, tooltip, sensitive = launch_at_login_row(self.autostart_saved,
+                                                      bool(getattr(self.app.config, "exists", False)))
+        self.autostart_hint = self._row(startup, "Launch at login", hint, self.autostart)
+        self.autostart.set_sensitive(sensitive)
+        if tooltip:
+            self.autostart.set_tooltip_text(tooltip)
 
     def _build_shortcuts_page(self) -> None:
         page = self._page("shortcuts", "Shortcuts")
@@ -2051,9 +2746,465 @@ class SettingsWindow(Gtk.Window):
         self.target_hint = self._row(group, "Translate target", self._target_hint(),
                                      self.translate_target)
 
+    # -- 58c / #61b: the Clean up page ------------------------------------------------------------
+    def _build_cleanup_page(self, config) -> None:
+        """Design 58c (owner-approved 2026-10-29): the same page as the Mac's, in the L1 rounded cards.
+
+        Clean up mode, style, the slow-text deadline, the #61b text model picker with its status line, and GPU
+        sharing (one app-wide setting, read and written through `/api/gpu-share`). Everything here rides on Apply,
+        like the rest of this window; only the reads (text model, GPU policy, dictate state) run in the background.
+        """
+        page = self._page("cleanup", "Clean up")
+        group = self._group(page, "Clean up dictated text")
+        self.cleanup_mode = self._seg("cleanup_mode", CLEANUP_MODE_ITEMS,
+                                     core.normalise_cleanup_mode(config.cleanup),
+                                     on_pick=self._on_cleanup_mode_picked, title="Clean up")
+        self.cleanup_mode_hint = self._row(
+            group, "Clean up",
+            "After transcription the text model tidies the words, then they're pasted.", self.cleanup_mode)
+        hint, example = cleanup_style_text(config.cleanup_style)
+        self.cleanup_style = self._seg("cleanup_style", CLEANUP_STYLE_ITEMS,
+                                      core.normalise_cleanup_style(config.cleanup_style),
+                                      on_pick=self._on_cleanup_style_picked, title="Style")
+        self.cleanup_style_hint = self._row(group, "Style", hint, self.cleanup_style)
+        self.cleanup_style_example = self._caption(group, example)
+        self.cleanup_timeout = Gtk.SpinButton.new_with_range(*core.CLEANUP_TIMEOUT_RANGE, 1)
+        self.cleanup_timeout.set_numeric(True)
+        self.cleanup_timeout.set_value(int(config.cleanup_timeout_sec))
+        self.cleanup_timeout.connect("value-changed", self._on_cleanup_timeout_changed)
+        timeout_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        timeout_box.pack_start(self.cleanup_timeout, False, False, 0)
+        units = Gtk.Label(xalign=0.0, label="s")
+        units.get_style_context().add_class("settings-hint")
+        timeout_box.pack_start(units, False, False, 0)
+        self.cleanup_slow_hint = self._row(
+            group, "If the text model is slow",
+            cleanup_slow_label(config.cleanup_timeout_sec), timeout_box)
+
+        model_group = self._group(page, "Text model")
+        self.text_model_button = self._build_text_model_picker()
+        self.text_model_hint = self._row(model_group, "Text model",
+                                         "App-wide: console clean-up and translate use it too.",
+                                         self.text_model_button)
+        self.text_model_line = self._caption(model_group, "")
+        self.text_model_line.set_line_wrap(True)
+        self.text_model_line.set_max_width_chars(46)
+        self.text_model_line.set_margin_start(12)
+        self.text_model_line.set_margin_bottom(6)
+        self.gpu_seg = self._seg("gpu_policy", GPU_SHARE_ITEMS, "smart",
+                                 on_pick=self._on_gpu_policy_picked, title="GPU sharing")
+        self.gpu_hint = self._row(model_group, "GPU sharing", GPU_SHARE_HINTS["smart"], self.gpu_seg)
+
+        note_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        glyph = Gtk.Image.new_from_icon_name("accessories-dictionary-symbolic", Gtk.IconSize.BUTTON)
+        note_box.pack_start(glyph, False, False, 0)
+        note = Gtk.Label(xalign=0.0, label=CLEANUP_NOTE)
+        note.set_line_wrap(True)
+        note.set_max_width_chars(46)
+        note.get_style_context().add_class("wd-note")
+        note_box.pack_start(note, True, True, 0)
+        note_box.set_margin_start(4)
+        note_box.set_margin_top(4)
+        page.pack_start(note_box, False, False, 0)
+        self.gpu_seg.set_tooltip_text("Same setting as System → Wording")
+        self._on_cleanup_mode_picked(core.normalise_cleanup_mode(config.cleanup))
+        self._on_cleanup_style_picked(core.normalise_cleanup_style(config.cleanup_style))
+        self._refresh_text_model_row()
+
+    def _seg(self, name: str, items, current: str, on_pick=None, title: str = "") -> Gtk.Box:
+        """A three-way choice: `Gtk.Box.linked` of indicator-less radios (the approved 58c control).
+
+        `items` is `((value, label), ...)`. The picked value lives in `self.pickers[name]["value"]`, so
+        `_picker_value` and the Apply path read it exactly like a menu picker's.
+        """
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        box.get_style_context().add_class("wd-seg")
+        box.get_style_context().add_class("linked")
+        group = None
+        buttons = {}
+        for value, label in items:
+            button = Gtk.RadioButton.new_with_label_from_widget(group, label)
+            group = group or button
+            button.set_mode(False)                     # no indicator dot: a segmented button
+            button.connect("toggled", self._on_seg_toggled, name, value)
+            if title:
+                button.set_tooltip_text(f"{title}: {label}")
+            box.pack_start(button, False, False, 0)
+            buttons[value] = button
+            accessible = button.get_accessible()
+            if accessible is not None and not accessible.get_name():
+                # the row title cannot name a radio, and a bare "Off" is ambiguous out of context
+                accessible.set_name(f"{title}: {label}" if title else str(label))
+        current = str(current or "")
+        if current in buttons:
+            buttons[current].set_active(True)
+        self.pickers[name] = {"button": box, "label": None, "list": None, "scroll": None,
+                              "rows": buttons, "entry": None, "popover": None,
+                              "value": current, "labels": dict(items), "on_pick": on_pick}
+        return box
+
+    def _on_seg_toggled(self, button, name: str, value: str) -> None:
+        """Only the button that became active changes the value (the old one emits `toggled` too)."""
+        if not button.get_active():
+            return
+        state = self.pickers.get(name)
+        if state is None or state["value"] == value:
+            return
+        state["value"] = value
+        if state["on_pick"] is not None:
+            state["on_pick"](value)
+
+    def _caption(self, listing: Gtk.ListBox, text: str) -> Gtk.Label:
+        """A softer third line inside a group (the style example, the text model's own state line)."""
+        row = Gtk.ListBoxRow()
+        row.set_activatable(False)
+        row.set_selectable(False)
+        label = Gtk.Label(xalign=0.0, label=text)
+        label.get_style_context().add_class("wd-note")
+        label.set_line_wrap(True)
+        label.set_max_width_chars(46)
+        label.set_margin_start(12)
+        label.set_margin_end(12)
+        label.set_margin_top(2)
+        label.set_margin_bottom(4)
+        row.add(label)
+        listing.add(row)
+        return label
+
+    def _on_cleanup_mode_picked(self, value: str) -> None:
+        """Clean up = Off dims Style and the slow row (design 58c)."""
+        on = core.normalise_cleanup_mode(value) != "off"
+        for widget in (self.cleanup_style, self.cleanup_timeout):
+            widget.set_sensitive(on)
+        self.cleanup_mode_hint.set_text(
+            CLEANUP_OFF_HINT if not on
+            else "After transcription the text model tidies the words, then they're pasted.")
+        self._refresh_text_model_row()
+
+    def _on_cleanup_style_picked(self, value: str) -> None:
+        hint, example = cleanup_style_text(value)
+        self.cleanup_style_hint.set_text(hint)
+        self.cleanup_style_example.set_text(example)
+        self._refresh_text_model_row()
+
+    def _on_cleanup_timeout_changed(self, spin) -> None:
+        self.cleanup_slow_hint.set_text(cleanup_slow_label(int(spin.get_value())))
+
+    def _on_gpu_policy_picked(self, value: str) -> None:
+        self.gpu_touched = True
+        self.gpu_hint.set_text(GPU_SHARE_HINTS.get(value, GPU_SHARE_HINTS["smart"]))
+
+    # -- #61b: the text model picker --------------------------------------------------------------
+    def _build_text_model_picker(self) -> Gtk.MenuButton:
+        """The #61b row: a `Gtk.MenuButton` + `Gtk.Popover` of source sections, never a ComboBox.
+
+        The rows come from `GET /api/textmodel` (the saved choice, no model call) plus `GET /api/textmodel/models`
+        for each source, fetched only when the menu opens (60 s cache) and on a worker thread, so neither the
+        window nor the popover ever blocks on LM Studio or Ollama.
+        """
+        label = Gtk.Label(xalign=0.0, label=text_model_label(None))
+        label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        label.set_max_width_chars(26)
+        content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        content.pack_start(label, True, True, 0)
+        content.pack_end(Gtk.Image.new_from_icon_name("pan-down-symbolic", Gtk.IconSize.BUTTON),
+                         False, False, 0)
+        button = Gtk.MenuButton()
+        button.set_alignment(0.0, 0.5)
+        button.add(content)
+        button.get_style_context().add_class("wd-picker")
+        button.set_tooltip_text("The text model clean-up and translate use")
+        accessible = button.get_accessible()
+        if accessible is not None and not accessible.get_name():
+            accessible.set_name("Text model")
+
+        self.text_model_list = Gtk.ListBox()
+        self.text_model_list.set_selection_mode(Gtk.SelectionMode.SINGLE)   # Up/Down + Enter, like the pickers
+        self.text_model_list.set_activate_on_single_click(True)
+        self.text_model_list.connect("row-activated", self._on_text_model_row_activated)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_min_content_width(300)
+        scroll.add(self.text_model_list)
+        scroll.set_propagate_natural_height(True)
+        scroll.set_max_content_height(TEXT_MODEL_MENU_HEIGHT)
+        scroll.set_propagate_natural_width(True)
+        scroll.show_all()
+        popover = Gtk.Popover()
+        popover.add(scroll)
+        popover.connect("show", self._on_text_model_menu_shown)
+        button.set_popover(popover)
+        self.text_model_scroll = scroll
+        self.text_model_label = label
+        return button
+
+    def _load_text_model(self, menu: bool = False, refresh: bool = False) -> None:
+        """Read the text model state (and, for the menu, each source's list) off the GTK thread."""
+        config = self.app.config
+        if not config.exists:
+            return
+        if menu and text_model_cache_hit(self.text_model_fetched, bool(self.text_model_lists),
+                                         time.monotonic(), refresh):
+            self._populate_text_model()           # the 60 s cache: reopening must not call LM Studio again
+            return
+
+        if menu:
+            # W2: draw what we have *before* the thread starts. A hung LM Studio leaves the probe running for
+            # seconds; an empty popover reads as "nothing here" and the owner closes it before the rows land.
+            self._populate_text_model()
+
+        def work():
+            status, state, error = app_json(config, core.TEXT_MODEL_PATH)
+            lists = {}
+            if menu and status == 200 and isinstance(state, dict):
+                # `state["sources"]` is the four source buttons (dicts), never a list of ids — the saved source
+                # and Ollama's own answer decide whether it appears (design #61b: "only when Ollama answered").
+                wanted = ["lmstudio", "ollama", "builtin"]
+                for source in wanted:
+                    path = f"{core.TEXT_MODEL_PATH}/models?source={source}"
+                    if refresh:
+                        path += "&refresh=1"
+                    code, answer, _err = app_json(config, path, timeout=8)
+                    if code == 200 and isinstance(answer, dict):
+                        lists[source] = answer
+            GLib.idle_add(self._text_model_loaded, status, state, error, lists, menu)
+
+        threading.Thread(target=work, daemon=True, name="dictate-textmodel").start()
+
+    def _text_model_loaded(self, status, state, error, lists, menu=False) -> bool:
+        if status == 200 and isinstance(state, dict):
+            self.text_model_state = state
+            self.text_model_lists.update(lists)
+            self.text_model_fetched = time.monotonic()
+        elif status == 401:
+            self.text_model_state = {"state": "unknown", "reason": "wrong password"}
+        elif status == 0:
+            self.text_model_state = {"state": "unknown", "reason": "the app didn't answer"}
+        if menu:
+            self._populate_text_model()
+        self._refresh_text_model_row()
+        return False
+
+    def _refresh_text_model_row(self) -> None:
+        """The closed button, the status line and the pending marker (the #61b states)."""
+        saved = self.text_model_state or {}
+        pending = self.text_model_pending
+        self.text_model_label.set_text(text_model_label(pending or saved))
+        self.text_model_label.set_tooltip_text(str((pending or saved).get("model") or ""))
+        self.text_model_line.set_text(text_model_line(saved, pending=pending,
+                                                      notice=self.text_model_notice))
+        # a refused save (⊗) is the one red line: every other state is amber/neutral words, never colour alone
+        self._tone(self.text_model_line,
+                   "wd-error" if self.text_model_notice.startswith("⊗") else "")
+        self.chip_cleanup.set_text(cleanup_chip_text(self._picker_value("cleanup_mode"),
+                                                     self._picker_value("cleanup_style")))
+
+    def _on_text_model_menu_shown(self, _popover) -> None:
+        """Opening reads the state (and, first time or after 60 s, the lists) and focuses the saved row."""
+        self._load_text_model(menu=True)
+        GLib.idle_add(self._focus_text_model_row)
+
+    def _focus_text_model_row(self) -> bool:
+        """Keep the saved row (or the first pickable one) focused, so Up/Down and Enter work at once."""
+        rows = [row for row in self.text_model_list.get_children()
+                if isinstance(getattr(row, "text_model_pick", None), dict)]
+        if not rows:
+            return False
+        saved = str((self.text_model_state or {}).get("model") or "")
+        chosen = [row for row in rows if row.text_model_pick.get("model") == saved] or rows
+        self.text_model_list.select_row(chosen[0])
+        chosen[0].grab_focus()
+        return False
+
+    def _populate_text_model(self) -> None:
+        """Rebuild the popover's rows from the last answers (design #61b's grouped menu)."""
+        for child in self.text_model_list.get_children():
+            self.text_model_list.remove(child)
+        rows = text_model_rows(self.text_model_state, self.text_model_lists,
+                               saved=self.text_model_state)
+        for row in rows:
+            kind = row.get("kind")
+            item = Gtk.ListBoxRow()
+            item.set_selectable(False)
+            if kind == "separator":
+                item.set_activatable(False)
+                item.add(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+                self.text_model_list.add(item)
+                continue
+            item.text_model_pick = row.get("pick")
+            item.text_model_action = row.get("action")
+            # Only a row that says `enabled: False` is dimmed (a not-downloaded Built-in model): an action row
+            # carries no flag at all and must stay usable, or Refresh/Wording become dead (C1).
+            enabled = bool(row.get("enabled", True))
+            item.set_selectable(kind in ("item", "action") and enabled)
+            item.set_sensitive(enabled)            # `set_selectable(False)` alone does not block row-activated
+            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            tick = Gtk.Label(xalign=0.0, label="✓" if row.get("checked") else "")
+            tick.set_width_chars(1)
+            line.pack_start(tick, False, False, 0)
+            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            title = Gtk.Label(xalign=0.0)
+            if kind == "header":
+                title.set_markup(f"<b>{GLib.markup_escape_text(str(row.get('title') or ''))}</b>")
+            else:
+                title.set_text(str(row.get("title") or ""))
+            title.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+            title.set_max_width_chars(30)
+            text.pack_start(title, False, False, 0)
+            if row.get("hint"):
+                hint = Gtk.Label(xalign=0.0, label=str(row["hint"]))
+                hint.get_style_context().add_class("wd-note")
+                text.pack_start(hint, False, False, 0)
+            line.pack_start(text, True, True, 0)
+            item.add(line)
+            if kind == "header":
+                item.set_activatable(False)
+                item.set_sensitive(False)
+            self.text_model_list.add(item)
+        self.text_model_list.show_all()
+
+    def _on_text_model_row_activated(self, _listing, row) -> None:
+        if not row.get_sensitive():                # a not-downloaded / cloud row is never a pick
+            return
+        action = getattr(row, "text_model_action", None)
+        if action == "refresh":
+            self._load_text_model(menu=True, refresh=True)
+            return
+        if action == "wording":
+            self.open_wording()
+            return
+        pick = getattr(row, "text_model_pick", None)
+        if not isinstance(pick, dict) or text_model_put_body(pick) is None:
+            return
+        self.text_model_pending = {"source": pick.get("source"), "model": pick.get("model")}
+        self.text_model_notice = ""
+        popover = self.text_model_button.get_popover()
+        if popover is not None:
+            popover.popdown()
+        self._refresh_text_model_row()
+
+    def _save_text_model(self, config) -> None:
+        """Apply the pending pick: `PUT /api/textmodel` off the GTK thread, then follow the answer."""
+        body = text_model_put_body(self.text_model_pending)
+        if body is None:
+            return
+
+        def work():
+            status, state, error = app_json(config, core.TEXT_MODEL_PATH, body, method="PUT",
+                                            timeout=20)
+            GLib.idle_add(self._text_model_saved, body, status, state, error)
+
+        threading.Thread(target=work, daemon=True, name="dictate-textmodel-save").start()
+
+    def _text_model_saved(self, body, status, state, error) -> bool:
+        name = str(body.get("model") or "")
+        if status == 200 and isinstance(state, dict):
+            self.text_model_state = state
+            self.text_model_lists = {}
+            self.text_model_pending = None
+            self.text_model_notice = f"✓ Saved — dictation and Whisper ASR now use {name}."
+            GLib.timeout_add(6000, self._clear_text_model_notice)
+        elif status == 401:
+            self.text_model_pending = None
+            self.text_model_notice = ("⊗ Not saved — Whisper ASR refused the password. "
+                                      "Check it in Connection.")
+        elif status == 409:
+            self.text_model_pending = None
+            self.text_model_notice = ("⊗ Not saved — the worker is busy with a job. "
+                                      "Try again in a moment.")
+        else:
+            self.text_model_pending = None
+            saved = str((self.text_model_state or {}).get("model") or "the saved model")
+            self.text_model_notice = (f"⊗ Not saved — {error or 'Whisper ASR didn’t answer'}. "
+                                      f"Still using {saved}.")
+        self._refresh_text_model_row()
+        return False
+
+    def _clear_text_model_notice(self) -> bool:
+        self.text_model_notice = ""
+        self._refresh_text_model_row()
+        return False
+
+    def open_wording(self) -> None:
+        """`Open Wording ↗` / `Set Up…`: the console's System → Wording page."""
+        uri = self.app.config.app_url.rstrip("/") + WORDING_PATH
+        try:
+            Gio.AppInfo.launch_default_for_uri(uri, None)
+        except Exception:                         # noqa: BLE001 — a missing browser is not a settings error
+            self.set_test(f"Open {uri} in a browser to choose the text model.", "error")
+
+    # -- 62d: the microphone list ----------------------------------------------------------------
+    def _refresh_microphones(self) -> None:
+        """Read the PipeWire sources off the GTK thread; never blocks the window or the popover."""
+        if self._mic_loading:
+            return
+
+        def work():
+            sources = pipewire_sources()
+            GLib.idle_add(self._microphones_loaded, sources)
+
+        self._mic_loading = True
+        threading.Thread(target=work, daemon=True, name="dictate-mics").start()
+
+    def _microphones_loaded(self, sources) -> bool:
+        self._mic_loading = False
+        self.mic_sources = list(sources or [])
+        self._set_mic_rows()
+        return False
+
+    def _set_mic_rows(self) -> None:
+        """The closed button's label, the hint and the popover's rows for the current device."""
+        device = core.normalise_mic_device(self.mic_device)
+        state = self.pickers.get("microphone")
+        if state is not None:
+            items = mic_menu_items(device, self.mic_sources)
+            state["labels"] = dict(items)
+            state["value"] = device
+            for child in list(state["list"].get_children()):   # the device list changes while open
+                state["list"].remove(child)
+            state["rows"] = {}
+            for value, text in items:
+                row = Gtk.ListBoxRow()
+                row.picker_value = value
+                label = Gtk.Label(xalign=0.0, label=text)
+                label.set_margin_start(10)
+                label.set_margin_end(10)
+                label.set_margin_top(6)
+                label.set_margin_bottom(6)
+                row.add(label)
+                state["list"].add(row)
+                state["rows"][value] = row
+            if device in state["rows"]:
+                state["list"].select_row(state["rows"][device])
+            state["list"].show_all()
+            state["label"].set_text(mic_label(device, self.mic_sources))
+            state["button"].set_tooltip_text(device or mic_label(device, self.mic_sources))
+        self.mic_hint_label.set_text(mic_hint(device, self.mic_sources))
+        self._tone(self.mic_hint_label, "wd-warn" if mic_notice(device, self.mic_sources) else "")
+
+    def _on_mic_picked(self, value) -> None:
+        self.mic_device = core.normalise_mic_device(value)
+        self.mic_hint_label.set_text(mic_hint(self.mic_device, self.mic_sources))
+        self._tone(self.mic_hint_label,
+                   "wd-warn" if mic_notice(self.mic_device, self.mic_sources) else "")
+
     def _build_recording_page(self, config) -> None:
         page = self._page("recording", "Recording")
         group = self._group(page, "Recording")
+        # 62d: the microphone row comes first (the design's order); the list is read when the popover opens.
+        self.mic_device = core.normalise_mic_device(getattr(config, "mic_device", ""))
+        self.mic_button = self._menu_picker("microphone", mic_menu_items(self.mic_device, []),
+                                            self.mic_device, on_pick=self._on_mic_picked)
+        self.mic_button.set_tooltip_text("Which microphone a take records from")
+        accessible = self.mic_button.get_accessible()
+        if accessible is not None and not accessible.get_name():
+            accessible.set_name("Microphone")
+        self.mic_hint_label = self._row(group, "Microphone", mic_hint(self.mic_device, []),
+                                        self.mic_button)
+        popover = self.mic_button.get_popover()
+        if popover is not None:
+            popover.connect("show", lambda *_: self._refresh_microphones())
+        self._refresh_microphones()
         self.max_seconds = Gtk.SpinButton.new_with_range(0, 3600, 30)
         self.max_seconds.set_numeric(True)
         self.max_seconds.set_value(int(config.max_seconds))
@@ -2062,6 +3213,7 @@ class SettingsWindow(Gtk.Window):
         self.auto_stop = Gtk.Switch()
         self.auto_stop.set_active(config.auto_stop_silence)
         self.auto_stop.set_valign(Gtk.Align.CENTER)
+        self.auto_stop.get_style_context().add_class("wd-switch")
         self.auto_stop.connect("notify::active", self._on_auto_stop_toggled)
         # 0 is allowed and means "never stop": a spin that started at 0.5 rewrote a SILENCE_SEC=0
         # config to 0.5 on every Apply, which turned the feature back on behind the owner's back.
@@ -2084,6 +3236,7 @@ class SettingsWindow(Gtk.Window):
         self.mic_bubble = Gtk.Switch()
         self.mic_bubble.set_active(config.show_mic_bubble)
         self.mic_bubble.set_valign(Gtk.Align.CENTER)
+        self.mic_bubble.get_style_context().add_class("wd-switch")
         self._row(group, "Mic bubble", "Hold it to dictate; release to stop.", self.mic_bubble)
 
     def _build_paste_page(self, config) -> None:
@@ -2106,6 +3259,13 @@ class SettingsWindow(Gtk.Window):
             config.paste_chord if config.paste_chord in core.PASTE_CHORDS
             else core.DEFAULT_PASTE_CHORD)
         self._row(group, "When to paste", "The chord the app presses for you.", self.paste_chord)
+        # 62f (owner, 30 Oct): the shared RESTORE_CLIPBOARD key, written by `write_config_key` on Apply.
+        self.restore_clipboard = Gtk.Switch()
+        self.restore_clipboard.set_active(bool(config.restore_clipboard))
+        self.restore_clipboard.set_valign(Gtk.Align.CENTER)
+        self.restore_clipboard.get_style_context().add_class("wd-switch")
+        self.restore_clipboard.set_tooltip_text("RESTORE_CLIPBOARD in dictate.conf")
+        self._row(group, "Restore clipboard", RESTORE_CLIPBOARD_HINT, self.restore_clipboard)
 
     def _build_access_page(self) -> None:
         """Access: the KDE paste grant (same live action as Paste) + hold's keyboard access (C2)."""
@@ -2336,10 +3496,15 @@ class SettingsWindow(Gtk.Window):
         return state["value"]
 
     def _set_picker_value(self, name: str, value: str, *, sync_entry: bool = True) -> None:
-        """The single place a picker's value and button label change."""
+        """The single place a picker's value and button label change (a seg moves its radio instead)."""
         state = self.pickers[name]
         state["value"] = value
-        state["label"].set_text(state["labels"].get(value, value))
+        if state["label"] is not None:
+            state["label"].set_text(state["labels"].get(value, value))
+        elif value in state["rows"]:
+            button = state["rows"][value]
+            if not button.get_active():
+                button.set_active(True)
         if sync_entry and state["entry"] is not None and state["entry"].get_text() != value:
             state["entry"].set_text(value)     # a row pick fills the entry; typing never rewrites it
         if state["on_pick"] is not None:
@@ -2443,6 +3608,72 @@ class SettingsWindow(Gtk.Window):
                           "error" if message else "")
         self._refresh_paste_row()
 
+    # -- the app's own settings (GPU sharing, dictate state) and the platform keys -----------------
+    def _load_gpu_policy(self) -> None:
+        """GET /api/gpu-share off the GTK thread; the segmented control follows the app, not itself."""
+        config = self.app.config
+        if not config.exists:
+            return
+
+        def work():
+            policy = core.gpu_policy(config)
+            GLib.idle_add(self._gpu_policy_loaded, policy)
+
+        threading.Thread(target=work, daemon=True, name="dictate-gpu").start()
+
+    def _gpu_policy_loaded(self, policy) -> bool:
+        self.gpu_policy = policy
+        if self.gpu_touched:                       # the owner picked while the read was in flight: leave it
+            return False
+        if policy:
+            self._set_picker_value("gpu_policy", policy)
+            self.gpu_hint.set_text(GPU_SHARE_HINTS.get(policy, GPU_SHARE_HINTS["smart"]))
+            self.gpu_seg.set_sensitive(True)
+        else:
+            # Unreadable: the choice still renders, but a pick could not be saved, so say why.
+            self.gpu_seg.set_sensitive(False)
+            self.gpu_hint.set_text("Can't read the app's GPU sharing setting — check the connection.")
+        return False
+
+    def _load_dictate_state(self) -> None:
+        """GET /api/dictate: `installed` decides whether Launch at login can be switched at all (62e)."""
+        config = self.app.config
+        if not config.exists:
+            return
+
+        def work():
+            status, data, _error = app_json(config, DICTATE_INFO_PATH)
+            GLib.idle_add(self._dictate_state_loaded, status, data)
+
+        threading.Thread(target=work, daemon=True, name="dictate-info").start()
+
+    def _dictate_state_loaded(self, status, data) -> bool:
+        self.dictate_state = data if status == 200 and isinstance(data, dict) else None
+        # Unknown (offline, or an app from before /api/dictate) keeps the switch usable: Apply then reports why.
+        installed = True if self.dictate_state is None else bool(self.dictate_state.get("installed"))
+        hint, _tooltip, sensitive = launch_at_login_row(self.autostart.get_active(), installed)
+        self.autostart_hint.set_text(hint)
+        self.autostart.set_sensitive(sensitive)
+        return False
+
+    def _apply_text_model(self, config) -> None:
+        """#61b: a pick chosen in the menu is saved on Apply, like every other field on this page."""
+        if text_model_put_body(self.text_model_pending) is not None:
+            self._save_text_model(config)
+
+    def _write_platform_keys(self) -> str:
+        """Write MIC_DEVICE and RESTORE_CLIPBOARD (the keys `Config.save` deliberately leaves alone)."""
+        values = {
+            "MIC_DEVICE": core.normalise_mic_device(self.mic_device),
+            "RESTORE_CLIPBOARD": core.bool_value(bool(self.restore_clipboard.get_active())),
+        }
+        for key, value in values.items():
+            try:
+                write_config_key(key, value)
+            except (OSError, ValueError) as exc:
+                return f"Could not write {key} to {core.config_path()}: {getattr(exc, 'strerror', '') or exc}"
+        return ""
+
     # -- clipboard / banners -----------------------------------------------------
     def show_banner(self, text: str, tone: str) -> None:
         context = self.banner_box.get_style_context()
@@ -2477,6 +3708,13 @@ class SettingsWindow(Gtk.Window):
             # so Apply carries whatever that button last wrote; the chord is this form's own field.
             paste_portal=self.app.config.paste_portal,
             paste_chord=self._picker_value("paste_chord") or core.DEFAULT_PASTE_CHORD,
+            # GS-6 + 58c: the clean-up keys live in this form like every other config value.
+            cleanup=self._picker_value("cleanup_mode") or core.DEFAULT_CLEANUP_MODE,
+            cleanup_style=self._picker_value("cleanup_style") or core.DEFAULT_CLEANUP_STYLE,
+            cleanup_timeout_sec=int(self.cleanup_timeout.get_value()),
+            # 62f/62d: the two platform keys; `save()` does not write them, `_write_platform_keys` does.
+            restore_clipboard=bool(self.restore_clipboard.get_active()),
+            mic_device=core.normalise_mic_device(self.mic_device),
             exists=True,
         )
         return config.validate()
@@ -2580,6 +3818,12 @@ class SettingsWindow(Gtk.Window):
             self._paste_poll = GLib.timeout_add(500, self._refresh_paste_row)
         self._refresh_paste_row()
         self._probe_connection()
+        # 58c/#61b/62e: the three background reads. Each one is a worker thread; a closed Settings window simply
+        # throws the answers away (no window is shown on their account).
+        self._load_text_model()
+        self._load_gpu_policy()
+        self._load_dictate_state()
+        self._refresh_microphones()
 
     def _refresh_from_disk(self) -> None:
         """The window now outlives a close, so a reopen must not show (or save) a stale form.
@@ -2604,6 +3848,26 @@ class SettingsWindow(Gtk.Window):
         self.silence_sec.set_value(float(config.silence_sec))
         self.silence_sec.set_sensitive(config.auto_stop_silence)
         self.mic_bubble.set_active(config.show_mic_bubble)
+        # 58c: the clean-up page. `_set_picker_value` runs the pick's own callback, so the hints follow.
+        self._set_picker_value("cleanup_mode", core.normalise_cleanup_mode(config.cleanup))
+        self._set_picker_value("cleanup_style", core.normalise_cleanup_style(config.cleanup_style))
+        self.cleanup_timeout.set_value(int(config.cleanup_timeout_sec))
+        self.cleanup_slow_hint.set_text(cleanup_slow_label(config.cleanup_timeout_sec))
+        self._on_cleanup_mode_picked(core.normalise_cleanup_mode(config.cleanup))
+        # 62f / 62d: the two platform keys, read straight from the file the app already loaded.
+        self.restore_clipboard.set_active(bool(config.restore_clipboard))
+        self.mic_device = core.normalise_mic_device(getattr(config, "mic_device", ""))
+        self._set_mic_rows()
+        # 62e: the autostart file is the truth, not the switch.
+        self.autostart_saved = autostart_enabled()
+        self.autostart.set_active(self.autostart_saved)
+        # `installed` is `/api/dictate`'s answer; until it arrives the switch is usable and Apply reports why.
+        installed = True if self.dictate_state is None else bool(self.dictate_state.get("installed"))
+        hint, _tooltip, sensitive = launch_at_login_row(self.autostart_saved, installed)
+        self.autostart_hint.set_text(hint)
+        self.autostart.set_sensitive(sensitive)
+        self.text_model_pending = None
+        self.text_model_notice = ""
         self.shortcut_state = core.read_shortcuts_state()
         self.listener_state = read_listener_state()
         self.shortcut_mode_saved = self.shortcut_state.get("mode", "toggle")
@@ -2623,9 +3887,24 @@ class SettingsWindow(Gtk.Window):
         except OSError as exc:
             self.show_banner(f"Could not write {core.config_path()}: {exc.strerror or exc}", "error")
             return
+        problem = self._write_platform_keys()            # MIC_DEVICE + RESTORE_CLIPBOARD (62d / 62f)
+        try:
+            config = core.Config.load()                  # what the app and the next take now read
+        except core.ConfigError as exc:
+            # W7: the file was written, but reading it back failed. Apply must say so, not raise out of a signal.
+            self.show_banner(str(exc), "error")
+            return
+        if problem:
+            # the shared keys are already saved: keep the running app on them and report the one that failed
+            self.app.apply_config(config)
+            self.show_banner(problem, "error")
+            return
         self.app.apply_config(config)
         self._health = None                     # the address may have changed: the card asks again
         self._probe_connection()                # and it keeps the connection/model/latency, not "Not checked"
+        self._apply_gpu_policy(config)
+        self._apply_text_model(config)
+        self._apply_autostart(config)
         wanted = self._picker_value("shortcut_mode")
         if wanted != self.shortcut_mode_saved:
             # The mode is not a config key: it lives in shortcuts.json, written by the host installer. Wait for it
@@ -2635,6 +3914,82 @@ class SettingsWindow(Gtk.Window):
         # KDE convention (owner, 2026-10-29): Apply applies and stays — the owner closes the window
         # themselves. The old 1.5 s auto-hide made a saved window look like it had vanished.
         self.show_banner(f"Saved — takes now go to {config.host_port()}.", "ok")
+
+    def _apply_gpu_policy(self, config) -> None:
+        """Send the GPU sharing choice if the owner moved it; a failure is reported, never silently kept.
+
+        A page that never managed to read the app's value must not write one on Apply: the control shows the
+        default, so "unchanged" is unknown until the read lands or the owner touches it.
+        """
+        if not self.gpu_touched:
+            return
+        wanted = self._picker_value("gpu_policy")
+        if wanted not in core.GPU_POLICIES or wanted == self.gpu_policy:
+            return
+
+        def work():
+            answer = core.set_gpu_policy(config, wanted)
+            GLib.idle_add(self._gpu_policy_saved, wanted, answer)
+
+        threading.Thread(target=work, daemon=True, name="dictate-gpu-save").start()
+
+    def _gpu_policy_saved(self, wanted: str, answer: str) -> bool:
+        self.gpu_touched = False
+        if answer in core.GPU_POLICIES:
+            self.gpu_policy = answer
+            self.gpu_hint.set_text(GPU_SHARE_HINTS.get(answer, GPU_SHARE_HINTS["smart"]))
+            return False
+        self._set_picker_value("gpu_policy", self.gpu_policy or "smart")
+        reason = ("Whisper ASR refused the password" if answer == "wrong-password"
+                  else "Whisper ASR didn't answer")
+        self.set_test(f"GPU sharing not saved — {reason}.", "error")
+        return False
+
+    def _apply_autostart(self, config) -> None:
+        """62e: the switch asks the host installer (`set_autostart`), then waits for the file to agree."""
+        wanted = bool(self.autostart.get_active())
+        if wanted == autostart_enabled():
+            self.autostart_saved = wanted
+            return
+        self.autostart.set_sensitive(False)
+
+        def work():
+            status, data, error = app_json(config, DICTATE_ACTIONS_PATH,
+                                           {"action": "set_autostart", "autostart": wanted})
+            action_id = data.get("id") if isinstance(data, dict) else None
+            settled = False
+            deadline = time.monotonic() + AUTOSTART_SETTLE_SEC
+            while status in (200, 202) and action_id and time.monotonic() < deadline:
+                if autostart_enabled() == wanted:
+                    settled = True
+                    break
+                time.sleep(1.0)
+            GLib.idle_add(self._autostart_done, config, wanted, settled, status, error)
+
+        threading.Thread(target=work, daemon=True, name="dictate-autostart").start()
+
+    def _autostart_done(self, config, wanted: bool, settled: bool, status, error) -> bool:
+        self.autostart.set_sensitive(True)
+        if status not in (200, 202):
+            self._revert_autostart()
+            self.set_test(f"Launch at login not changed — {error or f'the app answered HTTP {status}'}.",
+                          "error")
+            return False
+        if not settled:
+            self._revert_autostart()
+            self.set_test("Launch at login not changed — the host helper did not finish. "
+                          "Check that the helper is running.", "error")
+            return False
+        self.autostart_saved = wanted
+        self.show_banner("Saved — " + ("Whisper Dictate starts when you sign in."
+                                        if wanted else "Whisper Dictate no longer starts when you sign in."),
+                         "ok")
+        return False
+
+    def _revert_autostart(self) -> None:
+        """The file is the truth: put the switch back where it was."""
+        self.autostart_saved = autostart_enabled()
+        self.autostart.set_active(self.autostart_saved)
 
     def _save_shortcut_mode(self, config, mode: str) -> None:
         """Ask the app to switch the mode, off the GTK thread; `_mode_done` applies the answer."""
@@ -2723,6 +4078,19 @@ class DictateApp(Gtk.Application):
         self._icons_dir = None
         self._icon_fallback_logged = False
         self._last_icon_name = None
+        self._dark = False                       # the theme's scheme: the status pair and the tray icon pair
+        self.reachable = None                    # None = not probed yet; False = offline (62a's header)
+        self._probe_busy = False
+        self._app_watch = None                   # the 30 s connection probe
+        self._mode_busy = False                  # a tray Shortcut Mode change is applying
+        self._retry_offer = False                # 62b B2: the pill offers to retry the failed take
+        self._mic_notice = ""                    # 62d: `Using Built-in Audio` while the saved mic is missing
+        self._mic_notice_until = 0.0
+        self._take_target = ""                   # W3: the `--target` this take recorded from ("" = the default)
+        self._mic_retried = False                # W3: the take was already retried once without the saved mic
+        self.mic_sources = []                    # the PipeWire sources, read off the GTK thread
+        self._mic_watch = None
+        self._mic_reading = False
         self.pill: PillWindow | None = None
         self.settings: SettingsWindow | None = None
         self.indicator = None
@@ -2839,6 +4207,12 @@ class DictateApp(Gtk.Application):
         if self._shortcuts_source is not None:
             source, self._shortcuts_source = self._shortcuts_source, None
             GLib.source_remove(source)
+        if self._app_watch is not None:
+            source, self._app_watch = self._app_watch, None
+            GLib.source_remove(source)
+        if self._mic_watch is not None:
+            source, self._mic_watch = self._mic_watch, None
+            GLib.source_remove(source)
         # #48 C1: stop the key listener before the socket/pid go, and say so in listener.json.
         self._stop_listener()
         self._write_listener_state("off", 0, "the app stopped")
@@ -2880,14 +4254,19 @@ class DictateApp(Gtk.Application):
 
     def _reload_css(self) -> None:
         """(Re)load the one sheet, with the light or dark status pair for the current theme."""
+        self._dark = self._dark_theme()
         try:
-            self._css.load_from_data(style_css(self._dark_theme()).encode("utf-8"))
+            self._css.load_from_data(style_css(self._dark).encode("utf-8"))
         except GLib.Error as exc:                # an older GTK rejecting one rule must not break the app
             self._log(f"some pill CSS was rejected: {exc.message}")
 
     def _on_theme_changed(self, _settings, _pspec) -> None:
         """KDE flips light/dark at runtime: the status pair has to follow (GTK3 CSS cannot)."""
+        was_dark = self._dark
         self._reload_css()
+        if self._dark != was_dark:
+            self._last_icon_name = None          # the tray's pre-tinted panel icon pair follows the panel
+            self._refresh_tray()
 
     def _build_tray(self):
         self._icons_dir = core.resolve_icons_dir(APP_FILE)
@@ -2905,49 +4284,116 @@ class DictateApp(Gtk.Application):
             indicator.set_title("Whisper Dictate")
             indicator.set_status(APP_INDICATOR.IndicatorStatus.ACTIVE)
 
+            # Design 62a: the Mac's StatusMenu order, Title Case (also KDE's HIG rule for menu items).
             menu = Gtk.Menu()
-            header = Gtk.MenuItem(label="Whisper Dictate · Idle")
-            header.set_sensitive(False)
-            action = Gtk.MenuItem(label="Start dictation")
-            action.connect("activate", lambda *_: self._tray_start_stop())
-            translate = Gtk.CheckMenuItem(
-                label=translate_item_label(self.config.translate_target))
-            translate.connect("toggled", self._on_translate_toggled)
-            copy_last = Gtk.MenuItem(label="Copy last transcript")
-            copy_last.set_sensitive(False)
-            copy_last.connect("activate", lambda *_: self.copy_last())
-            settings = Gtk.MenuItem(label="Settings…")
-            settings.connect("activate", lambda *_: self.open_settings())
-            quit_item = Gtk.MenuItem(label="Quit")
-            quit_item.connect("activate", lambda *_: self.quit_app())
+            items = {}
 
-            menu.append(header)
-            menu.append(action)
-            menu.append(translate)
-            menu.append(Gtk.SeparatorMenuItem())
-            menu.append(copy_last)
-            menu.append(Gtk.SeparatorMenuItem())
-            menu.append(settings)
-            menu.append(quit_item)
+            def item(key: str, label: str, on_activate=None, *, sensitive: bool = True):
+                entry = Gtk.MenuItem(label=label)
+                if on_activate is not None:
+                    entry.connect("activate", lambda *_: on_activate())
+                entry.set_sensitive(sensitive)
+                menu.append(entry)
+                items[key] = entry
+                return entry
+
+            items["header"] = Gtk.MenuItem(label="Whisper Dictate · Idle")
+            items["header"].set_sensitive(False)
+            menu.append(items["header"])
+            item("subheader", "", None, sensitive=False)
+            item("try_again", "Try Again", self.probe_app_now)
+            items["sep_top"] = Gtk.SeparatorMenuItem()
+            menu.append(items["sep_top"])
+            item("start", "Start Dictation", self._tray_start_stop)
+            item("cancel", "Cancel", self.cancel_take)
+            item("paste_spoken", "Paste as Spoken", self.paste_as_spoken)
+            # 62a: an action, like the Mac — not the old check item that decided the bubble's mode.
+            item("translate", translate_item_label(self.config.translate_target),
+                 self._tray_translate)
+            items["sep_mid"] = Gtk.SeparatorMenuItem()
+            menu.append(items["sep_mid"])
+            item("last", "Last transcript", None, sensitive=False)
+            item("retry", "Retry Last Take", self.retry_take)
+            item("copy", "Copy Last Transcript", self.copy_last)
+            items["sep_tail"] = Gtk.SeparatorMenuItem()
+            menu.append(items["sep_tail"])
+            # Shortcut Mode > the two radios (the same file the Settings picker writes).
+            mode_item = Gtk.MenuItem(label="Shortcut Mode")
+            items["mode"] = mode_item
+            mode_menu = Gtk.Menu()
+            hold = Gtk.RadioMenuItem(label=tray_mode_name("hold"))
+            press = Gtk.RadioMenuItem.new_with_label_from_widget(hold, tray_mode_name("toggle"))
+            for widget, mode in ((hold, "hold"), (press, "toggle")):
+                widget.connect("toggled", self._on_tray_mode_toggled, mode)
+                mode_menu.append(widget)
+            items["mode_hold"], items["mode_toggle"] = hold, press
+            mode_menu.append(Gtk.SeparatorMenuItem())
+            items["mode_key"] = Gtk.MenuItem(label="Dictation key: …")
+            items["mode_key"].set_sensitive(False)
+            mode_menu.append(items["mode_key"])
+            mode_menu.show_all()
+            mode_item.set_submenu(mode_menu)
+            menu.append(mode_item)
+            items["sep_mode"] = Gtk.SeparatorMenuItem()
+            menu.append(items["sep_mode"])
+            item("open_app", "Open Whisper ASR", self.open_app)
+            item("settings", "Settings…", self.open_settings)
+            items["sep_quit"] = Gtk.SeparatorMenuItem()
+            menu.append(items["sep_quit"])
+            item("quit", "Quit Whisper Dictate", self.quit_app)
             menu.show_all()
 
             indicator.set_menu(menu)
             self.indicator = indicator
-            self._menu_items = {"header": header, "action": action, "translate": translate,
-                                "copy": copy_last}
+            self._menu_items = items
             self._refresh_tray()
         except Exception as exc:                 # a broken tray must never stop dictation
             self._log(f"tray icon unavailable ({exc.__class__.__name__}); notification-only mode")
             self.indicator = None
 
-    def _on_translate_toggled(self, item):
-        self._log(f"tray translate mode {'on' if item.get_active() else 'off'}")
+    def _on_tray_mode_toggled(self, widget, mode: str) -> None:
+        """A radio in the Shortcut Mode submenu: the same path as the Settings picker (62a)."""
+        if not widget.get_active() or self._quitting or not getattr(self.config, "exists", False):
+            return
+        if mode == str(core.read_shortcuts_state().get("mode") or "toggle"):
+            return                                    # already there: no installer round trip
+        self._mode_busy = True
+        self._refresh_tray()
+        self._log(f"tray: shortcut mode -> {mode}")
+
+        def work():
+            result = change_shortcut_mode(self.config, mode)
+            GLib.idle_add(self._tray_mode_done, mode, result)
+
+        threading.Thread(target=work, daemon=True, name="dictate-tray-mode").start()
+
+    def _tray_mode_done(self, mode: str, result: dict) -> bool:
+        self._mode_busy = False
+        if not result.get("ok"):
+            self._log(f"tray: the shortcut mode did not change ({result.get('error') or 'no answer'})")
+            self._notify("Couldn't change the shortcut mode — see Settings → Shortcuts.", 5000)
+        self._shortcuts_deferred = False
+        self._watch_shortcuts()
+        self._refresh_tray()
+        return False
+
+    def _tray_translate(self) -> None:
+        """62a: the menu item starts (or stops) a translate take, exactly like `--translate`."""
+        self._toggle("translate")
+
+    def open_app(self) -> None:
+        """Open Whisper ASR in the browser (the tray's `Open Whisper ASR`)."""
+        try:
+            Gio.AppInfo.launch_default_for_uri(self.config.app_url, None)
+        except Exception as exc:                 # noqa: BLE001 — no browser handler is not a dictation error
+            self._log(f"could not open {self.config.app_url} ({exc.__class__.__name__})")
 
     def _refresh_tray(self):
         if self.indicator is None:
             return
+        scheme = tray_scheme(self._dark)
         status = tray_status(self.state, self.last_mode)
-        icon = core.tray_icon(status, self._icons_dir)
+        icon = core.tray_icon(status, self._icons_dir, scheme)
         if icon["kind"] == "stock" and not self._icon_fallback_logged:
             self._icon_fallback_logged = True
             self._log(f"tray icon {icon['missing']} is missing; using {icon['name']}")
@@ -2957,17 +4403,106 @@ class DictateApp(Gtk.Application):
                 self._last_icon_name = icon["name"]
             except Exception as exc:
                 self._log(f"could not set the tray icon: {exc.__class__.__name__}")
-        labels = tray_labels(self.state,
-                             self.engine.elapsed() if self.engine and self.state == "listening"
-                             else 0.0)
         items = self._menu_items
         if not items:
             return
-        items["header"].set_label(labels["header"])
-        items["action"].set_label(labels["action"])
-        items["action"].set_sensitive(labels["action_enabled"])
-        items["translate"].set_label(translate_item_label(self.config.translate_target))
-        items["copy"].set_sensitive(bool(self.last_text))
+        model = tray_menu_items(
+            self.state, app_url=self.config.app_url, reachable=self.reachable,
+            can_retry=self.can_retry_last(), has_last_text=bool(self.last_text),
+            mode=self._shortcut_mode_name(), chords=self.shortcut_chords(),
+            mode_busy=self._mode_busy, cleanup_retry=self._cleanup_retry,
+            target=self.config.translate_target)
+        items["header"].set_label(model["header"])
+        items["subheader"].set_label(model["subheader"])
+        items["subheader"].set_visible(model["subheader_visible"])
+        items["try_again"].set_visible(model["subheader_visible"])
+        items["start"].set_label(model["start"])
+        items["start"].set_sensitive(model["start_enabled"])
+        items["cancel"].set_visible(model["cancel_visible"])
+        items["paste_spoken"].set_visible(model["paste_spoken_visible"])
+        items["translate"].set_label(model["translate"])
+        items["translate"].set_sensitive(model["translate_enabled"])
+        items["last"].set_visible(model["last_visible"])
+        items["retry"].set_visible(model["retry_visible"])
+        items["copy"].set_sensitive(model["copy_enabled"])
+        items["mode"].set_visible(model["mode_visible"])
+        items["mode"].set_sensitive(model["mode_enabled"])
+        for widget in (items["mode_hold"], items["mode_toggle"]):
+            widget.set_sensitive(model["mode_enabled"])
+        if model["mode_hold"] and not items["mode_hold"].get_active():
+            items["mode_hold"].set_active(True)   # a radio: moving it moves its group
+        elif model["mode_toggle"] and not items["mode_toggle"].get_active():
+            items["mode_toggle"].set_active(True)
+        items["mode_key"].set_label(model["mode_key"])
+
+    def _shortcut_mode_name(self) -> str:
+        return str(core.read_shortcuts_state().get("mode") or "toggle")
+
+    def shortcut_chords(self) -> dict:
+        chords = dict(core.DEFAULT_SHORTCUTS)
+        chords.update(core.read_shortcuts_state().get("chords") or {})
+        return chords
+
+    # -- the connection probe (62a's offline header) ------------------------------
+    def probe_app_now(self) -> None:
+        """Ask the app once, on a worker thread; the tray's Try Again and the 30 s watch both come here."""
+        if self._probe_busy or self._quitting:
+            return
+        config = self.config
+        if not getattr(config, "exists", False):
+            return
+        self._probe_busy = True
+
+        def work():
+            try:
+                result = core.test_connection(config)
+            except Exception as exc:             # noqa: BLE001 — a probe must never crash the app
+                result = {"ok": False, "message": f"the check failed ({exc.__class__.__name__})"}
+            GLib.idle_add(self._probe_finished, result)
+
+        threading.Thread(target=work, daemon=True, name="dictate-probe").start()
+
+    def _probe_finished(self, result: dict) -> bool:
+        self._probe_busy = False
+        reachable = bool(result.get("ok"))
+        if reachable != self.reachable:
+            self._log("the app answers again" if reachable else
+                      f"the app can't be reached ({result.get('message') or 'no answer'})")
+            self.reachable = reachable
+            self._refresh_tray()
+        return False
+
+    def _watch_app(self) -> bool:
+        """30 s in the background while the app answers (62a). Never while a take is live."""
+        if self._quitting:
+            return False
+        if self.state not in LIVE_STATES:
+            self.probe_app_now()
+        return True
+
+    # -- 62d: the microphone list, off the GTK thread --------------------------------------------
+    def _watch_mics(self) -> bool:
+        """Refresh the PipeWire sources (a take's fallback notice uses this list, never a blocking call)."""
+        if self._quitting:
+            return False
+        if self._mic_reading:
+            return True
+        self._mic_reading = True
+
+        def work():
+            sources = pipewire_sources()
+            GLib.idle_add(self._mics_loaded, sources)
+
+        threading.Thread(target=work, daemon=True, name="dictate-mics").start()
+        return True
+
+    def _mics_loaded(self, sources) -> bool:
+        self._mic_reading = False
+        self.mic_sources = list(sources or [])
+        if self.settings is not None:
+            self.settings.mic_sources = list(self.mic_sources)
+            self.settings._set_mic_rows()
+        return False
 
     # -- command socket ----------------------------------------------------------
     def _start_server(self):
@@ -3024,9 +4559,9 @@ class DictateApp(Gtk.Application):
             self.start_take(self._take_mode())
 
     def _take_mode(self) -> str:
-        """The mode a tap or a hold uses: the tray's checkable item decides translate vs dictate."""
-        item = self._menu_items.get("translate")
-        return "translate" if item is not None and item.get_active() else "dictate"
+        """The mode a tap, a hold or the bubble uses. 62a: Translate is its own menu action like the Mac's, so
+        the idle key/bubble always dictates; the translate key and the menu item pass `"translate"` themselves."""
+        return "dictate"
 
     # -- hold-to-dictate (the idle mic bubble) -----------------------------------
     def bubble_pressed(self):
@@ -3111,6 +4646,8 @@ class DictateApp(Gtk.Application):
         self._stop_listener()
         self._listener_retry_at = 0.0
         mode = str(state.get("mode") or "toggle")
+        if mode != self._shortcut_mode:
+            self._refresh_tray()                 # 62a: the tray's radios follow the file, not their own click
         self._shortcut_mode = mode
         if mode != "hold":
             self._write_listener_state("off", 0, "toggle mode")
@@ -3252,6 +4789,12 @@ class DictateApp(Gtk.Application):
         # /dev/input. The first call is the start decision; the timer keeps it in step with the file.
         self._watch_shortcuts()
         self._shortcuts_source = GLib.timeout_add(SHORTCUT_WATCH_MS, self._watch_shortcuts)
+        # 62a: the tray's offline header is driven by a background probe, not only by a failed take.
+        self._app_watch = GLib.timeout_add(APP_WATCH_MS, self._watch_app)
+        self.probe_app_now()
+        # 62d: the microphone list a take's fallback notice needs; refreshed every 60 s, never on a take.
+        self._mic_watch = GLib.timeout_add(MIC_WATCH_MS, self._watch_mics)
+        self._watch_mics()
         return False
 
     def _show_first_run(self):
@@ -3261,9 +4804,13 @@ class DictateApp(Gtk.Application):
             self._notify("Set up Whisper Dictate — open Settings to set the app URL")
 
     # -- takes -------------------------------------------------------------------
-    def _new_engine(self, mode: str) -> "core.TakeEngine":
-        keeper = self.keeper if self.config.restore_clipboard else None
-        return core.TakeEngine(self.config, mode=mode, logger=self._log, notifier=self._notify,
+    def _new_engine(self, mode: str, mic_device: str | None = None) -> "core.TakeEngine":
+        """A take's engine. `mic_device` overrides MIC_DEVICE for this take only (a saved mic that is unplugged)."""
+        config = self.config
+        if mic_device is not None and mic_device != config.mic_device:
+            config = dataclasses.replace(config, mic_device=mic_device)
+        keeper = self.keeper if config.restore_clipboard else None
+        return core.TakeEngine(config, mode=mode, logger=self._log, notifier=self._notify,
                                clipboard=self._clipboard_set, keeper=keeper)
 
     def _drop_retry_cleanup(self) -> None:
@@ -3277,10 +4824,13 @@ class DictateApp(Gtk.Application):
         elif self.state == "cleaning-up":
             self.state = "idle"
 
-    def start_take(self, mode: str = "dictate"):
+    def start_take(self, mode: str = "dictate", *, fallback_mic: bool = False):
         self._drop_retry_cleanup()
+        self._retry_offer = False                 # 62b: a new take is the answer to the offer
         if self.state in LIVE_STATES:
             return
+        if not fallback_mic:
+            self._mic_retried = False             # a fresh press may lose its mic once (W3)
         self._load_config()
         if self.config_error:
             self._show_failure("config-error", self.config_error)
@@ -3288,14 +4838,20 @@ class DictateApp(Gtk.Application):
         if not self.config.exists:
             self._show_first_run()
             return
-        engine = self._new_engine(mode)
+        target, notice = take_mic_target(self.config.mic_device, self.mic_sources, fallback=fallback_mic)
+        self._take_target = target
+        self._mic_notice = notice
+        self._mic_notice_until = (time.monotonic() + MIC_NOTICE_SEC) if notice else 0.0
+        if notice:
+            self._log(f"mic: {self.config.mic_device} is not connected; recording from the default")
+        engine = self._new_engine(mode, mic_device=target)
         self.engine = engine
         failure = engine.start()                 # blocks ~0.3 s while pw-record proves it started
         if failure is not None:
             if failure.outcome == "busy":
                 self._refresh_tray()
                 return
-            self._apply_result(failure)
+            self._apply_result(failure, take_mode=mode)
             return
         self.last_mode = mode
         self.state = "listening"
@@ -3358,8 +4914,9 @@ class DictateApp(Gtk.Application):
 
     def cancel_take(self):
         if self.state != "listening" or self.engine is None:
+            # The pill's × is drawn from the last frame: the take can end between the click and the handler, and
+            # a "Nothing to cancel" popup for that is noise (the tray's Cancel is only shown while listening).
             self._log("nothing to cancel")
-            self._notify("Nothing to cancel")
             return
         self.engine.cancel()
         self.engine = None
@@ -3377,13 +4934,40 @@ class DictateApp(Gtk.Application):
         """
         if self.state == "idle" or self.state in LIVE_STATES:
             return
+        if self.state == "retry-offer":
+            self._retry_offer = False
         self.state = "idle"
         self._hide_at = 0.0
         self._hide_total = 0.0
         self._pinned = False
         self._refresh_tray()
 
-    def _apply_result(self, result: core.Result):
+    def _retry_take_without_mic(self, result: core.Result, take_mode: str | None = None) -> bool:
+        """W3: a saved mic that vanished mid-take gets the take recorded once more from the system default.
+
+        Only when this take really used the saved node (`_take_target`), only once per press, and only for the
+        two failures a dropped `--target` can cure: `pw-record` refusing to start (the node is gone) and
+        `nothing-heard` with real audio captured from a node that no longer exists. A tap too short to speak
+        into, or an answer the app itself dropped (`post`), is the take's own outcome — never re-recorded.
+        `take_mode` is the mode of the take that just failed (a failed start never reached `last_mode`).
+        """
+        if self._mic_retried or not self._take_target:
+            return False
+        if result.outcome not in ("recorder-failed", "nothing-heard"):
+            return False
+        if result.outcome == "nothing-heard" and (result.post is not None
+                                                  or (result.duration or 0.0) < MIC_RETRY_MIN_SECONDS):
+            return False
+        self._mic_retried = True
+        self._log(f"mic: {self._take_target} failed mid-take ({result.outcome}); "
+                  "retrying from the system default")
+        self._watch_mics()                        # the list the Settings row and the next take read
+        self.start_take(take_mode or self.last_mode, fallback_mic=True)
+        return True
+
+    def _apply_result(self, result: core.Result, take_mode: str | None = None):
+        if self._retry_take_without_mic(result, take_mode):
+            return
         self.state = result.outcome if result.outcome != "text" else "transcribing"
         self._auto_stopped = False
         self._message = result.message
@@ -3448,10 +5032,14 @@ class DictateApp(Gtk.Application):
 
     # -- pill plumbing -----------------------------------------------------------
     def pill_model(self, quiet: float | None = None) -> PillModel:
+        if self.state == "retry-offer":
+            return retry_offer_pill()              # 62b B2: its own pill, with Retry and ×
         waiting = (self.state == "transcribing"
                    and time.monotonic() - self._transcribe_started > WAITING_AFTER)
         target = (self.engine.target if self.engine is not None
                   else self.config.translate_target)
+        notice = self._mic_notice if (self._mic_notice
+                                      and time.monotonic() < self._mic_notice_until) else ""
         return pill_model(self.state, elapsed=self.engine.elapsed() if self.engine else 0.0,
                           mode=self.last_mode, model=self.config.model,
                           language=self.config.language, text=self.last_text,
@@ -3459,7 +5047,8 @@ class DictateApp(Gtk.Application):
                           app_url=self.config.app_url, waiting=waiting,
                           auto_stopped=self._auto_stopped, quiet=quiet,
                           paste_slow=self.paste_waiting_long(),
-                          translate_target=target, **self._cleanup_facts())
+                          translate_target=target, mic_notice=notice,
+                          **self._cleanup_facts())
 
     def _cleanup_facts(self) -> dict:
         """What the 58d pill states need: the last result's clean-up facts and the running clean-up's clock."""
@@ -3602,6 +5191,7 @@ class DictateApp(Gtk.Application):
 
     def hide_pill(self):
         if self.pill is not None:
+            self.pill.reset_hover()              # W4: hidden is not hovered; the next take reads the pointer
             self.pill.hide()
         self._stop_ticker()
         self._stop_idle_watch()
@@ -3747,10 +5337,51 @@ class DictateApp(Gtk.Application):
             self.paste_as_spoken()
         elif action == "Set Up":
             self.open_wording()
+        elif action == "Retry" and self.state == "retry-offer":
+            self.retry_offer_now()                 # 62b B2: the offer's own Retry
         elif action == "Retry" and self.state in RAW_STATES:
             self.retry_cleanup_take()
         elif action == "Retry":
             self.retry_take()
+
+    def pill_cancel(self) -> None:
+        """62b: the pill's hover × throws the take away (the tray's Cancel does the same)."""
+        self.cancel_take()
+
+    # -- 62b B2: "Settings changed — Retry the last take?" ---------------------------------------
+    def show_retry_offer(self) -> bool:
+        """After Apply changed App URL/Password while a failed take kept its audio (the Mac's own offer)."""
+        engine = self.engine
+        if engine is None or not engine.can_retry or self.state in LIVE_STATES:
+            return False
+        self._retry_offer = True
+        self.state = "retry-offer"
+        self._show_pill()
+        if not self._pill_visible():
+            # no window (`--no-pill`, or one that could not be created): the tray's Retry Last Take is the offer
+            self._notify("Settings changed — Retry Last Take from the tray.", 6000)
+            self._settle_result()
+            return False
+        self._arm_hide(PASTE_HIDE)
+        self._refresh_tray()
+        self._log("settings changed: offering to retry the failed take with them")
+        return True
+
+    def retry_offer_now(self) -> None:
+        """The offer's Retry: the current settings, the take's own language/mode/target (retry B)."""
+        if not self._retry_offer:
+            self.retry_take()
+            return
+        self._retry_offer = False
+        self.retry_take()
+
+    def dismiss_retry_offer(self) -> None:
+        """The offer's ×: the pill goes away (bubble or hidden) and the take stays retryable from the tray."""
+        if not self._retry_offer:
+            return
+        self._retry_offer = False
+        self._log("settings changed: the retry offer was dismissed")
+        self.collapse_pill()                       # settles *and* hides: `_settle_result` alone leaves the pill up
 
     def _enter_cleaning(self) -> None:
         self.state = "cleaning-up"
@@ -3823,7 +5454,7 @@ class DictateApp(Gtk.Application):
         return False
 
     def can_retry_last(self) -> bool:
-        """B2 / tray "Retry Last Take" hook (the GTK item and pill offer are DESIGN first, L10)."""
+        """The tray's `Retry Last Take` and the B2 pill offer: a failed take kept its audio, so it can run again."""
         return bool(self.engine is not None and self.engine.can_retry)
 
     def retry_take(self, mode: str | None = None):
@@ -3979,10 +5610,25 @@ class DictateApp(Gtk.Application):
             return False
         self._paste_busy = True
         previously = paste.status
+        # L10 defect (documented, not fully fixable from here): KDE remembers the paste grant per *launch identity*.
+        # Started by hand (a terminal, a script) the portal can ask again even though the autostart unit was allowed,
+        # and the consent dialog opens behind the window — which looked like the app hung on "Waiting for
+        # permission…". So the identity inputs go in the log, and the dialog is announced.
+        identity = launch_identity(os.environ)
+        token = None
+        try:
+            import paste_portal as module
+            token = module.read_token()
+        except Exception:                                # noqa: BLE001 — a token is a bonus, never required
+            token = None
         self._log(f"portal: opening the paste session ({reason}"
-                  f"{', previously ' + previously if previously != 'unknown' else ''})")
+                  f"{', previously ' + previously if previously != 'unknown' else ''}; "
+                  f"launched by {identity}, "
+                  f"{'a saved grant exists' if token else 'no saved grant'})")
         if not self.no_pill and self.state == "idle":
             self._show_paste_waiting()
+            if identity != "unit":
+                self._notify("Whisper Dictate needs permission to paste — look for the KDE dialog", 6000)
         else:
             self._set_paste_state("waiting", "the consent dialog is open")
             self._refresh_tray()
@@ -4172,13 +5818,14 @@ class DictateApp(Gtk.Application):
 
     # -- settings ----------------------------------------------------------------
     def apply_config(self, config: core.Config):
-        if self.engine is not None and self.engine.retry_offer(config):
-            # B2 (owner, 29 Oct): the pill's "Settings changed — Retry the last take?" needs its GTK design first
-            # (L10); the rule is here so the laptop only wires the offer.
-            self._log("settings changed: the failed take can be retried with the new address/password")
+        offered = bool(self.engine is not None and self.engine.retry_offer(config))
         self.config = config
         self.config_error = ""
         self._refresh_tray()
+        if offered:
+            # B2 (owner, 29 Oct): the pill offers the retry with the new address/password; the take's own language,
+            # mode and target stay frozen (option B). 62b draws it.
+            self.show_retry_offer()
         # Off means off: a live session is released (the token stays, so Allow now re-opens silently).
         if (str(config.paste_portal).lower() == "off" and self._paste_worker is not None
                 and self.paste is not None and self.paste.status == "ready"):

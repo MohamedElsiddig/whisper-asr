@@ -18,16 +18,25 @@ codes:
 At rest it is a **56 × 56 round mic bubble** at the bottom of the screen: hold it with the mouse to
 dictate, release to stop and transcribe. While a take runs it expands into a floating **300 × 56
 pill** (mic level, timer, `Dictate` / `Translate → Arabic`, `Stop`), then shows `Done · typed` with a
-39-character preview and a `Copy` button, and after the 5 s drain it collapses back to the bubble
-(`Done · pasted` and `Copied` stay 8 s, because a paste can still need you);
+35-character preview and a `Copy` button, and after the 5 s drain it collapses back to the bubble
+(`Done · pasted` and `Copied` stay 8 s, because a paste can still need you; while a take is listening, hovering the
+pill swaps the level bars for a `×` that cancels it, #62b);
 failures say `Can't reach the app`, `Couldn't record`, `Nothing heard`, `Couldn't translate` or `Limit
 reached`. Neither the bubble nor the pill takes focus, so the text still lands in the window you were
-in. A **tray icon** carries the state (idle, recording, transcribing, translating, error, app
-unreachable) and offers Start/Stop, `Translate into <target>`, `Copy last
-transcript`, `Settings…` and `Quit`. The **settings window** (design #55c-gtk "L1 revised", owner-approved
-2026-10-29) is a `Gtk.StackSidebar` with six pages — **Connection · Shortcuts · Language & Model ·
-Recording · Paste · Access** — over the same `~/.config/whisper-asr/dictate.conf` (atomically, 0600,
-unknown keys kept). A rounded **status card** on every page shows the app's state, `Connected · <model> ·
+in. A **tray icon** carries the state (idle, recording, transcribing, translating, **cleaning up**, error,
+app unreachable) and its menu is the Mac's own (design #62a, owner-approved 2026-10-30): the status line,
+`Start Dictation` / `Stop and Transcribe`, `Cancel`, `Paste as Spoken` (while cleaning up), `Translate into
+<target>` (an action, like the Mac's), `Last transcript` (a plain label — the menu never carries the
+text, see below), `Retry Last Take`, `Copy Last
+Transcript`, `Shortcut Mode ▸` (the same two modes the Settings picker writes), `Open Whisper ASR`,
+`Settings…` and `Quit Whisper Dictate`. The menu is **text-free** (W5, privacy): the `dbusmenu` is readable
+by every process in the session, so it never shows the dictation — `Copy Last Transcript` puts it on the
+clipboard and the pill is the only place a preview appears. When the app can't be reached the header becomes
+`Can't reach the app` + `<host:port> — is Whisper ASR running?` and `Try Again` (a 30 s background probe
+drives it), Start/Translate grey out and `Shortcut Mode` hides. The **settings window** (design #55c-gtk
+"L1 revised", owner-approved 2026-10-29) is a `Gtk.StackSidebar` with seven pages — **Connection ·
+Shortcuts · Language & Model · Clean up · Recording · Paste · Access** — over the same
+`~/.config/whisper-asr/dictate.conf` (atomically, 0600, unknown keys kept). A rounded **status card** on every page shows the app's state, `Connected · <model> ·
 <n> ms`, the paste grant, hold's keyboard access and the two chords, with the **Test connection** button;
 the sidebar marks **Access** with `!` while the paste grant or hold's keyboard access is missing. Each
 page is one or two rounded groups with a hairline between rows; on/off rows are **switches**; the footer
@@ -36,7 +45,10 @@ is KDE's **Close / Apply**: `Apply` validates, saves and **stays open** (the ban
 hold-to-talk listener alive.
 
 - **Connection:** `App URL`, `Password` (`Stored 0600.`), the config file's own path and **Open folder**
-  (it opens `~/.config/whisper-asr` in the file manager).
+  (it opens `~/.config/whisper-asr` in the file manager), and a **Startup** group with `Launch at login`
+  (#62e): the switch follows `~/.config/autostart/whisper-dictate.desktop` and Apply asks the host helper
+  (`set_autostart`); it is greyed with `Install Whisper Dictate from the console first` on an app the
+  console never installed.
 - **Shortcuts:** `Shortcut mode` (Hold to talk / Press to start and stop, with the one-sentence hint),
   `Dictate` (`Meta+Ctrl+D`) and `Translate` (`Meta+Alt+T`) — both **owned by KDE**, so `Change…` opens
   KDE's own shortcut editor rather than rebinding anything itself.
@@ -45,9 +57,28 @@ hold-to-talk listener alive.
   open while you click; Up/Down + Enter to pick, Escape to close). All four pickers are menu buttons with
   a chevron and a popover list, because a Gtk.ComboBoxText's popup closed on its first click on KDE
   (owner, 2026-10-24 and 2026-10-27).
-- **Recording:** `Max seconds`, `Stop after silence` (switch + seconds), `Mic bubble`.
-- **Paste** (KDE Wayland): `Paste at the cursor` with its `Allow now` / `Revoke` button, and `When to
-  paste` (`Ctrl+V` / `Shift+Insert`).
+- **Clean up** (#58c, owner-approved 2026-10-29): `Clean up` Off · On · Only the translate key, `Style`
+  Light · Standard · Formal with its one-line hint and example, `If the text model is slow` (3–120 s),
+  the **text model picker** (#61b: a menu button with LM Studio / Ollama / Built-in sections, sizes and
+  context, `Refresh List`, `More options in Wording…`; cloud is never selectable), its one status line and
+  `GPU sharing` Off · Smart · Always swap (the app's own setting, read and written through `/api/gpu-share`).
+  A text model pick and the GPU sharing choice apply with **Apply**; the reload, the model list and the GPU
+  policy read in the background, so the window never waits on LM Studio. `Clean up` Off dims Style and the
+  slow row.
+- **Recording:** `Microphone` (#62d: `System default (<default source>)` or one of the PipeWire capture
+  sources, stored as `MIC_DEVICE=<node.name>` and used as `pw-record --target`; a saved mic that is gone
+  says `Saved mic · not connected` in amber and takes fall back to the default, with the pill showing
+  `Using <default>` for the first 4 s; an unplugged headset that the 60 s source watch missed still fails
+  the take once — it is then recorded again from the system default with no `--target` (W3), so the take
+  degrades instead of saying `Couldn't record`; with no source list at all (no `pw-dump`) the row says the
+  device is used unless unplugged and never claims it is gone; the headless `dictate.sh` always records
+  from the system default),
+  `Max seconds`, `Stop after silence` (switch + seconds), `Mic bubble`.
+- **Paste** (KDE Wayland): `Paste at the cursor` with its `Allow now` / `Revoke` button, `When to
+  paste` (`Ctrl+V` / `Shift+Insert`), and `Restore clipboard` (#62f, `RESTORE_CLIPBOARD`, on by default):
+  what you had copied comes back a moment after the paste, never over a clipboard something else changed.
+  After an Apply that changed App URL or Password while the last take is still retryable, the pill offers
+  `Settings changed` / `Retry the last take?` (see *Clean-up, Retry and the clipboard* below).
 - **Access:** the same KDE paste grant and hold's keyboard access (the `input` group), each with its own
   sentence.
 
@@ -208,14 +239,20 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   a missed key-up, the latch, two chords) are driven through the matcher, and the listener runs over real
   pipes with its four device seams patched — so the select loop, partial reads, hotplug, `stop()` under a
   second and "no `EVIOCGRAB`, every open `O_RDONLY`" are real checks with `/dev/input` never opened.
+  `dictate/linux/Dockerfile.test` ships `broadwayd`, `pycairo` and a few fonts so that the window probe also
+  runs in Docker (`make dictate-linux-test`); the two checks that compare *character widths* with Pango print
+  `SKIP` unless the font is the owner's own `Noto Sans 10`.
   The GTK windows are constructed in a **headless Broadway child process** (`broadwayd`, no X/Wayland,
   the child refuses to draw if GTK opens anything but Broadway): it checks that the bubble's disc and
   mic glyph keep their contrast in a light and a dark theme (and fall back to a dark disc with a light
   glyph when the theme has no surface), that each mode asks for its own size with a post-map retry,
   that the drawn pill is 300 × 56 with its drain bar inside the 28 px radius, that the empty level slot
   is hidden (and drawn when it has bars or a spinner), that the shadow rings fade outward and stop
-  inside their 5 px room; and #55c-gtk's settings window: the six sidebar pages with every field and
-  hint on its own page, the rounded `Gtk.Frame.wd-group` > `Gtk.ListBox.wd-boxed` boxes with their inset
+  inside their 5 px room, that a listening pill offers the hover `×` and the B2 offer shows its `Retry` and `×`,
+  and that the stop glyph is white in both themes (the L10 defect); and the settings window: the seven sidebar
+  pages with every field and hint on its own page, the Clean up page's dimmed Off state, the #61b text model menu
+  (grouped sections, the saved row ticked, a pick staged for Apply), the Microphone row's two states, the ON
+  switch's own colour pair and the two new switches, the rounded `Gtk.Frame.wd-group` > `Gtk.ListBox.wd-boxed` boxes with their inset
   hairlines, the pages' natural heights (nothing needs the old 768 px form scroll), the status card
   (state, connection/model/latency, paste grant, keyboard access, both chords, and its `Test connection`
   button going through the same `core.test_connection` path), the `!` on Access appearing only while a
@@ -239,9 +276,12 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   never pasted (`Didn't paste`, Copy keeps the words); `dictate.sh` exits 4.
 - **Retry B** (owner 55b): Retry posts with the **current** `APP_URL`/`PASSWORD` from dictate.conf; the take's
   language, model, mode and target stay frozen. A failed paste is retried from the kept text (nothing re-sent).
-  `TakeEngine.can_retry` / `retry_offer(new_config)` are the hooks for the tray's *Retry Last Take* and the B2
-  "Settings changed" pill (their GTK design comes first — L10). Retry runs on a worker thread like a stop, so the
-  pill shows Transcribing… / Cleaning up… (with As spoken); only the audio THIS take kept is ever re-sent.
+  **Retry Last Take** is in the tray menu while a failed take kept its audio, and **B2** (owner, 29 Oct) puts the
+  offer on the pill itself: `Settings changed` / `Retry the last take?` with `Retry` (tooltip *Retry with the new
+  settings (the same language and mode)*) and a `×`, shown for 8 s after an Apply that changed App URL or Password
+  while the last take is still retryable; the `×` dismisses it and the tray item stays. Retry runs on a worker
+  thread like a stop, so the pill shows Transcribing… / Cleaning up… (with As spoken); only the audio THIS take
+  kept is ever re-sent.
 - **Clipboard restore** (owner, 30 Oct): when the text went in through the clipboard and a paste chord (the KDE
   portal, or the clipboard + Ctrl+V fallback), the previous clipboard comes back 1.0 s later (1.5 s after a portal
   press — longer than the Mac's 0.4 s because a Linux Ctrl+V reaches the app later) — only if the clipboard still
@@ -249,8 +289,9 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   (`x-kde-passwordManagerHint`) is never read or restored, and the clipboard is never read on the GTK loop.
   Text left for your own Ctrl+V (Copied / portal denied) is never restored over;
   `wtype`/`xdotool type` never touch the clipboard. `wl-paste`/`wl-copy` (Wayland) or `xclip` (X11) restore one
-  representation (text first, else an image). `RESTORE_CLIPBOARD=off` in dictate.conf turns it off (read only; the
-  GTK switch is L10). Clipboard contents are never logged.
+  representation (text first, else an image). `RESTORE_CLIPBOARD=off` in dictate.conf turns it off — and
+  **Settings → Paste → Restore clipboard** (#62f) is the switch that writes that key. Clipboard contents are never
+  logged.
 - **Refused shortcuts** (owner, 30 Oct): Shift+key, Ctrl+V / Shift+Insert (this app's paste chords) and Ctrl or
   Meta (+Shift) + A C F N O P Q R S T V W X Y Z are refused by the installer, and a refused or unreadable chord in
   `shortcuts.json` (e.g. a #59 single key before L12, or a non-string value) is read as the default and logged; the
@@ -503,6 +544,24 @@ which only the owner can drive).
 4. **Shortcut 2 (translate into English):** the same command with `--translate`
    (uses `POST /v1/audio/translations`, implemented and verified).
 
+### The paste grant and *how the app was started* (known limitation, L10)
+
+KDE's portal remembers the Remote Desktop grant per **launch identity**. Started by its autostart unit
+(`app-whisper\x2ddictate@autostart.service`, which is what **Launch at login** switches on) the grant is restored
+silently. Started **by hand** — a terminal, a script, `./whisper-dictate` from a checkout — KDE may show the
+consent dialog again even though it was allowed before, and that dialog opens **behind** the window, so the app
+looks stuck on `Waiting for permission…` (observed while capturing the #62 CURRENT screens, 2026-10-30).
+
+What the app does about it now: the log line says which identity it thinks it is —
+`portal: opening the paste session (app start; launched by session, a saved grant exists)` — and a hand-started
+run also sends `Whisper Dictate needs permission to paste — look for the KDE dialog`, so the dialog is never
+silent. The recovery is one click: **Settings → Paste → Allow now** (or the same row on **Access**).
+
+Not fixed here, on purpose: the saved token is a single file (`~/.local/state/whisper-asr/portal-token`), so two
+identities overwrite each other's restore token, and the real identity is decided by the portal itself (it is not
+exposed to the client). Verifying a per-identity token needs a live probe on the owner's session — sign in with the
+unit, allow, quit, start by hand, allow again — which is why this is documented rather than guessed at.
+
 ## Notes
 
 - **Press to start, press to stop.** The first press starts recording (`pw-record`, 16 kHz mono WAV in
@@ -511,7 +570,13 @@ which only the owner can drive).
   plain command — even when the take started with `--translate`. In the app, holding the mic bubble is
   the same pair with the mouse, and `Stop after silence` can end the take on its own (the app only:
   the headless script is unchanged).
-- **`--cancel`** (a third shortcut, optional) throws the current take away: no request, nothing typed.
+- **`--cancel`** (a third shortcut, optional) throws the current take away: no request, nothing typed. The
+  tray's `Cancel` and the pill's hover `×` do the same. The desktop's own **Esc** is *not* taken globally: KDE has
+  no way to receive one key without stealing it from every app, so this waits for the L12 single-key work (the
+  design's own proposal is to read Esc in the listener only while a take runs).
+- **Tray menu columns:** the menu items carry no shortcut column. dbusmenu can only draw one through a real GTK
+  accelerator, and registering Meta+Alt+D there would fire it a second time alongside KDE's own; the design's own
+  fallback (no key column) is what ships until a live Plasma check proves otherwise.
 - **Max duration:** 300 s by default (`MAX_SECONDS` in the config; `0` = no limit). At the limit the
   take stops and is transcribed like a normal second press, and the toast says why.
 - **Text goes in at the cursor**: on KDE Wayland, once the portal grant is in place (see *Pasting on KDE

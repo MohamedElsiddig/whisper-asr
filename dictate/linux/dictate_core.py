@@ -60,9 +60,20 @@ DEFAULTS = {
     "PASTE_CHORD": "ctrl+v",
 }
 KNOWN_KEYS = tuple(DEFAULTS)
-# Read but never written by Linux (the Mac owns the line; no GTK switch yet): put the owner's clipboard back after
-# a paste. A missing key means on, like the Mac's default.
+# Read but never written by `Config.save`: put the owner's clipboard back after a paste (#62f now has the GTK
+# switch that writes it). A missing key means on, like the Mac's default.
 READ_ONLY_KEYS = ("RESTORE_CLIPBOARD",)
+# Platform keys the Linux side reads but `Config.save` does not own, so the shared conf writers keep the exact key
+# set the Mac suite checks byte for byte (dictate/testdata/conf-linux-saved.conf):
+#   MIC_DEVICE   the PipeWire node.name a take records from (empty = the system default), #62d;
+#   RESTORE_CLIPBOARD (above).
+# Both are written by the GTK app itself (`write_config_key` in whisper-dictate), which preserves every other line.
+PLATFORM_KEYS = ("MIC_DEVICE",) + READ_ONLY_KEYS
+MIC_DEVICE_CHARS = 256
+# The profile suffix PipeWire puts on a source's description; the picker drops it (`Built-in Audio Analog Stereo`
+# → `Built-in Audio`), as design #62d draws it.
+SOURCE_PROFILE_SUFFIXES = (" Analog Stereo", " Digital Stereo", " Analog Mono", " Digital Mono",
+                           " Stereo", " Mono")
 CLEANUP_MODES = ("off", "on", "translate-only")
 CLEANUP_STYLES = ("light", "standard", "formal")
 DEFAULT_CLEANUP_MODE = "off"
@@ -358,6 +369,18 @@ def parse_cleanup_timeout(raw) -> int:
     return int(min(high, max(low, round(value))))
 
 
+def normalise_mic_device(raw) -> str:
+    """`MIC_DEVICE`: a PipeWire `node.name`, trimmed, without control characters; `""` = the system default.
+
+    A device name never stops dictation: an unplugged (or renamed) node simply falls back to the default when the
+    take starts, and the picker says so. Control characters are dropped so the value can always be handed to
+    `pw-record` as one argument and written to a shell-style config file.
+    """
+    text = str(raw if raw is not None else "")
+    text = "".join(char for char in text if char >= " ").strip()
+    return text[:MIC_DEVICE_CHARS]
+
+
 def cleanup_applies(mode: str, take_mode: str) -> bool:
     """Does a take of `take_mode` (dictate | translate) get cleaned up under CLEANUP=`mode`?"""
     mode = normalise_cleanup_mode(mode)
@@ -384,6 +407,7 @@ class Config:
     cleanup_style: str = DEFAULT_CLEANUP_STYLE  # light | standard | formal
     cleanup_timeout_sec: int = DEFAULT_CLEANUP_TIMEOUT   # 3–120, the server's deadline (client waits +2 s)
     restore_clipboard: bool = True             # RESTORE_CLIPBOARD, read only (see READ_ONLY_KEYS)
+    mic_device: str = ""                        # MIC_DEVICE: PipeWire node.name; empty = system default (#62d)
     exists: bool = False
 
     # -- reading -----------------------------------------------------------------
@@ -401,6 +425,8 @@ class Config:
                 f"config {path} is group/world accessible (mode {mode:o}) — run: chmod 600 {path}")
         values = dict(DEFAULTS)
         values["RESTORE_CLIPBOARD"] = "on"
+        for key in PLATFORM_KEYS:             # read, but not part of the shared key set `save()` writes
+            values.setdefault(key, "")
         for line in read_config_lines(path):
             match = _ASSIGN_RE.match(line)
             if match and match.group(1) in values:
@@ -415,6 +441,7 @@ class Config:
                   cleanup=values["CLEANUP"], cleanup_style=values["CLEANUP_STYLE"],
                   cleanup_timeout_sec=parse_cleanup_timeout(values["CLEANUP_TIMEOUT_SEC"]),
                   restore_clipboard=parse_bool(values["RESTORE_CLIPBOARD"], True),
+                  mic_device=str(values.get("MIC_DEVICE") or ""),
                   exists=True)
         cfg.validate()
         return cfg
@@ -455,6 +482,9 @@ class Config:
         self.cleanup_style = normalise_cleanup_style(self.cleanup_style)
         self.cleanup_timeout_sec = parse_cleanup_timeout(self.cleanup_timeout_sec)
         self.restore_clipboard = parse_bool(self.restore_clipboard, True)
+        # MIC_DEVICE never blocks a take: a node name with whitespace/control characters is trimmed to something
+        # pw-record can take as one argument, and anything else is kept as written (it may simply be unplugged).
+        self.mic_device = normalise_mic_device(self.mic_device)
         try:
             self.silence_sec = float(self.silence_sec)
         except (TypeError, ValueError):
@@ -953,8 +983,9 @@ class RecorderError(Exception):
 
 
 class Recorder:
-    def __init__(self, wav: str | None = None, logger=log):
+    def __init__(self, wav: str | None = None, logger=log, target: str | None = None):
         self.logger = logger
+        self.target = normalise_mic_device(target)   # MIC_DEVICE: `pw-record --target`, "" = system default
         self.wav_path = wav or os.path.join(runtime_dir(), "rec.wav")
         self._proc: subprocess.Popen | None = None
         self._out = None
@@ -971,9 +1002,11 @@ class Recorder:
             os.unlink(self.wav_path)
         try:
             self._out = open(self._out_path, "wb")
-            self._proc = subprocess.Popen(
-                [exe, "--format=s16", "--rate=16000", "--channels=1", self.wav_path],
-                stdout=self._out, stderr=subprocess.STDOUT)
+            command = [exe, "--format=s16", "--rate=16000", "--channels=1"]
+            if self.target:
+                command += ["--target", self.target]
+            command.append(self.wav_path)
+            self._proc = subprocess.Popen(command, stdout=self._out, stderr=subprocess.STDOUT)
         except OSError as exc:
             self._close_out()
             raise RecorderError(f"pw-record could not start: {exc.strerror or exc}") from exc
@@ -986,7 +1019,8 @@ class Recorder:
             raise RecorderError("pw-record didn't start" + (f": {detail}" if detail else ""))
         self.started_mono = time.monotonic()
         self.started_wall = int(time.time())
-        self.logger(f"recording started (pid {self._proc.pid}, {os.path.basename(self.wav_path)})")
+        self.logger(f"recording started (pid {self._proc.pid}, {os.path.basename(self.wav_path)}"
+                    f"{', target ' + self.target if self.target else ''})")
 
     def _output_tail(self) -> str:
         try:
@@ -2383,7 +2417,7 @@ class TakeEngine:
             self._transition("busy")
             self.notify("Already running")
             return Result("busy", EXIT_OK, "another dictation is already running")
-        recorder = Recorder(self._wav, logger=self.log)
+        recorder = Recorder(self._wav, logger=self.log, target=self.config.mic_device)
         try:
             recorder.start()
         except MissingTool as exc:
@@ -3000,10 +3034,30 @@ TRAY_ICONS = {
     "listening": "whisper-dictate-listening-symbolic",
     "transcribing": "whisper-dictate-busy-symbolic",
     "translating": "whisper-dictate-translating-symbolic",
+    "cleaning": "whisper-dictate-cleaning-symbolic",
     "error": "whisper-dictate-error-symbolic",
     "offline": "whisper-dictate-offline-symbolic",
 }
 STOCK_TRAY_ICON = "audio-input-microphone"
+# L10 defect fix: Plasma shows an SNI icon loaded from `IconThemePath` with `currentColor` as plain black — it does
+# not run the symbolic recolour for these items (measured on the owner's dark panel, 2026-10-30). So each state also
+# ships one already-tinted variant per scheme, and the app asks for the one that matches the current theme. The
+# colours are Breeze's own panel foregrounds (`#232629` light, `#eff0f1` dark); contrast against the panel
+# background is 12.9:1 and 13.5:1.
+TRAY_PANEL_COLOURS = {"light": "#232629", "dark": "#eff0f1"}
+
+
+def tray_icon_name(state: str, scheme: str = "") -> str:
+    """The icon name for a tray state: the symbolic one, or its `-panel-light`/`-panel-dark` tinted variant.
+
+    The variant drops the `-symbolic` suffix on purpose: it is a fully coloured drawing, so Plasma (and KDE's icon
+    loader) must not try to recolour it again.
+    """
+    base = TRAY_ICONS.get(state, TRAY_ICONS["idle"])
+    if scheme not in TRAY_PANEL_COLOURS:
+        return base
+    stem = base[:-len("-symbolic")] if base.endswith("-symbolic") else base
+    return f"{stem}-panel-{scheme}"
 
 
 def icon_path(name: str, icons_dir: str | None = None) -> str | None:
@@ -3021,12 +3075,18 @@ def resolve_icons_dir(app_file: str | None = None) -> str | None:
     return None
 
 
-def tray_icon(state: str, icons_dir: str | None = None) -> dict:
-    """The icon name for a tray state, plus a stock fallback when the SVG is missing."""
-    name = TRAY_ICONS.get(state, TRAY_ICONS["idle"])
+def tray_icon(state: str, icons_dir: str | None = None, scheme: str = "") -> dict:
+    """The icon name for a tray state, plus a stock fallback when the SVG is missing.
+
+    `scheme` ("light"/"dark") prefers the pre-tinted panel variant (see `TRAY_PANEL_COLOURS`); a variant that was
+    not installed falls back to the symbolic file, which still shows on a panel that does recolour it.
+    """
+    name = tray_icon_name(state, scheme)
     path = icon_path(name, icons_dir)
     if path:
         return {"kind": "file", "name": name, "path": path}
+    if name != TRAY_ICONS.get(state, TRAY_ICONS["idle"]):
+        return tray_icon(state, icons_dir, "")      # an install from before the panel variants
     return {"kind": "stock", "name": STOCK_TRAY_ICON, "missing": name}
 
 

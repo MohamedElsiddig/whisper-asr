@@ -22,6 +22,16 @@ MAX_SECONDS=300
 # transcribes first, then translates with the text model.
 TRANSLATE_TARGET=en
 
+# Which microphone a take records from (#62d): a PipeWire node.name, empty = the system default.
+# Settings → Recording → Microphone writes this line; a saved device that is unplugged falls back to the
+# default (the pill says which one for the first seconds). Example:
+# MIC_DEVICE=alsa_input.pci-0000_00_1f.3.analog-stereo
+MIC_DEVICE=
+
+# Put back what you had copied after a paste (#62f, on by default). Settings → Paste → Restore clipboard
+# writes this line. off = whatever was pasted stays on the clipboard.
+RESTORE_CLIPBOARD=on
+
 # Stop and transcribe by itself once you have spoken and then gone quiet. on/off.
 # SILENCE_SEC is how long the quiet has to last (0 = never stop by itself); SILENCE_RMS is the level
 # that counts as speech (0.01 is about -40 dBFS — lower it for a very quiet microphone, raise it for

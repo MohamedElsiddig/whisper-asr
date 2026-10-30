@@ -11,6 +11,7 @@ helpers, and that part skips with a printed reason when PyGObject is unavailable
 import array
 import importlib.machinery
 import importlib.util
+import inspect
 import io
 import json
 import os
@@ -50,6 +51,7 @@ SVG_SHAPES = {
     "listening": (RECORDING_BARS, 5, ["1.5"]),      # recording: bars knocked out of a filled square
     "transcribing": (None, 3, []),                  # busy: the filled square with three dots
     "translating": (RECORDING_BARS, 5, ["1.5"]),
+    "cleaning": (None, 3, []),                      # 58d: busy's tile plus the sparkle badge
     "error": (VOICE_BARS, 5, ["1.75"]),
     "offline": (VOICE_BARS, 5, ["1.25", "1.75"]),
 }
@@ -446,7 +448,7 @@ class LayoutTests(SandboxCase):
         self.assertEqual(fallback["name"], core.STOCK_TRAY_ICON)
 
     def test_every_tray_icon_is_the_approved_voice_bars_shape(self):
-        """55a: six symbolic SVGs, 18 × 18, currentColor only, the approved bar/dot geometry.
+        """55a: seven symbolic SVGs, 18 × 18, currentColor only, the approved bar/dot geometry.
 
         The path data is the design's, copied from `design/whisper-ui/mockups/p55-icons/bars/`, so a
         redraw by eye or a hardcoded colour (which would stop Plasma recolouring the icon) fails here.
@@ -496,9 +498,63 @@ class LayoutTests(SandboxCase):
             drawn = [e.get("d") for e in root.iter(f"{SVG_NS}path")
                      if e.get("d") and e.get("d").count("M") == marks]
             self.assertEqual(drawn, [bars], f"{state}: the bars are not the approved geometry")
-        # no orphan files: every SVG in the folder is one the tray can ask for
-        self.assertEqual({f"{name}.svg" for name in core.TRAY_ICONS.values()},
-                         {f for f in os.listdir(icons) if f.endswith(".svg")})
+        # no orphan files: every SVG in the folder is one the tray can ask for (a state, or its tinted panel pair)
+        expected = {f"{name}.svg" for name in core.TRAY_ICONS.values()}
+        expected |= {f"{core.tray_icon_name(state, scheme)}.svg"
+                     for state in core.TRAY_ICONS for scheme in core.TRAY_PANEL_COLOURS}
+        self.assertEqual(expected, {f for f in os.listdir(icons) if f.endswith(".svg")})
+
+    def test_the_panel_icon_pair_is_the_same_drawing_pre_tinted(self):
+        """L10 fix: Plasma does not recolour an SNI icon loaded from `IconThemePath` (it came out black on the
+        owner's dark panel), so each state also ships a light and a dark copy whose ink is explicit."""
+        icons = os.path.join(HERE, "icons")
+        for state, name in core.TRAY_ICONS.items():
+            source = ET.parse(os.path.join(icons, f"{name}.svg")).getroot()
+            for scheme, colour in core.TRAY_PANEL_COLOURS.items():
+                variant_name = core.tray_icon_name(state, scheme)
+                self.assertEqual(variant_name, f"{name[:-len('-symbolic')]}-panel-{scheme}")
+                variant = ET.parse(os.path.join(icons, f"{variant_name}.svg")).getroot()
+                self.assertEqual(variant.get("viewBox"), "0 0 18 18", variant_name)
+                variant_parents = {child: parent for parent in variant.iter() for child in parent}
+                # the same drawing: every path, rect and circle, attribute for attribute, but the colour
+                self.assertEqual(
+                    [(e.tag, {k: v for k, v in e.attrib.items() if k in ("d", "x", "y", "width",
+                                                                        "height", "rx", "cx", "cy", "r",
+                                                                        "mask", "opacity")})
+                     for e in source.iter()],
+                    [(e.tag, {k: v for k, v in e.attrib.items() if k in ("d", "x", "y", "width",
+                                                                        "height", "rx", "cx", "cy", "r",
+                                                                        "mask", "opacity")})
+                     for e in variant.iter()], variant_name)
+                inks = set()
+                for element in variant.iter():
+                    node, in_mask = element, False
+                    while node in variant_parents:
+                        node = variant_parents[node]
+                        if node.tag == f"{SVG_NS}mask":
+                            in_mask = True
+                            break
+                    if in_mask:
+                        continue                   # mask content is luminance (white/black), never painted ink
+                    for attr in ("fill", "stroke"):
+                        value = element.get(attr)
+                        if value not in (None, "none"):
+                            inks.add(value)
+                self.assertEqual(inks, {colour}, f"{variant_name}: the ink is not {colour}")
+                self.assertNotIn("currentColor", ET.tostring(variant, encoding="unicode"),
+                                 f"{variant_name}: a symbolic placeholder survived")
+        # the tray asks for the named pair, and falls back to the symbolic file when it was never installed
+        icons_dir = core.resolve_icons_dir(APP_FILE)
+        for scheme in core.TRAY_PANEL_COLOURS:
+            icon = core.tray_icon("idle", icons_dir, scheme)
+            self.assertTrue(icon["path"].endswith(f"-panel-{scheme}.svg"), icon)
+        empty = os.path.join(self.box.root, "icons-without-panels")
+        os.makedirs(empty, exist_ok=True)
+        shutil.copyfile(os.path.join(icons, "whisper-dictate-idle-symbolic.svg"),
+                        os.path.join(empty, "whisper-dictate-idle-symbolic.svg"))
+        old = core.tray_icon("idle", empty, "dark")
+        self.assertEqual(old["name"], "whisper-dictate-idle-symbolic",
+                         "an install from before the panel variants lost its icon")
 
     def test_installed_layout_app(self):
         """The real app file placed in a fake ~/.local/bin, core in ~/.local/share/whisper-dictate."""
@@ -647,6 +703,709 @@ class BubblePaletteTests(unittest.TestCase):
         self.assertEqual(core.human_duration(12.0), "12 s")
         self.assertEqual(core.human_duration(300), "5:00")
 
+
+# --------------------------------------------------------------------------- L10: #62 / #61b / 58c helpers
+class WriteConfigKeyTests(SandboxCase):
+    """`write_config_key`: the two platform keys the shared writer deliberately leaves alone."""
+
+    def test_writes_a_new_key_and_keeps_every_other_line(self):
+        config = core.Config(app_url="http://127.0.0.1:8010").validate()
+        config.save()
+        app = app_module()
+        app.write_config_key("MIC_DEVICE", "alsa_input.pci-0000_00_1f.3.analog-stereo")
+        with open(core.config_path(), encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("MIC_DEVICE=alsa_input.pci-0000_00_1f.3.analog-stereo\n", text)
+        self.assertIn("APP_URL=http://127.0.0.1:8010\n", text)
+        self.assertIn("#", text)                      # the header comments survive
+        self.assertEqual(stat.S_IMODE(os.stat(core.config_path()).st_mode), 0o600)
+        self.assertEqual(core.Config.load().mic_device,
+                         "alsa_input.pci-0000_00_1f.3.analog-stereo")
+
+    def test_replaces_in_place_and_drops_a_duplicate(self):
+        path = core.config_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("# c\nAPP_URL=http://127.0.0.1:8010\nRESTORE_CLIPBOARD=on\n"
+                         "RESTORE_CLIPBOARD=off\nMODEL=large-v3\n")
+        os.chmod(path, 0o600)
+        app = app_module()
+        app.write_config_key("RESTORE_CLIPBOARD", "off")
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+        self.assertEqual([line for line in lines if line.startswith("RESTORE_CLIPBOARD")],
+                         ["RESTORE_CLIPBOARD=off"], lines)
+        self.assertEqual(lines[1], "APP_URL=http://127.0.0.1:8010", "the order changed")
+        self.assertIn("MODEL=large-v3", lines)
+        self.assertEqual(core.Config.load().restore_clipboard, False)
+
+    def test_only_the_platform_keys_are_accepted(self):
+        app = app_module()
+        for key in ("APP_URL", "MODEL", "CLEANUP", "PATH"):
+            with self.assertRaises(ValueError, msg=key):
+                app.write_config_key(key, "x")
+        self.assertIn("MIC_DEVICE", core.PLATFORM_KEYS)
+        self.assertIn("RESTORE_CLIPBOARD", core.PLATFORM_KEYS)
+
+    def test_a_new_config_directory_is_private(self):
+        """`~/.config/whisper-asr` is created 0700, like `Config.save` does — the file next door is 0600."""
+        nested = os.path.join(self.box.root, "fresh", "whisper-asr", "dictate.conf")
+        app = app_module()
+        app.write_config_key("MIC_DEVICE", "alsa_input.x", nested)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(nested)).st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.stat(nested).st_mode), 0o600)
+        self.assertIn("MIC_DEVICE=alsa_input.x", open(nested, encoding="utf-8").read())
+
+    def test_the_shared_saved_file_keeps_its_exact_key_set(self):
+        """The Linux writer must not grow a platform key: the Mac suite checks this file byte for byte."""
+        config = core.Config(app_url="http://127.0.0.1:8100").validate()
+        config.save()
+        with open(core.config_path(), encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertNotIn("MIC_DEVICE", text)
+        self.assertNotIn("RESTORE_CLIPBOARD", text)
+
+
+class MicrophoneTests(SandboxCase):
+    """62d: the PipeWire source list and the words the Microphone row shows."""
+
+    DUMP = [
+        {"id": 0, "type": "PipeWire:Interface:Core", "info": {}},
+        {"id": 40, "type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"},
+         "metadata": [{"key": "default.configured.audio.source",
+                       "value": {"name": "bluez_input.E8_EE_CC_F0_67_FC"}},
+                      {"key": "default.audio.source",
+                       "value": {"name": "alsa_input.pci-0000_00_1f.3.analog-stereo"}}]},
+        {"id": 52, "type": "PipeWire:Interface:Node",
+         "info": {"props": {"media.class": "Audio/Source",
+                            "node.name": "alsa_input.pci-0000_00_1f.3.analog-stereo",
+                            "node.description": "Built-in Audio Analog Stereo"}}},
+        {"id": 53, "type": "PipeWire:Interface:Node",
+         "info": {"props": {"media.class": "Audio/Source", "node.name": "bluez_input.E8:EE:CC:F0:67:FC",
+                            "node.description": "Jabra Evolve2 65 Mono"}}},
+        {"id": 54, "type": "PipeWire:Interface:Node",
+         "info": {"props": {"media.class": "Audio/Source",
+                            "node.name": "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor",
+                            "node.description": "Monitor of Built-in Audio Analog Stereo"}}},
+        {"id": 55, "type": "PipeWire:Interface:Node",
+         "info": {"props": {"media.class": "Audio/Source/Virtual", "node.name": "virtual.mic"}}},
+    ]
+
+    def test_sources_are_capture_ports_default_first(self):
+        app = app_module()
+        rows = app.sources_from_pw_dump(self.DUMP)
+        self.assertEqual([row["name"] for row in rows],
+                         ["alsa_input.pci-0000_00_1f.3.analog-stereo", "bluez_input.E8:EE:CC:F0:67:FC"])
+        self.assertTrue(rows[0]["default"])
+        self.assertFalse(rows[1]["default"])
+        # the profile suffix is dropped, as the design's row draws it
+        self.assertEqual(rows[0]["label"], "Built-in Audio")
+        self.assertEqual(rows[1]["label"], "Jabra Evolve2 65")
+
+    def test_a_random_shape_is_an_empty_list_not_an_exception(self):
+        app = app_module()
+        for payload in (None, {}, [], [None, 1, "x"], [{"type": "PipeWire:Interface:Node"}]):
+            self.assertEqual(app.sources_from_pw_dump(payload), [], payload)
+
+    def test_the_configured_default_is_used_when_the_runtime_one_is_missing(self):
+        app = app_module()
+        payload = [dict(self.DUMP[1], metadata=[{"key": "default.configured.audio.source",
+                                                 "value": {"name": "bluez_input.E8:EE:CC:F0:67:FC"}}]),
+                   self.DUMP[2], self.DUMP[3]]
+        rows = app.sources_from_pw_dump(payload)
+        self.assertEqual(rows[0]["name"], "bluez_input.E8:EE:CC:F0:67:FC", rows)
+        self.assertTrue(rows[0]["default"])
+
+    def test_pipewire_sources_never_raises(self):
+        app = app_module()
+
+        class Done:
+            def __init__(self, code=0, out=b"[]"):
+                self.returncode, self.stdout = code, out
+
+        self.assertEqual(app.pipewire_sources(runner=lambda *a, **k: Done(out=b"[]")), [])
+
+        def boom(*_a, **_k):
+            raise FileNotFoundError("pw-dump")
+
+        self.assertEqual(app.pipewire_sources(runner=boom), [])
+        self.assertEqual(app.pipewire_sources(runner=lambda *a, **k: Done(code=1)), [])
+        self.assertEqual(app.pipewire_sources(runner=lambda *a, **k: Done(out=b"not json")), [])
+
+    def test_the_take_engine_gets_the_resolved_device_only(self):
+        """`_new_engine` swaps `MIC_DEVICE` for this take without touching the app's own config."""
+        app = app_module()
+        config = core.Config(app_url="http://127.0.0.1:8010", mic_device="bluez_input.gone").validate()
+        host = SimpleNamespace(config=config, keeper=core.ClipboardKeeper(), _log=lambda m: None,
+                               _notify=lambda *a, **k: None, _clipboard_set=lambda text: True)
+        engine = app.DictateApp._new_engine(host, "dictate", mic_device="")
+        self.assertEqual(engine.config.mic_device, "", "the take still pointed at the dead node")
+        self.assertEqual(config.mic_device, "bluez_input.gone", "the saved mic was overwritten")
+        self.assertEqual(engine.config.app_url, config.app_url, "the rest of the config was lost")
+        self.assertIsNot(engine.config, config)
+        same = app.DictateApp._new_engine(host, "dictate")
+        self.assertIs(same.config, config, "a take with no override must keep the app's own config")
+
+    def test_rows_labels_hints_and_the_pill_notice(self):
+        app = app_module()
+        sources = app.sources_from_pw_dump(self.DUMP)
+        built_in = "alsa_input.pci-0000_00_1f.3.analog-stereo"
+        gone = "bluez_input.E8:EE:CC:F0:67:FC"
+        self.assertEqual(app.mic_menu_items("", sources)[0], ("", "System default (Built-in Audio)"))
+        self.assertEqual(app.mic_label("", sources), "System default (Built-in Audio)")
+        self.assertEqual(app.mic_label(built_in, sources), "Built-in Audio")
+        self.assertEqual(app.mic_label("alsa_input.unplugged", sources), "Saved mic · not connected")
+        self.assertIn("Unplugged?", app.mic_hint("", sources))
+        self.assertEqual(app.mic_hint(built_in, sources), "The take records from this device.")
+        self.assertIn("isn't connected", app.mic_hint("alsa_input.unplugged", sources))
+        self.assertIn("system default", app.mic_hint("alsa_input.unplugged", sources))
+        # W1: an empty list is no evidence (no pw-dump, a headless start) — `resolve_mic_target` keeps the device,
+        # so the hint must not claim it is gone either
+        self.assertNotIn("isn't connected", app.mic_hint(gone, []))
+        self.assertEqual(app.mic_hint(gone, []), "The take records from this device unless it's unplugged.")
+        # the pill says which mic a fallback really used, and says nothing when the saved one is there
+        self.assertEqual(app.mic_notice(gone, [sources[0]]), "Using Built-in Audio")
+        self.assertEqual(app.mic_notice(built_in, sources), "")
+        self.assertEqual(app.mic_notice("", sources), "")
+        # …and the take itself really records from the default: a dead node is never handed to pw-record
+        self.assertEqual(app.resolve_mic_target(gone, [sources[0]]),
+                         ("", "Using Built-in Audio"))
+        self.assertEqual(app.resolve_mic_target(built_in, sources), (built_in, ""))
+        self.assertEqual(app.resolve_mic_target("", sources), ("", ""))
+        # an unknown list (no pw-dump yet, a headless start) is not evidence against the saved device
+        self.assertEqual(app.resolve_mic_target(gone, []), (gone, ""))
+        # W3: the take after a mid-take failure drops `--target` and says which default it really uses
+        self.assertEqual(app.take_mic_target(gone, [sources[0]]), ("", "Using Built-in Audio"))
+        self.assertEqual(app.take_mic_target(gone, [], fallback=True),
+                         ("", "Using the system default"))
+        self.assertEqual(app.take_mic_target(gone, [], fallback=False), (gone, ""))
+        model = app.pill_model("listening", mic_notice="Using Built-in Audio")
+        self.assertEqual((model.line1, model.line2), ("00:00", "Using Built-in Audio"))
+        # the quiet count wins once the auto-stop is counting: it is the live information there
+        model = app.pill_model("listening", mic_notice="Using Built-in Audio", quiet=1.5)
+        self.assertIn("quiet 1.5 s", model.line2)
+
+    def test_a_mid_take_mic_failure_is_retried_once_from_the_default(self):
+        """W3: the 60 s source watch can miss an unplugged headset, so the take degrades to the default.
+
+        Only once per press, only for a take that really used the saved node, and never for a tap or an answer
+        the app itself dropped — those are the take's own outcome.
+        """
+        app = app_module()
+
+        def host(target="bluez_input.gone", retried=False):
+            fake = SimpleNamespace(_mic_retried=retried, _take_target=target, last_mode="dictate",
+                                   start_calls=[], mic_reads=0, _log=lambda message: None)
+            fake._watch_mics = lambda: setattr(fake, "mic_reads", fake.mic_reads + 1) or True
+            fake.start_take = lambda mode, fallback_mic=False: fake.start_calls.append((mode, fallback_mic))
+            return fake
+
+        recorder_failed = core.Result("recorder-failed", core.EXIT_RECORDING,
+                                      "pw-record didn't start: no node")
+        quiet = host()
+        self.assertTrue(app.DictateApp._retry_take_without_mic(quiet, recorder_failed,
+                                                               take_mode="translate"))
+        self.assertEqual(quiet.start_calls, [("translate", True)],
+                         "the take was not restarted with its own mode and no target")
+        self.assertEqual(quiet.mic_reads, 1, "the source list was not refreshed after the failure")
+        self.assertTrue(quiet._mic_retried)
+        self.assertFalse(app.DictateApp._retry_take_without_mic(quiet, recorder_failed),
+                         "a second failure retried the take again")
+
+        heard_nothing = core.Result("nothing-heard", core.EXIT_NOTHING, "Nothing was transcribed.",
+                                    duration=4.2)
+        self.assertTrue(app.DictateApp._retry_take_without_mic(host(), heard_nothing))
+        # a take that did start (a mid-take failure) retries in the mode it recorded as well
+        started = host()
+        started.last_mode = "translate"
+        self.assertTrue(app.DictateApp._retry_take_without_mic(started, heard_nothing))
+        self.assertEqual(started.start_calls, [("translate", True)])
+        # a tap too short to speak into, and an empty answer from the app, are never a microphone problem
+        self.assertFalse(app.DictateApp._retry_take_without_mic(
+            host(), core.Result("nothing-heard", core.EXIT_NOTHING, "too short", duration=0.4)))
+        self.assertFalse(app.DictateApp._retry_take_without_mic(
+            host(), core.Result("nothing-heard", core.EXIT_NOTHING, "empty", duration=6.0,
+                                post=core.PostResult(status="empty", text="", code=200))))
+        # nothing to fall back from: the take already recorded from the system default
+        self.assertFalse(app.DictateApp._retry_take_without_mic(host(target=""), recorder_failed))
+        # …and no other outcome is re-recorded
+        self.assertFalse(app.DictateApp._retry_take_without_mic(
+            host(), core.Result("app-unreachable", core.EXIT_APP, "Can't reach the app")))
+
+    def test_apply_result_hands_the_failed_starts_mode_to_the_retry(self):
+        """A failed start never reached `last_mode`, so `start_take` passes its own mode along."""
+        app = app_module()
+        called = []
+
+        def retry(result, mode=None):
+            called.append((result, mode))
+            return True
+
+        host = SimpleNamespace(_retry_take_without_mic=retry)
+        failed = core.Result("recorder-failed", core.EXIT_RECORDING, "pw-record didn't start")
+        app.DictateApp._apply_result(host, failed, take_mode="translate")
+        self.assertEqual(called, [(failed, "translate")])
+
+
+class CleanupPageTests(unittest.TestCase):
+    """58c: the page's words, and what Off dims."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import gi                                    # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("PyGObject is not installed — these helpers live in the GTK module")
+        cls.app = app_module()
+
+    def test_the_chip_follows_mode_and_style(self):
+        app = self.app
+        config = SimpleNamespace(cleanup="off", cleanup_style="light")
+        self.assertEqual(app.cleanup_chip(config), "Clean up · Off")
+        config.cleanup = "on"
+        self.assertEqual(app.cleanup_chip(config), "Clean up · Light")
+        config.cleanup, config.cleanup_style = "translate-only", "formal"
+        self.assertEqual(app.cleanup_chip(config), "Clean up · Translate · Formal")
+        config.cleanup, config.cleanup_style = "nonsense", "nonsense"
+        self.assertEqual(app.cleanup_chip(config), "Clean up · Off")
+
+    def test_style_hint_and_example_are_the_design_copy(self):
+        app = self.app
+        self.assertEqual(app.cleanup_style_text("light")[0],
+                         "Punctuation and capitals; removes um, uh and stutters. No rewording.")
+        self.assertIn("We meet Wednesday", app.cleanup_style_text("standard")[1])
+        self.assertIn("polished formal tone", app.cleanup_style_text("formal")[0])
+        self.assertEqual(app.cleanup_style_text("nonsense"), app.cleanup_style_text("light"))
+        self.assertEqual(app.cleanup_slow_label(15), "Paste the text as spoken after 15 s.")
+
+    def test_the_sheet_carries_the_switch_and_error_pairs(self):
+        """Defect 3: Breeze's pale-blue ON switch is 2.06:1; the design's red pair is scheme-aware too."""
+        app = self.app
+        for dark in (False, True):
+            sheet = app.style_css(dark)
+            self.assertNotIn("__WD_", sheet)
+            on = app.SWITCH_COLOURS["dark" if dark else "light"]
+            self.assertIn(f"switch.wd-switch:checked {{ background-color: {on['on']}; }}", sheet)
+        def rgb(value):
+            value = value.lstrip("#")
+            return tuple(int(value[i:i + 2], 16) / 255 for i in (0, 2, 4))
+        for scheme, pair in app.SWITCH_COLOURS.items():
+            # the knob must be visible on the track (≥ 3:1 is the UI-component floor; this pair is well above)
+            self.assertGreaterEqual(core.contrast_ratio(rgb(pair["knob"]), rgb(pair["on"])), 4.5, scheme)
+        for scheme, colour in app.ERROR_COLOURS.items():
+            base = "#eff0f1" if scheme == "light" else "#2e3440"
+            self.assertGreaterEqual(core.contrast_ratio(rgb(colour), rgb(base)), 4.5, scheme)
+
+    def test_the_stop_glyph_cannot_be_recoloured_by_the_theme(self):
+        """W6 guard, not a bug fix: the ■ measured white in both themes at HEAD (the application provider's
+        priority already beat Breeze's `button.flat { color: … }`). The sheet keeps the element + class selector
+        and the named child label so specificity cannot regress; the colour itself is measured on a real window
+        in the Broadway `pill_hover_and_offer` check."""
+        app = self.app
+        sheet = app.style_css(False)
+        self.assertIn("button.pill-stop {", sheet)
+        self.assertIn("color: #ffffff;", sheet.split("button.pill-stop {")[1].split("}")[0])
+        self.assertIn("button.pill-stop label { color: #ffffff; }", sheet)
+        self.assertNotIn("\n.pill-stop {", sheet)
+
+
+class TextModelPickerTests(unittest.TestCase):
+    """#61b: the grouped menu, the put bodies and the one status line."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import gi                                    # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("PyGObject is not installed — these helpers live in the GTK module")
+        cls.app = app_module()
+
+    STATE = {
+        "source": "lmstudio", "model": "gemma-4-26b-a4b-qat", "base_url": "http://127.0.0.1:1234/v1",
+        "ready": True, "sources": ["lmstudio", "ollama", "builtin", "cloud"],
+        "builtin": {"available": True, "supported": True, "models": [
+            {"key": "3.5-2b", "label": "Qwen3.5 2B", "installed": True},
+            {"key": "3.8-9b", "label": "Qwen3.8 9B", "installed": False}]},
+    }
+    LISTS = {
+        "lmstudio": {"source": "lmstudio", "running": True, "available": True,
+                     "base_url": "http://127.0.0.1:1234/v1",
+                     "models": [{"id": "gemma-4-26b-a4b-qat", "loaded": True,
+                                 "context_tokens": 131072, "size_bytes": 16750372454},
+                                {"id": "lfm3-1.7b", "loaded": False,
+                                 "context_tokens": 32768, "size_bytes": 1288490189}]},
+    }
+
+    def test_the_rows_are_grouped_by_source_with_the_saved_one_ticked(self):
+        rows = self.app.text_model_rows(self.STATE, self.LISTS, saved=self.STATE)
+        titles = [row.get("title") for row in rows]
+        self.assertIn("LM Studio · 127.0.0.1:1234", titles)
+        self.assertIn("Built-in · on the worker", titles)
+        self.assertIn("Cloud", titles)
+        self.assertIn("Refresh List", titles)
+        self.assertIn("More Options in Wording…", titles)
+        ticked = [row for row in rows if row.get("checked")]
+        self.assertEqual(len(ticked), 1)
+        self.assertEqual(ticked[0]["title"], "gemma-4-26b-a4b-qat")
+        self.assertEqual(ticked[0]["hint"], "loaded · 15.6 GB · 128K")
+        # a Built-in row that was never downloaded stays visible, disabled, with its reason
+        not_downloaded = [row for row in rows if row.get("title") == "Qwen3.8 9B"][0]
+        self.assertFalse(not_downloaded["enabled"])
+        self.assertEqual(not_downloaded["hint"], "not downloaded")
+        # cloud is never selectable (D3)
+        for row in rows:
+            self.assertNotEqual((row.get("pick") or {}).get("source"), "cloud")
+
+    def test_sources_that_did_not_answer_say_so(self):
+        rows = self.app.text_model_rows(
+            self.STATE, {"lmstudio": {"source": "lmstudio", "running": False,
+                                      "detail": "No answer from 127.0.0.1:1234 — is the local server on?",
+                                      "models": []}})
+        titles = [row.get("title") for row in rows]
+        self.assertIn("LM Studio · not running", titles)
+        # the Built-in list is the worker's own block in the state — it never needs a probe
+        self.assertIn("Built-in · on the worker", titles)
+        self.assertIn("Qwen3.5 2B", titles)
+        # Ollama that never answered is not offered at all unless it is the saved source
+        self.assertFalse([title for title in titles if str(title or "").startswith("Ollama")], titles)
+        saved_ollama = dict(self.STATE, source="ollama", model="llama3.2:3b")
+        titles = [row.get("title") for row in
+                  self.app.text_model_rows(saved_ollama, {"ollama": {"running": False,
+                                                                   "detail": "No answer"}},
+                                           saved=saved_ollama)]
+        self.assertIn("Ollama · not running", titles)
+        # …and it is listed when it answered
+        titles = [row.get("title") for row in
+                  self.app.text_model_rows(self.STATE, {"ollama": {
+                      "running": True, "base_url": "http://127.0.0.1:11434/v1",
+                      "models": [{"id": "llama3.2:3b", "context_tokens": 131072}]}})]
+        self.assertIn("Ollama · 127.0.0.1:11434", titles)
+        self.assertIn("llama3.2:3b", titles)
+
+    def test_the_action_rows_stay_usable(self):
+        """C1: an action row is always usable — the popover used to default it disabled, so Refresh was dead."""
+        rows = self.app.text_model_rows(self.STATE, self.LISTS, saved=self.STATE)
+        actions = {row["action"]: row for row in rows if row.get("kind") == "action"}
+        self.assertEqual(sorted(actions), ["refresh", "wording"])
+        for action, row in actions.items():
+            self.assertTrue(row.get("enabled"), f"{action} is dimmed; `refresh=1` would be unreachable")
+        # a model row is dimmed only by its own `enabled: False` (a Built-in model that is not downloaded),
+        # and the Cloud note, which is text rather than a pick
+        disabled = sorted(row.get("title") for row in rows
+                          if row.get("kind") == "item" and row.get("enabled") is False)
+        self.assertEqual(disabled, ["Cloud isn't used for dictation — pick a local model.", "Qwen3.8 9B"])
+
+    def test_the_put_body_per_source_and_never_cloud(self):
+        app = self.app
+        self.assertEqual(app.text_model_put_body({"source": "lmstudio", "model": "m"}),
+                         {"source": "lmstudio", "model": "m"})
+        self.assertEqual(app.text_model_put_body({"source": "ollama", "model": "llama3.2:3b"}),
+                         {"source": "ollama", "model": "llama3.2:3b"})
+        self.assertEqual(app.text_model_put_body({"source": "builtin", "model": "3.5-2b"}),
+                         {"source": "builtin", "builtin_model": "3.5-2b"})
+        self.assertIsNone(app.text_model_put_body({"source": "cloud", "model": "gpt-4o-mini"}))
+        self.assertIsNone(app.text_model_put_body(None))
+        self.assertIsNone(app.text_model_put_body({"source": "lmstudio", "model": ""}))
+
+    def test_the_closed_button_and_the_status_line(self):
+        app = self.app
+        self.assertEqual(app.text_model_label(self.STATE), "gemma-4-26b-a4b-qat")
+        self.assertEqual(app.text_model_label({"source": "builtin", "model": "Qwen3.5 2B"}),
+                         "Qwen3.5 2B · Built-in")
+        self.assertEqual(app.text_model_label(None), "Choose a model…")
+        self.assertEqual(app.text_model_line(self.STATE), "● gemma-4-26b-a4b-qat · LM Studio")
+        self.assertIn("128K context",
+                      app.text_model_line(dict(self.STATE, context_tokens=131072)))
+        self.assertEqual(app.text_model_line({"state": "no-model"}),
+                         "⚠ No text model yet — takes are pasted as spoken.")
+        self.assertEqual(app.text_model_line({"source": "cloud"}),
+                         "⚠ Cloud isn't used for dictation — pick a local model.")
+        self.assertIn("Can't reach", app.text_model_line({"state": "unknown"}))
+        self.assertIn("Changes when you press Apply",
+                      app.text_model_line(self.STATE, pending={"source": "lmstudio", "model": "lfm3-1.7b"}))
+        self.assertEqual(app.text_model_line(self.STATE, notice="✓ Saved — x."), "✓ Saved — x.")
+
+    def test_the_menu_cache_and_refresh(self):
+        app = self.app
+        self.assertFalse(app.text_model_cache_hit(0.0, False, 100.0), "an unfetched menu is a cache hit")
+        self.assertFalse(app.text_model_cache_hit(90.0, False, 100.0), "no lists, no hit")
+        self.assertTrue(app.text_model_cache_hit(90.0, True, 100.0))
+        self.assertFalse(app.text_model_cache_hit(90.0, True, 200.0), "a minute old is stale")
+        # `Refresh List` must always reach the app, never the cache
+        self.assertFalse(app.text_model_cache_hit(99.5, True, 100.0, refresh=True))
+
+    def test_sizes_and_contexts(self):
+        app = self.app
+        self.assertEqual(app.format_size(16750372454), "15.6 GB")
+        self.assertEqual(app.format_size(None), "")
+        self.assertEqual(app.format_size(0), "")
+        self.assertEqual(app.format_context(131072), "128K")
+        self.assertEqual(app.format_context(None), "")
+        self.assertEqual(app.model_row_hint({"loaded": False, "size_bytes": None,
+                                            "context_tokens": None}), "")
+
+
+class TrayMenuTests(unittest.TestCase):
+    """62a: every item's words and visibility for a state, with no GTK tray involved."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import gi                                    # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("PyGObject is not installed — these helpers live in the GTK module")
+        cls.app = app_module()
+
+    def model(self, state, **kwargs):
+        kwargs.setdefault("app_url", "http://127.0.0.1:9000")
+        return self.app.tray_menu_items(state, **kwargs)
+
+    def test_idle_has_the_mac_order(self):
+        model = self.model("idle", has_last_text=True)
+        self.assertEqual(model["header"], "Whisper Dictate · Idle")
+        self.assertEqual(model["start"], "Start Dictation")
+        self.assertTrue(model["start_enabled"])
+        self.assertFalse(model["cancel_visible"])
+        self.assertFalse(model["paste_spoken_visible"])
+        self.assertEqual(model["translate"], "Translate into English")
+        self.assertTrue(model["last_visible"])
+        self.assertFalse(model["retry_visible"])
+        self.assertTrue(model["mode_visible"])
+        self.assertTrue(model["mode_toggle"])
+        self.assertFalse(model["mode_hold"])
+        self.assertIn("Dictation key:", model["mode_key"])
+
+    def test_the_menu_never_carries_the_transcript(self):
+        """W5: the dbusmenu is readable by every process in the session — the row is a plain label."""
+        model = self.model("idle", has_last_text=True)
+        self.assertNotIn("quote", model, "the tray menu carries the transcript again")
+        self.assertFalse([value for value in model.values()
+                          if isinstance(value, str) and "Thursday" in value], "a transcript is in the menu")
+
+    def test_listening_offers_stop_and_cancel(self):
+        model = self.model("listening", can_retry=True, has_last_text=True)
+        self.assertEqual(model["header"], "Whisper Dictate · Listening 00:00")
+        self.assertEqual(model["start"], "Stop and Transcribe")
+        self.assertTrue(model["cancel_visible"])
+        self.assertEqual(model["cancel"], "Cancel")
+        self.assertFalse(model["translate_enabled"])       # one take at a time
+        self.assertFalse(model["retry_visible"])           # never during a live take
+
+    def test_busy_states_grey_start_and_only_cleaning_offers_paste_as_spoken(self):
+        for state, word in (("transcribing", "Transcribing…"), ("limit-reached", "Transcribing…"),
+                            ("cleaning-up", "Cleaning up…")):
+            model = self.model(state)
+            self.assertEqual(model["start"], word, state)
+            self.assertFalse(model["start_enabled"], state)
+            self.assertFalse(model["cancel_visible"], state)
+            self.assertEqual(model["paste_spoken_visible"], state == "cleaning-up", state)
+        # a Retry clean-up only copies: `Paste as Spoken` would be a no-op, so it is not offered
+        self.assertFalse(self.model("cleaning-up", cleanup_retry=True)["paste_spoken_visible"])
+
+    def test_offline_swaps_the_header_and_hides_the_mode(self):
+        model = self.model("idle", reachable=False, has_last_text=False)
+        self.assertEqual(model["header"], "Can't reach the app")
+        self.assertTrue(model["subheader_visible"])
+        self.assertEqual(model["subheader"], "127.0.0.1:9000 — is Whisper ASR running?")
+        self.assertTrue(model["try_again"])
+        self.assertFalse(model["start_enabled"])
+        self.assertFalse(model["translate_enabled"])
+        self.assertFalse(model["mode_visible"])
+        self.assertTrue(model["mode_enabled"] is False)
+
+    def test_a_retryable_failure_offers_retry_last_take(self):
+        model = self.model("wrong-password", can_retry=True)
+        self.assertEqual(model["header"], "Whisper Dictate · Wrong password")
+        self.assertTrue(model["retry_visible"])
+        model = self.model("wrong-password", can_retry=False)
+        self.assertFalse(model["retry_visible"])
+
+    def test_the_mode_radios_follow_the_file_and_grey_while_applying(self):
+        model = self.model("idle", mode="hold")
+        self.assertTrue(model["mode_hold"])
+        self.assertFalse(model["mode_toggle"])
+        model = self.model("idle", mode="toggle", mode_busy=True)
+        self.assertFalse(model["mode_enabled"])
+        self.assertEqual(self.app.tray_mode_name("hold"), "Hold to Talk")
+        self.assertEqual(self.app.tray_mode_name("toggle"), "Press to Start and Stop")
+
+
+class AutostartTests(SandboxCase):
+    """62e: the autostart file is the truth; the row says why it cannot be switched."""
+
+    def test_the_file_under_the_config_home(self):
+        app = app_module()
+        path = app.autostart_path()
+        self.assertEqual(path, os.path.join(os.environ["XDG_CONFIG_HOME"], "autostart",
+                                           "whisper-dictate.desktop"))
+        self.assertFalse(app.autostart_enabled())
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "w").close()
+        self.assertTrue(app.autostart_enabled())
+        self.assertEqual(app.autostart_path({"XDG_CONFIG_HOME": "/tmp/x"}),
+                         "/tmp/x/autostart/whisper-dictate.desktop")
+
+    def test_the_row_needs_the_console_install(self):
+        app = app_module()
+        self.assertIn("Install Whisper Dictate from the console first",
+                      app.launch_at_login_row(False, False)[0])
+        self.assertFalse(app.launch_at_login_row(False, False)[2])
+        hint, tooltip, sensitive = app.launch_at_login_row(True, True)
+        self.assertTrue(sensitive)
+        self.assertIn("system tray", hint)
+        self.assertIn("autostart", tooltip)
+
+
+class RetryOfferTests(unittest.TestCase):
+    """62b B2: the pill's offer, its Retry and its ×."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import gi                                    # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("PyGObject is not installed — these helpers live in the GTK module")
+        cls.app = app_module()
+
+    def host(self, *, can_retry=True, state="wrong-password"):
+        calls = []
+
+        class Host:
+            def __init__(self):
+                self.state = state
+                self._retry_offer = False
+                self.engine = SimpleNamespace(can_retry=can_retry)
+                self._hide_at = 0.0
+                self._hide_total = 0.0
+                self._pinned = False
+                self.shown = 0
+                self.tray = 0
+
+            def _show_pill(self):
+                self.shown += 1
+
+            def _pill_visible(self):
+                return True
+
+            def _arm_hide(self, seconds):
+                calls.append(("hide", seconds))
+
+            def _refresh_tray(self):
+                self.tray += 1
+
+            def _log(self, _message):
+                pass
+
+            def retry_take(self, mode=None):
+                calls.append(("retry", mode))
+
+            def _settle_result(self):
+                calls.append(("settle", None))
+                self.state = "idle"
+                self._retry_offer = False
+
+            def collapse_pill(self):
+                self.collapsed = True
+                self._settle_result()
+
+            def _notify(self, body, timeout_ms=3000, **_kw):
+                pass
+
+        return Host(), calls
+
+    def test_the_offer_state_and_its_pill(self):
+        app = self.app
+        host, calls = self.host()
+        self.assertTrue(app.DictateApp.show_retry_offer(host))
+        self.assertEqual(host.state, "retry-offer")
+        self.assertTrue(host._retry_offer)
+        self.assertIn(("hide", app.PASTE_HIDE), calls)
+        model = app.retry_offer_pill()
+        self.assertEqual((model.line1, model.line2, model.action), ("Settings changed",
+                                                                   "Retry the last take?", "Retry"))
+        self.assertTrue(model.offer)
+        self.assertEqual(model.drain, app.PASTE_HIDE)
+        self.assertIn("new settings", model.tooltip)
+
+    def test_without_a_pill_the_tray_is_the_offer(self):
+        """`--no-pill`: there is no window to put the offer on, so it goes back to rest and says where to click."""
+        host, calls = self.host()
+        host._pill_visible = lambda: False
+        notes = []
+        host._notify = lambda body, timeout_ms=3000, **_kw: notes.append(body)
+        self.assertFalse(self.app.DictateApp.show_retry_offer(host))
+        self.assertIn(("settle", None), calls)
+        self.assertTrue(any("Retry Last Take" in note for note in notes), notes)
+
+    def test_no_offer_without_a_retryable_take(self):
+        app = self.app
+        host, _calls = self.host(can_retry=False)
+        self.assertFalse(app.DictateApp.show_retry_offer(host))
+        self.assertEqual(host.state, "wrong-password")
+        host, _calls = self.host(state="listening")
+        self.assertFalse(app.DictateApp.show_retry_offer(host))
+
+    def test_retry_and_dismiss(self):
+        app = self.app
+        host, calls = self.host()
+        app.DictateApp.show_retry_offer(host)
+        app.DictateApp.retry_offer_now(host)
+        self.assertIn(("retry", None), calls)
+        self.assertFalse(host._retry_offer)
+        host, calls = self.host()
+        app.DictateApp.show_retry_offer(host)
+        app.DictateApp.dismiss_retry_offer(host)
+        self.assertTrue(host.collapsed, "the × left the offer pill on screen")
+        self.assertEqual(host.state, "idle")
+
+    def test_apply_config_offers_it(self):
+        """`apply_config` is the one place an Apply reaches the app: it must raise the offer when the take qualifies."""
+        offered = []
+        host = SimpleNamespace(
+            config=SimpleNamespace(app_url="http://127.0.0.1:8010", paste_portal="auto", exists=True),
+            state="wrong-password", pill=None, paste=None, _paste_worker=None, engine=None,
+            _refresh_tray=lambda: None,
+            show_retry_offer=lambda: offered.append(True) or True,
+            show_idle_bubble=lambda: False, hide_pill=lambda: None, _paste_rearm=lambda: None,
+            _log=lambda _message: None)
+        host.engine = SimpleNamespace(retry_offer=lambda config: True)
+        self.app.DictateApp.apply_config(host, host.config)
+        self.assertEqual(offered, [True], "Apply did not offer the retry")
+        offered.clear()
+        host.engine = SimpleNamespace(retry_offer=lambda config: False)
+        self.app.DictateApp.apply_config(host, host.config)
+        self.assertEqual(offered, [], "an offer was raised for a take that cannot be retried")
+
+    def test_a_settled_offer_drops_the_flag(self):
+        """The pill's dwell ends (or × is pressed): the app is at rest and no offer is left behind."""
+        host, _calls = self.host()
+        self.app.DictateApp.show_retry_offer(host)
+        self.assertTrue(host._retry_offer)
+        self.app.DictateApp._settle_result(host)
+        self.assertEqual(host.state, "idle")
+        self.assertFalse(host._retry_offer)
+
+    def test_the_pill_actions_reach_the_app(self):
+        """The × cancels and the offer's Retry retries (the widgets themselves are checked on Broadway)."""
+        calls = []
+        host = SimpleNamespace(cancel_take=lambda: calls.append("cancel"))
+        self.app.DictateApp.pill_cancel(host)
+        self.assertEqual(calls, ["cancel"])
+        self.assertTrue(self.app.pill_model("listening", elapsed=3).cancel,
+                        "a listening pill offers no ×")
+        self.assertFalse(self.app.pill_model("transcribing").cancel)
+        self.assertFalse(self.app.pill_model("done-pasted", text="x").cancel)
+        self.assertTrue(self.app.retry_offer_pill().offer)
+        self.assertFalse(self.app.pill_model("done-pasted", text="x").offer)
+
+    def test_cancelling_a_take_that_already_ended_is_silent(self):
+        """The × is drawn from the last frame: a take can end between the click and the handler."""
+        notified, logged = [], []
+        host = SimpleNamespace(state="done-pasted", engine=None,
+                               _log=logged.append, _notify=lambda *a, **k: notified.append(a))
+        self.app.DictateApp.cancel_take(host)
+        self.assertEqual(notified, [], "a stale × raised a 'Nothing to cancel' popup")
+        self.assertEqual(logged, ["nothing to cancel"])
 
 # --------------------------------------------------------------------------- silence auto-stop
 class SilenceTests(unittest.TestCase):
@@ -1323,6 +2082,10 @@ class FakePill:
         self.mapped = False
         self.screen_gone = False
 
+    def reset_hover(self):
+        """W4: the real window drops its hover state when it goes away; this records that it was asked."""
+        self.hover_resets = getattr(self, "hover_resets", 0) + 1
+
     def get_visible(self):
         return self.mode not in (None, "hidden")
 
@@ -1947,6 +2710,7 @@ class AppModuleTests(unittest.TestCase):
             ("transcribing", "dictate", "transcribing"),
             ("limit-reached", "dictate", "transcribing"),
             ("paste-waiting", "dictate", "transcribing"),
+            ("cleaning-up", "dictate", "cleaning"),
             ("wrong-password", "dictate", "error"),
             ("translate-failed", "dictate", "error"),
             ("app-unreachable", "dictate", "offline"),
@@ -2146,20 +2910,20 @@ class AppModuleTests(unittest.TestCase):
         self.assertEqual(pill.timer, "00:12")
         self.assertEqual(len(pill.levels), 5)
 
-    def test_take_mode_follows_the_tray_translate_item(self):
+    def test_take_mode_is_always_dictate_and_translate_is_its_own_action(self):
+        """62a: `Translate into <target>` became an action (like the Mac's menu), so the idle key and the bubble
+        dictate; the translate path starts with `"translate"` from the key, the menu item or `--translate`."""
         app = self.app
-
-        class Item:
-            def __init__(self, active):
-                self.active = active
-
-            def get_active(self):
-                return self.active
-
-        for active, expected in ((True, "translate"), (False, "dictate")):
-            host = SimpleNamespace(_menu_items={"translate": Item(active)})
-            self.assertEqual(app.DictateApp._take_mode(host), expected)
-        self.assertEqual(app.DictateApp._take_mode(SimpleNamespace(_menu_items={})), "dictate")
+        host = SimpleNamespace(_menu_items={})
+        self.assertEqual(app.DictateApp._take_mode(host), "dictate")
+        source = inspect.getsource(app.DictateApp._tray_translate)
+        self.assertIn('self._toggle("translate")', source)
+        self.assertIn('self._toggle("translate")',
+                      inspect.getsource(app.DictateApp._dispatch))
+        # the old check item is gone: no CheckMenuItem anywhere in the tray build
+        tray = inspect.getsource(app.DictateApp._build_tray)
+        self.assertNotIn("CheckMenuItem", tray)
+        self.assertNotIn("_on_translate_toggled", inspect.getsource(app.DictateApp._build_tray))
 
     def test_idle_bubble_maps_expands_and_collapses_back(self):
         app = self.app
@@ -2777,7 +3541,7 @@ class AppModuleTests(unittest.TestCase):
         loader = inspect.getsource(app.DictateApp._load_css)
         self.assertIn("notify::gtk-application-prefer-dark-theme", loader)
         self.assertIn("notify::gtk-theme-name", loader)       # a "…-Dark" name flips it too
-        self.assertIn("style_css(self._dark_theme())", inspect.getsource(app.DictateApp._reload_css))
+        self.assertIn("style_css(self._dark)", inspect.getsource(app.DictateApp._reload_css))
         dark_theme = inspect.getsource(app.DictateApp._dark_theme)
         self.assertIn("gtk-application-prefer-dark-theme", dark_theme)
         self.assertIn("status_scheme(", dark_theme)           # the resolved background decides too
@@ -4197,6 +4961,40 @@ class PasteAppTests(unittest.TestCase):
         self.pump()
         self.assertEqual([label for label, _j, _c in app._paste_worker.jobs], ["open"])
 
+    def test_a_by_hand_start_announces_the_consent_dialog(self):
+        """L10 defect 4: KDE ties the paste grant to how the app was launched, so a hand-run app can be asked
+        again. It must not sit silently on `Waiting for permission…`: the log names the launch identity and a
+        notification says where the dialog is."""
+        app = self.make_app(state="idle")
+        self.kde_wayland()
+        app.no_pill = False                        # a pill is the thing that would look stuck
+        app._show_paste_waiting = lambda: None     # no window in this suite; the notify is what is checked
+        notes = []
+        app._notify = lambda body, timeout_ms=3000, **_kw: notes.append(body)
+        for key in ("INVOCATION_ID", "JOURNAL_STREAM"):
+            os.environ.pop(key, None)
+        try:
+            self.assertTrue(app._paste_open_async("app start"))
+        finally:
+            app._paste_busy = False
+        self.assertEqual(self.app.launch_identity(), "session")
+        self.assertTrue(any("KDE dialog" in note for note in notes), notes)
+        with open(core.log_path(), encoding="utf-8") as handle:
+            self.assertIn("launched by session", handle.read())
+        # the autostart unit is the identity KDE remembers: no extra notification there
+        notes.clear()
+        os.environ["INVOCATION_ID"] = "abc123"
+        app._paste_busy = False
+        try:
+            app._paste_open_async("app start")
+            self.assertEqual(self.app.launch_identity(), "unit")
+        finally:
+            os.environ.pop("INVOCATION_ID", None)
+            app._paste_busy = False
+        self.assertEqual(notes, [], "the unit's own start must not nag")
+        self.assertEqual(self.app.launch_identity({"JOURNAL_STREAM": "8:x"}), "unit")
+        self.assertEqual(self.app.launch_identity({}), "session")
+
     def test_a_ready_session_is_the_only_one_that_pastes(self):
         app = self.make_app()
         app.paste.status = "ready"
@@ -4883,6 +5681,19 @@ def _gui_probe_body(display: str) -> int:
         raise AssertionError(f"the allocation stayed {allocation.width} × {allocation.height} "
                              f"for a {size.width} × {size.height} client")
 
+    class SkipCheck(Exception):
+        """This check measures text with the owner's own font; a container's fallback font is not a failure."""
+
+    def owner_font() -> bool:
+        """`Noto Sans 10` is the owner's `gtk-font-name`; the pill's character budgets were measured with it."""
+        name = str(Gtk.Settings.get_default().get_property("gtk-font-name") or "").strip().lower()
+        return name.startswith("noto sans")
+
+    def require_owner_font() -> None:
+        name = str(Gtk.Settings.get_default().get_property("gtk-font-name") or "").strip()
+        if not owner_font():
+            raise SkipCheck(f"font is {name!r}, not the owner's Noto Sans 10")
+
     def set_theme(dark: bool) -> None:
         settings = Gtk.Settings.get_default()
         settings.set_property("gtk-theme-name", "Adwaita")
@@ -5104,6 +5915,7 @@ def _gui_probe_body(display: str) -> int:
             # to 226 px, while the old 39-character budget rendered 244 px and was cut again.
             preview = app.quote_preview("x" * 80)
             assert len(preview) == app.QUOTE_CHARS + 3, len(preview)
+            require_owner_font()                         # the px budget is this font's own measurement
             widest = pill.line2.create_pango_layout(preview).get_pixel_size()[0]
             if widest > line.width:
                 raise AssertionError(f"the quote budget needs {widest} px of {line.width}")
@@ -5144,6 +5956,8 @@ def _gui_probe_body(display: str) -> int:
             width = line.get_allocation().width
             assert width == 190, f"a take leaves line 2 {width} px, not the measured 190"
             assert line.get_text() == "Translate · quiet 30.0 s", line.get_text()
+
+            require_owner_font()                         # px widths are this font's own measurement
 
             def fit(text: str) -> int:
                 return line.create_pango_layout(text).get_pixel_size()[0]
@@ -5282,14 +6096,22 @@ def _gui_probe_body(display: str) -> int:
                 yield from walk(child)
 
     def row_texts(window, page):
-        """`(title, subtitle)` per row, in page order — the text column is the row's first box."""
+        """`(title, subtitle)` per row, in page order — the text column is the row's first box.
+
+        A caption row (`_caption`: a lone label, not a title+control pair) reads as `("", text)`.
+        """
         out = []
         for listing in [w for w in walk(window.pages[page]["box"])
                         if isinstance(w, Gtk.ListBox)]:
             for row in listing.get_children():
-                text = row.get_child().get_children()[0]
+                child = row.get_child()
+                if isinstance(child, Gtk.Label):
+                    out.append(("", child.get_text()))
+                    continue
+                text = child.get_children()[0]
                 labels = [w for w in text.get_children() if isinstance(w, Gtk.Label)]
-                out.append(tuple(label.get_text() for label in labels[:2]))
+                pair = [label.get_text() for label in labels[:2]]
+                out.append(tuple(pair + [""] * (2 - len(pair))))
         return out
 
     def fake_health(result=None):
@@ -5334,7 +6156,7 @@ def _gui_probe_body(display: str) -> int:
             json.dump(state, handle)
 
     def settings_pages_and_copy() -> None:
-        """Six sidebar pages, every field and hint on its own page, Close/Apply, switches."""
+        """Seven sidebar pages, every field and hint on its own page, Close/Apply, switches."""
         calls, original = fake_health()
         window = app.SettingsWindow(FakeWindowApp(core.Config(app_url="http://127.0.0.1:8010")))
         try:
@@ -5345,17 +6167,21 @@ def _gui_probe_body(display: str) -> int:
                 (window.get_size(), expected)
             assert not window.get_resizable(), "45h's fixed size is kept"
             pages = [window.stack.get_child_by_name(name) for name in
-                     ("connection", "shortcuts", "language", "recording", "paste", "access")]
+                     ("connection", "shortcuts", "language", "cleanup", "recording", "paste",
+                      "access")]
             assert all(pages), "a page is missing"
             titles = [window.stack.child_get_property(page, "title") for page in pages]
-            assert titles[:5] == ["Connection", "Shortcuts", "Language & Model", "Recording",
-                                  "Paste"], titles
-            assert titles[5].startswith("Access"), titles   # the `!` is settings_access_marker's job
-            assert row_texts(window, "connection") == [
+            assert titles[:6] == ["Connection", "Shortcuts", "Language & Model", "Clean up",
+                                  "Recording", "Paste"], titles
+            assert titles[6].startswith("Access"), titles   # the `!` is settings_access_marker's job
+            connection = row_texts(window, "connection")
+            assert connection[:3] == [
                 ("App URL", "Where Whisper ASR runs."),
                 ("Password", "Only if the app has one. Stored 0600."),
-                (core.config_path(), "0600 · the same file and keys as the Mac app.")], \
-                row_texts(window, "connection")
+                (core.config_path(), "0600 · the same file and keys as the Mac app.")], connection
+            # 62e: the Startup group plays General's role on this sidebar
+            assert connection[3][0] == "Launch at login", connection
+            assert "system tray" in connection[3][1], connection
             shortcuts = row_texts(window, "shortcuts")
             assert shortcuts[0] == ("Shortcut mode",
                                     "Press Meta+Alt+D to start, press again to stop."), shortcuts
@@ -5367,19 +6193,57 @@ def _gui_probe_body(display: str) -> int:
                 ("Language", "Auto detects each take."),
                 ("Translate target", "Where the second shortcut translates into.")], \
                 row_texts(window, "language")
-            assert row_texts(window, "recording") == [
+            recording = row_texts(window, "recording")
+            assert recording[0] == (                                   # 62d: the mic comes first
+                "Microphone", "Unplugged? The take uses the system default and the pill says so."), \
+                recording
+            assert recording[1:] == [
                 ("Max seconds", "Stops and transcribes at the limit. 0 = no limit."),
                 ("Stop after silence", "Stops by itself after you stop speaking. 0 = never."),
-                ("Mic bubble", "Hold it to dictate; release to stop.")], row_texts(window, "recording")
+                ("Mic bubble", "Hold it to dictate; release to stop.")], recording
+            cleanup = row_texts(window, "cleanup")
+            assert [title for title, _hint in cleanup] == [
+                "Clean up", "Style", "", "If the text model is slow", "Text model", "", "GPU sharing"], \
+                cleanup
+            assert cleanup[1][1] == app.CLEANUP_STYLE_HINTS["light"], cleanup
+            assert app.CLEANUP_STYLE_EXAMPLES["light"] in cleanup[2][1], cleanup
+            assert cleanup[4][1] == "App-wide: console clean-up and translate use it too.", cleanup
             paste = row_texts(window, "paste")
             assert paste[0][0] == "Paste at the cursor" and "Allow now" in paste[0][1], paste
             assert paste[1] == ("When to paste", "The chord the app presses for you."), paste
+            assert paste[2] == ("Restore clipboard", app.RESTORE_CLIPBOARD_HINT), paste      # 62f
             access = row_texts(window, "access")
             assert [title for title, _hint in access] == ["Paste grant", "Keyboard access"], access
             assert "Allow now" in access[0][1], access
             # On/off rows are switches (owner approved the Mac-like look), not `On` check boxes.
             assert isinstance(window.auto_stop, Gtk.Switch), type(window.auto_stop)
             assert isinstance(window.mic_bubble, Gtk.Switch), type(window.mic_bubble)
+            # 62e/62f: the two new switches, and every switch carries the contrast-fixed class
+            assert isinstance(window.autostart, Gtk.Switch), type(window.autostart)
+            assert isinstance(window.restore_clipboard, Gtk.Switch), type(window.restore_clipboard)
+            for name in ("auto_stop", "mic_bubble", "autostart", "restore_clipboard"):
+                switch = getattr(window, name)
+                assert "wd-switch" in switch.get_style_context().list_classes(), name
+            # #61b: the text model row is a MenuButton + Popover with grouped rows, never a ComboBox
+            assert isinstance(window.text_model_button, Gtk.MenuButton), type(window.text_model_button)
+            assert window.text_model_list.get_selection_mode() == Gtk.SelectionMode.SINGLE
+            # 62d: the microphone picker is the same popover control, not a ComboBox
+            assert isinstance(window.mic_button, Gtk.MenuButton), type(window.mic_button)
+            # 58c: the three-way rows are linked radios with their indicator off; each option is named by its
+            # tooltip ("Style: Formal"), and the row's title labels the group through a mnemonic relation.
+            for name, title in (("cleanup_mode", "Clean up"), ("cleanup_style", "Style"),
+                                ("gpu_policy", "GPU sharing")):
+                buttons = window.pickers[name]["rows"]
+                assert all(isinstance(b, Gtk.RadioButton) for b in buttons.values()), name
+                assert not any(b.get_mode() for b in buttons.values()), name
+                for value, button in buttons.items():
+                    assert button.get_tooltip_text() == f"{title}: {dict(window.pickers[name]['labels'])[value]}", \
+                        (name, value, button.get_tooltip_text())
+                    assert button.get_accessible().get_name(), (name, value)
+            for label in [w for w in walk(window.pages["cleanup"]["box"]) if isinstance(w, Gtk.Label)]:
+                if label.get_text() in ("Clean up", "Style", "GPU sharing"):
+                    target = label.get_mnemonic_widget()
+                    assert isinstance(target, Gtk.RadioButton), (label.get_text(), target)
             # KDE convention: Close / Apply; the Test button lives in the status card.
             assert window.close_button.get_label() == "Close"
             assert window.save_button.get_label() == "Apply"
@@ -5387,7 +6251,9 @@ def _gui_probe_body(display: str) -> int:
             assert window.silence_units.get_text() == "seconds"
             # Every hint still fits the 500 px content column without being clipped.
             for page, attribute in (("shortcuts", "shortcut_hint"), ("language", "target_hint"),
-                                    ("paste", "paste_hint"), ("access", "access_paste_hint")):
+                                    ("paste", "paste_hint"), ("access", "access_paste_hint"),
+                                    ("cleanup", "cleanup_style_hint"),
+                                    ("cleanup", "text_model_line"), ("recording", "mic_hint_label")):
                 other = page_window(page)
                 try:
                     label = getattr(other, attribute)
@@ -5445,7 +6311,10 @@ def _gui_probe_body(display: str) -> int:
                         assert "wd-sep" in header.get_style_context().list_classes(), name
                         assert header.get_margin_start() == 12, header.get_margin_start()
                 natural = box.get_preferred_height()[1]
-                assert natural <= 500, f"{name} is {natural} px tall: the old 768 px scroll is back"
+                # The Clean up page (#58c) is the tallest: six rows plus two captions. It is allowed to scroll
+                # inside its own page; the others must still fit without one.
+                cap = 620 if name == "cleanup" else 500
+                assert natural <= cap, f"{name} is {natural} px tall: the old 768 px scroll is back"
             # The tallest page fits the window at its real size: nothing has to scroll.
             other = page_window("recording")
             try:
@@ -6026,6 +6895,271 @@ def _gui_probe_body(display: str) -> int:
             window.destroy()
             settle(10)
 
+    def pill_hover_and_offer() -> None:
+        """62b: hovering a listening pill swaps the bars for a 28 px ×; the B2 offer carries Retry and its own ×."""
+        pill = one_state("listening", elapsed=12)
+        try:
+            assert pill.cancel is not None and pill.dismiss is not None
+            assert not pill.cancel.get_visible(), "the × shows without a hover"
+            assert pill.level.get_visible(), "the bars are gone before any hover"
+            pill._on_enter()                     # the pointer arrives
+            settle()
+            assert pill.cancel.get_visible(), "hovering did not offer Cancel"
+            assert not pill.level.get_visible(), "the bars and the × share the slot"
+            assert pill.cancel.get_allocation().width >= 28, pill.cancel.get_allocation().width
+            assert pill.cancel.get_accessible().get_name() == "Cancel the take", \
+                pill.cancel.get_accessible().get_name()
+            assert not pill.dismiss.get_visible(), "the offer's × leaked into a take"
+            pill._on_leave()
+            settle()
+            assert not pill.cancel.get_visible() and pill.level.get_visible(), "hover left the ×"
+            assert pill.action.get_label() == "■", pill.action.get_label()
+            assert "pill-stop" in pill.action.get_style_context().list_classes(), \
+                pill.action.get_style_context().list_classes()
+            # Defect 2 (belt-and-braces, W6): the stop glyph is white in both themes, whatever the theme's own
+            # button colour is. The application CSS provider's priority already gave this at HEAD; this is the
+            # measurement, not a reproduction of a colour bug.
+            for dark in (False, True):
+                set_theme(dark)
+                widgets = [pill.action] + [child for child in pill.action.get_children()]
+                for widget in widgets:
+                    colour = widget.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+                    assert (round(colour.red, 2), round(colour.green, 2), round(colour.blue, 2)) \
+                        == (1.0, 1.0, 1.0), (dark, widget, colour.red, colour.green, colour.blue)
+            set_theme(False)
+            # W4: a hover that was live when the pill went away must not carry into the next take
+            host = SimpleNamespace(pill=pill, _hide_at=0.0, _hide_total=0.0, _pinned=False,
+                                   state="listening", _retry_offer=False,
+                                   _stop_ticker=lambda: None, _stop_idle_watch=lambda: None,
+                                   _refresh_tray=lambda: None, _paste_rearm=lambda: None,
+                                   _settle_result=lambda: None, log=lambda message: None)
+            pill._on_enter()                     # the pointer is parked over the pill
+            settle()
+            assert pill.cancel.get_visible(), "the check needs a live hover to be meaningful"
+            app.DictateApp.hide_pill(host)       # the take ends and the window goes away under the pointer
+            settle()
+            assert not pill._hover, "the pointer state survived the pill hiding"
+            pill.show_pill_mode()                # take 2, pointer never moved
+            pill.render(app.pill_model("listening"))
+            settle()
+            assert not pill.cancel.get_visible() and pill.level.get_visible(), \
+                "take 2 opened on the previous take's hover instead of the real pointer state"
+        finally:
+            pill.destroy()
+            settle(10)
+        offer = app.PillWindow(FakeWindowApp())
+        offer.show_pill_mode()
+        offer.render(app.retry_offer_pill())
+        settle()
+        try:
+            assert offer.line1.get_text() == "Settings changed", offer.line1.get_text()
+            assert offer.line2.get_text() == "Retry the last take?", offer.line2.get_text()
+            assert offer.action.get_label() == "Retry", offer.action.get_label()
+            assert offer.dismiss.get_visible(), "the offer has no ×"
+            assert offer.dismiss.get_accessible().get_name() == "Dismiss", \
+                offer.dismiss.get_accessible().get_name()
+            assert offer.action.get_allocation().width >= 36, offer.action.get_allocation().width
+            assert not offer.left.get_visible(), "the offer keeps an empty level slot"
+            # the two lines must fit the room the × and Retry leave (the copy is short on purpose)
+            for line, text in ((offer.line1, "Settings changed"), (offer.line2, "Retry the last take?")):
+                width = line.get_allocation().width
+                assert width >= 150, (text, width)
+                needed = line.create_pango_layout(text).get_pixel_size()[0]
+                assert needed <= width, (text, needed, width)
+        finally:
+            offer.destroy()
+            settle(10)
+
+    def settings_cleanup_page() -> None:
+        """58c/#61b: the three-way rows, the dimmed Off state and the grouped text model menu."""
+        core.Config(app_url="http://127.0.0.1:8010", cleanup="off", cleanup_style="light",
+                    cleanup_timeout_sec=15).validate().save()
+        window = page_window("cleanup")
+        try:
+            assert window.chip_cleanup.get_text() == "Clean up · Off", window.chip_cleanup.get_text()
+            assert not window.cleanup_style.get_sensitive(), "Style is live with Clean up off"
+            assert not window.cleanup_timeout.get_sensitive(), "the seconds are live with Clean up off"
+            assert window.cleanup_mode_hint.get_text() == app.CLEANUP_OFF_HINT, \
+                window.cleanup_mode_hint.get_text()
+            window.pickers["cleanup_mode"]["rows"]["on"].set_active(True)
+            settle()
+            assert window.cleanup_style.get_sensitive() and window.cleanup_timeout.get_sensitive()
+            assert window.chip_cleanup.get_text() == "Clean up · Light", window.chip_cleanup.get_text()
+            window.pickers["cleanup_style"]["rows"]["formal"].set_active(True)
+            settle()
+            assert window.cleanup_style_hint.get_text() == app.CLEANUP_STYLE_HINTS["formal"], \
+                window.cleanup_style_hint.get_text()
+            assert window.cleanup_style_example.get_text() == app.CLEANUP_STYLE_EXAMPLES["formal"]
+            assert window.chip_cleanup.get_text() == "Clean up · Formal", window.chip_cleanup.get_text()
+            # #61b: the picker's rows are the design's sections, with the saved model ticked
+            window.text_model_state = {"source": "lmstudio", "model": "gemma-4-26b-a4b-qat",
+                                      "ready": True, "base_url": "http://127.0.0.1:1234/v1",
+                                      "builtin": {"models": [
+                                          {"key": "3.5-2b", "label": "Qwen3.5 2B",
+                                           "installed": True},
+                                          {"key": "3.8-9b", "label": "Qwen3.8 9B",
+                                           "installed": False}]}}
+            window.text_model_lists = {"lmstudio": {
+                "running": True, "base_url": "http://127.0.0.1:1234/v1",
+                "models": [{"id": "gemma-4-26b-a4b-qat", "loaded": True,
+                            "context_tokens": 131072, "size_bytes": 16750372454},
+                           {"id": "lfm3-1.7b", "loaded": False, "context_tokens": 32768,
+                            "size_bytes": 1288490189}]}}
+            window._populate_text_model()
+            settle()
+            labels = text_model_menu_labels(window)
+            assert any(text.startswith("LM Studio") for text in labels), labels
+            assert "gemma-4-26b-a4b-qat" in labels, labels
+            assert "Built-in · on the worker" in labels, labels
+            assert "Qwen3.5 2B" in labels, labels
+            assert "Refresh List" in labels and "More Options in Wording…" in labels, labels
+            # C1: both action rows are usable, and activating Refresh really asks the app for a new list
+            actions = {row.text_model_action: row for row in window.text_model_list.get_children()
+                       if getattr(row, "text_model_action", None)}
+            assert sorted(actions) == ["refresh", "wording"], sorted(actions)
+            for action, row in actions.items():
+                assert row.get_sensitive(), f"{action} is disabled"
+            asked = []
+            window._load_text_model = lambda menu=False, refresh=False: asked.append((menu, refresh))
+            try:
+                window._on_text_model_row_activated(window.text_model_list, actions["refresh"])
+            finally:
+                del window._load_text_model
+            assert asked == [(True, True)], asked
+            # opening the menu focuses the saved row, so Up/Down and Enter work without the mouse
+            window._focus_text_model_row()
+            settle()
+            selected = window.text_model_list.get_selected_row()
+            assert selected is not None and selected.text_model_pick["model"] == "gemma-4-26b-a4b-qat", \
+                selected
+            # a not-downloaded Built-in row is insensitive and cannot become a pending pick
+            disabled = [row for row in window.text_model_list.get_children()
+                        if isinstance(getattr(row, "text_model_pick", None), dict)
+                        and row.text_model_pick.get("model") == "3.8-9b"][0]
+            assert not disabled.get_sensitive(), "a not-downloaded model is clickable"
+            window._on_text_model_row_activated(window.text_model_list, disabled)
+            settle()
+            assert window.text_model_pending is None, window.text_model_pending
+            # …and a GPU read that lands after the owner moved the control leaves the pick alone
+            window._set_picker_value("gpu_policy", "always")
+            window.gpu_touched = True
+            window._gpu_policy_loaded("off")
+            settle()
+            assert window.gpu_policy == "off", window.gpu_policy          # the truth is remembered
+            assert window._picker_value("gpu_policy") == "always", \
+                window._picker_value("gpu_policy")                       # but the control is not moved back
+            target = [row for row in window.text_model_list.get_children()
+                      if isinstance(getattr(row, "text_model_pick", None), dict)
+                      and row.text_model_pick.get("model") == "lfm3-1.7b"][0]
+            window._on_text_model_row_activated(window.text_model_list, target)
+            settle()
+            assert window.text_model_pending == {"source": "lmstudio", "model": "lfm3-1.7b"}, \
+                window.text_model_pending
+            assert "Changes when you press Apply" in window.text_model_line.get_text(), \
+                window.text_model_line.get_text()
+            assert window.text_model_label.get_text() == "lfm3-1.7b", window.text_model_label.get_text()
+            assert app.text_model_put_body(window.text_model_pending) == {
+                "source": "lmstudio", "model": "lfm3-1.7b"}
+            # W2: a cold open (and a Refresh) draws its rows *before* the probe thread runs, so a hung LM Studio
+            # (up to ~24 s) can never leave the owner staring at an empty popover.
+            window.app.config = core.Config(app_url="http://127.0.0.1:8010", exists=True)
+            window.text_model_state, window.text_model_lists = None, {}
+            window.text_model_fetched = 0.0
+            original_json = app.app_json
+
+            def slow_json(config, path, body=None, method="GET", timeout=8):
+                time.sleep(0.6)                  # a local server that does not answer
+                return 0, None, "no answer"
+
+            app.app_json = slow_json
+            try:
+                window._load_text_model(menu=True)
+                assert "Looking for models…" in text_model_menu_labels(window), \
+                    "a cold open drew nothing before the probe"
+                window._load_text_model(menu=True, refresh=True)
+                assert "Looking for models…" in text_model_menu_labels(window), \
+                    "Refresh blanked the rows it already had"
+            finally:
+                app.app_json = original_json
+        finally:
+            window.destroy()
+            settle(10)
+
+    def settings_mic_row() -> None:
+        """62d: the Microphone row names the fallback and flags a saved mic that is not connected."""
+        core.Config(app_url="http://127.0.0.1:8010").validate().save()
+        app.write_config_key("MIC_DEVICE", "alsa_input.gone")      # the GTK page owns this key
+        window = app.SettingsWindow(FakeWindowApp(core.Config.load()))
+        window.stack.set_visible_child_name("recording")
+        window.present()
+        settle()
+        try:
+            window.mic_sources = [{"name": "alsa_input.pci-0000_00_1f.3.analog-stereo",
+                                   "label": "Built-in Audio", "default": True}]
+            window._set_mic_rows()
+            settle()
+            picker = window.pickers["microphone"]
+            assert picker["label"].get_text() == "Saved mic · not connected", picker["label"].get_text()
+            assert "isn't connected" in window.mic_hint_label.get_text(), \
+                window.mic_hint_label.get_text()
+            assert "wd-warn" in window.mic_hint_label.get_style_context().list_classes(), \
+                "a missing saved mic is not flagged"
+            rows = [row.picker_value for row in picker["list"].get_children()]
+            assert rows == ["", "alsa_input.pci-0000_00_1f.3.analog-stereo"], rows
+            window._set_picker_value("microphone", "")
+            settle()
+            assert picker["label"].get_text() == "System default (Built-in Audio)", \
+                picker["label"].get_text()
+            assert "Unplugged?" in window.mic_hint_label.get_text(), window.mic_hint_label.get_text()
+            assert "wd-warn" not in window.mic_hint_label.get_style_context().list_classes()
+            # W1: no source list is no evidence (no pw-dump) — the hint must not claim the mic is gone
+            window._set_picker_value("microphone", "alsa_input.gone")
+            window.mic_sources = []
+            window._set_mic_rows()
+            settle()
+            assert window.mic_hint_label.get_text() == "The take records from this device unless it's unplugged.", \
+                window.mic_hint_label.get_text()
+            assert "wd-warn" not in window.mic_hint_label.get_style_context().list_classes(), \
+                "an unknown source list was flagged as a missing mic"
+        finally:
+            window.destroy()
+            settle(10)
+
+    def settings_switches_are_readable() -> None:
+        """Defect 3: the ON track/knob pair is the sheet's own, and the row carries the class."""
+        paste = page_window("paste")
+        try:
+            assert isinstance(paste.restore_clipboard, Gtk.Switch)
+            assert "wd-switch" in paste.restore_clipboard.get_style_context().list_classes()
+            for dark, pair in ((False, app.SWITCH_COLOURS["light"]), (True, app.SWITCH_COLOURS["dark"])):
+                set_theme(dark)
+                paste.restore_clipboard.set_active(True)
+                settle()
+                sheet = app.style_css(dark)
+                assert f"switch.wd-switch:checked {{ background-color: {pair['on']}; }}" in sheet, dark
+                assert pair["knob"] in sheet, dark
+                assert pair["on"] not in app.style_css(not dark), "the light pair leaked into dark"
+            set_theme(False)
+        finally:
+            paste.destroy()
+            settle(10)
+
+    def text_model_menu_labels(window) -> list[str]:
+        """The text of every titled row in the #61b popover (a separator has no title)."""
+        labels = []
+        for row in window.text_model_list.get_children():
+            child = row.get_child()
+            if not isinstance(child, Gtk.Box):
+                continue                         # a separator row
+            children = child.get_children()
+            if len(children) < 2:
+                continue
+            for widget in children[1].get_children():
+                if isinstance(widget, Gtk.Label):
+                    labels.append(widget.get_text())
+                    break
+        return labels
+
     checks = (
         ("bubble contrast (light)", lambda: bubble_contrast(False)),
         ("bubble contrast (dark)", lambda: bubble_contrast(True)),
@@ -6041,7 +7175,7 @@ def _gui_probe_body(display: str) -> int:
         ("only a press on the disc starts a take", bubble_press_hit_area),
         ("the shadow rings fade away from the shape", shadow_rings),
         ("zero silence survives the settings form", zero_silence),
-        ("the six pages and every field on its page", settings_pages_and_copy),
+        ("the seven pages and every field on its page", settings_pages_and_copy),
         ("the rounded boxes end the old 768 px scroll", settings_rounded_boxes),
         ("the status card follows the app, the grant and the file", settings_status_card),
         ("the Access ! shows only while a permission is missing", settings_access_marker),
@@ -6053,12 +7187,18 @@ def _gui_probe_body(display: str) -> int:
         ("Change... opens KDE's own shortcut editor", settings_chord_change_uses_kde),
         ("a mode save follows the file and keeps the window open", settings_mode_save_follows_the_file),
         ("Model, Language and When to paste stay open on a click", settings_pickers),
+        ("the pill's hover x and the B2 offer", pill_hover_and_offer),
+        ("the Clean up page, its Off state and the text model menu", settings_cleanup_page),
+        ("the Microphone row names the mic a take uses", settings_mic_row),
+        ("the switches' ON pair is the sheet's own", settings_switches_are_readable),
         ("closing Settings hides it and never destroys the last window", settings_close_hides),
     )
     failed = 0
     for name, check in checks:
         try:
             check()
+        except SkipCheck as exc:
+            print(f"SKIP {name} ({exc})")
         except AssertionError as exc:
             failed += 1
             print(f"FAIL {name}: {exc}")
@@ -6190,7 +7330,7 @@ class GuiWindowProbeTests(SandboxCase):
               "only a press on the disc starts a take",
               "the shadow rings fade away from the shape",
               "zero silence survives the settings form",
-              "the six pages and every field on its page",
+              "the seven pages and every field on its page",
               "the rounded boxes end the old 768 px scroll",
               "the status card follows the app, the grant and the file",
               "the Access ! shows only while a permission is missing",
@@ -6202,6 +7342,10 @@ class GuiWindowProbeTests(SandboxCase):
               "Change... opens KDE's own shortcut editor",
               "a mode save follows the file and keeps the window open",
               "Model, Language and When to paste stay open on a click",
+              "the pill's hover x and the B2 offer",
+              "the Clean up page, its Off state and the text model menu",
+              "the Microphone row names the mic a take uses",
+              "the switches' ON pair is the sheet's own",
               "closing Settings hides it and never destroys the last window")
 
     def test_the_windows_on_a_headless_broadway_display(self):
@@ -6222,7 +7366,13 @@ class GuiWindowProbeTests(SandboxCase):
         output = done.stdout + done.stderr
         self.assertEqual(done.returncode, 0, output)
         self.assertIn("display: GdkBroadwayDisplay", done.stdout, output)
+        # The two checks that measure character widths with Pango rely on the owner's own Noto Sans 10: on a
+        # container font they say SKIP (a different font is not a layout regression). Everything else must PASS.
+        font_dependent = {"the collapsed slot gives the text the line",
+                          "the auto-stop count fits the longest target"}
         for name in self.CHECKS:
+            if name in font_dependent and f"SKIP {name} (" in output:
+                continue
             self.assertIn(f"PASS {name}", output)
         self.assertNotIn("FAIL ", output)
 
@@ -7430,6 +8580,30 @@ class ShortcutModeSettingsTests(unittest.TestCase):
         self.assertFalse(hasattr(self.app.SettingsWindow, "_close_after_save"),
                          "the auto-hide path still exists")
 
+    def test_a_failed_platform_key_still_hands_the_saved_config_to_the_app(self):
+        """The shared keys are written first; if MIC_DEVICE fails, the app must not keep running on the old file."""
+        window = FakeSettingsWindow(self.app, self.config("http://127.0.0.1:8010"), chosen="toggle",
+                                    saved="toggle")
+        window._write_platform_keys = lambda: "Could not write MIC_DEVICE: permission denied"
+        self.app.SettingsWindow._on_save(window)
+        self.assertIn("Could not write MIC_DEVICE", window.banner)
+        self.assertEqual(window.tone, "error")
+        self.assertTrue(window.applied, "the running app kept the old config after a partial save")
+        self.assertEqual(window.mode_posts, [], "a partial failure still applied the shortcut mode")
+
+    def test_a_config_that_will_not_read_back_says_so_instead_of_raising(self):
+        """W7: `save()` is wrapped, so the `Config.load()` right after it must be too (banner, return)."""
+        window = FakeSettingsWindow(self.app, self.config("http://127.0.0.1:8010"), chosen="toggle",
+                                    saved="toggle")
+        with mock.patch.object(self.app.core.Config, "load",
+                               side_effect=core.ConfigError("APP_URL must be an http:// or https:// URL")):
+            self.app.SettingsWindow._on_save(window)          # a raise here would escape the GTK handler
+        self.assertEqual(window.banner, "APP_URL must be an http:// or https:// URL")
+        self.assertEqual(window.tone, "error")
+        self.assertEqual(window.applied, [], "the app was handed a config that could not be read")
+        self.assertEqual(getattr(window, "probes", 0), 0,
+                         "Apply kept going after the file could not be read")
+
     def test_a_refused_mode_puts_the_control_back(self):
         window = FakeSettingsWindow(self.app, self.config(core.closed_port_url()), chosen="hold", saved="toggle")
         self.app.SettingsWindow._mode_done(window, "hold", {"ok": False, "error": "the app refused it"})
@@ -7647,6 +8821,19 @@ class FakeSettingsWindow:
             set_sensitive=lambda value: setattr(self, "silence_sec_sensitive", value))
         self.auto_stop = SimpleNamespace(set_active=lambda value: setattr(self, "auto_stop_value", value))
         self.mic_bubble = SimpleNamespace(set_active=lambda value: setattr(self, "mic_bubble_value", value))
+        # 58c/62e/62f: the widgets `_refresh_from_disk` now refreshes as well.
+        self.cleanup_timeout = SimpleNamespace(
+            set_value=lambda value: setattr(self, "cleanup_timeout_value", value))
+        self.cleanup_slow_hint = SimpleNamespace(set_text=lambda text: None)
+        self.restore_clipboard = SimpleNamespace(
+            get_active=lambda: True, set_active=lambda value: setattr(self, "restore_value", value))
+        self.autostart = SimpleNamespace(
+            get_active=lambda: False, set_active=lambda value: setattr(self, "autostart_value", value),
+            set_sensitive=lambda value: setattr(self, "autostart_sensitive", value))
+        self.autostart_hint = SimpleNamespace(
+            set_text=lambda text: setattr(self, "autostart_hint_text", text))
+        self.mic_device = ""
+        self.dictate_state = None                # `/api/dictate`: unknown until the background read lands
         self.app = SimpleNamespace(
             config=config,
             _load_config=lambda: config,
@@ -7686,6 +8873,45 @@ class FakeSettingsWindow:
 
     def _save_shortcut_mode(self, config, mode):
         self.mode_posts.append((mode, config))
+
+    # 58c/62d/62e/62f/#61b: the Apply path's new steps. Each is recorded, and `_write_platform_keys` really writes
+    # the two platform keys, so the test can read the file back.
+    def _write_platform_keys(self):
+        self.platform_keys = []
+        for key in ("MIC_DEVICE", "RESTORE_CLIPBOARD"):
+            self.app_module.write_config_key(key, "on" if key == "RESTORE_CLIPBOARD" else "")
+            self.platform_keys.append(key)
+        return ""
+
+    def _apply_gpu_policy(self, config):
+        self.gpu_applied = getattr(self, "gpu_applied", 0) + 1
+
+    def _apply_text_model(self, config):
+        self.text_model_applied = getattr(self, "text_model_applied", 0) + 1
+
+    def _apply_autostart(self, config):
+        self.autostart_applied = getattr(self, "autostart_applied", 0) + 1
+
+    def _caption(self, listing, text):
+        return SimpleNamespace(set_text=lambda value: None)
+
+    def _set_mic_rows(self):
+        self.mic_rows = getattr(self, "mic_rows", 0) + 1
+
+    def _on_cleanup_mode_picked(self, value):
+        self.cleanup_mode_hint = SimpleNamespace(set_text=lambda text: None)
+
+    def _load_text_model(self, *_a, **_k):
+        self.text_model_loads = getattr(self, "text_model_loads", 0) + 1
+
+    def _load_gpu_policy(self):
+        self.gpu_loads = getattr(self, "gpu_loads", 0) + 1
+
+    def _load_dictate_state(self):
+        self.dictate_loads = getattr(self, "dictate_loads", 0) + 1
+
+    def _refresh_microphones(self):
+        self.mic_loads = getattr(self, "mic_loads", 0) + 1
 
     def show_banner(self, text, tone):
         self.banner, self.tone = text, tone
@@ -8240,7 +9466,7 @@ class CleanupPillTests(unittest.TestCase):
                          ("Didn't paste", "That sounded like your dictionary list", "Copy", "error"))
         self.assertEqual(app.short_model("qwen3.5-2b"), "qwen3.5-2b")
         self.assertEqual(app.short_model("plain"), "plain")
-        self.assertEqual(app.tray_status("cleaning-up"), "transcribing")
+        self.assertEqual(app.tray_status("cleaning-up"), "cleaning")
         self.assertEqual(app.tray_labels("cleaning-up")["header"], "Whisper Dictate · Cleaning up…")
         self.assertEqual(app.tray_status("dictionary-echo"), "error")
         self.assertIn("cleaning-up", app.LIVE_STATES)
