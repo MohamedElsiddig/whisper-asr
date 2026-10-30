@@ -274,7 +274,7 @@ def test_port_taken_counts_disabled_rows(store):
     assert e.value.code == "port_taken"
 
 
-@pytest.mark.parametrize("port", [9000, 9001, 10200, 10201, 10320, 10400, 10203])
+@pytest.mark.parametrize("port", [9000, 9001, 10320, 10400, 10203])
 def test_reserved_ports_inside_the_range_are_refused(db, port):
     st = ListenerStore(db, net=NetConfig(port_from=port, port_to=port, app_host_port=10203))
     with pytest.raises(ListenerInvalid) as e:
@@ -282,6 +282,15 @@ def test_reserved_ports_inside_the_range_are_refused(db, port):
     assert (e.value.code, e.value.field) == ("port_reserved", "port")
     assert 10203 in st.net.reserved_ports and 1234 in st.net.reserved_ports
 
+
+
+@pytest.mark.parametrize("port", [10200, 10201, 10300, 10302])
+def test_has_usual_wyoming_ports_are_usable_in_a_10200_range(db, port):
+    # 30 Oct (owner): 10200/10201 are no longer reserved (reuse HA's existing Wyoming entries: 10200/10201 TTS,
+    # 10300/10302 STT); 10320 (proxy) and 10400 (openWakeWord) stay outside 10200-10302
+    st = ListenerStore(db, net=NetConfig(port_from=10200, port_to=10302))
+    assert st.create({"name": "x", "port": port})["port"] == port
+    assert not {10200, 10201} & set(st.net.reserved_ports)
 
 def test_too_many_listeners(db):
     st = store_for(db, max_listeners=2)
@@ -319,7 +328,8 @@ def test_disable_never_fails_even_when_the_port_left_the_range(db):
     ("10310-10319", (10310, 10319)), (" 20000 - 20010 ", (20000, 20010)), ("10350", (10350, 10350)),
     ("10319-10310", (10310, 10319)), ("80-90", (10310, 10319)), ("10000-10200", (10310, 10319)),
     ("abc", (10310, 10319)), ("", (10310, 10319)), ("65530-65540", (10310, 10319)), (None, (10310, 10319)),
-    ("1-2-3", (10310, 10319)),
+    ("1-2-3", (10310, 10319)), ("10200-10219", (10200, 10219)), ("10200-10209", (10200, 10209)),
+    ("10200-10302", (10200, 10302)), ("20000-20127", (20000, 20127)), ("20000-20128", (10310, 10319)),
 ])
 def test_parse_port_range(raw, expected, caplog):
     assert parse_port_range(raw) == expected
@@ -368,6 +378,7 @@ def test_published_comes_from_wyoming_published_not_compose_file(monkeypatch, cl
 @pytest.mark.parametrize("raw,bad", [
     ("10310-10319", False), ("10350", False), ("", False), (None, False), ("  ", False),
     ("abc", True), ("80-90", True), ("10319-10310", True), ("10000-10200", True), ("1-2-3", True),
+    ("10200-10219", False), ("10200-10302", False), ("20000-20128", True),
 ])
 def test_port_range_is_bad(raw, bad):
     assert port_range_is_bad(raw) is bad

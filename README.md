@@ -146,8 +146,11 @@ and an app image that is already built.
 
 **Home Assistant text-to-speech (Wyoming, backend only — the console card comes later).** A listener can also
 speak Assist's answers: `Speak EN` (English, **Paradee**, four voices, CPU) and `Speak AR` (Arabic, **LFM3-Audio**,
-two voices, on the Linux laptop's CUDA worker), e.g. on 10314 / 10316 inside the same range (not 10200: the Pi's
-Paradee entry in Home Assistant is replaced by this one). Paradee runs in the small always-on `tts-paradee`
+two voices, on the Linux laptop's CUDA worker), e.g. on 10314 / 10316 inside the same range. 10200/10201 are no longer
+reserved (30 Oct), so a range such as `10200-10302` (at most 128 ports) lets Home Assistant's existing Wyoming
+entries be reused once the old Piper / voice containers are stopped; a port still in use is refused (`port_in_use`). LFM3-Audio also has two English voices (`en_female`,
+`en_male`): the `Speak EN (LFM3)` preset puts them on 10315 so a Home Assistant pipeline can choose LFM3 for English
+(Paradee stays the English default — ~15× faster and no GPU memory; LFM3 needs ~3.3 GB of the GPU). Paradee runs in the small always-on `tts-paradee`
 container next to the app (no published port). It is optional: `make up` starts it after the app (`make tts-up` alone builds/restarts it; a failed build is only a note), while a plain `docker compose up -d app` leaves it out (compose profile `tts`) — the app then runs normally and English speech answers `offline`. Download the voice models first —
 `POST /api/tts/models/paradee-8m-v1.2/download` (8.46 MB) and, on the laptop, `…/lfm3-audio-2b-q8/download`
 (2.42 GB) — each is pinned and checked against its sha256. Home Assistant lists every voice of a listener and the

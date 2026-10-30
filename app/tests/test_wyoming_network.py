@@ -219,7 +219,7 @@ async def test_no_app_bind_anywhere_in_the_network_code():
     ({"mode": "lan", "bind": LAN, "ports": {"from": 10319, "to": 10310}}, "invalid_ports", "ports"),
     ({"mode": "lan", "bind": LAN, "ports": {"from": 65530, "to": 65540}}, "invalid_ports", "ports"),
     ({"mode": "lan", "bind": LAN, "ports": {"from": 10310, "to": 10319, "x": 1}}, "invalid_ports", "ports"),
-    ({"mode": "lan", "bind": LAN, "ports": {"from": 20000, "to": 20100}}, "port_span", "ports"),
+    ({"mode": "lan", "bind": LAN, "ports": {"from": 20000, "to": 20128}}, "port_span", "ports"),
     ({"mode": "lan", "bind": LAN, "ports": {"from": 10315, "to": 10324}}, "ports_reserved", "ports"),
     ({"mode": "lan", "bind": LAN, "ports": {"from": 8995, "to": 9004}}, "ports_reserved", "ports"),
 ])
@@ -293,6 +293,30 @@ async def test_listeners_outside_the_new_range_are_named(nh, fake):
     assert fake.requests() == []
     assert (await post(nh, {"mode": "lan", "bind": LAN, "ports": {"from": 47300, "to": 47305}})).status_code == 202
 
+
+
+async def test_a_range_from_10200_is_accepted_and_sent_to_the_helper(nh, fake):
+    # 30 Oct (owner): 10200/10201 are no longer reserved, so HA's existing Wyoming entries can be reused
+    ready(fake)
+    r = await post(nh, {"mode": "lan", "bind": LAN, "ports": {"from": 10200, "to": 10219}})
+    assert r.status_code == 202, r.text
+    assert json.loads(fake.request(r.json()["id"]))["ports"] == "10200-10219"
+
+
+async def test_has_10200_10302_range_fits_the_128_port_cap(nh, fake):
+    # HA's entries: 10200 EN TTS, 10201 AR TTS, 10300 EN STT, 10302 AR STT -> 103 ports (cap 100 -> 128, 30 Oct)
+    ready(fake)
+    r = await post(nh, {"mode": "lan", "bind": LAN, "ports": {"from": 10200, "to": 10302}})
+    assert r.status_code == 202, r.text
+    assert json.loads(fake.request(r.json()["id"]))["ports"] == "10200-10302"
+
+
+async def test_a_10200_range_holding_the_proxy_port_is_refused(net_settings, make_harness, fake):
+    net_settings.lm_proxy_port = 10210
+    h = await make_harness()
+    ready(fake)
+    r = await post(h, {"mode": "lan", "bind": LAN, "ports": {"from": 10200, "to": 10219}})
+    assert r.status_code == 422 and r.json()["code"] == "ports_reserved" and r.json()["reserved"] == [10210]
 
 async def test_darwin_lan_apply_is_allowed_with_mac_peer_hidden(nh, fake):
     ready(fake, platform="darwin", interfaces=[{"address": LAN, "iface": "en0", "kind": "wifi", "default": True}])

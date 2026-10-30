@@ -8,6 +8,8 @@ import type { VoiceInfo, WyListener, WyNetAddress, WyOverview, WyRecentStt, WyRe
 
 export const DEFAULT_RANGE = { from: 10310, to: 10319 };
 export const MAX_NAME = 40;
+/** The widest WYOMING_PORTS range (wyoming_listeners.MAX_PORT_SPAN; 30 Oct: 100 -> 128 so 10200-10302 fits). */
+export const MAX_PORT_SPAN = 128;
 
 export const isLoopback = (bind: string | null | undefined) => !bind || /^127\./.test(bind) || bind === "::1" || bind === "localhost";
 /** The listeners are reachable from the network (MW3 `lan`). */
@@ -134,8 +136,6 @@ export function isIpOrCidr(raw: string): boolean {
 const RESERVED_WHY: Record<number, string> = {
   9000: "9000 is this app's port.",
   9001: "9001 is the worker's port.",
-  10200: "10200 is used by Piper (Home Assistant's voice).",
-  10201: "10201 is used by Home Assistant's own Wyoming voice.",
   10320: "10320 is the conversation proxy's port.",
   10400: "10400 is used by openWakeWord.",
   1234: "1234 is LM Studio's own port.",
@@ -146,6 +146,12 @@ export interface PortCtx {
   reserved: number[];
   listeners: Pick<WyListener, "id" | "name" | "port">[];
   selfId?: string | null;
+}
+/** The port field's hint: the reserved ports from the overview (10200/10201 are free since 30 Oct). */
+export function portHint(reserved: number[]): string {
+  const ps = [...new Set(reserved)].sort((a, b) => a - b).map(String);
+  if (!ps.length) return "Free.";
+  return `Free. Not ${ps.length === 1 ? ps[0] : `${ps.slice(0, -1).join(", ")} or ${ps[ps.length - 1]}`}.`;
 }
 /** 56d: port rules, client-side (range, reserved, unique — disabled rows count). The server repeats them (422). */
 export function portError(raw: string, c: PortCtx): string | null {
@@ -352,7 +358,7 @@ export function netErrorText(code: string | null, body: any, fallback: string): 
     case "compose_failed":
       return "The new settings couldn't be written, so nothing was changed and the app kept running. Check that the .env file exists, then try again.";
     case "port_span":
-      return "Use at most 100 ports.";
+      return `Use at most ${MAX_PORT_SPAN} ports.`;
     case "ports_reserved":
       return `The range includes ${Array.isArray(body?.reserved) && body.reserved.length ? body.reserved.join(", ") : "a reserved port"}. Pick another range.`;
     case "port_in_use":

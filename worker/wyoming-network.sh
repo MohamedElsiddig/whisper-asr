@@ -35,8 +35,8 @@ BLOCK="# Network access (set from the console)"
 DEFAULT_PORTS=10310-10319
 # wyoming_listeners.RESERVED_PORTS; APP_HOST_PORT and LM_PROXY_PORT (default 10320) are added from .env, so the app
 # (NetConfig.reserved_ports) and this script always reserve the same ports
-RESERVED="9000 9001 10200 10201 10400 1234"
-MAX_SPAN=100
+RESERVED="9000 9001 10400 1234"
+MAX_SPAN=128   # wyoming_listeners.MAX_PORT_SPAN (30 Oct: 100 -> 128, so 10200-10302 fits)
 FALLBACK="$H/wyoming-fallback.json"   # written when recover fell back to 127.0.0.1 (the card explains it)
 set -f                                # no globbing anywhere: COMPOSE_FILE entries and addresses are data
 RENDER_DIR=""

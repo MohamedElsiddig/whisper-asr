@@ -2424,8 +2424,8 @@ explicit `null` for `enabled`, `allow_any`, `keep_in_history`, `vocabulary`, `al
   listed.
 - **Validation** (`422`, first problem wins, `code` · `field`): `bad_type` · `type` (stt|tts) · `type_immutable`
   · `type` (PATCH) · `bad_name` · `name` (1–40 after trimming) · `name_taken` · `name` (ignores case) ·
-  `port_out_of_range` · `port` (inside `WYOMING_PORTS`) · `port_reserved` · `port` (9000, 9001, 10200, 10201,
-  10320, 10400, 1234, `APP_HOST_PORT`) · `port_taken` · `port` (disabled rows count) · `bad_engine` · `engine`
+  `port_out_of_range` · `port` (inside `WYOMING_PORTS`) · `port_reserved` · `port` (9000, 9001,
+  10320, 10400, 1234, `APP_HOST_PORT`; 10200/10201 are free since 30 Oct) · `port_taken` · `port` (disabled rows count) · `bad_engine` · `engine`
   (stt `whisper`; tts `paradee` | `lfm3`) · `bad_language` · `language` (stt en|ar|auto; tts: `paradee` en,
   `lfm3` ar — the create default) · `bad_model` · `model` (stt `turbo` | `large-v3`, aliases accepted; tts: null
   or the engine's model id, which the store always sets) ·
@@ -2512,8 +2512,8 @@ refuse a cross-site browser request (`403`). Errors `{error, detail, code, field
   plain dotted quad, `0.0.0.0`, loopback, multicast/reserved, IPv6; local: any bind other than 127.0.0.1) ·
   `bind_not_detected` · `bind` (not in the helper's addresses — catches a placeholder) · `bind_not_usable` · `bind`
   (+ `reason`) · `invalid_ports` · `ports` (not `{from, to}` whole numbers 1024–65535, lowest first) · `port_span` ·
-  `ports` (> 100) · `ports_reserved` · `ports` (+ `reserved[]`: `reserved_ports`, i.e. 9000, 9001, 10200, 10201,
-  10400, 1234, `APP_HOST_PORT` and `LM_PROXY_PORT` (default 10320)). `ports` omitted = the running range.
+  `ports` (> 128; 30 Oct: was 100, so Home Assistant's usual 10200-10302 fits) · `ports_reserved` · `ports`
+  (+ `reserved[]`: `reserved_ports`, i.e. 9000, 9001, 10400, 1234, `APP_HOST_PORT` and `LM_PROXY_PORT` (default 10320)). `ports` omitted = the running range.
 - **Refusals**: `503 helper_offline` · `409 platform_unknown` (no host.json yet) · `409 env_differs_from_running`
   (state `restart_needed`: `.env` holds network settings this process doesn't run with — restart the app first; a
   rollback must never restore an untested `.env`; also for `check_only`) · `409 listeners_outside_range`
@@ -2533,8 +2533,8 @@ refuse a cross-site browser request (`403`). Errors `{error, detail, code, field
   the helper re-checks each value against a fixed pattern (`bad_request` / `bind_not_usable` / `bad_ports`) and
   passes them as `WN_MODE`/`WN_BIND`/`WN_PORTS` environment variables, never as arguments. Status files gain
   `params` and `code`.
-- **Helper error `code`s**: `bind_not_on_host` · `bind_not_usable` · `bad_ports` (reserved: 9000, 9001, 10200,
-  10201, 10400, 1234, `APP_HOST_PORT` and `LM_PROXY_PORT` from `.env`, default 10320) · `bad_request` · `env_symlink`
+- **Helper error `code`s**: `bind_not_on_host` · `bind_not_usable` · `bad_ports` (more than 128 ports, or reserved:
+  9000, 9001, 10400, 1234, `APP_HOST_PORT` and `LM_PROXY_PORT` from `.env`, default 10320) · `bad_request` · `env_symlink`
   (`.env` is a symlink) · `env_differs_from_running` · `port_in_use`
   (the message names the port — the range and the LM Studio proxy port on the new bind; ports the app itself
   publishes now are not a conflict) · `app_port_would_change`
@@ -2661,7 +2661,7 @@ caller → `write_stall`; a disconnect → `cancelled`. Each mid-stream abort al
   limits, counters: {requests, denied, unauthorized, blocked, busy, mcp_removed, upstream_errors}, warnings, recent}`.
   Never the key, never the token.
   `reason`: `no_key`, `needs_allowlist` (LAN `WYOMING_BIND` + empty allowlist + not `allow_any`), `port_reserved`
-  (9000, 9001, `APP_HOST_PORT`, 10200, 10201, 10400, or inside `WYOMING_PORTS`), `port_is_lmstudio` (1234 or the
+  (9000, 9001, `APP_HOST_PORT`, 10400, or inside `WYOMING_PORTS`; 10200/10201 are free since 30 Oct), `port_is_lmstudio` (1234 or the
   Wording Base URL's port), `port_in_use`, `bind_failed`.
   `warnings`: `not_published`, `mac_peer_hidden`, `lan_open`, `needs_allowlist`, `token_not_for_this_host`,
   `upstream_not_lmstudio` (System → Wording is set to another source; the proxy still uses the saved LM Studio URL),

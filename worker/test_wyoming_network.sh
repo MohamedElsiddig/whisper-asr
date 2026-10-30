@@ -250,9 +250,21 @@ check "injected ports are refused and never run" '[ "$rc" = 1 ] && code_is bad_p
 refused "ports below 1024" lan 192.168.1.50 1000-1010 bad_ports
 refused "ports above 65535" lan 192.168.1.50 65530-65540 bad_ports
 refused "from above to" lan 192.168.1.50 10319-10310 bad_ports
-refused "more than 100 ports" lan 192.168.1.50 10310-10410 bad_ports
+refused "more than 128 ports" lan 192.168.1.50 20000-20128 bad_ports
 refused "a range holding 9000" lan 192.168.1.50 8995-9005 bad_ports
 refused "a range holding the proxy port 10320" lan 192.168.1.50 10315-10325 bad_ports
+reset
+apply lan 192.168.1.50 10200-10219 net-10200001
+check "30 Oct: a range from 10200 (HA's usual Wyoming ports) is accepted" '[ "$rc" = 0 ] && grep -qx "WYOMING_PORTS=10200-10219" "$R/.env"' "$(cat "$T/out")"
+reset
+apply lan 192.168.1.50 10200-10302 net-10200302
+check "30 Oct: HA's 10200-10302 (103 ports, under the 128 cap; 10320 and 10400 outside) is accepted" '[ "$rc" = 0 ] && grep -qx "WYOMING_PORTS=10200-10302" "$R/.env"' "$(cat "$T/out")"
+reset; echo "LISTEN 0 4096 0.0.0.0:10200 0.0.0.0:*" > "$C/ss"
+apply lan 192.168.1.50 10200-10219 net-10200002
+check "30 Oct: ...but a busy 10200 (an old Piper still running) is refused as port_in_use" '[ "$rc" = 1 ] && code_is port_in_use && has "$T/out" "port 10200 is already in use" && unchanged' "$(cat "$T/out")"
+reset "$(printf '%s\n' 'WORKER_TOKEN=t' 'LM_PROXY_PORT=10210')"
+apply lan 192.168.1.50 10200-10219 net-10200003
+check "30 Oct: a 10200 range holding LM_PROXY_PORT is refused" '[ "$rc" = 1 ] && code_is bad_ports && has "$T/out" "port 10210 is reserved" && unchanged' "$(cat "$T/out")"
 reset "$(printf '%s\n' 'WORKER_TOKEN=t' 'APP_HOST_PORT=8010')"
 apply lan 192.168.1.50 8005-8015 net-apphost1
 check "refused before writing: a range holding APP_HOST_PORT from .env" '[ "$rc" = 1 ] && code_is bad_ports && has "$T/out" "port 8010 is reserved" && unchanged' "$(cat "$T/out")"

@@ -7,7 +7,7 @@
 import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { VoiceInfo, VoiceModelRow, WorkerInfo, WyKind, WyListener, WyListenerBody, WyOverview } from "../api/types";
-import { engineLabel, errInfo, freePort, isIpOrCidr, isLan, nameError, portError, serverFieldError, UTMOS, voiceAccent, voiceShort } from "../lib/wyoming";
+import { engineLabel, errInfo, freePort, isIpOrCidr, isLan, nameError, portError, portHint, serverFieldError, UTMOS, voiceAccent, voiceShort } from "../lib/wyoming";
 
 export interface FormSeed {
   type: WyKind;
@@ -408,7 +408,7 @@ export function ListenerForm({
         <span className={`field${errs.port ? " bad" : ""}`}>
           <input ref={portRef} className="mono" inputMode="numeric" value={port} aria-invalid={!!errs.port} aria-describedby={eid("port")} onChange={(e) => { setPort(e.target.value); setErrs((x) => ({ ...x, port: undefined, form: undefined })); }} />
         </span>
-        {errs.port ? fe(errs.port, eid("port")) : <span className="fh" id={eid("port")}>Free. Not 9000, 9001, 10200 or 10201.</span>}
+        {errs.port ? fe(errs.port, eid("port")) : <span className="fh" id={eid("port")}>{portHint(ov.reserved_ports)}</span>}
       </label>
       <div className="fl">
         <span id={`${uid}-lg`}>Language</span>

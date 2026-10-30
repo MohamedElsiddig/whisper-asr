@@ -60,13 +60,14 @@ TTS_CATALOG = {"paradee": {"model": PARADEE_MODEL, "voices": tuple(v.name for v 
                "lfm3": {"model": LFM3_MODEL, "voices": tuple(v.name for v in LFM3_VOICES),
                         "default": next(v.name for v in LFM3_VOICES if v.default)}}
 DEFAULT_PORTS = (10310, 10319)
-MAX_PORT_SPAN = 100
+MAX_PORT_SPAN = 128                # 30 Oct: 100 -> 128 so HA's usual 10200-10302 fits (103 ports)
 MAX_NAME = 40
 MAX_ALLOW = 32
 VOICE_RE = re.compile(r"^[a-z0-9_-]{1,40}$")
-# 9000 app · 9001 native worker · 10200/10201 Piper / HA's usual TTS · 10400 openWakeWord · 1234 LM Studio.
-# APP_HOST_PORT and the LM Studio proxy's port (LM_PROXY_PORT, default 10320, P10 MP) are added from config.
-RESERVED_PORTS = (9000, 9001, 10200, 10201, 10400, 1234)
+# 9000 app · 9001 native worker · 10400 openWakeWord · 1234 LM Studio. 10200/10201 (Piper / HA's usual Wyoming
+# ports) are free to use since 30 Oct (owner: reuse HA's existing Wyoming entries); a port that is really busy is still
+# refused by the helper's preflight (port_in_use) and by the listener's own bind. APP_HOST_PORT and the LM Studio proxy's port (LM_PROXY_PORT, default 10320, P10 MP) are added from config.
+RESERVED_PORTS = (9000, 9001, 10400, 1234)
 PROXY_PORT_DEFAULT = 10320
 FIELDS = ("type", "name", "enabled", "port", "language", "engine", "model", "worker_id", "fallback_model", "voice",
           "allow", "allow_any", "keep_in_history", "vocabulary")

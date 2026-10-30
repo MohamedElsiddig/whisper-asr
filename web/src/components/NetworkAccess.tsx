@@ -10,7 +10,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { WyListener, WyNetStep, WyNetwork, WyNetworkPost } from "../api/types";
-import { addressLine, errInfo, fmtElapsed, isBindAll, netErrorText, type NetView } from "../lib/wyoming";
+import { addressLine, errInfo, fmtElapsed, isBindAll, MAX_PORT_SPAN, netErrorText, type NetView } from "../lib/wyoming";
 import { I } from "./WyomingForm";
 
 type Phase =
@@ -161,7 +161,7 @@ export function NetworkAccess({
       if (!addr) return setErr({ field: "bind", text: "Pick the address Home Assistant should use." });
       if (!Number.isInteger(ports.from) || !Number.isInteger(ports.to) || ports.from < 1024 || ports.to > 65535 || ports.from > ports.to)
         return setErr({ field: "ports", text: netErrorText("invalid_ports", null, "") });
-      if (ports.to - ports.from + 1 > 100) return setErr({ field: "ports", text: netErrorText("port_span", null, "") });
+      if (ports.to - ports.from + 1 > MAX_PORT_SPAN) return setErr({ field: "ports", text: netErrorText("port_span", null, "") });
     }
     setSending(true);
     setErr(null);

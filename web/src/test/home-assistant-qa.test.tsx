@@ -22,7 +22,7 @@ const overview = (o: Partial<WyOverview> = {}): WyOverview => ({
   platform: "linux",
   warnings: [],
   limits: { max_listeners: 8 },
-  reserved_ports: [1234, 9000, 9001, 10200, 10201, 10320, 10400],
+  reserved_ports: [1234, 9000, 9001, 10320, 10400],
   presets: [],
   listeners: [],
   ...o,
@@ -193,7 +193,7 @@ describe("QA · 56b network access — progress, rollback, pending", () => {
     expect(screen.getByText("Saved network settings aren't live yet.")).toBeInTheDocument();
   });
 
-  it("client-side port check: a span over 100 or a reversed range never posts", async () => {
+  it("client-side port check: a span over 128 or a reversed range never posts", async () => {
     mockApi({ "GET /api/wyoming": () => json(overview()), "GET /api/tts/models": noVoices, "GET /api/wyoming/network": () => json(network()) });
     render(<HomeAssistantCard />);
     const open = await screen.findByRole("button", { name: "Let Home Assistant reach this machine…" });
@@ -201,7 +201,7 @@ describe("QA · 56b network access — progress, rollback, pending", () => {
     fireEvent.click(open);
     fireEvent.change(screen.getByRole("textbox", { name: "Last port" }), { target: { value: "10500" } });
     fireEvent.click(screen.getByRole("button", { name: "Apply — restarts the app (about 10 s)" }));
-    expect(await screen.findByText("Use at most 100 ports.")).toBeInTheDocument();
+    expect(await screen.findByText("Use at most 128 ports.")).toBeInTheDocument();
     fireEvent.change(screen.getByRole("textbox", { name: "Last port" }), { target: { value: "10300" } });
     fireEvent.click(screen.getByRole("button", { name: "Apply — restarts the app (about 10 s)" }));
     expect(await screen.findByText(/the lower one first/)).toBeInTheDocument();

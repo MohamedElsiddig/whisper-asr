@@ -70,7 +70,8 @@ async def test_overview_when_empty(wy):
     assert ov["peer_visible"] is False and ov["platform"] == "unknown" and ov["warnings"] == ["peer_unknown"]
     assert ov["limits"] == {"max_listeners": 8, "max_conn": 4, "max_conn_total": 16, "idle_sec": 30,
                             "max_conn_sec": 300, "max_utterance_sec": 30}
-    assert {9000, 9001, 10200, 10201, 10320, 10400, 1234} <= set(ov["reserved_ports"])
+    assert {9000, 9001, 10320, 10400, 1234} <= set(ov["reserved_ports"])
+    assert not {10200, 10201} & set(ov["reserved_ports"])     # 30 Oct: free for HA's usual Wyoming ports
     assert [p["key"] for p in ov["presets"]] == ["assist_en", "assist_ar", "speak_en", "speak_ar"]
     assert [p["available"] for p in ov["presets"]] == [True, True, True, True]          # MT: tts engines exist
     assert ov["listeners"] == []

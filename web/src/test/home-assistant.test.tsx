@@ -16,6 +16,7 @@ import {
   nameError,
   netErrorText,
   portError,
+  portHint,
   stripText,
   sttOutcome,
   ttsOutcome,
@@ -37,7 +38,7 @@ const overview = (o: Partial<WyOverview> = {}): WyOverview => ({
   platform: "linux",
   warnings: [],
   limits: { max_listeners: 8 },
-  reserved_ports: [1234, 9000, 9001, 10200, 10201, 10320, 10400],
+  reserved_ports: [1234, 9000, 9001, 10320, 10400],
   presets: PRESETS,
   listeners: [],
   engines: { tts: { paradee: { available: true, model_present: true, companion_up: true, loaded: true }, lfm3: { available: false, worker_id: null, model_present: false, loaded: false, vram_mb: 3300, reason: "not_supported" } } },
@@ -110,12 +111,21 @@ afterEach(() => {
 });
 
 describe("lib/wyoming", () => {
-  const ctx = { range: { from: 10310, to: 10319 }, reserved: [9000, 10200], listeners: [{ id: "a", name: "Assist AR", port: 10312 }] };
+  const ctx = { range: { from: 10310, to: 10319 }, reserved: [9000, 10400], listeners: [{ id: "a", name: "Assist AR", port: 10312 }] };
   it("checks the port: range, reserved with its reason, and the listener that already has it", () => {
     expect(portError("10310", ctx)).toBeNull();
     expect(portError("10300", ctx)).toBe("Use a port from 10310–10319: only these are published.");
     expect(portError("9000", ctx)).toBe("9000 is this app's port.");
-    expect(portError("10200", ctx)).toBe("10200 is used by Piper (Home Assistant's voice).");
+    expect(portError("10400", ctx)).toBe("10400 is used by openWakeWord.");
+    // 30 Oct: 10200/10201 are free (HA's usual Wyoming ports): only the range applies to them
+    expect(portError("10200", ctx)).toBe("Use a port from 10310–10319: only these are published.");
+    expect(portError("10200", { ...ctx, range: { from: 10200, to: 10302 } })).toBeNull();
+    expect(portError("10201", { ...ctx, range: { from: 10200, to: 10302 } })).toBeNull();
+  });
+  it("builds the port hint from the reserved ports (10200/10201 no longer listed)", () => {
+    expect(portHint([10400, 9000, 1234, 9001, 10320])).toBe("Free. Not 1234, 9000, 9001, 10320 or 10400.");
+    expect(portHint([9000])).toBe("Free. Not 9000.");
+    expect(portHint([])).toBe("Free.");
     expect(portError("10312", ctx)).toBe("Port 10312 is used by Assist AR.");
     expect(portError("10312", { ...ctx, selfId: "a" })).toBeNull();
     expect(portError("abc", ctx)).toMatch(/Use a port/);

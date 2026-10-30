@@ -196,12 +196,24 @@ async def test_writes_refuse_cross_site(make_app):
 
 # ---------------------------------------------------------------- port refusals + bind states
 @pytest.mark.parametrize("port,reason", [(1234, "port_is_lmstudio"), (9001, "port_reserved"),
-                                         (9000, "port_reserved"), (10200, "port_reserved"),
+                                         (9000, "port_reserved"),
                                          (10400, "port_reserved"), (10315, "port_reserved")])
 async def test_refused_ports(make_app, port, reason):
     a = await make_app(port=port)
     st = await a.enable()
     assert st["state"] == "error" and st["reason"] == reason
+
+
+@pytest.mark.parametrize("port", [10200, 10201])
+async def test_has_ports_10200_10201_are_not_reserved_any_more(make_app, port):
+    # 30 Oct (owner): HA's usual Wyoming ports are free; a busy one still fails at bind (port_in_use)
+    a = await make_app(port=port)
+    assert a.svc.lm_proxy.port_reason() is None
+
+
+async def test_proxy_port_inside_a_10200_range_is_refused(make_app):
+    a = await make_app(port=10205, wyoming_ports="10200-10219")
+    assert a.svc.lm_proxy.port_reason() == "port_reserved"
 
 
 async def test_the_wording_urls_port_is_refused(make_app):

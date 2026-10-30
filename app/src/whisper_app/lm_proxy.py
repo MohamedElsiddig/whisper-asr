@@ -49,7 +49,7 @@ import uvicorn
 from . import __version__
 from .ids import now_iso
 from .lmstudio import TOKEN_NEEDED, TOKEN_REFUSED, api_root, current_token, netloc
-from .wyoming_listeners import ListenerInvalid, NetConfig, check_allow, default_gateway
+from .wyoming_listeners import RESERVED_PORTS, ListenerInvalid, NetConfig, check_allow, default_gateway
 from .wyoming_server import RecentRing, _PeerLogLimiter, peer_allowed
 
 log = logging.getLogger("whisper_app.lmproxy")
@@ -1002,7 +1002,8 @@ class LmProxyManager:
 
     def port_reason(self) -> str | None:
         port = self.limits.port
-        reserved = {9000, 9001, 10200, 10201, 10400, int(self.net.app_host_port)}
+        # the listeners' fixed reserved ports (1234 is LM Studio's: port_is_lmstudio below) + the app's host port
+        reserved = {*(p for p in RESERVED_PORTS if p != LMSTUDIO_PORT), int(self.net.app_host_port)}
         if port in reserved or self.net.port_from <= port <= self.net.port_to:
             return "port_reserved"
         if port in (LMSTUDIO_PORT, self.wording_port()):
