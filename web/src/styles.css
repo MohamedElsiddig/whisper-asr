@@ -1693,7 +1693,7 @@ table.dt td.muted { color: var(--muted); }
 /* the per-term switch: 44x30 hit area, 32x18 track; the knob position is the non-colour signal */
 .sw2 { position: relative; flex: none; width: 44px; height: 30px; display: inline-flex; align-items: center; justify-content: center; }
 .sw2 input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
-.sw2 i { position: relative; display: block; width: 32px; height: 18px; border-radius: 9px; background: var(--btn-border); transition: background-color .12s; }
+.sw2 i { position: relative; display: block; pointer-events: none; width: 32px; height: 18px; border-radius: 9px; background: var(--btn-border); transition: background-color .12s; }
 .sw2 i:after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--on-primary); box-shadow: 0 1px 2px rgba(0, 0, 0, .35); transition: left .12s; }
 .sw2 input:checked + i { background: var(--primary); }
 .sw2 input:checked + i:after { left: 16px; }
