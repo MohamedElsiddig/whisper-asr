@@ -2519,10 +2519,11 @@ Blocks: nothing on the laptop — RV-MT already proves both engines; this is an 
 
 
 ## Laptop fixes (Mac-owned files, announced first)
-- **LOCK app/src/whisper_app/gpu_share.py, app/src/whisper_app/runner.py, app/src/whisper_app/services.py, app/src/whisper_app/live.py — laptop — BUG-7 — since 2026-10-30 17:10 +04**
+- **LOCK app/src/whisper_app/gpu_share.py, app/src/whisper_app/runner.py, app/src/whisper_app/services.py, app/src/whisper_app/live.py, app/src/whisper_app/utterance.py — laptop — BUG-7 — since 2026-10-30 17:10 +04**
 - **Laptop fix — BUG-7 (built 2026-10-30, uncommitted at the time of writing):** the owner asked for the transcription path to free an LM Studio chat model when the speech model does not fit ("HA does not has this unload model call … the smart gpu sharing should handle this as well", 30 Oct) and then authorised the laptop to make the fix ("if you can fix it then proceed with the fix"). The change is **additive**:
   - `gpu_share.py`: `prepare_speech(worker_id, model_id, task, audio_s)` + a pure `speech_need(health, model_id)` (the worker's own `models[].need_mb`, never a table); `plan(..., worker_frees_mb=)` so the Whisper the worker swaps out itself counts as room (it must not evict a chat model the swap alone made unnecessary); `snapshot(..., health=)` reuses the one `/health` read; the event gained `kind: text|speech` and a speech wording for `didnt-fit`. The plan's order is unchanged (our idle instances first, then `may_unload` ones, by instance id) and the text path is byte-identical.
   - `runner.py` (queued/chunked jobs) and `live.py` (a session opening on a worker) call it before the worker loads the model; `services.py` wires both. Nothing happens when the policy is off, `worker` is `none`, `may_unload` is empty, the model is resident or fits, the domain is not shared, or LM Studio's list fails (logged once).
+  - **Third path — Wyoming STT (30 Oct, the owner's actual failing case):** `utterance.WhisperEngine` now makes the same decision (`task: "wyoming"`) after it picks the worker and before its one worker call; `services.py` passes the base in. Evidence it was missing: with `qwen3.8-4b` resident (5,442 MiB) a listener answered `vram_insufficient: need 2442, 2333 free` then `CUDA failed with error out of memory`, the app logged `wyoming done listener=… outcome=error chars=0` and HA said "speech-to-text failed"; the same listener worked right after a worker recreate freed the card. Same rules: bounded (a held domain lock = no decision), `may_unload` only, by `instance_id`, never answering/claimed, one `kind: speech` event, and a failing decision never fails the utterance. Tests in `test_wyoming_server.py` (4: frees + transcribes, no allowlist fails as today, a raising decision still transcribes, a held lock never delays it); without the wiring the first one answers `error` — the owner's symptom.
   - Tests: `app/tests/test_gpu_share_speech.py` (22, fakes only) + the whole `test_gpu_share*` set green; app suite in Docker against the working tree: **2671 passed, 41 skipped, 1 failed** (only the known `tests/test_mcp.py::test_document_instructions_and_save`, which fails identically on the baked image without this change). Mac: please review these four files in the next pull; nothing else in `app/` is touched.
 
 
@@ -2531,6 +2532,16 @@ What: the conversation proxy (`:10320`) forwards to **LM Studio** only today. Ad
 Why: owner request; Ollama is the other local runtime on this class of machine, and some models only exist there. Design work is the Mac's (the card is #64 territory); the laptop can verify against a real Ollama once it exists here.
 Notes for the design (not decisions): Ollama's list is `GET /api/tags` (and it answers the OpenAI-compatible `/v1/models` + `/v1/chat/completions` too); it has **no unload endpoint** — a model is released with `keep_alive: 0` on the request (or a `POST /api/generate` with `keep_alive`), which is a different shape from LM Studio's `models/unload` by `instance_id`; so GPU sharing needs a per-backend "free this model" call. A token is optional. The proxy's pass-through allowlist and the "never download/delete" rule must apply to Ollama identically.
 Blocks: nothing on the laptop.
+
+
+### DR-3 — one GPU pipeline: STT → LLM → TTS hand the card over (owner, 30 Oct) — open
+Owner's description, verbatim: *"i send a voice, its being transcriped > the model response > the TTS runs >> i send a another voice >> the text model or the voice model (incase it was LFM3) unload > transcription model load etc"*.
+What it needs, per step on an 8 GB card:
+1. **STT** (Wyoming listener or dictation) needs ~2.4 GB (turbo) / 3.8 GB (large-v3) → must free the LLM's model **and** the LFM3 TTS child first.
+2. **LLM answer** (HA Local LLMs through the proxy) needs ~5.4 GB for `qwen3.8-4b` → must free the STT model first, and must **release its own model when the answer ends** (or give LM Studio an idle `ttl`) — HA never unloads.
+3. **TTS** (Paradee is CPU; LFM3 needs ~3.3 GB) → must free the LLM/STT first, and release after the reply instead of holding the card for 30 minutes.
+Laptop side already done / in flight: the app frees LM Studio models on the transcription path and on the Wyoming listener path (BUG-7), and the worker is being changed to stop **its own** TTS child when a transcription does not fit and to recover from a lost CUDA context. **Mac side:** the proxy must (a) free speech before a chat, (b) unload the chat model when the answer completes (or pass a short `ttl`), and (c) expose that in the card copy. Without (b) the card sits at 7.8 GB after every answer and the worker's CUDA context can die (`cudaErrorInvalidDevice`), which no later unload repairs.
+Blocks: the owner's "seamless" experience for HA voice + chat + Arabic TTS in one conversation.
 
 ## Bugs for the Mac
 
