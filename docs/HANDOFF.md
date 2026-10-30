@@ -2503,6 +2503,11 @@ Trade-off to show in the UI: Paradee is ~15× faster and uses **0 VRAM**; LFM3 E
 Whisper/Parakeet on the 8 GB card.
 Blocks: nothing on the laptop — RV-MT already proves both engines; this is an additive voice/preset change on the Mac side.
 
+
+## Laptop fixes (Mac-owned files, announced first)
+- **LOCK app/src/whisper_app/gpu_share.py, app/src/whisper_app/runner.py, app/src/whisper_app/services.py — laptop — BUG-7 — since 2026-10-30 17:10 +04**
+- **Laptop fix — `app/src/whisper_app/gpu_share.py` + `runner.py` — BUG-7:** the owner asked for the transcription path to free an LM Studio chat model when the speech model does not fit ("HA does not has this unload model call … the smart gpu sharing should handle this as well", 30 Oct) and then authorised the laptop to make the fix ("if you can fix it then proceed with the fix"). The change is additive: a speech-side decision that reads the worker's own `need_mb`/`vram_free_mb`, unloads only models listed in `gpu_share_may_unload` (by instance id), and records the same kind of GPU event the clean-up path already emits. Mac: please review this file in the next pull; nothing else in `app/` is touched.
+
 ## Bugs for the Mac
 
 ### BUG-7 — GPU sharing never frees LM Studio's model for a transcription — open (2026-10-30 16:50 +04, laptop)
