@@ -795,3 +795,18 @@ then retry the load. Verified on the laptop 2026-10-30: nothing would load — n
 JIT path — until that folder existed. Create it with the same user that runs LM Studio, and check the same path on the
 Mac if a load ever fails there.
 
+### Every transcription fails with `cudaErrorInvalidDevice: invalid device ordinal`
+**Symptom:** dictation and `/v1/audio/transcriptions` return **500**, the worker log ends with
+`RuntimeError: parallel_for failed: cudaErrorInvalidDevice: invalid device ordinal` inside
+`faster_whisper/transcribe.py` → `model.encode`. It looks like “Whisper won't load” and it is **not** a VRAM shortage —
+freeing LM Studio's model changes nothing.
+**Cause:** the worker's CUDA context went invalid (typically after the card was fully occupied and something reset the
+device — a driver-level event, or LM Studio loading a large model while the worker held a context).
+**Fix:** recreate the worker so it gets a fresh context (this is not a code change):
+```sh
+cd worker/cuda
+WORKER_IMAGE=whisper-asr-api:local docker compose -f docker-compose.yaml --env-file ../../.env \
+  up -d --force-recreate --no-build whisper-asr-api
+```
+Then confirm `/health` 200 and one transcription. Seen 2026-10-30 on the laptop: the same request that had failed
+answered **200 in 6 s** after the recreate, with the GPU sharing freeing LM Studio's model first.

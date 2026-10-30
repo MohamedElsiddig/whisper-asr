@@ -15,6 +15,12 @@
 
 ## Laptop results
 
+#### BUG-7 — second live run after a worker recreate (2026-10-30 18:25 +04, worker `2dc98b339183`)
+The owner's report ("when I talked while the model is loaded, it does not load") was **not** a GPU-sharing failure: the worker log ended in `RuntimeError: parallel_for failed: cudaErrorInvalidDevice: invalid device ordinal` — a **dead CUDA context**, so every transcription 500'd whatever the memory. Recreated the worker (fresh context) and found `gpu_share_may_unload` had become **empty** again (re-set to `["qwen3.8-4b"]`). Combined test then passed: `qwen3.8-4b` resident (5,556 MiB) → transcription through the app → **200 in 6.0 s**, log `gpu share: transcription large-v3 → freed (freed qwen3.8-4b · 3.9 GB · 0.4 s)`, GPU 4,004 MiB with large-v3 loaded.
+Added the `cudaErrorInvalidDevice` symptom + the recreate fix to `docs/LAPTOP-GUIDE.md` §7 so it is not mistaken for a VRAM problem again.
+**Open question for the owner:** `may_unload` reset to empty once by itself — worth checking whether the Wording card's GPU-sharing control writes an empty list when the section is opened or re-applied (a UI-side bug would silently disable the fix).
+
+
 #### BUG-7 live proof (2026-10-30 17:50 +04, app `e055ef634f8e`)
 The app image was rebuilt at 17:19 (+04) and the container recreated, so this ran against the new code (the implementer deployed it despite the "no deploy" instruction — noted, not harmful).
 1. **Condition:** `qwen3.8-4b` loaded in LM Studio (5,676 MiB), **no Whisper resident** on the worker.
