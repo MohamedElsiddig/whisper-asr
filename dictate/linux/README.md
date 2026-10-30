@@ -62,7 +62,8 @@ hold-to-talk listener alive.
 - **Clean up** (#58c, owner-approved 2026-10-29): `Clean up` Off · On · Only the translate key, `Style`
   Light · Standard · Formal with its one-line hint and example, `If the text model is slow` (3–120 s),
   the **text model picker** (#61b: a menu button with LM Studio / Ollama / Built-in sections, sizes and
-  context, `Refresh List`, `More options in Wording…`; cloud is never selectable), its one status line and
+  context, `Refresh List`, `More options in Wording…`; cloud is never selectable; the menu stays inside the
+  window and PageUp/PageDown scroll its list), its one status line and
   `GPU sharing` Off · Smart · Always swap (the app's own setting, read and written through `/api/gpu-share`).
   A text model pick and the GPU sharing choice apply with **Apply**; the reload, the model list and the GPU
   policy read in the background, so the window never waits on LM Studio. `Clean up` Off dims Style and the
@@ -250,12 +251,16 @@ notifications only), `--self-test` (fake-driven engine and socket checks, no dis
   glyph when the theme has no surface), that each mode asks for its own size with a post-map retry,
   that the drawn pill is 300 × 56 with its drain bar inside the 28 px radius, that the empty level slot
   is hidden (and drawn when it has bars or a spinner), that the shadow rings fade outward and stop
-  inside their 5 px room, that a listening pill offers the hover `×` and the B2 offer shows its `Retry` and `×`,
-  and that the stop glyph is white in both themes (the L10 defect); and the settings window: the seven sidebar
+  inside their 5 px room, that a listening pill offers the hover `×` and the B2 offer shows its `Retry` and `×`
+  (the hover is a real crossing event on the pill's own GdkWindow, which is where GTK3 delivers one), and that
+  the stop glyph is white in both themes (the L10 defect); and the settings window: the seven sidebar
   pages with every field and hint on its own page, the Clean up page's dimmed Off state, the #61b text model menu
-  (grouped sections, the saved row ticked, a pick staged for Apply), the Microphone row's two states, the ON
-  switch's own colour pair and the two new switches, the rounded `Gtk.Frame.wd-group` > `Gtk.ListBox.wd-boxed` boxes with their inset
-  hairlines, the pages' natural heights (nothing needs the old 768 px form scroll), the status card
+  (grouped sections, the saved row ticked, a pick staged for Apply, the popover fitted inside the window, its
+  rows' own insets and PageDown reaching the last row), the Microphone row's two states, the ON
+  switch's own colour pair (a white knob in both schemes) and the two new switches, the rounded
+  `Gtk.Frame.wd-group` > `Gtk.ListBox.wd-boxed` boxes with their inset
+  hairlines, the pages' natural heights and PageUp/PageDown scrolling a page taller than the window
+  (the Clean up page reaches its Text model row and GPU sharing that way), the status card
   (state, connection/model/latency, paste grant, keyboard access, both chords, and its `Test connection`
   button going through the same `core.test_connection` path), the `!` on Access appearing only while a
   permission is missing, the switches and `Apply`'s validation, `Change…` asking the app to open KDE's

@@ -342,12 +342,17 @@ STATUS_COLOURS = {"light": {"ok": "#1d7a3c", "warn": "#a25a00"},
                   "dark": {"ok": "#5fd38d", "warn": "#f5b356"}}
 STATUS_DARK_LUMINANCE = 0.25      # a background below this (≈ #949494) is dark: use the dark pair
 # L10 defect: Breeze's ON switch is pale blue (#3daee9) with a white knob — 2.06:1 in light mode, under the 3:1 a UI
-# component needs. These pairs are the same scheme-aware substitution as the status colours: the light pair keeps a
-# white knob on the darker green (5.38:1 knob-on-track, 4.72:1 against Breeze light's base); the dark pair cannot
-# put a white knob on a bright enough track, so the knob goes dark (13.6:1 knob-on-track, 6.65:1 against the base).
+# component needs. These pairs are the same scheme-aware substitution as the status colours, and the knob is **white in
+# both schemes**, as the approved #62 sheet draws it (`p62-gtk-parity.html`: `.sw::after{background:#fff}`) — the dark
+# pair used to flip it to #1b1e20, which read as an inverted switch next to the light one (owner, 30 Oct).
+# Measured with core.contrast_ratio: light #1d7a3c = 5.38:1 knob-on-track, 4.72:1 against Breeze light's #eff0f1 base;
+# dark #249349 = 3.93:1 knob-on-track, 3.18:1 against the owner's #2e3440 card (3.87:1 against Breeze's #232629).
+# A white knob cannot reach 4.5:1 in dark mode at all: it would need a track luminance ≤ 0.183, and the track must stay
+# ≥ 3:1 on a dark card, i.e. ≥ 0.205 on #2e3440 — the band is empty, so the dark track sits at the top of it and the
+# knob keeps 3.9:1 (the 3:1 UI-component floor, with margin).
 SWITCH_ON, SWITCH_KNOB = "__WD_SWITCH_ON__", "__WD_SWITCH_KNOB__"    # placeholders in SETTINGS_CSS
 SWITCH_COLOURS = {"light": {"on": "#1d7a3c", "knob": "#ffffff"},
-                  "dark": {"on": "#5fd38d", "knob": "#1b1e20"}}
+                  "dark": {"on": "#249349", "knob": "#ffffff"}}
 ERROR, ERROR_COLOURS = "__WD_ERROR__", {"light": "#b3261e", "dark": "#ff7b72"}   # the design's red pair
 
 
@@ -906,7 +911,36 @@ RESTORE_CLIPBOARD_HINT = "Puts back what you had copied, a moment after pasting.
 # -- #61b: the text model picker ------------------------------------------------------------------------------
 TEXT_MODEL_TITLES = {"lmstudio": "LM Studio", "ollama": "Ollama", "builtin": "Built-in", "cloud": "Cloud"}
 TEXT_MODEL_MENU_HEIGHT = 340
+# Owner, 30 Oct: GTK3 draws a popover as a child window of the settings window (`popover_realize` in
+# gtkwindow.c), so anything wider than the window is cut at its edge and no scroll can bring it back. The
+# popover's width is therefore requested explicitly from the window's own width, and kept `EDGE` clear of
+# both sides; `min/max-content-width` cannot do this (they are only applied when the scroller has a
+# scrollbar on that axis — `gtk_scrolled_window_measure` reads them under `hscrollbar_policy != NEVER`).
+TEXT_MODEL_MENU_EDGE = 24          # the gap the popover keeps from the window's edge (design: `right:14px`)
+TEXT_MODEL_MENU_WIDTH = 300        # its inner width when the window is wide enough (the #61b sheet's 300 px)
+TEXT_MODEL_MENU_MIN_WIDTH = 200    # …and it never squeezes below this, even on a short screen
 TEXT_MODEL_TTL_SEC = 60.0          # #61b: opening the menu again within a minute does not re-ask LM Studio
+
+
+def text_model_menu_width(window_width) -> int:
+    """The popover's inner width for a settings window this wide (see TEXT_MODEL_MENU_EDGE).
+
+    Measured on the owner's 692 px client: 300 px inner + 30 px of GTK padding = 330 px, so the popover is
+    362 px narrower than the window's usable width and GTK's own clamp (`popover_get_rect` in gtkwindow.c,
+    which centres it on the button and then pins it inside the window) has nothing left to cut off.
+    """
+    width = int(window_width or 0)
+    if width <= 0:
+        return TEXT_MODEL_MENU_WIDTH
+    return max(TEXT_MODEL_MENU_MIN_WIDTH, min(TEXT_MODEL_MENU_WIDTH, width - 2 * TEXT_MODEL_MENU_EDGE))
+
+
+def text_model_menu_height(window_height) -> int:
+    """The list's cap: the design's 340 px, or the window less its own two edges on a short screen."""
+    height = int(window_height or 0)
+    if height <= 0:
+        return TEXT_MODEL_MENU_HEIGHT
+    return max(160, min(TEXT_MODEL_MENU_HEIGHT, height - 2 * TEXT_MODEL_MENU_EDGE))
 
 
 def text_model_cache_hit(fetched: float, has_lists: bool, now: float, refresh: bool = False,
@@ -1428,6 +1462,19 @@ def settings_window_size(reported_height: int) -> tuple[int, int]:
     return (width + SETTINGS_SIDEBAR + SETTINGS_CHROME, height)
 
 
+def page_scroll_target(value, page, upper, direction: int, row: float = 24.0) -> float:
+    """Where one PageUp/PageDown lands: a viewport less a row, clamped to what can be scrolled.
+
+    The step is GtkScrolledWindow's own (`page − row`, so the top row of the old page stays visible); `row`
+    is one row of the #61b popover's list or of a settings page. Both need PageUp/PageDown because the focus
+    sits on a control that does not use them, and the wheel is not always available (owner, 30 Oct).
+    """
+    page = max(0.0, float(page))
+    lowest = max(0.0, float(upper) - page)
+    step = max(1.0, page - max(0.0, float(row)))
+    return max(0.0, min(lowest, float(value) + (1.0 if direction >= 0 else -1.0) * step))
+
+
 def open_settings_folder(path: str | None = None) -> str:
     """Open the settings folder in the desktop's file manager; '' on success, a sentence on failure.
 
@@ -1640,14 +1687,26 @@ class PillWindow(Gtk.Window):
         self.surface.set_visible_window(True)
         self.surface.set_can_focus(False)        # a click must never move the caret out of your editor
         self.surface.add_events(Gdk.EventMask.BUTTON_PRESS_MASK
-                                | Gdk.EventMask.BUTTON_RELEASE_MASK)
+                                | Gdk.EventMask.BUTTON_RELEASE_MASK
+                                # 62b: the hover × needs the pointer's crossing events on the *EventBox*: it owns
+                                # the only GdkWindow the pointer is ever over (it covers the whole pill), and GTK3
+                                # on XI2/Xwayland delivers a crossing to the deepest window only — the toplevel
+                                # never saw an enter, so the × could not appear (owner's 30 Oct capture).
+                                | Gdk.EventMask.ENTER_NOTIFY_MASK
+                                | Gdk.EventMask.LEAVE_NOTIFY_MASK)
         self.surface.connect("draw", self._draw_bubble)
         self.surface.connect("button-press-event", self._on_bubble_press)
         self.surface.connect("button-release-event", self._on_bubble_release)
         self.surface.add(outer)
         self.add(self.surface)
         self.outer = outer
+        self.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
 
+        # 62b: the hover swap is driven from the EventBox, the way GTK dispatches a real crossing (see the masks
+        # above); the window keeps its handlers for a pointer that lands on a pixel the box does not cover (the
+        # transparent shadow band), and both set the same flag, so a duplicated pair is harmless.
+        self.surface.connect("enter-notify-event", self._on_enter)
+        self.surface.connect("leave-notify-event", self._on_leave)
         self.connect("enter-notify-event", self._on_enter)
         self.connect("leave-notify-event", self._on_leave)
         self.connect("map-event", self._on_map_event)
@@ -2047,12 +2106,14 @@ class PillWindow(Gtk.Window):
             self.surface.grab_remove()
 
     def _on_enter(self, *_args):
+        """The pointer is over the pill: offer the × while the take can be cancelled."""
         self._hover = True
         self._apply_hover_swap()
         self.app.set_pill_paused(True)
         return False
 
     def _on_leave(self, *_args):
+        """The pointer left: the level bars come back, and the take stops holding its discard."""
         self._hover = False
         self._apply_hover_swap()
         self.app.set_pill_paused(False)
@@ -2615,10 +2676,27 @@ class SettingsWindow(Gtk.Window):
         box.set_margin_end(16)
         box.set_margin_top(4)
         box.set_margin_bottom(16)
+        # Owner, 30 Oct: the Clean up page is taller than the window and the wheel is not always available
+        # (a Plasma 6 / Wayland session can swallow it), so PageUp/PageDown scroll the page from wherever the
+        # focus is. Any control that uses those keys itself handles them first and the event never gets here.
+        box.connect("key-press-event", self._on_page_key_press, scroll)
         scroll.add(box)
         self.stack.add_titled(scroll, name, title)
         self.pages[name] = {"scroll": scroll, "box": box}
         return box
+
+    def _on_page_key_press(self, _widget, event, scroll) -> bool:
+        """PageUp/PageDown scroll this page by one viewport (see `_page`); anything else is left alone."""
+        if event.keyval not in (Gdk.KEY_Page_Down, Gdk.KEY_Page_Up, Gdk.KEY_KP_Page_Down,
+                                Gdk.KEY_KP_Page_Up):
+            return False
+        adjustment = scroll.get_vadjustment()
+        if adjustment is None or adjustment.get_upper() <= adjustment.get_page_size():
+            return False                         # the page fits: nothing to scroll, the key stays free
+        adjustment.set_value(page_scroll_target(
+            adjustment.get_value(), adjustment.get_page_size(), adjustment.get_upper(),
+            1 if event.keyval in (Gdk.KEY_Page_Down, Gdk.KEY_KP_Page_Down) else -1))
+        return True
 
     def _group(self, page: Gtk.Box, heading: str) -> Gtk.ListBox:
         """A bold heading and its rounded card: `Gtk.Frame.wd-group` > `Gtk.ListBox.wd-boxed`."""
@@ -3074,7 +3152,11 @@ class SettingsWindow(Gtk.Window):
         button.set_alignment(0.0, 0.5)
         button.add(content)
         button.get_style_context().add_class("wd-picker")
-        button.set_tooltip_text("The text model clean-up and translate use")
+        # No tooltip on the button or its label (owner, 30 Oct): the tooltip stayed up under the open popover
+        # ("a detached tooltip"), and the row's own hint already says the choice is app-wide. `_refresh_text_model_row`
+        # keeps the label's off as well, since it is refreshed on every change.
+        button.set_has_tooltip(False)
+        label.set_has_tooltip(False)
         accessible = button.get_accessible()
         if accessible is not None and not accessible.get_name():
             accessible.set_name("Text model")
@@ -3083,11 +3165,15 @@ class SettingsWindow(Gtk.Window):
         self.text_model_list.set_selection_mode(Gtk.SelectionMode.SINGLE)   # Up/Down + Enter, like the pickers
         self.text_model_list.set_activate_on_single_click(True)
         self.text_model_list.connect("row-activated", self._on_text_model_row_activated)
+        self.text_model_list.connect("key-press-event", self._on_text_model_key_press)
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroll.set_min_content_width(300)
         scroll.add(self.text_model_list)
         scroll.set_propagate_natural_height(True)
+        # The width is a *request* (the scroller's min/max content width is ignored with policy NEVER): the
+        # menu is re-fitted to the window in `_on_text_model_menu_shown`, this is the pre-show value.
+        scroll.set_size_request(
+            text_model_menu_width(SETTINGS_WIDTH + SETTINGS_SIDEBAR + SETTINGS_CHROME), -1)
         scroll.set_max_content_height(TEXT_MODEL_MENU_HEIGHT)
         scroll.set_propagate_natural_width(True)
         scroll.show_all()
@@ -3151,7 +3237,9 @@ class SettingsWindow(Gtk.Window):
         saved = self.text_model_state or {}
         pending = self.text_model_pending
         self.text_model_label.set_text(text_model_label(pending or saved))
-        self.text_model_label.set_tooltip_text(str((pending or saved).get("model") or ""))
+        # No tooltip on the label either (owner, 30 Oct): a tooltip over a closed button stayed up under the
+        # popover. The full id (the design's LONG case) is already in the status line under the row.
+        self.text_model_label.set_has_tooltip(False)
         self.text_model_line.set_text(text_model_line(saved, pending=pending,
                                                       notice=self.text_model_notice))
         # a refused save (⊗) is the one red line: every other state is amber/neutral words, never colour alone
@@ -3161,9 +3249,48 @@ class SettingsWindow(Gtk.Window):
                                                      self._picker_value("cleanup_style")))
 
     def _on_text_model_menu_shown(self, _popover) -> None:
-        """Opening reads the state (and, first time or after 60 s, the lists) and focuses the saved row."""
+        """Opening fits the menu to the window, reads the state (and, first time or after 60 s, the lists) and
+        focuses the saved row."""
+        self._fit_text_model_menu()
         self._load_text_model(menu=True)
         GLib.idle_add(self._focus_text_model_row)
+
+    def _fit_text_model_menu(self) -> None:
+        """Keep the popover inside the window it is drawn in (owner, 30 Oct: GTK3 clips it at the edge).
+
+        GTK3 realises a popover as a child window of the settings window — `popover_realize` in gtkwindow.c
+        parents it to `_gtk_widget_get_window (window)` — so a menu wider than that window is cut and cannot be
+        scrolled back. The width and the list's height are therefore taken from the window's *client* size at
+        open time (the allocation adds the decoration's 26 × 26 px), never from the rows' natural size.
+        """
+        size = self.get_size()                     # the client: what the popover is actually clipped to
+        width = size.width or self.get_allocated_width()
+        height = size.height or self.get_allocated_height()
+        self.text_model_scroll.set_size_request(text_model_menu_width(width), -1)
+        self.text_model_scroll.set_max_content_height(text_model_menu_height(height))
+
+    def _on_text_model_key_press(self, _listing, event) -> bool:
+        """PageUp/PageDown scroll the list itself, Escape closes it; Up/Down/Home/End stay Gtk.ListBox's own.
+
+        Owner, 30 Oct: the rows below the scroll edge (`Built-in`, `Refresh List`) were only reachable by the
+        wheel, which a Plasma 6 / Wayland session can swallow. A page is the viewport less one row, the step
+        GtkScrolledWindow's own bindings use, and the selection is left where it is.
+        """
+        if event.keyval == Gdk.KEY_Escape:
+            popover = self.text_model_button.get_popover()
+            if popover is not None:
+                popover.popdown()
+            return True
+        if event.keyval not in (Gdk.KEY_Page_Down, Gdk.KEY_Page_Up, Gdk.KEY_KP_Page_Down,
+                                Gdk.KEY_KP_Page_Up):
+            return False
+        adjustment = self.text_model_scroll.get_vadjustment()
+        if adjustment is None:
+            return False
+        adjustment.set_value(page_scroll_target(
+            adjustment.get_value(), adjustment.get_page_size(), adjustment.get_upper(),
+            1 if event.keyval in (Gdk.KEY_Page_Down, Gdk.KEY_KP_Page_Down) else -1))
+        return True
 
     def _focus_text_model_row(self) -> bool:
         """Keep the saved row (or the first pickable one) focused, so Up/Down and Enter work at once."""
@@ -3200,6 +3327,10 @@ class SettingsWindow(Gtk.Window):
             item.set_selectable(kind in ("item", "action") and enabled)
             item.set_sensitive(enabled)            # `set_selectable(False)` alone does not block row-activated
             line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            # Owner, 30 Oct: without these margins the ✓ and the longest model name sat against the popover's
+            # border and read as cut off (design #61b: `padding: 0 12px 0 28px`).
+            line.set_margin_start(12)
+            line.set_margin_end(12)
             tick = Gtk.Label(xalign=0.0, label="✓" if row.get("checked") else "")
             tick.set_width_chars(1)
             line.pack_start(tick, False, False, 0)

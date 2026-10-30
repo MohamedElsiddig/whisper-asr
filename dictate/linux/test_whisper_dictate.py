@@ -1037,19 +1037,30 @@ class CleanupPageTests(unittest.TestCase):
         self.assertEqual(app.cleanup_slow_label(15), "Paste the text as spoken after 15 s.")
 
     def test_the_sheet_carries_the_switch_and_error_pairs(self):
-        """Defect 3: Breeze's pale-blue ON switch is 2.06:1; the design's red pair is scheme-aware too."""
+        """Defect 3: Breeze's pale-blue ON switch is 2.06:1; the design's red pair is scheme-aware too.
+
+        Owner, 30 Oct: the knob is white in **both** schemes (the design's own `.sw::after`), so the dark track
+        has to carry it: it sits at the top of the feasible band (a white knob needs a track luminance ≤ 0.183
+        to reach 4.5:1, while the track needs ≥ 0.205 to stay 3:1 on the dark card, so 4.5 is not available).
+        """
         app = self.app
         for dark in (False, True):
             sheet = app.style_css(dark)
             self.assertNotIn("__WD_", sheet)
             on = app.SWITCH_COLOURS["dark" if dark else "light"]
             self.assertIn(f"switch.wd-switch:checked {{ background-color: {on['on']}; }}", sheet)
+        self.assertEqual(app.SWITCH_COLOURS["light"]["knob"], "#ffffff")
+        self.assertEqual(app.SWITCH_COLOURS["dark"]["knob"], "#ffffff",
+                         "a dark knob in dark mode reads as an inverted switch beside the light one")
         def rgb(value):
             value = value.lstrip("#")
             return tuple(int(value[i:i + 2], 16) / 255 for i in (0, 2, 4))
         for scheme, pair in app.SWITCH_COLOURS.items():
-            # the knob must be visible on the track (≥ 3:1 is the UI-component floor; this pair is well above)
-            self.assertGreaterEqual(core.contrast_ratio(rgb(pair["knob"]), rgb(pair["on"])), 4.5, scheme)
+            # the knob must be visible on the track (3:1 is the UI-component floor), and the ON track must
+            # stand out from the card it sits on (the same floor, against the theme the owner runs)
+            self.assertGreaterEqual(core.contrast_ratio(rgb(pair["knob"]), rgb(pair["on"])), 3.0, scheme)
+            base = "#eff0f1" if scheme == "light" else "#2e3440"
+            self.assertGreaterEqual(core.contrast_ratio(rgb(pair["on"]), rgb(base)), 3.0, (scheme, base))
         for scheme, colour in app.ERROR_COLOURS.items():
             base = "#eff0f1" if scheme == "light" else "#2e3440"
             self.assertGreaterEqual(core.contrast_ratio(rgb(colour), rgb(base)), 4.5, scheme)
@@ -1191,6 +1202,34 @@ class TextModelPickerTests(unittest.TestCase):
         self.assertFalse(app.text_model_cache_hit(90.0, True, 200.0), "a minute old is stale")
         # `Refresh List` must always reach the app, never the cache
         self.assertFalse(app.text_model_cache_hit(99.5, True, 100.0, refresh=True))
+
+    def test_the_menu_is_never_wider_or_taller_than_the_window(self):
+        """Owner, 30 Oct: GTK3 clips a popover at the settings window's edge, so its size is a request.
+
+        The window is 692 px on the owner's laptop (500 content + 168 sidebar + 24 chrome); the menu asks for
+        300 px inner, keeping 24 px clear of each edge, and gives up width only on a smaller window.
+        """
+        app = self.app
+        self.assertEqual(app.text_model_menu_width(692), 300)
+        self.assertEqual(app.text_model_menu_width(0), app.TEXT_MODEL_MENU_WIDTH)
+        self.assertEqual(app.text_model_menu_width(320), 320 - 2 * app.TEXT_MODEL_MENU_EDGE)
+        self.assertEqual(app.text_model_menu_width(120), app.TEXT_MODEL_MENU_MIN_WIDTH)
+        for width in (120, 240, 320, 500, 692, 1600):
+            self.assertLessEqual(app.text_model_menu_width(width), max(width, app.TEXT_MODEL_MENU_MIN_WIDTH))
+        self.assertEqual(app.text_model_menu_height(768), 340)
+        self.assertEqual(app.text_model_menu_height(0), app.TEXT_MODEL_MENU_HEIGHT)
+        self.assertLessEqual(app.text_model_menu_height(300), 300 - 2 * app.TEXT_MODEL_MENU_EDGE)
+
+    def test_page_scroll_target_is_one_viewport_less_a_row(self):
+        """PageUp/PageDown in the menu and on the settings pages: never past the end, never a full screen."""
+        app = self.app
+        self.assertEqual(app.page_scroll_target(0, 340, 508, 1), 168)     # clamped to the last page
+        self.assertEqual(app.page_scroll_target(0, 340, 900, 1), 316)     # 340 − 24
+        self.assertEqual(app.page_scroll_target(316, 340, 900, 1), 560)   # 632 clamped to 900 − 340
+        self.assertEqual(app.page_scroll_target(0, 340, 900, -1), 0)      # already at the top
+        self.assertEqual(app.page_scroll_target(316, 340, 900, -1), 0)
+        self.assertEqual(app.page_scroll_target(5, 0, 0, 1), 0)           # nothing to scroll
+        self.assertEqual(app.page_scroll_target(0, 10, 500, 1), 1)        # a step is never zero
 
     def test_sizes_and_contexts(self):
         app = self.app
@@ -5698,11 +5737,24 @@ def _gui_probe_body(display: str) -> int:
         return 2
     print(f"display: {kind} {display}")
     app = load_app_module()
-    provider = Gtk.CssProvider()
-    dark_now = bool(Gtk.Settings.get_default().get_property("gtk-application-prefer-dark-theme"))
-    provider.load_from_data(app.style_css(dark_now).encode("utf-8"))
-    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider,
-                                             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    screen = Gdk.Screen.get_default()
+    loaded_provider = [None]
+
+    def load_sheet(dark: bool) -> None:
+        """Install the whole sheet for one scheme, as `DictateApp._reload_css` does on a theme flip.
+
+        Replacing the previous provider is what makes the switch check measure the *resolved* colour per
+        scheme: a single sheet loaded once would keep the light pair under a dark theme.
+        """
+        provider = Gtk.CssProvider()
+        provider.load_from_data(app.style_css(dark).encode("utf-8"))
+        if loaded_provider[0] is not None:
+            Gtk.StyleContext.remove_provider_for_screen(screen, loaded_provider[0])
+        Gtk.StyleContext.add_provider_for_screen(screen, provider,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        loaded_provider[0] = provider
+
+    load_sheet(bool(Gtk.Settings.get_default().get_property("gtk-application-prefer-dark-theme")))
 
     def settle(rounds: int = 60) -> None:
         for _ in range(rounds):
@@ -7043,22 +7095,42 @@ def _gui_probe_body(display: str) -> int:
             settle(10)
 
     def pill_hover_and_offer() -> None:
-        """62b: hovering a listening pill swaps the bars for a 28 px ×; the B2 offer carries Retry and its own ×."""
+        """62b: hovering a listening pill swaps the bars for a 28 px ×; the B2 offer carries Retry and its own ×.
+
+        Owner, 30 Oct: the × never appeared for a synthetic pointer while Settings' tooltips did. The pointer is
+        only ever over the EventBox's own GdkWindow (it covers the pill), and GTK3 delivers a crossing to the
+        deepest window only, so the handlers are driven here by a real crossing event on that window — the
+        same dispatch path a pointer uses — not by calling `_on_enter()` directly.
+        """
+        def crossing(pill, kind):
+            event = Gdk.Event.new(kind)
+            event.window = pill.surface.get_window()
+            event.send_event = True
+            event.detail = Gdk.NotifyType.ANCESTOR
+            event.mode = Gdk.CrossingMode.NORMAL
+            event.x = event.y = 10
+            event.x_root = event.y_root = 10
+            Gtk.main_do_event(event)
+            settle()
+
         pill = one_state("listening", elapsed=12)
         try:
             assert pill.cancel is not None and pill.dismiss is not None
+            mask = pill.surface.get_events()
+            assert mask & Gdk.EventMask.ENTER_NOTIFY_MASK, "the pill's own window never asked for an enter"
+            assert mask & Gdk.EventMask.LEAVE_NOTIFY_MASK, "the pill's own window never asked for a leave"
             assert not pill.cancel.get_visible(), "the × shows without a hover"
             assert pill.level.get_visible(), "the bars are gone before any hover"
-            pill._on_enter()                     # the pointer arrives
-            settle()
+            crossing(pill, Gdk.EventType.ENTER_NOTIFY)   # the pointer arrives
+            assert pill._hover, "a crossing on the pill's window did not register a hover"
             assert pill.cancel.get_visible(), "hovering did not offer Cancel"
             assert not pill.level.get_visible(), "the bars and the × share the slot"
             assert pill.cancel.get_allocation().width >= 28, pill.cancel.get_allocation().width
             assert pill.cancel.get_accessible().get_name() == "Cancel the take", \
                 pill.cancel.get_accessible().get_name()
             assert not pill.dismiss.get_visible(), "the offer's × leaked into a take"
-            pill._on_leave()
-            settle()
+            crossing(pill, Gdk.EventType.LEAVE_NOTIFY)
+            assert not pill._hover, "a crossing on the pill's window did not register the leave"
             assert not pill.cancel.get_visible() and pill.level.get_visible(), "hover left the ×"
             assert pill.action.get_label() == "■", pill.action.get_label()
             assert "pill-stop" in pill.action.get_style_context().list_classes(), \
@@ -7080,8 +7152,7 @@ def _gui_probe_body(display: str) -> int:
                                    _stop_ticker=lambda: None, _stop_idle_watch=lambda: None,
                                    _refresh_tray=lambda: None, _paste_rearm=lambda: None,
                                    _settle_result=lambda: None, log=lambda message: None)
-            pill._on_enter()                     # the pointer is parked over the pill
-            settle()
+            crossing(pill, Gdk.EventType.ENTER_NOTIFY)   # the pointer is parked over the pill
             assert pill.cancel.get_visible(), "the check needs a live hover to be meaningful"
             app.DictateApp.hide_pill(host)       # the take ends and the window goes away under the pointer
             settle()
@@ -7091,6 +7162,8 @@ def _gui_probe_body(display: str) -> int:
             settle()
             assert not pill.cancel.get_visible() and pill.level.get_visible(), \
                 "take 2 opened on the previous take's hover instead of the real pointer state"
+            crossing(pill, Gdk.EventType.ENTER_NOTIFY)   # …and a fresh hover still works on take 2
+            assert pill.cancel.get_visible(), "the × stopped working after a take ended while hovered"
         finally:
             pill.destroy()
             settle(10)
@@ -7306,22 +7379,162 @@ def _gui_probe_body(display: str) -> int:
             settle(10)
 
     def settings_switches_are_readable() -> None:
-        """Defect 3: the ON track/knob pair is the sheet's own, and the row carries the class."""
+        """Defect 3 (owner, 30 Oct): the knob is white in *both* schemes and the ON track is the sheet's own.
+
+        The dark pair used to flip the knob to #1b1e20, which read as an inverted switch beside the light one.
+        Each scheme's sheet is loaded as the app reloads it on a theme flip, so the ON colour below is the one
+        GTK actually resolved for the widget, not just the string in the sheet.
+        """
         paste = page_window("paste")
         try:
             assert isinstance(paste.restore_clipboard, Gtk.Switch)
             assert "wd-switch" in paste.restore_clipboard.get_style_context().list_classes()
+            assert app.SWITCH_COLOURS["light"]["knob"] == app.SWITCH_COLOURS["dark"]["knob"] == "#ffffff", \
+                "the knob is not white in both schemes"
             for dark, pair in ((False, app.SWITCH_COLOURS["light"]), (True, app.SWITCH_COLOURS["dark"])):
                 set_theme(dark)
+                load_sheet(dark)
                 paste.restore_clipboard.set_active(True)
                 settle()
                 sheet = app.style_css(dark)
                 assert f"switch.wd-switch:checked {{ background-color: {pair['on']}; }}" in sheet, dark
                 assert pair["knob"] in sheet, dark
                 assert pair["on"] not in app.style_css(not dark), "the light pair leaked into dark"
+                resolved = paste.restore_clipboard.get_style_context() \
+                    .get_background_color(Gtk.StateFlags.CHECKED)
+                measured = (round(resolved.red * 255), round(resolved.green * 255),
+                            round(resolved.blue * 255))
+                expected = tuple(int(pair["on"].lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+                assert measured == expected, (dark, measured, expected)
             set_theme(False)
+            load_sheet(False)
         finally:
             paste.destroy()
+            settle(10)
+
+    def text_model_menu_fits_the_window() -> None:
+        """#61b (owner, 30 Oct): the popover fits inside the settings window, its rows have their insets, its
+        list scrolls with PageDown, and no tooltip is left behind by the button."""
+        window = page_window("cleanup")
+        try:
+            window.text_model_state = {"source": "lmstudio", "model": "lfm3-1.7b", "ready": True,
+                                       "base_url": "http://10.244.0.200:1234/v1",
+                                       "builtin": {"models": [
+                                           {"key": "3.5-2b", "label": "Qwen3.5 2B",
+                                            "installed": True},
+                                           {"key": "3.8-4b", "label": "Qwen3.8 4B",
+                                            "installed": False}]}}
+            window.text_model_lists = {"lmstudio": {
+                "running": True, "base_url": "http://10.244.0.200:1234/v1",
+                "models": [{"id": name, "context_tokens": 4096, "size_bytes": 1900000000}
+                           for name in ("home-3b-v3", "lfm3-1.7b", "lfm3-audio-2b",
+                                        "lfm3-vl-2b", "nvidia-nemotron-3.5-bolt-e4b",
+                                        "qwen3.8-4b", "text-embedding-nomic-embed-text-v1.5")]}}
+            window._populate_text_model()
+            settle()
+            # the tooltip is gone for good: nothing on the button (or its label) may hover a tooltip up again,
+            # including after the refresh that rewrites the closed label on every change
+            window._refresh_text_model_row()
+            settle()
+            for widget in (window.text_model_button, window.text_model_label):
+                assert not widget.get_has_tooltip(), widget
+                assert widget.get_tooltip_text() is None, widget
+            window.text_model_button.clicked()      # a click, as the owner opens it
+            settle()
+            pump()
+            popover = window.text_model_button.get_popover()
+            assert popover.get_visible(), "the click did not open the menu"
+            client = window.get_size()
+            width = popover.get_allocated_width()
+            # GTK3 draws the popover as a child window of the settings window: anything wider is cut off and
+            # no scroll can bring it back, so the width must leave both edges clear.
+            assert width <= client.width - 2 * app.TEXT_MODEL_MENU_EDGE, \
+                f"the menu is {width} px wide in a {client.width} px window"
+            assert width <= client.width, (width, client)
+            assert window.text_model_scroll.get_allocated_width() == \
+                app.text_model_menu_width(client.width), \
+                window.text_model_scroll.get_allocated_width()
+            # GTK's own placement (gtkwindow.c `popover_get_rect`): centred on the button, then clamped so the
+            # whole popover stays inside the window — measured here so a future width cannot break it.
+            anchor_x = window.text_model_button.translate_coordinates(window, 0, 0)[0]
+            anchor_width = window.text_model_button.get_allocation().width
+            desired = anchor_x + anchor_width // 2 - width // 2
+            left = max(0, min(desired, client.width - width))
+            assert left >= 0 and left + width <= client.width, (left, width, client.width)
+            # the rows keep their own insets, so the ✓ and a long name never touch the popover's border
+            rows = [row for row in window.text_model_list.get_children()
+                    if row.get_child() is not None and isinstance(row.get_child(), Gtk.Box)]
+            assert rows, "the menu has no rows"
+            for row in rows:
+                assert row.get_child().get_margin_start() >= 12, row.get_child().get_margin_start()
+                assert row.get_child().get_margin_end() >= 12, row.get_child().get_margin_end()
+            # the list has its own scroll area: PageDown reaches the rows below the edge, Escape closes
+            adjustment = window.text_model_scroll.get_vadjustment()
+            assert adjustment.get_upper() > adjustment.get_page_size() + 24, \
+                "the menu no longer needs a scroll, so this check proves nothing"
+            assert adjustment.get_value() == 0.0, adjustment.get_value()
+            event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+            event.keyval = Gdk.KEY_Page_Down
+            for _ in range(4):                       # four pages is more than the list has
+                assert window.text_model_list.emit("key-press-event", event) is True, \
+                    "PageDown was not handled by the menu"
+                settle()
+            assert adjustment.get_value() == adjustment.get_upper() - adjustment.get_page_size(), \
+                (adjustment.get_value(), adjustment.get_upper(), adjustment.get_page_size())
+            last = window.text_model_list.get_children()[-1]
+            bottom = last.get_allocation().y + last.get_allocation().height
+            assert bottom <= adjustment.get_value() + adjustment.get_page_size() + 1, \
+                f"the last row ends at {bottom}, the viewport at " \
+                f"{adjustment.get_value() + adjustment.get_page_size()}"
+            event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+            event.keyval = Gdk.KEY_Escape
+            assert window.text_model_list.emit("key-press-event", event) is True, "Escape was not handled"
+            settle()
+            pump()
+            assert not popover.get_visible(), "Escape left the menu open"
+        finally:
+            window.destroy()
+            settle(10)
+
+    def settings_cleanup_page_scrolls() -> None:
+        """Owner, 30 Oct: the Clean up page is taller than the window; PageUp/PageDown scroll it and the Text
+        model row and GPU sharing are reachable at the end."""
+        window = page_window("cleanup")
+        try:
+            scroll = window.pages["cleanup"]["scroll"]
+            adjustment = scroll.get_vadjustment()
+            assert adjustment.get_upper() > adjustment.get_page_size() + 24, \
+                (adjustment.get_upper(), adjustment.get_page_size())
+            assert adjustment.get_value() == 0.0, adjustment.get_value()
+            event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+            event.keyval = Gdk.KEY_Page_Down
+            moved = []
+            for _ in range(4):
+                assert window.pages["cleanup"]["box"].emit("key-press-event", event) is True, \
+                    "PageDown was not handled by the page"
+                settle()
+                moved.append(adjustment.get_value())
+            assert moved[0] > 0, moved
+            assert adjustment.get_value() == adjustment.get_upper() - adjustment.get_page_size(), \
+                (adjustment.get_value(), adjustment.get_upper())
+            # both rows the finding names are inside the viewport once the page is at its end
+            top = adjustment.get_value()
+            bottom = top + adjustment.get_page_size()
+            for name, widget in (("GPU sharing", window.gpu_seg),
+                                 ("Text model", window.text_model_button)):
+                y = widget.translate_coordinates(window.pages["cleanup"]["box"], 0, 0)[1]
+                assert top <= y and y + widget.get_allocated_height() <= bottom, \
+                    f"{name} at {y} is outside {top}–{bottom}"
+            # an ordinary key is never swallowed by the page scroll
+            event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+            event.keyval = Gdk.KEY_a
+            assert window.pages["cleanup"]["box"].emit("key-press-event", event) is False
+            event.keyval = Gdk.KEY_Page_Up
+            assert window.pages["cleanup"]["box"].emit("key-press-event", event) is True
+            settle()
+            assert adjustment.get_value() < top, "PageUp did not scroll back"
+        finally:
+            window.destroy()
             settle(10)
 
     def text_model_menu_labels(window) -> list[str]:
@@ -7374,6 +7587,8 @@ def _gui_probe_body(display: str) -> int:
         ("the Clean up page reads on / standard from the file", settings_cleanup_reads_on_and_standard),
         ("the Microphone row names the mic a take uses", settings_mic_row),
         ("the switches' ON pair is the sheet's own", settings_switches_are_readable),
+        ("the #61b menu fits the window and scrolls by key", text_model_menu_fits_the_window),
+        ("the Clean up page scrolls to its end by key", settings_cleanup_page_scrolls),
         ("closing Settings hides it and never destroys the last window", settings_close_hides),
     )
     failed = 0
@@ -7531,6 +7746,8 @@ class GuiWindowProbeTests(SandboxCase):
               "the Clean up page reads on / standard from the file",
               "the Microphone row names the mic a take uses",
               "the switches' ON pair is the sheet's own",
+              "the #61b menu fits the window and scrolls by key",
+              "the Clean up page scrolls to its end by key",
               "closing Settings hides it and never destroys the last window")
 
     def test_the_windows_on_a_headless_broadway_display(self):
