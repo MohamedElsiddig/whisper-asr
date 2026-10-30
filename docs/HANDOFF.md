@@ -7,7 +7,10 @@
 > worker's truthful TTS child, the **BUG-8 release grace** (a chat model is kept for 5 s after an answer, so Home
 > Assistant's follow-up call never meets a dying instance) and the **Arabic TTS handover** (a spoken reply frees the
 > chat model, and the worker drops Whisper for the LFM3 child). Owner tested the loop at 21:10: *"so far its working"*.
-> **CUDA worker** `whisper-asr-api` = **`68a26efe2f0a`**, created **2026-10-30 19:01:54 +04**, healthy on `:9000`,
+> **CUDA worker** `whisper-asr-api` = **`68a26efe2f0a`**, created **2026-10-30 19:01:54 +04**, healthy on `:9000`
+> (image `7c17f7d28f7e`, 7.25 GB, **published 30 Oct** as `mohamedelsiddig/whisper-asr-cuda-worker:2026-10-30`,
+> manifest digest `sha256:869e4205efda…`, 3,857 MB compressed; **`:latest` is still the 6.12 GB `:2026-10-28-slim`
+> build** — moving it is the owner's call),
 > bind-mounted from `worker/cuda/` (a restart picks up worker code). `/health` now carries **`vram_sampled_at`** and
 > accepts **`?fresh=1`**; `tts` carries **`pid`/`orphans`**.
 > **Text model:** LM Studio `lfm3-1.7b`, `unload_whisper: true`; the LM Studio box is left unloaded after every run.
