@@ -15,6 +15,14 @@
 
 ## Laptop results
 
+### HA "Failed to load model qwen3.8-4b" (400) — VRAM, diagnosed and cleared (2026-10-30 16:45 +04)
+Symptom: HA's Conversations (through the proxy at `:10320`) answered **LM Studio 400** on every request (`recent requests` in the proxy card: 5 failures between 16:22 and 16:26).
+Cause: **the 8 GB card was full** — `nvidia-smi` showed **Whisper (worker) 2,226 MiB + the LFM3 TTS child 3,068 MiB = 5,413 MiB**, leaving ~2.7 GB, while `qwen3.8-4b` needs 2.6 GiB plus overhead. The TTS child stays resident for its **30-minute** idle window after an Arabic reply, so a chat right after a spoken reply has no room. LM Studio's load then fails with `Failed to load model`, surfaced as the plugin's 400.
+Fix applied: `POST /tts/unload` on the worker (200, `was_loaded: true`, −3,068 MiB) → GPU 2,340 MiB; then `POST /api/v1/models/load {"model":"qwen3.8-4b"}` → **200 in 1.8 s**, VRAM 7,765 MiB with Whisper still resident. Unloaded the chat model afterwards to leave the card free for dictation.
+**Permanent fix (needs a decision):** the proxy currently runs with **`allow_load: false`** (passthrough only), so nothing coordinates chat with speech. Either (a) turn the proxy's **load/unload** switch on so it frees the speech side before a chat and the chat model before speech, or (b) shorten the TTS idle window (30 min today, env-only, no runtime setter). (a) is the designed behaviour of the proxy card; I have not flipped it without the owner's word.
+Proxy state meanwhile: `enabled: true`, `state: listening`, `port 10320`, `published: true`, `allow: ["10.244.0.101"]`, `model_mode: passthrough`.
+
+
 ### Home Assistant on the laptop listeners — Arabic TTS owner-verified (2026-10-30 16:35 +04, app `74e5df80f4c5`)
 Owner: *"I just added the speak or paper AR for Arabic. It's now working fine."* — HA's Speak AR entry plays through the laptop.
 Evidence: app log shows HA (`peer=10.244.0.101`) polling **10300** (Assist EN) and **10302** (Assist AR) every ~30 s, and **10201** (Speak AR) 17 times in 10 minutes; row **Test** on all four listeners answers with the right `info` (languages `["en"]`/`["ar"]`, voices 4 and 2).
