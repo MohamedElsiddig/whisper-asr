@@ -973,10 +973,12 @@ class LmProxy:
         if resident:
             log.info("lmproxy handover: freed %d speech model(s) for %s (%d MB free, %d MB needed, %d MB freed)",
                      len(resident), model, free, need, freed)
-        # Still short? The worker's own LFM3 speech child holds ~3 GB and is not in `loaded_models` — the owner's
-        # pipeline asks for exactly this ("the voice model, in case it was LFM3, unload"). The child reloads on
-        # the next /tts/speak, so stopping it costs nothing but a reload.
-        if free + freed < need + MARGIN_DEFAULT_MB and handover.stop_tts is not None:
+        # The worker's own LFM3 speech child holds ~3 GB and is **not** in `loaded_models`, and the worker's
+        # `vram_free_mb` is cached for a few seconds — so a "free + freed is enough" check is exactly what failed
+        # live (19:49: stale free said 8.4 GB, the card really had 4.8 GB). Stop the child **whenever the chat
+        # model is not already resident**: it reloads in ~1 s on the next /tts/speak, and a failed chat load costs
+        # far more. Only skip it when it is already stopped.
+        if handover.stop_tts is not None:
             try:
                 async with asyncio.timeout(HANDOVER_UNLOAD_SEC):
                     await handover.stop_tts()
