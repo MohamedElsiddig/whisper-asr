@@ -1,11 +1,12 @@
 # Handoff: Whisper ASR console (state as of 2026-10-28)
 
 > **Live state — read off the containers, the API and the install on 2026-10-30 at ~20:20 +04.**
-> **App** `whisper-asr-app-1` = **`adba6f8a01d2`**, created **2026-10-30 20:44:33 +04**, healthy,
+> **App** `whisper-asr-app-1` = **`38704ce6aa17`**, created **2026-10-30 21:04:00 +04**, healthy,
 > `0.0.0.0:8010 → 9000`, image `whisper-asr-app:latest`, `restart: unless-stopped`. It carries the whole GPU
 > pipeline: **DR-3 + BUG-7** (speech/proxy handover, `may_unload: ["*"]`), the **fresh-VRAM reads**, the
-> worker's truthful TTS child and the **BUG-8 release grace** (a chat model is kept for 5 s after an answer, so
-> Home Assistant's follow-up call never meets a dying instance).
+> worker's truthful TTS child, the **BUG-8 release grace** (a chat model is kept for 5 s after an answer, so Home
+> Assistant's follow-up call never meets a dying instance) and the **Arabic TTS handover** (a spoken reply frees the
+> chat model, and the worker drops Whisper for the LFM3 child). Owner tested the loop at 21:10: *"so far its working"*.
 > **CUDA worker** `whisper-asr-api` = **`68a26efe2f0a`**, created **2026-10-30 19:01:54 +04**, healthy on `:9000`,
 > bind-mounted from `worker/cuda/` (a restart picks up worker code). `/health` now carries **`vram_sampled_at`** and
 > accepts **`?fresh=1`**; `tts` carries **`pid`/`orphans`**.
@@ -18,6 +19,44 @@
 > chords `Meta+Ctrl+D` / `Meta+Alt+T` still stored for Press mode.
 
 ## Laptop results
+
+### Arabic TTS "No room on the GPU" — fixed (2026-10-30 21:05 +04, app `38704ce6aa17`, worker `68a26efe2f0a`)
+Owner: *"its partily working the voice model no loinger load"* + *"for english its working fine"*, with the console
+showing the **Speak AR** listener (10201, LFM3-Audio) `No room on the GPU · error` at 20:56:47 (worker **507**,
+0.01 s). English is Paradee: CPU, 0 VRAM, so it never touches the card.
+
+**Two gaps, both on the 8 GB card:**
+1. **Worker** — the TTS pre-flight only evicted the **text model**; Whisper was deliberately never evicted ("a
+   sentence must not cost the next dictation a reload", stage MT). That rule holds when the card has room; on 8 GB
+   Whisper large-v3 (~3.9 GB) + LFM3 (~3.3 GB) never fit together, so every Arabic reply was refused.
+2. **App** — `Lfm3Engine.synthesize` never asked GPU sharing for room, so the **chat model that had just answered**
+   (still resident inside BUG-8's 5 s grace) was never freed. At 20:56 the card held qwen3.8-4b (5,676 MiB, 2,214 MB
+   free) when the reply was spoken — exactly `need 3300, free 2214`.
+
+**Fix (laptop):**
+- `worker/cuda/server.py` — `_evict_whisper_for_tts()` (drops the resident Whisper models, logs
+  `whisper … evicted (the TTS model needs the GPU)`), wired as `TtsRuntime(evict_speech=…)`.
+  `ttsruntime._ensure_loaded` order is now: **text model → Whisper → honest 507**.
+- `app/src/whisper_app/gpu_share.py` — **`prepare_need(worker_id, need_mb, model, task)`**: the same bounded,
+  best-effort decision as `prepare_speech`, for a model the worker loads itself that its `models` list does not
+  carry (the TTS child), counting the Whisper the worker will drop as room.
+- `app/src/whisper_app/tts_lfm3.py` — `Lfm3Engine.synthesize` calls it before speaking **when the engine is not
+  loaded** (never when it is), inside its own `try/except` so a GPU-sharing failure never costs the sentence.
+  `services.py` passes `gpu_share` to the factory.
+
+**Live proof (the owner's failing case):** qwen3.8-4b resident (5,676 MiB, 2,214 MB free) → Arabic TTS through the
+Wyoming listener on **10201**:
+```
+gpu share: tts needs tts:lfm3-audio-2b-q8 on GPU worker (this machine) (2214 MB free) → freed
+wyoming tts done listener=…10201 chars=22 parts=1 audio_sec=1.92 gen_ms=1753 voice=ar_female outcome=ok
+```
+`audio-start rate=24000 width=2 ch=1`, 92,160 bytes = 1.92 s of audio. English (Paradee) unchanged:
+`chars=421 parts=2 audio_sec=44.70 … outcome=ok`.
+
+**For the Mac:** this is why the BUG-8 grace and this fix belong together — a spoken reply *always* arrives while
+the chat model is still resident (by design now), so the TTS path must be allowed to free it. If the grace is ever
+shortened, nothing here breaks; if it is lengthened, `prepare_need` still frees the model. `prepare_need` is new
+public API on `GpuShare` and worth a look in review.
 
 ### BUG-8 — HA: "Model is unloaded." — our release-after-answer raced HA's next call — **FIXED on the laptop 2026-10-30 20:45 +04** (owner asked for the fix; Mac to review)
 Owner's screenshot (Home Assistant Assist, 20:32): *"Sorry, there was a problem talking to the backend:

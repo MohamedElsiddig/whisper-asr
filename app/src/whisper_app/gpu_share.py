@@ -1092,6 +1092,50 @@ class GpuShare:
             log.warning("gpu share: could not make room for the speech model %s", model_id, exc_info=True)
             return None
 
+    async def prepare_need(self, *, worker_id, need_mb, model, task="tts", policy=None,
+                           allow=None) -> dict | None:
+        """Make room for a model the worker loads itself that its `models` list does not carry (the TTS child).
+
+        The owner's pipeline is voice → STT → answer → **TTS**, and on 8 GB the spoken reply never fits beside the
+        chat model that is still resident right after the answer. Same rules as `prepare_speech`: best effort,
+        bounded (a clean-up holding the domain lock means "no decision", never a delay), only models on the
+        may-unload list, and the worker's own Whisper is counted as room it will give back. A failure here never
+        fails the sentence.
+        """
+        try:
+            return await self._prepare_need(worker_id=worker_id, need_mb=need_mb, model=model, task=task,
+                                            policy=policy, allow=allow)
+        except Exception:                    # a GPU-sharing decision is an improvement, never a reason to fail speech
+            log.warning("gpu share: could not make room for %s", model, exc_info=True)
+            return None
+
+    async def _prepare_need(self, *, worker_id, need_mb, model, task, policy, allow) -> dict | None:
+        pol = self.policy(policy)
+        if pol == "off" or self.worker_setting() == "none":
+            return None
+        base_url = self._lm_base_url()
+        if not base_url or not isinstance(need_mb, int) or need_mb <= 0:
+            return None                      # no size to plan with: nothing is decided
+        allow_keys = self.may_unload() if allow is None else [k for k in allow if isinstance(k, str) and k]
+        if not allow_keys:
+            return None                      # the owner allowlisted nothing: no decision, never a guess
+        await self.prime(worker_id, base_url)
+        domain = self.domain_for(worker_id, base_url)
+        if domain is None or not domain.shared or not domain.worker_id:
+            return None
+        lock = self._lock(domain.key)
+        try:
+            await asyncio.wait_for(lock.acquire(), SPEECH_LOCK_TIMEOUT_SEC)
+        except TimeoutError:
+            log.info("gpu share: %s needs %s, but a clean-up holds the domain lock — making no room", task, model)
+            return None
+        try:
+            return await self._decide_speech(domain, model_id=None, task=task, audio_s=None,
+                                             allow_keys=allow_keys, pol=pol,
+                                             need=Need("tts", model, int(need_mb)))
+        finally:
+            lock.release()
+
     async def _prepare_speech(self, *, worker_id, model_id, task, audio_s, policy, allow) -> dict | None:
         pol = self.policy(policy)
         if pol == "off" or self.worker_setting() == "none":
@@ -1120,11 +1164,16 @@ class GpuShare:
         finally:
             lock.release()
 
-    async def _decide_speech(self, domain: Domain, *, model_id, task, audio_s, allow_keys, pol) -> dict | None:
-        """The decision itself, under the domain lock (review W1: bounded by the caller, never held across a load)."""
+    async def _decide_speech(self, domain: Domain, *, model_id, task, audio_s, allow_keys, pol,
+                             need: Need | None = None) -> dict | None:
+        """The decision itself, under the domain lock (review W1: bounded by the caller, never held across a load).
+
+        `need` overrides the computed one, for a model the worker loads itself that its `models` list does not
+        carry (the TTS child, 2026-10-30)."""
         t0 = self.clock()
         health = await self._health(domain)
-        need = speech_need(health, model_id)
+        if need is None:
+            need = speech_need(health, model_id)
         if need is None:
             return None                      # the worker publishes no size for this id: nothing is decided
         margin = self.margin_mb()
@@ -1133,8 +1182,10 @@ class GpuShare:
             return None                      # already loaded: nothing to make room for
         # The worker releases its own resident Whisper when it loads another model (BUG-7's evidence: it unloaded
         # large-v3-turbo and only then answered 507 for large-v3), so that room counts first — its **weights**
-        # only: the CUDA context stays in the process and is not returned to the card (review W2).
-        swap = sum(whisper_weights_mb(w.mb, snap.kind) for w in snap.whisper if w.id != need.model)
+        # only: the CUDA context stays in the process and is not returned to the card (review W2). For the TTS
+        # child the worker now unloads Whisper too (2026-10-30), so all of its weights count.
+        swap = sum(whisper_weights_mb(w.mb, snap.kind) for w in snap.whisper
+                   if need.kind != "speech" or w.id != need.model)
         if snap.free_mb is not None and snap.free_mb + swap - margin >= need.mb:
             return None                      # it fits: no LM Studio call at all
         snap = await self.snapshot(domain, read_lm=True, health=health)

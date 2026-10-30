@@ -56,8 +56,13 @@ class Lfm3Engine:
     channels = CHANNELS
     max_part_chars = 300
 
-    def __init__(self, pool, worker_id: str | None = None, *, status_ttl: float = STATUS_TTL_SEC):
+    def __init__(self, pool, worker_id: str | None = None, *, status_ttl: float = STATUS_TTL_SEC,
+                 gpu_share=None):
         self.pool = pool                  # workers.WorkerPool
+        # 2026-10-30: the owner's pipeline (voice → STT → answer → TTS) needs the chat model off the card before a
+        # spoken reply: on 8 GB LFM3 never fits beside the answer's model, and the console showed
+        # "No room on the GPU" (507) instead of speaking. Best effort; None = no GPU sharing configured.
+        self.gpu_share = gpu_share
         self.worker_id = worker_id or None
         self.status_ttl = status_ttl
         self._status: dict[str, tuple[float, str, dict | None]] = {}   # row id -> (at, "ok"|reason, tts block)
@@ -95,6 +100,14 @@ class Lfm3Engine:
         if mapped is None or not encodable(part) or not part.strip():
             raise EngineError("error")            # the server resolves voices first; nothing unknown is sent
         row, tts = await self._select()
+        if self.gpu_share is not None and tts.get("loaded") is not True:
+            # make room on the card first: the chat model that just answered is still resident for a few seconds
+            # (the proxy's grace), and the worker's own Whisper gives its room back inside /tts/speak.
+            try:
+                await self.gpu_share.prepare_need(worker_id=row["id"], need_mb=tts.get("vram_mb"),
+                                                  model=f"tts:{MODEL_ID}", task="tts")
+            except Exception:                     # a GPU-sharing decision never costs the sentence
+                log.warning("tts lfm3: could not make room on the GPU", exc_info=True)
         client = self.pool.client(row)
         # a model that is not running yet loads inside /tts/speak (up to the worker's 60 s ready wait)
         first = None if tts.get("loaded") is True else tts_first_byte_timeout()

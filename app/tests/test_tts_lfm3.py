@@ -70,6 +70,47 @@ async def speak(eng, part="مرحبا", voice="ar_female") -> bytes:
     return b"".join([c async for c in eng.synthesize(part, voice)])
 
 
+# ---------------------------------------------------------------- GPU sharing before a spoken reply (2026-10-30)
+class FakeGpuShare:
+    """Records `prepare_need` calls (the TTS child is not in the worker's model list, so it passes its own size)."""
+
+    def __init__(self, error=None):
+        self.calls: list[dict] = []
+        self.error = error
+
+    async def prepare_need(self, **kw):
+        self.calls.append(kw)
+        if self.error is not None:
+            raise self.error
+        return {"outcome": "freed"}
+
+
+async def test_a_stopped_engine_makes_room_on_the_card_first():
+    """The chat model that just answered is still resident (the proxy's grace) — LFM3 needs its room back."""
+    client, gpu = FakeClient(), FakeGpuShare()
+    assert await speak(engine({"a": client}, gpu_share=gpu)) == b"\x01\x00\x02\x00"
+    assert gpu.calls == [{"worker_id": "a", "need_mb": 3300, "model": "tts:lfm3-audio-2b-q8", "task": "tts"}]
+
+
+async def test_a_loaded_engine_asks_for_nothing():
+    client = FakeClient(status={**READY, "loaded": True, "state": "ready"})
+    gpu = FakeGpuShare()
+    await speak(engine({"a": client}, gpu_share=gpu))
+    assert gpu.calls == []
+
+
+async def test_a_failed_decision_still_speaks():
+    """Best effort: GPU sharing raising must never lose the sentence."""
+    client, gpu = FakeClient(), FakeGpuShare(error=RuntimeError("gpu share exploded"))
+    assert await speak(engine({"a": client}, gpu_share=gpu)) == b"\x01\x00\x02\x00"
+    assert client.speak_calls
+
+
+async def test_no_gpu_sharing_configured_is_fine():
+    client = FakeClient()
+    assert await speak(engine({"a": client})) == b"\x01\x00\x02\x00"
+
+
 # ---------------------------------------------------------------- descriptive
 def test_constants_voices_and_program():
     e = engine({"a": FakeClient()})

@@ -627,6 +627,29 @@ def _evict_idle_tts_for_text() -> bool:
     return False
 
 
+def _evict_whisper_for_tts() -> bool:
+    """Give Whisper's weights back so the TTS child fits (owner's pipeline, 2026-10-30).
+
+    The MT stage said "a sentence must not cost the next dictation a reload" — true when the card has room, false
+    on 8 GB: after a voice command Whisper large-v3 holds ~3.9 GB and LFM3 needs ~3.3 GB, so a spoken reply was
+    refused with `507 No room on the GPU` and the owner heard nothing. The next dictation reloads Whisper (2-4 s),
+    which is the reload the owner's own loop already accepts ("the voice model unloads, the transcription model
+    loads"). Only the resident Whisper models are dropped: the clean-up model and the TTS child are handled by
+    their own steps, and the caller holds `_model_lock`, so nothing is transcribing.
+    """
+    unloaded = []
+    for model_id in list(CACHE.stats()["loaded_models"]):
+        try:
+            if CACHE.unload(model_id):
+                unloaded.append(model_id)
+        except Exception as exc:                  # noqa: BLE001 - a busy/absent model is not a reason to fail
+            log.info("tts: could not unload %s (%s)", model_id, type(exc).__name__)
+    if unloaded:
+        log.info("whisper %s evicted (the TTS model needs the GPU)", ", ".join(unloaded))
+        return True
+    return False
+
+
 def _evict_text_for_tts() -> bool:
     """Drop the idle built-in text model so the TTS child fits. Caller holds `_model_lock` (so it is idle).
 
@@ -657,6 +680,8 @@ TTS_RUNTIME = ttsruntime.TtsRuntime(
     _model_lock, idle_unload_min=TTS_IDLE_UNLOAD_MIN,
     free_mb=lambda: modelcache.free_vram_mb(),
     evict_text=lambda: _evict_text_for_tts(),
+    # 2026-10-30 (owner's pipeline): on 8 GB a spoken reply has to take Whisper's room, not be refused
+    evict_speech=lambda: _evict_whisper_for_tts(),
     holders=lambda: _text_holders(),
 )
 

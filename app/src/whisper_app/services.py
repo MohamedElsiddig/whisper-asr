@@ -197,7 +197,7 @@ class Services:
         self.whisper_engine = WhisperEngine(self.pool, self.runtime_settings, self.vocabulary, self.tmp,
                                             gpu_share=self.gpu_share)   # BUG-7: the speech-side decision too
         self.paradee = ParadeeEngine(settings.tts_paradee_url, transport=tts_transport)
-        self.lfm3_factory = lambda worker_id: Lfm3Engine(self.pool, worker_id)
+        self.lfm3_factory = lambda worker_id: Lfm3Engine(self.pool, worker_id, gpu_share=self.gpu_share)
         self.tts_samples = SampleCache()
         wy_net = NetConfig.from_settings(settings)
         wy_limits = Limits.from_settings(settings)

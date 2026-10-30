@@ -75,6 +75,8 @@ class TtsRouteTestBase(TextModelTestBase):
         tts = ttsruntime.TtsRuntime(
             self.gpu, idle_unload_min=30, binary=binary or self.binary, port=self.port,
             free_mb=lambda: modelcache.free_vram_mb(), evict_text=lambda: server._evict_text_for_tts(),
+            # 2026-10-30: the runtime is wired to the worker's Whisper eviction exactly as production is
+            evict_speech=lambda: server._evict_whisper_for_tts(),
             holders=lambda: server._text_holders(), ready_timeout_s=ready_timeout_s, wait_s=wait_s,
             server_factory=None,
         )
@@ -256,7 +258,9 @@ class VramTest(TtsRouteTestBase):
         self.assertEqual(self.cache.unloads, [])
         self.assertFalse(self.runtime.evicted_for_transcription)   # not reported as a transcription's eviction
 
-    def test_still_short_is_507_and_whisper_is_never_evicted(self):
+    def test_still_short_after_evicting_whisper_is_507(self):
+        """2026-10-30: Whisper **is** evicted for a spoken reply now (the owner's pipeline); the 507 only stays
+        for a card that has nothing left to give, and it names the honest numbers."""
         install()
         self.cache.loaded_models = ["large-v3"]
         self.free_mb = 2500
@@ -264,8 +268,8 @@ class VramTest(TtsRouteTestBase):
         self.assertEqual(status, 507)
         self.assertEqual((payload["error"], payload["need_mb"], payload["free_mb"]),
                          ("vram_insufficient", 3600, 2500))
-        self.assertEqual(self.cache.loaded_models, ["large-v3"])
-        self.assertEqual(self.cache.unloads, [])
+        self.assertEqual(self.cache.loaded_models, [])             # Whisper gave its room back
+        self.assertEqual([call[0] for call in self.cache.unloads], ["large-v3"])
         self.assertIsNone(self.tts._server)                        # nothing was started
 
     def test_the_gpu_lock_is_free_while_speaking(self):
@@ -681,6 +685,60 @@ class NoAutoDownloadTest(TtsRouteTestBase):
         self.assertEqual(status, 202)
         self.assertEqual(self.starts, [TTS_ID])
         wait_for(lambda: server.tts_models()["download"]["status"] != "running")
+
+
+class VramHandoverTest(TtsRouteTestBase):
+    """2026-10-30 (owner's pipeline): on 8 GB a spoken reply must take the card back from Whisper.
+
+    Live failure: after a voice command Whisper large-v3 held ~3.9 GB, LFM3 needs ~3.3 GB, and `/tts/speak`
+    answered 507 `No room on the GPU` — the owner heard nothing for the Arabic reply. The MT stage's rule ("a
+    sentence must not cost the next dictation a reload") only holds when the card has room.
+    """
+
+    def run_speak(self, free_mb, evict_text=None, evict_speech=None):
+        """Speak with a scripted card: `free_mb` is a mutable holder the evictors raise."""
+        install()
+        order: list[str] = []
+
+        def text():
+            order.append("text")
+            if evict_text is not None:
+                free_mb["mb"] = evict_text
+            return evict_text is not None
+
+        def speech():
+            order.append("whisper")
+            if evict_speech is not None:
+                free_mb["mb"] = evict_speech
+            return evict_speech is not None
+
+        with patch.object(modelcache, "free_vram_mb", lambda: free_mb["mb"]), \
+             patch.object(server, "_evict_text_for_tts", text), \
+             patch.object(server, "_evict_whisper_for_tts", speech):
+            status, _headers, pcm = self.speak(self.body(text="مرحبا", voice="female", lang="ar"))
+        return status, pcm, order
+
+    def test_a_short_card_evicts_whisper_and_speaks(self):
+        status, pcm, order = self.run_speak({"mb": 1000}, evict_speech=6000)
+        self.assertEqual(status, 200)
+        self.assertTrue(pcm)
+        self.assertEqual(order, ["text", "whisper"])     # the text model first (nothing loaded), then Whisper
+
+    def test_the_text_model_still_goes_first(self):
+        """The clean-up model is the cheaper thing to drop: Whisper is only touched when that was not enough."""
+        status, _pcm, order = self.run_speak({"mb": 1000}, evict_text=6000)
+        self.assertEqual(status, 200)
+        self.assertEqual(order, ["text"])                # the text model alone was enough
+
+    def test_enough_room_evicts_nothing(self):
+        status, _pcm, order = self.run_speak({"mb": 6000})
+        self.assertEqual(status, 200)
+        self.assertEqual(order, [])                      # no eviction at all
+
+    def test_nothing_left_to_give_is_an_honest_507(self):
+        status, _pcm, order = self.run_speak({"mb": 500})
+        self.assertEqual(status, 507)
+        self.assertEqual(order, ["text", "whisper"])     # tried both, refused honestly
 
 
 class EnglishVoicesTest(TtsRouteTestBase):

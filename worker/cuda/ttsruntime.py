@@ -266,7 +266,7 @@ class TtsStream:
 
 class TtsRuntime:
     def __init__(self, gpu_lock: threading.Lock, idle_unload_min: float | None = None, binary: str | None = None,
-                 port: int | None = None, free_mb=None, evict_text=None, holders=None,
+                 port: int | None = None, free_mb=None, evict_text=None, evict_speech=None, holders=None,
                  ready_timeout_s: float | None = None, wait_s: float | None = None,
                  server_factory=None):
         self.gpu = gpu_lock
@@ -276,6 +276,10 @@ class TtsRuntime:
         self.port = int(port or _env_int("LLAMA_TTS_PORT", DEFAULT_PORT))
         self._free_mb = free_mb or (lambda: None)
         self._evict_text = evict_text or (lambda: False)
+        # 2026-10-30: the owner's pipeline (voice → STT → answer → TTS) needs the speech model to step aside too;
+        # on 8 GB the TTS child never fits beside a resident large-v3, and refusing the sentence is worse than the
+        # next dictation's reload.
+        self._evict_speech = evict_speech or (lambda: False)
         self._holders = holders or (lambda: [])
         self.ready_timeout_s = float(ready_timeout_s if ready_timeout_s is not None
                                      else _env_float("TTS_READY_TIMEOUT_S", READY_TIMEOUT_S))
@@ -365,10 +369,14 @@ class TtsRuntime:
             if not target.running():
                 free = self._free_mb()
                 if free is not None and free < need:
-                    # The idle built-in text model steps aside, exactly as it does for a transcription. Whisper
-                    # is never evicted for speech: a sentence must not cost the next dictation a reload.
+                    # The idle built-in text model steps aside, exactly as it does for a transcription.
                     if self._evict_text():
                         evicted = True
+                        free = self._free_mb()
+                if free is not None and free < need:
+                    # …and then Whisper: on 8 GB a spoken reply never fits beside a resident large-v3 (owner's
+                    # pipeline, 2026-10-30). The next dictation reloads it; refusing the sentence is worse.
+                    if self._evict_speech():
                         free = self._free_mb()
                 if free is not None and free < need:
                     raise VRAMInsufficient(need, free, self._holders())
