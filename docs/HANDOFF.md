@@ -15,6 +15,19 @@
 
 ## Laptop results
 
+### L5 (MW3 network switch) + L7 (MP proxy) — **both PASS** (2026-10-30 13:20 +04, app `9bd630ac6d46`)
+Gate: "Restart the host helper, then docker compose up -d --build app … run L5 (verify-mw3.sh) and L7 (verify-mp.sh)" (owner, 30 Oct).
+
+**Deploy:** helper restarted (`systemctl --user restart whisper-asr-helper.service`, active), app rebuilt **`9bd630ac6d46`** (09:26 UTC, healthy). Four listeners `listening`, each with the HA box only in its allowlist: **Assist EN `10310`** (whisper `turbo`), **Assist AR `10312`** (whisper `large-v3`), **Speak EN `10314`** (Paradee `af_heart`), **Speak AR `10316`** (LFM3 `ar_female`). The Speak pair was created through the API with the `speak_en`/`speak_ar` presets (the API body takes fields, not a `preset` key).
+
+**L5 — `verify-mw3.sh` → `RESULT PASS`** (run twice: the first pass skipped the job-running checks for lack of a recording, the second used a 29-minute English audio file and covered them all):
+`host helper online`, `platform linux (peer visible)`, `addresses: 10 total, 1 usable, 8 docker, 1 vpn, 9 greyed, 1 recommended`, `exactly one recommended address`, `Docker bridge(s) listed: 8`, `Docker/VPN/link-local greyed`, four refusals (`bind_not_detected`, `invalid_bind`, `bind_not_usable`, `ports_reserved (10320)`) with `app and .env untouched`, `dry run: nothing written, no restart`, **`refused while a job runs`**, **`wait and apply: pending` → `pending dropped (DELETE 204)`**, `LAN apply done in 18 s`, `state lan on the chosen address`, `range bound on the LAN address only: 10/10`, `:9000 publish unchanged`, `the app container was recreated`, `the other .env lines are byte-identical`, `APP_BIND not written`, `.env is 600`, `same settings again: 200 changed:false`, `Turn off done in 16 s` (`range on 127.0.0.1 only`), `restore: the other .env lines are byte-identical to the start` — **`RESULT PASS`**.
+
+**L7 — `verify-mp.sh` → `RESULT PASS`** (LM Studio idle, 0 loaded): `proxy port published: bindings=1`, `proxy listening`, `host /v1/models: 200 models=7`, `chat stream: 200 chunks=10 first_byte 3,024 ms done=True`, `chat tool call deltas=9`, `responses stream: 200 chunks=26` + `function_call events=19` + `previous_response_id` follow-up, `messages stream: 200` with `tool_use blocks=2`, every blocked surface 404 (`load_disabled`, `download`, `POST /api/v1/chat`, `DELETE /v1/models`, `embeddings`, `GET /v1/responses/x`), `wrong key → 401`, `self-test upstream_ok=True`, `port 1234 refused: port_is_lmstudio`, `key rotate: old=401 new=200`, `logs: lmproxy lines=14 leaked=0`, `off frees the port` — **`RESULT PASS`**.
+
+**One fix applied after the runs:** `verify-mw3.sh`'s restore normalises the bind to local/lan, so it put `WYOMING_BIND` back to `127.0.0.1` and the HA listeners became unreachable. Restored the owner's setting (`WYOMING_BIND=0.0.0.0`, app recreated) — ports are again `0.0.0.0:10310-10320`, all four `listening`, allowlists intact. **For the Mac:** the script should treat a hand-set `0.0.0.0` bind as "restore to 0.0.0.0", not to loopback.
+
+
 ### L10 GTK parity — installed + NEW captures (2026-10-30 12:45 +04, commit `237d9c0`)
 Built, reviewed and installed. Review: **1 Critical + 7 warnings, all fixed** — the #61b action rows were permanently disabled (`Refresh List` dead), the picker was blank on a cold open, a stale `_hover` could show the cancel × on the next take, `Apply` could raise after writing, a false "mic not connected" hint, a headset unplugged inside the 60 s window failed the take, and the tray quote put 35 chars of dictation on the session bus (**now text-free**). Gates after the fixes: **529 passed / 3 skipped**, `test_dictate.sh` 175, shared vectors 27, self-test 82; the six new assertions were mutation-checked.
 
