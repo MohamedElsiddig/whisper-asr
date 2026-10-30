@@ -25,6 +25,60 @@
 
 ## Laptop results
 
+### Mac task (owner, 31 Oct) — make the proxy serve **as** LM Studio: expose `/api/v1/chat` and the rest of its API
+Owner: *"Expose /chat api endpoint in lmstudio in the lm proxy. And expose all other lm studio endpoints so it can serve
+as lm studio."* The proxy is meant to be the LM Studio endpoint for the whole LAN, so a client that speaks LM Studio's
+own native API must not get a 404 where LM Studio itself would answer. This is **Mac code** (`app/src/whisper_app/
+lm_proxy.py`, `docs/API-CONTRACT.md`, the 56n card copy) — the laptop has not touched it.
+
+**Today's surface** (`ROUTES` at `lm_proxy.py:139–151`, gate at `classify()` :188, display list `BLOCKED` :157):
+| forwarded | route | kind |
+|---|---|---|
+| ✓ | `GET /v1/models`, `GET /v1/models/{id}` | read |
+| ✓ | `POST /v1/chat/completions` | generation (MCP `chat` strip) |
+| ✓ | `POST /v1/completions` | generation |
+| ✓ | `POST /v1/responses` | generation (MCP `responses` strip) |
+| ✓ | `POST /v1/messages` | generation (anthropic, MCP `messages` strip) |
+| ✓ | `GET /api/v0/models`, `GET /api/v0/models/{id}`, `GET /api/v1/models` | read |
+| ✓ | `GET /api/v1/models/download/status/{job}` | read |
+| ✓ with `allow_load` | `POST /api/v1/models/load`, `POST /api/v1/models/unload` | load (404 `load_disabled` when the switch is off) |
+| ✗ | **`POST /api/v1/chat`** (LM Studio's own chat), `POST /api/v0/chat/completions`, `POST /api/v0/completions`, `POST /api/v1/models/download`, `POST /v1/embeddings`, `POST /api/v0/embeddings`, `GET|DELETE /v1/responses/{id}`, `POST /v1/responses/{id}/cancel`, every `DELETE`, and anything else | 404 `blocked` |
+
+**What to change (proposed split, one commit per group so the laptop can re-verify each):**
+1. **`POST /api/v1/chat` — native chat.** Add it as `kind="generation"` (so DR-3's handover, the in-flight count and the
+   disconnect-cancel all apply exactly as for `/v1/chat/completions`), `family="native"`, **no** MCP strip (LM Studio's
+   MCP tools are OpenAI-shaped; the native route does not carry them). Its SSE frames differ from OpenAI's, but the
+   proxy streams bytes, so nothing else is needed. It is the one route the owner named, so it can ship alone.
+2. **Legacy native generation:** `POST /api/v0/chat/completions`, `POST /api/v0/completions` — same treatment as (1).
+   LM Studio still answers them; a client pinned to v0 gets a 404 today.
+3. **Embeddings:** `POST /v1/embeddings`, `POST /api/v0/embeddings` — decide whether they are `generation` (they load a
+   model, so the handover should free speech first) or `read`. Recommendation: `generation` with no MCP strip.
+4. **Model management:** `POST /api/v1/models/download` — gate it with `allow_load` like load/unload (a download is a
+   management action, not a generation), and add its `GET` status route if LM Studio exposes more than the one already
+   forwarded.
+5. **Stored responses:** `GET|DELETE /v1/responses/{id}`, `POST /v1/responses/{id}/cancel` — needs an owner decision:
+   `DELETE` is blocked globally today ("any DELETE"), and these are stateful on LM Studio's side. Recommend forwarding
+   `GET` and `cancel`, keeping `DELETE` blocked until the owner asks (it is a destructive action).
+6. **The rest:** rather than growing the table one path at a time, consider a **passthrough family** for
+   `GET /api/v0/*` and `GET /api/v1/*` (LM Studio's read surface is safe and side-effect free), with writes staying on
+   the explicit table. That makes "serves as LM Studio" true for discovery/introspection without opening management
+   actions by accident.
+
+**Invariants to keep while widening it** (all already implemented, do not regress): peer allowlist before the body,
+the caller key before the route (so a keyless caller learns nothing), never the caller's `Authorization`/`x-api-key`,
+no query string forwarded, the MCP strip only on the routes that declare it, one INFO line per request that passed the
+key, and the handover on **every** route that can load a model (otherwise a native client bypasses the 8 GB hand-over
+the owner just had fixed).
+
+**Tests/UI to update with it:** `test_lm_proxy.py` / `test_lm_proxy_api.py` assert `POST /api/v1/chat` → 404 and pin the
+`BLOCKED` list; the **L7 verification** steps in this file and `docs/LAPTOP-GUIDE.md` list "`POST /api/v1/chat` → 404"
+as an expected PASS — those become "forwarded", so the laptop must re-run L7 after the change (tell us and it is ~10 min);
+the 56n proxy card shows `blocked`, and its copy needs the new surface.
+
+**Why it matters now:** the owner already runs Home Assistant through `:10320` and asked for the proxy to be the LM
+Studio endpoint; any other tool he points at it (an LM Studio-native client, `lms`-style tooling, a script using
+`/api/v1/chat`) gets a 404 today. Nothing on the laptop blocks this.
+
 ### Arabic TTS "No room on the GPU" — fixed (2026-10-30 21:05 +04, app `38704ce6aa17`, worker `68a26efe2f0a`)
 Owner: *"its partily working the voice model no loinger load"* + *"for english its working fine"*, with the console
 showing the **Speak AR** listener (10201, LFM3-Audio) `No room on the GPU · error` at 20:56:47 (worker **507**,
