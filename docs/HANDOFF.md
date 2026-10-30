@@ -15,6 +15,29 @@
 
 ## Laptop results
 
+### Deploy + translate re-test (BUG-1/2/3) — laptop (2026-10-30 08:55 +04)
+Gate: "Redeploy the laptop app … then make tts-up … Restart the host helper … Translate re-test (BUG-1/2/3 fixes)" (owner, 30 Oct).
+
+| item | state |
+|---|---|
+| app | rebuilt **`7b03c0b43b97`**, created 2026-10-30 08:45:32, healthy on `:8010` |
+| Paradee TTS companion | `make tts-up` → **`whisper-asr-tts-paradee-1` / `77b5a3691ce6`**, created 08:47:41, healthy (no published port) |
+| host helper | restarted via `systemctl --user restart whisper-asr-helper.service`; `run/helper/host.json` rewritten, `/api/host` `online: true` |
+| worker | `b68905fefac7` (unchanged, Parakeet/CUDA image) |
+| `GET /api/gpu-share` | `domain.shared: true`, `why: "same machine (this host's own address)"` — **BUG-2's root cause is fixed** (the helper's addresses are now in `host.json`) |
+
+Translate re-test through `POST /v1/audio/translations` (the endpoint the chord calls; the physical `Meta+Alt+T` needs the owner's voice):
+
+| case | result |
+|---|---|
+| Arabic clip (5.6 s, previously detected `en` p=1.00 and passed through as transliteration) | **200**, 13.5 s, **91 chars, 70 Latin, 0 Arabic script**; log `en -> en: 62 -> 91 chars by the text model` → **translated, not passed through** (BUG-1 fixed) and **no "text model unavailable" note** → the text model loaded after Whisper was freed (BUG-2 fixed) |
+| short English clip (5 s) | **200**, 2.5 s, 71 chars — pass-through unchanged, no rewrite |
+| `شكرا` → `Thank you.` | **not proven**: the only fixture available was `espeak-ng -v ar "شكرا"`, whose robotic Arabic Whisper hears as **"Crap."** (verified through `/v1` directly). Needs a real Arabic "شكرا" sample — either the owner says it once, or we generate it with LFM3 Arabic TTS in the RV-MT GPU window |
+| segment text in logs | none: the translate/runner lines carry counts only (`62 -> 91 chars`, `2 segments`), the "filtered N segment(s)" line no longer prints text |
+
+Cleanup: the three test rows this produced are test data; the app and companion are healthy, worker untouched.
+
+
 ### GTK CURRENT captures for #62 (2026-10-30 01:20 +04, laptop)
 Real screenshots of the installed app at the owner's desktop (2560×1600, 1×), in `design/whisper-ui/review-out/gtk-current/` (git-ignored, **not committed**): `shortcuts`, `recording`, `connection`, `paste` (each `-dark`/`-light`, 724×806 — the decorated window, client 712×768), `pill-{dark,light}` (310×66, the pill window exactly) and `tray-menu-{dark,light}` (280×342, the KDE popup + panel strip). All verified non-blank with PIL.
 
@@ -2120,7 +2143,7 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
     taken away. **Laptop: stop any local, unpushed L4+ work** (old P10 build, L2b, #57 screens) now, do not push it,
     and tell the owner what is there (`git status`, `git stash list`) so the Mac can reuse anything useful.
   - Status lines: `Mac: P8 Mac G1-S2 DONE 4d40304 → next G1-S4; P10/P11 app side (MW1…) after the owner's go` ·
-    `Laptop: L1 · L1b (parked) · L1c (TTS GO) · L3 · L2+L6 DONE · translate deployed (2 defects filed: BUG-1/2) · L12 step 1 DONE → waiting on GS-6 (L10), MW2 (L4), the Mac's L13 change; GTK CURRENT captures in progress`.
+    `Laptop: app 7b03c0b4 + Paradee TTS companion live; BUG-1/2 re-test PASSED (translate now goes to the text model); L4 (MW2) in progress; L1c done → next RV-MT (needs a GPU window), then RV-GS6/L10`.
 - **This Mac (main session), updated 23 Oct:** **P8 Mac part only — the Swift `Whisper Dictate` menu-bar app** (`dictate/mac/`, `make dictate`, host-helper `dictate_start/stop`, Dictation switch on This machine). **On hold until the owner says start.** Plus Mac ops (pulls, deploys, data recovery). Does not touch P3.8 files. Also owns the real-Mac checks under **"For the Mac agent"** at the top of this file (the native worker's `text_model` block and `POST /text/context` have never run on a real Mac).
 - **P3.8 session (other agent, 23 Oct):** P3.8 S1–S7 (vocabulary, quiet speech, search, link import, Clean up + text model, line editing, semantic search). The P8 Linux part goes to whoever the owner assigns.
 - **Home laptop (Linux, RTX 4070), separate Claude session — historical (22 Oct; P7 is done, the current split is the
