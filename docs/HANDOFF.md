@@ -2505,6 +2505,13 @@ Blocks: nothing on the laptop — RV-MT already proves both engines; this is an 
 
 ## Bugs for the Mac
 
+### BUG-7 — GPU sharing never frees LM Studio's model for a transcription — open (2026-10-30 16:50 +04, laptop)
+Seen: with HA's chat model resident (`llama-server` 5,442 MiB) and the worker's own Whisper unloaded, `POST /v1/audio/transcriptions` (app `:8010`, `model=large-v3`) → **500** "not enough GPU memory … need 3844 MB, 2192 MB free"; the worker log shows it unloaded its own `large-v3-turbo` and then refused with **507**. The LM Studio model was **never touched**, even with `gpu_share_may_unload: ["qwen3.8-4b"]` set and `policy: always`, `domain.shared: true`.
+Cause: GPU sharing (`gpu_share.prepare`) is wired to the **text-model / clean-up** path, not to transcription — so a transcription cannot free a chat model that HA loaded through the proxy.
+Expected: a transcription whose speech model does not fit should unload an LM Studio model on `gpu_share_may_unload` first (the same decision the clean-up path already makes), then load.
+Workaround applied on the laptop: unloaded the chat model by id (GPU 7,787 → 250 MiB) and the transcription answered 200 in 2.2 s. `may_unload` left as `["qwen3.8-4b"]` so the wiring works once it exists.
+Blocks: the owner's "seamless" requirement — HA chat and dictation cannot both use the 8 GB card without manual unloading.
+
 ### BUG-4 — the console never shows a worker-side TTS model download as "downloading" — **fixed on the Mac** (30 Oct; QA + review passed) — laptop: re-run `DOWNLOAD_LFM3=1 bash qa/laptop/verify-mt.sh` with the LAN bind (RV-MT)
 Seen: `POST /api/tts/models/lfm3-audio-2b-q8/download` → 202, then `GET /api/tts/models` for the next 84 s reports `state=absent` with `download.status=running` while `bytes` climbs (observed 1.60 GB, 2.09 GB); the download itself finished `done` at 2,417,083,104 / 2,417,083,104 B.
 Cause (read from source): `app/src/whisper_app/voice_models.py` `row()` compares `dl.get("status") == "downloading"`, but the CUDA worker's own contract is `idle | running | done | failed | cancelled`. The app test's fake returns `"downloading"`, a value the worker never emits (test-double divergence).
