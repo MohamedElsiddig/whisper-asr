@@ -33,6 +33,7 @@ import http.client
 import json
 import logging
 import os
+import signal
 import socket
 import struct
 import threading
@@ -287,6 +288,8 @@ class TtsRuntime:
         self._used: float | None = None
         self._history = llamaserver.FailureLog()  # survives every supervisor this runtime replaces (W5)
         self._closed = False                      # set by shutdown(): no new child after that
+        self._orphans: list[int] = []             # cached /proc scan (see orphan_pids)
+        self._orphans_at = 0.0
 
     # ---------------------------------------------------------------- capability
     def supported(self) -> tuple[bool, str | None]:
@@ -399,17 +402,27 @@ class TtsRuntime:
             return self.unload_held(reason)
 
     def unload_held(self, reason: str) -> bool:
-        """`unload` for a caller that already owns the slot through `hold()` (the owner's delete)."""
+        """`unload` for a caller that already owns the slot through `hold()` (the owner's delete).
+
+        Also kills an **untracked** child: on 2026-10-30 `/health` said `tts: None` while
+        `/opt/llama/llama-server` still held 3,070 MiB, so every "unload the voice model" answered success and
+        freed nothing."""
         stopped = self._stop_locked(reason)
         self._history.clear()
-        return stopped
+        killed = self.kill_orphans(reason)
+        return stopped or bool(killed)
 
     def evict_if_idle(self, reason: str) -> bool:
-        """Stop the child only when nothing is speaking; never waits (callers may hold the GPU lock)."""
+        """Stop the child only when nothing is speaking; never waits (callers may hold the GPU lock).
+
+        A child this runtime is not tracking counts as stopped: it holds the card just the same, and it is not
+        speaking for anybody (nothing can reach it — the runtime has no supervisor for it)."""
         if not self._speak.acquire(blocking=False):
             return False
         try:
-            return self._stop_locked(reason)
+            stopped = self._stop_locked(reason)
+            killed = self.kill_orphans(reason)
+            return stopped or bool(killed)
         finally:
             self._speak.release()
 
@@ -531,6 +544,53 @@ class TtsRuntime:
             server, model_id = self._server, self._model_id
         return model_id if server is not None and server.running() else None
 
+    def child_pid(self) -> int | None:
+        """The pid of the child this runtime supervises, while that process is alive (None when it has no
+        supervisor, or its child has died). Liveness, not readiness, so a starting child is never mistaken for an
+        orphan and a dead one never hides a live untracked process."""
+        with self._meta:
+            server = self._server
+        return server.pid() if server is not None else None
+
+    def orphan_pids(self, max_age: float = 3.0) -> list[int]:
+        """`llama-server` processes on this machine that this runtime is **not** tracking.
+
+        The live failure this exists for (2026-10-30): `/health` said `tts: None, loaded: []` while
+        `/opt/llama/llama-server` still held 3,070 MiB — a stop that did not take, or a supervisor dropped while
+        its child lived. Nothing would ever free that card. `/proc` inside the container lists only this
+        container's processes, so the scan cannot see another service's child; it is cached because `/health` is
+        polled."""
+        now = time.monotonic()
+        if max_age > 0 and now - self._orphans_at < max_age:
+            return list(self._orphans)
+        tracked = self.child_pid()
+        name = os.path.basename(self.binary)
+        found: list[int] = []
+        with contextlib.suppress(OSError):
+            for entry in os.listdir("/proc"):
+                if not entry.isdigit() or int(entry) == tracked:
+                    continue
+                try:
+                    with open(f"/proc/{entry}/cmdline", "rb") as fh:
+                        argv = fh.read(4096).split(b"\0")
+                except OSError:
+                    continue
+                if any(os.path.basename(p.decode("utf-8", "replace")) == name for p in argv if p):
+                    found.append(int(entry))
+        self._orphans, self._orphans_at = sorted(found), now
+        return list(self._orphans)
+
+    def kill_orphans(self, reason: str) -> list[int]:
+        """SIGKILL every untracked child. Callers hold `_speak`, so nothing can be starting one right now."""
+        pids = self.orphan_pids(max_age=0)
+        for pid in pids:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        if pids:
+            log.warning("tts: killed %d untracked llama-server process(es) %s (%s)", len(pids), pids, reason)
+        self._orphans, self._orphans_at = [], time.monotonic()
+        return pids
+
     def stats(self) -> dict:
         ok, reason = self.supported()
         with self._meta:
@@ -549,6 +609,7 @@ class TtsRuntime:
                 st = dict(st, state="crashed")
         return {
             "state": st["state"],
+            "pid": self.child_pid(),
             "model": model_id if server is not None else None,
             "since": st["since"],
             "restarts": st["restarts"],

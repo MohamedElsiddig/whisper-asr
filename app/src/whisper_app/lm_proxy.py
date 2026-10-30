@@ -529,7 +529,10 @@ def resident_speech(health: dict | None) -> list[tuple[str, int | None]]:
     engine (Parakeet) is never touched here, and the TTS child is not in that list at all (the worker stops its
     own). A worker that publishes no engine keeps the row: `loaded_models` only ever holds speech models, and
     the worker's own 409 is the guard against unloading one mid-request."""
-    loaded = [m for m in (health or {}).get("loaded_models") or [] if isinstance(m, str) and m]
+    loaded = (health or {}).get("loaded_models") or []
+    if not isinstance(loaded, list):          # a malformed block must never be iterated as characters
+        loaded = []
+    loaded = [m for m in loaded if isinstance(m, str) and m]
     rows = {m["id"]: m for m in (health or {}).get("models") or []
             if isinstance(m, dict) and isinstance(m.get("id"), str)}
     out = []
@@ -585,8 +588,15 @@ class Handover:
             return (gpu.pool.client(row), domain) if row is not None else (None, None)
 
         async def health():
+            # fresh (2026-10-30): the handover decides with this figure; the worker's cache is up to 3 s old and
+            # a stale `vram_free_mb` is exactly what let a chat load fail with the speech child still resident.
             client, _domain = target()
-            return await client.health() if client is not None else None
+            if client is None:
+                return None
+            try:
+                return await client.health(fresh=True)
+            except TypeError:                        # a client without the keyword (older worker client)
+                return await client.health()
 
         async def unload(model_id: str):
             client, _domain = target()

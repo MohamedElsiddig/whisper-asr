@@ -215,9 +215,12 @@ class FakeCuda:
         self.busy_unload = busy
         self.unloads: list[str] = []
         self.health_calls = 0
+        self.fresh_calls = 0
 
-    async def health(self):
+    async def health(self, fresh: bool = False):
         self.health_calls += 1
+        if fresh:
+            self.fresh_calls += 1           # a decision read (2026-10-30): never the worker's ≤3 s cache
         free = self.free.pop(0) if len(self.free) > 1 else self.free[0]
         return {"backend": "cuda", "mem_kind": "vram", "vram_free_mb": free, "total_mem_bytes": 8188 << 20,
                 "loaded_models": list(self.loaded),
@@ -433,6 +436,14 @@ async def test_smart_frees_whisper_by_id_waits_for_the_vram_then_loads(tmp_path)
     await tm.end_run(token)
     assert lm.unloads() == ["new-qwen-4b"]                                  # #54 still unloads only ours
     assert "freed Whisper large-v3" in share.events()[0]["line"]
+
+
+async def test_every_decision_reads_a_fresh_health(tmp_path):
+    """2026-10-30: the worker caches `vram_free_mb` for 3 s. A decision must ask for `?fresh=1` — the stale
+    figure is what made the proxy skip freeing speech and LM Studio then fail the load."""
+    share, tm, worker, lm, st = build(tmp_path, worker=FakeCuda(free=(7000,)))
+    await tm.end_run(await tm.begin_run(tm.config()))
+    assert worker.health_calls == worker.fresh_calls > 0
 
 
 async def test_smart_leaves_whisper_warm_when_the_model_fits(tmp_path):

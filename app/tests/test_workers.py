@@ -351,6 +351,40 @@ async def test_api_health_native_loaded_model(hw, wav):
     assert wk["model"] == "large-v3-turbo"
 
 
+# ------------------------------------------------------------------ a fresh GPU read (2026-10-30)
+async def test_a_fresh_health_read_asks_the_worker_to_sample_the_gpu():
+    """`health(fresh=True)` puts `?fresh=1` on both GPU-bearing reads; a plain poll stays cached."""
+    seen: list[str] = []
+
+    def handler(request):
+        query = request.url.query.decode() if request.url.query else ""
+        seen.append(request.url.path + (f"?{query}" if query else ""))
+        if request.url.path.endswith("/api/system"):
+            return httpx.Response(200, json={"vram_free_mb": 7000, "vram_sampled_at": 1.5, "models_root": "/m"})
+        return httpx.Response(200, json={"status": "ok", "backend": "cuda", "models": [], "loaded_models": [],
+                                         "models_root": "/m", "max_loaded": 2, "vram_free_mb": 7000,
+                                         "vram_sampled_at": 1.5})
+    c = OpenAICompatWorker("http://srv/v1", None, None, transport=httpx.MockTransport(handler))
+    h = await c.health(fresh=True)
+    assert "/health?fresh=1" in seen and "/api/system?fresh=1" in seen
+    assert h["vram_free_mb"] == 7000 and h["vram_sampled_at"] == 1.5       # the age rides along
+    await c.health()
+    assert "/health" in seen and "/api/system" in seen                     # a display poll stays cached
+    await c.aclose()
+
+
+async def test_the_native_client_can_ask_for_a_fresh_read():
+    paths: list[str] = []
+
+    def handler(request):
+        paths.append(request.url.path + ("?" + request.url.query.decode() if request.url.query else ""))
+        return httpx.Response(200, json={"online": True, "model": "large-v3-turbo", "model_loaded": True})
+    c = WorkerClient("http://mac:9001", "t" * 20, transport=httpx.MockTransport(handler))
+    await c.health(fresh=True)
+    assert paths == ["/health?fresh=1"]
+    await c.aclose()
+
+
 # ------------------------------------------------------------------ routing
 async def test_job_on_chosen_worker_records_label(hw, stt, wav):
     w = await add_remote(hw)

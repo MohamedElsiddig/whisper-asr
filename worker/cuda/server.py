@@ -1252,12 +1252,26 @@ def _gpu() -> dict:
                 "util_pct": None, "temp_c": None}
 
 
-def _sys() -> dict:
-    """The GPU block, cached for 3 s: nvidia-smi is not free and /health is polled."""
-    if time.time() - _sys_cache["at"] > 3:
-        _sys_cache["data"] = _gpu()
-        _sys_cache["at"] = time.time()
-    return _sys_cache["data"] or _gpu()
+def _sys_block(fresh: bool = False) -> tuple[dict, float | None]:
+    """(GPU block, when it was sampled) — cached for 3 s because nvidia-smi is not free and /health is polled.
+
+    `fresh=True` samples now and ignores the cache. A caller that is about to **decide** whether a model fits
+    must not act on a figure that is seconds old: on 2026-10-30 a stale `vram_free_mb` made the console believe
+    the card had room, it skipped freeing the worker's speech child, and LM Studio failed the load with
+    "Failed to load model". The two values are returned together so a reader can never pair a block with the
+    wrong age.
+    """
+    if not fresh and time.time() - _sys_cache["at"] <= 3 and _sys_cache["data"]:
+        return _sys_cache["data"], _sys_cache["at"]
+    data = _gpu()
+    _sys_cache["data"] = data
+    _sys_cache["at"] = time.time()
+    return data, _sys_cache["at"]
+
+
+def _sys(fresh: bool = False) -> dict:
+    """The GPU block; see `_sys_block` (this is the block-only form the existing callers use)."""
+    return _sys_block(fresh=fresh)[0]
 
 
 # ---------------------------------------------------------------- built-in text model (#44)
@@ -1434,10 +1448,11 @@ def _text_model(fitting_for: str | None = None) -> dict:
 
 
 @app.get("/api/system")
-def api_system():
+def api_system(fresh: int = 0):
     stats = CACHE.stats()
     with _store_lock:
         waiting = _waiting
+    gpu, gpu_at = _sys_block(fresh=bool(fresh))     # `?fresh=1`: sample now, never the ≤3 s cache
     return {
         "status": "ok",
         "model": DEFAULT_MODEL,
@@ -1457,7 +1472,8 @@ def api_system():
         "models_root": models.MODELS_ROOT,
         "download": DOWNLOAD.snapshot(),
         "text_model": _text_model(),        # #44: additive; every existing key above is unchanged
-        **_sys(),
+        **gpu,
+        "vram_sampled_at": gpu_at if gpu.get("vram_free_mb") is not None else None,
     }
 
 
@@ -1728,8 +1744,15 @@ def api_delete_job(job_id: str):
 
 
 @app.get("/health")
-def health():
+def health(fresh: int = 0):
+    """The worker's state. `?fresh=1` samples the GPU now instead of serving the ≤3 s cache.
+
+    The console polls this without `fresh` (cheap, cached); a decision about VRAM — "does this model fit",
+    "what will freeing that give me" — asks with `fresh=1`, because the cached figure is what let a stale
+    `vram_free_mb` through on 2026-10-30. `vram_sampled_at` (epoch seconds) always says how old the figure is.
+    """
     stats = CACHE.stats()
+    gpu, gpu_at = _sys_block(fresh=bool(fresh))
     return {
         "status": "ok",
         # the app's built-in text model is Mac-only: a CUDA worker must say so explicitly, so "no backend key"
@@ -1745,7 +1768,10 @@ def health():
         "idle_unload_min": stats["idle_unload_min"],
         "models_root": models.MODELS_ROOT,
         "download": DOWNLOAD.snapshot(),
-        "vram_free_mb": _sys().get("vram_free_mb"),
+        "vram_free_mb": gpu.get("vram_free_mb"),
+        # additive (2026-10-30): when `vram_free_mb` was sampled, so a caller can tell a cached figure from a
+        # fresh one; null whenever the figure itself is unknown.
+        "vram_sampled_at": gpu_at if gpu.get("vram_free_mb") is not None else None,
         # #44: the built-in clean-up model's VRAM verdict (additive; existing keys unchanged)
         "text_model": _text_model(),
         # stage MT: the TTS child (additive)
@@ -2492,16 +2518,25 @@ def _custom_error(exc: textcustom.CustomError) -> JSONResponse:
 
 
 def _tts_health() -> dict:
-    """The additive `tts` block of `/health`: cheap (a stat per file, no HTTP to the child)."""
+    """The additive `tts` block of `/health`: cheap (a stat per file, no HTTP to the child).
+
+    `loaded` is the **truth about the card**, not only this runtime's bookkeeping: an untracked `llama-server`
+    (`orphans`, killed by the next unload/eviction) still holds ~3 GB. On 2026-10-30 the block said
+    `loaded: false` while a 3,070 MiB child was resident, so nothing freed it and the next chat load failed."""
     supported, _reason = TTS_RUNTIME.supported()
     stats = TTS_RUNTIME.stats()
     model_id = stats["model"] or ttsmodels.DEFAULT_ID
+    orphans = TTS_RUNTIME.orphan_pids() if supported and stats.get("pid") is None else []
     return {
         "supported": supported,
         "installed": ttsmodels.installed(ttsmodels.DEFAULT_ID),
-        "loaded": TTS_RUNTIME.loaded_model() is not None,
+        "loaded": TTS_RUNTIME.loaded_model() is not None or bool(orphans),
         "state": stats["state"],
         "vram_mb": ttsmodels.get(model_id).vram_mb,
+        # additive (2026-10-30): the supervised child's pid, and any llama-server holding the card that this
+        # runtime is not tracking (a stop that did not take). Both are for diagnosis; `loaded` covers them.
+        "pid": stats.get("pid"),
+        "orphans": orphans,
     }
 
 

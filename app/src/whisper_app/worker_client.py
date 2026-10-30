@@ -158,7 +158,7 @@ def _text_strict_or_raise(status: int, body: dict) -> dict:
 
 
 class TranscriptionWorker(Protocol):
-    async def health(self) -> dict: ...
+    async def health(self, fresh: bool = False) -> dict: ...
     async def set_config(self, idle_unload_min: float) -> dict: ...
     async def unload(self) -> dict: ...
     async def transcribe(self, pcm_path: str, language: str | None, prompt: str, audio_sec: float,
@@ -225,8 +225,13 @@ class WorkerClient:
             raise WorkerError(f"worker {r.status_code}: {body.get('error', r.text[:300])}")
         return body
 
-    async def health(self) -> dict:
-        h = await self._request("GET", "/health", timeout=3.0)
+    async def health(self, fresh: bool = False) -> dict:
+        """`fresh=True` asks the worker to sample the GPU now instead of serving its ≤3 s cache (2026-10-30).
+
+        A **decision** about VRAM must use it: a stale `vram_free_mb` made the console believe the card had room,
+        it skipped freeing the worker's speech child, and the LM Studio load then failed. Display polls stay
+        cached (cheap)."""
+        h = await self._request("GET", "/health?fresh=1" if fresh else "/health", timeout=3.0)
         if isinstance(h, dict) and not isinstance(h.get("loaded_model"), str):
             # Native (MLX) worker: it loads its one configured model, so `model` is the resident one while
             # `model_loaded` says so. Display only — `model`/`model_id` and routing stay untouched.
@@ -536,7 +541,10 @@ class OpenAICompatWorker:
                 rows.append(row)
             if rows:
                 out["model_info"] = rows
-        for key in ("download", "loaded_models", "models_root", "idle_unload_min", "max_loaded", "vram_free_mb"):
+        for key in ("download", "loaded_models", "models_root", "idle_unload_min", "max_loaded", "vram_free_mb",
+                    # additive 2026-10-30: when the worker sampled `vram_free_mb`, so a reader can tell a cached
+                    # figure from a fresh one
+                    "vram_sampled_at"):
             if key in info and info[key] is not None:
                 out[key] = info[key]
         # #44: the built-in text model block (`/health` and `/api/system` both carry it). Forwarded whole: the
@@ -552,11 +560,13 @@ class OpenAICompatWorker:
                 out[dst] = v.strip()
         return out
 
-    async def _system_info(self) -> dict:
+    async def _system_info(self, fresh: bool = False) -> dict:
         """`GET {origin}/api/system` for servers that expose it (our CUDA worker: VRAM, GPU, uptime, queue,
-        models). Plain OpenAI-compatible servers 404 here, some time out: that is normal, never raise — {}."""
+        models). Plain OpenAI-compatible servers 404 here, some time out: that is normal, never raise — {}.
+        `fresh=True` adds `?fresh=1`, so the GPU block is sampled now rather than taken from the worker's cache."""
         try:
-            r = await self._send("GET", self._origin() + "/api/system", timeout=2.0)
+            r = await self._send("GET", self._origin() + ("/api/system?fresh=1" if fresh else "/api/system"),
+                                 timeout=2.0)
             if r.status_code >= 400:
                 return {}
             info = r.json()
@@ -588,9 +598,11 @@ class OpenAICompatWorker:
             out["gpu_name"] = gpu.strip()
         return out
 
-    async def probe(self) -> dict:
+    async def probe(self, fresh: bool = False) -> dict:
         """Reachability: GET {url}/models, else the server root; plus /health if it exists (device and, on our
-        CUDA worker, the model list) and /api/system if the server is one of ours (VRAM/GPU/uptime, optional)."""
+        CUDA worker, the model list) and /api/system if the server is one of ours (VRAM/GPU/uptime, optional).
+        `fresh=True` makes the two GPU-bearing reads sample now (`?fresh=1`) instead of serving the worker's
+        ≤3 s cache — for a decision, never for a display poll."""
         out: dict = {"models": None, "device": None}
         r = await self._send("GET", f"{self.base_url}/models", timeout=5.0)
         if r.status_code < 400:
@@ -605,7 +617,8 @@ class OpenAICompatWorker:
             if root.status_code >= 500:
                 raise WorkerOffline(f"{self.base_url} answered {root.status_code}")
         try:
-            h = await self._send("GET", self._origin() + "/health", timeout=3.0)
+            h = await self._send("GET", self._origin() + ("/health?fresh=1" if fresh else "/health"),
+                                 timeout=3.0)
             if h.status_code < 400:
                 info = h.json() if h.headers.get("content-type", "").startswith("application/json") else {}
                 if isinstance(info, dict):
@@ -620,7 +633,7 @@ class OpenAICompatWorker:
                     out.update(self._model_fields(info))
         except (WorkerOffline, ValueError):
             pass
-        out.update(await self._system_info())
+        out.update(await self._system_info(fresh=fresh))
         # Model management is our own dialect, not "any server with a `models` array": only our CUDA worker also
         # reports `models_root` (or `max_loaded`). Without that marker a plain server keeps its configured model,
         # is never sent `large-v3-turbo`/`large-v3` per job, and is never posted to /download.
@@ -631,10 +644,11 @@ class OpenAICompatWorker:
         out["models_capable"] = bool(out.get("model_info"))
         return out
 
-    async def health(self) -> dict:
+    async def health(self, fresh: bool = False) -> dict:
         """Native-shaped health, so the Health pill works when this worker is the default. Memory stays 0 when the
-        server has no /api/system: KPIs/System/MCP then show "unknown" as for any OpenAI-compatible server."""
-        p = await self.probe()
+        server has no /api/system: KPIs/System/MCP then show "unknown" as for any OpenAI-compatible server.
+        `fresh=True` samples the GPU now — see `probe`."""
+        p = await self.probe(fresh=fresh)
         used_mb, total_mb = p.get("mem_used_mb"), p.get("mem_total_mb")
         model_info = p.get("model_info") or []
         default_id = p.get("default_model") or next((m["id"] for m in model_info if m.get("default")), None)
@@ -669,7 +683,7 @@ class OpenAICompatWorker:
             h["gpu_name"] = p["gpu_name"]   # `device` stays the backend ("cuda")
         if "queue" in p:
             h["queue"] = p["queue"]
-        for key in ("max_loaded", "vram_free_mb"):
+        for key in ("max_loaded", "vram_free_mb", "vram_sampled_at"):
             if p.get(key) is not None:
                 h[key] = p[key]
         if isinstance(p.get("text_model"), dict):

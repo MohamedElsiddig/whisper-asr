@@ -903,6 +903,11 @@ class GpuShare:
         if row is None:
             return None
         try:
+            # fresh (2026-10-30): this read feeds a **decision** ("does it fit", "what would freeing give back"),
+            # and the worker's cached `vram_free_mb` is up to 3 s old — the stale figure is what made the proxy
+            # skip freeing the speech child and LM Studio then fail the load.
+            h = await self.pool.client(row).health(fresh=True)
+        except TypeError:                            # an older/foreign client without the keyword
             h = await self.pool.client(row).health()
         except Exception as e:                       # an offline worker is "nothing known", never a failure
             log.info("gpu share: the worker's /health did not answer (%s: %s)", type(e).__name__, e)

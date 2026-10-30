@@ -700,9 +700,13 @@ class HealthTest(TtsRouteTestBase):
     def test_health_gains_a_tts_block_and_keeps_every_old_key(self):
         health = server.health()
         self.assertTrue(OLD_HEALTH_KEYS <= set(health), OLD_HEALTH_KEYS - set(health))
-        self.assertEqual(set(health), OLD_HEALTH_KEYS | {"tts"})
+        # `vram_sampled_at` is additive (2026-10-30): the age of `vram_free_mb`, so a caller can tell a cached
+        # figure from a fresh one (see tests/test_health_fresh.py).
+        self.assertEqual(set(health), OLD_HEALTH_KEYS | {"tts", "vram_sampled_at"})
         self.assertEqual(health["tts"], {"supported": True, "installed": False, "loaded": False,
-                                         "state": "stopped", "vram_mb": 3300})
+                                         "state": "stopped", "vram_mb": 3300,
+                                         # additive 2026-10-30: no supervised child, no untracked one
+                                         "pid": None, "orphans": []})
         install()
         self.assertEqual(self.unpack(server.tts_load({}))[0], 200)
         block = server.health()["tts"]

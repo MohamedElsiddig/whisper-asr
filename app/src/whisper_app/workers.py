@@ -263,7 +263,7 @@ class NoWorker:
     """
     reason = "no worker is configured (add one in System → Workers)"
 
-    async def health(self) -> dict:
+    async def health(self, fresh: bool = False) -> dict:
         raise WorkerOffline(self.reason)
 
     async def set_config(self, idle_unload_min: float) -> dict:

@@ -1,19 +1,82 @@
 # Handoff: Whisper ASR console (state as of 2026-10-28)
 
-> **Live state — read off the containers, the API and the install on 2026-10-29 at ~09:05 +04.**
-> **App** `whisper-asr-app-1` = **`2bd7d595cdf6`**, created **2026-10-29 08:57:15 +04**, healthy,
-> `0.0.0.0:8010 → 9000`, image `whisper-asr-app:latest`, `restart: unless-stopped`. It carries every stage of this
-> batch incl. the **dictation-card fixes** (hold-mode chords, a save that always settles, the LFM3 dead-end note).
-> **CUDA worker** `whisper-asr-api` = **`ba3e605f8d17`**, created **2026-10-28 22:51:04 +04**, healthy on `:9000`,
-> slim 6.12 GB image, bind-mounted from `worker/cuda/` (#49 worker code live). `/health`: `workers_ready 1`,
-> 5 registry rows (`3.5-2b` Suggested), `custom.supported: true`, 153 architectures.
-> **Text model:** LM Studio `lfm3-1.7b`, `unload_whisper: true`; the LM Studio box is unloaded; no custom models.
-> **Dictation:** installed and running on the current build; `shortcut_mode: toggle` (default), `chords_owned: kde`,
-> **`Meta+Ctrl+D`** (dictate) / **`Meta+Alt+T`** (translate); `hold_available: true`. Hold was proven live and the
-> card's chord edits now settle in both modes.
-> **App data:** ~22 jobs / 22 recordings (~24 MB); the owner has been using the app during the day.
+> **Live state — read off the containers, the API and the install on 2026-10-30 at ~20:20 +04.**
+> **App** `whisper-asr-app-1` = **`b42289848c36`**, created **2026-10-30 20:11:29 +04**, healthy,
+> `0.0.0.0:8010 → 9000`, image `whisper-asr-app:latest`, `restart: unless-stopped`. It carries the whole GPU
+> pipeline: **DR-3 + BUG-7** (speech/proxy handover, `may_unload: ["*"]`), the **fresh-VRAM reads** and the
+> worker's truthful TTS child.
+> **CUDA worker** `whisper-asr-api` = **`68a26efe2f0a`**, created **2026-10-30 19:01:54 +04**, healthy on `:9000`,
+> bind-mounted from `worker/cuda/` (a restart picks up worker code). `/health` now carries **`vram_sampled_at`** and
+> accepts **`?fresh=1`**; `tts` carries **`pid`/`orphans`**.
+> **Text model:** LM Studio `lfm3-1.7b`, `unload_whisper: true`; the LM Studio box is left unloaded after every run.
+> **GPU sharing:** `policy: always`, `may_unload: ["*"]`; proxy `handover: true`; LM Studio box empty and the card
+> at ~250 MiB when idle.
+> **Wyoming/HA:** four listeners on **10200 (Speak EN) / 10201 (Speak AR) / 10300 (Assist EN) / 10302 (Assist AR)**,
+> published `0.0.0.0`, allowlists = the owner's two machines only.
+> **Dictation:** installed and running; `shortcut_mode: hold`, **Right Ctrl** (single key, owner-verified);
+> chords `Meta+Ctrl+D` / `Meta+Alt+T` still stored for Press mode.
 
 ## Laptop results
+
+### Fresh VRAM on `/health` + a truthful TTS child (2026-10-30 20:20 +04, app `b42289848c36`, worker `68a26efe2f0a`)
+Owner: *"start with reporting /health fresh vram"* — after two live failures that both came from the worker's **3 s
+`nvidia-smi` cache** and from a **TTS child the worker could not see**.
+
+**The two defects (both reproduced live):**
+1. `vram_free_mb` was cached for 3 s. The proxy read 4,564 MB "free" while the card really had ~1.3 GB, decided the
+   chat model fit, skipped stopping the LFM3 child, and LM Studio answered **400 `Failed to load model "qwen3.8-4b"`**
+   (the owner's Home Assistant error). Fixed twice over: the proxy now **always** stops the worker's speech child
+   before a chat when the chat model is not resident (commit `0333fe7`), and the figure it decides with is now fresh.
+2. `/health` said `tts: {loaded: false, state: stopped}` while `/opt/llama/llama-server` still held **3,070 MiB** —
+   the runtime's bookkeeping had lost the child, so every "unload the voice model" freed nothing.
+
+**What changed (worker, `worker/cuda/`):**
+- `server.py` — `_sys_block(fresh)` replaces the cache-only `_sys()`: **`GET /health?fresh=1`** and
+  **`GET /api/system?fresh=1`** sample now, and both publish **`vram_sampled_at`** (epoch seconds, `null` when the
+  figure is unknown). Cached polls are unchanged, so the app's 2–3 s polling costs nothing new.
+- `ttsruntime.py` — `child_pid()`, **`orphan_pids()`** (a `/proc` scan for a `llama-server` this runtime is not
+  tracking; cached 3 s) and **`kill_orphans()`**. `unload_held` and `evict_if_idle` now kill an untracked child, so
+  "unload the voice model" really frees the card, and `evict_if_idle` still never interrupts a sentence.
+- `_tts_health()` publishes **`pid`** and **`orphans`**, and **`loaded` is true for either** — the card's truth, not
+  only the bookkeeping. `llamaserver.pid()` now reports a pid only while the process is **alive** (liveness, not
+  readiness, so a starting child is never mistaken for an orphan).
+
+**What changed (app, `app/src/whisper_app/`):** `WorkerClient.health(fresh=…)` and
+`OpenAICompatWorker.health/probe(fresh=…)` add `?fresh=1`; `gpu_share._health` and the proxy's `Handover.health`
+always pass `fresh=True` (they feed a **decision**); `/api/health` and every display poll stay cached. `vram_sampled_at`
+is forwarded to the console. `resident_speech` no longer iterates a malformed `loaded_models` string character by
+character.
+
+**Live proofs on this build:**
+| case | result |
+|---|---|
+| `GET /health?fresh=1` / `/api/system?fresh=1` | `vram_free_mb 5695`, `vram_sampled_at` advancing; the worker log shows the app asking `GET /health?fresh=1` on every decision |
+| a **live `llama-server` the runtime did not track** (a copy of `sleep` named `llama-server` inside the container) | `/health` → `tts.loaded true, pid null, orphans [269]`; `POST /tts/unload` → `killed 1 untracked llama-server process(es) [269]`, then `loaded false, orphans []` |
+| LFM3 child resident (3,316 MiB) → chat through the proxy | 200 in **2.08 s**; `handover: stopped the worker's speech child … (4574 MB free, 5520 MB needed)`; `unloaded qwen3.8-4b (1 instance) after 2.2 s`; GPU back to **242 MiB** |
+| LFM3 TTS child killed with `-9` (supervisor kept the stale pid) | `/health` → `pid 128, state crashed` (not an orphan: the process is dead); `/tts/unload` cleared it to `pid null` |
+
+**Gates:** worker **557 tests OK** (new `tests/test_health_fresh.py` 5, `tests/test_tts_orphans.py` 7); app
+`test_lm_proxy_handover` **33**, `test_workers` **82**, `test_gpu_share*` + `test_lm_proxy_api` green; the full app
+suite result is in the commit message.
+
+**Stale tests fixed in the same pass (they were failing since `0f03d44`, not caught because only live proofs ran):**
+the list-failure cases used the fake's global `mode` (so the forwarded chat itself 502'd — now a per-path `fail`
+map), the JIT-load log expectations, and the learned-footprint default (a fake worker now carries the measured
+5,520 MB footprint, plus a new test pinning the conservative ×1.4 when there is no footprint yet).
+
+**For the Mac — still yours, unchanged:** L11 (`qa/wyoming_e2e.py`), L13 (text model on the `llama-server` child,
+image 7.25 → ≈5.4–5.6 GB), the presets still advertising 103xx ports outside the published `10200–10302`
+(`Speak EN (LFM3)` on 10315 cannot bind), the stale "Network access arrives with the next app update" banner, L8/L9
+(his `MR`/`MU56`), `design/whisper-ui/p55-gtk-rounded.css` missing the #62 block, DR-2 (Ollama upstream).
+**Please review** my edits in his files: `worker/cuda/{server,ttsruntime,llamaserver}.py` and
+`app/src/whisper_app/{worker_client,gpu_share,lm_proxy,workers}.py` (LOCKs announced here). One coupling to keep:
+`lm_proxy` imports `MARGIN_DEFAULT_MB` and `estimate_text_mb` from `gpu_share`.
+
+**One small gap, deliberately not closed here:** the worker's `/health` now tells the truth about the TTS child, but
+the **console's** `/api/health` payload does not forward `tts` or `vram_free_mb` (`HealthMonitor.snapshot()` builds
+`worker` from a fixed key list, unchanged by this stage). So a stuck child is visible in the worker's own `/health`
+and in the worker log, not yet on a console card — worth adding when the Mac builds the Connections/health UI.
+
 
 ### DR-3 + BUG-7 shipped: the GPU pipeline hands the card over (2026-10-30 19:45 +04, app `dcf0ec4d418f`, worker `68a26efe2f0a`)
 Owner: *"i send a voice > transcription model loaded … > the text model responds > the TTS runs >> i send another voice >> the text model or the voice model (unload) > transcription model load"* — plus *"I don't want to specify a model … it should auto unload all the models loaded by the proxy"* and *"why cant you fix the proxy then?"*. Laptop took all of it (LOCKs announced in this file).

@@ -177,8 +177,12 @@ class LlamaServer:
             return list(self._lines)
 
     def pid(self) -> int | None:
+        """The child's pid while its process is **alive** (a dead-but-unreaped child has no pid to report).
+
+        Liveness, not readiness: a child that is still loading is alive and must be reported, so the TTS runtime
+        never mistakes its own starting child for an untracked one (2026-10-30)."""
         proc = self._proc
-        return proc.pid if proc is not None else None
+        return proc.pid if proc is not None and proc.poll() is None else None
 
     # ---------------------------------------------------------------- output drain
     def _drain_output(self, proc: subprocess.Popen) -> None:

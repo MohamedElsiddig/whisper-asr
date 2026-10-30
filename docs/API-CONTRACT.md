@@ -528,6 +528,15 @@ names, when the worker reported them (`disk_mb`, `can_remove`, `remove_blocked_r
   - `GET /health` and `GET /api/system` carry `models` (rows above), `loaded_models`, `max_loaded`, `idle_unload_min`, `models_root`,
     `download: {status, model_id, bytes, total, error}` and, on `/api/system`, the GPU block (`gpu`, `vram_used_mb`, `vram_total_mb`,
     `vram_free_mb`, `util_pct`, `temp_c`, `uptime_s`, `queue`). The app maps these onto `Health.worker` (`mem_kind: "vram"`, `gpu_name`).
+    **`?fresh=1`** (additive, 2026-10-30) makes both routes sample the card now instead of serving the worker's ≤3 s
+    `nvidia-smi` cache, and both publish `vram_sampled_at` (epoch seconds; `null` when the figure is unknown). A caller
+    that **decides** on VRAM — "does this model fit", "what does freeing that give back" — must use `?fresh=1`: a stale
+    `vram_free_mb` made the console believe the 8 GB card had room, skip freeing the worker's speech child, and LM Studio
+    then failed the load with `Failed to load model`. Display polls stay cached. The app's own GPU-sharing reads
+    (`gpu_share.snapshot`, the proxy's handover) all ask `fresh=True`; `/api/health` (the console's Health pill) does not.
+    `/health` also carries `tts: {supported, installed, loaded, state, vram_mb, pid, orphans}` (additive 2026-10-30):
+    `pid` is the supervised `llama-server` child, `orphans` any `llama-server` on the card this worker is **not**
+    tracking, and `loaded` is true for either — the live failure was `loaded: false` while a 3,070 MiB child was resident.
     #48 adds four keys to each row — `disk_mb`, `can_remove`, `remove_blocked_reason`, `remove_reason` — and the app
     forwards them unchanged in both payloads (`/api/workers` → `models[]` and `/api/health` → `worker.models[]`); a
     worker that does not send them leaves the rows exactly as before. See the section below.

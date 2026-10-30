@@ -42,10 +42,15 @@ class CardStudio(FakeLmStudio):
         self.unloads: list[str] = []
         self.unload_status = 200
         self.load_on_chat = False
+        self.fail: dict[str, str] = {}          # path -> "500" | "connect_error": only that route fails
         self.log = log if log is not None else []
 
     async def handler(self, request):
         path = request.url.path
+        if self.fail.get(path) == "500":
+            return httpx.Response(500, json={"error": "boom"})
+        if self.fail.get(path) == "connect_error":
+            raise httpx.ConnectError("refused", request=request)
         if path.endswith("/api/v1/models") and request.method == "GET":
             self.log.append("list")
             return httpx.Response(200, json={"models": [
@@ -91,6 +96,10 @@ class FakeWorker:
         self.unload_error: Exception | None = None
         self.in_use = False
         self.shared = True
+        # what GPU sharing learned from the last run (measured live: qwen3.8-4b really takes 5,520 MB)
+        self.footprints = {MODEL: 5520}
+        self.tts_stops = 0
+        self.tts_error: Exception | None = None
 
     async def health(self):
         self.health_calls += 1
@@ -108,9 +117,16 @@ class FakeWorker:
         if model_id in self.health_dict["loaded_models"]:
             self.health_dict["loaded_models"].remove(model_id)
 
+    async def stop_tts(self):
+        if self.tts_error is not None:
+            raise self.tts_error
+        self.tts_stops += 1
+        self.log.append("stop-tts")
+
     def handover(self) -> Handover:
         return Handover(health=self.health, unload=self.unload, in_use=lambda: self.in_use,
-                        shared=lambda: self.shared)
+                        shared=lambda: self.shared, stop_tts=self.stop_tts,
+                        footprint=lambda m: self.footprints.get(m))
 
 
 def make(studio: FakeLmStudio, worker: FakeWorker | None = None, **cfg) -> tuple[LmProxy, ProxySettings]:
@@ -120,6 +136,11 @@ def make(studio: FakeLmStudio, worker: FakeWorker | None = None, **cfg) -> tuple
                     extra_allowed_fn=lambda: [], transport=studio.transport,
                     handover=worker.handover() if worker is not None else None)
     return proxy, settings
+
+
+async def settle(proxy):
+    """Wait for the detached release (DR-3 half 2) to finish, so log assertions are not a race."""
+    await until(lambda: not proxy._handover_tasks, timeout=3)
 
 
 async def until(cond, timeout=5.0):
@@ -137,19 +158,52 @@ async def test_room_on_the_card_unloads_nothing():
     async with asgi_client(proxy) as c:
         r = await c.post("/v1/chat/completions", headers=AUTH, json=chat())
     assert r.status_code == 200
-    assert worker.unloads == [] and studio.unloads == [] and studio.log == ["list"]
+    await settle(proxy)
+    # one read before the request, one after it (half 2 checks what appeared); nothing was loaded, so no unload
+    assert worker.unloads == [] and studio.unloads == [] and studio.log == ["list", "list"]
 
 
 async def test_a_short_card_frees_the_whisper_before_forwarding():
     studio, worker = CardStudio(), FakeWorker(free_mb=2000)
+    studio.load_on_chat = True                                   # LM Studio JIT-loads it for this request
     proxy, _ = make(studio, worker)
     async with asgi_client(proxy) as c:
         r = await c.post("/v1/chat/completions", headers=AUTH, json=chat(stream=True))
     assert r.status_code == 200 and r.text                      # the answer still arrives, streamed
     assert worker.unloads == [WHISPER]                          # only the resident Whisper, by its own id
-    assert studio.log == ["list", "chat"] and studio.unloads == []   # loaded by the request, released after
-    assert studio.log.index("list") == 0
-    assert worker.log == [f"worker-unload:{WHISPER}"]           # and before the request went upstream
+    assert studio.log == ["list", "chat", "list", "unload"]     # read, answer, then release what it loaded
+    assert studio.unloads == ["inst-jit"]
+    # and before the request went upstream: the Whisper first, then the worker's own LFM3 child (still short)
+    assert worker.log == [f"worker-unload:{WHISPER}", "stop-tts"]
+
+
+async def test_the_lfm3_child_is_stopped_when_the_chat_model_is_not_resident():
+    """The owner's pipeline: the voice model (LFM3) is the worker's child, not in `loaded_models` — it must go."""
+    studio, worker = CardStudio(), FakeWorker(free_mb=2000)
+    proxy, _ = make(studio, worker)
+    async with asgi_client(proxy) as c:
+        assert (await c.post("/v1/chat/completions", headers=AUTH, json=chat())).status_code == 200
+    assert worker.tts_stops == 1                                 # stopped, so the child's ~3 GB is free
+
+
+async def test_a_resident_chat_model_never_stops_the_speech_child():
+    studio, worker = CardStudio(), FakeWorker(free_mb=500)
+    studio.instances[MODEL] = ["inst-owner"]
+    proxy, _ = make(studio, worker)
+    async with asgi_client(proxy) as c:
+        assert (await c.post("/v1/chat/completions", headers=AUTH, json=chat())).status_code == 200
+    assert worker.tts_stops == 0 and worker.health_calls == 0
+
+
+async def test_without_a_learned_footprint_the_proxy_stays_conservative():
+    """No measurement yet: plan with the size estimate ×1.4 (measured ratio on the 8 GB card), not the estimate
+    alone — 3,943 MB said "fits" while the model really needed 5,520 MB and the load failed."""
+    studio, worker = CardStudio(), FakeWorker(free_mb=5000)
+    worker.footprints = {}
+    proxy, _ = make(studio, worker)
+    async with asgi_client(proxy) as c:
+        assert (await c.post("/v1/chat/completions", headers=AUTH, json=chat())).status_code == 200
+    assert worker.unloads == [WHISPER]                            # 5,000 free was not enough: it freed the card
 
 
 async def test_only_whisper_engine_rows_are_unloaded():
@@ -233,6 +287,7 @@ async def test_a_model_loaded_by_someone_else_between_the_two_reads_is_kept():
     proxy, _ = make(studio, worker)
     async with asgi_client(proxy) as c:
         await c.post("/v1/chat/completions", headers=AUTH, json=chat())
+    await settle(proxy)
     assert studio.unloads == [] and studio.log == ["list", "list"]
 
 
@@ -274,7 +329,8 @@ async def test_a_read_route_and_a_body_without_a_model_never_touch_the_handover(
         assert (await c.get("/v1/models", headers=AUTH)).status_code == 200
         assert (await c.get("/api/v1/models", headers=AUTH)).status_code == 200
         assert (await c.post("/v1/chat/completions", headers=AUTH, json=body)).status_code == 200
-    assert worker.health_calls == 0 and worker.unloads == [] and studio.log == ["chat"]
+    # `GET /api/v1/models` is proxied to LM Studio, so the fake logs that read too; only the chat is a turn
+    assert worker.health_calls == 0 and worker.unloads == [] and studio.log == ["list", "chat"]
 
 
 async def test_the_switch_turns_the_whole_handover_off():
@@ -299,6 +355,7 @@ async def test_a_domain_that_is_not_shared_hands_nothing_over():
     """LM Studio on another machine: freeing the worker's card helps nothing, so nothing is read or unloaded."""
     studio, worker = CardStudio(), FakeWorker(free_mb=1000)
     worker.shared = False
+    studio.load_on_chat = True
     proxy, _ = make(studio, worker)
     async with asgi_client(proxy) as c:
         assert (await c.post("/v1/chat/completions", headers=AUTH, json=chat())).status_code == 200
@@ -317,9 +374,9 @@ async def test_every_failure_path_forwards_the_answer(monkeypatch, case):
         monkeypatch.setattr("whisper_app.lm_proxy.HANDOVER_SEC", 0.2)
         worker.health_delay = 1.0
     elif case == "list_500":
-        studio.mode = "500"
+        studio.fail["/api/v1/models"] = "500"          # the proxy's own list read, not the forwarded chat
     elif case == "list_unreachable":
-        studio.mode = "connect_error"
+        studio.fail["/api/v1/models"] = "connect_error"
     elif case == "unload_raises":
         worker.unload_error = RuntimeError("409 busy")
     elif case == "lm_unload_refused":
