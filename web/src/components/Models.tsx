@@ -11,6 +11,7 @@ import { isInstalled, MODEL_KEYS, MODELS, modelGb, modelsFolder, modelWorker, ma
 import { useRecorderCtx } from "../lib/RecorderContext";
 import { CopyButton } from "./ExportBar";
 import { Icon } from "./Icons";
+import { VoiceModelsGroup } from "./VoiceModels";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -313,6 +314,8 @@ export function ModelsSection() {
           : "Turbo gives Live the shortest delay; Large-v3 gives better text and runs slower. You can change the Live model next to Live speed when you record."}
       </p>
       {err && <p className="merr" role="alert">{err}</p>}
+      {/* #60b (MU56): the Voices group sits under the Final/Live defaults, so those radios stay about transcription */}
+      <VoiceModelsGroup />
     </div>
   );
 }

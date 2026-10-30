@@ -3269,6 +3269,250 @@ table.dt td.muted { color: var(--muted); }
   .cm-dlg .lh .cm-backbtn { margin-left: -14px; }
 }
 
+/* ===================== #56 / #60 HOME ASSISTANT (WYOMING) + VOICES (MU56, approved 2026-10-29/30) ===================== */
+/* Ported from design/whisper-ui/changes/56-home-assistant.js (p56- → ha-) and 60-tts.js (p60- → tts-). Shipped
+   classes only (.card .pill .btn .tw table.dt .tmnote .sempty .wform .fl .field .sel .seg .sw2 .chk .chip .wtest
+   .tres .w50-*); the card reflows on its own width (@container syscard). */
+.sysgrid > section.ha { grid-column: 1 / -1; }
+.ha .pill.coming { background: var(--inset); border: 1px solid var(--border); color: var(--muted); font-weight: 600; }
+.ha .ha-why .sp { flex: 1; }
+.ha .ha-nb .btn[disabled] { cursor: not-allowed; }
+.ha .ha-net .ha-na { display: block; margin-top: 2px; color: var(--muted); }
+.ha .ha-err { margin: 8px 13px 0; }
+.ha .ha-pending { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.ha .ha-why-more { flex-basis: 100%; margin: 4px 0 0; font-size: 12px; color: var(--text-2); }
+.ha .ha-rm { margin-right: auto; }
+.ha .tts-v .btn.tts-play { margin-left: 0; }
+.ha .wtest.ha-t { padding: 0; }
+.ha .ha-den { margin-top: 8px; font-size: 12px; color: var(--text-2); }
+.ha .ha-den b { color: var(--text); }
+/* 56m (option A): a merged System tab shows its sections one after another under a small heading. */
+.syssec { display: flex; align-items: center; gap: 10px; margin: 10px 0 -2px; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); scroll-margin-top: 80px; }
+.syssec::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.stpanel > .syssec:first-child { margin-top: 0; }
+.stsec { display: grid; gap: 14px; min-width: 0; }
+@media (max-width: 700px) { .syssec { scroll-margin-top: 12px; } }
+
+.ha .ha-x{margin:12px 13px 0}
+.ha .tmnote.ha-amber{background:var(--amber-soft);border-color:color-mix(in srgb,var(--amber) 35%,var(--border))}
+.ha .tmnote.ha-amber>svg{color:var(--amber)}
+.ha .tmnote.ha-red{background:var(--red-soft);border-color:color-mix(in srgb,var(--red) 40%,var(--border))}
+.ha .tmnote.ha-red>svg{color:var(--red)}
+.ha .tmnote .ha-tx{flex:1;min-width:0}
+.ha .tmnote .ha-tx>span{display:block;color:var(--text-2)}
+.ha .sempty .ha-pre{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:16px}
+.ha .sempty .ha-pre .btn{height:36px}
+.ha .sempty .ha-pre .btn small{font:500 11.5px var(--mono);color:var(--muted);font-feature-settings:normal}
+.ha table.ha-lt{min-width:1320px}
+.ha table.dt td{height:52px}
+.ha table.dt td.ha-nm b{font-size:13px;font-weight:600}
+.ha table.dt td small,.ha .ha-sm{display:block;font:11px var(--mono);color:var(--faint);margin-top:2px;font-feature-settings:normal;white-space:nowrap}
+.ha .ha-port{font:600 12.5px var(--mono);color:var(--text);font-feature-settings:normal}
+.ha .ha-acts{display:flex;gap:6px;justify-content:flex-end;align-items:center}
+.ha .ha-acts .btn[aria-expanded=true] svg{transform:rotate(180deg)}
+.ha .ha-acts .btn svg{width:12px;height:12px}
+.ha .chip.ha-any{background:var(--red-soft);border-color:color-mix(in srgb,var(--red) 45%,var(--border));color:var(--red);font-weight:600}
+.ha .chip.ha-unk{background:var(--amber-soft);border-color:color-mix(in srgb,var(--amber) 40%,var(--border));color:var(--amber)}
+.ha .pill svg{width:11px;height:11px;flex:none}
+.ha tr.ha-sub>td{height:auto;padding:0 13px 12px;white-space:normal;border-bottom:1px solid var(--row)}
+.ha tr.ha-main.ha-hasSub>td{border-bottom:0}
+.ha .ha-why{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 12px;border-radius:var(--r-ctl);font-size:12.5px;color:var(--text-2)}
+.ha .ha-why.red{background:var(--red-soft)} .ha .ha-why.amber{background:var(--amber-soft)}
+.ha .ha-why b{color:var(--text)} .ha .ha-why .sp{flex:1}
+.ha .ha-why svg{width:14px;height:14px;flex:none}
+.ha .ha-why.red>svg{color:var(--red)} .ha .ha-why.amber>svg{color:var(--amber)}
+.ha .wtest.ha-t{margin:0;display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-weight:500;color:var(--text-2)}
+.ha .wtest.ha-t .tres{display:inline-flex;align-items:center;gap:5px}
+.ha .wtest.ha-t .tres svg{width:13px;height:13px}
+.ha .wtest.ha-t q{color:var(--text)}
+.ha .ha-det{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:14px;padding:12px;border:1px solid var(--border);border-radius:var(--r-ctl);background:var(--inset)}
+.ha .ha-det .subh{margin:0 0 8px}
+.ha .ha-steps{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:9px;counter-reset:s}
+.ha .ha-steps li{display:flex;gap:9px;align-items:flex-start;font-size:12.5px;color:var(--text-2);counter-increment:s}
+.ha .ha-steps li:before{content:counter(s);flex:none;width:20px;height:20px;border-radius:50%;background:var(--surface);border:1px solid var(--border-strong);display:grid;place-items:center;font:600 11px var(--sans);color:var(--text)}
+.ha .ha-steps b{color:var(--text);font-weight:600}
+.ha .ha-cp{display:inline-flex;align-items:center;gap:6px;margin:4px 10px 0 0}
+.ha .ha-cp code{display:inline-flex;align-items:center;height:28px;padding:0 9px;border:1px solid var(--border);border-radius:var(--r-chip);background:var(--surface);font:600 12.5px var(--mono);color:var(--text);font-feature-settings:normal}
+.ha .ha-cp .lab{font-size:11.5px;color:var(--muted);font-weight:600}
+.ha .ha-det .hint{padding:8px 0 0}
+.ha .ha-det table.dt{min-width:760px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-ctl)}
+.ha .ha-det table.dt td{height:34px}
+.ha .ha-det .tw{border-radius:var(--r-ctl)}
+.ha .ha-det td.ha-txt{white-space:normal;color:var(--text);max-width:320px}
+.ha .ha-det .ha-none{padding:18px 12px;border:1px dashed var(--border-strong);border-radius:var(--r-ctl);font-size:12.5px;color:var(--muted);text-align:center;background:var(--surface)}
+.ha .ha-fb{display:inline-flex;height:17px;align-items:center;padding:0 6px;margin-left:6px;border-radius:var(--r-pill);background:var(--amber-soft);color:var(--amber);font-size:10px;font-weight:600}
+/* form = the shipped .wform box */
+.ha .wform.ha-form{margin:12px 13px 13px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.ha .ha-form .ha-h{grid-column:1/-1;display:flex;align-items:center;gap:10px;margin:-2px 0 2px}
+.ha .ha-form .ha-h h3{margin:0;font-size:13px;font-weight:600}
+.ha .ha-form .ha-wide{grid-column:1/-1}
+.ha .ha-form .fl .ferr{font-size:12px;color:var(--red);font-weight:500;display:flex;gap:5px;align-items:flex-start}
+.ha .ha-form .fl .ferr svg{width:13px;height:13px;flex:none;margin-top:2px}
+.ha .ha-form .fl .fh{font-size:11.5px;color:var(--muted)}
+.ha .ha-form .field.bad{border-color:var(--red);box-shadow:0 0 0 3px var(--red-soft)}
+.ha .ha-eng{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.ha .ha-eng label{position:relative;display:flex;flex-direction:column;gap:3px;padding:10px 12px 10px 34px;min-height:58px;border:1px solid var(--btn-border);border-radius:var(--r-ctl);background:var(--surface);cursor:pointer}
+.ha .ha-eng input{position:absolute;left:12px;top:12px;width:15px;height:15px;margin:0;accent-color:var(--primary)}
+.ha .ha-eng label.on{border-color:var(--primary);box-shadow:0 0 0 1px var(--primary) inset;background:var(--primary-soft)}
+.ha .ha-eng label.off{background:var(--inset);border-color:var(--border);border-style:dashed;cursor:not-allowed}
+.ha .ha-eng label.off b,.ha .ha-eng label.off .ha-d{color:var(--faint)}
+.ha .ha-eng b{font-size:13px;font-weight:600;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.ha .ha-eng .ha-d{font-size:11.5px;color:var(--muted)}
+.ha .ha-eng .ha-d.bad{color:var(--red);font-weight:500}
+.ha .tag.ha-en{background:var(--inset);border:1px solid var(--border-strong);color:var(--text-2);margin-left:0}
+.ha .tag.ha-opt{background:transparent;border:1px solid var(--border);color:var(--muted);margin-left:0}
+.ha .ha-allow{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-height:32px}
+.ha .ha-allow .chip{height:26px;font-size:12px;padding:0 4px 0 8px;gap:4px}
+.ha .ha-allow .chip button{width:20px;height:20px;border:0;background:none;color:var(--muted);cursor:pointer;border-radius:4px;display:grid;place-items:center;padding:0}
+.ha .ha-allow .chip button svg{width:11px;height:11px}
+.ha .ha-allow .field{flex:1 1 220px;max-width:300px}
+.ha .ha-allow .lab small{font-size:11px}
+.ha .ha-checks{display:flex;flex-direction:column;gap:8px}
+.ha .ha-checks .chk{margin-left:0;align-items:flex-start}
+.ha .ha-checks .chk input{margin-top:1px}
+.ha .ha-checks .chk small{display:block;color:var(--muted);font-size:11.5px}
+.ha .ha-checks .chk.any span b{color:var(--red)}
+.ha .ha-fbar{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;align-items:center;padding-top:4px;border-top:1px solid var(--border);margin-top:2px;padding-top:12px}
+.ha .ha-fbar .sp{flex:1;font-size:12px;color:var(--muted)}
+
+
+.ha .ha-net{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--border);border-radius:var(--r-ctl);background:var(--inset);font-size:12.5px;color:var(--text-2)}
+.ha .ha-net>svg{flex:none;color:var(--muted)}
+.ha .ha-net .ha-tx b{display:block;color:var(--text);font-weight:600}
+.ha .ha-net.lan{background:var(--amber-soft);border-color:color-mix(in srgb,var(--amber) 35%,var(--border))}
+.ha .ha-net.lan>svg{color:var(--amber)}
+.ha .ha-nb{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+.ha .ha-np{margin-top:8px;padding:14px;border:1px solid var(--border);border-radius:var(--r-ctl);background:var(--surface)}
+.ha .ha-np h3{margin:0 0 10px;font-size:13px;font-weight:600}
+.ha .ha-addr{display:flex;flex-direction:column;gap:2px;margin-bottom:12px}
+.ha .ha-addr .radio{align-items:flex-start;min-height:36px;padding:6px 8px;border-radius:var(--r-ctl);white-space:normal;color:var(--text-2)}
+.ha .ha-addr .radio input{margin-top:2px}
+.ha .ha-addr .radio b{color:var(--text);font-size:12.5px}
+.ha .ha-addr .radio small{display:block;font-size:11.5px;color:var(--muted);font-weight:400}
+.ha .ha-addr .radio.dis{cursor:not-allowed} .ha .ha-addr .radio.dis b,.ha .ha-addr .radio.dis span{color:var(--faint)}
+.ha .ha-ports{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;font-size:12.5px}
+.ha .ha-ports .lab{font-size:11.5px;font-weight:600;color:var(--muted);min-width:44px}
+.ha .ha-ports .field{width:92px;height:32px}
+.ha .ha-ports .fh{font-size:11.5px;color:var(--muted)}
+.ha .ha-np .w50-note{display:flex;gap:8px;align-items:flex-start;font-size:12px}
+.ha .ha-np .w50-note svg{width:14px;height:14px;flex:none;color:var(--amber);margin-top:1px}
+.ha .ha-np .w50-steps{margin:10px 0 0}
+.ha .ha-np .w50-steps li{font-size:12.5px;min-height:26px}
+.ha .ha-np .w50-g svg{width:9px;height:9px}
+.ha .ha-np .ha-v{margin-left:auto;font-size:11.5px;color:var(--faint);font-weight:400}
+.ha .ha-np .w50-name{display:flex;align-items:center;gap:8px}
+.ha .ha-np .w50-name .sp{flex:1}
+.ha .ha-np .spin{width:12px;height:12px;border-radius:50%;border:2px solid var(--border);border-top-color:var(--primary);flex:none;margin:0 1px}
+.ha .ha-done{display:flex;gap:8px;align-items:center;margin-top:8px;font-size:12.5px}
+.ha .ha-done svg{width:14px;height:14px;flex:none}
+
+/* phone & narrow card: rows become blocks (no sideways scroll); the detail stacks */
+@container syscard (max-width: 760px){
+  .ha table.ha-lt{min-width:0}
+  .ha table.ha-lt>thead{display:none}
+  .ha table.ha-lt,.ha table.ha-lt>tbody{display:block}
+  .ha tr.ha-main{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;padding:12px 14px;border-bottom:1px solid var(--row)}
+  .ha tr.ha-main.ha-hasSub{border-bottom:0;padding-bottom:6px}
+  .ha tr.ha-main td{display:block;height:auto;padding:0;border:0;white-space:normal}
+  .ha tr.ha-main td.ha-nm{grid-column:1;grid-row:1}
+  .ha tr.ha-main td.ha-on{grid-column:2;grid-row:1;justify-self:end}
+  .ha tr.ha-main td.ha-st{grid-column:1/-1;grid-row:2}
+  .ha tr.ha-main td.ha-meta{grid-column:1/-1;font-size:12.5px;color:var(--text-2)}
+  .ha tr.ha-main td.ha-meta:before{content:attr(data-l) " ";color:var(--muted);display:inline-block;min-width:78px}
+  .ha tr.ha-main td.ha-meta small{display:inline;margin-left:6px}
+  .ha tr.ha-main td.ha-a{grid-column:1/-1;padding-top:6px}
+  .ha .ha-acts{justify-content:flex-start}
+  .ha .ha-acts .btn{height:40px;flex:1}
+  .ha tr.ha-sub{display:block} .ha tr.ha-sub>td{display:block;padding:0 14px 12px}
+  .ha .ha-det table.dt.ha-rq{min-width:0;display:block} .ha .ha-det table.dt.ha-rq>thead{display:none} .ha .ha-det table.dt.ha-rq>tbody{display:block}
+  .ha .ha-det table.dt.ha-rq tr{display:flex;flex-wrap:wrap;gap:2px 10px;padding:9px 11px;border-bottom:1px solid var(--row)}
+  .ha .ha-det table.dt.ha-rq tr:last-child{border-bottom:0}
+  .ha .ha-det table.dt.ha-rq td{display:inline;height:auto;padding:0;border:0;white-space:nowrap}
+  .ha .ha-det table.dt.ha-rq td.ha-txt{flex-basis:100%;white-space:normal;max-width:none}
+  .ha .ha-det{grid-template-columns:minmax(0,1fr)}
+  .ha .ha-det .tw{overflow-x:auto}
+  .ha .wform.ha-form{grid-template-columns:minmax(0,1fr);margin:12px}
+  .ha .ha-eng{grid-template-columns:minmax(0,1fr)}
+  .ha .ha-eng label{min-height:48px}
+  .ha .ha-form .field,.ha .ha-form .sel{height:40px}
+  .ha .ha-form .fl .field input{font-size:16px}
+  .ha .ha-allow .field{max-width:none}
+  .ha .ha-fbar .btn{height:40px;flex:1} .ha .ha-fbar .sp{flex-basis:100%}
+  .ha .sempty .ha-pre .btn{width:100%;height:44px}
+  .ha .ch{flex-wrap:wrap;padding:8px 13px}
+  .ha .ch .note{display:none}
+  .ha .ch .end .btn{height:40px}
+  .ha .ha-why .btn{height:40px;flex:1 1 100%}
+  .ha .ha-cp code{height:36px}
+  .ha .ha-cp .btn{height:36px}
+  .ha .ha-nb{margin-left:0;width:100%} .ha .ha-nb .btn{flex:1;height:40px}
+  .ha .ha-addr .radio{min-height:44px}
+  .ha .ha-ports .field{height:40px}
+  .ha .ha-np .ha-v{flex-basis:100%;margin-left:23px}
+        }
+
+.ha .ktag.tts-kind{margin-left:8px;color:var(--text-2);border-color:var(--border-strong)}
+.ha .ktag.tts-kind svg{width:11px;height:11px;margin-right:4px;flex:none}
+.ha tr.tts-tts td.ha-nm b{display:inline}
+.ha .sempty .ha-pre .btn.tts-speak{border-style:solid}
+.ha .tts-eng{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;min-height:38px;padding:7px 11px;border:1px solid var(--border);border-radius:var(--r-ctl);background:var(--inset);font-size:12.5px;color:var(--text-2)}
+.ha .tts-eng b{color:var(--text);font-weight:600}
+.ha .tts-eng .wsdot{font-size:12px}
+.ha .tts-eng .tts-open{margin-left:auto}
+.ha .tts-voices{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.ha .tts-v{position:relative;display:flex;flex-direction:column;border:1px solid var(--btn-border);border-radius:var(--r-ctl);background:var(--surface)}
+.ha .tts-v label{display:flex;flex-direction:column;gap:2px;padding:10px 12px 6px 34px;cursor:pointer;position:relative}
+.ha .tts-v input{position:absolute;left:12px;top:12px;width:15px;height:15px;margin:0;accent-color:var(--primary)}
+.ha .tts-v b{font-size:13px;font-weight:600;color:var(--text)}
+.ha .tts-v .tts-acc{font-size:11.5px;color:var(--muted)}
+.ha .tts-v .tts-mos{font-size:11px;color:var(--faint)}
+.ha .tts-v code{font:11px var(--mono);color:var(--faint);font-feature-settings:normal}
+.ha .tts-v .tag.tts-def{margin-left:4px}
+.ha .tts-v.on{border-color:var(--primary);box-shadow:0 0 0 1px var(--primary) inset;background:var(--primary-soft)}
+.ha .tts-v .tts-pl{display:flex;align-items:center;gap:8px;padding:0 10px 10px 34px}
+.ha .tts-v .tts-pl .pbar{flex:1;margin:0;min-width:40px;background:var(--inset)}
+.ha .tts-v .tts-pl .tts-t{font:11.5px var(--mono);color:var(--muted);font-feature-settings:"tnum" 1}
+.ha .btn.tts-play svg{width:11px;height:11px;flex:none}
+.ha .btn.tts-play{gap:5px}
+.ha .tts-vsel{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ha .tts-vsel .sel{min-width:280px}
+.ha .tts-sample{font-size:11.5px;color:var(--muted)}
+.ha .tts-sample q{color:var(--text-2)}
+.ha .wtest.ha-t .btn.tts-play{margin-left:4px}
+.ha .tts-note{display:flex;gap:8px;align-items:flex-start;font-size:12px;color:var(--text-2)}
+.ha .tts-note svg{width:14px;height:14px;flex:none;color:var(--muted);margin-top:1px}
+.ha .tts-vt small{display:block;font-size:11px;color:var(--faint)}
+/* Workers & models · voices group */
+.models .tts-mh{margin-top:16px;padding-top:12px;border-top:1px solid var(--border)}
+.models .tts-vl{order:5;grid-column:1/-1;font-size:12px;color:var(--muted);padding-top:1px}
+.models .tts-vl b{color:var(--text-2);font-weight:600}
+.models .mrow.tts-slot{background:var(--inset);border-style:dashed;border-color:var(--border-strong)}
+.models .mrow.tts-slot .mnm{color:var(--text-2)}
+.models .mrow.tts-slot .mspd b{color:var(--text-2);font-weight:600}
+.models .mrow.tts-slot .mst{justify-content:flex-end;font-size:11.5px;color:var(--muted);text-align:right}
+.models .ktag.tts-lang{margin-left:0}
+.models .tts-lic{display:block;font:11px var(--mono);color:var(--faint);margin-top:2px;font-feature-settings:normal}
+.models .merr.tts-err{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.models .merr.tts-err .btn{margin-left:auto}
+@container syscard (max-width: 760px){
+  .ha .tts-voices{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ha .tts-v label{min-height:44px}
+  .ha .tts-v .btn.tts-play{height:40px}
+  .ha .tts-vsel .sel{min-width:0;flex:1 1 100%;height:40px}
+  .ha .tts-vsel .btn{height:40px;flex:1}
+  .ha .tts-eng .tts-open{margin-left:0;height:40px}
+  .ha .wtest.ha-t .btn.tts-play{height:40px;margin-left:0}
+  .ha .ktag.tts-kind{margin-left:6px}
+  .ha .ha-det table.dt.tts-rq td[data-u]:after{content:" " attr(data-u);font-family:var(--sans);color:var(--muted)}
+  .ha .ha-det table.dt.tts-rq td.tts-na{display:none}
+  .ha .ha-det table.dt.tts-rq td.tts-vt small{display:inline;margin-left:4px}
+}
+@container syscard (max-width: 420px){ .ha .tts-voices{grid-template-columns:minmax(0,1fr)} }
+@media (max-width: 760px){
+  .models .mrow.tts-slot .mst{justify-content:flex-start;text-align:left}
+  .models .tts-g .mst .btn{height:36px}
+}
+
 /* ===================== TOUCH TARGETS (29 Oct 2026, mobile-native pass) =====================
    The phone and every iPad width are touch surfaces; the owner measured 18–36 px targets there while the
    same controls sit at 30–33 px on a desktop. This block raises the measured ones to ≥44 px (40 px for a

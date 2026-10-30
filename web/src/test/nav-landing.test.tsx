@@ -64,23 +64,23 @@ describe("System nav link lands on This machine", () => {
     render(<App />);
     await follow(within(pages()).getByRole("link", { name: "System" }));
     await waitFor(() => expect(panel()).toHaveAttribute("id", "stpanel-machine"));
-    expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("This machine");
+    expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("Machines & models");
   });
 
   it("goes back to This machine when clicked while another System section is open (phone tab bar too)", async () => {
     window.history.replaceState(null, "", "#/system?tab=docs");
     render(<App />);
-    expect(panel()).toHaveAttribute("id", "stpanel-docs");
+    expect(panel()).toHaveAttribute("id", "stpanel-text");
     await follow(within(compact()).getByRole("link", { name: "System" }));
     await waitFor(() => expect(panel()).toHaveAttribute("id", "stpanel-machine"));
     expect(window.location.hash).toBe("#/system");
   });
 
-  it("an explicit ?tab=text deep link still lands on Wording", async () => {
+  it("an explicit ?tab=text deep link still lands on Text & documents (#56m)", async () => {
     window.history.replaceState(null, "", "#/system?tab=text");
     render(<App />);
     expect(panel()).toHaveAttribute("id", "stpanel-text");
-    expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("Wording");
+    expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("Text & documents");
     expect(window.location.hash).toBe("#/system?tab=text");
   });
 
@@ -147,7 +147,7 @@ describe("QA additions (owner request, 29 Oct 2026)", () => {
       tab.focus();
       fireEvent.keyDown(tab, { key: "ArrowRight" });
     });
-    expect(screen.getByRole("tab", { selected: true })).not.toHaveTextContent("This machine");
+    expect(screen.getByRole("tab", { selected: true })).not.toHaveTextContent("Machines & models");
     expect(main.scrollTop).toBe(0);
     expect(document.documentElement.scrollTop).toBe(0);
   });
@@ -155,15 +155,15 @@ describe("QA additions (owner request, 29 Oct 2026)", () => {
   it("Back to a System entry that carried ?tab= reopens that section, not This machine", async () => {
     window.history.replaceState(null, "", "#/system");
     render(<App />);
-    fireEvent.click(screen.getByRole("tab", { name: "Documents" }));
-    expect(window.location.hash).toBe("#/system?tab=docs");
+    fireEvent.click(screen.getByRole("tab", { name: "Text & documents" }));
+    expect(window.location.hash).toBe("#/system?tab=text");
     await follow(within(pages()).getByRole("link", { name: "History" }));
     await waitFor(() => expect(screen.queryByRole("tabpanel")).toBeNull());
-    // what the browser's Back does: the replaced entry is #/system?tab=docs
+    // what the browser's Back does: the replaced entry is #/system?tab=text
     await act(async () => {
-      window.location.hash = "#/system?tab=docs";
+      window.location.hash = "#/system?tab=text";
     });
-    await waitFor(() => expect(panel()).toHaveAttribute("id", "stpanel-docs"));
+    await waitFor(() => expect(panel()).toHaveAttribute("id", "stpanel-text"));
   });
 
   it("the System nav link never writes the old remembered key", async () => {

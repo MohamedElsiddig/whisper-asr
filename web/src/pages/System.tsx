@@ -13,8 +13,9 @@ import { HistoryBlock } from "../components/HistoryBlock";
 import { DictationCard } from "../components/DictationCard";
 import { VocabularyCard } from "../components/Vocabulary";
 import { CleanUpCard, TextModelCard } from "../components/TextModel";
+import { HomeAssistantCard } from "../components/HomeAssistant";
 import { setupMissing, shownWorkers } from "../lib/models";
-import { isSystemTab, type SystemTab } from "../lib/router";
+import { isSystemSection, isSystemTab, SYSTEM_SECTIONS, type SystemSection, type SystemTab } from "../lib/router";
 import { scrollPageTop } from "../lib/scroll";
 import { API_BASE, FALLBACK } from "../lib/constants";
 import { deletionSummary, engineOf, fmtGB, fmtLimit, fmtUptime, relTime } from "../lib/format";
@@ -517,22 +518,55 @@ export function SettingsCard() {
 }
 
 /**
- * Where the page opens: explicit `?tab=` → legacy `?providers` (= Documents) → This machine.
+ * Where the page opens: explicit `?tab=` → legacy `?providers` (= Documents) → Machines & models.
  * Owner request (29 Oct 2026) overrides change 32a's "last tab remembered": a plain `#/system` — the sidebar and
- * phone nav link — always opens This machine. The old `localStorage["system.tab"]` value is no longer read or
- * written; a stale one left in a browser is ignored. An explicit but unknown `?tab=` falls back to This machine
- * (the URL is normalised on mount).
+ * phone nav link — always opens the first tab. The old `localStorage["system.tab"]` value is no longer read or
+ * written; a stale one left in a browser is ignored. An explicit but unknown `?tab=` falls back to the first tab
+ * (the URL is normalised on mount). #56m: the retired `workers` / `docs` ids open their merged tab.
  */
 export function resolveSystemTab(tab?: SystemTab, hash = window.location.hash): SystemTab {
   const params = new URLSearchParams(hash.split("?")[1] ?? "");
   const raw = params.get("tab");
-  if (raw != null) return isSystemTab(raw) ? raw : "machine";
+  if (raw != null) return isSystemTab(raw) ? raw : isSystemSection(raw) ? SYSTEM_SECTIONS[raw] : "machine";
   if (isSystemTab(tab)) return tab;
-  if (params.has("providers")) return "docs";
+  if (params.has("providers")) return "text";
   return "machine";
 }
 
-/** `#/system` is the canonical URL for This machine; the other sections carry `?tab=<id>`. */
+/** #56m: the section heading a deep link lands on (`?tab=workers`, `?tab=docs`, the legacy `?providers`). */
+export function systemSectionOf(hash = window.location.hash): SystemSection | null {
+  const params = new URLSearchParams(hash.split("?")[1] ?? "");
+  const raw = params.get("tab");
+  if (isSystemSection(raw)) return raw;
+  if (raw == null && params.has("providers")) return "docs";
+  return null;
+}
+
+/**
+ * Land on a section heading after the panel is shown (the heading has `scroll-margin-top` for the sticky bar).
+ * QA-2: on a large screen the This machine cards above Workers & models are still loading when the page opens, so
+ * the heading moves down after the first jump. The jump is repeated whenever the panel changes size, for at most
+ * ~2 s, and stops at once when the owner scrolls or types themselves.
+ */
+function scrollToSection(sec: SystemSection) {
+  const go = () => document.getElementById(`sec-${sec}`)?.scrollIntoView?.({ block: "start" });
+  setTimeout(() => {
+    go();
+    const panel = document.getElementById(`sec-${sec}`)?.closest(".stpanel");
+    if (!panel || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => go());
+    const stop = () => {
+      ro.disconnect();
+      clearTimeout(t);
+      for (const ev of ["wheel", "touchstart", "keydown", "mousedown"]) window.removeEventListener(ev, stop, true);
+    };
+    const t = setTimeout(stop, 2000);
+    for (const ev of ["wheel", "touchstart", "keydown", "mousedown"]) window.addEventListener(ev, stop, { capture: true, passive: true });
+    ro.observe(panel);
+  }, 0);
+}
+
+/** `#/system` is the canonical URL for the first tab; the other sections carry `?tab=<id>`. */
 const urlForTab = (id: SystemTab) => (id === "machine" ? "#/system" : `#/system?tab=${id}`);
 
 /** Rewrite the hash through the History API so the router (and the page) is not re-rendered. */
@@ -550,16 +584,24 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
   // Change 27a: with the host helper online, the This machine card offers setup itself (no terminal banner).
   const helperOnline = useStore((s) => !!s.host?.helper.online);
   // Count chip: the worker rows the Workers card actually lists. `shownWorkers` is that card's own filter,
-  // and the number selector keeps the page still when host/worker refreshes arrive.
+  // and the number selector keeps the page still when host/worker refreshes arrive. #56m: it moved with the
+  // Workers & models section to Machines & models.
   const workerCount = useStore((s) => shownWorkers(s.workers, s.host?.platform === "linux").length);
   // Change 33: the Dictionary tab's chip counts every saved vocabulary term (the card reports its own list).
   const [vocabCount, setVocabCount] = useState(0);
   const [active, setActive] = useState<SystemTab>(() => resolveSystemTab(tab));
+  // #56m: read before the URL is made canonical (the effect below rewrites `?tab=workers` to `#/system`).
+  const [landing] = useState(() => systemSectionOf());
 
   // replaceState (not location.hash) keeps the router asleep: the page is not re-rendered on a tab change.
   useEffect(() => {
     writeSystemUrl(active);
   }, [active]);
+
+  // #56m: a `?tab=workers` / `?tab=docs` deep link lands on its section heading.
+  useEffect(() => {
+    if (landing) scrollToSection(landing);
+  }, [landing]);
 
   // A System link followed while the page is already open (a legacy `?providers` bookmark, a pasted `?tab=`
   // URL, or the sidebar's bare `#/system`) changes only the hash, so the page never re-mounts. Our own tab
@@ -569,8 +611,10 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
       const hash = window.location.hash;
       if (!hash.startsWith("#/system")) return;
       const wanted = resolveSystemTab(undefined, hash);
+      const sec = systemSectionOf(hash);
       if (wanted !== active) setActive(wanted);
-      // Always leave a canonical URL — even when the panel already matches (a bare `#/system` is This machine).
+      if (sec) scrollToSection(sec);
+      // Always leave a canonical URL — even when the panel already matches (a bare `#/system` is the first tab).
       writeSystemUrl(wanted);
     };
     window.addEventListener("hashchange", onHash);
@@ -583,51 +627,62 @@ export function SystemPage({ tab }: { tab?: SystemTab }) {
     setActive(id);
   };
 
-  // Change 51 (approved): six sections — `dictionary` holds the vocabulary card, `text` keeps the text
-  // model and clean-up cards (its id stays "text", so `?tab=text` and the Cleanup page's link still work).
+  // #56m option A (approved 2026-10-29): five tabs. A merged tab shows its sections one after another, each
+  // under a small heading; group ids reuse the first member's id (`machine`, `text`).
   const tabs: SectionTab<SystemTab>[] = [
-    { id: "machine", label: "This machine" },
-    { id: "workers", label: "Workers & models", count: workerCount },
-    { id: "docs", label: "Documents" },
-    { id: "storage", label: "Storage & access" },
+    { id: "machine", label: "Machines & models", count: workerCount },
     { id: "dictionary", label: "Dictionary", count: vocabCount },
-    { id: "text", label: "Wording" },
+    { id: "text", label: "Text & documents" },
+    { id: "storage", label: "Storage & access" },
+    { id: "connections", label: "Connections" },
   ];
 
   return (
     <main className="page" id="p-system">
       {!helperOnline && <SetupBanner />}
       <SectionTabs tabs={tabs} value={active} onChange={select} label="System sections" />
-      <div className="stpanel sysgrid" role="tabpanel" id="stpanel-machine" aria-labelledby="sttab-machine" tabIndex={0} hidden={active !== "machine"}>
-        {/* Design change 27a (approved): detect / set up / start this machine's worker via the host helper */}
-        <ThisMachineCard />
-        {/* P8 · S4 (change 42i) + G2-S2 (#55e): one-click dictation setup on Linux and macOS (nothing elsewhere) */}
-        <DictationCard />
-        <ContainersCard />
-      </div>
-      <div className="stpanel sysgrid" role="tabpanel" id="stpanel-workers" aria-labelledby="sttab-workers" tabIndex={0} hidden={active !== "workers"}>
-        {/* Design change 11 (approved): which machine transcribes */}
-        <WorkersCard />
-        <WorkerCard />
-      </div>
-      <div className="stpanel sysgrid" role="tabpanel" id="stpanel-docs" aria-labelledby="sttab-docs" tabIndex={0} hidden={active !== "docs"}>
-        {/* Design change 10 (approved): Document generation providers */}
-        <ProvidersCard />
-        {/* Design change 10b (approved): editable document prompts */}
-        <PromptsCard />
-      </div>
-      <div className="stpanel sysgrid" role="tabpanel" id="stpanel-storage" aria-labelledby="sttab-storage" tabIndex={0} hidden={active !== "storage"}>
-        <SettingsCard />
+      <div className="stpanel" role="tabpanel" id="stpanel-machine" aria-labelledby="sttab-machine" tabIndex={0} hidden={active !== "machine"}>
+        <h2 className="syssec" id="sec-machine">This machine</h2>
+        <div className="stsec sysgrid">
+          {/* Design change 27a (approved): detect / set up / start this machine's worker via the host helper */}
+          <ThisMachineCard />
+          {/* P8 · S4 (change 42i) + G2-S2 (#55e): one-click dictation setup on Linux and macOS (nothing elsewhere) */}
+          <DictationCard />
+          <ContainersCard />
+        </div>
+        <h2 className="syssec" id="sec-workers">Workers &amp; models</h2>
+        <div className="stsec sysgrid" id="stsec-workers">
+          {/* Design change 11 (approved): which machine transcribes */}
+          <WorkersCard />
+          <WorkerCard />
+        </div>
       </div>
       <div className="stpanel sysgrid" role="tabpanel" id="stpanel-dictionary" aria-labelledby="sttab-dictionary" tabIndex={0} hidden={active !== "dictionary"}>
         {/* Design change 33 (approved): the owner's Dictionary card, incl. change 40's suggestions from their edits */}
         <VocabularyCard onCount={setVocabCount} />
       </div>
-      <div className="stpanel sysgrid" role="tabpanel" id="stpanel-text" aria-labelledby="sttab-text" tabIndex={0} hidden={active !== "text"}>
-        {/* Design change 37 (approved): the Text model card; change 51: it shares the Wording panel with Clean up,
-            side by side on desktop and stacked below 1181 px (no wrapper: both are direct grid children). */}
-        <TextModelCard />
-        <CleanUpCard />
+      <div className="stpanel" role="tabpanel" id="stpanel-text" aria-labelledby="sttab-text" tabIndex={0} hidden={active !== "text"}>
+        <h2 className="syssec" id="sec-text">Wording</h2>
+        <div className="stsec sysgrid">
+          {/* Design change 37 (approved): the Text model card; change 51: it shares the Wording section with Clean up,
+              side by side on desktop and stacked below 1181 px (no wrapper: both are direct grid children). */}
+          <TextModelCard />
+          <CleanUpCard />
+        </div>
+        <h2 className="syssec" id="sec-docs">Documents</h2>
+        <div className="stsec sysgrid" id="stsec-docs">
+          {/* Design change 10 (approved): Document generation providers */}
+          <ProvidersCard />
+          {/* Design change 10b (approved): editable document prompts */}
+          <PromptsCard />
+        </div>
+      </div>
+      <div className="stpanel sysgrid" role="tabpanel" id="stpanel-storage" aria-labelledby="sttab-storage" tabIndex={0} hidden={active !== "storage"}>
+        <SettingsCard />
+      </div>
+      <div className="stpanel sysgrid" role="tabpanel" id="stpanel-connections" aria-labelledby="sttab-connections" tabIndex={0} hidden={active !== "connections"}>
+        {/* #56 + #60 (MU56): Home Assistant (Wyoming) listeners + network access; #56n proxy (coming soon) */}
+        <HomeAssistantCard active={active === "connections"} />
       </div>
     </main>
   );

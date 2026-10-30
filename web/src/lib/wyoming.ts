@@ -1,0 +1,394 @@
+/**
+ * #56 / #60 (MU56): pure helpers for the Home Assistant (Wyoming) card, its form, the network access panel and
+ * the Voices group. Every sentence the card shows for a backend state lives here so it can be unit-tested.
+ * Contract: docs/API-CONTRACT.md "Home Assistant (Wyoming) listeners", "Network access (MW3)", "Text-to-speech".
+ */
+import { ApiError } from "../api/client";
+import type { VoiceInfo, WyListener, WyNetAddress, WyOverview, WyRecentStt, WyRecentTts, WySttTest, WyTtsTest } from "../api/types";
+
+export const DEFAULT_RANGE = { from: 10310, to: 10319 };
+export const MAX_NAME = 40;
+
+export const isLoopback = (bind: string | null | undefined) => !bind || /^127\./.test(bind) || bind === "::1" || bind === "localhost";
+/** The listeners are reachable from the network (MW3 `lan`). */
+export const isLan = (bind: string | null | undefined) => !isLoopback(bind);
+
+/** The error body's `code` / `field` (Wyoming errors are `{error, detail, code, field?}`). */
+export function errInfo(e: unknown): { status: number; code: string | null; field: string | null; text: string; body: any } {
+  if (e instanceof ApiError) {
+    const b = (e.body ?? {}) as any;
+    return { status: e.status, code: typeof b.code === "string" ? b.code : null, field: typeof b.field === "string" ? b.field : null, text: e.message, body: b };
+  }
+  return { status: 0, code: null, field: null, text: e instanceof Error ? e.message : String(e), body: null };
+}
+
+export const langLabel = (code: string | null | undefined) => (code === "ar" ? "Arabic" : code === "en" ? "English" : code === "auto" ? "Auto" : code ?? "–");
+
+const MODEL_LABEL: Record<string, string> = { turbo: "Whisper Turbo", "large-v3-turbo": "Whisper Turbo", "large-v3": "Whisper Large-v3" };
+export function engineLabel(l: Pick<WyListener, "type" | "engine" | "model">): string {
+  if (l.type === "tts") return l.engine === "lfm3" ? "LFM3-Audio" : l.engine === "paradee" ? "Paradee" : l.engine;
+  return MODEL_LABEL[l.model ?? "turbo"] ?? `Whisper ${l.model}`;
+}
+
+/** Paradee's voices carry the model card's naturalness score (UTMOS, out of 5) — #60c, shown faint. */
+export const UTMOS: Record<string, string> = { af_heart: "4.40", am_puck: "4.32", bm_fable: "4.18", bf_isabella: "4.06" };
+
+/** `af_heart` → "Heart", `ar_female` → "Female" (the short name the card shows; the id is a faint hint). */
+export function voiceShort(name: string | null | undefined): string {
+  if (!name) return "default";
+  const tail = name.includes("_") ? name.slice(name.indexOf("_") + 1) : name;
+  return tail.charAt(0).toUpperCase() + tail.slice(1);
+}
+/** "American English — female" → "American English · female". */
+export const voiceAccent = (v: Pick<VoiceInfo, "label" | "description">) => (v.label || v.description || "").replace(/\s+—\s+/, " · ");
+
+/** The engine sub-line: the worker (speech-to-text) or the voice and device (text-to-speech). */
+export function engineSub(l: WyListener, workerName: (id: string | null) => string): string {
+  if (l.type === "tts") return `voice: ${voiceShort(l.voice)} · ${l.engine === "lfm3" ? "GPU" : "CPU"}`;
+  return workerName(l.worker_id);
+}
+
+export type Tone = "ok" | "idle" | "bad" | "warn";
+export interface StatusView {
+  tone: Tone;
+  icon: "dot" | "stop" | "warn";
+  text: string;
+  /** The strip under the row (56f / 56j), when the state needs a way out. */
+  strip?: { tone: "red" | "amber"; kind: "refused" | "port" | "engine" | "bind" | "offline" | "loading" };
+}
+
+/** 56c / 56j / 60a: the status pill and its strip, from `state` + `reason` + the tts `engine_state`. */
+export function listenerStatus(l: WyListener): StatusView {
+  if (l.state === "off" || !l.enabled) return { tone: "idle", icon: "dot", text: "Off" };
+  if (l.state === "error") {
+    if (l.reason === "needs_allowlist") return { tone: "bad", icon: "stop", text: "Not listening", strip: { tone: "red", kind: "refused" } };
+    if (l.reason === "port_in_use") return { tone: "bad", icon: "stop", text: "Port in use", strip: { tone: "red", kind: "port" } };
+    if (l.reason === "engine_unavailable") return { tone: "bad", icon: "stop", text: "Engine missing", strip: { tone: "red", kind: "engine" } };
+    return { tone: "bad", icon: "stop", text: "Not listening", strip: { tone: "red", kind: "bind" } };
+  }
+  const es = l.engine_state;
+  if (l.type === "tts" && es && !es.ready) {
+    if (es.reason === "model_missing" || es.reason === "not_supported") return { tone: "bad", icon: "stop", text: "Engine missing", strip: { tone: "red", kind: "engine" } };
+    if (es.reason === "offline") return { tone: "warn", icon: "warn", text: "Listening · engine offline", strip: { tone: "amber", kind: "offline" } };
+    if (es.reason === "loading") return { tone: "ok", icon: "dot", text: "Listening · loading" };
+  }
+  return { tone: "ok", icon: "dot", text: "Listening" };
+}
+
+/** The card header pill: `2 listening`, `1 not listening` when any is red, `Off` with nothing on. */
+export function headerPill(ls: WyListener[]): { tone: Tone; icon: "dot" | "stop"; text: string } {
+  const bad = ls.filter((l) => listenerStatus(l).tone === "bad").length;
+  if (bad) return { tone: "bad", icon: "stop", text: `${bad} not listening` };
+  const on = ls.filter((l) => l.state === "listening").length;
+  if (on) return { tone: "ok", icon: "dot", text: `${on} listening` };
+  return { tone: "idle", icon: "dot", text: "Off" };
+}
+
+/** The live bind is every address (0.0.0.0): the card says so in words and never shows 0.0.0.0. */
+export const isBindAll = (bind: string | null | undefined) => bind === "0.0.0.0" || bind === "::";
+
+/** The strip copy under a red/amber row (56f / 56j / 60a5). `bindAll`: the app listens on every address (W1). */
+export function stripText(l: WyListener, kind: NonNullable<StatusView["strip"]>["kind"], o: { workerName: string; bind: string; bindAll?: boolean }): { b: string; rest: string } {
+  switch (kind) {
+    case "refused":
+      return { b: "Not listening:", rest: " this port is open to your network and has no allowlist." };
+    case "port":
+      return { b: `Port ${l.port} is in use by another program on this machine.`, rest: " Stop it, or pick another port." };
+    case "bind":
+      return {
+        b: o.bindAll || isBindAll(o.bind) ? `Couldn't open port ${l.port} on every network address.` : `Couldn't open port ${l.port} on ${o.bind}.`,
+        rest: " Check Network access, or pick another port.",
+      };
+    case "offline":
+      return l.engine === "lfm3"
+        ? { b: "The GPU worker isn't answering.", rest: " Home Assistant gets an error until it is back." }
+        : { b: "The voice engine isn't running.", rest: " Home Assistant gets an error until it is back (run make up)." };
+    case "loading":
+      return { b: "Loading the voice…", rest: "" };
+    case "engine":
+    default:
+      if (l.type === "tts") {
+        if (l.engine_state?.reason === "not_supported" || l.reason === "engine_unavailable")
+          return { b: `${engineLabel(l)} isn't available here.`, rest: l.engine === "lfm3" ? " It runs on the Linux GPU worker: update or add that worker." : " Update the app." };
+        return { b: `${engineLabel(l)} isn't downloaded on ${l.engine === "lfm3" ? o.workerName : "this machine"}.`, rest: " Home Assistant gets an error until you download it." };
+      }
+      return { b: `${engineLabel(l)} isn't available on ${o.workerName}.`, rest: " Home Assistant gets an error until you install it." };
+  }
+}
+
+/** A plain IPv4/IPv6 address or CIDR range (the server re-checks and normalises). */
+export function isIpOrCidr(raw: string): boolean {
+  const s = raw.trim();
+  const [ip, bits, extra] = s.split("/");
+  if (extra !== undefined || !ip) return false;
+  const v4 = ip.split(".");
+  if (v4.length === 4 && v4.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)) {
+    return bits === undefined || (/^\d{1,2}$/.test(bits) && Number(bits) <= 32);
+  }
+  if (ip.includes(":") && /^[0-9a-f:]+$/i.test(ip) && (ip.match(/::/g) ?? []).length <= 1 && ip.split(":").length <= 8) {
+    return bits === undefined || (/^\d{1,3}$/.test(bits) && Number(bits) <= 128);
+  }
+  return false;
+}
+
+const RESERVED_WHY: Record<number, string> = {
+  9000: "9000 is this app's port.",
+  9001: "9001 is the worker's port.",
+  10200: "10200 is used by Piper (Home Assistant's voice).",
+  10201: "10201 is used by Home Assistant's own Wyoming voice.",
+  10320: "10320 is the conversation proxy's port.",
+  10400: "10400 is used by openWakeWord.",
+  1234: "1234 is LM Studio's own port.",
+};
+
+export interface PortCtx {
+  range: { from: number; to: number };
+  reserved: number[];
+  listeners: Pick<WyListener, "id" | "name" | "port">[];
+  selfId?: string | null;
+}
+/** 56d: port rules, client-side (range, reserved, unique — disabled rows count). The server repeats them (422). */
+export function portError(raw: string, c: PortCtx): string | null {
+  if (!/^\d+$/.test(raw.trim())) return `Use a port from ${c.range.from}–${c.range.to}.`;
+  const n = Number(raw);
+  if (c.reserved.includes(n) || RESERVED_WHY[n]) return RESERVED_WHY[n] ?? `${n} is reserved on this machine.`;
+  if (n < c.range.from || n > c.range.to) return `Use a port from ${c.range.from}–${c.range.to}: only these are published.`;
+  const other = c.listeners.find((l) => l.port === n && l.id !== c.selfId);
+  if (other) return `Port ${n} is used by ${other.name}.`;
+  return null;
+}
+export function nameError(raw: string, ls: Pick<WyListener, "id" | "name">[], selfId?: string | null): string | null {
+  const t = raw.trim();
+  if (!t) return "Give it a name: Home Assistant shows it.";
+  if (t.length > MAX_NAME) return `Use at most ${MAX_NAME} characters.`;
+  if (ls.some((l) => l.id !== selfId && l.name.trim().toLowerCase() === t.toLowerCase())) return `“${t}” is already used. Pick another name.`;
+  return null;
+}
+/** The next free port in the range (a new listener's default). */
+export function freePort(c: PortCtx, start?: number): number {
+  const used = new Set(c.listeners.map((l) => l.port));
+  for (let p = Math.max(start ?? c.range.from, c.range.from); p <= c.range.to; p++) if (!used.has(p) && !c.reserved.includes(p)) return p;
+  return c.range.from;
+}
+
+/** A 422 from POST/PATCH → which field it belongs to and the card's sentence for it. */
+export function serverFieldError(e: unknown, o: { range: { from: number; to: number }; port?: number; name?: string; listeners: Pick<WyListener, "id" | "name" | "port">[] }): { field: string | null; text: string } {
+  const i = errInfo(e);
+  switch (i.code) {
+    case "name_taken":
+      return { field: "name", text: `“${o.name ?? ""}” is already used. Pick another name.` };
+    case "bad_name":
+      return { field: "name", text: `Use 1–${MAX_NAME} characters.` };
+    case "port_out_of_range":
+      return { field: "port", text: `Use a port from ${o.range.from}–${o.range.to}: only these are published.` };
+    case "port_reserved":
+      return { field: "port", text: (o.port != null && RESERVED_WHY[o.port]) || i.text };
+    case "port_taken": {
+      const who = o.listeners.find((l) => l.port === o.port);
+      return { field: "port", text: who ? `Port ${o.port} is used by ${who.name}.` : `Port ${o.port ?? ""} is already used.` };
+    }
+    case "bad_allow":
+      return { field: "allow", text: "One of the addresses is not an IP address or range." };
+    case "bad_voice":
+      return { field: "voice", text: "Pick one of the voices shown." };
+    case "too_many_listeners":
+      return { field: null, text: "That's the most listeners this app runs. Remove one first." };
+    default:
+      return { field: i.field, text: i.text };
+  }
+}
+
+const S = (sec: number | null | undefined) => (sec == null ? "–" : sec < 10 ? `${sec.toFixed(1)} s` : `${Math.round(sec)} s`);
+export const fmtMs = (ms: number | null | undefined) => (ms == null ? "–" : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
+export const fmtAudioSec = S;
+export const clockOf = (iso: string) => {
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? "–" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+};
+
+/** 56i: a speech-to-text request's result, in words (colour is never the only signal). */
+export function sttOutcome(r: WyRecentStt): { ok: boolean; text: string; tag?: string } {
+  switch (r.outcome) {
+    case "ok":
+      return { ok: true, text: "Answered", tag: r.fallback_from ? "fallback" : undefined };
+    case "silent":
+      return { ok: true, text: "Nothing heard" };
+    case "busy":
+      return { ok: false, text: "Busy · Home Assistant got an error" };
+    case "offline":
+      return { ok: false, text: "Worker offline · error" };
+    case "model_missing":
+      return { ok: false, text: "Engine missing · error" };
+    case "timeout":
+      return { ok: false, text: "Timed out · error" };
+    case "bad_format":
+      return { ok: false, text: "Audio format not supported · error" };
+    default:
+      return { ok: false, text: "Error" };
+  }
+}
+
+/** 60d: a text-to-speech request's result, in words. The text itself is never kept. */
+export function ttsOutcome(r: WyRecentTts): { ok: boolean; text: string; sub?: string } {
+  const parts = r.parts && r.parts > 1 ? `in ${r.parts} parts` : undefined;
+  switch (r.outcome) {
+    case "ok":
+      return { ok: true, text: "Spoken", sub: parts };
+    case "empty":
+      return { ok: true, text: "Nothing to say" };
+    case "partial":
+      return { ok: false, text: "Cut short", sub: r.error ? ERR_WORD[r.error] ?? r.error : undefined };
+    case "text_too_long":
+      return { ok: false, text: "Too long · refused" };
+    default:
+      return { ok: false, text: `${ERR_WORD[r.outcome] ?? "Error"} · error` };
+  }
+}
+const ERR_WORD: Record<string, string> = {
+  offline: "Engine offline",
+  busy: "Busy",
+  model_missing: "Voice not downloaded",
+  timeout: "Timed out",
+  no_vram: "No room on the GPU",
+  engine_unavailable: "Engine missing",
+  error: "Error",
+  bad_event: "Bad request",
+};
+
+/** 56g: the Test line for a speech-to-text listener (the backend sends one second of silence). */
+export function sttTestLine(t: WySttTest, lang: string): { ok: boolean; text: string } {
+  if (t.info_ok && t.transcript_ok) return { ok: true, text: `answered as ${langLabel(t.languages?.[0] ?? lang)} · ${fmtMs(t.latency_ms)}` };
+  return { ok: false, text: testErr(t.error) };
+}
+export function ttsTestLine(t: WyTtsTest): { ok: boolean; text: string } {
+  if (t.ok) return { ok: true, text: `spoke the sample with ${voiceShort(t.voice)} · ${S(t.audio_sec)} of audio, generated in ${fmtMs(t.gen_ms)}` };
+  return { ok: false, text: testErr(t.error) };
+}
+export function testErr(code: string | null | undefined): string {
+  switch (code) {
+    case "timeout":
+      return "No answer in time. The engine may still be loading — try again in a moment.";
+    case "connect_failed":
+      return "Couldn't connect to the listener's port.";
+    case "not_listening":
+      return "The listener isn't on. Turn it on first.";
+    case "engine_unavailable":
+      return "The engine isn't available on this machine.";
+    case "model_missing":
+      return "The voice isn't downloaded yet (System → Machines & models → Voices).";
+    case "offline":
+      return "The engine isn't running.";
+    case "no_vram":
+      return "Not enough free GPU memory for the voice.";
+    case "no_answer":
+    case "no_audio":
+      return "The listener answered, but sent no audio.";
+    case "busy":
+      return "The engine is busy — try again in a moment.";
+    default:
+      return code ? `Failed: ${code}` : "Failed.";
+  }
+}
+
+// ---------- 56b · network access ----------
+const KIND_LABEL: Record<string, string> = { wifi: "Wi-Fi", ethernet: "Ethernet", docker: "Docker", vpn: "VPN", link_local: "Link-local", other: "Other" };
+export function addressLine(a: WyNetAddress): { label: string; hint: string } {
+  const kind = KIND_LABEL[a.kind] ?? a.kind;
+  const label = [kind, a.iface && a.kind !== "docker" ? a.iface : null].filter(Boolean).join(" · ");
+  if (!a.usable) {
+    const why: Record<string, string> = {
+      docker: "Docker's internal network: Home Assistant can't reach it",
+      vpn: "VPN address, not your home network",
+      link_local: "Link-local address: not your home network",
+    };
+    return { label, hint: why[a.reason ?? a.kind] ?? "Not usable for Home Assistant" };
+  }
+  if (a.recommended) return { label, hint: "your home network" };
+  return { label, hint: a.kind === "ethernet" ? "cable, same network" : a.kind === "wifi" ? "Wi-Fi, same network" : "another network on this machine" };
+}
+
+/** "Assist EN", "Assist EN and Speak EN", "A, B and C". */
+const andList = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
+
+/**
+ * A network-access refusal or helper failure in plain words. `body.names` (the card fills it from `ids`) lets
+ * `listeners_outside_range` name the listeners that block the change (W2).
+ */
+export function netErrorText(code: string | null, body: any, fallback: string): string {
+  switch (code) {
+    case "helper_offline":
+      return "The host helper isn't running. Start it from System → Machines & models → This machine.";
+    case "platform_unknown":
+      return "The host helper hasn't reported this machine yet. Try again in a few seconds.";
+    case "listeners_outside_range": {
+      const names: string[] = Array.isArray(body?.names) ? body.names.filter((x: unknown) => typeof x === "string" && x) : [];
+      if (names.length === 1) return `${names[0]} uses a port outside the new range. Change its port or turn it off first, or keep the range.`;
+      if (names.length > 1) return `${andList(names)} use ports outside the new range. Change their ports or turn them off first, or keep the range.`;
+      return "Some listeners use ports outside the new range. Change their ports first, or keep the range.";
+    }
+    case "already_pending":
+      return "A change is already waiting for the transcription to finish.";
+    case "helper_busy":
+      return "The host helper is busy with another task. Try again in a moment.";
+    case "bind_not_detected":
+    case "bind_not_on_host":
+      return "That address isn't on this machine any more. Pick another one.";
+    case "bind_not_usable":
+      return "That address can't be reached by Home Assistant. Pick another one.";
+    case "invalid_ports":
+      return "Use two whole port numbers from 1024 to 65535, the lower one first.";
+    case "bad_ports":
+      return "One of these ports is reserved on this machine. Pick another range.";
+    case "invalid_bind":
+      return "Pick one of this machine's addresses from the list.";
+    case "invalid_mode":
+      return "The app didn't understand the change. Reload the page and try again.";
+    case "bad_request":
+      return "The host helper didn't accept these settings. Reload the page, pick an address from the list and try again.";
+    case "env_symlink":
+      return "The app's settings file (.env) is a link to another file, so nothing was changed. Replace the link with a normal file, then try again.";
+    case "docker_missing":
+      return "Docker isn't available on this machine, so nothing was changed. Start Docker, then try again.";
+    case "compose_failed":
+      return "The new settings couldn't be written, so nothing was changed and the app kept running. Check that the .env file exists, then try again.";
+    case "port_span":
+      return "Use at most 100 ports.";
+    case "ports_reserved":
+      return `The range includes ${Array.isArray(body?.reserved) && body.reserved.length ? body.reserved.join(", ") : "a reserved port"}. Pick another range.`;
+    case "port_in_use":
+      return fallback || "One of these ports is used by another program on this machine.";
+    case "env_differs_from_running":
+      return "Saved network settings aren't live yet. Restart the app (make up) to use them.";
+    case "dev_mode":
+      return "The app runs in development mode (make dev). Stop it and run make up first.";
+    case "app_port_would_change":
+      return "Applying would move the app off :9000, so nothing was changed.";
+    case "rolled_back":
+      return fallback || "The app didn't come back with the new settings — the previous settings were restored.";
+    case "rollback_failed":
+      return fallback || "The app didn't come back and the old settings couldn't be restored — run make up.";
+    default:
+      return fallback || "The change could not be applied.";
+  }
+}
+
+export interface NetView {
+  /** The endpoint exists (MW3 shipped). False → the panel says "not available yet". */
+  available: boolean;
+  lan: boolean;
+  bind: string;
+  ports: { from: number; to: number };
+}
+export function netView(o: WyOverview | null, net: { bind: string; ports: { from: number; to: number } } | null, available: boolean): NetView {
+  const bind = net?.bind ?? o?.bind ?? "127.0.0.1";
+  return { available, lan: isLan(bind), bind, ports: net?.ports ?? o?.ports ?? DEFAULT_RANGE };
+}
+
+/** `1:07` — the elapsed time on the apply progress (#50i). */
+export const fmtElapsed = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.max(0, Math.floor(sec % 60))).padStart(2, "0")}`;
+
+/** 56i/60d footnote. */
+export const requestsHint = (l: WyListener) =>
+  l.type === "tts"
+    ? "Only the length is kept, never the text. Last 20, in memory only, cleared when the app restarts."
+    : `Last 20, kept in memory only and cleared when the app restarts. ${l.keep_in_history ? "Also saved to History." : "Not saved to History."}`;

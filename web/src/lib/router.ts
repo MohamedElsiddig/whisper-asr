@@ -13,10 +13,21 @@ export type Page = "transcribe" | "history" | "job" | "system" | "api";
  * Change 51 (approved): `dictionary` splits the vocabulary out of `text` — it is inserted **before**
  * `text`, whose id stays "text" so old `?tab=text` bookmarks and in-app links still open Wording.
  */
-export const SYSTEM_TABS = ["machine", "workers", "docs", "storage", "dictionary", "text"] as const;
+/*
+ * #56m option A (approved 2026-10-29, MU56): five tabs — Machines & models (`machine` = This machine + Workers &
+ * models) · Dictionary · Text & documents (`text` = Wording + Documents) · Storage & access · Connections. Group ids
+ * reuse the first member's id, so `?tab=machine|text|storage|dictionary` links work unchanged; the two retired ids
+ * are **sections**: `?tab=workers` opens Machines & models at its WORKERS & MODELS heading, `?tab=docs` opens Text
+ * & documents at DOCUMENTS.
+ */
+export const SYSTEM_TABS = ["machine", "dictionary", "text", "storage", "connections"] as const;
 export type SystemTab = (typeof SYSTEM_TABS)[number];
 export const isSystemTab = (v: string | null | undefined): v is SystemTab =>
   v != null && (SYSTEM_TABS as readonly string[]).includes(v);
+/** A section inside a merged tab (#56m): its id → the tab it lives in. */
+export const SYSTEM_SECTIONS = { workers: "machine", docs: "text" } as const satisfies Record<string, SystemTab>;
+export type SystemSection = keyof typeof SYSTEM_SECTIONS;
+export const isSystemSection = (v: string | null | undefined): v is SystemSection => v != null && Object.prototype.hasOwnProperty.call(SYSTEM_SECTIONS, v);
 
 /**
  * Change 52c: the tabs under a finished recording's header. `Speakers` (P4) and `Action items` (P5) join this
@@ -32,6 +43,8 @@ export interface Route {
   jobId: string | null;
   /** System page deep link. Unknown or missing `?tab=` values stay undefined (the page picks a default). */
   tab?: SystemTab;
+  /** #56m: `?tab=workers|docs` — the section heading inside the merged tab to land on. */
+  section?: SystemSection;
   /** Change 52c: the open transcript's tab (`#/job/{id}?tab=compare`). */
   jobTab?: JobTab;
   /** Change 35d: `#/job/{id}?t=812.4` — the second to open the transcript at; null when absent. */
@@ -81,6 +94,7 @@ export function parseHash(hash: string): Route {
   }
   if (path.startsWith("/system")) {
     const tab = params.get("tab");
+    if (isSystemSection(tab)) return { page: "system", jobId: null, t: null, tab: SYSTEM_SECTIONS[tab], section: tab };
     return { page: "system", jobId: null, t: null, ...(isSystemTab(tab) ? { tab } : {}) };
   }
   if (path.startsWith("/api-docs")) return { page: "api", jobId: null, t: null };
@@ -105,7 +119,7 @@ export const hrefFor = {
   filtered: (f: Partial<HistoryFilters>) => historyHref(f),
   /** Deep link to one System section. `hrefFor.system` stays bare on purpose: the nav link always opens
    *  This machine (owner request, 29 Oct 2026); only an explicit `?tab=` opens another section. */
-  systemTab: (id: SystemTab) => `#/system?tab=${id}`,
+  systemTab: (id: SystemTab | SystemSection) => `#/system?tab=${id}`,
 };
 
 /**

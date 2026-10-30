@@ -1,0 +1,567 @@
+/**
+ * #56d / #56e / #60a / #60c (MU56, approved): the inline Add / Edit listener form (`.wform`, like Workers → Edit).
+ * Kind (speech-to-text | text-to-speech), name, port in the published range, language, engine (four cards with the
+ * English-only guard) or the voice cards with Play, allowed addresses, Allow any, Dictionary and Keep in History.
+ * Writes are POST/PATCH /api/wyoming/listeners; a 422 lands on its field (docs/API-CONTRACT.md "Validation").
+ */
+import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
+import { api } from "../api/client";
+import type { VoiceInfo, VoiceModelRow, WorkerInfo, WyKind, WyListener, WyListenerBody, WyOverview } from "../api/types";
+import { engineLabel, errInfo, freePort, isIpOrCidr, isLan, nameError, portError, serverFieldError, UTMOS, voiceAccent, voiceShort } from "../lib/wyoming";
+
+export interface FormSeed {
+  type: WyKind;
+  name: string;
+  port: number;
+  language: string;
+  model?: string | null;
+  voice?: string | null;
+}
+
+/** W5: the backend accepts aliases; compare on one spelling. `null` stays null (the default model). */
+export const normModel = (m: string | null | undefined) => (m == null ? null : m === "large-v3-turbo" ? "turbo" : m === "large" ? "large-v3" : m);
+
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export const I = {
+  warn: (
+    <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.5 20.5 19.5h-17Z" /><path d="M12 10v4M12 17h.01" /></svg>
+  ),
+  stop: (
+    <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M8.5 8.5l7 7M15.5 8.5l-7 7" /></svg>
+  ),
+  tick: <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>,
+  x: <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>,
+  chev: <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>,
+  info: (
+    <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg>
+  ),
+  home: (
+    <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11 12 4l8 7" /><path d="M6 10v9h12v-9" /><path d="M10 19v-5h4v5" /></svg>
+  ),
+  lock: (
+    <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg>
+  ),
+  play: <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M7 4.5v15l12.5-7.5Z" /></svg>,
+  sq: <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5" /></svg>,
+  spk: (
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4Z" />
+      <path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" />
+    </svg>
+  ),
+};
+
+/** One sample at a time (60c): fetch the fixed sentence from /api/tts/sample, play it, show Stop + progress. */
+export function useSamplePlayerImpl() {
+  const [playing, setPlaying] = useState<string | null>(null);
+  const [loading, setLoading] = useState<string | null>(null);
+  const [pos, setPos] = useState<{ t: number; d: number }>({ t: 0, d: 0 });
+  const [err, setErr] = useState<{ key: string; text: string } | null>(null);
+  const audio = useRef<HTMLAudioElement | null>(null);
+  const url = useRef<string | null>(null);
+  const abort = useRef<AbortController | null>(null);
+  /** S-e: each start (and each stop) takes a token; a late answer or error from an older start changes nothing. */
+  const token = useRef(0);
+  const stop = () => {
+    token.current += 1;
+    abort.current?.abort();
+    abort.current = null;
+    try {
+      audio.current?.pause();
+    } catch {
+      /* jsdom */
+    }
+    audio.current = null;
+    if (url.current) URL.revokeObjectURL?.(url.current);
+    url.current = null;
+    setPlaying(null);
+    setLoading(null);
+    setPos({ t: 0, d: 0 });
+  };
+  useEffect(() => stop, []);
+  const start = async (key: string, src: string | ((signal: AbortSignal) => Promise<Blob>)) => {
+    stop();
+    const tok = token.current;
+    setErr(null);
+    setLoading(key);
+    try {
+      let href: string;
+      if (typeof src === "string") href = src;
+      else {
+        const ac = new AbortController();
+        abort.current = ac;
+        const blob = await src(ac.signal); // W3: Stop while loading aborts the request itself
+        if (ac.signal.aborted || tok !== token.current) return;
+        href = URL.createObjectURL(blob);
+        url.current = href;
+      }
+      if (tok !== token.current) return;
+      abort.current = null;
+      const a = new Audio(href);
+      audio.current = a;
+      a.ontimeupdate = () => setPos({ t: a.currentTime, d: isFinite(a.duration) ? a.duration : 0 });
+      a.onended = () => stop();
+      setLoading(null);
+      setPlaying(key);
+      await a.play();
+    } catch (e) {
+      if ((e as Error)?.name === "AbortError" || tok !== token.current) return;
+      stop();
+      setErr({ key, text: errText(e) });
+    }
+  };
+  return { playing, loading, pos, err, start, stop };
+}
+type Player = ReturnType<typeof useSamplePlayerImpl>;
+const PlayerCtx = createContext<Player | null>(null);
+/** S6: one player for the whole Home Assistant card (the card owns it, so it can stop it on close / tab change). */
+export function SamplePlayerProvider({ player, children }: { player: Player; children: React.ReactNode }) {
+  return <PlayerCtx.Provider value={player}>{children}</PlayerCtx.Provider>;
+}
+export function useSamplePlayer(): Player {
+  const shared = useContext(PlayerCtx);
+  const own = useSamplePlayerImpl();
+  return shared ?? own;
+}
+
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+/** 60c option A (owner, 30 Oct): one card per voice, each with its own Play. */
+export function VoiceCards({ model, voices, value, onChange, sample, canPlay, playHint, name }: { model: string; voices: VoiceInfo[]; value: string | null; onChange: (v: string) => void; sample: string; canPlay: boolean; playHint: string; name: string }) {
+  const pl = useSamplePlayer();
+  const uid = useId();
+  const chosen = value ?? voices.find((v) => v.default)?.name ?? voices[0]?.name ?? null;
+  return (
+    <div className="fl ha-wide">
+      <span id={`${uid}-vl`}>Default voice <small>· Home Assistant can pick another of the {voices.length}</small></span>
+      <div className="tts-voices" role="radiogroup" aria-labelledby={`${uid}-vl`}>
+        {voices.map((v) => {
+          const on = chosen === v.name;
+          const key = `${model}:${v.name}`;
+          const isPlaying = pl.playing === key;
+          const isLoading = pl.loading === key;
+          const short = voiceShort(v.name);
+          return (
+            <div className={`tts-v${on ? " on" : ""}`} key={v.name}>
+              <label>
+                <input type="radio" name={name} checked={on} onChange={() => onChange(v.name)} />
+                <b>
+                  {short}
+                  {v.default && <span className="tag tts-def">default</span>}
+                </b>
+                <span className="tts-acc">{voiceAccent(v)}</span>
+                <span className="tts-mos">
+                  <code>{v.name}</code>
+                  {UTMOS[v.name] && (
+                    <>
+                      {" · "}
+                      <span title="Naturalness score from the model's author (UTMOS, out of 5)">UTMOS {UTMOS[v.name]}</span>
+                    </>
+                  )}
+                </span>
+              </label>
+              <div className="tts-pl">
+                {isLoading ? (
+                  <button type="button" className="btn sm tts-play" aria-label={`Stop loading the ${short} sample`} onClick={pl.stop}>
+                    <span className="spin" aria-hidden="true" />Stop
+                  </button>
+                ) : isPlaying ? (
+                  <>
+                    <button type="button" className="btn sm tts-play" aria-pressed="true" aria-label={`Stop the ${short} sample`} onClick={pl.stop}>
+                      {I.sq}Stop
+                    </button>
+                    <span className="pbar" aria-hidden="true"><i style={{ width: `${pl.pos.d ? Math.min(100, (pl.pos.t / pl.pos.d) * 100) : 0}%` }} /></span>
+                    <span className="tts-t">{clock(pl.pos.t)} / {clock(pl.pos.d)}</span>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn sm tts-play"
+                    disabled={!canPlay}
+                    title={canPlay ? undefined : playHint}
+                    aria-label={`Play a sample of ${short}`}
+                    onClick={() => void pl.start(key, (signal) => api.voiceSample(model, v.name, signal))}
+                  >
+                    {I.play}Play
+                  </button>
+                )}
+              </div>
+              {pl.err?.key === key && <span className="ferr" role="alert" style={{ padding: "0 10px 8px 34px" }}>{I.warn}{pl.err.text}</span>}
+            </div>
+          );
+        })}
+      </div>
+      <span className="tts-sample">
+        {canPlay ? <>Plays: <q>{sample}</q> · made on this machine, nothing is sent out.</> : playHint}
+      </span>
+    </div>
+  );
+}
+
+type Errs = Partial<Record<"name" | "port" | "allow" | "voice" | "form", string>>;
+
+export function ListenerForm({
+  editing,
+  seed,
+  ov,
+  voices,
+  workers,
+  onCancel,
+  onSaved,
+  onRemoved,
+  focus,
+  openModels,
+}: {
+  editing: WyListener | null;
+  seed: FormSeed | null;
+  ov: WyOverview;
+  voices: { models: VoiceModelRow[]; sample: { en: string; ar: string } } | null;
+  workers: WorkerInfo[];
+  onCancel: () => void;
+  onSaved: (l: WyListener) => void;
+  onRemoved: (id: string) => void;
+  focus?: "port" | "allow" | null;
+  openModels: () => void;
+}) {
+  const uid = useId();
+  const ls = ov.listeners;
+  const ctx = { range: ov.ports, reserved: ov.reserved_ports, listeners: ls, selfId: editing?.id ?? null };
+  const init = editing ?? seed;
+  const [kind, setKind] = useState<WyKind>(init?.type ?? "stt");
+  const [name, setName] = useState(init?.name ?? "");
+  const [port, setPort] = useState(String(init?.port ?? freePort(ctx)));
+  const [lang, setLang] = useState(init?.language ?? "en");
+  // W5: an existing listener keeps `null` (= the default model) until the owner picks a card; only the display maps
+  // null to the Turbo card. A new listener starts on Turbo (what the card shows).
+  const [model, setModel] = useState<string | null>(editing ? (editing.type === "stt" ? editing.model : null) : seed?.type === "stt" ? seed.model ?? "turbo" : "turbo");
+  const shownModel = normModel(model) ?? "turbo";
+  const [worker, setWorker] = useState<string>(editing?.worker_id ?? "");
+  const [voice, setVoice] = useState<string | null>(init?.voice ?? null);
+  const [allow, setAllow] = useState<string[]>(editing?.allow ?? []);
+  const [allowIn, setAllowIn] = useState("");
+  const [any, setAny] = useState(editing?.allow_any ?? false);
+  const [vocab, setVocab] = useState(editing?.vocabulary ?? true);
+  const [hist, setHist] = useState(editing?.keep_in_history ?? false);
+  const [errs, setErrs] = useState<Errs>({});
+  const [busy, setBusy] = useState(false);
+  const [confirmRm, setConfirmRm] = useState(false);
+  const [confirmAny, setConfirmAny] = useState(false);
+  const rmBtn = useRef<HTMLButtonElement>(null);
+  const anyBox = useRef<HTMLInputElement>(null);
+  const portRef = useRef<HTMLInputElement>(null);
+  const allowRef = useRef<HTMLInputElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    (focus === "port" ? portRef : focus === "allow" ? allowRef : nameRef).current?.focus();
+  }, [focus]);
+
+  const tts = kind === "tts";
+  const engine = tts ? (lang === "ar" ? "lfm3" : "paradee") : "whisper";
+  const vrow = tts ? voices?.models.find((m) => m.engine === engine) ?? null : null;
+  const arVoiceOff = !!voices && (voices.models.find((m) => m.engine === "lfm3")?.state === "unavailable");
+  const lanBind = isLan(ov.bind);
+  const enabledWorkers = workers.filter((w) => w.enabled);
+
+  const setLanguage = (l: string) => {
+    setLang(l);
+    setVoice(null);
+    // 56e: Arabic → Large-v3 (best for Arabic); English-only engines are never selectable for Arabic.
+    if (!tts && !editing) setModel(l === "ar" ? "large-v3" : "turbo");
+  };
+  const setKindTo = (k: WyKind) => {
+    setKind(k);
+    setVoice(null);
+    if (k === "tts" && lang === "ar" && arVoiceOff) setLang("en");
+    if (!editing && !name.trim()) setName("");
+    if (!editing && !port.trim()) setPort(String(freePort(ctx)));
+  };
+
+  const addAllow = () => {
+    const v = allowIn.trim();
+    if (!v) return;
+    if (!isIpOrCidr(v)) return setErrs((e) => ({ ...e, allow: `“${v}” is not an IP address or range.` }));
+    if (allow.length >= 32) return setErrs((e) => ({ ...e, allow: "Use at most 32 addresses or ranges." }));
+    setAllow((a) => (a.includes(v) ? a : [...a, v]));
+    setAllowIn("");
+    setErrs((e) => ({ ...e, allow: undefined }));
+  };
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const next: Errs = {};
+    const ne = nameError(name, ls, editing?.id);
+    if (ne) next.name = ne;
+    const pe = portError(port, ctx);
+    if (pe) next.port = pe;
+    if (allowIn.trim() && !isIpOrCidr(allowIn)) next.allow = `“${allowIn.trim()}” is not an IP address or range.`;
+    setErrs(next);
+    if (Object.keys(next).length) return;
+    const pendingAllow = allowIn.trim() && !allow.includes(allowIn.trim()) ? [...allow, allowIn.trim()] : allow;
+    const full: WyListenerBody = {
+      name: name.trim(),
+      port: Number(port),
+      language: lang,
+      engine,
+      allow: pendingAllow,
+      allow_any: any,
+      ...(tts ? { voice } : { model, worker_id: worker || null, vocabulary: vocab, keep_in_history: hist }),
+    };
+    let body: WyListenerBody = full;
+    if (editing) {
+      body = {};
+      const cur: Record<string, unknown> = editing as unknown as Record<string, unknown>;
+      for (const [k, v] of Object.entries(full)) {
+        if (JSON.stringify(cur[k] ?? null) !== JSON.stringify(v ?? null)) (body as Record<string, unknown>)[k] = v;
+      }
+      // W5: aliases ("large-v3-turbo" = "turbo") and an untouched null default are not a change.
+      if ("model" in body && normModel(editing.model) === normModel(model)) delete body.model;
+      if (body.engine === undefined && body.voice === undefined && editing.voice === voice) delete body.voice;
+    } else body = { type: kind, ...full };
+    setBusy(true);
+    try {
+      const saved = editing ? (Object.keys(body).length ? await api.updateListener(editing.id, body) : editing) : await api.addListener(body);
+      setAllowIn("");
+      onSaved(saved);
+    } catch (err) {
+      const f = serverFieldError(err, { range: ov.ports, port: Number(port), name: name.trim(), listeners: ls.filter((l) => l.id !== editing?.id) });
+      const key = f.field === "name" || f.field === "port" || f.field === "allow" || f.field === "voice" ? f.field : "form";
+      setErrs({ [key]: f.text });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const closeRm = () => {
+    setConfirmRm(false);
+    setTimeout(() => rmBtn.current?.focus(), 0);
+  };
+  const closeAnyConfirm = (yes: boolean) => {
+    setConfirmAny(false);
+    if (yes) setAny(true);
+    setTimeout(() => anyBox.current?.focus(), 0);
+  };
+
+  async function remove() {
+    if (!editing) return;
+    setBusy(true);
+    try {
+      await api.removeListener(editing.id);
+      onRemoved(editing.id);
+    } catch (err) {
+      setErrs({ form: errInfo(err).text });
+      closeRm();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const nBad = (["name", "port", "allow", "voice"] as const).filter((k) => errs[k]).length;
+  const fe = (t?: string, id?: string) => t && <span className="ferr" role="alert" id={id}>{I.warn}{t}</span>;
+  // S4: each field names its error (or hint) for screen readers.
+  const eid = (k: string) => `${uid}-${k}-e`;
+  const en1 = <span className="tag ha-en">English only</span>;
+  const ar = lang === "ar";
+  const engineCard = ({ id, label, d, tags, off, offWhy }: { id: string; label: string; d: string; tags?: React.ReactNode; off?: boolean; offWhy?: string }) => {
+    const on = !off && shownModel === id;
+    return (
+      <label key={id} className={`${on ? "on" : ""}${off ? " off" : ""}`}>
+        <input type="radio" name={`${uid}-eng`} checked={on} disabled={off} onChange={() => setModel(id)} />
+        <b>{label}{tags}</b>
+        <span className="ha-d">{off ? offWhy : d}</span>
+      </label>
+    );
+  };
+  const sizeMb = vrow?.size_bytes ? `${(vrow.size_bytes / 1e6).toFixed(2)} MB` : null;
+  const vstate = vrow?.state;
+  const vstateDot =
+    vstate === "present" ? <span className="wsdot ok"><span className="dot" />installed</span>
+    : vstate === "downloading" ? <span className="wsdot warn"><span className="dot" />downloading</span>
+    : vstate === "unavailable" ? <span className="wsdot bad"><span className="dot" />not available here</span>
+    : vstate ? <span className="wsdot off"><span className="dot" />not downloaded</span>
+    : null;
+
+  return (
+    <form className="wform ha-form" aria-labelledby={`${uid}-h`} noValidate onSubmit={submit}>
+      <div className="ha-h">
+        <h3 id={`${uid}-h`}>{editing ? "Edit listener" : "New listener"}</h3>
+        <span className="note left" style={{ fontSize: 12, color: "var(--muted)" }}>one listener per Assist pipeline</span>
+      </div>
+      <div className="fl ha-wide">
+        <span id={`${uid}-kd`}>Kind</span>
+        <div className="seg" role="group" aria-labelledby={`${uid}-kd`}>
+          <button type="button" aria-pressed={!tts} disabled={!!editing && tts} onClick={() => setKindTo("stt")}>Speech-to-text</button>
+          <button type="button" aria-pressed={tts} disabled={!!editing && !tts} onClick={() => setKindTo("tts")}>Text-to-speech</button>
+        </div>
+        <span className="fh">{editing ? "The kind is fixed once a listener exists." : tts ? "Assist speaks its answers with this voice." : "Assist sends what it hears to this listener."}</span>
+      </div>
+      <label className="fl">
+        <span>Name <small>· Home Assistant shows this</small></span>
+        <span className={`field${errs.name ? " bad" : ""}`}>
+          <input ref={nameRef} value={name} maxLength={60} aria-invalid={!!errs.name} aria-describedby={errs.name ? eid("name") : undefined} placeholder={tts ? "Speak EN" : "Assist EN"} onChange={(e) => { setName(e.target.value); setErrs((x) => ({ ...x, name: undefined, form: undefined })); }} />
+        </span>
+        {fe(errs.name, eid("name"))}
+      </label>
+      <label className="fl">
+        <span>Port <small>· {ov.ports.from}–{ov.ports.to}</small></span>
+        <span className={`field${errs.port ? " bad" : ""}`}>
+          <input ref={portRef} className="mono" inputMode="numeric" value={port} aria-invalid={!!errs.port} aria-describedby={eid("port")} onChange={(e) => { setPort(e.target.value); setErrs((x) => ({ ...x, port: undefined, form: undefined })); }} />
+        </span>
+        {errs.port ? fe(errs.port, eid("port")) : <span className="fh" id={eid("port")}>Free. Not 9000, 9001, 10200 or 10201.</span>}
+      </label>
+      <div className="fl">
+        <span id={`${uid}-lg`}>Language</span>
+        <div className="seg" role="group" aria-labelledby={`${uid}-lg`}>
+          <button type="button" aria-pressed={!ar} onClick={() => setLanguage("en")}>English</button>
+          <button type="button" aria-pressed={ar} disabled={tts && arVoiceOff} aria-describedby={tts && arVoiceOff ? `${uid}-arn` : undefined} onClick={() => setLanguage("ar")}>Arabic</button>
+        </div>
+        <span className="fh" id={`${uid}-arn`}>
+          {tts && arVoiceOff ? "Arabic voice: runs on the Linux GPU worker (LFM3-Audio), not available here." : `Home Assistant lists this listener only for ${ar ? "Arabic" : "English"} pipelines.`}
+        </span>
+      </div>
+
+      {tts ? (
+        <>
+          <div className="fl ha-wide">
+            <span>Engine</span>
+            <div className="tts-eng">
+              <b>{engineLabel({ type: "tts", engine, model: null })}</b>
+              <span>
+                {engine === "lfm3" ? "Arabic · the GPU worker" : "English · this machine's CPU"}
+                {sizeMb ? ` · ${sizeMb}` : vrow?.vram_mb ? ` · about ${(vrow.vram_mb / 1000).toFixed(1)} GB of GPU memory` : ""}
+              </span>
+              {vstateDot}
+              <button type="button" className="btn sm ghost tts-open" onClick={openModels}>Open Workers &amp; models</button>
+            </div>
+          </div>
+          {vrow && vrow.voices.length > 0 ? (
+            <VoiceCards
+              model={vrow.id}
+              voices={vrow.voices}
+              value={voice}
+              onChange={(v) => setVoice(v)}
+              sample={(ar ? voices?.sample.ar : voices?.sample.en) ?? ""}
+              canPlay={vrow.state === "present"}
+              playHint={vrow.state === "unavailable" ? "Samples need the engine on this machine." : `Download ${vrow.label} first to hear the voices (System → Machines & models → Voices).`}
+              name={`${uid}-v`}
+            />
+          ) : (
+            <div className="fl ha-wide"><span>Default voice</span><span className="fh">{voices ? "No voices listed for this engine." : "Loading the voices…"}</span></div>
+          )}
+          {fe(errs.voice, eid("voice"))}
+        </>
+      ) : (
+        <>
+          <div className="fl ha-wide">
+            <span>Engine</span>
+            <div className="ha-eng" role="radiogroup" aria-label="Engine">
+              {engineCard({ id: "parakeet", label: "Parakeet v2", d: "", tags: en1, off: true, offWhy: ar ? "English only: pick Whisper for Arabic" : "fastest for English · arrives in a later update" })}
+              {engineCard({ id: "turbo", label: "Whisper Turbo", d: "fast · GPU · any language" })}
+              {engineCard({ id: "large-v3", label: "Whisper Large-v3", d: "most accurate · best for Arabic · GPU" })}
+              {engineCard({ id: "lfm3", label: "LFM3-Audio", d: "", tags: <>{en1}<span className="tag ha-opt">optional</span></>, off: true, offWhy: ar ? "English only: pick Whisper for Arabic" : "arrives in a later update" })}
+            </div>
+          </div>
+          <label className="fl">
+            <span>Runs on</span>
+            <select className="sel" value={worker} onChange={(e) => setWorker(e.target.value)}>
+              <option value="">Default worker{(() => { const d = workers.find((w) => w.is_default); return d ? ` · ${d.name}` : ""; })()}</option>
+              {enabledWorkers.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+              {(() => {
+                // S10: a listener pinned to a worker that is now disabled (or gone) still shows what it is set to.
+                if (!worker || enabledWorkers.some((w) => w.id === worker)) return null;
+                const w = workers.find((x) => x.id === worker);
+                return <option value={worker}>{w ? `${w.name} (disabled)` : "A removed worker"}</option>;
+              })()}
+            </select>
+            <span className="fh">{shownModel === "large-v3" ? "Large-v3 swaps in on the worker's GPU the first time (a few seconds)." : "Turbo answers fastest."}</span>
+          </label>
+        </>
+      )}
+
+      <div className="fl ha-wide">
+        <span>Allowed addresses <small>· the devices that may connect (Home Assistant's address)</small></span>
+        <div className="ha-allow">
+          {allow.map((a) => (
+            <span className="chip" key={a}>
+              {a}
+              <button type="button" aria-label={`Remove ${a}`} onClick={() => setAllow((x) => x.filter((y) => y !== a))}>{I.x}</button>
+            </span>
+          ))}
+          <span className={`field${errs.allow ? " bad" : ""}`}>
+            <input
+              ref={allowRef}
+              className="mono"
+              placeholder="IP or range, e.g. 192.168.1.0/24"
+              aria-label="Add an address"
+              aria-invalid={!!errs.allow}
+              aria-describedby={eid("allow")}
+              value={allowIn}
+              onChange={(e) => { setAllowIn(e.target.value); setErrs((x) => ({ ...x, allow: undefined })); }}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addAllow(); } }}
+            />
+          </span>
+          <button type="button" className="btn sm" onClick={addAllow}>Add</button>
+        </div>
+        {errs.allow ? fe(errs.allow, eid("allow")) : <span className="fh" id={eid("allow")}>This machine is always allowed, so Test works.{lanBind && !allow.length && !any ? " With Network access on, a listener with no address doesn't start." : ""}</span>}
+      </div>
+      <div className="fl ha-wide">
+        <div className="ha-checks">
+          <label className="chk any">
+            <input ref={anyBox} type="checkbox" checked={any} onChange={(e) => (e.target.checked ? setConfirmAny(true) : setAny(false))} />
+            <span>
+              {any ? <b>Allow any address on my network</b> : "Allow any address on my network"}
+              <small>{any ? (tts ? "Any device on your network can use this listener." : "Any device on your network can use this listener and get back what it heard.") : "Only on a network you trust. Needed only if Home Assistant's address changes."}</small>
+            </span>
+          </label>
+          {tts ? (
+            <div className="tts-note">{I.lock}<span>The text Home Assistant sends is never saved or logged. Last requests keep only its length.</span></div>
+          ) : (
+            <>
+              <label className="chk">
+                <input type="checkbox" checked={vocab} onChange={(e) => setVocab(e.target.checked)} />
+                <span>Use Dictionary terms<small>Your names and words are sent as hints to Whisper.</small></span>
+              </label>
+              <label className="chk">
+                <input type="checkbox" checked={hist} onChange={(e) => setHist(e.target.checked)} />
+                <span>Keep in History<small>Off: commands are not saved. On: each one appears in History with Source “Home Assistant”.</small></span>
+              </label>
+            </>
+          )}
+        </div>
+      </div>
+      {confirmAny && (
+        <div
+          className="confirm ha-wide"
+          role="alertdialog"
+          aria-labelledby={`${uid}-any`}
+          style={{ margin: 0 }}
+          onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); closeAnyConfirm(false); } }}
+        >
+          <p id={`${uid}-any`}><b>Anyone on your network will be able to use this listener.</b> Allow?</p>
+          <div className="cbtns">
+            <button type="button" className="btn sm" autoFocus onClick={() => closeAnyConfirm(false)}>Cancel</button>
+            <button type="button" className="btn sm dangerfill" onClick={() => closeAnyConfirm(true)}>Allow any address</button>
+          </div>
+        </div>
+      )}
+      {confirmRm && editing && (
+        <div className="confirm ha-wide" role="alertdialog" aria-labelledby={`${uid}-rm`} style={{ margin: 0 }} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); closeRm(); } }}>
+          <p id={`${uid}-rm`}><b>Remove {editing.name}?</b> Home Assistant loses port {editing.port} until you add it again.</p>
+          <div className="cbtns">
+            <button type="button" className="btn sm" autoFocus onClick={closeRm}>Cancel</button>
+            <button type="button" className="btn sm dangerfill" disabled={busy} onClick={() => void remove()}>{busy ? "Removing…" : "Remove listener"}</button>
+          </div>
+        </div>
+      )}
+      <div className="ha-fbar">
+        {editing && !confirmRm && <button ref={rmBtn} type="button" className="btn sm ghost danger ha-rm" onClick={() => setConfirmRm(true)}>Remove listener</button>}
+        <span className="sp" role={errs.form ? "alert" : undefined} style={errs.form ? { color: "var(--red)", fontWeight: 500 } : undefined}>
+          {errs.form ?? (nBad ? `Fix the ${nBad === 1 ? "field" : `${nBad} fields`} marked in red.` : editing ? "Only this listener restarts when you save." : "Starts listening as soon as you save.")}
+        </span>
+        <button type="button" className="btn sm ghost" onClick={onCancel}>Cancel</button>
+        <button type="submit" className="btn sm primary" disabled={busy}>{busy ? "Saving…" : editing ? "Save" : "Add listener"}</button>
+      </div>
+    </form>
+  );
+}

@@ -467,12 +467,12 @@ describe("Dictionary tab (change 33, split out by change 51)", () => {
     expect(window.location.hash).toBe("#/system?tab=dictionary");
   });
 
-  it("keeps ?tab=text on Wording (text model + clean up) with no Dictionary chip", async () => {
+  it("keeps ?tab=text on Text & documents (text model + clean up) with no Dictionary chip", async () => {
     stub({ "GET /api/vocabulary": list([A, B]) });
     window.history.replaceState(null, "", "#/system?tab=text");
     render(<SystemPage />);
     // the count moved with the card: Wording carries no chip even though two terms exist
-    const wtab = await screen.findByRole("tab", { name: "Wording" });
+    const wtab = await screen.findByRole("tab", { name: "Text & documents" });
     expect(wtab).toHaveAttribute("aria-selected", "true");
     expect(wtab.querySelector(".stcnt")).toBeNull();
     expect(screen.getByRole("tabpanel")).toHaveAttribute("id", "stpanel-text");
@@ -483,7 +483,8 @@ describe("Dictionary tab (change 33, split out by change 51)", () => {
     expect(wpanel.querySelector("#h-voc")).toBeNull();
     expect(wpanel.querySelector(".voc")).toBeNull();
     expect(wpanel.querySelector(".voc-side")).toBeNull();
-    expect(wpanel.children).toHaveLength(2);
+    // #56m: Text & documents — the Wording section grid holds exactly the two cards
+    expect(wpanel.querySelector(".stsec")!.children).toHaveLength(2);
     // B4: the Wording "Clean up" card is informational — no hardcoded "Ready" status
     const clean = screen.getByRole("heading", { name: "Clean up" }).closest("section")!;
     expect(clean.querySelector(".pill")).toBeNull();

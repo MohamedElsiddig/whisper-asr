@@ -1209,3 +1209,249 @@ export interface GpuShareUnloadResult {
   sec: number;
   forced: boolean;
 }
+
+// ===================== #56 / #60 Home Assistant (Wyoming) + text-to-speech =====================
+// docs/API-CONTRACT.md "Home Assistant (Wyoming) listeners" (MW2), "Network access" (MW3), "Text-to-speech" (MT).
+
+export type WyKind = "stt" | "tts";
+export type WyState = "listening" | "off" | "error";
+export type WyReason = "engine_unavailable" | "needs_allowlist" | "port_in_use" | "bind_failed";
+
+export interface WyRecentStt {
+  at: string;
+  peer: string;
+  audio_sec: number | null;
+  language: string | null;
+  engine: string | null;
+  model: string | null;
+  worker: string | null;
+  fallback_from: string | null;
+  latency_ms: number | null;
+  outcome: "ok" | "silent" | "offline" | "busy" | "model_missing" | "timeout" | "error" | "bad_format" | string;
+  chars: number | null;
+  /** The recognised text: memory only, never logged (owner decision 14 / #56i). */
+  heard: string | null;
+  gpu: unknown;
+}
+
+export interface WyRecentTts {
+  at: string;
+  peer: string;
+  chars: number | null;
+  voice: string | null;
+  voice_source: "default" | "ha" | "unknown" | null;
+  requested_voice?: string | null;
+  parts: number | null;
+  audio_sec: number | null;
+  gen_ms: number | null;
+  first_audio_ms: number | null;
+  engine: string | null;
+  outcome: string;
+  error?: string | null;
+}
+
+export interface WyEngineState {
+  ready: boolean;
+  reason: "model_missing" | "offline" | "not_supported" | "loading" | null;
+}
+
+export interface WyListener {
+  id: string;
+  type: WyKind;
+  name: string;
+  enabled: boolean;
+  port: number;
+  language: string;
+  engine: string;
+  model: string | null;
+  worker_id: string | null;
+  fallback_model: string | null;
+  voice: string | null;
+  allow: string[];
+  allow_any: boolean;
+  keep_in_history: boolean;
+  vocabulary: boolean;
+  created_at?: string;
+  updated_at?: string;
+  state: WyState;
+  reason: WyReason | string | null;
+  info_languages?: string[];
+  connections?: number;
+  denied?: number;
+  last_denied?: { at: string; peer: string } | null;
+  refused_cap?: number;
+  closed_lifetime?: number;
+  recent: (WyRecentStt | WyRecentTts)[];
+  engine_state?: WyEngineState | null;
+}
+
+export interface WyPreset {
+  key: string;
+  type: WyKind;
+  name: string;
+  port: number;
+  language: string;
+  engine: string;
+  model: string | null;
+  voice: string | null;
+  available: boolean;
+}
+
+export interface WyTtsEngines {
+  paradee?: { available: boolean; model_present: boolean; companion_up: boolean; loaded: boolean };
+  lfm3?: { available: boolean; worker_id: string | null; model_present: boolean; loaded: boolean; vram_mb: number | null; reason: string | null };
+}
+
+export interface WyOverview {
+  bind: string;
+  ports: { from: number; to: number };
+  published: boolean;
+  peer_visible: boolean;
+  platform: "darwin" | "linux" | "unknown" | string;
+  warnings: string[];
+  limits: { max_listeners: number; max_conn?: number; max_conn_total?: number; idle_sec?: number; max_conn_sec?: number; max_utterance_sec?: number };
+  reserved_ports: number[];
+  presets: WyPreset[];
+  listeners: WyListener[];
+  engines?: { tts?: WyTtsEngines };
+}
+
+export interface WyListenerBody {
+  type?: WyKind;
+  name?: string;
+  enabled?: boolean;
+  port?: number;
+  language?: string;
+  engine?: string;
+  model?: string | null;
+  worker_id?: string | null;
+  voice?: string | null;
+  allow?: string[];
+  allow_any?: boolean;
+  keep_in_history?: boolean;
+  vocabulary?: boolean;
+}
+
+export interface WySttTest {
+  kind?: "stt";
+  info_ok: boolean;
+  languages: string[];
+  transcript_ok: boolean;
+  latency_ms: number | null;
+  error: string | null;
+}
+export interface WyTtsTest {
+  kind: "tts";
+  info_ok: boolean;
+  program: string | null;
+  voices: string[];
+  voice: string | null;
+  parts: number | null;
+  audio_sec: number | null;
+  gen_ms: number | null;
+  first_audio_ms: number | null;
+  ok: boolean;
+  error: string | null;
+  audio_url: string | null;
+}
+export type WyTest = WySttTest | WyTtsTest;
+
+export type WyNetKind = "wifi" | "ethernet" | "docker" | "vpn" | "link_local" | "other";
+export interface WyNetAddress {
+  address: string;
+  /** The interface name; may be null or "" when the helper couldn't name it. */
+  iface: string | null;
+  kind: WyNetKind | string;
+  usable: boolean;
+  reason: string | null;
+  recommended: boolean;
+}
+export interface WyNetStep {
+  key: string;
+  label: string;
+  status: "pending" | "running" | "done" | "failed" | "skipped" | string;
+}
+export interface WyNetAction {
+  id: string;
+  action: string;
+  status: "queued" | "running" | "done" | "failed" | "cancelled" | string;
+  steps: WyNetStep[];
+  error: string | null;
+  code: string | null;
+  params: { mode: "local" | "lan"; bind: string; ports: { from: number; to: number } } | null;
+}
+export interface WyNetwork {
+  state: "applying" | "pending" | "restart_needed" | "unpublished" | "local" | "lan" | string;
+  bind: string;
+  ports: { from: number; to: number };
+  published: boolean;
+  platform: string;
+  peer_visible: boolean;
+  helper: { online: boolean };
+  addresses: WyNetAddress[];
+  default_ports: { from: number; to: number };
+  reserved_ports: number[];
+  warnings: string[];
+  jobs_running: number;
+  action: WyNetAction | null;
+  pending: {
+    mode: "local" | "lan";
+    bind: string;
+    ports: { from: number; to: number };
+    since: string | null;
+    /** Set while a listener enabled during the wait sits outside the new range: the change keeps waiting. */
+    blocked?: { code: "listeners_outside_range" | string; ids: string[] } | null;
+  } | null;
+  last_applied: { id: string; bind: string; ports: { from: number; to: number }; at: string | null } | null;
+  /**
+   * The helper fell back to 127.0.0.1 at its start because the saved address was gone (cleared by the next good
+   * apply). TODO(#56 fallback): not shown in the UI yet — needs design review.
+   */
+  fallback: { previous_bind: string; at: string } | null;
+  /** The live bind is 0.0.0.0 (every address); comes with the `all_addresses` warning. */
+  bind_all?: boolean;
+}
+export interface WyNetworkBody {
+  mode: "local" | "lan";
+  bind?: string;
+  ports?: { from: number; to: number };
+  wait?: boolean;
+  check_only?: boolean;
+}
+export type WyNetworkPost =
+  | { id: string; network: WyNetwork; pending?: undefined; changed?: undefined }
+  | { pending: true; network: WyNetwork; id?: undefined; changed?: undefined }
+  | { changed: false; network: WyNetwork; id?: undefined; pending?: undefined };
+
+export interface VoiceInfo {
+  name: string;
+  label: string;
+  description?: string;
+  languages: string[];
+  default: boolean;
+}
+export interface VoiceModelRow {
+  id: string;
+  engine: "paradee" | "lfm3" | string;
+  label: string;
+  languages: string[];
+  runs_on: "cpu" | "gpu";
+  host: string | null;
+  size_bytes: number | null;
+  vram_mb: number | null;
+  licence: string | null;
+  licence_url: string | null;
+  repo: string | null;
+  revision: string | null;
+  voices: VoiceInfo[];
+  state: "absent" | "downloading" | "present" | "failed" | "unavailable";
+  reason: string | null;
+  download: { status: string; bytes: number; total: number | null; error: string | null; started_at: string | null; finished_at: string | null } | null;
+  used_by: { id: string; name: string; enabled: boolean }[];
+  engine_state: WyEngineState | null;
+  loaded?: boolean;
+}
+export interface VoiceModels {
+  models: VoiceModelRow[];
+  sample: { en: string; ar: string };
+}

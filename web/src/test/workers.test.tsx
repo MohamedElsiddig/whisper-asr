@@ -234,7 +234,7 @@ describe("System worker card memory", () => {
       }),
     );
     render(<SystemPage />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Workers & models/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Machines & models/ }));
     const row = within(screen.getByRole("tabpanel")).getByText("GPU memory (VRAM)").nextElementSibling as HTMLElement;
     expect(row).toHaveTextContent("2.0 / 8 GB VRAM · peak 3.0 GB");
     expect(row).toHaveTextContent("reported by the worker container · NVIDIA GeForce RTX 4070 Laptop GPU");
@@ -261,7 +261,7 @@ describe("loaded model in the header pill and the worker card", () => {
       }),
     );
     render(<SystemPage />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Workers & models/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Machines & models/ }));
   };
   /** The Worker card's "Model" row, scoped to the visible panel (the other panels stay mounted but hidden). */
   const modelRow = () => within(screen.getByRole("tabpanel")).getByText("Model").nextElementSibling as HTMLElement;

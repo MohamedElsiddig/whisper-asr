@@ -1,4 +1,4 @@
-import type { Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult } from "./types";
+import type { Cleanup, DictateAction, DictateActionInput, DictateInfo, Health, HistoryClearStart, HistoryClearStatus, HistorySummary, Job, JobDetail, JobList, JobQuery, Lang, LinkJobInput, LinkPreview, ModelRemoveResult, Provider, ProviderInput, ProviderModels, RetentionDryRun, SearchQuery, SearchResponse, Settings, SettingsWrite, Stats, DocPrompt, PromptKind, PromptVersion, Routing, UnloadResult, WorkerInfo, WorkerInput, WorkerTest, WorkerDashboardTicket, WorkerSetupCreated, WorkerSetupProgress, WorkerSetupTarget, Variant, ModelKey, HostInfo, HostAction, HostActionKind, VocabularyTerm, VocabularyInput, VocabularyPatch, VocabularyImportResult, LinkErrorCode, TextModelSource, TextModelPatch, TextModelState, TextModelProbe, TextModelTest, TextModelPick, CustomInspectInput, CustomAddInput, GpuShareState, GpuSharePatch, GpuShareLmModel, GpuShareUnloadResult, WyOverview, WyListener, WyListenerBody, WyTest, WyNetwork, WyNetworkBody, WyNetworkPost, VoiceModels, VoiceModelRow } from "./types";
 import { codeForStatus, linkCode, normalisePreview } from "../lib/link";
 
 export class ApiError extends Error {
@@ -403,6 +403,36 @@ export const api = {
    */
   dictateActionStatus: (id: string) => req<DictateAction & { log_tail?: string | null }>(`/api/dictate/actions/${encodeURIComponent(id)}`),
   dictateAction: (body: DictateActionInput) => req<{ id: string }>("/api/dictate/actions", json("POST", body)),
+  // #56 / #60 (MU56): Home Assistant (Wyoming) listeners, network access (MW3) and voice models (MT).
+  /** `signal`: the card's poll aborts a request that hangs (S1), so one stuck GET never stops the 5 s poll. */
+  wyoming: (signal?: AbortSignal) => req<WyOverview>("/api/wyoming", signal ? { signal } : undefined),
+  addListener: (b: WyListenerBody) => req<WyListener>("/api/wyoming/listeners", json("POST", b)),
+  updateListener: (id: string, b: WyListenerBody) => req<WyListener>(`/api/wyoming/listeners/${encodeURIComponent(id)}`, json("PATCH", b)),
+  removeListener: (id: string) => req<void>(`/api/wyoming/listeners/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  startListener: (id: string) => req<WyListener>(`/api/wyoming/listeners/${encodeURIComponent(id)}/start`, { method: "POST" }),
+  stopListener: (id: string) => req<WyListener>(`/api/wyoming/listeners/${encodeURIComponent(id)}/stop`, { method: "POST" }),
+  testListener: (id: string) => req<WyTest>(`/api/wyoming/listeners/${encodeURIComponent(id)}/test`, { method: "POST" }),
+  wyomingNetwork: (signal?: AbortSignal) => req<WyNetwork>("/api/wyoming/network", signal ? { signal } : undefined),
+  applyWyomingNetwork: (b: WyNetworkBody) => req<WyNetworkPost>("/api/wyoming/network", json("POST", b)),
+  dropWyomingPending: () => req<void>("/api/wyoming/network/pending", { method: "DELETE" }),
+  voiceModels: () => req<VoiceModels>("/api/tts/models"),
+  downloadVoiceModel: (id: string) => req<VoiceModelRow>(`/api/tts/models/${encodeURIComponent(id)}/download`, { method: "POST" }),
+  cancelVoiceDownload: (id: string) => req<VoiceModelRow>(`/api/tts/models/${encodeURIComponent(id)}/download/cancel`, { method: "POST" }),
+  removeVoiceModel: (id: string, force = false) =>
+    req<{ removed: boolean; stopped: { id: string; name: string }[] }>(`/api/tts/models/${encodeURIComponent(id)}${force ? "?force=1" : ""}`, { method: "DELETE" }),
+  /** POST /api/tts/sample → a WAV blob. The client never sends text: the server speaks its fixed sentence. */
+  voiceSample: async (model: string, voice: string | null, signal?: AbortSignal): Promise<Blob> => {
+    const res = await fetch("/api/tts/sample", { ...json("POST", { model, ...(voice ? { voice } : {}) }), signal });
+    if (res.status === 401) {
+      authListener?.(true);
+      throw new AuthRequiredError(await errorMessage(res));
+    }
+    if (!res.ok) {
+      const e = await readError(res);
+      throw new ApiError(res.status, e.message, e.detail, e.body);
+    }
+    return res.blob();
+  },
 };
 
 export const urls = {

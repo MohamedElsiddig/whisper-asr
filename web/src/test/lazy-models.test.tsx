@@ -21,7 +21,7 @@ describe("owner fix 2026-10-22: no provider model calls on page load", () => {
       }),
     );
     render(<SystemPage />);
-    fireEvent.click(screen.getByRole("tab", { name: "Documents" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Text & documents" }));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
     });
