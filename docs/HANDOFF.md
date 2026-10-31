@@ -2699,14 +2699,15 @@ Source `docs/whisper-asr-checklist.md` → built HTML → artifact (private prog
 ### NEW 31 Oct — a second laptop session, **LAPTOP-B**, builds on the Mac's behalf (owner)
 Owner, 31 Oct: the Mac session is paused (token limit); *"another Claude agent on the laptop … continue on your behalf
 on things that can work on both Mac and Linux."* So there are now three sessions:
-- **MAC** (paused) — keeps only what needs macOS: the Swift app (`dictate/mac/`), the native MLX worker
-  (`worker/worker.py`), launchd/helper Mac branches, and **MI** (half-built here, see below).
+- **MAC** — only what needs macOS: the Swift app (`dictate/mac/`), the native MLX worker (`worker/worker.py`),
+  launchd/helper Mac branches, Mac-only checks.
 - **LAPTOP-A** (the existing laptop session) — unchanged: LAPTOP REQUIRED work + verification stages (RV-*), GTK/KDE.
 - **LAPTOP-B** (new) — takes the Mac's **platform-neutral build work**: app (`app/`), web (`web/`), CUDA worker code,
   docs, tests. Same rules as the Mac (below). Write `LOCK <area> — LAPTOP-B` in this section before you start an item
   and remove it when pushed, so LAPTOP-A and the Mac never edit the same files.
 
 **LAPTOP-B queue, in the owner's order** (details: "⏸ PAUSED 31 Oct" under Mac results):
+0. **MI — Unload when idle (#64n–p)** first (owner's order: voice engine ✅ → unload when idle → Arabic); see the update below.
 1. **Arabic voice engine research** — owner: not parked; **skip LFM3-Omni and every LiquidAI/LFM3 model**. Write
    `docs/ARABIC-TTS-EVAL.md` (candidates, license, CPU vs GPU + VRAM on the 8 GB card, speed, Arabic quality evidence
    with links, diacritizer needs, how it plugs in — CPU sidecar like `tts/paradee/` or a worker child — image growth),
@@ -2719,10 +2720,16 @@ on things that can work on both Mac and Linux."* So there are now three sessions
 5. **P11 Parakeet routing + screens** — app side (`MR`): English → Parakeet v2, not-English/unsure (<0.8) or >6 s →
    Whisper Turbo fallback, `fallback_reason` in Last requests; UI per the **approved** #64i–m and #57a–k
    (`design/whisper-ui/decisions.md`, mockups `p57-*`, `p58-proxy-parakeet-ha.*`). Then RV for LAPTOP-A.
-**Not for LAPTOP-B:** **MI (Unload when idle, #64n–p)** — its CUDA-worker half is **uncommitted on the Mac** (would
-conflict); the Mac finishes it after the reset. So don't touch `worker/cuda/server.py` `/config`, `modelcache.py` idle
-code, `textruntime.py`/`ttsruntime.py` idle timers, or add `worker/cuda/idletimers.py`. Also not: anything under
-`dictate/mac/`, `worker/worker.py`, Mac launchd/helper branches.
+**Update, owner 31 Oct (later): "he will handle the things on the laptop from now on with that agent; you [Mac] focus
+on the Mac-related details that can't be done on Linux."** So **LAPTOP-B also owns MI (Unload when idle, #64n–p)**
+— CUDA worker per-kind timers + persistence + /health, app API `GET/PUT /api/workers/{id}/idle`, the #64n–p screen,
+and any LM Studio path that still doesn't free an idle LFM3. The Mac had started the CUDA-worker half (uncommitted
+on the Mac); LAPTOP-B starts MI fresh from this note (the Mac's draft is not pushed; it predates nothing you need).
+**The Mac keeps only what can't run on Linux:** `worker/worker.py` (native MLX worker) — its half of MI: the same
+per-kind timer API (`POST /config {whisper_idle_unload_min, text_idle_unload_min}` + "never", persisted, reported in
+/health) so the console screen works for "This Mac" too — LAPTOP-B: agree the wire format in API-CONTRACT first and
+the Mac matches it; the Swift app `dictate/mac/` (P8/P8.1 Mac side); macOS launchd/helper branches; Mac-only checks.
+Not for LAPTOP-B: `dictate/mac/`, `worker/worker.py`, the macOS branches of `worker/host-helper.sh`.
 
 **Rules (same as the Mac):** Docker only (never install on the host); per feature: plan → build → independent QA →
 code review → fixes → commit (one per stage, docs + `docs/whisper-asr-checklist.md` included) → redeploy on the laptop
@@ -3067,7 +3074,8 @@ recordings on the Pi's SSD, host helper Linux branch, arm64 image (the Mac build
 DR-1 LFM3 English voices, HA screens, network switch + proxy. Laptop: listeners on 10200/10201/10300/10302, all four
 Wyoming services added in HA, DR-3 GPU handover + BUG-7/8 fixed.
 
-**Mac — next, in the owner's order (31 Oct: "finish the voice engine and unload when idle, then the Arabic thing"):**
+**Owner's order (31 Oct: "finish the voice engine and unload when idle, then the Arabic thing") — now owned by
+LAPTOP-B (see "Who works on what" → LAPTOP-B), except the Mac's native-worker half of item 1:**
 1. **MI — Unload when idle per model (#64n–p, approved).** Backend was half-built when paused: the CUDA worker side
    (`worker/cuda/idletimers.py`, `server.py` POST /config per-kind timers, persistence, /health per kind, tests
    `worker/cuda/tests/test_idle_timers.py`) is **uncommitted in the Mac working tree** (copy: `qa/wip/`, git-ignored).
