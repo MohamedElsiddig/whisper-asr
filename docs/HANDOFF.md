@@ -116,6 +116,14 @@ integration already pass.
 - **Integration cost**: PCM s16 mono (any rate — the app resamples), and either a `llama-server`-style child (the
   existing supervisor and `/tts/*` contract) or a small runtime the 7.25 GB worker image can carry without doubling it.
 
+**Cheapest option found first (31 Oct, verified on the model card — no download yet):** **`LiquidAI/LFM3-Omni-2B-GGUF`**
+released 4 days ago, **same `lfm3` architecture and the same `llama-server` b11960** this worker already runs; Q8_0 is
+**1.85 GB** + the audio projector (~1 GB), and its card documents `--tts-lang <code>` / `--tts-voice female|male` over
+**19 speech locales**. That means a possible quality jump with **no new runtime and no image change** — a registry row
+plus a download. Worth measuring **first**, before any torch engine.
+**Owner (31 Oct): "hold for now"** on the ~3 GB download, and the torch/ONNX sidecar question is deferred
+(*"lets discuss this later"*). Nothing was downloaded; the Arabic voice stays LFM3-Audio-2B Q8_0 until he says go.
+
 **Candidates to evaluate (verify each — do not trust the list, measure it):** Coqui **XTTS-v2** (multilingual incl.
 Arabic, ~1.8 GB, CPML licence), **Fish Speech** (multilingual, check Arabic + licence), **Piper** (`ar_JO` voices — fast
 and tiny, but robotic: likely a fallback, not the answer), **MeloTTS / Kokoro** (check whether Arabic is actually
