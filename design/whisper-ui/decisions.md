@@ -802,3 +802,70 @@ Recommended order: 62f → 62e → 62d → 62b → 62a → 62c (small switches f
 **Owner, 30 Oct — Arabic TTS = LFM3-Audio (L1c samples approved); built together with Paradee in the same TTS stage (MT).** LFM3-Audio-2B **Q8_0** + F16 mmproj (the system downloads the official pinned files itself; LM Studio's copy only an optional shortcut), served by the CUDA worker via the official llama.cpp binary (L13 approach B, now required). A second TTS listener **"Speak AR"** exposes **all LFM3 voices to Home Assistant** like Paradee's (Arabic — female, Arabic — male; languages ["ar"]) so the owner picks the voice in HA's pipeline. #60b's "Arabic voice · Not chosen yet" slot becomes the LFM3 voice row (GPU, ~3.2 GB VRAM, GPU sharing applies).
 
 **Owner, 30 Oct — #59: Right ⌘ = Hold to talk; mic starts after 0.25 s held alone** (option A — Right ⌘ shortcuts never open the mic or switch AirPods; chords stay instant). Picking a single key while in Press mode switches to Hold to talk (the user can change it back). **Translate (text model first) owner-verified on the Mac.**
+
+## #63 — Explain "Share memory with" in GPU sharing — proposed 2026-10-30
+
+Design only: nothing is built or committed. The spec is `mockups/p63-gpu-help.md`, the states sheet is `mockups/p63-gpu-help.html`, and the
+live injection is `changes/63-gpu-help.js`. Captures are in `review-out/p63-gpu-help/` (`tools/p63-review.cjs`: read-only, non-GET
+aborted, provider routes stubbed, "Change" pressed). CURRENT is the real app on the owner's Mac (Automatic, This Mac, same machine). The
+sheet's other workers are **[sample]**. Owner, 30 Oct: "Can you add information in the UI for this so I can understand?"
+
+| # | Change | Effort | Decision | Owner's note |
+|---|---|---|---|---|
+| 63a | **Hint + ⓘ under `Share memory with`**: `The worker on the same machine as LM Studio. Its Whisper is unloaded for a moment so the text model fits.` The ⓘ opens an inline `How this works` panel: why, a Same machine / Another machine example, and what Automatic and None do. `63a-zoom-*`, `63a-open-zoom-*`. | S | **approved 2026-10-30** | Owner: "yes" (all three). |
+| 63b | **Short option labels + detected line**: `Automatic (detect same machine)` · `<worker> (same machine)` · `None (never unload Whisper)`. Under the select: `Detected: This Mac — same machine as LM Studio.` (or another machine / You chose / never). Fits at 2560 and 390, where today's Automatic label is cut off. `63b-zoom-*`. | S | **approved 2026-10-30** | Owner: "yes" (all three). |
+| 63c | *(optional)* Intro under the GPU sharing heading: `When a clean-up needs LM Studio, the app can unload Whisper for a moment to make room on the graphics card.` Hint under `Models we may unload`: `Other LM Studio models the app may also unload to make room. Never one that is answering.` Off/Smart/Always swap, `Loaded in LM Studio now` and the footer stay as they are. `63c-zoom-*`. | S | **approved 2026-10-30** | Owner: "yes" (all three). |
+
+Recommended order: 63b → 63a → 63c. All three together: `63-all-zoom-*`, `63-all-page-*`, `63-states-*`.
+
+## #64 — Proxy card vs the built API · Parakeet in Home Assistant · Unload when idle — proposed 2026-10-30
+
+Design only: nothing is built or committed. The spec is `mockups/p58-proxy-parakeet-ha.md` (#58 is already taken, so the ids are #64), and the
+sheet is `mockups/p58-proxy-parakeet-ha.html`. The prototype is `changes/64-proxy-parakeet-idle.js`. Captures are in
+`review-out/p58-proxy-parakeet-ha/` (`tools/p58pp-review.cjs`: read-only, non-GET aborted, provider routes stubbed). :9000 has no
+Connections tab yet:
+
+- A is drawn on top of the approved 56n/56n3 renderer.
+- B is drawn on top of the built MU56 form, redrawn.
+- C is drawn on the real Worker card.
+
+Data **[sample]** (HA 192.168.1.60, laptop 192.168.1.50).
+
+| # | Change | Effort | Decision | Owner's note |
+|---|---|---|---|---|
+| 64a | **Proxy port fixed** (`LM_PROXY_PORT`, not in PATCH): `10320 · fixed`, no Edit / inline port validation. `64a-zoom-*` | S | **approved 2026-10-30** | Owner: "yes" — port stays fixed (Q1). |
+| 64b | **Not-listening strip per reason** with a way out: port_in_use / bind_failed `Try again`, port_is_lmstudio `Open Wording`, port_reserved `Change…`, needs_allowlist (56f strip), no_key `Create key`. `64b-*`, `64b2-*` | M | **approved 2026-10-30** | Owner: "yes". |
+| 64c | **Key**: created on the first switch-on and shown once, `lmp_…` (not `wsk_`), masked `lmp_••••3f9a · created …`; `Rotate key` confirms ("old key stops at once"). `64c-*`, `64c2-*` | S | **approved 2026-10-30** | Owner: "yes". |
+| 64d | **Test** in the header + result line (passed / not answering / token refused / token needed / Always-use model missing / not listening). It replaces 56n2's LM Studio-down and model-not-found strips. `64d-*`, `64d2-*` | M | **approved 2026-10-30** | Owner: "yes". |
+| 64e | **Recent requests** replace Last turns: Time · From · Request · Model (+always use) · First word · Total · Result in words (+MCP tag); no Heard and no GPU column (the API keeps neither). `64e-*` | S | **approved 2026-10-30** | Owner: "yes" — no request text kept (Q2 answered: no). |
+| 64f | **Refused callers as counts** (401 / not allowed / busy, since the app started); no "last from …". `64f-*` | S | **approved 2026-10-30** | Owner: "yes". |
+| 64g | **New warnings**: Wording on another source, credentials in the Base URL, token saved for another address, Network access off. `64g-*`, `64h2-*` | S | **approved 2026-10-30** | Owner: "yes". |
+| 64h | **Field fixes**: LM Studio shown as host:port, Always-use list from LM Studio, `Pick the model to always use.` (422), HA URL from `url_hint` or `Turn on Network access first`. `64h-*` | S | **approved 2026-10-30** | Owner: "yes". |
+| 64i | **Parakeet v2 selectable** for English in the HA form; preset `English · Parakeet v2 :10310` + "English falls back to Whisper Turbo." `64i-*`, `64i2-*` | S | **approved 2026-10-30** | Owner: "yes". |
+| 64j | **Fallback select** (approved 56d) `If Parakeet v2 can't answer [Whisper Turbo ▾]`, hint "Speech that isn't clearly English, or no answer in 6 s, goes here." + How this works (80 % bar, 6 s, HA lists Parakeet v2 (English)); Runs on = worker select; the CPU/GPU choice is deferred (not shown). `64j-*` | S | **approved 2026-10-30** | Owner: "yes" — Turbo default, no "No fallback" option (Q3). |
+| 64k | **Dictionary note**: "Parakeet v2 can't take a word list — only the Whisper fallback uses it." `64k-*` | S | **approved 2026-10-30** | Owner: "yes". |
+| 64l | **Row + Last requests**: `Parakeet v2 / gpu-laptop · → Turbo if not English or over 6 s`; fallback tag with reason (not English / over 6 s / Parakeet missing); Details step "HA lists Parakeet v2 (English)"; Test names the engine. Needs `fallback_reason` from MR. `64l-*` | S | **approved 2026-10-30** | Owner: "yes". |
+| 64m | **Errors**: add-on missing (`make setup-parakeet` + Copy), not on the worker, not downloaded; amber `Listening · on fallback` vs red `Engine missing` without a fallback; the form card shows the reason. `64m-*`, `64m2-*`, `64m3-*` | M | **approved 2026-10-30** | Owner: "yes". |
+| 64n | **Unload when idle per kind per worker** (option A, recommended): Whisper · Text model · Voice model selects (1 min … 24 h, Never), defaults 5 / 5 / **LFM3 30 min** (owner, 30 Oct), status `loaded now · unloads in about N min`, Never → amber VRAM held. Option B (a select per model row) is drawn. Needs worker `/config` for text + tts and a "Never" value (0 means immediately today). `64n-*`, `64n-B-*` | M | **approved 2026-10-30** | Owner: "yes" — option A (per kind), 1 min … 24 h + Never (Q4). |
+| 64o | **Plain-words sharing line** (owner, 30 Oct: Smart sharing must free an idle LFM3): "…an idle LFM3-Audio voice is unloaded first, even before its 30 min are up — never in the middle of a sentence. Speaking can free an idle text model, never Whisper." `64o-*` | S | **approved 2026-10-30 (modified)** | Owner: "yes" with the wording "when Whisper, the text model **or LM Studio** needs space…" (LM Studio also frees an idle LFM3). |
+| 64p | **Settings global idle row → pointer** to the per-worker setting. `64p-*` | S | **approved 2026-10-30** | Owner: "yes" — global row becomes a pointer (Q5). |
+
+Recommended order: 64c → 64b → 64d → 64e → 64f → 64a → 64h → 64g · 64i → 64j → 64l → 64m → 64k · 64n → 64o → 64p.
+| 56x | **Two amber strips reusing the existing strip pattern** (MU56 build): slow network change → "Still running — check `make status`…" (give-up after 7 min); 409 `helper_busy` → "The host helper is busy with another task." + Wait and apply automatically. | S | **approved 2026-10-30** | Owner: "they are fine" (wording only, no capture). |
+
+## #65 — Text-to-speech engine choice (DR-1 console follow-up) — proposed 2026-10-30
+
+Design only: nothing built or committed. Spec `mockups/p65-tts-engine-choice.md`, sheet `mockups/p65-tts-engine-choice.html`,
+prototype `changes/65-tts-engine-choice.js`, captures `review-out/p65-tts-engine-choice/` (`tools/p65-review.cjs`, read-only;
+CURRENT = the deployed built form/rows; the LFM3 row, DR-1 preset and listeners are **[sample]**, gpu-laptop 192.168.1.50, HA 192.168.1.60).
+
+| # | Change | Effort | Decision | Owner's note |
+|---|---|---|---|---|
+| 65a | **English TTS engine choice**: two 56e-style cards `Paradee` (default) `About 15× faster · uses no GPU memory` · `LFM3-Audio` `Uses about 3.3 GB of gpu-laptop's GPU, shared with Whisper`; one status line + `Open Workers & models`; Arabic keeps the read-only line (`… gpu-laptop's GPU · about 3.3 GB`); this Mac: LFM3 greyed `Runs on the Linux GPU worker — not available here`; engine from row/preset (fixes 422 bad_voice). `65a-*`, `65a2-*`, `65a3-*` | S | **approved 2026-10-30** | Owner: "yes" — LFM3 card greyed where unavailable (Q1); switching to English returns to Paradee (Q2). |
+| 65b | **Voices filtered by engine + language**: English LFM3 `Female` (default) · `Male`, Arabic `Female` (default) · `Male`, Paradee four; default = the language's default. `65b-*`, `65b2-*` | S | **approved 2026-10-30** | Owner: "yes". |
+| 65c | **LFM3 not downloaded / downloading**: still selectable, amber `Not downloaded yet` / `Downloading · N %`, button `Download in Voices` (opens Voices, never downloads), hint `Nothing downloads by itself. You can save now; it speaks once LFM3-Audio is downloaded.` `65c-*`, `65c2-*` | S | **approved 2026-10-30** | Owner: "yes". |
+| 65d | **Presets strip**: `Speak · English · LFM3-Audio (Female) :10315` between Speak EN (Paradee) and Speak AR, from the API order; no UI change; hidden where LFM3 isn't available. `65d-*` | — | **approved 2026-10-30** | Owner: "approved for the rest". |
+| 65e | *(optional)* **Row**: LFM3 rows name the GPU worker `voice: Female · GPU · gpu-laptop`. `65e-*` | S | **approved 2026-10-30** | Owner: "approved for the rest". |
+
+Recommended order: 65a → 65b → 65c → 65e (65d confirm only). Open: (1) greyed vs hidden LFM3 card on the Mac; (2) Arabic → English returns to Paradee; (3) 65e yes/no.
+| 64q | **Proxy card build deviations** (owner, 30 Oct, "as recommended"): (1) Edit on the Allowed row — yes, Allow any via the confirm; (2) LM Studio's model list loads on Test, not on open — yes; (3) choosing Always use runs a local Test — yes; (4) red "any address" strip + Limit to Home Assistant (must really limit) — yes; (5) Mac note under Allowed — **dropped** (duplicate of Network access); (6) source warning without the provider name — yes for now. | S | **approved 2026-10-30** | Owner: "as recommended". |
