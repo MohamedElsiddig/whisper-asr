@@ -25,6 +25,16 @@
 
 ## Laptop results
 
+### RV-DR1 — PASS without the model (LAPTOP-B, 2026-10-31 15:15 +04, app `1f1eb4d8ef73` on `058756c`)
+- App rebuilt (the live one predated b33e9c5). `verify-dr1.sh`: `speak_en_lfm3 available=True reason=None`, LFM3 row
+  lists `en_female`/`en_male`, Speak EN stays Paradee, every speech path answers `model_missing`/409, nothing
+  downloaded → **RESULT PASS**. The voice-quality half (real English LFM3 audio) is **owed**: see below.
+- **LFM3 is not on the worker:** the console's Delete removed it at 13:01:52 today (`DELETE /tts/model` from the app,
+  worker log). So **Speak AR (10201) is `off`**. Not re-downloaded (2.42 GB; owner rule: no download unless asked).
+- **BUG-9 — presets fill out-of-range ports.** `wyoming_listeners.PRESETS` still use 10310–10316, but since the 30 Oct
+  port move the range is 10200–10302, so a preset fills a port that save rejects (`port_out_of_range`). The script's
+  default 10315 hits it; run with `PORT_EN_LFM3=10202`. Fix: move the presets into the range (and the script default).
+
 ### Dictation card shows the shortcut **in force** (Linux single key) — 2026-10-31, app `5913eb4dd257`
 Owner: *"the shortcut of the Mini app does not reflect on the webui"* — the shortcut itself worked (Right Ctrl
 hold-to-talk dictated); only the console was wrong. And: *"on the Mac this is working fine so the code should be here
